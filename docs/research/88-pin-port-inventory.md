@@ -152171,14 +152171,18 @@ A disc swept along a line, round a bend of radius 50, past a sharp corner about 
 plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe from `d` = 70.71.
 
 - **PF6845.** With exact arcs scx stopped mitring between 60 and 62: `kept_to` asked whether the cutter's padded box reaches past the
-  joint of line and bend. Now the box only rules a piece out; where it reaches one, `sweep_crosses` asks the section itself against
-  the plane itself: along a line the section's reach at its two ends, exact; round an arc a bound of the second order in the turn,
-  halved until the whole bound is under the plane or a height is over it (`turn_exceeds`; until t2's 1222xL a bound that could add a
-  thousandth of the zone was let go, though its total passed the zone). Only the part of the plane's normal square to the bend's axis
-  counts in that bound, so a plane square to the axis is told from one height. A height not told from a touch, by a stretch with no midpoint or after 65,536
-  readings, is taken to reach: the swept points are kept and the corner named. It stops when the caller does.
-- **The threshold** is the touch: a sweep crosses the plane where a height is over it by more than its rounding: 32 units of the lengths it is summed from (some 2e-12 mm), and 4 units of each place's coordinates along the direction measured, so a part moved along the plane is decided as in place and one 65,536 mm off it to about 3e-10. On this path
-  that is `d` = `50 sqrt 2` = 70.710678: mitred there (1,321,977.315), every swept point from 1e-6 past it (1,323,433.5). With the rounded first bend the
+  joint of line and bend. Now the box only rules a piece out; where it reaches one, `sweep::touch` asks the section itself against the
+  plane itself. Along a line the greatest height is the section's reach at its two ends' planes. Round an arc the section holds the axis'
+  direction, and its reach is convex in the cosine of the turn from the plane's normal, so the greatest is at an end or where the turn
+  passes the normal or its opposite: closed form for every section, nothing searched or halved.
+- **The path as stored.** Heights are summed in twice a double's digits from the stored numbers: differences of places exactly, and every
+  tangent, halving plane and turn of the section made anew from the pieces. So where the part stands does not enter. An allowance for a double sum's
+  rounding was tried twice and hid overlaps of 5e-10 (t2, 1225F) and 2.5e-10 (1226Q) on a part 65,536 mm off, whose differences are exact: covering zero shows no touch.
+- **The threshold** is the touch, one rounded input wide: `2^-52` of the greatest local length the height is made of, 3.5e-14 mm on this path. `50 sqrt 2` is stored
+  rounded, a height of some 1e-14, and is a touch; 1e-12 more on the diameter is past it, at each place tried. A path whose places are themselves rounded where it stands (turned, or far out on numbers that do not hold there) is decided on what is stored, so a
+  touch drawn before such a move may come out on either side; past it the sweep is kept and the corner named. Not told, and so kept and named: a free-form section curve
+  within its bound (some 1e-14 of its size) of the plane, and an end's plane within 1e-6 of holding the piece.
+  On this path the touch is `d` = `50 sqrt 2` = 70.710678: mitred there (1,321,977.315), every swept point from the least past it (1,323,433.5). With the rounded first bend the
   plane leans by 2.3e-5 rad and the threshold is 70.712315; the slow test asks 70.7 and 70.73. It was the zone at first (`50 sqrt 2` + 2e-5): with exact arcs the
   mitre was then refused from about 1e-5 to 1.9e-5 past the touch, `SsiPair` `Unresolved` between the bend's torus and the mitre plane 5e-6 to 1e-5 into it, sizes main
   builds unmitred.
@@ -152195,7 +152199,7 @@ plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe 
   `mitre-box-gouges-the-line-before-the-bend`).
 - Tests: `scx-make` `mitre_reach.rs` (60 to 70 mitred, `50 sqrt 2`, 71 and 80 unmitred with the corner's number and two points of the
   sweep, reversed, the line in two), `sc_b16_loft.rs` `a_pipe_round_a_square_corner_between_arcs_...` against the integrals at every size.
-- sampled: none. retries: none. slow-downs: with exact arcs, sizes that are mitred now and were not on main take up to 18 % more (66, 69, 70; 62 and 68 a third). The section's test itself runs only where the box reaches a piece.
+- sampled: none. retries: none. slow-downs: with exact arcs, sizes that are mitred now and were not on main take up to 18 % more (66, 69, 70; 62 and 68 a third). The section's test itself runs only where the box reaches a piece; its cost in twice a double's digits is not measured.
 - **Cost**, one sweep, G instructions on one core, main with PF7004 / with PF5102 and this / solidcore (pin 6fc7c8262c, whole process; `-` not run).
   SolidCraft's path: `d` 40 10.97 / 10.99 / 12.98; 62 refused after 18.09 / 11.51 / 13.89; 80 refused after 31.07 / 14.70 / 13.56. Exact arcs: 62 6.46 (not
   mitred) / 2.28 (mitred) / 6.30; 70 7.08 (not mitred) / 8.22 (mitred) / -; 80 7.91 / 7.94 / 5.79. solidcore's two bodies at 80 are the gouged ones. The mitred

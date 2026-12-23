@@ -4175,7 +4175,6 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
-    use scx_num::vector2d::Vec2;
 
     fn boxed(at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Made<crate::BlockFaces> {
         let frame = Frame::new(
