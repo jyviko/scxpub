@@ -140,7 +140,7 @@ pub(crate) fn lift_on(
     stop: &Stop,
 ) -> Result<Option<(Curve2, f64)>, InsertError> {
     #[cfg(test)]
-    if tests::REFUSED.with(|r| r.get().is_some_and(|n| r.replace(Some(n + 1)).is_some())) {
+    if tests::refused(stop) {
         return Ok(None);
     }
     let zone = res.zone();
@@ -311,17 +311,27 @@ mod tests {
         }
     }
 
-    std::thread_local! {
-        /// Set, no lift is proved ([`lift_on`]), and how many were asked is counted.
-        pub(super) static REFUSED: core::cell::Cell<Option<usize>> =
-            const { core::cell::Cell::new(None) };
+    /// The calls whose lifts are refused, each known by its own [`Stop`], and how many of them
+    /// were asked so far.
+    static REFUSED: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+    /// Whether the lift asked for by the call `stop` is of is refused ([`REFUSED`]).
+    pub(super) fn refused(stop: &Stop) -> bool {
+        let key = std::ptr::from_ref(stop) as usize;
+        let mut calls = REFUSED.lock().unwrap();
+        let call = calls.iter_mut().find(|c| c.0 == key);
+        call.is_some_and(|c| {
+            c.1 += 1;
+            true
+        })
     }
 
     /// A strip narrow enough whose lift is not proved is cut as a face is: asked before either way
-    /// it is left whole for the round or chamfer is settled, all of it (its short sides longer
-    /// than a collapse, 9.5e-6) or what is left once they have gone (5e-6). The part is a column's
-    /// side run down onto a round of 9 ([`crate`]'s `runon_inclusive`), and the body keeps the
-    /// strip and its volume.
+    /// it is left whole for the round or chamfer is settled, what is left of it once its short side
+    /// has gone (a column with a level top, that side as long as the strip is wide) or all of it (a
+    /// top that rises 6 in 1, that side past a collapse). The part is a column's side run down onto
+    /// a round of 9 (`runon_inclusive`). Refused its lift, the strip stays, one face more, and the
+    /// body is a sound solid.
     #[test]
     fn a_strip_with_no_proved_lift_is_cut_as_a_face_before_it_is_left_whole() {
         use crate::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
@@ -344,7 +354,8 @@ mod tests {
             };
             b.edges().find(on).unwrap().id()
         };
-        let blended = |b: &Brep, e: EdgeId, size: Size, section| {
+        // the blend, its lifts refused where `refuse` says, and how many it asked for then
+        let blended_or = |b: &Brep, e: EdgeId, size: Size, section, refuse: bool| {
             let ask = BlendAsk {
                 edges: vec![e],
                 size,
@@ -354,42 +365,73 @@ mod tests {
             let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
             let trace = scx_brep::op::NoTrace;
             let mut cx = scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
-            blend_with(b, &[ask], &BlendOptions::default(), &mut cx).map(|m| m.done.body)
+            let key = std::ptr::from_ref(&stop) as usize;
+            if refuse {
+                REFUSED.lock().unwrap().push((key, 0));
+            }
+            let made = blend_with(b, &[ask], &BlendOptions::default(), &mut cx);
+            let mut calls = REFUSED.lock().unwrap();
+            let asked = calls.iter().find(|c| c.0 == key).map_or(0, |c| c.1);
+            calls.retain(|c| c.0 != key);
+            (made.map(|m| m.done.body), asked)
         };
+        let blended = |b: &Brep, e, size, section| blended_or(b, e, size, section, false).0;
         let cube = block([0.0; 3], [20.0; 3]);
         let front = edge(&cube, Point3::new(10.0, 0.0, 20.0));
         let cube = blended(&cube, front, Size::Radius(mm(9.0)), Section::Circle).unwrap();
-        let column = block([0.0, 0.0, 10.0], [10.0, 10.0, 20.0]);
-        let part = {
+        // the column, 10 x 10 from z 10, its top at `30 + rise y`
+        let part = |rise: f64| {
+            let at = |y: f64, z: f64| scx_num::vector2d::Point2::new(y, z);
+            let outline = [
+                at(0.0, 10.0),
+                at(10.0, 10.0),
+                at(10.0, 30.0 + 10.0 * rise),
+                at(0.0, 30.0),
+            ];
+            let sides = (0..4)
+                .map(|k| made::Segment::line(outline[k], outline[(k + 1) % 4]))
+                .collect();
+            let region = made::Region::new(sides, vec![], doc.resolution()).unwrap();
+            let frame = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+            let span = made::Span::new(mm(0.0), mm(10.0));
+            let column = made::extrude(&region, &frame, span, &doc).unwrap().body;
             let settings = scx_brep::op::Settings::new();
             let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
             let trace = scx_brep::op::NoTrace;
             let mut cx = scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
-            boolean(&cube, &column, BooleanOp::Union, &mut cx)
-                .unwrap()
-                .body
+            let made = boolean(&cube, &column, BooleanOp::Union, &mut cx).unwrap();
+            made.body
         };
-        let e = edge(&part, Point3::new(10.0, 10.0, 25.0));
+        let read = |b: &Brep| {
+            let settings = scx_brep::op::Settings::new();
+            let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+            let trace = scx_brep::op::NoTrace;
+            let mut cx = scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+            let report = scx_check::check(b, &mut cx, scx_check::Scope::Full).unwrap();
+            let sound = report.is_clean() && report.class == scx_check::Class::Solid;
+            (b.faces().count(), b.edges().count(), sound)
+        };
+        let d = 10.0 - 9e-6;
         let mut wrong = Vec::new();
-        for d in [10.0 - 9.5e-6, 10.0 - 5e-6] {
+        for rise in [0.0, 6.0] {
+            let part = part(rise);
+            let e = edge(&part, Point3::new(10.0, 10.0, 25.0));
             let sizes = [
                 (Size::Radius(mm(d)), Section::Circle),
                 (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord),
             ];
             for (size, section) in sizes {
                 let taken = blended(&part, e, size.clone(), section).unwrap();
-                REFUSED.set(Some(0));
-                let kept = blended(&part, e, size, section);
-                let asked = REFUSED.replace(None).unwrap();
-                let case = format!("{section:?} {d}");
+                let (kept, asked) = blended_or(&part, e, size, section, true);
+                let case = format!("{section:?} rise {rise}: asked {asked}");
                 match kept {
                     Ok(kept) => {
-                        let faces = [&taken, &kept].map(|b| b.faces().count());
-                        if asked == 0 || faces[1] != faces[0] + 1 {
-                            wrong.push(format!("{case}: asked {asked}, faces {faces:?}"));
+                        let (was, now) = (read(&taken), read(&kept));
+                        if asked == 0 || now.0 != was.0 + 1 || !was.2 || !now.2 {
+                            wrong.push(format!("{case}, {was:?} to {now:?}"));
                         }
                     }
-                    Err(x) => wrong.push(format!("{case}: asked {asked}, {x:?}")),
+                    Err(x) => wrong.push(format!("{case}, {x:?}")),
                 }
             }
         }

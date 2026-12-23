@@ -150744,9 +150744,12 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
   between two planes is held by the same thing, a point at a constant offset off each, so `Wedge` now takes two offsets: the setback is
   `(r_1 - r_0 cos) / sin`, every comparison still exact. Its rest rule, its leave and its crossing are the round's.
 - A strip with no width: a chamfer's rail is kept too (`StripRail`, once `TangentRail`). Its plane stands off the strip's far side by up to
-  the strip's width. A blend of either kind takes a strip no wider than the zone and, for now, a thousandth of it for the error of the crossings its edges end at (`strip::unresolved`; before, the insert's reach, about two
-  zones), its edges projected, and only where the lift of each pcurve it will store is proved within the zone of its edge over the whole
-  edge, a fitted one too (`strip::lift_on`). That bound is the use's record. The distance to the bevel's nearest point is not: a circle's
+  the strip's width. A blend of either kind takes a strip proved no wider than the zone (`strip::unresolved`; before, the insert's reach,
+  about two zones); one proved wider, or not told from the zone, is a face and stays. It takes one, its edges projected, only where the
+  lift of each pcurve it will store is proved within the zone of its edge over the whole edge, a fitted one too (`strip::lift_on`). Both are
+  asked before the face is left whole for the blend (`strip_of`): where either fails there, its edges are cut as any face's are. They are
+  asked again when it is taken, of the pieces it then has; one left whole whose lift then fails is refused (`InsertError::Strip`), since
+  its cuts were not made. The lift's bound is the use's record. The distance to the bevel's nearest point is not: a circle's
   closed form keeps its radius on a leaning plane, and 0.003 rad over is 4.500078e-6 from an arc that stands 2.7e-8 off the plane. A
   wider strip is a face, which the check tells from no width. At the rail's end the bevel's section with the face beyond, a line or a conic, is run on to the
   strip's far edge in the place of the strip's own short edge (`run_to_far_edge`), where both its lifts are proved within the zone over
