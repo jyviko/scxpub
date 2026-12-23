@@ -93,16 +93,16 @@ const RAISED: Wall = Wall {
 const SHEAR: f64 = 0.2;
 
 /// A use of an edge: its sense in the loop and its curve in the face's chart.
-type Use = (EdgeId, Sense, Curve2);
+pub(crate) type Use = (EdgeId, Sense, Curve2);
 /// A face: its net's degrees, control points (`u` first) and weights, and its loop.
-type Leaf = ([usize; 2], Vec<[f64; 3]>, Option<Vec<f64>>, Vec<Use>);
+pub(crate) type Leaf = ([usize; 2], Vec<[f64; 3]>, Option<Vec<f64>>, Vec<Use>);
 
-fn unit() -> Extent1d {
+pub(crate) fn unit() -> Extent1d {
     Extent1d::new(0.0, 1.0).unwrap()
 }
 
 /// The knots of one Bezier piece, or of the four quarters of a circle where `round`.
-fn knots(degree: usize, round: bool) -> KnotVector {
+pub(crate) fn knots(degree: usize, round: bool) -> KnotVector {
     let inner: &[f64] = if round {
         &[0.25, 0.25, 0.5, 0.5, 0.75, 0.75]
     } else {
@@ -113,12 +113,12 @@ fn knots(degree: usize, round: bool) -> KnotVector {
 }
 
 /// The line in a chart from `from` along `by`.
-fn along([u, v]: [f64; 2], [du, dv]: [f64; 2]) -> Curve2 {
+pub(crate) fn along([u, v]: [f64; 2], [du, dv]: [f64; 2]) -> Curve2 {
     Curve2::Line(Line2::new(Point2::new(u, v), Vec2::new(du, dv)).unwrap())
 }
 
 /// The unit circle's control points and weights over `knots(2, true)`.
-const RING: [([f64; 2], f64); 9] = {
+pub(crate) const RING: [([f64; 2], f64); 9] = {
     const C: f64 = core::f64::consts::FRAC_1_SQRT_2;
     [
         ([1.0, 0.0], 1.0),
@@ -134,26 +134,26 @@ const RING: [([f64; 2], f64); 9] = {
 };
 
 /// A body of nets put together from plain values, each mapped by `m`.
-struct Sewing<'a> {
+pub(crate) struct Sewing<'a> {
     d: Draft,
     m: &'a Affine,
 }
 
 impl<'a> Sewing<'a> {
-    fn new(m: &'a Affine) -> Self {
+    pub(crate) fn new(m: &'a Affine) -> Self {
         Self { d: Draft::new(), m }
     }
 
-    fn put(&self, p: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn put(&self, p: [f64; 3]) -> [f64; 3] {
         self.m.apply(Point3::from(p)).to_array()
     }
 
-    fn vertex(&mut self, p: [f64; 3]) -> VertexId {
+    pub(crate) fn vertex(&mut self, p: [f64; 3]) -> VertexId {
         let p = self.put(p).into();
         self.d.add_vertex(VertexRecord::new(p)).unwrap()
     }
 
-    fn edge(&mut self, curve: Curve, ends: [VertexId; 2]) -> EdgeId {
+    pub(crate) fn edge(&mut self, curve: Curve, ends: [VertexId; 2]) -> EdgeId {
         let shape = EdgeShape::Curve {
             curve,
             interval: unit(),
@@ -161,13 +161,13 @@ impl<'a> Sewing<'a> {
         self.d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
     }
 
-    fn line(&mut self, ends: [VertexId; 2]) -> EdgeId {
+    pub(crate) fn line(&mut self, ends: [VertexId; 2]) -> EdgeId {
         let [p, q] = ends.map(|v| self.d.vertex(v).unwrap().point());
         self.edge(Curve::Line(Line::new(p, q - p).unwrap()), ends)
     }
 
     /// The Bezier curve on `points`, the first and last of them at `ends`.
-    fn bezier(&mut self, points: &[[f64; 3]], ends: [VertexId; 2]) -> EdgeId {
+    pub(crate) fn bezier(&mut self, points: &[[f64; 3]], ends: [VertexId; 2]) -> EdgeId {
         let points: Vec<_> = points.iter().map(|&p| self.put(p)).collect();
         let curve = NurbsCurve::new(knots(points.len() - 1, false), points, None).unwrap();
         self.edge(Curve::Nurbs(Arc::new(curve)), ends)
@@ -182,7 +182,7 @@ impl<'a> Sewing<'a> {
     }
 
     /// The body of `leaves`, the last the lowest face id where `turned_round`.
-    fn body(mut self, mut leaves: Vec<Leaf>, turned_round: bool) -> Brep {
+    pub(crate) fn body(mut self, mut leaves: Vec<Leaf>, turned_round: bool) -> Brep {
         let doc = Document::default();
         let shell = ShellRecord::new(RegionId::OUTSIDE);
         let shell = self.d.add_shell(shell).unwrap();
@@ -400,7 +400,7 @@ fn ringed([a, b]: [f64; 2], on: On, m: &Affine, turned_round: bool) -> Brep {
 
 /// The body where it lies, turned, and turned and carried out to `x = 2000`; each both ways
 /// round.
-fn each_place(body: impl Fn(&Affine, bool) -> Brep, read: impl Fn(&str, &Findings)) {
+pub(crate) fn each_place(body: impl Fn(&Affine, bool) -> Brep, read: impl Fn(&str, &Findings)) {
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
     let far = Affine::translation(Vec3::new(2000.0, 0.0, 0.0)) * turn;
     for (place, m) in [
@@ -426,7 +426,7 @@ fn each_place(body: impl Fn(&Affine, bool) -> Brep, read: impl Fn(&str, &Finding
 }
 
 /// `b` with every use of the edge `e` stating `mm` of its gap, or nothing.
-fn stating(b: &Brep, e: EdgeId, mm: Option<f64>) -> Brep {
+pub(crate) fn stating(b: &Brep, e: EdgeId, mm: Option<f64>) -> Brep {
     let mut d = b.clone().into_draft();
     let faces: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
     let mut set = 0;
@@ -470,11 +470,11 @@ fn on_plane(b: &Brep, m: &Affine) -> Brep {
     d.finish(&doc).unwrap().0
 }
 
-fn clear(name: &str, f: &Findings) {
+pub(crate) fn clear(name: &str, f: &Findings) {
     assert!(f.list.is_empty() && f.undecided.is_empty(), "{name}: {f:?}");
 }
 
-fn crossed(name: &str, f: &Findings) {
+pub(crate) fn crossed(name: &str, f: &Findings) {
     let crossed = |x: &Finding| matches!(x, Finding::FacesCross { .. });
     assert!(f.list.iter().any(crossed), "{name}: {f:?}");
 }

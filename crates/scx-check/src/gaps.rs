@@ -267,7 +267,7 @@ pub(crate) fn trim_bound_charged<'r>(
 ) -> Option<f64> {
     raised(u, records, zone, |_| {
         let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
-        let found = lift_in(u, LIFT_WIDTH * zone, &mut own);
+        let found = lift_in(u, JOINT_WIDTH * zone, &mut own);
         budget.record(own.used().max(1));
         found
     })
@@ -326,6 +326,11 @@ const LIFT_WORK: u64 = 100_000;
 /// allowance. A thousandth of the zone cost up to four times the check of a NURBS pair for no
 /// verdict gained (docs/research/88 "edge-acc-1 slice 1").
 const LIFT_WIDTH: f64 = 0.25;
+
+/// [`LIFT_WIDTH`] for a whole pair's proof beside its edges ([`trim_bound_charged`]), whose bound
+/// is both lifts over the sine between the faces: a quarter of the zone lost a pair of a thickened
+/// loft (0.64 of the zone where the gap is 0.49), and with it 24e9 instructions of its search.
+const JOINT_WIDTH: f64 = 0.0625;
 
 /// A certified bound, in mm, on how far use `u`'s pcurve image lies from its edge's curve at
 /// the same parameter (the lift [`run`] proves within the use's reach), searched until its

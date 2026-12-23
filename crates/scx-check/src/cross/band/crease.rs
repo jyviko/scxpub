@@ -78,7 +78,7 @@ use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -99,11 +99,11 @@ const MAX_CELLS: usize = 4096;
 /// How many times the parameter range about a cell's nearest edge point is doubled while
 /// looking for one whose ends bracket the cell ("Beside the edge"). A search over a stated
 /// sizing, as the cells' halving is.
-const WIDENINGS: u32 = 10;
+pub(super) const WIDENINGS: u32 = 10;
 
 /// How many even nodes of each shared edge's pcurve the nearest point is chosen among (a
 /// choice of method: the proof does not read which node is taken).
-const NODES: usize = 64;
+pub(super) const NODES: usize = 64;
 
 /// One shared edge as the NURBS face reads it: its pcurve over the edge's parameters, the
 /// face's accuracy on it, the bound `e` on how far its heights lie from the plane's, the
@@ -226,6 +226,16 @@ fn plane_and_wall<'a>(
             on_net(a, na, b).or_else(|| on_net(b, nb, a))
         }
     }
+}
+
+/// Whether the pair has a flat face, a plane or a net read as one: the crease proof's own.
+pub(in crate::cross) fn has_flat<'a>(
+    faces: [Face<'a>; 2],
+    allowed: f64,
+    kept: &mut BTreeMap<FaceId, Kept<'a>>,
+) -> bool {
+    let plane = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
+    faces.into_iter().any(plane) || plane_and_wall(faces, allowed, kept).is_some()
 }
 
 /// An enclosure of `n . S` over `over` for the net `net` of `surface`, `h` its [`Heights`]: the
@@ -407,55 +417,21 @@ fn crease<'a>(
     allowed: f64,
     budget: &mut Budget,
 ) -> Option<Crease<'a>> {
-    let use_of = |f: Face<'a>| {
-        let mut found = f.uses().filter(|u| u.edge().id() == e);
-        let u = found.next()?;
-        // Used twice by one face (a seam): not read here.
-        found.next().is_none().then_some(u)
-    };
-    let (u, w) = (use_of(face)?, use_of(plane_face)?);
-    let edge = u.edge();
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return None;
-    };
-    let (t0, t1) = (interval.min(), interval.max());
-    if t0 >= t1 {
-        return None;
-    }
-    let accuracy = |f: Face<'a>, use_: scx_brep::Use<'a>, budget: &mut Budget| {
-        let UseGeom::Pcurve {
-            curve: pcurve,
-            interval: on,
-        } = use_.geom()
-        else {
-            return None;
-        };
-        if on.min() != t0 || on.max() != t1 {
-            return None;
-        }
-        // A bound on the image's distance from the edge, as the bands read it: the records raise it
-        // and never stand for it, since the gaps prove none under their allowance.
-        // perf: PF7318: the lift searched once per such edge side whose records are under its
-        // allowance, in place of taking them at their word; charged to the pair.
-        let acc = trim_bound_charged(use_, [edge.accuracy(), use_.bound()], zone, budget)?;
-        // perf: one measured image per such edge side whose recorded accuracy is past the
-        // zone, as the bands measure theirs (row PF1483).
-        let acc = if acc > zone {
-            super::image_gap(f.surface(), pcurve, curve, (t0, t1), zone, acc, || {
-                budget.charge(1).ok()
-            })
-            .map_or(acc, |g| g.min(acc))
-        } else {
-            acc
-        };
-        // Run out here, the proof is lost: nothing more is charged to it.
-        (budget.used() <= budget.limit()).then_some((pcurve, acc))
-    };
-    let (pcurve, acc) = accuracy(face, u, budget)?;
-    let (_, acc_plane) = accuracy(plane_face, w, budget)?;
+    let (
+        Image {
+            pcurve,
+            acc,
+            curve,
+            span,
+        },
+        plane,
+    ) = (
+        image_of(face, e, zone, budget)?,
+        image_of(plane_face, e, zone, budget)?,
+    );
     // `e = width(R) + |n| (acc + acc')`, rounded up ("The edge").
     let e = (Ivl::from(r.hi) - Ivl::from(r.lo)
-        + Ivl::from(n_len) * (Ivl::from(acc) + Ivl::from(acc_plane)))
+        + Ivl::from(n_len) * (Ivl::from(acc) + Ivl::from(plane.acc)))
     .hi;
     // Every bound "Beside the edge" reaches is at least `e / |n| + acc` (`g <= |n| |J d|`):
     // past the allowance no cell beside the edge is decided, so the pair is not tried.
@@ -463,8 +439,84 @@ fn crease<'a>(
     if !(e.is_finite() && least < allowed) {
         return None;
     }
-    let ends = [t0, t1].map(|t| curve.enclose_over(t, t));
-    let nodes = (0..=NODES)
+    let ends = [span.0, span.1].map(|t| curve.enclose_over(t, t));
+    Some(Crease {
+        pcurve,
+        span,
+        acc,
+        e,
+        ends,
+        nodes: nodes_of(pcurve, span),
+    })
+}
+
+/// One face's image of a shared edge: its pcurve over the edge's own parameters, and how far
+/// `S(p(t))` lies from the edge's `C(t)` at most.
+pub(super) struct Image<'a> {
+    pub(super) curve: &'a Curve,
+    pub(super) span: (f64, f64),
+    pub(super) pcurve: &'a Curve2,
+    pub(super) acc: f64,
+}
+
+/// The [`Image`] of the edge `e` on `f`; `None` where the edge is no curve, or `f` uses it twice
+/// (a seam) or by no pcurve over the edge's parameters.
+pub(super) fn image_of<'a>(
+    f: Face<'a>,
+    e: EdgeId,
+    zone: f64,
+    budget: &mut Budget,
+) -> Option<Image<'a>> {
+    let mut found = f.uses().filter(|u| u.edge().id() == e);
+    let u = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    let edge = u.edge();
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let UseGeom::Pcurve {
+        curve: pcurve,
+        interval: on,
+    } = u.geom()
+    else {
+        return None;
+    };
+    let span = (interval.min(), interval.max());
+    if span.0 >= span.1 || on.min() != span.0 || on.max() != span.1 {
+        return None;
+    }
+    // A bound on the image's distance from the edge, as the bands read it: the records raise it and
+    // never stand for it, since the gaps prove none under their allowance.
+    // perf: PF7318: the lift searched once per such edge side whose records are under its
+    // allowance, in place of taking them at their word; charged to the pair.
+    let acc = trim_bound_charged(u, [edge.accuracy(), u.bound()], zone, budget)?;
+    // perf: one measured image per such edge side whose recorded accuracy is past the
+    // zone, as the bands measure theirs (row PF1483).
+    let acc = if acc > zone {
+        super::image_gap(f.surface(), pcurve, curve, span, zone, acc, || {
+            budget.charge(1).ok()
+        })
+        .map_or(acc, |g| g.min(acc))
+    } else {
+        acc
+    };
+    // Run out here, the proof is lost: nothing more is charged to it.
+    if budget.used() > budget.limit() {
+        return None;
+    }
+    Some(Image {
+        curve,
+        span,
+        pcurve,
+        acc,
+    })
+}
+
+/// The pcurve's points at [`NODES`] even steps of `span`, both ends among them.
+pub(super) fn nodes_of(pcurve: &Curve2, (t0, t1): (f64, f64)) -> Vec<(f64, Point2)> {
+    (0..=NODES)
         .map(|k| {
             let t = if k == NODES {
                 t1
@@ -473,15 +525,7 @@ fn crease<'a>(
             };
             (t, pcurve.point(t))
         })
-        .collect();
-    Some(Crease {
-        pcurve,
-        span: (t0, t1),
-        acc,
-        e,
-        ends,
-        nodes,
-    })
+        .collect()
 }
 
 /// Whether every cell of `uv` is decided (module doc, "The proof"), within [`MAX_CELLS`] and
@@ -578,7 +622,7 @@ fn cells(
 }
 
 /// An upper bound on the distance from any point of the box `b` to any point of `p`.
-fn farthest(b: &[Ivl; 3], p: &Point3<Ivl>) -> f64 {
+pub(super) fn farthest(b: &[Ivl; 3], p: &Point3<Ivl>) -> f64 {
     let d = [b[0] - p.x, b[1] - p.y, b[2] - p.z].map(Ivl::mag);
     let [x, y, z] = d.map(Ivl::from);
     (x * x + y * y + z * z).sqrt().hi
