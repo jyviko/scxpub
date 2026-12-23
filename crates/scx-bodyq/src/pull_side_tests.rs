@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -321,7 +322,7 @@ fn a_ruling_s_gap_is_the_straight_way_in_every_frame() {
             for u in [lift + off, lift - off] {
                 let gap = ruling_gap(&c, p, u, 0.0);
                 let angle = c.arcs().angle(u) - c.arcs().angle(lift);
-                let chord = 2.0 * r * (0.5 * angle).sin().abs();
+                let chord = 2.0 * r * fmath::sin(0.5 * angle).abs();
                 assert!(
                     gap.lo - 1e-14 <= chord && chord <= gap.hi + 1e-14,
                     "{lift} {off}"
