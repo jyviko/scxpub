@@ -107,7 +107,9 @@ impl JoinedRegions {
                 sets.join(a, b);
             }
         }
-        while voids == Voids::Joined {
+        // Each round reads the voids the last one joined.
+        let mut again = voids == Voids::Joined;
+        while again {
             let mut void = vec![false; ids.len()];
             for (i, &(_, solid)) in ids.iter().enumerate() {
                 let root = sets.root(i);
@@ -116,7 +118,7 @@ impl JoinedRegions {
                 }
             }
             let is_void = |i: usize| void.get(i).copied().unwrap_or(false);
-            let mut joined = false;
+            again = false;
             for (_, f) in t.faces.iter().filter(|f| !removed.contains(&f.0)) {
                 let Some((a, b)) = sides(f.sides) else {
                     continue;
@@ -124,11 +126,8 @@ impl JoinedRegions {
                 let (a, b) = (sets.root(a), sets.root(b));
                 if a != b && is_void(a) && is_void(b) {
                     sets.join(a, b);
-                    joined = true;
+                    again = true;
                 }
-            }
-            if !joined {
-                break;
             }
         }
         let (mut to, mut solid) = (BTreeMap::new(), BTreeMap::new());
