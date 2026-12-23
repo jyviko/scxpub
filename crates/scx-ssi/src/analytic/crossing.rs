@@ -127,6 +127,25 @@ struct Cubic {
     length: f64,
 }
 
+impl Cubic {
+    /// The part from `t0` to `t1`.
+    fn between(&self, [t0, t1]: [f64; 2]) -> Option<Self> {
+        let (head, _) = split(&self.p, t1).ok()?;
+        let (_, p) = split(&head, t0 / t1).ok()?;
+        // The ends in the pair's axes, by the same cubic there.
+        let [from, to] = self.ends;
+        let q = hermite(&from, &to)?.0;
+        Some(Self {
+            p,
+            ends: [
+                if t0 > 0.0 { place_on(&q, t0)? } else { from },
+                if t1 < 1.0 { place_on(&q, t1)? } else { to },
+            ],
+            length: self.length * (t1 - t0),
+        })
+    }
+}
+
 /// A run of cubics joined end to end; `closed` when the last ends where the first starts.
 struct Run {
     cubics: Vec<Cubic>,
@@ -622,7 +641,7 @@ pub(super) fn section(pair: &Pair, clip: &Clip<'_>, tol: f64) -> Option<Closed<I
     for stretches in pair.loops() {
         let runs = pair.trace(&stretches, FIRST * goal)?;
         for run in runs {
-            for mut kept in clipped(run, clip, &sides)? {
+            for mut kept in clipped(&run, clip, &sides, tol)? {
                 pair.joined(&mut kept, goal)?;
                 // A piece no longer than the tolerance is a place on the extents' sides.
                 if kept.cubics.iter().map(|c| c.length).sum::<f64>() > tol {
@@ -634,11 +653,22 @@ pub(super) fn section(pair: &Pair, clip: &Clip<'_>, tol: f64) -> Option<Closed<I
     Some(Closed::Solved(Intersection::pieces(curves, Vec::new())))
 }
 
+/// The part of a cubic inside both extents, from `t[0]` to `t[1]`, with the places it crosses
+/// their sides.
+struct Inside {
+    cubic: usize,
+    t: [f64; 2],
+    cuts: Vec<f64>,
+}
+
 /// The parts of `run` inside both extents, each cubic cut where it crosses a side; `None`
 /// where a crossing is not isolated.
-fn clipped(run: Run, clip: &Clip<'_>, sides: &[(Vec3, f64)]) -> Option<Vec<Run>> {
-    let mut parts: Vec<Option<Cubic>> = Vec::new();
-    for cubic in run.cubics {
+///
+/// The extents hold a point `tol` past a side, so a cubic whose joint lies that near past one
+/// is held to the joint, though the next cubic is not: such an end is taken back to the side.
+fn clipped(run: &Run, clip: &Clip<'_>, sides: &[(Vec3, f64)], tol: f64) -> Option<Vec<Run>> {
+    let mut parts: Vec<Option<Inside>> = Vec::new();
+    for (i, cubic) in run.cubics.iter().enumerate() {
         let mut cuts = vec![0.0, 1.0];
         for (n, k) in sides {
             let f: Vec<f64> = cubic
@@ -670,31 +700,50 @@ fn clipped(run: Run, clip: &Clip<'_>, sides: &[(Vec3, f64)]) -> Option<Vec<Run>>
                 _ => kept.push(([t0, t1], inside)),
             }
         }
-        for ([t0, t1], inside) in kept {
-            if !inside {
-                parts.push(None);
-                continue;
-            }
-            let (head, _) = split(&cubic.p, t1).ok()?;
-            let (_, p) = split(&head, t0 / t1).ok()?;
-            // The ends in the pair's axes, by the same cubic there.
-            let [from, to] = cubic.ends;
-            let q = hermite(&from, &to)?.0;
-            parts.push(Some(Cubic {
-                p,
-                ends: [
-                    if t0 > 0.0 { place_on(&q, t0)? } else { from },
-                    if t1 < 1.0 { place_on(&q, t1)? } else { to },
-                ],
-                length: cubic.length * (t1 - t0),
+        for (t, inside) in kept {
+            parts.push(inside.then(|| Inside {
+                cubic: i,
+                t,
+                cuts: cuts.clone(),
             }));
         }
     }
-    if run.closed {
-        return Some(runs(parts));
+    if !run.closed {
+        // An open run's ends are breaks.
+        parts.push(None);
     }
-    // An open run's ends are breaks.
-    parts.push(None);
+    let n = parts.len();
+    let breaks: Vec<bool> = parts.iter().map(Option::is_none).collect();
+    let broken = |i: usize| breaks.get(i % n).copied().unwrap_or(false);
+    for (i, part) in parts.iter_mut().enumerate() {
+        let Some(part) = part else { continue };
+        let length = run.cubics.get(part.cubic)?.length;
+        let [t0, t1] = part.t;
+        let near = |a: f64, b: f64| (b - a) * length <= 2.0 * tol;
+        if t1 == 1.0
+            && broken(i + 1)
+            && let Some(&t) = part.cuts.iter().rev().find(|t| **t < 1.0)
+            && t > t0
+            && near(t, t1)
+        {
+            part.t[1] = t;
+        }
+        if t0 == 0.0
+            && broken(i + n - 1)
+            && let Some(&t) = part.cuts.iter().find(|t| **t > 0.0)
+            && t < part.t[1]
+            && near(t0, t)
+        {
+            part.t[0] = t;
+        }
+    }
+    let parts = parts
+        .into_iter()
+        .map(|part| match part {
+            None => Some(None),
+            Some(p) => run.cubics.get(p.cubic)?.between(p.t).map(Some),
+        })
+        .collect::<Option<Vec<_>>>()?;
     Some(runs(parts))
 }
 
