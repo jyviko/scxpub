@@ -616,12 +616,12 @@ impl Brep {
     pub(crate) fn owe(&mut self, at: Option<Entity>, note: Basis) -> Result<(), Basis> {
         // the body keeps every Sampled and Decided note whatever becomes of its entity (PF3476)
         self.t.note(note);
-        // A retry's note and a deferral's go where nothing is owed: by the join order a
-        // Sampled record absorbs a Deferred one, and a deferral has no copy at body level, so
-        // a retry joined over it would erase the skipped proof (row PF4462).
+        // A retry's note and a deferral's go where nothing is owed (row PF4462), so that an
+        // edge's leading debt, which later operations read, is not a note's.
         // A decision goes on its entity whatever it owes (research 105 §3.4): the join raises
         // the record to Decided, so a decision is never dropped for want of a free edge; a
-        // deferral it absorbs is placed again ([`Brep::owe_deferred`]).
+        // deferral it leads stays in the record and is placed again too
+        // ([`Brep::owe_deferred`]): stated twice until row PF7749 takes that out.
         let free = |r: Option<&Arc<Recorded>>| match note {
             Basis::Decided { .. } => true,
             Basis::Deferred { .. }

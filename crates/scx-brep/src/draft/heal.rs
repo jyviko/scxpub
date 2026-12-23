@@ -527,7 +527,7 @@ fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d) -> Option<Extent1d> {
 }
 
 /// The larger of two recorded accuracies, as a bound no longer proved. Equal ones are
-/// kept as they are. A Sampled basis on either side dominates ([`Basis::join`]).
+/// kept as they are. What either side owes is kept ([`Basis::join`]).
 pub(crate) fn larger(
     a: Option<&Arc<Recorded>>,
     b: Option<&Arc<Recorded>>,
