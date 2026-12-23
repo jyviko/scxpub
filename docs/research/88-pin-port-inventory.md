@@ -151449,3 +151449,33 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
 - A stretch walk's first foot is certified to a tenth of the tolerance: it starts a Newton run whose own point is held to it.
 - A section's shift (`net_shift`) searches the whole surface at every sample, as before: it reads the normal at the foot. What the joins still cost is PF7464.
 - sampled: none new. retries: none. splits: none. No pin function was ported.
+## PF7236 as built (2026-12-23): the check tells a thin lens's crossing from one surface
+
+`scx_check::cross` reads a pair as one surface where the general method answers a shared piece, and then scores each face's boundary inside the other. On a
+chamfer and a wall that share the curve they cross in, that named a crossing on sound bodies. Two causes.
+- **An edge was scored for a piece it is nowhere near.** An edge was let in where its box met *either* of the ask's two images, and then whole. One image was some
+  microns wide, the other the whole wall, so every boundary was let in. The witness was 9.7e-3 along the rim, an ask's piece at the lens's other end. A piece lies in both images, so an edge is scored
+  only over the stretches whose enclosures meet both (`stretches_in`).
+- **An ask in the strip two crossing surfaces leave within the tolerance has no curve in its answer.** Surfaces that cross at `theta` are within `t` over a strip
+  `2 t / sin(theta)` wide. The common part is `4.8e-5` high there and lay in it whole. Where the normals of two analytic surfaces are proved apart over an ask
+  that named a shared piece (`Surface::normal_cone_over`), and the part of it beside the other surface is no wider than the strip one way across, it is asked once more at `w sin(theta) / 8`, `w` the allowance or that part's width, the less (`crossing_tolerance`): the
+  same method, pair, boxes and budget at more resolution. The sine and the width only set that off. They do not prove that the ask lies in the strip or that the surfaces cross in it, so the finer answer is read as any is. The depth a crossing needs is as it was.
+- **What the finer ask does not settle stays open.** Where it refuses, or names a shared piece again, the surfaces may cross there, and a piece within the tolerance does not say which faces' insides a curve would run in. The boundaries' scores
+  prove nothing of it either way, so the surfaces' curves alone are scored (`Pair::crossing`): a crossing they prove is found at its own point and depth, else the pair is undecided, for the curves' own reason where they are open, with no upper end to its depth and no lower
+  end taken from a boundary. A finer ask out of budget leaves the pair as any ask does, and a stop is a stop (`refined`).
+- **Compared**, verdict by verdict, with main's check on main's own bodies: 1,440 operations of thin rods, one or both chamfered, and 6,336 with a short wall or a flare. 38 findings and 45 open pairs become
+  clean, nothing else changes, and no body is newly flagged. 45 of the 83 bodies match their closed form; the other 38 are off by at most 5.7e-6 mm3, each with a part named as taken out. One of the 38 was
+  read: the point named is on the rim, 9.7e-6 from the other wall across the lens, so that finding was false too.
+- **Why a real crossing is not cleared.** Every pair of places the two faces' boxes meet in is asked about, so a point where they cross lies in both images of the ask over it: that ask
+  still scores it, and only asks elsewhere stop. A narrow ask is asked at a *smaller* tolerance than before, so it can name less as one surface and still returns every curve; the curve is
+  judged by the same depth as ever.
+- **Controls.** 75 pairs of rods left unjoined, two solids that run through each other: main's check and this one answer line for line the same. The chamfer and the wall are found to cross on 60, sunk from 1.2e-5 on. The
+  other 15 are sunk by exactly 1e-5, the check's own resolution: it needs a depth past that, and finds the two walls there and not the chamfer. Tests:
+  `faces_cross_shared::a_frustum_and_a_rod_a_hair_into_each_other_cross`, seven in `cross.rs`.
+- **Left:** two bodies of the 6,336, a plain rod ending 2.5e-6 past the rim of a flat chamfer at 1e-4, still have a `FacesCross`; main has it too. Not read.
+- **Asked finely at once, it was wrong for ordinary bodies.** Every narrow ask of two crossing surfaces then paid for it: rounds of a sphere on a box took ten to thirty times as long to check, and a bent pipe's
+  ask stalled at the finer tolerance and left its check undecided. So the finer ask comes only after a shared piece.
+- **The width matters.** At the allowance's own share, 366 of the 879 finer asks on the 6,336 named a shared piece again: faces 1e-5 to 9e-5 wide whose edges record an accuracy of about 3e-3, so that all of the face lay in the strip still. 96 bodies would have gone undecided. At the part's own width all are settled, and every verdict is as counted above.
+- **How often**: 879 finer asks on the 6,336 and 346 on 4,320 of the thin rods; none refused, none named a shared piece again.
+- perf: a pair of enclosures a halving on the edges beside a shared piece; after a shared piece of two analytic surfaces the speeds, at most 128 cells a face, two normal cones and one more ask. Against main, seven case-lab bodies in both modes (a sphere on a box, a loft, twisted sweeps, a hole's rim, a hole beside a wall, a groove, a sphere cap): the same output, instructions within 0.03%.
+- sampled: none. retries: none; the finer ask is adaptive precision (review 1228A). No pin function was ported.
