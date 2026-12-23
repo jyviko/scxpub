@@ -2,6 +2,7 @@
 //! Which surfaces touch and which planes are one, on the surfaces alone.
 #![allow(clippy::unwrap_used)]
 
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -9,11 +10,11 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Cylinder, Plane, Surface, Torus};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::{
-    FARTHEST, Floors, Given, PAIRS, Strips, dot, grouped, is_on_ruling, length_above, lifts,
-    longest, one_plane, ruling_gap, square_to, tangent,
+    FARTHEST, Floors, Given, Lie, PAIRS, Strips, dot, grouped, is_on_ruling, length_above, lie,
+    lifts, longest, one_plane, ruling_gap, square_to, tangent,
 };
 
 const Z: [f64; 3] = [0.0, 0.0, 1.0];
@@ -342,4 +343,85 @@ fn a_ruling_s_gap_is_the_straight_way_in_every_frame() {
         there.lo < end.lo - slack && end.hi + slack < there.hi,
         "{there:?}"
     );
+}
+
+/// How each kind of surface lies against the pull `z` from the plane `z = 0`: with its normal or
+/// axis along the pull, across it in the plane and off it, and at a slant (the pin's
+/// `rounds_lie_along_the_pull_cut_through_their_axis_or_across`, and a cone and a torus). Along
+/// and across end at 1e-6 of it, and in the plane at `on_plane`.
+#[test]
+fn a_surface_lies_along_across_or_cut_through_its_axis() {
+    type Make<'a> = &'a dyn Fn([f64; 3], [f64; 3]) -> Surface;
+    let pull = Given {
+        origin: at([7.0, -3.0, 0.0]),
+        p: Vec3::Z,
+        on_plane: 1e-3,
+    };
+    let cone = |o, z| {
+        let c = Cone::new(frame(o, z), mm(3.0), 0.2, Sense::Forward);
+        Surface::Cone(c.unwrap())
+    };
+    let ring = |o, z| {
+        let t = Torus::new(frame(o, z), mm(5.0), mm(1.0), Sense::Forward);
+        Surface::Torus(t.unwrap())
+    };
+    let ball = |o, z| Surface::Sphere(Sphere::new(frame(o, z), mm(2.0), Sense::Forward).unwrap());
+    let (level, high, x) = ([4.0, 1.0, 0.0], [4.0, 1.0, 5.0], [1.0, 0.0, 0.0]);
+    let slant = [0.6, 0.0, 0.8];
+    let of = |s: &Surface| lie(s, &pull);
+    let round = |o, z| cylinder(o, z, 3.0);
+    let plane = |o, z| flat(z, o);
+    // along the pull, across it in the plane, across it off the plane, at a slant
+    let kinds: [(Make<'_>, [Lie; 4]); 5] = [
+        (&plane, [Lie::Across, Lie::Along, Lie::Along, Lie::Other]),
+        (
+            &round,
+            [
+                Lie::Along,
+                Lie::CutThroughAxis,
+                Lie::RoundAcross,
+                Lie::Other,
+            ],
+        ),
+        (
+            &cone,
+            [Lie::Along, Lie::CutThroughAxis, Lie::Other, Lie::Other],
+        ),
+        (
+            &ring,
+            [Lie::Other, Lie::CutThroughAxis, Lie::Other, Lie::Other],
+        ),
+        (
+            &ball,
+            [
+                Lie::CutThroughAxis,
+                Lie::CutThroughAxis,
+                Lie::Other,
+                Lie::CutThroughAxis,
+            ],
+        ),
+    ];
+    for (k, (make, [up, cut, off, tilted])) in kinds.into_iter().enumerate() {
+        assert_eq!(of(&make(level, Z)), up, "{k}");
+        assert_eq!(of(&make(level, [0.0, 0.0, -1.0])), up, "{k}");
+        assert_eq!(of(&make(level, x)), cut, "{k}");
+        assert_eq!(of(&make(high, x)), off, "{k}");
+        assert_eq!(of(&make(level, slant)), tilted, "{k}");
+        // a little off the pull and off square to it, just within 1e-6 and just past
+        for (t, within) in [(0.999e-6, true), (1.001e-6, false)] {
+            for t in [t, -t] {
+                let pick = |near| if within { near } else { tilted };
+                assert_eq!(of(&make(level, [t, 0.0, 1.0])), pick(up), "{k} {t}");
+                assert_eq!(of(&make(level, [1.0, 0.0, t])), pick(cut), "{k} {t}");
+            }
+        }
+        for (z, there) in [(0.999e-3, cut), (1.001e-3, off)] {
+            assert_eq!(of(&make([4.0, 1.0, z], x)), there, "{k} {z}");
+            assert_eq!(of(&make([4.0, 1.0, -z], x)), there, "{k} {z}");
+        }
+    }
+    let net = flat(Z, level);
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let net = net.to_nurbs(&over).unwrap();
+    assert_eq!(of(&Surface::Nurbs(net.into())), Lie::Other);
 }

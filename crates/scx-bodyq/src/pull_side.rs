@@ -8,6 +8,8 @@
 //!
 //! - **Normals.** The proved range of the outward normals' angles to the pull
 //!   ([`face_normal_angle`]).
+//! - **How it lies.** A surface along the pull, square to it, or cut through its axis by the
+//!   plane, in closed form ([`Lie`]).
 //! - **One plane.** Faces whose planes lie within a tolerance of each other everywhere in the
 //!   body's box share the first face of their group, and each lies on that face's plane: never
 //!   a chain of near matches (the pin's `plane_groups`).
@@ -42,6 +44,7 @@ use scx_num::certified::gamma;
 use scx_num::eft::two_sum;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -86,6 +89,27 @@ pub struct Pull {
     pub direction: Vec3,
     /// How far (mm) from the plane still counts as on it.
     pub on_plane: f64,
+}
+
+/// How a face's surface lies against a pull, read from the surface alone, to 1e-6 of along the
+/// pull or square to it (the pin's `lie`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Lie {
+    /// A plane along the pull, or a cylinder or cone about an axis along it.
+    Along,
+    /// A plane square to the pull.
+    Across,
+    /// A cylinder, cone or torus whose axis lies in the plane the pull starts from, or a sphere
+    /// centred on it, within [`Pull::on_plane`]: the plane cuts it in two halves that pull
+    /// apart.
+    CutThroughAxis,
+    /// A cylinder whose axis is square to the pull, off that plane.
+    RoundAcross,
+    /// Any other: a plane or a round at a slant, a cone or torus with its axis square to the
+    /// pull or a sphere, off that plane, a torus about an axis along the pull, a spline or a
+    /// procedural surface.
+    Other,
 }
 
 /// What keeps a face from pulling free.
@@ -139,6 +163,8 @@ pub struct TangentFace {
 pub struct PullFacts {
     /// The face.
     pub face: FaceId,
+    /// How its surface lies against the pull.
+    pub lie: Lie,
     /// The proved range `[lo, hi]` (radians, within `0..=PI`) of the angle between its outward
     /// normals and the pull; `None` where none is proved, or the face has no outward side.
     pub normals: Option<[f64; 2]>,
@@ -273,6 +299,31 @@ fn across(a: Vec3, p: Vec3) -> bool {
     a.dot(p).abs() < SQUARE
 }
 
+/// How `s` lies against `pull` ([`Lie`]). A round is placed by its frame's origin, which is on
+/// its axis; the pin takes a cone's apex, which a small taper puts far away.
+fn lie(s: &Surface, pull: &Given) -> Lie {
+    let p = pull.p;
+    let cut = |f: &Frame| pull.height(f.origin()).abs() <= pull.on_plane;
+    let axis = |f: &Frame| f.z().as_vec();
+    match s {
+        Surface::Plane(s) if across(axis(s.frame()), p) => Lie::Along,
+        Surface::Plane(s) if along(axis(s.frame()), p) => Lie::Across,
+        Surface::Cylinder(c) if along(axis(c.frame()), p) => Lie::Along,
+        Surface::Cylinder(c) if across(axis(c.frame()), p) => {
+            if cut(c.frame()) {
+                Lie::CutThroughAxis
+            } else {
+                Lie::RoundAcross
+            }
+        }
+        Surface::Cone(c) if along(axis(c.frame()), p) => Lie::Along,
+        Surface::Cone(c) if across(axis(c.frame()), p) && cut(c.frame()) => Lie::CutThroughAxis,
+        Surface::Torus(t) if across(axis(t.frame()), p) && cut(t.frame()) => Lie::CutThroughAxis,
+        Surface::Sphere(b) if cut(b.frame()) => Lie::CutThroughAxis,
+        _ => Lie::Other,
+    }
+}
+
 /// `1` where the surface's own normal points out of the face's material, `-1` where into it;
 /// `None` with material on both sides or neither.
 fn outward(f: Face<'_>) -> Option<f64> {
@@ -317,6 +368,7 @@ pub fn pull_side_facts(
         stop.check()?;
         out.push(PullFacts {
             face: f.id(),
+            lie: lie(f.surface(), &pull),
             normals,
             catch: catch(body, *f, &pull, &floors, budget, stop)?,
             tangent,

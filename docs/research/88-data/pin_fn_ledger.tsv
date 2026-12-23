@@ -38402,7 +38402,7 @@ solidcore::query::pull_side::unit	solidcore-kernel	query/pull_side.rs	197	3	body
 solidcore::query::pull_side::along	solidcore-kernel	query/pull_side.rs	201	3	bodyq	ported	scx_bodyq::pull_side::along	JUDGED	PF5712	area-pull-side-3 12-23
 solidcore::query::pull_side::across	solidcore-kernel	query/pull_side.rs	205	3	bodyq	ported	scx_bodyq::pull_side::across	JUDGED	PF5712	area-pull-side-3 12-23
 solidcore::query::pull_side::shape	solidcore-kernel	query/pull_side.rs	210	10	bodyq	not-needed	the caller names a face from scx_bodyq::face_surface	JUDGED	PF5712	area-pull-side-3 12-23: a label of the surface
-solidcore::query::pull_side::lie	solidcore-kernel	query/pull_side.rs	224	28	bodyq	not-needed	the caller names how a face lies from scx_bodyq::face_surface	JUDGED	PF5712	area-pull-side-3 12-23: a label of the surface
+solidcore::query::pull_side::lie	solidcore-kernel	query/pull_side.rs	224	28	bodyq	ported	scx_bodyq::pull_side_facts	JUDGED	PF5712	area-pull-side-lie 12-23: PullFacts::lie, asked for by name (c28 asks row 3); a cone is placed by its frame's origin, not its apex
 solidcore::query::pull_side::faces_on_plane	solidcore-kernel	query/pull_side.rs	262	21	bodyq	ported	scx_bodyq::pull_side::faces_on_pull_plane	JUDGED	PF5712	area-pull-side-3 12-23
 solidcore::query::pull_side::InPlane::count	solidcore-kernel	query/pull_side.rs	301	3	bodyq	not-needed	the length of faces_on_pull_plane's answer	JUDGED	PF5712	area-pull-side-3 12-23
 solidcore::query::pull_side::faces_in_plane	solidcore-kernel	query/pull_side.rs	355	32	bodyq	ported	scx_bodyq::pull_side::faces_on_pull_plane	JUDGED	PF5712	area-pull-side-3 12-23: the way each looks is in its answer
@@ -39777,7 +39777,7 @@ solidcore_ops::probe::Probe::face_box	solidcore-ops	probe.rs	193	5	ops	ported	sc
 solidcore_ops::probe::Probe::principal_curvatures	solidcore-ops	probe.rs	204	13	ops	ported	scx_bodyq::wall_scan::Probe::principal_curvatures	JUDGED	PI-ledger	wall-scan-1 (12-16, PF5050): on scx_bodyq::principal_curvatures (same sign convention) | was: ledger-recent-1 12-16: pin #26292 Weldments/Endplate Mating Surface: wall scan of a plate/frame member (runs of wall, hollo~; pin route/home: FEAT-WALLSCAN pin ops wall_scan.rs:wall_scan (726 lines), probe.rs:Probe::rays/within_outline, kernel query/brep.rs:seg~ | was: new at pin 1dd23931a8 (repin4)
 solidcore_ops::pull_side::Pull::kernel	solidcore-ops	pull_side.rs	34	8	ops	not-needed	one Pull type	JUDGED	PF5712	area-pull-side-3 12-23
 solidcore_ops::pull_side::kernel_surfaces	solidcore-ops	pull_side.rs	44	5	ops	not-needed	the faces are read from the Brep	JUDGED	PF5712	area-pull-side-3 12-23
-solidcore_ops::pull_side::lie	solidcore-ops	pull_side.rs	52	3	ops	not-needed	the caller names how a face lies from scx_bodyq::face_surface	JUDGED	PF5712	area-pull-side-3 12-23
+solidcore_ops::pull_side::lie	solidcore-ops	pull_side.rs	52	3	ops	ported	scx_bodyq::pull_side_facts	JUDGED	PF5712	area-pull-side-lie 12-23: PullFacts::lie, asked for by name (c28 asks row 3); a cone is placed by its frame's origin, not its apex
 solidcore_ops::pull_side::full_round	solidcore-ops	pull_side.rs	58	3	ops	ported	scx_bodyq::pull_side::full_rounds	JUDGED	PF5712	area-pull-side-3 12-23
 solidcore_ops::pull_side::Body::pull_side	solidcore-ops	pull_side.rs	113	26	ops	ported	scx_bodyq::pull_side::pull_side_facts	JUDGED	PF5712	area-pull-side-3 12-23
 solidcore_ops::pull_side::Body::faces_on_plane	solidcore-ops	pull_side.rs	146	26	ops	ported	scx_bodyq::pull_side::faces_on_pull_plane	JUDGED	PF5712	area-pull-side-3 12-23
