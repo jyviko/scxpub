@@ -1923,7 +1923,13 @@ impl Draft {
                     ..c
                 })
             }),
-            other => other,
+            other @ (Basis::Certified(_)
+            | Basis::Unproven(_)
+            | Basis::Measured
+            | Basis::Stated
+            | Basis::Sampled { .. }
+            | Basis::Deferred { .. }
+            | Basis::Decided { .. }) => other,
         };
         Ok(Some(Arc::new(Recorded { acc, basis })))
     }
