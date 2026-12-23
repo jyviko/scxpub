@@ -139,14 +139,25 @@ impl Picks {
     }
 }
 
+/// The open faces `offsetting` keeps where they are; none where faces of a body move.
+fn opened(offsetting: Offsetting<'_>) -> &BTreeSet<FaceId> {
+    static NONE: BTreeSet<FaceId> = BTreeSet::new();
+    match offsetting {
+        Offsetting::Faces => &NONE,
+        Offsetting::Body { open, .. } => open,
+    }
+}
+
 /// The blends `asks` touch, routed (module docs); empty where there are none, so the
 /// executive runs as without blends. Under [`Moves::Turned`] the distances are not read and
-/// an asked face is never carried.
+/// an asked face is never carried, and neither is an open face of a shell's cavity
+/// ([`opened`]): it stays where it is, never made again round the moved walls, which would seal
+/// the shell where it was asked open (row `PF7356`).
 fn found(
     body: &Brep,
     asks: &[(FaceId, Length)],
     moves: Moves,
-    picks: Picks,
+    (picks, open): (Picks, &BTreeSet<FaceId>),
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Carried>, OffsetError> {
     let asked: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
@@ -178,6 +189,9 @@ fn found(
         }
         let Some(&f) = todo.get(next) else { break };
         next += 1;
+        if open.contains(&f) {
+            continue;
+        }
         let Some(face) = body.face(f) else { continue };
         if moves == Moves::Turned && asked.contains_key(&f) {
             continue;
@@ -1330,7 +1344,13 @@ pub(crate) fn with_blends(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let carried = found(body, asks, Moves::Offset, Picks::of(offsetting), cx)?;
+    let carried = found(
+        body,
+        asks,
+        Moves::Offset,
+        (Picks::of(offsetting), opened(offsetting)),
+        cx,
+    )?;
     if carried.is_empty() {
         return Ok(None);
     }
@@ -1355,7 +1375,13 @@ pub(crate) fn moved_prepared(
     prepare: Prepare<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let carried = found(body, asks, Moves::Offset, Picks::of(offsetting), cx)?;
+    let carried = found(
+        body,
+        asks,
+        Moves::Offset,
+        (Picks::of(offsetting), opened(offsetting)),
+        cx,
+    )?;
     // The pin's move without holes knows no picked rounds (#25638: `offset_faces_editing`
     // skips it with one): it declines.
     if carried.iter().any(|c| c.picked) {
@@ -1436,7 +1462,13 @@ pub(crate) fn turned_with_blends<K>(
     turn: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, OffsetError>,
 ) -> Result<Option<Done<K>>, OffsetError> {
     let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    let carried = found(body, &asks, Moves::Turned, Picks::Not, cx)?;
+    let carried = found(
+        body,
+        &asks,
+        Moves::Turned,
+        (Picks::Not, &BTreeSet::new()),
+        cx,
+    )?;
     if carried.is_empty() {
         return Ok(None);
     }
@@ -1454,10 +1486,16 @@ pub(crate) fn turned_blends(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
     let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    Ok(found(body, &asks, Moves::Turned, Picks::Not, cx)?
-        .into_iter()
-        .map(|c| c.face)
-        .collect())
+    Ok(found(
+        body,
+        &asks,
+        Moves::Turned,
+        (Picks::Not, &BTreeSet::new()),
+        cx,
+    )?
+    .into_iter()
+    .map(|c| c.face)
+    .collect())
 }
 
 /// A blend that follows a draft: its face, its supports and a constant round's radius
@@ -1474,16 +1512,22 @@ pub(crate) fn turned_rounds(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<TurnedRound>, OffsetError> {
     let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    Ok(found(body, &asks, Moves::Turned, Picks::Not, cx)?
-        .into_iter()
-        .map(|c| {
-            let r = match (&c.section, &c.size) {
-                (Section::Circle, AskSize::Radius(r)) => Some(r.mm()),
-                _ => None,
-            };
-            (c.face, c.supports, r)
-        })
-        .collect())
+    Ok(found(
+        body,
+        &asks,
+        Moves::Turned,
+        (Picks::Not, &BTreeSet::new()),
+        cx,
+    )?
+    .into_iter()
+    .map(|c| {
+        let r = match (&c.section, &c.size) {
+            (Section::Circle, AskSize::Radius(r)) => Some(r.mm()),
+            _ => None,
+        };
+        (c.face, c.supports, r)
+    })
+    .collect())
 }
 
 /// The blends `carried` taken off `body`, the rest moved by `step` (`None`: nothing else

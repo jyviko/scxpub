@@ -49,7 +49,7 @@
 //! **An open face smooth to a wall that stays** (#25032). The wall's offset, extended, ends
 //! on the open face's surface where it reaches it: a capsule open at its dome keeps the dome
 //! up to its inner wall. Open faces that meet on one stored sphere open as one face
-//! ([`one_dome`]), so a split of the dome does not move the rim. Where the offset cannot
+//! ([`one_opening`]), so a split of the dome does not move the rim. Where the offset cannot
 //! reach a flat open face, the wall ends in a flat face under the edge: the cavity steps
 //! square up to the opening from the wall's offset, the lens the step cuts in the open face's
 //! neighbour resolved by `scx_local`'s crossing (PF1283 to PF1285).
@@ -284,7 +284,13 @@ pub fn shell(
             }
             hollowed_once_or_twice(body, open, thickness, join, cx)
         }
-    };
+    }
+    .and_then(|done| match unopened(body, open, &done) {
+        Some(face) => Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+            ShellWhy::OpeningLost { face },
+        ))),
+        None => Ok(done),
+    });
     // An inward shell refused otherwise is named by its cause where the pin finds one, in the
     // pin's order: no room shown for the wall (the pin's `shell_with`, its room test before
     // the build, `WallLeavesNoRoom`; [`no_room`], row `PF4924`), else a closed shell whose
@@ -335,6 +341,51 @@ pub fn shell(
     }
 }
 
+/// The first face of `open` that the shell `done` of `body` left as it was: a face of the
+/// result lies on its surface and every edge of that face runs along one of its own. An opened
+/// face goes, or keeps a zone with a rim of its own. Read on the result of every route, whatever
+/// made it, so that a shell sealed at a face asked open is refused
+/// ([`ShellWhy::OpeningLost`]), never given back as if it were opened (row `PF7356`). A face the
+/// result's report names as a pick not honoured is declared already.
+///
+/// By geometry, not by the changes: outward, an id of the body's names the grown body's face,
+/// and the cavity's wall is a copy.
+///
+/// perf: one surface comparison per open face and face of the result; edges only where they
+/// are equal.
+fn unopened(body: &Brep, open: &[FaceId], done: &Done<Shelled>) -> Option<FaceId> {
+    let declared = |f: FaceId| {
+        done.report.warnings.iter().any(|w| {
+            w.entity == Entity::Face(f) && matches!(w.kind, WarningKind::PickNotHonoured { .. })
+        })
+    };
+    let along = |a: &EdgeShape, b: &EdgeShape| match (a, b) {
+        (
+            EdgeShape::Curve { curve, interval },
+            EdgeShape::Curve {
+                curve: own,
+                interval: over,
+            },
+        ) => curve == own && over.min() <= interval.min() && interval.max() <= over.max(),
+        (EdgeShape::Collapsed, EdgeShape::Collapsed) => true,
+        _ => false,
+    };
+    open.iter().copied().find(|&f| {
+        let Some(asked) = body.face(f) else {
+            return false;
+        };
+        !declared(f)
+            && done.body.faces().any(|left| {
+                left.surface() == asked.surface()
+                    && left.uses().all(|u| {
+                        asked
+                            .uses()
+                            .any(|own| along(u.edge().shape(), own.edge().shape()))
+                    })
+            })
+    })
+}
+
 /// [`OffsetError::NoRoom`] where the room test of an inward shell's `wall` (> 0) shows no
 /// cavity ([`crate::room::shell_room`], the pin's `shell_wall_room_of_proved` as `shell_with`
 /// asks it, row `PF4924`): the wall, the depth a witness needed and the deepest point the
@@ -373,7 +424,7 @@ fn no_room(
     )
 }
 
-/// [`shell`] past its up-front refusals: the dome joined, the seams cleared, and the pin's
+/// [`shell`] past its up-front refusals: the open face's pieces joined, the seams cleared, and the pin's
 /// retry with the seams clear of their rims' features, then with its spheres placed about their
 /// rims' axes.
 fn hollowed_once_or_twice(
@@ -384,8 +435,8 @@ fn hollowed_once_or_twice(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let mark = cx.scratch.owed_mark();
-    // A dome in several faces opens as one (`one_dome`).
-    if let Some((whole, joined)) = one_dome(body, open, cx) {
+    // A dome or round in several faces opens as one (`one_opening`).
+    if let Some((whole, joined)) = one_opening(body, open, cx) {
         let left: Vec<FaceId> = open
             .iter()
             .copied()
@@ -467,17 +518,19 @@ fn fell_back(
     made
 }
 
-/// `body` with the open faces that meet on one stored sphere merged into one, and the changes
-/// of it; `None` where no two do. The wall's rim on an open sphere is where the wall's offset
-/// meets it, wherever on the sphere that is, so a split of the dome must not decide it: with
-/// the faces apart, the face the wall ends at would be the only one it is carried onto.
-fn one_dome(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+/// `body` with the open faces that meet on one stored sphere or cylinder merged into one, and
+/// the changes of it; `None` where no two do. The wall's rim on an open dome or round is where
+/// the wall's offset meets its surface, wherever on it that is, so a split of the face must not
+/// decide it: with the faces apart, the face the wall ends at would be the only one it is
+/// carried onto (the pin's `open_splits::join`, solidcraft#33991, which keeps the split in what
+/// is left of the face; cylinders since row `PF7356`).
+fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
     let ball = |f: FaceId| {
         open.contains(&f)
             .then(|| body.face(f))
             .flatten()
             .map(scx_brep::Face::surface)
-            .filter(|s| matches!(s, Surface::Sphere(_)))
+            .filter(|s| matches!(s, Surface::Sphere(_) | Surface::Cylinder(_)))
     };
     let splits = open.iter().any(|&f| {
         ball(f).is_some_and(|s| {

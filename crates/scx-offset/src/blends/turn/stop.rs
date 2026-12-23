@@ -239,7 +239,13 @@ pub(super) fn uncover(
     if stops.is_empty() {
         return Ok(());
     }
-    let mut adjacent = super::found(sharp, asks, super::Moves::Turned, super::Picks::Not, cx)?;
+    let mut adjacent = super::found(
+        sharp,
+        asks,
+        super::Moves::Turned,
+        (super::Picks::Not, &std::collections::BTreeSet::new()),
+        cx,
+    )?;
     if let Some(round) = adjacent.pop() {
         if !adjacent.is_empty()
             || !matches!(round.size, AskSize::Radius(_))
