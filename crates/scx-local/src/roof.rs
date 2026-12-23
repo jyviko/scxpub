@@ -203,7 +203,10 @@ fn total(xs: impl Iterator<Item = f64>) -> f64 {
 fn middle(pts: &[P2]) -> P2 {
     let from = origin(pts);
     let n = pts.len().max(1) as f64;
-    [0, 1].map(|x| from[x] + total(pts.iter().map(|p| p[x] - from[x])) / n)
+    [
+        from[0] + total(pts.iter().map(|p| p[0] - from[0])) / n,
+        from[1] + total(pts.iter().map(|p| p[1] - from[1])) / n,
+    ]
 }
 
 /// Twice the signed area of a ring.
