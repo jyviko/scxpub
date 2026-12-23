@@ -30,6 +30,8 @@ mod span;
 mod tests;
 mod tilt;
 
+use core::ops::RangeInclusive;
+
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::certified::gamma;
 use scx_num::eft::{two_prod, two_sum};
@@ -171,16 +173,23 @@ fn local_point_sharp(h: [f64; 4], origin: Point3, axes: [Vec3; 3]) -> Hb {
     ([x, y, z, w], [ex, ey, ez, 0.0])
 }
 
-/// The curve's homogeneous control points: its own (exact) data, no error yet.
-fn homogeneous(c: &NurbsCurve<3>) -> Vec<[f64; 4]> {
-    match (c.weighted_points(), c.weights()) {
+/// The curve's homogeneous control points `at`: its own (exact) data, no error yet.
+fn homogeneous(c: &NurbsCurve<3>, at: RangeInclusive<usize>) -> Option<Vec<Hb>> {
+    let points = c.points().get(at.clone())?;
+    let weighted = c.weighted_points().and_then(|w| w.get(at.clone()));
+    let weights = c.weights().and_then(|w| w.get(at));
+    let exact = |h: [f64; 4]| (h, [0.0; 4]);
+    Some(match (weighted, weights) {
         (Some(wp), Some(w)) => wp
             .iter()
             .zip(w)
-            .map(|(a, &w)| [a[0], a[1], a[2], w])
+            .map(|(a, &w)| exact([a[0], a[1], a[2], w]))
             .collect(),
-        _ => c.points().iter().map(|a| [a[0], a[1], a[2], 1.0]).collect(),
-    }
+        _ => points
+            .iter()
+            .map(|a| exact([a[0], a[1], a[2], 1.0]))
+            .collect(),
+    })
 }
 
 /// The curve's Bezier spans: each its parameter range and its homogeneous control points
@@ -190,8 +199,27 @@ pub(crate) fn curve_spans(
     origin: Point3,
     axes: [Vec3; 3],
 ) -> Vec<(f64, f64, Vec<Hb>)> {
-    let hom: Vec<Hb> = homogeneous(c).into_iter().map(|h| (h, [0.0; 4])).collect();
-    spans(c.knots(), c.degree(), &hom)
+    let last = c.points().len().saturating_sub(1);
+    curve_spans_at(c, c.degree()..=last, origin, axes)
+}
+
+/// [`curve_spans`] of the knot spans `at` alone, each by the index of its first knot: the same
+/// points to the bit, in work that does not grow with the curve.
+pub(crate) fn curve_spans_at(
+    c: &NurbsCurve<3>,
+    at: RangeInclusive<usize>,
+    origin: Point3,
+    axes: [Vec3; 3],
+) -> Vec<(f64, f64, Vec<Hb>)> {
+    let p = c.degree();
+    let first = at.start().saturating_sub(p);
+    let (Some(knots), Some(hom)) = (
+        c.knots().get(first..=at.end() + p + 1),
+        homogeneous(c, first..=*at.end()),
+    ) else {
+        return Vec::new();
+    };
+    spans(knots, p, &hom)
         .into_iter()
         .map(|(a, b, mut net)| {
             for p in &mut net {
@@ -209,9 +237,11 @@ pub(crate) fn curve_spans_sharp(
     origin: Point3,
     axes: [Vec3; 3],
 ) -> Vec<(f64, f64, Vec<Hb>)> {
-    let hom: Vec<Hb> = homogeneous(c)
+    let last = c.points().len().saturating_sub(1);
+    let hom: Vec<Hb> = homogeneous(c, 0..=last)
+        .unwrap_or_default()
         .into_iter()
-        .map(|h| local_point_sharp(h, origin, axes))
+        .map(|(h, _)| local_point_sharp(h, origin, axes))
         .collect();
     spans(c.knots(), c.degree(), &hom)
 }

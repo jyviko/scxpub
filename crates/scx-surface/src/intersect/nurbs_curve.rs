@@ -49,13 +49,15 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Resolution;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
 use super::strays::{Strip, part_strays};
 use super::{
     Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Shape, SidePlane, Target, classify,
+    in_order,
 };
-use crate::certificate::{curve_spans, curve_spans_sharp, max_ratio};
+use crate::certificate::{curve_spans, curve_spans_at, curve_spans_sharp, max_ratio};
 use crate::error::SurfaceError;
 use crate::gap::{Aim, GapError, Short, curve_surface_gap};
 use crate::nurbs_invert::{Hb, up};
@@ -68,7 +70,7 @@ const FAR_DEPTH: u32 = 4;
 
 /// One span of the curve over its part of the extent: `t = (1 - u) lo + u hi`, and the
 /// homogeneous Bézier points over it in the target's axes.
-struct Span {
+pub(super) struct Span {
     lo: f64,
     hi: f64,
     net: Vec<Hb>,
@@ -84,24 +86,30 @@ impl Span {
     }
 }
 
-/// [`super::intersect_curve`]'s reading for a NURBS curve: [`OnSurface::Isolated`] when every
-/// event is near, else [`OnSurface::Leaves`] with the points and the overlaps.
+/// The curve's events in order, and where it lies on the surface.
+pub(super) struct Read {
+    spans: Vec<Span>,
+    /// The roots, the turning points, the interior knots and the extent's ends.
+    pub(super) events: Vec<Event>,
+    /// The spans proved to lie on the surface.
+    flats: Vec<(f64, f64)>,
+}
+
+/// Reads the curve's [`Event`]s, every stretch between two far ones certified.
 #[expect(
     clippy::too_many_arguments,
     reason = "intersect_curve's arguments, taken"
 )]
-pub(super) fn isolate(
+pub(super) fn read(
     n: &NurbsCurve<3>,
     c: &Curve,
     ce: &Extent1d,
     s: &Surface,
     target: &Target,
-    se: &Extent2d,
-    res: Resolution,
+    tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<OnSurface, SurfaceError> {
-    let tol = res.zone().mm();
+) -> Result<Read, SurfaceError> {
     let spans = spans_over(n, ce, target);
     let d = match target.shape {
         Shape::Plane => 1.0,
@@ -204,8 +212,7 @@ pub(super) fn isolate(
             }
         }
     }
-    events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
-    events.dedup_by(|b, a| a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * EPS * a.t.abs().max(1.0));
+    in_order(&mut events);
     let strips = || {
         let strip = |(span, &near): (&Span, &bool)| {
             let map = Map::Segment {
@@ -229,6 +236,42 @@ pub(super) fn isolate(
         budget,
         stop,
     )?;
+    let flats: Vec<(f64, f64)> = spans
+        .iter()
+        .zip(&flat)
+        .filter(|(_, f)| **f)
+        .map(|(s, _)| (s.lo, s.hi))
+        .collect();
+    Ok(Read {
+        spans,
+        events,
+        flats,
+    })
+}
+
+/// [`super::intersect_curve`]'s reading for a NURBS curve: [`OnSurface::Isolated`] when every
+/// event is near, else [`OnSurface::Leaves`] with the points and the overlaps.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "intersect_curve's arguments, taken"
+)]
+pub(super) fn isolate(
+    n: &NurbsCurve<3>,
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    target: &Target,
+    se: &Extent2d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<OnSurface, SurfaceError> {
+    let tol = res.zone().mm();
+    let Read {
+        spans,
+        events,
+        flats,
+    } = read(n, c, ce, s, target, tol, budget, stop)?;
     if events.iter().all(|e| e.near) {
         return Ok(OnSurface::Isolated(clip(
             c,
@@ -239,12 +282,6 @@ pub(super) fn isolate(
             tol,
         )));
     }
-    let flats: Vec<(f64, f64)> = spans
-        .iter()
-        .zip(&flat)
-        .filter(|(_, f)| **f)
-        .map(|(s, _)| (s.lo, s.hi))
-        .collect();
     let mut hits = Vec::new();
     for run in events.split(|e| !e.near) {
         let (Some(first), Some(last)) = (run.first(), run.last()) else {
@@ -399,7 +436,7 @@ fn spans_over(n: &NurbsCurve<3>, ce: &Extent1d, target: &Target) -> Vec<Span> {
     cut_to(curve_spans(n, ax.o, [ax.x, ax.y, ax.z]), ce)
 }
 
-/// [`spans_over`] of the spans `all` in the target's axes.
+/// Neighbouring spans of a curve in the target's axes, over `ce`: [`spans_over`].
 fn cut_to(mut all: Vec<(f64, f64, Vec<Hb>)>, ce: &Extent1d) -> Vec<Span> {
     for i in 1..all.len() {
         let prev = all.get(i - 1).and_then(|(_, _, net)| net.last().copied());
@@ -445,7 +482,7 @@ fn cut_to(mut all: Vec<(f64, f64, Vec<Hb>)>, ce: &Extent1d) -> Vec<Span> {
 /// the blossom at `s0` repeated `p - k` times and `s1` `k` times. A step `(1 - x) a + x b`
 /// grows the carried error by `|1 - x| + |x|` (one inside `[0, 1]`) and adds three roundings
 /// of the size it reaches.
-fn restrict(net: &[Hb], s0: f64, s1: f64) -> Vec<Hb> {
+pub(super) fn restrict(net: &[Hb], s0: f64, s1: f64) -> Vec<Hb> {
     let p = net.len().saturating_sub(1);
     (0..=p)
         .map(|k| {
@@ -477,6 +514,103 @@ fn restrict(net: &[Hb], s0: f64, s1: f64) -> Vec<Hb> {
             d.first().copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
         })
         .collect()
+}
+
+/// A span's Bézier points, each with its weight.
+pub(super) type Poles = Vec<(Point3, f64)>;
+
+/// The Bézier points of the span on the `side` of `t`, each with its weight, and the knots the
+/// span runs between.
+pub(super) fn poles_beside(n: &NurbsCurve<3>, t: f64, side: Approach) -> Option<(f64, f64, Poles)> {
+    let i = n.knot_vector().span(t, side).ok()?;
+    let p = n.degree();
+    let first = i.checked_sub(p)?;
+    let knots = n.knots();
+    let (a, b) = (*knots.get(i)?, *knots.get(i + 1)?);
+    // perf: a span that shares no knot has its own poles, the curve's.
+    let own = knots.get(first + 1..=i)?.iter().all(|k| *k == a)
+        && knots.get(i + 1..=i + p)?.iter().all(|k| *k == b);
+    let poles = if own {
+        let weights = n.weights().and_then(|w| w.get(first..=i));
+        let weight = |k: usize| weights.and_then(|w| w.get(k)).copied().unwrap_or(1.0);
+        let points = n.points().get(first..=i)?.iter().enumerate();
+        points
+            .map(|(k, &[x, y, z])| (Point3::new(x, y, z), weight(k)))
+            .collect()
+    } else {
+        let world = [Vec3::X, Vec3::Y, Vec3::Z];
+        let (_, _, net) = curve_spans_at(n, i..=i, Point3::new(0.0, 0.0, 0.0), world).pop()?;
+        net.iter()
+            .map(|([x, y, z, h], _)| (Point3::new(x / h, y / h, z / h), *h))
+            .collect()
+    };
+    Some((a, b, poles))
+}
+
+/// The largest coordinates of what gives a span's point `c`: the ends of its chord, each by its
+/// share, so that a line says the same at any degree; and how far its poles stand off the chord.
+pub(super) fn size_of(poles: &[(Point3, f64)], c: Point3) -> Vec3 {
+    let abs = |v: Vec3| Vec3::new(v.x.abs(), v.y.abs(), v.z.abs());
+    let place = |p: Point3| Vec3::new(p.x, p.y, p.z);
+    let (Some(&(a, _)), Some(&(b, _))) = (poles.first(), poles.last()) else {
+        return Vec3::default();
+    };
+    let chord = b - a;
+    let share = |p: Point3| {
+        let u = (p - a).dot(chord) / chord.length_squared();
+        if u.is_finite() { u } else { 0.0 }
+    };
+    let u = share(c);
+    let mut bend: Vec3 = Vec3::default();
+    for &(p, _) in poles {
+        let off = abs(p - a - chord * share(p));
+        bend = Vec3::new(bend.x.max(off.x), bend.y.max(off.y), bend.z.max(off.z));
+    }
+    abs(place(a)) * (1.0 - u).abs() + abs(place(b)) * u.abs() + bend
+}
+
+/// [`size_of`] the curve's point `c` at `t` of `ce`, of the spans beside it, and what the rounding
+/// of `t` itself moves the point by.
+pub(super) fn size_at(n: &NurbsCurve<3>, ce: &Extent1d, t: f64, c: Point3) -> Vec3 {
+    let sides = if t <= ce.min() {
+        [Some(Approach::Above), None]
+    } else if t >= ce.max() {
+        [Some(Approach::Below), None]
+    } else {
+        [Some(Approach::Below), Some(Approach::Above)]
+    };
+    let mut size: Vec3 = Vec3::default();
+    for side in sides.into_iter().flatten() {
+        let Some((a, b, poles)) = poles_beside(n, t, side) else {
+            continue;
+        };
+        // The derivative at `c` is `p / w(t)` times the sum of `w (P - c)`'s steps, each by its
+        // share; a step's size for each keeps a cancellation in it from hiding its rounding.
+        let u = ((t - a) / (b - a)).clamp(0.0, 1.0);
+        let shares = |mut d: Vec<Vec3>| {
+            while d.len() > 1 {
+                d = d
+                    .iter()
+                    .zip(d.iter().skip(1))
+                    .map(|(p, q)| *p * (1.0 - u) + *q * u)
+                    .collect();
+            }
+            d.first().copied().unwrap_or_default()
+        };
+        let steps = poles
+            .iter()
+            .zip(poles.iter().skip(1))
+            .map(|(&(p, v), &(q, w))| {
+                let d = (q - c) * w - (p - c) * v;
+                Vec3::new(d.x.abs(), d.y.abs(), d.z.abs())
+            })
+            .collect();
+        let weight = shares(poles.iter().map(|&(_, w)| Vec3::new(w, 0.0, 0.0)).collect()).x;
+        let speed = shares(steps) * (n.degree() as f64 / (weight * (b - a)));
+        let here = size_of(&poles, c) + speed * t.abs();
+        size = Vec3::new(size.x.max(here.x), size.y.max(here.y), size.z.max(here.z));
+    }
+    size
 }
 
 /// The four forms `(X, Y, Z, H)` of a span, each its largest coefficient error.

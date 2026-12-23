@@ -151505,3 +151505,58 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
   12-10 that stood until splits were built (PF3319). It is `..._parts_it_and_names_the_wall` now: two posts, clean, named, at the exact cut's volume.
 - Tests: scx-boolean `tilted_tangent_wall`. sampled: none added. retries: none. slow-downs: a corner read for a dropped flat piece beside a cylinder
   (`// perf:` in `build.rs`).
+
+
+
+
+## PF6342 as built (12-22): a path against a plane
+
+- **The case.** A path (a chain of curves) that crosses a plane at or beside a joint. Read curve by curve, `intersect_curve` gives the
+  end of one curve, within the tolerance, beside the root of the next: one crossing told twice. The points alone cannot be paired, as two
+  real roots either side of a corner may lie as close.
+- **Pin route.** `solidcore_ops::curve::piece_plane_crossings` owns the joint in the kernel: it solves each curve and drops a hit
+  within the zone of any earlier one. That loses real second roots (docs/12 `close-plane-crossings-of-a-path-merged`), so its
+  rule is not ported; its place is.
+- **scx.** `scx_surface::path_plane_meets` lays the solver's own events (roots, turning points, knots, ends) along the path, a
+  joint's two ends as one place, and reads each run within the zone whole. Each stretch on the plane to rounding and each change of the
+  height's sign is a zero. Two zeros in a row are two meetings, unless the path between them is one smooth curve: then its turn is
+  one touch, as on one curve. A smooth turn just short of the plane is a touch, else the nearest place is. Between two events of a
+  curve the height is monotone, so nothing is sampled. No distance between hits and no parity is used.
+- **Rounding.** Each place carries the rounding of its own height: `64 eps` of the coordinates that give it there, each by its share in the
+  plane's normal; on a spline the ends of its span's chord, each by its share, and how far the poles stand off the chord, so a line says the
+  same at any degree. Places of one law (below) share the largest rounding of it, as a short piece cut from a curve does not show how
+  rounded it is. Past a corner or on another law nothing is shared. Where a corner's side of the plane is within its rounding
+  and two crossing roots stand farther apart than the zone about it, the answer is `Undecided`: they are not joined.
+- **Corners** (`path_plane/joint.rs`). At a joint, and at a spline's own knot, the one-sided directions are compared to the rounding of the
+  points that gave them, spread over the length they were given by (a line, a control leg, a radius); so is the slope towards the plane alone,
+  by the rounding of the heights. Each side is told by the longest stretch of its law, so a short cut beside a corner does not hide it. No angle is chosen. A jump past either is a corner, 1e-8 rad between two long lines too.
+- **A smooth turn is proved.** Two zeros with no corner between them are one touch where taking away every jump the joints between them may hide
+  (the one computed and its rounding, times the path's length to the nearer zero, bounded from above) leaves the largest height above the
+  plane. Else the answer is `Undecided`, and from half that height on already: the half refuses, it never proves.
+- **Laws** (`path_plane/law.rs`). A law is one analytic curve: a line, a conic, one spline span's polynomial. Two neighbours follow one law
+  where the longer, continued over the whole of the shorter, gives its points to rounding, all along, whatever their degrees and weights. Such
+  a joint is a cut, not a break, and the longest stretch tells for the whole law.
+- **Legs** (`path_plane/leg.rs`). A break is a corner, an open end, or a joint or knot where the law changes. By length `s` along the path, the law
+  before a break, gone on, would have left the zone at `f`, and the law after it, run back, would have entered at `b`: the first exit within the
+  run's length. The stretch from break i to break j without a corner inside is an `Overlap` where `f(i) < s(j)` and `b(j) > s(i)`. A corner and an open
+  end hold their side by themselves; a law that never leaves within the run's length does not hold it. `f`, `b` and the lengths are brackets, with
+  the nets' errors and weights bounded below. The legs are picked with every open question answered both ways and with a stretch that fits both
+  neighbours' laws given to each: picks that differ, an end by more than the zone, are `Undecided`. Where a corner is slight enough for points
+  moved by `Z / 4096` to have made it, they are picked once more with such corners as none and laws that agree to such points as one; this reading can only refuse. `Z / 4096` is chosen, not derived.
+- **A place or a length** (`path_plane/size.rs`). Legs in the zone in a row are a place where their diameter together is within it, else they lie
+  in the plane. Boxes bound the diameter from above and points of the path from below, halved until decided: no dependence on the axes
+  or the cuts.
+- **A joint with a gap** whose one end is out of the zone is told as the other end: curve, parameter, point and reaches.
+- **Evidence.** `PathPoint::by` (root, turn, joint, end) and `reaches` (which ends of its curve the run reaches) stand on the path's result.
+  `CurveSurfaceHit` is unchanged: the joint needs the events, not the hits, and a path may be one curve.
+- **`Crossing`** is the net crossing of a stretch the path goes through smoothly. A curve that wavers through the plane there with three roots
+  crosses once, and the other two roots are not told. Who must cut the curve at each root has to solve for them.
+- **Limits.** Noise at a joint is a corner: one between the two roots of a rim that dips under the zone reads as two crossings, not one touch. A leg shorter than its neighbours' own stay in the zone is no overlap: a side of 0.005 between two rounds of 5 is a touch.
+  `intersect_curve` puts a curved run's root at the curve's end where the run holds one, and calls three roots with two turns between them a touch;
+  the path puts a root at the root and calls the three a crossing.
+- sampled: none. retries: none. slow-downs, instructions a call (release), path | `intersect_curve` on each curve | the pin, measured with the first form:
+  straight cut 14502 | 7227 | 32653; a V 16114 | 9104 | 32438; a V of splines 57008 | 25077 | not run; a touching rim in halves 45506 | 27386 | 1681065;
+  a rim 2e-5 past 64567 | 50905 | 1723803; a rim with a piece in the zone 120685 | 28403 | not run; a side between two rounds 96883 | 30845 | not run; one
+  spline with 1000 knots in the zone 167.0 M | 4.9 M | not run. 500, 1000 and 2000 small legs in one run: 5.34 M, 10.67 M and 21.32 M, linear.
+  One route, no Prove or Sample arm.
+- Tests: `crates/scx-surface/tests/path_plane.rs`.
