@@ -462,3 +462,36 @@ fn a_sheet_that_runs_on_from_the_closed_space_is_refused() {
     assert!(left.report.inside.is_empty());
     assert!((vol(&left.done.body) - 1000.0).abs() < 1e-7);
 }
+
+/// The cap's wall at `x = 10` and a second sheet from its foot, one sheet of two faces before
+/// the cube is there, so their one edge joins the cube's. Outside, the second sheet is a flange
+/// that would leave the edge three faces, two of them the solid's own: refused as the pin
+/// refuses it. Inside, it is a fin that would stand in the material: refused by its open edge.
+/// Otherwise the cap is left joined beside the cube.
+#[test]
+fn a_second_sheet_from_the_rim_is_refused_outside_and_inside_the_space() {
+    let at = At::all()[0];
+    let cube = at.cube();
+    let r = core::f64::consts::FRAC_1_SQRT_2;
+    for (along, why) in [
+        ([1.0, 0.0, 0.0], SolidFault::Spine),
+        ([-r, 0.0, r], SolidFault::Open),
+    ] {
+        let second = at.rect([10.0, 0.0, 10.0], ([0.0, 1.0, 0.0], 10.0), (along, 3.0));
+        let mut cap = at.cap(10.0);
+        let wall = cap.remove(3);
+        cap.push(sewn(&[&wall, &second], Want::Sheets).unwrap().done.body);
+        let got = sewn(&refs(&cube, &cap), Want::Solid);
+        assert!(
+            matches!(
+                got,
+                Err(StitchError::Refused(StitchRefusal::NotSolid { why: w, .. })) if w == why
+            ),
+            "{why:?}: {got:?}"
+        );
+        let left = sewn(&refs(&cube, &cap), Want::Closed).unwrap();
+        assert!(left.report.inside.is_empty());
+        assert_eq!(left.done.body.faces().len(), 12);
+        assert!((vol(&left.done.body) - 1000.0).abs() < 1e-7);
+    }
+}
