@@ -152131,7 +152131,7 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   any more: `1e-12` apart at a sine of 4.5e-4 the branches pass 2.3e-4 apart, at x 2000 as at 0.
 - **A node's curves are the ellipses themselves** (`section::cylinder_exact`). A plane's section by itself is read as a circle, or as two lines, within the
   tolerance, and those stood off what the pair stated: rods of radius 0.001 at 0.016 rad, `1e-16` apart, stated 3.5e-9 for a circle 3.2e-8 off its own wall;
-  equal ones stated nothing; at 1.9e-5 rad over a half length of 1 the two lines stood 9.5e-6 off the section. A touch and a miss are read as before.
+  equal ones stated nothing; at 1.9e-5 rad over a half length of 1 the two lines stood 1.8e-7 off the other wall and stated nothing. A touch and a miss are read as before.
 - **The gate against runs** (main, unions and differences, both modes, leans 5e-6 to 0.1): at exactly 1e-5 apart main refuses; from 1.01e-5 up it
   gives the true volume, but at a lean of 1e-5 with radii 1.95e-5 to 2.7e-5 apart, refused by the pcurve writer (`pcurve_loop_winds`). That band
   crosses the gate and is refused on both sides of it, at 1.99e-5 by the closed form too: the trace is not its cause. Not found.

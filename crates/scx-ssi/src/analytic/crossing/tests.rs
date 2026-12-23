@@ -470,7 +470,7 @@ fn a_node_states_how_far_its_curves_stand_from_the_branches() {
 /// two lines, which a plane's section by itself is read as (`section::cylinder`): each stands
 /// within what it states of both walls and of the section all along, not only by the node. The circle
 /// stood 3.2e-8 off its own wall at 0.016 rad, where radii `1e-16` apart state 3.5e-9 and equal ones
-/// nothing; the lines 9.5e-6 off the section at 1.9e-5 rad.
+/// nothing; the lines 1.8e-7 off the other wall at 1.9e-5 rad.
 #[test]
 fn a_nodes_curves_are_the_sections_own_ellipses() {
     // Radius, half length, lean: the first is nearly square to one plane, the last two nearly along the
