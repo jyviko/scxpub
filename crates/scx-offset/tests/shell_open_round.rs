@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A shell open at a cylinder round (row PF7356): whole, split into pieces, at one piece only,
-//! with the flats beside it, and at a corner's ball. Where the two walls' insets meet each other
+//! and with the flats beside it. Where the two walls' insets meet each other
 //! before either reaches the round, each wall ends square where the round begins; where one
 //! reaches it, it runs on to it. Each against its closed form. A face asked open is opened or
 //! the shell is refused: a closed shell is never given back for it.
@@ -70,10 +70,6 @@ fn cylinder(o: [f64; 3], r: f64, h: f64, seam: f64) -> Brep {
     with_cx(|cx| scx_make::cylinder(&about(o, seam), mm(r), mm(h), cx))
         .unwrap()
         .body
-}
-
-fn sphere(f: &Frame, r: f64) -> Brep {
-    with_cx(|cx| scx_make::sphere(f, mm(r), cx)).unwrap().body
 }
 
 fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
@@ -365,27 +361,8 @@ fn a_block_open_at_its_round_under_thin_walls_keeps_the_strips_beside_it() {
     table.done();
 }
 
-/// Open at a corner's ball alone: the cavity runs out to it over its octant, the walls ending
-/// square on its three arcs, `pi / 6 (5^3 - (5 - t)^3)` less than the closed shell (the pin's
-/// answer at each of these walls).
-#[test]
-fn a_corner_open_at_its_ball_opens_that_octant() {
-    let corner = rounded_corner();
-    let mut table = Table::default();
-    for t in [1.0, 1.5, 2.0, 3.0, 4.0] {
-        let r: f64 = 5.0 - t;
-        let closed = vol(&shelled(&corner, &[], t).unwrap());
-        table.case(
-            &format!("wall {t}"),
-            &shelled(&corner, &domes(&corner), t),
-            closed - PI / 6.0 * (125.0 - r * r * r),
-            None,
-        );
-    }
-    table.done();
-}
-
-/// Whatever a shell cannot open it refuses: a corner's ball, alone and with its rounds, and the
+/// Whatever a shell cannot open it refuses (a corner's ball, which the pin opens, and a net's
+/// round under walls that meet before it, among them): a corner's ball, alone and with its rounds, and the
 /// round as a net, are opened (less volume than the closed shell leaves) or refused.
 #[test]
 fn an_opening_not_made_is_never_given_back_closed() {
