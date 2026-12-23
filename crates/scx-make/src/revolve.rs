@@ -66,7 +66,7 @@ use crate::arc_runs;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{Arcs as ArcRuns, general_reach};
-use crate::flat_side::{flattened, lies_flat, onto_axis};
+use crate::flat_side::{flattened, lies_flat, onto_axis, sizes};
 
 /// How far a revolve turns about its axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1893,14 +1893,16 @@ impl<'p, 'd> Build<'p, 'd> {
             return;
         };
         let turn = self.plan.sweep;
+        let at = |e: Rh| Point3::new(e.r, 0.0, e.h);
+        // the places' sizes: in the half-plane, and the axis's from the origin
+        let size = sizes(&[self.plan.origin, at(p.a), at(p.b)]);
         let flat = matches!(p.kind, Kind::Plane { .. })
             .then(|| {
-                let at = |e: Rh| Point3::new(e.r, 0.0, e.h);
                 let axis = (Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
-                flattened([at(p.a), at(p.b)], axis, turn)
+                flattened([at(p.a), at(p.b)], axis, turn, size)
             })
             .flatten();
-        let tip = onto_axis(given, [p.a.r, p.b.r], p.a.h - p.b.h, turn);
+        let tip = onto_axis(given, [p.a.r, p.b.r], p.a.h - p.b.h, turn, size);
         for r in flat.into_iter().chain(tip) {
             self.asm.note_removed(r);
         }

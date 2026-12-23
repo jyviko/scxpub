@@ -23,7 +23,7 @@
 //! no more than the resolution, it is three faces, as on a bend the profile only touches.
 
 use crate::assembly::runs_off_by;
-use crate::flat_side::{flattened, lies_flat};
+use crate::flat_side::{flattened, lies_flat, sizes};
 
 use super::{
     AngleAxis, AngleLine2, Arc, Arc2, Arcs, BTreeMap, Build, Curve, Curve2, Defect, EdgeId,
@@ -634,7 +634,8 @@ impl Bent {
                     )?;
                     if flat {
                         let places = ends.map(|q| self.start.point(q));
-                        removed = flattened(places, (foot, axis), angle);
+                        let size = sizes(&[foot, places[0], places[1]]);
+                        removed = flattened(places, (foot, axis), angle, size);
                     }
                     if let Surface::Cone(c) = &surface {
                         let apex = c.pole().v;

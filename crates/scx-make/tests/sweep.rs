@@ -10275,6 +10275,43 @@ fn a_nearly_square_side_of_a_leaning_section_records_the_volume_it_moves() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// Row `PF7446`: the nearly square side passes a lone bend's axis by 1, so the bend is made of the
+/// two sides' revolutions, each with its part of the side on a plane of its own. Each records what
+/// it moves, and the sweep warns of each.
+#[test]
+fn a_nearly_square_side_past_a_lone_bends_axis_warns_of_each_part() {
+    let (radius, theta) = (2.0, 1.0);
+    for rise in [0.0, 9e-6] {
+        let points = [[-40.0, -rise], [3.0, 0.0], [3.0, 3.0], [-40.0, 3.0]];
+        let what = format!("rise {rise:e}");
+        let bend = Piece::Arc {
+            centre: p3(radius, 0.0, 0.0),
+            axis: unit(0.0, 1.0, 0.0),
+            start: Point3::ORIGIN,
+            angle: theta,
+        };
+        let made = sweep(
+            &region(&[polygon(&points)]),
+            &plain(),
+            &path(&[bend]),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        assert_full(&made.body, &what);
+        assert_warned_per_record(&made.body, &made.faces.warnings, &what);
+        assert_eq!(made.body.removed().len(), if rise > 0.0 { 2 } else { 0 });
+        let [_, near, far] = about_line(&points, radius);
+        let mass = measure_to(&made.body, 1e-13).unwrap();
+        let off = mass.volume - theta * (near + far);
+        assert!(
+            off.abs() <= mass.removed + 1e-9,
+            "{what}: {off:e} of {:e}",
+            mass.removed
+        );
+    }
+}
+
 /// Row `PF7446`: a revolved profile's tip 3e-6 from the axis is put on it; the body gains what
 /// lies between the two sides there and them, which it records.
 #[test]

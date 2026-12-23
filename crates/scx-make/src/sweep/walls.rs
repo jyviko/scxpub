@@ -112,7 +112,7 @@ use crate::extrude::{
     one_curve_kinds, piece_nurbs, ruled_loop, ruled_net, runs_of, segment_nurbs,
 };
 use crate::face_nurbs::face_surface;
-use crate::flat_side::{flattened, lies_flat};
+use crate::flat_side::{flattened, lies_flat, sizes};
 use crate::frames::{Corner, FrameError, G1_TANGENTS, Path, Piece, Rotation, Station, Stop};
 use crate::revolve::Wall;
 use crate::screw::arc_nurbs;
@@ -1734,13 +1734,12 @@ impl Plan {
                             Segment::Line { start, end },
                             Surface::Plane(_),
                         ) = (run, s, &surface)
-                            && let Some(r) = flattened(
-                                [*start, *end].map(|q| place.point(q)),
-                                (foot, axis),
-                                angle,
-                            )
                         {
-                            removed.insert((p, l, i), r);
+                            let [a, b] = [*start, *end].map(|q| place.point(q));
+                            let size = sizes(&[foot, a, b]);
+                            if let Some(r) = flattened([a, b], (foot, axis), angle, size) {
+                                removed.insert((p, l, i), r);
+                            }
                         }
                         Some(surface)
                     });

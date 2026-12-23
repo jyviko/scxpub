@@ -965,6 +965,23 @@ fn sides(
                 cx,
             )?;
             let walls = named_walls(profile, &src, &made.faces.walls)?;
+            // what the revolution left out (a side laid on its middle plane, PF7446), one warning
+            // per record: on its start cap, or on a wall where it turns all the way
+            let on = made.faces.start.or_else(|| {
+                (made.faces.walls.iter().flatten()).find_map(|w| match *w {
+                    Wall::Face(f) => Some(f),
+                    _ => None,
+                })
+            });
+            let warnings = on
+                .into_iter()
+                .flat_map(|f| {
+                    made.body.removed().iter().map(move |r| Warning {
+                        entity: scx_brep::Entity::Face(f),
+                        kind: WarningKind::FeatureRemoved { how: r.how },
+                    })
+                })
+                .collect();
             out.push((
                 if near { 1 } else { 2 },
                 Part {
@@ -1000,8 +1017,7 @@ fn sides(
                     },
                     loose: (bend.piece..=through).map(|k| (k, walls.clone())).collect(),
                     at_corners: Vec::new(),
-                    // a revolution leaves nothing out
-                    warnings: Vec::new(),
+                    warnings,
                 },
             ));
         }
