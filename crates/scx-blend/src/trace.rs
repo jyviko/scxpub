@@ -13924,43 +13924,64 @@ mod tests {
         assert_eq!([p.domain().min(), p.domain().max()], [0.0, 1.0]);
     }
 
+    /// A curve and the parameter interval an edge runs over on it.
+    type Over = (Curve, [f64; 2]);
+
+    /// A wire of two edges, `a` and `b`, which share the vertex where their ends meet (`a`'s end
+    /// `end`): the body, `a`'s edge, the vertex and `b`'s edge.
+    fn two_links(a: &Over, end: usize, b: &Over) -> (Brep, EdgeId, VertexId, EdgeId) {
+        use scx_brep::{Draft, EdgeGeom, EdgeShape, RegionId, ShellRecord, VertexRecord};
+        let mut draft = Draft::new();
+        let mut vertex = |p| draft.add_vertex(VertexRecord::new(p)).unwrap();
+        let joint = a.0.point(a.1[end]);
+        let v = vertex(joint);
+        let far = vertex(a.0.point(a.1[1 - end]));
+        let [b0, b1] = b.1.map(|t| b.0.point(t));
+        let first = (b0 - joint).length() < (b1 - joint).length();
+        let past = vertex(if first { b1 } else { b0 });
+        let mut edge = |(curve, [lo, hi]): &Over, ends| {
+            let interval = Extent1d::new(*lo, *hi).unwrap();
+            let curve = curve.clone();
+            let shape = EdgeShape::Curve { curve, interval };
+            draft.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+        };
+        let e = edge(a, if end == 1 { [far, v] } else { [v, far] });
+        let next = edge(b, if first { [v, past] } else { [past, v] });
+        let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+        shell.wires.extend([e, next]);
+        draft.add_shell(shell).unwrap();
+        let (body, _) = draft
+            .finish(&scx_brep::Document::default())
+            .map_err(|u| u.cause)
+            .unwrap();
+        (body, e, v, next)
+    }
+
+    /// The straight edge that comes in to `curve`'s end `end` (at `t`) along its direction there,
+    /// 5 long, ending at the joint.
+    fn straight_into(curve: &Curve, t: f64, end: usize) -> Over {
+        let (side, along) = if end == 0 {
+            (Approach::Above, 1.0)
+        } else {
+            (Approach::Below, -1.0)
+        };
+        let jet = curve.jet::<1>(t, side);
+        let dir = jet.d[0].normalized().unwrap() * along;
+        let line = scx_curve::Line::new(jet.point, dir).unwrap();
+        (Curve::Line(line), [-5.0, 0.0])
+    }
+
     /// Row `PF7288`: [`join_link`] runs a straight link on along each of [`flung_edges`], from
     /// the end beside the knot and from the far one: the next link's piece is its edge's curve at
     /// every parameter, and the joined spine keeps no break beside the knot.
     #[test]
     fn a_spine_run_on_along_a_link_reads_the_links_own_points() {
-        use scx_brep::{Draft, EdgeGeom, EdgeShape, RegionId, ShellRecord, VertexRecord};
         for (what, curve, over) in flung_edges() {
-            for first in [true, false] {
-                let what = format!("{what}, from its start {first}");
-                let (at, end, side, along) = if first {
-                    (over[0], over[1], Approach::Above, 1.0)
-                } else {
-                    (over[1], over[0], Approach::Below, -1.0)
-                };
-                let jet = curve.jet::<1>(at, side);
-                // the line comes in along the curve's direction away from the joint
-                let dir = jet.d[0].normalized().unwrap() * along;
-                let line = Curve::Line(scx_curve::Line::new(jet.point, dir).unwrap());
-                let mut draft = Draft::new();
-                let [from, v, far] = [line.point(-5.0), jet.point, curve.point(end)]
-                    .map(|p| draft.add_vertex(VertexRecord::new(p)).unwrap());
-                let mut edge = |curve: &Curve, [a, b]: [f64; 2], ends| {
-                    let interval = Extent1d::new(a, b).unwrap();
-                    let curve = curve.clone();
-                    let shape = EdgeShape::Curve { curve, interval };
-                    draft.add_edge(EdgeGeom::new(shape, ends)).unwrap()
-                };
-                let e = edge(&line, [-5.0, 0.0], [from, v]);
-                let next = edge(&curve, over, if first { [v, far] } else { [far, v] });
-                let mut shell = ShellRecord::new(RegionId::OUTSIDE);
-                shell.wires.extend([e, next]);
-                draft.add_shell(shell).unwrap();
-                let (body, _) = draft
-                    .finish(&scx_brep::Document::default())
-                    .map_err(|u| u.cause)
-                    .unwrap();
-                let own = Spine::from(line);
+            for end in [0, 1] {
+                let what = format!("{what}, from its end {end}");
+                let line = straight_into(&curve, over[end], end);
+                let (body, e, v, next) = two_links(&line, 1, &(curve.clone(), over));
+                let own = Spine::from(line.0);
                 let (joined, far_t) = join_link(&body, e, &own, 0.0, v, true, next, 0.5)
                     .unwrap()
                     .unwrap_or_else(|| panic!("{what}: not joined"));
@@ -13970,6 +13991,83 @@ mod tests {
                 let breaks = joined.breaks(-1.0, far_t);
                 assert_eq!(breaks.len(), 2, "{what}: {breaks:?}");
             }
+        }
+    }
+
+    /// Row `PF7288` (t2 1225U): a spline of two spans `2^-20` long about the knot `2^30`, so the
+    /// knot is four units in the last place from each end, and the same moved to the knot 0: by its
+    /// parameters the last span is nothing, but it is 4 mm long and bows 0.375 in y, which the span
+    /// before it run on does not. Its point and tangent at the end are the run-on's. The bend stays
+    /// in the edge's own piece and in the joined spine, forward and reversed, the edge the link the
+    /// spine starts on or the next.
+    #[test]
+    fn a_bend_a_few_roundings_of_the_parameter_long_stays_in_the_spine() {
+        let h = 1.0 / f64::from(1_u32 << 20);
+        for k in [f64::from(1_u32 << 30), 0.0] {
+            let knots = [vec![k - h; 5], vec![k; 3], vec![k + h; 5]].concat();
+            let points = [-4.0, -3.0, -2.0, -1.0, 1.0, 2.0, 3.0, 4.0]
+                .map(|x| [x, if x == 2.0 { 1.0 } else { 0.0 }, 0.0])
+                .to_vec();
+            let knots = scx_nurbs::KnotVector::new(4, knots).unwrap();
+            let n = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+            // the last span lost, and the first run on in its place: 0.375 off, and no such piece
+            let whole = Extent1d::new(k - h, k + h).unwrap();
+            let run_on = n
+                .trimmed(Extent1d::new(k - h, k).unwrap())
+                .and_then(|p| p.lengthened(whole))
+                .unwrap();
+            assert!(!same_to_rounding(&n, &run_on), "{k}");
+            let back = n.reversed();
+            // the bend's middle, and the end beside it
+            for (n, k, end) in [(n, k, 1), (back, -k, 0)] {
+                let what = format!("knot {k}");
+                let over = [k - h, k + h];
+                let mid = if end == 1 { k + 0.5 * h } else { k - 0.5 * h };
+                let curve = Curve::Nurbs(Arc::new(n));
+                assert!((curve.point(mid).y - 0.375).abs() < 1e-12, "{what}");
+                assert!(own_piece(&curve, over, 1e-5).is_none(), "{what}");
+                let line = straight_into(&curve, over[end], end);
+                let bent = (curve.clone(), over);
+                // the spine starts on the bent edge
+                let (body, e, v, next) = two_links(&bent, end, &line);
+                let own = Spine::from(curve.clone());
+                let (joined, _) = join_link(&body, e, &own, over[end], v, end == 1, next, 0.5)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{what}: not joined"));
+                assert!((joined.point(mid).y - 0.375).abs() < 1e-12, "{what}");
+                assert!(joined.breaks(k - h, k + h).contains(&k), "{what}");
+                // the spine runs on along it
+                let (body, e, v, next) = two_links(&line, 1, &bent);
+                let own = Spine::from(line.0);
+                let (joined, _) = join_link(&body, e, &own, 0.0, v, true, next, 0.5)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{what}: not joined"));
+                let piece = joined.after().last().unwrap();
+                assert!((piece.curve.point(mid).y - 0.375).abs() < 1e-9, "{what}");
+            }
+        }
+    }
+
+    /// Row `PF7258`: a double knot three units in the last place inside an edge's end (a leaning
+    /// wall's round under a bowed cap) is dropped as one an inner pole off is, either way round.
+    #[test]
+    fn a_knot_a_few_roundings_inside_an_edges_end_is_no_break_of_its_piece() {
+        let (k, t) = (0.592_862_003_667_676_2, 0.592_862_003_667_676_9);
+        let knots = vec![0.0, 0.0, 0.0, 0.0, k, k, 1.0, 1.0, 1.0, 1.0];
+        let points = (0..6)
+            .map(|i| [f64::from(i), 5.0, 0.1 * f64::from(i * i)])
+            .collect();
+        let knots = scx_nurbs::KnotVector::new(3, knots).unwrap();
+        let n = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+        let back = n.reversed();
+        for (n, over) in [(n, [0.0, t]), (back, [-t, 0.0])] {
+            let curve = Curve::Nurbs(Arc::new(n));
+            let Some(Curve::Nurbs(p)) = own_piece(&curve, over, 1e-5) else {
+                panic!("{over:?}: the curve as it is");
+            };
+            let breaks: Vec<f64> = p.knot_vector().breakpoints().map(|(k, _)| k).collect();
+            assert_eq!(breaks, over);
+            assert!(apart(&curve, &Curve::Nurbs(p), over) <= 1e-13, "{over:?}");
         }
     }
 

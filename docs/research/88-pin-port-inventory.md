@@ -152824,10 +152824,14 @@ pin-shape: none.
   edge's own points. A corner beside the end fails that, and its knot is kept.
 - **Result.** 5 faces, no finding, in both places and both modes. Prove: 69059.89578154705 at
   x 2000, 69059.8957815472 at the origin (truth 69059.895782). Sample's bodies are unchanged there.
-- **Cost** (instructions:u, release, the whole case with its volume and Full check, one run each).
-  Prove at the origin 92.1 G -> 107.2 G (16 % dearer, declared at `join_link`), at x 2000
-  124.3 G -> 112.0 G; Sample 99.6 G and 162.7 G, both as before.
+- **Cost** (instructions:u, release, the whole case with its volume and Full check, one core, three
+  runs each within 0.2 %). Prove at the origin 95.7 G -> 112.2 G (17 % dearer, declared at
+  `join_link`), at x 2000 128.5 G -> 116.8 G; Sample 100.2 G and 97.3 G, both as before. An
+  ordinary rim of three links (the case lab's `hole_rim_over_round`, chamfer 8) is as before, 15.3 G
+  and 14.4 G, and so is one closed edge (`two_cylinders`, lean 35), 84.2 G and 21.5 G.
 - **Tests.** `trace::tests::a_links_piece_is_its_edges_curve_with_no_knot_an_inner_pole_from_its_end`,
   `a_corner_an_inner_pole_from_a_links_end_is_kept`, `a_spine_run_on_along_a_link_reads_the_links_own_points`,
+  `a_bend_a_few_roundings_of_the_parameter_long_stays_in_the_spine`,
+  `a_knot_a_few_roundings_inside_an_edges_end_is_no_break_of_its_piece`,
   `toilet_rim_chamfer::the_toilet_rim_chamfer_is_the_same_with_knots_beside_its_edges_ends`,
   `groove_on_host::a_slit_torus_has_one_bevel_a_wall_far_from_the_origin` and `.._at_the_origin`.
