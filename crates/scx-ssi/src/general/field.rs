@@ -2667,7 +2667,8 @@ fn rim_sides(q: Point2, fe: &Extent2d) -> u8 {
         | (u8::from(q.y >= fe.y_max()) << 3)
 }
 
-/// How many points of a span through the field side's extent are tried for one inside it.
+/// How many points of a span through the extent of a field side that is no plane and no net are
+/// tried for one inside it.
 const CROSS_TRIES: usize = 63;
 
 /// `placed` with an inside vertex added on each span that crosses the field side's extent
@@ -2678,19 +2679,23 @@ const CROSS_TRIES: usize = 63;
 /// across it. A span crosses where its ends lie past sides of the extent with none in common
 /// ([`Placed::past`]): the clamped feet's segment then runs through the extent. A NURBS
 /// field side's ends past its domain's ends, along the side between them, have that side's
-/// feet but lie past only the ends (PF1818: a crossing along the face's rim). Its
-/// points are tried at dyadic places, coarsest first, until one is inside; that vertex lies
-/// on the chord, so it keeps the chord's ends' bound plus the sag, as [`Out::clip`]'s
+/// feet but lie past only the ends (PF1818: a crossing along the face's rim). An end whose foot
+/// is a corner of a net may lie past both sides there and the span cross the corner all the same:
+/// it is searched too (row PF7608).
+/// Over a plane or a net a point inside is searched by distance ([`nearest_cross`]). Over any
+/// other kind its points are tried at dyadic places, coarsest first, until one is inside, and a
+/// stretch between two of those places is missed. The vertex found lies on the chord, so it keeps the chord's ends' bound plus the sag, as [`Out::clip`]'s
 /// bisection points do, and the runs then clip either side of it as usual. A span with no
 /// inside point found stays dropped, as before. Added work: none on a span with an end
 /// inside or with its ends' feet on one side.
 fn crossed(
     out: &Out<'_>,
     placed: Vec<Placed>,
-    sag: f64,
+    (sag, d2): (f64, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Placed>, SsiError> {
+    let by_distance = matches!(out.fs, Surface::Plane(_) | Surface::Nurbs(_));
     let mut result: Vec<Placed> = Vec::with_capacity(placed.len());
     for v in placed {
         if let Some(a) = result.last().copied()
@@ -2698,10 +2703,17 @@ fn crossed(
             && !v.inside
         {
             let (sa, sv) = (a.past, v.past);
-            if sa != 0 && sv != 0 && sa & sv == 0 {
+            let apart = sa & sv == 0;
+            let corner = by_distance && sa != sv && (sa | sv).count_ones() == 2;
+            if sa != 0 && sv != 0 && (apart || corner) {
                 let err = up(a.err.max(v.err) + sag);
                 if let Some(p) = slab_cross(out, a, v, err, budget, stop)? {
                     result.push(p);
+                    result.push(v);
+                    continue;
+                }
+                if by_distance {
+                    result.extend(nearest_cross(out, [a, v], err, d2, budget, stop)?);
                     result.push(v);
                     continue;
                 }
@@ -2723,6 +2735,62 @@ fn crossed(
         result.push(v);
     }
     Ok(result)
+}
+
+/// How many points [`nearest_cross`] places at most. Each halving of the stretch nearest the face
+/// places one, and a span's parameter halves 52 times: enough to follow two stretches to rounding.
+const NEAREST_TRIES: usize = 128;
+
+/// A vertex inside the face on the span between `ends`, both outside, over a plane or a net: the
+/// stretch that may come nearest the face is halved until a point is inside or no stretch can
+/// reach it (row PF7608: a wall over the sharp corner of a net for 9e-6 mm of its 10).
+///
+/// A stretch from `x` to `y` stays off the face where their distances from it have more than the
+/// chord's length between them: a point of the chord is at least half the excess from the face,
+/// and the net side strays from the chord by [`chord_net`] at most. The distance is to the face
+/// itself: a plane's extent, by the point clamped into it, or the net's foot. So `None` says that
+/// the span misses the face, but where the search stops at [`NEAREST_TRIES`]: a span that passes
+/// the face's corner within rounding, dropped as a point.
+/// perf: a foot a halving. A span past the corner by `d` stops after about `log2(length / d)`.
+fn nearest_cross(
+    out: &Out<'_>,
+    ends: [Placed; 2],
+    err: f64,
+    d2: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Placed>, SsiError> {
+    let off = |v: &Placed| match out.fs {
+        Surface::Plane(_) => (v.p - out.fs.point(v.q)).length(),
+        _ => v.residual,
+    };
+    // How far a stretch reaches past the face, at the most: below 0 it holds no point of it.
+    let reach = |x: &Placed, y: &Placed| {
+        let size = x.p.max_dimension().max(y.p.max_dimension());
+        let long = (y.p - x.p).length() + 2.0 * chord_net(x.uv, y.uv, d2);
+        long * (1.0 + gamma(8)) + gamma(64) * size - off(x) - off(y)
+    };
+    let mut open = vec![(reach(&ends[0], &ends[1]), ends)];
+    for _ in 0..NEAREST_TRIES {
+        open.retain(|(r, _)| *r >= 0.0);
+        let Some(k) = (0..open.len()).max_by(|&i, &j| {
+            let at = |k: usize| open.get(k).map_or(f64::NEG_INFINITY, |s| s.0);
+            at(i).total_cmp(&at(j))
+        }) else {
+            return Ok(None);
+        };
+        let (_, [x, y]) = open.swap_remove(k);
+        let m = x.uv + (y.uv - x.uv) * 0.5;
+        if m == x.uv || m == y.uv {
+            continue;
+        }
+        let p = out.place(m, err, budget, stop)?;
+        if p.inside {
+            return Ok(Some(p));
+        }
+        open.extend([[x, p], [p, y]].map(|s| (reach(&s[0], &s[1]), s)));
+    }
+    Ok(None)
 }
 
 /// How many halvings [`slab_cross`] takes at most: past them the span's parameter is
@@ -2883,7 +2951,7 @@ fn runs_from(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Run>, SsiError> {
-    let mut placed = crossed(out, placed, chain.sag, budget, stop)?;
+    let mut placed = crossed(out, placed, (chain.sag, chain.d2), budget, stop)?;
     let closed = chain.ends.is_none();
     // A loop with a vertex outside is read from that vertex, as an open chain.
     if closed && let Some(k) = placed.iter().position(|v| !v.inside) {
