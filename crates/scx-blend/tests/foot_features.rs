@@ -359,3 +359,54 @@ fn a_hole_or_a_pin_past_the_fill_leaves_the_blend_alone() {
         }
     }
 }
+
+/// A round that takes the whole wall a peg hangs on carries the peg's sides on to the round
+/// (row `PF7482`): one solid, nothing loose. A step 0.2 high on a block 20 x 10 x 20, a peg
+/// 2 x 0.4 x 0.1 on its side at x = 10, 0.05 clear of the floor, and the step's edge rounded 1:
+/// the round reaches the floor at x = 9.6. Beside the round without the peg the part gains the
+/// peg's 0.08 and what lies between its foot and the round, about (9, 19.2):
+/// `0.4 int (1 - sqrt(1 - (z - 19.2)^2)) dz` over z from 20.05 to 20.15. Solidcore leaves the
+/// peg loose, two solids (#36291).
+#[test]
+fn a_peg_on_a_wall_a_round_takes_is_carried_on_to_the_round() {
+    let step = op(
+        &block([0.0; 3], [20.0, 10.0, 20.0]),
+        &block([0.0, 0.0, 20.0], [10.0, 10.0, 0.2]),
+        BooleanOp::Union,
+    );
+    let pegged = op(
+        &step,
+        &block([10.0, 5.0, 20.05], [2.0, 0.4, 0.1]),
+        BooleanOp::Union,
+    );
+    let rounded = |body: &Brep| {
+        let edge = body
+            .edges()
+            .find(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                let p = curve.point(interval.mid());
+                (p.x - 10.0).abs() < 1e-9 && (p.z - 20.2).abs() < 1e-9
+            })
+            .unwrap()
+            .id();
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        let (added, faces) = blended("round 1", body, ask);
+        (volume_of(body) + added, faces)
+    };
+    let gap = simpson(
+        |z| 0.4 * (1.0 - (1.0 - (z - 19.2) * (z - 19.2)).sqrt()),
+        20.05,
+        20.15,
+        200,
+    );
+    let ((with, faces), (without, bare)) = (rounded(&pegged), rounded(&step));
+    let got = with - without;
+    assert!((got - 0.08 - gap).abs() < 1e-8, "{got}, not {}", 0.08 + gap);
+    assert_eq!([faces, bare], [13, 8]);
+}
