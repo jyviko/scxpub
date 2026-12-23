@@ -2440,7 +2440,8 @@ fn same_pcurve(a: &Curve2, b: &Curve2) -> bool {
         && (p.y - q.y).abs() <= RUN_ON * scale
 }
 
-/// The pcurve of two uses, `a` then `b` along the edge, when they are one curve and `b`
+/// The pcurve of two uses, `a` then `b` along the edge, when they are one curve (or two lifts
+/// of one, [`scx_curve::OnChart::serves`]) and `b`
 /// starts where `a` ends in parameter (no period between): over the joined interval.
 pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Option<UseGeom> {
     let (
@@ -2456,9 +2457,21 @@ pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Optio
     else {
         return None;
     };
-    if !same_pcurve(ca, cb) {
-        return None;
-    }
+    // two lifts of one curve, each over its own piece, are one pcurve where one serves the
+    // other's piece too (row PF7073)
+    let one = match (ca, cb) {
+        (Curve2::OnChart(p), Curve2::OnChart(q)) => {
+            if p.serves(q, ib.min(), ib.max()) {
+                ca
+            } else if q.serves(p, ia.min(), ia.max()) {
+                cb
+            } else {
+                return None;
+            }
+        }
+        _ if same_pcurve(ca, cb) => ca,
+        _ => return None,
+    };
     let scale = 1.0 + ia.max().abs().max(ib.min().abs());
     let shift = ia.max() - ib.min();
     let step = shift.abs() <= RUN_ON * scale
@@ -2471,7 +2484,7 @@ pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Optio
         && (ia.min() - interval.min()).abs() <= RUN_ON * scale
         && (ib.max() + shift - interval.max()).abs() <= RUN_ON * (scale + shift.abs());
     runs.then(|| UseGeom::Pcurve {
-        curve: ca.clone(),
+        curve: one.clone(),
         interval,
     })
 }
