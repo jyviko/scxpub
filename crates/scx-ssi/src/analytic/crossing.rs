@@ -183,6 +183,10 @@ impl Pair {
         } else {
             (rb, ra, [r2, r1])
         };
+        // perf: most pairs end here, before the exact products.
+        if r[1] - r[0] > 2.0 * tol {
+            return None;
+        }
         let (za, zb) = (a.axes.z, b.axes.z);
         // Read once each from exact products. At `s = 1e-5` a rounding of the normal would move the
         // axes' distance by `eps |o_b - o_a| / s`; near a right angle a cosine taken from the
