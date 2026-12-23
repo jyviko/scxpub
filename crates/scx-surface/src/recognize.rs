@@ -186,8 +186,8 @@ pub enum Written {
         sense: Sense,
     },
     /// A torus ([`Torus::new`]'s arguments); a major radius of zero or not above the
-    /// minor is a sphere of the minor radius, within the major, and one not above the minor
-    /// is a horn torus, within what the minor passes it by.
+    /// minor is a sphere of the minor radius, within the major, and one equal to the minor is
+    /// a horn torus.
     Torus {
         /// The frame.
         frame: Frame,
@@ -205,14 +205,15 @@ pub enum Written {
 /// minor radius (deviation 0), and one whose major radius is not above its minor (a spindle
 /// or horn torus) is that sphere within the major radius, every point of it being a point
 /// of the sphere moved by the major radius. Radii that are equal are the horn torus
-/// (deviation 0), and a minor radius above the major by no more than `accuracy` is the horn
-/// torus of the major, every point of it moved by the difference. Any other sizes give the
-/// kind itself, deviation 0, through its constructor.
+/// (deviation 0). A minor radius above the major by however little is not read as that: its
+/// tube crosses the axis off the centre (by `sqrt(r^2 - R^2)`, `5.1e-5` for radii of 1.3 that
+/// differ by `1e-9`), where the caller's own vertices are. Any other sizes give the kind
+/// itself, deviation 0, through its constructor.
 ///
 /// # Errors
 ///
 /// The constructor's: sizes that make no surface, and [`SurfaceError::SelfIntersecting`] for
-/// a spindle torus further than `accuracy` from both its sphere and its horn torus.
+/// a spindle torus whose major radius is above `accuracy`.
 pub fn recognize_written(
     written: &Written,
     accuracy: Accuracy,
@@ -252,13 +253,8 @@ pub fn recognize_written(
                     short: None,
                 });
             }
-            let past = small - big;
-            if degenerate && past <= accuracy.length().mm() {
-                let horn = Torus::horn(frame, major, sense)?;
-                return Ok(Recognized {
-                    deviation: Length::from_mm(past),
-                    ..exact(Surface::Torus(horn))
-                });
+            if big == small {
+                return Torus::horn(frame, major, sense).map(|t| exact(Surface::Torus(t)));
             }
             Torus::new(frame, major, minor, sense).map(|t| exact(Surface::Torus(t)))
         }

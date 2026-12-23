@@ -268,15 +268,12 @@ fn written_sizes() {
     ));
     let r = recognize_written(&torus(5.0, 2.0), acc(1e-6)).unwrap();
     assert!(matches!(r.surface, Surface::Torus(_)));
-    // Equal radii are the horn torus itself; a minor radius a little above, within the difference.
+    // Equal radii are the horn torus itself; a minor radius a little above is still a spindle.
     let horn = Surface::Torus(Torus::horn(f, mm(2.0), Sense::Forward).unwrap());
     let r = recognize_written(&torus(2.0, 2.0), acc(1e-6)).unwrap();
-    assert_eq!((r.surface, r.deviation), (horn.clone(), Length::ZERO));
-    let r = recognize_written(&torus(2.0, 2.0 + 1e-7), acc(1e-6)).unwrap();
-    assert_eq!(r.surface, horn);
-    assert!((r.deviation.mm() - 1e-7).abs() < 1e-15);
+    assert_eq!((r.surface, r.deviation), (horn, Length::ZERO));
     assert!(matches!(
-        recognize_written(&torus(2.0, 2.0 + 1e-5), acc(1e-6)),
+        recognize_written(&torus(2.0, 2.0 + 1e-7), acc(1e-6)),
         Err(SurfaceError::SelfIntersecting { .. })
     ));
     let r = recognize_written(
