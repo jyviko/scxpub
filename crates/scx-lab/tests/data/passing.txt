@@ -142,10 +142,6 @@ pin post_cross_cut_seam ring_seam_93
 pin post_cross_cut_seam ring_seam_95
 pin spindles axes_seams_30_60_45
 pin spindles axes_seams_30_60_45_nurbs
-pin spindles axes_seams_30_60_90
-pin spindles axes_seams_30_60_90_nurbs
-pin spindles axes_seams_at_crossings
-pin spindles axes_seams_at_crossings_nurbs
 pin spindles one_tilt_0_1
 pin spindles one_tilt_0_1_nurbs
 pin spindles star_made_45

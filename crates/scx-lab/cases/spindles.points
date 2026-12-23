@@ -643,8 +643,7 @@ point axes_seams_at_crossings
   param turn 45.0
   param valleys none
   pin {"area":1806.2599306575755,"edges":24,"faces":6,"outcome":"valid","rank":4,"vertices":20,"volume":3764.9297754997247}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":4,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point axes_seams_at_crossings_nurbs
   note NURBS twin of axes_seams_at_crossings: Three spindles on x, y and z, each seam through a point where two of them touch: 3764.929775500 (integral over directions).
@@ -664,8 +663,7 @@ point axes_seams_at_crossings_nurbs
   param turn 45.0
   param valleys none
   pin {"area":1806.2599320062775,"edges":24,"faces":6,"outcome":"valid","rank":4,"vertices":20,"volume":3764.9297754997256}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":4,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point axes_seams_30_60_90
   note The same with the seams turned 30, 60 and 90 degrees: 3764.929775500.
@@ -685,8 +683,7 @@ point axes_seams_30_60_90
   param turn 45.0
   param valleys none
   pin {"area":1806.2599334360464,"edges":23,"faces":6,"outcome":"valid","rank":4,"vertices":19,"volume":3764.9297754997324}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":4,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point axes_seams_30_60_90_nurbs
   note NURBS twin of axes_seams_30_60_90: The same with the seams turned 30, 60 and 90 degrees: 3764.929775500.
@@ -706,8 +703,7 @@ point axes_seams_30_60_90_nurbs
   param turn 45.0
   param valleys none
   pin {"area":1806.2599361183504,"edges":23,"faces":6,"outcome":"valid","rank":4,"vertices":19,"volume":3764.929775499735}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":4,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point axes_seams_30_60_45
   note The same with the seams turned 30, 60 and 45 degrees: 3764.929775500; a failure in scx, whose sampled search misses one place where a seam meets a spindle.

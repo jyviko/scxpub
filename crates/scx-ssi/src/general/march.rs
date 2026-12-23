@@ -2981,6 +2981,33 @@ impl March<'_, '_> {
         Ok(None)
     }
 
+    /// Whether the way from the node at `st` along the unit `d` leaves an extent within
+    /// [`NEAR`] coincidences of it, across an edge that is no seam (row PF7383). The extent of
+    /// a face trimmed through a crossing node ends at the node only to its trim curves' fit:
+    /// where it runs on past by less than the coincidence the node is a point inside it, not on
+    /// its rim, and two of the four ways from it have no length there. A way more along the
+    /// edge than that stays inside for a step and is walked.
+    fn leaves_at_once(&self, st: &State, d: Vec3) -> bool {
+        (0..2).any(|k| {
+            let j = if k == 0 { &st.j[0] } else { &st.j[1] };
+            let Some(v) = j.velocity(d) else { return false };
+            let sd = self.side(k);
+            (0..2).any(|axis| {
+                if sd.seam.get(axis).copied().unwrap_or(false) {
+                    return false;
+                }
+                let rate = if axis == 0 { v.x } else { v.y };
+                let x = coord(&st.uv, k, axis);
+                let room = if rate > 0.0 {
+                    sd.hi(axis) - x
+                } else {
+                    x - sd.lo(axis)
+                };
+                rate != 0.0 && room <= NEAR * self.tol * rate.abs()
+            })
+        })
+    }
+
     /// The arcs from node `n` along `d`, the arcs `found` so far already made.
     fn leave_node(&mut self, n: usize, d: Vec3, found: &[Run]) -> Result<Vec<Run>, SsiError> {
         let Some(node) = self.nodes.get(n) else {
@@ -2988,6 +3015,9 @@ impl March<'_, '_> {
         };
         let (np, nuv) = (node.point, node.uv);
         let st = self.state(nuv).ok_or_else(|| stalled(np, 0.0))?;
+        if self.leaves_at_once(&st, d) {
+            return Ok(Vec::new());
+        }
         // The first step stops short of every other node, so the next one ahead is met
         // (`node_ahead`, within two steps), never stepped past.
         let mut h = self.nodes.iter().fold(self.hmax, |h, o| {
