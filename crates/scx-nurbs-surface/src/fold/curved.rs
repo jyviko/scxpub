@@ -119,6 +119,16 @@ const NARROW: f64 = 0.537_3;
 /// How often larger than its rounding a normal must be to have a direction.
 pub(super) const CLEAR: f64 = 1e3;
 
+/// How often longer than its error a direction is at least: it is then off by under an eighth, and
+/// by less than twice the quotient.
+const HELD: f64 = 8.0;
+
+/// The parts of the zone control points are moved by, together, to make coefficients of the normal
+/// that vanish 0. The surface moved covers a disc wider than the zone as often, less a rim that
+/// wide, in a slab that much thicker: the angle of [`NARROW`] is less by four times this at most,
+/// and it stands 3e-4 below.
+const MOVED: f64 = 5e-5;
+
 /// How often the slab is laid again about a turn, and the halvings that cut cells to it.
 const LAID: usize = 4;
 const CUTS: usize = 5;
@@ -166,34 +176,79 @@ impl Cone {
 /// The cone of the values of a form with the coefficients `c`, each within `err` of its own,
 /// `None` where one may point away from the others or have no direction.
 fn cone(c: impl Iterator<Item = Vec3> + Clone, err: f64) -> Option<Cone> {
-    let sum = c
-        .clone()
-        .filter_map(Vec3::normalized)
-        .fold(Vec3::ZERO, |s, v| s + v.as_vec());
-    let axis = sum.normalized()?.as_vec();
-    let (mut least, mut cosine) = (f64::INFINITY, 1.0_f64);
-    for v in c {
-        let along = v.dot(axis);
-        least = least.min(along);
-        cosine = cosine.min(along / v.length());
+    let units = || c.clone().filter_map(Vec3::normalized).map(|v| v.as_vec());
+    let mean = units()
+        .fold(Vec3::ZERO, |s, v| s + v)
+        .normalized()?
+        .as_vec();
+    let about = |axis: Vec3| {
+        let (mut least, mut cosine) = (f64::INFINITY, 1.0_f64);
+        for v in c.clone() {
+            let along = v.dot(axis);
+            least = least.min(along);
+            cosine = cosine.min(along / v.length());
+        }
+        // a value is a mean of the coefficients, so at least `least` along the axis, and the error
+        // turns it by its share of that
+        (least > HELD * err && least > 0.0 && cosine > 0.0)
+            .then(|| Cone::within(axis, cosine, 2.0 * err / least))
+    };
+    let first = about(mean);
+    if narrow(&[first]) {
+        return first;
     }
-    // a value is a mean of the coefficients, so at least `least` along the axis, and the error
-    // turns it by its share of that
-    if !(least > CLEAR * err && least > 0.0 && cosine > 0.0) {
-        return None;
-    }
-    Some(Cone::within(axis, cosine, 2.0 * err / least))
+    // the mean leans to where most of them are: midway between two far apart
+    let farthest = |from: Vec3| {
+        units().fold((f64::INFINITY, from), |a, v| {
+            let along = v.dot(from);
+            if along < a.0 { (along, v) } else { a }
+        })
+    };
+    let a = farthest(mean).1;
+    let b = farthest(a).1;
+    let middle = (a + b).normalized().and_then(|m| about(m.as_vec()));
+    narrower(first, middle)
 }
 
-/// The cone that holds each of `cones`, by the mean of their axes.
+/// The narrower of two cones that hold the same directions.
+fn narrower(a: Option<Cone>, b: Option<Cone>) -> Option<Cone> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if b.half < a.half { b } else { a }),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The cone that holds each of `cones`: about the mean of their axes, or midway between the outer
+/// sides of two far apart.
 fn joined(cones: &[Cone]) -> Option<Cone> {
+    let angle = |a: Vec3, b: Vec3| acos(a.dot(b).clamp(-1.0, 1.0));
+    let about = |axis: Vec3| Cone {
+        axis,
+        half: cones
+            .iter()
+            .map(|c| angle(c.axis, axis) + c.half + 1e-7)
+            .fold(0.0, f64::max),
+    };
     let sum = cones.iter().fold(Vec3::ZERO, |s, c| s + c.axis);
-    let axis = sum.normalized()?.as_vec();
-    let half = cones
-        .iter()
-        .map(|c| acos(c.axis.dot(axis).clamp(-1.0, 1.0)) + c.half + 1e-7)
-        .fold(0.0, f64::max);
-    Some(Cone { axis, half })
+    let first = about(sum.normalized()?.as_vec());
+    if narrow_enough(first) {
+        return Some(first);
+    }
+    let farthest = |from: Vec3| {
+        let far = |c: &&Cone| angle(c.axis, from) + c.half;
+        cones.iter().max_by(|a, b| far(a).total_cmp(&far(b)))
+    };
+    let a = farthest(first.axis)?;
+    let b = farthest(a.axis)?;
+    let between = angle(a.axis, b.axis);
+    // from the one axis toward the other
+    let turn = 0.5 * (between + b.half - a.half);
+    let across = (b.axis - a.axis * a.axis.dot(b.axis)).normalized();
+    let second = across
+        .filter(|_| turn > 0.0 && turn < between)
+        .and_then(|t| (a.axis * cos(turn) + t.as_vec() * sin(turn)).normalized())
+        .map(|m| about(m.as_vec()));
+    narrower(Some(first), second)
 }
 
 /// The cone of the cross products `u x v` of two cones' directions, each turned to the axes' side.
@@ -223,9 +278,11 @@ pub(super) fn crossed(a: Cone, b: Cone) -> Option<Cone> {
 
 pub(super) fn narrow(cones: &[Option<Cone>]) -> bool {
     let all: Option<Vec<Cone>> = cones.iter().copied().collect();
-    all.as_deref()
-        .and_then(joined)
-        .is_some_and(|c| c.half < core::f64::consts::FRAC_PI_2 && cos(c.half) > NARROW)
+    all.as_deref().and_then(joined).is_some_and(narrow_enough)
+}
+
+fn narrow_enough(c: Cone) -> bool {
+    c.half < core::f64::consts::FRAC_PI_2 && cos(c.half) > NARROW
 }
 
 /// The coefficients of a form of vectors, and their error.
@@ -314,6 +371,10 @@ fn ways(cell: &Cell, zone: f64) -> Option<[Cone; 2]> {
 /// no longer than a rounding, as 0 ([`super::steps`], steps of no length): then `N'` and its
 /// rounding are 0 on that side too, its row of coefficients is left out, and the others hold
 /// every normal off the side.
+///
+/// Others may be 0 but for a small part of the zone ([`vanishing`]). Where the cone of all is not
+/// narrow, or there is none, that of the others is read too, with what the net is moved by to
+/// make them 0 counted, and the narrower taken: both hold every normal.
 fn normals(cell: &Cell, zone: f64) -> Option<Cone> {
     let pole = drawn_to_a_point(cell, zone);
     let moved;
@@ -324,21 +385,162 @@ fn normals(cell: &Cell, zone: f64) -> Option<Cone> {
         }
         None => &cell.p,
     };
-    let n = reduced_normal(p, cell.w.as_ref())?;
-    let (c, err) = coefficients(&n);
-    let (du, dv) = n.x.f.degrees();
-    let on = |k: &usize| pole.is_none_or(|(side, _)| !on_side(*k, du, dv, side));
-    let held = (0..c.len()).filter(on);
-    cone(held.filter_map(|k| c.get(k).copied()), err)
+    let side = pole.map(|(side, _)| side);
+    let of = |p: &Bounded3, zeros: &[Zeros]| {
+        let n = reduced_normal(p, cell.w.as_ref())?;
+        let (c, err) = coefficients(&n);
+        let (du, dv) = n.x.f.degrees();
+        let on = |k: &usize| {
+            side.is_none_or(|s| from_side(*k, du, dv, s) > 0)
+                && !zeros.iter().any(|z| z.has(*k, du, dv))
+        };
+        let held = (0..c.len()).filter(on);
+        cone(held.filter_map(|k| c.get(k).copied()), err)
+    };
+    let all = of(p, &[]);
+    if narrow(&[all]) {
+        return all;
+    }
+    let (zeros, off) = vanishing(p, cell, side, MOVED * zone);
+    if zeros.is_empty() {
+        return all;
+    }
+    let mut less = p.clone();
+    for c in [&mut less.x, &mut less.y, &mut less.z] {
+        c.err = (c.err + off) * (1.0 + gamma(2));
+    }
+    narrower(all, of(&less, &zeros))
 }
 
-/// Whether the coefficient `k` of a form of degrees `du` and `dv` is of the side `(axis, high)`.
-fn on_side(k: usize, du: usize, dv: usize, (axis, high): (ParamAxis, bool)) -> bool {
+/// A side of a cell: across which parameter, and whether at its high end.
+type Side = (ParamAxis, bool);
+
+/// How many rows the coefficient `k` of a form of degrees `du` and `dv` is from a side.
+fn from_side(k: usize, du: usize, dv: usize, (axis, high): Side) -> usize {
     let (i, last) = match axis {
         ParamAxis::U => (k / (dv + 1), du),
         ParamAxis::V => (k % (dv + 1), dv),
     };
-    i == if high { last } else { 0 }
+    if high { last - i } else { i }
+}
+
+fn on_side(k: usize, du: usize, dv: usize, side: Side) -> bool {
+    from_side(k, du, dv, side) == 0
+}
+
+/// Coefficients of the reduced normal that are 0: those of the row numbered `row` from `side`, all
+/// or the one at the side `end`.
+struct Zeros {
+    side: Side,
+    row: usize,
+    end: Option<Side>,
+}
+
+impl Zeros {
+    fn has(&self, k: usize, du: usize, dv: usize) -> bool {
+        from_side(k, du, dv, self.side) == self.row
+            && self.end.is_none_or(|e| on_side(k, du, dv, e))
+    }
+}
+
+/// The coefficients of the reduced normal of `p` that are 0 once control points are moved by the
+/// length returned together, under `most`, and that length, of `w P`.
+///
+/// - At a corner where the two sides leave along one line (a straight angle), `S_u x S_v` is 0,
+///   and it is the corner's coefficient.
+/// - With `side` drawn to a point, 0 here, `S = t a(s) + t^2 ..` about it, and `N = t (a x a') +
+///   ..`: the row next to the side holds the coefficients of `a x a'`. All are 0 where that row of
+///   control points lies on one line through the point (a corner in the middle of a straight side),
+///   and an end's is where its first two do.
+fn vanishing(p: &Bounded3, cell: &Cell, side: Option<Side>, most: f64) -> (Vec<Zeros>, f64) {
+    let (points, _) = coefficients(p);
+    let (du, dv) = p.x.f.degrees();
+    let weights = cell.w.as_ref().map(|w| w.f.coefficients());
+    let most = most * cell.least_weight();
+    let at = |i: usize, j: usize| points.get(i * (dv + 1) + j).copied().unwrap_or(Vec3::ZERO);
+    let weight = |i: usize, j: usize| {
+        let w = weights.and_then(|w| w.get(i * (dv + 1) + j));
+        w.copied().unwrap_or(1.0)
+    };
+    // how far the shorter of two is from the line of the other
+    let apart = |a: Vec3, b: Vec3| {
+        let longer = a.length().max(b.length());
+        if longer > 0.0 {
+            a.cross(b).length() / longer
+        } else {
+            0.0
+        }
+    };
+    let (mut zeros, mut off) = (Vec::new(), 0.0);
+    let mut take = |zero: Zeros, by: f64| {
+        if off + by < most {
+            off += by;
+            zeros.push(zero);
+        }
+    };
+    let ends = |axis: ParamAxis| [(axis, false), (axis, true)];
+    // the place `i` rows from the side `a` and `j` from the side `b` across it
+    let place = |a: Side, i: usize, b: Side, j: usize| {
+        let of = |(axis, high): Side, i: usize| {
+            let last = if axis == ParamAxis::U { du } else { dv };
+            if high { last - i } else { i }
+        };
+        match a.0 {
+            ParamAxis::U => (of(a, i), of(b, j)),
+            ParamAxis::V => (of(b, j), of(a, i)),
+        }
+    };
+    if let Some(side) = side {
+        let across = match side.0 {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        let n = if across == ParamAxis::U { du } else { dv };
+        let row: Vec<Vec3> = (0..=n)
+            .map(|j| place(side, 1, (across, false), j))
+            .map(|(i, j)| at(i, j))
+            .collect();
+        let longest = row.iter().fold(
+            Vec3::ZERO,
+            |a, &b| if b.length() > a.length() { b } else { a },
+        );
+        let straight = row.iter().map(|&v| apart(longest, v)).fold(0.0, f64::max);
+        let whole = Zeros {
+            side,
+            row: 1,
+            end: None,
+        };
+        if straight < most {
+            take(whole, straight);
+        } else if let ([a, b, ..], [.., d, c]) = (&row[..], &row[..]) {
+            for (end, by) in ends(across).into_iter().zip([apart(*a, *b), apart(*c, *d)]) {
+                let end = Some(end);
+                take(Zeros { side, row: 1, end }, by);
+            }
+        }
+    }
+    for u in ends(ParamAxis::U) {
+        for v in ends(ParamAxis::V) {
+            if side.is_some_and(|s| s == u || s == v) {
+                continue;
+            }
+            let (i, j) = place(u, 0, v, 0);
+            let step = |(k, l): (usize, usize)| {
+                (at(k, l) * weight(i, j) - at(i, j) * weight(k, l)) / weight(i, j)
+            };
+            let by = apart(step(place(u, 1, v, 0)), step(place(u, 0, v, 1)));
+            let end = Some(v);
+            take(
+                Zeros {
+                    side: u,
+                    row: 0,
+                    end,
+                },
+                by,
+            );
+        }
+    }
+    (zeros, off * (1.0 + gamma(16)))
 }
 
 /// The side of a cell drawn to a point, and that point from the cell's base.
@@ -595,6 +797,37 @@ fn narrow_by_ways(cells: &[&Rc<Made>]) -> bool {
     };
     let both = of(0).zip(of(1)).and_then(|(u, v)| crossed(u, v));
     narrow(&[both])
+}
+
+/// Whether the normals of `cells` lie in a cone that holds no fold; `products` is charged for each
+/// reduced normal formed.
+fn holds_none(
+    cells: &[&Rc<Made>],
+    zone: f64,
+    products: usize,
+    budget: &mut Budget,
+) -> Result<bool> {
+    if narrow_by_ways(cells) {
+        return Ok(true);
+    }
+    let mut cones = Vec::with_capacity(cells.len());
+    for c in cells {
+        if c.normals.get().is_none() {
+            charge(budget, products)?;
+        }
+        cones.push(c.normals(zone));
+    }
+    Ok(narrow(&cones))
+}
+
+/// The work of a cell's reduced normal past that of its forms: with weights it is a product of
+/// products of them, which pass the rest of a cell's work from degree 4 on.
+fn product_work(s: &NurbsSurface<3>) -> usize {
+    let n = form_work(s);
+    match s.weights() {
+        Some(_) => (n * n / 16).saturating_sub(n),
+        None => 0,
+    }
 }
 
 /// How the normal turns over a cell, read at its middle and the middles of its sides (computed:
@@ -1287,7 +1520,7 @@ impl Search<'_> {
             // the four blocks round the cell's corners, less those that hold no fold
             let ([lu, lv], [iu, iv]) = key;
             let corners = [[iu, iv], [iu + 1, iv], [iu, iv + 1], [iu + 1, iv + 1]];
-            let mut blocks: Vec<[usize; 2]> = corners.to_vec();
+            let blocks: Vec<[usize; 2]> = corners.to_vec();
             let of = |[u, v]: [usize; 2], round: &[(Key, Rc<Made>)]| -> Vec<usize> {
                 let at = |(_, (k, _)): &(usize, &(Key, Rc<Made>))| {
                     let (_, [i, j]) = *k;
@@ -1302,17 +1535,16 @@ impl Search<'_> {
                     .collect()
             }
             let zone = self.zone;
-            let clear = |block: [usize; 2], round: &[(Key, Rc<Made>)]| {
-                let held = of(block, round);
-                let held = cells(&held, round);
-                if narrow_by_ways(&held) {
-                    return true;
-                }
-                let cones: Vec<Option<Cone>> = held.iter().map(|c| c.normals(zone)).collect();
-                narrow(&cones)
-            };
             charge(budget, round.len())?;
-            blocks.retain(|&b| !clear(b, &round));
+            let products = product_work(self.surface);
+            let mut left = Vec::with_capacity(blocks.len());
+            for b in blocks {
+                let held = of(b, &round);
+                if !holds_none(&cells(&held, &round), zone, products, budget)? {
+                    left.push(b);
+                }
+            }
+            let mut blocks = left;
             if blocks.is_empty() {
                 continue;
             }
@@ -1340,7 +1572,14 @@ impl Search<'_> {
                 continue;
             }
             if round.len() < before {
-                blocks.retain(|&b| !clear(b, &round));
+                let mut left = Vec::with_capacity(blocks.len());
+                for b in blocks {
+                    let held = of(b, &round);
+                    if !holds_none(&cells(&held, &round), zone, products, budget)? {
+                        left.push(b);
+                    }
+                }
+                blocks = left;
                 if blocks.is_empty() {
                     continue;
                 }
@@ -1616,6 +1855,42 @@ mod tests {
 
     /// A fold cut away by the trims does not count, and a budget that runs out is an error and no
     /// answer.
+    /// A net of degree 2 both ways, `at` its points row by row.
+    fn quadratic(at: [[[f64; 3]; 3]; 3]) -> NurbsSurface<3> {
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = Net::new(3, 3, at.concat()).unwrap();
+        NurbsSurface::new(k(), k(), points, None).unwrap()
+    }
+
+    /// Sound corners where the normal vanishes, by the forms they are made of.
+    #[test]
+    fn a_corner_where_the_normal_vanishes_is_no_fold() {
+        // (u (2 v - 1), u^2, h v (1 - v) u^2): a side drawn to a point in the middle of a straight
+        // side, where the normal vanishes as u^2
+        let straight = quadratic([
+            [[0.0; 3]; 3],
+            [[-0.5, 0.0, 0.0], [0.0; 3], [0.5, 0.0, 0.0]],
+            [[-1.0, 1.0, 0.0], [0.0, 1.0, 0.3], [1.0, 1.0, 0.0]],
+        ]);
+        assert_eq!(asked(&straight), CurvedFold::NotFound);
+        // its two sides leave the corner (0, 0) along one line
+        let opposite = quadratic([
+            [[0.0; 3], [-1.0, 0.0, 0.0], [-2.0, 0.5, 0.0]],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.2], [-1.0, 2.0, 0.0]],
+            [[2.0, 0.5, 0.0], [1.0, 2.0, 0.0], [0.0, 3.0, 0.0]],
+        ]);
+        assert_eq!(asked(&opposite), CurvedFold::NotFound);
+        // (v, 0.1 u v^2, 0.3 u^2 v), and 3e-10 u v more along y: the side v = 0 drawn to a point,
+        // the normal along z on the side u = 0 and along y beside the point
+        let e = 3e-10;
+        let turning = quadratic([
+            [[0.0; 3], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            [[0.0; 3], [0.5, 0.25 * e, 0.0], [1.0, 0.05, 0.0]],
+            [[0.0; 3], [0.5, 0.5 * e, 0.15], [1.0, 0.1, 0.3]],
+        ]);
+        assert_eq!(asked(&turning), CurvedFold::NotFound);
+    }
+
     #[test]
     fn the_trims_and_the_budget_hold() {
         let sheet = lean(2.0, 1e-3);

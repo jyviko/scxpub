@@ -8,6 +8,7 @@
 //! `8 t - 16 < 0` at the reflex corner and `16 > 0` at the origin: it folds near `(1,1)`.
 //! For `t` in `(1.6, 2)` the pin's 5 by 5 grid inside the box misses it (row `PF2987`'s
 //! review, F3): at `t = 1.8` the face's normal at uv `(0.99, 0.99)` points down.
+//! Row `PF7027`: so is a curved face whose two sheets lie within the zone of each other.
 
 #![allow(
     clippy::unwrap_used,
@@ -255,17 +256,43 @@ fn a_trim_that_leaves_the_fold_out_does_not_fold() {
     assert!(!found(&sheet_of(pushed(2.0, false, |p| p), Some(&bx))));
 }
 
-/// A net that is not planar to the zone is not asked: the dart with its reflex corner raised
-/// by a half.
+/// The dart with its reflex corner raised by a half leaves its plane by far more than the zone
+/// where it turns: no part of it lies over another.
 #[test]
-fn a_curved_net_is_not_asked() {
+fn a_dart_raised_at_its_reflex_corner_does_not_fold() {
     let s = bilinear(
         [0.0, 0.0, 1.0],
         [4.0, 0.0, 1.0],
         [0.0, 4.0, 1.0],
         [1.8, 1.8, 1.5],
     );
-    assert!(folds(&sheet_of(s, None), Scope::Full).is_empty());
+    assert!(!found(&sheet_of(s, None)));
+}
+
+/// [`pushed`] with the same point raised by `h` too (row `PF7027`).
+fn raised(s: f64, h: f64) -> NurbsSurface<3> {
+    let raise = |p: [f64; 3]| {
+        let [x, y, z] = p;
+        // the pushed point alone is off the grid of thirds
+        let on = y == 1.0 && x == 2.0 / 3.0 - s;
+        [x, y, if on { z + h } else { z }]
+    };
+    pushed(s, false, raise)
+}
+
+/// A curved top that turns back over itself folds where the two sheets lie within the zone of each
+/// other: raised by 1e-4, the turned part lies 1e-5 or less over the rest beside its turn. Raised by
+/// 1.1 it bends round with room to spare, and at `s = 1.4` nothing turns back. Cut to `u > 0.4`,
+/// past the turn, the first is clean.
+#[test]
+fn a_curved_top_folds_where_it_lies_over_itself() {
+    for s in [1.6, 2.0, 3.0] {
+        assert!(found(&sheet_of(raised(s, 1e-4), None)), "s {s}");
+        assert!(!found(&sheet_of(raised(s, 1.1), None)), "s {s}, room");
+    }
+    assert!(!found(&sheet_of(raised(1.4, 1e-4), None)));
+    let kept = Bound::Box(Extent2d::from_bounds(0.4, 0.1, 0.9, 0.9).unwrap());
+    assert!(!found(&sheet_of(raised(1.6, 1e-4), Some(&kept))));
 }
 
 /// The review's repro: the dart's plane face made editable, its Coons patch the bilinear
