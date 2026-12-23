@@ -18,20 +18,162 @@
 //! where `|q + r n - s| = R + r`, so `r = (|q - s|^2 - R^2) / (2 (R - (q - s).n))`; the least
 //! over the rim's corners.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom};
-use scx_num::budget::{Budget, Stop};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
+use scx_curve::Curve2;
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::AXIS_TOLERANCE;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::chain::Chain;
 use crate::groove_net::Flat;
-use crate::{Bend, BlendAsk, Plan, Planned, TraceError};
+use crate::{Bend, BlendAsk, InsertError, Plan, Planned, TraceError};
+
+/// An edge between the two pieces of an outer face the wall's seam cuts ([`Groove::joints`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Joint {
+    pub(crate) edge: EdgeId,
+    /// The pieces, each with where the edge runs on it.
+    pub(crate) sides: [(FaceId, Stand); 2],
+}
+
+impl Joint {
+    pub(crate) fn faces(&self) -> [FaceId; 2] {
+        self.sides.map(|s| s.0)
+    }
+
+    /// Where the edge runs on the piece `f`.
+    pub(crate) fn on(&self, f: FaceId) -> Option<Stand> {
+        self.sides.iter().find(|s| s.0 == f).map(|s| s.1)
+    }
+}
+
+/// Where a [`Joint`]'s edge runs on one piece: the parameter line `axis` = `at`, the piece on
+/// the side `above` it or below.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stand {
+    pub(crate) axis: ParamAxis,
+    pub(crate) at: f64,
+    pub(crate) above: bool,
+}
+
+impl Stand {
+    /// The parameter line the pcurve `curve` runs along over all of `interval` on `surface`, no
+    /// point of it farther than `off` from the line's (the pcurve's enclosure across the line,
+    /// by the most the surface moves there per unit), the face's box `fbox` to one side of it as
+    /// closely. `None` where the pcurve bends or leans off both parameters' lines, or the face
+    /// is on both sides.
+    fn of(
+        curve: &Curve2,
+        interval: Extent1d,
+        fbox: Extent2d,
+        surface: &Surface,
+        off: f64,
+    ) -> Option<Self> {
+        let across = [ParamAxis::U, ParamAxis::V].map(|axis| {
+            across(curve, interval, surface, axis).filter(|(x, by)| (x.hi - x.lo) * by <= off)
+        });
+        let mid = curve.point(interval.mid());
+        let (axis, at, by, [lo, hi]) = match across {
+            [Some((_, by)), None] => (ParamAxis::U, mid.x, by, [fbox.x_min(), fbox.x_max()]),
+            [None, Some((_, by))] => (ParamAxis::V, mid.y, by, [fbox.y_min(), fbox.y_max()]),
+            _ => return None,
+        };
+        // a blend's face is carried on across its section alone, along its `u` lines
+        if matches!(surface, Surface::Procedural(_)) && axis == ParamAxis::V {
+            return None;
+        }
+        let sides = [(at - lo) * by <= off, (hi - at) * by <= off];
+        (sides[0] != sides[1]).then_some(Self {
+            axis,
+            at,
+            above: sides[0],
+        })
+    }
+
+    /// Whether the pcurve `curve` runs along this line over all of `interval` on `surface`,
+    /// within `off`, as [`Self::of`] reads it.
+    pub(crate) fn holds(
+        &self,
+        curve: &Curve2,
+        interval: Extent1d,
+        surface: &Surface,
+        off: f64,
+    ) -> bool {
+        across(curve, interval, surface, self.axis)
+            .is_some_and(|(x, by)| (x.hi - self.at).max(self.at - x.lo) * by <= off)
+    }
+
+    /// `over` cut at the line, to the piece's side of it.
+    pub(crate) fn keep(&self, over: Extent2d) -> Option<Extent2d> {
+        let [mut x, mut y] = [[over.x_min(), over.x_max()], [over.y_min(), over.y_max()]];
+        let cut = match self.axis {
+            ParamAxis::U => &mut x,
+            ParamAxis::V => &mut y,
+        };
+        cut[usize::from(!self.above)] = self.at;
+        Extent2d::from_bounds(x[0], y[0], x[1], y[1])
+    }
+}
+
+/// The parameter `axis` over all of `curve` on `interval`, enclosed, and the most a point of
+/// `surface` moves there per unit of it.
+fn across(
+    curve: &Curve2,
+    interval: Extent1d,
+    surface: &Surface,
+    axis: ParamAxis,
+) -> Option<(Ivl, f64)> {
+    let hull = curve.enclose_over(interval.min(), interval.max());
+    let over = Extent2d::from_bounds(hull.x.lo, hull.y.lo, hull.x.hi, hull.y.hi)?;
+    // a blend's face is its net, on the same parameters
+    let net = match surface {
+        Surface::Procedural(p) => {
+            p.exact_net()?;
+            Some(Surface::Nurbs(std::sync::Arc::clone(p.shared_net())))
+        }
+        _ => None,
+    };
+    let jet = net.as_ref().unwrap_or(surface).jet1_over(over)?;
+    let (x, d) = match axis {
+        ParamAxis::U => (hull.x, jet.su),
+        ParamAxis::V => (hull.y, jet.sv),
+    };
+    let by = d.dot(d).hi.sqrt().next_up();
+    (by > 0.0 && by.is_finite()).then_some((x, by))
+}
+
+/// Whether the two faces at `edge` are proved to meet within `off` and one tangent plane, to
+/// [`TANGENT`](crate::touching_faces::TANGENT), all along it.
+fn smooth_along(
+    body: &Brep,
+    edge: EdgeId,
+    off: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let within = scx_bodyq::JoinTolerances {
+        gap: scx_num::units::Length::from_mm(off),
+        angle: crate::touching_faces::TANGENT,
+        // no bound on the curvature is asked
+        curvature: 1.0 / off,
+    };
+    match scx_bodyq::join(body, edge, &within, budget, stop) {
+        Ok(j) => Ok(j.tangent()),
+        Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+            Err(InsertError::Exhausted(Exhausted { limit }))
+        }
+        Err(scx_bodyq::BodyqError::Cancelled) => Err(InsertError::Stopped),
+        Err(_) => Ok(false),
+    }
+}
 
 /// The groove's two faces at a turned edge: its wall, a torus about the axis, and the ball in
 /// it, a sphere centred on the axis.
@@ -183,6 +325,7 @@ impl Groove {
         &self,
         body: &Brep,
         flats: &BTreeMap<FaceId, Flat>,
+        joints: &BTreeMap<VertexId, Joint>,
         tol: f64,
         to: impl Fn(Point3) -> Option<f64>,
     ) -> Option<(f64, Point3)> {
@@ -191,7 +334,7 @@ impl Groove {
             let e = body.edge(u.record().edge)?;
             for v in [e.start(), e.end()] {
                 let q = v.point();
-                if !self.off_ball(q, tol) || !self.beside(q) || !self.corner(v, flats) {
+                if !self.off_ball(q, tol) || !self.beside(q) || !self.corner(v, flats, joints) {
                     continue;
                 }
                 if let Some(r) = to(q)
@@ -245,14 +388,55 @@ impl Groove {
         (q - self.centre).dot(self.axis) * self.up > 0.0
     }
 
+    /// The [`Joint`]s of the rim beside the edge rounded, by the vertices where the wall's own seam
+    /// ends on it.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    // perf: PF7079: only where the wall's seam ends at an edge between two faces neither of them
+    // flat: one continuity proof of that edge (G1), and the enclosures of its two pcurves
+    pub(crate) fn joints(
+        &self,
+        body: &Brep,
+        flats: &BTreeMap<FaceId, Flat>,
+        off: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BTreeMap<VertexId, Joint>, InsertError> {
+        let mut out = BTreeMap::new();
+        let ends = body
+            .face(self.face)
+            .into_iter()
+            .flat_map(scx_brep::Face::uses)
+            .flat_map(|u| [u.edge().start(), u.edge().end()])
+            .filter(|v| self.beside(v.point()));
+        let mut read = BTreeSet::new();
+        for v in ends {
+            if !read.insert(v.id()) {
+                continue;
+            }
+            let Some(joint) = self.joint(v, flats, off) else {
+                continue;
+            };
+            if smooth_along(body, joint.edge, off, budget, stop)? {
+                out.insert(v.id(), joint);
+            }
+        }
+        Ok(out)
+    }
+
     /// The edge between two outer faces that the wall's own seam cut one face into, by the
-    /// vertex `v` where the seam ends on the rim, with the two faces: they are smooth across it
-    /// (a rim's chamfer, cut there; row `PF7079`). `None` where `v` is no such point.
-    pub(crate) fn joint(
+    /// vertex `v` where the seam ends on the rim (a rim's chamfer, cut there; row `PF7079`): on
+    /// each face the edge is one parameter line all along, within `off`, the face to one side of
+    /// it ([`Stand`]). `None` where `v` is no such point. Whether the faces are smooth across it
+    /// is [`smooth_along`]'s.
+    fn joint(
         &self,
         v: scx_brep::Vertex<'_>,
         flats: &BTreeMap<FaceId, Flat>,
-    ) -> Option<(EdgeId, [FaceId; 2])> {
+        off: f64,
+    ) -> Option<Joint> {
         let on_wall = |f: FaceId| f == self.face;
         let seam =
             |e: &scx_brep::Edge<'_>| e.fins().count() == 2 && e.fins().all(|f| on_wall(f.face));
@@ -260,39 +444,39 @@ impl Groove {
             return None;
         }
         let mut between = v.edges().filter(|e| !e.fins().any(|f| on_wall(f.face)));
-        let (joint, None) = (between.next()?, between.next()) else {
+        let (edge, None) = (between.next()?, between.next()) else {
             return None;
         };
-        let uses: Vec<scx_brep::Use<'_>> = joint.uses().collect();
-        let [a, b] = uses.as_slice() else {
-            return None;
-        };
-        let faces = [a, b].map(|u| u.face().id());
-        if faces[0] == faces[1] || faces.iter().any(|f| flats.contains_key(f)) {
-            return None;
-        }
-        let starts = joint.start().id() == v.id();
-        let normal = |u: &scx_brep::Use<'_>| {
+        let stand = |u: scx_brep::Use<'_>| {
+            let face = u.face();
+            if flats.contains_key(&face.id()) {
+                return None;
+            }
             let UseGeom::Pcurve { curve, interval } = &u.record().geom else {
                 return None;
             };
-            let at = if starts {
-                interval.min()
-            } else {
-                interval.max()
-            };
-            let surface = u.face().surface();
-            Some(Vec3::from(
-                surface.normal(curve.point(at), [Approach::Above; 2])?,
-            ))
+            let stand = Stand::of(curve, *interval, face.uv_box()?, face.surface(), off)?;
+            Some((face.id(), stand))
         };
-        let smooth = normal(a)?.cross(normal(b)?).length() <= crate::touching_faces::TANGENT;
-        smooth.then_some((joint.id(), faces))
+        let uses: Vec<_> = edge.uses().map(stand).collect::<Option<_>>()?;
+        let mut sides: [(FaceId, Stand); 2] = uses.try_into().ok()?;
+        // by the faces, not by the order of the edge's fins
+        sides.sort_by_key(|s| s.0);
+        (sides[0].0 != sides[1].0).then_some(Joint {
+            edge: edge.id(),
+            sides,
+        })
     }
 
     /// Whether two or more faces other than the wall meet at `v`, the rounds of one flat
-    /// face's rim taken as one, and the two pieces of a face the wall's seam cuts ([`Self::joint`]).
-    fn corner(&self, v: scx_brep::Vertex<'_>, flats: &BTreeMap<FaceId, Flat>) -> bool {
+    /// face's rim taken as one, and the two pieces of a face the wall's seam cuts (`joints`,
+    /// [`Self::joints`]).
+    fn corner(
+        &self,
+        v: scx_brep::Vertex<'_>,
+        flats: &BTreeMap<FaceId, Flat>,
+        joints: &BTreeMap<VertexId, Joint>,
+    ) -> bool {
         let mut others: Vec<FaceId> = v
             .edges()
             .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
@@ -301,7 +485,7 @@ impl Groove {
             .collect();
         others.sort_unstable();
         others.dedup();
-        others.len() > 1 && self.joint(v, flats).is_none()
+        others.len() > 1 && !joints.contains_key(&v.id())
     }
 }
 

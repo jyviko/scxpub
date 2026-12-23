@@ -394,6 +394,9 @@ pub(crate) struct InBand {
     /// at a corner (#21749, [`in_corner_wedge`]) or past a free end of the sample's own edge
     /// too (#22798).
     pub(crate) past_end: Option<Point3>,
+    /// Where the piece of the rail the sample lies on crosses the band's rail, at each end of it
+    /// that is such a place: the meetings this overlap runs from.
+    pub(crate) meets: [Option<Point3>; 2],
 }
 
 /// The curve's certified boxes over `over` on [`BAND_PIECES`] pieces; `None` where one cannot be enclosed.
@@ -996,6 +999,20 @@ pub(crate) fn rail_in_band(
             _ => None,
         }));
     }
+    // the piece's ends that are meetings; a closed rail's first and last pieces are one
+    let closed = (rail.curve().point(over.min()) - rail.curve().point(over.max())).length() <= tol;
+    let meets = |t: f64| {
+        let before = cuts.iter().copied().filter(|&c| c <= t);
+        let after = cuts.iter().copied().filter(|&c| c > t);
+        let round = |all: Option<f64>| all.filter(|_| closed);
+        let last = cuts.iter().copied().max_by(f64::total_cmp);
+        let first = cuts.iter().copied().min_by(f64::total_cmp);
+        [
+            before.max_by(f64::total_cmp).or(round(last)),
+            after.min_by(f64::total_cmp).or(round(first)),
+        ]
+        .map(|c| c.map(|c| rail.curve().point(c)))
+    };
     let mut inside = Vec::new();
     for t in at {
         let p = rail.curve().point(t);
@@ -1046,6 +1063,7 @@ pub(crate) fn rail_in_band(
                     width,
                     free_ends: Vec::new(),
                     past_end: Some(e),
+                    meets: meets(t),
                 });
             }
             continue;
@@ -1086,6 +1104,7 @@ pub(crate) fn rail_in_band(
                 width,
                 free_ends,
                 past_end: None,
+                meets: meets(t),
             });
         }
     }
