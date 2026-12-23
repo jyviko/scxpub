@@ -139,8 +139,6 @@ pin post_cross_cut_seam ring_seam_90_5_r1_45
 pin post_cross_cut_seam ring_seam_90_5_r1_5
 pin post_cross_cut_seam ring_seam_93
 pin post_cross_cut_seam ring_seam_95
-pin post_cross_cut_seam slot_mouth_nurbs
-pin post_cross_cut_seam slot_mouth_seam_on_floor_nurbs
 pin six_edge_vertex all_rounded_nurbs
 pin six_edge_vertex tall_nurbs
 pin slit_in_block run_on_nurbs

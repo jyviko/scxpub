@@ -81,6 +81,11 @@ fn run_of(plan: &Plan, e: EdgeId) -> Option<&Run> {
         .find(|r| r.covers(e))
 }
 
+/// Whether the round of edge `e` is a net: traced, with no analytic form.
+pub(crate) fn is_net(plan: &Plan, e: EdgeId) -> bool {
+    run_of(plan, e).is_some_and(|r| r.exact().is_none())
+}
+
 /// The foot of `run`'s rail on support `j` at its end at `v`, `at` (row `PF2334`): the end by
 /// the edge's own ends (the rails run by its parameter, [`crate::runout::end_at`]), never as
 /// the rail end nearer the vertex, which a short piece against its radius or a radius falling

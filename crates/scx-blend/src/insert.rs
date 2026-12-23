@@ -108,7 +108,9 @@ use scx_surface::{
 };
 
 use crate::asked_rail::{self, Asked, Built};
-use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind, TakenWhole};
+use crate::corner::{
+    self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind, TakenWhole, classify_within,
+};
 use crate::crease::CreaseError;
 use crate::far_edge::Wedge;
 use crate::fill::{CornerFill, FillError, corner_fill};
@@ -128,7 +130,7 @@ use crate::turned_back::TurnedBack;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EdgeTurn, EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib,
-    SetbackWhy, SideGap, TraceEnd, TurnChoice, TurnKind, WallFoot, classify,
+    SetbackWhy, SideGap, TraceEnd, TurnChoice, TurnKind, WallFoot,
 };
 
 /// The most work [`Insert::piece_of_next`] may take to find a spoke's ends on a curved edge.
@@ -665,7 +667,7 @@ pub enum InsertError {
     /// A corner no builder here takes: a join onto a cliff other than a plane cliff
     /// (`BL12`), an end that runs out or
     /// a smooth end with no plane cap (`BL10`), or an end the geometry left to the corner step at a
-    /// corner [`classify`] did not route to it (`BL9`).
+    /// corner [`classify`](crate::classify) did not route to it (`BL9`).
     Corner {
         /// The vertex.
         vertex: VertexId,
@@ -2969,7 +2971,7 @@ pub(crate) fn blend_given(
 /// Brett D65, D66; [`crate::CornerChoice::Setback`], row `PF5890`, Brett D85; t2 1218zq)
 /// decided on the corners of `plan` as planned on `body`, before any pass takes one apart
 /// (the rounds wider than their faces first, the saddle passes, mixed rounds' two passes):
-/// where a corner styled so is refused by [`classify`], the blend is, naming its vertex and
+/// where a corner styled so is refused by [`classify`](crate::classify), the blend is, naming its vertex and
 /// why. A corner it does not refuse is built by its own route, the style kept at every pass
 /// after. Nothing is read where no vertex asks a style other than `Auto`.
 ///
@@ -2981,6 +2983,8 @@ fn corner_styles_checked(
     plan: &Plan,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), InsertError> {
     let auto = crate::CornerChoice::Auto;
     if opts.corner == auto && opts.corner_at.iter().all(|c| c.corner == auto) {
@@ -2991,7 +2995,7 @@ fn corner_styles_checked(
         if opts.corner_style(vertex) == auto {
             continue;
         }
-        let cause = match classify(body, plan, asks, c, opts) {
+        let cause = match classify_within(body, plan, asks, c, opts, budget, stop)? {
             CornerRoute::RollingBallRefused(why) => FillError::RollingBall { vertex, why },
             CornerRoute::SetbackRefused(why) => FillError::Setback { vertex, why },
             _ => continue,
@@ -3444,7 +3448,7 @@ fn one_pick_each(asks: &[BlendAsk]) -> Option<OnePickEach> {
 ///   other end's corner reads it as before).
 /// - A setback along a blended edge at a join of its chain ([`NotHonoured::SetbackAtJoin`]),
 ///   at a bridged tight corner ([`NotHonoured::SetbackAtBridge`]) or at a turn asked swept
-///   ([`NotHonoured::SetbackAtSweptTurn`]), where [`classify`] builds the corner as a closed
+///   ([`NotHonoured::SetbackAtSweptTurn`]), where [`classify`](crate::classify) builds the corner as a closed
 ///   form that reads no setback (row `PF3149`; the pin refuses each, `CornerRefused`). Named
 ///   per end as at a round's end, a setback naming no vertex left out only where neither end
 ///   reads it. Under [`TurnChoice::Auto`] a turn with a setback asked takes the setback
@@ -3548,15 +3552,21 @@ fn unhonoured_setbacks(
     let auto = opts
         .any_mitre_first()
         .then(|| opts.mitre_first_as(TurnChoice::Auto));
+    // the corners' readings below have their own budget, as the plan above
+    let mut reading = cx.budget();
+    let stop = cx.stop;
     // each setback's causes, and whether no geometry honours any of it (the setback is left
     // out of the blend): a setback naming no vertex is asked at both ends of its edge, so it is
     // named at each end where its round only ends, and left out only where both are such
-    let why = |s: &crate::SetBack, ends: &[VertexId; 2]| -> (Vec<NotHonoured>, bool) {
+    let why = |s: &crate::SetBack,
+               ends: &[VertexId; 2],
+               budget: &mut Budget|
+     -> Result<(Vec<NotHonoured>, bool), Halt> {
         if let Some(vertex) = off(s, ends) {
-            return (vec![NotHonoured::SetbackOffItsEdge { vertex }], true);
+            return Ok((vec![NotHonoured::SetbackOffItsEdge { vertex }], true));
         }
         let Some(plan) = plan.as_ref() else {
-            return (Vec::new(), false);
+            return Ok((Vec::new(), false));
         };
         // why the corner at `v` does not read a setback asked there along `edge`, if it does
         // not: where the round only ends (row `PF3126`); at a join, a bridge or a turn asked
@@ -3566,14 +3576,13 @@ fn unhonoured_setbacks(
         // with whether the setback is left out there: at a turn asked `MitreFirst` it is kept,
         // so that the mitre is refused as without the warning and Auto's run, the pin's own
         // retry (RD77), sweeps the turn as named
-        let unread = |v: VertexId, edge: EdgeId| -> Option<(NotHonoured, bool)> {
-            let c = plan.corner(v)?;
+        let mut unread = |v: VertexId, edge: EdgeId| -> Result<Option<(NotHonoured, bool)>, Halt> {
+            let Some(c) = plan.corner(v) else {
+                return Ok(None);
+            };
             if let CornerKind::End(_) = c.kind() {
-                return c
-                    .blended()
-                    .iter()
-                    .any(|e| asked_as(e) == edge)
-                    .then_some((NotHonoured::SetbackAtRoundEnd { vertex: v }, true));
+                let at_end = c.blended().iter().any(|e| asked_as(e) == edge);
+                return Ok(at_end.then_some((NotHonoured::SetbackAtRoundEnd { vertex: v }, true)));
             }
             // only a join, a bridge and a turn are read here (row `PF3149`'s cases); a meeting
             // of rounds is left to its routes, which set it back where one is asked
@@ -3581,7 +3590,7 @@ fn unhonoured_setbacks(
                 c.kind(),
                 CornerKind::Join(_) | CornerKind::Bridge | CornerKind::Turn
             ) {
-                return None;
+                return Ok(None);
             }
             // perf: one `classify` of each join, bridge or turn a setback is asked at (row
             // `PF3149`); the blend classifies it again on its own plan
@@ -3594,7 +3603,8 @@ fn unhonoured_setbacks(
                 Some(auto) if first => auto,
                 _ => opts,
             };
-            match (c.kind(), classify(plan_body, plan, plan_asks, c, read_as)) {
+            let route = classify_within(plan_body, plan, plan_asks, c, read_as, budget, stop)?;
+            Ok(match (c.kind(), route) {
                 (CornerKind::Join(_), CornerRoute::Built(_)) => {
                     Some((NotHonoured::SetbackAtJoin { vertex: v }, true))
                 }
@@ -3605,7 +3615,7 @@ fn unhonoured_setbacks(
                     Some((NotHonoured::SetbackAtSweptTurn { vertex: v }, !first))
                 }
                 _ => None,
-            }
+            })
         };
         if blended(s.edge) {
             let at: Vec<VertexId> = match s.vertex {
@@ -3613,10 +3623,12 @@ fn unhonoured_setbacks(
                 None if ends[0] == ends[1] => vec![ends[0]],
                 None => ends.to_vec(),
             };
-            let named: Vec<(NotHonoured, bool)> =
-                at.iter().filter_map(|&v| unread(v, s.edge)).collect();
+            let mut named: Vec<(NotHonoured, bool)> = Vec::new();
+            for &v in &at {
+                named.extend(unread(v, s.edge)?);
+            }
             let none_read = named.len() == at.len() && named.iter().all(|&(_, out)| out);
-            (named.into_iter().map(|(why, _)| why).collect(), none_read)
+            Ok((named.into_iter().map(|(why, _)| why).collect(), none_read))
         } else {
             // the sharp edge of a planned turn at the vertex the setback names (either end
             // where it names none), read by the turn's fill (row `PF933`) unless the turn is
@@ -3630,23 +3642,27 @@ fn unhonoured_setbacks(
                 None => ends.to_vec(),
             };
             let turns: Vec<VertexId> = at.iter().copied().filter(turn_at).collect();
-            let swept: Vec<(NotHonoured, bool)> =
-                turns.iter().filter_map(|&v| unread(v, s.edge)).collect();
+            let mut swept: Vec<(NotHonoured, bool)> = Vec::new();
+            for &v in &turns {
+                swept.extend(unread(v, s.edge)?);
+            }
             if turns.is_empty() {
                 let why = NotHonoured::SetbackOnEdgeNotBlended { vertex: s.vertex };
-                (vec![why], true)
+                Ok((vec![why], true))
             } else {
                 let none_read = swept.len() == turns.len() && swept.iter().all(|&(_, out)| out);
-                (swept.into_iter().map(|(why, _)| why).collect(), none_read)
+                Ok((swept.into_iter().map(|(why, _)| why).collect(), none_read))
             }
         }
     };
-    let whys: Vec<(Vec<NotHonoured>, bool)> = opts
+    let whys: Result<Vec<(Vec<NotHonoured>, bool)>, Halt> = opts
         .setbacks
         .iter()
         .zip(&ends)
-        .map(|(s, ends)| why(s, ends))
+        .map(|(s, ends)| why(s, ends, &mut reading))
         .collect();
+    cx.scratch.note_charged(reading.used());
+    let whys = whys?;
     let warnings: Vec<Warning> = opts
         .setbacks
         .iter()
@@ -9277,12 +9293,17 @@ fn is_beyond(plan: &Plan, o: &Overflow) -> bool {
 /// The blend of `asks` on `body` with the faces of `with` on their planes ([`crate::flat`]),
 /// asked for by the corner `vertex`; `None` where `with` is empty or that pass cannot finish
 /// (a refusal, or a corner of the flat body that does not close), so the caller answers as it
-/// did without it. A spent budget or a stop is answered as it is.
+/// did without it. A spent budget or a stop is answered as it is, and so is the flat body's
+/// refusal where `replaces`, the planes standing for a turn's nets that have a route of their
+/// own ([`crate::flat::CornerFlats`]): that route is not tried after it.
 fn flattened(
     body: &Brep,
     asks: &[BlendAsk],
-    vertex: VertexId,
-    with: &[(FaceId, Surface)],
+    crate::flat::CornerFlats {
+        vertex,
+        replaces,
+        with,
+    }: &crate::flat::CornerFlats,
     opts: &BlendOptions,
     budget: &Budget,
     cx: &mut Cx<'_>,
@@ -9298,13 +9319,19 @@ fn flattened(
         Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
             return Ok(None);
         }
-        Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
+        Err(cause) => {
+            return Err(InsertError::Flatten {
+                vertex: *vertex,
+                cause,
+            });
+        }
     };
     match on_edited(&flat, first, asks, opts, cx, budget) {
         Ok(made) => Ok(Some(made)),
         Err(e)
-            if e.kind() == ErrorKind::Unsupported
-                || matches!(e, InsertError::CornerSolve { .. }) =>
+            if !replaces
+                && (e.kind() == ErrorKind::Unsupported
+                    || matches!(e, InsertError::CornerSolve { .. })) =>
         {
             Ok(None)
         }
@@ -9337,6 +9364,7 @@ fn swept_short(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Plan, InsertError> {
     let mut drop = Vec::new();
     for o in plan.overflows() {
@@ -9367,7 +9395,7 @@ fn swept_short(
         let Some(radius) = corner::size_of(&plan, asks, r.sole()) else {
             continue;
         };
-        let cut = match classify(body, &plan, asks, c, opts) {
+        let cut = match classify_within(body, &plan, asks, c, opts, budget, stop)? {
             CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)) => {
                 corner::out_of_reach(body, c, radius, leave.point(), leave.bound())
             }
@@ -9571,10 +9599,10 @@ fn checked_plan(
     // any read of a style there spends work on one of them; `swept_short` drops leaves only,
     // so the corners checked are the ones built
     disputes_checked(&plan, opts)?;
-    let plan = swept_short(body, plan, asks, opts, budget)?;
+    let plan = swept_short(body, plan, asks, opts, budget, cx.stop)?;
     // the explicit styles' corners (the rolling ball's, row PF5508; the setback's, row
     // PF5890) decided on the corners as planned, before any pass below takes one apart
-    corner_styles_checked(body, &plan, asks, opts)?;
+    corner_styles_checked(body, &plan, asks, opts, budget, cx.stop)?;
     // so is a setback asked at a corner of both convexities, which is not set back (row
     // PF5803)
     mixed_setback_checked(body, &plan, asks, opts)?;
@@ -9651,19 +9679,14 @@ fn blend_metered(
     if let Some(done) = overflow_first(body, &plan, asks, opts, cx, budget)? {
         return Ok(done);
     }
-    let routes = route(body, &plan, asks, opts);
+    let routes = route(body, &plan, asks, opts, budget, cx.stop)?;
     // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
     // on their planes; the faces
     // stay NURBS planes no more, so the second call finds none
-    let with = crate::flat::corner_flats(body, &plan, &routes, budget, cx)?;
-    let first_flat = plan
-        .corners()
-        .iter()
-        .zip(&routes)
-        .find_map(|(c, (_, r))| crate::flat::flattens(r).then(|| c.vertex()));
-    if let Some(vertex) = first_flat
-        && let Some(done) = flattened(body, asks, vertex, &with, opts, budget, cx)?
+    let on_planes = crate::flat::corner_flats(body, &plan, asks, &routes, budget, cx)?;
+    if let Some(on_planes) = on_planes
+        && let Some(done) = flattened(body, asks, &on_planes, opts, budget, cx)?
     {
         return Ok(done);
     }
@@ -11990,7 +12013,7 @@ fn passes(
                 cx.settings.proofs,
             )
             .map_err(InsertError::Plan)?;
-            let routes = route(body, &plan, asks, opts);
+            let routes = route(body, &plan, asks, opts, budget, cx.stop)?;
             (!routes
                 .iter()
                 .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed)))
@@ -12050,9 +12073,9 @@ fn passes(
                     cause: GeomError::RunOut { edge, face } | GeomError::RibTrace { edge, face, .. },
                     ..
                 } = &e
-                    && let Some((vertex, with)) =
+                    && let Some(on_planes) =
                         crate::flat::run_out_flats(body, *edge, *face, budget, cx)?
-                    && let Some(done) = flattened(body, asks, vertex, &with, opts, budget, cx)?
+                    && let Some(done) = flattened(body, asks, &on_planes, opts, budget, cx)?
                 {
                     return Ok(settled(done, cx, mark));
                 }
@@ -12272,7 +12295,7 @@ fn mixed_passes(
                 }
             }
         }
-        let r = filled(&route(&at, &p, &part, opts), &order);
+        let r = filled(&route(&at, &p, &part, opts, budget, cx.stop)?, &order);
         if let Some((vertex, _)) = r
             .iter()
             .find(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
@@ -12524,17 +12547,21 @@ fn fillable(
         .all(|(c, _)| corner::concave_nxn(plan, asks, c))
 }
 
-/// Each planned corner's route ([`classify`]).
+/// Each planned corner's route ([`classify`](crate::classify)), within the operation's budget.
 fn route(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     opts: &BlendOptions,
-) -> Vec<(VertexId, CornerRoute)> {
-    plan.corners()
-        .iter()
-        .map(|c| (c.vertex(), classify(body, plan, asks, c, opts)))
-        .collect()
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(VertexId, CornerRoute)>, InsertError> {
+    let mut routes = Vec::with_capacity(plan.corners().len());
+    for c in plan.corners() {
+        let r = classify_within(body, plan, asks, c, opts, budget, stop)?;
+        routes.push((c.vertex(), r));
+    }
+    Ok(routes)
 }
 
 /// The pin's `RoundIntoMaterial` (`rails_fit_their_faces_judged`, `is_concave_edge_at`,
@@ -14476,7 +14503,7 @@ fn unequal_join_fit(
     }
 }
 
-/// Refuses each corner not routed to a builder here ([`classify`]); the overflows are
+/// Refuses each corner not routed to a builder here ([`classify`](crate::classify)); the overflows are
 /// [`plan_overflow`]'s. A corner routed to the vertex blend is left to the fill
 /// ([`crate::setback_fill`]) where it is a meeting or a turn of rounds or a join of unequal ones
 /// (row `BL14e`); an end of unequal rounds leaves no hole of its own and is refused.
@@ -16862,12 +16889,17 @@ impl Insert<'_> {
             }
         }
         let mut made_contacts = Vec::with_capacity(extra.len());
+        // each contact's use on its support, and how far its pcurve is proved to stand off it
+        let mut contacts_stand: Vec<(FaceId, EdgeId, f64)> = Vec::new();
         let mut gaps: Vec<((FaceId, VertexId), Vec<OnFace>)> = Vec::new();
         for cf in extra {
             let mut out = Vec::with_capacity(cf.contacts.len());
             for c in &cf.contacts {
                 let id = self.rib(cf.vertex, &c.curve, c.over)?;
                 let piece = (id, c.on_face.clone(), c.over);
+                if let Some(off) = c.on_face_stands {
+                    contacts_stand.push((c.face, id, off.mm()));
+                }
                 let key = (c.face, cf.vertex);
                 match gaps.iter_mut().find(|(f, _)| *f == key) {
                     Some((_, p)) => p.push(piece),
@@ -17002,6 +17034,9 @@ impl Insert<'_> {
                     self.stands_off(face, id, off)?;
                 }
             }
+        }
+        for (face, id, off) in contacts_stand {
+            self.stands_off(face, id, off)?;
         }
         for (id, off) in core::mem::take(&mut self.stood) {
             self.stands_off_all(id, off)?;

@@ -150502,3 +150502,77 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
   equal knot vectors have none. There is no allowance of its own for the knots. What it does not prove goes to `Curve::proved_together`, as before.
 - Knots a rounding apart (one net carried to another range) are still read as one with no search.
 - sampled: none. retries: none. splits: none.
+
+
+
+## PF7014, PF7009 as built (2026-12-22): a turn beside a net rolls as the blend's other corners do
+
+**The case.** A post, 10 x 12 and 20 high, on a slab; its foot alone rounded under the default turn. With the side at
+x = 0 a net that bends below the foot, scx rolled the two corners between planes and mitred the two beside the net,
+without a word: 10822.400957 at r 1.5 and 10894.225331 at r 3, half way between the rolled body (10822.262083,
+10893.114337) and the mitred one (10822.539831, 10895.336324). With all four sides nets and promotion off, both
+choices were refused (`ViaSetback NotPlanar`).
+
+**Why.** `corner::swept::turn` read a net wall only as an extrusion along the upright (degree 1, two rows), so any
+other net was "not square" and `Auto` took the mitre. It also left every turn of two net rounds to the mitre, for cost.
+
+**The rule now.** The ball standing in the corner touches the wall on the upright itself, `r` up. The upright is a line
+of the wall, square to the floor, so the ball's centre is `r` off the wall's normal at that point and `r` off the floor,
+whatever the wall does elsewhere. The horn torus about the upright is therefore exact beside any wall, and the round's
+section there holds both contacts. `net_section` reads the wall's normal at the pole, not at the vertex, and only where
+the upright is at least `r` long (`reaches`); a shorter one is "not square". Two net rounds are swept under the default
+too.
+
+**A floor stored as a net** is not read as a plane. The torus touches it along an arc about the upright, and what the
+turn needs is proved of that arc: it lies on the net within the tolerance, with the net's normal along the upright all the
+way (`setback::flat_on::flat_along`, PF6266's proof for any flat curve). So nothing changes with promotion off, and a
+floor flat only about the post passes. The proof is made twice by one function (`arc_on_net`): of the arc read from the
+walls' normals, to choose the route, and of the arc the turn is built with, between the rails' own ends, about the built axis
+and at the built size. The second one's pcurve is the one stored, and its use on the floor records the distance proved
+(`Contact::on_face_stands`): a use with no record reads as exact. An arc not proved then is refused by name
+(`CornerError::ArcOffFloor`). The pcurve is always the fit. A control row's closed form was taken before where one lay within
+the tolerance of the arc, and a small distance between two tracks says nothing of the normal on them: on a floor of circles
+flat from `r - 1e-6` out, with a control row at `r - 1.7e-6` where the slope is 0.05, that row was stored in both modes at r 1.5 and 3, its
+normal 0.05 off the upright where 2e-6 is allowed (`the_arc_stored_on_a_net_floor_is_the_one_the_ball_touches`). No body loses by it, as the route asks the same
+fit first. The proof and the wall's normal are paid from the blend's own budget and stop with it (`corner::classify_within`).
+
+**Two nets along lines.** BL60 still puts them on their planes first where they are planes and promotion is on
+(`corner::turns_on_nets`), and that body's answer stands, refusal or not. Otherwise the corner is built on the nets.
+Which of the two is decided from the faces, before anything is built, and only from the corners whose faces are put on
+planes (`flat::CornerFlats`): a corner that stays on its nets has no say, wherever the plan has it.
+
+**The pin** builds both choices on every body here, at the closed forms.
+
+**Scan of main (the whole test and corpus set, a stop put where one blend held both kinds of turn).** 14 tests and 2 corpus cases. In 15
+every mitred corner is one no ball passes (`NoRoom`: the upright bends the rounds' own way, PF505's rule). The last,
+`edge_turns::each_groups_auto_is_decided_at_its_own_turns`, has rounds shorter than their radius besides (`ShortRound`,
+the pin's Auto mitres them). None was beside a net, so no recorded answer had the fault.
+
+**Bowed walls.** A wall that is no extrusion at all gets the same four tori. Checked under Prove at r 1.5, the wall and
+the torus leave one cell undecided beside the pole they share (`SsiRefused`, `Unresolved`), none at r 3 or under
+Sample. The check had this gap already: the elliptic and cubic D bosses, asked for the swept turn, give the same cells.
+
+**Crossed ellipses.** Under `Auto` the reflex corners of two crossed elliptic posts (PF1139's body) are now rolled as
+well: 117117.137 at r 9 and 116217.135 at r 9.99, the closed forms. The tests that hold the mitred body there ask for
+`Mitre` by name.
+The Full check does not call the rolled bodies clean: it leaves pairs of a torus with the wall at its pole and with the round
+beside it undecided (`SsiRefused`, `Unresolved`; row PF7239), and nothing else, which the test holds
+(`x::only_turns_left_open`). The mitred bodies are Full clean.
+
+**The slot's mouth stored as nets (PF7233).** The case lab's slot in a post, its whole mouth rounded 1, all nets: main filled the
+corners at the back's two uprights, 5916.083081. They are rolled now: 5915.471915, the derived volume 5915.471934 to 2e-5, as beside
+planes. The pin mitres them, 5915.430786.
+
+**An undecided pair away from the pole, traced (PF7239; r 9, joined, Sample).** Three pairs of a round and a torus report a
+region 9.09 across about z 4.5. That is no place on either face: it is the middle of the union of the boxes of the two
+windows asked, taken because the boxes do not overlap. The faces share the section between them, from the pole to the floor. Read at
+17 points of it, both surfaces hold it to 3.6e-10 and their normals agree to 1.2e-7. Read on a 9 x 9 grid of the torus's
+box, the distance to the round falls to nothing only towards that section. The check's bands along the edge decide all of it but the run
+beside the pole, which is dropped, and leave four windows to ask. Three are answered with nothing found. The fourth pairs the round's
+strip below the dropped run (v to -0.101226) with the torus's strip above it (v from 0.4746936). On the section the
+round's v is four times the torus's distance from 0.5, so the two windows end 6.2e-8 of the round's v apart there, under 1e-6
+in space, near z 7.7: they come together at one point of the shared edge alone, corner to corner, where the surfaces touch. The
+intersector does not resolve that corner. On the other five of the eight round and torus pairs the same window is answered with
+nothing found; why these three differ was not traced, rounding is the guess. So it is no crossing of the trims seen here but a gap of the
+check: the corner where a band's cut meets a shared edge is not taken out of the asks, as a shared vertex is (`corner::hole`). The pairs at r 9.99 (z 9.955 and 9.986) and the turned lobe's (z 0.01 and 0.07) were not
+traced.
