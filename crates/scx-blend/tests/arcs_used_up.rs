@@ -1027,8 +1027,16 @@ fn only_the_rounds_that_cross_are_joined() {
         .filter_map(|n| arcs(&b).iter().filter(|a| a.1 == *n).map(|a| a.0).min())
         .collect();
     assert_eq!(lower.len(), 2);
+    let on = |n: [i32; 3]| {
+        arcs(&b)
+            .iter()
+            .filter(|a| a.1 == n && two.contains(&a.0))
+            .count()
+    };
+    assert_eq!((two.len(), on([1, 0, 0]), on([0, 0, 1])), (3, 2, 1));
     let off = capped(13.4, [0.5, 0.0, 0.0]);
     let all = all_of(&off);
+    assert_eq!(all.len(), 7);
     for proofs in [Proofs::Sample, Proofs::Prove] {
         for (b, edges, named, s, truth) in [
             (&b, &two, &lower, 2.5, 7_390.926_591_121),
