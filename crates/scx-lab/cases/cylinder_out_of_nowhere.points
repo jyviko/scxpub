@@ -884,6 +884,7 @@ point drafted_f2_9
   param nurbs off
   param t 10.0
   pin {"area":17583.388344217485,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":133723.2059928219}
+  pin_wrong pin-round-end-follows-nose-cylinder truth 133729.367626
   expect known
   scx {"area":null,"kind":"defect","name":"blend_finish","node":4,"outcome":"blend_finish","rank":0,"volume":null}
 

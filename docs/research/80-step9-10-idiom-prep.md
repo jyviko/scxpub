@@ -18530,6 +18530,6 @@ The pin moves from SolidCraft 6fc7c8262c to 0711cd35e3, whose `solidcore/` is th
 - `variable_fillets`: the pin now refuses 15 rounds that change size along the edge where the faces are NURBS, and builds each on the analytic faces (docs/12 `law-round-on-nurbs-faces-refused`). scx builds all 15.
 - `two_cylinders` `lean60_chamfer`, both inputs: 20.45417 becomes 20.46601, the held distance of #36160. A known difference (PF1992).
 - `trim_touch` `round_dip_9e6`: the area of the side the pin keeps goes from 52.40731 to 52.38359. Cause not traced; the right answer there is still no cut (docs/12 `trim-cuts-at-a-touch`).
-- Four others move by at most 3e-11 of themselves. The 65 answers marked wrong (PF7275) keep their mark: 64 are the same to the last digit, and `torus_box_corner` `fold_17_r_0_25` moves in the last digit of its area.
+- Four others move by at most 3e-11 of themselves. The 65 answers marked wrong (PF7275) keep their mark: 64 are the same to the last digit, and `torus_box_corner` `fold_17_r_0_25` moves in the last digit of its area. One new mark: `drafted_f2_9` (133723.205993 for 133729.367626), so 66.
 
 **Tests.** 416 `#[test]` functions under `solidcore/` (342 added, 67 changed, 7 removed) and 900 in SolidCraft outside it (650 added, 241 changed, 9 removed), 697 of them app only.
