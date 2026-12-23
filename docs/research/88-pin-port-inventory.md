@@ -149000,3 +149000,61 @@ the end, station or side of the edge `covers` found (`insert`'s test of two roun
   edges' enclosures, 0.38G more; a roof 1 over the top face, found by the fill's Booleans, 0.44G more. The refusal after it costs 385G with
   or without the route.
 - Pin route: `trim_at_creases` builds the one-contact case for unequal bores and refuses the rest. Not ported: one construction covers both.
+
+
+
+## PF6850 as built (12-22): a held chamfer's section starts along the plane's trace on its face's tangent plane
+
+- Five NURBS twins of a plate with half a ball in it or on it, chamfered along the ball's rim (`pt-4d1a0f10f49402bb`,
+  `pt-8c2a5c742f6370f4`, `pt-b7da6e164bf8172e`, `pt-c16b839f6def4a19`, `pt-f1c24ab49fa6a5dc`, all `#0`) were refused with
+  `trace_station` since PF6641. Its check that the chord stays under the faces reads the section at one place more than the
+  section's length does: the edge itself, by a last step of the walk in the face's parameters. The rim runs through the ball's
+  pole. At the pole the net has no partials to step by, and beside it (0.005 mm from it in these cases) the parameters turn
+  too fast for the step to arrive.
+- `Leg::leaving` (scx-surface `blend/station/chord.rs`) takes the start's slope from the surface's normal instead: the section
+  leaves along `n x d`, `d` the plane's normal, scaled as the walk scales it. The normal is there at every start: the
+  surface's own, its limit at a pole of the net (`NurbsSurface::pole_normal`), its limit at a side the net stands still
+  across (`Surface::stalled_normal`). One rule for every leg, the cubic to the first node as before; no start is told apart
+  by how far a step goes. A start with no normal, or not found on the face to the zone, is refused (`NoSection`). So is a
+  pole whose iso-lines leave it in more than one plane: which of its normals the section leaves by is not read.
+- That is proved on the whole side (`one_plane`), not sampled. Leaving the pole `P0` along `E(s) = X_t - P0 W_t`, the
+  iso-lines have the normal `E x E'` there, a polynomial on each span, taken with a bound on its rounding
+  (`NurbsSurface::pole_normals`). Its slope in the station's plane must stay so near the one used that the start moves by at
+  most the zone over the run to the first node: two linear forms of `E x E'` above zero, which also keeps the slope's divisor
+  off zero. A pole of higher order has no such field and is refused. Asking each control point beside the pole to lie near
+  the plane is not enough: a repeated row passes with zero vectors, and a net long in one direction with long vectors that
+  cancel in the section (t2, 1222pN; both are tests).
+- The field is the limit of the normals only where the side does not move at all. Where it is a pole to rounding alone, its own
+  partial along itself is all of the normal at the side: `(s t, t, 1 + 2^-52 s)` has `E x E' = (0, 0, -1)` and level normals
+  there (t2, 1222qZ). Equal control points do not tell it: the rows `(0, 0, 10, 1), (0, 0, 7, 0.7)` both divide to `(0, 0, 10)`,
+  and the surface evaluated by them has a level normal at the side (t2, 1222tO). So the field is read only where the stored
+  rows are proportional exactly (`one_point_exactly`), which is settled before anything is read.
+- Every other pole, the ball of radius 10 among them, is read by the strip along the side (`one_plane_beside`,
+  `NurbsSurface::beside_pole`), and nothing is said of a normal at the side. About the leg's own start `c`, with
+  `Y = X - c W`: the strip's far line keeps `2 tol` from `c`, so the section starts in the strip, over the side or past it; the
+  strip is within a slab about the plane used, which holds the section, on any branch, to the slab over the sine the plane of
+  the section meets it at; and on the far line the whole normal `W (Y_s x Y_t) + W_t (Y x Y_s) + W_s (Y_t x Y)`, the rows'
+  spread in it, gives the slope used to `lean`. The slab's share and `lean` over the run to the first node are `tol` together.
+  Each of the three is a polynomial above zero on every span, its rounding counted. The depth is one for the side, chosen
+  from the speeds the net leaves it at; there is no second try.
+- Weighted nets whose pole's stored row is a unit in the last place off one point, along each axis, both ways, pocket and dome:
+  before this row none of the twelve was chamfered; six are now, at the closed form to the fit. Six are refused as before,
+  by the edge's own reading (`chain::read`), which takes the partials' cross product for the normal wherever it is not exactly
+  zero and at such a pole reads the rounding: `trace_knife_edge` or `trace_tangent_end`. Not part of this row.
+- Both compare slopes in distance: `Slopes` takes the station's direction, which is the spine's derivative at any speed, as a unit
+  vector, the part `p` of the chord `e` in the plane as the axis, and the run to the first node as `tau |e|^2 / |p|`. With the
+  derivative's own length in it the same sharp pole was refused at speed 1 and read as level at 1e9 (t2, 1222zH). A direction of no
+  length, or a chord square to the plane to rounding, is refused.
+- Each span of the side is worked out as it is read, charged by the net's size, the stop polled; so is each halving.
+- tests: `a_sharp_pole_is_refused_at_any_speed_of_the_spine`, `slopes_are_told_in_distance_in_the_stations_plane`,
+  `a_section_starts_at_and_beside_a_pole_as_everywhere` (ball and its nets, 0 to 0.5 from the pole, closed form),
+  `a_start_the_net_stands_still_at_is_read_by_its_limit_normal`, `a_dip_before_the_first_node_is_read_by_the_starts_slope`,
+  `a_rim_through_a_poles_net_is_chamfered_at_its_sections_volume` (own faces and twin, Sample and Prove, promotion on and
+  off, closed form), `a_section_from_a_sharp_pole_is_refused` (as it was, with a repeated row, stretched by 2^27, and shallow),
+  `a_poles_normals_are_the_closed_forms`, `a_poles_normals_need_the_side_to_be_one_point_exactly`,
+  `the_strip_beside_a_rounded_pole_has_the_surfaces_own_normals`, `a_side_that_is_a_pole_to_rounding_alone_is_read_beside_it`,
+  `a_pole_whose_stored_rows_round_is_read_beside_it`, `a_sharp_pole_is_refused_beside_it_too`,
+  `a_balls_pole_moved_by_a_rounding_is_read`,
+  `a_rim_through_a_pole_moved_by_a_rounding_is_chamfered_at_its_sections_volume_or_refused`, `a_poles_read_is_charged_by_its_spans_and_polls_the_stop`,
+  `a_form_is_read_above_zero_past_its_rounding`.
+- sampled: none new (`Owed::ChamferAlong`). retries: none.
