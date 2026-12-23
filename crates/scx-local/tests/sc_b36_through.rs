@@ -712,10 +712,9 @@ fn a_web_under_the_zone_is_opened_and_named() {
         );
         let gone: f64 = done.body.removed().iter().map(|r| r.bound).sum();
         assert_eq!(done.report.warnings.is_empty(), stands, "{t}");
-        assert!(
-            (gone - if stands { 0.0 } else { 140.0 * web }).abs() < 1e-9,
-            "{t}: {gone}"
-        );
+        // A bound, wider than the web by the zone at most on each side.
+        let lost = if stands { 0.0 } else { 140.0 * web };
+        assert!(gone >= lost && gone <= lost * (1.0 + 1e-5), "{t}: {gone}");
     }
 }
 
@@ -785,13 +784,13 @@ fn a_hole_that_is_not_empty_all_round_is_not_filled() {
 }
 
 /// `done` holds `want`, within what `gone` mm³ of web is lost of it, and its record says at
-/// least that much and no more than `most`.
+/// least that much and no more than `most` (to the zone the space's stored box is wider by).
 #[track_caller]
 fn web_named(done: &scx_brep::op::Done<impl Sized>, want: f64, gone: f64, most: f64, faces: usize) {
     holds(&done.body, want, faces);
     let said: f64 = done.body.removed().iter().map(|r| r.bound).sum();
     assert!(
-        said >= gone && said <= most * (1.0 + 1e-9),
+        said >= gone && said <= most * (1.0 + 1e-5),
         "{said} of {gone}, at most {most}"
     );
     assert_eq!(done.report.warnings.len(), 1, "{:?}", done.report.warnings);

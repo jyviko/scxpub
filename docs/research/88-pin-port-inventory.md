@@ -152901,6 +152901,13 @@ pin-shape: none.
   to rounding (4 eps); a turn of 8e-6 over the floor kept no tilt before.
   **Webs:** a parallel face less than the zone past the new plane, by the two heights as they are with their rounding enclosed, is landed
   on. The web that was between is on the body's record (area and bound) and in the report, `FeatureRemoved`. A web of the zone stands.
+  Its area is bounded by the box, along the landing plane, of the space as it was built, which runs past the asked plane to the landed face:
+  walls that lean make the web wider or narrower than the face that moved (39 mm for 14 at `1 : 4` over 50). Its thickness is the planes'
+  height at one point and what 16 eps of angle adds over that box; the products round outward.
+  **Failures and work:** two spaces share no solid where a plane along one of their flat faces parts them to within the zone, by certified
+  ranges (the arc closed to a zone); else the Boolean says, and its refusal is the move's. The Booleans and the replacement that only answer
+  a question count in the result's work, once, also where the plain move or the offset's join goes on; their warnings are of bodies not
+  returned and are left out. The same for the plug's air checks and its tip.
   `scx_offset::offset_faces` asks the same first for flat faces, on a body that is not of planes alone (that is the planar route's).
 - **#36265.** `scx-step` writes a face that is a whole sphere bounded by its seam alone as a `VERTEX_LOOP` at the north pole, not by a seam edge out
   and back, unless PMI names the seam or a pole. A sphere with a hole, or a seam cut in two, is written as before.
