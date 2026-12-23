@@ -49,7 +49,9 @@
 //! the search ended and that nothing was left open: it is a search of the cells it made, not a
 //! proof that no slab holds a fold. [`CurvedFold::Undecided`] is a cell the search could not
 //! settle: the overlap neither proved nor excluded, a normal or a weight lost in rounding, or
-//! more cells than [`MAX_CELLS`] or work than [`MOST_WORK`]. A fold across the two ends of a closed surface is not looked for.
+//! more cells than [`MAX_CELLS`] past the spans, or work than [`MOST_WORK`] and [`LOOKS`] looks at
+//! each span (never more than the caller's budget has left). A fold across the two ends of a closed
+//! surface is not looked for.
 
 use core::cell::OnceCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -91,8 +93,8 @@ pub enum CurvedFold {
 const MAX_CELLS: usize = MAX_REGULARITY_PATCHES;
 
 /// The most work of one surface's search, past [`LOOKS`] looks at each of its spans: beyond it the
-/// answer is [`CurvedFold::Undecided`]. The
-/// folds of the tests take up to 66,000 but for one, and of the 234 curved nets of SolidCraft's
+/// answer is [`CurvedFold::Undecided`]. A look costs what the forms of one cell do, by the net's
+/// degrees and whether it has weights. The folds of the tests take up to 66,000 but for one, and of the 234 curved nets of SolidCraft's
 /// replayed calls 233 end within 4,000 units and the last at 75,000.
 const MOST_WORK: u64 = 100_000;
 
