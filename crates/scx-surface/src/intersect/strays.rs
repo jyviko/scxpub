@@ -23,10 +23,11 @@
 //! as near.
 //!
 //! What is proved is a distance of no more than `tol` itself: every error is in the polynomials'
-//! own bounds, and none is added to `tol`. Only a curve that runs at `tol` from the surface, to
-//! within what those bounds can tell (a ball's circle a tolerance past the wall it was made to
-//! touch), is read as its events are, near where they are near: a cell of it must be proved
-//! within a few roundings of an event's distance ([`Strip::clear`]).
+//! own bounds, each a rounding of a coordinate in the surface's axes, and none is added to `tol`.
+//! Two families that run at `tol` by construction are told another way, as no such bound can
+//! tell them: a circle about the axis is at one distance all round, so it is as its first event is
+//! ([`at_one_distance`]); and a circle in a torus's equator plane is told by one comparison of its
+//! centre with a bound, a tie being contact ([`Kept`]).
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
@@ -34,6 +35,8 @@ use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::eft::two_sum;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 
@@ -110,6 +113,14 @@ pub(super) fn part_strays(
         target.shape,
         Shape::Plane | Shape::Cylinder { .. } | Shape::Sphere { .. }
     ) {
+        return Ok(());
+    }
+    if at_one_distance(c, target) {
+        // One number for all of it, so it is near wherever its first event reads it so.
+        let near = events.first().is_some_and(|e| e.near);
+        for e in events {
+            e.near = near;
+        }
         return Ok(());
     }
     let n = events.len();
@@ -193,6 +204,7 @@ fn stray(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, SurfaceError> {
+    let kept = Kept::of(c, target, tol);
     let mut read = 0u32;
     let Some(parts) = cover(strips, ends) else {
         return Err(SurfaceError::Undecided {
@@ -215,7 +227,7 @@ fn stray(
             }
             stop.check().map_err(|_| SurfaceError::Stopped)?;
             budget.charge(units).map_err(SurfaceError::Exhausted)?;
-            if strip.clear(target, [a, b], tol)? {
+            if strip.clear(target, [a, b], tol, kept)? {
                 continue;
             }
             let inside = a < m && m < b && ends[0] < t && t < ends[1];
@@ -230,6 +242,88 @@ fn stray(
         }
     }
     Ok(None)
+}
+
+/// The circle `c`, its plane exactly square to the target's axis: its centre in the axes and its
+/// radius. (Exactly: no product of the frames' coordinates that should be nothing is anything.)
+fn square_on(c: &Curve, target: &Target) -> Option<([f64; 3], f64)> {
+    let Curve::Circle(k) = c else {
+        return None;
+    };
+    let ([nx, ny, _], [ex, ey, _]) = target.axes.along(*k.frame().z());
+    if [nx, ny, ex, ey] != [0.0; 4] {
+        return None;
+    }
+    let ([x, y, z], [ex, ey, ez]) = target.axes.local_within(k.frame().origin());
+    // A coordinate counts as nothing only where it is exactly that.
+    let known = |x: f64, off: f64| if x == 0.0 && off != 0.0 { f64::NAN } else { x };
+    let known = [known(x, ex), known(y, ey), known(z, ez)];
+    Some((known, k.radius().mm()))
+}
+
+/// Whether every place of `c` is at one distance from the surface: a circle about its axis, on a
+/// surface of revolution.
+fn at_one_distance(c: &Curve, target: &Target) -> bool {
+    let turned = match target.shape {
+        Shape::Cone { .. } | Shape::Torus { .. } | Shape::Hyperboloid { .. } => true,
+        Shape::Plane | Shape::Cylinder { .. } | Shape::Sphere { .. } | Shape::Oblique { .. } => {
+            false
+        }
+    };
+    turned && square_on(c, target).is_some_and(|([x, y, _], _)| x == 0.0 && y == 0.0)
+}
+
+/// What the whole of a curve is known to keep to of the two parallels of a torus: within the outer
+/// one, outside the inner one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Kept {
+    outer: bool,
+    inner: bool,
+}
+
+impl Kept {
+    /// A circle in a torus's equator plane, `radius` about a centre `m` from the axis, runs from
+    /// `|m - radius|` to `m + radius` from it, and nowhere farther in or out; and there the torus
+    /// is the two circles `big +- small`. So all of it is within a parallel where its farthest or
+    /// nearest place is: no turn has to be found.
+    ///
+    /// Each is one comparison, of `m` with the bound on it rounded once ([`rounded`]), and a tie
+    /// is a touch: a rod set `tol` past a rim is at the tolerance only at its farthest place, and
+    /// its stored centre is as a rule a rounding off (2.33 + 1e-5, with a radius of 0.07 in a rim
+    /// of 1.8 + 0.6, stands 1.2e-16 past). This defines contact, by half a rounding of `m` at the
+    /// most (and of its square root, where the centre is off both axes). It bounds no distance.
+    fn of(c: &Curve, target: &Target, tol: f64) -> Self {
+        let Shape::Torus { big, small } = target.shape else {
+            return Self::default();
+        };
+        let Some(([x, y, z], radius)) = square_on(c, target) else {
+            return Self::default();
+        };
+        if z != 0.0 {
+            return Self::default();
+        }
+        let m = fmath::hypot(x, y);
+        let least = |bound: [f64; 4]| m >= rounded(bound);
+        let most = |bound: [f64; 4]| m <= rounded(bound);
+        // `m + radius <= big + small + tol`, and `|m - radius| >= big - small - tol`.
+        let outer = most([big, small, -radius, tol])
+            && (least([big, -small, radius, -tol])
+                || most([radius, -big, small, tol])
+                || rounded([big, -small, -tol, 0.0]) <= 0.0);
+        // `|m - radius| >= big + small - tol`, or `m + radius <= big - small + tol`.
+        let inner = least([big, small, radius, -tol])
+            || most([radius, -big, -small, tol])
+            || most([big, -small, -radius, tol]);
+        Self { outer, inner }
+    }
+}
+
+/// The sum of four numbers, rounded once: the running sum with what each step left out.
+fn rounded([a, b, c, d]: [f64; 4]) -> f64 {
+    let (s, e) = two_sum(a, b);
+    let (s, f) = two_sum(s, c);
+    let (s, g) = two_sum(s, d);
+    s + (e + f + g)
 }
 
 /// The parts of `strips` (in order along the curve) that cover `[a, b]`, in order: each with what to add to its `t` (whole
@@ -400,14 +494,20 @@ impl Strip {
 
     /// Whether every place of the strip over `[a, b]` is proved within `tol` of the surface;
     /// `false` proves nothing.
-    fn clear(&self, target: &Target, ab: [f64; 2], tol: f64) -> Result<bool, SurfaceError> {
+    fn clear(
+        &self,
+        target: &Target,
+        ab: [f64; 2],
+        tol: f64,
+        kept: Kept,
+    ) -> Result<bool, SurfaceError> {
         let Some(cell) = self.over(ab, tol)? else {
             return Ok(false);
         };
         match target.shape {
             Shape::Plane | Shape::Cylinder { .. } | Shape::Sphere { .. } => Ok(false),
             Shape::Cone { r, k, .. } => cell.near_cone(r, k),
-            Shape::Torus { big, small } => cell.near_torus(big, small),
+            Shape::Torus { big, small } => cell.near_torus(big, small, kept),
             Shape::Hyperboloid { r, c, .. } => {
                 let c2 = Ivl::from(c).square();
                 let f = defect(cell.rad2.sub(&times(&square(&cell.z)?, c2)))?;
@@ -426,12 +526,12 @@ impl Strip {
     }
 }
 
-impl Cell {
-    /// Whether `f` is zero or more over the cell: every coefficient beyond its error.
-    fn holds(&self, f: &Bounded) -> bool {
-        f.err.is_finite() && f.f.min_coefficient() >= f.err
-    }
+/// Whether `f` is zero or more over its cell: every coefficient beyond its error.
+fn holds(f: &Bounded) -> bool {
+    f.err.is_finite() && f.f.min_coefficient() >= f.err
+}
 
+impl Cell {
     /// Within `d` of the cone `rho = W`, `W = r + k z`. Where the foot is on the nappe
     /// (`W + k^2 rho >= 0`) the distance is `|rho - W|` by the cosine, so with `e = d / cos`
     /// it is `W - e <= rho <= W + e`; past the apex it is the distance from the apex. Each is a
@@ -443,30 +543,30 @@ impl Cell {
         let e = times(&self.h, one(self.tol) * lean);
         let outer = defect(wall.add(&e))?;
         let wall2 = square(&wall)?;
-        if self.holds(&outer) && self.holds(&defect(square(&outer)?.sub(&self.rad2))?) {
+        if holds(&outer) && holds(&defect(square(&outer)?.sub(&self.rad2))?) {
             // `rho <= W + e` from here. A ruling that ends at the apex has `W = 0` there, to its
             // rounding, so `W` may be `-s` too: a foot off the nappe has `rho <= s / k^2`, and is
             // `s / |k|` or less along the axis from the apex, so within `d` of it for this `s`.
             let s = (one(self.tol) * one(k).square() / lean).lo.max(0.0);
-            let from_apex = self.holds(&defect(wall.add(&times(&self.h, one(s))))?);
+            let from_apex = holds(&defect(wall.add(&times(&self.h, one(s))))?);
             if from_apex {
                 // perf: `rho^2 >= W^2 - W e / 2 - e^2 / 2`, which gives `rho >= W - e` for
                 // every `W >= 0` (past `W = e` the right side is `(W - e)^2` or more), so a
                 // curve on the cone runs up to the apex in a few cells, not down to `tol` by halves.
                 let slack = defect(outer.mul(&e))?.scale(0.5);
                 let floor = defect(self.rad2.sub(&wall2))?;
-                if self.holds(&defect(floor.add(&slack))?) {
+                if holds(&defect(floor.add(&slack))?) {
                     return Ok(true);
                 }
                 let inner = square(&defect(wall.sub(&e))?)?;
-                if self.holds(&defect(self.rad2.sub(&inner))?) {
+                if holds(&defect(self.rad2.sub(&inner))?) {
                     return Ok(true);
                 }
             }
-            if self.holds(&defect(e.sub(&wall))?) {
+            if holds(&defect(e.sub(&wall))?) {
                 // `W <= e`: nothing is nearer the axis than allowed.
                 let k4 = one(k).square().square();
-                if from_apex || self.holds(&defect(times(&self.rad2, k4).sub(&wall2))?) {
+                if from_apex || holds(&defect(times(&self.rad2, k4).sub(&wall2))?) {
                     return Ok(true);
                 }
             }
@@ -478,13 +578,14 @@ impl Cell {
         let up = defect(self.z.add(&times(&self.h, one(r) / one(k))))?;
         let ball = square(&times(&self.h, one(self.tol)))?;
         let ball = defect(defect(ball.sub(&self.rad2))?.sub(&square(&up)?))?;
-        Ok(self.holds(&ball))
+        Ok(holds(&ball))
     }
 
     /// Within `d` of the torus: between the tori of tube `s = small +- d`. With
     /// `S = rho^2 + z^2 + big^2 - s^2`, a place's distance from the tube's circle is at most
-    /// `s` where `S <= 2 big rho`, at least `s` where `S >= 2 big rho`.
-    fn near_torus(&self, big: f64, small: f64) -> Result<bool, SurfaceError> {
+    /// `s` where `S <= 2 big rho`, at least `s` where `S >= 2 big rho`. Either is `kept` where
+    /// the whole curve is known to be so.
+    fn near_torus(&self, big: f64, small: f64, kept: Kept) -> Result<bool, SurfaceError> {
         let one = Ivl::from;
         let h2 = square(&self.h)?;
         let far2 = defect(self.rad2.add(&square(&self.z)?))?;
@@ -493,16 +594,19 @@ impl Cell {
             let q = (one(big) - s) * (one(big) + s);
             defect(far2.add(&times(&h2, q)))
         };
-        let outer = s_of(one(small) + one(self.tol))?;
-        if !self.holds(&defect(across.sub(&square(&outer)?))?) && !self.holds(&outer.scale(-1.0)) {
-            return Ok(false);
+        if !kept.outer {
+            let outer = s_of(one(small) + one(self.tol))?;
+            let within = defect(across.sub(&square(&outer)?))?;
+            if !holds(&within) && !holds(&outer.scale(-1.0)) {
+                return Ok(false);
+            }
         }
         let inner = one(small) - one(self.tol);
-        if inner.hi <= 0.0 {
+        if kept.inner || inner.hi <= 0.0 {
             return Ok(true);
         }
         let inner = s_of(inner)?;
-        Ok(self.holds(&inner) && self.holds(&defect(square(&inner)?.sub(&across))?))
+        Ok(holds(&inner) && holds(&defect(square(&inner)?.sub(&across))?))
     }
 
     /// Within `d` as [`Target::distance`] reads these two surfaces: `|F|` over the gradient's
@@ -518,11 +622,11 @@ impl Cell {
         let g2 = defect(defect(square(gx)?.add(&square(gy)?))?.add(&square(gz)?))?;
         let h2 = square(&self.h)?;
         let room = times(&defect(g2.mul(&h2))?, one(4.0) * one(self.tol).square());
-        if self.holds(&defect(room.sub(&square(f)?))?) {
+        if holds(&defect(room.sub(&square(f)?))?) {
             return Ok(true);
         }
         let room = times(&h2, one(2.0) * one(r) * one(self.tol));
-        Ok(self.holds(&defect(room.sub(f))?) && self.holds(&defect(room.add(f))?))
+        Ok(holds(&defect(room.sub(f))?) && holds(&defect(room.add(f))?))
     }
 }
 

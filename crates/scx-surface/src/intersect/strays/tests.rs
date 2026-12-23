@@ -7,7 +7,7 @@ use super::super::{
     Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Path, Shape, Target, curve_on_surface,
     intersect_curve,
 };
-use super::{Pace, Strip};
+use super::{Kept, Pace, Strip};
 use crate::common::Axes;
 use crate::error::SurfaceError;
 use crate::{Cone, Surface, Torus};
@@ -442,8 +442,8 @@ fn a_rise_of_a_few_roundings_of_the_world_is_found() {
     }
 }
 
-/// A ruling's parallel at the tolerance is near a hair inside it and found a ten-thousandth
-/// over; a hair over it is never taken as near. Also where both are moved `2^26` along y or x.
+/// A ruling's parallel is near a millionth inside the tolerance and is found over it; a hair
+/// inside, less than its forms tell, it is near or undecided. Also where both are moved `2^26` along y or x.
 #[test]
 fn a_line_a_hair_over_the_tolerance_is_never_read_as_near() {
     let q = 1e-5;
@@ -458,7 +458,14 @@ fn a_line_a_hair_over_the_tolerance_is_never_read_as_near() {
         let r = Length::from_mm(1.0);
         let cone = Surface::Cone(Cone::new(frame, r, FRAC_PI_4, Sense::Forward).unwrap());
         let target = Target::of(&cone).unwrap();
-        for at in [1.0 - 1e-3, 1.0 - 1e-9, 1.0 + 1e-9, 1.0001, 1.003] {
+        for at in [
+            1.0 - 1e-3,
+            1.0 - 1e-6,
+            1.0 - 1e-9,
+            1.0 + 1e-9,
+            1.0001,
+            1.003,
+        ] {
             let at_x = ox + 1.0 + SQRT_2 * q * at;
             // What the coordinate itself holds: `2^26` out, one of its roundings is 1.5e-8.
             let off = (at_x - ox - 1.0) / SQRT_2;
@@ -467,10 +474,114 @@ fn a_line_a_hair_over_the_tolerance_is_never_read_as_near() {
             let strips = strips(&line, 0.0, 1.0, &target);
             let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
             let read = super::stray(&line, &target, &strips, [0.0, 1.0], q, budget, stop);
-            if off <= q * (1.0 - 1e-10) {
+            if off <= q * (1.0 - 1e-7) {
                 assert_eq!(read, Ok(None), "{from:?} {at}");
+            } else if off <= q {
+                assert!(!matches!(read, Ok(Some(_))), "{from:?} {at}: {read:?}");
             } else {
                 assert!(matches!(read, Ok(Some(_))), "{from:?} {at}: {read:?}");
+            }
+        }
+    }
+}
+
+/// `c` over a turn, as `(its points, all of it lies on the surface)`. (A circle about a cone's
+/// axis is read by [`intersect_curve`] by the gap of the radii, by `curve_on_surface` square to
+/// the wall.)
+fn round(c: &Curve, s: &Surface, tol: f64) -> (Vec<Contact>, bool) {
+    let res = Resolution::new(Length::from_mm(tol)).unwrap();
+    let over = Extent1d::new(0.3, 0.3 + TAU).unwrap();
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let all = match s {
+        Surface::Torus(_) => Extent2d::from_intervals(of(0.0, 1.0), of(0.0, 1.0)),
+        _ => whole(),
+    };
+    let hits = intersect_curve(c, &over, s, &all, res, budget, stop).unwrap();
+    let on = curve_on_surface(c, &over, s, &all, res, budget, stop).unwrap();
+    let contact = |h: &CurveSurfaceHit| match h {
+        CurveSurfaceHit::Point { contact, .. } => Some(*contact),
+        CurveSurfaceHit::Overlap { .. } => None,
+    };
+    let lies = !matches!(on, OnSurface::Leaves(_));
+    (hits.iter().filter_map(contact).collect(), lies)
+}
+
+/// A rod's circle in a torus's equator plane, its farthest place past the rim by the tolerance:
+/// one touch up to the threshold for its centre rounded once, the tie with it, and two crossings
+/// from the next number on. Either way round, out along x and y; and so too where its nearest
+/// place passes the inner rim.
+#[test]
+fn a_circle_past_a_rim_by_the_tolerance_touches_up_to_one_threshold() {
+    let mm = Length::from_mm;
+    let (big, small, r, q) = (1.8, 0.6, 0.07, 1e-5);
+    let torus = Torus::new(Frame::WORLD, mm(big), mm(small), Sense::Forward).unwrap();
+    let torus = Surface::Torus(torus);
+    let last = super::rounded([big, small, -r, q]);
+    // The stored number a boss set the tolerance past the rim has, 1.2e-16 past it exactly.
+    assert_eq!(last, 2.33 + q);
+    let first = super::rounded([big, -small, r, -q]);
+    let places = [
+        (last, true),
+        (last.next_down(), true),
+        (last.next_up(), false),
+        (first, true),
+        (first.next_up(), true),
+        (first.next_down(), false),
+    ];
+    for (m, touches) in places {
+        for (x, y) in [(m, 0.0), (-m, 0.0), (0.0, m), (0.0, -m)] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let frame = Frame::from_axes(
+                    Point3::new(x, y, 0.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                )
+                .unwrap();
+                let rim = Curve::Circle(Circle::new(frame, mm(r), sense).unwrap());
+                let (hits, _) = round(&rim, &torus, q);
+                let want: &[Contact] = if touches {
+                    &[Contact::Tangent]
+                } else {
+                    &[Contact::Crossing; 2]
+                };
+                assert_eq!(hits, want, "{x:?} {y:?} {sense:?}");
+            }
+        }
+    }
+}
+
+/// A circle about a cone's or torus's axis is at one distance from it: at the tolerance, and at
+/// the numbers beside, all of it lies on the surface or none does, wherever the two stand.
+#[test]
+fn a_circle_about_the_axis_is_near_all_round_or_nowhere() {
+    let mm = Length::from_mm;
+    let q = 1e-5;
+    for (o, z) in [
+        ([0.0; 3], [0.0, 0.0, 1.0]),
+        ([FAR_UP, -3.0, 0.7], [0.0, 0.0, 1.0]),
+        ([0.1, 0.2, 0.3], [0.0, 1.0, 0.0]),
+    ] {
+        let [ox, oy, oz] = o;
+        let o = Point3::new(ox, oy, oz);
+        let frame = Frame::from_axes(o, Vec3::new(1.0, 0.0, 0.0), Vec3::from(z)).unwrap();
+        let cone = Cone::new(frame, mm(1.0), FRAC_PI_4, Sense::Forward).unwrap();
+        let torus = Torus::new(frame, mm(3.0), mm(1.0), Sense::Forward).unwrap();
+        for (s, r) in [
+            (Surface::Cone(cone), 1.0 + SQRT_2 * q),
+            (Surface::Torus(torus), 4.0 + q),
+        ] {
+            for (r, lies) in [
+                (r - 1e-3 * q, Some(true)),
+                (r.next_down(), None),
+                (r, None),
+                (r.next_up(), None),
+                (r + 1e-3 * q, Some(false)),
+            ] {
+                let rim = Curve::Circle(Circle::new(frame, mm(r), Sense::Forward).unwrap());
+                let (hits, on) = round(&rim, &s, q);
+                assert!(hits.is_empty(), "{o:?} {r}: {hits:?}");
+                assert!(lies.is_none_or(|lies| lies == on), "{o:?} {r}");
             }
         }
     }
@@ -557,7 +668,7 @@ fn what_is_proved_near_is_near_on_every_shape() {
                     super::cover(&strips, [a, a + w])
                         .unwrap()
                         .iter()
-                        .all(|(s, _, ab)| s.clear(&target, *ab, tol).unwrap())
+                        .all(|(s, _, ab)| s.clear(&target, *ab, tol, Kept::default()).unwrap())
                 };
                 for part in [0.3, 0.9, 0.999] {
                     assert!(!clear(far * part - 1e-12), "{shape:?} {part} {far}");
