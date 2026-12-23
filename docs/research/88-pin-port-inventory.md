@@ -150085,7 +150085,8 @@ generator stands in another half plane. `same_surface` and the closed forms took
   0.4 beside a cylinder: 1.009e-5 at every shared height, 9.88e-6 a little below them). The bound is now over all of each patch's own heights within
   the tolerance and the snap of the piece, each one's points off the other's line; on circles it allows for the centres' distance. Every empty
   answer of the whole reading of two coincident patches rests on it, a gap in `v` alone too (a torus moved towards a gap round its tube was
-  told apart at 3e-6); what it does not prove goes the general way. A sphere's piecewise reading near its pole (`polar`) keeps its own chords.
+  told apart at 3e-6); what it does not prove goes the general way. So does an empty answer of a sphere's piecewise reading near
+  its pole (`polar`, PF7465: two patches 8.47e-6 apart across latitudes, 1.35e-5 along the shared ones, were told apart).
 - **Not read**: one circle's arc under different nets, or different arcs of it; two NURBS surfaces of one shape (the case lab's NURBS
   twins match, but scx's conversion leaves a revolution as it is, so they test nothing more); an extrusion moved along its direction builds, by the general intersector, but its walls stay parted (10 faces, the pin
   7, on a spline prism lifted half its height).
