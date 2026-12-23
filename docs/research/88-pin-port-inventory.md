@@ -150098,7 +150098,8 @@ approximation tolerance stays apart; the crease's band comes from the crease in 
 - `same_revolution` read two generators' nets as one curve with knots up to 1e-12 apart, bounding what that does by `degree * gap * span` (the pin's rule). Over a
   stretch between knots no longer than the gap the curve depends on the stretches' ratios, so two surfaces 3 mm apart were called one (docs/12
   `pin-same-revolution-knots-in-a-short-stretch`).
-- The bound is now `16 degree (gap / least stretch) (greatest weight / least) span`, derived at `same_control_net`, with the normalising's rounding in the gap;
+- The bound is now `16 degree (gap / least stretch) (greatest weight / least) span`, derived at `same_control_net`, with the normalising's rounding in the gap
+  and the least stretch taken from the knots as stored (review 1227D: between ends at 2^58 four knots about 0 all normalise to 0.5);
   equal knot vectors have none. There is no allowance of its own for the knots. What it does not prove goes to `Curve::proved_together`, as before.
 - Knots a rounding apart (one net carried to another range) are still read as one with no search.
 - sampled: none. retries: none. splits: none.

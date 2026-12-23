@@ -262,43 +262,59 @@ fn turned(knots: Vec<f64>, pts: &[[f64; 2]]) -> (NurbsCurve<3>, Surface) {
     )
 }
 
+/// A net whose bulge depends on the four knots between its ends.
+const BULGED: [[f64; 2]; 7] = [
+    [20.0, 0.0],
+    [20.0, 5.0],
+    [20.0, 10.0],
+    [30.0, 15.0],
+    [20.0, 20.0],
+    [20.0, 25.0],
+    [20.0, 30.0],
+];
+
+/// [`BULGED`] on the knots `inner` between `ends`, its bulge at `mid` out to `reach`.
+fn bulged(ends: [f64; 2], inner: [f64; 4], mid: f64, reach: f64) -> Surface {
+    let knots = [&[ends[0]; 3][..], &inner, &[ends[1]; 3]].concat();
+    let (c, s) = turned(knots, &BULGED);
+    let at = c.point(mid, scx_nurbs::Approach::Above).unwrap()[0];
+    assert!((at - reach).abs() < 0.01, "{at}");
+    s
+}
+
+/// The two are never told one surface, in either order; `out` is the second's outward side.
+fn never_one(a: &Surface, b: &Surface, out: bool) {
+    let zone = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for ((a, ao), (b, bo)) in [((a, true), (b, out)), ((b, out), (a, true))] {
+        let budget = &mut Budget::new(100_000);
+        let said = same_revolution(a, ao, b, bo, zone, budget, &Stop::new());
+        assert!(!matches!(said, Ok(true)), "{said:?}");
+    }
+}
+
 /// PF7361: one net on knots less than 1e-12 apart, four of them within a stretch of 9e-13: the
 /// bulge there reaches 29 from the axis on the one and 25.6 on the other. Two surfaces.
 #[test]
 fn knots_a_little_apart_in_a_short_stretch_are_two_surfaces() {
-    let pts = [
-        [20.0, 0.0],
-        [20.0, 5.0],
-        [20.0, 10.0],
-        [30.0, 15.0],
-        [20.0, 20.0],
-        [20.0, 25.0],
-        [20.0, 30.0],
-    ];
-    let with = |at: [f64; 4]| {
-        let mut knots = vec![0.0; 3];
-        knots.extend(at.map(|k| 0.5 + k * 1e-13));
-        knots.extend([1.0; 3]);
-        turned(knots, &pts)
-    };
-    let (ca, a) = with([0.0, 4.0, 5.0, 9.0]);
-    let (cb, b) = with([0.0, 1.0, 8.0, 9.0]);
-    let bulge = |c: &NurbsCurve<3>| {
-        let at = 0.5 + 4.5e-13;
-        c.point(at, scx_nurbs::Approach::Above).unwrap()[0]
-    };
-    assert!(
-        bulge(&ca) > 28.5 && bulge(&cb) < 26.0,
-        "{} {}",
-        bulge(&ca),
-        bulge(&cb)
-    );
-    let zone = Resolution::new(Length::from_mm(1e-5)).unwrap();
-    for (a, b) in [(&a, &b), (&b, &a)] {
-        let budget = &mut Budget::new(100_000);
-        let said = same_revolution(a, true, b, true, zone, budget, &Stop::new());
-        assert!(!matches!(said, Ok(true)), "{said:?}");
-    }
+    let near = |at: [f64; 4]| at.map(|k| 0.5 + k * 1e-13);
+    let mid = 0.5 + 4.5e-13;
+    let a = bulged([0.0, 1.0], near([0.0, 4.0, 5.0, 9.0]), mid, 29.0);
+    let b = bulged([0.0, 1.0], near([0.0, 1.0, 8.0, 9.0]), mid, 25.625);
+    never_one(&a, &b, true);
+}
+
+/// Review 1227D: the same two bulges, their knots whole numbers between ends so far off that
+/// all four are 0.5 of the range to a rounding; and the second net run backwards.
+#[test]
+fn stretches_lost_to_the_range_of_the_knots_are_two_surfaces() {
+    let t = 2.0_f64.powi(58);
+    let a = bulged([-t, t], [0.0, 4.0, 5.0, 9.0], 4.5, 29.0);
+    let b = bulged([-t, t], [0.0, 1.0, 8.0, 9.0], 4.5, 25.625);
+    never_one(&a, &b, true);
+    let mut back = BULGED;
+    back.reverse();
+    let knots = [-t, -t, -t, -9.0, -8.0, -1.0, 0.0, t, t, t];
+    never_one(&a, &turned(knots.to_vec(), &back).1, false);
 }
 
 /// Knots a rounding apart, as one net carried to another range has them, are still read as one

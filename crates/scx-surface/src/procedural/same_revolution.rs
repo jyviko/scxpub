@@ -234,8 +234,9 @@ impl Meridian {
     }
 }
 
-/// Normalised knots and points with weights.
-type Net = (Vec<f64>, Vec<(Vec3, f64)>);
+/// Normalised knots, a lower bound on their least stretch that is not empty, and points with
+/// weights.
+type Net = (Vec<f64>, f64, Vec<(Vec3, f64)>);
 
 /// The pin's `same_meridian_control_net`: the two nets' knots, normalised to `[0, 1]` (one
 /// reversed where the meridians run against each other), and their points and weight ratios
@@ -253,7 +254,9 @@ type Net = (Vec<f64>, Vec<(Vec3, f64)>);
 /// - The curve's point is the control points' mean by those, all within `span` of the first
 ///   one, so it moves by at most `16 p d W span / h`.
 ///
-/// A stretch empty in one net alone is no longer than `d` in the other: `h <= d`.
+/// A stretch empty in one net alone is no longer than `2 d` in the other, both its ends moving:
+/// `h <= 2 d`. `h` is read off the knots as they are stored, since the normalising may round a
+/// short stretch away (four knots about 0 between ends at `2^58` all fall on 0.5).
 fn same_control_net(a: &NurbsCurve<3>, b: &NurbsCurve<3>, same_dir: bool, tol: f64) -> bool {
     let unpack = |c: &NurbsCurve<3>| -> Option<Net> {
         let k = c.knots();
@@ -269,9 +272,18 @@ fn same_control_net(a: &NurbsCurve<3>, b: &NurbsCurve<3>, same_dir: bool, tol: f
             .enumerate()
             .map(|(i, p)| Some((Vec3::from_array(*p), w(i)?)))
             .collect::<Option<Vec<_>>>()?;
-        Some((k.iter().map(|&t| (t - k0) / span).collect(), pts))
+        // The difference of two unequal knots is not 0 and off by a rounding, as the range is.
+        let least = k
+            .windows(2)
+            .filter_map(|w| match w {
+                [x, y] if y > x => Some(y - x),
+                _ => None,
+            })
+            .fold(span, f64::min);
+        let stretch = least / span * (1.0 - 8.0 * f64::EPSILON);
+        Some((k.iter().map(|&t| (t - k0) / span).collect(), stretch, pts))
     };
-    let (Some((ka, pa)), Some((mut kb, mut pb))) = (unpack(a), unpack(b)) else {
+    let (Some((ka, ha, pa)), Some((mut kb, hb, mut pb))) = (unpack(a), unpack(b)) else {
         return false;
     };
     if !same_dir {
@@ -291,14 +303,8 @@ fn same_control_net(a: &NurbsCurve<3>, b: &NurbsCurve<3>, same_dir: bool, tol: f
         let gap = ka.iter().zip(&kb).map(|(x, y)| (x - y).abs());
         gap.fold(0.0_f64, f64::max) + 8.0 * f64::EPSILON
     };
-    let stretch = [&ka, &kb]
-        .into_iter()
-        .flat_map(|k| k.windows(2))
-        .filter_map(|w| match w {
-            [x, y] if y > x => Some(y - x),
-            _ => None,
-        })
-        .fold(1.0_f64, f64::min);
+    // (a net run backwards has the same stretches)
+    let stretch = ha.min(hb);
     let (Some(&(p0, wa0)), Some(&(_, wb0))) = (pa.first(), pb.first()) else {
         return false;
     };
@@ -320,7 +326,14 @@ fn same_control_net(a: &NurbsCurve<3>, b: &NurbsCurve<3>, same_dir: bool, tol: f
     }
     #[allow(clippy::cast_precision_loss)]
     let degree = ka.len().saturating_sub(pa.len() + 1).max(1) as f64;
-    let knots = 16.0 * degree * (knot_gap / stretch) * (heavy / light);
+    let knots = if knot_gap == 0.0 {
+        0.0
+    } else if stretch >= f64::MIN_POSITIVE {
+        16.0 * degree * (knot_gap / stretch) * (heavy / light)
+    } else {
+        // No stretch is bounded away from 0.
+        return false;
+    };
     let param = span * (2.0 * weight_gap + knots);
     param.is_finite() && pt_gap.is_finite() && pt_gap + param <= tol
 }
