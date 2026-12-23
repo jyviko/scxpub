@@ -105,18 +105,20 @@ fn a_corner_that_sweeps_round_in_two_branches_is_in_the_walls_shadows() {
     let (r, delta, turn): (f64, f64, f64) = (10.0, 4e-6, 0.1);
     let on = Surface::Plane(Plane::new(Frame::WORLD));
     let post = Surface::Cylinder(rod(Point3::ORIGIN, Vec3::Z, r, 0.0));
-    let squared = 200.0 + delta * delta + 20.0 * delta * turn.cos();
+    let squared = 200.0 + delta * delta + 20.0 * delta * scx_num::fmath::cos(turn);
     let centre = Frame::new(Point3::new(delta, 0.0, -10.0), Vec3::Z, Vec3::X).unwrap();
     let ball = scx_surface::Sphere::new(centre, Length::from_mm(squared.sqrt()), Sense::Forward);
     let ball = Surface::Sphere(ball.unwrap());
     // How far out the ball goes from the cylinder's axis at the angle `t` and the height `z`.
     let out = |t: f64, z: f64| {
         let flat = squared - (z + 10.0) * (z + 10.0);
-        delta * t.cos() + (flat - (delta * t.sin()).powi(2)).sqrt()
+        let (sin, cos) = scx_num::fmath::sin_cos(t);
+        let aside = delta * sin;
+        delta * cos + (flat - aside * aside).sqrt()
     };
     let top = 7.96e-6;
     let n = 100_000_u32;
-    let step = 2.0 * core::f64::consts::PI / f64::from(n);
+    let step = 2.0 * PI / f64::from(n);
     let (mut lost, mut swept) = (0.0, 0.0);
     for i in 0..n {
         let t = (f64::from(i) + 0.5) * step;
