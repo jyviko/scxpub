@@ -16,7 +16,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
-use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -624,6 +624,34 @@ fn a_round_whose_walls_do_not_face_each_other_all_along_is_never_wrong() {
                 _ => {}
             }
         }
+    }
+    table.done();
+}
+
+/// A block with its top in two parts opened at one of them alone: the cavity comes up under that
+/// part, square at the line between, and nothing is said of an opening not made.
+#[test]
+fn a_block_open_at_one_part_of_its_split_top_opens_that_part() {
+    let whole = block([0.0; 3], [20.0, 10.0, 10.0]);
+    let top = flat(&whole, [0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
+    let b = split(&whole, &top, [7.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let parts = flat(&b, [0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
+    assert_eq!(parts.len(), 2);
+    let mut table = Table::default();
+    for part in parts {
+        let low = b.face(part).unwrap().bounding_box().unwrap().min().x < 1.0;
+        let long = if low { 6.0 } else { 12.0 };
+        let made = told(&b, &[part], 1.0);
+        if let Ok(done) = &made {
+            let not_opened = |w: &Warning| matches!(w.kind, WarningKind::PickNotHonoured { .. });
+            assert!(!done.report.warnings.iter().any(not_opened));
+        }
+        table.case(
+            &format!("part low {low}"),
+            &made.map(|d| d.body),
+            2000.0 - 18.0 * 8.0 * 8.0 - long * 8.0,
+            None,
+        );
     }
     table.done();
 }

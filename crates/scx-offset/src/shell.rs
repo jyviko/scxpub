@@ -350,8 +350,8 @@ pub fn shell(
 /// lost, a wall made that nobody asked for, and the shell is refused
 /// ([`ShellWhy::OpeningLost`]). No wall of its own: the other faces' walls closed the cavity
 /// before the face, the body is the right one, and the face is named
-/// ([`NotHonoured::ShellSealed`]). Where that cannot be told the face is named as not opened and
-/// no cause is claimed ([`NotHonoured::ShellNotOpened`]).
+/// ([`NotHonoured::ShellSealed`]). Where that cannot be told, or not whether all of the face is
+/// still there, the face is named as not opened and no cause is claimed ([`NotHonoured::ShellNotOpened`]).
 ///
 /// # Errors
 ///
@@ -363,8 +363,12 @@ fn declared_openings(
     mut done: Done<Shelled>,
     cx: &Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
-    for face in unopened(body, open, &done) {
-        let why = match behind(body, open, face, t, &done.body, cx) {
+    for (face, left) in unopened(body, open, &done, cx) {
+        let behind = match left {
+            Left::Whole => behind(body, open, face, t, &done.body, cx),
+            Left::Unknown => Behind::Unknown,
+        };
+        let why = match behind {
             Behind::Wall => {
                 return Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
                     ShellWhy::OpeningLost { face },
@@ -382,68 +386,141 @@ fn declared_openings(
     Ok(done)
 }
 
-/// The faces of `open` that the shell `done` of `body` left as they were, whether each is still
-/// a face of its own or was made one with the open pieces of its surface beside it. An opened
-/// face goes, or keeps a zone with a rim of its own. By geometry, not by the changes: outward, an
-/// id of the body's names the grown body's face, and the cavity's wall is a copy.
+/// How much of a face asked open a shell left ([`unopened`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// All of it.
+    Whole,
+    /// A point inside it at least; whether all of it is not known.
+    Unknown,
+}
+
+/// The faces of `open` that the shell `done` of `body` left whole, or may have ([`left_of`]). A
+/// face the report names already is left to it.
 ///
-/// A face of the result on an asked one's surface whose every edge runs along edges of the
-/// asked faces there is such a face, and holds each asked face whose edges it runs along, all
-/// but those between two asked faces of the surface (the split's, gone where the pieces were
-/// made one).
+/// By geometry, not by the changes: outward, an id of the body's names the grown body's face, and
+/// the cavity's wall is a copy.
 ///
-/// perf: one surface comparison per open face and face of the result; edges only where they
-/// are the same surface.
-fn unopened(body: &Brep, open: &[FaceId], done: &Done<Shelled>) -> Vec<FaceId> {
+/// perf: one surface comparison per open face and face of the result; where they are the same
+/// surface (a rim is left), one point is placed against the result's faces, and only where it is
+/// on one are the edges read.
+fn unopened(
+    body: &Brep,
+    open: &[FaceId],
+    done: &Done<Shelled>,
+    cx: &Cx<'_>,
+) -> Vec<(FaceId, Left)> {
     let named = |f: FaceId| {
         done.report.warnings.iter().any(|w| {
             w.entity == Entity::Face(f) && matches!(w.kind, WarningKind::PickNotHonoured { .. })
         })
     };
-    let Some(over) = body.bounding_box() else {
-        return Vec::new();
-    };
-    let res = body.resolution();
-    let same = |a: &Surface, b: &Surface| scx_surface::same_surface(a, b, &over, res);
-    let shapes = |f: scx_brep::Face<'_>| -> Vec<EdgeShape> {
-        f.uses().map(|u| u.edge().shape().clone()).collect()
-    };
-    let whole = |asked: scx_brep::Face<'_>| {
-        // The asked faces of one surface, and the edges between two of them.
-        let group: Vec<_> = open
-            .iter()
-            .filter_map(|&f| body.face(f))
-            .filter(|f| same(f.surface(), asked.surface()))
-            .collect();
-        let edges: Vec<EdgeShape> = group.iter().flat_map(|&f| shapes(f)).collect();
-        let between = |e: scx_brep::Edge<'_>| {
-            e.fins()
-                .all(|fin| fin.face == asked.id() || group.iter().any(|g| g.id() == fin.face))
-                && e.fins().any(|fin| fin.face != asked.id())
-        };
-        done.body
-            .faces()
-            .filter(|left| same(left.surface(), asked.surface()))
-            .any(|left| {
-                let own = shapes(left);
-                let mut held = asked.uses().map(|u| {
-                    (
-                        between(u.edge()),
-                        runs_on(u.edge().shape(), &own, res.zone().mm()),
-                    )
-                });
-                own.iter().all(|e| runs_on(e, &edges, res.zone().mm()))
-                    && held.clone().any(|(_, on)| on)
-                    && held.all(|(between, on)| between || on)
-            })
-    };
     open.iter()
-        .copied()
-        .filter(|&f| !named(f) && body.face(f).is_some_and(whole))
+        .filter(|&&f| !named(f))
+        .filter_map(|&f| Some((f, left_of(body, body.face(f)?, &done.body, cx)?)))
         .collect()
 }
 
-/// Whether the edge `e` runs along the edges `by`, end to end: over the stretches of its own
+/// How much of `asked`, a face of `body`, the shell `made` of it left; `None` where the shell
+/// opened it: a point inside it is on no face of the result, or a rim's edge runs inside it.
+///
+/// The faces of the result on its surface are read together, as the pieces of a split face may be
+/// one there, asked open or not: the middle one of nine tiles has no edge of its own left. What
+/// bounds them runs along the edges of the body's faces of that surface where nothing was opened.
+/// With no other edge of theirs inside `asked`, it lies all on them or all off them, and one
+/// point inside it says which: a face gone along its own edges leaves its neighbours' edges just
+/// where they would be had it stayed.
+fn left_of(body: &Brep, asked: scx_brep::Face<'_>, made: &Brep, cx: &Cx<'_>) -> Option<Left> {
+    let over = body.bounding_box()?;
+    let res = body.resolution();
+    let same = |f: &scx_brep::Face<'_>| {
+        scx_surface::same_surface(f.surface(), asked.surface(), &over, res)
+    };
+    let left: Vec<_> = made.faces().filter(same).collect();
+    if left.is_empty() {
+        return None;
+    }
+    let mut budget = cx.budget();
+    let on = asked.inner_uv().and_then(|uv| {
+        let p = asked.surface().point(uv);
+        left.iter().try_fold(false, |on, f| {
+            let here =
+                on || scx_bodyq::face_contains(made, f.id(), p, &mut budget, cx.stop).ok()?;
+            Some(here)
+        })
+    });
+    if on == Some(false) {
+        return None;
+    }
+    let edges: Vec<EdgeShape> = body
+        .faces()
+        .filter(same)
+        .flat_map(|f| f.uses().map(|u| u.edge().shape().clone()))
+        .collect();
+    // An edge with these faces on all its sides (a seam, a line between two pieces) bounds
+    // nothing of them.
+    let bounds = |e: &scx_brep::Edge<'_>| {
+        e.fins().count() < 2 || !e.fins().all(|x| left.iter().any(|f| f.id() == x.face))
+    };
+    let mut known = on.is_some();
+    for e in left.iter().flat_map(|f| f.uses().map(scx_brep::Use::edge)) {
+        if !bounds(&e) || runs_on(e.shape(), &edges, res.zone().mm()) {
+            continue;
+        }
+        match enters(body, asked, e.shape(), &mut budget, cx) {
+            Some(true) => return None,
+            Some(false) => {}
+            None => known = false,
+        }
+    }
+    Some(if known { Left::Whole } else { Left::Unknown })
+}
+
+/// Whether the edge `e` comes inside `face`, off its boundary: `Some(true)` with a point of it
+/// there, `Some(false)` where boxes of its stretches show it clear of the face's box, `None` where
+/// neither is found.
+fn enters(
+    body: &Brep,
+    face: scx_brep::Face<'_>,
+    e: &EdgeShape,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Option<bool> {
+    /// The points tried before it is left unknown: an effort bound, no tolerance.
+    const TRIES: usize = 32;
+    let EdgeShape::Curve { curve, interval } = e else {
+        return None;
+    };
+    let near = face.bounding_box()?;
+    let (lo, hi) = (near.min(), near.max());
+    let mut stretches = std::collections::VecDeque::from([[interval.min(), interval.max()]]);
+    let mut tried = 0;
+    while let Some([a, b]) = stretches.pop_front() {
+        let at = curve.enclose_over(a, b);
+        if at.x.hi < lo.x
+            || at.x.lo > hi.x
+            || at.y.hi < lo.y
+            || at.y.lo > hi.y
+            || at.z.hi < lo.z
+            || at.z.lo > hi.z
+        {
+            continue;
+        }
+        if tried == TRIES {
+            return None;
+        }
+        tried += 1;
+        let mid = 0.5 * (a + b);
+        if scx_bodyq::face_interior(body, face.id(), curve.point(mid), budget, cx.stop).ok()? {
+            return Some(true);
+        }
+        stretches.extend([[a, mid], [mid, b]]);
+    }
+    Some(false)
+}
+
+/// Whether the edge `e` runs along the edges `by`, end to end, at least one of them with a stretch
+/// of it in common, however short it is: over the stretches of its own
 /// curve they hold, or, a line's, over the lines on it within `tol` (two pieces' lines made one
 /// keep neither's record).
 fn runs_on(e: &EdgeShape, by: &[EdgeShape], tol: f64) -> bool {
@@ -481,11 +558,13 @@ fn runs_on(e: &EdgeShape, by: &[EdgeShape], tol: f64) -> bool {
             ends.into_iter().all(on).then(|| [a.min(b), a.max(b)])
         })
         .collect();
+    // An edge that only touches its end is no part of it.
+    stretches.retain(|s| s[1].min(interval.max()) > s[0].max(interval.min()));
     stretches.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let reached = stretches.iter().fold(interval.min(), |at, s| {
         if s[0] <= at + slack { at.max(s[1]) } else { at }
     });
-    reached >= interval.max() - slack
+    !stretches.is_empty() && reached >= interval.max() - slack
 }
 
 /// What a shell made behind a face it was asked to open and left whole ([`behind`]).
@@ -3345,6 +3424,86 @@ mod tests {
         }
     }
 
+    /// The closed shell of `body` by 1, handed to the check as `split`'s open at `face`, is refused
+    /// as the opening lost.
+    fn lost(split: &Brep, face: FaceId, body: &Brep, cx: &mut Cx<'_>) {
+        let closed = shell(body, &[], Length::from_mm(-1.0), Join::Extend, cx).unwrap();
+        assert!(matches!(
+            declared_openings(split, &[face], -1.0, closed, cx),
+            Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                ShellWhy::OpeningLost { face: f }
+            ))) if f == face
+        ));
+    }
+
+    /// A block of 30 x 30 x 10 with its top in nine tiles, one asked open. Where the result holds
+    /// the top as one face, that tile was left whole, the middle one too, which has no edge of
+    /// its own there. Where the tile is gone with every other one in place, or a rim is left in
+    /// it, it was opened.
+    #[test]
+    fn a_tile_left_whole_among_others_not_asked_open_is_seen() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mm = Length::from_mm;
+        let v = |a: [f64; 3]| scx_num::vector3d::Vec3::new(a[0], a[1], a[2]);
+        let frame = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
+            Frame::new(Point3::new(o[0], o[1], o[2]), v(z), v(x)).unwrap()
+        };
+        let block = |o: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+            let at = frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            scx_make::block(&at, size.map(mm), cx).unwrap().body
+        };
+        let body = block([0.0; 3], [30.0, 30.0, 10.0], cx);
+        let top = |b: &Brep| -> Vec<FaceId> {
+            b.faces()
+                .filter(|f| f.bounding_box().unwrap().min().z > 9.0)
+                .map(scx_brep::Face::id)
+                .collect()
+        };
+        let mut tiles = body.clone();
+        for (o, z, x) in [
+            ([10.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([20.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([0.0, 10.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            ([0.0, 20.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        ] {
+            let plane = Surface::Plane(scx_surface::Plane::new(frame(o, z, x)));
+            let tool = [scx_boolean::Tool::Surface(&plane)];
+            tiles = scx_boolean::split_faces(&tiles, &top(&tiles), &tool, cx)
+                .unwrap()
+                .body;
+        }
+        let all = top(&tiles);
+        assert_eq!(all.len(), 9);
+        for &tile in &all {
+            let closed = shell(&body, &[], mm(-1.0), Join::Extend, cx).unwrap();
+            assert_eq!(
+                unopened(&tiles, &[tile], &closed, cx),
+                [(tile, Left::Whole)]
+            );
+            lost(&tiles, tile, &body, cx);
+            // Opened by a cut the tile's own size, which leaves no edge but the tiles', and by a
+            // smaller one, which leaves a rim in it.
+            // The box is padded: the tile's corner is the multiple of 10 nearest its own.
+            let low = tiles.face(tile).unwrap().bounding_box().unwrap().min();
+            let [x, y] = [low.x, low.y].map(|a| 10.0 * (0.1 * a).round());
+            for inset in [0.0, 2.0] {
+                let pocket = block(
+                    [x + inset, y + inset, 5.0],
+                    [10.0 - 2.0 * inset, 10.0 - 2.0 * inset, 5.0],
+                    cx,
+                );
+                let cut = boolean(&body, &pocket, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body;
+                let mut opened = shell(&body, &[], mm(-1.0), Join::Extend, cx).unwrap();
+                opened.body = cut;
+                assert_eq!(unopened(&tiles, &[tile], &opened, cx), []);
+            }
+        }
+    }
+
     /// The same where the face asked open is in two pieces and the result holds it as one, on
     /// lines and arcs of its own: each piece is seen left whole. On a net no wall can be told
     /// for the face's own, so the shell is given back with the face named as not opened.
@@ -3387,14 +3546,16 @@ mod tests {
         let halves = high(&split);
         assert_eq!(halves.len(), 2);
         let closed = shell(&body, &[], mm(-1.0), Join::Extend, cx).unwrap();
-        assert_eq!(unopened(&split, &halves, &closed), halves);
-        assert_eq!(unopened(&split, &halves[..1], &closed), []);
-        assert!(matches!(
-            declared_openings(&split, &halves, -1.0, closed, cx),
-            Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
-                ShellWhy::OpeningLost { .. }
-            )))
-        ));
+        let whole = |f: &FaceId| (*f, Left::Whole);
+        assert_eq!(
+            unopened(&split, &halves, &closed, cx),
+            halves.iter().map(whole).collect::<Vec<_>>()
+        );
+        // One half alone: the other's edges are there too, and the line between them is gone.
+        for &half in &halves {
+            assert_eq!(unopened(&split, &[half], &closed, cx), [whole(&half)]);
+            lost(&split, half, &body, cx);
+        }
 
         let top = high(&body)[0];
         let face = body.face(top).unwrap();

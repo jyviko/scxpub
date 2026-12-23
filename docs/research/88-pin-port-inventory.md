@@ -151621,10 +151621,14 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   cylinder `acos(d / r)` round from its ruling, and the two have passed each other where these add up to the round between the rulings. True angles, taken
   from the ruling into the face; the cylinder's `u` runs by rational quarters and gives an arc's length only over whole ones. Thinner walls run on to the
   round, as in the pin. Taken only where proved: rulings across the whole length of each wall's edge, nothing of the boundary between, both walls ending
-  square or neither, each square end clear of the other wall. Another piece of the round's cylinder, offset about the axis, goes no way. Any other curved wall that moves, or one that faces the round over part of its length, proves nothing.
+  square or neither, each square end clear of the other wall. An
+  edge covers the stretch between its line's own ends, and only where the line follows the axis and the use runs along it; the pcurve's control hull, which can
+  reach three times as far, only says where the boundary may stand between. Another piece of the round's cylinder, offset about the axis, goes no way. Any other curved wall that moves, or one that faces the round over part of its length, proves nothing.
 - The opening jumps there from two strips' gap to the whole round. The result says so: `WarningKind::RoundOpenedAcross` on each face asked open.
 - The pieces of a split round are one face first (`shell::one_opening`, spheres before, cylinders now), so a split decides nothing.
-- `shell` declares every asked face that any route left whole (`declared_openings`), also where the result holds the pieces of a split face as one. A wall
+- `shell` declares every asked face that any route left whole (`declared_openings`), also where the result holds the pieces of a split face as one, asked open
+  or not (one half of a flat, the middle one of nine tiles). The face is whole where no edge of the result on its surface comes inside it, but those along the
+  body's own edges there, and a point inside it is on the result; where the edges cannot be told clear of it the opening is named with no cause claimed. A wall
   on that face's own offset, which nothing else accounts for, is an opening lost: refused (`ShellWhy::OpeningLost`). No wall there: the other walls closed
   the cavity on the way (a ball cut near its pole, the barrel at walls 11 and 12, a rib as thin as two walls); the body is right, the pin's too, and the face
   is named, `NotHonoured::ShellSealed`. Where the other half of a flat was to have a wall there too, a point inside the asked face says whether one stands
@@ -151635,4 +151639,6 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Open: a corner's ball asked open alone is refused (`TopologyChanges`); the pin builds it, `pi / 6 (r^3 - (r - t)^3)` less than the closed shell. The round as a net is
   refused where the walls pass each other, and built where they do not.
 - Tests: `shell_open_round.rs` (rounds of 30, 60 and 90 degrees at 0.985 and 1.015 of the thickness and at 2, each with six places of the seam; a round cut back
-  over half its length, a far wall with one half open, a round running into a rod of 20: right where the walls reach the round, else refused). Sampled: none. Retries: none. Cost: one surface comparison per open face and face of the result; not measured.
+  over half its length, a far wall with one half open, a round running into a rod of 20: right where the walls reach the round, else refused; a flat in two parts opened at either); `across.rs` (a middle
+  third against the whole length, its pcurve a line and a cubic whose hull is the whole length); `shell.rs` (each half and each of nine tiles left whole, and opened).
+  Sampled: none. Retries: none. Cost: one surface comparison per open face and face of the result, and for an open face with a rim one point placed on the result; not measured.
