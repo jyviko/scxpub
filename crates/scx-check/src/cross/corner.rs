@@ -7595,6 +7595,7 @@ mod tests {
         use scx_num::extent1d::Extent1d;
         use scx_nurbs::{KnotVector, NurbsCurve};
         let v = Point3::new(0.0, 0.0, 3.0);
+        let mut wrong = Vec::new();
         for hi in [fmath::powi(2.0, -54), 1.0] {
             for at_start in [true, false] {
                 let of = |third: [f64; 3]| {
@@ -7603,7 +7604,9 @@ mod tests {
                     let mut over = Extent1d::new(-1.0, hi).unwrap();
                     if !at_start {
                         knots.reverse();
-                        knots.iter_mut().for_each(|t| *t = -*t);
+                        for t in &mut knots {
+                            *t = -*t;
+                        }
                         points.reverse();
                         over = Extent1d::new(-hi, 1.0).unwrap();
                     }
@@ -7611,10 +7614,13 @@ mod tests {
                     let c = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
                     leaving(&c, over, at_start, v, 0.01)
                 };
-                assert!(of([0.0, 0.0, 3.0]).is_none(), "{hi} {at_start}");
-                assert!(of([0.3, 0.3, 3.1]).is_some(), "{hi} {at_start}");
+                let got = [[0.0, 0.0, 3.0], [0.3, 0.3, 3.1]].map(|p| of(p).is_some());
+                if got != [false, true] {
+                    wrong.push((hi, at_start, got));
+                }
             }
         }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[test]

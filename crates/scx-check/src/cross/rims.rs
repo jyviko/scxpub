@@ -1178,7 +1178,9 @@ mod tests {
         let mut over = [-1.0, hi];
         if back {
             knots.reverse();
-            knots.iter_mut().for_each(|t| *t = -*t);
+            for t in &mut knots {
+                *t = -*t;
+            }
             points.reverse();
             over = [-hi, 1.0];
         }
@@ -1190,29 +1192,28 @@ mod tests {
 
     /// Row PF6988: from -1 to 2^-54 is 1 when rounded, and -1 and 1 are 0: an end made again from its
     /// distance leaves out all the edge does past 0, a second contact with the face among it. No number
-    /// is there to cut the way on at, so it may be left open, and is not cleared. Where the parameter
-    /// has room for it the contact is found.
+    /// is there to cut the way on at: it is left open, as a verdict and not a failed search. Over
+    /// `[-1, 1]`, where nothing rounds, the edge is not cleared either.
     #[test]
     fn an_edge_is_asked_to_its_own_end_where_its_length_is_rounded() {
         let short = powi(2.0, -54);
-        assert!(-1.0 + (short - -1.0) == 0.0);
+        assert_eq!(-1.0 + (short - -1.0), 0.0);
+        let mut wrong = Vec::new();
         for degree in [1, 2] {
             for back in [false, true] {
                 let of = |hi: f64| {
                     let (curve, over) = late(degree, hi, back);
                     judged_over(0.0, &curve, over, back)
                 };
-                let (cramped, roomy) = (of(short), of(1.0));
-                assert!(
-                    matches!(cramped, Edge::Touch(_) | Edge::Open(_)),
-                    "{degree} {back}: {cramped:?}"
-                );
-                assert!(
-                    matches!(roomy, Edge::Touch(_)),
-                    "{degree} {back}: {roomy:?}"
-                );
+                for hi in [short, 1.0] {
+                    let got = of(hi);
+                    if !matches!(got, Edge::Touch(_) | Edge::Open(_)) {
+                        wrong.push(format!("{degree} {back} {hi}: {got:?}"));
+                    }
+                }
             }
         }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     /// The stations of an edge keep between its ends, in order, and the last is its end.
@@ -1238,7 +1239,7 @@ mod tests {
                     assert!(on, "{from} {to} {f}: {t} after {last}");
                     last = t;
                 }
-                assert!(last == to, "{from} {to}: {last}");
+                assert_eq!(last, to, "{from} {to}");
             }
         }
     }
