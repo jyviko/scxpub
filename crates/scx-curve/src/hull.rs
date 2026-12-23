@@ -225,6 +225,39 @@ pub fn apart_at_most(a: &NurbsCurve<3>, b: &NurbsCurve<3>, over: Extent1d) -> Op
     far.is_finite().then_some(far)
 }
 
+/// The homogeneous Bezier points `(H - w about, w)` of `curve` over its knot span `span`
+/// (`knots[span] < knots[span + 1]`), each enclosed from what a point of the curve is read
+/// from ([`NurbsCurve::point`]): its stored numerators `H` ([`NurbsCurve::weighted_points`])
+/// and weights, not the products of its points and weights, which `H` is only near. `None`
+/// past [`MAX_DEGREE`], for no such span, or where one is not finite.
+#[must_use]
+pub fn bezier_controls<const D: usize>(
+    curve: &NurbsCurve<D>,
+    span: usize,
+    about: [f64; D],
+) -> Option<Vec<([Ivl; D], Ivl)>> {
+    let (&a, &b) = (curve.knots().get(span)?, curve.knots().get(span + 1)?);
+    if a >= b || span >= curve.points().len() {
+        return None;
+    }
+    let about = about.map(Ivl::from);
+    let control = |k: usize| -> Option<Homog<D>> {
+        let (from, w) = match (curve.weighted_points(), curve.weights()) {
+            (Some(h), Some(w)) => (h.get(k)?, Ivl::from(*w.get(k)?)),
+            _ => (curve.points().get(k)?, Ivl::from(1.0)),
+        };
+        let mut p = from.map(Ivl::from);
+        for (x, o) in p.iter_mut().zip(about) {
+            *x = *x - w * o;
+        }
+        Some(Homog { p, w })
+    };
+    blossoms_of(curve, span, a, b, false, control)?
+        .into_iter()
+        .map(|h| (h.p.iter().all(|x| x.is_finite()) && h.w.is_finite()).then_some((h.p, h.w)))
+        .collect()
+}
+
 /// The homogeneous Bezier points of span `s`'s piece's derivative over `[a, b]`, `a < b`
 /// inside the span: the `p` blossoms `p f(δ, a^(p-1-j), b^j)` with the unit direction `δ`
 /// as the first argument, each enclosed. The direction's level divides by the knot
@@ -251,10 +284,6 @@ fn blossoms<const D: usize>(
     derivative: bool,
 ) -> Option<Vec<Homog<D>>> {
     let p = curve.degree();
-    if p > MAX_DEGREE {
-        return None;
-    }
-    let knots = curve.knots();
     let first = s.checked_sub(p)?;
     // With `about`, each point is `w (P - about)`, the difference taken before the weight:
     // the blossom is affine in the points, so its result is the blossom's `w (C - about)`,
@@ -268,8 +297,7 @@ fn blossoms<const D: usize>(
         Some(ws) => weight_norm(ws.get(first..=first + p)?),
         None => 1.0,
     };
-    let control = |i: usize| -> Option<Homog<D>> {
-        let k = first + i;
+    let control = |k: usize| -> Option<Homog<D>> {
         let w = match curve.weights() {
             Some(w) => *w.get(k)? * norm,
             None => 1.0,
@@ -290,10 +318,29 @@ fn blossoms<const D: usize>(
         };
         Some(Homog { p, w: Ivl::from(w) })
     };
+    blossoms_of(curve, s, a, b, derivative, control)
+}
+
+/// [`blossoms`] of the homogeneous points `control` gives, by their index in the curve.
+#[inline]
+fn blossoms_of<const D: usize>(
+    curve: &NurbsCurve<D>,
+    s: usize,
+    a: f64,
+    b: f64,
+    derivative: bool,
+    control: impl Fn(usize) -> Option<Homog<D>>,
+) -> Option<Vec<Homog<D>>> {
+    let p = curve.degree();
+    if p > MAX_DEGREE {
+        return None;
+    }
+    let knots = curve.knots();
+    let first = s.checked_sub(p)?;
     let mut d = [Homog::<D>::ZERO; MAX_DEGREE + 1];
     let (count, lead) = if derivative { (p, 1) } else { (p + 1, 0) };
     for i in 0..=p {
-        *d.get_mut(i)? = control(i)?;
+        *d.get_mut(i)? = control(first + i)?;
     }
     // One level of the triangle at `u` (the direction at a level up to `lead`).
     let level = |d: &mut [Homog<D>; MAX_DEGREE + 1], r: usize, u: f64| -> Option<()> {
