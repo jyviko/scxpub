@@ -53,6 +53,11 @@
 //! an edge between two arcs that is not one straight convex edge to a wall square to the
 //! plane, and a ball whose centre is past the wall. NURBS arcs or balls are not read as
 //! circles or balls.
+//!
+//! **Below the touch** (row `PF7129`) the ball's circles stand apart, each whole, and past some
+//! size the rounds of two of them cross over the ball between ([`crossing`]). Nothing else
+//! differs: every circle's region is taken away together, and two rounds meet in the same sharp
+//! line. Each may there reach over the other's edge onto its plane, which it may then change.
 
 use crate::Chamfer;
 use scx_num::expansion::Expansion;
@@ -117,6 +122,8 @@ struct Rail1 {
     up: Vec3,
     /// How far below the plane the round's foot on the ball is.
     depth: f64,
+    /// The radius about the axis of the round's foot on the ball.
+    foot: f64,
 }
 
 /// A run of picked arcs of one circle: the round, its regions' turn, and what it may change.
@@ -126,7 +133,8 @@ struct RunOf {
 }
 
 /// The body less the region of every picked circle, where a picked circle's round uses up an
-/// unpicked straight edge between two of its arcs, or two circles touch (module docs); `None`
+/// unpicked straight edge between two of its arcs, or two circles touch or their rounds cross
+/// over the ball between them (module docs); `None`
 /// where neither is so or the plan is not of this class.
 ///
 /// # Errors
@@ -143,7 +151,7 @@ pub(crate) fn rings(
 ) -> Result<Option<Creased>, InsertError> {
     let zone = cx.doc.resolution().zone().mm();
     let tol = cx.doc.resolution().approx().mm();
-    // perf: one section read a circle, on every plan of ball rims with an open arc, before the
+    // perf: one section read a circle, on every plan of two or more ball rims, before the
     // corners read their own; not measured
     let Some(circles) = circles(body, plan, asks, budget, cx)? else {
         return Ok(None);
@@ -177,6 +185,22 @@ pub(crate) fn rings(
             met.push((Overflow::UsesUp { chain, edge }, why));
         }
     }
+    // the plane faces each circle's round may reach over the ball, by the circle's place
+    let mut reached: Vec<Vec<FaceId>> = vec![Vec::new(); circles.len()];
+    for (i, a) in circles.iter().enumerate() {
+        for (j, b) in circles.iter().enumerate().skip(i + 1) {
+            budget.charge(1)?;
+            let Some(overflow) = crossing(body, a, b, zone, tol) else {
+                continue;
+            };
+            met.push((overflow, None));
+            for (k, face) in [(i, b.plane), (j, a.plane)] {
+                if let Some(r) = reached.get_mut(k) {
+                    r.push(face);
+                }
+            }
+        }
+    }
     if met.is_empty() {
         return Ok(None);
     }
@@ -199,12 +223,18 @@ pub(crate) fn rings(
         return Ok(None);
     };
     let mut runs = Vec::new();
-    for c in circles {
+    let seams: Vec<Option<f64>> = (0..circles.len())
+        .map(|k| seam_at(body, &circles, k, zone, tol))
+        .collect();
+    for ((c, over), seam) in circles.into_iter().zip(reached).zip(seams) {
         budget.charge(1)?;
-        let Some(of) = runs_of(c) else {
+        let Some(of) = runs_of(c, seam) else {
             return Ok(None);
         };
-        runs.extend(of);
+        runs.extend(of.into_iter().map(|mut run| {
+            run.walls.extend(&over);
+            run
+        }));
     }
     let mut rounds = Vec::with_capacity(runs.len());
     let mut regions = Vec::with_capacity(runs.len());
@@ -504,7 +534,9 @@ fn circles(
         let constant = asks.get(planned.ask()).is_some_and(|a| {
             !matches!(a.size, Size::Law(_)) && matches!(a.section, Section::Circle | Section::Chord)
         });
-        if planned.bend() != Bend::Convex || planned.trace().is_none() || !constant {
+        // a chain with no trace is one whose foot is off its face, over a neighbour's flat: the
+        // sections here are read from the surfaces and the size, not from the trace
+        if planned.bend() != Bend::Convex || !constant {
             return Ok(None);
         }
         for l in planned.chain().links() {
@@ -523,7 +555,7 @@ fn circles(
         }
     }
     // read from the faces alone, before any section: every other plan leaves here at no cost.
-    // A whole circle has no edge beside it to use up
+    // One circle alone, whole, has no edge beside it to use up and no other to cross
     let rim = |e: EdgeId| {
         body.edge(e).is_some_and(|e| {
             let on = |sphere: bool| {
@@ -537,8 +569,7 @@ fn circles(
             on(true) && on(false)
         })
     };
-    let open = |e: EdgeId| body.edge(e).is_some_and(|e| e.start().id() != e.end().id());
-    if !picks.keys().all(|e| rim(*e)) || !picks.keys().any(|e| open(*e)) {
+    if !picks.keys().all(|e| rim(*e)) || picks.len() < 2 {
         return Ok(None);
     }
     let mut out: Vec<Circle1> = Vec::new();
@@ -709,6 +740,7 @@ fn circle(
             radius: rail,
             up: if down < 0.0 { t.axis } else { -t.axis },
             depth: down.abs(),
+            foot: t.radius + on_ball.dot(x0),
         },
     }))
 }
@@ -782,6 +814,58 @@ fn one_ball(body: &Brep, a: FaceId, b: FaceId, tol: f64) -> bool {
         }
         _ => false,
     }
+}
+
+/// The [`Overflow::Crosses`] of two whole circles of one ball that stand apart, where their
+/// rounds' feet on the ball cross (row `PF7129`): below the size of the touch no edge and no
+/// vertex joins the two circles, and the rounds run into each other over the ball.
+///
+/// Seen from the ball's centre a circle about the unit direction `u` is the directions at one
+/// angle from `u`. Two such circles, angles `p` and `q` about directions `g` apart, stand clear
+/// of each other where `p + q < g`, and cross where `p + q > g` and neither holds the other. The
+/// ball left between the feet is `(g - p - q) R` wide; no more than one zone of it counts as
+/// none, as for a straight edge ([`reach`]). The feet are read to `tol`, far under the zone, so
+/// the reading moves that limit by `tol` and no body: either side of it the strip is one zone.
+fn crossing(body: &Brep, a: &Circle1, b: &Circle1, zone: f64, tol: f64) -> Option<Overflow> {
+    let whole = |c: &Circle1| c.arcs.iter().all(|x| x.picked.is_some());
+    let (x, y) = (a.arcs.first()?, b.arcs.first()?);
+    if !(whole(a) && whole(b) && one_ball(body, x.ball, y.ball, tol)) {
+        return None;
+    }
+    let Some(Surface::Sphere(ball)) = body.face(x.ball).map(scx_brep::Face::surface) else {
+        return None;
+    };
+    let (o, r) = (ball.frame().origin(), ball.radius().mm());
+    // the angles about the ball's centre of the circle and of the round's foot
+    let angles = |c: &Circle1| {
+        let t = c.round.turned?;
+        let h = (t.centre - o).dot(c.rail.up);
+        Some((
+            fmath::atan2(t.radius, h),
+            fmath::atan2(c.rail.foot, h - c.rail.depth),
+        ))
+    };
+    let ((rim_a, foot_a), (rim_b, foot_b)) = (angles(a)?, angles(b)?);
+    let (u, v) = (a.rail.up, b.rail.up);
+    let across = u.cross(v);
+    let apart = fmath::atan2(across.length(), u.dot(v));
+    let clear = (apart - rim_a - rim_b) * r > zone;
+    let meet = (apart - foot_a - foot_b) * r <= zone && (foot_a - foot_b).abs() < apart;
+    if !(clear && meet) {
+        return None;
+    }
+    // one of the two points where the feet's circles cross (where they only touch, that point)
+    let (p, q, c) = (fmath::cos(foot_a), fmath::cos(foot_b), u.dot(v));
+    let det = 1.0 - c * c;
+    let flat = u * ((p - q * c) / det) + v * ((q - p * c) / det);
+    let rise = (1.0 - flat.dot(flat)).max(0.0).sqrt();
+    let at = o + (flat + unit(across)? * rise) * r;
+    Some(Overflow::Crosses {
+        chain: x.picked?.0,
+        other: y.picked?.0,
+        face: x.ball,
+        at,
+    })
 }
 
 /// What lies between arc `last` of the circle on `plane` and the arc that follows it in the
@@ -1177,10 +1261,121 @@ fn from_mid(v: Ivl) -> f64 {
     round_up((v.hi - mid).max(mid - v.lo))
 }
 
+/// `r` read at the angle `from` past its own start, its turn `turn`.
+fn turned_to(r: &Round, turn: Turned, from: f64) -> Round {
+    Round {
+        start: turn.centre + turn.turn(r.start - turn.centre, from),
+        dir: turn.turn(r.dir, from),
+        feet: r.feet.map(|f| turn.turn(f, from)),
+        circle: r.circle.map(|(o, rad)| (turn.turn(o, from), rad)),
+        walls: r.walls.map(|w| {
+            w.map(|w| Wall {
+                centre: turn.turn(w.centre, from),
+                ..w
+            })
+        }),
+        turned: Some(turn),
+        ..r.clone()
+    }
+}
+
+/// Where the seam of the round of `circles[at]`, a whole circle, goes: the angle past the arc
+/// read of a corner the chamfer's boundary has anyway; `None` where it has none (row `PF7130`),
+/// and for a round (row `PF7211`).
+///
+/// A round that runs all the way round its flat needs one edge across it, from the rail on the
+/// plane to the other side. Anywhere but at a corner, that edge's end cuts the sharp line the
+/// round meets its neighbour in, or its rail on the ball, into two for nothing.
+///
+/// The corners, by the circles' own geometry about the ball's centre: the points where the feet
+/// on the ball of this round and of another whole circle's cross, outside every third round;
+/// where the ball is gone and three alike rounds meet, the direction as far from all three
+/// axes. The first in the order of the plane faces, on the side of the two axes' cross product
+/// first, so a part moved as a whole has it at the same corner.
+fn seam_at(body: &Brep, circles: &[Circle1], at: usize, zone: f64, tol: f64) -> Option<f64> {
+    let c = circles.get(at)?;
+    // rounds keep their seam where it was (row PF7211): two tori cross at a small angle at such
+    // a corner, and with the seam there too the Boolean leaves some sizes unsettled that it
+    // builds with the seam elsewhere (R 13.4, round 1.8)
+    if c.round.circle.is_some() {
+        return None;
+    }
+    let ball = c.arcs.first()?.ball;
+    let Some(Surface::Sphere(s)) = body.face(ball).map(scx_brep::Face::surface) else {
+        return None;
+    };
+    let (o, r) = (s.frame().origin(), s.radius().mm());
+    let t = c.round.turned?;
+    // each whole circle of this ball: its axis, its foot's angle and its rail on the plane
+    let read = |x: &Circle1| {
+        let own = x.arcs.first()?.ball;
+        let whole = x.arcs.iter().all(|a| a.picked.is_some());
+        let h = (x.round.turned?.centre - o).dot(x.rail.up);
+        (whole && one_ball(body, ball, own, tol)).then(|| {
+            let foot = fmath::atan2(x.rail.foot, h - x.rail.depth);
+            (x.rail.up, foot, [h, x.rail.radius, x.rail.foot])
+        })
+    };
+    let (u, p, own) = read(c)?;
+    let others: Vec<(Vec3, f64, [f64; 3])> = circles
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k != at)
+        .filter_map(|(_, x)| read(x))
+        .collect();
+    let x0 = unit(c.round.start - t.centre)?;
+    let y0 = t.axis.cross(x0);
+    let angle = |d: Vec3| fmath::atan2(d.dot(y0), d.dot(x0));
+    let about = |d: Vec3, v: Vec3| fmath::atan2(d.cross(v).length(), d.dot(v));
+    let band = zone / r;
+    for (j, &(v, q, _)) in others.iter().enumerate() {
+        let Some(across) = unit(u.cross(v)) else {
+            continue;
+        };
+        let (cp, cq, dot) = (fmath::cos(p), fmath::cos(q), u.dot(v));
+        let det = 1.0 - dot * dot;
+        let flat = u * ((cp - cq * dot) / det) + v * ((cq - cp * dot) / det);
+        let rise = 1.0 - flat.dot(flat);
+        if rise.is_nan() || rise <= band * band {
+            continue;
+        }
+        for side in [1.0, -1.0] {
+            let d = flat + across * (side * rise.sqrt());
+            let open = others
+                .iter()
+                .enumerate()
+                .all(|(k, &(w, f, _))| k == j || about(d, w) > f + band);
+            if open {
+                return Some(angle(d));
+            }
+        }
+    }
+    let alike = |x: &[f64; 3]| x.iter().zip(own).all(|(a, b)| (a - b).abs() <= tol);
+    for (j, (v, _, a)) in others.iter().enumerate() {
+        for (w, _, b) in others.iter().skip(j + 1) {
+            // as far from all three axes: square to the differences of each two
+            let Some(d) = unit((*v - u).cross(*w - u)) else {
+                continue;
+            };
+            let d = if d.dot(u) < 0.0 { -d } else { d };
+            let near = about(d, u);
+            // the corner is on the round itself, and no other round is nearer
+            let on = near < p
+                && others.iter().all(|&(x, _, _)| about(d, x) >= near - band)
+                && near * r > fmath::atan2(own[1], own[0]) * r + zone;
+            if alike(a) && alike(b) && on {
+                return Some(angle(d));
+            }
+        }
+    }
+    None
+}
+
 /// The runs of picked arcs of a circle, each one round: the whole circle where every arc is
 /// picked, else each stretch between arcs that are not, turned from the one wall's direction
-/// to the other's. `None` where a run ends at no wall.
-fn runs_of(c: Circle1) -> Option<Vec<RunOf>> {
+/// to the other's. `None` where a run ends at no wall. A whole circle's turn starts at `seam`
+/// past the arc read ([`seam_at`]).
+fn runs_of(c: Circle1, seam: Option<f64>) -> Option<Vec<RunOf>> {
     let n = c.arcs.len();
     let read = c.arcs.get(c.read_at)?;
     let t = c.round.turned?;
@@ -1196,13 +1391,21 @@ fn runs_of(c: Circle1) -> Option<Vec<RunOf>> {
     if c.arcs.iter().all(|a| a.picked.is_some()) {
         let mut walls: Vec<FaceId> = c.gaps.iter().filter_map(wall).collect();
         walls.extend(c.arcs.iter().map(|a| a.ball));
-        let mut round = c.round;
-        round.arcs = carried(&c.arcs);
-        round.turned = Some(Turned {
+        let whole = Turned {
             sweep: std::f64::consts::TAU,
             whole: true,
             ..t
-        });
+        };
+        let arcs = carried(&c.arcs);
+        // with no corner to end on, the turn starts at the arc read, as it stands
+        let round = match seam {
+            Some(from) => turned_to(&c.round, whole, from),
+            None => Round {
+                turned: Some(whole),
+                ..c.round
+            },
+        };
+        let round = Round { arcs, ..round };
         return Some(vec![RunOf { round, walls }]);
     }
     let x0 = unit(c.round.start - t.centre)?;
@@ -1238,33 +1441,20 @@ fn runs_of(c: Circle1) -> Option<Vec<RunOf>> {
             to - from + std::f64::consts::TAU
         };
         let r = &c.round;
+        let turn = Turned {
+            sweep,
+            whole: false,
+            ..t
+        };
         let round = Round {
-            start: t.centre + t.turn(r.start - t.centre, from),
-            dir: t.turn(r.dir, from),
-            feet: r.feet.map(|f| t.turn(f, from)),
-            circle: r.circle.map(|(o, rad)| (t.turn(o, from), rad)),
-            walls: r.walls.map(|w| {
-                w.map(|w| Wall {
-                    centre: t.turn(w.centre, from),
-                    ..w
-                })
-            }),
-            turned: Some(Turned {
-                sweep,
-                whole: false,
-                ..t
-            }),
             chain: arcs.first()?.picked?.0,
             edge: arcs.first()?.edge,
             ask: arcs.first()?.picked?.1,
             arcs: carried(&arcs),
             across: Vec::new(),
             blend: None,
-            ends: r.ends,
-            faces: r.faces,
             taper: None,
-            off: r.off,
-            note: r.note,
+            ..turned_to(r, turn, from)
         };
         let mut walls: Vec<FaceId> = gaps.iter().filter_map(wall).collect();
         walls.extend(arcs.iter().map(|a| a.ball));
@@ -1299,6 +1489,7 @@ mod tests {
             radius,
             up: Vec3::Z,
             depth: 0.25 * a,
+            foot: radius,
         };
         let top = plane(Point3::new(0.0, 0.0, a), Vec3::Z);
         let wall = plane(Point3::new(a, 0.0, 0.0), Vec3::new(1.0, 0.0, lean));

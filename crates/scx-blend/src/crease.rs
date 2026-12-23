@@ -287,6 +287,7 @@ pub(crate) fn leaves(body: &Brep, plan: &Plan) -> Option<Overflow> {
 }
 
 /// The section of one round at the edge's start, and the round's surface.
+#[derive(Clone)]
 struct Round {
     chain: usize,
     edge: EdgeId,
@@ -3078,7 +3079,21 @@ fn take(
             }
         }
     }
-    let made = made_faces(plan, &rounds, &changes, &round_faces);
+    // an arc the plan has no trace of (its foot is off its face, over a neighbour's flat) takes
+    // its definition from its own section, or its pick would be told as not honoured though the
+    // face made along it is there (row PF7129)
+    let mut own: BTreeMap<EdgeId, Blend> = BTreeMap::new();
+    for r in rounds.iter().filter(|r| r.blend.is_none()) {
+        for &(chain, edge, k) in &r.arcs {
+            if traced(plan, chain, edge).is_none()
+                && let Some(ask) = asks.get(k)
+                && let Some(blend) = blend_of(body, k, ask, edge, budget, cx)?
+            {
+                own.insert(edge, blend);
+            }
+        }
+    }
+    let made = made_faces(plan, &rounds, &changes, &round_faces, &own);
     if matches!(overflow, Overflow::End { .. })
         && let Some(face) = opened(body, &at, &rounds, &walls_of, &changes, &made)
     {
@@ -3122,13 +3137,24 @@ fn take(
     Ok((at, changes, made, Vec::new()))
 }
 
+/// The definition the plan's trace of `chain` has for its run along `edge`.
+fn traced(plan: &Plan, chain: usize, edge: EdgeId) -> Option<&Blend> {
+    let trace = plan.chains().get(chain)?.trace()?;
+    trace
+        .runs()
+        .iter()
+        .find(|r| r.covers(edge))
+        .map(crate::trace::Run::blend)
+}
+
 /// The made faces: those the rounds' surfaces left in `changes`, by the edge each was made
-/// along.
+/// along. `own` has the definitions of arcs neither the plan's trace nor their round has.
 fn made_faces(
     plan: &Plan,
     rounds: &[Round],
     changes: &Changes,
     round_faces: &BTreeSet<FaceId>,
+    own: &BTreeMap<EdgeId, Blend>,
 ) -> Vec<MadeFace> {
     let mut by_edge: BTreeMap<EdgeId, &Round> = BTreeMap::new();
     for r in rounds {
@@ -3147,19 +3173,20 @@ fn made_faces(
             continue;
         };
         // the round's own edge, or each arc the face runs beside (row PF6404)
-        let own = [(r.chain, r.edge, r.ask)];
-        let arcs = if r.arcs.is_empty() { &own[..] } else { &r.arcs };
+        let alone = [(r.chain, r.edge, r.ask)];
+        let arcs = if r.arcs.is_empty() {
+            &alone[..]
+        } else {
+            &r.arcs
+        };
         for &(chain, edge, ask) in arcs {
             if !origins.contains(Origin::Edge(edge)) {
                 continue;
             }
-            let blend = plan
-                .chains()
-                .get(chain)
-                .and_then(crate::Planned::trace)
-                .and_then(|t| t.runs().iter().find(|run| run.covers(edge)))
-                .map(|run| run.blend().clone())
-                .or_else(|| r.blend.clone());
+            let blend = traced(plan, chain, edge)
+                .or(r.blend.as_ref())
+                .or_else(|| own.get(&edge))
+                .cloned();
             if let Some(blend) = blend {
                 made.push(MadeFace {
                     face: *face,
@@ -3352,7 +3379,13 @@ pub(crate) fn tangent_ring(
         return Err(corner);
     }
     let (changes, round_faces) = own(done.changes, &[(round, r.edge)]);
-    let made = made_faces(plan, std::slice::from_ref(&r), &changes, &round_faces);
+    let made = made_faces(
+        plan,
+        std::slice::from_ref(&r),
+        &changes,
+        &round_faces,
+        &BTreeMap::new(),
+    );
     Ok(Some((done.body, changes, made, Vec::new())))
 }
 

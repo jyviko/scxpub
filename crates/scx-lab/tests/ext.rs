@@ -22,13 +22,28 @@ fn text(s: &str) -> Value {
 /// The volume and face count of the shown body under Sample, which must be built and clean
 /// (rank 4, or 3 owing only sampled bounds).
 fn built(source: &str, point: &[(&str, Value)]) -> (f64, usize) {
+    built_missing(source, point, &[])
+}
+
+/// [`built`], the case's own expectations missed exactly those named in `missed` (an open
+/// row's, given where it is called): with any, the body must still have no finding, nothing
+/// undecided and no warning.
+fn built_missing(source: &str, point: &[(&str, Value)], missed: &[&str]) -> (f64, usize) {
     let case = load(source, &at(point)).unwrap_or_else(|e| unreachable!("{e}"));
     let r = run(&case, &[Mode::Sample]);
     let m = r.modes.first().unwrap_or_else(|| unreachable!("one mode"));
-    assert!(
-        m.outcome.rank == 4 || (m.outcome.rank == 3 && m.warnings.is_empty()),
-        "{m:?}"
-    );
+    if missed.is_empty() {
+        assert!(
+            m.outcome.rank == 4 || (m.outcome.rank == 3 && m.warnings.is_empty()),
+            "{m:?}"
+        );
+    } else {
+        assert_eq!(m.unmet, missed, "{m:?}");
+        assert!(
+            m.findings.is_empty() && m.undecided == 0 && m.warnings.is_empty(),
+            "{m:?}"
+        );
+    }
     let v = m.volume.unwrap_or_else(|| unreachable!("{m:?}")).0;
     let faces = m
         .counts
@@ -486,7 +501,7 @@ fn sharp_blend(r: f64, s: f64, blend: &str) -> f64 {
 ///
 /// At the touch and at R 14.1422 just above it scx builds that body:
 /// 20 faces, the 14 and a round for each circle (scx-blend's `arcs_used_up` holds the 12 sharp lines themselves). The rolling
-/// ball's body is no answer there. R 14, round 0.25 at R 14.1422 and scattered sizes within a few
+/// ball's body is no answer there. Round 0.25 at R 14.1422 and scattered sizes within a few
 /// nanometres above the touch (`arcs_used_up`, ignored test) are owed still (row PF6453).
 #[test]
 fn box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line() {
@@ -497,10 +512,12 @@ fn box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line() {
         (14.0, 0.25, "round", 7_673.377_659_908),
         (15.0, 1.0, "round", 7_895.887_371_890),
         (15.0, 1.0, "chamfer", 7_838.941_131_178),
-        // run into each other (points ball_14_round and ball_14_chamfer, owed; corners_collide,
+        // run into each other (points ball_14_round, ball_14_chamfer and caps_cross_*; corners_collide,
         // chamfer_too_big)
         (14.0, 1.0, "round", 7_665.846_737_604),
         (14.0, 1.0, "chamfer", 7_559.811_157_221),
+        (13.4, 1.0, "chamfer", 7_289.082_299_209),
+        (13.4, 2.0, "round", 7_378.600_553_305),
         (14.2, 1.5, "round", 7_720.732_413_355),
         (15.0, 2.0, "chamfer", 7_652.154_258_649),
         // the touch
@@ -525,9 +542,17 @@ fn box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line() {
                 continue;
             }
             let want = sharp_blend(r, s, "round");
-            let (v, faces) = built(
+            // off the touch the case has the derived counts, and each round's own seam still
+            // cuts an edge in two (row PF7211)
+            let missed: &[&str] = if r > touch {
+                &["3: 54 edges, expected 48", "3: 36 vertices, expected 30"]
+            } else {
+                &[]
+            };
+            let (v, faces) = built_missing(
                 BOX_SPHERE_CAP,
                 &[("R", Value::Num(r)), ("s", Value::Num(s))],
+                missed,
             );
             assert!((v - want).abs() <= 1e-6, "R {r} s {s}: {v} {want}");
             assert_eq!(faces, 20, "R {r} s {s}");

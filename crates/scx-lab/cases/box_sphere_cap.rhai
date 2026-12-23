@@ -54,7 +54,8 @@
 //   use it up and are to meet in a sharp line (R 14.2, round 1.5: row PF6404).
 //   Centred, R < a sqrt 2: 6 whole rings, 13 faces, while the rings' edge lines on the ball stay
 //   apart: s up to 0.343 rounded and 0.143 chamfered at R 14; past that neighbouring rings cross
-//   and are to meet in a sharp line (round 1 at R 14: both kernels refuse, row PF6404). Not expected as a count: a kernel may keep a ring in
+//   and meet in a sharp line (row PF7129; the pin refuses): 20 faces, 12 once nothing is left of
+//   the ball. Not expected as a count: a kernel may keep a ring in
 //   two where the ball's seam crosses its circle (scx has 14 faces, the pin 16, the same solid).
 //   Off centre: a clean body only. The arcs beside a cube edge left sharp are then at unequal
 //   distances from the ball's centre, so their two blends end at different points of the edge.
@@ -153,8 +154,28 @@ if blend != "none" {
     } else {
         sqrt(R * R - A * A) - s
     };
+    // the angle about the ball's centre, from a face's axis, of the blend's edge line on the
+    // ball: past 45 degrees neighbours cross, past 54.7356 (a cube corner's) the ball is gone.
+    // Above the touch it is the cube edge that has to be used up. In mm on the ball, or on the flat
+    let foot = 0.0;
+    if centred && caps == 6 {
+        foot = if blend == "round" { acos((A - s) / (R - s)) } else { acos(A / R) + s / R };
+    }
+    let past = if left == 12 { A - line } else { R * (foot - 0.7853981633974483) };
+    let ballleft = R * (0.9553166181245093 - foot);
     if centred && !touch && left == 12 && edges == "arcs" && line > A {
         expect(out, #{ check: "clean", faces: 38 });
+    } else if centred && !touch && caps == 6 && edges == "arcs" && line > 0.05 && past > 0.01 {
+        // the blends run into each other: each of the 6 flats has a whole rail with one vertex
+        // and one seam, 12 sharp lines join the blends, and the ball keeps 8 triangles (24
+        // arcs, 24 corners) or, its last piece used up, nothing (8 corners)
+        if ballleft > 0.01 {
+            expect(out, #{ check: "clean", faces: 20, edges: 48, vertices: 30 });
+        } else if ballleft < -0.01 {
+            expect(out, #{ check: "clean", faces: 12, edges: 24, vertices: 14 });
+        } else {
+            expect(out, #{ check: "clean" });
+        }
     } else {
         expect(out, #{ check: "clean" });
     }
