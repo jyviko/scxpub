@@ -149418,3 +149418,11 @@ no planes. No NURBS face is read as a plane; the turn takes the nets' mitre, as 
 - sampled: no new site; the nets' mitres keep their own. retries: none new. slow-downs: one certified gap search on each
   net for a sampled mitre of unlike or varying radii, 21 to 28 million instructions (planes `[1,2]` twice 121 to 142
   million, nets' balls `[1,2]` twice 269 to 297 million; 9 to 18% of the operation).
+
+## PF6827 as built (12-23), Keep: a round on a groove's kept rim on NURBS sides
+
+- With geometry promotion disabled the ball rolling on a kept rim turns about the rim's stored curve, not about a circle read off the net. `made`, the pieces the round is built on, is read in two ways: a point from its stored numerators, one with derivatives from the reassembled weight times point. The bound encloses both: each target row takes the hull of the stored numerators and of weight times point, and the difference to the source, divided by the positive lower bound of the source weight, goes into the edge use's bound (`scx-blend::groove_ring`, `scx-curve::hull`).
+- A rim that bends by more than the allowance, whose parameters or weights are too extreme to bound, or that leaves no wall at the corners is refused by name.
+- Lab: `torus_groove_rim`, radii 1.03, 1.1 and 1.5 on NURBS sides, at volumes from outside the kernel. solidcore refuses them. Open: a rim junction chamfered or rolled past (PF7078, PF7079, PF7080).
+- Cost: analytic bodies within 0.2% of main. A kept round on NURBS sides takes 1.1 to 2.0 G instructions; main spent 41 to 81 G refusing it.
+- sampled: none new. retries: none.

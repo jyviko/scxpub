@@ -17,8 +17,10 @@
 //! - **kept** (the default): the ball rolls on them. The round is one torus face over each piece
 //!   of wall left and, over each run of the rim, the ball rolling on the sphere and the rim
 //!   ([`crate::groove_net`]), its foot on the sphere in the circle's place there; it joins the
-//!   torus smoothly, in the section where the contact reaches the rim. The outer faces must be
-//!   flat along the axis there.
+//!   torus smoothly, in the section where the contact reaches the rim. On an outer face flat
+//!   along the axis the rim is taken in closed form; on any other (row `PF6827`: a NURBS side,
+//!   geometry promotion disabled) the ball turns about the edge's own stored curve
+//!   ([`crate::groove_net::OnCurve`]), where that face is proved to turn away from it.
 //!
 //! A rim **rounded** before (row `PF6364`) is rolled on in the same way under either option: the
 //! ball leaves the wall over the smooth edge of the rim's round, touches that round
@@ -48,13 +50,14 @@ use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin,
     ShellId, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Curve2, CurveError, Line2};
+use scx_curve::{Circle, Curve, Curve2, CurveError, Line2, bezier_controls};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -66,7 +69,7 @@ use scx_surface::{
 };
 
 use crate::crease_trim::Creased;
-use crate::groove_net::{Flat, OnRim, OnRing, RimNet, Rolling};
+use crate::groove_net::{Flat, OnCurve, OnRim, OnRing, RimNet, RimSpan, Rolling};
 use crate::groove_rim::Groove;
 use crate::{BlendAsk, InsertError, Plan, RollWhy, TraceError};
 
@@ -167,13 +170,37 @@ impl Rail {
     }
 }
 
-/// A run of the kept rim on one flat face, by ascending offset along it.
+/// What the ball turns about over a run.
+enum Turn {
+    /// The rim of this flat face, or its round's centre line, by offsets along the face.
+    Flat(Flat),
+    /// The rim edges' stored curves at this outer face, by their own parameters.
+    Stored(FaceId, OnCurve),
+}
+
+/// A run of the kept rim on one outer face, by ascending offset along it.
 struct Run {
-    flat: Flat,
+    turn: Turn,
     /// The offsets it spans, the vertices there, and its edges.
     over: Extent1d,
     ends: [VertexId; 2],
     rim: Vec<RimPiece>,
+}
+
+impl Run {
+    fn face(&self) -> FaceId {
+        match &self.turn {
+            Turn::Flat(f) => f.face,
+            Turn::Stored(f, _) => *f,
+        }
+    }
+
+    fn flat(&self) -> Option<&Flat> {
+        match &self.turn {
+            Turn::Flat(f) => Some(f),
+            Turn::Stored(..) => None,
+        }
+    }
 }
 
 /// A dropped edge of the wall's: the face across it (the flat one, or its round), the offsets
@@ -182,6 +209,11 @@ struct RimPiece {
     edge: EdgeId,
     face: FaceId,
     at: [f64; 2],
+    /// How far an offset read from the edge's parameter is from its point's ([`pieces`]): 0 on a
+    /// flat face, whose offsets are read from the points themselves.
+    slip: f64,
+    /// How far the pieces the net is made on are from the edge's stored curve ([`pieces`]).
+    cut: f64,
     ends: [VertexId; 2],
 }
 
@@ -551,13 +583,9 @@ fn write_chains(
         };
         let r = r.mm();
         let groove = Groove::of(body, plan, c, tol).ok_or_else(|| bad.clone())?;
-        // kept, a rim with no flat face along the axis is not rolled on: the size that stays on
-        // the wall is looked for. Rolled past, any outer face is cut as it is, a NURBS one as
-        // stored, or refused by what the cut does there ([`Work::creases`])
+        // rolled past, any outer face is cut as it is, a NURBS one as stored, or refused by what
+        // the cut does there ([`Work::creases`])
         let flats = flats(body, &groove, tol, budget, cx)?;
-        if flats.is_empty() && past != PastWall::RollPast {
-            return Err(concave(&bad));
-        }
         let (limit, corner) = groove.limit(body, &flats, tol).ok_or_else(|| bad.clone())?;
         let mut named = limit - crate::plan::FIT_MARGIN * tol;
         // near the corners and past them: where the strip of wall left at every one is within a
@@ -643,6 +671,20 @@ fn write_chains(
         if rounded && past == PastWall::RollPast && reached(false) {
             return Err(concave(&bad));
         }
+        // the rim kept where its outer face is not a flat one: on its stored curve, some wall
+        // left beside it (past every corner the rim's faces are known, [`Work::rim`]). Off the wall
+        // with neither, no rim is known to be rolled on and the size that stays is looked for
+        let stored = match &m {
+            Some(m)
+                if past == PastWall::Keep && used_up.is_none() && !rounded && !reached(false) =>
+            {
+                w.leaves(&groove, &flats, m)?
+            }
+            _ => None,
+        };
+        if flats.is_empty() && past != PastWall::RollPast && stored.is_none() {
+            return Err(concave(&bad));
+        }
         // where the contacts only meet, nothing is rolled on: the round is whole, and the wall
         // in one face between each two of the points ([`Work::clip`])
         let faces = if let Some(rim) = &used_up {
@@ -653,8 +695,8 @@ fn write_chains(
             }
         } else if past == PastWall::RimGivesWay && rounded {
             w.merge(body, &groove, &flats, &edges, r)?
-        } else if rounded || (past == PastWall::Keep && reached(false)) {
-            w.keep(body, &groove, &flats, &edges, r)?
+        } else if rounded || stored.is_some() || (past == PastWall::Keep && reached(false)) {
+            w.keep(body, &groove, &flats, &edges, r, stored)?
         } else {
             vec![(w.round(body, &groove, &flats, &edges, r, corner)?, None)]
         };
@@ -916,6 +958,7 @@ impl Work<'_, '_, '_> {
         flats: &BTreeMap<FaceId, Flat>,
         edges: &[EdgeId],
         r: f64,
+        stored: Option<Vec3>,
     ) -> Result<Vec<(FaceId, Option<On>)>, InsertError> {
         let refused = self.bad;
         let bad = || refused.clone();
@@ -929,6 +972,7 @@ impl Work<'_, '_, '_> {
                 let t = f.crosses(m.wall[0], self.one)?;
                 Some(f.out * f.off + f.along * t)
             })
+            .or(stored)
             .and_then(crate::crease::unit)
             .ok_or_else(|| concave(self.bad))?;
         let wall_at = m
@@ -938,7 +982,7 @@ impl Work<'_, '_, '_> {
         let ball_face = self.ball_face(body, g, first)?;
         let wall_from = self.draft.face(g.face).ok_or_else(bad)?.record().clone();
         let wall = self.clip(g.face, edges, &wall_at, flats, &mut [], first)?;
-        let runs = self.runs(g, flats, &wall)?;
+        let runs = self.runs(g, flats, &wall, r)?;
 
         // the ball on each run, and the sections it leaves and joins the torus in, by their
         // vertices on the rim
@@ -947,15 +991,14 @@ impl Work<'_, '_, '_> {
         let mut sections: BTreeMap<VertexId, Arc1> = BTreeMap::new();
         for run in runs {
             let up = m.wall[1].signum();
-            let net = OnRim::new(g, run.flat, r, up, run.over)
-                .ok_or_else(bad)?
-                .net(
-                    g.centre,
-                    run.over,
-                    0.25 * self.tol,
-                    self.budget,
-                    self.cx.stop,
-                )?;
+            let (within, stop) = (0.25 * self.tol, self.cx.stop);
+            let net =
+                match &run.turn {
+                    Turn::Flat(flat) => OnRim::new(g, *flat, r, up, run.over)
+                        .ok_or_else(bad)?
+                        .net(g.centre, run.over, within, self.budget, stop)?,
+                    Turn::Stored(_, on) => on.net(g.centre, run.over, within, self.budget, stop)?,
+                };
             let net = net.ok_or_else(bad)?;
             let mut feet = [run.ends[0]; 2];
             for ((foot, v), section) in feet.iter_mut().zip(run.ends).zip(&net.ends) {
@@ -1045,8 +1088,8 @@ impl Work<'_, '_, '_> {
         for ((run, net), rail) in nets.iter().zip(&rails) {
             let surface = Surface::Nurbs(Arc::clone(&net.surface));
             let mut uses = Vec::new();
-            let mut on = On::Rim(run.flat.face);
-            if run.flat.lead > 0.0 {
+            let mut on = On::Rim(run.face());
+            if run.flat().is_some_and(|f| f.lead > 0.0) {
                 let Crests {
                     arcs: crests,
                     joints: ends,
@@ -1065,7 +1108,7 @@ impl Work<'_, '_, '_> {
                 on = On::Round(*face, self.by_angle(body, g, first, run, *face, a)?);
             } else {
                 for e in &run.rim {
-                    uses.push(self.on_net(g, run, net, e.edge)?);
+                    uses.push(self.on_net(g, run, net, e)?);
                 }
             }
             let end = |k: usize| run.ends.get(k).and_then(|v| sections.get(v));
@@ -1123,7 +1166,7 @@ impl Work<'_, '_, '_> {
         let ball_face = self.ball_face(body, g, first)?;
         let wall_from = self.draft.face(g.face).ok_or_else(bad)?.record().clone();
         let wall = self.clip(g.face, edges, &wall_at, flats, &mut [], first)?;
-        let runs = self.runs(g, flats, &wall)?;
+        let runs = self.runs(g, flats, &wall, r)?;
         let ball = self.clip(ball_face, edges, &ball_at, flats, &mut [], first)?;
         let torus = Surface::Torus(m.torus(g, x, r).ok_or_else(bad)?);
 
@@ -1131,8 +1174,9 @@ impl Work<'_, '_, '_> {
         let mut creases = Vec::new();
         let mut faces = Vec::new();
         for run in runs {
+            let flat = *run.flat().ok_or_else(bad)?;
             let on = OnRing {
-                flat: run.flat,
+                flat,
                 axis: g.axis,
                 circle: m.centre,
                 r,
@@ -1153,7 +1197,7 @@ impl Work<'_, '_, '_> {
             };
             let at = OnRingAt {
                 round: run.rim.first().ok_or_else(bad)?.face,
-                flat: run.flat,
+                flat,
                 torus: torus.clone(),
                 rail,
                 over: run.over,
@@ -1186,7 +1230,7 @@ impl Work<'_, '_, '_> {
         let mut rounds: Vec<FaceId> = run.rim.iter().map(|p| p.face).collect();
         rounds.dedup();
         let from = Origin::Face(*rounds.first().ok_or_else(bad)?);
-        let flat = run.flat;
+        let flat = *run.flat().ok_or_else(bad)?;
         // the rim's rounds' edges on the flat face
         let top = |w: &Self| -> Vec<(EdgeId, Curve, Extent1d)> {
             let Some(f) = w.draft.face(flat.face) else {
@@ -1360,17 +1404,22 @@ impl Work<'_, '_, '_> {
         g: &Groove,
         flats: &BTreeMap<FaceId, Flat>,
         wall: &Clipped,
+        r: f64,
     ) -> Result<Vec<Run>, InsertError> {
         let refused = self.bad;
         let bad = || refused.clone();
         let mut pieces: Vec<(Flat, RimPiece)> = Vec::new();
+        let mut stored: BTreeMap<FaceId, Vec<EdgeId>> = BTreeMap::new();
         for e in &wall.dropped {
             let edge = self.draft.edge(*e).ok_or_else(bad)?;
             // the wall's own seam is on no other face
             let Some(face) = edge.fins().map(|f| f.face).next() else {
                 continue;
             };
-            let flat = *flats.get(&face).ok_or_else(|| concave(self.bad))?;
+            let Some(flat) = flats.get(&face).copied() else {
+                stored.entry(face).or_default().push(*e);
+                continue;
+            };
             let [a, b] = edge.ends();
             let at = |v: VertexId| {
                 let p = self.draft.vertex(v).map(scx_brep::Vertex::point);
@@ -1389,6 +1438,8 @@ impl Work<'_, '_, '_> {
                     edge,
                     face,
                     at,
+                    slip: 0.0,
+                    cut: 0.0,
                     ends,
                 },
             ));
@@ -1400,7 +1451,7 @@ impl Work<'_, '_, '_> {
         let mut out: Vec<Run> = Vec::new();
         for (flat, piece) in pieces {
             if let Some(run) = out.last_mut()
-                && run.flat.face == flat.face
+                && run.face() == flat.face
                 && run.ends[1] == piece.ends[0]
             {
                 run.over = Extent1d::new(run.over.min(), piece.at[1]).ok_or_else(bad)?;
@@ -1408,14 +1459,190 @@ impl Work<'_, '_, '_> {
                 run.rim.push(piece);
             } else {
                 out.push(Run {
-                    flat,
+                    turn: Turn::Flat(flat),
                     over: Extent1d::new(piece.at[0], piece.at[1]).ok_or_else(bad)?,
                     ends: piece.ends,
                     rim: vec![piece],
                 });
             }
         }
+        for (face, edges) in stored {
+            self.stored_runs(g, face, edges, r, &mut out)?;
+        }
         Ok(out)
+    }
+
+    /// The runs of the rim's dropped `edges` at the outer face `face`, each by its edges' stored
+    /// curves one after another, scaled to run on at one speed. Refused as [`RollWhy::Concave`]
+    /// where the ball is not between the wall's normal and the face's.
+    fn stored_runs(
+        &self,
+        g: &Groove,
+        face: FaceId,
+        mut left: Vec<EdgeId>,
+        r: f64,
+        out: &mut Vec<Run>,
+    ) -> Result<(), InsertError> {
+        let refused = self.bad;
+        let bad = || refused.clone();
+        let normals = self.outward(g, face, &left)?;
+        // the edge's ends and speeds there by ascending azimuth, whether that is its own sense
+        let ends = |e: EdgeId| -> Option<([VertexId; 2], [f64; 2], bool)> {
+            let edge = self.draft.edge(e)?;
+            let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+                return None;
+            };
+            let ([a, b], over) = (edge.ends(), [interval.min(), interval.max()]);
+            let [p, q] = over.map(|t| curve.point(t) - g.centre);
+            let speeds = over.map(|t| curve.jet::<1>(t, scx_nurbs::Approach::Above).d[0].length());
+            let [s, t] = speeds;
+            Some(if g.axis.dot(p.cross(q)) > 0.0 {
+                ([a, b], [s, t], true)
+            } else {
+                ([b, a], [t, s], false)
+            })
+        };
+        while !left.is_empty() {
+            let all: Vec<_> = left
+                .iter()
+                .map(|e| ends(*e))
+                .collect::<Option<_>>()
+                .ok_or_else(bad)?;
+            // the edge no other one runs into
+            let k = all
+                .iter()
+                .position(|(v, ..)| !all.iter().any(|(w, ..)| w[1] == v[0]))
+                .ok_or_else(bad)?;
+            let (mut at, mut rate, mut speed) = (0.0, 1.0, None::<f64>);
+            let (mut spans, mut rim): (Vec<RimSpan>, Vec<RimPiece>) = (Vec::new(), Vec::new());
+            let mut next = Some(k);
+            while let Some(k) = next {
+                let e = left.swap_remove(k);
+                let (v, [s0, s1], forward) = ends(e).ok_or_else(bad)?;
+                if let Some(last) = speed {
+                    rate *= s0 / last;
+                }
+                speed = Some(s1);
+                let Some(EdgeShape::Curve { curve, interval }) =
+                    self.draft.edge(e).map(|x| x.geometry().shape.clone())
+                else {
+                    return Err(bad());
+                };
+                let to = at + rate * (interval.max() - interval.min());
+                let (own, slip, cut) =
+                    pieces(&curve, interval, (at, rate, forward), normals).ok_or_else(bad)?;
+                spans.extend(own);
+                rim.push(RimPiece {
+                    edge: e,
+                    face,
+                    at: [at, to],
+                    slip,
+                    cut,
+                    ends: v,
+                });
+                at = to;
+                next = left
+                    .iter()
+                    .position(|x| ends(*x).is_some_and(|(w, ..)| w[0] == v[1]));
+            }
+            let ends = [
+                rim.first().ok_or_else(bad)?.ends[0],
+                rim.last().ok_or_else(bad)?.ends[1],
+            ];
+            let on = OnCurve::new(g, spans, r).ok_or_else(|| concave(self.bad))?;
+            out.push(Run {
+                over: on.run().ok_or_else(bad)?,
+                turn: Turn::Stored(face, on),
+                ends,
+                rim,
+            });
+        }
+        Ok(())
+    }
+
+    /// The normals of the outer face `face`, or a positive multiple of each, out of the
+    /// material, over all of it.
+    ///
+    /// Out is the side the wall's void is not on: the wall's normal into the groove and the
+    /// face's leave the edge's material between them, so where a point of the rim moves along
+    /// the wall away from the ball it goes out through the face.
+    fn outward(
+        &self,
+        g: &Groove,
+        face: FaceId,
+        edges: &[EdgeId],
+    ) -> Result<Vec3<Ivl>, InsertError> {
+        let refused = self.bad;
+        let bad = || refused.clone();
+        let f = self.draft.face(face).ok_or_else(bad)?;
+        let fbox = f.uv_box().ok_or_else(bad)?;
+        let n = f.record().surface.normal_over(fbox);
+        let n = n.ok_or_else(|| concave(self.bad))?;
+        let e = edges
+            .first()
+            .and_then(|e| self.draft.edge(*e))
+            .ok_or_else(bad)?;
+        let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
+            return Err(bad());
+        };
+        // along the wall from the sphere towards the rim, square to the wall's normal
+        let q = curve.point(interval.mid()) - g.centre;
+        let x = crate::crease::unit(q - g.axis * q.dot(g.axis)).ok_or_else(bad)?;
+        let wall = crate::crease::unit(x * g.major - q).ok_or_else(bad)?;
+        let away = q - (g.ball.0 - g.centre);
+        let along = away - wall * away.dot(wall);
+        let toward = n.dot(along.map(Ivl::from));
+        if toward.is_positive() {
+            Ok(n)
+        } else if (Ivl::from(0.0) - toward).is_positive() {
+            Ok(n * Ivl::from(-1.0))
+        } else {
+            Err(concave(self.bad))
+        }
+    }
+
+    /// Where the contact of `m` leaves the wall over the rim of an outer face that is not one of
+    /// `flats`: from the axis to one such point; `None` where it does not.
+    fn leaves(
+        &mut self,
+        g: &Groove,
+        flats: &BTreeMap<FaceId, Flat>,
+        m: &Meridian,
+    ) -> Result<Option<Vec3>, InsertError> {
+        let refused = self.bad;
+        let bad = || refused.clone();
+        let any = Frame::toward_first(g.centre, g.axis, &[Vec3::X, Vec3::Y]).ok_or_else(bad)?;
+        let x = Vec3::from(any.x());
+        let other = 2.0 * g.major - m.wall[0];
+        let at = m.contact(g, x, m.wall, other).ok_or_else(bad)?;
+        let edges: BTreeSet<EdgeId> = {
+            let wall = self.draft.face(g.face).ok_or_else(bad)?;
+            wall.record()
+                .loops
+                .iter()
+                .flat_map(|l| l.uses.iter().map(|u| u.edge))
+                .collect()
+        };
+        for e in edges {
+            let edge = self.draft.edge(e).ok_or_else(bad)?;
+            let across = edge.fins().map(|f| f.face).find(|f| *f != g.face);
+            let EdgeShape::Curve { curve, interval } = edge.geometry().shape.clone() else {
+                continue;
+            };
+            let p = curve.point(interval.mid());
+            // the sphere's edges and the wall's seams bound no rim
+            let ball = ((p - g.ball.0).length() - g.ball.1).abs() <= self.tol;
+            if across.is_none_or(|f| flats.contains_key(&f)) || ball || !g.beside(p) {
+                continue;
+            }
+            if let Some(t) = self.crossings(&curve, interval, &at, None)?.first() {
+                return Ok(Some({
+                    let w = curve.point(*t) - g.centre;
+                    w - g.axis * w.dot(g.axis)
+                }));
+            }
+        }
+        Ok(None)
     }
 
     /// Writes the ball's contact on the rim's round over `run` into that round's faces, in the
@@ -1593,8 +1820,9 @@ impl Work<'_, '_, '_> {
             // the way the circle's own parameter runs
             Curve::Circle(c).point(std::f64::consts::FRAC_PI_2) - c.frame().origin(),
         );
+        let flat = *run.flat().ok_or_else(bad)?;
         let angle = |t: f64| {
-            let w = g.centre + run.flat.out * run.flat.off + run.flat.along * t - o;
+            let w = g.centre + flat.out * flat.off + flat.along * t - o;
             fmath::atan2(w.dot(quarter) / c.radius().mm(), w.dot(zero))
         };
         // on the edge's turn at the run's middle, and from there on without a jump
@@ -1617,10 +1845,11 @@ impl Work<'_, '_, '_> {
         g: &Groove,
         run: &Run,
         net: &RimNet,
-        e: EdgeId,
+        piece: &RimPiece,
     ) -> Result<EdgeUse, InsertError> {
         let refused = self.bad;
         let bad = || refused.clone();
+        let e = piece.edge;
         let edge = self.draft.edge(e).ok_or_else(bad)?;
         let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
             return Err(bad());
@@ -1630,7 +1859,34 @@ impl Work<'_, '_, '_> {
             .accuracy
             .as_ref()
             .map_or(self.tol, |r| r.acc.length().mm().max(self.tol));
-        let offset = |p: Point3| (p - g.centre).dot(run.flat.along);
+        // the net's side is the edge's own curve, its parameter scaled
+        let Some(flat) = run.flat() else {
+            let forward = edge.ends() == piece.ends;
+            let sense = if forward {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            let geom = UseGeom::Pcurve {
+                curve: in_step(*interval, piece.at, forward).ok_or_else(bad)?,
+                interval: *interval,
+            };
+            let mut u = EdgeUse::new(e, sense, geom);
+            // beside the net's gap: the way along the rim the scaling's rounding makes, how far
+            // the pieces are from the stored curve, and the rounding of a point of either
+            let p = curve.point(interval.mid());
+            let size = p.x.abs().max(p.y.abs()).max(p.z.abs()) + g.major + g.minor;
+            let scaled = Ivl::from(piece.slip) * Ivl::from(net.speed)
+                + Ivl::from(piece.cut)
+                + Ivl::from(256.0 * f64::EPSILON * size);
+            if !scaled.is_finite() || scaled.mag() > 0.25 * self.tol {
+                return Err(bad());
+            }
+            let bound = (Ivl::from(net.gap) + scaled).mag();
+            u.bound = crate::insert::use_bound(Some(bound)).map_err(|_| bad())?;
+            return Ok(u);
+        };
+        let offset = |p: Point3| (p - g.centre).dot(flat.along);
         let sense = if offset(curve.point(interval.min())) < offset(curve.point(interval.max())) {
             Sense::Forward
         } else {
@@ -2478,6 +2734,196 @@ fn line(a: &Arc1, sense: Sense, at: Point2, way: Vec2) -> Option<EdgeUse> {
     ))
 }
 
+/// The pcurve on a net's side `v = 1` of an edge over `interval`, whose ends are at offsets
+/// `at`, ascending, the edge running with them where `forward`. A segment held by its two ends:
+/// the edge's parameter is read from the interval's own start, however far that is from 0.
+fn in_step(interval: Extent1d, at: [f64; 2], forward: bool) -> Option<Curve2> {
+    let [a, b] = at;
+    let [from, to] = if forward { [a, b] } else { [b, a] };
+    let (lo, hi) = (interval.min(), interval.max());
+    let knots = KnotVector::new(1, vec![lo, lo, hi, hi]).ok()?;
+    let on = NurbsCurve::new(knots, vec![[from, 1.0], [to, 1.0]], None).ok()?;
+    Some(Curve2::Nurbs(Arc::new(on)))
+}
+
+/// The Bezier pieces of `curve` over `interval`, their parameter from `at` at `rate` a unit of
+/// the curve's own, run backwards unless `forward`: the ball's spans at a face of normals `out`.
+/// With them, how far at most the offset [`in_step`] gives a parameter is from the one at which
+/// the pieces have the same point, and how far a point of a piece is from the curve's there
+/// ([`strays`]). `None` where either is not known.
+fn pieces(
+    curve: &Curve,
+    interval: Extent1d,
+    (at, rate, forward): (f64, f64, bool),
+    out: Vec3<Ivl>,
+) -> Option<(Vec<RimSpan>, f64, f64)> {
+    /// The least width, offset and weight whose rounding is a share of themselves, with room for
+    /// the products the pcurve's and the curve's evaluation take; its inverse bounds them above.
+    const LEAST: f64 = 1e-100;
+    let Curve::Nurbs(n) = curve else {
+        return None;
+    };
+    let place = |t: f64| {
+        at + rate
+            * if forward {
+                t - interval.min()
+            } else {
+                interval.max() - t
+            }
+    };
+    // each piece's offsets and the pcurve's are both affine in the curve's parameter, so they
+    // are farthest apart at a knot
+    let ends = [place(interval.min()), place(interval.max())];
+    let [first, last] = ends.map(Ivl::from);
+    let (lo, hi) = (Ivl::from(interval.min()), Ivl::from(interval.max()));
+    let slip = |t: f64| {
+        let share = (Ivl::from(t) - lo) / (hi - lo);
+        (Ivl::from(place(t)) - (first + (last - first) * share)).mag()
+    };
+    // and the pcurve's own evaluation: two products of a share and an offset, neither
+    // negative, over the width, each step rounded to a share of itself
+    let ordinary = |x: f64| (LEAST..=1.0 / LEAST).contains(&x);
+    let offset = |x: f64| x == 0.0 || ordinary(x);
+    if !(ordinary(interval.max() - interval.min()) && ends.into_iter().all(offset)) {
+        return None;
+    }
+    let evaluated = 16.0 * f64::EPSILON * ends[0].max(ends[1]);
+    let (mut apart, mut cut) = (0.0_f64, 0.0_f64);
+    let mut spans = Vec::new();
+    // on a span whose points have one weight the curve is the polynomial of those points, whose
+    // series the net reads far tighter than a rational one's; what that moves is in `strays`
+    let bare = n
+        .weights()
+        .and_then(|_| NurbsCurve::new(n.knot_vector().clone(), n.points().to_vec(), None).ok());
+    for (k, knots) in n.knots().windows(2).enumerate() {
+        let &[a, b] = knots else { continue };
+        // the part of the span the edge takes
+        let (lo, hi) = (a.max(interval.min()), b.min(interval.max()));
+        if lo >= hi {
+            continue;
+        }
+        apart = apart.max(slip(a)).max(slip(b));
+        let one = |w: &[f64]| w.windows(2).all(|p| matches!(p, [a, b] if a == b));
+        let own = match n.weights() {
+            Some(w) => w.get(k.checked_sub(n.degree())?..=k)?,
+            None => &[],
+        };
+        // past these a product of a weight and a point is no longer a rounding from exact
+        if !own.iter().all(|w| ordinary(*w)) {
+            return None;
+        }
+        // the polynomial's weight 1 is the points' one
+        let (from, scale) = match (&bare, own.first()) {
+            (Some(bare), Some(&w)) if one(own) => (bare, w),
+            _ => (n.as_ref(), 1.0),
+        };
+        let (mut at, weights) = middles(from, k)?;
+        let mut weights = from.weights().map(|_| weights);
+        let ([a, b], [lo, hi]) = if forward {
+            ([place(a), place(b)], [place(lo), place(hi)])
+        } else {
+            at.reverse();
+            if let Some(w) = &mut weights {
+                w.reverse();
+            }
+            ([place(b), place(a)], [place(hi), place(lo)])
+        };
+        let degree = n.degree();
+        let mut u = vec![a; degree + 1];
+        u.extend(std::iter::repeat_n(b, degree + 1));
+        let piece = NurbsCurve::new(KnotVector::new(degree, u).ok()?, at, weights).ok()?;
+        cut = cut.max(strays(n, k, &piece, scale, forward)?);
+        spans.push(RimSpan {
+            curve: Curve::Nurbs(Arc::new(piece)),
+            over: Extent1d::new(lo, hi)?,
+            out,
+        });
+    }
+    if !forward {
+        spans.reverse();
+    }
+    // each from exactly where the last ends
+    for k in 1..spans.len() {
+        let from = spans.get(k - 1)?.over.max();
+        let s = spans.get_mut(k)?;
+        s.over = Extent1d::new(from, s.over.max())?;
+    }
+    let slip = Ivl::from(apart) + Ivl::from(evaluated);
+    (slip.is_finite() && cut.is_finite()).then(|| (spans, slip.mag(), cut))
+}
+
+/// The Bezier control points and weights of `n` on its knot span `span`: the middles of the
+/// enclosures of its own ([`bezier_controls`]). `None` for a weight not proved positive.
+fn middles(n: &NurbsCurve<3>, span: usize) -> Option<(Vec<[f64; 3]>, Vec<f64>)> {
+    let about = *n.points().get(span)?;
+    let point = |(row, w): ([Ivl; 3], Ivl)| {
+        let own = w.mid();
+        let mut p = about;
+        for (x, r) in p.iter_mut().zip(&row) {
+            *x += r.mid() / own;
+        }
+        (w.is_positive() && own > 0.0).then_some((p, own))
+    };
+    let rows = bezier_controls(n, span, about)?;
+    rows.into_iter().map(point).collect()
+}
+
+/// How far at most the one Bezier piece `made` is from `n` on `n`'s knot span `span`, share for
+/// share, `made` run backwards unless `forward` and its weights times `scale` those of `n` there.
+///
+/// `n` is the curve its points are read from, its stored numerators over its weights. `made` is
+/// read in two ways, and the answer is of both: a point from its stored numerators `H'`, and one
+/// with derivatives, as the net's series take it, from its weights and points `w' P'`, of which
+/// `H'` is the rounded product. With `N`, `w` the numerator and weight of `n` about a point,
+/// `N'`, `w'` those of `made`, `N'` over both, and `p' = N' / w'`, the difference is
+/// `((N - N') - p' (w - w')) / w`: each difference is in the hull of its rows', `p'` in that of
+/// its rows' quotients, and `w` is over the least of its rows.
+/// `None` for a weight not proved positive, or where a row is not finite.
+fn strays(
+    n: &NurbsCurve<3>,
+    span: usize,
+    made: &NurbsCurve<3>,
+    scale: f64,
+    forward: bool,
+) -> Option<f64> {
+    let about = *n.points().get(span)?;
+    let mut rows = bezier_controls(n, span, about)?;
+    if !forward {
+        rows.reverse();
+    }
+    if rows.len() != made.points().len() {
+        return None;
+    }
+    let scale = Ivl::from(scale);
+    let (mut far, mut off, mut reach) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut least = f64::INFINITY;
+    for (i, (row, w)) in rows.into_iter().enumerate() {
+        let (stored, own) = match (made.weighted_points(), made.weights()) {
+            (Some(h), Some(w)) => (h.get(i)?, Ivl::from(*w.get(i)?)),
+            _ => (made.points().get(i)?, Ivl::from(1.0)),
+        };
+        let theirs = own * scale;
+        if !(w.is_positive() && theirs.is_positive()) {
+            return None;
+        }
+        let points = stored.iter().zip(made.points().get(i)?);
+        let (mut from, mut apart) = ([0.0; 3], [0.0; 3]);
+        let pairs = from.iter_mut().zip(&mut apart);
+        for (((f, d), ((x, p), o)), r) in pairs.zip(points.zip(&about)).zip(&row) {
+            let o = Ivl::from(*o);
+            let x = (Ivl::from(*x) - own * o).hull(own * (Ivl::from(*p) - o));
+            *f = (x / own).mag();
+            *d = (*r - x * scale).mag();
+        }
+        far = far.max(scx_num::interval::norm3_upper(apart));
+        reach = reach.max(scx_num::interval::norm3_upper(from));
+        off = off.max((w - theirs).mag());
+        least = least.min(w.mig());
+    }
+    let gap = (Ivl::from(far) + Ivl::from(reach) * Ivl::from(off)) / Ivl::from(least);
+    gap.is_finite().then(|| gap.mag())
+}
+
 /// The refusal `bad` as the one that has the caller look for the size that stays on the wall.
 fn concave(bad: &InsertError) -> InsertError {
     match bad {
@@ -2956,7 +3402,7 @@ fn band(t: &Torus, vs: Extent1d) -> Option<Extent2d> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
@@ -3166,6 +3612,246 @@ mod tests {
         }
         for u in [-0.5, 0.5] {
             assert_eq!(asked(&sharp_below, knot, Vec2::new(u, 0.0)), Some(true));
+        }
+    }
+
+    /// The rim's height on the wall at `x = 10`: `(10 - 12)^2 + z^2 = 5^2`.
+    fn height() -> f64 {
+        21.0_f64.sqrt()
+    }
+
+    /// A straight edge through `points` at `x = 10`, given by `(y, z - height())`, its knots at
+    /// `knots`.
+    fn edge(points: &[[f64; 2]], knots: &[f64]) -> (Curve, Extent1d) {
+        let (first, last) = (knots[0], knots[knots.len() - 1]);
+        let mut all = vec![first];
+        all.extend(knots);
+        all.push(last);
+        let at = points.iter().map(|[y, z]| [10.0, *y, height() + z]);
+        let n = NurbsCurve::new(KnotVector::new(1, all).unwrap(), at.collect(), None).unwrap();
+        let over = Extent1d::new(first, last).unwrap();
+        (Curve::Nurbs(Arc::new(n)), over)
+    }
+
+    /// The ball 1.1 on `spans` of the rim, their outer face looking along x, and its net to
+    /// 2.5e-6; `None` where that is not proved.
+    fn rolled_on(spans: Vec<RimSpan>) -> (OnCurve, Option<RimNet>) {
+        let on = OnCurve::new(&groove(Point3::ORIGIN, Vec3::Z), spans, 1.1).unwrap();
+        let (run, mut budget) = (on.run().unwrap(), Budget::unlimited());
+        let net = on.net(Point3::ORIGIN, run, 2.5e-6, &mut budget, &Stop::new());
+        (on, net.unwrap())
+    }
+
+    /// The rim bends by a slope at a point, inside one edge or between two: the ball's section
+    /// turns there about the point, its foot by 0.88 times the slope, and the net has one of
+    /// the two sections. Just past the point it is that far off the ball, which its gap must
+    /// say, or the net is refused.
+    #[test]
+    fn a_bend_of_the_rim_is_counted_in_the_nets_gap() {
+        let out = Vec3::X.map(Ivl::from);
+        let h = 0.0002;
+        for (slope, built) in [(0.0, true), (1e-7, true), (0.01, false)] {
+            let points = [[-h, slope * h], [0.0, 0.0], [h, 0.0]];
+            let (whole, over) = edge(&points, &[-h, 0.0, h]);
+            let inside = pieces(&whole, over, (0.0, 1.0, true), out).unwrap().0;
+            let mut between = Vec::new();
+            for (k, at) in [(0, 0.0), (1, h)] {
+                let (one, over) = edge(&points[k..k + 2], &[0.0, h]);
+                between.extend(pieces(&one, over, (at, 1.0, true), out).unwrap().0);
+            }
+            for spans in [inside, between] {
+                assert_eq!(spans.len(), 2);
+                let (on, net) = rolled_on(spans);
+                assert_eq!(net.is_some(), built, "{slope}");
+                let Some(net) = net else { continue };
+                let u = h + 1e-8;
+                let foot = on.foot(u).unwrap();
+                let surface = Surface::Nurbs(net.surface);
+                let off = (surface.point(Point2::new(u, 0.0)) - foot).length();
+                assert!((off - 0.88 * slope).abs() < 0.01 * slope + 1e-13, "{off:e}");
+                assert!(off <= net.gap, "{slope}: {off:e} over {:e}", net.gap);
+            }
+        }
+    }
+
+    /// Two edges of the rim in one line, the second's own parameter from 0 or from 2^40, at the
+    /// first's speed or a third of it, drawn with the run or against it: the net's side at the
+    /// second's pcurve is the edge, at both ends and between.
+    #[test]
+    fn an_edges_pcurve_holds_far_from_the_parameters_origin() {
+        let out = Vec3::X.map(Ivl::from);
+        let (a, b) = (1.0 / 32_768.0, 1.0 / 512.0);
+        let y = [-0.5 * (a + b), 0.5 * (a - b), 0.5 * (a + b)];
+        let first = edge(&[[y[0], 0.0], [y[1], 0.0]], &[0.0, a]);
+        for from in [0.0, 1_099_511_627_776.0] {
+            for (slower, forward) in [(1.0, true), (1.0, false), (3.0, true), (3.0, false)] {
+                let ends = if forward { [y[1], y[2]] } else { [y[2], y[1]] };
+                let (curve, over) = edge(&ends.map(|y| [y, 0.0]), &[from, from + slower * b]);
+                let (mut spans, ..) = pieces(&first.0, first.1, (0.0, 1.0, true), out).unwrap();
+                let (own, slip, cut) =
+                    pieces(&curve, over, (a, 1.0 / slower, forward), out).unwrap();
+                spans.extend(own);
+                let net = rolled_on(spans).1.unwrap();
+                let at = [a, a + (1.0 / slower) * (over.max() - over.min())];
+                let pcurve = in_step(over, at, forward).unwrap();
+                let within = net.gap + slip * net.speed + cut + 256.0 * f64::EPSILON * 30.0;
+                assert!(within < 1e-9, "{within:e}");
+                let surface = Surface::Nurbs(net.surface);
+                for t in [over.min(), over.mid(), over.max()] {
+                    let off = (surface.point(pcurve.point(t)) - curve.point(t)).length();
+                    assert!(off <= within, "{from} {slower} {forward}: {off:e}");
+                }
+            }
+        }
+    }
+
+    /// A degree 2 edge from inside its first span's heavy weight, `2^53` beside 1: at its start
+    /// `w = 2.5` and `y = -0.003 / 2.5`. A knot raised with the factor `1 - alpha` has `w = 3`
+    /// there and the piece 1.3e-4 mm away. The pieces are the stored curve within their bound,
+    /// taken whole or trimmed, with the run or against it.
+    #[test]
+    fn a_piece_beside_a_heavy_weight_is_the_stored_curve() {
+        let heavy = 9_007_199_254_740_992.0;
+        let knots = vec![-heavy, -heavy, -heavy, 0.0, 1.5, 1.5, 1.5];
+        let points = [-0.003, -0.002, 0.0, 0.001].map(|y| [10.0, y, height()]);
+        let weights = vec![1.0, heavy, 1.0, 1.0];
+        let knots = KnotVector::new(2, knots).unwrap();
+        let n = NurbsCurve::new(knots, points.to_vec(), Some(weights)).unwrap();
+        let curve = Curve::Nurbs(Arc::new(n));
+        let out = Vec3::X.map(Ivl::from);
+        for (from, to) in [(0.0, 1.5), (0.25, 1.25)] {
+            let over = Extent1d::new(from, to).unwrap();
+            for forward in [true, false] {
+                let (spans, slip, cut) = pieces(&curve, over, (0.0, 1.0, forward), out).unwrap();
+                assert!(slip < 1e-13 && cut < 1e-13, "{slip:e} {cut:e}");
+                let [span] = spans.as_slice() else {
+                    panic!("{} spans", spans.len());
+                };
+                for k in 0..=16 {
+                    let t = from + (to - from) * f64::from(k) / 16.0;
+                    let at = if forward { t - from } else { to - t };
+                    // from above at the knot, the span the edge is on
+                    let own = curve.jet::<1>(t, scx_nurbs::Approach::Above).point;
+                    let off = (span.curve.point(at) - own).length();
+                    assert!(off <= cut + 1e-14, "{t} {forward}: {off:e} over {cut:e}");
+                    if t == 0.0 {
+                        assert!((own.y + 0.0012).abs() < 1e-15, "{}", own.y);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Points of one weight, 1 or not, are the polynomial's: the pieces are those of the curve
+    /// with no weights, which the net's series are tight on.
+    #[test]
+    fn a_curve_of_one_weight_is_its_polynomial() {
+        let points = [-0.003, -0.002, 0.0, 0.001].map(|y| [10.0, y, height()]);
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let (over, out) = (Extent1d::new(0.0, 2.0).unwrap(), Vec3::X.map(Ivl::from));
+        let cut = |w: Option<f64>| {
+            let weights = w.map(|w| vec![w; 4]);
+            let n = NurbsCurve::new(knots.clone(), points.to_vec(), weights).unwrap();
+            let spans = pieces(&Curve::Nurbs(Arc::new(n)), over, (0.0, 1.0, true), out);
+            let spans = spans.unwrap().0.into_iter().map(|s| s.curve);
+            spans.collect::<Vec<_>>()
+        };
+        let bare = cut(None);
+        assert_eq!(bare.len(), 2);
+        assert_eq!(cut(Some(1.0)), bare);
+        assert_eq!(cut(Some(3.0)), bare);
+    }
+
+    /// The points of one weight are not the curve where the products of the two are not exact: a
+    /// line of weights `2^-1060`, whose stored numerators give `y = 0.0009765625` at its start
+    /// for a point at 0.001. No interval encloses numbers that small, so its distance from its
+    /// polynomial is not known and an edge of such weights is refused. At a weight that can be
+    /// enclosed that same distance, 2.34375e-5, is what [`strays`] answers.
+    #[test]
+    fn a_curve_of_one_weight_strays_from_its_points() {
+        let w = f64::from_bits(1 << 14);
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let line = |y: f64, w: Option<[f64; 2]>| {
+            let points = vec![[10.0, y, 4.0], [10.0, 0.002, 4.0]];
+            NurbsCurve::new(knots.clone(), points, w.map(|w| w.to_vec())).unwrap()
+        };
+        let (n, bare) = (line(0.001, Some([w; 2])), line(0.001, None));
+        // a point alone is read from the stored numerators, one with derivatives from the points
+        let start = |n: &NurbsCurve<3>| Curve::Nurbs(Arc::new(n.clone())).point(0.0).y;
+        assert_eq!((start(&n), start(&bare)), (0.000_976_562_5, 0.001));
+        assert_eq!(strays(&n, 1, &bare, w, true), None);
+        let moved = 0.001 - 0.000_976_562_5;
+        for (y, off) in [(0.001, 0.0), (0.000_976_562_5, moved)] {
+            let got = strays(&line(y, Some([3.0; 2])), 1, &bare, 3.0, true).unwrap();
+            assert!((off..off + 1e-12).contains(&got), "{y}: {got:e}");
+        }
+        let (over, out) = (Extent1d::new(0.0, 1.0).unwrap(), Vec3::X.map(Ivl::from));
+        for (weights, builds) in [([w, w], false), ([w, 1.5 * w], false), ([3.0, 3.0], true)] {
+            let curve = Curve::Nurbs(Arc::new(line(0.001, Some(weights))));
+            let got = pieces(&curve, over, (0.0, 1.0, true), out);
+            assert_eq!(got.is_some(), builds, "{weights:?}");
+        }
+    }
+
+    /// A piece of unequal weights has two readings where a product of a weight and a point is
+    /// not exact: a point alone from the rounded products, one with derivatives from the weights
+    /// and points. The bound holds both, with the run and against it, and is no less than the
+    /// products' own roundings over the weights. Far from the origin, where those are largest
+    /// beside the piece: the points are 0.1 apart at 1e6.
+    #[test]
+    fn a_pieces_two_readings_are_both_in_its_bound() {
+        let at = |x: f64, y: f64| [1e6 + x, y - 1e6, 4.3];
+        let points = vec![at(0.1, 0.1), at(0.2, 0.3), at(0.1, 0.4)];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let n = NurbsCurve::new(knots, points, Some(vec![1.1, 0.7, 1.3])).unwrap();
+        let curve = Curve::Nurbs(Arc::new(n));
+        let (over, out) = (Extent1d::new(0.0, 1.0).unwrap(), Vec3::X.map(Ivl::from));
+        for forward in [true, false] {
+            let (spans, _, cut) = pieces(&curve, over, (0.0, 1.0, forward), out).unwrap();
+            let [RimSpan { curve: made, .. }] = spans.as_slice() else {
+                panic!("{} spans", spans.len());
+            };
+            let Curve::Nurbs(net) = made else {
+                panic!("{made:?}");
+            };
+            // how far each control point's two readings are apart
+            let weighted = net.weighted_points().unwrap().iter();
+            let rows = weighted.zip(net.points()).zip(net.weights().unwrap());
+            let mut rounded = 0.0_f64;
+            for ((h, p), &w) in rows {
+                for (h, p) in h.iter().zip(p) {
+                    let (product, rest) = scx_num::eft::two_prod(*p, w);
+                    assert_eq!(product.to_bits(), h.to_bits());
+                    rounded = rounded.max(rest.abs() / w);
+                }
+            }
+            assert!(rounded > 1e-11, "{rounded:e}");
+            assert!(cut >= rounded && cut < 1e-8, "{cut:e} under {rounded:e}");
+            let own = 256.0 * f64::EPSILON * 1.5e6;
+            for k in 0..=16 {
+                let t = f64::from(k) / 16.0;
+                let u = if forward { t } else { 1.0 - t };
+                let want = curve.point(t);
+                let jet = made.jet::<1>(u, scx_nurbs::Approach::Above).point;
+                for got in [made.point(u), jet] {
+                    let off = (got - want).length();
+                    assert!(off <= cut + own, "{t} {forward}: {off:e} over {cut:e}");
+                }
+            }
+        }
+    }
+
+    /// Offsets or a width too small for a rounding to be a share of them, or too large to
+    /// multiply, are refused: the pcurve's evaluation has no bound there.
+    #[test]
+    fn an_edge_of_an_exceptional_width_is_refused() {
+        let out = Vec3::X.map(Ivl::from);
+        for width in [1e-310, 1e200] {
+            let (curve, over) = edge(&[[0.0, 0.0], [1.0, 0.0]], &[0.0, width]);
+            assert!(
+                pieces(&curve, over, (0.0, 1.0, true), out).is_none(),
+                "{width:e}"
+            );
         }
     }
 }
