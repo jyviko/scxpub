@@ -150835,3 +150835,18 @@ The pin's own tests of the seven changes, as geometry checks: `scx-offset/tests/
   they are to each other did not close them on its own, and no other pair needed it, so it was dropped.
 - Tests: scx-make `near_pairs`; scx-bodyq `contact::tests` (an edge off its cylinder, a disc past its edge); scx-nurbs `radial::tests`.
   sampled: none added. retries: none. slow-downs: blocks and parallel rods 0.1%, Prove.
+## PF7474 as built (12-23): moved faces are sewn along the edges they share, not where they land
+- Rule: `offset_sheets` sews two moved faces only along the two images of one edge they share in the source, and only where the images are proved to land in the same place (within the tolerance, ends coincident). Which edges are asked is
+  topology; whether they are kept is geometry. Before, the sheets were stitched by distance, so faces moved onto each other were sewn where they landed.
+- `scx_stitch::stitch_along(sheets, seams, gap, ..)`: each `Seam`, once however often it is given, is tested and decided before a vertex is merged; vertices are merged only at the ends of a seam that joins, and no edge is cut. `stitch` is unchanged.
+- An edge with more than one possible partner: which seams join is read on a draft of the sheets with no vertex merged (`Build::seams_joined`), by the same decision as the join itself (`crowds`, PF6623, the radial order included). A group that is not one
+  edge stays open with all its own vertices (`Left::Ambiguous`). The join then has to give the same set, or the stitch fails (`StitchDefect::Draft`): it never returns a sheet sewn at its corners only.
+- "Proved" is Prove's. Under Sample a curved pair's decision is `join_test`'s sampled one and carries `Owed::JoinMatch`.
+- **scx keeps smooth seams, the pin drops them.** The pin (0711cd35e3, #33587) leaves every face of a set apart when one stitch of it is unfaithful. On the app's spiral moved in by 1 the pin gives 5 shells and 20 free edges, scx 1 shell, 16 edges,
+  12 free: the four smooth seams are images of shared edges and coincide. The last face, landing on the first, shares no edge with it and stays open there.
+- Two blocks: 10 x 1 x 1, top and front moved in by 1: 2 shells, 8 edges, area 20. 100 x 60 x 20, all faces moved in by 10, 20, 30: 6 shells, 24 edges, area 18400.
+- PF5881's panels either side of a notch thinner than the tolerance stay apart now, so its note that a large aim sews across an opening no longer holds here.
+- Tests: scx-offset `moved_faces_are_not_sewn_where_edges_of_two_sources_meet`, `a_blocks_faces_moved_onto_each_other_stay_apart`, `a_smooth_sheet_moved_onto_itself_keeps_its_seams_alone`, `a_moved_face_landing_inside_another_cuts_no_edge_of_it`,
+  `panels_either_side_of_a_notch_thinner_than_the_tolerance_stay_apart`; scx-stitch `sheets_are_joined_along_the_seams_given_alone`, `a_group_of_seams_that_is_no_one_edge_merges_no_vertex`, `a_seam_given_twice_is_one_seam`,
+  `three_sheets_round_one_seam_share_its_edge`.
+- sampled: no new site; the seam tests take `join_test`'s fork and marks. retries: none.
