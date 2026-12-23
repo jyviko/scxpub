@@ -134,9 +134,10 @@ fn floor_and_wall(b: &Brep) -> [FaceId; 2] {
     ]
 }
 
-/// `faces` of `b` moved `by` in either order of the picks is `want`, clean under the full check.
+/// `faces` of `b` moved `by` in either order of the picks is `want`, clean under the full check,
+/// `open` the one of them that is air now.
 #[track_caller]
-fn moves(b: &Brep, faces: &[FaceId], by: Motion, want: &Brep) {
+fn moves(b: &Brep, faces: &[FaceId], by: Motion, want: &Brep, open: Option<FaceId>) {
     let back: Vec<FaceId> = faces.iter().rev().copied().collect();
     for picks in [faces, &back] {
         let done = with_cx(|cx| move_faces(b, picks, by, cx)).unwrap();
@@ -145,9 +146,13 @@ fn moves(b: &Brep, faces: &[FaceId], by: Motion, want: &Brep) {
         assert_eq!(done.body.lumps().count(), want.lumps().count());
         let report = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
         assert!(report.is_clean(), "{report:?}");
-        // Each picked face still leads to one of the result.
+        // Each picked face still leads to one of the result, but a floor that is open now.
         for &f in picks {
-            assert!(!done.changes.faces.kept(f).is_empty(), "{f:?}");
+            assert_eq!(
+                done.changes.faces.kept(f).is_empty(),
+                open == Some(f),
+                "{f:?}"
+            );
         }
     }
 }
@@ -156,7 +161,8 @@ fn moves(b: &Brep, faces: &[FaceId], by: Motion, want: &Brep) {
 fn a_floor_and_a_wall_moved_out_through_the_underside_open_it() {
     let b = pocketed();
     let want = cut(&plate(), &pocket([17.0, 20.0, -4.0], [35.0, 30.0]));
-    moves(&b, &floor_and_wall(&b), by([4.0, 0.0, -9.0]), &want);
+    let f = floor_and_wall(&b);
+    moves(&b, &f, by([4.0, 0.0, -9.0]), &want, Some(f[0]));
 }
 
 #[test]
@@ -165,18 +171,25 @@ fn a_floor_and_a_wall_moved_past_a_bore_or_a_hollow_count_it_once() {
     let b = cut(&pocketed(), &bore);
     let want = |z: f64, x: f64| cut(&plate(), &pocket([17.0, 20.0, z], [x, 30.0]));
     let all = cut(&want(1.0, 36.0), &bore);
-    moves(&b, &floor_and_wall(&b), by([5.0, 0.0, -4.0]), &all);
+    moves(&b, &floor_and_wall(&b), by([5.0, 0.0, -4.0]), &all, None);
     let all = cut(&want(1.0, 35.0), &bore);
-    moves(&b, &floor_and_wall(&b), Motion::Offset(mm(-4.0)), &all);
+    moves(
+        &b,
+        &floor_and_wall(&b),
+        Motion::Offset(mm(-4.0)),
+        &all,
+        None,
+    );
     let hollow = ball([33.0, 25.0, 3.0], 0.8);
     let b = cut(&pocketed(), &hollow);
     let f = floor_and_wall(&b);
-    moves(&b, &f, by([5.0, 0.0, -4.0]), &want(1.0, 36.0));
+    moves(&b, &f, by([5.0, 0.0, -4.0]), &want(1.0, 36.0), None);
     moves(
         &b,
         &f,
         by([2.0, 0.0, -2.0]),
         &cut(&want(3.0, 33.0), &hollow),
+        None,
     );
 }
 
@@ -195,7 +208,7 @@ fn a_whole_pocket_moved_down_through_the_underside_is_a_through_hole() {
     ];
     for x in [0.0, 4.0] {
         let want = cut(&plate(), &pocket([17.0 + x, 20.0, -4.0], [31.0 + x, 30.0]));
-        moves(&b, &all, by([x, 0.0, -9.0]), &want);
+        moves(&b, &all, by([x, 0.0, -9.0]), &want, Some(floor));
     }
 }
 
@@ -216,7 +229,7 @@ fn a_bosss_top_and_side_moved_through_a_plate_are_one_with_it() {
     ];
     for x in [5.0, -3.0] {
         let boss = block([10.0, 20.0, 10.0], [20.0 + x, 30.0, 40.0]);
-        moves(&b, &picks, by([x, 0.0, 20.0]), &add(&rest, &boss));
+        moves(&b, &picks, by([x, 0.0, 20.0]), &add(&rest, &boss), None);
     }
 }
 
