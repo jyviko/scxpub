@@ -8,8 +8,8 @@
 //!
 //! - **Normals.** The proved range of the outward normals' angles to the pull
 //!   ([`face_normal_angle`]).
-//! - **How it lies.** A surface along the pull, square to it, or cut through its axis by the
-//!   plane, in closed form ([`Lie`]).
+//! - **How it lies.** A surface along the pull, square to it, or with its axis in the plane, in
+//!   closed form ([`Lie`]): a class of the face's surface, whatever its trim.
 //! - **One plane.** Faces whose planes lie within a tolerance of each other everywhere in the
 //!   body's box share the first face of their group, and each lies on that face's plane: never
 //!   a chain of near matches (the pin's `plane_groups`).
@@ -42,6 +42,7 @@ use scx_brep::{Brep, EdgeId, Entity, Face, FaceId, FaceSide, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::eft::two_sum;
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
@@ -49,7 +50,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Cylinder, NormalPast, Plane, Surface, SurfaceError, Trim};
+use scx_surface::{Cone, Cylinder, NormalPast, Plane, Surface, SurfaceError, Trim};
 
 use crate::comb::Running;
 use crate::error::{BodyqError, BodyqRefusal};
@@ -91,8 +92,15 @@ pub struct Pull {
     pub on_plane: f64,
 }
 
-/// How a face's surface lies against a pull, read from the surface alone, to 1e-6 of along the
-/// pull or square to it (the pin's `lie`).
+/// How a face's surface lies against a pull (the pin's `lie`). It is a class of the whole
+/// surface and says nothing of the trimmed face: not that the face reaches the plane, nor that
+/// it pulls free ([`PullFacts::normals`] and [`PullFacts::catch`] are the face's own).
+///
+/// - **Angles.** Along and square to the pull are to 1e-6, the sine of the angle off it, of a
+///   plane's normal or a round's axis, either way round.
+/// - **Places.** A round is in the plane where one point of it is within [`Pull::on_plane`] of
+///   the plane, the bound included: a cone's apex, wherever its frame is along its axis; a
+///   sphere's or a torus's centre; for a cylinder, which has no such point, its frame's origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Lie {
@@ -100,9 +108,8 @@ pub enum Lie {
     Along,
     /// A plane square to the pull.
     Across,
-    /// A cylinder, cone or torus whose axis lies in the plane the pull starts from, or a sphere
-    /// centred on it, within [`Pull::on_plane`]: the plane cuts it in two halves that pull
-    /// apart.
+    /// A cylinder, cone or torus with its axis square to the pull, or a sphere, in the plane the
+    /// pull starts from: the plane runs through the surface's axis or centre.
     CutThroughAxis,
     /// A cylinder whose axis is square to the pull, off that plane.
     RoundAcross,
@@ -299,8 +306,40 @@ fn across(a: Vec3, p: Vec3) -> bool {
     a.dot(p).abs() < SQUARE
 }
 
-/// How `s` lies against `pull` ([`Lie`]). A round is placed by its frame's origin, which is on
-/// its axis; the pin takes a cone's apex, which a small taper puts far away.
+/// Whether the apex of `c` is within `pull.on_plane` of the plane, the bound included.
+///
+/// The radius is `r + k v` at the height `v` along the axis `a` from the frame's origin `o`, with
+/// `k` the tangent of the signed half-angle (above zero where the cone opens along `a`), so the
+/// apex is `o - (r / k) a`. A small taper puts it far off, so it is not built: its height times
+/// `k`, `k height(o) - r (a . p)`, is compared with `|k| on_plane`. The two terms can be large
+/// and cancel, and `k` can be as small as a double goes, so both sides are exact
+/// ([`Expansion`]) on the numbers as stored.
+fn apex_in_plane(c: &Cone, pull: &Given) -> bool {
+    let (o, q, a, p) = (
+        c.frame().origin(),
+        pull.origin,
+        c.frame().z().as_vec(),
+        pull.p,
+    );
+    let of = Expansion::of;
+    let dot_p = |[x, y, z]: [Expansion; 3]| {
+        let xy = x.mul(&of(p.x)).add(&y.mul(&of(p.y)));
+        xy.add(&z.mul(&of(p.z)))
+    };
+    let height = dot_p([
+        Expansion::difference(o.x, q.x),
+        Expansion::difference(o.y, q.y),
+        Expansion::difference(o.z, q.z),
+    ]);
+    let lean = dot_p([of(a.x), of(a.y), of(a.z)]);
+    let apex = of(c.slope())
+        .mul(&height)
+        .sub(&of(c.radius().mm()).mul(&lean));
+    let reach = of(c.slope().abs()).mul(&of(pull.on_plane));
+    reach.sub(&apex).sign() >= 0 && reach.add(&apex).sign() >= 0
+}
+
+/// How `s` lies against `pull` ([`Lie`]).
 fn lie(s: &Surface, pull: &Given) -> Lie {
     let p = pull.p;
     let cut = |f: &Frame| pull.height(f.origin()).abs() <= pull.on_plane;
@@ -317,7 +356,9 @@ fn lie(s: &Surface, pull: &Given) -> Lie {
             }
         }
         Surface::Cone(c) if along(axis(c.frame()), p) => Lie::Along,
-        Surface::Cone(c) if across(axis(c.frame()), p) && cut(c.frame()) => Lie::CutThroughAxis,
+        Surface::Cone(c) if across(axis(c.frame()), p) && apex_in_plane(c, pull) => {
+            Lie::CutThroughAxis
+        }
         Surface::Torus(t) if across(axis(t.frame()), p) && cut(t.frame()) => Lie::CutThroughAxis,
         Surface::Sphere(b) if cut(b.frame()) => Lie::CutThroughAxis,
         _ => Lie::Other,

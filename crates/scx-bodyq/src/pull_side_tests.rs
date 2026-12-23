@@ -425,3 +425,113 @@ fn a_surface_lies_along_across_or_cut_through_its_axis() {
     let net = net.to_nurbs(&over).unwrap();
     assert_eq!(of(&Surface::Nurbs(net.into())), Lie::Other);
 }
+
+/// A cone with its axis square to the pull within 1e-6 is placed by its apex, whichever circle
+/// it is stored at, whichever way its frame looks along the axis (the taper's sign turns with
+/// it) and on either side of its apex. With a slope of 0.001 and the axis 5e-7 off square, the
+/// circles of radius 3 and 6 are 0.0015 and 0.003 higher or lower than the apex, so at an
+/// `on_plane` of 0.001 the apex is in the plane with the frame's origin off it, and the other
+/// way round.
+#[test]
+fn a_cone_lies_by_its_apex_whichever_circle_it_is_stored_at() {
+    let half = fmath::atan(0.001);
+    let within = 1e-3;
+    let from = at([7.0, -3.0, 2.0]);
+    // the pull and a direction square to it
+    let pulls = [
+        (Vec3::Z, Vec3::X),
+        (vec([1.0, 2.0, 2.0]) * (1.0 / 3.0), vec([0.0, 0.6, -0.6])),
+    ];
+    let (mut apex_only, mut origin_only) = (0, 0);
+    for (p, side) in pulls {
+        let pull = Given {
+            origin: from,
+            p,
+            on_plane: within,
+        };
+        let side = side * (1.0 / side.length());
+        for off in [5e-7, -5e-7, 0.0] {
+            let axis = side + p * off;
+            for height in [0.0, 0.999e-3, 1.001e-3, 1.5e-3, 3e-3] {
+                for height in [height, -height] {
+                    let apex = from + side * 40.0 + p * height;
+                    let in_plane = height.abs() <= within;
+                    let want = if in_plane {
+                        Lie::CutThroughAxis
+                    } else {
+                        Lie::Other
+                    };
+                    for r in [0.0, 3.0, 6.0] {
+                        // the nappe along the axis and the one against it, each read both ways
+                        for (nappe, turn) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                            let o = apex + axis * (nappe * r / 0.001);
+                            let z = axis * turn;
+                            let f = Frame::new(o, z, p).unwrap();
+                            let taper = half * nappe * turn;
+                            let c = Cone::new(f, mm(r), taper, Sense::Forward).unwrap();
+                            let case = (off, height, r, nappe, turn);
+                            assert_eq!(lie(&Surface::Cone(c), &pull), want, "{case:?}");
+                            let origin_in = pull.height(o).abs() <= within;
+                            apex_only += usize::from(in_plane && !origin_in);
+                            origin_only += usize::from(!in_plane && origin_in);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        apex_only > 0 && origin_only > 0,
+        "{apex_only} {origin_only}"
+    );
+}
+
+/// A cone's apex exactly `on_plane` from the plane is in it and the next double past it is not,
+/// where the origin's height and the way to the apex cancel; and the smallest tapers and the
+/// widest, whose products with a length leave the doubles or drown it, are told the same way.
+#[test]
+fn a_cone_s_apex_at_the_bound_is_in_the_plane_and_a_bit_past_it_is_not() {
+    let bound = two_to(-10);
+    let pull = Given {
+        origin: at([0.0; 3]),
+        p: Vec3::Z,
+        on_plane: bound,
+    };
+    let of = |f: Frame, r: f64, half: f64| {
+        let c = Cone::new(f, mm(r), half, Sense::Forward).unwrap();
+        lie(&Surface::Cone(c), &pull) == Lie::CutThroughAxis
+    };
+    // the axis 2^-21 off square, and the apex 1024 along it from the origin, exactly
+    let lean = two_to(-21);
+    let axis = [(1.0 - lean * lean).sqrt(), 0.0, lean];
+    assert_eq!(frame([0.0; 3], axis).z().as_vec().z, lean);
+    for half in [0.2, 0.001, 1e-9, 1.5, 0.7] {
+        for half in [half, -half] {
+            let k = fmath::tan(half);
+            let r = k.abs() * 1024.0;
+            // the apex is at the height z - 1024 lean where the cone opens along the axis
+            let way = 1024.0 * lean * k.signum();
+            for (edge, out) in [(bound, 1.0), (-bound, -1.0)] {
+                let z = edge + way;
+                assert_eq!(z - way, edge);
+                let (up, down) = (z.next_up(), z.next_down());
+                let (past, before) = if out > 0.0 { (up, down) } else { (down, up) };
+                let is_in = |z| of(frame([4.0, 1.0, z], axis), r, half);
+                assert!(is_in(z) && is_in(before), "{half} {edge}");
+                assert!(!is_in(past), "{half} {edge}");
+            }
+        }
+    }
+    let widest = core::f64::consts::FRAC_PI_2.next_down();
+    for half in [5e-324, 1e-300, 1e-12, widest] {
+        for half in [half, -half] {
+            for (z, want) in [(0.0, true), (bound, true), (bound.next_up(), false)] {
+                let level = frame([4.0, 1.0, z], [1.0, 0.0, 0.0]);
+                assert_eq!(of(level, 3.0, half), want, "{half} {z}");
+            }
+            // a lean carries the far apex off the plane, and the near one nowhere
+            let near = half.abs() == widest;
+            assert_eq!(of(frame([4.0, 1.0, 0.0], axis), 3.0, half), near, "{half}");
+        }
+    }
+}
