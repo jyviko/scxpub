@@ -13,11 +13,12 @@ use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
-use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_testkit::bodies::made;
+use scx_testkit::bodies::made::{self, Region, Segment, Span, extrude};
 
 const X: Vec3 = Vec3::X;
 const Z: Vec3 = Vec3::Z;
@@ -276,18 +277,44 @@ fn a_rod_that_only_touches_its_lowest_ruling_one_way_faces_back() {
     }
 }
 
+/// The bar 18 long under a rod of radius 4 about (y, z) = (0, 10) from `y0` to `y1`, drawn and
+/// extruded, so that its wall's own frame starts at `y0`.
+fn bar_under(y0: f64, y1: f64) -> Brep {
+    let doc = Document::default();
+    let low = |y: f64| Point2::new(y, -(16.0 - y * y).sqrt());
+    let (a, b) = (low(y0), low(y1));
+    let (c, d) = (Point2::new(y1, 0.0), Point2::new(y0, 0.0));
+    let segs = vec![
+        Segment::arc(Point2::new(0.0, 0.0), a, b, Sense::Forward),
+        Segment::line(b, c),
+        Segment::line(c, d),
+        Segment::line(d, a),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(18.0));
+    extrude(&region, &frame([-9.0, 0.0, 10.0], X), span, &doc)
+        .unwrap()
+        .body
+}
+
 /// A strip of a rod's wall 18 long and 0.6 wide, that starts beside the lowest ruling, faces back
 /// where it starts within the body's coincidence of it, 1e-5 mm, all along. That is the
-/// straight way: the same on either side and wherever the wall's own frame has the ruling, at
-/// its seam, at a quarter's end or middle or between.
+/// straight way: the same on either side and wherever the wall's own frame has the ruling, at a
+/// quarter's end or middle or between, or just before the frame's start, a turn on. (Not a rod
+/// cut at its seam: the cut there joins the seam, and the wall's coincidence grows by it.)
 #[test]
 fn a_wall_that_starts_within_coincidence_of_its_ruling_faces_back_in_every_frame() {
     let (r, h) = (Length::from_mm(4.0), Length::from_mm(20.0));
-    for turned in [0.0, 0.3, 0.5, 1.0, 1.5, 2.0] {
+    let rod = |turned: f64| {
         let (s, c) = fmath::sin_cos(-FRAC_PI_2 * (1.0 + turned));
         let at = Frame::new(Point3::new(-10.0, 0.0, 10.0), X, Vec3::new(0.0, c, s)).unwrap();
-        let rod = made::cylinder(&at, r, h, &Document::default());
-        let rod = rod.unwrap().body;
+        made::cylinder(&at, r, h, &Document::default())
+            .unwrap()
+            .body
+    };
+    let mut wrong = Vec::new();
+    for turned in [None, Some(0.3), Some(0.5), Some(1.0), Some(1.5), Some(2.0)] {
+        let rod = turned.map(rod);
         for (gap, catches) in [
             (8.823_104e-6, true),
             (9.8e-6, true),
@@ -297,29 +324,38 @@ fn a_wall_that_starts_within_coincidence_of_its_ruling_faces_back_in_every_frame
         ] {
             for side in [1.0, -1.0] {
                 let y = if side > 0.0 { gap } else { -0.6 };
-                let beside = block([-9.0, y, 0.0], [18.0, 0.6 - gap, 10.0]);
-                let b = run(&rod, &beside, BooleanOp::Intersect);
-                let walls = b
+                let b = match &rod {
+                    None => bar_under(y, y + 0.6 - gap),
+                    Some(rod) => {
+                        let beside = block([-9.0, y, 0.0], [18.0, 0.6 - gap, 10.0]);
+                        run(rod, &beside, BooleanOp::Intersect)
+                    }
+                };
+                let mut walls = b
                     .faces()
                     .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
-                let [wall] = walls.map(scx_brep::Face::id).collect::<Vec<_>>()[..] else {
-                    panic!("{turned} {gap} {side}")
+                let (Some(wall), None) = (walls.next(), walls.next()) else {
+                    panic!("{turned:?} {gap} {side}")
                 };
-                let found = of(&facts(&b, &pull(Z)), wall).catch;
-                match found {
-                    Catch::FacesBack { at } if catches => {
-                        assert!(
-                            (at.y - side * gap).abs() < 1e-12,
-                            "{turned} {gap} {side}: {at:?}"
-                        );
-                        assert!((at.z - 6.0).abs() < 1e-9, "{turned} {gap} {side}: {at:?}");
+                let own = wall.accuracy();
+                assert!(
+                    own.is_none_or(|a| a == Accuracy::ZERO),
+                    "{turned:?}: {own:?}"
+                );
+                let found = of(&facts(&b, &pull(Z)), wall.id()).catch;
+                let right = match found {
+                    Catch::FacesBack { at } => {
+                        catches && (at.y - side * gap).abs() < 1e-12 && (at.z - 6.0).abs() < 1e-9
                     }
-                    Catch::Free if !catches => {}
-                    _ => panic!("{turned} {gap} {side}: {found:?}"),
+                    _ => !catches && found == Catch::Free,
+                };
+                if !right {
+                    wrong.push((turned, gap, side, found));
                 }
             }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A groove splits the block's top in two faces that share a plane, at the origin and a
