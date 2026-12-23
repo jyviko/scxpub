@@ -763,7 +763,7 @@ mod tests {
         let r = rail
             .reach([Some(1.0), None], &mut budget, &Stop::new())
             .unwrap();
-        // u is at most 0.14 + 1e6 1e-7 / 2, and the box a turn wider at most
+        // u is below 0.14 + 0.1, as 2t(1 - t) <= (1 - t)^2 + t^2, and the box a turn wider at most
         assert!(r.x_min() >= -1.0 && r.x_max() <= 1.2, "{r:?}");
         for i in 0..=100 {
             let u = p.point(f64::from(i) / 100.0).x;
