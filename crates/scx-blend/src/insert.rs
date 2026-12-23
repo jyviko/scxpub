@@ -19333,9 +19333,10 @@ impl Insert<'_> {
                 } else if news.len() > 1 {
                     self.splits
                         .push((r.face(), slot.iter().map(|p| p.0).collect()));
-                } else if closed || matches!(r.curve(), Curve::Circle(_)) {
+                } else if closed || !matches!(r.curve(), Curve::Line(_)) {
                     // a circle rail may leave a ring of no width: whole, or (PF4803) in arcs
-                    // on the arcs of the face it rides ([`Insert::rings`])
+                    // on the arcs of the face it rides, or (PF7553) in arcs that are rows of
+                    // nets ([`Insert::rings`])
                     self.rings.push(r.face());
                 }
                 // row PF2489: a piece back on its link's own face, whose run lay on a smooth
@@ -29291,18 +29292,18 @@ impl Insert<'_> {
     }
 
     /// Row PF4803 (the pin's #26082 rod end rounded by the rod's radius): `rings` where the
-    /// face is a ring of no width in arcs. Every edge of the face is an arc of one circle,
-    /// and the new ones (`new_edges`) and the old ones each go once round it. Such a ring
-    /// is removed:
+    /// face is a ring of no width in arcs: its new edges (`new_edges`) and its old ones each go once
+    /// round one curve ([`Insert::one_ring`]). Such a ring is removed:
     /// - each new edge's ends merge with the old vertices within the reach (as [`Insert::rings`]
     ///   ranks them);
-    /// - a new edge is cut at each old vertex left inside it;
+    /// - a new edge is cut at each old vertex left inside it, and an old one at each new vertex
+    ///   ([`Insert::ring_cut`]);
     /// - each new piece merges with the old arc on its ends ([`Insert::merge_edge`]), the old
     ///   edge kept.
     ///
     /// Nothing changes where the face is not such a ring, nor where an old arc would be off the
     /// round it is put on ([`Insert::arcs_stand`], row `PF7192`); [`InsertError::Ring`] where an
-    /// old vertex is on no new edge or a new piece has no old arc.
+    /// old vertex is on no new edge, a new one on no old edge, or a new piece has no old arc.
     fn arc_ring(
         &mut self,
         face: FaceId,
@@ -29321,43 +29322,11 @@ impl Insert<'_> {
             .collect();
         edges.sort_unstable();
         edges.dedup();
-        let circle = |draft: &Draft, e: EdgeId| match draft.edge(e).map(|x| &x.geometry().shape) {
-            Some(EdgeShape::Curve {
-                curve: Curve::Circle(c),
-                interval,
-            }) => Some((*c, *interval)),
-            _ => None,
-        };
-        let Some(arcs) = edges
-            .iter()
-            .map(|&e| circle(self.draft, e))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(());
-        };
-        let Some((first, _)) = arcs.first() else {
-            return Ok(());
-        };
         budget.charge(edges.len() as u64)?;
         let reach = self.reach;
-        if arcs.iter().any(|(c, _)| !(same_circle(first, c) <= reach)) {
-            return Ok(());
-        }
         let (new, old): (Vec<EdgeId>, Vec<EdgeId>) =
             edges.iter().partition(|e| new_edges.contains(e));
-        let turn = |arcs: &[(Circle, Extent1d)]| arcs.iter().map(|(_, i)| i.length()).sum::<f64>();
-        let pick = |set: &[EdgeId]| {
-            set.iter()
-                .filter_map(|&e| circle(self.draft, e))
-                .collect::<Vec<_>>()
-        };
-        let whole = |set: &[EdgeId]| {
-            let a = pick(set);
-            !set.is_empty()
-                && a.len() == set.len()
-                && (turn(&a) - TAU).abs() * first.radius().mm() <= reach
-        };
-        if !(whole(&new) && whole(&old)) {
+        if !self.one_ring(face, &new, &old, budget)? {
             return Ok(());
         }
         // row PF7192: asked before anything of the ring changes
@@ -29403,32 +29372,16 @@ impl Insert<'_> {
             };
             self.merge_vertex(gone, keep)?;
         }
-        // each old vertex left inside a new edge cuts it there
-        let mut new = new;
-        for w in ends_of(self.draft, &old) {
-            budget.charge(1)?;
-            if ends_of(self.draft, &new).contains(&w) {
-                continue;
+        // each old vertex left inside a new edge cuts it there, and each new one an old edge
+        let (mut new, mut old) = (new, old);
+        for v in ends_of(self.draft, &old) {
+            if let Some((_, piece)) = self.ring_cut(face, &mut new, v, budget)? {
+                new_edges.push(piece);
             }
-            let pw = point(self.draft, w).ok_or_else(|| ring.clone())?;
-            let mut cut = None;
-            for &e in &new {
-                let (c, i) = circle(self.draft, e).ok_or_else(|| ring.clone())?;
-                let curve = Curve::Circle(c);
-                if let Some(Inversion::Inside(foot)) = invert_on(&curve, &i, pw, budget, self.stop)?
-                    && (curve.point(foot.at) - pw).length() <= reach
-                    && foot.at > i.min()
-                    && foot.at < i.max()
-                {
-                    cut = Some((e, foot.at));
-                    break;
-                }
-            }
-            let (e, t) = cut.ok_or_else(|| ring.clone())?;
-            let (mid, piece) = self.draft.split_edge(e, t).map_err(|_| ring.clone())?;
-            new.push(piece);
-            new_edges.push(piece);
-            self.merge_vertex(mid, w)?;
+        }
+        for v in ends_of(self.draft, &new) {
+            let cut = self.ring_cut(face, &mut old, v, budget)?;
+            self.pieces.extend(cut);
         }
         // the ring goes; each new piece merges into the old arc on its ends
         let mut pairs = Vec::new();
@@ -29453,6 +29406,209 @@ impl Insert<'_> {
             new_edges.push(keep);
         }
         Ok(())
+    }
+
+    /// Whether the edges `new` and `old` of `face` each go once round one curve, within the reach
+    /// ([`Insert::arc_ring`]): the arcs of one circle by their turn, in closed form; any others (row
+    /// `PF7553`: a G2 round's rail is a row of its net) as the two loops of the face, each arc of one
+    /// all along the other's ([`Insert::arc_along`]).
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::OneCurve`] where that is not decided, as for a ring of two whole edges.
+    fn one_ring(
+        &self,
+        face: FaceId,
+        new: &[EdgeId],
+        old: &[EdgeId],
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let circles = |set: &[EdgeId]| {
+            set.iter()
+                .map(|&e| match self.draft.edge(e)?.shape()? {
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(c),
+                        interval,
+                    } => Some((*c, *interval)),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        if let (Some(a), Some(b)) = (circles(new), circles(old)) {
+            let Some((first, _)) = a.first().or_else(|| b.first()) else {
+                return Ok(false);
+            };
+            let whole = |arcs: &[(Circle, Extent1d)]| {
+                let turn = arcs.iter().map(|(_, i)| i.length()).sum::<f64>();
+                !arcs.is_empty() && (turn - TAU).abs() * first.radius().mm() <= self.reach
+            };
+            return Ok(a
+                .iter()
+                .chain(&b)
+                .all(|(c, _)| same_circle(first, c) <= self.reach)
+                && whole(&a)
+                && whole(&b));
+        }
+        let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
+            return Ok(false);
+        };
+        let [l, m] = rec.loops.as_slice() else {
+            return Ok(false);
+        };
+        let [l, m] = [l, m].map(|l| l.uses.iter().map(|u| u.edge).collect::<Vec<_>>());
+        let all = |l: &[EdgeId], set: &[EdgeId]| {
+            l.len() == set.len() && l.iter().all(|e| set.contains(e))
+        };
+        if !((all(&l, new) && all(&m, old)) || (all(&l, old) && all(&m, new))) {
+            return Ok(false);
+        }
+        let mut open = false;
+        for (set, by) in [(old, new), (new, old)] {
+            for &e in set {
+                match self.arc_along(e, by, budget)? {
+                    Some(true) => {}
+                    Some(false) => return Ok(false),
+                    None => open = true,
+                }
+            }
+        }
+        if open {
+            return Err(InsertError::OneCurve { face });
+        }
+        Ok(true)
+    }
+
+    /// Whether edge `x` runs along the edges `by`, joined end to end: cut where their vertices
+    /// stand, each piece of it within the reach of one of them ([`Insert::along_within`]). `None`
+    /// where that is not decided.
+    // perf: a projection per vertex and a curve-to-curve gap per piece and edge tried
+    fn arc_along(
+        &self,
+        x: EdgeId,
+        by: &[EdgeId],
+        budget: &mut Budget,
+    ) -> Result<Option<bool>, InsertError> {
+        let shape = |e: EdgeId| match self.draft.edge(e)?.shape()? {
+            EdgeShape::Curve { curve, interval } => Some((curve, *interval)),
+            EdgeShape::Collapsed => None,
+        };
+        let Some((curve, over)) = shape(x) else {
+            return Ok(Some(false));
+        };
+        // perf: an edge whose middle is in the box of none of them is far from them all
+        let mid = curve.point(over.mid());
+        let near = |e: EdgeId| {
+            shape(e).is_none_or(|(c, i)| {
+                let b = c.enclose_over(i.min(), i.max());
+                [(b.x, mid.x), (b.y, mid.y), (b.z, mid.z)]
+                    .iter()
+                    .all(|(b, m)| b.lo - self.reach <= *m && *m <= b.hi + self.reach)
+            })
+        };
+        if !by.iter().any(|&e| near(e)) {
+            return Ok(Some(false));
+        }
+        let mut at = vec![over.min(), over.max()];
+        for v in by
+            .iter()
+            .filter_map(|&e| self.draft.edge(e))
+            .flat_map(scx_brep::Edge::ends)
+        {
+            budget.charge(1)?;
+            let Some(p) = self.draft.vertex(v).map(scx_brep::Vertex::point) else {
+                return Ok(Some(false));
+            };
+            at.extend(self.inside(curve, over, p, budget)?);
+        }
+        at.sort_by(f64::total_cmp);
+        let mut known = Some(true);
+        for w in at.windows(2) {
+            let &[a, b] = w else { continue };
+            // no longer than one vertex
+            let bx = curve.enclose_over(a, b);
+            if [bx.x, bx.y, bx.z].iter().all(|i| i.hi - i.lo <= self.reach) {
+                continue;
+            }
+            let Some(piece) = Extent1d::new(a, b) else {
+                continue;
+            };
+            let mut on = Some(false);
+            for &e in by {
+                let Some((other, along)) = shape(e) else {
+                    return Ok(Some(false));
+                };
+                match self.along_within((other, &along), (curve, &piece), self.reach, budget)? {
+                    Some(true) => {
+                        on = Some(true);
+                        break;
+                    }
+                    Some(false) => {}
+                    None => on = None,
+                }
+            }
+            match on {
+                Some(true) => {}
+                Some(false) => return Ok(Some(false)),
+                None => known = None,
+            }
+        }
+        Ok(known)
+    }
+
+    /// Where the foot of `p` is on `curve`, inside `over`, if it is within the reach of `p`.
+    fn inside(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+        p: Point3,
+        budget: &mut Budget,
+    ) -> Result<Option<f64>, InsertError> {
+        Ok(match invert_on(curve, &over, p, budget, self.stop)? {
+            Some(Inversion::Inside(foot))
+                if (curve.point(foot.at) - p).length() <= self.reach
+                    && foot.at > over.min()
+                    && foot.at < over.max() =>
+            {
+                Some(foot.at)
+            }
+            _ => None,
+        })
+    }
+
+    /// Cuts the one of `set`, a side of the ring `face`, that vertex `v` stands inside, and makes
+    /// the cut `v` ([`Insert::arc_ring`]): the edge cut and its new piece, which joins `set`. `None`
+    /// where `v` is an end of one of them.
+    fn ring_cut(
+        &mut self,
+        face: FaceId,
+        set: &mut Vec<EdgeId>,
+        v: VertexId,
+        budget: &mut Budget,
+    ) -> Result<Option<(EdgeId, EdgeId)>, InsertError> {
+        budget.charge(1)?;
+        let ring = InsertError::Ring { face };
+        let ended = |e: &EdgeId| self.draft.edge(*e).is_some_and(|x| x.ends().contains(&v));
+        if set.iter().any(ended) {
+            return Ok(None);
+        }
+        let p = self.draft.vertex(v).ok_or_else(|| ring.clone())?.point();
+        let mut cut = None;
+        for &e in set.iter() {
+            let Some(EdgeShape::Curve { curve, interval }) =
+                self.draft.edge(e).and_then(scx_brep::Edge::shape)
+            else {
+                return Err(ring);
+            };
+            if let Some(t) = self.inside(curve, *interval, p, budget)? {
+                cut = Some((e, t));
+                break;
+            }
+        }
+        let (e, t) = cut.ok_or_else(|| ring.clone())?;
+        let (mid, piece) = self.draft.split_edge(e, t).map_err(|_| ring)?;
+        set.push(piece);
+        self.merge_vertex(mid, v)?;
+        Ok(Some((e, piece)))
     }
 
     /// Whether the ring `face` between the arcs `new` and `old` stands ([`Insert::arc_ring`]), as
@@ -29646,6 +29802,18 @@ impl Insert<'_> {
         else {
             return Ok(Some(false));
         };
+        self.along_within((ca, ia), (cb, ib), within, budget)
+    }
+
+    /// Whether every point of curve `b` is within `within` of curve `a`, each over its interval;
+    /// `None` where that is not decided.
+    fn along_within(
+        &self,
+        (ca, ia): (&Curve, &Extent1d),
+        (cb, ib): (&Curve, &Extent1d),
+        within: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<bool>, InsertError> {
         // a straddle within [`scx_surface::NEAR`] of the reach is `None` (PF1895)
         match curve_curve_gap(cb, ib, ca, ia, Aim::near(within), budget, self.stop) {
             Ok(g) => Ok(g.exceeds(within).map(|over| !over)),

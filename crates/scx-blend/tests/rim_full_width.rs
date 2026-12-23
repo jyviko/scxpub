@@ -288,7 +288,12 @@ fn short_of_the_wall(
         section,
     };
     let b = blend(body, &[ask], &mut cx)
-        .unwrap_or_else(|x| panic!("{r} {gap:e} {section:?} {proofs:?}: {x}"))
+        .unwrap_or_else(|x| {
+            panic!(
+                "{r} of {} arcs, {gap:e} {section:?} {proofs:?}: {x}",
+                rim(body, r, 20.0).len()
+            )
+        })
         .done
         .body;
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -305,46 +310,70 @@ fn short_of_the_wall(
 /// Row `PF7192`: a rim rounded short of its wall by a gap over the resolution (1e-5) and under the
 /// reach two edges are one within. A G2 round's net ends at its rail, so the ring of the top that is
 /// left stays, whether the wall's other rim is one circle or arcs; a circle's torus runs on past its
-/// rail and takes the ring. Under the resolution a whole ring goes for both. (One in arcs beside a
-/// G2 round, whose rail is a net's row and no circle, is left there with its vertices 6e-6 apart:
-/// not this row's.) Nothing is found; whether two rims 1.5e-5 apart cross the check may leave open.
+/// rail and takes the ring. Under the resolution a ring goes for both, in arcs too (row `PF7553`: a
+/// G2 round's rail is a row of its net and no circle). The rounded rim may be in arcs of its own that
+/// end elsewhere: the wall's rim is then cut where the round's faces meet. Nothing is found; whether
+/// two rims 1.5e-5 apart cross the check may leave open.
 ///
 /// The round of the outer rim takes off `2 pi a (10 - c)` and of the inner `2 pi a (9 + c)`, `a = (1 -
 /// pi / 4) s^2` the section's area for either section and `c` its centroid's distance from the wall
 /// it is on, so the two together `38 pi a`.
-#[test]
-fn a_ring_stays_where_its_far_rim_would_be_off_the_round() {
-    let g2 = Section::Smooth {
-        order: SmoothOrder::G2,
-        fullness: Fullness::EqualArea,
-    };
+///
+/// `parts`: the arcs of the wall's rim, those of the rounded one, and those of the rim the two become.
+fn rings(gap: f64, section: Section, stands: bool, parts: &[(u32, u32, usize)]) {
     let plain = tube();
-    for (gap, section, in_how_many, stands) in [
-        (6e-6, g2, 1..=1, false),
-        (1.5e-5, g2, 1..=3, true),
-        (1.5e-5, Section::Circle, 1..=3, false),
-    ] {
-        for arcs in in_how_many {
-            for proofs in [Proofs::Prove, Proofs::Sample] {
-                let mut off = 0.0;
-                for r in [10.0, 9.0] {
-                    let what = format!("{r} {gap:e} {section:?} in {arcs}, {proofs:?}");
-                    let body = in_arcs(&plain, 19.0 - r, arcs);
-                    let (b, counts) = short_of_the_wall(&body, r, gap, section, proofs);
-                    let want = [4 + usize::from(stands), arcs as usize, 0];
-                    assert_eq!(counts, want, "{what}");
-                    off += 380.0 * PI - vol(&b);
-                }
-                let s = 1.0 - gap;
-                let want = 38.0 * PI * (1.0 - PI / 4.0) * s * s;
-                // a net is within 1e-6 of its round, over the two rounds' 187 mm2 (`19 pi` by the
-                // quarter's `pi / 2`, twice)
-                assert!(
-                    (off - want).abs() < 1.9e-4,
-                    "{gap:e} {arcs}: {:e}",
-                    off - want
-                );
+    for &(arcs, own, both) in parts {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let mut off = 0.0;
+            for r in [10.0, 9.0] {
+                let what = format!("{r} {gap:e} {section:?} in {arcs} and {own}, {proofs:?}");
+                let body = in_arcs(&in_arcs(&plain, 19.0 - r, arcs), r, own);
+                let (b, counts) = short_of_the_wall(&body, r, gap, section, proofs);
+                // the walls, the floor and a round an arc, and the ring if it stands
+                let faces = 3 + own as usize + usize::from(stands);
+                let edges = if stands { arcs as usize } else { both };
+                assert_eq!(counts, [faces, edges, 0], "{what}");
+                off += 380.0 * PI - vol(&b);
             }
+            let s = 1.0 - gap;
+            let want = 38.0 * PI * (1.0 - PI / 4.0) * s * s;
+            // a net is within 1e-6 of its round, over the two rounds' 187 mm2 (`19 pi` by the
+            // quarter's `pi / 2`, twice)
+            assert!(
+                (off - want).abs() < 1.9e-4,
+                "{gap:e} {arcs} {own}: {:e}",
+                off - want
+            );
         }
     }
+}
+
+const G2: Section = Section::Smooth {
+    order: SmoothOrder::G2,
+    fullness: Fullness::EqualArea,
+};
+
+#[test]
+fn a_ring_stays_where_its_far_rim_would_be_off_the_round() {
+    rings(1.5e-5, G2, true, &[(1, 1, 1), (3, 1, 3)]);
+}
+
+#[test]
+fn a_ring_below_the_resolution_goes_beside_a_net() {
+    rings(6e-6, G2, false, &[(1, 1, 1), (3, 1, 3)]);
+}
+
+#[test]
+fn a_ring_beside_a_net_in_arcs_goes_where_the_rims_are_cut_apart() {
+    rings(6e-6, G2, false, &[(2, 3, 4)]);
+}
+
+#[test]
+fn a_ring_goes_beside_a_torus_that_runs_on() {
+    rings(
+        1.5e-5,
+        Section::Circle,
+        false,
+        &[(1, 1, 1), (2, 1, 2), (3, 1, 3), (2, 3, 4)],
+    );
 }
