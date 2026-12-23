@@ -4185,21 +4185,168 @@ mod tests {
     use scx_brep::op::PlainCx;
 
     /// The cutter's face lies on its mitre plane, so what is a hair past the plane is a hair
-    /// into the cutter: far out, where a coordinate's last place is more than that hair, the
-    /// cutter may not rule the piece out before the section is asked (PF6845).
+    /// into the cutter: 2.5e-10 of it is lost to the coordinates' rounding on these planes some
+    /// ten million mm out, and there the cutter may not rule the piece out before the section is
+    /// asked (PF6845). Each: the plane's normal in y and z, a point of it from the line's start
+    /// in y and z (exact as stored), the line's start.
     #[test]
     fn a_piece_a_hair_into_a_cutter_far_out_is_not_ruled_out() {
-        let disc = [Segment::circle(
-            Point2::new(0.0, 0.0),
-            25.0 * core::f64::consts::SQRT_2 + 2.5e-10,
-            scx_num::frame::Sense::Forward,
-        )];
-        let n = Vec3::new(0.0, 1.0, 1.0);
-        for k in 0..64 {
-            let far = 8_388_608.0 + 1000.0 * f64::from(k);
-            let shift = Vec3::new(far, -far, far);
-            let [from, to, at] = [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [150.0, 0.0, 50.0]]
-                .map(|[x, y, z]| Point3::new(x, y, z) + shift);
+        type Case = ([f64; 2], [f64; 2], [f64; 3]);
+        let cases: [Case; 16] = [
+            (
+                [24.0, 32.0],
+                [67.0, 64.0],
+                [
+                    -6_099_116.788_756_438,
+                    5_930_503.392_025_411,
+                    6_967_114.605_203_226,
+                ],
+            ),
+            (
+                [24.0, 9.0],
+                [95.0, 20.0],
+                [
+                    416_072.280_905_552_2,
+                    -3_513_405.543_431_682_5,
+                    -2_787_679.819_590_348,
+                ],
+            ),
+            (
+                [6.0, 14.0],
+                [13.0, 29.0],
+                [
+                    2_832_993.709_126_385,
+                    -7_311_054.372_071_619,
+                    -7_346_279.998_366_309,
+                ],
+            ),
+            (
+                [31.0, 19.0],
+                [63.0, 39.0],
+                [
+                    3_365_303.673_861_019_3,
+                    5_907_583.843_382_75,
+                    7_478_690.894_035_157,
+                ],
+            ),
+            (
+                [12.0, 16.0],
+                [47.0, 54.0],
+                [
+                    -634_488.892_873_071_1,
+                    -7_994_819.013_307_881,
+                    -7_857_552.004_165_087,
+                ],
+            ),
+            (
+                [6.0, 12.0],
+                [30.0, 75.0],
+                [
+                    -3_284_510.787_220_423,
+                    -8_101_005.904_267_48,
+                    -7_598_309.343_364_393,
+                ],
+            ),
+            (
+                [36.0, 8.0],
+                [97.0, 14.0],
+                [
+                    -6_024_888.314_158_699,
+                    -8_337_775.602_613_149,
+                    -5_353_622.212_061_362,
+                ],
+            ),
+            (
+                [11.0, 30.0],
+                [73.0, 12.0],
+                [
+                    2_547_173.221_165_672,
+                    2_575_686.448_041_016_2,
+                    8_394_434.474_771_604,
+                ],
+            ),
+            (
+                [37.0, 26.0],
+                [12.0, 73.0],
+                [
+                    -2_301_730.475_333_261_3,
+                    8_500_787.264_177_71,
+                    3_980_998.106_198_199,
+                ],
+            ),
+            (
+                [49.0, 48.0],
+                [5.0, 29.0],
+                [
+                    253_300.668_450_986_97,
+                    3_106_024.795_044_955,
+                    4_262_957.769_600_857,
+                ],
+            ),
+            (
+                [21.0, 42.0],
+                [96.0, 77.0],
+                [
+                    -553_580.463_801_277_8,
+                    8_552_954.204_958_744,
+                    7_334_319.116_477_825,
+                ],
+            ),
+            (
+                [37.0, 57.0],
+                [86.0, 88.0],
+                [
+                    -6_132_011.531_142_054,
+                    -5_334_645.853_812_892,
+                    -8_580_154.584_744_442,
+                ],
+            ),
+            (
+                [48.0, 8.0],
+                [82.0, 79.0],
+                [
+                    596_647.000_403_547_7,
+                    -8_587_009.976_265_224,
+                    -1_737_127.595_158_247_3,
+                ],
+            ),
+            (
+                [1.0, 41.0],
+                [12.0, 7.0],
+                [
+                    4_429_624.069_647_063,
+                    1_012_119.011_668_846,
+                    -8_619_132.141_232_05,
+                ],
+            ),
+            (
+                [21.0, 53.0],
+                [65.0, 74.0],
+                [
+                    -1_579_313.546_072_613_4,
+                    -8_699_827.518_414_965,
+                    -7_023_940.559_404_638,
+                ],
+            ),
+            (
+                [54.0, 60.0],
+                [91.0, 83.0],
+                [
+                    321_346.839_270_344,
+                    8_718_683.633_341_01,
+                    7_263_406.877_171_915,
+                ],
+            ),
+        ];
+        let kept = cases.map(|([a, b], [y, z], [x0, y0, z0])| {
+            let from = Point3::new(x0, y0, z0);
+            let off = Vec3::new(0.0, y, z);
+            let n = Vec3::new(0.0, a, b).normalized().unwrap().as_vec();
+            let disc = [Segment::circle(
+                Point2::new(0.0, 0.0),
+                (a * y + b * z) / fmath::hypot(a, b) + 2.5e-10,
+                scx_num::frame::Sense::Forward,
+            )];
             let sec = Section {
                 outer: &disc,
                 origin: from,
@@ -4207,15 +4354,14 @@ mod tests {
                 y: Vec3::Z,
                 zone: 1e-5,
             };
-            let across = n.normalized().unwrap().as_vec();
             // the plane's normal is the box's width, the line its height
-            let face = Frame::new(at - Vec3::X * 150.0, Vec3::X, across).unwrap();
+            let face = Frame::new(from + off, Vec3::X, n).unwrap();
             let past = [(0.0, -200.0), (90.0, -200.0), (90.0, 200.0), (0.0, 200.0)]
                 .map(|(x, y)| Point2::new(x, y));
-            let cut = prism(&face, &past, 100.0);
-            let band = sec.band(from, to, across).unwrap();
-            assert!(!clear_of(&cut, band), "{far}");
-        }
+            let band = sec.band(from, from + Vec3::X * 100.0, n).unwrap();
+            !clear_of(&prism(&face, &past, 100.0), band)
+        });
+        assert_eq!(kept, [true; 16]);
     }
 
     fn boxed(at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Made<crate::BlockFaces> {
