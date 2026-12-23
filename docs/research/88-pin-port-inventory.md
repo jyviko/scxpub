@@ -152423,3 +152423,40 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
 - tests: `a_wide_ring_run_to_a_narrow_one_is_proved_unfolded_at_its_joints`.
 - slow-downs: a product per piece where one product was halved; a joint decided whole costs what it did.
 - sampled: none. retries: none. pin-shape: none.
+
+## PF7411 as built (12-23): a spline wall that leaves its rim in the other solid's plane
+
+Pin #30405 (both `booleans/25632-*-spline-flare` cases). The wall leaves its rim, which lies in the plate's top, upwards by
+3.0e-6 (4.5e-6 in the synthetic case), turns down and crosses the top for good at `t`, about 2e-3 of its height. The strip
+between is within the resolution of the top over its whole width.
+
+**The pin's route.** `within_partner` asks `face_gap_to_plane` for any face against a plane: a spline or revolution piece's
+restricted net, as a box in the plane's direction (`spline_patch_gap_to_plane`). Under the coincidence the strip is a copy of its
+planar partner. Its second part, `decide_live_faces`, classes the faces left without a class.
+
+**scx's route.** The same rule in `classify`'s strips, and two things before it that scx decides by proof:
+
+- `scx-ssi` `zeros::beside_rim`: where the field is zero along a square's edge and one more curve crosses beside it, the
+  quotient by the distance from that edge holds that curve alone. It is asked where `off_rim` finds the quotient not strictly
+  signed: the two are disjoint cases of one division. Before, the two zeros of a column stood under one floor and the pair was
+  refused `Uncertified`.
+- `scx-boolean` `classify::bent_gap`: a strip of any surface against a plane, by `plane_far`'s mean value over the piece in the
+  plane's own frame, with the two normals agreeing at the middle. Cylinders keep `strip_gap`.
+- `scx-bodyq` `side::sides_on`: where a point recorded as a tangency is one of two crossings, the far side is read only if both faces
+  run on past the other one. The wall ends at its rim, which is the other one, so it shows no clear side there; before, the seed
+  took a side the face does not have (`Defect(Seeds)` on the analytic operands).
+
+**Not needed.** `decide_live_faces` and `interior_face_sides`: every component without a seed already goes to `by_point`, in every operation.
+
+**Its three companions.**
+
+- #35326 (`reconcile_mirror_edge`): not needed. One draft edge serves both operands, so the two sides cannot decide differently.
+  `a_lens_twice_the_coincidence_deep_is_built_at_every_scale` holds the pin's pairs, and the common part along x that the pin leaves out
+  (docs/12 `thin-lens-of-parallel-cylinders-on-a-seam`).
+- #34506 (a cusp heal in the union of several bodies): not needed. `the_creased_bar_turned_is_the_slice_truth` builds its input.
+- #34805 (names a bare status): not needed. scx's refusals are typed, and its case is built at the truth.
+
+**Tests.** `a_spline_flare_cuts_the_plate_at_its_rim` (the least form, against a closed form), `the_spline_flares_cut_their_plate_as_nets_too`
+(both pin cases, both modes, each operand as its NURBS twin), the rig's two rows now `built truth`, `beside_rim` and
+`a_tangency_of_two_crossings_is_read_only_where_both_faces_run_past_them`.
+sampled: none new. retries: none.

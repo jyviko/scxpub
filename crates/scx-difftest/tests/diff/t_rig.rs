@@ -795,6 +795,13 @@ struct ResultTruth {
 /// A round past a tighter corner is the ball rolled there (row `PF7558`): the cases' figures are
 /// the pin's volumes, whose patch in the corner is no ball's (docs/12
 /// `pin-tight-corner-not-a-ball`; t_fillets `TRUTHS`, with the integral).
+///
+/// The two spline flares (row `PF7411`) state their volume as a range; the truth is the closed
+/// form in its middle, worked out again from the control points. With `t` the second zero of the
+/// meridian's height `y(v)`: the square one is `1200 - int_t^1 -4 (4 - 3 v)^2 y'(v) dv`, the
+/// synthetic one `160000 - int_t^1 -k r(v)^2 y'(v) dv - k (10 / 3) (32^2 + 32 b + b^2)`,
+/// `k = 6277 / 2000`, `b = 214 / 7`. The strip left on the plate's top, 3.0e-6 and 4.5e-6 high,
+/// holds 3.8e-7 and 2.7e-5.
 const RESULT_TRUTHS: &[ResultTruth] = &[
     ResultTruth {
         case: "fillets/11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line",
@@ -879,6 +886,18 @@ const RESULT_TRUTHS: &[ResultTruth] = &[
         volume: 14_204.752_302_347,
         rel: 1e-9,
         row: "PF7558",
+    },
+    ResultTruth {
+        case: "booleans/25632-square-spline-flare",
+        volume: 1_159.633_599_618_958,
+        rel: 1e-9,
+        row: "PF7411",
+    },
+    ResultTruth {
+        case: "booleans/25632-synthetic-spline-flare",
+        volume: 106_969.547_419_167,
+        rel: 1e-9,
+        row: "PF7411",
     },
 ];
 
@@ -2026,7 +2045,7 @@ fn a_result_truth_keeps_the_tighter_tolerance() {
 }
 
 /// Each [`ResultTruth`] names a case whose one result is made by its last call, is not also a
-/// [`Retruth`], and whose truth is a volume (not a refusal).
+/// [`Retruth`], and whose truth is a volume (not a refusal), or a range that holds this one.
 #[test]
 fn each_result_truth_is_its_case_s_one_final_result() {
     let root = crate::pin_cases::kernel_cases();
@@ -2043,10 +2062,69 @@ fn each_result_truth_is_its_case_s_one_final_result() {
             "{}",
             t.case
         );
-        assert!(
-            case["expected"]["volume_mm3"].as_f64().is_some(),
-            "{}",
-            t.case
+        let stated = &case["expected"]["volume_mm3"];
+        let holds = matches!(
+            (stated[0].as_f64(), stated[1].as_f64()),
+            (Some(lo), Some(hi)) if lo <= t.volume && t.volume <= hi
         );
+        assert!(stated.as_f64().is_some() || holds, "{}", t.case);
     }
+}
+
+/// PF7411: both spline flares of the pin's #25632 cut the plate under both modes with either
+/// operand, or both, as its NURBS twin: the clean solid of the closed form ([`RESULT_TRUTHS`]),
+/// with the recorded bodies' face count.
+#[test]
+fn the_spline_flares_cut_their_plate_as_nets_too() {
+    use scx_brep::op::Proofs;
+    let doc = Document::default();
+    let mut failed = Vec::new();
+    for t in RESULT_TRUTHS.iter().filter(|t| t.row == "PF7411") {
+        let path = crate::pin_cases::kernel_cases().join(format!("{}.json", t.case));
+        let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let recs = records(path.parent().unwrap(), &case);
+        let open = |rec: &str| {
+            scx_rig::record::open(&tree(&recs[rec]).unwrap(), &mut PlainCx::new().cx(&doc))
+                .unwrap_or_else(|l| panic!("{rec} opens: {}", l.why()))
+                .body
+        };
+        let twin = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+        let (plate, tool) = (open("b2"), open("b5"));
+        let (plate_net, tool_net) = (twin(&plate), twin(&tool));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let mut faces = None;
+            for (name, a, b) in [
+                ("as recorded", &plate, &tool),
+                ("plate a net", &plate_net, &tool),
+                ("tool a net", &plate, &tool_net),
+                ("both nets", &plate_net, &tool_net),
+            ] {
+                let what = format!("{} {proofs:?} {name}", t.case);
+                let settings = Settings::new().with_budget(BUDGET).with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let op = scx_boolean::BooleanOp::Subtract;
+                let body = match scx_boolean::boolean(a, b, op, &mut cx) {
+                    Ok(done) => done.body,
+                    Err(e) => {
+                        failed.push(format!("{what}: {e:?}"));
+                        continue;
+                    }
+                };
+                let v = checked(&body, &doc);
+                if !matches!(v, Verdict::Clean) {
+                    failed.push(format!("{what}: {v:?}"));
+                }
+                match scx_volume(&body) {
+                    Ok(v) if rel(v, t.volume) <= t.rel => {}
+                    other => failed.push(format!("{what}: {other:?}, want {}", t.volume)),
+                }
+                let n = body.faces().count();
+                if *faces.get_or_insert(n) != n {
+                    failed.push(format!("{what}: {n} faces, {faces:?} as recorded"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
