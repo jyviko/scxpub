@@ -781,9 +781,9 @@ fn moved(
             Some(st) => st
                 .moved
                 .entry(id(s, l.bits()))
-                .or_insert_with(|| l.surface(s).map(Arc::new))
+                .or_insert_with(|| l.surface(s).map(|(s, _)| Arc::new(s)))
                 .clone(),
-            None => l.surface(s).map(Arc::new),
+            None => l.surface(s).map(|(s, _)| Arc::new(s)),
         }
     };
     let local =

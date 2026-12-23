@@ -16,9 +16,10 @@
 //!
 //! - the move in is exact: each coordinate `x` lies within a few `s` of a multiple of `s`
 //!   no smaller than its own last place, so `x - c` is representable (Sterbenz' lemma where
-//!   `c` is near `x`, a shorter significand on the same grid otherwise). The moved
-//!   surfaces are the exact images, their uv unchanged (a translation maps a kind to the same
-//!   kind with the same parameters);
+//!   `c` is near `x`, a shorter significand on the same grid otherwise), their uv unchanged
+//!   (a translation maps a kind to the same kind with the same parameters). A rational net's
+//!   numerators `w P`, and what lies far outside the boxes, may round, at the size of the
+//!   moved number: [`Local::surface`] says by how much. The certificates do not add it;
 //! - the move out rounds once per coordinate, and that rounding is measured exactly (the
 //!   error of `fl(x + c)` by Knuth's two-sum) and added to every bound it touches, so no
 //!   certificate claims more than it proved;
@@ -30,6 +31,8 @@ use std::sync::Arc;
 
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
+use scx_num::interval::norm3_upper;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -69,27 +72,38 @@ impl Local {
             .then_some(Self { c })
     }
 
-    /// `s` moved into the frame, or `None` when the move is not an exact image on the same
-    /// parameters (a procedural surface, refused by the caller before this, or a kind
-    /// whose transform re-parametrizes).
-    pub(super) fn surface(&self, s: &Surface) -> Option<Surface> {
+    /// `s` moved into the frame on the same parameters, and how far at most a point of it lies
+    /// from its exact place: 0 where every number it is stored by moved exactly. A NURBS
+    /// surface keeps its stored numerators ([`NurbsSurface::less`]); an analytic kind moves its
+    /// frame's origin alone. `None` for a procedural surface (refused by the intersector) and
+    /// where the image is another kind of move.
+    ///
+    /// [`NurbsSurface::less`]: scx_nurbs_surface::NurbsSurface::less
+    pub(super) fn surface(&self, s: &Surface) -> Option<(Surface, f64)> {
+        let c = [self.c.x, self.c.y, self.c.z];
+        if let Surface::Nurbs(n) = s {
+            let (moved, off) = n.less(c).ok()?;
+            return off.is_finite().then(|| (moved.into(), off));
+        }
         let (moved, map) = s.transformed(&Affine::translation(-self.c)).ok()?;
-        (map == UvMap::IDENTITY).then_some(moved)
+        let (was, now) = (frame(s)?, frame(&moved)?);
+        let kept = map == UvMap::IDENTITY && was.x() == now.x() && was.z() == now.z();
+        let at = |f: &Frame| [f.origin().x, f.origin().y, f.origin().z];
+        let (o, to) = (at(was), at(now));
+        let off = norm3_upper(core::array::from_fn(|i| {
+            let (Some(o), Some(c), Some(to)) = (o.get(i), c.get(i), to.get(i)) else {
+                return f64::NAN;
+            };
+            two_sum_error(*o, -c, *to)
+        }));
+        (kept && off.is_finite()).then_some((moved, off))
     }
 
-    /// `c` moved into the frame: its control points by `-c`.
-    pub(super) fn curve_in(&self, c: &NurbsCurve<3>) -> Option<NurbsCurve<3>> {
-        let points = c
-            .points()
-            .iter()
-            .map(|&[x, y, z]| [x - self.c.x, y - self.c.y, z - self.c.z])
-            .collect();
-        NurbsCurve::new(
-            c.knot_vector().clone(),
-            points,
-            c.weights().map(<[f64]>::to_vec),
-        )
-        .ok()
+    /// `c` moved into the frame, and how far at most a point of it lies from its exact place
+    /// ([`NurbsCurve::less`]).
+    pub(super) fn curve_in(&self, c: &NurbsCurve<3>) -> Option<(NurbsCurve<3>, f64)> {
+        let (moved, off) = c.less([self.c.x, self.c.y, self.c.z]).ok()?;
+        off.is_finite().then_some((moved, off))
     }
 
     /// A point of the frame, back in the world (rounded once; [`Self::traced`] bounds it).
@@ -256,6 +270,18 @@ impl Local {
         let weights = c.weights().map(<[f64]>::to_vec);
         let moved = NurbsCurve::new(c.knot_vector().clone(), points, weights).ok()?;
         Some((moved, worst))
+    }
+}
+
+/// The frame of an analytic surface.
+const fn frame(s: &Surface) -> Option<&Frame> {
+    match s {
+        Surface::Plane(k) => Some(k.frame()),
+        Surface::Cylinder(k) => Some(k.frame()),
+        Surface::Cone(k) => Some(k.frame()),
+        Surface::Sphere(k) => Some(k.frame()),
+        Surface::Torus(k) => Some(k.frame()),
+        _ => None,
     }
 }
 

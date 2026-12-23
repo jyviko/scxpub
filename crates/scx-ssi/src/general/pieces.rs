@@ -148,8 +148,8 @@ pub(crate) struct CellStore {
     pub(super) knotted: BTreeMap<(usize, [u64; 4], u64), Extent2d>,
     /// Each surface moved into a pair's local frame ([`Local::surface`](super::local)), by
     /// its [`SideId`] (its place and the frame's bits), `None` where the move is refused (row
-    /// PF3625: a dense net was copied and moved again for every ask of a pair). The move is
-    /// exact, so the bits are those made afresh.
+    /// PF3625: a dense net was copied and moved again for every ask of a pair). The
+    /// same move gives the same bits.
     pub(super) moved: BTreeMap<SideId, Option<Arc<Surface>>>,
 }
 

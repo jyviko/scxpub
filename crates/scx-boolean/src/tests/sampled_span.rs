@@ -15,7 +15,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Cylinder, Plane, Surface};
 
 use scx_num::cert::Owed;
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::Contact;
 use scx_ssi::general::{Taken, held_as_traced, refit, refit_keeping, sampled_deviation};
@@ -518,6 +518,10 @@ fn cubic<const D: usize>(points: [[f64; D]; 4]) -> NurbsCurve<D> {
 /// the side they move the middle by `6.25e-5` mm, over six zones.
 const GRAZE: [f64; 4] = [1e-3 / 4.0, -1e-3 / 12.0, -1e-3 / 12.0, 1e-3 / 4.0];
 
+/// What a stated debt stands over the distance it bounds, as a certificate's does: a reading of
+/// that distance may round a last place up, and what reads past the statement is refused.
+const ABOVE: f64 = 1e-12;
+
 /// `[x, y]` at the four controls of a cubic with `x` its parameter.
 fn over(y: [f64; 4]) -> [[f64; 2]; 4] {
     let [a, b, c, d] = y;
@@ -604,7 +608,7 @@ fn a_touch_kept_as_traced_refuses_an_image_the_domain_moves() {
     assert!(read == 0.0, "{read}");
     // past the side by rounding, the upper image 2e-5 off as stated
     let y = [0.0, -1e-17, -1e-17, 0.0];
-    let (held, read) = hold(y, [0.0; 4], [0.0, 2e-5], 2e-5).unwrap();
+    let (held, read) = hold(y, [0.0; 4], [0.0, 2e-5 + ABOVE], 2e-5).unwrap();
     assert!((read - 2e-5).abs() < 1e-15, "{read}");
     let Curve2::Nurbs(n) = &held[0] else {
         panic!("{held:?}")
@@ -645,8 +649,72 @@ fn a_touch_far_from_the_origin_is_judged_as_one_beside_it() {
     // controls past the side by rounding, refused where not or where the clamp adds to it
     let apart = 3.0 / powi(2.0, 17);
     let y = [0.0, -1e-17, -1e-17, 0.0];
-    let read = hold(y, [0.0, apart], far, apart).unwrap();
+    let read = hold(y, [0.0, apart + ABOVE], far, apart).unwrap();
     assert!((read - apart).abs() < 1e-15, "{read}");
     assert_eq!(hold(y, [0.0; 2], far, apart), None);
-    assert_eq!(hold(ninth, [0.0, apart], far, apart), None);
+    assert_eq!(hold(ninth, [0.0, apart + ABOVE], far, apart), None);
+}
+
+/// PF6984 (t2): the squares and the curve far off with weights 3, whose stored numerators round
+/// `3 B` up: a square so stored stands `1 / 196608 = 5.09e-6` over `B = 2^36 + 2^-16`. That and
+/// the `8.93e-6` the clamp moves are each within the zone and `1.028e-5` together at the middle,
+/// a sample. The frame at the branch keeps the numerators, so the height counts there too:
+/// refused with the squares weighted and with the curve weighted, taken with both or neither
+/// (the height is then one number), and taken where the clamp moves less.
+#[test]
+fn a_touch_is_judged_by_the_numerators_its_net_is_stored_by() {
+    let up = powi(2.0, 36) + powi(2.0, -16);
+    let weighed = |s: &Surface| {
+        let Surface::Nurbs(n) = s else {
+            panic!("{s:?}")
+        };
+        let w = Net::new(2, 2, vec![3.0; 4]).unwrap();
+        let knots = |axis| n.knot_vector(axis).clone();
+        let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
+        Surface::from(NurbsSurface::new(u, v, n.points().clone(), Some(w)).unwrap())
+    };
+    let hold = |part: f64, net: bool, curve: bool| {
+        let y = GRAZE.map(|y| y / part);
+        let flat = square(up);
+        let flat = if net { weighed(&flat) } else { flat };
+        let guide = cubic(over(y).map(|[x, y]| [x, y, up]));
+        let guide = if curve {
+            let (knots, points) = (guide.knot_vector().clone(), guide.points().to_vec());
+            NurbsCurve::new(knots, points, Some(vec![3.0; 4])).unwrap()
+        } else {
+            guide
+        };
+        let p = Curve2::Nurbs(Arc::new(cubic(over(y))));
+        held_as_traced(&guide, &[p.clone(), p], [0.0; 2], [&flat, &flat], ZONE).map(|(_, r)| r)
+    };
+    assert_eq!(hold(7.0, true, false), None);
+    assert_eq!(hold(7.0, false, true), None);
+    let plain = hold(7.0, false, false).unwrap();
+    assert!((6.25e-5 / 7.0..ZONE).contains(&plain), "{plain}");
+    let both = hold(7.0, true, true).unwrap();
+    assert!((both - plain).abs() < 1e-12, "{both} {plain}");
+    // 3.13e-6 moved, 5.97e-6 with the height
+    let apart: f64 = 1.0 / 196_608.0;
+    let least = (apart * apart + (6.25e-5 / 20.0) * (6.25e-5 / 20.0)).sqrt();
+    for (net, curve) in [(true, false), (false, true)] {
+        let read = hold(20.0, net, curve).unwrap();
+        assert!((least - 1e-12..ZONE).contains(&read), "{read} {least}");
+    }
+}
+
+/// PF6984 (t2): a debt past the zone stays only where it is within what was stated of it. The
+/// upper square 2e-5 above and 1.5e-5 stated: the clamp adds nothing, and it is refused. So is a
+/// distance that is not finite, whatever is stated.
+#[test]
+fn a_touch_keeps_no_debt_past_what_is_stated() {
+    let hold = |heights: [f64; 2], on: f64| {
+        let [low, high] = heights.map(square);
+        let guide = cubic(over([0.0; 4]).map(|[x, y]| [x, y, 0.0]));
+        let p = Curve2::Nurbs(Arc::new(cubic(over([0.0, -1e-17, -1e-17, 0.0]))));
+        held_as_traced(&guide, &[p.clone(), p], [on; 2], [&low, &high], ZONE).map(|(_, r)| r)
+    };
+    assert_eq!(hold([0.0, 2e-5], 1.5e-5 / 2.0), None);
+    assert_eq!(hold([0.0, 2e-5], 1.5e-5), None);
+    assert!(hold([0.0, 2e-5], 2e-5 + ABOVE).is_some());
+    assert_eq!(hold([-f64::MAX, f64::MAX], f64::INFINITY), None);
 }

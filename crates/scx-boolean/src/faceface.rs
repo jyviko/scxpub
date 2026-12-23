@@ -14763,7 +14763,8 @@ mod kept_at_touch_tests {
         certificate.curve = CurveBound::ToSurfaces(Length::from_mm(1e-3));
         certificate.on_surface = [
             OnSurface::Within(Length::ZERO),
-            OnSurface::Within(Length::from_mm(2e-5)),
+            // over the distance, as a certificate's bound is
+            OnSurface::Within(Length::from_mm(2e-5 + 1e-12)),
         ];
         certificate.walls = None;
         certificate.read = None;

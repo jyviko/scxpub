@@ -16,6 +16,7 @@ use scx_num::cert::{Licence, Owed, Unproved};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::round_up;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::bezier_spans;
@@ -1726,19 +1727,21 @@ fn into_domains([u, v]: [f64; 2], surface: &Surface) -> [f64; 2] {
 /// grazes, so each such span is read again (row PF6984): each image's distance from `curve`
 /// and the two images' distance from each other, at the span's [`SPAN_POINTS`] with the sag
 /// between them ([`record`]). An image may stand off by the larger of `zone` and what was
-/// stated of it, the two apart by the larger of `zone` and what was stated of both. A debt past
-/// the zone that was stated stays also where the clamp added nothing to it: at no point read
-/// does the held image stand farther off than the traced one did, which the statement covers.
-/// The curve's own distance from the intersection is not asked here.
+/// stated of it, the two apart by the larger of `zone` and what was stated of both. The sag is
+/// waived for a debt past the zone that was stated and is there: every point read stands within
+/// what was stated, one of them past the zone before the clamp, and none farther off than it
+/// did. The curve's own distance from the intersection is not asked here.
 ///
-/// Both are read in a frame at the branch ([`Local::about`]), where a coordinate the clamp does
-/// not touch adds no rounding: nothing is allowed for rounding, so a branch far from the origin
-/// is judged as one beside it, and an excess that cannot be told from rounding is refused. A
-/// surface with no exact move is read where it stands, against the same bars.
+/// All are read in a frame at the branch ([`Local::about`]), where a coordinate the clamp does
+/// not touch adds no rounding. What the move into it may have rounded ([`Local::surface`],
+/// [`Local::curve_in`]) is added to each reading, and nothing is allowed for rounding, so a
+/// branch far from the origin is judged as one beside it, and an excess that cannot be told
+/// from rounding is refused; so is a branch with a surface that has no such move.
 ///
 /// The number is the largest reading, 0 where nothing moved: read by samples, not proved, as
 /// the sampled arm's record is. `None`, for the caller to refuse the branch, where an image
-/// stands farther off, a point does not evaluate, or a clamped pcurve cannot be built.
+/// stands farther off, a point or its distance is not finite, or a clamped pcurve cannot be
+/// built.
 #[must_use]
 pub fn held_as_traced(
     curve: &NurbsCurve<3>,
@@ -1773,20 +1776,29 @@ pub fn held_as_traced(
         )
     });
     let hull = Extent3d::from_corners(lo, hi)?;
-    let here = Local::about(hull).and_then(|l| {
-        let [sa, sb] = surfaces;
-        Some((l.curve_in(curve)?, l.surface(sa)?, l.surface(sb)?))
-    });
-    let (curve, surfaces) = here
-        .as_ref()
-        .map_or((curve, surfaces), |(c, sa, sb)| (c, [sa, sb]));
+    // the curve and the surfaces, and what the move may have rounded of each
+    let here = match Local::about(hull) {
+        Some(l) => {
+            let [sa, sb] = surfaces;
+            let ((c, oc), (sa, oa), (sb, ob)) =
+                (l.curve_in(curve)?, l.surface(sa)?, l.surface(sb)?);
+            Some((c, sa, sb, [oa + oc, ob + oc, oa + ob]))
+        }
+        None => None,
+    };
+    let (curve, surfaces, slack) =
+        here.as_ref()
+            .map_or((curve, surfaces, [0.0; 3]), |(c, sa, sb, off)| {
+                let up = |x: f64| if x > 0.0 { round_up(x) } else { x };
+                (c, [sa, sb], off.map(up))
+            });
     let breaks: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
     for w in breaks.windows(2) {
         let &[a, b] = w else { continue };
         let mut moved = false;
-        // each image's distance from the curve, then the images' from each other; and whether
-        // that is more than it was before the clamp
-        let mut read = [([0.0_f64; SPAN_POINTS], false); 3];
+        // each image's distance from the curve, then the images' from each other, as held and as
+        // traced
+        let mut read = [[[0.0_f64; SPAN_POINTS]; 2]; 3];
         for i in 0..SPAN_POINTS {
             // usize to f64: a point's index, exact
             #[allow(clippy::cast_precision_loss)]
@@ -1801,23 +1813,29 @@ pub fn held_as_traced(
             };
             let ((uv, at), (was_uv, was_at)) = (gaps(&held), gaps(pcurves));
             moved |= uv != was_uv;
-            for ((col, grew), (d, was)) in read.iter_mut().zip(at.into_iter().zip(was_at)) {
-                if d.is_nan() || was.is_nan() {
+            for ([now, before], (d, was)) in read.iter_mut().zip(at.into_iter().zip(was_at)) {
+                if !(d.is_finite() && was.is_finite()) {
                     return None;
                 }
-                if let Some(c) = col.get_mut(i) {
-                    *c = d;
+                if let (Some(n), Some(o)) = (now.get_mut(i), before.get_mut(i)) {
+                    (*n, *o) = (d, was);
                 }
-                *grew |= d > was;
             }
         }
         if !moved {
             continue;
         }
-        for ((col, grew), was) in read.iter().zip(stated) {
-            let d = record(col);
-            let owed = was > zone && !grew;
-            if d > zone.max(was) && !owed {
+        for (([now, before], stated), slack) in read.iter().zip(stated).zip(slack) {
+            // added only where there is any: an exact move leaves the reading's bits
+            let with = |d: f64| if slack > 0.0 { round_up(d + slack) } else { d };
+            let d = with(record(now));
+            // A debt past the zone that is stated and is there.
+            let debt = before.iter().any(|&o| o > zone)
+                && now
+                    .iter()
+                    .zip(before)
+                    .all(|(d, o)| d <= o && with(*d) <= stated);
+            if d > zone.max(stated) && !debt {
                 return None;
             }
             most = most.max(d);
