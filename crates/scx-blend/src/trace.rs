@@ -4049,7 +4049,7 @@ pub(crate) fn in_cusp(asked: &Size, section: Section, gap: f64) -> Option<crate:
 /// ([`SizeError::LawNotPositive`]) or zero only at an end of the run that is the law's own
 /// ([`Law::zero_at`]); its top as the largest offset and setback across a wedge of angle
 /// `wedge` (`crate::size`'s ball: `d = r / tan(a/2)`).
-fn law_top(law: Law, e: EdgeId, run: [f64; 2], wedge: f64) -> Result<[f64; 2], TraceError> {
+fn law_top(law: &Law, e: EdgeId, run: [f64; 2], wedge: f64) -> Result<[f64; 2], TraceError> {
     let range = law.range(run[0], run[1]).ok_or(TraceError::Size {
         edge: e,
         cause: SizeError::LawNotPositive {
@@ -4077,7 +4077,7 @@ fn law_top(law: Law, e: EdgeId, run: [f64; 2], wedge: f64) -> Result<[f64; 2], T
 
 /// The low end of a law's certified range over the edge's parameters `run`, refused unless
 /// above zero ([`SizeError::LawNotPositive`]).
-fn law_low(law: Law, e: EdgeId, run: [f64; 2]) -> Result<f64, TraceError> {
+fn law_low(law: &Law, e: EdgeId, run: [f64; 2]) -> Result<f64, TraceError> {
     let lo = law.range(run[0], run[1]).map_or(f64::NAN, |r| r.lo);
     if lo > 0.0 {
         Ok(lo)
@@ -4092,7 +4092,7 @@ fn law_low(law: Law, e: EdgeId, run: [f64; 2]) -> Result<f64, TraceError> {
 /// The furthest parameter from the edge's end `end` towards `limit` over which the law's
 /// certified range stays above `floor`: `limit` itself where it does, else bisected (40
 /// steps, each one [`Law::range`]) to the last certified parameter.
-fn law_held(law: Law, end: f64, limit: f64, floor: f64) -> f64 {
+fn law_held(law: &Law, end: f64, limit: f64, floor: f64) -> f64 {
     let holds = |t: f64| law.range(end, t).is_some_and(|r| r.lo > floor);
     if holds(limit) {
         return limit;
@@ -4819,7 +4819,7 @@ impl TightZone<'_, '_> {
                 below: None,
                 sampled,
             }) if self.names && edge == self.edge => {
-                let asked = self.blend(self.size)?;
+                let asked = self.blend(self.size.clone())?;
                 let named = self.named(&asked, fits, budget, stop)?;
                 Err(TraceError::TooTight {
                     edge,
@@ -5187,7 +5187,7 @@ fn run<R: Reach>(
     let law = match asked {
         Size::Law(l) => {
             let ends = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?.ends();
-            Some(l.on(e, [ta, tb], ends).map_err(size_err)?)
+            Some(l.on(e, curve, [ta, tb], ends).map_err(size_err)?)
         }
         _ => None,
     };
@@ -5227,7 +5227,7 @@ fn run<R: Reach>(
             }));
         }
     }
-    let at = match (cusp, law, curved) {
+    let at = match (cusp.clone(), &law, curved) {
         (Some(at), _, _) => at,
         (None, Some(l), _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
         (None, None, Some(c)) => crate::size::AtWedge {
@@ -5244,7 +5244,7 @@ fn run<R: Reach>(
     // measure, row BL54a) is not the link's own, the seeds are the feet at whichever of the
     // two wedges' setbacks lie nearer the edge, chosen here, up front ([`first_solved`],
     // rows PF4848, PF4849)
-    let own_nears = match (section, law, curved, m.wedge) {
+    let own_nears = match (section, &law, curved, m.wedge) {
         (Section::Circle, None, None, Some(wedge)) if cusp.is_none() && wedge != theta => asked
             .at_wedge(e, reading.faces, theta, section)
             .ok()
@@ -5260,7 +5260,7 @@ fn run<R: Reach>(
         _ => None,
     };
     let [mut r_hi, mut d_hi] = [at.offsets, at.setbacks].map(|x| x[0].max(x[1]));
-    if let Some(l) = law {
+    if let Some(l) = &law {
         let top = law_top(l, e, [ta, tb], theta)?;
         r_hi = r_hi.max(top[0]);
         d_hi = d_hi.max(top[1]);
@@ -5499,8 +5499,13 @@ fn run<R: Reach>(
     let [mut s0, mut s1] =
         <[Support; 2]>::try_from(supports).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
     let mut size = at.size;
-    let mut seed_blend = Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)
-        .map_err(|cause| TraceError::Blend { cause })?;
+    let mut seed_blend = Blend::new(
+        [s0.clone(), s1.clone()],
+        spine.clone(),
+        size.clone(),
+        section,
+    )
+    .map_err(|cause| TraceError::Blend { cause })?;
     // a rolling ball of varying radius's balls must not fold over the edge (row PF1092, the
     // pin's `BallsFold`), decided from the law and the supports before any trace
     if let Some(over) = Extent1d::new(ta.min(tb), ta.max(tb))
@@ -5572,8 +5577,13 @@ fn run<R: Reach>(
         let [l0, l1] = leads;
         s0 = s0.led_by_all(l0);
         s1 = s1.led_by_all(l1);
-        seed_blend = Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)
-            .map_err(|cause| TraceError::Blend { cause })?;
+        seed_blend = Blend::new(
+            [s0.clone(), s1.clone()],
+            spine.clone(),
+            size.clone(),
+            section,
+        )
+        .map_err(|cause| TraceError::Blend { cause })?;
     }
     // a spine end with no speed (row `PF1246`) is traced by its direction `D` only where its
     // curvature is proved finite there; where it is proved infinite the stations' planes fold
@@ -5699,11 +5709,11 @@ fn run<R: Reach>(
         }
     }
     let mut zeros = [None, None];
-    if let Some(l) = law {
+    if let Some(l) = &law {
         let ends = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?.ends();
         zeros = [(ta, ends[0]), (tb, ends[1])].map(|(t, v)| l.zero_at(t).then_some(v));
     }
-    if let Some(l) = law
+    if let Some(l) = &law
         && zeros.iter().any(Option::is_some)
     {
         // the law runs to zero at an end: the march ends there, and the other end's limit is
@@ -5717,7 +5727,7 @@ fn run<R: Reach>(
                 None => law_held(l, t, *lim, 0.5 * law_low(l, e, [tm, t])?),
             };
         }
-    } else if let Some(l) = law {
+    } else if let Some(l) = &law {
         // past an open end the polynomial runs on and may fall to zero within the reach: each
         // limit is drawn in to where the law stays, certified, above half its least value
         // over the edge
@@ -5759,7 +5769,7 @@ fn run<R: Reach>(
         seeds,
         supports: [&s0, &s1],
         spine: &spine,
-        size,
+        size: size.clone(),
         section,
         law: law.is_some(),
         names: R::JUDGES,
@@ -5847,8 +5857,8 @@ fn run<R: Reach>(
             None
         } else {
             single
-                .and_then(|c| centre::mitre(c, tracer.blend.supports(), size, at.offsets, tol))
-                .map(|spine| Blend::new([s0.clone(), s1.clone()], spine, size, section))
+                .and_then(|c| centre::mitre(c, tracer.blend.supports(), &size, at.offsets, tol))
+                .map(|spine| Blend::new([s0.clone(), s1.clone()], spine, size.clone(), section))
                 .transpose()
                 .map_err(|cause| TraceError::Blend { cause })?
         };
@@ -6063,13 +6073,13 @@ fn run<R: Reach>(
     let mitred = if centred {
         None
     } else {
-        single.and_then(|c| centre::mitre(c, tracer.blend.supports(), size, at.offsets, tol))
+        single.and_then(|c| centre::mitre(c, tracer.blend.supports(), &size, at.offsets, tol))
     };
     let centred = centred || mitred.is_some();
     let conic = match mitred {
         Some(m) => Some(m),
         None if centred => {
-            single.and_then(|c| centre::conic(c, tracer.blend.supports(), size, at.offsets))
+            single.and_then(|c| centre::conic(c, tracer.blend.supports(), &size, at.offsets))
         }
         None => None,
     };
@@ -6083,7 +6093,7 @@ fn run<R: Reach>(
                     *slot = f.foot().at;
                 }
             }
-            let blend = Blend::new([s0.clone(), s1.clone()], spine, size, section)
+            let blend = Blend::new([s0.clone(), s1.clone()], spine, size.clone(), section)
                 .map_err(|cause| TraceError::Blend { cause })?;
             (Tracer { blend, ..tracer }, feet)
         }
@@ -6105,7 +6115,7 @@ fn run<R: Reach>(
                 seeds,
                 [lims, [reach, 0.0]],
                 (joins, plain),
-                size,
+                size.clone(),
                 section,
                 budget,
                 stop,
@@ -6264,7 +6274,13 @@ fn run<R: Reach>(
                 *slot = f.foot().at;
             }
         }
-        let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
+        let blend = Blend::new(
+            [s0.clone(), s1.clone()],
+            centres.spine,
+            size.clone(),
+            section,
+        )
+        .ok()?;
         let on = Tracer {
             blend,
             sides: tracer.sides.clone(),

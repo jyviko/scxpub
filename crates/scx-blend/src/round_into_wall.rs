@@ -1864,11 +1864,11 @@ fn runs_past_part(
                 let Some(edge) = without.edge(e) else {
                     continue;
                 };
-                let EdgeShape::Curve { interval, .. } = edge.shape() else {
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
                     continue;
                 };
                 let ends = [edge.start().id(), edge.end().id()];
-                let Ok(on) = l.on(e, [interval.min(), interval.max()], ends) else {
+                let Ok(on) = l.on(e, curve, [interval.min(), interval.max()], ends) else {
                     continue;
                 };
                 Some((on, l.measure(), [interval.min(), interval.max()]))

@@ -786,7 +786,7 @@ fn group(
     else {
         return Ok(None);
     };
-    let Some(size) = scale_of(&m0.run.blend().size()) else {
+    let Some(size) = scale_of(m0.run.blend().size()) else {
         return Ok(None);
     };
     let links: Vec<_> = path

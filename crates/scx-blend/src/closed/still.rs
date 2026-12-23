@@ -179,7 +179,7 @@ pub(super) fn turned(
     let Ok(blend) = Blend::new(
         supports.clone(),
         spine.clone(),
-        ask.blend.size(),
+        ask.blend.size().clone(),
         ask.blend.section(),
     ) else {
         return Ok(None);
@@ -367,7 +367,7 @@ pub(super) fn lune(
     let Ok(blend) = Blend::new(
         supports.clone(),
         spine,
-        ask.blend.size(),
+        ask.blend.size().clone(),
         ask.blend.section(),
     ) else {
         return Ok(None);
@@ -810,7 +810,7 @@ fn read(
     let Ok(blend) = Blend::new(
         pair,
         ask.blend.spine().clone(),
-        ask.blend.size(),
+        ask.blend.size().clone(),
         ask.blend.section(),
     ) else {
         return Ok(None);
@@ -962,7 +962,7 @@ impl Key {
                 .supports()
                 .each_ref()
                 .map(|s| (s.surface().clone(), s.side())),
-            size: ask.blend.size(),
+            size: ask.blend.size().clone(),
             section: ask.blend.section(),
             tol: ask.tol,
         })

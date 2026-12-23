@@ -491,7 +491,7 @@ pub(crate) fn ahead(
                 // docs); none on any other support. A law's is read per footprint below,
                 // unless it is a strip `LawWidth` reads.
                 let surface = face.surface();
-                let band = match (along, normal, strip) {
+                let band = match (along, normal, strip.clone()) {
                     (Along::Line(dir), Some(_), Some(w)) => {
                         Some(Band::strip(a, b, dir, foot, Across::Law(w)))
                     }
@@ -779,7 +779,7 @@ fn widest(
     footbox: Extent3d,
 ) -> Option<Size> {
     let (ta, tb) = (interval.min(), interval.max());
-    let law = l.on(edge, [ta, tb], ends).ok()?;
+    let law = l.on(edge, curve, [ta, tb], ends).ok()?;
     let whole = vec![[ta, tb]];
     let spans = match curve {
         Curve::Line(_) => {
@@ -890,7 +890,7 @@ enum Band {
 }
 
 /// How a band's last slab, the one across from the edge, keeps a footprint ([`Band::holds`]).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Across {
     /// Whole inside, by more than the zone each side.
     Whole,
@@ -911,7 +911,7 @@ enum Across {
 /// A law's band width along a straight edge between planes: the setback at the wedge is the
 /// law's value times `per` ([`crate::size::law_at_wedge`]: a radius over `tan(a / 2)`, a chord
 /// width over `2 sin(a / 2)`), and the edge parameter is `t0 + s dt` at `s` along the band.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct LawWidth {
     law: scx_surface::blend::Law,
     t0: f64,
@@ -967,14 +967,14 @@ impl LawWidth {
             return None;
         };
         let (ta, tb) = (interval.min(), interval.max());
-        let law = l.on(edge, [ta, tb], ends).ok()?;
+        let law = l.on(edge, curve, [ta, tb], ends).ok()?;
         let length = (curve.point(tb) - a).length();
         if length.is_nan() || length <= 0.0 {
             return None;
         }
         // the setback is linear in the law's value: read it where the law is at its middle
         let tm = 0.5 * (ta + tb);
-        let at = crate::size::law_at_wedge(law, edge, tm, wedge).ok()?;
+        let at = crate::size::law_at_wedge(&law, edge, tm, wedge).ok()?;
         let per = at.setbacks[0] / law.at(tm);
         per.is_finite().then_some(Self {
             law,
