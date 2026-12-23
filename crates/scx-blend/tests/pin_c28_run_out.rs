@@ -60,12 +60,6 @@ impl Wrong {
         }
     }
 
-    fn close(&mut self, what: &str, got: f64, want: f64, by: f64) {
-        if (got - want).abs() > by {
-            self.say(format!("{what}: took {got}, not {want}"));
-        }
-    }
-
     /// `after` holds `want` more than `before`, within what the two volumes state of their own
     /// error and the closed form's rounding.
     fn gains(&mut self, what: &str, before: &Brep, after: &Brep, want: f64) {

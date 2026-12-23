@@ -16951,7 +16951,7 @@ type CrestSection<'a> = (&'a BlendFace, &'a Rib);
 fn one_round(body: &Brep, (f, a): CrestSection<'_>, (g, b): CrestSection<'_>, reach: f64) -> bool {
     let line = |x: &BlendFace| match body.edge(x.sole())?.shape() {
         EdgeShape::Curve { curve, interval } => crate::flat::line_of(curve, *interval, reach),
-        _ => None,
+        EdgeShape::Collapsed => None,
     };
     let (Some((p, u)), Some((q, v))) = (line(f), line(g)) else {
         return false;
