@@ -154864,3 +154864,28 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
 - sampled: none. retries: none. slow-downs: one distance per kept piece of an edge between two points; the rest only for one so short. Not measured.
 - Tests: scx-boolean `tests/piece_at_curved_end.rs` and `faceface::one_strip_tests`, `src/tests/short_cut.rs` (wide vertices: its two cuts are lost if the widest
   record is lent), scx-make `tests/cut_across_a_neck.rs`.
+
+## PF7073, PF7235 as built (2026-12-23): the round of a box on a ball, and a ring on nets, are not parted at the ball's seam
+
+- Case (case lab `sphere_box`, report e9bc9345): a 10 x 10 box on a ball of radius 10, every edge rounded 3. One of the four junction rounds was two faces, parted
+  where the ball's seam ends on the junction: 27 faces, 57 edges, 31 vertices for 26, 55, 30.
+- `trace/joined_run.rs`: the group's march refused a first run already traced on past its join, and left out the last member's own pieces past its far end. Both are
+  taken now, so the two links are one march.
+- `geom/groups.rs` `one_joint`: neighbours read their joint at two parameters (1.4e-8 to 1.9e-6 apart). The later member takes the earlier one's, where the two points are within the zone.
+  Nothing records that move. Both members then read the one shared net there.
+- `scx-curve` `OnChart::serves`, `heal.rs` `joined_geom`: two pieces of one rail are one curve lifted over two spans. One pcurve serves both only where the other's values are proved, by intervals,
+  within a quarter period of its line. This is shared code: other bodies lose edges that parted nothing.
+- `geom.rs` `analytic_rail`, `closed.rs` `arc_about`: an exact round's rail on a fitted centre curve is the circle about the round's axis. `holds` accepts it at stations, as the older `coaxial` and `rigid` routes are accepted.
+- `groups.rs` `paths` (PF7235): a ring on one net is opened at one seam, as exact rounds are. The ring twins of `box_sphere_cap` (R 10.5, 11, 12, 14) have 13 faces and 21 edges for 14 and 23.
+- Result, analytic supports, Sample: 26, 55, 30 at 0, 25 and 45 degrees, volume 4675.087045 to 4675.087047 (derived 4675.087044). At 20 degrees it is refused as on main (PF7074).
+- Counts that moved elsewhere, each body compared with main's face by face, the volumes equal to 1e-9:
+  - `touching_pipes` `the_arc_whole_and_cut_deep` and `pieces_of_the_quartic_on_curves_of_their_own`, the arc cut once: 9, 21, 14 for 9, 23, 16. The round was one face already; its rail on each pipe was two edges,
+    meeting in a vertex at the cut's section. Each is one edge now. These are the counts of the arc never cut.
+  - `cut_near_the_end_builds_a_lens_past_the_end`, all three cuts: 11, 27, 18 for 11, 29, 20. The same two rails, of the middle round (34.7623 mm2). The one cut near the end alone keeps 10, 24, 16.
+  - `notch_wall_rim` with the top link cut at a knot: 18 faces for 19. The two halves' rounds (3.0019 and 3.0727 mm2) are one face of 6.0747 mm2; the edge across it, and the vertex that parted its
+    rail on the cylinder, are gone. 18 is the count of the uncut chain.
+- Cost, the example run whole (make, blend, volume), Sample, release, one core, G instructions, main 4a0e72727e then this: 0 degrees 2.200, 2.212; 25 degrees 2.714, 2.683; 45 degrees 3.092, 3.098;
+  the refusal at 20 degrees 4.120, 4.178 (1.4% more). The branch figures hold PF7072's change too. Prove and the pin were not measured.
+- Open: on NURBS supports at 45 degrees one rail is still in two pieces (26, 56, 31). At 16 degrees, with PF7074, two rails are.
+- Tests: `sphere_box_one_round.rs`, `ring_over_ball_seam.rs`, `chart.rs`, the points of `box_sphere_cap`.
+- sampled: none new. retries: none. splits: none. pin-shape: departs, the pin keeps the split.
