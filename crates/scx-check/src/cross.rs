@@ -2852,6 +2852,7 @@ fn pair<'n, 'b: 'n>(
         // A face whose box is longer than a period is asked over one period of it, and each band's
         // part past that lies in it a period over (`band` module doc, "Windows longer than a
         // period", row PF7435): taken out there too, and asked with the band.
+        // perf: such a pair's asks run to their end where the first refused before.
         let periods = [&nets[0], &nets[1]].map(|n| {
             let d = n.domain();
             [d.u.period(), d.v.period()]

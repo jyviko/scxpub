@@ -157414,3 +157414,20 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+## PF7435 as built (2026-12-24): a turned slit's rail past the turn its face is asked over
+
+- The case: a torus (tube 10, ring 35) with a slit of half angle 5 turned 15 or 20 degrees about the ring's axis, both rims chamfered 1.5. The body is at
+  the truth, and the full check left the torus against one bevel undecided (`SsiRefused`, `Unresolved`, 1.9 to 2.0 mm across).
+- Why: the slit's sides lean past each other, so the torus face's uv box is 1.021 turns long at 15 degrees and 1.031 at 20 (0.9993 unturned). The pair is
+  asked over one turn from the box's low end (`cross::inner`). Every rail had its band, but a band was taken out only where the rail's pcurve lies. The
+  rail past the turn's end lies again in the strip at its start (`u` 0.4866 to 0.5066 at 15 degrees), with no band, and the ask there ran along it.
+- `band::Strip::laps`: the boxes the band's proof kept, whole periods over, are taken out of the asks too, and asked with the rest of the band against
+  the other face less its band. The corner holes are moved so as well. A periodic surface has the same points a period over, so no new claim is made; a box whose
+  move rounds is left out, and that ask is as it was. Nothing moves unless the face's box is longer than a period.
+- Decided with nothing refused, under Prove: 15 degrees, 2531 asks; 20 degrees, 3669. The pin's check asks no pair of faces.
+- Control: a fold of one bevel put up through the torus face 0.7 mm from its rail, in the strip a turn over from the band, is still found, in both
+  modes (`groove_on_host::a_bevel_bent_through_the_torus_a_turn_over_from_its_band_is_found`).
+- Not this cause, still open: 15 degrees at s 1.412966, 2.4e-5 past the wrap, where the two long rails pass so near each other that neither gets a band;
+  5 degrees at s 1.5, refused by the union's own torus against bevel, on a face 0.996 turns long.
+- sampled: none. retries: none. slow-downs: more asks on a pair that was refused before (`// perf:` in `cross.rs`).

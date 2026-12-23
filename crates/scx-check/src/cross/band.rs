@@ -698,8 +698,8 @@ const WIDEST: f64 = 0.25;
 const RING_NARROW: f64 = 0.25;
 
 /// `bx` less one face's bands `strips`, each with its copies a period over ([`Strip::laps`]): the
-/// side bands' strips, then the tubes' boxes and the copies in one sweep, so that two edges' tubes cut at one place but for a rounding leave no box that wide
-/// between them (`corner::less_all`, row `PF7012`).
+/// side bands' strips, then the tubes' boxes and the copies in one sweep, so that two edges' tubes
+/// cut at one place but for a rounding leave no box that wide between them (`corner::less_all`, row `PF7012`).
 pub(super) fn beyond_all<'s>(
     strips: impl Iterator<Item = (&'s Strip, &'s [Extent2d])>,
     bx: Extent2d,
@@ -1018,14 +1018,6 @@ impl Strip {
             width *= 0.5;
         }
         out
-    }
-
-    /// `bx` less the band.
-    pub(super) fn beyond(&self, bx: Extent2d) -> Vec<Extent2d> {
-        match self {
-            Self::Side(b, _) => b.beyond(bx),
-            Self::Tube(t, _, _) => super::corner::less_all(bx, t),
-        }
     }
 
     /// The band's parts of `bx`, disjoint.
@@ -5173,7 +5165,10 @@ mod tests {
             done.into_iter().chain(fresh).collect()
         });
         let tube = Strip::Tube(disjoint, [0.0; 2], [None; 2]);
-        let (inside, rest) = (tube.within(bx), tube.beyond(bx));
+        let (inside, rest) = (
+            tube.within(bx),
+            beyond_all(core::iter::once((&tube, [].as_slice())), bx),
+        );
         let total: f64 = inside.iter().chain(&rest).map(area).sum();
         assert!((total - area(&bx)).abs() < 1e-12, "{total}");
         let all: Vec<_> = inside.iter().chain(&rest).collect();
