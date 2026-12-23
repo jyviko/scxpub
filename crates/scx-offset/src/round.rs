@@ -61,7 +61,7 @@ use std::collections::BTreeMap;
 
 use scx_blend::{BlendAsk, BlendOptions, Breaker, InsertError, Size, TurnChoice};
 use scx_bodyq::{BodyqError, ConvexAlong, TubeRegularity, convex_along, tube_regularity};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide};
 use scx_num::fmath::tan;
 use scx_num::units::Length;
@@ -90,11 +90,11 @@ pub(crate) fn round(
     let read = crate::convex_round::convex(body, asks, cx.stop)?;
     if let Some(plan) = read.plan {
         let mut made = crate::convex_round::grown(body, &plan, cx)?;
-        made.report.work += read.work;
+        made.report.extend(Report::empty(read.work));
         return Ok(made);
     }
     let mut ext = extend(body, asks, cx)?;
-    ext.report.work += read.work;
+    ext.report.extend(Report::empty(read.work));
     let tubes = gaps(body, asks, cx)?;
     tubes_regular(body, &tubes, cx)?;
     let tubes: Vec<(EdgeId, f64)> = tubes.iter().map(|&(e, r, _)| (e, r)).collect();
