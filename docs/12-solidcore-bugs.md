@@ -159,6 +159,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`ray-along-box-never-leaves`](#ray-along-box-never-leaves): a line running along a box but outside it is said never to leave it.
 - [`crossing-of-a-large-box-lost`](#crossing-of-a-large-box-lost): a line through a single point of a large box is said to miss it.
 - [`plane-saddle-node-extra-curves`](#plane-saddle-node-extra-curves): a plane through a NURBS saddle's node answers six curves, one of them 0.37 off both surfaces, with or without a knot line through the node.
+- [`pin-edge-between-two-rounds-past-its-resolution`](#pin-edge-between-two-rounds-past-its-resolution): the edge where the two rounds of a cut corner meet leaves both by up to 2.4e-5, past the 1e-5 the body is built to.
 
 **Hidden lines**
 
@@ -6722,3 +6723,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, Prove and Sample, `scx-lab-pin run`): builds the valid solid, volume 136137.166941154, area 18542.477453442; on the plane faces 18542.477796077.
 - scx (PF6447): the same solid, Full clean, area 18542.477796068 under Prove and 18542.477796206 under Sample.
 - Row: none (scx right). Seen: pin 784a872481.
+
+### `pin-edge-between-two-rounds-past-its-resolution`
+
+**Where two rounds of one cut corner meet, solidcore's edge leaves both of them by more than the 1e-5 its body is built to.**
+- Input (Brett's case-lab report 9d40ffe9, row PF7153): the case lab's `angled_corner_block`, a corner rounded at 15 and its slanted cut (24.094842552110705 degrees) rounded at 15, no hole, no side round.
+- Truth: the edge is where the two rounds' cylinders, both of radius 15, cross (at about 24 to 25 degrees), so it is on both.
+- solidcore (pin 6fc7c8262c, Sample): its edge is on both at one end, (0.98741, 9.64767, 13.89042), and leaves both together along its length: 7.3e-7 at a tenth of it, 5.4e-6 at three tenths, 1.20e-5 at half, 2.39e-5 at the other end, (1.29345, 8.90658, 13.96304) (sampled at 1001 places of its record; at the end proved between 2.388e-5 and 2.395e-5). The edge there is 2.45e-5 from the true one. The body is called valid, and states 4.908e-5 for this edge, so it is past the body's resolution, not past what is stated of it. Its volume is scx's to 9e-11 and its counts are the same (12 faces, 30 edges, 20 vertices).
+- scx: the edge is proved within 2.9e-13 of both cylinders. The two kernels' edges are proved 2.267e-5 apart, past the 2e-5 the case lab allows, so the lab marks both; since PF7153 it says how far each stands off its own faces.
+- Evidence: scx-lab-pin `tests/side_by_side.rs` `the_edge_between_two_rounds_is_off_on_solidcores_side`.
+- Row: none (scx right). Seen: pins 6fc7c8262c and 0711cd35e3 (the same body).

@@ -59,8 +59,9 @@ pub enum Pick {
 /// The colour of the picked edge or vertex (sRGB).
 pub const PICKED: [u8; 3] = [255, 30, 30];
 
-/// The colour the hovered edge or vertex is outlined in on the view (sRGB).
-pub const HOVERED: [u8; 3] = [255, 140, 0];
+/// The colour the hovered edge or vertex is outlined in on the view (sRGB): none of the colours
+/// an edge is marked in, so hovering over one does not look like a mark ([`crate::scene::DIFFERS`]).
+pub const HOVERED: [u8; 3] = [0, 225, 230];
 
 /// What the pointer is over on a view (PF5985), with what it was found for: recomputed
 /// only when the pointer, the camera or the drawn scenes change, so a still pointer costs
@@ -767,11 +768,11 @@ impl App {
 
     /// Marks scx's edges as the comparison shown found them (no comparison shown: no marks).
     fn mark_scx(&mut self) {
-        let (apart, unresolved) = self.side().map_or_else(Default::default, |s| {
-            (s.scx_edges.clone(), s.scx_unresolved.clone())
-        });
+        let marks = self
+            .side()
+            .map_or_else(Default::default, |s| s.scx_edges.clone());
         if let Some(Ok(scene)) = self.built.as_mut().map(|b| b.scene.as_mut()) {
-            crate::pin::mark(scene, &apart, &unresolved);
+            crate::pin::mark(scene, &marks);
         }
     }
 
@@ -1098,7 +1099,10 @@ impl App {
                     return Vec::new();
                 };
                 let mut out = vec![format!("edge {}", e.id)];
-                let read = same(&e.id, false);
+                let mut read = same(&e.id, false);
+                // what the comparison says of it comes first, said once (the body read into scx says it too)
+                read.retain(|l| !e.why.contains(l));
+                out.extend(e.why.iter().cloned());
                 if read.is_empty() {
                     out.push("(no edge of this id on the body read into scx)".to_string());
                 } else {
@@ -1646,6 +1650,19 @@ impl App {
                     swatches(ui, "faces by surface kind", "legend kinds", &items);
                 }
                 self.mode_legend(ui);
+                let allowed = self
+                    .side()
+                    .and_then(|s| s.reach)
+                    .map_or_else(String::new, |r| format!(" ({r:.3e} mm)"));
+                let apart = format!(
+                    "edges farther from every edge of the other kernel's body than the two \
+                     bodies' resolutions summed{allowed}, each kernel's on its own view. Hover \
+                     over or pick an edge for its distance and how far it stands off its own faces"
+                );
+                let unresolved = format!(
+                    "edges neither paired nor proved apart within the allowance{allowed}: the \
+                     comparison's work ran out first. Hover over or pick one for its nearest"
+                );
                 let edges: Vec<([u8; 3], String, &str)> = vec![
                     ([20, 20, 26], "edge".into(), "an edge of the body"),
                     (PICKED, "picked".into(), "the picked edge (or vertex)"),
@@ -1654,16 +1671,8 @@ impl App {
                         "blend's edges".into(),
                         "edges a failed blend took",
                     ),
-                    (
-                        crate::scene::DIFFERS,
-                        "no partner".into(),
-                        "edges with no partner on the other kernel's body",
-                    ),
-                    (
-                        crate::scene::UNRESOLVED,
-                        "unresolved".into(),
-                        "edges neither paired nor proved apart",
-                    ),
+                    (crate::scene::DIFFERS, "no partner".into(), &apart),
+                    (crate::scene::UNRESOLVED, "unresolved".into(), &unresolved),
                 ];
                 swatches(ui, "edges", "legend edges", &edges);
                 let mut marks: Vec<([u8; 3], String, &str)> = vec![
@@ -2073,22 +2082,41 @@ impl App {
         if let Some(g) = s.volume_gap {
             ui.label(RichText::new(format!("volume gap {g:.3e}")).small());
         }
-        if !s.scx_edges.is_empty() || !s.pin_edges.is_empty() {
+        if !s.scx_edges.apart.is_empty() || !s.pin_edges.apart.is_empty() {
+            let some = |e: &[String]| {
+                if e.is_empty() {
+                    "none".to_string()
+                } else {
+                    e.join(" ")
+                }
+            };
             ui.label(
                 RichText::new(format!(
                     "no partner: scx {} / solidcore {}",
-                    s.scx_edges.join(" "),
-                    s.pin_edges.join(" ")
+                    some(&s.scx_edges.apart),
+                    some(&s.pin_edges.apart)
                 ))
                 .color(differ),
             );
         }
-        if !s.scx_unresolved.is_empty() {
+        for (kernel, m) in [("scx", &s.scx_edges), ("solidcore", &s.pin_edges)] {
+            if !m.off.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "{kernel} {}: off its own faces by more than the body's resolution",
+                        m.off.join(" ")
+                    ))
+                    .small(),
+                )
+                .on_hover_text(m.said(&m.off));
+            }
+        }
+        if !s.scx_edges.unresolved.is_empty() {
             let [r, g, b] = crate::scene::UNRESOLVED;
             ui.label(
                 RichText::new(format!(
                     "neither paired nor proved apart: scx {}",
-                    s.scx_unresolved.join(" ")
+                    s.scx_edges.unresolved.join(" ")
                 ))
                 .color(Color32::from_rgb(r, g, b)),
             );
@@ -2575,6 +2603,12 @@ pub fn details(scene: &Scene, verts: &[crate::scene::VertexInfo], pick: Pick) ->
         },
     };
     let mut out = vec![head];
+    // what the comparison says of an edge, before what the edge is (PF7153)
+    if let Pick::Edge(i) = pick
+        && let Some(e) = scene.edges.get(i)
+    {
+        out.extend(e.why.iter().cloned());
+    }
     if about.is_empty() {
         // a scene from the pin's own mesh: only its id and kind
         if let Pick::Face(i) = pick

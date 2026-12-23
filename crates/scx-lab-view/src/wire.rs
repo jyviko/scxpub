@@ -590,6 +590,7 @@ pub fn shown_of(text: &str) -> Option<ShownWire> {
                     unresolved: false,
                     named: *named == "1",
                     about: lines_of(about),
+                    why: Vec::new(),
                 });
             }
             ["vert", id, at, about] => sc.verts.push(VertexInfo {

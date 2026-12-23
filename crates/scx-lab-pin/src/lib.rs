@@ -49,7 +49,10 @@
 //!             recorded and the pin's **opened** body current (verdict "holds" | "fails" |
 //!             "inconclusive", counts [[scx f, e, v], [pin opened f, e, v]], surfaces [scx, pin
 //!             opened], moved / extra / unresolved: [{edge: scx edge id, nearest: pin edge id,
-//!             ...}]; extra lists pin edges with scx's nearest; proved_pairs and
+//!             ..., off: {which: "edge" | "nearest" | "both" | "neither" | "undecided", the one
+//!             standing past its body's resolution off its own faces' surfaces
+//!             ([`scx_lab::own`]; not why they are apart), edge, nearest: {at_least, at_most, face, stated,
+//!             resolution} | null}}]; extra lists pin edges with scx's nearest; proved_pairs and
 //!             proved_covers_both: the pairing by proved matches alone, whatever the verdict),
 //!             or {"error": ...}
 //! diff_bodies "scx_shown_vs_pin_opened": what the diff compares
@@ -63,6 +66,9 @@
 //!             lone_patches, work}, or {"error": ...}
 //! volume_gap  |scx volume - pin volume| where both are measured
 //! pin_vs_scx  the standing ([`Standing::name`])
+//! pin_edges_off  of the pin's edges with no partner, those proved to stand past the body's
+//!             resolution off their own faces' surfaces ([`SideBySide::pin_edges_off`]); a
+//!             diagnostic: the standing and the exit code do not read it
 //! sources     where each of the solidcore view's sources comes from (PF5920, [`view`]):
 //!             {full_solidcore, solidcore_geometry_scx_mesher, scx_check_of_pin}, each {geometry,
 //!             mesh, check, numbers, available, why}
@@ -747,6 +753,19 @@ impl SideBySide {
         self.json_with(Records::PinApart)
     }
 
+    /// Of the pin's edges the comparison found no partner for, those proved to stand past the
+    /// body's resolution off their own faces' surfaces ([`scx_lab::own`]). Within the accuracy
+    /// the body states for the edge or not; a paired edge is not measured. It says nothing of
+    /// why the bodies differ, and no standing or exit code reads it.
+    #[must_use]
+    pub fn pin_edges_off(&self) -> Vec<u32> {
+        let Some(Ok(c)) = &self.diff else {
+            return Vec::new();
+        };
+        let off = |d: &&scx_lab::pin::EdgeDiff| d.own[0].is_some_and(|o| o.off());
+        c.extra.iter().filter(off).map(|d| d.edge).collect()
+    }
+
     fn json_with(&self, records: Records) -> Json {
         let scx = self
             .scx
@@ -806,6 +825,13 @@ impl SideBySide {
             )
             .with("volume_gap", gap)
             .with("pin_vs_scx", self.standing.name())
+            .with(
+                "pin_edges_off",
+                self.pin_edges_off()
+                    .into_iter()
+                    .map(|e| Json::from(u64::from(e)))
+                    .collect::<Vec<_>>(),
+            )
             .with(
                 "sources",
                 sources_json(&self.pin, self.asks, self.scx_check.as_ref()),
@@ -904,6 +930,7 @@ mod tests {
             nearest: None,
             distance: 1.0,
             apart: None,
+            own: [None; 2],
         }
     }
 
