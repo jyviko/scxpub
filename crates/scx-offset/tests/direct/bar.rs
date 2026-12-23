@@ -3,13 +3,22 @@
 use super::*;
 
 fn bar(s: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    bar_at(s, 0., cx)
+}
+
+/// The same bar `up` along Z.
+fn bar_at(s: f64, up: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
     let c = (1. - s * s).sqrt();
     let z = Vec3::new(-s, 0., c);
-    let at = Frame::new(Point3::new(-1., 1., 0.) - z * 8.5, z, Vec3::X).unwrap();
+    let at = Frame::new(Point3::new(-1., 1., up) - z * 8.5, z, Vec3::X).unwrap();
     let post = scx_make::cylinder(&at, mm(11.), mm(17.), cx).unwrap().body;
-    let slab = scx_make::block(&frame(-11.5, -11.5, -11.), [mm(23.), mm(23.), mm(22.)], cx)
-        .unwrap()
-        .body;
+    let slab = scx_make::block(
+        &frame(-11.5, -11.5, up - 11.),
+        [mm(23.), mm(23.), mm(22.)],
+        cx,
+    )
+    .unwrap()
+    .body;
     let b = scx_boolean::boolean(&slab, &post, scx_boolean::BooleanOp::Intersect, cx)
         .unwrap()
         .body;
@@ -152,7 +161,12 @@ fn a_flat_within_the_resolution_of_tangency_is_gone_and_said() {
         for s in [0., -0.04, 0.04] {
             let (b, id) = bar(s, cx);
             let last = 11. * (1. - s * s).sqrt() - 10.5 + 8.5 * f64::abs(s);
-            for (left, kept) in [(2e-5, true), (1.1e-5, true), (1e-5, false), (5e-6, false)] {
+            for (left, kept) in [
+                (2e-5, true),
+                (1.1e-5, true),
+                (0.9999e-5, false),
+                (5e-6, false),
+            ] {
                 let made =
                     direct::move_faces(&b, &[id], Motion::Offset(mm(last - left)), cx).unwrap();
                 assert_eq!(made.changes.faces.kept(id).len(), usize::from(kept));
@@ -178,7 +192,74 @@ fn a_flat_within_the_resolution_of_tangency_is_gone_and_said() {
                     direct::move_faces(&b, &[id], Motion::Offset(mm(last + past)), cx).unwrap();
                 assert!((valid(&made.body, cx) - volume(s, last)).abs() < 1e-8);
                 assert!(made.changes.faces.kept(id).is_empty());
-                assert!(made.body.removed().is_empty() && made.report.warnings.is_empty());
+                // A leaning bar's tangent offset is not a double: what is left at the
+                // nearest one is said, however little.
+                if past > 0. || s == 0. {
+                    assert!(made.body.removed().is_empty() && made.report.warnings.is_empty());
+                }
+                assert_eq!(made.body.removed().len(), made.report.warnings.len());
+                assert!(made.body.removed().iter().all(|r| r.bound < 1e-18));
+            }
+        }
+    });
+}
+
+/// PF7648. What a move leaves is the distance from the wall to the plane it asks for, however
+/// far along the bar the origin lies: the flat stays from the first double over the resolution,
+/// goes from the one under it, and nothing goes unsaid short of tangency itself.
+#[test]
+fn a_flat_goes_at_the_same_move_anywhere_along_the_bar() {
+    use scx_brep::op::{Removal, WarningKind};
+    in_both(|cx| {
+        // The flat stands 11.5 from the origin and the wall ends at 12: these planes are doubles.
+        let limit = 11.5_f64 + 0.49999;
+        assert!(12. - limit <= 1e-5 && 12. - limit.next_down() > 1e-5);
+        let square = [
+            0.499989999,
+            limit.next_down() - 11.5,
+            limit - 11.5,
+            0.499995,
+            0.5 - 256. * f64::EPSILON,
+            0.5,
+            0.7,
+        ];
+        let last = 11. * f64::sqrt(1. - 0.04 * 0.04) - 10.5 + 8.5 * 0.04;
+        let leaning = [last - 1.0001e-5, last - 0.9999e-5, last + 1e-9];
+        for (s, asks) in [(0., &square[..]), (0.04, &leaning), (-0.04, &leaning)] {
+            for &d in asks {
+                let left = if s == 0. { 12. - (11.5 + d) } else { last - d };
+                let mut said = Vec::new();
+                for up in [0., 2e5] {
+                    let (b, id) = bar_at(s, up, cx);
+                    let made = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx)
+                        .unwrap_or_else(|e| panic!("{s} {d} {up}: {e:?}"));
+                    let kept = made.changes.faces.kept(id).len();
+                    assert_eq!(kept, usize::from(left > 1e-5), "{s} {d} {up}");
+                    let off = (valid(&made.body, cx) - volume(s, d)).abs();
+                    let removed = made.body.removed();
+                    let bound = removed.iter().map(|r| r.bound).sum::<f64>();
+                    assert!(off <= bound + 1e-6, "{s} {d} {up}: {off}");
+                    let gone = left > 0. && left <= 1e-5;
+                    assert_eq!(removed.len(), usize::from(gone), "{s} {d} {up}");
+                    let warned = made
+                        .report
+                        .warnings
+                        .iter()
+                        .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }));
+                    assert_eq!(warned.count(), removed.len());
+                    if let [r] = removed {
+                        assert_eq!(r.how, Removal::Closed);
+                        if s == 0. {
+                            // A circular segment fills over 2/3 of its rectangle.
+                            let chord = 2. * (left * (22. - left)).sqrt();
+                            let all = 17. * chord * left;
+                            assert!(r.bound >= all * 2. / 3. && r.bound <= all * (1. + 1e-9));
+                            assert!(r.area >= 17. * chord && r.area <= 17. * chord * (1. + 1e-9));
+                            said.push((r.area, r.bound));
+                        }
+                    }
+                }
+                assert!(said.windows(2).all(|w| w[0] == w[1]), "{d}: {said:?}");
             }
         }
     });

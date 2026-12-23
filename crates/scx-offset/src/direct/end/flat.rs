@@ -6,11 +6,14 @@
 use super::{Brep, FaceId, FaceSide, Surface};
 use crate::thin::outward_plane;
 use scx_brep::op::{Removal, Removed};
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::interval::Ivl;
+use support::{Side, Wall};
+
+mod support;
 
 pub(super) enum Event {
-    /// No chord is left. Where the plane still cuts the wall, by no more
-    /// than the resolution anywhere, the segment it leaves out.
+    /// No chord is left. Unless the plane is known to miss the wall, the
+    /// segment it still cuts, no higher than the resolution anywhere.
     Gone(Option<Removed>),
     Shorten,
     Extend,
@@ -21,11 +24,13 @@ const EPS: f64 = 64. * f64::EPSILON;
 /// Read only a single trimmed outer cylinder with two square ends.
 /// At a cap centre x the last point in direction n is at signed height
 /// (x-p).n + r |axis x n|. Between the caps this bound is affine.
+/// The flat moves by d from the plane `from` to the plane `to`, and what
+/// it leaves is read off `to` as stored.
 pub(super) fn event(
     b: &Brep,
     id: FaceId,
-    p: Point3,
-    n: Vec3,
+    from: Side,
+    to: Side,
     d: f64,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Event> {
@@ -50,11 +55,9 @@ pub(super) fn event(
     }
     let c = cylinder?;
     let axis = c.frame().z().as_vec();
-    let r = c.radius().mm();
-    let o = c.frame().origin();
+    let wall = Wall::new(c.frame(), c.radius().mm());
     let zone = b.resolution().zone().mm();
-    let span = r * axis.cross(n).length();
-    if ends.is_empty() || span <= zone {
+    if ends.is_empty() || c.radius().mm() * axis.cross(from.1).length() <= zone {
         return None;
     }
     let mut caps = [None; 2];
@@ -69,9 +72,8 @@ pub(super) fn event(
             Surface::Plane(_) if g.loops().len() == 1 => {
                 let (q, m) = outward_plane(g)?;
                 if m.cross(axis).length() <= EPS {
-                    let x = o + axis * ((q - o).dot(m) / axis.dot(m));
                     let end = caps.get_mut(usize::from(m.dot(axis) > 0.))?;
-                    if end.replace((g.id(), x)).is_some() {
+                    if end.replace((g.id(), (q, m))).is_some() {
                         return None;
                     }
                 } else if ends.contains(&g.id()) {
@@ -85,33 +87,34 @@ pub(super) fn event(
         return None;
     };
     // The height of the segment left at the higher end.
-    let mut left = f64::NEG_INFINITY;
-    // The resolution, with the roundoff of a height read as a difference
-    // of coordinates: a move by all but one resolution lands on it.
-    let far = [p, a.1, z.1].map(|x| x.to_vec().length());
-    let round = EPS * (r + far.into_iter().fold(0., f64::max));
-    let near = zone + round;
+    // perf: the enclosures cost every move of a flat on a bar about
+    // 49,000 instructions, 1.2% of a plain move.
+    let mut left = Ivl::from(f64::NEG_INFINITY);
+    let deep = if d < 0. { to } else { from };
     let mut change = false;
-    for (cap, x) in [a, z] {
-        let h = (x - p).dot(n) + span;
-        if !h.is_finite() || h - d.min(0.) >= span {
+    for (cap, end) in [a, z] {
+        // The deeper cut stays short of the axis.
+        let [most, rim] = wall.height(end, deep);
+        let [h, _] = wall.height(end, to);
+        if !most.is_finite() || !h.is_finite() || most.hi >= rim.lo {
             return None;
         }
-        left = left.max(h - d);
+        left = Ivl::new(left.lo.max(h.lo), left.hi.max(h.hi));
         // Beside the rim, on either side, the local edit reads a chord and
         // a wall edge as one and its loop crosses itself. The section
         // reads the plane asked for there, so the choice moves no geometry.
         // Half the resolution: a whole one off the rim the local edit holds,
         // and an edge the section joins would lie at the full allowance.
         change |= if d > 0. {
-            ends.contains(&cap) && h - d <= 0.5 * zone
+            ends.contains(&cap) && h.mid() <= 0.5 * zone
         } else {
-            !ends.contains(&cap) && h - d >= -0.5 * zone
+            !ends.contains(&cap) && h.mid() >= -0.5 * zone
         };
     }
     // Gone at both ends within the resolution is an event wherever the
-    // chord that goes last still stands.
-    let gone = d > 0. && left <= near;
+    // chord that goes last still stands. All of the enclosure is within
+    // it: where the rounding reaches past, the flat stays.
+    let gone = d > 0. && left.hi <= zone;
     if !change && !gone {
         return None;
     }
@@ -123,32 +126,26 @@ pub(super) fn event(
         if [id, a.0, z.0].contains(&g.id()) {
             continue;
         }
-        if let Some((q, m)) = outward_plane(g) {
-            let reach = r * axis.cross(n + m).length();
-            for x in [a.1, z.1] {
-                let gap = (p - x).dot(n) + d.min(0.) + (q - x).dot(m) - reach;
-                if !gap.is_finite() || gap <= zone {
-                    return None;
-                }
-            }
+        if let Some(other) = outward_plane(g)
+            && ![a.1, z.1]
+                .into_iter()
+                .all(|end| wall.apart(end, deep, other, zone))
+        {
+            return None;
         }
     }
     Some(if d < 0. {
         Event::Extend
     } else if gone {
-        // Permit roundoff in the cap support comparison. A segment above
-        // it is material the result adds: its record says so.
-        Event::Gone((left > round.min(zone * 1e-6)).then(|| {
-            // Its depth in the disk, and the chord there: the segment lies
-            // in their rectangle at every station.
-            let tilt = axis.cross(n).length();
-            let depth = left / tilt;
-            let chord = 2. * (depth * (2. * r - depth)).sqrt();
-            let length = (z.1 - a.1).length();
+        // Silent only where the plane is known to touch the wall or miss
+        // it. Anything else is material the result adds, or may add: its
+        // record says so, from above.
+        Event::Gone((left.hi > 0.).then(|| {
+            let [area, bound] = wall.segment(left, to.1, [a.1, z.1]);
             Removed {
                 how: Removal::Closed,
-                area: chord * length / tilt,
-                bound: chord * depth * length,
+                area,
+                bound,
             }
         }))
     } else {

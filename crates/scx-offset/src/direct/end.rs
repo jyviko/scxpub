@@ -268,18 +268,7 @@ pub(super) fn recess(
     {
         return Ok(None);
     }
-    let mut budget = cx.budget();
-    let event = scan(cx, &mut budget, |tick| flat::event(b, id, p, n, d, tick))?;
-    if event.is_none() {
-        if d > 0. {
-            return cx.metered(&mut budget, |cx| {
-                super::return_bevel::restore(b, id, p, n, d, request, cx)
-            });
-        }
-        if scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))?.is_none() {
-            return Ok(None);
-        }
-    }
+    // The plane asked for, as it will be stored.
     let translated;
     let target = if let super::Request::Supports([(_, target)]) = request {
         target
@@ -294,7 +283,26 @@ pub(super) fn recess(
     let Surface::Plane(plane) = target else {
         return Ok(None);
     };
-    let behind = plane.frame().z().as_vec().dot(n) > 0.;
+    let normal = plane.frame().z().as_vec();
+    let behind = normal.dot(n) > 0.;
+    let to = (
+        plane.frame().origin(),
+        if behind { normal } else { -normal },
+    );
+    let mut budget = cx.budget();
+    let event = scan(cx, &mut budget, |tick| {
+        flat::event(b, id, (p, n), to, d, tick)
+    })?;
+    if event.is_none() {
+        if d > 0. {
+            return cx.metered(&mut budget, |cx| {
+                super::return_bevel::restore(b, id, p, n, d, request, cx)
+            });
+        }
+        if scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))?.is_none() {
+            return Ok(None);
+        }
+    }
     let stock = if matches!(event, Some(flat::Event::Shorten | flat::Event::Gone(_))) {
         // Rejoin the wall before cutting. The original plane would
         // truncate the new section on the outward stroke.
