@@ -294,3 +294,34 @@ fn a_pin_in_the_fill_stands_through_every_kind_of_blend() {
         }
     }
 }
+
+/// A hole in the fill's strip stays open up through the fill of every kind of blend (row
+/// `PF7469`), 4 deep or through the block: the blend adds its fill less the part over the
+/// hole's circle, the same for either hole. The two curvature-continuous kinds, with no closed
+/// form, are held to each other alone.
+#[test]
+fn a_hole_under_the_fill_stays_open_through_every_kind_of_blend() {
+    let bare = walled();
+    for off in [0.8, 1.0] {
+        let drilled = |z: f64, h: f64| {
+            op(
+                &bare,
+                &cylinder([10.0, -10.0 - off, z], 0.5, h),
+                BooleanOp::Subtract,
+            )
+        };
+        let (blind, through) = (drilled(8.0, 5.0), drilled(-1.0, 14.0));
+        for ((kind, ask), (_, other)) in asks(&blind).into_iter().zip(asks(&through)) {
+            let (a, blind_faces) = blended(kind, &blind, ask);
+            let (b, through_faces) = blended(kind, &through, other);
+            let want = added(kind, Some(off)).unwrap_or(b);
+            for v in [a, b] {
+                assert!(
+                    (v - want).abs() < NEAR,
+                    "{kind}, {off}: adds {v}, not {want}"
+                );
+            }
+            assert_eq!([blind_faces, through_faces], [11, 10], "{kind}, {off}");
+        }
+    }
+}

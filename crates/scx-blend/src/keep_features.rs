@@ -114,11 +114,9 @@
 //! stands through the round, `R ∪ (B ∩ C)` as above, whether its top clears the fill or the
 //! fill covers it in part (ruled 12-05: one re-apply rule for every kept boss; where the fill
 //! covers the boss's foot, the fill meets the boss's walls in a sharp edge, not a ball rolled
-//! over the boss). A cut under the fill is refused as [`KeepError::SealedCut`], naming the cut
-//! and the asked edge: the fill would seal its mouth, and neither a closed cavity nor the
-//! cut filled (as the pin fills it) is the kept feature, a hole open to the outside. A cut
-//! that runs on through the body (its faces reach the support again, a hole through the
-//! floor) is not sealed: its walls, upright on a plane, run on through the fill, as
+//! over the boss). A cut under the fill stays open to the outside (row `PF7469`, replacing the
+//! 12-05 ruling, which refused a cut that ends in the body): its walls, upright on a plane, run
+//! on up through the fill, whether it ends in the body or runs on through it, as
 //! `R0 \ (C \ B)` with `C` its footprint's prism through the body and, on the fill's side,
 //! just past the fills of the rounds rolling on its support ([`Through`], row `PF2614`; the
 //! pin sections those rounds' sheets by a cut's walls whatever lies past them, and no other
@@ -185,9 +183,9 @@ pub enum KeepError {
         /// That round's face, in the blend of the body without the features.
         face: FaceId,
     },
-    /// A cut lies whole in the band of a concave asked edge (ruled 12-05): the round's fill
-    /// would seal its mouth, leaving a closed cavity, and the cut kept open to the outside is
-    /// not a set the round and the cut make.
+    /// A cut that ends in the body lies whole in the band of a concave asked edge, and its walls
+    /// are not upright on a plane, so they are not continued through the round's fill (row
+    /// `PF7469`): the fill would seal its mouth.
     SealedCut {
         /// The concave asked edge whose fill covers the cut.
         edge: scx_brep::EdgeId,
@@ -267,7 +265,8 @@ impl core::fmt::Display for KeepError {
             ),
             Self::SealedCut { cut, .. } => write!(
                 f,
-                "a cut of {} faces lies under the fill of a concave round, which would seal it",
+                "a cut of {} faces, its sides not square to the face it is in, lies under the \
+                 fill of a concave round, which would seal it",
                 cut.len()
             ),
             Self::Planes { .. } => write!(
@@ -316,8 +315,9 @@ struct Feature {
     through: Option<Through>,
 }
 
-/// A cut in a concave round's band that runs on through the body (a hole whose faces, from
-/// its walls, reach the support again; PF2614): its walls, planes and cylinders along the
+/// A cut in a concave round's band, open through the round's fill, whether it runs on through
+/// the body (a hole whose faces, from its walls, reach the support again; PF2614) or ends in it
+/// (row PF7469): its walls, planes and cylinders along the
 /// support's normal, continued through the round's fill. The kept set is `R0 \ (C \ B)`,
 /// `C` the footprint's prism through the cut's exit and past the fills of the rounds rolling
 /// on the support (no further, rows `PF5094`, `PF5607`): the round less its fill over the cut, the
@@ -328,6 +328,20 @@ struct Through {
     frame: Frame,
     /// The footprint in that frame.
     segs: Vec<Segment>,
+    /// How the cut ends in the body.
+    end: CutEnd,
+}
+
+/// How a cut under a concave round's fill ends ([`Through`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CutEnd {
+    /// It runs on through the body.
+    Through,
+    /// It ends in the body, all of it inside its footprint's column.
+    Blind,
+    /// It ends in the body and leaves the column (a drill's point, an undercut): the void is
+    /// taken as the body has it, and the prism opens the fill above it.
+    Shaped,
 }
 
 /// A boss's column: what of the body stands in it is put back on the round.
@@ -1802,35 +1816,48 @@ fn feature(
         if boss || !concave {
             return Ok(None);
         }
-        let Some((normal, frame, Some(segs))) = planar else {
-            return Ok(None);
-        };
-        let reach = footbox.max_length();
-        let upright = walls.iter().all(|&w| {
-            body.face(w).is_some_and(|face| {
-                matches!(
-                    face.surface(),
-                    Surface::Plane(_) | Surface::Cylinder(_) | Surface::Nurbs(_)
-                )
-            }) && inside_column(body, w, &walls, normal, &frame, reach, zone)
-        });
-        if !upright {
-            return Ok(None);
-        }
-        return Ok(Some(Feature {
-            support,
-            faces: walls.into_iter().collect(),
-            column: None,
-            through: Some(Through { frame, segs }),
-        }));
+        return Ok(
+            run_on(body, &walls, planar, footbox, zone).map(|(frame, segs)| Feature {
+                support,
+                faces: walls.into_iter().collect(),
+                column: None,
+                through: Some(Through {
+                    frame,
+                    segs,
+                    end: CutEnd::Through,
+                }),
+            }),
+        );
     }
     let faces: Vec<FaceId> = faces.into_iter().collect();
     if !boss {
+        // under a concave round's fill a cut that ends in the body stays open too, its walls
+        // continued up through the fill as a through cut's are
+        let through = if concave {
+            run_on(body, &walls, planar, footbox, zone).map(|(frame, segs)| {
+                let up: Vec3 = frame.z().into();
+                let reach = footbox.max_length();
+                let within = faces
+                    .iter()
+                    .all(|&f| inside_column(body, f, &walls, up, &frame, reach, zone));
+                Through {
+                    frame,
+                    segs,
+                    end: if within {
+                        CutEnd::Blind
+                    } else {
+                        CutEnd::Shaped
+                    },
+                }
+            })
+        } else {
+            None
+        };
         return Ok(Some(Feature {
             support,
             faces,
             column: None,
-            through: None,
+            through,
         }));
     }
     // a boss: only on a plane, its walls continued along the plane's normal (module docs)
@@ -2390,6 +2417,32 @@ fn mirror_y(s: Segment) -> Segment {
         Segment::Cubic { start, c1, c2, end } => Segment::cubic(m(start), m(c1), m(c2), m(end)),
         other => other,
     }
+}
+
+/// The frame and footprint of a cut whose `walls` can be continued along its support's normal
+/// through a fill: each a plane, a cylinder or a NURBS swept along the normal, on a plane with a
+/// footprint of segments; `None` for any other.
+fn run_on(
+    body: &Brep,
+    walls: &BTreeSet<FaceId>,
+    planar: Option<Planar>,
+    footbox: Extent3d,
+    zone: f64,
+) -> Option<(Frame, Vec<Segment>)> {
+    let (normal, frame, segs) = planar?;
+    let segs = segs?;
+    let reach = footbox.max_length();
+    walls
+        .iter()
+        .all(|&w| {
+            body.face(w).is_some_and(|face| {
+                matches!(
+                    face.surface(),
+                    Surface::Plane(_) | Surface::Cylinder(_) | Surface::Nurbs(_)
+                )
+            }) && inside_column(body, w, walls, normal, &frame, reach, zone)
+        })
+        .then_some((frame, segs))
 }
 
 /// Whether boss face `f` keeps inside its footprint's column (module docs): a wall a plane,
@@ -3074,9 +3127,21 @@ pub(crate) fn blend_kept(
     }
     // the through cuts: the round less its fill in each cut's prism, `R0 \ (C \ B)`
     for f in &kept.features {
-        let Some(Through { frame, segs }) = &f.through else {
+        let Some(Through { frame, segs, end }) = &f.through else {
             continue;
         };
+        if *end == CutEnd::Shaped {
+            // what of the cut lies outside its column: its void whole, as the body has it
+            let void = boolean(&deleted.body, body, BooleanOp::Subtract, cx)
+                .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+            let step = boolean(&at, &void.body, BooleanOp::Subtract, cx)
+                .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+            work += void.report.work + step.report.work;
+            let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
+            carry_made(&mut made, &mut fills, &mapped, &step.body);
+            changes = changes.then(mapped, &step.body, |o| o);
+            at = step.body;
+        }
         let o = frame.origin();
         let up: Vec3 = frame.z().into();
         // the prism's furthest run, past the round and the body each way
@@ -3573,7 +3638,7 @@ fn fill_heights(
         support: f.support,
         why,
     };
-    let Some(Through { frame, segs }) = &f.through else {
+    let Some(Through { frame, segs, end }) = &f.through else {
         return Err(unbounded(None));
     };
     let into = frame
@@ -3646,7 +3711,8 @@ fn fill_heights(
             scx_bodyq::tight_box(&body_in, Entity::Face(w), cx).map_err(|e| unbounded(Some(e)))?;
         exit = exit.max(behind(b));
     }
-    if exits.is_empty() {
+    // a cut that ends in the body has its floor among its faces, and no exit
+    if exits.is_empty() && *end == CutEnd::Through {
         return Err(unbounded(None));
     }
     for &g in exits {

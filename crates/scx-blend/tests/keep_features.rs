@@ -798,12 +798,55 @@ fn fill_in_column(c: f64, top: f64) -> f64 {
     }
 }
 
-/// A cut under a concave round's fill would be sealed by it (ruled 12-05): neither the closed
-/// cavity nor the cut filled in (the pin's answer, `bug:concave-fill-hole-filled`) keeps the
-/// hole open to the outside, so it is refused naming the asked edge and the cut's two faces.
+/// A blind hole under a concave round's fill stays open up through it, as a hole through the body
+/// does (row `PF7469`; until then refused as sealed, ruled 12-05): the step, its fill less the
+/// fill over the hole's disc, and the hole's 2 of depth. Solidcore's kernel fills it in
+/// (`bug:concave-fill-hole-filled`).
 #[test]
-fn a_hole_in_a_concave_round_s_band_is_refused() {
+fn a_blind_hole_in_a_concave_round_s_band_stays_open_through_the_fill() {
     let hole = cylinder([20.0, 12.0, 18.0], UP, 0.5, 3.0);
+    let (v, faces) = step_rounded_with(&hole, BooleanOp::Subtract).unwrap();
+    let want = 28000.0 + 40.0 * spandrel(3.0) - PI * 0.25 * 2.0 - fill_over_disc();
+    assert_near_closed_form(v, want);
+    assert_eq!(faces, 11);
+}
+
+/// A drilled hole, its point a cone below its upright side, stays open the same way: the void is
+/// the hole's own, the point included.
+#[test]
+fn a_drilled_hole_in_a_concave_round_s_band_keeps_its_point() {
+    let drill = op(
+        &cylinder([20.0, 12.0, 18.0], UP, 0.5, 3.0),
+        &cone([20.0, 12.0, 17.5], 0.0, 0.5, 0.5),
+        BooleanOp::Union,
+    );
+    let (v, faces) = step_rounded_with(&drill, BooleanOp::Subtract).unwrap();
+    let void = PI * 0.25 * 2.0 + PI * 0.25 * 0.5 / 3.0;
+    let want = 28000.0 + 40.0 * spandrel(3.0) - void - fill_over_disc();
+    assert_near_closed_form(v, want);
+    assert_eq!(faces, 11);
+}
+
+/// A hole wider below its mouth (radius 0.5 for 1, then 0.9 for 1) keeps all of its void.
+#[test]
+fn an_undercut_hole_in_a_concave_round_s_band_keeps_its_void() {
+    let hole = op(
+        &cylinder([20.0, 12.0, 18.0], UP, 0.5, 3.0),
+        &cylinder([20.0, 12.0, 18.0], UP, 0.9, 1.0),
+        BooleanOp::Union,
+    );
+    let (v, faces) = step_rounded_with(&hole, BooleanOp::Subtract).unwrap();
+    let void = PI * 0.25 + PI * 0.81;
+    let want = 28000.0 + 40.0 * spandrel(3.0) - void - fill_over_disc();
+    assert_near_closed_form(v, want);
+    assert_eq!(faces, 13);
+}
+
+/// A blind hole whose side leans to the face it is in is not continued through the fill, and is
+/// refused naming the asked edge and the hole's faces, never filled in.
+#[test]
+fn a_leaning_hole_in_a_concave_round_s_band_is_refused() {
+    let hole = cone([20.0, 12.0, 18.0], 0.3, 0.6, 3.0);
     let refused = step_rounded_with(&hole, BooleanOp::Subtract).unwrap_err();
     let InsertError::Kept {
         cause: KeepError::SealedCut { edge, cut },
@@ -829,7 +872,7 @@ fn a_hole_in_a_concave_round_s_band_is_refused() {
 /// A hole through the body under a concave round's fill runs on through the fill (row
 /// `PF2614`, the pin's `keep_features_in_bands`, which sections the round by a cut's walls
 /// whatever lies past them): the step, its fill less the fill over the hole's disc, and the
-/// hole through the block. Unlike a blind hole (above) nothing is sealed.
+/// hole through the block.
 #[test]
 fn a_hole_through_the_body_in_a_concave_round_s_band_runs_through_the_fill() {
     let hole = cylinder([20.0, 12.0, -1.0], UP, 0.5, 22.0);
