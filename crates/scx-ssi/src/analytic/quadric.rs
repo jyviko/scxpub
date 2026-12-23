@@ -748,10 +748,11 @@ fn inscribed(rev: &Revolution, o: Point3) -> Option<(f64, Polar)> {
 }
 
 /// Two cylinders whose axes are not parallel: where the bisecting planes' ellipses are proved
-/// within the tolerance of the section ([`crossing::Pair::node`]), those, crossing in two nodes, else the section itself ([`crossing`]). Decided by where the branches run,
-/// not by how near the two are to equal: radii `1e-7` apart on axes `3.4e-4` rad apart pass
-/// each other 0.08 mm apart, and cut as if they crossed a face there had two sides (PF7179).
-/// Pairs that are not nearly equal ([`crossing::Pair::of`]) are the general method's.
+/// within the tolerance of the section ([`crossing::Pair::node`]), those, crossing in two nodes,
+/// else the section itself ([`crossing`]). Decided by where the branches run, not by how near the
+/// two are to equal: radii `1e-7` apart on axes `3.4e-4` rad apart pass each other 0.08 mm apart,
+/// and cut as if they crossed a face there had two sides (PF7179). Pairs that are not nearly equal
+/// ([`crossing::Pair::of`]) are the general method's.
 fn cylinders(
     (a, ae): (&Surface, &Extent2d),
     [ra, rb]: [&Revolution; 2],

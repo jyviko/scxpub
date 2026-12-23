@@ -29,8 +29,9 @@
 //! **Where the branches pass each other.** The walls' tangent planes agree nearest at `x = +-
 //! r_a`, `y = 0`. The section is `s (p^2 - q^2) = G` in square coordinates `p`, `q` of the plane of
 //! `y` and `z`, so the branches pass `2 sqrt(|G| / s)` apart ([`Pair::necks`] bounds it from below,
-//! `d` bending `G`; [`Pair::node`] bounds from above how far the crossing lines stand from them). Radii `1e-7` apart at `3.4e-4` rad pass 0.08 mm apart: two
-//! branches, not a node. A pair whose neck is within the tolerance is not taken here.
+//! `d` bending `G`; [`Pair::node`] bounds from above how far the crossing lines stand from them).
+//! Radii `1e-7` apart at `3.4e-4` rad pass 0.08 mm apart: two branches, not a node. A pair whose neck
+//! is within the tolerance is not taken here.
 //!
 //! **Fitted and proved.** An arc is halved in its parameter; a part whose heights lie outside
 //! both extents, by intervals, is dropped, and every other is one cubic with the section's
