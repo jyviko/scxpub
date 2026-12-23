@@ -151170,3 +151170,81 @@ A closed surface is a face between two void regions: nothing inside is solid. Th
   2.481 for h 27 and 2.286 for h 27.1: past that a size is refused as too large, as before.
 - Test: `slanted_cut_flat_top::chamfers_whose_rails_cross_twice_when_run_on`. sampled: none new. retries: none. splits: none. slow-downs: where the traced rails
   do not meet, one more search for the crossing; not measured.
+## PF4788 as built (12-22): a NURBS ball centred on a wall, its seam tangent to it
+
+- **Symptom.** A cylinder (r 50, h 40) less a NURBS ball centred on its wall, the ball's seam tangent to the wall: the uncut
+  cylinder came back, checked clean, at radius 6, 2 and 0.5, and at 0.1 with the seam
+  `1e-8` off tangent. The pin builds it at the radii tried (6 and 2); the exact ball was right.
+- **Cause.** The ball's poles lie on the wall, and the cut leaves each pole along the seam. The field path had found both
+  curves; the net's squares beside the seam then reported the two poles as contacts too, and as the squares adjoin the two
+  were one contact a diameter wide, which is refused. Under Prove that refusal went on to `general::searched`, whose survey
+  left every pair undecided, whose search landed on none, and whose empty answer was taken.
+- **Fix.** (1) `field::off_traced_poles`: a contact whose every zero is proved within the coincidence of a pole, on a side a traced
+  arc runs to that pole from, is that arc's end and no contact. (2) An empty
+  answer of `searched` is not taken for one (`general::empty_stands`). Under Prove and Defer the pair's own refusal stands, unless one
+  patch is proved to keep to one side of the other (`Candidates::one_sided`, below). Under Sample
+  the empty answer stays, a sampled one owing `Owed::InteriorStart`, unless a crossing is seen on sampled points (`general::cross_inside`: two
+  places along a row or column of a 9 x 9 grid on opposite sides of the other patch, and the change between them found by halving). The
+  grid is a sample either way: a crossing narrower than it is not seen, and what it sees proves no curve. Cancellation and the budget end it
+  at any foot. (3) `scx_brep`'s `decided_passes` moved a loop's uses by
+  the surface's own periods; a closed net has none, and its seam's pcurve stayed a turn off its ends. It takes the
+  periods the loop was placed by.
+- **PF6719's sweeps.** Refusing every empty search under Prove loses `sweep_stadium`, `sweep_joined`, `sweep_any_curve` and
+  `sweep_on_its_edge` again. In each, one run's wall rests on the next one's along its own side, or meets it at the tips where it
+  closes on the path's axis, and keeps to one side of it everywhere else. That is what `one_sided` proves, and they build.
+- **What `one_sided` shows.** First, no side of one patch meets the other but on a rim of both
+  (`Candidates::sides_on_sides`, `pieces/sides.rs`; `Z` is the coincidence). A patch that ends on the other's inside is on one side of it,
+  so the second step shows nothing there (t2's controls: a square ending on another it stands across, flat, bowed or leaning; a wall that goes on
+  1.1 or 2.5 `Z` past the square's side; a side that lies on the other patch for half its length). Each side is cut into parts, in order,
+  and each part is proved off (more than `Z` from the whole other patch), on a rim (within `Z` of the other patch's rim, between the feet of the part's ends:
+  `Curve::coincident_within`), on a slope, or nothing. On a slope the side, standing over the other patch at one end of the part, is proved
+  nowhere on it from there on: the cross product of the patch's partials times the side's tangent has one sign, all three enclosed over one
+  rectangle of the patch's parameters that holds every piece near the part and the feet of its ends. Where the part starts is shown not to be on the far side of
+  the patch: the cross product times the way to it from a place of the patch has a lower bound of nought or more, both points enclosed from their surfaces with what
+  evaluation may lack. A start a hair under is not let go: a shallow slope makes a hair up only far inside the rim, and the crossing is there (t2's control). So walls tangent at the rim are not proved at a
+  resolution of 1e-9, where a coincidence past it the one is off the other by less than evaluation may lack; at the default 1e-5 they are. Where the other patch bends away from the side at the rim, tangent to it there, the slope is nought on the rim
+  and no part a little over `Z` from it is on a strict one: such a part is shown from its nearer end alone, by a start that
+  outweighs what the slope may lack over its length. A part is shown off along the way to it from the nearest place of the other patch too: past a rim
+  askew, the two may be nearer than `Z` along the patch's normal and square to its rim at once. Parts neither off nor on a rim are let go only where they are at most `Z / 2` long next to a part
+  that is off, or where they leave a rim on slopes that all go one way, each started so, and go off (or the same read back).
+  Everything else is undecided, and the pair's refusal stands. No use is made of a patch that may go on from the side, and no strip or
+  count of ends decides anything.
+  A pole is passed over. Second, inside both patches: the surviving pairs are cut until both pieces are flat and taken by region,
+  pairs beside each other (their boxes meet on both surfaces) joined. Each pair of a region has a direction, the normal of its piece of the
+  one surface, turned one way over the whole region (within a right angle of those beside it). Along it the one surface is shown never to
+  stand over the other by more than the coincidence, on that pair and every pair beside it: no `b - a = s n / |n|` with a distance `s` over
+  it, `|n|` enclosed and every bound outward. Round a place inside both where the surfaces cross the differences `b - a` take every
+  direction, so none would be shown. Every pair looked at is charged and polls the stop, as is each neighbour in the directions' gathering.
+- **What it doesn't see.** A touch inside both patches: the second step excludes a crossing there, not a contact on one
+  side, so an empty search beside such a touch could still be taken. No test shows one.
+- **A patch with no exact net** (a path sweep) has no rim curve here, so its sides are never shown on a rim and the pair's refusal stands. No body
+  of the sweep suites or the full run lost its answer to that.
+- **Limits of effort**, each a refusal, checked before the lists grow: 65536 pairs for each side of a patch; 4096 flat pairs; 262144
+  neighbours and 256 directions a pair in a region; 65536 halvings for each of four choices of directions.
+- **Swept** on this form: 348 cuts, 336 under Prove and 12 under Sample (five radii from 0.1 to 12, the ball on and off the cylinder's seam,
+  its own seam at 19 turns and seven leans, 12 of the cuts by the exact ball), each against its volume by a separate integral and the Full
+  check. Right and clean 295 (282 before this row), right volume with an undecided pair or a Full finding 11 (9), refused by name 42 (50),
+  wrong 0 (7, each the uncut cylinder, checked clean). The one clean before and not now (radius 6, turn 0.8, lean `1e-7`) is the same on main today:
+  its Full check reads two sharp trims since. Three that main answers are refused, and main's answer is the uncut cylinder at each: radius
+  0.1 at 0.7 turn 1.5707963, radius 0.5 at 0 turn 4.7123890, radius 2 at 0 turn 4.7123890.
+- **Open**, all refused by name and built by the pin where tried: a net ball near tangent or leaned `1e-7` to `1e-5` (`Trace`,
+  `Loops`, `Pcurve` of the ball's face), and 10 built at the right volume whose Full check finds or cannot decide a sharp
+  trim or a contact at a pole.
+- Tests: `ball_on_wall`: the seam tangent either way round, near tangent, three radii, off the cylinder's seam, the exact ball,
+  Prove and Sample, against the volume by quadrature of the closed lens area and a clean Full check; and a ball of radius
+  0.1 whose cut is not found, refused or right. scx-make `sweep_stadium`: a disc of one whole circle, its seam four ways, along a stretch and its end and
+  round the stadium (one seam is tangent to the end's wall at the rim). scx-ssi: a wall whose foot leaves a rim askew, three ways; one that starts a hair under the rim and comes up through three or eight coincidences in, at three slopes and up to 1000 from the origin; a crossing on a row of the grid, one narrower than the grid under each rule, the
+  budget and the stop in both looks, two walls that leave one line, going on or turned back, against one that ends on a plane and one through it; t2's controls (a crossing
+  on two cells' joint, a side on a flat, a bowed and a leaning sheet) and a crossing 1e-7 long, each both ways round; 64 strips across 64 against 65; runs of a side with one end and two; a direction off the axes and
+  off unit length either side of the coincidence; and an
+  empty searched answer whose debt is on the wrapper's answer and not in its trace.
+- `cut_on_a_joint` (scx-boolean): a slab and a bar whose wall crosses a block's top at its middle, the top one face or two joined on that
+  line, all nets, three operations, Prove and Sample: the closed volume and a clean Full check. An earlier
+  step finds the crossing there; `one_sided` is not asked, so the test holds the cut and not this rule.
+- sampled: none new; the grid only takes a sampled answer away. retries: none. slow-downs: one scan of the arcs per critical square on
+  a pole side; where the search answers nothing, under Sample up to 162 feet and up to 40 halvings for each two places that part, under Prove
+  `one_sided`, within the limits above. A choice a sampled point is seen to breach is given up at once; that only refuses, and proves nothing.
+  Instructions of the operation alone, main at 0244dd0316 and then this row, release. Under Prove: the closed stadium at radius 2.5 53.8 G and 94.8 G, its
+  stretch with one end 5.5 G and 26.0 G (4.7 times); with the disc one arc 61.1 G and 103.7 G, 18.2 G and 39.6 G (the pin 8.2 G for the last). Under Sample
+  1 to 5 % more. The net ball of radius 6 with its seam tangent 5.1 G under Prove, 0.49 G under Sample (the pin 0.64 G). Three ordinary cuts on nets cost
+  what they did.

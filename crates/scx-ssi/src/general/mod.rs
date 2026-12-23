@@ -105,7 +105,7 @@ use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceError};
 
 use crate::error::{Refusal, SingularKind, SsiError};
 use march::Rule;
@@ -1353,6 +1353,114 @@ fn crosses_at(
     }
 }
 
+/// The parts a side of a patch is cut into where [`cross_inside`] looks for a crossing.
+const CROSS_GRID: u16 = 8;
+
+/// Whether one patch is seen on sampled points to pass through the other away from the other's
+/// sides: along a row or a column of a grid over the one, two places stand more than `tol` off
+/// the other surface on opposite sides of it with nothing between them but places within `tol` of
+/// it, each over the inside of its extent, and so does the place between them where the side
+/// changes, found by halving. A sample only, either way: `false` says that no two places show a
+/// crossing (one narrower than the grid shows none), and a side read at two feet far apart may
+/// change with no crossing between them, so `true` is a reason to keep a refusal and proves no curve.
+///
+/// perf: a foot per grid point (162 in all) and up to 40 halvings for each two places that part,
+/// until one shows a crossing; only under Sample, where the search of undecided pairs answers nothing.
+fn cross_inside(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    for (from, to) in [(0, 1), (1, 0)] {
+        let (Some((&p, &pe)), Some((&q, &qe))) =
+            (s.get(from).zip(e.get(from)), s.get(to).zip(e.get(to)))
+        else {
+            continue;
+        };
+        // How far `p`'s point at `uv` stands off `q` along `q`'s normal at its foot; `None` over
+        // a side of `q`'s extent, or where there is no foot or normal.
+        let mut off = |uv: Point2| -> Result<Option<f64>, SsiError> {
+            budget.charge(1)?;
+            stop.check()?;
+            let at = p.point(uv);
+            let foot = match q.invert(at, None, Some(qe), budget, stop) {
+                Ok(inv) => inv.into_foot().at,
+                Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+                Err(SurfaceError::Stopped) => return Err(SsiError::Stopped),
+                Err(_) => return Ok(None),
+            };
+            let inside = qe.x_min() < foot.x
+                && foot.x < qe.x_max()
+                && qe.y_min() < foot.y
+                && foot.y < qe.y_max();
+            Ok(q.normal(foot, [Approach::Above; 2])
+                .filter(|_| inside)
+                .map(|n| (at - q.point(foot)).dot(*n)))
+        };
+        let node = |i: u16, j: u16| {
+            let f = |k: u16| f64::from(k) / f64::from(CROSS_GRID);
+            Point2::new(
+                pe.x_min() + f(i) * (pe.x_max() - pe.x_min()),
+                pe.y_min() + f(j) * (pe.y_max() - pe.y_min()),
+            )
+        };
+        // The last place off the other surface on each column, and on the row: a place within
+        // `tol` of it is on neither side and is passed over (a crossing on a grid line).
+        let mut columns: [Option<(Point2, f64)>; CROSS_GRID as usize + 1] = Default::default();
+        for i in 0..=CROSS_GRID {
+            let mut row: Option<(Point2, f64)> = None;
+            for (j, column) in (0..=CROSS_GRID).zip(&mut columns) {
+                let at = node(i, j);
+                let Some(now) = off(at)? else {
+                    (*column, row) = (None, None);
+                    continue;
+                };
+                if now.abs() <= tol {
+                    continue;
+                }
+                for (from, was) in [*column, row].into_iter().flatten() {
+                    if (was > 0.0) == (now > 0.0) {
+                        continue;
+                    }
+                    let (mut lo, mut hi) = (from, at);
+                    for _ in 0..40 {
+                        let mid = lo + (hi - lo) * 0.5;
+                        match off(mid)? {
+                            Some(d) if d.abs() <= tol => return Ok(true),
+                            Some(d) if (d > 0.0) == (was > 0.0) => lo = mid,
+                            Some(_) => hi = mid,
+                            None => break,
+                        }
+                    }
+                }
+                (*column, row) = (Some((at, now)), Some((at, now)));
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the search of a pair's undecided pieces ([`searched`]) that landed on nothing is an
+/// answer: no curve and no touch. Under a sampled `rule` it is, a sampled one
+/// (`Owed::InteriorStart`), unless a crossing is `seen` on a grid. Under the certified
+/// rule (Prove, Defer) that no start was found excludes no curve, so the pair's own refusal
+/// stands, unless the one patch is proved to keep to one side of the other
+/// ([`Candidates::one_sided`]).
+fn empty_stands(
+    rule: Rule,
+    seen: impl FnOnce(&mut Budget) -> Result<bool, SsiError>,
+    one_sided: impl FnOnce(&mut Budget) -> Result<bool, SsiError>,
+    budget: &mut Budget,
+) -> Result<bool, SsiError> {
+    if rule.samples() {
+        Ok(!seen(budget)?)
+    } else {
+        one_sided(budget)
+    }
+}
+
 /// The survey's plans traced: the pair's answer where no side has an implicit form, and where
 /// the field path refuses a square it cannot resolve.
 fn marched(
@@ -1889,7 +1997,9 @@ fn surrounds(b: &Branch, uv: Point2) -> bool {
 /// this is asked under: the sides are met and the pairs searched as that arm meets and searches
 /// them (row PF4388; under it the survey proves no plan and every pair is searched from its
 /// middles, the pin's route, [`settled`]). `None` where no pair was undecided (the refusal came from elsewhere)
-/// or the survey or the march refuses: the caller keeps its refusal. Operands in the march's one
+/// or the survey or the march refuses: the caller keeps its refusal. So does it where the search finds
+/// nothing and that is no answer ([`empty_stands`]; row PF4788: a NURBS ball centred on a
+/// cylinder's wall, whose cut was lost and the uncut cylinder answered). Operands in the march's one
 /// order ([`key`]), turned back.
 ///
 /// # Errors
@@ -1920,7 +2030,7 @@ fn searched(
         // The sides that lie along the other patch: the pin's boundary curves, near which it
         // passes over the pairs it searches (row PF3638).
         let rims = rim_curves::rim_stretches([a, b], [ae, be], acc, res, rule, budget, stop)?;
-        settled(
+        let (t, searched) = settled(
             [a, b],
             [ae, be],
             &survey,
@@ -1934,8 +2044,22 @@ fn searched(
             None,
             budget,
             stop,
-        )
-        .map(|(t, searched)| searched.then_some(t))
+        )?;
+        if !searched {
+            return Ok(None);
+        }
+        let none = t.branches.is_empty() && t.touches.is_empty() && t.nodes.is_empty();
+        if none
+            && !empty_stands(
+                rule,
+                |budget| cross_inside([a, b], [ae, be], tol, budget, stop),
+                |budget| survey.candidates().one_sided(budget, stop),
+                budget,
+            )?
+        {
+            return Ok(None);
+        }
+        Ok(Some(t))
     });
     match answer {
         Err(cut @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(cut),
