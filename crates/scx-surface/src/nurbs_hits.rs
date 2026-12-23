@@ -2176,22 +2176,24 @@ impl<'a> Search<'a> {
     }
 
     /// What the feet of `ts` in `y` (a box holding the search box's `U x V`, `uv`) are:
-    /// proved in a box ([`Self::foot_tight`]), or none where Krawczyk's image of `y` hulled
-    /// with `uv`'s surroundings past the extent's sides ([`Self::near_clip`]) misses that box
-    /// (the image holds every foot in it): no foot of `ts` lies in the box, nor on a side
-    /// there. The hull is the box the proof needs, stated up front, not a second try: `y`
-    /// alone, grown from a search box at the floor, can be narrower than the band past a side
-    /// across a slow direction (`tol / |S_v|`, row PF2739), and could then prove nothing.
+    /// proved in a box ([`Self::foot_tight`]), or none in `uv` with its surroundings past the
+    /// extent's sides ([`Self::near_clip`]). `y` is hulled with those, and Krawczyk's image of
+    /// it holds every foot in it: where the image misses them no foot of `ts` lies in the box,
+    /// nor on a side there. A foot the image shows elsewhere in `y` is another box's (row
+    /// PF2812: a line leaving a ridge had its foot in the next box, inside `y`, and the search
+    /// was left undecided). The hull is the box the proof needs, stated up front, not a second
+    /// try: `y` alone, grown from a search box at the floor, can be narrower than the band past
+    /// a side across a slow direction (`tol / |S_v|`, row PF2739), and could then prove nothing.
     /// `None` where neither is proved.
     fn feet_in(&self, job: &Job, y: [Ivl; 2], ts: Ivl, uv: [Ivl; 2]) -> Option<Found> {
         if let Some(k) = self.foot_tight(job, y, ts) {
             return Some(Found::Feet(y, k));
         }
         let [yu, yv] = y;
-        let [bu, bv] = self.near_clip(job, uv);
-        let y = [yu.hull(bu), yv.hull(bv)];
-        let k = self.foot_image(job, y, ts)?;
-        (finite(&k) && !meets(&k, &y)).then_some(Found::Empty)
+        let near = self.near_clip(job, uv);
+        let [bu, bv] = near;
+        let k = self.foot_image(job, [yu.hull(bu), yv.hull(bv)], ts)?;
+        (finite(&k) && !meets(&k, &near)).then_some(Found::Empty)
     }
 
     /// [`Search::foot_over`], then tightened: the one foot in `y` lies in `k`, so a proof
