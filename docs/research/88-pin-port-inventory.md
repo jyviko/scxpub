@@ -152204,3 +152204,11 @@ plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe 
 - **Not from this, seen on the way**: `scx_tess::tessellate` refuses some of these bodies at some chords. SolidCraft's path at 40, 56, 62, 70 and 80, a plane
   face at the mitre or at the corner's end, `Defect(Crossing)` at one to three of seven chords from 0.5 to 0.005; at 40 main's body is refused at chord 0.05 alike.
   Exact arcs at 80, the last bend's torus, `Defect(Refinement)` at 0.02 and finer (not run on main).
+
+## PF7391 as built (12-23): exact pipes with the seam in the bend's plane
+
+- Ten sizes from 31.5 to 59.1 were refused (`CornerJoin`, `Nurbs`) with the disc's seam in the first bend's plane; the same pipes with the seam to the
+  side were built. PF5102's and PF6845's changes above build them; nothing was added for the seam.
+- Volumes: each section point's own length up to the mitre planes, integrated over the disc without the kernel. scx and solidcore both give it to 1e-4 mm3.
+- Tests: scx-make `mitre_reach`, `an_exact_pipe_with_its_seam_in_the_bends_plane_is_built_at_every_size`.
+- sampled: none new. retries: none. slow-downs: none measured.
