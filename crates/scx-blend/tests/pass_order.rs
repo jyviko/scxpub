@@ -166,11 +166,11 @@ fn post_holds(r: f64) -> f64 {
 
 /// What a round of radius `a` holds at a square corner beside its walls' whole runs, along an
 /// upright rounded `q`. `same`: both bend one way, so the round turns inside the upright's,
-/// which no ball larger than `q` does: the tight corner's patch, `a ((a^2 - q^2) + q^2 pi / 4)
-/// / 3` in the square of side `a` (at `a = q` the ball's `pi a^3 / 12`).
+/// which no ball larger than `q` does: past it the upright's ball rolls on along the crease of the
+/// two walls' rounds (`scx_testkit::tight_corner`; at `a = q` the ball's `pi a^3 / 12`).
 fn corner_holds(a: f64, q: f64, same: bool) -> f64 {
     if same && a > q {
-        return a * (a * a - q * q + q * q * FRAC_PI_4) / 3.0 - 2.0 * S * a * a * a;
+        return scx_testkit::tight_corner::holds(a, q, FRAC_PI_2) - 2.0 * S * a * a * a;
     }
     let m = if same { -M } else { M };
     FRAC_PI_2 * (S * q * a * a + m * a * a * a) - 2.0 * S * a * a * q
