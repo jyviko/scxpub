@@ -294,7 +294,9 @@ fn the_torus_slits_run_round_is_warned_where_each_rail_closes() {
 /// Truth: the two chamfered parts' union, the case lab's `tests/data/chamfer_wrap/union_truth.py`
 /// (two grids within 3e-5 of each other; at 15 degrees, 1.412966 and 1.5, a second integral, the
 /// section sweep, within 1.1e-3), and `exposed.py` for zA 8 and 7.2. Both take the D59 section
-/// as the law: they check the integrals and the trim, not the section. The pin builds
+/// from one code: they check the integrals and the trim, not the section. `ring_mesh.py` there
+/// checks it apart from them, one wall's ring as a closed mesh: 67.029000 and 67.182636 at 15
+/// degrees and 1.5, 68.798093 and 71.029780 at zA 7.2. The pin builds
 /// 69051.494504, 69049.519527 and 69058.679587 at 15 degrees.
 #[test]
 fn a_turned_slits_bevels_trim_each_other_where_they_meet() {
@@ -309,6 +311,10 @@ fn a_turned_slits_bevels_trim_each_other_where_they_meet() {
         (5.0, 6.15, 5.0, 1.5, 69_010.202),
         (15.0, 6.15, 5.0, 1.5, 69_010.530_02),
         (20.0, 6.15, 5.0, 1.5, 69_010.710_35),
+        // a little turn: main's mitre built these two invalid, a rail across the torus's own
+        // seam circle at z = 0 left uncut (row PF7314)
+        (2.0, 6.15, 5.0, 0.6, 69_067.430_20),
+        (2.0, 6.15, 5.0, 0.9, 69_055.539_61),
     ] {
         turned_at_union(tilt, (z_a, half), s, Proofs::Sample, want);
     }
