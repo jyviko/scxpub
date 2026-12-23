@@ -671,7 +671,8 @@ mod tests {
             let [v0, v1] = at;
             let [a, b] = [[1.5, v0], [3.5, v1]]
                 .map(|at| s.point_over(at.map(Ivl::from), [Approach::Above; 2]));
-            assert!(length(less(a, b)).hi < 1.0e-8, "{a:?} {b:?}");
+            // to the width of the enclosures, whose rounding grows with `l`
+            assert!(length(less(a, b)).hi < 1.0e-12 * l, "{a:?} {b:?}");
             assert!(!apart(&s, UP), "{l}");
             assert!(apart(&to_tip(net(0.0), |_, _| 1.0), UP), "{l}");
         }
