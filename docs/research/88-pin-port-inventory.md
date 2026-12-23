@@ -150172,6 +150172,8 @@ approximation tolerance stays apart; the crease's band comes from the crease in 
   smooth crossing past it is not the round's. The pin drops its trace past the cap too (`make_end_at_smooth_vertex`). At any
   other end the crossing is the rail's own: a rim that runs on between two other faces is cut by those, past that plane
   (`bend_ends.rs`, `a_rail_crosses_onto_its_end_face_past_the_plane_square_to_the_rim`).
+  No shape was found where dropping that crossing changes the solid: slants of 0.1 to 0.6 either way, round and chamfer, sizes
+  1 and 3 plan and build the same under the wider rule, so no test tells the two rules apart.
 
 Checked against an integral made without a kernel, within 5e-6 mm3, Sample: cut 15 at 1.25 and 1.3, cut 10 at 0.8 and 1.3; all
 21 faces, 51 edges, 32 vertices, as solidcore, and Prove builds the same. The NURBS twins build at those volumes, with one
