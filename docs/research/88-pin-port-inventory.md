@@ -151610,3 +151610,21 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Left refused by name, with main's body wrong: the quarter disc under Prove (a rail step not enclosed, `Rail`), and at uprights from 1.2 up to
   the limit (`NoCrossing` on the short piece left under Sample, `Rail` under Prove); the pin refuses those from 1.2 too.
 - sampled: none new; the traces are the plan's own. retries: none. slow-downs: the net corners now take two blends.
+
+## PF7602 as built (12-23): sweeps of leaning profiles stay near linear in their stations
+
+Since PF6872 a loft's skin is read for a wall that comes back through an end face (`loft::crossing::through`), and each line
+read there was cut into its Bezier spans one knot at a time, each cut a copy of the curve. A sweep is a loft through its
+stations, so that was square in them at each place. PF7656 leaves out the spans that cannot be on the face; this is the rest.
+
+- `NurbsCurve::with_knots_raised`'s insertion (`raise`) is one pass over the points: nothing after a knot moves. `bezier_spans`
+  uses it (`runs_raised`), with the arithmetic of `insert_knot` in its order: the values are the same to the bit
+  (`raising_knots_in_place_is_inserting_them_one_by_one`).
+- `bend::Bound`: a caller that asks only whether a bend is under the limit gets the search to a quarter of the limit first; with
+  twice the coarse gap to spare its answers are the coarse search's. A profile kept upright still reads the bound's value. An
+  oblique sweep is held clear of itself by the same bounds: what the rough ones do not prove clear is read again with the sharp
+  ones, which alone refuse (`a_bound_read_only_against_the_limit_gives_the_same_answers`).
+- No refusal, cap, tolerance or proof changed; every body measured has the content hash it had.
+- sampled: none. retries: none (the proof that a path keeps clear of itself is refined once, as the bend search is: no body is made
+  twice). slow-downs: an oblique sweep whose path the rough bounds do not prove clear of itself is read twice. No pin function was
+  ported.
