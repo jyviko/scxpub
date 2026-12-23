@@ -2189,7 +2189,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 
 - Input: any of these.
 - Truth: there is no such surface.
-- solidcore: builds it, and later answers are NaN.
+- solidcore: builds it, and later answers are NaN. From pin bce254529d (#35741) NaN weights are refused; NaN knots and points still build.
 - scx: refuses.
 - Evidence: `pin_defects::nurbs_surface_new`, `nurbs_surface_from_homogeneous`; research 63 §2.7.
 - Seen: current pin.
@@ -2237,6 +2237,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: uses the extent, and clears the row where the surface is proved regular (its normal vanishes nowhere), so an off-surface row pinches nothing (PF2123: the smooth loft through circles of radii 20, 10, 20 has its middle row on the axis; the pin passes it only because that point is 20 from the origin).
 - Evidence: `crates/scx-surface/src/health.rs`; research 88, "PT44" and "check-loft-1 slice 1".
 - Also (PF2543, 12-09; PF2551, 12-18): the rechart's Duffy pole chart at a polynomial corner whose two tangents are parallel and of equal length (every singular corner of SolidCraft's subdivision fits seen so far) has a first row of point size that is not the collapsed pole side; the pin builds that chart and passes it only by this test. scx chooses each singular cell's cut before sewing from the first control rows of both cuts, read against the check's net tolerance with rounding allowed for (`cut` in `crates/scx-make/src/rechart.rs`): the pin's cut where its rows are resolved, the cut through the singular corner where the pin's has a point-sized row and the corner cut's rows are resolved, else the pin's cut as an explicit undecided case. This is not a fix for every corner: weights or very short tangents can make the corner cut's rows point sized too (review 1218zv's rational corner keeps the pin's cut for that reason), and where both cuts collapse scx keeps the pin's chart and its finding. On the cases tested (`scx-make` `tests/rechart.rs`: the pin's own patch, the dissolved-cube fits, the rational and opposite-tangent corners) Full finds nothing; the corner cut's two charts meet at the cusp, which the check leaves as one undecided item (a check gap, not a finding).
+- #35821 (pin bce254529d) makes the pin's scan read every interior row and column; until then it stopped at the first one that was not collapsed. scx read them all already.
 - Seen: earlier pin.
 
 ### `planar-region-accepts-crossing-loops`
