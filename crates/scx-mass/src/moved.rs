@@ -191,6 +191,13 @@ impl Mass {
     /// stored in `f64` has its own coordinates rounded, which is not in them.
     #[must_use]
     pub fn moved(&self, motion: &Motion) -> Option<Self> {
+        self.moved_adding(motion).map(|(m, _)| m)
+    }
+
+    /// [`Mass::moved`], and what the move alone adds to each error: not this measurement's own
+    /// error, turned, but all that a map off rigid, its own error, the rounded reference and the
+    /// rounding here put on top of it.
+    pub(crate) fn moved_adding(&self, motion: &Motion) -> Option<(Self, MassErrors)> {
         let map = &motion.map;
         let axes = [map.x_axis(), map.y_axis(), map.z_axis()];
         let [a, b, c] = axes;
@@ -219,24 +226,27 @@ impl Mass {
         let e = &self.error;
         let (volume, area) = (self.volume.abs(), self.area.abs());
         let first = times(rows, self.first);
-        let e_first = times(sizes, e.first) * k
+        let sides = rows.map(abs);
+        let own_first = times(sides, e.first);
+        let add_first = own_first * s
             + times(sizes, abs(self.first)) * (s + gamma(TWO_SUMS) * k)
-            + times([slack; 3], abs(self.first)) * k
+            + times([slack; 3], abs(self.first) + e.first) * k
             + d * ((volume + e.volume) * k);
+        let e_first = own_first + add_first;
         let second = turned(rows, self.second);
-        let turned_error = scaled(turned(sizes, e.second), k);
+        let own_second = turned(sides, e.second);
         let magnitudes = turned(sizes, each(self.second, f64::abs));
         // The entries' own error on either side of `R S R^T`: each at most `t`, times the sum of
         // `S`'s sizes and the largest entry.
-        let m = each(self.second, f64::abs);
+        let m = plus(each(self.second, f64::abs), e.second);
         let all = m.xx + m.yy + m.zz + 2.0 * (m.yz + m.zx + m.xy);
         let skew = 2.0 * t * (widest(map) + t) * all * k;
         let rounded = scaled(magnitudes, s + gamma(2 * TWO_SUMS) * k);
-        let own = each(plus(turned_error, rounded), |v| v + skew);
+        let own = each(plus(scaled(own_second, s), rounded), |v| v + skew);
         // About a reference `d` off: S + F d^T + d F^T + V d d^T.
         let f = abs(first) + e_first;
         let v = (volume + e.volume) * k;
-        let e_second = Sym3 {
+        let add_second = Sym3 {
             xx: own.xx + 2.0 * d.x * f.x + v * d.x * d.x,
             yy: own.yy + 2.0 * d.y * f.y + v * d.y * d.y,
             zz: own.zz + 2.0 * d.z * f.z + v * d.z * d.z,
@@ -247,24 +257,32 @@ impl Mass {
         let area_first = times(rows, self.area_first);
         // Each piece of area is scaled on its own, no farther from the reference than `reach`.
         let pieces = s * self.reach * (area + e.area) * k;
-        let e_area_first = times(sizes, e.area_first) * k
+        let own_area_first = times(sides, e.area_first);
+        let add_area_first = own_area_first * s
             + times(sizes, abs(self.area_first)) * (gamma(TWO_SUMS) * k)
-            + times([slack; 3], abs(self.area_first)) * k
+            + times([slack; 3], abs(self.area_first) + e.area_first) * k
             + d * ((area + e.area) * k)
             + Vec3::new(pieces, pieces, pieces);
         // The bounds' own sums round too.
         let up = 1.0 + gamma(32);
+        let added = MassErrors {
+            volume: s * (volume + e.volume) * up,
+            first: add_first * up,
+            second: scaled(add_second, up),
+            area: s * (area + e.area) * up,
+            area_first: add_area_first * up,
+        };
         let out = Self {
             about,
             first,
             second,
             area_first,
             error: MassErrors {
-                volume: (e.volume * k + s * volume) * up,
-                first: e_first * up,
-                second: scaled(e_second, up),
-                area: (e.area * k + s * area) * up,
-                area_first: e_area_first * up,
+                volume: (e.volume + added.volume) * up,
+                first: (own_first + added.first) * up,
+                second: scaled(plus(own_second, added.second), up),
+                area: (e.area + added.area) * up,
+                area_first: (own_area_first + added.area_first) * up,
             },
             removed: self.removed * (k * up),
             reach: self.reach * (k * up),
@@ -273,7 +291,7 @@ impl Mass {
                 .max(0.0),
             ..*self
         };
-        out.is_finite().then_some(out)
+        out.is_finite().then_some((out, added))
     }
 
     /// Whether the reference and every integral are numbers.

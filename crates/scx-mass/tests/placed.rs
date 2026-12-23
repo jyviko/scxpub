@@ -62,6 +62,10 @@ fn turn(angle: f64, shift: Vec3) -> Affine {
 
 /// `b` with every face of a curved kind on its exact rational net.
 fn on_nets(b: Brep) -> Brep {
+    swapped_for_nets(b, |s| !matches!(s, Surface::Plane(_)))
+}
+
+fn swapped_for_nets(b: Brep, which: fn(&Surface) -> bool) -> Brep {
     // The box is widened by its roundings, past a cone's apex: a short binary end is taken back.
     let end = |x: f64| {
         let short = (x * 1024.0).round() / 1024.0;
@@ -69,7 +73,7 @@ fn on_nets(b: Brep) -> Brep {
     };
     let nets: Vec<(FaceId, NurbsSurface<3>)> = b
         .faces()
-        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .filter(|f| which(f.surface()))
         .map(|f| {
             let wide = f.uv_box().unwrap();
             let uv = Extent2d::from_bounds(
@@ -220,7 +224,8 @@ fn an_exact_copy_adds_nothing() {
     let at = Placement::between(&b, &b, &Affine::IDENTITY).unwrap();
     assert!(at.drift() < 1e-25, "{:e}", at.drift());
     let own = measured(&b, None);
-    let from = own.placed(&at, accuracy(1e-15)).unwrap();
+    // The move's arithmetic alone is a few roundings, over a share of 1e-15.
+    let from = own.placed(&at, accuracy(1e-13)).unwrap();
     let ideal = own.moved(at.motion()).unwrap();
     let (v, a) = (from.error.volume, from.error.area);
     assert!((v - ideal.error.volume).abs() < 1e-25 + f64::EPSILON * v);
@@ -375,4 +380,39 @@ fn a_cavity_s_reading_is_not_lost_in_the_outer_volume() {
         ..own
     };
     assert!(small.placed(&at, accuracy(1e-9)).is_none());
+}
+
+/// t2's body (1222wG): a block all on nets, its copy the exact image under a stretch of
+/// `1 + 2^-22` along `x`. The map passes for a move and no record is off, yet the volume is off by
+/// that stretch: over 1e-9 the copy measures itself, and at 1e-5 the stated error holds it.
+#[test]
+fn a_stretch_that_passes_for_a_move_is_in_the_errors() {
+    let b = swapped_for_nets(body(Kind::Block), |_| true);
+    let k = 1.0 + 1.0 / f64::from(1 << 22);
+    let a = Affine::from_axes(Vec3::new(k, 0.0, 0.0), Vec3::Y, Vec3::Z, ORIGIN);
+    let mut d = b.edit();
+    let ids: Vec<FaceId> = b.faces().map(|f| f.id()).collect();
+    for id in ids {
+        let f = d.face_mut(id).unwrap();
+        let Surface::Nurbs(n) = f.surface.clone() else {
+            panic!("a net")
+        };
+        let made = NurbsSurface::new(
+            n.knot_vector(ParamAxis::U).clone(),
+            n.knot_vector(ParamAxis::V).clone(),
+            n.points().map(|&[x, y, z]| [x * k, y, z]),
+            n.weights().cloned(),
+        )
+        .unwrap();
+        f.surface = Surface::Nurbs(Arc::new(made));
+    }
+    let copy = finish(d);
+    let own = measured(&b, None);
+    let at = Placement::between(&b, &copy, &a).unwrap();
+    assert!(own.placed(&at, accuracy(1e-9)).is_none());
+    assert!(own.placed_for_inertia(&at, accuracy(1e-9)).is_none());
+    let from = own.placed(&at, accuracy(1e-5)).unwrap();
+    agrees("a stretch", &from, &copy);
+    let direct = measured(&copy, None);
+    assert!((direct.volume - own.volume).abs() > 2.3e-7 * own.volume);
 }

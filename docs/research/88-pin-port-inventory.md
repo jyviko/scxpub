@@ -147727,15 +147727,20 @@ as the analytic body does (PF6346), in Sample and Prove.
 - A stored copy is not that image: its frames and control points are rounded. `Placement::between(source, copy, map)` compares the
   two bodies' records, once, with nothing integrated, and bounds what the difference can add to volume, area and moments: per face
   the swept volume and the change of the area vector, a rational net from its homogeneous points on each knot cell, the closure's
-  strips, fans, tubes and balls, and the walls of every patch. It relies on nothing the transform promises.
-- `Mass::placed` adds that bound to the errors, or gives `None` where it is over the accuracy asked or could turn what the shells'
-  guard read (`Mass::guard`, new). `Mass::placed_for_inertia` holds the moments to the tensor's own size as well.
+  strips, fans, tubes and balls, and the walls of every patch. It relies on nothing the transform promises. A trim that runs a
+  rounding past a net's end is read on the end piece run on, with the weight proved above zero there, else `None`; a corner's
+  points are boxes that hold them; an edge run past its knots gives `None`. A face is taken to cover no point of its sheet twice.
+- `Mass::placed` adds that bound to the errors, or gives `None` where what is added, by the records and by the move itself (a map a
+  little off rigid, a chain's error, the reference's rounding), is over the accuracy asked in volume, area or a moment against the
+  reach, or could turn what the shells' guard read (`Mass::guard`, new). `Mass::placed_for_inertia` holds the tensor's entries to
+  its trace as well; it promises nothing of a needle's least principal moment.
 - A chain is the sum of its steps' bounds over the one composed move (`Placement::then`).
 - `None`, and the caller integrates the copy: a procedural face, a net with a weight not above zero, other pieces or strips, and a
   turn whose rounding the transform put into a radius or a uv (PF7245).
 - The input integral stays an estimate; only what the move adds is bounded.
 - Tests: `tests/placed.rs` (every made body by five moves against the copy's own integration, copies off by 1e-7, a chain of twelve,
-  what does not correspond, a cavity's guard), `tests/moved.rs`, and two in `placed.rs` (the analytic speeds, unequal weights).
+  what does not correspond, a cavity's guard, a stretch of `1 + 2^-22` with the records exact), `tests/moved.rs`, and six in
+  `placed.rs` (the analytic speeds, unequal weights, a trim past an end with weights 1 and 1e9, the move's own error, the inertia).
 
 ## PF5723 as built (12-22): a slot's moved floor landing on the face below it
 
