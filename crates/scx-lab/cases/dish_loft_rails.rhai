@@ -22,8 +22,8 @@
 // rims between the frustums within the loft's tolerance (1e-4 of its size, some 9e-3 mm), so
 // each kernel's volume is off it by at most that over the walls.
 //
-// Counts: each side makes one wall and two caps close them, 6 faces, 12 edges; with nurbs
-// sections the wall is one face with a seam.
+// Counts: each side makes one wall and two caps close them, 6 faces, 12 edges, however a
+// section is drawn: one nurbs curve round it is cut at the square's corners.
 
 describe("dish_loft_rails", "Shallow dish lofted through four level squares on corner rails, its middle starting level");
 
@@ -63,11 +63,7 @@ for i in 0..4 {
 }
 
 let body = rail_loft(frames, squares, guides, #{ wires: wires });
-if wires == "pieces" {
-    expect(body, #{ check: "clean", faces: 6, edges: 12 });
-} else {
-    expect(body, #{ check: "clean" });
-}
+expect(body, #{ check: "clean", faces: 6, edges: 12 });
 show(body);
 
 sweep("rise", #{ rise: [0.1, 0.5, 0.9, 1.1, 2.0, 5.0], rails: [3.0, 4.0], wires: ["pieces", "nurbs"] });
@@ -78,3 +74,4 @@ gate(#{ rise: 0.9 });
 gate(#{ rise: 5.0 });
 gate(#{ down: "on" });
 gate(#{ wires: "nurbs" });
+gate(#{ wires: "nurbs", rise: 5.0 });

@@ -323,6 +323,7 @@ fn held(
         }
         curves.push(c);
     }
+    let curves = on_shared_knots(curves)?;
     if ends == SpaceEnds::Capped {
         let last = sections.len() - 1;
         let no_cap = [0, last]
@@ -465,7 +466,7 @@ fn held(
             per.push(Anchor {
                 t: hit.t,
                 // A foot on the seam is read at either end of the curve: at its start.
-                u: if closed && (hit.foot.at < ON_SEAM || 1.0 - hit.foot.at < ON_SEAM) {
+                u: if closed && (hit.foot.at < ROUNDED || 1.0 - hit.foot.at < ROUNDED) {
                     0.0
                 } else {
                     hit.foot.at
@@ -853,9 +854,42 @@ fn caps(
     Ok([cap(0, dom.y_min(), false)?, cap(last, dom.y_max(), true)?])
 }
 
-/// How near its ends, `0` and `1`, a closed section's parameter is read on the seam: the rounding
-/// of a foot's parameter there.
-const ON_SEAM: f64 = 16.0 * f64::EPSILON;
+/// How far apart two parameters of sections on `[0, 1]` may be and be one, by rounding alone: a
+/// closed section's foot on its seam from `0` or `1`, and one corner's knot in two sections.
+const ROUNDED: f64 = 16.0 * f64::EPSILON;
+
+/// `curves`, on `[0, 1]`, with a knot within [`ROUNDED`] of one of an earlier curve's on it: the
+/// corners of sections drawn alike but scaled (squares at chord-length knots) come out a rounding
+/// apart, and kept as two knots they would cut a wall that wide between them (PF7529).
+fn on_shared_knots(curves: Vec<NurbsCurve<3>>) -> Result<Vec<NurbsCurve<3>>, LoftError> {
+    let mut seen: Vec<f64> = Vec::new();
+    let mut out = Vec::with_capacity(curves.len());
+    for c in curves {
+        let mut knots = c.knots().to_vec();
+        for k in &mut knots {
+            let after = seen.partition_point(|x| x < k);
+            let near = [after.checked_sub(1), Some(after)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| seen.get(i))
+                .find(|x| (*x - *k).abs() <= ROUNDED);
+            match near {
+                Some(&x) => *k = x,
+                None => seen.insert(after, *k),
+            }
+        }
+        out.push(if knots == c.knots() {
+            c
+        } else {
+            NurbsCurve::new(
+                KnotVector::new(c.degree(), knots)?,
+                c.points().to_vec(),
+                c.weights().map(<[f64]>::to_vec),
+            )?
+        });
+    }
+    Ok(out)
+}
 
 /// Where a tube's seam goes so that no rail crosses it: `None` where no rail's run meets
 /// `u = 0`, or only runs that stand on it, else a `u` inside the widest stretch of the loop no run
@@ -890,7 +924,7 @@ fn clear_seam(anchors: &[Vec<Anchor>], knots: &KnotVector) -> Result<Option<f64>
             }
         }
     }
-    // A run that stands on the seam ([`ON_SEAM`]) does not cross it: the rail is held along the
+    // A run that stands on the seam ([`ROUNDED`]) does not cross it: the rail is held along the
     // seam's edge, as a rail on any other corner is along its wall's (PF7610).
     let crosses = |&(lo, hi): &(f64, f64)| (lo <= 0.0 || hi >= 1.0) && (lo, hi) != (0.0, 0.0);
     if !runs.iter().any(crosses) {
