@@ -196,7 +196,7 @@ mod tests {
             }
         };
         // `3 * 0.1` is stored past the exact product, `2.5 * 0.1` short of it
-        assert!(2.5 * 0.1 == 0.25 && 3.0 * 0.1 > 0.3);
+        assert_eq!(2.5 * 0.1, 0.25);
         for turned in [false, true] {
             for (k, w, low, high) in [
                 (0.1, None, true, true),

@@ -674,12 +674,7 @@ fn cliff_refused(route: &CornerRoute) -> bool {
 /// Whether `corner` is a convex N x N corner put on its planes where its faces are proved ones
 /// (row `PF6552`). Two ridges crossing ([`crate::mixed::convex_nxn::crossing_class`]) are not:
 /// they are set back on the nets themselves, promotion on or off (row `PF6266`).
-fn convex_on_planes(
-    body: &Brep,
-    plan: &Plan,
-    corner: &Corner,
-    route: &CornerRoute,
-) -> bool {
+fn convex_on_planes(body: &Brep, plan: &Plan, corner: &Corner, route: &CornerRoute) -> bool {
     *route == CornerRoute::ConvexNxN
         && !crate::mixed::convex_nxn::crossing_class(body, plan, corner)
 }
@@ -690,8 +685,8 @@ pub(crate) struct CornerFlats {
     pub vertex: VertexId,
     /// Whether a turn of two net rounds that builds on its nets
     /// ([`crate::corner::turns_on_nets`]), or a convex N x N corner ([`convex_on_planes`], row
-    /// `PF6552`), is among the corners whose faces these are: the planes
-    /// replace that route, and it is not tried after them.
+    /// `PF6552`), is among the corners whose faces these are: the planes replace that route, and
+    /// it is not tried after them.
     pub replaces: bool,
     /// Each face with its plane.
     pub with: OnPlanes,
@@ -699,9 +694,9 @@ pub(crate) struct CornerFlats {
 
 /// The NURBS faces, each with its plane, at the corners of `plan` that `routes` send to the
 /// setback as `NotPlanar` or refuse as a turn ([`flattens`]), or turn on two nets
-/// ([`crate::corner::turns_on_nets`]) or take a convex N x N corner ([`convex_on_planes`]), or whose crowded end the free cap would close on its
-/// nets ([`crate::free_cap::crowded_nets`], row `PF6955`), where every round at the corner is a line edge between planes once
-/// its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
+/// ([`crate::corner::turns_on_nets`]), or that are convex N x N ([`convex_on_planes`]), or whose
+/// crowded end the free cap would close on its nets ([`crate::free_cap::crowded_nets`], row
+/// `PF6955`), where every round at the corner is a line edge between planes once its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
 /// ([`Flats::plane`]). A corner with a face or edge that is not so proved adds nothing, so
 /// its refusal stands; a corner with no NURBS face adds nothing (it is refused for another
 /// reason). With them come the NURBS planes at those rounds' ends ([`Flats::at_ends`]). At a
@@ -1085,7 +1080,7 @@ mod tests {
             let mut budget = Budget::unlimited();
             let tol = doc.resolution().approx();
             let plan = crate::plan(&body, &asks, tol, &mut budget, &stop).unwrap();
-            let flat = |c: &crate::Corner| {
+            let flat = |c: &Corner| {
                 let faces: BTreeSet<FaceId> = c
                     .blended()
                     .iter()
