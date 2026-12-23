@@ -462,7 +462,7 @@ fn an_edge_chamfered_by_an_angle_beside_a_net_rim_keeps_its_angle_in_either_orde
         }),
         section: Section::Chord,
     };
-    let up = angle.tan();
+    let up = scx_num::fmath::tan(angle);
     for proofs in [Proofs::Sample, Proofs::Prove] {
         for (name, asks) in [
             ("rim first", [near.clone(), angled.clone()]),
@@ -503,7 +503,7 @@ fn a_net_rim_chamfered_by_an_angle_is_refused() {
         section: Section::Chord,
     };
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        let got = within(proofs, |cx| blend(&body, &[ask.clone()], cx));
+        let got = within(proofs, |cx| blend(&body, core::slice::from_ref(&ask), cx));
         assert!(
             matches!(got, Err(InsertError::Unrolled { .. })),
             "{proofs:?}: {:?}",
