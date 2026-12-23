@@ -356,6 +356,32 @@ pub fn vol(b: &Brep) -> f64 {
     .value
 }
 
+/// How far off its volume `after` itself says it may be by the faces it has and `before` has not:
+/// each one's area times the largest accuracy recorded on its edges and their uses. A face with
+/// none recorded counts for nothing, so a body that states no bound states 0.
+pub fn stated(before: &Brep, after: &Brep) -> f64 {
+    after
+        .faces()
+        .filter(|f| before.face(f.id()).is_none())
+        .map(|f| {
+            let far = f
+                .uses()
+                .flat_map(|u| [u.edge().accuracy(), u.bound()])
+                .flatten()
+                .filter_map(|r| r.stated())
+                .fold(0.0, |m: f64, a| m.max(a.length().mm()));
+            let area = scx_mass::face_area(
+                f,
+                RelAccuracy::new(1e-6).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            far * area.unwrap().value
+        })
+        .sum()
+}
+
 pub fn area(b: &Brep) -> f64 {
     scx_mass::area(
         b,

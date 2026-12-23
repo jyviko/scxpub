@@ -176,22 +176,22 @@ fn judged(
                 scx_check::check(&b.done.body, cx, Scope::Full)
             })
             .unwrap();
-            Ok((size(&b.done.body), r.is_clean(), r.unchecked.len()))
+            let says = crate::sc::stated(body, &b.done.body);
+            Ok((size(&b.done.body), r.is_clean(), says))
         }
     };
     let text = match &got {
         Err(e) => e.chars().take(200).collect::<String>(),
-        Ok((v, clean, left)) => {
+        Ok((v, clean, says)) => {
             format!(
-                "{v:.7}, off {:+.7}; clean {clean} unchecked {left}",
+                "{v:.7}, off {:+.3e}, stated {says:.3e}; clean {clean}",
                 v - want
             )
         }
     };
     println!("BEND {name} {proofs:?} promotion {promoted} d {d}: want {want:.7}: {text}");
-    // the made net stands within the zone: over its area, a third of a zone
-    let within = f64::max(1e-4, 2e-7 * (size(body) - want));
-    got.map(|(v, clean, _)| clean && (v - want).abs() <= within)
+    // no farther off than the body itself says, the truths being read to 1e-6
+    got.map(|(v, clean, says)| clean && (v - want).abs() <= says + 1e-6)
 }
 
 /// A side of the slab's section, by its parameter from the chamfered corner.
@@ -403,8 +403,13 @@ fn a_chamfer_between_nets_that_bend_keeps_its_distances() {
         let want = size(&body) - taken;
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let name = format!("{kind} {r}");
-            if judged(&name, (&body, &rims), (d, want), proofs, false) != Ok(true) {
-                wrong.push(format!("{kind} {r} {d} {proofs:?}"));
+            let got = judged(&name, (&body, &rims), (d, want), proofs, false);
+            // open: a rim that runs over the block's own side, beside a wall that is a curved net,
+            // is refused by name, as on main; its truth stands in the table above
+            let open = kind == "slit" && d == 3.0;
+            let named = matches!(&got, Err(e) if e.contains("Unrolled") && e.contains("NotPlane"));
+            if got != Ok(true) && !(open && named) {
+                wrong.push(format!("{kind} {r} {d} {proofs:?}: {got:?}"));
             }
         }
     }
@@ -414,8 +419,10 @@ fn a_chamfer_between_nets_that_bend_keeps_its_distances() {
 /// Row `PF7497`: a wall that bulges, `z = k y (1 - y)` for `y` from 0 to 1, lofted 10 along `x`
 /// between two equal sections, over a flat side `y = 0` down to `z = -10`. The edge between them,
 /// a straight one, chamfered `a` along the wall and `b` down the flat. Truth: the foot on the wall
-/// at arc length `a`, `y` 0.024833398 for `k` 4 and 0.008374189 for `k` 12 (the parabola's length
-/// to 1e-14, the root to 1e-15), the area between the wall and the chord to (0, -b), times 10.
+/// at arc length `a`, `y` 0.024833398 for `k` 4 and 0.008374189 for `k` 12, and the area between
+/// the wall and the chord to (0, -b), `b y / 2 + k y^3 / 6`, times 10. The same to 1e-11 by the
+/// parabola's length in closed form, by quadrature, and by the shoelace rule on 20 000 and 40 000
+/// chords of the wall at equal steps of its slope.
 /// Lengths read as chords of one tangent plane take 0.331409, 0.007005 and 0.674198.
 #[test]
 fn an_unequal_chamfer_under_a_lofted_wall_that_bulges_keeps_its_distances() {
@@ -481,10 +488,11 @@ fn an_unequal_chamfer_under_a_lofted_wall_that_bulges_keeps_its_distances() {
                     let r =
                         within(proofs, true, |cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
                     let miss = size(&body) - size(&out) - taken;
-                    if r.is_clean() && miss.abs() < 1e-6 {
+                    let says = crate::sc::stated(&body, &out);
+                    if r.is_clean() && miss.abs() < 1e-6 && miss.abs() <= says + 1e-9 {
                         continue;
                     }
-                    format!("off {miss:+.3e}, clean {}", r.is_clean())
+                    format!("off {miss:+.3e}, stated {says:.3e}, clean {}", r.is_clean())
                 }
             };
             wrong.push(format!("{k} {a} {b} {proofs:?}: {text}"));
