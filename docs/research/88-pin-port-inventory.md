@@ -149036,7 +149036,8 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
 
 - A cone and a rod that share a ruling, turned about it by `w`, meet again beside it. The crescent between was called thin where the sum of the
   two walls' sagittas over its chord was within the tolerance. Where both walls bend to one side of the chord (the rod inside the cone) they part by the
-  difference, and a slender cone with a rod of nearly its radius was traced, and its operations refused, over a crescent far under the resolution.
+  difference, and a slender cone with a rod of nearly its radius was traced over a crescent far under the
+  resolution, and the cone less the rod refused.
 - `Generator::slim` reads the difference there (`crescent`, `bends`: the cone's section square to the ruling bends by `cos alpha / rho` at the foot and less off
   it), over the span or over the pieces it is halved into, at most 64. A piece whose middle plane alone parts by more ends it: a far crossing is told at its first middle.
 - The bound is held against a search of the crescent over five cones, the rod inside and outside, turns of 1e-6 to 1e-4 either way
@@ -149044,6 +149045,8 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
 - Two expectations, both by the walls' gap found apart from the code. `a_crescent_cut_off_by_a_side_is_read_whole`: at a turn of 4.9e-3 the walls
   part by 9.811e-6 at most, so it is a touch now; at 5e-3 by 1.0216e-5, traced. The slender cone's rod past both its ends stays traced: they part by
   1.56e-4 at the cone's base.
-- Tests: scx-boolean `a_slender_cone_and_a_rod_turned_further_about_their_ruling_build_every_operation` (2e-4 to 1.2e-3 either way; refused before),
+- Tests: scx-boolean `a_slender_cone_and_a_rod_turned_further_about_their_ruling_build_every_operation` (2e-4 to 1.2e-3 either way),
   and the slender cone in `a_rod_turned_about_a_cone_ruling_its_seam_lies_on_builds_as_with_any_seam` at every turn there.
+- Before, at those turns: the cone less the rod was refused `ThinnerThanResolution` at each; the union, the common part and the rod less the cone built, the crescent
+  kept. They leave it out now, as at smaller turns: the common part goes from 0.590236714341 to 0.590236752394 at 1.2e-3 (3.8e-8).
 - sampled: none. retries: none. slow-downs: a few dozen operations a piece, at most 64 pieces a span past the slack; not measured. pin-shape: none, an own bound.
