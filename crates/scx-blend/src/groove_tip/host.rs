@@ -185,7 +185,7 @@ pub(super) fn option_f(
         let chamfered = cx.metered(&mut budget, |cx| {
             crate::insert::blend_step(&cut.done.body, &[whole], opts, cx)
         })?;
-        if !wall.constant_wedge(&host, zone) && !chamfered.made.iter().all(held) {
+        if !wall.holds(&host, &chamfered.made, s, zone) {
             return Err(refused(GrooveTipError::NotHeld, tip, cx));
         }
         let surfaces: Vec<(Surface, crate::MadeBlend)> = chamfered
@@ -532,17 +532,50 @@ impl Wall {
         Ok(Cut { done, rim })
     }
 
-    /// Whether the angle between the wall and an analytic torus `host` is the same all along
-    /// their curve: the wall square to the ring's axis, or holding it. One offset is then the
-    /// distance held.
-    fn constant_wedge(&self, host: &Surface, zone: f64) -> bool {
+    /// Whether `made`, the chamfer `s` of this wall's whole rim on `host`, holds its distance all
+    /// along: at every station by itself, or by one offset where the rim's section changes so
+    /// little ([`Wall::drift`]) that the distance that offset gives keeps to half the `zone` (the
+    /// most the blend lets the offsets of a chain's links differ for one to serve them all,
+    /// [`crate::wedge::unfold`]).
+    fn holds(&self, host: &Surface, made: &[MadeFace], s: f64, zone: f64) -> bool {
+        // written so that a drift that is not finite does not hold
+        made.iter().all(held) || self.drift(host, s).is_some_and(|d| d <= 0.5 * zone)
+    }
+
+    /// How far the distance `s` drifts along the whole rim on a torus `host` where one offset is
+    /// kept: nothing for a wall square to the ring's axis, whose rim is a parallel, and more the
+    /// more it leans. `None` for another host, or a torus that meets itself.
+    ///
+    /// The wall's normal is `a A + h`, `A` the ring's axis and `h` square to it, and the wall `d`
+    /// from the ring's centre. At the tube's angle `v` the torus's normal is `cos v` outwards and
+    /// `sin v` along `A`; for a point on the wall `a r sin v` is `d` less `h` by the point's place
+    /// from the axis, at most `|h| (R + r)`. So the cosine `q` between the two normals is within
+    /// `|h| (R + r) / r + |h|` of `d / r`. One offset sets back by `sqrt((1 - q) / (1 + q))` of
+    /// itself (its inverse for the other side, the same ratio), which gives the first term. The
+    /// second is the host's bend in the section: `1 / r` across a parallel, and where the rim runs
+    /// off the parallel by an angle whose sine is at most `|h| / sqrt(1 - q^2)`, off that by its
+    /// square times what the torus's two bends differ by.
+    ///
+    /// A wall that holds the axis has one wedge all along too, square, but the host bends one way
+    /// across its rim on the ring's outside and the other way inside, so one offset holds no
+    /// distance there: such a rim is asked for its stations like any other.
+    fn drift(&self, host: &Surface, s: f64) -> Option<f64> {
         let Surface::Torus(t) = host else {
-            return false;
+            return None;
         };
+        let (major, minor) = (t.major().mm(), t.minor().mm());
+        if minor >= major {
+            return None;
+        }
         let (n, axis) = (Vec3::from(self.frame.z()), Vec3::from(t.frame().z()));
-        n.cross(axis).length() <= SAME_AXIS
-            || (n.dot(axis).abs() <= SAME_AXIS
-                && (t.frame().origin() - self.frame.origin()).dot(n).abs() <= zone)
+        let h = n.cross(axis).length();
+        let d = (self.frame.origin() - t.frame().origin()).dot(n) / minor;
+        let off = h * (major + minor) / minor + h;
+        let (lo, hi) = ((d - off).max(-1.0), (d + off).min(1.0));
+        let offset = |q: f64| ((1.0 + q) / (1.0 - q)).sqrt();
+        let square = 1.0 - lo.abs().max(hi.abs()).powi(2);
+        let bend = h * h / square * (1.0 / minor + 1.0 / (major - minor));
+        Some(s * (offset(hi) / offset(lo) - 1.0) + s * s * bend)
     }
 }
 
@@ -823,5 +856,239 @@ mod tests {
             assert_eq!(pick(&twice, 25.0), Err(GrooveTipError::RimLoop(None)));
             loops.reverse();
         }
+    }
+
+    /// Runs `f` with a context of its own.
+    fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(scx_num::cert::Proofs::Sample);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+
+    /// The torus of radii 35 and 10 about z through (0, -35, 0): its tube runs along x at the
+    /// origin.
+    fn ring() -> Brep {
+        let f = Frame::new(Point3::new(0.0, -35.0, 0.0), Vec3::Z, -Vec3::Y).unwrap();
+        let mm = Length::from_mm;
+        with_cx(|cx| scx_make::torus(&f, mm(35.0), mm(10.0), cx).unwrap().body)
+    }
+
+    fn surface(ring: &Brep) -> Surface {
+        ring.faces().next().unwrap().surface().clone()
+    }
+
+    /// The wall through `at` with its normal `axis` into its material and the root along `root`,
+    /// its whole rim the one through `on_rim`, read on `ring` cut by it.
+    fn wall(ring: &Brep, at: Point3, axis: Vec3, root: Vec3, on_rim: Point3) -> Wall {
+        let host = surface(ring);
+        let mut budget = Budget::unlimited();
+        with_cx(|cx| {
+            Wall::read(
+                ring,
+                &host,
+                (at, axis),
+                (root, -Vec3::Z),
+                (on_rim, 1e-6),
+                120.0,
+                &mut budget,
+                cx,
+            )
+        })
+        .unwrap()
+    }
+
+    /// One wall of the slit leaning `lean` radians from upright, its root along y through the
+    /// tube at height 6.15.
+    fn slit_wall(ring: &Brep, lean: f64) -> Wall {
+        let (sn, c) = scx_num::fmath::sin_cos(lean);
+        let root = Point3::new(0.0, 0.0, 6.15);
+        // the rim's point over the root, on the wall and the tube's section above (0, 0)
+        let axis = Vec3::new(-c, 0.0, -sn);
+        let (mut lo, mut hi) = (0.0, 9.0);
+        let on = |k: f64| root + Vec3::new(-sn, 0.0, c) * k;
+        for _ in 0..80 {
+            let k = 0.5 * (lo + hi);
+            let p = on(k);
+            let across = p.x.hypot(p.y + 35.0) - 35.0;
+            if across.hypot(p.z) < 10.0 {
+                lo = k
+            } else {
+                hi = k
+            }
+        }
+        wall(ring, root, axis, Vec3::Y, on(lo))
+    }
+
+    /// The slab a wall is cut by asks the part for its sides: one that ends within the tube is
+    /// refused, and so is one that reaches the ring's far limb, which the same plane cuts too.
+    /// The slab as sized is not.
+    #[test]
+    fn a_slab_that_misses_the_rim_or_takes_the_far_limb_is_refused() {
+        let ring = ring();
+        let host = surface(&ring);
+        let lean = 5.0_f64.to_radians();
+        let one = slit_wall(&ring, lean);
+        let other = slit_wall(&ring, -lean);
+        // the second wall leans the other way: its air is on the other side
+        let other = Wall {
+            frame: {
+                let f = &other.frame;
+                Frame::new(f.origin(), -Vec3::from(f.z()), Vec3::from(f.x())).unwrap()
+            },
+            ..other
+        };
+        let sized = || one.slab(&other, 1.2).unwrap();
+        let cut = |slab: &Slab| {
+            with_cx(|cx| {
+                one.cut(&ring, &host, slab, &mut Budget::unlimited(), cx)
+                    .map(|c| c.rim)
+            })
+        };
+        let rim = cut(&sized()).unwrap();
+        assert!(!rim.is_empty());
+        let [x0, x1] = sized().x;
+        // the rim spans the tube, 20 across: a slab over the middle half of it
+        let narrow = Slab {
+            x: [0.75 * x0 + 0.25 * x1, 0.25 * x0 + 0.75 * x1],
+            ..sized()
+        };
+        // the ring's far limb is 70 along the root: its sides clear of the part, the slab whole
+        let far = Slab {
+            x: [x0 - 90.0, x1 + 90.0],
+            ..sized()
+        };
+        for (what, slab) in [("narrow", narrow), ("far", far)] {
+            assert_eq!(cut(&slab), Err(GrooveTipError::SlabSide), "{what}");
+        }
+    }
+
+    /// One offset kept round a rim is its distance only where the rim's section stays the same:
+    /// on a wall square to the ring's axis, not on one that leans, however little, nor on one that
+    /// holds the axis or misses it by less than the zone. A chamfer held at every station holds on
+    /// any wall.
+    #[test]
+    fn one_offset_holds_its_distance_on_a_parallel_alone() {
+        let ring = ring();
+        let host = surface(&ring);
+        let (s, zone) = (1.2, 1e-5);
+        let size = crate::Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(s)));
+        let chamfer = |body: &Brep, edges: Vec<EdgeId>| {
+            let ask = BlendAsk {
+                edges,
+                size: size.clone(),
+                section: scx_surface::blend::Section::Chord,
+            };
+            let done =
+                with_cx(|cx| crate::insert::blend_with(body, &[ask], &BlendOptions::default(), cx));
+            done.unwrap().made
+        };
+        // the ring's upper half taken off, its outer rim chamfered: a parallel, one offset
+        let mut budget = Budget::unlimited();
+        let flat = with_cx(|cx| {
+            let upper = half_space(Point3::ORIGIN, Vec3::Z, 120.0, &mut budget, cx).unwrap();
+            booled(&ring, &upper, BooleanOp::Subtract, &mut budget, cx)
+                .unwrap()
+                .body
+        });
+        let loops = wall_loops(&flat, Point3::ORIGIN, Vec3::Z, zone);
+        let outer = Point3::new(0.0, 10.0, 0.0);
+        let rim = rim_loop(
+            &flat,
+            &loops,
+            &host,
+            (outer, 1e-6),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        let one = chamfer(&flat, rim);
+        assert!(!one.is_empty() && !one.iter().any(held), "{one:?}");
+        let square = wall(&ring, Point3::ORIGIN, -Vec3::Z, Vec3::Y, outer);
+        assert!(square.holds(&host, &one, s, zone));
+        assert!(square.drift(&host, s).unwrap() < 1e-12);
+
+        let turned = |at: Point3, n: Vec3| Wall {
+            frame: Frame::new(at, n, Vec3::Y).unwrap(),
+            pieces: Vec::new(),
+            on_rim: (at, 0.0),
+        };
+        for (what, at, n, holds) in [
+            (
+                "leaning 1e-9",
+                Point3::ORIGIN,
+                Vec3::new(1e-9, 0.0, 1.0),
+                true,
+            ),
+            (
+                "leaning 1e-5",
+                Point3::ORIGIN,
+                Vec3::new(1e-5, 0.0, 1.0),
+                false,
+            ),
+            (
+                "leaning 5 degrees",
+                Point3::ORIGIN,
+                Vec3::new(0.0872, 0.0, 0.9962),
+                false,
+            ),
+            ("holding the axis", Point3::ORIGIN, Vec3::X, false),
+            (
+                "a zone off the axis",
+                Point3::new(zone, 0.0, 0.0),
+                Vec3::X,
+                false,
+            ),
+        ] {
+            let w = turned(at, n);
+            assert_eq!(
+                w.holds(&host, &one, s, zone),
+                holds,
+                "{what}: {:?}",
+                w.drift(&host, s)
+            );
+        }
+
+        // the slit's own wall, which leans 5 degrees: cut into the whole ring its rim is one
+        // closed edge, whose chamfer keeps one offset (row PF1992); on the slit's part it is
+        // three links of different wedges, held at every station
+        let lean = 5.0_f64.to_radians();
+        let slit = slit_wall(&ring, lean);
+        let rim_of = |body: &Brep, budget: &mut Budget| {
+            let (at, axis) = (slit.frame.origin(), -Vec3::from(slit.frame.z()));
+            with_cx(|cx| {
+                let away = half_space(at, -axis, 120.0, budget, cx).unwrap();
+                let cut = booled(body, &away, BooleanOp::Subtract, budget, cx)
+                    .unwrap()
+                    .body;
+                let loops = wall_loops(&cut, at, axis, zone);
+                let rim = rim_loop(&cut, &loops, &host, slit.on_rim, budget, cx.stop).unwrap();
+                (cut, rim)
+            })
+        };
+        let (cut, rim) = rim_of(&ring, &mut budget);
+        let short = chamfer(&cut, rim);
+        assert!(!short.is_empty() && !short.iter().any(held), "{short:?}");
+        assert!(!slit.holds(&host, &short, s, zone));
+        let air = |lean: f64, cx: &mut Cx<'_>, budget: &mut Budget| {
+            let (sn, c) = scx_num::fmath::sin_cos(lean);
+            let n = Vec3::new(c, 0.0, sn);
+            half_space(slit.frame.origin(), n, 120.0, budget, cx).unwrap()
+        };
+        let part = with_cx(|cx| {
+            let one = air(lean, cx, &mut budget);
+            let two = air(core::f64::consts::PI - lean, cx, &mut budget);
+            let wedge = booled(&one, &two, BooleanOp::Intersect, &mut budget, cx).unwrap();
+            booled(&ring, &wedge.body, BooleanOp::Subtract, &mut budget, cx)
+                .unwrap()
+                .body
+        });
+        let (cut, rim) = rim_of(&part, &mut budget);
+        let stations = chamfer(&cut, rim);
+        assert!(
+            !stations.is_empty() && stations.iter().all(held),
+            "{stations:?}"
+        );
+        assert!(slit.holds(&host, &stations, s, zone));
     }
 }

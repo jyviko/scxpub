@@ -25,10 +25,11 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Document, EdgeId, Entity, Origin};
-use scx_num::budget::Stop;
+use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, Origin};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -498,9 +499,112 @@ fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
             let made = k.origins(v).is_some();
             assert!(once(u.vertex(v).is_some(), gone, made), "{what}: {v:?}");
         }
-        for e in u.edges().map(scx_brep::Edge::id) {
-            let new = c.edges.origins(e).is_some();
-            assert_eq!(new, body.edge(e).is_none(), "{what}: {e:?}");
+        comes_from_where_it_lies(&what, &body, &rim, u, c);
+    }
+}
+
+/// Every edge and vertex of `u`, `body` with its `rim` chamfered, read back to where it came from:
+/// one of `body`'s own id lies on that one, and a new one on each face, edge and vertex of `body`
+/// its record names, or, where that is a rim edge, on a bevel made from it. A split edge's pieces
+/// all name it, and the torus's own seams, which each wall's part keeps a copy of, are among them.
+fn comes_from_where_it_lies(what: &str, body: &Brep, rim: &[EdgeId], u: &Brep, c: &Changes) {
+    let near = |p: Point3, e: EdgeId| match body.edge(e).unwrap().shape() {
+        EdgeShape::Curve { curve, interval } => {
+            let mut budget = Budget::unlimited();
+            let near = curve.invert_within(p, Some(interval), &mut budget, &Stop::new());
+            near.unwrap().foot().distance
+        }
+        _ => f64::INFINITY,
+    };
+    let off = |p: Point3, o: Origin| match o {
+        Origin::Face(f) => match body.face(f).unwrap().surface() {
+            Surface::Plane(s) => (p - s.frame().origin())
+                .dot(Vec3::from(s.frame().z()))
+                .abs(),
+            Surface::Torus(_) => {
+                let across = p.x.hypot(p.y + 35.0) - 35.0;
+                (across.hypot(p.z) - 10.0).abs()
+            }
+            s => panic!("{what}: {s:?}"),
+        },
+        Origin::Edge(e) => near(p, e),
+        Origin::Vertex(v) => (p - body.vertex(v).unwrap().point()).length(),
+        o => panic!("{what}: {o:?} is nothing of the slit torus"),
+    };
+    // the edge's middle and its ends, or the vertex
+    let on_edge = |e: EdgeId| {
+        let edge = u.edge(e).unwrap();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            panic!("{what}: {e:?} collapsed");
+        };
+        [0.0, 0.3, 0.7, 1.0].map(|t| curve.point(interval.min() + interval.length() * t))
+    };
+    // the bevels a rim edge was made into have these edges and vertices
+    let bevels = |e: EdgeId| {
+        u.faces()
+            .filter(move |f| {
+                let from = c.faces.origins(f.id());
+                from.is_some_and(|o| o.contains(Origin::Edge(e)))
+            })
+            .flat_map(|f| f.uses().map(|x| x.edge().id()).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+    let lies = |x: Entity, points: &[Point3], o: Origin| {
+        if points.iter().all(|&p| off(p, o) < 2e-5) {
+            return;
+        }
+        let Origin::Edge(e) = o else {
+            panic!("{what}: {x:?} is not on {o:?}: {points:?}");
+        };
+        let on_bevel = bevels(e).iter().any(|&b| match x {
+            Entity::Vertex(v) => {
+                let b = u.edge(b).unwrap();
+                b.start().id() == v || b.end().id() == v
+            }
+            x => x == Entity::Edge(b),
+        });
+        assert!(
+            rim.contains(&e) && on_bevel,
+            "{what}: {x:?} is not on {o:?}: {points:?}"
+        );
+    };
+    for e in u.edges().map(scx_brep::Edge::id) {
+        let points = on_edge(e);
+        let from = c.edges.origins(e);
+        assert_eq!(from.is_some(), body.edge(e).is_none(), "{what}: {e:?}");
+        match from {
+            None => assert!(points.iter().all(|&p| near(p, e) < 2e-5), "{what}: {e:?}"),
+            Some(from) => {
+                assert!(!from.as_slice().is_empty(), "{what}: {e:?} from nothing");
+                from.iter().for_each(|&o| lies(e.into(), &points, o));
+                // whatever edge of the slit torus it is a piece of is named
+                for old in body.edges().map(scx_brep::Edge::id) {
+                    if points.iter().all(|&p| near(p, old) < 1e-6) {
+                        assert!(from.contains(Origin::Edge(old)), "{what}: {e:?} of {old:?}");
+                    }
+                }
+            }
         }
     }
+    for v in u.vertices() {
+        let (id, p) = (v.id(), v.point());
+        let from = c.vertices.origins(id);
+        assert_eq!(from.is_some(), body.vertex(id).is_none(), "{what}: {id:?}");
+        match from {
+            None => assert!(off(p, Origin::Vertex(id)) < 2e-5, "{what}: {id:?}"),
+            Some(from) => {
+                assert!(!from.as_slice().is_empty(), "{what}: {id:?} from nothing");
+                from.iter().for_each(|&o| lies(id.into(), &[p], o));
+            }
+        }
+    }
+    // the torus's seam circles are cut by the bevels: at least one of them is in pieces
+    let split = body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|e| !rim.contains(e));
+    assert!(
+        split.clone().any(|e| c.edges.kept(e).len() > 1),
+        "{what}: no seam in pieces"
+    );
 }

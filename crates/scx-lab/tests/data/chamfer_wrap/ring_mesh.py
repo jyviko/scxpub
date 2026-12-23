@@ -26,7 +26,7 @@ def ring(side,nt,nu):
     for _ in range(60):
         m=(lo+hi)/2; out=F(c+m[:,None]*e)>0; hi=np.where(out,m,hi); lo=np.where(out,lo,m)
     p=c+((lo+hi)/2)[:,None]*e
-    gn=unit(G(p)); T=unit(np.cross(gn,n)); 
+    gn=unit(G(p)); T=unit(np.cross(gn,n));
     into=unit(np.cross(n,T)); into*=np.where((into*gn).sum(-1,keepdims=True)<0,1,-1)       # in the wall, into the part
     f1=p+s*into
     b=unit(np.cross(T,gn)); b*=np.where((b@n)[:,None]<0,1,-1)                               # along the torus, off the wall's air

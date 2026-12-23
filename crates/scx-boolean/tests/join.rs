@@ -11,7 +11,9 @@
 
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Changes, Document, Entity, EntityChanges, FaceId, Operand, Origin, Tracked};
+use scx_brep::{
+    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, Operand, Origin, Tracked,
+};
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -369,12 +371,21 @@ fn maps_by_place<I: Tracked>(k: &EntityChanges<I>, from: (&Brep, &[I]), to: (&Br
 
 /// Row `PF7095`: a bar cut two ways, its two parts united. Whatever is left in both, in one, or
 /// in neither, each face, edge and vertex of the bar is accounted for once and by its place,
-/// whichever part leads.
+/// whichever part leads, and each of the result's is made from what it lies on. The round bar's
+/// seam is in both parts, one lying on the other, and the middle cut leaves two pieces of it.
 #[test]
 fn two_cuts_of_one_body_united_are_one_edit_of_it() {
-    let bar = cuboid([0.0; 3], [30.0, 10.0, 10.0]);
+    two_cuts_reunited(&cuboid([0.0; 3], [30.0, 10.0, 10.0]), "square");
+    let along = Frame::new(Point3::new(0.0, 5.0, 5.0), Vec3::X, Vec3::Y).unwrap();
+    let (r, l) = (Length::from_mm(5.0), Length::from_mm(30.0));
+    let round = scx_testkit::bodies::made::cylinder(&along, r, l, &Document::default());
+    let round = round.unwrap().body;
+    two_cuts_reunited(&round, "round");
+}
+
+fn two_cuts_reunited(bar: &Brep, kind: &str) {
     let slab = |a: f64, b: f64| cuboid([a, -1.0, -1.0], [b, 11.0, 11.0]);
-    let less = |t: &Brep| run(&bar, t, BooleanOp::Subtract);
+    let less = |t: &Brep| run(bar, t, BooleanOp::Subtract);
     for (what, one, two, lumps) in [
         // the two ends each left in one part only: the whole bar again
         ("ends", slab(-1.0, 10.0), slab(20.0, 31.0), 1),
@@ -389,23 +400,34 @@ fn two_cuts_of_one_body_united_are_one_edit_of_it() {
             let (a, b) = (less(a), less(b));
             let union = run(&a.body, &b.body, BooleanOp::Union);
             let u = &union.body;
-            assert_eq!(u.lumps().count(), lumps, "{what}");
+            assert_eq!(u.lumps().count(), lumps, "{kind} {what}");
             let c = a.changes.reunite(&b.changes, union.changes, u);
             let (f, g): (Vec<_>, Vec<_>) = (
                 bar.faces().map(scx_brep::Face::id).collect(),
                 u.faces().map(scx_brep::Face::id).collect(),
             );
-            maps_by_place(&c.faces, (&bar, &f), (u, &g));
+            maps_by_place(&c.faces, (bar, &f), (u, &g));
             let (f, g): (Vec<_>, Vec<_>) = (
                 bar.edges().map(scx_brep::Edge::id).collect(),
                 u.edges().map(scx_brep::Edge::id).collect(),
             );
-            maps_by_place(&c.edges, (&bar, &f), (u, &g));
+            maps_by_place(&c.edges, (bar, &f), (u, &g));
             let (f, g): (Vec<_>, Vec<_>) = (
                 bar.vertices().map(scx_brep::Vertex::id).collect(),
                 u.vertices().map(scx_brep::Vertex::id).collect(),
             );
-            maps_by_place(&c.vertices, (&bar, &f), (u, &g));
+            maps_by_place(&c.vertices, (bar, &f), (u, &g));
+            if what == "middle" {
+                // every edge along the bar, the round one's seam its only one, is in two pieces
+                let along = |b: &Brep, e: EdgeId| place(b, e.into())[0].is_none();
+                for e in bar
+                    .edges()
+                    .map(scx_brep::Edge::id)
+                    .filter(|&e| along(bar, e))
+                {
+                    assert_eq!(c.edges.kept(e).len(), 2, "{kind} {e:?}");
+                }
+            }
         }
     }
 }
