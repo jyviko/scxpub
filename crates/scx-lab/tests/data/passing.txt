@@ -324,6 +324,7 @@ scx sphere_box seam_off_corner_nurbs
 scx sphere_box seam_turned2_short_nurbs
 scx sphere_box seam_turned_past_nurbs
 scx sphere_box slab_both_no_room
+scx tapered_stadium fillet1_raised_1e_3_nurbs
 scx tapered_stadium pieces
 scx torus_groove_rim after_rim_round_0_501
 scx torus_groove_rim after_rim_round_1
@@ -498,6 +499,7 @@ undecided six_edge_vertex wing_y_out_nurbs
 undecided slanted_cut chamfer_4
 undecided slanted_cut chamfer_4_nurbs
 undecided sphere_box small_square_corner_nurbs
+undecided tapered_stadium fillet1_raised_3e_4_nurbs
 undecided three_cylinders all_linear_1_2
 undecided three_cylinders all_linear_1_2_nurbs
 undecided three_cylinders all_linear_2_1
