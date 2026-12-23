@@ -496,8 +496,18 @@ fn overlap(
     let Some(vs) = vs else {
         return Closed::General;
     };
+    let sides = Sides::new(ra, rb, tol, slack - tol);
+    // The gaps in the two coordinates are read apart from each other and from the surfaces'
+    // own distance: nothing is shared only where every two points are proved apart in space.
+    let nothing = || {
+        if sides.all_missed() {
+            Closed::Solved(Intersection::Empty)
+        } else {
+            Closed::General
+        }
+    };
     if vs.is_empty() {
-        return Closed::Solved(Intersection::Empty);
+        return nothing();
     }
     // The angle's reading over `v` pieces `vs` (`Reading`): the bounds the overlap reads
     // over all of `v` ([`apart_angle`], a touch within `tol / rho_max`), or the chords
@@ -520,9 +530,8 @@ fn overlap(
     };
     // The angle and `v` are each read with the whole tolerance, and the surfaces may stand
     // apart within it besides: a side is told only where all of that together is within it.
-    let sides = Sides::new(ra, rb, tol, slack - tol);
     let read: Vec<(Span1, Span1)> = match u_spans(&vs, Reading::Whole) {
-        Some(us) if us.is_empty() => return Closed::Solved(Intersection::Empty),
+        Some(us) if us.is_empty() => return nothing(),
         Some(us) => us
             .iter()
             .flat_map(|&u| vs.iter().map(move |&v| (u, v)))
@@ -551,12 +560,7 @@ fn overlap(
     if !told.is_empty() {
         return Closed::Solved(Intersection::Coincident(told));
     }
-    // Every place read is a miss: nothing is shared where all the others are too.
-    if sides.all_missed() {
-        Closed::Solved(Intersection::Empty)
-    } else {
-        Closed::General
-    }
+    nothing()
 }
 
 /// Whether two coincident patches meet at a piece of their overlap.
@@ -679,12 +683,25 @@ impl<'a> Sides<'a> {
     /// where the pieces `u` and `v` pair them. At distances `r`, `s` from the axis and an angle
     /// `g` apart round it, two points are apart by the square root of the square of their
     /// distance in the meridian plane plus `4 r s sin^2(g / 2)`, less what the snap moved.
+    ///
+    /// Suppose two points `x` of the first and `y` of the second are within `limit`. With `b`
+    /// on `a`'s axis they are within `reach = limit + delta`, in the meridian plane too. They
+    /// need not lie on the pieces, but they lie near them, and `r`, `s` and the meridians'
+    /// distance are bounded over all the places they can be:
+    /// - Lines: `x` and `y` are within `reach` in height. At each end of the piece one of the
+    ///   patches stops, so where one point's height is past that end the other's is not: both
+    ///   are within `reach` of the piece in height, whatever the slopes, and on their own
+    ///   patches ([`Self::heights`]).
+    /// - Circles of radii `p` and `q`, centres `off` apart: with the second moved onto the
+    ///   first's centre the points are within `reach + off`, and their angles `d` apart, where
+    ///   `2 sqrt(p q) sin(d / 2) <= reach + off`. An end of the piece lies between them, so
+    ///   `x` is within `2 p sin(d / 2) <= sqrt(p / q) (reach + off)` of it, and no nearer the
+    ///   axis than it by more; `y` likewise with `q / p`.
     fn missed(&self, u: &Span1, v: &Span1) -> bool {
-        // (points that near in the meridian plane are no nearer the axis than this)
-        let near = (self.nearest_axis(v) - 2.0 * self.tol).max(0.0);
-        let round = 2.0 * near * fmath::sin(0.5 * gap(self.maps[0], u));
-        let least = fmath::hypot(self.in_plane(v), round) - self.delta;
-        least > self.tol * (1.0 + 1e-6) + self.rounding
+        let limit = self.tol * (1.0 + 1e-6) + self.rounding;
+        let reach = limit + self.delta;
+        let round = 2.0 * self.nearest_axis(v, reach) * fmath::sin(0.5 * gap(self.maps[0], u));
+        fmath::hypot(self.in_plane(v, reach), round) - self.delta > limit
     }
 
     /// Whether the patches are proved apart at every place their coordinates come together.
@@ -696,22 +713,60 @@ impl<'a> Sides<'a> {
             .all(|(_, u)| vs.iter().all(|(_, v)| self.missed(u, v)))
     }
 
-    /// The least distance from the axis over `v`, on either surface.
-    fn nearest_axis(&self, v: &Span1) -> f64 {
-        let least = |r: &Revolution, [p, q]: [f64; 2]| {
-            let ends = profile(r, p)[0].abs().min(profile(r, q)[0].abs());
-            match r.form {
-                Form::Torus { big, small } if p != q => (big - small).max(0.0),
-                Form::Cone { .. } if profile(r, p)[0] * profile(r, q)[0] <= 0.0 => 0.0,
-                _ => ends,
+    /// How far the two circles' centres are apart in the meridian plane (0 but on tori).
+    fn centres(&self) -> f64 {
+        match (self.a.form, self.b.form) {
+            (Form::Torus { big, .. }, Form::Torus { big: c, .. }) => {
+                fmath::hypot(big - c, on_axis(&self.a.axes, self.b.axes.o).0)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// The heights of `r`'s own patch within `reach` of the piece `s` of them.
+    fn heights(r: &Revolution, [p, q]: [f64; 2], reach: f64) -> [f64; 2] {
+        let [lo, hi] = r.along;
+        [
+            (p.min(q) - reach).clamp(lo, hi),
+            (p.max(q) + reach).clamp(lo, hi),
+        ]
+    }
+
+    /// The least distance from the axis of a point of either surface that another of the other
+    /// is within `reach` of across `v` ([`Self::missed`]).
+    fn nearest_axis(&self, v: &Span1, reach: f64) -> f64 {
+        let ends = |r: &Revolution, [p, q]: [f64; 2]| {
+            let (x, y) = (profile(r, p)[0], profile(r, q)[0]);
+            // (a cone's two nappes)
+            if x * y <= 0.0 {
+                0.0
+            } else {
+                x.abs().min(y.abs())
             }
         };
-        least(self.a, v.a).min(least(self.b, v.b))
+        let least = |r: &Revolution, s: [f64; 2]| match r.form {
+            Form::Torus { big, small } if s[0] != s[1] => (big - small).max(0.0),
+            Form::Sphere { .. } | Form::Torus { .. } => ends(r, s),
+            Form::Cylinder { .. } | Form::Cone { .. } => ends(r, Self::heights(r, s, reach)),
+        };
+        let on_piece = least(self.a, v.a).min(least(self.b, v.b));
+        let radius = |r: &Revolution| match r.form {
+            Form::Sphere { r } | Form::Torus { small: r, .. } => Some(r),
+            Form::Cylinder { .. } | Form::Cone { .. } => None,
+        };
+        match (radius(self.a), radius(self.b)) {
+            (Some(p), Some(q)) => {
+                let most = (p / q).max(q / p).sqrt() * (reach + self.centres());
+                (on_piece - most).max(0.0)
+            }
+            _ => on_piece,
+        }
     }
 
     /// A lower bound on the distance in the meridian plane between a point of the first and one
-    /// of the second, `b` on `a`'s axis, across the gap `v` leaves.
-    fn in_plane(&self, v: &Span1) -> f64 {
+    /// of the second within `reach` of it, `b` on `a`'s axis, across the gap `v` leaves
+    /// ([`Self::missed`]).
+    fn in_plane(&self, v: &Span1, reach: f64) -> f64 {
         let along = self.maps[1];
         let across = gap(along, v);
         // two circles about centres `off` apart
@@ -722,27 +777,33 @@ impl<'a> Sides<'a> {
         match (self.a.form, self.b.form) {
             (Form::Cylinder { r }, Form::Cylinder { r: s }) => fmath::hypot(r - s, across),
             (Form::Sphere { r }, Form::Sphere { r: s }) => circles(r, s, 0.0),
-            (Form::Torus { big, small }, Form::Torus { big: c, small: s }) => {
-                let up = on_axis(&self.a.axes, self.b.axes.o).0;
-                circles(small, s, fmath::hypot(big - c, up))
+            (Form::Torus { small, .. }, Form::Torus { small: s, .. }) => {
+                circles(small, s, self.centres())
             }
             _ => {
-                // the first's ends off the second's line, the heights apart by `across`
-                let slope = match self.b.form {
-                    Form::Cone { k, .. } => k,
-                    _ => 0.0,
+                // each one's points off the other's line (affine in the height), the heights
+                // apart by `across`
+                let off = |r: &Revolution, on: [f64; 2], other: &Revolution, m: Map1| {
+                    let k = match other.form {
+                        Form::Cone { k, .. } => k,
+                        _ => 0.0,
+                    };
+                    let [p, q] = Self::heights(r, on, reach)
+                        .map(|x| profile(r, x)[0] - profile(other, m.shift + m.s * x)[0]);
+                    if p * q <= 0.0 {
+                        0.0
+                    } else {
+                        p.abs().min(q.abs()) / fmath::hypot(1.0, k)
+                    }
                 };
-                let off = |x: f64| {
-                    let y = along.s * (x - along.shift);
-                    (profile(self.a, x)[0] - profile(self.b, y)[0]) / (1.0 + slope * slope).sqrt()
+                // (`along` takes the second's heights to the first's)
+                let back = Map1 {
+                    shift: -along.s * along.shift,
+                    ..along
                 };
-                let (p, q) = (off(v.a[0]), off(v.a[1]));
-                let line = if p * q <= 0.0 {
-                    0.0
-                } else {
-                    p.abs().min(q.abs())
-                };
-                line.max(across)
+                off(self.a, v.a, self.b, back)
+                    .max(off(self.b, v.b, self.a, along))
+                    .max(across)
             }
         }
     }
