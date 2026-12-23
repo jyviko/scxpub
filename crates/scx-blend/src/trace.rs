@@ -2040,8 +2040,8 @@ fn trace_links(
         };
         // the swap onto a neighbour was picked at stations: its run says whether it holds
         let (first, r) = if neighbours && n > 1 && past.is_empty() && !ran_on {
-            let own = own_stretch_start(&ask, &r, tv, budget)
-                .map_err(|e| first_waiting(&waiting, e))?;
+            let own =
+                own_stretch_start(&ask, &r, tv, budget).map_err(|e| first_waiting(&waiting, e))?;
             own.map_or((first, r), |(t, own)| (Some(t), own))
         } else {
             (first, r)
