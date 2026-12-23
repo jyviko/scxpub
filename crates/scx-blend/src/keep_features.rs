@@ -2067,11 +2067,15 @@ fn edges_hold_above(
         return Ok(Above::Untold);
     };
     let up: Vec3 = frame.z().into();
+    let mut rise = 0.0;
     let lowest = match face.surface() {
         Surface::Plane(_) | Surface::Cylinder(_) => None,
         Surface::Cone(c) => Some(c.pole().point),
         s @ (Surface::Sphere(_) | Surface::Torus(_)) => match lowest_point(s, up) {
-            Some(p) => Some(p),
+            Some((p, more)) => {
+                rise = more;
+                Some(p)
+            }
             None => return Ok(Above::Untold),
         },
         s => {
@@ -2098,6 +2102,9 @@ fn edges_hold_above(
             }
         }
     }
+    // a lowest point in the face but a hair from the one read has an edge between them, no more
+    // than `rise` above it
+    let floor = floor + rise;
     for u in face.uses() {
         let e = u.edge().id();
         if rims.contains(&e) {
@@ -2130,22 +2137,43 @@ fn edges_hold_above(
     Ok(Above::Yes)
 }
 
-/// The lowest point along `up` of a sphere or a ring torus: every other point where such a surface
-/// is level is its highest or a saddle, or one of a level circle of them (a torus about `up`). Of
-/// that circle any one point stands for all: along the circle from it, not in a face, to a point
-/// that is, the face's boundary is crossed at that height, and its edges are read as well.
+/// The lowest point along `up` of a sphere or a ring torus, and how far above it the surface rises
+/// at most between it and the true one: every other point where such a surface is level is its
+/// highest or a saddle, or one of a level circle of them (a torus about `up`).
+///
+/// **A torus.** With `up = (x, y, z)` in the torus's frame and `p` the length of `(x, y)`, the
+/// height at the angle `a` round the axis from the lowest side and `b` round the tube is
+/// `-(R + r cos b) p cos a + r z sin b`, least where `a = 0`, `cos b = p`, `sin b = -z`. The point
+/// is built from those, so it is on the tube however small `p` is. `x` and `y` carry an error `e` of
+/// a few roundings, so the lowest side is known to an angle of `min(e / p, pi)`, and along the
+/// lowest circle over that angle the height rises by at most `R p min(e^2 / 2 p^2, 2) <= 2 R e`,
+/// round the tube by less than `r e`. So one point stands for all: a true lowest point in the face
+/// with the point read outside it has the face's boundary between the two, within that rise, and
+/// the edges are read as well.
+///
 /// `None` for a torus whose tube reaches its axis, and any other surface.
-fn lowest_point(s: &Surface, up: Vec3) -> Option<Point3> {
+fn lowest_point(s: &Surface, up: Vec3) -> Option<(Point3, f64)> {
     match s {
-        Surface::Sphere(s) => Some(s.frame().origin() - up * s.radius().mm()),
+        Surface::Sphere(s) => Some((s.frame().origin() - up * s.radius().mm(), 0.0)),
         Surface::Torus(t) => {
             let (big, small) = (t.major().mm(), t.minor().mm());
-            let axis: Vec3 = t.frame().z().into();
-            let across = up - axis * axis.dot(up);
-            let out: Vec3 = across
-                .length_and_unit()
-                .map_or_else(|| t.frame().x().into(), |(_, u)| u.into());
-            (big > small).then(|| t.frame().origin() - out * big - up * small)
+            if big <= small {
+                return None;
+            }
+            let f = t.frame();
+            let axes: [Vec3; 3] = [f.x().into(), f.y().into(), f.z().into()];
+            let [x, y, z] = axes.map(|a| up.dot(a));
+            let level = fmath::hypot(x, y);
+            let (cos, sin) = if level > 0.0 {
+                (x / level, y / level)
+            } else {
+                (1.0, 0.0)
+            };
+            let all = fmath::hypot(level, z);
+            let low = f.origin()
+                - (axes[0] * cos + axes[1] * sin) * (big + small * level / all)
+                - axes[2] * (small * z / all);
+            Some((low, 32.0 * f64::EPSILON * (2.0 * big + small)))
         }
         _ => None,
     }
@@ -2860,8 +2888,10 @@ fn carried_boss(
     let walls: Vec<FaceId> = sides.iter().flat_map(|(_, fs)| fs.clone()).collect();
     let zone = moved.body.resolution().zone().mm();
     let mut budget = cx.budget();
+    // what the blend leaves of the sides ends within `reach`, short of the face moved down
+    let used = depth.min(reach);
     for face in walls.iter().filter_map(|&w| moved.body.face(w)) {
-        if !crate::side_strip::clear_of_itself(&face, frame, depth, zone, &mut budget, cx)? {
+        if !crate::side_strip::clear_of_itself(&face, frame, used, zone, &mut budget, cx)? {
             return Err(unsure());
         }
     }
@@ -3238,5 +3268,103 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A ring torus of radii 10000 and 2.5 about `(1, 1, 1)`, `up` its axis or 1e-7 off it: the
+    /// lowest point is on the tube at the height `-R p - r`, the frame turned any way about the axis.
+    #[test]
+    fn a_torus_s_lowest_point_is_on_it_however_little_it_tilts() {
+        let (big, small) = (10_000.0, 2.5);
+        let axis = Vec3::new(1.0, 1.0, 1.0) * (1.0 / 3.0_f64.sqrt());
+        let tilted = Vec3::new(
+            0.577_350_339_900_301,
+            0.577_350_198_478_944_9,
+            0.577_350_269_189_623,
+        );
+        for x in [
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(0.3, 0.5, -0.8),
+            Vec3::new(-2.0, 1.0, 1.0),
+        ] {
+            let f = Frame::new(Point3::new(0.0, 0.0, 0.0), axis, x).unwrap();
+            let mm = Length::from_mm;
+            let t = Surface::Torus(
+                scx_surface::Torus::new(f, mm(big), mm(small), Sense::Forward).unwrap(),
+            );
+            for up in [axis, Vec3::from(f.z()), tilted, Vec3::new(0.0, 0.6, 0.8)] {
+                let (p, rise) = lowest_point(&t, up).unwrap();
+                let w = p.to_vec();
+                let along = w.dot(axis);
+                let off = fmath::hypot((w - axis * along).length() - big, along) - small;
+                assert!(off.abs() < 1e-10, "{up:?}: {off} off the tube");
+                let want = -big * up.cross(axis).length() - small;
+                assert!((w.dot(up) - want).abs() < 1e-10, "{up:?}");
+                assert!(rise < 1e-9);
+            }
+        }
+    }
+
+    /// Part of the tube's underside, 60 degrees each way from the lowest side and 0.1 round the
+    /// tube: with the axis 1e-7 off the normal and the centre 2.50075 up, its middle dips 0.00025
+    /// below the plane and all its edges stay above. With the axis along the normal the whole
+    /// arc is level: under the plane whichever way the frame it was drawn in points.
+    #[test]
+    fn part_of_a_torus_s_lowest_circle_is_read_where_its_edges_are_not_below() {
+        let axis = Vec3::new(1.0, 1.0, 1.0) * (1.0 / 3.0_f64.sqrt());
+        let tilted = Vec3::new(
+            0.577_350_339_900_301,
+            0.577_350_198_478_944_9,
+            0.577_350_269_189_623,
+        );
+        let low = {
+            let across = Vec3::new(1.0, -1.0, 0.0);
+            across * -(1.0 / across.length())
+        };
+        let side = axis.cross(low);
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let (big, small) = (10_000.0, 2.5);
+        for (up, turn, high, stands) in [
+            (tilted, 0.0, 2.500_75, Above::No),
+            (tilted, 0.0, 2.501_35, Above::Yes),
+            // the arc's middle half a turn, and a quarter, from the frame's own x
+            (axis, core::f64::consts::PI, 2.499_9, Above::No),
+            (axis, 0.5 * core::f64::consts::PI, 2.499_9, Above::No),
+            (axis, 0.5 * core::f64::consts::PI, 2.500_1, Above::Yes),
+        ] {
+            let mid = low * fmath::cos(turn) + side * fmath::sin(turn);
+            let part = underside(axis, mid, (big, small), &mut cx);
+            let foot = Frame::new(Point3::new(0.0, 0.0, 0.0) - up * high, up, side).unwrap();
+            let tube: Vec<FaceId> = part
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(tube.len(), 1);
+            let mut budget = cx.budget();
+            let read = stands_above(&part, &tube, &BTreeSet::new(), &foot, &mut budget, &cx);
+            assert_eq!(read, Ok(stands), "{up:?} {turn} {high}");
+        }
+    }
+
+    /// The piece of a ring torus's inside within 0.1 round the tube of its lowest circle, closed by a
+    /// flat face above, 60 degrees each way from `mid` about `axis` through the origin.
+    fn underside(axis: Vec3, mid: Vec3, (big, small): (f64, f64), cx: &mut Cx<'_>) -> Brep {
+        let third = core::f64::consts::PI / 3.0;
+        // the section's plane: x out from the axis, y along it
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), mid.cross(axis), mid).unwrap();
+        let (s, c) = (small * fmath::sin(0.1), small * fmath::cos(0.1));
+        let (a, b) = (Point2::new(big - s, -c), Point2::new(big + s, -c));
+        let segs = vec![
+            Segment::arc(Point2::new(big, 0.0), a, b, Sense::Forward),
+            Segment::line(b, a),
+        ];
+        let region = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+        let turn = scx_make::Turn::Partial {
+            from: -third,
+            to: third,
+        };
+        scx_make::revolve(&region, &f, turn, cx).unwrap().body
     }
 }

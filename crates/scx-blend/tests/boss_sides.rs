@@ -422,6 +422,92 @@ fn end_tangents_that_run_together_carry_a_boss_until_they_meet() {
     );
 }
 
+/// The same outline drawn straight up stands on its own column, wherever the drawing cut it and with
+/// the chamfer's line through its joints.
+#[test]
+fn an_upright_spline_boss_keeps_what_lies_under_it() {
+    let sizes = [(4.0, false), (5.0, false), (5.0, true), (9.0, true)];
+    for moved in [false, true] {
+        leaves(
+            "upright fan",
+            |x| fan(x, 0.0, moved),
+            &sizes,
+            1e-5,
+            |_, y| outline_below(1.0, y),
+        );
+    }
+}
+
+/// A round boss of radius 3 about (20, 5) whose section, drawn as four conic arcs, shrinks on the way
+/// down to a point `apex` below its foot.
+fn shrinking(x: f64, apex: f64) -> Brep {
+    let at = |z: f64| frame([x, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let ring = |r: f64| {
+        let q = |a: f64, b: f64| p2(20.0 + r * a, 5.0 + r * b);
+        let half = 0.5_f64.sqrt();
+        [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]
+            .map(|[a, b]| Segment::rational(q(a, b), q(a - b, a + b), q(-b, a), half).unwrap())
+            .to_vec()
+    };
+    let sections = [
+        LoftSection::new(at(14.0), ring(3.0)),
+        LoftSection::new(at(18.0), ring(3.0 * (1.0 + 4.0 / apex))),
+    ];
+    with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body)
+}
+
+/// Its sides close at the apex. 5.7 down, a hair under the 5.625 a blend of 5 carries them, where the
+/// section is 0.04 in radius, they are kept, as nets too. 4 down, in the part and clear of the
+/// blend, they are kept where the cone they are is read, and refused by name as nets. 2 down, over
+/// the blend, they are refused.
+#[test]
+fn a_shrinking_round_section_is_carried_almost_to_its_apex() {
+    let under = |apex: f64| {
+        move |t: f64, y: f64| {
+            let r = 3.0 * (1.0 - t / apex);
+            if r > 0.0 {
+                ellipse_within(5.0, [r, r], y)
+            } else {
+                0.0
+            }
+        }
+    };
+    for apex in [5.7, 6.5] {
+        let sizes = [(4.0, false), (5.0, true)];
+        leaves(
+            "shrinking",
+            |x| shrinking(x, apex),
+            &sizes,
+            1e-5,
+            under(apex),
+        );
+    }
+    let b = union(&base(0.0), &shrinking(0.0, 4.0));
+    let want = kept_below(true, 5.0, under(4.0));
+    for (k, settings) in modes().into_iter().enumerate() {
+        match stopped(&b, 0.0, (5.0, true), settings) {
+            Ok(got) => {
+                sound("closed in the part", &got);
+                let left = 1000.0 * (1.0 - PI / 4.0) - (vol(&b) - vol(&got));
+                assert!(
+                    (left - want).abs() < 1e-5,
+                    "mode {k}: {left} against {want}"
+                );
+            }
+            Err(InsertError::Kept {
+                cause: KeepError::SidesDoNotClose { .. } | KeepError::SidesNotTold { .. },
+                ..
+            }) if k == 2 => {}
+            Err(e) => panic!("mode {k}: {e:?}"),
+        }
+    }
+    refused(
+        "shrinking to a point over the blend",
+        |x| shrinking(x, 2.0),
+        &[(8.0, false)],
+    );
+}
+
 /// What the Boolean does not join yet: the same boss with its outline cut inside one smooth curve, and
 /// one whose joints lie on the chamfer's own line. Each is refused by name or built right.
 #[test]
