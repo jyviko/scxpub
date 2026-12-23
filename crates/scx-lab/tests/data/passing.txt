@@ -435,6 +435,8 @@ scx variable_fillets edge_t70_smooth_nurbs
 scx variable_fillets loop_in_four_to_six_nurbs
 scx variable_fillets loop_in_linear_nurbs
 scx variable_fillets loop_in_smooth_nurbs
+scx variable_fillets loop_in_whole_constant
+scx variable_fillets loop_in_whole_constant_nurbs
 scx variable_fillets loop_in_whole_four_to_six
 scx variable_fillets loop_in_whole_four_to_six_nurbs
 scx variable_fillets loop_in_whole_linear
@@ -443,6 +445,8 @@ scx variable_fillets loop_in_whole_smooth
 scx variable_fillets loop_in_whole_smooth_nurbs
 scx variable_fillets loop_out_linear_nurbs
 scx variable_fillets loop_out_smooth_nurbs
+scx variable_fillets loop_out_whole_constant
+scx variable_fillets loop_out_whole_constant_nurbs
 scx variable_fillets loop_out_whole_four_to_six
 scx variable_fillets loop_out_whole_four_to_six_nurbs
 scx variable_fillets loop_out_whole_linear

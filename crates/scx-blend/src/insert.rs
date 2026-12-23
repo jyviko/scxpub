@@ -14652,6 +14652,16 @@ fn refuse_corners(
                     },
                 });
             }
+            // beside NURBS faces, a corner their planes would round by a ball or a torus: the fill is another body (row PF7379)
+            CornerRoute::ViaSetback { event, why, .. }
+                if corner::fill_of_another_corner(body, plan, asks, c, opts, route) =>
+            {
+                return Err(InsertError::ViaSetback {
+                    vertex: *vertex,
+                    event: *event,
+                    why: *why,
+                });
+            }
             CornerRoute::ViaSetback { .. }
                 if matches!(
                     c.kind(),

@@ -150724,3 +150724,24 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
   them in both ask orders.
 - sampled: none new. retries: the same one, `ScxRetry`, now at `starts`: noted once, at the first restart, and settled from there
   (`two_restarts_leave_one_retry_on_the_result_and_none_pending`); at most one start for each group, as before.
+
+
+## PF7379 as built (2026-12-23): a suitcase beside NURBS faces is the planes' or refused by name
+
+- The row's case, `variable_fillets` `loop_law=whole stations=two r0=4 r1=4 nurbs=on`, is built since the swept turns on nets (PF7014, PF7009): its
+  corners are the nets' mitres. Measured without this change on planes, promoted twins and nets, in both modes, against closed forms: the
+  cube's turn, top loop, ball and all its edges, the pocket's floor turn, floor loop and ball, the L's inside turn (swept 47857.835856, a mitre asked
+  47856.519123) and its mixed corner are the planes' bodies.
+- What was left: two rounds of 3 and one of 8 at a cube's corner. On planes the small ball rolls round the large round, 63304.770747 in 10 faces.
+  On the twin the shape was not read (`corner::suitcase` asked for plane rounds), the corner counted as one of unlike radii and was
+  filled: 63286.238686 in 15 faces, 18.532 under, no finding, with geometry promotion on as with it off.
+- Now the shape is read beside NURBS faces too (`line_rounds_on_nets`) and the corner is `NotPlanar`: with promotion on it goes on its planes and is
+  their torus. With promotion off, or on a face that is no plane, it is refused `ViaSetback`, `NotPlanar` (`corner::fill_of_another_corner`), as is
+  any ball corner of such rounds that no net route takes. A setback asked, by a distance or by the style, is filled as beside planes.
+- Left, row PF7426: the mitre of a short round about an L's inside corner on nets (one edge 3, `r` 4), refused `blend_mitre`: the rounds touch at the
+  corner's foot, a contact not traced. Planes and promoted twins give 34252.353936, an integral with no kernel. Two chamfer twins, the L's mixed
+  corner and all its edges, were refused `blend_mitre` when last run and were not run again.
+- The Full check leaves two pairs undecided on the L's swept nets, none on its planes (PF7239), and finds nothing.
+- Tests: `line_turn_twins` (closed forms and kernel-free integrals, both modes, promotion on and off), with a turn in unlike angles, whose
+  side rails leave apart; lab points `loop_in_whole_constant`, `loop_out_whole_constant` and their twins. The pin was not asked for the suitcase's twin.
+- sampled: none. retries: none. splits: none. slow-downs: a corner of unlike radii reads its edges' and faces' kinds once more, not measured.

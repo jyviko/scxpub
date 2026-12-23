@@ -867,6 +867,61 @@ fn asked_turn(
     Ok((turn, swept))
 }
 
+/// Whether the rounds at `corner` are ball rounds of a constant radius along lines beside
+/// planes and NURBS faces, one of them a NURBS face at least: the corner a body of planes has
+/// where each such face lies on its plane (row `PF7379`). Read from what the faces and edges
+/// are stored as; no face is read as a plane.
+fn line_rounds_on_nets(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    let blended = corner.blended();
+    blended
+        .iter()
+        .all(|&e| ball_round(plan, asks, e) && size_of(plan, asks, e).is_some())
+        && all_lines(body, blended)
+        && on_nets(body, blended)
+}
+
+/// Whether every face beside `edges` is a plane or a NURBS surface, one of them the latter.
+fn on_nets(body: &Brep, edges: &[EdgeId]) -> bool {
+    let mut nets = false;
+    edges.iter().all(|&e| {
+        body.edge(e).is_some_and(|edge| {
+            edge.fins()
+                .all(|f| match body.face(f.face).map(scx_brep::Face::surface) {
+                    Some(Surface::Plane(_)) => true,
+                    Some(Surface::Nurbs(_)) => {
+                        nets = true;
+                        true
+                    }
+                    _ => false,
+                })
+        })
+    }) && nets
+}
+
+/// Whether `route`, to the setback fill, is only for want of a closed form on the NURBS faces
+/// at `corner`, whose planes would round it by a ball or a torus (row `PF7379`):
+/// refused by name ([`SetbackWhy::NotPlanar`]), never filled, which is another body. A corner
+/// whose setback was asked, by a distance or by the setback style, is filled as beside planes.
+pub(crate) fn fill_of_another_corner(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    route: &CornerRoute,
+) -> bool {
+    matches!(
+        route,
+        CornerRoute::ViaSetback {
+            event: CornerEvent::Ball,
+            why: SetbackWhy::NotPlanar,
+            ..
+        }
+    ) && corner.others().is_empty()
+        && opts.corner_style(corner.vertex()) != CornerChoice::Setback
+        && line_rounds_on_nets(body, plan, asks, corner)
+}
+
 /// Whether every edge of `blended` is a line by [`crate::flat::line_of`]: a corner whose
 /// nets BL60 puts on their planes where they are planes (`flat::corner_flats`).
 pub(crate) fn all_lines(body: &Brep, blended: &[EdgeId]) -> bool {
@@ -3353,7 +3408,8 @@ pub(crate) fn equal_sizes(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) ->
 ///
 /// [`SetbackWhy::SpindleTorus`] where `r < R < 2 r`; [`SetbackWhy::UnequalSizes`] for any
 /// other unequal corner (no pair of equal radii, the odd one smaller, a round not a plane
-/// round along a line, an edge not square to the others, or concave rounds).
+/// round along a line, an edge not square to the others, or concave rounds);
+/// [`SetbackWhy::NotPlanar`] for a suitcase beside NURBS faces ([`line_rounds_on_nets`]).
 fn suitcase(
     body: &Brep,
     plan: &Plan,
@@ -3384,7 +3440,11 @@ fn suitcase(
     } else {
         return Err(no);
     };
-    if !(big_r > r) || ![a, b, c].iter().all(|&e| plane_round(body, e)) {
+    // beside NURBS faces the shape is read all the same, and the corner is a suitcase that is
+    // not planar there (row PF7379), not one of unlike radii, which is filled
+    let planes = [a, b, c].iter().all(|&e| plane_round(body, e));
+    let nets = !planes && line_rounds_on_nets(body, plan, asks, corner);
+    if !(big_r > r) || !(planes || nets) {
         return Err(no);
     }
     let dir = |e| away(body, e, v).map(|(d, _)| d).map_err(|_| no);
@@ -3396,6 +3456,9 @@ fn suitcase(
     }
     if !(big_r >= 2.0 * r) && !same(big_r, 2.0 * r) {
         return Err(SetbackWhy::SpindleTorus);
+    }
+    if nets {
+        return Err(SetbackWhy::NotPlanar);
     }
     Ok(big)
 }
