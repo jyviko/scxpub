@@ -430,16 +430,23 @@ fn a_chamfer_between_nets_that_bend_keeps_its_distances() {
 /// parabola's length in closed form, by quadrature, and by the shoelace rule on 20 000 and 40 000
 /// chords of the wall at equal steps of its slope.
 /// Lengths read as chords of one tangent plane take 0.331409, 0.007005 and 0.674198.
+///
+/// And the wall whose `k` grows evenly from 4 to 8 along `x`, so that every section is another:
+/// the same area, its foot by the parabola's length in closed form, integrated along `x` (the same
+/// to 1e-12 by adaptive quadrature and by 30 Gauss points, to 1e-10 by the shoelace rule); chords of
+/// one tangent plane take 0.011719 for 0.1 and 0.05.
 #[test]
 fn an_unequal_chamfer_under_a_lofted_wall_that_bulges_keeps_its_distances() {
     let p = |y: f64, z: f64| Point2::new(y, z);
     let mut wrong = Vec::new();
-    for (k, a, b, taken) in [
-        (4.0, 0.1, 1.0, 0.124_269_088),
-        (4.0, 0.1, 0.05, 0.006_310_447),
-        (12.0, 0.1, 4.0, 0.167_495_519),
+    for (ks, a, b, taken) in [
+        ([4.0, 4.0], 0.1, 1.0, 0.124_269_088),
+        ([4.0, 4.0], 0.1, 0.05, 0.006_310_447),
+        ([12.0, 12.0], 0.1, 4.0, 0.167_495_519),
+        ([4.0, 8.0], 0.1, 1.0, 0.086_780_380),
+        ([4.0, 8.0], 0.1, 0.05, 0.004_388_551),
     ] {
-        let outline = || {
+        let outline = |k: f64| {
             vec![
                 Segment::line(p(0.0, -10.0), p(1.0, -10.0)),
                 Segment::line(p(1.0, -10.0), p(1.0, 0.0)),
@@ -453,10 +460,11 @@ fn an_unequal_chamfer_under_a_lofted_wall_that_bulges_keeps_its_distances() {
                 Segment::line(p(0.0, 0.0), p(0.0, -10.0)),
             ]
         };
-        let sections: Vec<_> = [0.0, 10.0]
-            .map(|x| {
+        let [k0, k1] = ks;
+        let sections: Vec<_> = [(0.0, k0), (10.0, k1)]
+            .map(|(x, k)| {
                 let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
-                scx_make::loft::Section::new(at, outline())
+                scx_make::loft::Section::new(at, outline(k))
             })
             .into();
         for proofs in [Proofs::Sample, Proofs::Prove] {
@@ -507,7 +515,7 @@ fn an_unequal_chamfer_under_a_lofted_wall_that_bulges_keeps_its_distances() {
                     format!("off {miss:+.3e}, stated {says:.3e}, clean {}", r.is_clean())
                 }
             };
-            wrong.push(format!("{k} {a} {b} {proofs:?}: {text}"));
+            wrong.push(format!("{ks:?} {a} {b} {proofs:?}: {text}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
