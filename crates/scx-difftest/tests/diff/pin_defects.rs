@@ -3723,17 +3723,18 @@ fn jet_answer(a: &NurbsAt, from_left: bool, got: &[[f64; 3]]) -> Result<(), Stri
     Ok(())
 }
 
-/// `Curve::tangent_dir` on a NURBS curve where the pin's `non_zero_tangents` points the wrong
+/// `Curve::tangent_dir` on a NURBS curve where the pin's `non_zero_tangents` pointed the wrong
 /// way or nowhere: where the first derivative vanishes the pin takes the second, negated
 /// past the middle of the domain whichever side is asked, so a cusp at a double knot inside
 /// the domain's first half runs backwards from below and one past the middle backwards from
 /// above; where the second vanishes too (a tripled control point) the pin keeps the zero
 /// first derivative. scx reads the side and goes on to the first derivative that does not
-/// vanish. Truth: [`tangent_answer`].
+/// vanish. Truth: [`tangent_answer`]. The pin's #33582 (pin 0711cd35e3) reads the side and the
+/// later derivatives too, which leaves 4 of the 17 inputs differing.
 /// `bug:spline-tangent-backwards-at-cusp`.
 pub fn curve_nurbs_tangent() -> PinDefect<(NurbsAt, bool), Option<[f64; 3]>> {
     PinDefect {
-        reason: "the pin's zero-tangent fallback signs by the domain's middle, not the side",
+        reason: "the pin's zero-tangent fallback",
         applies: Applies::Disagreeing,
         check: |(a, from_left), r| tangent_answer(a, *from_left, r),
     }

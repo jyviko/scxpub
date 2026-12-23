@@ -158,5 +158,5 @@ pub fn make(l: &Loft) -> ops::Result<Body> {
         angle: l.leave.get(k).copied().unwrap_or(0.0).to_radians(),
         strength: l.strength.get(k).copied().unwrap_or(1.0),
     });
-    ops::sweep::loft_leaving(&sections, 1, true, leaves)
+    ops::sweep::loft_leaving(&sections, 1, true, leaves, false)
 }
