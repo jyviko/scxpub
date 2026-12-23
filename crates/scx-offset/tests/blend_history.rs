@@ -47,7 +47,7 @@ fn normal(b: &Brep, f: FaceId) -> Option<Vec3> {
 fn facing(b: &Brep, n: Vec3) -> FaceId {
     let mut on = b
         .faces()
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .filter(|&f| normal(b, f).is_some_and(|m| m.dot(n) > 0.99));
     let found = on.next().unwrap();
     assert!(on.next().is_none());
@@ -57,7 +57,7 @@ fn facing(b: &Brep, n: Vec3) -> FaceId {
 fn between(b: &Brep, f: FaceId, g: FaceId) -> Vec<EdgeId> {
     b.edges()
         .filter(|e| [f, g].iter().all(|&s| e.fins().any(|n| n.face == s)))
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 
@@ -86,7 +86,7 @@ fn blend(b: &Brep, edges: Vec<EdgeId>, size: Size, cx: &mut Cx<'_>) -> (Brep, Ve
         section,
     };
     let out = scx_blend::blend(b, &[ask], cx).unwrap();
-    let made = out.made.iter().map(|m| m.face()).collect();
+    let made = out.made.iter().map(scx_blend::MadeFace::face).collect();
     (out.done.body, made)
 }
 
@@ -112,8 +112,10 @@ fn holds(b: &Brep, want: f64, cx: &mut Cx<'_>) {
 /// The one face `f` is now.
 fn one(c: &Changes, f: FaceId) -> FaceId {
     let kept = c.faces.kept(f);
-    assert_eq!(kept.len(), 1, "{f:?}: {kept:?}");
-    kept[0]
+    let [now] = kept.as_slice() else {
+        panic!("{f:?}: {kept:?}")
+    };
+    *now
 }
 
 const SIDES: [(Vec3, Vec3); 4] = [
@@ -210,7 +212,7 @@ fn alike_rounds_on_the_two_pieces_of_one_edge_keep_their_names() {
             let mut on: Vec<_> = b
                 .faces()
                 .filter(|f| normal(b, f.id()).is_some_and(|m| m.dot(Vec3::Z) > 0.99))
-                .map(|f| f.id())
+                .map(scx_brep::Face::id)
                 .collect();
             on.retain(|&f| b.face(f).unwrap().bounding_box().unwrap().max().z > 9.);
             on[0]
@@ -240,6 +242,36 @@ fn alike_rounds_on_the_two_pieces_of_one_edge_keep_their_names() {
             let out = offset_faces(&b, &[(face, mm(d))], Join::Extend, cx).unwrap();
             holds(&out.body, want, cx);
             named(&out.changes, &out.body);
+        }
+    });
+}
+
+/// Three chamfers meet at a corner of the leaning side and the side moves: the two on it are
+/// made again and the third stands. The later chamfer cuts the earlier one's new face again, so
+/// the blend's own list no longer names it; its origins do.
+#[test]
+fn a_chamfer_cut_again_by_the_next_at_a_corner_keeps_its_name() {
+    let down = Vec3::new(0., 0., -1.);
+    modes(|cx| {
+        let b = leant(Vec3::X, 0.01, cx);
+        let on = |n: Vec3, m: Vec3| between(&b, facing(&b, n), facing(&b, m))[0];
+        let edges = vec![on(Vec3::X, down), on(Vec3::X, Vec3::Y), on(down, Vec3::Y)];
+        let (b, bevels) = blend(&b, edges, chamfer(2.), cx);
+        let side = facing(&b, Vec3::X);
+        let near: Vec<FaceId> = bevels
+            .iter()
+            .copied()
+            .filter(|&f| !between(&b, f, side).is_empty())
+            .collect();
+        assert_eq!((bevels.len(), near.len()), (3, 2));
+        let plan = direct::prepare_with_chamfers(&b, &[side], &near, cx).unwrap();
+        for (d, want) in [(-0.5, 7_687.375_730_671_5), (0.5, 8_085.395_631_500_7)] {
+            let out = plan.apply(Motion::Offset(mm(d)), cx).unwrap();
+            holds(&out.body, want, cx);
+            for &f in &bevels {
+                let (n, m) = (normal(&b, f), normal(&out.body, one(&out.changes, f)));
+                assert!((n.unwrap() - m.unwrap()).length() < 1e-9);
+            }
         }
     });
 }

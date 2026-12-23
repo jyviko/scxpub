@@ -1791,16 +1791,31 @@ fn rebuild<K>(
         // Trimming a round at an oblique stop can replace a support
         // as well. Its new face still carries the old support, so only
         // exclude the blend patches themselves when restoring rails.
-        let new: Vec<(FaceId, &[FaceId])> = made
-            .made
-            .iter()
-            .map(|m| {
-                (
-                    m.face(),
-                    owners.get(&m.edge()).map_or(&[][..], Vec::as_slice),
-                )
-            })
-            .collect();
+        // Whose a patch is, its asked edge tells: by the blend's list of the faces it made, or,
+        // for one cut again after it was listed (three chamfers at a corner), by its origins.
+        let mut new: Vec<(FaceId, Vec<FaceId>)> = Vec::new();
+        for (f, origins) in &done.changes.faces.created {
+            let listed: Vec<EdgeId> = made
+                .made
+                .iter()
+                .filter(|m| m.face() == *f)
+                .map(scx_blend::MadeFace::edge)
+                .collect();
+            let from = |o: &Origin| match o {
+                Origin::Edge(e) => Some(*e),
+                _ => None,
+            };
+            if listed.is_empty() && origins.iter().any(|o| matches!(o, Origin::Face(_))) {
+                continue;
+            }
+            let edges = if listed.is_empty() {
+                origins.iter().filter_map(from).collect()
+            } else {
+                listed
+            };
+            let of = edges.iter().filter_map(|e| owners.get(e)).flatten();
+            new.push((*f, of.copied().collect()));
+        }
         let mut out = Done::new(moved, changes, report).then(done.kind());
         restore(body, carried, &new, &mut out);
         out
@@ -1943,7 +1958,7 @@ fn stretch_asks<K>(
 /// origins of the faces and edges it made are rewritten, so a reference to the old blend or its
 /// edges finds the new ones, as the pin's tags carry it. A face beside no carried blend's two
 /// supports (a corner patch) keeps what the blend gave it.
-fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, &[FaceId])], out: &mut Done<K>) {
+fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], out: &mut Done<K>) {
     let final_body = &out.body;
     let changes = &out.changes;
     // where each face of `body` went, among the faces the reblend did not make
@@ -1963,7 +1978,8 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, &[FaceId])], out
     };
     // each new face with the carried blend it is
     let mut faces: Vec<(FaceId, &Carried)> = Vec::new();
-    for &(f, owner) in new {
+    for (f, owner) in new {
+        let f = *f;
         let Some(face) = final_body.face(f) else {
             continue;
         };
@@ -2435,7 +2451,7 @@ mod pf7052 {
                 picked: false,
                 stretches: None,
             };
-            restore(&body, &[old], &[(made, &[])], &mut out);
+            restore(&body, &[old], &[(made, Vec::new())], &mut out);
             let origins = out.changes.faces.origins(made).unwrap();
             let origins: Vec<_> = origins.iter().collect();
             assert_eq!(origins, [&Origin::Face(face)], "{mirrored}");
