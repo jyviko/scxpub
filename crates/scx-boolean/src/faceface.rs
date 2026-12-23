@@ -14981,7 +14981,7 @@ mod window_tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_surface::{Cylinder, GapError, Plane, Short, Surface};
+    use scx_surface::{Cylinder, GapError, Plane, Surface};
     use scx_testkit::bodies::made::block;
 
     use super::{stretch_window, window_leaves, window_within};

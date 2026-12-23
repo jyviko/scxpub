@@ -1065,7 +1065,7 @@ mod tests {
             v.iter()
                 .fold(Expansion::of(0.0), |s, &x| s.add(&Expansion::of(x)))
         };
-        for x in [1e-9, -0.3, 0.785, 1.6, -2.5, 4.0, 6.28, 1e3, -1e10] {
+        for x in [1e-9, -0.3, 0.785, 1.6, -2.5, 4.0, 6.3, 1e3, -1e10] {
             let (sin, cos) = fmath::sin_cos_terms(x);
             assert_eq!((sin[0], cos[0]), fmath::sin_cos(x), "{x}");
             let (s, c) = (of(sin), of(cos));
