@@ -1711,7 +1711,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - The same with one leg or none. At h = 0 it is exact. At h = 1.1e-5, past the resolution, solidcore refuses the sweep (status 1001). Its own check says nothing of the bodies it builds.
 - scx (main, 12-23): carries the fault, in sweep and in revolve. Full is clean; the edges record up to h / 2, the volume nothing. At h = 1.1e-5 it turns the true cone and is exact.
 - Evidence: a print over 576 sweeps and 96 revolves in scx, and the sweeps of one sense in solidcore. No test in the tree yet: the fix brings them.
-- Row: scx's own fix is filed from PF7330's review. Seen: pin 6fc7c8262c. Not asked: solidcore's revolve.
+- Row: PF7446 (scx's own fix). Seen: pin 6fc7c8262c. Not asked: solidcore's revolve.
 
 ## Wrong intersections, projections and sections
 
