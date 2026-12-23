@@ -152842,6 +152842,10 @@ space); scx keeps its certified search and now reads the same distance.
   alone. The distance is then read along the step from the corner to the foot, along which the face's points rise to the corner. A
   corner on a seam is none, as the surface goes on there. Without it 32 lines past an acute corner that main answers rightly were
   undecided. Main had no proof there: it dropped feet past the uv coincidence unread, the rule that also gave its misses.
+- PF7063, `Search::touch_at_side`: a run that reaches a side, with no turning piece and no crossing on the face, was found and then
+  answered as none. It is one Tangent at its point nearest the face, where that is proved within `tol`, else undecided.
+- `Search::take_root`: a crossing past a corner, within the coincidence of both sides, is a hit only where it is not proved farther
+  than `tol` from the corner. One 1.27 `tol` off was a hit, on main too.
 @@TABLE@@
 - Not fixed, the same on main: along a side of a leaning patch a search box at the floor whose feet's box proves nothing is undecided.
 - Tests: `nurbs_hits::` past a corner, past a side, a sheared patch, a round wall's side and corner and off its rim (radius 0.05,
@@ -152850,8 +152854,9 @@ space); scx keeps its certified search and now reads the same distance.
   `z = s^2`, so the overlap ends at `s = sqrt(sqrt(3) / 2 tol) = 9.306e-4`; the test had `sqrt(0.75e-6) = 8.66e-4`.
   `faceface::loop_tests::a_whole_turn_between_near_ends_is_no_stub`; `an_open_section_whose_ends_meet_is_a_loop` now keeps the turn
   read open, which it lost before.
-- Sampled: none. Retries: none. Slow-downs: the smaller pieces past a side, and one more enclosure of the second partials for
-  each; past a side also up to six enclosures of the first partials a patch, one a foot box, and one a piece (not in these
-  figures, which are area-nurbs-far-3's). The tests both have, release, one core, millions of instructions, main / this branch: `nurbs_hits::` 31,754 / 33,889
-  (+6.7%), `line_nurbs_truth::` 1,947 / 2,068 (+6.2%), `nurbs_curve_hits::` 3,887 / 3,975 (+2.3%), `nurbs_stretches::`
-  23,683 / 24,098 (+1.8%), `intersect_nurbs::` 149 / 151 (+1.2%).
+- Sampled: none. Retries: none. Slow-downs: a box at a side of the extent is read by its feet where the crossing test alone dropped it,
+  with three feet by Newton and the strips past the side; past a side the pieces are smaller, with one or two enclosures of the second
+  partials each. The tests both have, release, one core, millions of instructions, main / this branch: `nurbs_hits::` 31,797 / 37,447
+  (+17.8%), `nurbs_curve_hits::` 3,892 / 4,369 (+12.2%), `intersect_nurbs::` 149 / 156 (+4.9%), `line_nurbs_truth::` 1,949 / 2,012
+  (+3.2%), `nurbs_stretches::` 23,718 / 24,160 (+1.9%). Most of the first is two tests: a line tangent at a pole (11,264 / 14,313) and
+  a circle grazing an oblique cylinder (4,789 / 6,402).
