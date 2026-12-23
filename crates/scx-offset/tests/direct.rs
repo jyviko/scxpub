@@ -1884,10 +1884,12 @@ fn a_blind_bore_can_leave_a_lower_tread_after_reload() {
     }
 }
 
-/// A positive offset grows a lower landing. Once it reaches the top
-/// of the block, the two travel together, including any inner loops.
+/// A positive offset grows a lower landing. At the top of the block the
+/// two are one face. Past it the landing goes on alone, over its own
+/// footprint, and the block's top stays at 10: nobody picked it (row
+/// PF7508, ruling D108).
 #[test]
-fn growing_a_landing_carries_the_entire_joined_top() {
+fn growing_a_landing_leaves_the_block_top_where_it_is() {
     use scx_boolean::{BooleanOp, boolean};
     let d = Document::default();
     let mut pc = PlainCx::new();
@@ -1898,14 +1900,10 @@ fn growing_a_landing_carries_the_entire_joined_top() {
         (-12., 0., false, false),
     ] {
         let reference = |z: f64, cx: &mut Cx<'_>| {
-            let block = scx_make::block(
-                &frame(-10., -10., -10.),
-                [mm(20.), mm(20.), mm(z.max(10.) + 10.)],
-                cx,
-            )
-            .unwrap()
-            .body;
-            let post = if round {
+            let block = scx_make::block(&frame(-10., -10., -10.), [mm(20.), mm(20.), mm(20.)], cx)
+                .unwrap()
+                .body;
+            let whole = if round {
                 scx_make::cylinder(&frame(x, y, -17.), mm(10.), mm(z + 17.), cx)
                     .unwrap()
                     .body
@@ -1918,7 +1916,33 @@ fn growing_a_landing_carries_the_entire_joined_top() {
                 .unwrap()
                 .body
             };
-            let stock = boolean(&block, &post, BooleanOp::Union, cx).unwrap().body;
+            // The landing is the part of the post beside the block.
+            let column = scx_make::block(&frame(-10., -10., -30.), [mm(20.), mm(20.), mm(80.)], cx)
+                .unwrap()
+                .body;
+            let post = if z > 10. {
+                boolean(&whole, &column, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body
+            } else {
+                whole.clone()
+            };
+            let below = if z > 10. {
+                boolean(
+                    &whole,
+                    &scx_make::block(&frame(-30., -30., -10.), [mm(60.), mm(60.), mm(60.)], cx)
+                        .unwrap()
+                        .body,
+                    BooleanOp::Subtract,
+                    cx,
+                )
+                .unwrap()
+                .body
+            } else {
+                post.clone()
+            };
+            let mut stock = boolean(&block, &post, BooleanOp::Union, cx).unwrap().body;
+            stock = boolean(&stock, &below, BooleanOp::Union, cx).unwrap().body;
             if !hole {
                 return stock;
             }
@@ -1953,10 +1977,59 @@ fn growing_a_landing_carries_the_entire_joined_top() {
                 assert!((valid(&made.body, cx) - valid(&want, cx)).abs() < 1e-7);
                 let kept = made.changes.faces.kept(id);
                 assert_eq!(kept.len(), 1);
-                if z >= 10. {
-                    assert_eq!(kept, made.changes.faces.kept(lid));
+                let top_kept = made.changes.faces.kept(lid);
+                if z == 10. {
+                    assert_eq!(kept, top_kept);
+                } else {
+                    assert_ne!(kept, top_kept);
+                    assert_eq!(top_kept.len(), 1);
                 }
             }
+        }
+    }
+}
+
+/// A 30 x 20 x 20 block with its half x < 15 cut down to z = 10, that tread raised by `d`
+/// (rows PF7500, PF7508). The upper top stays at 20 whatever the tread does, so
+/// V = 15 20 20 + 15 20 (10 + d): 10500, 12000 and 13500 mm3, the last with the tread above.
+#[test]
+fn a_tread_raised_past_the_upper_top_leaves_it() {
+    use scx_boolean::{BooleanOp, boolean};
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let block = scx_make::block(&frame(0., 0., 0.), [mm(30.), mm(20.), mm(20.)], cx)
+        .unwrap()
+        .body;
+    let tool = scx_make::block(&frame(-1., -1., 10.), [mm(16.), mm(22.), mm(20.)], cx)
+        .unwrap()
+        .body;
+    let b = boolean(&block, &tool, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let at = |z: f64| {
+        b.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if p.frame().z().as_vec().z.abs() > 0.99
+                        && (p.frame().origin().z - z).abs() < 1e-8)
+            })
+            .unwrap()
+            .id()
+    };
+    let (tread, upper) = (at(10.), at(20.));
+    for (rise, want, faces) in [(5., 10500., 8), (10., 12000., 6), (15., 13500., 8)] {
+        for by in [Motion::Offset(mm(rise)), Motion::Translate(Vec3::Z * rise)] {
+            let made = direct::move_faces(&b, &[tread], by, cx).unwrap();
+            assert!((valid(&made.body, cx) - want).abs() < 1e-7, "{rise}");
+            assert_eq!(made.body.faces().len(), faces, "{rise}");
+            let [top] = made.changes.faces.kept(upper)[..] else {
+                panic!("{rise}: the upper top is one face")
+            };
+            assert!(
+                matches!(made.body.face(top).unwrap().surface(), Surface::Plane(p)
+                if (p.frame().origin().z - 20.).abs() < 1e-8)
+            );
         }
     }
 }
