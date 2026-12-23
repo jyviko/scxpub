@@ -4,7 +4,7 @@
 
 use scx_bodyq::face_surface;
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Use};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::{Length, Resolution};
@@ -37,7 +37,7 @@ pub fn patch_is_sound(open: &Brep, p: &Patch, what: &str) {
     for &f in &p.hole.faces {
         let face = body.face(f).unwrap();
         let surface = face_surface(body, f).unwrap();
-        for used in face.uses().map(|u| u.edge()) {
+        for used in face.uses().map(Use::edge) {
             if inside.contains(&used.id()) {
                 continue;
             }
