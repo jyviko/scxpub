@@ -39,6 +39,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`sector-sweep-depends-on-start`](#sector-sweep-depends-on-start): a bar swept round a 296 to 302 degree sector, the path started in the middle of its arc, builds about 2 short; started at a corner it is refused.
 - [`constant-law-corner-coons-patch`](#constant-law-corner-coons-patch): three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.
 - [`convex-nxn-patch-creased-at-its-rounds`](#convex-nxn-patch-creased-at-its-rounds): six rounds at one vertex, three convex and three concave, meet a corner patch that leaves every round at up to 6.5 degrees, not tangent.
+- [`pin-tight-corner-not-a-ball`](#pin-tight-corner-not-a-ball): a round past a corner that is rounded smaller gets a patch there that is no ball's and cuts up to 0.13 mm too deep.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
 - [`variable-round-on-a-line-and-arc-chain-refused`](#variable-round-on-a-line-and-arc-chain-refused): a variable-radius round along a line and two arcs that meet it smoothly is refused.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
@@ -626,6 +627,23 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - All three pieces drafted (row PF7165; pin 6fc7c8262c): tower 10 in with both wings 10 out, r 3, solidcore 4506.219498 against scx's 4507.498383; r 1, 4479.962857 against 4480.008616; tower 5 in, wings 10 in and 10 out, r 3, 3914.635674 against 3914.299663. Both have the same 33 faces, and every edge farther than 4.6 mm from the vertex (1.4 at r 1) is the same line. Both figures are their own body's: summed outside the kernels over the recorded faces (Stokes over the edges of planes and cylinders, Gauss points on the patches) they come out as 4506.219862 and 4507.498383. solidcore's patch leaves the rounds by 5.2 to 6.9 degrees at each of the 12 joins, scx's by less than 0.001.
 - Evidence: `crates/scx-blend/tests/six_edge_vertex.rs`; the points `tower_in` to `wing_y_out` and `tower_in_10` of `crates/scx-lab/cases/six_edge_vertex.points`; research 88, "PF6121 as built".
 - Seen: pin 784a872481.
+
+### `pin-tight-corner-not-a-ball`
+
+**A round of radius `R` past a corner of its two walls that is rounded `r < R` is closed there by an interpolated patch that is no ball's and cuts deeper than the ball would.**
+
+- Input: a 40 x 20 x 20 block with its four upright edges rounded 2, then its top loop 5; the same block with a 20 x 10 x 10 pocket, its two upright edges rounded 2, then its floor's edges 4 or 5 (the pin's own #17346 cases). The same corner is reached in one blend of three unequal edges.
+- Truth: the ball of `R` does not fit the corner, so the two larger rounds run on to their crease and the corner's own ball of `r` rolls on along it. Its centre is on an ellipse, its band exact. Two derivations that share nothing agree to 2e-8: the band's own integral, and slices of the space the balls leave in the corner.
+
+| case | truth | solidcore |
+|---|---|---|
+| pocket, 4 over 2 | 14139.827006997 | 14139.952832593 |
+| pocket, 5 over 2 | 14204.752302347 | 14204.941040741 |
+| block, 5 over 2 | 15341.557264847 | 15341.179788058 |
+
+- solidcore: a rational biquadratic on the right border (`blend_corner/tight_corner.rs`). At `R` 5 and `r` 2 each corner is 0.0944 mm3 over and up to 0.019 mm inside the ball where the walls turn 90 degrees, 0.589 mm3 and 0.078 mm at 120. At `R` 2 and `r` 1 it is 0.131 mm inside at 150. Its test holds the patch's own closed form.
+- scx: the ball's band itself, an exact rational patch of degree (2, 6) on the same border.
+- Evidence: `crates/scx-blend/tests/tight_ball.rs`, `crates/scx-testkit/src/tight_corner.rs`; research 88, "PF7558 as built". Current pin.
 
 ### `variable-law-corner-stretched-law`
 

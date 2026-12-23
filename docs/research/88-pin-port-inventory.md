@@ -66310,7 +66310,7 @@ The pin's compact refit family (#27679, #27734, #28055, #28389) has one caller o
 - **Corner (`scx-check` `cross/corner.rs`).** `pole_read` reads the pole from `PoleFactor::apex`, no longer from an evaluation of the stored surface. It proves the rest of each cell past `reach + stored_gap`. `local` adds `stored_gap` to the apexes' offset `e`, beside `lean r`. For setback3 the gap is about 3e-15.
 - **Setback3 decided, against truth.** At V12 both pairs (7, 9) and (8, 9) are `Ball { r = 0.380, inner = 1e-5 }`, decided on the shared-edge path. (14, 17 are the patch's other corners, which were already balls.) `setback3_none_round` and `setback3_split_far_round` are Full-clean. Volume 23729.728536208 and area 5043.442619 equal the pin's, probed with the suite's recipe at ba1011fe0d (valid there). `setback3_strip_near_round` now fails before the check: the split body's fill refuses (Hole Setback TooLong 1.99). The pin refuses it too (NoRoom), so this is parity, and the row stays ignored with that cause.
 - **Cost (instructions:u, one pinned core, best of 3).** `setback3_none_round`: 1,983.7M with pole reading, 1,422.0M with it switched off by a local-only switch, where the corner stays open and the check refuses. So reading the pole adds 562M instructions, about 0.15 s, for 2 pole corners. `pole_read` runs twice per corner (sizing, then the ball), over 32 cells with up to 5 runs each, plus the `past_reach` image halvings. The pin builds and checks this body in 0.13 s in all. SD row requested. The `// perf:` note is at `pole_read`. Elbow tests (PF2295, CU5-1): `elbow_halves` rounds, seams together 1,241.83G with pole reading vs 1,242.22G without, seams at the tangent points 1,193.78G vs 1,193.31G. Both within ±0.04%, which is noise. Both pass, with 26 corner reads each and the same verdicts. No elbow face is a factored pole, and `widest` does not read poles.
-- **Tests.** New `pole_factor::tests::a_side_one_point_in_the_cartesian_net_is_an_exact_pole`: setback3's face-9 net, the stored side coefficient not `A w`, the factor's apex is (4, 4, 20), the gap is positive and below 1e-13, every one of 32 boxes over half the band is read (`plane_reading_over` and `reduced_over`), and every sampled point of the stored surface has its height within `ratio ρ² ± (lean ρ + 4 gap)`. New `split_invariance::setback3_has_the_pin_s_volume_and_area`. Un-ignored: `setback3_none_round`, `setback3_split_far_round`. Re-labelled: `setback3_strip_near_round` (parity). Removed: none.
+- **Tests.** New `pole_factor::tests::a_side_one_point_in_the_cartesian_net_is_an_exact_pole`: setback3's face-9 net, the stored side coefficient not `A w`, the factor's apex is (4, 4, 20), the gap is positive and below 1e-13, every one of 32 boxes over half the band is read (`plane_reading_over` and `reduced_over`), and every sampled point of the stored surface has its height within `ratio ρ² ± (lean ρ + 4 gap)`. New `split_invariance::setback3_has_the_pin_s_volume_and_area` (since PF7558 `setback3_has_the_volume_and_the_area_the_balls_leave`). Un-ignored: `setback3_none_round`, `setback3_split_far_round`. Re-labelled: `setback3_strip_near_round` (parity). Removed: none.
 - Mapping: none (scx's own check; the factor is PF971/PF1106's port). No ledger row moves.
 - sampled: none. retries: none. slow-downs: +562M instructions on setback3's check (above; SD row requested). solidcore bugs: none. pin-shape: none.
 - Still open: review condition 7 (the tangent branch, both faces expanded about `A`). Setback3 does not need it, because its pairs decide on the shared-edge path. Reader B (PF2335).
@@ -150762,3 +150762,23 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
 - Not built: the same body with its outline split at the vertex, refused as on main.
 - sampled: none. retries: none. slow-downs: three half-space cuts and a union more at such an end only; one more finish where a tip is
   left out.
+
+
+## PF7558 as built (12-23): the round over a tighter corner is the rolled ball
+
+- A round of `R` past a corner cylinder of `r < R` is, in the corner, the ball of `r`: it touches the two flanks and rolls along the crease of their axes'
+  planes, a quarter ellipse. The pin's patch (#17346, row PF102) has that surface's border and another inside: a biquadratic net, off the ball by 1.4e-4 mm3 at
+  `R` 0.5 `r` 0.3 and by up to 0.13 mm in a wedge that turns 150 degrees (docs/12 `pin-tight-corner-not-a-ball`).
+- `Tight::rolled` is the ball's own band as an exact rational net of degree (2, 6): across, the ball's circle between its two contacts; along, the turn `a`
+  about the flanks' axes in the seams' own parameter, over `D = (1 - s)^2 + sqrt 2 s (1 - s) + s^2`. The border curves are the pin's, on the net's sides pointwise.
+- It holds for every `0 < r < R` with no switch between forms: next to `r = R` it is the ball, next to `r = 0` the flanks' mitre. It nowhere folds or cuts into
+  itself: with `u` the unit direction to a contact, `u . (C(a') - C(a)) = (R - r) cos(phi) (cos(a' - a) - 1) / q`, never above 0, `q` the length of `u_1 + u_2` over 2, so no later ball covers an earlier contact.
+- Its offset by `d` is the band of the ball `r + d` on the same way, so a shell's corners are the same form with `R + d`, `r + d`. At `d = -r` the band is
+  the crease itself and has no area.
+- Who takes it: a circular round (`Profile::Ball`), alone. An equal chamfer keeps the pin's cone, which is exact for its chord. Conic, curvature-continuous and
+  unequal sections are never bridged (`plan.rs`, the bridges' section match), as before. Corners held as unmarked nets are not bridged either: PF7566.
+- Truths: `scx_testkit::tight_corner` integrates the space the ball leaves in the corner; slices of that space, made apart from any patch, agree. 23 corpus calls
+  carry outside volumes in `t_fillets` TRUTHS.
+- sampled: none. retries: none. splits: none.
+- Tests: scx-blend `tight::tests::the_patch_is_the_rolled_ball`, `volume_under_the_patch`, `tests/tight_ball.rs`; scx-testkit `tight_corner`; scx-offset
+  `shell_tight_corner`.
