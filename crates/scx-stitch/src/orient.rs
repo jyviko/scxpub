@@ -42,6 +42,8 @@
 //! run on smoothly into each other across an edge of three or more sheets then face as the
 //! first given (`runs_on.rs`, row `PF7242`).
 
+mod fill;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_algo::box_tree::BoxTree;
@@ -65,6 +67,8 @@ use crate::error::{
 use crate::report::Left;
 use crate::runs_on::FaceSet;
 use crate::stitch::Build;
+
+pub(crate) use fill::Fill;
 
 /// A connected set of faces of one sheet shell, closed and labelled by parity.
 struct Unit {

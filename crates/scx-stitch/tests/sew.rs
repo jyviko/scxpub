@@ -624,6 +624,43 @@ fn a_body_with_a_partition_sews_with_loose_sheets_and_keeps_it() {
     ));
 }
 
+/// The pin's `edges_of_three_faces_the_body_came_with_do_not_refuse_the_stitch` (row PF6547): a
+/// cap over the first of the two boxes with a wall between them. The box's top goes, the wall
+/// stays, and the wall's top edge, of three faces before, has three: 11 + 5 - 1 faces.
+#[test]
+fn a_cap_beside_a_partition_leaves_it() {
+    let doc = Document::default();
+    let p = partitioned();
+    let mut cap = cube(0.0, 1.0).edit();
+    let up = scx_num::math::Affine::translation(Vec3::new(0.0, 0.0, 1.0));
+    cap.transform(&up, &doc).unwrap();
+    let cap = finish(cap);
+    let low = cap
+        .faces()
+        .position(|f| f.bounding_box().unwrap().max().z < 1.0 + 1e-6)
+        .unwrap();
+    let mut sheets = explode(&cap, |_| false);
+    sheets.remove(low);
+    let mut bodies: Vec<&Brep> = vec![&p];
+    bodies.extend(sheets.iter());
+    let g = with_cx(|cx| gather(&bodies, cx)).unwrap().body;
+    for want in [Want::Solid, Want::Closed] {
+        let s = with_cx(|cx| sew(&g, want, cx)).unwrap();
+        let b = &s.done.body;
+        assert_eq!(b.faces().count(), 15);
+        assert_eq!(b.edges().filter(|e| e.fins().len() == 3).count(), 4);
+        assert_eq!(b.regions().filter(|r| r.is_solid()).count(), 2);
+        // the face taken out is named in the gathered body's ids
+        assert_eq!(s.report.inside.len(), 1);
+        let (_, f) = s.report.inside[0];
+        let top = g.face(f).unwrap().bounding_box().unwrap();
+        assert!(top.min().z > 1.0 - 1e-6 && top.max().x < 1.0 + 1e-6);
+        assert!((vol(b) - 3.0).abs() < 1e-9, "{}", vol(b));
+        let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
+        assert!(found.is_clean(), "{found:?}");
+    }
+}
+
 /// The pin's `two_boxes_side_by_side_merge_into_one_box`: ten faces, two on each of the
 /// four walls that run along both boxes, merge into one box of six faces, volume 2.
 #[test]

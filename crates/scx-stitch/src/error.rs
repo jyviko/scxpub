@@ -69,8 +69,8 @@ pub enum StitchRefusal {
     NotSolid {
         /// The sheet the entity is of.
         operand: Operand,
-        /// The sheet entity: an edge for [`SolidFault::Open`], [`SolidFault::Wire`] and
-        /// [`SolidFault::NotOrientable`], a vertex for [`SolidFault::LoneVertex`].
+        /// The sheet entity: an edge for [`SolidFault::Open`], [`SolidFault::Wire`],
+        /// [`SolidFault::NotOrientable`] and [`SolidFault::Spine`], a vertex for [`SolidFault::LoneVertex`].
         at: Entity,
         /// Why.
         why: SolidFault,
@@ -100,6 +100,10 @@ pub enum SolidFault {
     /// The faces round the edge cannot all have the material on one side: the closed
     /// sheet is one-sided (a Klein bottle's kind), or a face meets itself in one sense.
     NotOrientable,
+    /// An edge the solid shares between two faces that would keep more than two once the space
+    /// a sheet closes there is material: a sheet runs on past the closed space, or a partition
+    /// would stand in one solid (row PF6547).
+    Spine,
 }
 
 impl SolidFault {
@@ -111,6 +115,7 @@ impl SolidFault {
             Self::Wire => "wire",
             Self::LoneVertex => "lone_vertex",
             Self::NotOrientable => "not_orientable",
+            Self::Spine => "spine",
         }
     }
 }
@@ -143,8 +148,9 @@ pub enum StitchUnsupported {
         why: EdgePending,
     },
     /// A sheet given for [`Want::Solid`](crate::Want::Solid) that is already (part of) a
-    /// solid: a region other than the outside, or a face with two shells. The stitch
-    /// orients sheets; merging solids is a boolean.
+    /// solid: a region other than the outside, or a face with two shells, where no sheet
+    /// joined to it closes a space with its faces. The stitch orients sheets; merging solids is
+    /// a boolean.
     SolidOperand {
         /// The sheet.
         operand: Operand,
@@ -292,6 +298,9 @@ pub enum NestingPending {
     /// Every vertex of the inner sheet lies on the outer one, or the containers do not
     /// nest: the sheets touch.
     Touching,
+    /// A body lies in the space a sheet closes off with a solid it is not joined to: made
+    /// material, the space would bury it (row PF6547).
+    Buried,
 }
 
 impl NestingPending {
@@ -302,6 +311,7 @@ impl NestingPending {
             Self::Nurbs => "nurbs",
             Self::Unclear => "unclear",
             Self::Touching => "touching",
+            Self::Buried => "buried",
         }
     }
 }

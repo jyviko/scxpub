@@ -16,6 +16,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -23,11 +24,13 @@ use scx_check::{Class, Scope};
 use scx_make::EndOrder;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, offset_faces, shell};
-use scx_stitch::Want;
+use scx_stitch::{SolidFault, StitchError, StitchRefusal, Want};
+use scx_surface::Surface;
 use scx_surfacing::bridge::{ChainSide, blend_between, stitch_blend};
 
 /// The crown solidcore#3458's script asks for.
@@ -135,6 +138,148 @@ fn two_cylinders_joined_by_a_blend_stitch_to_one_solid() {
     assert_eq!(counts(&solid), (5, 7, 4));
     let v = vol(&solid);
     assert!((v - 104_346.289_514).abs() < 1e-6 * v, "solid {v}");
+}
+
+/// Where the whole cylinders of row PF6547 stand: as the script has them, at an angle, and at an
+/// angle 1000 mm out.
+fn places() -> [Frame; 3] {
+    let (z, x) = (Vec3::new(0.3, -0.5, 0.8), Vec3::new(0.7, 0.6, 0.1));
+    [
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        Frame::new(Point3::ORIGIN, z, x).unwrap(),
+        Frame::new(Point3::new(600.0, -640.0, 480.0), z, x).unwrap(),
+    ]
+}
+
+/// The whole cylinder of radius `r` from `z0` up `h` in `at`, a solid with both its caps, and
+/// its rim at `rim`; every surface its NURBS image where `nurbs`.
+fn drum(at: &Frame, z0: f64, r: f64, h: f64, rim: f64, nurbs: bool) -> (Brep, Vec<EdgeId>) {
+    let (o, z) = (at.origin(), Vec3::from(at.z()));
+    let f = Frame::new(o + z * z0, z, at.x().into()).unwrap();
+    let mut b = with_cx(|cx| scx_make::cylinder(&f, Length::from_mm(r), Length::from_mm(h), cx))
+        .unwrap()
+        .body;
+    if nurbs {
+        let swaps: Vec<(FaceId, Surface)> = b
+            .faces()
+            .map(|f| {
+                // the box is rounded out a few ulps past the wall's turn
+                let snap = |x: f64, to: f64| if (x - to).abs() < 1e-12 { to } else { x };
+                let (u, v) = {
+                    let b = f.uv_box().unwrap();
+                    (b.x_interval(), b.y_interval())
+                };
+                let over = Extent2d::from_bounds(
+                    snap(u.min(), 0.0),
+                    snap(v.min(), 0.0),
+                    snap(u.max(), 1.0),
+                    snap(v.max(), 1.0),
+                )
+                .unwrap();
+                let image = f.surface().to_nurbs(&over).unwrap();
+                (f.id(), Surface::Nurbs(Arc::new(image)))
+            })
+            .collect();
+        let mut d = b.into_draft();
+        for (f, s) in swaps {
+            d.face_mut(f).unwrap().surface = s;
+        }
+        b = d
+            .finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0;
+    }
+    let chain = b
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => (0..=4).all(|i| {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 4.0;
+                ((curve.point(t) - o).dot(z) - rim).abs() < 1e-9
+            }),
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    (b, chain)
+}
+
+/// The script's cylinders left whole, both solids with the caps the blend covers: stitched for
+/// `want` with the blend between their facing rims.
+fn blended_drums(at: &Frame, nurbs: bool, want: Want) -> Brep {
+    let (high, rh) = drum(at, 40.0, 15.0, 20.0, 40.0, nurbs);
+    let (low, rl) = drum(at, -20.0, 25.0, 20.0, 0.0, nurbs);
+    let side = |body, chain| ChainSide {
+        body,
+        chain,
+        order: EndOrder::G1,
+        align: None,
+        seam: None,
+    };
+    with_cx(|cx| {
+        let (a, b) = (side(&high, &rh), side(&low, &rl));
+        let out = blend_between(&a, &b, SCRIPT_CROWN, 41, cx).unwrap();
+        stitch_blend(&a, &b, &out, want, cx)
+            .unwrap_or_else(|e| panic!("{at:?} nurbs {nurbs} {want:?}: {e:?}"))
+    })
+}
+
+/// Row PF6547: the blend stitched to the two whole cylinders makes the same solid as with the
+/// facing caps taken off by hand: the space between the caps is material and the caps are gone.
+#[test]
+fn two_whole_cylinders_joined_by_a_blend_stitch_to_one_solid() {
+    for (at, nurbs, want) in places()
+        .into_iter()
+        .flat_map(|at| [(at, false, Want::Solid), (at, false, Want::Closed)])
+        .chain([(places()[0], true, Want::Solid)])
+    {
+        let b = blended_drums(&at, nurbs, want);
+        let what = format!("{at:?} nurbs {nurbs} {want:?}");
+        sound(&b, &what);
+        assert_eq!(counts(&b), (5, 7, 4), "{what}");
+        assert_eq!(b.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
+        let v = vol(&b);
+        assert!((v - 104_346.289_514).abs() < 1e-6 * v, "{what}: {v}");
+    }
+}
+
+/// The blend stitched to the upper cylinder only closes nothing: refused by its open edge for a
+/// solid, else left joined beside the cylinder, which keeps its volume.
+#[test]
+fn a_blend_stitched_to_one_of_its_cylinders_is_refused() {
+    let at = places()[0];
+    let (high, rh) = drum(&at, 40.0, 15.0, 20.0, 40.0, false);
+    let (low, rl) = drum(&at, -20.0, 25.0, 20.0, 0.0, false);
+    let side = |body, chain| ChainSide {
+        body,
+        chain,
+        order: EndOrder::G1,
+        align: None,
+        seam: None,
+    };
+    let (sheet, gap) = with_cx(|cx| {
+        let out = blend_between(&side(&high, &rh), &side(&low, &rl), SCRIPT_CROWN, 41, cx).unwrap();
+        (out.blend.made.unwrap().body, out.gap.upper())
+    });
+    let sewn = |want| {
+        with_cx(|cx| scx_stitch::stitch_within(&[&high, &sheet], Length::from_mm(gap), want, cx))
+    };
+    let got = sewn(Want::Solid);
+    assert!(
+        matches!(
+            got,
+            Err(StitchError::Refused(StitchRefusal::NotSolid {
+                why: SolidFault::Open,
+                ..
+            }))
+        ),
+        "{got:?}"
+    );
+    let left = sewn(Want::Closed).unwrap();
+    assert!(left.report.inside.is_empty());
+    assert_eq!(left.done.body.faces().count(), 4);
+    let v = vol(&left.done.body);
+    assert!((v - PI * 225.0 * 20.0).abs() < 1e-8 * v, "{v}");
 }
 
 /// The script's G2 blend stitches to the same solid's faces, edges and vertices (one test a
