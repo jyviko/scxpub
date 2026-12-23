@@ -149040,6 +149040,11 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
   resolution, and the cone less the rod refused.
 - `Generator::slim` reads the difference there (`crescent`, `bends`: the cone's section square to the ruling bends by `cos alpha / rho` at the foot and less off
   it), over the span or over the pieces it is halved into, at most 64. A piece whose middle plane alone parts by more ends it: a far crossing is told at its first middle.
+- The bends are those of the arcs between the ruling and the rest only where the rest's point and its foot on the ruling are on one nappe of the cone. The
+  foot's radius is signed along the extent's nappe, out by its rounding (`foot_radius`); a piece whose least is not over zero has no bound, so its span is far.
+  The magnitude was read first: a rod of radius 40e-6 across a cone of radius 128e-6 and slope 8, turned by 0.01, lost its two crossings some 50e-6 off the ruling
+  (`a_crossing_whose_foot_is_past_the_apex_is_no_touch`, both orders, mirrored, and with the face cut off beside the ruling). Which side of the chord the
+  rod's centre is on is read past its rounding (`together`).
 - The bound is held against a search of the crescent over five cones, the rod inside and outside, turns of 1e-6 to 1e-4 either way
   (`the_crescents_bound_is_never_under_a_search_of_it`).
 - Two expectations, both by the walls' gap found apart from the code. `a_crescent_cut_off_by_a_side_is_read_whole`: at a turn of 4.9e-3 the walls

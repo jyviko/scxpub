@@ -88,7 +88,10 @@
 //!   so does the cone's extent, less the chord and the tolerance its sides are read to, each
 //!   times `max(tan alpha, 1)` (a point of the plane that far off the foot lies up to that much
 //!   times `sin alpha` past the extent's heights, where the radius falls by `tan alpha` per
-//!   unit, and up to that much nearer the axis across it). A span is halved until each piece's
+//!   unit, and up to that much nearer the axis across it). The foot has to be on the nappe of the
+//!   cone's extent, as the rest's point is: near the apex of a wide cone the foot of a point across
+//!   the cone lies past the apex, no arc of the plane's conic joins the two, and the pair crosses
+//!   there however little the two chords' sagittas come to ([`Generator::parting`]). A span is halved until each piece's
 //!   bound holds, or one plane alone is seen to hold more ([`Generator::thin`]): a slender
 //!   cone's radius changes tenfold along one crescent, and where a rod's bending is the cone's
 //!   the chord is wide and the walls still one;
@@ -344,6 +347,9 @@ struct Generator {
     /// extent's heights (the least `0` where the apex lies in them): its curvature across the
     /// generators at a radius `rho` is `cos alpha / rho` (module docs, PF3410).
     cone: [f64; 3],
+    /// Which way along `d` from the apex the nappe of the cone's extent is, `1` or `-1`; `0` where
+    /// its heights hold a part of both.
+    nappe: f64,
 }
 
 /// The shared generator and the rest, when moving the cylinder onto the class stays within
@@ -413,6 +419,12 @@ fn class(cone: &Revolution, cyl: &Revolution, tol: f64) -> Option<Generator> {
     } else {
         0.0
     };
+    // `d` runs up the cone's axis, along which its signed radius grows as `k` does.
+    let nappe = if rho0 * rho1 < 0.0 || rho0 + rho1 == 0.0 {
+        0.0
+    } else {
+        (rho0 + rho1).signum() * k.signum()
+    };
     (den != 0.0).then_some(Generator {
         apex,
         d,
@@ -424,6 +436,7 @@ fn class(cone: &Revolution, cyl: &Revolution, tol: f64) -> Option<Generator> {
         slack,
         tol,
         cone: [c, least, rho0.abs().max(rho1.abs())],
+        nappe,
     })
 }
 
@@ -726,17 +739,47 @@ impl Generator {
 
     /// Bounds on the most the walls part across the crescent in the planes of `piece`'s
     /// directions (module docs); the lower holds at one direction (both ends the same).
+    ///
+    /// The arcs are those of the module docs only where the rest's point is on the foot's own nappe
+    /// of the cone: a plane square to the generator cuts the other one in another branch, or
+    /// not at all. The point is on the extent's nappe, so the foot has to be shown to be: its
+    /// radius is signed along that nappe, and a piece whose least is not over zero has no bound. Both
+    /// arcs are then under half a turn, as each is where the chord is under the diameter of its
+    /// most bent circle ([`crescent`]).
+    ///
     /// `None` where a wall's arc is not bounded.
     fn parting(&self, piece: Span) -> Option<[f64; 2]> {
-        let [r, mu0, mu1] = self.chord;
+        let [r, ..] = self.chord;
         let [cos, least, most] = self.cone;
         let sin = (1.0 - cos * cos).max(0.0).sqrt();
         let tan = sin / cos;
         // Up by the rounding of `mu_0`, `mu_1` and the direction, absolute where they cancel.
         let chord = self.most(piece) + 2.0 * r * gamma(16);
-        // The foot's radius by its run along the generator, `sin alpha` times `r (mu_0 + mu_1 t)
-        // (c^2 - zeta^2 / (1 + t^2)) / (c zeta)`, `t` between the ends' and `zeta = sin alpha`: the
-        // first factor's bounds, each out by its terms' rounding, times the second's.
+        let [lo, hi] = self.foot_radius(piece);
+        // And by the extent's of the rest's point: over zero, it shows the foot's nappe too.
+        let reach = (chord + self.tol) * tan.max(1.0) * (1.0 + gamma(8));
+        let small = lo.max(least - reach);
+        let large = hi.min(most + reach);
+        if !(self.nappe != 0.0 && small > 0.0 && large >= small && r > 0.0) {
+            return None;
+        }
+        crescent(
+            chord,
+            1.0 / r,
+            bends([cos, tan], [small, large], chord),
+            self.together(piece),
+        )
+    }
+
+    /// Bounds on the cone's radius at the foot on the generator of the rest's points in the planes
+    /// of `piece`'s directions, over zero on the nappe of the cone's extent and under it on the
+    /// other: by the foot's run along the generator, `sin alpha` times `r (mu_0 + mu_1 t) (c^2 -
+    /// zeta^2 / (1 + t^2)) / (c zeta)`, `t` between the ends' and `zeta = sin alpha`. Each factor's
+    /// terms cancel, so each is out by its terms' rounding.
+    fn foot_radius(&self, piece: Span) -> [f64; 2] {
+        let [r, mu0, mu1] = self.chord;
+        let [cos, ..] = self.cone;
+        let sine = (1.0 - cos * cos).max(0.0);
         let first = piece.map(|[c, s]| {
             let term = if mu1 == 0.0 { 0.0 } else { mu1 * s / c };
             let by = gamma(16) * (1.0 + term.abs());
@@ -751,34 +794,34 @@ impl Generator {
         } else {
             f.max(g)
         };
-        let part = |x: f64| r * (cos * cos - sin * sin * x) / cos;
-        let ends = [part(high), part(f.min(g))];
-        let runs = [a * ends[0], a * ends[1], b * ends[0], b * ends[1]];
+        let part = |x: f64| r * (cos * cos - sine * x) / cos;
+        let out = r * gamma(64) / cos;
+        let ends = [part(high) - out, part(f.min(g)) + out];
+        let runs = [a * ends[0], a * ends[1], b * ends[0], b * ends[1]].map(|x| x * self.nappe);
+        // Along the generator to infinity (`c` zero) nothing is known.
+        if first.iter().flatten().chain(&runs).any(|x| !x.is_finite()) {
+            return [f64::NEG_INFINITY, f64::INFINITY];
+        }
         let lo = runs.iter().fold(f64::INFINITY, |m, x| m.min(*x));
         let hi = runs.iter().fold(f64::NEG_INFINITY, |m, x| m.max(*x));
-        // And by the extent's of the rest's point.
-        let reach = (chord + self.tol) * tan.max(1.0) * (1.0 + gamma(8));
-        let small = if lo > 0.0 || hi < 0.0 {
-            lo.abs().min(hi.abs()) * (1.0 - gamma(64))
-        } else {
-            0.0
+        [lo - lo.abs() * gamma(64), hi + hi.abs() * gamma(64)]
+    }
+
+    /// Whether both walls are proved to bend towards one side of the chord in every plane of
+    /// `piece`: their centres stand on it, the cylinder's along `m` and the cone's, on its extent's
+    /// nappe, along `m'` times that nappe's way. Which side of the chord `m` is on is the sign of
+    /// `mu_0 s - mu_1 c`, linear in the direction, so its sign at both ends, past its
+    /// rounding, is that at every direction between them, less than half a turn apart; and so is
+    /// that of `s` for `m'`.
+    fn together(&self, piece: Span) -> bool {
+        let [_, mu0, mu1] = self.chord;
+        let side = |[c, s]: [f64; 2]| {
+            let at = mu0 * s - mu1 * c;
+            // `mu_0` and `mu_1` are parts of a unit vector, out by its rounding.
+            (at.abs() > gamma(32) * (c.abs() + s.abs()))
+                .then(|| at.signum() * s.signum() * self.nappe)
         };
-        let small = small.max(least - reach);
-        let large = (lo.abs().max(hi.abs()) * (1.0 + gamma(64))).min(most + reach);
-        if !(small > 0.0 && large >= small && r > 0.0) {
-            return None;
-        }
-        // Both walls bend towards one side of the chord where their centres stand on it: the
-        // cylinder's along `m`, the cone's along `m'` times the run's sign.
-        let side = |[c, s]: [f64; 2]| (mu1 * c - mu0 * s) * -s * if hi < 0.0 { -1.0 } else { 1.0 };
-        let turned = piece[0][1] * piece[1][1] <= 0.0;
-        let together = !turned && (lo > 0.0 || hi < 0.0) && piece.iter().all(|&at| side(at) > 0.0);
-        crescent(
-            chord,
-            1.0 / r,
-            bends([cos, tan], [small, large], chord),
-            together,
-        )
+        piece[0][1] * piece[1][1] > 0.0 && piece.iter().all(|&at| side(at) == Some(1.0))
     }
 }
 
@@ -996,7 +1039,7 @@ mod tests {
 
     use super::super::coaxial::Revolution;
     use super::super::{Contact, Intersection, intersect};
-    use super::{bernstein, class, crescent};
+    use super::{bernstein, class, crescent, rest_at};
 
     /// The rest's points lie on both surfaces: the slope-1/2 cone about `z` from the origin
     /// and the rod of radius 20 along its generator through `(5, 0, 10)`, `20` off it along
@@ -1034,7 +1077,7 @@ mod tests {
         let g = class(&ra, &rb, 1e-8).unwrap();
         assert!(g.apex.distance(Point3::ORIGIN) <= 1e-14, "{:?}", g.apex);
         for i in -50..=50 {
-            let q = super::rest_at(g.apex, &g.num, g.den_poly(), f64::from(i));
+            let q = rest_at(g.apex, &g.num, g.den_poly(), f64::from(i));
             let off_cone = (fmath::hypot(q.x, q.y) - k * q.z.abs()).abs();
             let w = q - Point3::new(0.0, 20.0, 0.0);
             let off_rod = ((w - d * w.dot(d)).length() - 20.0).abs();
@@ -1950,6 +1993,113 @@ mod tests {
                     "{r0} {r} {off:?}: {told:e} {least:e}"
                 );
             }
+        }
+    }
+
+    /// A cone 128e-6 in radius where a rod of radius 40e-6, turned by 0.01 about their ruling, crosses
+    /// it twice some 50e-6 off that ruling, as `rod_past_both_ends`'s arguments, with the height and
+    /// the angle's sign of the two places: widening up, turned the other way, and narrowing up.
+    fn across_the_apex() -> [([f64; 4], [f64; 2], f64, f64); 4] {
+        let up = [120e-6, 8.0, 22.5e-6, 40e-6];
+        let down = [300e-6, -8.0, 22.5e-6, 40e-6];
+        let (over, under) = ([-30.75e-6, 24.75e-6], [-2.25e-6, 53.25e-6]);
+        [
+            (up, over, 0.01, 1e-6),
+            (up, over, -0.01, 1e-6),
+            (down, under, 0.01, 21.5e-6),
+            (down, under, -0.01, 21.5e-6),
+        ]
+    }
+
+    /// PF3990: the foot on the ruling of a point across a wide cone lies past its apex, on the other
+    /// nappe, and a bend read there is no arc's between the two. The walls cross at the cone's
+    /// angles 2.835440285 and 3.454246972 at radius 128e-6, the zeros of the circle's signed distance
+    /// from the rod, `hypot((x - 128) / sqrt(65) + 40 cos w, y + 40 sin w) - 40` in 1e-6 mm for `w`
+    /// 0.01 (found again here, and at the turned rod's mirror image). The answer keeps both
+    /// or is none, never the ruling alone; so with the cone's face cut off on both sides of the
+    /// ruling, where the crescent is read with the walls whole round.
+    #[test]
+    fn a_crossing_whose_foot_is_past_the_apex_is_no_touch() {
+        let a = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        let wall = |u: f64, w: f64| {
+            let (x, y) = (128.0 * fmath::cos(u), 128.0 * fmath::sin(u));
+            let across = (x - 128.0) / 65.0_f64.sqrt() + 40.0 * fmath::cos(w);
+            fmath::hypot(across, y + 40.0 * fmath::sin(w)) - 40.0
+        };
+        for (sizes, along, w, z) in across_the_apex() {
+            let places = [2.835_440_285, 3.454_246_972].map(|u| if w > 0.0 { u } else { -u });
+            for u in places {
+                let (at, past) = (wall(u - 1e-8, w), wall(u + 1e-8, w));
+                assert!(at * past < 0.0, "{w}: {at:e} {past:e}");
+            }
+            let places = places.map(|u| {
+                let (sin, cos) = fmath::sin_cos(u);
+                Point3::new(128e-6 * cos, 128e-6 * sin, z)
+            });
+            let [(c, ce), (b, be)] = rod_past_both_ends(sizes, along, w, [0.0; 2]);
+            let Surface::Cone(cone) = &c else {
+                unreachable!()
+            };
+            let [lo, hi] = [Point2::new(1.0, 0.0), Point2::new(5.2, sizes[2])];
+            let cut = Extent2d::spanning(cone.from_step(lo), cone.from_step(hi)).unwrap();
+            for ce in [&ce, &cut] {
+                for (one, two) in [((&c, ce), (&b, &be)), ((&b, &be), (&c, ce))] {
+                    let x = intersect(one.0, one.1, two.0, two.1, [a, a], res);
+                    let Some(answer) = x.as_solved() else {
+                        assert_eq!(x, super::Closed::General, "{sizes:?} {w}");
+                        continue;
+                    };
+                    let Intersection::Pieces { curves, .. } = answer else {
+                        panic!("{sizes:?} {w}: {answer:?}")
+                    };
+                    for p in places {
+                        let near = |c: &super::super::IntersectionCurve| {
+                            (0..=4000).any(|i| {
+                                let t = c.span.min() + c.span.length() * f64::from(i) / 4000.0;
+                                c.curve.point(t).distance(p) <= 1e-6
+                            })
+                        };
+                        assert!(curves.iter().any(near), "{sizes:?} {w}: {p:?} {curves:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// PF3990: no bound is given on the crescent where the foot on the ruling is on the other nappe
+    /// than the rest's point ([`across_the_apex`]), at one direction or over a piece that holds it,
+    /// and no span there is thin. The foot is read of the rest's own point.
+    #[test]
+    fn no_bend_is_read_on_the_other_nappe() {
+        for (sizes, along, w, _) in across_the_apex() {
+            let [(c, ce), (b, be)] = rod_past_both_ends(sizes, along, w, [0.0; 2]);
+            let of = |s: &Surface, e: &Extent2d| Revolution::of(s, e).unwrap();
+            let (cone, rod) = (of(&c, &ce), of(&b, &be));
+            let g = class(&cone, &rod, 1e-5).unwrap();
+            let part = |s, e| super::super::clip::Part::of(s, e).unwrap();
+            let clip = super::Clip::new(part(&c, &ce), part(&b, &be), 1e-5);
+            let mut past = 0;
+            for span in g.rest_spans(&clip).unwrap() {
+                let mut held = false;
+                for i in 1..64 {
+                    let x = f64::from(i) / 64.0;
+                    let [p, q] = span.map(|[c, s]| [c, s].map(|v| v / fmath::hypot(c, s)));
+                    let at = [0, 1].map(|j| p[j] * (1.0 - x) + q[j] * x);
+                    let point = rest_at(g.apex, &g.num, g.den_poly(), at[1] / at[0]);
+                    // The cone's radius at the foot, by the way its extent's nappe runs.
+                    if (point - g.apex).dot(g.d) * sizes[1].signum() < 0.0 {
+                        held = true;
+                        assert_eq!(g.parting([at, at]), None, "{sizes:?} {w}");
+                    }
+                }
+                if held {
+                    past += 1;
+                    assert_eq!(g.parting(span), None, "{sizes:?} {w}");
+                    assert!(!g.slim(span), "{sizes:?} {w}");
+                }
+            }
+            assert!(past > 0, "{sizes:?} {w}");
         }
     }
 
