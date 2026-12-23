@@ -15,8 +15,9 @@
 //! - **searched for a crossing** ([`Grown::crossing`]), where they do not touch and their boxes are
 //!   not apart: one place of the surface at two parameters, proved to be there (Krawczyk's test on
 //!   the surface itself, not on a piece cut out of it), both of them inside the grown face and one
-//!   of them outside the old one, each by more than the resolution. That is
-//!   [`ExtendRefusal::RunsBack`];
+//!   of them outside the old one. That is [`ExtendRefusal::RunsBack`], however near the crossing
+//!   lies to a trim: the room asked round each parameter is a guard in the parameters, no distance
+//!   in space;
 //! - cut, else. Two cells that do not touch are clear where their boxes are more than the
 //!   resolution apart, or apart and the surface one to one over the box holding both (either side
 //!   of a thin cell): a search that finds nothing proves nothing.
@@ -168,10 +169,9 @@ impl<'a> Grown<'a> {
         };
         let s = match now.surface() {
             Surface::Procedural(p)
-                if matches!(
-                    p.definition(),
-                    Definition::Blend(_) | Definition::Revolution(_) | Definition::Extrusion(_)
-                ) =>
+                // a blend's own net is the blend; a revolution's or an extrusion's would be cut to
+                // the box with rounding, so theirs is read by its definition
+                if matches!(p.definition(), Definition::Blend(_)) =>
             {
                 Surface::Nurbs(Arc::new(net_view(now.surface(), to)?.into_owned()))
             }
@@ -502,7 +502,7 @@ impl<'a> Grown<'a> {
         );
         let Ok(root) = root;
         let [pu, pv, qu, qv] = all(root?);
-        // `res` in space, in each parameter
+        // a guard round each root, `res` over the length of each partial there
         let wide = |u: Ivl, v: Ivl, [su, sv]: [Vec3; 2]| {
             cell(u, v)?.expanded_vec(Vec2::new(
                 res.zone().mm() / su.length(),
