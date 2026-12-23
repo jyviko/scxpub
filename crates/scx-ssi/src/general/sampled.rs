@@ -408,7 +408,14 @@ fn folds(p: &[[f64; 3]; 4]) -> bool {
 /// pin's tangent turn, [`PIN_SPAN_TURN`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Taken {
-    /// The largest deviation of a sample, in mm.
+    /// What the branch is recorded within, in mm (row PF7070): over its spans, the larger of
+    /// - the largest deviation of a sample, with the sag between the samples, and
+    /// - each image's distance from the curve and the images' from each other, at the span's two
+    ///   ends too, with the sag between the points
+    ///
+    /// ([`record`], as the march's own record is read, row PF3824). The samples alone admit the
+    /// branch, as the pin's do, so this can pass the bar they are held to, up to twice it. A
+    /// reading, not a bound: it is judged by second differences.
     pub dev: f64,
     /// The proof a record of the branch owes.
     pub owed: Owed,
@@ -1510,6 +1517,17 @@ pub fn sampled_deviation(
 /// (re-traced between two ends where the surfaces touch or nearly do, [`Span3::pin_measure`])
 /// has its samples judged by the pin's measure alone ([`pin_sample`]), and owes the tangent
 /// proof.
+///
+/// The samples admit a span against `tol`; what is recorded of it is read apart ([`Taken::dev`],
+/// row PF7070). That is at most 1.25 times the largest reading, second differences of readings in
+/// `[0, m]` being at most `2 m`: `1.25 tol` where every reading is within `tol`. The samples do not
+/// ask that of all of them: where the surfaces cross at an angle a sample does not read the two
+/// images' distance from each other, which can pass `tol` with both images within it, and no
+/// sample reads the span's ends. An image recorded past twice `tol` (the zone, where the bar is
+/// half of it) is `None`, never a large number.
+/// An end's distance to the crossing is not read: beside a touch it is the gap over the normals'
+/// angle, no accuracy of the curve.
+// perf: row PF7070: seven more readings of both images a span, once a refit (no normals).
 #[allow(clippy::too_many_arguments)]
 fn deviation_except(
     curve: &NurbsCurve<3>,
@@ -1539,41 +1557,44 @@ fn deviation_except(
     let mut tangent = false;
     for w in breaks.windows(2) {
         let &[k0, k1] = w else { continue };
+        let mut devs = [0.0_f64; SPAN_SAMPLES as usize];
         if skip.contains(&[k0, k1]) {
             // A kept span's bound is proved and its samples are not judged; but where the
             // surfaces touch on it (its ends included: a strip span runs up to the touch
             // node) its record owes the tangent proof all the same, as a sampled span's
             // does. Read by the caller's net shift, which divides by the faces' angle
             // except at a contact (ruling 12-12 after wedge-open-10 (a)).
-            for i in 0..=SPAN_SAMPLES + 1 {
-                let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+            for i in 0..SPAN_POINTS {
+                let t = span_point([k0, k1], i);
                 tangent |= touches([pcurves[0].point(t), pcurves[1].point(t)], surfaces)?;
             }
             continue;
         }
         if by_walls.contains(&[k0, k1]) {
-            for i in 1..=SPAN_SAMPLES {
-                let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+            for (i, at) in (1..).zip(&mut devs) {
+                let t = span_point([k0, k1], i);
                 let uv = [pcurves[0].point(t), pcurves[1].point(t)];
                 let [x, y, z] = curve.point(t, Approach::Above).ok()?;
                 let dev = walls_sample(Point3::new(x, y, z), uv, surfaces, tol)?;
-                worst = worst.max(dev.dev);
+                *at = dev.dev;
                 tangent |= dev.tangent;
             }
+            worst = worst.max(span_record(curve, pcurves, surfaces, [k0, k1], &devs, tol)?);
             continue;
         }
         if by_pin.contains(&[k0, k1]) {
-            for i in 1..=SPAN_SAMPLES {
-                let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+            for (i, at) in (1..).zip(&mut devs) {
+                let t = span_point([k0, k1], i);
                 let uv = [pcurves[0].point(t), pcurves[1].point(t)];
                 let [x, y, z] = curve.point(t, Approach::Above).ok()?;
                 let dev = pin_sample(Point3::new(x, y, z), uv, surfaces);
                 if dev.is_nan() || dev > tol {
                     return None;
                 }
-                worst = worst.max(dev);
+                *at = dev;
             }
             tangent = true;
+            worst = worst.max(span_record(curve, pcurves, surfaces, [k0, k1], &devs, tol)?);
             continue;
         }
         let walls = walled.iter().find(|(k, _)| *k == [k0, k1]);
@@ -1590,8 +1611,8 @@ fn deviation_except(
         } else {
             [(Point3::ORIGIN, None); 2]
         };
-        for i in 1..=SPAN_SAMPLES {
-            let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+        for (i, at) in (1..).zip(&mut devs) {
+            let t = span_point([k0, k1], i);
             let uv = [pcurves[0].point(t), pcurves[1].point(t)];
             let dev = if in_strip {
                 let [[x, y, z], [dx, dy, dz]] = curve.derivs::<2>(t, Approach::Above).ok()?;
@@ -1611,9 +1632,10 @@ fn deviation_except(
                 }
                 dev
             };
-            worst = worst.max(dev.dev);
+            *at = dev.dev;
             tangent |= dev.tangent;
         }
+        worst = worst.max(span_record(curve, pcurves, surfaces, [k0, k1], &devs, tol)?);
     }
     Some(if tangent {
         Taken {
@@ -1626,6 +1648,22 @@ fn deviation_except(
             owed: Owed::TracedSpan,
         }
     })
+}
+
+/// What a sampled span is recorded within ([`Taken::dev`], row PF7070), from its samples'
+/// deviations `devs` and its images read at its ends too. `None` where an image reads past twice
+/// `tol`, or a point does not evaluate.
+fn span_record(
+    curve: &NurbsCurve<3>,
+    pcurves: &[Curve2; 2],
+    surfaces: [&Surface; 2],
+    span: [f64; 2],
+    devs: &[f64],
+    tol: f64,
+) -> Option<f64> {
+    let read = images(curve, pcurves, surfaces, span)?;
+    let on = read.iter().fold(0.0_f64, |m, col| m.max(record(col)));
+    (on <= 2.0 * tol).then(|| on.max(record(devs)))
 }
 
 /// Whether an end of a branch with ends `ends` is one of `nodes` where the surfaces touch
@@ -1795,45 +1833,30 @@ pub fn held_as_traced(
     let breaks: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
     for w in breaks.windows(2) {
         let &[a, b] = w else { continue };
-        let mut moved = false;
-        // each image's distance from the curve, then the images' from each other
-        let mut read = slack.map(|slack| Channel {
-            now: [0.0; SPAN_POINTS],
-            before: [0.0; SPAN_POINTS],
-            same: [true; SPAN_POINTS],
-            slack,
+        let same: [[bool; 2]; SPAN_POINTS] = core::array::from_fn(|i| {
+            let t = span_point([a, b], i);
+            let ([ha, hb], [pa, pb]) = (&held, pcurves);
+            [ha.point(t) == pa.point(t), hb.point(t) == pb.point(t)]
         });
-        for i in 0..SPAN_POINTS {
-            // usize to f64: a point's index, exact
-            #[allow(clippy::cast_precision_loss)]
-            let t = a + (b - a) * (i as f64 / (SPAN_POINTS - 1) as f64);
-            let [x, y, z] = curve.point(t, Approach::Above).ok()?;
-            let p = Point3::new(x, y, z);
-            let gaps = |on: &[Curve2; 2]| {
-                let [pa, pb] = on;
-                let uv = [pa.point(t), pb.point(t)];
-                let [qa, qb] = [surfaces[0].point(uv[0]), surfaces[1].point(uv[1])];
-                (uv, [qa.distance(p), qb.distance(p), qa.distance(qb)])
-            };
-            let ((uv, at), (was_uv, was_at)) = (gaps(&held), gaps(pcurves));
-            moved |= uv != was_uv;
-            let [ka, kb] = [uv[0] == was_uv[0], uv[1] == was_uv[1]];
-            let readings = at.into_iter().zip(was_at).zip([ka, kb, ka && kb]);
-            for (c, ((d, was), same)) in read.iter_mut().zip(readings) {
-                if !(d.is_finite() && was.is_finite()) {
-                    return None;
-                }
-                if let (Some(n), Some(o), Some(k)) =
-                    (c.now.get_mut(i), c.before.get_mut(i), c.same.get_mut(i))
-                {
-                    (*n, *o, *k) = (d, was, same);
-                }
-            }
-        }
-        if !moved {
+        if same == [[true; 2]; SPAN_POINTS] {
             continue;
         }
-        for (channel, stated) in read.iter().zip(stated) {
+        // as held and as traced
+        let [now_a, now_b, now_ab] = images(curve, &held, surfaces, [a, b])?;
+        let [was_a, was_b, was_ab] = images(curve, pcurves, surfaces, [a, b])?;
+        let [sa, sb, sab] = slack;
+        let read = [
+            (now_a, was_a, same.map(|[a, _]| a), sa),
+            (now_b, was_b, same.map(|[_, b]| b), sb),
+            (now_ab, was_ab, same.map(|[a, b]| a && b), sab),
+        ];
+        for ((now, before, same, slack), stated) in read.into_iter().zip(stated) {
+            let channel = Channel {
+                now,
+                before,
+                same,
+                slack,
+            };
             most = most.max(channel.judged(stated, zone)?);
         }
     }
@@ -1902,6 +1925,54 @@ fn record_within(col: &[f64], slack: f64) -> f64 {
     });
     let sag = round_up(round_up(bend + 4.0 * slack) / 8.0);
     round_up(round_up(most + slack) + sag)
+}
+
+/// The `i`-th of the [`SPAN_POINTS`] equally spaced points of the span `[a, b]`. The first and
+/// the last are `a` and `b` themselves: `a + (b - a)` may round to a number beside `b`, which can
+/// read far from the end where a weight is large (row PF7070). Every reading of a span takes its
+/// points from here, so the samples and the images are read at the same ones.
+fn span_point([a, b]: [f64; 2], i: usize) -> f64 {
+    if i == 0 {
+        a
+    } else if i + 1 >= SPAN_POINTS {
+        b
+    } else {
+        // usize to f64: a point's index, exact
+        #[allow(clippy::cast_precision_loss)]
+        let (i, n) = (i as f64, (SPAN_POINTS - 1) as f64);
+        a + (b - a) * i / n
+    }
+}
+
+/// What the images of `pcurves` read over the span `span` of `curve`, at its [`SPAN_POINTS`]:
+/// each image's distance from the curve, then the two images' from each other. `None` where a
+/// point does not evaluate or a distance is not finite.
+fn images(
+    curve: &NurbsCurve<3>,
+    pcurves: &[Curve2; 2],
+    surfaces: [&Surface; 2],
+    span: [f64; 2],
+) -> Option<[[f64; SPAN_POINTS]; 3]> {
+    let mut read = [[0.0_f64; SPAN_POINTS]; 3];
+    for i in 0..SPAN_POINTS {
+        let t = span_point(span, i);
+        let [x, y, z] = curve.point(t, Approach::Above).ok()?;
+        let p = Point3::new(x, y, z);
+        let qa = surfaces[0].point(pcurves[0].point(t));
+        let qb = surfaces[1].point(pcurves[1].point(t));
+        for (col, d) in read
+            .iter_mut()
+            .zip([qa.distance(p), qb.distance(p), qa.distance(qb)])
+        {
+            if !d.is_finite() {
+                return None;
+            }
+            if let Some(c) = col.get_mut(i) {
+                *c = d;
+            }
+        }
+    }
+    Some(read)
 }
 
 /// Whether the surfaces touch at `uv` (their normals parallel, [`SAMPLED_PARALLEL`], as
@@ -2244,6 +2315,69 @@ mod tests {
         // on the crossing: nothing to record
         let r = read(&|_| 0.0);
         assert!(r.bound.1 <= slack && r.dist <= slack);
+    }
+
+    /// Row PF7070 (t2): a span is read at its ends themselves. On `[0.2, 0.9]` the last station
+    /// formed as `a + (b - a)` is one place short of `b`, and with a first weight of 2^54 the wall's
+    /// image reads there 0.62 of the bar where its end stands 2.4 off: past the zone, refused.
+    #[test]
+    fn a_span_is_read_at_its_ends_themselves() {
+        for [a, b] in [[0.2, 0.9], [0.1, 0.9], [-0.7, 0.1]] {
+            assert_eq!(span_point([a, b], 0), a);
+            assert_eq!(span_point([a, b], SPAN_POINTS - 1), b);
+        }
+        assert_ne!(0.2 + (0.9 - 0.2), 0.9);
+        let tol = 1e-6;
+        let kv = || KnotVector::new(1, vec![0.2, 0.2, 0.9, 0.9]).unwrap();
+        let w = || Some(vec![scx_num::fmath::powi(2.0, 54), 1.0]);
+        let uv = |y: f64| {
+            let c = NurbsCurve::new(kv(), vec![[0.0, 0.0], [10.0, y]], w()).unwrap();
+            Curve2::Nurbs(Arc::new(c))
+        };
+        let curve = NurbsCurve::new(kv(), vec![[0.0; 3], [10.0, 0.0, 0.0]], w()).unwrap();
+        let [floor, wall] = floor_and_wall();
+        let on = [uv(0.0), uv(-2.4 * tol)];
+        let read = images(&curve, &on, [&floor, &wall], [0.2, 0.9]).unwrap();
+        assert!(read[0].iter().all(|d| *d < 1e-14), "{read:?}");
+        for col in &read[1..] {
+            assert!((col[SPAN_POINTS - 1] - 2.4 * tol).abs() < 1e-14, "{col:?}");
+            assert!(col[..SPAN_POINTS - 1].iter().all(|d| *d < 1e-14), "{col:?}");
+        }
+        assert_eq!(sampled_deviation(&curve, &on, [&floor, &wall], tol), None);
+    }
+
+    /// Row PF7070 (t2): a record can pass 1.25 times the bar with both images within it. The two
+    /// slide along the crossing by `0.9 tol` at mid span, either way: each sample reads `0.9 tol`,
+    /// the images stand `1.8 tol` apart, and the parabola's sag, `1.8 tol / 36`, comes on top.
+    #[test]
+    fn images_that_slide_apart_are_recorded_as_far_as_they_stand() {
+        let tol = 1e-6;
+        let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        // the middle control of `10 t + s 4 t (1 - t)`
+        let uv = |s: f64| {
+            let c = NurbsCurve::new(
+                kv(),
+                vec![[0.0, 0.0], [5.0 + 2.0 * s, 0.0], [10.0, 0.0]],
+                None,
+            );
+            Curve2::Nurbs(Arc::new(c.unwrap()))
+        };
+        let line = vec![[0.0; 3], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+        let curve = NurbsCurve::new(kv(), line, None).unwrap();
+        let [floor, wall] = floor_and_wall();
+        let on = [uv(0.9 * tol), uv(-0.9 * tol)];
+        let taken = sampled_deviation(&curve, &on, [&floor, &wall], tol).unwrap();
+        assert!((taken.dev - 1.85 * tol).abs() < 1e-14, "{taken:?}");
+    }
+
+    /// The planes `z = 0` and `y = 0`, crossing along the x axis, which is `u` on both. The wall's
+    /// `v` runs down.
+    fn floor_and_wall() -> [Surface; 2] {
+        use scx_num::frame::Frame;
+        use scx_surface::Plane;
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let on = |n| Surface::Plane(Plane::new(Frame::new(Point3::ORIGIN, n, x).unwrap()));
+        [on(Vec3::new(0.0, 0.0, 1.0)), on(Vec3::new(0.0, 1.0, 0.0))]
     }
 
     /// Row PF6984 (t2): a record of readings that each stand within `e` of their distance covers

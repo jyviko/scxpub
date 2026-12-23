@@ -424,8 +424,8 @@ fn a_chord_off_a_grazed_knot_line_is_refitted_onto_both_surfaces_or_refused() {
 /// not. Held to the domain only after the refit was measured, the pcurve's image stood up to
 /// 4.6e-4 from the curve on a stated deviation under the bar. Held before each span is tested,
 /// the image lies within the zone at every one of 64 points a span, and the control points
-/// inside the domain. The stated deviation is the largest of five samples a span, not a bound of
-/// the image, so the zone is what is asked here.
+/// inside the domain. The stated deviation counts the sag between the samples too (row PF7070),
+/// and no point read here passes it, where the largest sample alone was passed.
 #[test]
 fn a_refit_held_to_the_domain_keeps_its_image_in_the_zone() {
     let (sn, c) = (sin(1.0), cos(1.0));
@@ -468,7 +468,7 @@ fn a_refit_held_to_the_domain_keeps_its_image_in_the_zone() {
         )
         .unwrap()
         .unwrap();
-        assert!(dev <= TOL, "clear {clear}: {dev}");
+        assert!(dev <= 1.25 * TOL, "clear {clear}: {dev}");
         let Curve2::Nurbs(n) = &held else {
             panic!("clear {clear}: {held:?}");
         };
@@ -480,6 +480,7 @@ fn a_refit_held_to_the_domain_keeps_its_image_in_the_zone() {
                 let [x, y, z] = curve.point(t, Approach::Above).unwrap();
                 let off = patch.point(held.point(t)).distance(Point3::new(x, y, z));
                 assert!(off <= ZONE, "clear {clear}, t {t}: {off}");
+                assert!(off <= dev, "clear {clear}, t {t}: {off} over {dev}");
             }
         }
     }
@@ -567,7 +568,7 @@ fn a_strip_span_the_domain_moves_is_retraced() {
     assert!(taken.dev <= 1e-12, "{taken:?}");
 
     let (curve, held, taken) = ask(true);
-    assert!(taken.dev <= TOL, "{taken:?}");
+    assert!(taken.dev <= 1.25 * TOL, "{taken:?}");
     for p in &held {
         let Curve2::Nurbs(n) = p else { panic!("{p:?}") };
         assert!(n.points().iter().flatten().all(|x| (0.0..=1.0).contains(x)));
@@ -762,4 +763,41 @@ fn a_debt_read_with_rounding_stays_only_where_its_image_did_not_move() {
     }
     assert!(hold(0.0, -1e-30).is_some());
     assert_eq!(hold(0.1, -1e-30), None);
+}
+
+/// Row PF7070: what a sampled branch is recorded within counts what its five samples pass over,
+/// though they alone admit it. The x axis lifted `h(t)` off the floor along the wall, one span
+/// whose image on the floor stays on the axis.
+#[test]
+fn a_sampled_record_counts_the_sag_and_the_ends() {
+    let lifted = |h: &[f64]| {
+        let n = h.len() - 1;
+        let kv = || KnotVector::new(n, [vec![0.0; n + 1], vec![1.0; n + 1]].concat()).unwrap();
+        let x = |i: usize| 10.0 * i as f64 / n as f64;
+        let curve = (0..=n).map(|i| [x(i), 0.0, h[i]]).collect();
+        let uv = |lift: f64| {
+            let points = (0..=n).map(|i| [x(i), -lift * h[i]]).collect();
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(kv(), points, None).unwrap()))
+        };
+        let curve = NurbsCurve::new(kv(), curve, None).unwrap();
+        let [floor, wall] = planes();
+        sampled_deviation(&curve, &[uv(0.0), uv(1.0)], [&floor, &wall], TOL)
+    };
+    // peak (1 - ((t - 7/12) / 0.6)^2): it peaks between the samples at 3/6 and 4/6, which read
+    // (5/36)^2 = 0.019 of it less. A parabola's sag is read exactly, so its peak is covered
+    let peak = 1.01 * TOL;
+    let (a, k) = (7.0 / 12.0, peak / 0.36);
+    let at = |t: f64| peak - k * (t - a) * (t - a);
+    // the middle control of a quadratic: h(0) + h'(0) / 2
+    let taken = lifted(&[at(0.0), at(0.0) + k * a, at(1.0)]).unwrap();
+    let inner = (1..=5).map(|i| at(f64::from(i) / 6.0)).fold(0.0, f64::max);
+    assert!(inner < TOL && peak > TOL, "{inner} {peak}");
+    assert!((peak..=1.25 * TOL).contains(&taken.dev), "{taken:?}");
+    // rising to its end, which the last sample reads 5/6 of
+    let top = 1.1 * TOL;
+    let taken = lifted(&[0.0, top]).unwrap();
+    assert!((taken.dev - top).abs() < 1e-15, "{taken:?}");
+    // top t^5: the last sample reads 0.4 of its end, which stands past the zone
+    let top = 2.4 * TOL;
+    assert!(lifted(&[0.0, 0.0, 0.0, 0.0, 0.0, top]).is_none());
 }
