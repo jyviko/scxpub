@@ -5,6 +5,7 @@
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -191,9 +192,9 @@ fn a_wall_that_cuts_a_corner_off_meets_it_however_short_the_stretch() {
                             [2, 2],
                             vec![[x, y, -1.0], [x, y, 1.0], [z, w, -1.0], [z, w, 1.0]],
                         );
-                        let chord = f64::hypot(skew - 1.0, high) * s.abs();
+                        let chord = fmath::hypot(skew - 1.0, high) * s.abs();
                         // How far the line passes from the corner.
-                        let off = high * s.abs() / f64::hypot(skew - 1.0, high);
+                        let off = high * s.abs() / fmath::hypot(skew - 1.0, high);
                         for (n, owed) in [asked(&p, &wall), asked(&wall, &p)] {
                             let ok = match (short, chord > 1e-5) {
                                 (true, true) => n == [1, 0, 0],

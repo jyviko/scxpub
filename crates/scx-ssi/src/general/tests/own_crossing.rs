@@ -4,6 +4,7 @@
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
@@ -66,13 +67,13 @@ fn a_net_that_crosses_itself_meets_itself_between_two_extents() {
     let flat = hook(0.0);
     let bent = hook(0.5);
     // x(u) = 45 u (1-u)^2 + 12 u^2 (1-u) + 4 u^3 = 4, y(u) = 36 u^2 (1-u) + 6 u^3
-    let x = |u: f64| 45.0 * u * (1.0 - u).powi(2) + 12.0 * u * u * (1.0 - u) + 4.0 * u.powi(3);
+    let x = |u: f64| 45.0 * u * (1.0 - u) * (1.0 - u) + 12.0 * u * u * (1.0 - u) + 4.0 * u * u * u;
     let (mut lo, mut hi) = (0.0, 0.2);
     for _ in 0..60 {
         let m = 0.5 * (lo + hi);
         if x(m) < 4.0 { lo = m } else { hi = m }
     }
-    let y = 36.0 * lo * lo * (1.0 - lo) + 6.0 * lo.powi(3);
+    let y = 36.0 * lo * lo * (1.0 - lo) + 6.0 * lo * lo * lo;
     let mut wrong = Vec::new();
     for (s, first, last) in [
         (&flat, [0.0, 0.5], [1.0, 2.0]),
@@ -108,7 +109,7 @@ fn a_net_that_crosses_itself_meets_itself_between_two_extents() {
                             let off = s.point(q).distance(Point3::new(p[0], p[1], p[2]));
                             e.contains_point(q, 1e-9) && off <= 1e-6
                         });
-                        if (straight && (p[0] - 4.0).hypot(p[1] - y) > 1e-6) || !on {
+                        if (straight && fmath::hypot(p[0] - 4.0, p[1] - y) > 1e-6) || !on {
                             wrong.push(format!("{tag:?}: off at {p:?}"));
                         }
                     }

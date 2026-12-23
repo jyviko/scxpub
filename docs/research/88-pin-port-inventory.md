@@ -157414,3 +157414,47 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+## PF7639 as built (12-23): a foot on part of a net is sought on that part
+
+**Cause.** `Out::place` sought a point's foot on the field side's whole net and then asked whether it lies in the extent. A
+net that crosses itself, asked against itself over two extents, has two places at every point of the crossing. The search
+gave the one in the other extent, every point read as outside, and the answer was empty, which callers take as proof
+that nothing meets.
+
+**Rule.** `feet_on`: a net asked over part of its domain, and not proved planar over the whole of it, is cut to its extent
+before the trace, and feet are sought on the cut. A net planar as a whole has one place at a point and is not cut. The
+choice is made from the net, never after a foot.
+
+**Pin** (bce254529d, all fixes on): both intersectors find the one line (x 4, y 0.382840, as tall as the extents share).
+
+**Tests** (`general/tests/own_crossing.rs`): `a_net_that_crosses_itself_meets_itself_between_two_extents` (red before for the
+straight hook over all six pairs of extents, either order; its two cells cut out as nets of their own, and a bent hook, were right and stay so),
+`cells_of_a_net_that_do_not_meet_share_nothing`.
+
+**Left.** `touch_end` and `crosses_at` still seek feet on the whole net.
+
+## PF7608 as built (12-23): a line over a face's corner is found, or proved to miss, however short the stretch
+
+**Cause.** Where a traced span's two ends lie past two sides that meet, `crossed` tried 63 fixed places along it. A line over
+the corner for less than a 64th of the span fell between them and was dropped: a wall over the corner of a skewed patch
+for 2e-6 to 1e-3 of its side was answered with nothing, not a touch.
+
+**Rule.** Over a plane or a net, `nearest_cross` halves the stretch that may come nearest the face until a point lies on it or
+every stretch is proved to miss it. The proofs, each with the chord's bend and the rounding allowed for: by distance (the
+two ends are farther from the face, together, than the chord is long; the net's distances are PF7015's proved
+`apart`), or by a plane (through the foot of one end, with all the face's control points on one side of it and both ends on
+the other). A pass within rounding of the corner is a touch there. A span neither found nor settled after 128 halvings is
+taken to miss, as before, and the answer owes `Owed::CornerPass` (24, class pending: Prove and Sample alike).
+No test here reaches that. Other kinds of field side keep the 63 places: PF7664.
+
+**A touch cuts nothing.** A 4 x 3 x 2 block standing on one corner on a 30 x 30 x 5 block, all twelve faces nets: cut either way
+the bodies stay whole (24 and 4500 mm3, six faces), and united they are two (4524), Full clean, Prove and Sample, at 0
+and 1000 mm; the same before the change (scx-boolean `corner_on_net`).
+
+**Pin** (bce254529d, all fixes on; walls straight across a sharp corner): solidcore-ssi gives a crossing of the right length in all but the 3e-6 mm stretches 1000 mm
+out, where it gives nothing. The older intersector gives a crossing at 1.3e-4 mm and up, below that a touch or nothing.
+
+**Tests** (`general/tests/corner_clip.rs`): `a_wall_that_cuts_a_corner_off_meets_it_however_short_the_stretch` (red on main and on
+PF7015: 32 of 320 asks), `a_wall_across_a_sharp_corner_meets_it_however_short_the_stretch`, `a_wall_through_a_sharp_corner_touches_it`,
+`a_wall_that_runs_close_along_a_side_past_the_corner_is_settled` (these three hold what was right).
