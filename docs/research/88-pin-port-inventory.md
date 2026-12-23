@@ -151509,6 +151509,23 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
 
 
 
+## PF7427, PF7428 as built (12-23): a factor that all weights of a curve share
+
+- One factor of all weights is no part of a rational curve. Products of the weights left the range of a number: `intersect_curve` lost a
+  root of a cylinder and a sphere, or gave the whole curve as an overlap, from factors of 1e-110 and 1e110 on, and gave an overlap with a plane from
+  1e-160 and 1e160 on; `length_bracket` gave an upper bound below the length from 1e-80 down and none after 65536 pieces from 1e80 up. Nothing was
+  wrong from 1e-70 to 1e70 (steps of 1e10, two cubics).
+- A span whose largest weight is not within `2^64` of 1 is read with its weights, and its stored numerators, times one power of two:
+  `certificate::level` for the hits, `weights_near_one` for the length. Each span by its own, before any product, so a far heavy tail does not
+  move a light span out of range; where two spans share a knot, its point is brought onto the scale of each. Others are read as they are, to the bit.
+- A scaling that does not give every number back to the bit is not made. Refused (`Undecided`): such a span, one whose weights lie more than
+  `2^200` apart or under `2^-200` where its largest is near 1, and a curve with a weight under `2^-900`, whose stored numerators may have lost figures.
+- Not checked: curve-curve hulls, trims, STEP. Nothing wrong from 1e-250 to 1e250: a tangent cone, a point's and a plane's gap of one cubic,
+  `nurbs_health` of two small nets.
+- Tests: scx-surface `a_factor_of_all_weights_changes_no_hit`, `a_far_heavy_tail_changes_no_hit_of_a_light_segment`,
+  `weights_at_the_ends_of_the_range_are_read_or_refused`; scx-nurbs `a_factor_of_all_weights_changes_no_length`,
+  `a_far_heavy_tail_changes_no_length_of_a_light_segment`.
+
 ## PF6342 as built (12-22): a path against a plane
 
 - **The case.** A path (a chain of curves) that crosses a plane at or beside a joint. Read curve by curve, `intersect_curve` gives the
@@ -151535,7 +151552,12 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
   plane. Else the answer is `Undecided`, and from half that height on already: the half refuses, it never proves.
 - **Laws** (`path_plane/law.rs`). A law is one analytic curve: a line, a conic, one spline span's polynomial. Two neighbours follow one law
   where the longer, continued over the whole of the shorter, gives its points to rounding, all along, whatever their degrees and weights. Such
-  a joint is a cut, not a break, and the longest stretch tells for the whole law.
+  a joint is a cut, not a break, and the longest stretch tells for the whole law. Each net is first weighted so that both its end weights are 1:
+  the weights `w_i r^i` give the same curve for every `r`, and of these nets that is one, so no size read from it is the weighting's. Lengths and
+  directions come from points of the figure, never from the derivative, which is as long as the weights make it. The answer is one law, two, or
+  open. Two is a corner past the rounding of both, or a proof that the longer law keeps off a point of the shorter, by distance or by height, for
+  longer than the shorter is up to that point. A conic is continued as one quadratic made at the place, wherever on its turn that is; it reaches
+  over a third of the turn's length, so a point at a quarter of the shorter is tried too. A search that stalls or a fit that fails proves neither.
 - **Legs** (`path_plane/leg.rs`). A break is a corner, an open end, or a joint or knot where the law changes. By length `s` along the path, the law
   before a break, gone on, would have left the zone at `f`, and the law after it, run back, would have entered at `b`: the first exit within the
   run's length. The stretch from break i to break j without a corner inside is an `Overlap` where `f(i) < s(j)` and `b(j) > s(i)`. A corner and an open
@@ -151554,9 +151576,11 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
 - **Limits.** Noise at a joint is a corner: one between the two roots of a rim that dips under the zone reads as two crossings, not one touch. A leg shorter than its neighbours' own stay in the zone is no overlap: a side of 0.005 between two rounds of 5 is a touch.
   `intersect_curve` puts a curved run's root at the curve's end where the run holds one, and calls three roots with two turns between them a touch;
   the path puts a root at the root and calls the three a crossing.
-- sampled: none. retries: none. slow-downs, instructions a call (release), path | `intersect_curve` on each curve | the pin, measured with the first form:
-  straight cut 14502 | 7227 | 32653; a V 16114 | 9104 | 32438; a V of splines 57008 | 25077 | not run; a touching rim in halves 45506 | 27386 | 1681065;
-  a rim 2e-5 past 64567 | 50905 | 1723803; a rim with a piece in the zone 120685 | 28403 | not run; a side between two rounds 96883 | 30845 | not run; one
-  spline with 1000 knots in the zone 167.0 M | 4.9 M | not run. 500, 1000 and 2000 small legs in one run: 5.34 M, 10.67 M and 21.32 M, linear.
+- sampled: none. retries: none. slow-downs, instructions a call (release), path | `intersect_curve` on each curve | the pin, the last two measured with
+  the first form: straight cut 14528 | 7227 | 32653; a V 16154 | 9104 | 32438; a V of splines 56198 | 25085 | not run; a touching rim in halves 45607 |
+  27386 | 1681065; a rim 2e-5 past 64653 | 50905 | 1723803; a rim with a piece in the zone 109800 | 28403 | not run; a side between two rounds
+  188628 | 30845 | not run; one spline with 1000 knots in the zone 158.2 M | 4.87 M | not run. 500, 1000 and 2000 small legs in one run: 5.36 M,
+  10.69 M and 21.36 M, linear. `intersect_curve` itself, before and with this change: a straight cut 7108 and 7227, a V of splines 24685 and 25085, a
+  rational circle 75417 and 76497.
   One route, no Prove or Sample arm.
 - Tests: `crates/scx-surface/tests/path_plane.rs`.

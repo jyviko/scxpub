@@ -35,8 +35,8 @@ pub(super) enum Through {
 
 /// One side of a place.
 pub(super) struct Side {
-    /// The length the direction was given by.
-    length: f64,
+    /// How long the figure beside the place is: points moved by `d` turn it by about `d / extent`.
+    extent: f64,
     direction: Vec3,
     direction_off: f64,
     /// The slope towards the plane, per length.
@@ -45,14 +45,22 @@ pub(super) struct Side {
 }
 
 impl Side {
+    /// Of a direction given by points `length` apart, each with the rounding `off`.
     pub(super) fn of(direction: Vec3, rise: f64, length: f64, off: Off) -> Self {
+        let direction_off = off.point / length + 64.0 * EPS;
         Self {
-            length,
+            extent: length,
             direction,
-            direction_off: off.point / length + 64.0 * EPS,
+            direction_off,
             rise,
-            rise_off: off.height / length + 64.0 * EPS,
+            // A point moved along the path moves its height by the slope's share.
+            rise_off: off.height / length + 64.0 * EPS + rise.abs() * direction_off,
         }
+    }
+
+    /// The side of a figure `extent` long, however short the leg its direction was given by.
+    pub(super) const fn within(self, extent: f64) -> Self {
+        Self { extent, ..self }
     }
 
     /// How the path goes on from this side to the side `to`.
@@ -69,7 +77,7 @@ impl Side {
     pub(super) fn turns_far(&self, to: &Self, slack: f64) -> bool {
         let turn = (self.direction - to.direction).length();
         let off = self.direction_off + to.direction_off;
-        (turn - off) * self.length.min(to.length) > 16.0 * slack
+        (turn - off) * self.extent.min(to.extent) > 16.0 * slack
     }
 }
 
@@ -169,31 +177,36 @@ impl Reading<'_> {
 
     /// The curve's side of its point at `t`, whose rounding is `off`.
     pub(super) fn side(&self, r: &ReadPiece<'_>, t: f64, side: Approach, off: Off) -> Option<Side> {
-        let jet = r.curve.jet::<2>(t, side);
-        let speed = jet.d[0].length();
-        if !(speed > 0.0 && speed.is_finite()) {
-            return None;
-        }
-        let direction = jet.d[0] / speed;
-        let length = match r.curve {
-            Curve::Line(_) => speed * r.extent.length(),
-            Curve::Nurbs(n) => {
-                let (_, _, poles) = nurbs_curve::poles_beside(n, t, side)?;
-                let mut from = poles.iter().map(|(p, _)| *p);
-                let (p, q) = match side {
-                    Approach::Below => (from.next_back()?, from.next_back()?),
-                    Approach::Above => (from.next()?, from.next()?),
-                };
-                p.distance(q)
+        let mut extent = None;
+        let (direction, length) = if let Curve::Nurbs(n) = r.curve {
+            let (a, b, poles) = nurbs_curve::poles_beside(n, t, side)?;
+            let legs = poles.iter().zip(poles.iter().skip(1));
+            extent = Some(legs.map(|((p, _), (q, _))| p.distance(*q)).sum());
+            let leg = leg_at(&poles, (t - a) / (b - a), r.curve.point(t))?;
+            let length = leg.length();
+            if !(length > 0.0 && length.is_finite()) {
+                return None;
             }
-            _ => {
+            (leg / length, length)
+        } else {
+            let jet = r.curve.jet::<2>(t, side);
+            let speed = jet.d[0].length();
+            if !(speed > 0.0 && speed.is_finite()) {
+                return None;
+            }
+            let direction = jet.d[0] / speed;
+            let length = if let Curve::Line(_) = r.curve {
+                speed * r.extent.length()
+            } else {
                 let bend = (jet.d[1] - direction * jet.d[1].dot(direction)) / (speed * speed);
                 let turn = bend.length();
                 if turn > 0.0 { turn.recip() } else { speed }.min(speed)
-            }
+            };
+            (direction, length)
         };
         let rise = direction.dot(self.target.axes.z);
-        Some(Side::of(direction, rise, length, off))
+        let side = Side::of(direction, rise, length, off);
+        Some(side.within(extent.unwrap_or(length)))
     }
 
     /// That the path between two zeros, no corner told between them, turns back smoothly there.
@@ -324,4 +337,22 @@ impl Reading<'_> {
         }
         Ok(())
     }
+}
+
+/// The leg of a span's net along its tangent at `u`: between the last two points of the curve's
+/// construction there, each a point of the figure. The derivative is as long as the weights make
+/// it, and rounded by as much more. The points are taken from `about`, the curve's point.
+fn leg_at(poles: &[(Point3, f64)], u: f64, about: Point3) -> Option<Vec3> {
+    let mut d: Vec<(Vec3, f64)> = poles.iter().map(|&(p, w)| ((p - about) * w, w)).collect();
+    while d.len() > 2 {
+        d = d
+            .iter()
+            .zip(d.iter().skip(1))
+            .map(|(&(p, v), &(q, w))| (p * (1.0 - u) + q * u, v * (1.0 - u) + w * u))
+            .collect();
+    }
+    let &[(p, v), (q, w)] = d.as_slice() else {
+        return None;
+    };
+    Some(q / w - p / v)
 }

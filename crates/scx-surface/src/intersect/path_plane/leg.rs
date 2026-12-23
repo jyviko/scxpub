@@ -19,7 +19,7 @@
 //!
 //! **What is decided.** `f`, `b` and the lengths are brackets, and a stretch too short to show its
 //! law may be taken for either neighbour's. The legs are picked with each open question answered
-//! both ways, and with such stretches given to the law before them and to the law after. Where the
+//! both ways, whether the law changes at a joint among them, and with such stretches given to the law before them and to the law after. Where the
 //! picks differ, an end by more than the zone along the path, the answer is [`SurfaceError::Undecided`].
 //!
 //! **Noise.** A path drawn as one curve may come with its joints moved a little, and is then
@@ -34,7 +34,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 
 use super::joint::Through;
-use super::law::{Law, Work};
+use super::law::{Direction, Law, Work};
 use super::{Off, PathPlaneError, Place, Reading, Run, undecided};
 use crate::error::SurfaceError;
 use crate::nurbs_invert::up;
@@ -47,6 +47,8 @@ struct Joint<'a> {
     /// Its first and last place: a curve of no length between two others makes two of one.
     places: [usize; 2],
     point: Point3,
+    /// The rounding of the point.
+    off: f64,
     /// The laws before and after it, each with its own parameter there.
     sides: [(Law<'a>, f64); 2],
 }
@@ -62,6 +64,47 @@ struct Break {
 }
 
 type Leg = Option<(usize, usize)>;
+
+/// The answers given to questions that rounding leaves open, in the order they are asked. Each
+/// reading is made with one set of them, until all were ([`Self::next`]).
+#[derive(Default)]
+struct Answers {
+    given: Vec<bool>,
+    asked: usize,
+}
+
+impl Answers {
+    /// The most sets that are gone through. Past it what hangs on the open questions is not told.
+    const MOST: usize = 16;
+
+    /// This set's answer to the next open question.
+    fn ask(&mut self) -> bool {
+        if self.asked == self.given.len() {
+            self.given.push(true);
+        }
+        self.asked += 1;
+        self.given.get(self.asked - 1).copied().unwrap_or(true)
+    }
+
+    /// Goes on to the next set, from its first question; `false` where there is none.
+    fn next(&mut self) -> bool {
+        self.given.truncate(self.asked);
+        self.asked = 0;
+        while let Some(last) = self.given.pop() {
+            if last {
+                self.given.push(false);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// The law of each stretch, and the joints where whether it changes is open.
+struct Grouped {
+    whose: Vec<usize>,
+    open: Vec<usize>,
+}
 
 impl Reading<'_> {
     /// The run's places between which the path lies in the plane: from the start of the first leg
@@ -112,24 +155,40 @@ impl Reading<'_> {
         for slack in slacks.iter().map(|s| s * self.tol) {
             let mut last: Option<Vec<usize>> = None;
             for back in [false, true] {
-                if !told {
-                    break;
+                let mut answers = Answers::default();
+                for set in 0.. {
+                    if !told {
+                        break;
+                    }
+                    if set == Answers::MOST {
+                        told = false;
+                        break;
+                    }
+                    // The reading that allows for noise only refuses: it takes open ones for one law.
+                    let mut ask = || slack > 0.0 || answers.ask();
+                    let whose = self
+                        .grouped(&joints, slack, back, &mut ask, work)
+                        .map_err(failed)?
+                        .whose;
+                    // perf: most often both walks give each stretch to the same law.
+                    if last.as_ref() != Some(&whose) {
+                        let breaks = self
+                            .breaks(run, &joints, &along, slack, &whose, &mut ask, work)
+                            .map_err(failed)?;
+                        for sure in [false, true] {
+                            let leg =
+                                pick(&breaks, &along, near.start, sure, work).map_err(failed)?;
+                            picks.push(leg);
+                            let first = picks.first().copied().flatten();
+                            told &= self.agree(first, leg, &along, near.start);
+                        }
+                        // Read once for all only where nothing was asked of it.
+                        last = (answers.asked == 0).then_some(whose);
+                    }
+                    if !answers.next() {
+                        break;
+                    }
                 }
-                let whose = self.grouped(&joints, slack, back, work).map_err(failed)?;
-                // perf: most often both walks give each stretch to the same law.
-                if last.as_ref() == Some(&whose) {
-                    continue;
-                }
-                let breaks = self
-                    .breaks(run, &joints, &along, slack, &whose, work)
-                    .map_err(failed)?;
-                for sure in [false, true] {
-                    let leg = pick(&breaks, &along, near.start, sure, work).map_err(failed)?;
-                    picks.push(leg);
-                    let first = picks.first().copied().flatten();
-                    told &= self.agree(first, leg, &along, near.start);
-                }
-                last = Some(whose);
             }
         }
         let leg = picks.first().copied().flatten();
@@ -211,6 +270,7 @@ impl Reading<'_> {
             out.push(Joint {
                 places: [i, i],
                 point: self.position(p.told()).unwrap_or_default(),
+                off: p.off.point,
                 sides: [(before, s), (after, t)],
             });
         }
@@ -219,14 +279,17 @@ impl Reading<'_> {
 
     /// The law each stretch between `joints` belongs to, by the stretch whose law it is: the
     /// longest. Stretch `k` ends at joint `k`. The walk goes from the first on, or `back` from the last,
-    /// so a stretch that fits both its neighbours goes with the one the walk comes from.
+    /// so a stretch that fits both its neighbours goes with the one the walk comes from. Where
+    /// neither one law nor two is shown, `ask` says whether to take them for one.
     fn grouped(
         &self,
         joints: &[Joint<'_>],
         slack: f64,
         back: bool,
+        ask: &mut dyn FnMut() -> bool,
         work: &mut Work<'_>,
-    ) -> Result<Vec<usize>, SurfaceError> {
+    ) -> Result<Grouped, SurfaceError> {
+        let mut open = Vec::new();
         let n = joints.len();
         let mut whose = vec![0; n + 1];
         let turned = |k: usize| if back { n - k } else { k };
@@ -236,7 +299,8 @@ impl Reading<'_> {
             work.step()?;
             // Between stretch k and the next of the walk.
             let next = turned(k + 1);
-            let Some(joint) = joints.get(if back { n - 1 - k } else { k }) else {
+            let which = if back { n - 1 - k } else { k };
+            let Some(joint) = joints.get(which) else {
                 break;
             };
             let [before, after] = &joint.sides;
@@ -249,12 +313,19 @@ impl Reading<'_> {
             let at = if law == turned(k) {
                 Some(this.1)
             } else {
-                rep.and_then(|rep| rep.locate(self.target, joint.point))
+                rep.and_then(|rep| rep.locate(self.target, joint.point, reach(joint, slack)))
             };
-            let one = rep.zip(at).is_some_and(|(rep, at)| {
-                let (this, that) = ((rep, at), (&that.0, that.1));
-                let (a, b) = if back { (that, this) } else { (this, that) };
-                self.one_law(a, b, slack)
+            let one = match rep.zip(at) {
+                Some((rep, at)) => {
+                    let (this, that) = ((rep, at), (&that.0, that.1));
+                    let (a, b) = if back { (that, this) } else { (this, that) };
+                    self.one_law(a, b, slack, work)?
+                }
+                None => None,
+            };
+            let one = one.unwrap_or_else(|| {
+                open.push(which);
+                ask()
             });
             if !one {
                 for i in from..=k {
@@ -272,24 +343,36 @@ impl Reading<'_> {
                 *w = law;
             }
         }
-        Ok(whose)
+        Ok(Grouped { whose, open })
     }
 
-    /// The laws of the stretches `of` before and after a joint, each at its own place of the joint.
+    /// The laws of the stretches `of` before and after joint `k`, each at its own place of the joint. A
+    /// stretch that ends at the joint is there at its own end, however wide the joint's gap is.
     fn laws_at<'a, 'b>(
         &self,
         joints: &'b [Joint<'a>],
-        joint: &Joint<'_>,
+        k: usize,
         of: [usize; 2],
+        slack: f64,
     ) -> Option<[(&'b Law<'a>, f64); 2]> {
-        let one = |k: usize| {
-            let law = stretch(joints, k)?;
-            Some((law, law.locate(self.target, joint.point)?))
+        let joint = joints.get(k)?;
+        let one = |side: usize| {
+            let (own, at) = joint.sides.get(side)?;
+            let which = *of.get(side)?;
+            if which == k + side {
+                return Some((own, *at));
+            }
+            let law = stretch(joints, which)?;
+            Some((
+                law,
+                law.locate(self.target, joint.point, reach(joint, slack))?,
+            ))
         };
-        Some([one(of[0])?, one(of[1])?])
+        Some([one(0)?, one(1)?])
     }
 
-    /// The run's breaks, in order.
+    /// The run's breaks, in order. Where it is open whether one is a corner, `ask` says.
+    #[expect(clippy::too_many_arguments, reason = "one reading's parts, taken")]
     fn breaks(
         &self,
         run: &Run<'_>,
@@ -297,6 +380,7 @@ impl Reading<'_> {
         along: &[[f64; 2]],
         slack: f64,
         whose: &[usize],
+        ask: &mut dyn FnMut() -> bool,
         work: &mut Work<'_>,
     ) -> Result<Vec<Break>, SurfaceError> {
         const ANY: [[f64; 2]; 2] = [[-1.0, -1.0]; 2];
@@ -311,7 +395,7 @@ impl Reading<'_> {
         if !run.far[0] {
             out.push(wall(near.start));
         }
-        for (joint, w) in joints.iter().zip(whose.windows(2)) {
+        for (k, (joint, w)) in joints.iter().zip(whose.windows(2)).enumerate() {
             let &[before, after] = w else { break };
             if before == after {
                 continue;
@@ -320,17 +404,20 @@ impl Reading<'_> {
                 .all
                 .get(joint.places[0])
                 .map_or_else(Off::default, |p| p.off);
-            let laws = self.laws_at(joints, joint, [before, after]);
+            let laws = self.laws_at(joints, k, [before, after], slack);
             // By these laws, not by another reading's; one that noise may have made is none in the
             // reading that allows for it.
             let corner = laws
                 .as_ref()
                 .and_then(|[(a, s), (b, t)]| {
-                    let (a, b) = (a.side(self.target, *s, off)?, b.side(self.target, *t, off)?);
+                    let sides = (a.side(self.target, *s, off)?, b.side(self.target, *t, off)?);
+                    let (Direction::Side(a), Direction::Side(b)) = sides else {
+                        return Some(true);
+                    };
                     let far = slack == 0.0 || a.turns_far(&b, slack);
                     Some(far && a.through(&b) == Through::Corner)
                 })
-                .unwrap_or(true);
+                .unwrap_or_else(&mut *ask);
             let mut stays = ANY;
             if !corner {
                 stays = [[0.0, f64::INFINITY]; 2];
@@ -416,7 +503,9 @@ impl Reading<'_> {
         }
         let own: Vec<Off> = near.iter().map(|p| p.off).collect();
         let joints = self.joints(near, 0..near.len(), |i| near.get(i).is_some_and(asked));
-        let whose = self.grouped(&joints, 0.0, false, work)?;
+        // Of an open joint both sides take the larger rounding, as if of one law, and each keeps its
+        // direction.
+        let Grouped { whose, open } = self.grouped(&joints, 0.0, false, &mut || true, work)?;
         let mut shared = own;
         let ends = |k: usize| {
             let start = k.checked_sub(1).and_then(|k| joints.get(k));
@@ -441,26 +530,68 @@ impl Reading<'_> {
             for i in from..=to {
                 let off = near
                     .get(i)
-                    .and_then(|p| self.position(p.told()))
-                    .and_then(|p| self.law_off(law, p));
+                    .and_then(|p| Some((self.position(p.told())?, p.off.point)))
+                    .and_then(|(p, off)| self.law_off(law, p, off));
                 if let (Some(slot), Some(off)) = (shared.get_mut(i), off) {
                     *slot = slot.max(off);
                 }
             }
         }
-        // Each joint by the longest stretches of the laws it stands between.
-        let mut ways = Vec::with_capacity(joints.len());
-        for (joint, w) in joints.iter().zip(whose.windows(2)) {
-            let &[before, after] = w else { break };
-            let off = shared.get(joint.places[0]).copied().unwrap_or_default();
-            let way = self
-                .laws_at(&joints, joint, [before, after])
-                .and_then(|[(a, s), (b, t)]| {
-                    let (a, b) = (a.side(self.target, s, off)?, b.side(self.target, t, off)?);
-                    Some((a.through(&b), !a.turns_far(&b, NOISE * self.tol)))
-                });
-            ways.push((joint.places, way));
+        // Each joint by the longest stretches of the laws it stands between. A short stretch that fits
+        // both its neighbours' laws may be the one's or the other's, and where the laws meet smoothly
+        // the wrong choice makes a corner of the stretch's other end: it is a corner where both do.
+        let of = |whose: &[usize], open: &[usize]| -> Vec<Option<(Through, bool)>> {
+            let one = |(k, (joint, w)): (usize, (&Joint<'_>, &[usize]))| {
+                let &[before, after] = w else { return None };
+                if open.contains(&k) {
+                    return None;
+                }
+                let off = shared.get(joint.places[0]).copied().unwrap_or_default();
+                let [(a, s), (b, t)] = self.laws_at(&joints, k, [before, after], 0.0)?;
+                let (a, b) = (
+                    a.side(self.target, s, off)?.side()?,
+                    b.side(self.target, t, off)?.side()?,
+                );
+                Some((a.through(&b), !a.turns_far(&b, NOISE * self.tol)))
+            };
+            let each = joints.iter().zip(whose.windows(2)).enumerate();
+            each.map(one).collect()
+        };
+        let breaks = |whose: &[usize]| -> Vec<usize> {
+            let each = whose.windows(2).enumerate();
+            each.filter(|(_, w)| w.first() != w.get(1))
+                .map(|(k, _)| k)
+                .collect()
+        };
+        let mut told = of(&whose, &open);
+        let other = self.grouped(&joints, 0.0, true, &mut || true, work)?;
+        let (here, there) = (breaks(&whose), breaks(&other.whose));
+        // perf: most often both walks part the laws at the same joints.
+        if here != there {
+            let otherwise = of(&other.whose, &other.open);
+            let corner = |ways: &[Option<(Through, bool)>], k: usize| {
+                matches!(ways.get(k), Some(Some((Through::Corner, _))))
+            };
+            if here.len() == there.len() {
+                for (&i, &j) in here.iter().zip(&there).filter(|(i, j)| i != j) {
+                    if corner(&told, i) && !corner(&otherwise, j) {
+                        for k in i.min(j)..=i.max(j) {
+                            if let (Some(way), Some(new)) = (told.get_mut(k), otherwise.get(k)) {
+                                *way = *new;
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Not told by either: by the curves beside each.
+                for k in here.iter().filter(|k| !there.contains(k)) {
+                    if let Some(way) = told.get_mut(*k) {
+                        *way = None;
+                    }
+                }
+            }
         }
+        let ways: Vec<_> = joints.iter().map(|j| j.places).zip(told).collect();
         for (p, off) in near.iter_mut().zip(shared) {
             p.off = off;
         }
@@ -472,6 +603,16 @@ impl Reading<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// How far off a law that runs through the joint its point may be found. In the reading that allows for
+/// noise the point may have been moved off it, by more the further the law is continued: anywhere.
+const fn reach(joint: &Joint<'_>, slack: f64) -> f64 {
+    if slack > 0.0 {
+        f64::INFINITY
+    } else {
+        joint.off
     }
 }
 

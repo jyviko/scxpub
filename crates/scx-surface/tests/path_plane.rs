@@ -18,7 +18,7 @@
 use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -980,14 +980,109 @@ fn a_side_between_two_rounds_lies_in_the_plane() {
             for nurbs in [false, true] {
                 for cuts in [vec![0.0, 50.0], vec![0.0, 20.0, 50.0]] {
                     let sides: Vec<[f64; 2]> = cuts.iter().map(|y| [x, *y]).collect();
-                    let mut path = vec![arc([x - 5.0, 0.0], 5.0, -0.5 * PI, 0.5 * PI, 0.0, c)];
-                    path.extend(legs(&sides, c, nurbs));
-                    path.push(arc([x - 5.0, 50.0], 5.0, 0.0, 0.5 * PI, 0.0, c));
-                    let found = meets(&path, c);
-                    let overlaps = found.len() - points(&found).len();
-                    assert_eq!(overlaps, cuts.len() - 1, "x {x}, c {c}: {found:?}");
+                    // Wherever the rounds' own parameters start.
+                    for t0 in [0.0, 0.7, 2.1, -5.3] {
+                        let mut path = vec![arc([x - 5.0, 0.0], 5.0, -0.5 * PI, 0.5 * PI, t0, c)];
+                        path.extend(legs(&sides, c, nurbs));
+                        path.push(arc([x - 5.0, 50.0], 5.0, 0.0, 0.5 * PI, t0, c));
+                        let found = meets(&path, c);
+                        let overlaps = found.len() - points(&found).len();
+                        assert_eq!(overlaps, cuts.len() - 1, "x {x}, c {c}, {t0}: {found:?}");
+                    }
                 }
             }
+        }
+    }
+}
+
+/// The bottom of a slot with drafted walls, 30 between round ends of radius 10, against a wall's plane, and
+/// a side of 18 run into by an ellipse of 2.002 by 2.0006 at any place of its turn, against the plane
+/// through the side: the side lies in it, and the rounds do not hide that.
+#[test]
+fn a_side_lies_in_the_plane_wherever_on_its_turn_a_round_ends() {
+    let lies = |path: &[(Curve, Extent1d)], side: usize, o: Point3, n: Vec3| {
+        let found = meets_plane(path, o, n);
+        let whole = path[side].1;
+        let lying: Vec<bool> = found
+            .iter()
+            .filter_map(|m| match m {
+                PathPlaneMeet::Overlap { piece, t } => Some(*piece == side && *t == whole),
+                PathPlaneMeet::Point(_) => None,
+            })
+            .collect();
+        assert_eq!(lying, [true], "{path:?}: {found:?}");
+        // The rounds are read apart from it: each ends on the plane, where the side does.
+        let ends = [whole.min(), whole.max()].map(|t| path[side].0.point(t));
+        for p in points(&found) {
+            let apart = ends.map(|e| p.point.distance(e));
+            assert!(apart[0].min(apart[1]) < Z, "{path:?}: {found:?}");
+        }
+    };
+    for t0 in [0.0, 0.7, 0.5 * PI, 2.1, -1.5 * PI, -5.3] {
+        for c in [0.0, 2000.0] {
+            let slot = [
+                arc([-10.0, 0.0], 10.0, -PI, PI, t0, c),
+                legs(&[[0.0, 0.0], [0.0, 30.0]], c, false).remove(0),
+                arc([-10.0, 30.0], 10.0, 0.0, PI, t0, c),
+                legs(&[[-20.0, 30.0], [-20.0, 0.0]], c, false).remove(0),
+            ];
+            for lean in [0.0, 5_f64.to_radians(), -5_f64.to_radians()] {
+                let n = Vec3::new(fmath::cos(lean), 0.0, fmath::sin(lean));
+                lies(&slot, 1, Point3::new(c, 0.0, 0.0), n);
+            }
+            let frame = Frame::new(Point3::new(c, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let (a, b) = (Length::from_mm(2.002), Length::from_mm(2.0006));
+            let round: Curve = Ellipse::new(frame, a, b, Sense::Forward).unwrap().into();
+            let over = Extent1d::new(t0, t0 + 0.5 * PI).unwrap();
+            let end = round.point(over.max());
+            let t = over.max();
+            let ahead = Vec3::new(-2.002 * fmath::sin(t), 2.0006 * fmath::cos(t), 0.0);
+            let side: Curve = Line::new(end, ahead * 9.0).unwrap().into();
+            let path = [(round, over), (side, unit())];
+            lies(&path, 1, end, ahead.cross(Vec3::Z));
+            let back: Vec<(Curve, Extent1d)> = path
+                .iter()
+                .rev()
+                .map(|(k, e)| (k.reversed(), Extent1d::new(-e.max(), -e.min()).unwrap()))
+                .collect();
+            lies(&back, 0, end, ahead.cross(Vec3::Z));
+        }
+    }
+}
+
+/// A side of 7.25 past a corner, run into almost smoothly (2e-10 rad) by a round's fitted edge that starts
+/// 4e-11 beside the side's end, as a rolled round's rail does: the side lies in the plane.
+#[test]
+fn a_side_lies_in_the_plane_beside_a_fitted_edge_with_a_gap() {
+    for c in [0.0, 2000.0] {
+        let line = |a: [f64; 2], b: [f64; 2]| {
+            let at = |p: [f64; 2]| Point3::new(p[0] + c, p[1], 4e-11);
+            let line = Line::new(at(a), at(b) - at(a)).unwrap();
+            (Curve::from(line), unit())
+        };
+        let poles = [[0.0, 7.25], [-2e-11, 7.35], [-0.003, 7.45], [-0.01, 7.55]];
+        let edge = planar(3, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], &poles, c);
+        let path = vec![
+            line([10.0, 0.0], [0.0, 0.0]),
+            line([0.0, 0.0], [0.0, 7.25]),
+            (edge, unit()),
+        ];
+        let back: Vec<(Curve, Extent1d)> = path
+            .iter()
+            .rev()
+            .map(|(k, e)| (k.reversed(), Extent1d::new(-e.max(), -e.min()).unwrap()))
+            .collect();
+        for path in [path, back] {
+            let whole = path[1].1;
+            let found = meets(&path, c);
+            let lying: Vec<&PathPlaneMeet> = found
+                .iter()
+                .filter(|m| matches!(m, PathPlaneMeet::Overlap { .. }))
+                .collect();
+            assert!(
+                matches!(lying[..], [PathPlaneMeet::Overlap { piece: 1, t }] if *t == whole),
+                "c {c}: {found:?}"
+            );
         }
     }
 }
@@ -1643,6 +1738,117 @@ fn a_scale_of_all_weights_changes_nothing() {
     }
 }
 
+/// Review 1224B. Each pole `i` of a net weighted by `r^i` more is the same curve at another rate. The
+/// first nets lie within the zone up to where the path turns, at y = 0.148; so they do at any rates,
+/// all weights scaled together, and run back.
+#[test]
+fn a_change_of_rate_keeps_an_overlap() {
+    let nets: [&[[f64; 2]]; 5] = [
+        &[
+            [0.273_473_605_920_596_44, 0.0],
+            [0.273_473_306_372_592_4, 3.337_143_037_103_666e-7],
+            [0.273_473_006_824_588_25, 6.674_286_074_207_332e-7],
+            [0.273_472_707_276_584_2, 1.001_142_911_131_1e-6],
+            [0.273_472_407_728_580_1, 1.334_857_214_841_466_4e-6],
+            [0.273_472_108_180_576, 1.668_571_518_551_832_9e-6],
+        ],
+        &[
+            [0.273_472_108_180_576, 1.668_571_518_551_832_9e-6],
+            [0.273_471_445_888_940_96, 2.406_403_815_252_131_6e-6],
+            [0.273_470_783_597_305_9, 3.144_236_111_952_430_2e-6],
+            [0.273_470_121_305_670_9, 3.882_068_408_652_73e-6],
+        ],
+        &[
+            [0.273_470_121_305_670_9, 3.882_068_408_652_73e-6],
+            [0.229_042_764_999_271_12, 0.049_498_601_018_758_71],
+            [0.184_615_408_692_871_46, 0.098_993_319_969_108_76],
+            [0.140_188_052_386_471_8, 0.148_488_038_919_458_8],
+        ],
+        &[
+            [0.140_188_052_386_471_8, 0.148_488_038_919_458_8],
+            [-0.276_832_498_211_785_74, 0.923_181_254_372_359_2],
+            [-0.693_853_048_810_043_3, 1.697_874_469_825_259_5],
+            [-1.110_873_599_408_300_8, 2.472_567_685_278_159_7],
+            [-1.527_894_150_006_558_1, 3.247_260_900_731_06],
+            [-1.944_914_700_604_815_5, 4.021_954_116_183_961],
+        ],
+        &[
+            [-1.944_914_700_604_815_5, 4.021_954_116_183_961],
+            [-2.052_245_095_931_165_3, 4.221_340_283_009_352_5],
+            [-2.159_575_491_257_515, 4.420_726_449_834_744],
+            [-2.266_905_886_583_865, 4.620_112_616_660_135],
+        ],
+    ];
+    let path = |rates: [f64; 5], scale: f64, c: f64, back: bool| -> Vec<(Curve, Extent1d)> {
+        let one = |(poles, rate): (&&[[f64; 2]], f64)| {
+            let mut w = scale;
+            let mut net: Net = Vec::new();
+            for p in *poles {
+                net.push([p[0], p[1], w]);
+                w *= rate;
+            }
+            if back {
+                net.reverse();
+            }
+            net_curve(&net, c)
+        };
+        let mut out: Vec<_> = nets.iter().zip(rates).map(one).collect();
+        if back {
+            out.reverse();
+        }
+        out
+    };
+    let mut dice = Dice(0x0b5e_55ed_ca5c_ade5);
+    for c in [0.0, 2000.0] {
+        let plain = answered(&path([1.0; 5], 1.0, c, false), c).unwrap();
+        assert_eq!((plain.0.len(), plain.1.len()), (1, 1), "{c}: {plain:?}");
+        assert!((plain.0[0][1] - 0.148_488).abs() < 1e-5, "{c}: {plain:?}");
+        let mut sets = vec![[2.0, 2.0, 1.0, 16.0, 0.0625]];
+        for _ in 0..60 {
+            sets.push(core::array::from_fn(|_| {
+                fmath::powf(2.0, dice.between(-6.0, 6.0))
+            }));
+        }
+        for rates in sets {
+            for (scale, back) in [(1.0, false), (1e-155, false), (1e3, true)] {
+                let mut found = answered(&path(rates, scale, c, back), c).unwrap();
+                if back {
+                    found.0.iter_mut().for_each(|l| l.reverse());
+                }
+                assert!(
+                    same(&found, &plain, if c == 0.0 { 1e-6 } else { 2e-2 }),
+                    "{rates:?}, {scale:e}, {back}, c {c}: {found:?}, plain {plain:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Review 1224B. A leg on the plane, then a bulge of 4/3 of the zone, `x / Z = 9 t^2 (1 - t)`: the leg
+/// lies in the plane and the bulge starts and ends on it, whatever one factor all weights have. A factor so small
+/// that the points have lost figures by it is refused.
+#[test]
+fn a_tiny_scale_of_all_weights_keeps_a_turn() {
+    let nets = [
+        [[0.0, -9.0], [0.0, -6.0], [0.0, -3.0], [0.0, 0.0]],
+        [[0.0, 0.0], [0.0, 1.0], [3.0, 2.0], [0.0, 3.0]],
+    ];
+    let path = |w: f64| -> Vec<(Curve, Extent1d)> {
+        let net = |n: &[[f64; 2]; 4]| net_curve(&n.map(|p| [p[0], p[1], w]).to_vec(), 0.0);
+        nets.iter().map(net).collect()
+    };
+    let plain = answered(&path(1.0), 0.0).unwrap();
+    assert_eq!(plain.0, [[-9.0, 0.0]], "{plain:?}");
+    assert_eq!(plain.1.len(), 2, "{plain:?}");
+    let ends = [plain.1[0].0, plain.1[1].0 - 3.0];
+    assert!(ends.iter().all(|y| y.abs() < 1e-12), "{plain:?}");
+    for w in [1e-80, 1e-150, 1e-155, 1e-180, 1e-250, 1e80, 1e155, 1e250] {
+        let found = answered(&path(w), 0.0).unwrap();
+        assert!(same(&found, &plain, 1e-9), "{w:e}: {found:?}");
+    }
+    assert_eq!(answered(&path(1e-300), 0.0), None);
+}
+
 /// The search for the legs is charged, and stops when told.
 #[test]
 fn the_search_for_legs_is_charged() {
@@ -1713,7 +1919,13 @@ fn drawn(dice: &mut Dice) -> Vec<Net> {
 
 /// The same path otherwise put together: its spans cut at random into nets of their own, these
 /// raised by degrees, their weights scaled and stepped, all of it maybe run back.
-fn redrawn(nets: &[Net], dice: &mut Dice, noise: f64, back: bool) -> Vec<Net> {
+fn redrawn(
+    nets: &[Net],
+    dice: &mut Dice,
+    noise: f64,
+    back: bool,
+    rate: fn(&mut Dice) -> f64,
+) -> Vec<Net> {
     let mut out: Vec<Net> = Vec::new();
     for net in nets {
         let mut rest = net.clone();
@@ -1742,11 +1954,7 @@ fn redrawn(nets: &[Net], dice: &mut Dice, noise: f64, back: bool) -> Vec<Net> {
             *net = raised(net);
         }
         let scale = fmath::powf(10.0, dice.between(-3.0, 3.0));
-        let step = if dice.roll() < 0.5 {
-            1.0
-        } else {
-            dice.between(0.5, 2.0)
-        };
+        let step = if dice.roll() < 0.5 { 1.0 } else { rate(dice) };
         let mut w = scale;
         for q in net.iter_mut() {
             q[2] *= w;
@@ -1767,7 +1975,20 @@ fn redrawn(nets: &[Net], dice: &mut Dice, noise: f64, back: bool) -> Vec<Net> {
 /// instead, seldom.
 #[test]
 fn a_path_reads_the_same_however_it_is_put_together() {
-    let mut dice = Dice(0x5ca1_ab1e_0dd5_eed5);
+    reads_the_same(0x5ca1_ab1e_0dd5_eed5, |dice| dice.between(0.5, 2.0));
+}
+
+/// Review 1224B. The same at other rates: the weights of each net step by a power of two up to 32 from
+/// pole to pole, which changes no point of the curve.
+#[test]
+fn a_path_reads_the_same_at_any_rate_along_it() {
+    reads_the_same(0x9898_8888_7777_6767, |dice| {
+        fmath::powf(2.0, dice.below(11) as f64 - 5.0)
+    });
+}
+
+fn reads_the_same(seed: u64, rate: fn(&mut Dice) -> f64) {
+    let mut dice = Dice(seed);
     let (mut asked, mut open) = ([0_u32; 4], [0_u32; 4]);
     let mut lay = 0;
     let mut wrong: Vec<String> = Vec::new();
@@ -1786,7 +2007,7 @@ fn a_path_reads_the_same_however_it_is_put_together() {
             lay += usize::from(!whole.0.is_empty());
             for k in 0..4 {
                 let (back, noise) = (k % 2 == 1, if k < 3 { 0.0 } else { 1e-9 });
-                let cut = redrawn(&nets, &mut dice, noise, back);
+                let cut = redrawn(&nets, &mut dice, noise, back, rate);
                 let kind = if noise > 0.0 { 3 } else { far };
                 asked[kind] += 1;
                 let Some(mut found) = answered(&curves(&cut), c) else {

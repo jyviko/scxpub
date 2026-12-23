@@ -538,7 +538,7 @@ fn a_segment_grazing_a_curved_patch_touches_misses_or_crosses_it() {
     let se = bounds(&cyl, 5.0);
     let s = Surface::from(cyl.to_nurbs(&se).unwrap());
     // About the angle 0.7, inside a patch: radial `gap`, along the tangent by `y`.
-    let (sn, cs) = scx_num::fmath::sin_cos(0.7);
+    let (sn, cs) = fmath::sin_cos(0.7);
     let at = |gap: f64, y: f64| {
         let r = 1.0 + gap;
         [r * cs - y * sn, r * sn + y * cs, 0.3]

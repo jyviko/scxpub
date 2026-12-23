@@ -21,12 +21,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use super::super::{Path, PathKind, TAU, Target, nurbs_curve};
-use super::joint::Side;
+use super::joint::{Side, Through};
 use super::{Off, ReadPiece, Reading};
-use crate::certificate::curve_spans;
+use crate::certificate::{curve_spans, local_point};
 use crate::error::SurfaceError;
 use crate::nurbs_invert::{Hb, up};
-use nurbs_curve::restrict;
+use nurbs_curve::{blossom, restrict};
 
 const EPS: f64 = f64::EPSILON;
 
@@ -51,9 +51,28 @@ pub(super) struct Law<'a> {
     over: [f64; 2],
     /// Its homogeneous Bézier points in the plane's axes, each with its rounding; none on a
     /// conic, whose own form tells more.
+    /// Its end weights are 1 ([`balance`]), so it is the figure's own and not of how it was weighted.
     net: Option<Vec<Hb>>,
+    /// The rate of the net's parameter to the span's, `u / (1 - u) = rate v / (1 - v)`.
+    rate: f64,
     /// Its length, about: which of two is the longer is all it says.
     length: f64,
+}
+
+/// What a law's points say of its direction at a place.
+pub(super) enum Direction {
+    Side(Side),
+    /// None there, as at an end whose control leg has no length.
+    Still,
+}
+
+impl Direction {
+    pub(super) fn side(self) -> Option<Side> {
+        match self {
+            Self::Side(side) => Some(side),
+            Self::Still => None,
+        }
+    }
 }
 
 impl Law<'_> {
@@ -61,13 +80,15 @@ impl Law<'_> {
         self.length
     }
 
-    /// The law's own parameter at the curve's `t`.
+    /// The law's own parameter at the curve's `t`; not finite where the law does not reach.
     pub(super) fn own(&self, t: f64) -> f64 {
         let [lo, hi] = self.over;
-        match self.net {
-            Some(_) => (t - lo) / (hi - lo),
-            None => t,
+        if self.net.is_none() {
+            return t;
         }
+        let u = (t - lo) / (hi - lo);
+        let share = u + self.rate * (1.0 - u);
+        if share > 0.0 { u / share } else { f64::NAN }
     }
 
     /// The law's point and velocity there, in the plane's axes.
@@ -85,22 +106,54 @@ impl Law<'_> {
         ))
     }
 
-    /// The law's direction at its place `at`, whose rounding is `off`, for the side of a place.
-    pub(super) fn side(&self, target: &Target, at: f64, off: Off) -> Option<Side> {
-        let (_, velocity) = self.at(target, at)?;
-        let speed = velocity.length();
-        if !(speed > 0.0 && speed.is_finite()) {
+    /// The law's direction at its place `at`, whose rounding is `off`, for the side of a place; none
+    /// where that is not told.
+    pub(super) fn side(&self, target: &Target, at: f64, off: Off) -> Option<Direction> {
+        let Some(net) = &self.net else {
+            let (_, velocity) = self.at(target, at)?;
+            let speed = velocity.length();
+            if !(speed > 0.0 && speed.is_finite()) {
+                return Some(Direction::Still);
+            }
+            let direction = velocity / speed;
+            let length = speed.min(self.length);
+            return Some(Direction::Side(Side::of(
+                direction,
+                direction.z,
+                length,
+                off,
+            )));
+        };
+        // The last two points of the net's construction at `at` stand on its tangent there. How
+        // far apart they are is a length of the figure: no change of weights that keeps the curve
+        // moves them, as it would its speed.
+        let (_, first) = net.split_last()?;
+        let (_, last) = net.split_first()?;
+        let ((p, ep), (q, eq)) = (
+            placed(&blossom(first, |_| at))?,
+            placed(&blossom(last, |_| at))?,
+        );
+        let leg = (q - p).length();
+        // Each error stands for one rounding of a place, as `off` does.
+        let e = (ep + eq) * 0.5;
+        let off = off.max(Off {
+            height: e.z,
+            point: e.max_dimension(),
+        });
+        if !leg.is_finite() {
             return None;
         }
-        // The length the direction is given by: a control leg, or a radius.
-        let legs = self.net.as_ref().map_or(1, |net| net.len() - 1);
-        let direction = velocity / speed;
-        let length = (speed / legs as f64).min(self.length);
-        Some(Side::of(direction, direction.z, length, off))
+        if leg <= off.point {
+            return Some(Direction::Still);
+        }
+        let direction = (q - p) / leg;
+        let side = Side::of(direction, direction.z, leg, off);
+        Some(Direction::Side(side.within(self.length)))
     }
 
-    /// The law's own parameter of its point nearest to `p`, a point at or beyond one of its ends.
-    pub(super) fn locate(&self, target: &Target, p: Point3) -> Option<f64> {
+    /// The law's own parameter of its point `p`, a point at or beyond one of its ends whose rounding
+    /// is `off`; none where no point of it as near is found.
+    pub(super) fn locate(&self, target: &Target, p: Point3, off: f64) -> Option<f64> {
         let (x, y, z) = target.axes.local(p);
         let p = Vec3::new(x, y, z);
         let ends = if self.net.is_some() {
@@ -117,7 +170,19 @@ impl Law<'_> {
         } else {
             ends[1]
         };
-        nearest(|u| self.at(target, u), p, from)
+        let at = nearest(|u| self.at(target, u), p, from)?;
+        // The search may stall short of the point.
+        let error = if let Some(net) = &self.net {
+            placed(&blossom(net, |_| at))?.1.length()
+        } else {
+            let over = Extent1d::new(self.over[0], self.over[1])?;
+            Off::of(
+                target,
+                rounding(&Path::of(self.curve, &over)?.kind, at.abs()),
+            )
+            .point
+        };
+        (far(at) <= 4.0 * (error + off)).then_some(at)
     }
 
     /// The law's net on the side of its place `at` that the path arrives by (`before`) or leaves
@@ -133,15 +198,37 @@ impl Law<'_> {
         } else {
             (Extent1d::new(at, at + long)?, 0.0)
         };
-        let off = Path::of(self.curve, &over).map(|p| rounding(&p.kind, at.abs() + long));
-        let n = self.curve.nurbs_over(over).ok()?;
+        let kind = Path::of(self.curve, &over)?.kind;
+        let off = rounding(&kind, at.abs() + long);
         let ax = &target.axes;
-        let mut spans = curve_spans(&n, ax.o, [ax.x, ax.y, ax.z]);
-        let (_, _, mut net) = spans.pop().filter(|_| spans.is_empty())?;
-        let off = Off::of(target, off?);
+        let axes = [ax.x, ax.y, ax.z];
+        let mut net = if let PathKind::Conic { centre, a, b } = kind {
+            // One quadratic wherever on the turn the place is; the curve's own form starts a new span
+            // at each quarter. Its middle point is where the end tangents meet.
+            let point = |t: f64, w: f64| {
+                let c = Vec3::new(centre.x, centre.y, centre.z);
+                let p = c * w + a * fmath::cos(t) + b * fmath::sin(t);
+                local_point(&([p.x, p.y, p.z, w], [0.0; 4]), ax.o, axes)
+            };
+            let (lo, hi) = (over.min(), over.max());
+            let half = 0.5 * (hi - lo);
+            vec![
+                point(lo, 1.0),
+                point(lo + half, fmath::cos(half)),
+                point(hi, 1.0),
+            ]
+        } else {
+            let n = self.curve.nurbs_over(over).ok()?;
+            let mut spans = curve_spans(&n, ax.o, axes);
+            let (_, _, net) = spans.pop().filter(|_| spans.is_empty())?;
+            net
+        };
+        let off = Off::of(target, off);
         for p in &mut net {
             widen(p, off);
         }
+        // At an end, which no change of rate moves.
+        balance(&mut net)?;
         Some((net, u))
     }
 
@@ -311,6 +398,11 @@ impl Reading<'_> {
             }
             _ => (whole, None),
         };
+        let mut net = net;
+        let rate = match &mut net {
+            Some(net) => balance(net)?,
+            None => 1.0,
+        };
         let length = if let Some(net) = &net {
             polygon(net)[1]
         } else {
@@ -320,13 +412,13 @@ impl Reading<'_> {
             curve: r.curve,
             over,
             net,
+            rate,
             length,
         })
     }
 
     /// The rounding of the law's point nearest to `p`, a point of a stretch that follows it.
-    pub(super) fn law_off(&self, law: &Law<'_>, p: Point3) -> Option<Off> {
-        let at = law.locate(self.target, p)?;
+    pub(super) fn law_off(&self, law: &Law<'_>, p: Point3, off: f64) -> Option<Off> {
         let size = match law.curve {
             Curve::Nurbs(n) => {
                 let [lo, hi] = law.over;
@@ -335,6 +427,7 @@ impl Reading<'_> {
             }
             Curve::Line(_) => return None,
             c => {
+                let at = law.locate(self.target, p, off)?;
                 let over = Extent1d::new(law.over[0], law.over[1])?;
                 rounding(&Path::of(c, &over)?.kind, at.abs())
             }
@@ -343,66 +436,50 @@ impl Reading<'_> {
     }
 
     /// Whether `a` up to its place `at_a` and `b` from its place `at_b`, the same point, are one law:
-    /// the longer, continued over the shorter, is it, to rounding and to their points moved by `slack`.
+    /// the longer, continued over the shorter, is it, to rounding and to their points moved by
+    /// `slack`. None where neither that nor a point apart is shown.
     pub(super) fn one_law(
         &self,
         (a, at_a): (&Law<'_>, f64),
         (b, at_b): (&Law<'_>, f64),
         slack: f64,
-    ) -> bool {
-        self.fits((a, at_a), (b, at_b), slack).unwrap_or(false)
-    }
-
-    /// perf: whether the shorter of two laws ends out of the zone of the longer, continued, by far
-    /// more than rounding: two laws, told without their nets.
-    fn parts_far(&self, (a, at_a): (&Law<'_>, f64), (b, at_b): (&Law<'_>, f64)) -> Option<bool> {
-        let ((long, from), (short, at), way) = if a.length >= b.length {
-            ((a, at_a), (b, at_b), 1.0)
-        } else {
-            ((b, at_b), (a, at_a), -1.0)
-        };
-        let end = match &short.net {
-            Some(_) => at + way,
-            None => at + way * (short.over[1] - short.over[0]).min(1.0),
-        };
-        let (p, _) = short.at(self.target, end)?;
-        let (start, velocity) = long.at(self.target, from)?;
-        let guess = from + way * (p - start).length() / velocity.length();
-        let near = nearest(|u| long.at(self.target, u), p, guess)?;
-        let (q, _) = long.at(self.target, near)?;
-        let o = self.target.axes.o;
-        let size = p.length() + Vec3::new(o.x, o.y, o.z).length();
-        Some((p - q).length() > self.tol + 65536.0 * EPS * size)
-    }
-
-    fn fits(
-        &self,
-        (a, at_a): (&Law<'_>, f64),
-        (b, at_b): (&Law<'_>, f64),
-        slack: f64,
-    ) -> Option<bool> {
+        work: &mut Work<'_>,
+    ) -> Result<Option<bool>, SurfaceError> {
         // perf: two extents of one conic.
         if a.net.is_none() && at_a == at_b && a.curve == b.curve {
-            return Some(true);
+            return Ok(Some(true));
         }
-        if self.parts_far((a, at_a), (b, at_b)) == Some(true) {
-            return Some(false);
-        }
-        let (long, short) = if a.length >= b.length {
-            (
-                a.net_beside(self.target, at_a, true)?,
-                b.net_beside(self.target, at_b, false)?,
-            )
+        let side = |law: &Law<'_>, at: f64| law.side(self.target, at, Off::default())?.side();
+        let sides = if slack == 0.0 {
+            side(a, at_a).zip(side(b, at_b))
         } else {
-            (
-                b.net_beside(self.target, at_b, false)?,
-                a.net_beside(self.target, at_a, true)?,
-            )
+            None
         };
-        let ((mut long, from), (mut short, _)) = (long, short);
+        // One law has one direction at a place.
+        let turned = |by: f64| {
+            sides
+                .as_ref()
+                .is_some_and(|(p, q)| p.through(q) == Through::Corner && p.turns_far(q, by))
+        };
+        // perf: a corner no rounding makes, told without the nets.
+        if turned(self.tol) {
+            return Ok(Some(false));
+        }
+        let nets = (
+            a.net_beside(self.target, at_a, true),
+            b.net_beside(self.target, at_b, false),
+        );
+        let (Some(a_net), Some(b_net)) = nets else {
+            return Ok(None);
+        };
+        let ((mut long, from), (mut short, _), way) = if a.length >= b.length {
+            (a_net, b_net, 1.0)
+        } else {
+            (b_net, a_net, -1.0)
+        };
         // perf: two extents of one span have one net.
         if long == short {
-            return Some(true);
+            return Ok(Some(true));
         }
         // The slack is what each point may have been moved by, so it grows as the law goes on.
         for q in long.iter_mut().chain(&mut short).filter(|_| slack > 0.0) {
@@ -414,45 +491,193 @@ impl Reading<'_> {
                 },
             );
         }
-        let (start, speed) = net_at(&long, from)?;
-        let place = |p: Option<&Hb>| p.and_then(placed).map(|(p, _)| p);
-        let (p, q) = (place(short.first())?, place(short.last())?);
-        let on = |p: Vec3, back: f64| {
-            let guess = from + back * (p - start).length() / speed.length();
-            nearest(|u| net_at(&long, u), p, guess)
-        };
-        let (lo, hi) = (on(p, -1.0)?, on(q, 1.0)?);
-        if lo.partial_cmp(&hi) != Some(Ordering::Less) {
-            return Some(false);
+        if follows(&long, from, &short) == Some(true) {
+            return Ok(Some(true));
         }
-        let mut over = restrict(&long, lo, hi);
-        // The same curve may run at another rate between the same ends, by a projective change of
-        // parameter: the short one's middle tells which.
-        let (middle, _) = net_at(&short, 0.5)?;
-        let at = nearest(|u| net_at(&long, u), middle, 0.5 * (lo + hi))?;
-        let share = (at - lo) / (hi - lo);
-        if share > 0.0 && share < 1.0 {
-            let rate = share / (1.0 - share);
-            let mut by = 1.0;
-            for (p, e) in &mut over {
-                for (p, e) in p.iter_mut().zip(e) {
-                    *p *= by;
-                    *e = up(*e * by);
-                }
-                by *= rate;
+        // The longer law is known at the place to its own points' rounding, more than a short one's.
+        let known = placed(&blossom(&long, |_| from)).map(|(_, e)| e.length());
+        if known.is_some_and(turned) {
+            return Ok(Some(false));
+        }
+        // Were they one, the longer would come to each point of the shorter within the length up to it.
+        // A closed curve's net goes on for a part of its turn only, over a third of its length at
+        // least, and the shorter may be as long as the turn: so a point at a quarter of it too.
+        for share in [1.0, 0.5, 0.25] {
+            let (over, u) = if way > 0.0 {
+                ((0.0, share), share)
+            } else {
+                ((1.0 - share, 1.0), 1.0 - share)
+            };
+            let most = polygon(&restrict(&short, over.0, over.1))[1];
+            let p = placed(&blossom(&short, |_| u));
+            if let Some((p, e)) = p
+                && misses(&long, (from, way), (p, e), most, work)?
+            {
+                return Ok(Some(false));
             }
         }
-        Some(same_curve(&over, &short))
+        Ok(None)
     }
+}
+
+/// Whether the net `long`, continued past its place `from`, is `short` over all of it, to their
+/// errors; none where the continuation is not found or not told.
+fn follows(long: &[Hb], from: f64, short: &[Hb]) -> Option<bool> {
+    let (start, speed) = net_at(long, from)?;
+    let place = |p: Option<&Hb>| p.and_then(placed).map(|(p, _)| p);
+    let (p, q) = (place(short.first())?, place(short.last())?);
+    let on = |p: Vec3, back: f64| {
+        let guess = from + back * (p - start).length() / speed.length();
+        nearest(|u| net_at(long, u), p, guess)
+    };
+    let (lo, hi) = (on(p, -1.0)?, on(q, 1.0)?);
+    if lo.partial_cmp(&hi) != Some(Ordering::Less) {
+        return None;
+    }
+    let mut over = restrict(long, lo, hi);
+    // Two nets of one curve between the same ends differ by a rate at most, and at end weights
+    // of 1 by nothing.
+    balance(&mut over)?;
+    same_curve(&over, short)
+}
+
+/// Whether the net, continued from its place `from` the way `way`, is proved to pass the point
+/// `p`, known to `error`, by more than their errors, for a length of `most` at least.
+///
+/// Each part of it lies in the hull of its points, and so within a tube about their chord and
+/// between their heights, which are known better than the points. The parts are halved, the nearest
+/// first, until either leaves `p` out.
+fn misses(
+    net: &[Hb],
+    (from, way): (f64, f64),
+    (p, error): (Vec3, Vec3),
+    most: f64,
+    work: &mut Work<'_>,
+) -> Result<bool, SurfaceError> {
+    let Some((start, speed)) = net_at(net, from) else {
+        return Ok(false);
+    };
+    let first = 2.0 * (p - start).length() / speed.length();
+    let (mut a, mut step, mut behind) = (0.0, first, 0.0);
+    // Each time twice as far: past any figure before these end.
+    for _ in 0..64 {
+        let b: f64 = a + step;
+        if !(b.is_finite() && b > a) {
+            return Ok(false);
+        }
+        let mut cells = vec![(a, b, 40_u32)];
+        while let Some((c, d, depth)) = cells.pop() {
+            work.step()?;
+            let part = restrict(net, from + way * c, from + way * d);
+            let apart = tube(&part, p).is_some_and(|off| off > error.length());
+            if apart || beside(&part, p.z, error.z) {
+                behind += polygon(&part)[0];
+                if behind >= most {
+                    return Ok(true);
+                }
+                continue;
+            }
+            let mid = 0.5 * (c + d);
+            if depth == 0 || !(c < mid && mid < d) || blurred(&part) {
+                return Ok(false);
+            }
+            cells.push((mid, d, depth - 1));
+            cells.push((c, mid, depth - 1));
+        }
+        (a, step) = (b, 2.0 * step);
+    }
+    Ok(false)
+}
+
+/// Whether every point of the net's curve is higher than `z`, known to `error`, or every one lower.
+fn beside(net: &[Hb], z: f64, error: f64) -> bool {
+    let all = |sign: f64| {
+        net.iter().all(|q| {
+            placed(q).is_some_and(|(q, e)| sign * (q.z - z) - 4.0 * EPS * z.abs() > e.z + error)
+        })
+    };
+    all(1.0) || all(-1.0)
+}
+
+/// Whether the net is no longer than its points' errors: halving it tells no more.
+fn blurred(net: &[Hb]) -> bool {
+    let places: Option<Vec<(Vec3, Vec3)>> = net.iter().map(placed).collect();
+    let Some(places) = places else { return false };
+    let Some((p, _)) = places.first() else {
+        return true;
+    };
+    let far = places.iter().map(|(q, _)| (*q - *p).length());
+    let error = places.iter().map(|(_, e)| e.length()).fold(0.0, f64::max);
+    far.fold(0.0, f64::max) <= error
+}
+
+/// How far `p` is at least from every point of the net's curve; none where a weight may be zero.
+fn tube(net: &[Hb], p: Vec3) -> Option<f64> {
+    let places: Vec<(Vec3, Vec3)> = net.iter().map(placed).collect::<Option<_>>()?;
+    let (a, b) = (places.first()?.0, places.last()?.0);
+    let chord = b - a;
+    let from_chord = |q: Vec3| {
+        let u = (q - a).dot(chord) / chord.length_squared();
+        let u = if u.is_finite() {
+            u.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (q - a - chord * u).length()
+    };
+    let radius = places
+        .iter()
+        .map(|(q, e)| from_chord(*q) + e.length())
+        .fold(0.0, f64::max);
+    Some(from_chord(p) * (1.0 - 8.0 * EPS) - radius * (1.0 + 8.0 * EPS))
+}
+
+/// Weights the net so that its first and last weights are 1, each point `i` by `r^i`: the same
+/// curve between the same ends at another rate, which is returned. Of all the nets of one degree
+/// that give the curve these are the same points. None where a weight may be zero.
+fn balance(net: &mut [Hb]) -> Option<f64> {
+    let p = net.len().checked_sub(1).filter(|p| *p > 0)?;
+    let end = |q: Option<&Hb>| q.map(|(p, e)| (p[3], e[3]));
+    let ((v, ev), (w, ew)) = (end(net.first())?, end(net.last())?);
+    if !(v - ev > 0.0 && w - ew > 0.0 && v.is_finite() && w.is_finite()) {
+        return None;
+    }
+    let ratio = v / w;
+    // What the end weights' errors leave open of the rate.
+    let loose = if ratio == 1.0 {
+        ev / v + ew / w
+    } else {
+        ev / (v - ev) + ew / (w - ew) + 16.0 * EPS
+    };
+    for (i, (x, e)) in net.iter_mut().enumerate() {
+        let share = i as f64 / p as f64;
+        let by = if ratio == 1.0 || i == 0 {
+            v.recip()
+        } else {
+            fmath::powf(ratio, share) / v
+        };
+        for (x, e) in x.iter_mut().zip(e) {
+            *x *= by;
+            *e = up(*e * by + share * loose * x.abs());
+        }
+        if !x[3].is_finite() {
+            return None;
+        }
+    }
+    Some(if ratio == 1.0 {
+        1.0
+    } else {
+        fmath::powf(ratio, 1.0 / p as f64)
+    })
 }
 
 /// Whether two nets give one point at each parameter, to their errors: `P w - Q v` is zero of the
 /// homogeneous curves `(P, v)` and `(Q, w)`. Neither their degrees nor a common factor of a
 /// curve's coordinates count.
-fn same_curve(a: &[Hb], b: &[Hb]) -> bool {
-    let (Some(p), Some(q)) = (a.len().checked_sub(1), b.len().checked_sub(1)) else {
-        return false;
-    };
+///
+/// None where the products leave the range of a number.
+fn same_curve(a: &[Hb], b: &[Hb]) -> Option<bool> {
+    let (p, q) = (a.len().checked_sub(1)?, b.len().checked_sub(1)?);
     let binomials = |n: usize| -> Vec<f64> {
         let step = |c: &mut f64, k: usize| {
             let now = *c;
@@ -466,9 +691,7 @@ fn same_curve(a: &[Hb], b: &[Hb]) -> bool {
     let mut sums = vec![([0.0; 3], [0.0; 3]); p + q + 1];
     for (i, ((x, ex), c)) in a.iter().zip(&cp).enumerate() {
         for (j, ((y, ey), d)) in b.iter().zip(&cq).enumerate() {
-            let Some((sum, most)) = sums.get_mut(i + j) else {
-                return false;
-            };
+            let (sum, most) = sums.get_mut(i + j)?;
             let share = c * d;
             let ([.., v], [.., ev], [.., w], [.., ew]) = (x, ex, y, ey);
             let points = x.iter().zip(ex).zip(y.iter().zip(ey));
@@ -480,8 +703,11 @@ fn same_curve(a: &[Hb], b: &[Hb]) -> bool {
             }
         }
     }
-    sums.iter()
-        .all(|(sum, most)| sum.iter().zip(most).all(|(s, m)| s.abs() <= *m))
+    let mut each = sums.iter().flat_map(|(sum, most)| sum.iter().zip(most));
+    if !each.clone().all(|(s, m)| s.is_finite() && m.is_finite()) {
+        return None;
+    }
+    Some(each.all(|(s, m)| s.abs() <= *m))
 }
 
 /// The parameter nearest to `p` on a law, by Newton's steps along its tangent from `u`, each halved
