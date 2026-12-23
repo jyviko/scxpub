@@ -136,7 +136,7 @@ for k in 1..(copies + 1) {
 }
 if tilt == 0.0 && bodies == "one" && op != "subtract" {
     expect(out, #{ check: "clean", faces: 1 });
-} else if tilt == 0.0 && turn == 45.0 && op == "union" {
+} else if tilt == 0.0 && turn == 45.0 && op == "union" && copies > 0 {
     let faces = if bodies == "crossed" { 6 } else if bodies == "star" { 14 } else { 26 };
     expect(out, #{ check: "clean", faces: faces });
 } else {
