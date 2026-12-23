@@ -2720,9 +2720,23 @@ impl<'a> Walk<'a> {
                 cuts: &cuts,
                 round: round.then_some(self.total),
             };
-            match kink::held(line, &across, KINK_SHARE * zone, zone) {
-                Ok(added) => {
-                    placed.extend(added.iter().map(|d| d / self.total));
+            // what the graded stations may not stand for: joints, cuts and the few a short piece has
+            let fixed: Vec<f64> = joints
+                .iter()
+                .chain(across.iter().map(|k| &k.u))
+                .chain(&ends)
+                .chain(run_cuts)
+                .chain(placed.iter().filter(|u| !at.contains(u)))
+                .map(|u| u * self.total)
+                .collect();
+            match kink::held(line, &fixed, &across, KINK_SHARE * zone, zone) {
+                Ok(change) => {
+                    let mut i = 0;
+                    placed.retain(|_| {
+                        i += 1;
+                        !change.dropped.contains(&(i - 1))
+                    });
+                    placed.extend(change.added.iter().map(|d| d / self.total));
                     placed.sort_by(f64::total_cmp);
                     placed.dedup();
                     *at = placed;

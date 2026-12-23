@@ -129,72 +129,229 @@ fn nearest(at: &[f64], u: f64) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-/// The stations to add to `line` for a skin that runs within `limit` of the wall beside `kinks`
-/// ([`missed`]): the nearest close enough, each next up to [`GROWS`] times as far apart. Where that
-/// takes stations closer than `floor`, the kinks no station holds (by index), to cut the skin at.
+/// How the stations of a [`Line`] change: those added, by the path's length, and the places in it
+/// of those the added ones stand for.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Change {
+    pub(crate) added: Vec<f64>,
+    pub(crate) dropped: Vec<usize>,
+}
+
+/// A joint the stations are graded away from: where it is, the spacing beside it, and the cuts
+/// either side, which its miss does not pass.
+#[derive(Debug, Clone, Copy)]
+struct Graded {
+    at: f64,
+    near: f64,
+    within: [f64; 2],
+}
+
+impl Graded {
+    /// The most the step from `u` onwards may be: each spacing [`GROWS`] times the one nearer the
+    /// joint at most, so `near + (GROWS - 1) d` at `d` from it, by the step's nearer end.
+    fn step_from(&self, u: f64) -> f64 {
+        let [lo, hi] = self.within;
+        if u < lo || u >= hi {
+            return f64::INFINITY;
+        }
+        if u >= self.at {
+            self.near + (GROWS - 1.0) * (u - self.at)
+        } else {
+            ((self.near + (GROWS - 1.0) * (self.at - u)) / GROWS).max(self.near)
+        }
+    }
+}
+
+/// The stations inside the cell from `a` to `b`, no further apart than each of `graded` lets
+/// them be: the steps walked from `a`, then all shrunk by one share so the last ends at `b`.
+fn split(a: f64, b: f64, graded: &[Graded]) -> Vec<f64> {
+    let mut out = Vec::new();
+    let mut d = 0.0;
+    loop {
+        let step = graded
+            .iter()
+            .map(|g| g.step_from(a + d))
+            .fold(f64::INFINITY, f64::min);
+        // the walk ends: a step is never under twice the floor
+        if step.is_nan() || d + step >= b - a {
+            let share = if step.is_finite() {
+                (b - a) / (d + step)
+            } else {
+                1.0
+            };
+            return out.into_iter().map(|d: f64| a + d * share).collect();
+        }
+        d += step;
+        out.push(d);
+    }
+}
+
+/// How the stations of `line` change for a skin that runs within `limit` of the wall beside
+/// `kinks` ([`missed`]). Beside a kink that is not held they are graded: the nearest close enough,
+/// each spacing at most [`GROWS`] times the one nearer the kink, through every station there is on
+/// the way (PF6801: a ladder that stopped at the next station left a whole cell beside a tiny one
+/// where that station stood close to the joint, and there the miss grows whatever stands between).
+/// A station crowding a kink, and not one of `fixed`, gives way to the graded ones. Where all that
+/// takes stations closer than twice `floor`, the kinks no station holds (by index), to cut the
+/// skin at.
 pub(crate) fn held(
     line: Line<'_>,
+    fixed: &[f64],
     kinks: &[Kink],
     limit: f64,
     floor: f64,
-) -> Result<Vec<f64>, Vec<usize>> {
-    let (around, _) = line.unrolled();
-    let gaps: Vec<[f64; 2]> = kinks
+) -> Result<Change, Vec<usize>> {
+    let all = || (0..kinks.len()).collect::<Vec<_>>();
+    let short = |m: f64| m.is_nan() || m > limit;
+    let first = missed(line, kinks).ok_or_else(all)?;
+    let mut near: Vec<Option<f64>> = kinks
         .iter()
-        .map(|kink| {
-            let k = nearest(&around, kink.at).unwrap_or(0);
-            let here = around.get(k).copied().unwrap_or(kink.at);
-            let before = k.checked_sub(1).and_then(|i| around.get(i));
-            let after = around.get(k + 1);
-            [
-                before.map_or(0.0, |u| here - u),
-                after.map_or(0.0, |u| u - here),
-            ]
-        })
+        .zip(&first)
+        .map(|(k, &m)| short(m).then(|| (limit / (FIRST * k.step)).max(2.0 * floor)))
         .collect();
-    // never closer than the floor, from the first try on
-    let mut near: Vec<f64> = kinks
-        .iter()
-        .map(|k| (limit / (FIRST * k.step)).max(floor))
-        .collect();
-    // each pass halves some spacing, none below the floor
+    if near.iter().all(Option::is_none) {
+        return Ok(Change::default());
+    }
+    let (around, cuts) = line.unrolled();
+    // the gaps either side of a kink in the stations `at`
+    let gaps = |at: &[f64], u: f64| -> [f64; 2] {
+        let k = nearest(at, u).unwrap_or(0);
+        let here = at.get(k).copied().unwrap_or(u);
+        let gap = |i: Option<usize>| {
+            i.and_then(|i| at.get(i))
+                .map_or(f64::INFINITY, |x| (x - here).abs())
+        };
+        [gap(k.checked_sub(1)), gap(Some(k + 1))]
+    };
+    let widest = |u: f64| {
+        gaps(&around, u)
+            .into_iter()
+            .filter(|g| g.is_finite())
+            .fold(0.0, f64::max)
+    };
+    let turns: &[f64] = if line.round.is_some() {
+        &[-1.0, 0.0, 1.0]
+    } else {
+        &[0.0]
+    };
+    let total = line.round.unwrap_or(0.0);
+    // each pass grades beside a kink more or halves some spacing, none below twice the floor
     loop {
-        let mut added = Vec::new();
-        for ((kink, gaps), &near) in kinks.iter().zip(&gaps).zip(&near) {
-            for (gap, way) in gaps.iter().zip([-1.0, 1.0]) {
-                let (mut d, mut h) = (0.0, near);
-                while d + h + 0.5 * GROWS * h < *gap {
-                    d += h;
-                    h *= GROWS;
-                    let u = kink.at + way * d;
-                    added.push(
-                        line.round
-                            .map_or(u, |total| if u < 0.0 { u + total } else { u }),
-                    );
+        let mut graded: Vec<Graded> = Vec::new();
+        for (kink, near) in kinks.iter().zip(&near) {
+            let Some(near) = *near else { continue };
+            for turn in turns {
+                let at = kink.at + turn * total;
+                let before = cuts.iter().copied().filter(|&c| c < at);
+                let after = cuts.iter().copied().filter(|&c| c > at);
+                graded.push(Graded {
+                    at,
+                    near,
+                    within: [
+                        before.fold(f64::NEG_INFINITY, f64::max),
+                        after.fold(f64::INFINITY, f64::min),
+                    ],
+                });
+            }
+        }
+        // the stations crowding a kink
+        let last = line.at.len().saturating_sub(1);
+        let crowds = |i: usize, u: f64| {
+            i > 0
+                && i < last
+                && !fixed.contains(&u)
+                && graded
+                    .iter()
+                    .any(|g| (u - g.at).abs() < 0.5 * g.near.min(widest(kinks_place(g.at, line))))
+        };
+        let crowded: Vec<bool> = line
+            .at
+            .iter()
+            .enumerate()
+            .map(|(i, &u)| crowds(i, u))
+            .collect();
+        // what is left there still, a fixed one, is graded away from as well
+        let kept = Line {
+            at: &line
+                .at
+                .iter()
+                .zip(&crowded)
+                .filter(|(_, c)| !**c)
+                .map(|(u, _)| *u)
+                .collect::<Vec<_>>(),
+            ..line
+        };
+        let (left, _) = kept.unrolled();
+        for g in &mut graded {
+            let [a, b] = gaps(&left, kinks_place(g.at, line));
+            g.near = g.near.min(a).min(b).max(2.0 * floor);
+        }
+        let mut change = Change::default();
+        for w in kept.at.windows(2) {
+            let [a, b] = *w else { continue };
+            let inside: Vec<(usize, f64)> = line
+                .at
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, u)| u > a && u < b)
+                .collect();
+            let new = split(a, b, &graded);
+            if new.len() >= inside.len() {
+                change.added.extend(new);
+                change.dropped.extend(inside.iter().map(|&(i, _)| i));
+            } else {
+                // no fewer stations than there were
+                let ends: Vec<f64> = core::iter::once(a)
+                    .chain(inside.iter().map(|&(_, u)| u))
+                    .chain(core::iter::once(b))
+                    .collect();
+                for w in ends.windows(2) {
+                    if let [a, b] = *w {
+                        change.added.extend(split(a, b, &graded));
+                    }
                 }
             }
         }
-        let mut at = line.at.to_vec();
-        at.extend(&added);
+        let mut at: Vec<f64> = line
+            .at
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !change.dropped.contains(i))
+            .map(|(_, u)| *u)
+            .chain(change.added.iter().copied())
+            .collect();
         at.sort_by(f64::total_cmp);
-        at.dedup();
-        let all = || (0..kinks.len()).collect::<Vec<_>>();
         let missed = missed(Line { at: &at, ..line }, kinks).ok_or_else(all)?;
-        if missed.iter().all(|&m| m <= limit) {
-            return Ok(added);
+        if !missed.iter().any(|&m| short(m)) {
+            return Ok(change);
         }
         let mut lost = Vec::new();
-        for (j, ((m, near), gaps)) in missed.iter().zip(&mut near).zip(&gaps).enumerate() {
-            if *m > limit || m.is_nan() {
-                *near = 0.5 * near.min(gaps[0].max(gaps[1]));
-                if near.is_nan() || *near < floor {
-                    lost.push(j);
-                }
+        for (j, ((&m, near), kink)) in missed.iter().zip(&mut near).zip(kinks).enumerate() {
+            if !short(m) {
+                continue;
             }
+            let next = match *near {
+                None => (limit / (FIRST * kink.step)).max(2.0 * floor),
+                Some(near) => 0.5 * near.min(widest(kink.at)),
+            };
+            if next.is_nan() || next < 2.0 * floor {
+                lost.push(j);
+            }
+            *near = Some(next);
         }
         if !lost.is_empty() {
             return Err(lost);
         }
+    }
+}
+
+/// The place `u` of a graded joint in the middle turn of a path that runs on through its start.
+fn kinks_place(u: f64, line: Line<'_>) -> f64 {
+    match line.round {
+        Some(total) if u < 0.0 => u + total,
+        Some(total) if u >= total => u - total,
+        _ => u,
     }
 }
 
@@ -258,11 +415,8 @@ mod tests {
                 cuts: &[],
                 round,
             };
-            let added = held(line, kinks, ZONE, ZONE).unwrap();
-            assert!(added.len() < 80, "{}", added.len());
-            let mut all = at.to_vec();
-            all.extend(added);
-            all.sort_by(f64::total_cmp);
+            let all = changed(line, kinks);
+            assert!(all.len() < at.len() + 80, "{}", all.len());
             let m = missed(Line { at: &all, ..line }, kinks).unwrap();
             assert!(m.iter().all(|&m| m <= ZONE), "{m:?}");
         }
@@ -272,6 +426,71 @@ mod tests {
             at: 4.0,
             step: 40.0,
         };
-        assert_eq!(held(line(&even), &[steep], ZONE, ZONE), Err(vec![0]));
+        assert_eq!(held(line(&even), &[], &[steep], ZONE, ZONE), Err(vec![0]));
+    }
+
+    /// The stations of `line` once changed.
+    fn changed(line: Line<'_>, kinks: &[Kink]) -> Vec<f64> {
+        let fixed: Vec<f64> = kinks.iter().map(|k| k.at).collect();
+        let change = held(line, &fixed, kinks, ZONE, ZONE).unwrap();
+        let mut all = line.at.to_vec();
+        for &i in change.dropped.iter().rev() {
+            all.remove(i);
+        }
+        all.extend(change.added);
+        all.sort_by(f64::total_cmp);
+        all
+    }
+
+    /// PF6801: a station close to the joint, however close, and whether or not it may go, costs
+    /// neither the zone nor a cut. Stations placed up to it alone left a whole cell beside a tiny
+    /// one: four joints of a fitted helix were cut so in Prove.
+    #[test]
+    fn a_station_crowding_the_joint_is_graded_through() {
+        for gap in [0.2, 0.03, 1e-3, 1e-4, 1.1e-5] {
+            let kink = Kink {
+                u: 0.5,
+                at: 4.0,
+                step: 0.0016,
+            };
+            let mut at: Vec<f64> = (0..=8).map(f64::from).collect();
+            at.insert(5, 4.0 + gap);
+            for fixed in [&[4.0][..], &[4.0, 4.0 + gap][..]] {
+                let line = Line {
+                    at: &at,
+                    cuts: &[],
+                    round: None,
+                };
+                let change = held(line, fixed, &[kink], 0.5 * ZONE, ZONE).unwrap();
+                let mut all: Vec<f64> = (0..at.len())
+                    .filter(|i| !change.dropped.contains(i))
+                    .map(|i| at[i])
+                    .chain(change.added.iter().copied())
+                    .collect();
+                all.sort_by(f64::total_cmp);
+                assert!(fixed.iter().all(|u| all.contains(u)), "{gap}: {all:?}");
+                let m = missed(Line { at: &all, ..line }, &[kink]).unwrap();
+                assert!(m[0] <= 0.5 * ZONE, "{gap}: {m:?}");
+                assert!(all.len() < 80, "{gap}: {}", all.len());
+                assert!(all.windows(2).all(|w| w[1] - w[0] > ZONE), "{gap}: {all:?}");
+            }
+        }
+    }
+
+    /// A joint the stations there are already hold changes nothing.
+    #[test]
+    fn a_joint_already_held_takes_no_station() {
+        let at: Vec<f64> = (0..=16).map(|i| 0.5 * f64::from(i)).collect();
+        let kink = Kink {
+            u: 0.5,
+            at: 4.0,
+            step: 1e-9,
+        };
+        let line = Line {
+            at: &at,
+            cuts: &[],
+            round: None,
+        };
+        assert_eq!(held(line, &[], &[kink], ZONE, ZONE), Ok(Change::default()));
     }
 }
