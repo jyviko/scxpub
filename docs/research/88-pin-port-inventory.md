@@ -152423,6 +152423,31 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   here; the limit is 16, a limit on work: past it the face is not certified, as before.
 - **What still fails:** a face whose one arc does turn back at the joint, and one whose narrow ring is no wider than the zone.
 - tests: `a_wide_ring_run_to_a_narrow_one_is_proved_unfolded_at_its_joints`.
+
+## PF6851 as built (12-23): every recorded form-twin call answers for itself
+
+- The pass runs only on branches with `form-twin` in the name, so its count files (last blessed 12-16) were compared with nothing
+  that was merged. It is run once with each repin cycle (every 8 hours), not on merge gates, for its cost.
+- Both count files are written anew from whole passes of 3781 calls in ten parts. Of the calls recorded on 12-16, 32 stand lower
+  (named by row at the head of each file; PF6877 to PF6880, PF6882 to PF6886, PF6897, PF7006, PF7007) and 478 higher; 18 more are new and not held. A call that an earlier
+  record of the day had better keeps that line (PF7012). One more is recorded lower since: `pt-12643e9c2fce47b2#0` (PF7313).
+- A line of a count file that starts with `#` names a row; a new bless keeps it. `# differs PFnnnn: key...` is read: a twin that
+  was refused or invalid and comes back at a wrong size ranks higher and is still a silent wrong body, so it fails unless such a
+  line names its row. An invalid twin says when its size is off as well, and needs its row too. 55 twins on 12-23 were of that
+  kind: 32 of PF7379, 23 of PF7566.
+- The pass compared only the calls that gave a line, so one whose input was gone or whose base run no longer built left without a
+  word. Now every shard checks that each recorded key is an input of the pass, and answers for the recorded calls among the inputs
+  it was given, before any is skipped. A call may give no line only when `form_twin_retired.txt` names it with its row and reason; it
+  keeps its count line, and leaves that file when it gives a line again. On a merge gate no keys may be chosen and nothing is blessed.
+- Retired: `pt-6f3a7fc59b261c24#0`. Its base, the open shaft's chamfer of 0.977417, is refused `blend_too_large` since PF2971. The pin
+  builds 2079.133556 there because the shaft's seam splits the edge at its peak; with the seam turned off the edge both refuse it
+  (docs/12 `chamfer-wedge-at-link-middle`, second input).
+- tests: `a_recorded_call_without_an_input_fails`, `a_recorded_call_that_gives_no_line_fails_in_its_shard`,
+  `a_retired_call_may_give_no_line_and_does_not_come_back_unseen`, `a_lower_line_or_a_new_failure_is_worse`,
+  `the_shards_cover_every_input_once`, `a_new_wrong_size_needs_its_row`, `a_merge_gate_neither_chooses_keys_nor_blesses`, `the_count_and_retired_files_read`.
+- Not guarded: face and edge counts of a held call, a change of cause within one rank, and improvements, which the
+  pass accepts without writing them down.
+- sampled: none. retries: none. slow-downs: none; the pass keeps its ten runners, on branches that ask for it.
 - slow-downs: a product per piece where one product was halved; a joint decided whole costs what it did.
 - sampled: none. retries: none. pin-shape: none.
 

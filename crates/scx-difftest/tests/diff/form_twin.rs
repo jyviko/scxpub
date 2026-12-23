@@ -13,20 +13,26 @@
 //!   change is recorded, never failed;
 //! - `differs <what>`: built and valid, but the volume or area is off the base's;
 //! - `invalid <finding>`: the twin's result fails the Full check or the contract where the
-//!   base's passes;
+//!   base's passes; `invalid and differs <what>; <finding>` where its size, measured all the
+//!   same, is off the base's too;
 //! - `refuses <cause>`: the twin's call refuses (or fails, or panics) where the base builds;
 //! - `unmade <cause>`: no twin of an input could be made.
 //!
 //! Calls the base run does not build are not lines: nothing to compare. The test fails when
 //! a call lands at a lower rank than its count line records (`held` 4, `differs` 2,
 //! `invalid` 1, `refuses` and `unmade` 0); a call with no line yet is taken as `held`, so a new
-//! failure fails. `SCX_BLESS_FORM_TWIN=1` rewrites the files (a whole pass only). Each pass
+//! failure fails. A twin of the wrong size where its line records none is a silent wrong body, so
+//! it fails too, though it ranks above a refusal, unless a `# differs PFnnnn: key...` line of the
+//! count file names its row ([`wrong_sizes`]). It fails too when a recorded call gives no line at
+//! all, because its input is gone, its body does not open or its base run no longer builds, unless
+//! `form_twin_retired.txt` names it with a reason ([`gate`]).
+//! `SCX_BLESS_FORM_TWIN=1` rewrites the files (a whole pass only, never on a merge gate). Each pass
 //! reruns every built call twice over (base and twin), so CI runs them in an opt-in job of
 //! their own (`form-twin`, on branches with `form-twin` in the name), each in parts
 //! (`SCX_FORM_TWIN_SHARD=i/n`). A call past [`CALL_LIMIT`] of wall time is stopped and lands
 //! `stopped` (rank 0), so one call that will not end cannot hold a pass.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,29 +138,32 @@ pub fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 }
 
 /// The line of the call `key` on `inputs`, with `run` the call on any inputs under a stop
-/// flag (module docs): the base run on `inputs`, then the run on their twins. `None` where
-/// the base does not build. Both runs and their checks share one flag, which `watch` sets
+/// flag (module docs): the base run on `inputs`, then the run on their twins. Both runs and their checks share one flag, which `watch` sets
 /// when the call outlives its limit; such a call lands `stopped`.
+///
+/// # Errors
+///
+/// Why there is no line: the base does not build.
 #[allow(clippy::disallowed_types)] // the wall clock only stops a call that will not end (`stopped`, never a result) and times the log line
 pub fn judge(
     key: &str,
     inputs: &[Brep],
     run: impl Fn(&[Brep], &Stop) -> Result<Brep, String>,
     watch: &Watch,
-) -> Option<Line> {
+) -> Result<Line, String> {
     let stop = watch.start(key);
     let started = Instant::now();
     let l = judge_under(inputs, &run, &stop);
     watch.end(&stop);
     let l = if stop.is_set() {
-        Some(line(
+        Ok(line(
             0,
             format!("stopped after {} s (wall limit)", watch.limit.as_secs()),
         ))
     } else {
         l
     };
-    if let Some(l) = &l {
+    if let Ok(l) = &l {
         eprintln!(
             "form twin {key} {} [{} ms]",
             l.text,
@@ -164,30 +173,50 @@ pub fn judge(
     l
 }
 
+/// How the line of an invalid twin of the wrong size begins.
+const INVALID_AND_OFF: &str = "invalid and differs";
+
+/// Whether an outcome says that the twin's size is off the base's.
+fn is_off(text: &str) -> bool {
+    text.starts_with("differs ") || text.starts_with(INVALID_AND_OFF)
+}
+
 fn judge_under(
     inputs: &[Brep],
     run: &impl Fn(&[Brep], &Stop) -> Result<Brep, String>,
     stop: &Stop,
-) -> Option<Line> {
-    let base = guarded(|| run(inputs, stop)).ok()?;
+) -> Result<Line, String> {
+    let base =
+        guarded(|| run(inputs, stop)).map_err(|e| format!("the base run does not build: {e}"))?;
     let (twin_inputs, rewritten, kept) = match guarded(|| twins(inputs)) {
         Ok(t) => t,
-        Err(e) => return Some(line(0, format!("unmade {e}"))),
+        Err(e) => return Ok(line(0, format!("unmade {e}"))),
     };
     if rewritten == 0 {
-        return Some(line(
+        return Ok(line(
             4,
             format!("held nothing to rewrite (kept {kept} faces)"),
         ));
     }
     let twin = match guarded(|| run(&twin_inputs, stop)) {
         Ok(b) => b,
-        Err(e) => return Some(line(0, format!("refuses {e}"))),
+        Err(e) => return Ok(line(0, format!("refuses {e}"))),
     };
     let base_full = guarded(|| full(&base, stop));
     let twin_full = guarded(|| full(&twin, stop));
     if let (Ok(()), Err(e)) = (&base_full, &twin_full) {
-        return Some(line(1, format!("invalid {e}")));
+        // a wrong size beside the finding is said: an undecided pair alone would hide it
+        let sizes = guarded(|| Ok((relations::measure(&base)?, relations::measure(&twin)?)));
+        let off = sizes
+            .ok()
+            .and_then(|(a, b)| relations::agree(&a, &b, 0.0, false).err());
+        return Ok(line(
+            1,
+            off.map_or_else(
+                || format!("invalid {e}"),
+                |off| format!("{INVALID_AND_OFF} {off}; {e}"),
+            ),
+        ));
     }
     let counts = |b: &Brep| (b.faces().len(), b.edges().len());
     let ((fa, ea), (fb, eb)) = (counts(&base), counts(&twin));
@@ -207,12 +236,12 @@ fn judge_under(
     let measured = guarded(|| Ok((relations::measure(&base)?, relations::measure(&twin)?)));
     match measured {
         Ok((ma, mb)) => match relations::agree(&ma, &mb, 0.0, false) {
-            Ok(()) => Some(line(4, format!("held{note}"))),
-            Err(e) => Some(line(2, format!("differs {e}{note}"))),
+            Ok(()) => Ok(line(4, format!("held{note}"))),
+            Err(e) => Ok(line(2, format!("differs {e}{note}"))),
         },
         // base not Full-clean, so its measure refused too: the counts are all there is
-        Err(e) if base_full.is_err() => Some(line(4, format!("held unmeasured {e}{note}"))),
-        Err(e) => Some(line(2, format!("differs unmeasured {e}{note}"))),
+        Err(e) if base_full.is_err() => Ok(line(4, format!("held unmeasured {e}{note}"))),
+        Err(e) => Ok(line(2, format!("differs unmeasured {e}{note}"))),
     }
 }
 
@@ -300,34 +329,86 @@ pub fn shard() -> (usize, usize) {
     (i, n)
 }
 
-/// The items of `keyed` in this run's [`shard`]: every n-th, from the i-th, in key order;
-/// only the keys `SCX_FORM_TWIN_KEYS` lists (comma-separated) where it is set, to read one
-/// call's line alone.
-pub fn in_shard<T>(mut keyed: Vec<(String, T)>) -> Vec<(String, T)> {
-    let (i, n) = shard();
-    let only = std::env::var("SCX_FORM_TWIN_KEYS").ok();
-    let only: Option<Vec<&str>> = only.as_deref().map(|v| v.split(',').collect());
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
-    keyed
-        .into_iter()
-        .enumerate()
-        .filter(|(j, _)| j % n == i)
-        .map(|(_, x)| x)
-        .filter(|(k, _)| only.as_ref().is_none_or(|o| o.contains(&k.as_str())))
-        .collect()
+/// The keys `SCX_FORM_TWIN_KEYS` lists (comma-separated), to read a few calls' lines alone.
+const KEYS: &str = "SCX_FORM_TWIN_KEYS";
+
+/// One run's share of a pass: the inputs it judges, and every key of the pass, so that
+/// [`gate`] knows which recorded calls this run answers for before any is skipped.
+pub struct Share<T> {
+    /// The inputs of this run, in key order.
+    pub items: Vec<(String, T)>,
+    /// Every key of the pass; an input's place among them settles its shard.
+    all: BTreeSet<String>,
 }
+
+impl<T> Share<T> {
+    /// The inputs of shard `(i, n)`: every n-th of `keyed`, from the i-th, in key order; of
+    /// them only the keys in `only`, where it is given.
+    ///
+    /// # Errors
+    ///
+    /// Two inputs with one key, or a key of `only` that no input has.
+    fn of(
+        mut keyed: Vec<(String, T)>,
+        (i, n): (usize, usize),
+        only: Option<&BTreeSet<&str>>,
+    ) -> Result<Self, String> {
+        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        if let Some(w) = keyed.windows(2).find(|w| w[0].0 == w[1].0) {
+            return Err(format!("two inputs have the key {}", w[0].0));
+        }
+        let all: BTreeSet<String> = keyed.iter().map(|(k, _)| k.clone()).collect();
+        if let Some(k) = only.and_then(|o| o.iter().find(|k| !all.contains(**k))) {
+            return Err(format!("{KEYS}: no input has the key {k:?}"));
+        }
+        let items = keyed
+            .into_iter()
+            .enumerate()
+            .filter(|(j, _)| j % n == i)
+            .map(|(_, x)| x)
+            .filter(|(k, _)| only.is_none_or(|o| o.contains(k.as_str())))
+            .collect();
+        Ok(Self { items, all })
+    }
+}
+
+/// This run's [`Share`] of the pass over `keyed`: its [`shard`], and the keys
+/// `SCX_FORM_TWIN_KEYS` lists where it is set.
+///
+/// # Panics
+///
+/// Where [`Share::of`] refuses, or a merge gate chooses keys or blesses ([`gate_ref_allows`]).
+pub fn in_shard<T>(keyed: Vec<(String, T)>) -> Share<T> {
+    let only = std::env::var(KEYS).ok();
+    let git_ref = std::env::var("GITHUB_REF").unwrap_or_default();
+    gate_ref_allows(&git_ref, only.is_some(), std::env::var_os(BLESS).is_some()).unwrap();
+    let only: Option<BTreeSet<&str>> = only.as_deref().map(|v| v.split(',').collect());
+    Share::of(keyed, shard(), only.as_ref()).unwrap()
+}
+
+/// A merge gate judges every call of its shard and changes no count file: on its ref, keys may
+/// not be chosen, nor the files blessed.
+fn gate_ref_allows(git_ref: &str, keys: bool, bless: bool) -> Result<(), String> {
+    if git_ref.starts_with("refs/heads/ci/gate-") && (keys || bless) {
+        return Err(format!("{KEYS} and {BLESS} are not for a merge gate"));
+    }
+    Ok(())
+}
+
+/// A run's calls by key: each one's line, or why it has none.
+pub type Rows = BTreeMap<String, Result<Line, String>>;
 
 /// The wall limit of one call (base and twin, with their checks) in a pass.
 pub const CALL_LIMIT: Duration = Duration::from_secs(300);
 
 /// Runs `one` on every item of `items` on all cores, with a [`Watch`] of [`CALL_LIMIT`];
-/// the lines, by key.
+/// by key, each call's line or why it has none.
 pub fn pass<T: Sync>(
     items: &[(String, T)],
-    one: impl Fn(&str, &T, &Watch) -> Option<Line> + Sync,
-) -> BTreeMap<String, Line> {
+    one: impl Fn(&str, &T, &Watch) -> Result<Line, String> + Sync,
+) -> Rows {
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let rows: Mutex<BTreeMap<String, Line>> = Mutex::new(BTreeMap::new());
+    let rows: Mutex<Rows> = Mutex::new(BTreeMap::new());
     let watch = Watch::new(CALL_LIMIT);
     let workers = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
     std::thread::scope(|s| {
@@ -341,9 +422,8 @@ pub fn pass<T: Sync>(
                         while let Some((key, item)) =
                             items.get(next.fetch_add(1, Ordering::Relaxed))
                         {
-                            if let Some(l) = one(key, item, &watch) {
-                                rows.lock().unwrap().insert(key.clone(), l);
-                            }
+                            let l = one(key, item, &watch);
+                            rows.lock().unwrap().insert(key.clone(), l);
                         }
                     })
                     .unwrap(),
@@ -358,36 +438,169 @@ pub fn pass<T: Sync>(
     rows.into_inner().unwrap()
 }
 
-/// The count lines of `rows` (key, line), sorted by key.
-fn count_text(rows: &BTreeMap<String, Line>) -> String {
-    let mut s = String::new();
+/// The rank a count file's outcome text gives, `None` where it is no outcome.
+fn rank_of(text: &str) -> Option<u8> {
+    match text.split_whitespace().next()? {
+        "held" => Some(4),
+        "differs" => Some(2),
+        "invalid" => Some(1),
+        "refuses" | "unmade" | "stopped" => Some(0),
+        _ => None,
+    }
+}
+
+/// The lines of a count file by key, `#` lines left out.
+///
+/// # Errors
+///
+/// A line that is not `key outcome detail`, or a key with two lines.
+fn recorded_lines(text: &str) -> Result<BTreeMap<&str, &str>, String> {
+    let mut out = BTreeMap::new();
+    for l in text.lines().filter(|l| !l.starts_with('#')) {
+        let Some((k, o)) = l.split_once(' ').filter(|(_, o)| rank_of(o).is_some()) else {
+            return Err(format!("not a count line: {l:?}"));
+        };
+        if out.insert(k, o).is_some() {
+            return Err(format!("two count lines for {k}"));
+        }
+    }
+    Ok(out)
+}
+
+/// The keys whose wrong size a count file names a row for: its `# differs PFnnnn: key...` lines.
+///
+/// # Errors
+///
+/// Such a line without its row or without a key.
+fn named_wrong_sizes(text: &str) -> Result<BTreeSet<&str>, String> {
+    let mut out = BTreeSet::new();
+    for l in text.lines().filter_map(|l| l.strip_prefix("# differs ")) {
+        let Some((_, keys)) = l.split_once(": ").filter(|(row, keys)| {
+            row.strip_prefix("PF")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                && !keys.trim().is_empty()
+        }) else {
+            return Err(format!("not `# differs PFnnnn: key...`: {l:?}"));
+        };
+        out.extend(keys.split_whitespace());
+    }
+    Ok(out)
+}
+
+/// The recorded calls that may give no line, of every pass (the file's own head says how).
+const RETIRED: &str = include_str!("form_twin_retired.txt");
+
+/// The keys of pass `name` in `text`, [`RETIRED`]'s form: `pass key row reason`.
+///
+/// # Errors
+///
+/// A line without its row or its reason.
+fn retired_keys<'a>(text: &'a str, name: &str) -> Result<BTreeSet<&'a str>, String> {
+    let mut out = BTreeSet::new();
+    for l in text.lines().filter(|l| !l.starts_with('#')) {
+        let w: Vec<&str> = l.splitn(4, ' ').collect();
+        let [pass, key, row, reason] = w[..] else {
+            return Err(format!("not `pass key row reason`: {l:?}"));
+        };
+        if !matches!(pass, "fillets" | "booleans")
+            || !row.starts_with("PF")
+            || reason.trim().is_empty()
+        {
+            return Err(format!("not `pass key row reason`: {l:?}"));
+        }
+        if pass == name && !out.insert(key) {
+            return Err(format!("{key} is retired twice"));
+        }
+    }
+    Ok(out)
+}
+
+/// What is missing from a run: every recorded key must be an input of the pass, and each that
+/// this run was given must have a line, or be retired. A retired key is recorded, and gives no
+/// line: one that gives a line again is held to its record, so it leaves the list.
+fn missing<T>(
+    share: &Share<T>,
+    rows: &Rows,
+    old: &BTreeMap<&str, &str>,
+    retired: &BTreeSet<&str>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (k, o) in old.iter().filter(|(k, _)| !retired.contains(**k)) {
+        if !share.all.contains(*k) {
+            out.push(format!("{k}: {o} -> no input of the pass has this key"));
+        }
+    }
+    for (k, _) in &share.items {
+        let why = match rows.get(k) {
+            Some(Ok(l)) => {
+                if retired.contains(k.as_str()) {
+                    out.push(format!(
+                        "{k}: retired, but gives a line again ({}); take it out of form_twin_retired.txt",
+                        l.text
+                    ));
+                }
+                continue;
+            }
+            Some(Err(e)) => e.as_str(),
+            None => "it was not run",
+        };
+        if let Some(o) = old
+            .get(k.as_str())
+            .filter(|_| !retired.contains(k.as_str()))
+        {
+            out.push(format!("{k}: {o} -> no line: {}", one_line(why)));
+        }
+    }
+    for k in retired.iter().filter(|k| !old.contains_key(**k)) {
+        out.push(format!("{k}: retired, but has no count line"));
+    }
+    out
+}
+
+/// The calls that land lower than their recorded line; one with no line yet is taken as held,
+/// so a new failure fails.
+fn worse(rows: &Rows, old: &BTreeMap<&str, &str>) -> Vec<String> {
+    let mut out = Vec::new();
     for (k, l) in rows {
-        writeln!(s, "{k} {}", l.text).ok();
+        let o = old.get(k.as_str()).copied().unwrap_or("held");
+        if let Ok(l) = l
+            && Some(l.rank) < rank_of(o)
+        {
+            out.push(format!("{k}: {o} -> {}", l.text));
+        }
     }
-    s
+    out
 }
 
-/// The rank a count file's outcome text gives.
-fn rank_of(text: &str) -> u8 {
-    match text.split_whitespace().next().unwrap_or("") {
-        "held" => 4,
-        "differs" => 2,
-        "invalid" => 1,
-        _ => 0,
-    }
+/// The twins of the wrong size ([`is_off`]) whose line records none, and that no row in `named`
+/// is for: rank alone would let them pass as no worse than a refusal or an undecided pair.
+fn wrong_sizes(rows: &Rows, old: &BTreeMap<&str, &str>, named: &BTreeSet<&str>) -> Vec<String> {
+    rows.iter()
+        .filter_map(|(k, l)| Some((k.as_str(), l.as_ref().ok()?, *old.get(k.as_str())?)))
+        .filter(|(k, l, o)| {
+            // a lower rank is [`worse`]'s already
+            is_off(&l.text) && !is_off(o) && Some(l.rank) >= rank_of(o) && !named.contains(k)
+        })
+        .map(|(k, l, o)| format!("{k}: {o} -> {} (a wrong size with no row)", l.text))
+        .collect()
 }
 
-/// The gate (module docs): `rows` against the count file `recorded` (its text) at `file`,
-/// rewritten under [`BLESS`]; the summary of the run, by outcome, then every line that is
-/// not `held`.
+/// The gate (module docs): `rows`, the run of `share`, against the count file `recorded` (its
+/// text) at `file`, rewritten under [`BLESS`]; the summary of the run, by outcome, then every
+/// line that is not `held`.
 ///
 /// # Panics
 ///
-/// When a call lands lower than its recorded line.
-pub fn gate(name: &str, rows: &BTreeMap<String, Line>, recorded: &str, file: &str) -> String {
+/// When a call lands lower than its recorded line, is one of [`wrong_sizes`], or a recorded call
+/// is [`missing`].
+pub fn gate<T>(name: &str, share: &Share<T>, rows: &Rows, recorded: &str, file: &str) -> String {
+    let lines: BTreeMap<&str, &Line> = rows
+        .iter()
+        .filter_map(|(k, l)| Some((k.as_str(), l.as_ref().ok()?)))
+        .collect();
     let mut by: BTreeMap<&str, usize> = BTreeMap::new();
     let mut counts_moved = 0;
-    for l in rows.values() {
+    for l in lines.values() {
         *by.entry(l.text.split_whitespace().next().unwrap_or(""))
             .or_default() += 1;
         if l.text.contains(" faces ") || l.text.contains(" edges ") {
@@ -395,35 +608,238 @@ pub fn gate(name: &str, rows: &BTreeMap<String, Line>, recorded: &str, file: &st
         }
     }
     let mut report = format!(
-        "form twin {name}: {} calls built on the recorded bodies; {by:?}; {counts_moved} with a face or edge count changed",
-        rows.len()
+        "form twin {name}: {} of {} calls built on the recorded bodies; {by:?}; {counts_moved} with a face or edge count changed",
+        lines.len(),
+        share.items.len()
     );
-    for (k, l) in rows {
+    for (k, l) in &lines {
         if l.rank < 4 || l.text.contains(" faces ") {
             write!(report, "\n  {k} {}", l.text).ok();
         }
     }
-    if std::env::var(BLESS).is_ok() {
+    let old = recorded_lines(recorded).unwrap();
+    let retired = retired_keys(RETIRED, name).unwrap();
+    let missing = missing(share, rows, &old, &retired);
+    let wrong = wrong_sizes(rows, &old, &named_wrong_sizes(recorded).unwrap());
+    if std::env::var_os(BLESS).is_some() {
         assert!(
-            shard().1 == 1 && std::env::var("SCX_FORM_TWIN_KEYS").is_err(),
+            missing.is_empty(),
+            "recorded calls would be dropped; retire them first:\n{}",
+            missing.join("\n")
+        );
+        assert!(
+            shard().1 == 1 && std::env::var_os(KEYS).is_none(),
             "bless a whole pass, not a shard or chosen keys"
         );
-        std::fs::write(file, count_text(rows)).unwrap();
+        assert!(
+            wrong.is_empty(),
+            "twins of the wrong size; name their rows first:\n{}",
+            wrong.join("\n")
+        );
+        let kept = retired.iter().map(|k| (*k, old[*k]));
+        let all: BTreeMap<&str, &str> = lines
+            .iter()
+            .map(|(k, l)| (*k, l.text.as_str()))
+            .chain(kept)
+            .collect();
+        let notes = recorded.lines().filter(|l| l.starts_with('#'));
+        let text: Vec<String> = notes
+            .map(|l| format!("{l}\n"))
+            .chain(all.iter().map(|(k, t)| format!("{k} {t}\n")))
+            .collect();
+        std::fs::write(file, text.concat()).unwrap();
         return report;
     }
-    let old: BTreeMap<&str, &str> = recorded.lines().filter_map(|l| l.split_once(' ')).collect();
-    let mut worse = Vec::new();
-    for (k, l) in rows {
-        // a call with no line yet is taken as held: a new failure fails
-        let o = old.get(k.as_str()).copied().unwrap_or("held");
-        if l.rank < rank_of(o) {
-            worse.push(format!("{k}: {o} -> {}", l.text));
-        }
-    }
+    let mut worse = worse(rows, &old);
+    worse.extend(wrong);
     assert!(
-        worse.is_empty(),
-        "{report}\nworse than {file}:\n{}",
-        worse.join("\n")
+        worse.is_empty() && missing.is_empty(),
+        "{report}\nworse than {file}:\n{}\nmissing from this run of it:\n{}",
+        worse.join("\n"),
+        missing.join("\n")
     );
     report
+}
+
+/// A share of the inputs `keys`, shard `(i, n)`, no key chosen.
+#[cfg(test)]
+fn share_of(keys: &[&str], shard: (usize, usize)) -> Share<()> {
+    let keyed = keys.iter().map(|k| ((*k).to_owned(), ())).collect();
+    Share::of(keyed, shard, None).unwrap()
+}
+
+/// `text`'s lines as rows; `-` for a call that gave none.
+#[cfg(test)]
+fn rows_of(text: &[(&str, &str)]) -> Rows {
+    let row = |t: &str| match rank_of(t) {
+        Some(rank) => Ok(line(rank, t.to_owned())),
+        None => Err("the base run does not build: too large".to_owned()),
+    };
+    text.iter()
+        .map(|(k, t)| ((*k).to_owned(), row(t)))
+        .collect()
+}
+
+/// A recorded call whose input is gone fails every shard, whichever would have run it.
+#[test]
+fn a_recorded_call_without_an_input_fails() {
+    let old = recorded_lines("a held\nb invalid 1 undecided\nc held\n").unwrap();
+    for i in 0..2 {
+        let share = share_of(&["a", "c"], (i, 2));
+        let rows: Rows = share
+            .items
+            .iter()
+            .map(|(k, ())| (k.clone(), Ok(line(4, "held".into()))))
+            .collect();
+        assert_eq!(
+            missing(&share, &rows, &old, &BTreeSet::new()),
+            ["b: invalid 1 undecided -> no input of the pass has this key"]
+        );
+    }
+}
+
+/// A recorded call whose replay is skipped, or not run at all, fails in the shard that was
+/// given it, and only there; a call that was never recorded may give no line.
+#[test]
+fn a_recorded_call_that_gives_no_line_fails_in_its_shard() {
+    let old = recorded_lines("# a note\na held\nc refuses x\n").unwrap();
+    let keys = ["a", "b", "c"];
+    // b's place counts though it has no line: c is the third input, so shard 0's
+    let first = share_of(&keys, (0, 2));
+    let rows = rows_of(&[("a", "held"), ("c", "-")]);
+    assert_eq!(
+        missing(&first, &rows, &old, &BTreeSet::new()),
+        ["c: refuses x -> no line: the base run does not build: too large"]
+    );
+    assert_eq!(
+        missing(&first, &rows_of(&[("a", "held")]), &old, &BTreeSet::new()),
+        ["c: refuses x -> no line: it was not run"]
+    );
+    let second = share_of(&keys, (1, 2));
+    let none = missing(&second, &rows_of(&[("b", "-")]), &old, &BTreeSet::new());
+    assert_eq!(none, [""; 0]);
+}
+
+/// A retired call may give no line, and may have lost its input; it may not come back unseen.
+#[test]
+fn a_retired_call_may_give_no_line_and_does_not_come_back_unseen() {
+    let old = recorded_lines("a held\nb held\nc held\n").unwrap();
+    let share = share_of(&["a", "b"], (0, 1));
+    let retired = BTreeSet::from(["b", "c"]);
+    let gone = rows_of(&[("a", "held"), ("b", "-")]);
+    assert_eq!(missing(&share, &gone, &old, &retired), [""; 0]);
+    let back = missing(
+        &share,
+        &rows_of(&[("a", "held"), ("b", "held")]),
+        &old,
+        &retired,
+    );
+    assert!(
+        matches!(&back[..], [m] if m.starts_with("b: retired, but gives a line")),
+        "{back:?}"
+    );
+    let unknown = missing(&share, &gone, &old, &BTreeSet::from(["b", "c", "d"]));
+    assert_eq!(unknown, ["d: retired, but has no count line"]);
+}
+
+/// A lower line fails, a new call counts as held, and a better line passes.
+#[test]
+fn a_lower_line_or_a_new_failure_is_worse() {
+    let old = recorded_lines("a held\nb invalid x\nc refuses x\n").unwrap();
+    let rows = rows_of(&[
+        ("a", "differs x"),
+        ("b", "held"),
+        ("c", "stopped"),
+        ("d", "invalid y"),
+    ]);
+    assert_eq!(
+        worse(&rows, &old),
+        ["a: held -> differs x", "d: held -> invalid y"]
+    );
+}
+
+/// A refused or invalid twin that comes back at a wrong size fails, though it ranks higher; not
+/// where a row is named for it, nor where the wrong size is recorded.
+#[test]
+fn a_new_wrong_size_needs_its_row() {
+    let text = "# PF1: a\n# differs PF22: c d\na refuses x\nb invalid x\nc refuses x\n\
+                e differs x\nf refuses x\ng held\nh invalid x\ni invalid and differs x\n";
+    let old = recorded_lines(text).unwrap();
+    let named = named_wrong_sizes(text).unwrap();
+    assert_eq!(named, BTreeSet::from(["c", "d"]));
+    let rows = rows_of(&[
+        ("a", "differs y"),
+        ("b", "differs y"),
+        ("c", "differs y"),
+        ("e", "differs y"),
+        ("f", "invalid y"),
+        ("g", "differs y"),
+        ("h", "invalid and differs y; z"),
+        ("i", "invalid and differs y; z"),
+    ]);
+    assert_eq!(
+        wrong_sizes(&rows, &old, &named),
+        [
+            "a: refuses x -> differs y (a wrong size with no row)",
+            "b: invalid x -> differs y (a wrong size with no row)",
+            "h: invalid x -> invalid and differs y; z (a wrong size with no row)"
+        ]
+    );
+    assert_eq!(worse(&rows, &old), ["g: held -> differs y"]);
+    for bad in ["# differs PF: a\n", "# differs PF2:\n", "# differs a: b\n"] {
+        assert!(named_wrong_sizes(bad).is_err(), "{bad:?}");
+    }
+}
+
+/// Every input is in exactly one shard, and two inputs may not share a key.
+#[test]
+fn the_shards_cover_every_input_once() {
+    let keys: Vec<String> = (0..23).map(|k| format!("k{k}")).collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    for n in 1..=7 {
+        let mut got: Vec<String> = (0..n)
+            .flat_map(|i| share_of(&keys, (i, n)).items)
+            .map(|(k, ())| k)
+            .collect();
+        got.sort();
+        assert_eq!(got.len(), keys.len());
+        got.dedup();
+        assert_eq!(got.len(), keys.len());
+    }
+    let twice = vec![("a".to_owned(), ()), ("a".to_owned(), ())];
+    assert!(Share::of(twice, (0, 1), None).is_err());
+    let asked = BTreeSet::from(["b"]);
+    assert!(Share::of(vec![("a".to_owned(), ())], (0, 1), Some(&asked)).is_err());
+}
+
+/// A merge gate neither chooses keys nor blesses; other branches may.
+#[test]
+fn a_merge_gate_neither_chooses_keys_nor_blesses() {
+    let gate = "refs/heads/ci/gate-1200";
+    assert!(gate_ref_allows(gate, false, false).is_ok());
+    assert!(gate_ref_allows(gate, true, false).is_err());
+    assert!(gate_ref_allows(gate, false, true).is_err());
+    assert!(gate_ref_allows("refs/heads/ci/probe-x", true, false).is_ok());
+}
+
+/// The files in the tree read, and a malformed line stops the pass instead of guarding nothing.
+#[test]
+fn the_count_and_retired_files_read() {
+    for (name, text) in [
+        ("fillets", include_str!("form_twin_fillets_count.txt")),
+        ("booleans", include_str!("form_twin_booleans_count.txt")),
+    ] {
+        let old = recorded_lines(text).unwrap();
+        for k in named_wrong_sizes(text).unwrap() {
+            assert!(old.contains_key(k), "{k}: named, but has no count line");
+        }
+        for k in retired_keys(RETIRED, name).unwrap() {
+            assert!(old.contains_key(k), "{k}: retired, but has no count line");
+        }
+    }
+    assert!(recorded_lines("a hold\n").is_err());
+    assert!(recorded_lines("a held\na held\n").is_err());
+    assert!(retired_keys("fillets a PF1\n", "fillets").is_err());
+    assert!(retired_keys("fillets a because it is so\n", "fillets").is_err());
+    assert!(retired_keys("fillet a PF1 reason\n", "fillets").is_err());
 }
