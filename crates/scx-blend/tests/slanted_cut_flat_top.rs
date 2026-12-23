@@ -387,6 +387,14 @@ fn chamfers_whose_rails_cross_twice_when_run_on() {
         let out = built("run on", &s.body, s.around(), flat(d), Proofs::Sample);
         near(&format!("h {h} chamfer {d}"), &out, truth, 2e-3);
     }
+    // at h 27.1 the bands' feet meet at 2.286, so 2.4 leaves none of the slanted face
+    let s = slanted(Post::Cone, 27.1, 0.3, 0.0);
+    let past = run(&s.body, s.around(), flat(2.4), Proofs::Sample);
+    assert!(
+        matches!(past, Err(InsertError::TooLarge { .. })),
+        "{:?}",
+        past.err()
+    );
 }
 
 /// The slanted face is used up at chamfer 6.388, where the wall's band's foot on it meets the

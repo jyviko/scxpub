@@ -2493,11 +2493,11 @@ pub(crate) fn crossing(
         let (tb, _) = rail_foot(b, pa, budget, stop)?;
         let pb = b.curve.point(tb);
         let g = (pa - pb).length();
-        p = pa + (pb - pa) * 0.5;
+        // the point goes with the gap it is the middle of
         if !(g < gap) {
             return Ok((p, gap));
         }
-        gap = g;
+        (p, gap) = (pa + (pb - pa) * 0.5, g);
     }
     // rails that cross at a shallow angle close slowly that way: on to where their tangents
     // pass, while that brings the feet nearer; where the tangents pass far beyond the crossing
@@ -6999,7 +6999,9 @@ mod nearest_meeting_tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::{Cone, Plane, Surface};
 
-    use super::{crossing, crossing_on_rails, first_meeting, kept_branch, nearest_meeting};
+    use super::{
+        crossing, crossing_on_rails, first_meeting, kept_branch, nearest_meeting, rail_foot,
+    };
     use crate::FaceRail;
     use crate::corner::CornerError;
 
@@ -7105,6 +7107,36 @@ mod nearest_meeting_tests {
         let (c, gap) = crossing(&rail, &other, n.point, &mut budget, &stop).unwrap();
         assert!(gap <= res.zone().mm(), "{gap}");
         (c, kept_branch(c, n.point, &n.rivals, res.zone().mm()))
+    }
+
+    /// The x axis from x = 1 on, and the line y = x, which would meet at the origin: the search
+    /// stops at the axis's end, where the feet no longer come nearer. The gap is that of the end
+    /// and its foot (0.5, 0.5), and the point is the middle of that pair, whichever rail is first
+    /// and whichever end of its run the axis stops at.
+    #[test]
+    fn a_crossing_past_a_rail_s_end_stops_at_the_nearest_pair() {
+        let line = |dir: Vec3| Curve::Line(Line::new(Point3::ORIGIN, dir).unwrap());
+        let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let diagonal = face_rail(line(Vec3::new(1.0, 1.0, 0.0)), over(-30.0, 30.0));
+        let axes = [
+            face_rail(line(Vec3::X), over(1.0, 40.0)),
+            face_rail(line(-Vec3::X), over(-40.0, -1.0)),
+        ];
+        for axis in &axes {
+            for [a, b] in [[axis, &diagonal], [&diagonal, axis]] {
+                let from = Point3::new(10.0, 3.0, 0.0);
+                let mut budget = Budget::unlimited();
+                let (c, gap) = crossing(a, b, from, &mut budget, &Stop::new()).unwrap();
+                assert!((gap - 0.5_f64.sqrt()).abs() < 1e-12, "{gap}");
+                // the gap is flat about its least: its rounding is 1e-8 of the point
+                let off = (c - Point3::new(0.75, 0.25, 0.0)).length();
+                assert!(off < 1e-7, "{c:?}");
+                for rail in [a, b] {
+                    let (_, foot) = rail_foot(rail, c, &mut budget, &Stop::new()).unwrap();
+                    assert!(foot <= 0.5 * gap + 1e-12, "{foot} for {gap}");
+                }
+            }
+        }
     }
 
     /// y = 3/32 x (x^2 - 16): meetings at x = -4, 0, 4.
