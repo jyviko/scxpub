@@ -145271,8 +145271,8 @@ the pin, docs/12 `trim-cuts-at-a-touch`).
 - The proof halves uv boxes and encloses each one's distance from a plane, cylinder, cone, sphere or
   torus to second order (`heights`), widened by what the rounded directions are from orthonormal;
   none about an axis or centre, or on a cone's far half.
-- `BooleanUnsupported::TouchDepth`, with a point of the line, where neither shows: a NURBS or
-  procedural tool on a NURBS or procedural target.
+- `BooleanUnsupported::TouchDepth`, with a point of the line, where neither shows. (A net on a
+  net is read from the nets since PF6666, below.)
 - `trim_to` is `trim_by` for a target that runs up to the tool: an extension (`scx_surfacing`
   `law_up_to`) stops where it first comes to its target, so there a touch is still an end, as in
   the pin.
@@ -149673,6 +149673,24 @@ Tests and evidence only; no kernel code.
 
 - Two links, runs or blend faces are the same when their whole ordered span is, up to reversal (`same`), and exclude each other when any edge is common (`meets`). A blend face's history names every edge it is over. Each link still holds one edge, so no result changes.
 - Before a link may hold several edges: the readers that take a direction or an end from one edge (`wedge::measured`, `plan::beyond_the_end`, `insert::is_piece`, `after_chained`), closed runs' starting edge, and `sole()` in release builds.
+
+## PF6666 as built (12-23, area-lab-touch-depth-1): a dip between two nets is proved from the nets
+
+- Case: the case lab's `trim_touch`, five NURBS twins: a round sheet resting on a flat one along a line, or 9e-6 past it (the coincidence is
+  1e-5), trim and split. scx refused `touch_depth`, "how far the tool dips is not proved"; the same sheets as a cylinder and a plane were
+  already refused `trim_only_touches`.
+- Cause: `grazing::heights` had closed forms for the elementary surfaces only, so two nets left `no_deeper` with nothing to enclose.
+- Now: `Beside` encloses the distance from a net over a whole uv box of the other surface. From the foot of the box's middle it takes the
+  net's derivatives and their dual vectors, finds a uv box of the net that holds the feet of every point (Miranda's theorem on the dual
+  products), and reads the difference along the normal at the foot, the normals over that box held within a quarter turn of it. Where the net
+  ends short of a foot by more than the reach, the depth is unproved there.
+- The answer is the elementary surfaces' own: touches and dips within the coincidence are refused `trim_only_touches`, a dip of 1.1e-5 cuts
+  at both lines, and a dip beside a crossing leaves the crossing alone.
+- The pin cuts there (docs/12 `trim-cuts-at-a-touch`): `trim_sheet` and `split_sheet` hand every common edge to `sheet_regions`, no depth
+  asked. That is its fault, so nothing is ported.
+- Tests: scx-boolean `trim.rs`: `two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of`,
+  `a_dip_within_the_coincidence_leaves_the_crossing_beside_it`. They replace two tests that held the old refusal. Lab: the five points now
+  expect the refusal by name.
 - sampled: none. retries: none.
 ## PF7191 as built (12-23): a re-trace keeps its end at a node on a side both surfaces share
 

@@ -24,7 +24,9 @@
 //! 3. **One side**: a touch or a dip, dropped only where it is proved that nothing beside it
 //!    goes past the coincidence on the other side ([`no_deeper`]): the target past the
 //!    patch's surfaces, or the patch past the target's, boxes halved until each one's
-//!    enclosed distance shows. The proof covers the pieces, not samples of them. A point seen
+//!    enclosed distance shows. The proof covers the pieces, not samples of them. Past a net
+//!    the distance is read from the net itself ([`Beside`], row PF6666): the feet of a whole
+//!    box are enclosed on it and their distance taken along its normals there. A point seen
 //!    deeper makes it a crossing.
 //!
 //! A tool's open edge lying in the target has no other side and stays a cut (PF5167). What is
