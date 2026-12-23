@@ -11447,11 +11447,17 @@ pub(crate) fn dropped(
 /// How many stations [`sampled_gap`] reads along a rail.
 const GAP_STATIONS: u32 = 64;
 
+/// How many times [`sampled_gap`] takes a third off the stretch a bulge peaks in: `(2/3)^6` of
+/// it is left, a twelfth.
+const PEAK_STEPS: u32 = 6;
+
 /// The largest same-parameter distance between `pc` on `surface` and `curve`, read at
 /// [`GAP_STATIONS`] even stations over `over` and at the ends and centre of every knot span of
 /// either curve there, though not at the knots of `surface` (the pin's sampled check, research 80 `SE1j`, read at the stations of
 /// its edge-face gap, [`knot_span_sample_params`]: row PF5231, where two traced Hermites
-/// bulge apart between nodes 3e-7 apart, their gap zero at the nodes); `None` past `reach` or
+/// bulge apart between nodes 3e-7 apart, their gap zero at the nodes), each bulge at least half
+/// as high as the highest followed to its peak between the stations beside it (row PF7096: a rail
+/// read 1.02e-5 at a span's middle and 1.31e-5 off it); `None` past `reach` or
 /// where a station cannot be read, so the caller proves or refuses.
 // perf: one point pair per knot span half of the rail and its pcurve (row PF5231), besides
 // the even stations
@@ -11482,15 +11488,37 @@ pub(crate) fn sampled_gap(
     };
     let even = (0..=GAP_STATIONS)
         .map(|i| over.min() + over.length() * f64::from(i) / f64::from(GAP_STATIONS));
-    let mut most = 0.0_f64;
-    for t in even.chain(spans) {
-        let d = (surface.point(pc.point(t)) - curve.point(t)).length();
+    let gap = |t: f64| (surface.point(pc.point(t)) - curve.point(t)).length();
+    let mut read: Vec<(f64, f64)> = even.chain(spans).map(|t| (t, gap(t))).collect();
+    read.sort_by(|a, b| a.0.total_cmp(&b.0));
+    read.dedup_by(|a, b| a.0.total_cmp(&b.0).is_eq());
+    let most = read.iter().fold(0.0_f64, |m, r| m.max(r.1));
+    let mut peak = most;
+    for (k, &(t, d)) in read.iter().enumerate() {
         if !d.is_finite() || d > reach {
             return None;
         }
-        most = most.max(d);
+        // a bulge read off its middle stands higher than either station beside it (row PF7096)
+        let before = k.checked_sub(1).and_then(|j| read.get(j));
+        let after = read.get(k + 1);
+        let top = before.is_none_or(|b| b.1 <= d) && after.is_none_or(|a| a.1 <= d);
+        if !top || 2.0 * d < most {
+            continue;
+        }
+        let (mut lo, mut hi) = (before.map_or(t, |b| b.0), after.map_or(t, |a| a.0));
+        for _ in 0..PEAK_STEPS {
+            let third = (hi - lo) / 3.0;
+            let (a, b) = (lo + third, hi - third);
+            let (da, db) = (gap(a), gap(b));
+            peak = peak.max(da).max(db);
+            if da < db {
+                lo = a;
+            } else {
+                hi = b;
+            }
+        }
     }
-    Some(most)
+    (peak <= reach).then_some(peak)
 }
 
 /// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface`
@@ -13210,6 +13238,38 @@ mod tests {
         assert!(within(0.5, 35.36));
         assert!(!within(0.5, 35.35));
         assert!(!within(0.0, 35.36));
+    }
+
+    /// Row `PF7096`: a rail that leaves its face by `h 3 s^2 (1 - s)` along one short span stands
+    /// `4 h / 9` off it at its peak and `3 h / 8` at the span's middle, more than the pin's gain
+    /// below. The read is the peak's.
+    #[test]
+    fn a_bulge_that_peaks_off_its_spans_middle_is_read_at_its_peak() {
+        let (a, b, end, h) = (501.0, 502.0, 1000.0, 1e-5);
+        let mut knots = vec![0.0];
+        for k in [0.0, a, b, end] {
+            knots.extend([k; 3]);
+        }
+        knots.push(end);
+        let mut points = vec![[0.0, 0.0, 0.0]];
+        for [from, to] in [[0.0, a], [a, b], [b, end]] {
+            let third = (to - from) / 3.0;
+            let up = if from == a { h } else { 0.0 };
+            points.push([from + third, 0.0, 0.0]);
+            points.push([to - third, 0.0, up]);
+            points.push([to, 0.0, 0.0]);
+        }
+        let rail = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+        let rail = Curve::Nurbs(std::sync::Arc::new(rail));
+        let plane = Surface::Plane(scx_surface::Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        ));
+        let on = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+        let over = Extent1d::new(0.0, end).unwrap();
+        let read = super::sampled_gap(&plane, &Curve2::Line(on), &rail, over, REACH).unwrap();
+        let peak = 4.0 * h / 9.0;
+        assert!(read <= peak * (1.0 + 1e-6), "{read}");
+        assert!(read >= 0.99 * peak, "{read} at a peak of {peak}");
     }
 
     /// Slopes about the share's size, 0.75 and 1.25 of it, that cancel to half of it: one is

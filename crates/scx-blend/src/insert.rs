@@ -81,8 +81,8 @@ use scx_brep::op::{
 };
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
-    FaceRecord, FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom,
-    VertexId, VertexRecord, between_samples, between_sections, undecided,
+    FaceRecord, FinishCause, GeometryCause, LineageError, LoopRecord, Origin, Refusal, TableFull,
+    UseGeom, VertexId, VertexRecord, between_samples, between_sections, undecided,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -5773,6 +5773,16 @@ fn blend_turned(
         built => built,
     };
     match built {
+        // row PF7096: a use recorded nearer its face than it lies is a bound read short, not
+        // a size: refused as it is, no fit named
+        Err(InsertError::Finish(cause))
+            if matches!(
+                *cause,
+                FinishCause::Geometry(GeometryCause::PcurveOffEdge { .. })
+            ) =>
+        {
+            Err(InsertError::Finish(cause))
+        }
         // row PF4468: a face's loop that does not close (pt-5c7dea35bcda192d under Sample,
         // its chain traced sampled from a vanishing end; the pin refuses it at its fit in
         // every mode) is a failed build as these are, and takes the same fits
