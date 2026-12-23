@@ -96,7 +96,9 @@ pub(crate) fn span(run: &Run) -> [f64; 2] {
 /// run led over a seam from its edge's own face ends for both rails where its foot comes back
 /// over that seam, since the led support has no section past it; the link goes on there on the
 /// face the lead came from ([`Rolling::back_over`]), to the end vertex the run's other rail is
-/// joined at.
+/// joined at; at an open end, on past the vertex as any run's sheet goes (the chain beside a
+/// window: the slope link's foot stands on the round for 1.21 of its 2.05 and on the slope for
+/// the rest, and the sheet ended where it rolls back).
 ///
 /// # Errors
 ///
@@ -116,12 +118,33 @@ pub(crate) fn reach(body: &Brep, run: &Run) -> Result<[f64; 2], TraceError> {
             .iter()
             .any(|e| matches!(e, TraceEnd::Join { vertex } if *vertex == end));
         let left = at.iter().any(|e| matches!(e, TraceEnd::Boundary { .. }));
+        let t = pick(over, i == 0);
         if joined && left {
-            let t = pick(over, i == 0);
             *slot = if i == 0 { slot.min(t) } else { slot.max(t) };
+        } else if left_neighbour(body, run, i) {
+            // an open end: past it as far as the run may go, by at most half its edge
+            let [a, b] = over;
+            let half = 0.5 * (b - a);
+            let [lo, hi] = run.reach();
+            *slot = if i == 0 {
+                slot.min(lo.max(t - half).min(t))
+            } else {
+                slot.max(hi.min(t + half).max(t))
+            };
         }
     }
     Ok(out)
+}
+
+/// Whether at `end` of `run` a rail leaves a face that is not its edge's own: the smooth
+/// neighbour the run lay on there, from which it rolls back.
+fn left_neighbour(body: &Brep, run: &Run, end: usize) -> bool {
+    body.edge(run.sole()).is_some_and(|edge| {
+        run.faces().iter().zip(run.ends()).any(|(f, ends)| {
+            matches!(pick(ends, end == 0), TraceEnd::Boundary { .. })
+                && edge.fins().all(|fin| fin.face != *f)
+        })
+    })
 }
 
 /// The sections of `run` at the parameters `ts` (ascending, within [`span`]), each solved

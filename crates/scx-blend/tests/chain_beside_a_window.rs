@@ -462,17 +462,27 @@ fn the_chain_s_sheet_is_one_lamina_of_a_piece_per_pair_of_supports() {
             .unwrap()
             .expect("the sheet");
     let faces = sheet.faces();
-    // one piece on each of the round's and the groove's links, three on the slope's: run on
-    // past the slope, its foot rolls onto the round and the groove across their seams, each
-    // piece on its own support beside the wall, each net certified within the tolerance
+    // a piece per support its foot stands on beside the wall: the groove's link has one, the
+    // round's two (from the groove across its seam) and the slope's two, each net within the
+    // tolerance
     assert_eq!(faces.len(), 5);
-    let slope: Vec<_> = faces.iter().filter(|f| f.edge() == edges[0]).collect();
-    assert_eq!(slope.len(), 3);
-    for w in slope.windows(2) {
+    let of = |e| -> Vec<_> { faces.iter().filter(|f| f.edge() == e).collect() };
+    let [slope, round, groove] = [of(edges[0]), of(edges[1]), of(edges[2])];
+    assert_eq!([slope.len(), round.len(), groove.len()], [2, 2, 1]);
+    for w in [&slope, &round] {
         assert_eq!(w[0].over()[1], w[1].over()[0]);
         assert_eq!(w[0].supports()[1], w[1].supports()[1]);
         assert_ne!(w[0].supports()[0], w[1].supports()[0]);
     }
+    // the slope is a right triangle, the link its hypotenuse from the corner `p`: 0.4 square to it,
+    // the foot is off the slope, on the round, until 0.4 by the ratio of its legs from `p`
+    let legs = [
+        std::f64::consts::SQRT_2 * (10.0 + p[1]),
+        2.579_351_123 - p[0],
+    ];
+    let onto = slope[0].over()[1] - slope[0].over()[0];
+    let want = 0.4 * legs[0] / legs[1];
+    assert!((onto - want).abs() < 1e-5, "{onto} {want}");
     for f in faces {
         assert!(f.bound() <= tol.mm(), "{}", f.bound());
     }
