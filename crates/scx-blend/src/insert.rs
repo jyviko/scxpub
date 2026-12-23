@@ -6113,6 +6113,39 @@ pub(crate) fn ends_past_side_before_trace(
 }
 
 mod rim;
+
+/// The box `grown` an end face's surface `own` is continued over for a cut that uses the box
+/// `used` of it: `own`'s domain on each side the cut does not pass, and past a side it does, as
+/// far again as the cut goes or a thousandth of the domain, whichever is more, within `grown`
+/// or the cut's own reach. `None` where the cut stays in the domain.
+fn as_far_as_used(
+    own: &Surface,
+    grown: scx_num::extent2d::Extent2d,
+    used: scx_num::extent2d::Extent2d,
+) -> Option<scx_num::extent2d::Extent2d> {
+    let along = |d: ParamDomain, grown: Extent1d, used: Extent1d| -> (Extent1d, bool) {
+        let ParamDomain::Bounded(d) = d else {
+            return (grown, false);
+        };
+        let least = 1e-3 * d.length();
+        let past = |by: f64, most: f64| {
+            if by > 0.0 {
+                (2.0 * by).max(least).min(most.max(by))
+            } else {
+                0.0
+            }
+        };
+        let lo = past(d.min() - used.min(), d.min() - grown.min());
+        let hi = past(used.max() - d.max(), grown.max() - d.max());
+        let to = Extent1d::new(d.min() - lo, d.max() + hi).unwrap_or(grown);
+        (to, lo > 0.0 || hi > 0.0)
+    };
+    let d = own.domain();
+    let (u, past_u) = along(d.u, grown.x_interval(), used.x_interval());
+    let (v, past_v) = along(d.v, grown.y_interval(), used.y_interval());
+    (past_u || past_v).then(|| scx_num::extent2d::Extent2d::from_intervals(u, v))
+}
+
 #[cfg(test)]
 mod seam_stays;
 mod seam_stretch;
@@ -21848,10 +21881,15 @@ impl Insert<'_> {
         // whose later box leaves out an earlier cut: a box is padded past every side of the
         // face).
         let had = self.grown.iter().find(|g| g.0 == face);
+        let own = had.map_or_else(|| rec.surface.clone(), |g| g.1.clone());
+        // row PF1992: no more of it than the cut uses. The box the cut was searched in is wide
+        // of it by up to the wall's own size, where a wall that narrows (a loft's) folds
+        let Some(b) = as_far_as_used(&own, b, used) else {
+            return Ok(());
+        };
         let Some(b) = crate::geom::grown_box(b, had.map(|g| g.2)) else {
             return Ok(());
         };
-        let own = had.map_or_else(|| rec.surface.clone(), |g| g.1.clone());
         let wide = scx_surface::extend(&own, b)
             .map_err(|_| bad.clone())?
             .surface;
