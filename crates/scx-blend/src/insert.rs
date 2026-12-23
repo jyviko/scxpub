@@ -14591,6 +14591,7 @@ fn once_routed(
         open,
         continued: Vec::new(),
         rail_ends: Vec::new(),
+        leave_ends: Vec::new(),
         retried: Vec::new(),
         stood: Vec::new(),
         run_past: Vec::new(),
@@ -14631,6 +14632,7 @@ fn once_routed(
     ins.place_short_seam_holes()?;
     let continued = core::mem::take(&mut ins.continued);
     let rail_ends = core::mem::take(&mut ins.rail_ends);
+    let leave_ends = core::mem::take(&mut ins.leave_ends);
     let joined = ins.joined.clone();
     let planar = core::mem::take(&mut ins.planar);
     let gaps_gone = core::mem::take(&mut ins.gaps_gone);
@@ -14649,6 +14651,7 @@ fn once_routed(
         let _kept = draft.join_curves_at(v, cx.doc);
     }
     remeasured(&mut draft, &rail_ends);
+    leaves_measured(&mut draft, &leave_ends);
     // each bevel gap gone (row `PF4342` option A, the 12-12 sub-resolution ruling): its area
     // times the resolution bounds the volume it moved
     let zone = res.zone().mm();
@@ -15685,6 +15688,9 @@ struct Insert<'a> {
     /// accuracy measured again from what is built once the insert is done ([`remeasured`],
     /// row `PF1583`).
     rail_ends: Vec<VertexId>,
+    /// Each vertex placed by a leave's Sample arm ([`Owed::LeaveCross`]), its distance from
+    /// what ends there measured once the insert is done ([`leaves_measured`], row `PF7511`).
+    leave_ends: Vec<VertexId>,
     /// The retries the edges made took on the way: a spoke traced by the general intersector
     /// whose answer owes PF1216's [`Owed::ScxRetry`] ([`corner::SpokePiece::owed`]).
     retried: Vec<Owed>,
@@ -15883,37 +15889,7 @@ fn remeasured(draft: &mut Draft, ids: &[VertexId]) {
         if !owes_rail_end {
             continue;
         }
-        let p = vertex.point();
-        let mut gap: f64 = 0.0;
-        for e in vertex.edges() {
-            let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
-                continue;
-            };
-            let ends = [
-                e.start().map(scx_brep::Vertex::id),
-                e.end().map(scx_brep::Vertex::id),
-            ];
-            for (k, t) in [interval.min(), interval.max()].into_iter().enumerate() {
-                if ends.get(k).copied().flatten() != Some(v) {
-                    continue;
-                }
-                gap = gap.max((curve.point(t) - p).length());
-                for u in e.uses().flatten() {
-                    let UseGeom::Pcurve {
-                        curve: pc,
-                        interval: over,
-                    } = u.geom()
-                    else {
-                        continue;
-                    };
-                    let Some(face) = draft.face(u.fin().face) else {
-                        continue;
-                    };
-                    let s = if k == 0 { over.min() } else { over.max() };
-                    gap = gap.max((face.surface().point(pc.point(s)) - p).length());
-                }
-            }
-        }
+        let gap = built_gap(draft, vertex);
         let Some(acc) = Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))) else {
             continue;
         };
@@ -15924,6 +15900,70 @@ fn remeasured(draft: &mut Draft, ids: &[VertexId]) {
                     owed: Owed::RailEnd,
                 },
             }));
+        }
+    }
+}
+
+/// How far `vertex`'s point lies from the ends there of its edges' curves and of their uses'
+/// pcurves' lifts, as built.
+fn built_gap(draft: &Draft, vertex: scx_brep::Vertex<'_, scx_brep::Drafting<'_>>) -> f64 {
+    let p = vertex.point();
+    let mut gap: f64 = 0.0;
+    for e in vertex.edges() {
+        let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+            continue;
+        };
+        let ends = [
+            e.start().map(scx_brep::Vertex::id),
+            e.end().map(scx_brep::Vertex::id),
+        ];
+        for (k, t) in [interval.min(), interval.max()].into_iter().enumerate() {
+            if ends.get(k).copied().flatten() != Some(vertex.id()) {
+                continue;
+            }
+            gap = gap.max((curve.point(t) - p).length());
+            for u in e.uses().flatten() {
+                let UseGeom::Pcurve {
+                    curve: pc,
+                    interval: over,
+                } = u.geom()
+                else {
+                    continue;
+                };
+                let Some(face) = draft.face(u.fin().face) else {
+                    continue;
+                };
+                let s = if k == 0 { over.min() } else { over.max() };
+                gap = gap.max((face.surface().point(pc.point(s)) - p).length());
+            }
+        }
+    }
+    gap
+}
+
+/// Row `PF7511`: each of `ids`, a vertex placed by a leave's Sample arm
+/// ([`Owed::LeaveCross`]), records how far it stands from what is built there
+/// ([`built_gap`]) where that is more than it records. The leave's own figure is its place's
+/// distance from the edge it crosses, or none, never the distance from the end of the rail's
+/// curve or the section's, fitted later. The basis is kept: the measured distance proves
+/// nothing about where the crossing is.
+fn leaves_measured(draft: &mut Draft, ids: &[VertexId]) {
+    for &v in ids {
+        let Some(vertex) = draft.vertex(v) else {
+            continue;
+        };
+        let Some(had) = vertex.accuracy().copied() else {
+            continue;
+        };
+        let gap = built_gap(draft, vertex);
+        if gap <= had.acc.length().mm() {
+            continue;
+        }
+        let Some(acc) = Accuracy::new(Length::from_mm(gap)) else {
+            continue;
+        };
+        if let Some(rec) = draft.vertex_mut(v) {
+            rec.accuracy = Some(Arc::new(Recorded { acc, ..had }));
         }
     }
 }
@@ -18112,7 +18152,7 @@ impl Insert<'_> {
                 for (id, owed) in [first, last].into_iter().zip(owed_ends) {
                     let Some((owed, gap)) = owed else { continue };
                     if let Some(site) = owed.site() {
-                        mark_vertex(self.draft, id, gap, site.basis());
+                        self.mark(id, gap, site.basis());
                     } else {
                         self.owe(id, gap, owed);
                     }
@@ -20689,7 +20729,16 @@ impl Insert<'_> {
         if let Some(owed) = r.basis.owed() {
             self.owe(to, gap, owed);
         } else if r.basis.owes().is_some() {
-            mark_vertex(self.draft, to, gap, r.basis);
+            self.mark(to, gap, r.basis);
+        }
+    }
+
+    /// [`mark_vertex`], a leave's Sample arm's vertex noted to be measured once the insert is
+    /// done ([`leaves_measured`]).
+    fn mark(&mut self, id: VertexId, gap: f64, basis: Basis) {
+        mark_vertex(self.draft, id, gap, basis);
+        if basis.decided() == Some(Owed::LeaveCross) {
+            self.leave_ends.push(id);
         }
     }
 
