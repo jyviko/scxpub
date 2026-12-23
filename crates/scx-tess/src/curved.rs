@@ -1711,6 +1711,10 @@ pub(crate) struct Points {
     /// The boundary segments, by their edge points' mesh indices, that the folded triangles of
     /// the last [`unfold`] lean on.
     pub(crate) leaned: Vec<Split>,
+    /// The faces of this round left unfinished for a cut they asked: no mesh of theirs, or one
+    /// with triangles past the chord or folded, which its bound does not tell. None is given
+    /// out: each is meshed again, whether the cut is made or not ([`crate::face`]'s `rounds`).
+    pub(crate) awaiting: Vec<FaceId>,
     /// The cusp strips of the face's loops ([`strips`]): their edges are cut so that their
     /// points face each other before the face is meshed ([`stations`]).
     pub(crate) strips: Vec<Strip>,
@@ -3316,6 +3320,7 @@ pub(crate) fn refine(
         let asked = stations(s, zone);
         if !asked.is_empty() {
             s.stations.extend(asked);
+            s.awaiting.push(id);
             return Ok(());
         }
     }
@@ -3561,6 +3566,7 @@ pub(crate) fn refine(
                 cuts.dedup();
                 s.splits
                     .extend(cuts.drain(..).map(|ends| Split { ends, at: 0.5 }));
+                s.awaiting.push(id);
                 break 'mesh;
             }
             // Under a cap ([`Capping`]), past its points or rounds no point is added and no side
@@ -3728,6 +3734,7 @@ pub(crate) fn refine(
                 // pass the full sag and fold checks.
                 if unfolds > 0 && s.cut_folds && s.unresolved.is_empty() && !s.leaned.is_empty() {
                     s.splits.append(&mut s.leaned);
+                    s.awaiting.push(id);
                     break 'mesh;
                 }
                 return Err(defect(TessDefect::Folded {
@@ -3840,6 +3847,7 @@ pub(crate) fn refine(
                 }
                 let asked = s.leaned.drain(..);
                 s.splits.extend(asked);
+                s.awaiting.push(id);
                 break;
             }
         }
@@ -7078,10 +7086,12 @@ mod tests {
             .unwrap();
             if sampled {
                 assert!(s.over.is_some_and(|o| !o.capped && o.sag <= chord));
+                assert!(s.awaiting.is_empty());
             } else if chord == 0.004 {
                 // In the proved mesh a rim segment that misses by itself
                 // asks for a shared edge cut, never a lattice.
                 assert!(!s.splits.is_empty());
+                assert_eq!(s.awaiting, [face.id()]);
                 assert_eq!(mesh.triangles, strip);
                 continue;
             }
