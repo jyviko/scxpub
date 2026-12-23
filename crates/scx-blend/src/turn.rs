@@ -581,6 +581,27 @@ fn corner_end(r: &FaceRail, p: Point3) -> Point2 {
     r.on_blend.point(if near_lo { lo } else { hi })
 }
 
+/// [`in_turn_about`] for the net of face `f`, whose own parameters do not repeat: where its spine
+/// closes on itself and `d` spans more than a turn of it, the turn about `at` (row `PF1992`).
+/// The net of a chamfer run nearly round a torus's rim covers the first of its sections twice
+/// once its ends are carried on, and the intersector's branch between the two chamfers was read
+/// on the far copy: the face's loop then crossed from one to the other and its area had the
+/// wrong sign.
+fn in_spines_turn(f: &BlendFace, d: Extent2d, at: Point2) -> Extent2d {
+    let turn = blend_of(f)
+        .and_then(|b| b.spine().single())
+        .and_then(|c| c.domain().period());
+    let u = d.x_interval();
+    let Some(turn) = turn.filter(|&turn| u.length() > turn) else {
+        return d;
+    };
+    let near = Extent1d::new(
+        u.min().max(at.x - 0.5 * turn),
+        u.max().min(at.x + 0.5 * turn),
+    );
+    near.map_or(d, |near| Extent2d::from_intervals(near, d.y_interval()))
+}
+
 /// [`beyond`] held at the net's `u` ends `held` marks (`[min, max]`): an end where the face's
 /// run ran out at a limit point of its sections (a turn's run-on that stalled, row `PF3781`,
 /// [`held_ends`]) is not continued, its end pieces shrinking toward that point, whose
@@ -1346,6 +1367,7 @@ pub(crate) fn net_mitre(
     } else {
         let da = beyond(&da, 0.25).ok_or(CornerError::NotNet { edge: fa.edge })?;
         let sa = widen(&sa, da).ok_or(CornerError::NotNet { edge: fa.edge })?;
+        let da = in_spines_turn(fa, da, corner_end(a1, x));
         let (sb, db) = if fb.exact.is_some() {
             let db = face_box(fb)
                 .and_then(|d| beyond(&d, 0.375))
@@ -1354,10 +1376,8 @@ pub(crate) fn net_mitre(
         } else {
             let (sb, db) = net_of(fb)?;
             let db = beyond(&db, 0.375).ok_or(CornerError::NotNet { edge: fb.edge })?;
-            (
-                widen(&sb, db).ok_or(CornerError::NotNet { edge: fb.edge })?,
-                db,
-            )
+            let wide = widen(&sb, db).ok_or(CornerError::NotNet { edge: fb.edge })?;
+            (wide, in_spines_turn(fb, db, corner_end(b1, x)))
         };
         let row_a = row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?;
         let nets = Nets {
