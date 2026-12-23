@@ -13,6 +13,7 @@ mod delete_grown;
 mod delete_hole_by_rim;
 mod delete_off_a_cube;
 mod delete_reach;
+mod delete_rim;
 mod dome;
 mod draft;
 mod draft_roof;
