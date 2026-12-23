@@ -93,6 +93,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-wall-of-no-area-on-a-shared-side`](#loft-wall-of-no-area-on-a-shared-side): a loft between sections that share a side, or part of one, fails outright or builds a face of no area that its own check fails.
 - [`loft-folds-back-on-its-cap`](#loft-folds-back-on-its-cap): a loft whose section starts inside the first section's plane, or of three sections of which two share a side, is built with its wall on its own cap or on itself; its own check fails it.
 - [`loft-to-point-spaced-by-centres`](#loft-to-point-spaced-by-centres): a loft through sections to a point bulges far outside its sections or dents between them, and the same circles give another body when each is drawn in two halves.
+- [`loft-walls-cross-between-sections`](#loft-walls-cross-between-sections): a loft whose wall comes back through its own end face between the sections, or whose neighbouring walls change places, is built and mostly called valid, some with a negative volume.
 - [`edge-sweep-overlaps-its-own-face`](#edge-sweep-overlaps-its-own-face): an edge turned in place over its own face gives a body with two faces lying on each other.
 - [`ring-joined-on-its-seam-refused`](#ring-joined-on-its-seam-refused): a whole ring joined to an extrusion of its own profile circle, the extrusion's start rim on the ring's seam, is refused with an internal status.
 - [`creased-bar-turned-refused`](#creased-bar-turned-refused): a drafted (creased) bar turned 280 degrees about an axis beside it is refused with an internal status, though the pin's swept volume takes any body bounded by planes turned short of a whole turn.
@@ -1508,6 +1509,16 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx (PF6992): chord lengths of the walls, as in its other lofts: (a) 67895, 60 wide, up to 3.5 off the dome, at the tip; (b) 71860, up to 0.94 off; (c) 54225 both ways; (d) refused, `LoftRefusal::BackThroughEnd`. On one cone or pyramid both rules give it exactly.
 - Evidence: scx-make `tests/loft_to_point.rs` `sections_up_a_dome_loft_into_it_however_they_are_drawn`; research 88 "PF6992 as built".
 - Row: none (scx right; (d) is refused). Seen: pin 6fc7c8262c.
+
+### `loft-walls-cross-between-sections`
+
+**A loft whose wall comes back through its own end face between the sections, or whose neighbouring walls change places along their shared rail, is built; solidcore's own check calls most of these bodies valid, some of them with a negative volume.**
+
+- Input: 20 x 10 rectangles or circles of radius 10 centred on the origin of XY and on planes turned about x. (a) Three circles: XY; radius 4 at z = 0.5; radius 10 at (0, -20, 20), turned 30 degrees. (b) Three rectangles: XY; 8 x 4 at (0, 20, 0.5); 20 x 10 at (0, -20, 20), turned 30 degrees. (c) Two level 20 x 10 rectangles 10 apart, then a point at (40, 0, 12).
+- Truth: (a) and (b) no solid by the skin through the sections. (a) The wall dips below the first circle's plane and comes back up inside the circle. (b) Along the rail between two walls the angle from the one to the other goes through 0: each is above the other on one side of that place, so they cross beside it. (c) At the chord lengths the skin rises to z = 18.7, past the point, and comes back down through itself. At the planes' heights it is a solid, whose slices are the first rectangle scaled and moved: volume 6080.
+- solidcore (4ea5c83307, `CheckLevel::All`): (a) valid, -1744.000088; (b) valid, 2928.183060; (c) valid, -3405.988673. On a grid of 2078 lofts it calls valid 192 of the 223 that change places at an edge, and 54 of the 70 others that come back through an end face.
+- scx: (a) `LoftRefusal::BackThroughEnd`, (b) `LoftRefusal::WallsCross`, both proved of the skin before any body is made; (c) is built at the heights (`sc_b13::loft`, row `PF6872`). It built all three crossed until then, and its Full check failed them.
+- Seen: pin 4ea5c83307.
 
 ### `pins-beside-block-union-turned-frame-wrong`
 

@@ -201,4 +201,5 @@ owed_kinds! {
     LensBends = 81, "lens_bends", "none", pending;
     OffsetLength = 76, "offset_length", "none", pending;
     SeamWallSpeed = 86, "seam_wall_speed", "none", pending;
+    HeightSlices = 84, "height_slices", "none", pending;
 }

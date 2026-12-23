@@ -34,6 +34,17 @@
 //! pin kept such a skin (`loft-crosses-its-own-end`, fixed in pin 22ba5d37ce for free ends); its
 //! check refuses the body after, where it finds the crossing (#24030).
 //!
+//! **Back down through itself (PF6872).** Every row across is level, so where the height turns
+//! the wall goes back through the heights it came by, and may cross itself there. A loft to a
+//! point whose skin is proved to ([`sinks`]) has no last section to leave by a chord. It is at
+//! the heights instead, however far out they reach: there no two rows are at one height. Placed
+//! so it may still thin to nothing on the way, to a segment or a point, and is then refused
+//! ([`LoftRefusal::Pinched`]), as is one whose slices turn over ([`LoftRefusal::TurnsOver`]). Where
+//! neither that nor that its slices are clear of themselves
+//! ([`apart`]) is proved, the loft is built and owes [`Owed::HeightSlices`]. A skin that is not
+//! proved to cross itself stays at the chord lengths, as the pin's always does
+//! (`bug:loft-walls-cross-between-sections`).
+//!
 //! **Proved closer (#27281).** The control points overstate a skin's reach: a plane-distance
 //! skin whose net swings out can still lie closer to the sections than a chord-length skin that
 //! does leave the slab. Where the nets do not show the heights reaching less far, the walls are
@@ -52,6 +63,7 @@
 use std::sync::Arc;
 
 use scx_num::budget::Stop;
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -66,6 +78,7 @@ use scx_surface::Surface;
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::leave::sound;
+use super::slices::{Fault, apart, faulty, sinks};
 
 /// The angle (radians) below which two sections' planes are parallel: the pin's `EFF_ZERO_DEG`,
 /// `1e-4` degrees.
@@ -80,8 +93,8 @@ const FEWEST: usize = 3;
 /// A section's plane: a point of it and its normal. A section that is a point has no normal.
 pub(super) type SectionPlane = (Point3, Option<Vec3>);
 
-/// A skin and the parameters its sections are at.
-pub(super) type At = (Vec<f64>, Skinned<3>);
+/// A skin, the parameters its sections are at, and what the choice of them owes.
+pub(super) type At = (Vec<f64>, Skinned<3>, Option<Owed>);
 
 /// The skin `skin` makes through `wires`, at their chord lengths or at the heights of their
 /// planes (the [module](self)'s rule). `planes` are the sections' planes, `None` when one is not
@@ -112,22 +125,23 @@ pub(super) fn skinned(
         .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
         .0;
     let chords = skin(&v)?;
+    let to_point = planes.is_some_and(|p| matches!(p, [.., (_, None)]));
     let Some(slab) = planes.and_then(Slab::of) else {
-        return Ok((v, chords));
+        return Ok((v, chords, None));
     };
     if !slab.left_by(&chords.surface, zone) {
-        return Ok((v, chords));
+        return Ok((v, chords, None));
     }
     // Heights that make no skin (a rise too small to solve with) leave the first one.
     let Ok(level) = skin(&slab.heights) else {
-        return Ok((v, chords));
+        return Ok((v, chords, None));
     };
     let sections = corners(wires.points());
     let reach = |s: &Skinned<3>| slab.reach(&s.surface, sections);
     if reach(&level) < reach(&chords)
         || slab.certified_closer(&chords.surface, &level.surface, sections, zone, stop)?
     {
-        return Ok((slab.heights, level));
+        return Ok((slab.heights, level, None));
     }
     // Free ends whose chord-length net goes behind an end plane leave toward their neighbours
     // instead (the pin's #29644): the ends behind whose planes some interior control row lies.
@@ -138,13 +152,28 @@ pub(super) fn skinned(
             if slab.crosses(wires, &left.surface, &v, zone) {
                 return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
             }
-            return Ok((v, left));
+            return Ok((v, left, None));
         }
+    }
+    // Back down through itself on the way to a point: at the heights, however far out they reach.
+    if to_point && sinks(&chords.surface, (slab.origin, slab.n), zone) {
+        let owed = if apart(&level.surface, slab.n) {
+            None
+        } else if let Some(fault) = faulty(&level.surface, Some(slab.n), zone) {
+            // A neck of one point is refused too: the writer has no vertex to put there yet.
+            return Err(LoftError::Refused(match fault {
+                Fault::Pinched(pinch) => LoftRefusal::Pinched { at: pinch.at },
+                Fault::TurnsOver(at) => LoftRefusal::TurnsOver { at },
+            }));
+        } else {
+            Some(Owed::HeightSlices)
+        };
+        return Ok((slab.heights, level, owed));
     }
     if slab.crosses(wires, &chords.surface, &v, zone) {
         return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
     }
-    Ok((v, chords))
+    Ok((v, chords, None))
 }
 
 /// The skin at the given parameters whose first and last ends, as asked, leave toward their
@@ -466,8 +495,14 @@ fn cross(
 /// Whether `p`, a point of the plane of normal `n` that holds the closed curve `c`, is proved to
 /// be inside `c` and farther than `zone` from it. `false` is no answer.
 pub(super) fn inside(c: &NurbsCurve<3>, p: Point3, n: Vec3, zone: f64) -> bool {
-    p.is_finite()
-        && winding(c, p, n, zone, HALVINGS).is_some_and(|w| w.abs() > core::f64::consts::PI)
+    around(c, p, n, zone) == Some(true)
+}
+
+/// Whether the closed curve `c` goes round `p` ([`inside`]), where `p` is proved farther than
+/// `zone` from it; `None` where that is not proved.
+pub(super) fn around(c: &NurbsCurve<3>, p: Point3, n: Vec3, zone: f64) -> Option<bool> {
+    let turned = p.is_finite().then(|| winding(c, p, n, zone, HALVINGS))??;
+    Some(turned.abs() > core::f64::consts::PI)
 }
 
 /// The angle `c` turns through about `p`. A piece whose control points are all farther than `zone`
@@ -554,7 +589,7 @@ mod tests {
             .flat_map(|&[x, y, z]| [[x, y, z], [x + 1.0, y, z]]);
         let wires = CompatibleCurves::new(knots(), 3, points.collect(), None).unwrap();
         let mut count = 0;
-        let (v, made) = skinned(
+        let (v, made, _) = skinned(
             &wires,
             planes,
             false,

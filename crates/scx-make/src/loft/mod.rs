@@ -12,6 +12,7 @@
 mod build;
 mod centerline;
 mod connect;
+mod crossing;
 mod dome;
 mod draft;
 mod error;
@@ -37,6 +38,7 @@ mod runs;
 mod section;
 mod sheet;
 mod slab;
+mod slices;
 mod space;
 mod spiral;
 mod stations;
