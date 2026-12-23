@@ -20,7 +20,7 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellId,
     ShellRecord, VertexId, VertexRecord,
 };
-use scx_check::{Finding, Findings, Scope};
+use scx_check::{Finding, Findings, Scope, Undecided};
 use scx_curve::{Curve, Line, ParamShift};
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
@@ -583,5 +583,76 @@ fn a_bowed_void_leaving_the_skin_from_a_shared_corner_touches_nothing() {
         let corner = |x: &Finding| matches!(x, Finding::VertexNotManifold { .. });
         assert!(f.list.iter().all(corner), "{h}: {:?}", f.list);
         assert!(f.undecided.is_empty(), "{h}: {:?}", f.undecided);
+    }
+}
+
+/// Row PF6988: the void's edge from the shared corner in the skin, or half the allowance under it at
+/// its far end, its two faces bowed: they touch the skin along it, and the face opposite the corner at
+/// its far end, as they do flat. The strips cut beside the shared vertex lost the edge on a face whose
+/// domain it runs along.
+#[test]
+fn a_bowed_void_edge_on_the_skin_from_a_shared_corner_touches_it() {
+    for h in [1e-6, 0.05, -0.05] {
+        for drop in [0.0, 5e-6] {
+            let (b, top, inner) = void_from_a_corner(drop, [false; 2]);
+            let f = found(&bowed(&b, &inner[..2], h), Scope::Full);
+            let got = touches(&f);
+            let pairs: BTreeSet<_> = got.iter().map(|&(a, c, _)| (a, c)).collect();
+            let want = [inner[0], inner[1], inner[3]].map(|x| (top.min(x), top.max(x)));
+            assert_eq!(pairs, BTreeSet::from(want), "{h} {drop} {f:?}");
+            assert!(f.undecided.is_empty(), "{h} {drop} {:?}", f.undecided);
+            for (_, _, w) in got {
+                assert!(
+                    (w.x - w.y).abs() < 1e-5 && (w.z - 3.0).abs() < 1e-5,
+                    "{w:?}"
+                );
+                assert!(w.x > 1e-5 && w.x < 2.0 + 1e-5, "{w:?}");
+            }
+        }
+    }
+}
+
+/// Row PF6988: the same edge ending farther below the skin. At three allowances and more the faces
+/// meet it at the shared corner alone. At one and a half the edge is within twice the allowance all
+/// along, where a point beside it could be within the allowance of both faces: left open, by name.
+/// One face is bowed, the one whose domain the edge runs along: traced on the other, the edge has no
+/// hold at the corner such as a line has, and is reported as a touch beside it.
+#[test]
+fn a_bowed_void_edge_leaving_the_skin_is_clean_past_twice_the_allowance() {
+    for h in [1e-6, 0.05, -0.05] {
+        for drop in [1e-2, 1e-3, 3e-5, 1.5e-5] {
+            let (b, top, inner) = void_from_a_corner(drop, [false; 2]);
+            let f = found(&bowed(&b, &inner[1..2], h), Scope::Full);
+            let corner = |x: &Finding| matches!(x, Finding::VertexNotManifold { .. });
+            assert!(f.list.iter().all(corner), "{h} {drop}: {:?}", f.list);
+            let open: BTreeSet<_> = f
+                .undecided
+                .iter()
+                .map(|u| match u {
+                    Undecided::ShellsTouch { a, b, .. } => (*a, *b),
+                    _ => panic!("{h} {drop}: {u:?}"),
+                })
+                .collect();
+            let pair = (top.min(inner[1]), top.max(inner[1]));
+            let want = BTreeSet::from_iter((drop < 2e-5).then_some(pair));
+            assert_eq!(open, want, "{h} {drop}: {:?}", f.undecided);
+        }
+    }
+}
+
+/// Row PF6988: the edge that starts 9e-6 over the shared corner and goes through the skin beside it,
+/// its two faces bowed: they touch the box's top there, as on planes.
+#[test]
+fn a_bowed_void_edge_through_the_skin_beside_a_shared_corner_touches_it() {
+    for h in [1e-6, 0.05, -0.05] {
+        let (b, top, inner) = void_from_near_a_corner(0.15, 1.5, 9e-6, [false; 2]);
+        let f = found(&bowed(&b, &inner[..2], h), Scope::Full);
+        let got = touches(&f);
+        let on_top = got.iter().filter(|x| x.0 == top || x.1 == top);
+        let pairs: BTreeSet<_> = on_top.map(|&(a, c, _)| (a, c)).collect();
+        let want = [inner[0], inner[1]].map(|x| (top.min(x), top.max(x)));
+        assert_eq!(pairs, BTreeSet::from(want), "{h} {f:?}");
+        let open = |u: &Undecided| matches!(u, Undecided::ShellsTouch { .. });
+        assert!(!f.undecided.iter().any(open), "{h} {:?}", f.undecided);
     }
 }

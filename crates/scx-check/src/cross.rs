@@ -614,7 +614,8 @@
 //! (row PF2470) and the remaining intersection is scored against the vertex reach, except
 //! that two flat faces (planes, or nets proved flat) at an angle are asked whole, as their
 //! planes ([`crossing_planes`], row `PF6386`): the strips would take a contact along a rim
-//! from that vertex with them.
+//! from that vertex with them. On any other traced pair the rims are asked besides, by their
+//! distance from the other face (module `rims`, row `PF6988`).
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
 //! scored costs one unit and the foot and edge searches inside it charge their own.
@@ -675,6 +676,7 @@ mod cusp;
 mod fan;
 mod narrow;
 mod parted;
+mod rims;
 mod ruling;
 mod side;
 mod wedge;
@@ -2125,6 +2127,10 @@ fn pair<'n, 'b: 'n>(
         Ok(true) if by_distance => {
             return near_touch(body, [a, b], (allowed, size), budget, stop, out);
         }
+        Ok(true) if check_contact => {
+            let (rims, at) = ([&**ba, &**bb], [allowed, size]);
+            return rims_touch(body, [a, b], rims, corners_of(), at, budget, stop, out);
+        }
         Ok(true) => return Ok(()),
         Ok(false) => {}
         Err(reason) => return halt(reason, open, out),
@@ -2474,6 +2480,10 @@ fn pair<'n, 'b: 'n>(
             ) else {
                 // A face wholly within its strips (or its narrow ends) scores within them
                 // everywhere.
+                if check_contact {
+                    let (rims, at) = ([&**ba, &**bb], [allowed, size]);
+                    return rims_touch(body, [a, b], rims, corners_of(), at, budget, stop, out);
+                }
                 return Ok(());
             };
             (ia_box, ib_box)
@@ -3247,8 +3257,17 @@ fn pair<'n, 'b: 'n>(
     let Some(touch) = touch else {
         return Ok(());
     };
+    // What the strips cut off before the pair was traced is asked by the rims (module doc); a
+    // closed form was asked whole.
+    let rims = |pair: &Pair<'_>, budget: &mut Budget, out: &mut Found| {
+        if closed.is_some() {
+            return Ok(());
+        }
+        let (rims, at) = (pair.bounds.each_ref().map(|b| &***b), [allowed, size]);
+        rims_touch(body, [a, b], rims, corners_of(), at, budget, stop, out)
+    };
     if items.is_empty() && touch.curves.is_empty() && touch.points.is_empty() {
-        return Ok(());
+        return rims(&pair, budget, out);
     }
     // The faces do not cross: whether their shells touch (module doc). Every item scored for
     // the crossing, and the contacts besides.
@@ -3264,19 +3283,19 @@ fn pair<'n, 'b: 'n>(
         ..pair
     };
     let touched = pair.touch(&items, &touch.points, budget, stop)?;
-    let allowed = Length::from_mm(allowed);
+    let reach = Length::from_mm(allowed);
     match touched {
-        Outcome::Clean => {}
+        Outcome::Clean => return rims(&pair, budget, out),
         Outcome::Over { witness, .. } => out.list.push(Finding::ShellsTouch {
             a: ia,
             b: ib,
             witness,
-            allowed,
+            allowed: reach,
         }),
         Outcome::Open { why, .. } => out.undecided.push(Undecided::ShellsTouch {
             a: ia,
             b: ib,
-            allowed,
+            allowed: reach,
             why,
         }),
     }
@@ -3470,6 +3489,40 @@ fn stretches_in(near: &[Scope], curve: &Curve, over: (f64, f64)) -> Vec<(f64, f6
         }
     }
     out
+}
+
+/// Whether two faces of shells apart that share the vertices `corners`, and do not cross, touch
+/// beside a rim ([`rims`], module doc, shells touching).
+#[allow(clippy::too_many_arguments)]
+fn rims_touch(
+    body: &Brep,
+    [a, b]: [Face<'_>; 2],
+    bounds: [&[Bound<'_>]; 2],
+    corners: &[Corner],
+    [allowed, size]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+    out: &mut Found,
+) -> Result<(), CheckError> {
+    let (ia, ib, reach) = (a.id(), b.id(), Length::from_mm(allowed));
+    let open = |why| Undecided::ShellsTouch {
+        a: ia,
+        b: ib,
+        allowed: reach,
+        why,
+    };
+    match rims::ask(body, [a, b], bounds, corners, [allowed, size], budget, stop) {
+        Ok(rims::Rims::Clear) => {}
+        Ok(rims::Rims::Touch(witness)) => out.list.push(Finding::ShellsTouch {
+            a: ia,
+            b: ib,
+            witness,
+            allowed: reach,
+        }),
+        Ok(rims::Rims::Open(why)) => out.undecided.push(open(why)),
+        Err(h) => return halt(h, open, out),
+    }
+    Ok(())
 }
 
 /// Whether two faces of shells apart that share no vertex, and do not cross, touch: whether

@@ -152796,3 +152796,26 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+
+## PF6988 as built (12-23): a contact along a rim from a shared corner, on curved nets
+
+Two shells share a vertex and an edge of one from that vertex lies in the other's skin. Where the edge's face is a curved net the touch
+was missed: the strip cut beside each rim before the pair is traced took the edge with it, and what was left had nothing to score.
+
+- On a traced pair of faces of separate shells that share a vertex, every edge of either face is asked against the other face by its distance
+  (`cross/rims.rs`, `scx_bodyq::curve_contact`, bracketed both ways): within the allowance it is a touch, past twice the allowance clean.
+  Between the two the pair is undecided: a point the strip took is within the allowance of the edge, so it can be within the allowance of
+  the other face while the edge is up to twice that away.
+- An edge from the shared vertex is the vertex's own as far as it holds. From there it is cut into stretches that double, each one's least
+  distance proved past the one's before, until one is past twice the allowance: `log2(1 / theta)` searches for a departure at `theta`. A
+  straight edge that leaves a plane is read from two heights instead.
+- The pairs with no shared vertex keep the faces' distance (PF6524), flat pairs their planes (PF6386), closed forms their own answer.
+
+Not covered (PF7315): on a curved net a void that leaves the skin slowly is still reported as a touch beside the corner, where its other
+face's branch is traced: PF6758's hold takes lines, and that branch is a NURBS curve.
+
+Tests: `shells_touch.rs` (bowed faces: the edge on the skin, half, one and a half, three and more allowances under it, and through the skin beside
+the corner), and the slid sphere belt in `sweep_selected.rs`, whose rims are tangent to the other face at the vertex. Sampled: none.
+Retries: none. perf: one or two distance searches an edge near the other face, some ten for one that leaves slowly; a check of the
+ten-faced void with one bowed face goes from 3078 to 11788 units of work and from 10.3 to 13.1 ms, the belt from 218 to 567 thousand units.
+A body with no such pair pays nothing.
