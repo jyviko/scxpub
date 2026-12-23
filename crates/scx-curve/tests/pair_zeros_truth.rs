@@ -726,8 +726,8 @@ fn read_crossings(
 /// pieces of the tolerance they were one unproved place).
 #[test]
 fn a_chord_close_to_a_touch_crosses_a_circle_twice() {
-    for r in [0.5, 1.0, 40.0] {
-        for x in [5.1e-6, 8e-6, 3e-5, 1e-3, 0.1] {
+    for r in [0.5_f64, 1.0, 40.0] {
+        for x in [5.1e-6_f64, 8e-6, 3e-5, 1e-3, 0.1] {
             let h = (r * r - x * x).sqrt();
             let a = segment(p(-2.0 * r, h, 0.0), p(2.0 * r, h, 0.0));
             let b = circle(r);
@@ -753,7 +753,7 @@ fn a_chord_close_to_a_touch_crosses_a_circle_twice() {
 /// (PF7469: 4 million pieces and no end at `1e-13`).
 #[test]
 fn a_touch_is_one_short_place_in_a_few_steps() {
-    for r in [1.0, 40.0, 1000.0] {
+    for r in [1.0_f64, 40.0, 1000.0] {
         // where the circle's pieces meet, and within one
         for turn in [0.0_f64, 0.3] {
             let (s, c) = turn.sin_cos();
