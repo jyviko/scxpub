@@ -148725,6 +148725,7 @@ nothing is united.
 - **A tip turned in place** (PF7114): a vertex less than the resolution off the axis takes one place for its places in all the sections it
   joins. The walls stay the lines' own, planes on the legs and cones round the bend, and each edge that ends there records on its use how
   far it leaves its wall; a cone's collapsed side records the small circle it turns, the vertex how far its places lie apart.
+  An edge that stays on its wall to its coordinates' rounding records nothing: a side square to the axis is an exact mate.
 - **Which bends** (`sweep/mitred.rs`, from the path and the profile, before anything is built): a turn under a half turn, a line either
   side joined smoothly, no hole reaching the axis, the outer loop one stretch at every height past it, and each leg longer than the
   mitres at its ends by over the resolution and holding the other leg's corner beside the bend, `e sin T` along it (past a

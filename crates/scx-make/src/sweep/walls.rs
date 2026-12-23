@@ -3425,8 +3425,10 @@ fn turns(
             } else {
                 None
             };
-            // places made one lie this far from it, the resolution or not
-            let said = acc > zone || removed.is_some();
+            // places made one lie this far from it, the resolution or not; not where they are
+            // one to rounding
+            let size = (point - Point3::ORIGIN).length() + (at - Point3::ORIGIN).length();
+            let said = acc > zone || (removed.is_some() && in_place::real(acc, size));
             out.insert((a, j), (point, said.then_some(acc), removed));
         }
     }

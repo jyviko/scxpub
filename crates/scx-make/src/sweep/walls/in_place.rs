@@ -6,7 +6,8 @@
 //! resolution from each. The walls stay the profile lines' own: a plane along a leg, a cone round
 //! the bend. So each straight edge that ends at the vertex leaves its walls toward it, and a cone's
 //! collapsed side stands off it by the small circle it turns. Each use says how far, enclosed; the
-//! vertex records how far its places lie apart.
+//! vertex records how far its places lie apart. An edge that stays on its wall to the rounding of
+//! its coordinates (a side square to the axis) says nothing.
 
 use super::past_axis::{over, reach_of, runs_off};
 use super::{
@@ -14,6 +15,24 @@ use super::{
     Line2, LoopRecord, MakeError, Point2, Point3, Run, Sense, Surface, UseGeom, Vec2, gamma,
 };
 use scx_num::interval::Ivl;
+
+/// Whether `off` is more than the rounding of places as far out as `scale`, so a real gap.
+pub(super) fn real(off: f64, scale: f64) -> bool {
+    off.is_nan() || off > gamma(64) * scale
+}
+
+/// `off` as a use's reach, where it is a gap at all ([`real`]).
+fn said(off: f64, scale: f64) -> Option<Arc<super::Recorded>> {
+    if real(off, scale) {
+        reach_of(off).map(Arc::new)
+    } else {
+        None
+    }
+}
+
+fn far_out(p: Point3) -> f64 {
+    (p - Point3::ORIGIN).length()
+}
 
 impl Build<'_, '_> {
     /// Whether outer vertex `j` in section `k` is one place for places apart.
@@ -68,12 +87,18 @@ impl Build<'_, '_> {
                         bounds.push(None);
                         continue;
                     }
-                    let bound = match self.asm.curve(e) {
-                        Some((curve, along)) => runs_off(plane, curve, along),
-                        None => None,
-                    };
-                    let off = bound.ok_or(MakeError::Defect(Defect::Interval))?;
-                    bounds.push(reach_of(off).map(Arc::new));
+                    let (curve, along) = self
+                        .asm
+                        .curve(e)
+                        .ok_or(MakeError::Defect(Defect::Interval))?;
+                    let off =
+                        runs_off(plane, curve, along).ok_or(MakeError::Defect(Defect::Interval))?;
+                    let mut scale = far_out(plane.frame().origin())
+                        + far_out(curve.point(along.min())).max(far_out(curve.point(along.max())));
+                    if let super::Curve::Circle(c) = curve {
+                        scale += far_out(c.frame().origin()) + c.radius().mm();
+                    }
+                    bounds.push(said(off, scale));
                 }
                 Ok(Some(self.asm.face_within(
                     surface.clone(),
@@ -126,6 +151,10 @@ impl Build<'_, '_> {
         let arcs = Arcs::turn(1.0);
         let end_u = arcs.parameter(angle);
         let ivl = |p: Point3| p.map(Ivl::from);
+        // (the cone's places are read from its frame's origin along its height)
+        let size = far_out(cone.frame().origin())
+            + v.iter().fold(0.0_f64, |m, v| m.max(v.abs()))
+            + places.iter().fold(0.0_f64, |m, &p| m.max(far_out(p)));
         let gap = |a: Point3<Ivl>, b: Point3<Ivl>| {
             let d = b - a;
             let gap = (d.x.square() + d.y.square() + d.z.square()).sqrt().hi;
@@ -161,7 +190,7 @@ impl Build<'_, '_> {
                 sense.reversed()
             };
             let mut u = EdgeUse::new(e, sense, geom);
-            u.bound = reach_of(off).map(Arc::new);
+            u.bound = said(off, size);
             Ok::<_, MakeError>(u)
         };
         let bottom = rim(self, p, 0.0, Sense::Forward)?;
@@ -198,7 +227,7 @@ impl Build<'_, '_> {
                 interval: Extent1d::new(0.0, 1.0).ok_or_else(interval)?,
             };
             let mut u = EdgeUse::new(e, Sense::Forward, geom);
-            u.bound = reach_of(off).map(Arc::new);
+            u.bound = said(off, size);
             Ok(u)
         };
         let end = side(self, 1, Sense::Forward)?;
