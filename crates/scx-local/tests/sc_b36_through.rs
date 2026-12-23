@@ -908,3 +908,117 @@ fn an_end_a_flat_and_a_ball_pockets_floor_past_a_bore_and_a_stepped_floor_out() 
         holds(&made.body, 57270.0, 12);
     }
 }
+
+/// t2 on PF7149: a landing plane given by a point 2^20 mm off and tilted by 2^-51, parallel to
+/// rounding, stands farther off over the face than its origin says. A boss under a plate with
+/// that underside, its top moved up to `gap` short of where the plane is over it, and the same
+/// upside down; and the very plane given by its point over the boss.
+fn under_a_far_origin(gap: f64, up: f64, far: bool) -> (Brep, FaceId, Motion) {
+    let tilt = 2.0_f64.powi(-51);
+    let over = 2.0_f64.powi(20) * tilt;
+    let z = |v: f64| up * v;
+    let base = |a: f64, b: f64| {
+        let (a, b) = (z(a), z(b));
+        block([-30.0, -25.0, a.min(b)], [30.0, 25.0, a.max(b)])
+    };
+    let post = {
+        let (a, b) = (z(-10.0), z(10.0));
+        block([20.0, -25.0, a.min(b)], [30.0, 25.0, a.max(b)])
+    };
+    let boss = {
+        let (a, b) = (z(-10.0), z(-4.0));
+        block([-5.0, -5.0, a.min(b)], [5.0, 5.0, a.max(b)])
+    };
+    let b = union(
+        &union(&union(&base(-20.0, -10.0), &post), &base(10.0, 20.0)),
+        &boss,
+    );
+    let under = faces_where(&b, |s| {
+        matches!(s, Surface::Plane(p) if p.frame().z().z.abs() > 0.5
+            && (p.frame().origin().z - z(10.0)).abs() < 1e-9)
+    });
+    assert_eq!(under.len(), 1);
+    // The plane `up z = 10 - tilt x`, by either of two of its points.
+    let at = if far {
+        [2.0_f64.powi(20), 0.0, z(10.0 - over)]
+    } else {
+        [0.0, 0.0, z(10.0)]
+    };
+    let Surface::Plane(p) = b.face(under[0]).unwrap().surface().clone() else {
+        panic!()
+    };
+    let side = p.frame().z().z.signum();
+    let n = Vec3::new(up * side * tilt, 0.0, side);
+    let to = Frame::new(p3(at), n, v3(X)).unwrap();
+    let to = scx_surface::Plane::new(to);
+    let to = [(under[0], Surface::Plane(to))];
+    let b = with_cx(|cx| scx_local::replace_faces(&b, &to, cx))
+        .unwrap()
+        .body;
+    let top = faces_where(&b, |s| {
+        matches!(s, Surface::Plane(p) if p.frame().z().z.abs() > 0.5
+            && (p.frame().origin().z - z(-4.0)).abs() < 1e-9)
+    });
+    assert_eq!(top.len(), 1);
+    (b, top[0], down(z(14.0 - gap)))
+}
+
+#[test]
+fn a_web_is_read_over_the_face_not_at_a_far_origin() {
+    // What the plane falls by between the boss and its far point.
+    let over = 2.0_f64.powi(-31);
+    let zone = doc().resolution().zone().mm();
+    let w = 2.0_f64.powi(-18);
+    for up in [1.0, -1.0] {
+        for far in [false, true] {
+            let (b, top, by) = under_a_far_origin(w + over, up, far);
+            let whole = vol(&b);
+            let done = with_cx(|cx| move_faces(&b, &[top], by, cx)).unwrap();
+            let gone = 100.0 * (w + over);
+            // To the rounding of heights of ten or so.
+            let near = 1e-12;
+            let said: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+            let name = format!("up {up} far {far}: {said} of {gone}");
+            assert!(said >= gone - near && said <= gone * (1.0 + 1e-5), "{name}");
+            assert_eq!(done.report.warnings.len(), 1, "{name}");
+            assert!((vol(&done.body) - whole - 1400.0).abs() < 1e-6, "{name}");
+            // Just over the zone at the boss, and under it at the far point: no web, it stands.
+            let (b, top, by) = under_a_far_origin(zone + 0.5 * over, up, far);
+            let done = with_cx(|cx| move_faces(&b, &[top], by, cx)).unwrap();
+            assert!(done.body.removed().is_empty(), "{name}");
+            assert!(done.report.warnings.is_empty(), "{name}");
+            assert_eq!(done.body.faces().len(), b.faces().len(), "{name}");
+        }
+    }
+}
+
+/// What the reading cost before it left the move to the replacement is in the move's work.
+#[test]
+fn a_move_handed_on_reports_what_its_reading_cost() {
+    // A closed hollow in a corner of the box of the round pocket's way, and clear of the way.
+    let b = cut(
+        &block([0.0; 3], [60.0, 50.0, 20.0]),
+        &cylinder([24.0, 25.0, 8.0], Z, 5.0, 20.0),
+    );
+    let b = cut(&b, &cylinder([28.6, 29.6, 5.0], Z, 0.5, 2.0));
+    let floor = level(&b, [24.0, 25.0, 8.0]);
+    let Surface::Plane(p) = b.face(floor).unwrap().surface().clone() else {
+        panic!()
+    };
+    let f = p.frame();
+    let to = Frame::new(f.origin() + v3(Z) * -4.0, f.z().as_vec(), f.x().as_vec()).unwrap();
+    let to = [(floor, Surface::Plane(scx_surface::Plane::new(to)))];
+    let mut own = PlainCx::new();
+    let d = doc();
+    let mut cx = own.cx(&d);
+    let left = scx_local::moved_through::<()>(&b, &to, &mut cx).unwrap();
+    assert!(left.is_none());
+    let read = cx.scratch.unreported();
+    assert!(read > 0);
+    let mut own = PlainCx::new();
+    let mut cx = own.cx(&d);
+    let done = move_faces(&b, &[floor], down(-4.0), &mut cx).unwrap();
+    assert!(done.report.work >= read, "{} of {read}", done.report.work);
+    assert_eq!(cx.scratch.unreported(), 0);
+    holds(&done.body, 60000.0 - PI * 25.0 * 16.0 - PI * 0.25 * 2.0, 11);
+}

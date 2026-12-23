@@ -88,7 +88,8 @@ struct Space {
     web: Option<(Removal, f64, f64)>,
 }
 
-/// A face the way ends less than the zone short of: its plane and the most that is left, mm.
+/// A face the way ends less than the zone short of, over all of the way: its plane and the most
+/// that is left, mm.
 type Landing = (Surface, f64);
 
 /// Whether two planes are one direction to rounding: over any body their tilt is no length.
@@ -96,10 +97,42 @@ fn same_way(a: Vec3, b: Vec3) -> bool {
     a.cross(b).length() <= 4.0 * f64::EPSILON
 }
 
+fn dot(a: Vec3, b: Vec3) -> Ivl {
+    let i = |x: f64| Ivl::new(x, x);
+    i(a.x) * i(b.x) + i(a.y) * i(b.y) + i(a.z) * i(b.z)
+}
+
 /// The signed height of `at` over `from` along `z`, its rounding enclosed.
 fn height(at: Point3, from: Point3, z: Vec3) -> Ivl {
     let i = |x: f64| Ivl::new(x, x);
     (i(at.x) - i(from.x)) * i(z.x) + (i(at.y) - i(from.y)) * i(z.y) + (i(at.z) - i(from.z)) * i(z.z)
+}
+
+/// The rectangle of the plane `on` that holds `b` seen along its normal, as ranges of its x and y.
+fn rectangle(b: Extent3d, on: &Frame) -> [Ivl; 2] {
+    let o = on.origin();
+    [on.x(), on.y()].map(|d| {
+        let d = d.as_vec();
+        scx_bodyq::box_along(b, d) - dot(Vec3::new(o.x, o.y, o.z), d)
+    })
+}
+
+/// How far the plane `past` lies from the plane `on` along `way`, over each corner of the
+/// [`rectangle`] of `b`. The height is linear over the plane, so the corners speak for all of
+/// it, wherever the two frames' origins lie. At `on`'s point `p` it is `m.(at - p) / m.n`, `m`
+/// the normal of `past`, `at` a point of it and `n` the normal of `on` the way goes.
+fn gaps(b: Extent3d, on: &Frame, past: &Frame, way: Vec3) -> [Ivl; 4] {
+    let n = on.z().as_vec();
+    let n = if n.dot(way) < 0.0 { -n } else { n };
+    let m = past.z().as_vec();
+    let up = dot(m, n);
+    let base = height(past.origin(), on.origin(), m);
+    // The axes of a frame are square to its normal to rounding only.
+    let slope = |d: Vec3| dot(m, d) - up * dot(n, d);
+    let (sx, sy) = (slope(on.x().as_vec()), slope(on.y().as_vec()));
+    let [x, y] = rectangle(b, on);
+    [(x.lo, y.lo), (x.lo, y.hi), (x.hi, y.lo), (x.hi, y.hi)]
+        .map(|(x, y)| (base - Ivl::from(x) * sx - Ivl::from(y) * sy) / up)
 }
 
 /// The faces that share an edge with `f`.
@@ -131,25 +164,18 @@ fn rises(f: Face<'_>, from: &Plane, to: &Plane) -> Option<[f64; 2]> {
     Some(out)
 }
 
-/// The area and the thickness, both at most, of the web between the plane `at` and the face the
-/// space `s` ends on, `left` at most over the origin of `at`. The space runs past the plane to
-/// that face, so the web lies in it, wherever its sides lean, and in its box along the plane.
-/// The two planes are one direction to rounding ([`same_way`]), each to the way: over the box
-/// they part by that angle more.
-fn web_bound(s: &Brep, at: &Frame, left: f64) -> Option<(f64, f64)> {
+/// The area and the thickness, both at most, of the web between the plane `at` and the plane
+/// `past` the space `s` ends on, `way` it goes; `None` where the web is not under the zone over
+/// all of it. The space runs past the plane asked for to that face, so the web lies in it,
+/// wherever its sides lean, and in its box along the plane.
+fn web_bound(s: &Brep, at: &Frame, past: &Frame, way: Vec3, zone: f64) -> Option<(f64, f64)> {
     let b = s.bounding_box()?;
-    let o = at.origin();
-    let across = |d: Vec3| {
-        let from = Ivl::from(o.x) * Ivl::from(d.x)
-            + Ivl::from(o.y) * Ivl::from(d.y)
-            + Ivl::from(o.z) * Ivl::from(d.z);
-        scx_bodyq::box_along(b, d) - from
-    };
-    let (x, y) = (across(at.x().as_vec()), across(at.y().as_vec()));
-    let wide = |i: Ivl| Ivl::from(i.hi) - Ivl::from(i.lo);
-    let far = |i: Ivl| Ivl::from(i.hi.abs().max(i.lo.abs()));
-    let part = (far(x) + far(y)) * Ivl::from(16.0 * f64::EPSILON);
-    Some(((wide(x) * wide(y)).hi, (Ivl::from(left) + part).hi))
+    let gaps = gaps(b, at, past, way);
+    if gaps.iter().any(|g| g.lo >= zone) {
+        return None;
+    }
+    let [x, y] = rectangle(b, at).map(|i| Ivl::from(i.hi) - Ivl::from(i.lo));
+    Some(((x * y).hi, gaps.iter().fold(0.0_f64, |a, g| a.max(g.hi))))
 }
 
 /// The space `f` sweeps on its way to the plane `to` (module docs).
@@ -238,6 +264,7 @@ fn space(
             }
         }
     }
+    let part = body;
     let body = if with.is_empty() {
         made.body
     } else {
@@ -253,15 +280,22 @@ fn space(
         }
     };
     let add = (far > 0.0) == (out > 0.0);
-    let web = land.filter(|l| l.1 > 0.0).and_then(|&(_, left)| {
-        let how = if add {
-            Removal::Closed
-        } else {
-            Removal::Opened
-        };
-        let (area, thick) = web_bound(&body, q.frame(), left)?;
-        Some((how, area, thick))
-    });
+    let web = match land {
+        Some((Surface::Plane(past), _)) => {
+            let way = if far > 0.0 { z } else { -z };
+            let Some((area, thick)) = web_bound(&body, q.frame(), past.frame(), way, zone) else {
+                // The walls carry the way to where the web is no web: it ends where it was asked.
+                return space(part, f, to, None, cx);
+            };
+            let how = if add {
+                Removal::Closed
+            } else {
+                Removal::Opened
+            };
+            Some((how, area, thick))
+        }
+        _ => None,
+    };
     Ok(Some(Space {
         body,
         lies,
@@ -373,22 +407,24 @@ fn through<K>(
             let level = match g.surface() {
                 Surface::Plane(s) => {
                     let m = s.frame().z().as_vec();
-                    (parallel && (same_way(z, m) || same_way(z, -m)))
-                        .then(|| (s.frame().origin(), g.surface()))
+                    (parallel && (same_way(z, m) || same_way(z, -m))).then(|| s.frame())
                 }
                 _ => None,
             };
-            if let Some((at, plane)) = level {
-                // How far the face lies past the new plane, on the way's side.
-                let left = height(at, o, z * ahead);
-                let gone = height(at, from, z * ahead);
-                if gone.hi > 0.0 && left.lo < zone {
+            if let Some(plane) = level {
+                // How far the face lies past the new plane, and past the old one, over the way.
+                let left = gaps(way, q.frame(), plane, z * ahead);
+                let gone = gaps(way, p.frame(), plane, z * ahead);
+                if gone.iter().any(|h| h.hi > 0.0) && left.iter().any(|h| h.lo < zone) {
                     met.insert(g.id());
-                    if left.hi > 0.0
+                    // Landed on only where the web is one all over: a plane that comes to the new
+                    // one, or leaves it by the zone, somewhere over the way is only passed.
+                    let most = left.iter().fold(0.0_f64, |a, h| a.max(h.hi));
+                    if left.iter().all(|h| h.hi > 0.0 && h.lo < zone)
                         && g.bounding_box().is_none_or(|b| !b.are_disjoint(&way, zone))
-                        && onto.as_ref().is_none_or(|l| l.1 < left.hi)
+                        && onto.as_ref().is_none_or(|l| l.1 < most)
                     {
-                        onto = Some((plane.clone(), left.hi));
+                        onto = Some((g.surface().clone(), most));
                     }
                 }
             } else if deep > if b - a <= zone { -zone } else { zone } {
@@ -609,17 +645,15 @@ fn passes(body: &Brep, with: &[(FaceId, Surface)], f: FaceId, g: FaceId) -> Opti
     let z = f0.z().as_vec();
     let zone = body.resolution().zone().mm();
     // The heights of `g`'s plane over `f`'s, before and after, one pair for each corner.
+    // Heights over a plane are linear, so the corners of `f`'s box speak for all of it.
+    let own = body.face(f)?.bounding_box()?;
     let over: Vec<[Ivl; 2]> = if [f1, g0, g1]
         .iter()
         .all(|x| same_way(x.z().as_vec(), z) || same_way(x.z().as_vec(), -z))
     {
-        vec![[
-            height(g0.origin(), f0.origin(), z),
-            height(g1.origin(), f1.origin(), z),
-        ]]
+        let (was, is) = (gaps(own, f0, g0, z), gaps(own, f1, g1, z));
+        was.into_iter().zip(is).map(|(a, b)| [a, b]).collect()
     } else {
-        // Heights over a plane are linear, so the corners of `f`'s box speak for all of it.
-        let own = body.face(f)?.bounding_box()?;
         let rise = |p: Point3, to: &Frame| {
             let n = to.z().as_vec();
             let up = z.dot(n);

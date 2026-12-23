@@ -152902,8 +152902,10 @@ pin-shape: none.
   **Webs:** a parallel face less than the zone past the new plane, by the two heights as they are with their rounding enclosed, is landed
   on. The web that was between is on the body's record (area and bound) and in the report, `FeatureRemoved`. A web of the zone stands.
   Its area is bounded by the box, along the landing plane, of the space as it was built, which runs past the asked plane to the landed face:
-  walls that lean make the web wider or narrower than the face that moved (39 mm for 14 at `1 : 4` over 50). Its thickness is the planes'
-  height at one point and what 16 eps of angle adds over that box; the products round outward.
+  walls that lean make the web wider or narrower than the face that moved (39 mm for 14 at `1 : 4` over 50). Its thickness is the
+  greatest distance between the two planes over that box, `m.(at - p) / m.n` at its corners, enclosed: a plane parallel to rounding
+  (2^-51) and given by a point 2^20 mm off stands 2^-31 farther off over the face than at that point. The landing is chosen by the same
+  reading over the way: a plane that is the zone off, or comes to the asked one, somewhere over it is not landed on.
   **Failures and work:** two spaces share no solid where a plane along one of their flat faces parts them to within the zone, by certified
   ranges (the arc closed to a zone); else the Boolean says, and its refusal is the move's. The Booleans and the replacement that only answer
   a question count in the result's work, once, also where the plain move or the offset's join goes on; their warnings are of bodies not
