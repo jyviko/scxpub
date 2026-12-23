@@ -23,7 +23,7 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Findings, Scope};
@@ -85,14 +85,24 @@ fn rim(body: &Brep, x0: f64, r: f64, z: f64) -> EdgeId {
 }
 
 fn round(body: &Brep, e: EdgeId, r: f64, proofs: Proofs) -> Result<Blended, InsertError> {
+    made(body, e, Size::Radius(mm(r)), Section::Circle, proofs)
+}
+
+fn made(
+    body: &Brep,
+    e: EdgeId,
+    size: Size,
+    section: Section,
+    proofs: Proofs,
+) -> Result<Blended, InsertError> {
     let doc = Document::with_resolution(body.resolution());
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let ask = BlendAsk {
         edges: vec![e],
-        size: Size::Radius(mm(r)),
-        section: Section::Circle,
+        size,
+        section,
     };
     blend(body, &[ask], &mut cx)
 }
@@ -307,6 +317,9 @@ fn a_ledge_stays_where_its_far_edge_would_be_off_the_round() {
         (Far::Up, 1.5e-5, 1.5e-5, g2, 9),
         (Far::Up, 1.5e-5, 5e-6, g2, 9),
         (Far::Up, 1.5e-5, 1.5e-5, Section::Circle, 8),
+        // row PF7387: the far edge slants off the cylinder's ruling
+        (Far::Up, 1.5e-5, 5e-6, Section::Circle, 8),
+        (Far::Up, 8e-6, 5e-6, Section::Circle, 8),
         (Far::Split, 6e-6, 6e-6, g2, 11),
         (Far::Split, 1.5e-5, 1.5e-5, g2, 12),
         (Far::Split, 3e-5, 5e-6, g2, 12),
@@ -342,6 +355,54 @@ fn a_ledge_stays_where_its_far_edge_would_be_off_the_round() {
                     vol(&out)
                 );
             }
+        }
+    }
+}
+
+/// Row `PF7388`: the post's rim chamfered by its wall's height less `gap`. The chamfer runs on past
+/// its rail at its slope, and the far edge, a circle, is lifted level onto its cone, `gap tan(theta /
+/// 2)` away: within the resolution the strip goes and the edge records that, past it (from 1.83e-5 at
+/// 1 rad, 1.19e-5 at 1.4) the strip stays. The volume is the
+/// foot, the strip and two frusta; an edge that stands off its face leaves a sliver open, whose flux
+/// is at most a third of its area by the distance from the origin, 5.1.
+#[test]
+fn a_chamfer_takes_the_strip_whose_far_edge_it_holds() {
+    let frustum = |high: f64, a: f64, b: f64| PI * high * (a * a + a * b + b * b) / 3.0;
+    for (theta, gap, stands) in [
+        (1.0, 9e-6, false),
+        (1.0, 1.2e-5, false),
+        (1.0, 1.5e-5, false),
+        (1.0, 1.9e-5, true),
+        (1.0, 2.1e-5, true),
+        (1.4, 1.1e-5, false),
+        (1.4, 1.9e-5, true),
+    ] {
+        let (b, z) = post(theta, gap, 0.0);
+        let e = rim(&b, 0.0, 5.0, z);
+        let d = fmath::tan(0.5 * theta);
+        let (s, c) = (fmath::sin(theta), fmath::cos(theta));
+        let (from, to) = (5.0 - d * s, 5.0 - 2.0 * s);
+        let want = PI * (36.0 + 25.0 * gap)
+            + frustum(d * (1.0 + c), 5.0, from)
+            + frustum((2.0 - d) * c, from, to);
+        let off = if stands {
+            0.0
+        } else {
+            gap * fmath::tan(0.5 * theta)
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{theta} {gap:e} {proofs:?}");
+            let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+            let out = made(&b, e, size, Section::Chord, proofs)
+                .unwrap_or_else(|x| panic!("{what}: {x}"))
+                .done
+                .body;
+            let found = checked(&out);
+            assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+            assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+            assert_eq!(out.faces().count(), 6 + usize::from(stands), "{what}");
+            let (got, room) = (vol(&out), off * 10.0 * PI * 5.1 / 3.0 + 1e-7 * want);
+            assert!((got - want).abs() < room, "{what}: {got} {want}");
         }
     }
 }

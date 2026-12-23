@@ -319,7 +319,9 @@ fn short_of_the_wall(
 /// pi / 4) s^2` the section's area for either section and `c` its centroid's distance from the wall
 /// it is on, so the two together `38 pi a`.
 ///
-/// `parts`: the arcs of the wall's rim, those of the rounded one, and those of the rim the two become.
+/// `parts`: the arcs of the wall's rim, those of the rounded one, and those of the rim the two become. A
+/// round on nets has a face an arc; a circular one is one torus with one seam (row `PF7072`), and
+/// cuts the wall's rim nowhere.
 fn rings(gap: f64, section: Section, stands: bool, parts: &[(u32, u32, usize)]) {
     let plain = tube();
     for &(arcs, own, both) in parts {
@@ -329,8 +331,13 @@ fn rings(gap: f64, section: Section, stands: bool, parts: &[(u32, u32, usize)]) 
                 let what = format!("{r} {gap:e} {section:?} in {arcs} and {own}, {proofs:?}");
                 let body = in_arcs(&in_arcs(&plain, 19.0 - r, arcs), r, own);
                 let (b, counts) = short_of_the_wall(&body, r, gap, section, proofs);
-                // the walls, the floor and a round an arc, and the ring if it stands
-                let faces = 3 + own as usize + usize::from(stands);
+                // the walls, the floor and the rounds, and the ring if it stands
+                let rounds = if section == Section::Circle {
+                    1
+                } else {
+                    own as usize
+                };
+                let faces = 3 + rounds + usize::from(stands);
                 let edges = if stands { arcs as usize } else { both };
                 assert_eq!(counts, [faces, edges, 0], "{what}");
                 off += 380.0 * PI - vol(&b);
@@ -374,6 +381,6 @@ fn a_ring_goes_beside_a_torus_that_runs_on() {
         1.5e-5,
         Section::Circle,
         false,
-        &[(1, 1, 1), (2, 1, 2), (3, 1, 3), (2, 3, 4)],
+        &[(1, 1, 1), (2, 1, 2), (3, 1, 3), (2, 3, 2)],
     );
 }

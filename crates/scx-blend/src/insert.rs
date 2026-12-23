@@ -26523,13 +26523,17 @@ impl Insert<'_> {
 
     /// Whether edge `x` put on the round `round` would be off it: farther than the resolution,
     /// somewhere along it, from the round's exact net, or not shown to be nearer (row PF7192). A
-    /// round's net ends at its own rail. A round on an analytic surface runs on past its rail and
-    /// is not asked here; nor is any other surface.
-    // perf: a curve-to-net gap per edge put on a round's net, taken again for its pcurve
+    /// round's net ends at its own rail. Any other surface runs on past the rail, a round's along the
+    /// strip and a chamfer's at its slope (row PF7388): the edge is off it where the upper bound of
+    /// its distance is past that; what is not known is left to the edge's pcurve there. With `lift`
+    /// the edge is off it too where the blend has no lift to store for it: a strip in pieces asks its
+    /// lifts itself ([`Insert::strip_pieces`]) and refuses by name.
+    // perf: a curve-to-surface gap per edge put on a round, taken again for its pcurve on a net
     fn off_round(
         &self,
         round: FaceId,
         x: EdgeId,
+        lift: bool,
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
         let (Some(f), Some(e)) = (self.draft.face(round), self.draft.edge(x)) else {
@@ -26538,11 +26542,50 @@ impl Insert<'_> {
         let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
             return Ok(false);
         };
-        let Some(net) = surface_net(&f.record().surface) else {
-            return Ok(false);
+        let zone = self.res.zone().mm();
+        let surface = &f.record().surface;
+        let Some(net) = surface_net(surface) else {
+            let off = self.off_surface(curve, *interval, surface, budget)?;
+            // within the approximation the edge has its own pcurve there
+            let Some(off) = off.filter(|off| *off > self.res.approx().mm()) else {
+                return Ok(false);
+            };
+            // past it, the lift [`Insert::merge_edge`] will store
+            return Ok(off > zone
+                || (lift
+                    && self
+                        .held_lift(curve, *interval, surface, false, budget)?
+                        .is_none()));
         };
         let off = self.off_surface(curve, *interval, &net, budget)?;
-        Ok(!off.is_some_and(|off| off <= self.res.zone().mm()))
+        Ok(!off.is_some_and(|off| off <= zone))
+    }
+
+    /// The pcurve `surface` stores for `curve` over `over`, an edge it holds without its lying on it,
+    /// and the proved bound of its lift ([`crate::strip::lift_on`]); `None` where none is within the
+    /// zone.
+    fn held_lift(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+        surface: &Surface,
+        smooth: bool,
+        budget: &mut Budget,
+    ) -> Result<Option<(Curve2, f64)>, InsertError> {
+        crate::strip::lift_on(
+            (curve, over),
+            surface,
+            smooth,
+            self.res,
+            // not known: the fit is held to the approximation alone
+            |budget| {
+                Ok(self
+                    .off_surface(curve, over, surface, budget)?
+                    .unwrap_or(0.0))
+            },
+            budget,
+            self.stop,
+        )
     }
 
     /// [`Insert::off_net`] from `surface` itself.
@@ -27605,7 +27648,7 @@ impl Insert<'_> {
             }
             // row PF7192: nor may any piece be off the round's own net
             for &q in &chain {
-                if self.off_round(blend, q, budget)? {
+                if self.off_round(blend, q, false, budget)? {
                     return Ok(StripRead::Face);
                 }
             }
@@ -27637,19 +27680,8 @@ impl Insert<'_> {
             else {
                 return Err(bad());
             };
-            let Some((pcurve, lift)) = crate::strip::lift_on(
-                (curve, *interval),
-                surface,
-                rail.smooth,
-                self.res,
-                // not known: the fit is held to the approximation alone
-                |budget| {
-                    let off = self.off_surface(curve, *interval, surface, budget)?;
-                    Ok(off.unwrap_or(0.0))
-                },
-                budget,
-                self.stop,
-            )?
+            let Some((pcurve, lift)) =
+                self.held_lift(curve, *interval, surface, rail.smooth, budget)?
             else {
                 return Ok(StripRead::Unlifted(q));
             };
@@ -28779,7 +28811,8 @@ impl Insert<'_> {
     /// two lie within the reach of each other: the edge that would outlive the other
     /// ([`outlives`]) would be off the round the other bounds ([`Insert::off_round`], row PF7192).
     /// The insert's reach is twice the resolution and more, and the edge would be off a round's
-    /// net by the strip's width.
+    /// net by the strip's width. Between two planes the one edge is their ridge, on both
+    /// ([`Insert::ridge`]), and nothing is asked.
     fn strip_stands(
         &self,
         face: FaceId,
@@ -28788,11 +28821,19 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
         let [keep, gone] = outlives(pair, new_edges);
-        let Some(g) = self.draft.edge(gone) else {
+        let (Some(g), Some(k)) = (self.draft.edge(gone), self.draft.edge(keep)) else {
             return Ok(false);
         };
+        let flat = |f: FaceId| {
+            let f = self.draft.face(f);
+            f.is_some_and(|f| matches!(f.record().surface, Surface::Plane(_)))
+        };
+        let beside = g.fins().chain(k.fins()).map(|f| f.face);
+        if beside.filter(|&f| f != face).all(flat) {
+            return Ok(false);
+        }
         for f in g.fins().map(|f| f.face).filter(|&f| f != face) {
-            if self.off_round(f, keep, budget)? {
+            if self.off_round(f, keep, true, budget)? {
                 return Ok(true);
             }
         }
@@ -28851,7 +28892,7 @@ impl Insert<'_> {
             return Ok(true);
         }
         for &q in &far {
-            if self.off_round(rail.blend, q, budget)? {
+            if self.off_round(rail.blend, q, false, budget)? {
                 return Ok(true);
             }
         }
@@ -29322,7 +29363,6 @@ impl Insert<'_> {
             .collect();
         edges.sort_unstable();
         edges.dedup();
-        budget.charge(edges.len() as u64)?;
         let reach = self.reach;
         let (new, old): (Vec<EdgeId>, Vec<EdgeId>) =
             edges.iter().partition(|e| new_edges.contains(e));
@@ -29434,7 +29474,9 @@ impl Insert<'_> {
                 })
                 .collect::<Option<Vec<_>>>()
         };
+        let count = (new.len() + old.len()) as u64;
         if let (Some(a), Some(b)) = (circles(new), circles(old)) {
+            budget.charge(count)?;
             let Some((first, _)) = a.first().or_else(|| b.first()) else {
                 return Ok(false);
             };
@@ -29462,6 +29504,7 @@ impl Insert<'_> {
         if !((all(&l, new) && all(&m, old)) || (all(&l, old) && all(&m, new))) {
             return Ok(false);
         }
+        budget.charge(count)?;
         let mut open = false;
         for (set, by) in [(old, new), (new, old)] {
             for &e in set {
@@ -29657,7 +29700,7 @@ impl Insert<'_> {
             on.sort_unstable();
             on.dedup();
             for f in on {
-                if self.off_round(f, o, budget)? {
+                if self.off_round(f, o, true, budget)? {
                     return Ok(true);
                 }
             }
@@ -30154,6 +30197,17 @@ impl Insert<'_> {
                     let off = off.unwrap_or(0.0);
                     let (pc, bound) = self
                         .on_net_within(&curve, &surface, interval, approx + off, budget)?
+                        .ok_or_else(|| lost.clone())?;
+                    stands = (bound > approx).then_some(bound);
+                    pc
+                }
+                // rows PF7387 and PF7388: an edge that slants off a cylinder's ruling by less than
+                // that form is told apart by, or stands off a chamfer by more than the
+                // approximation and no more than the resolution: the lift a strip in pieces has
+                Err(e @ (PcurveError::Inexact { .. } | PcurveError::NotOnSurface { .. })) => {
+                    let smooth = matches!(e, PcurveError::Inexact { .. });
+                    let (pc, bound) = self
+                        .held_lift(&curve, interval, &surface, smooth, budget)?
                         .ok_or_else(|| lost.clone())?;
                     stands = (bound > approx).then_some(bound);
                     pc
