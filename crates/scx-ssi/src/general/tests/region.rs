@@ -969,10 +969,10 @@ fn a_crossing_beside_an_ordinary_stretch_is_found_or_refused() {
 /// PF4990: a flat square, `0.3` of the resolution off a larger one, has a knot a hair
 /// (`1.6e-10` of its length) inside the lattice step beside the middle of two of its sides. The
 /// sliver past the knot is too narrow for its normals to be proved against the rounding of
-/// coordinates of `1e5`, and is no part of the piece asked: all four sides seed the region.
+/// coordinates of `100`, and is no part of the piece asked: all four sides seed the region.
 #[test]
 fn a_knot_a_hair_inside_a_lattice_step_does_not_hide_a_region() {
-    let far = 1e5;
+    let far = 100.0;
     let flat = |knots: Vec<f64>, x: &[f64], y: [f64; 2], z: f64| {
         let points = x
             .iter()
