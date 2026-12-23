@@ -147742,13 +147742,26 @@ as the analytic body does (PF6346), in Sample and Prove.
   its trace as well; it promises nothing of a needle's least principal moment.
 - A chain is the sum of its steps' bounds over the one composed move (`Placement::then`).
 - `None`, and the caller integrates the copy: a procedural face, a net with a weight not above zero, other pieces or strips, and a
-  turn whose rounding the transform put into a radius or a uv (PF7245).
+  turn whose rounding the transform put into a radius or a uv (ended by PF7245, below).
 - The input integral stays an estimate; only what the move adds is bounded.
 - Tests: `tests/placed.rs` (every made body by five moves against the copy's own integration, copies off by 1e-7, a chain of twelve,
   what does not correspond, a cavity's guard, a stretch of `1 + 2^-22` with the records exact), `tests/moved.rs`, and in
   `placed.rs` the analytic speeds, unequal weights, a trim past an end with weights 1 and 1e9, the move's own error, the inertia,
   a lap of 8e-5 of a turn, windings that cancel, a loop over itself on a plane, a thread's band; a grooved shaft
   (`scx-make` `sc_b29_threads`) still shares, a coil wire trimmed 1.2e-6 past its net does not.
+
+## PF7245 as built (12-23): a turn keeps a size to the bit
+
+- A turn's rounded sines stretch a frame's axes by a rounding or two, and the transform put that into the sizes: a cylinder's radius
+  came back a rounding off, in 116 of 400 arbitrary turns of one plate. The pin has no such step: its rigid move copies every size.
+- A similarity whose scale is within 16 roundings of one (`SIMILAR`) now keeps the size, or the uv, as it was: `scale_of` in
+  `scx-surface` `edit.rs` (plane, cylinder, cone, sphere, torus, a screw sweep's pitch) and `kept` in `scx-curve` `conic.rs` (circle,
+  ellipse, parabola, hyperbola). Nets, lines and profiles are mapped point by point and have no size to keep.
+- `scx-brep` `draft/transform.rs` `Rounding` allows 7 S per unit of distance, 6 S before: the linear part's `sqrt(35) S`, and up to
+  `S` more where a size is kept against a scale up to `S` off. An exact scale that near one takes the same allowance; it had none.
+- A real scale inside 16 roundings is lost for sizes, at most 3.6e-15 of the size; the bounds count it.
+- Tests: `a_turn_keeps_every_size`, `turns_in_a_row_keep_the_sizes` (a hundred turns 2000 mm out, points within the summed allowance),
+  `every_turn_keeps_the_sizes`, and `a_copy_s_mass_from_its_source_s_is_its_own` now takes no refusal.
 
 ## PF5723 as built (12-22): a slot's moved floor landing on the face below it
 
