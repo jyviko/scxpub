@@ -149426,3 +149426,22 @@ no planes. No NURBS face is read as a plane; the turn takes the nets' mitre, as 
 - Lab: `torus_groove_rim`, radii 1.03, 1.1 and 1.5 on NURBS sides, at volumes from outside the kernel. solidcore refuses them. Open: a rim junction chamfered or rolled past (PF7078, PF7079, PF7080).
 - Cost: analytic bodies within 0.2% of main. A kept round on NURBS sides takes 1.1 to 2.0 G instructions; main spent 41 to 81 G refusing it.
 - sampled: none new. retries: none.
+
+## PF7216 as built, #36790 and #33443 (2026-12-23): the post's corner on a ball
+
+Tests and evidence only; no kernel code.
+
+- **On the equator** the corner of #36790 (upright and two arcs, one blend) builds at the rolled ball's volume and not the pin's: docs/12
+  `pin-sphere-box-mixed-corner-not-rolled` has the three truths, integrated twice apart from both kernels by different schemes. At radii 2 and 6
+  the full check is clean. At radius 4 it is not: no finding, and one pair undecided (the round of an arc, a canal surface, against the corner's
+  torus: `SsiRefused`, `Unresolved`).
+- **One arc and the upright**, off the pole (the ball turned 60 or 90 degrees, joined and cut, radii 2 and 4): no finding in the eight. Undecided pairs
+  in five: joined, 60, r 2 (one); cut, 90, r 2 and r 4 (one each); cut, 60, r 2 (one) and r 4 (two). Each is the corner's fitted patch against a face
+  it is tangent to, the ball or a round.
+- **On the pole**, the post's upright out of it: joined or cut, the ball's seam at 0, 30, 90 and 200 degrees, radii 2 and 4, and six sets of edges (all three;
+  both arcs; either arc alone; one arc and the upright; the upright alone): 4 x 2 x 6 x 2 = 96 trials. Eight build: both arcs, the seam at 30 and at
+  200 degrees, joined and cut, both radii; each has the volume of the same solid off the pole and a clean full check. The other 88 stop (row PF7287).
+  The post intersected with the ball builds in every case.
+- #33443: the pocket's uprights under its rim round build at 1, 2 and 2.5. That test holds the sign and the range of what is added beside the columns, not a
+  truth. Its convex control takes 8 sqrt 2 - 32/3 = 0.647042 past the upright's column, the closed form of three equal quarter cylinders meeting.
+- Tests: scx-blend `sphere_corner_volume`. sampled: none added. retries: none. slow-downs: none.
