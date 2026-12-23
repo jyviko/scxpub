@@ -91,6 +91,7 @@ use scx_num::consts::EPS_REL;
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::math::{Affine, UnitVec3};
@@ -1006,6 +1007,38 @@ impl Offset {
         let u = one(uv.x, su, (o.x_min(), o.x_max()));
         let v = one(uv.y, sv, (o.y_min(), o.y_max()));
         BoxJet::partials(&self.def().jet::<3, 3, 2>(u, v))
+    }
+
+    /// A certified box of the offset over `uv`: its base's box there ([`Surface::box_over`])
+    /// moved by the distance along the base's unit normal, enclosed over the same box
+    /// ([`Surface::normal_over`]; any direction where that has none or holds zero), and placed.
+    /// Read from the definition alone, never from the fitted net.
+    pub(crate) fn moved_box(&self, uv: Extent2d) -> Option<Extent3d> {
+        let (lo, hi) = (uv.min(), uv.max());
+        let [fu, fv] = self.flip;
+        let on = |f: bool, a: f64, b: f64| if f { (-b, -a) } else { (a, b) };
+        let ((u0, u1), (v0, v1)) = (on(fu, lo.x, hi.x), on(fv, lo.y, hi.y));
+        let over = Extent2d::from_bounds(u0, v0, u1, v1)?;
+        let b = self.base.box_over(over)?;
+        let n = self
+            .base
+            .normal_over(over)
+            .map_or([Ivl::new(-1.0, 1.0); 3], |m| {
+                let len = (m.x.sqr() + m.y.sqr() + m.z.sqr()).sqrt();
+                [m.x, m.y, m.z].map(|c| (c / len).clip(-1.0, 1.0))
+            });
+        let d = Ivl::from(self.distance);
+        let p = Point3::new(
+            Ivl::new(b.min().x, b.max().x) + d * n[0],
+            Ivl::new(b.min().y, b.max().y) + d * n[1],
+            Ivl::new(b.min().z, b.max().z) + d * n[2],
+        );
+        let p = if self.place == Affine::IDENTITY {
+            p
+        } else {
+            placed(&self.place, p)
+        };
+        Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
     }
 
     /// A box holding, for every `(u, v)` in `uv`, a positive multiple of the surface's normal

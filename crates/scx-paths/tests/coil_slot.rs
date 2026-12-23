@@ -20,6 +20,7 @@ use scx_check::{Scope, Undecided};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::fmath::{cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -37,9 +38,11 @@ const PITCH: f64 = 1500.0;
 /// The heights of the slot: those up to 0.11 were refused, the next two and the last built.
 const HEIGHTS: [f64; 7] = [0.05, 0.08, 0.1, 0.11, 0.12, 0.15, 1.0];
 
-fn tube() -> Brep {
+/// The tube, its cylinders' seams `seam` round from X.
+fn tube(seam: f64) -> Brep {
     let doc = Document::default();
-    let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let at = Vec3::new(cos(seam), sin(seam), 0.0);
+    let up = Frame::new(Point3::ORIGIN, Vec3::Z, at).unwrap();
     let cylinder = |r: f64| {
         let (r, h) = (Length::from_mm(r), Length::from_mm(TALL));
         scx_make::cylinder(&up, r, h, &mut PlainCx::new().cx(&doc))
@@ -53,15 +56,15 @@ fn tube() -> Brep {
         .body
 }
 
-/// The rectangle from radius 140 to 160, `high` tall from 10 below the tube's foot, turned
-/// 0.16 of a turn about Z: it starts under the tube and ends over it.
-fn coil(high: f64) -> Brep {
+/// The rectangle from radius 140 to 160, `high` tall from `foot`, turned 0.16 of a turn about
+/// Z: from 10 below the tube's foot it starts under the tube and ends over it.
+fn coil(foot: f64, high: f64) -> Brep {
     let doc = Document::default();
     let at = [
-        (140.0, -10.0),
-        (160.0, -10.0),
-        (160.0, high - 10.0),
-        (140.0, high - 10.0),
+        (140.0, foot),
+        (160.0, foot),
+        (160.0, foot + high),
+        (140.0, foot + high),
     ]
     .map(|(x, y)| Point2::new(x, y));
     let sides = (0..4).map(|i| Segment::line(at[i], at[(i + 1) % 4]));
@@ -128,21 +131,25 @@ fn left(high: f64) -> f64 {
     core::f64::consts::TAU * ring * TALL * (1.0 - high / PITCH)
 }
 
-fn cut(tube: &Brep, coil: &Brep, high: f64, proofs: Proofs, what: &str) {
+/// `tube` less `coil`, whose volume is `want`, in `faces` faces.
+fn cut(
+    [tube, coil]: [&Brep; 2],
+    (want, faces): (f64, usize),
+    high: f64,
+    proofs: Proofs,
+    what: &str,
+) {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = boolean(tube, coil, BooleanOp::Subtract, cx)
         .unwrap_or_else(|e| panic!("{what} {high} {proofs:?}: {e}"));
-    let (got, want) = (volume(&done.body), left(high));
+    let got = volume(&done.body);
     assert!(
         (got - want).abs() < 1e-9 * want,
         "{what} {high} {proofs:?}: {got}, not {want}"
     );
-    // The slot's two flanks, the tube's two ends and its two walls: a cylinder's wall is one
-    // face across its seam, a net's is cut there, as the pin cuts every wall (8 faces).
-    let faces = if what == "analytic" { 6 } else { 8 };
     assert_eq!(done.body.faces().len(), faces, "{what} {high} {proofs:?}");
     // Full finds nothing wrong. What it may leave undecided is a flank against one of the
     // tube's flat ends: the surface intersector does not take a procedural sweep there.
@@ -166,7 +173,7 @@ fn cut(tube: &Brep, coil: &Brep, high: f64, proofs: Proofs, what: &str) {
 #[test]
 fn a_coils_thin_walls_are_bounded() {
     for high in HEIGHTS {
-        for f in coil(high).faces() {
+        for f in coil(-10.0, high).faces() {
             assert!(f.is_region_proved(), "{high}: {} is not proved", f.id());
             assert!(f.uv_box().is_some(), "{high}: {} has no box", f.id());
         }
@@ -175,22 +182,48 @@ fn a_coils_thin_walls_are_bounded() {
 
 #[test]
 fn a_thin_helical_slot_is_cut_through_a_tube() {
-    let tube = tube();
+    let tube = tube(0.0);
     for high in HEIGHTS {
-        let coil = coil(high);
+        let coil = coil(-10.0, high);
         for proofs in [Proofs::Sample, Proofs::Prove] {
-            cut(&tube, &coil, high, proofs, "analytic");
+            // The slot's two flanks, the tube's two ends and its two walls.
+            cut([&tube, &coil], (left(high), 6), high, proofs, "analytic");
         }
     }
 }
 
 #[test]
 fn a_thin_helical_slot_is_cut_through_a_tubes_nurbs_twin() {
-    let tube = twin(&tube());
+    let tube = twin(&tube(0.0));
     for high in HEIGHTS {
-        let coil = twin(&coil(high));
+        let coil = twin(&coil(-10.0, high));
         for proofs in [Proofs::Sample, Proofs::Prove] {
-            cut(&tube, &coil, high, proofs, "twin");
+            // A cylinder's wall is one face across its seam, a net's is cut there, as the pin
+            // cuts every wall.
+            cut([&tube, &coil], (left(high), 8), high, proofs, "twin");
+        }
+    }
+}
+
+/// A slot that starts inside the tube's wall and runs out of its top, across the cylinders'
+/// seams on the way (SolidCraft's seam of a rolled tube: from 9.9 up, the seam 0.613 round).
+/// One side of the slot is cut at the seam and the other is not, and the wall's loop, read as
+/// a polygon of a few points a side, crossed itself in a slot narrower than their sag: the
+/// cut was a defect. The slot takes the angle from its start to the top, at its middle height.
+#[test]
+fn a_thin_slot_from_inside_the_wall_is_cut_across_the_seam() {
+    let ring = 0.5 * (OUTER * OUTER - INNER * INNER);
+    for seam in [0.0, 0.3, 0.613] {
+        let tube = tube(seam);
+        for high in HEIGHTS {
+            let foot = 10.0 - high;
+            let coil = coil(foot, high);
+            let round = core::f64::consts::TAU * (TALL - foot - 0.5 * high) / PITCH;
+            let want = ring * (core::f64::consts::TAU * TALL - high * round);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                // Its two flanks and its end, the tube's two ends and its two walls.
+                cut([&tube, &coil], (want, 7), high, proofs, "analytic");
+            }
         }
     }
 }

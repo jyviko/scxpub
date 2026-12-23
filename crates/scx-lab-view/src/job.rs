@@ -13,7 +13,7 @@
 //! and drawing: the body comes back as a [`crate::wire::shown_text`] message, and a cancelled
 //! build or a stale check is ended by terminating its worker.
 
-use scx_lab::case::Node;
+use scx_lab::case::{BlendKind, Node, Op};
 use scx_lab::run::{
     Build as CaseBuild, ModeReport, NotMade, Scope, Timing, blend_targets, run_mode_timed,
     shown_body,
@@ -48,8 +48,9 @@ pub struct Shown {
     /// The shown body ready to draw, or why there is none. Where the shown shape was not
     /// made, the inputs of the operation that failed, as they stood ([`failed_inputs`]).
     pub scene: Result<Scene, String>,
-    /// Where the shown shape was not made: why, and what the scene shows instead.
-    pub failed: Option<(String, String)>,
+    /// Where the shown shape was not made: which operation, why, and what the scene shows
+    /// instead.
+    pub failed: Option<NoBody>,
     /// The seconds the build and the display mesh took where they ran (the build thread or
     /// the build worker, [`crate::clock`]); `None` where nothing was built. Shown only.
     pub times: Option<[f64; 2]>,
@@ -60,6 +61,61 @@ pub struct Shown {
     /// The identity of [`Self::build`] (its script, point, mode and the viewer's revision),
     /// captured as it was built.
     pub key: Option<crate::pin::ScxKey>,
+}
+
+/// What the viewer says where the shown shape was not made and the scene is something else
+/// (PF7138: a refused chamfer's input, drawn under "Feature check", was read as a built body
+/// that failed a check).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoBody {
+    /// "Chamfer refused: no body made" ([`no_body`]).
+    pub said: String,
+    /// "Shown: the body before it", or a Boolean's two bodies.
+    pub shown: String,
+    /// The error: its name, kind and node.
+    pub reason: String,
+    /// Which nodes are drawn and what is marked on them.
+    pub marks: String,
+}
+
+impl NoBody {
+    /// The line that says no body was made and what is drawn instead.
+    #[must_use]
+    pub fn headline(&self) -> String {
+        format!("{}. {}", self.said, self.shown)
+    }
+}
+
+/// That the shape `n` names was not made, by its operation's name, and the error's reason.
+#[must_use]
+pub fn no_body(case: &Case, n: &NotMade) -> (String, String) {
+    let what = match case.nodes.get(n.node) {
+        Some(Node::Cylinder { .. }) => "Cylinder",
+        Some(Node::Sphere { .. }) => "Sphere",
+        Some(Node::Torus { .. }) => "Torus",
+        Some(Node::Block { .. }) => "Box",
+        Some(Node::Boolean { op, .. }) => match op {
+            Op::Union => "Union",
+            Op::Subtract => "Subtraction",
+            Op::Intersect => "Intersection",
+            Op::Imprint => "Imprint",
+        },
+        Some(Node::Blend { kind, .. }) => match kind {
+            BlendKind::Round => "Round",
+            BlendKind::Chamfer => "Chamfer",
+        },
+        Some(Node::Tapered(_)) => "Tapered extrusion",
+        Some(Node::Loft(_)) => "Loft",
+        Some(Node::Swept(_)) => "Sweep",
+        Some(Node::Sheet(_)) => "Sheet",
+        Some(Node::Trim { .. }) => "Trim",
+        Some(Node::Split { .. }) => "Split",
+        None => "Operation",
+    };
+    (
+        format!("{what} refused: no body made"),
+        format!("reason: {} ({}), node {}", n.name, n.kind, n.node),
+    )
 }
 
 /// What a stage finished.
@@ -304,17 +360,18 @@ fn named_said(named: usize, found: usize) -> String {
 
 /// The inputs of the node of `case` that was not made (`failed.node`), built under `mode`
 /// and merged into one scene: a blend's body (its whole input), a Boolean's, a trim's or a split's body and
-/// its tool (tinted [`TOOL_TINT`]); with a line saying what is shown. The entities the kernel's error
+/// its tool (tinted [`TOOL_TINT`]); with what is shown ([`NoBody::shown`]) and which nodes and
+/// marks ([`NoBody::marks`]). The entities the kernel's error
 /// names ([`NotMade::entities`], row `PF5779`) are marked [`crate::scene::NAMED`]. `None`
 /// for a primitive, or where no input could be built.
-pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene, String)> {
+pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene, String, String)> {
     let node = failed.node;
     let named = failed.entities.len();
     let inputs: Vec<(usize, &str, Option<[u8; 3]>)> = match case.nodes.get(node)? {
         Node::Blend { body, .. } => {
             // the input with the edges the blend took, by the build's own selection
             let (input, edges) = blend_targets(case, node, mode).ok()?;
-            let mut s = Scene::of(&input).ok()?;
+            let mut s = Scene::of(&input, mode.proofs()).ok()?;
             let ids: Vec<String> = edges.iter().map(ToString::to_string).collect();
             for e in &mut s.edges {
                 e.target = ids.contains(&e.id);
@@ -324,8 +381,9 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
             let s = Scene::merge(vec![("input".to_string(), None, s)]);
             return Some((
                 s,
+                "Shown: the body before it".to_string(),
                 format!(
-                    "showing the failed blend's input (node {body}), its {n} edges marked{}",
+                    "node {body}, the {n} edges it took marked{}",
                     named_said(named, found)
                 ),
             ));
@@ -348,7 +406,7 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
         let Ok(body) = shown_body(&c, mode) else {
             continue;
         };
-        if let Ok(mut s) = Scene::of(&body) {
+        if let Ok(mut s) = Scene::of(&body, mode.proofs()) {
             let drawn = s.name(&body, &named_in(failed, n));
             if !counted.contains(&n) {
                 counted.push(n);
@@ -358,16 +416,13 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
             parts.push((label.to_string(), tint, s));
         }
     }
-    (!parts.is_empty()).then(|| {
-        (
-            Scene::merge(parts),
-            format!(
-                "showing the failed node {node}'s inputs: {}{}",
-                said.join(", "),
-                named_said(named, found)
-            ),
-        )
-    })
+    let drawn = match parts.as_slice() {
+        [] => return None,
+        [(label, ..)] => format!("Shown: only its {label}, before it"),
+        _ => "Shown: its body and its tool (orange), before it".to_string(),
+    };
+    let marks = format!("{}{}", said.join(", "), named_said(named, found));
+    Some((Scene::merge(parts), drawn, marks))
 }
 
 /// Runs the builds and the checks off the window's drawing path. Which builds run is the
@@ -433,21 +488,29 @@ pub fn show_until(req: &Request, stop: &Stop) -> Shown {
             let at = crate::clock::now();
             let shown = match built.shown(c) {
                 Ok((b, origins)) => {
-                    let mut s = Scene::of(b);
+                    let mut s = Scene::of(b, req.mode.proofs());
                     if let Ok(s) = &mut s {
                         s.origins(&crate::about::origin_lines(c, b, &origins));
                     }
                     (s, None)
                 }
                 Err(n) => {
-                    let why = format!("not made: node {} {} ({})", n.node, n.name, n.kind);
+                    let (said, reason) = no_body(c, &n);
                     // a stopped build's inputs are not built either
                     match (!stop.is_set())
                         .then(|| failed_inputs(c, &n, req.mode))
                         .flatten()
                     {
-                        Some((s, what)) => (Ok(s), Some((why, what))),
-                        None => (Err(why), None),
+                        Some((s, shown, marks)) => (
+                            Ok(s),
+                            Some(NoBody {
+                                said,
+                                shown,
+                                reason,
+                                marks,
+                            }),
+                        ),
+                        None => (Err(format!("{said}. {reason}")), None),
                     }
                 }
             };

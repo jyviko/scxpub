@@ -64,6 +64,11 @@ fn body_seamed(deg: f64) -> Brep {
 
 /// [`body_seamed`], its centre at `c`.
 fn body_at(c: Point3, deg: f64) -> Brep {
+    body_turned(c, deg, 0.0)
+}
+
+/// [`body_at`], the groove's own seam turned `groove` degrees about z.
+fn body_turned(c: Point3, deg: f64, groove: f64) -> Brep {
     let doc = Document::default();
     let at = |z: f64| Frame::new(c + Vec3::Z * z, Vec3::Z, Vec3::X).unwrap();
     let corner = c - Vec3::new(10.0, 10.0, 10.0);
@@ -72,7 +77,9 @@ fn body_at(c: Point3, deg: f64) -> Brep {
     let cyl = made::cylinder(&at(-11.0), mm(11.0), mm(22.0), &doc)
         .unwrap()
         .body;
-    let ring = made::torus(&at(0.0), mm(12.0), mm(5.0), &doc).unwrap().body;
+    let (gy, gx) = scx_num::fmath::sin_cos(groove.to_radians());
+    let ring_at = Frame::new(c, Vec3::Z, Vec3::new(gx, gy, 0.0)).unwrap();
+    let ring = made::torus(&ring_at, mm(12.0), mm(5.0), &doc).unwrap().body;
     let (y, x) = scx_num::fmath::sin_cos(deg.to_radians());
     let turned = Frame::new(c, Vec3::Z, Vec3::new(x, y, 0.0)).unwrap();
     let ball = made::sphere(&turned, mm(10.0), &doc).unwrap().body;
@@ -190,6 +197,11 @@ fn past_the_rim_the_ball_rolls_on_it() {
 /// The cube's top and side faces are untouched: every rim point of `b` above z = 0 is still on
 /// an edge of `got`.
 fn assert_rim_stands(b: &Brep, got: &Brep) {
+    assert_stand(b, &upper(b, false), got);
+}
+
+/// Every point of the `edges` of `b` is still on an edge of `got`.
+fn assert_stand(b: &Brep, edges: &[EdgeId], got: &Brep) {
     let curves = |b: &Brep| -> Vec<(scx_curve::Curve, scx_num::extent1d::Extent1d)> {
         b.edges()
             .filter_map(|e| match e.shape() {
@@ -199,7 +211,7 @@ fn assert_rim_stands(b: &Brep, got: &Brep) {
             .collect()
     };
     let after = curves(got);
-    for e in upper(b, false) {
+    for &e in edges {
         let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
             b.edge(e).map(scx_brep::Edge::shape)
         else {
@@ -212,7 +224,7 @@ fn assert_rim_stands(b: &Brep, got: &Brep) {
                 c.invert_within(p, Some(over), &mut Budget::unlimited(), &Stop::new())
                     .is_ok_and(|f| f.into_foot().distance < 1e-5)
             });
-            assert!(near, "the rim is gone at {p:?}");
+            assert!(near, "the edge is gone at {p:?}");
         }
     }
 }
@@ -846,6 +858,25 @@ fn a_nurbs_flat_is_rolled_on_only_where_geometry_is_promoted() {
     }
 }
 
+/// Every face a NURBS one and promotion disabled: rolled past, the round cuts the sides as
+/// they are stored, no side read as a plane (row PF6827). The volumes of the body as made.
+#[test]
+fn a_part_all_of_nurbs_faces_is_rolled_past_without_promotion() {
+    let b = body();
+    let edges = upper(&b, true);
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    let base = volume(&twin);
+    for (r, added) in [(1.1, 11.742_317_757), (1.5, 24.179_879_456)] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let got = as_stored(&twin, &edges, r, EdgeOverflow::RollPast, proofs, true)
+                .unwrap_or_else(|e| panic!("{r} {proofs:?}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - base;
+            assert!((v - added).abs() < 1e-4, "{r} {proofs:?}: adds {v}");
+        }
+    }
+}
+
 /// A budget spent anywhere in the round past the rim, the fits of its definition included, is
 /// answered as spent: never as a shape that does not build, nor as a size too large.
 #[test]
@@ -924,4 +955,125 @@ fn a_part_all_of_nurbs_faces_is_rounded_the_same() {
         let v = volume(&got) - base;
         assert!((v - added).abs() < 1e-4, "{how:?} {r}: adds {v}");
     }
+}
+
+/// The junction rounded `r` past a rim whose chamfer is the chord of a ball `chamfer` in the
+/// material: the round is cut over the middle of each cube face by the chamfer's ruled face
+/// run on into the groove. What the round adds, by quadrature of its half-plane sections
+/// outside the kernel (which gives the sharp rim's 11.742318 at 1.1 and 24.179879 at 1.5 with
+/// the cube's face in the chamfer's place). The chamfer keeps its edges away from the groove.
+/// Every face a NURBS one with promotion disabled; past the chamfer as made it is refused, its
+/// face not run on past itself.
+///
+/// The groove's own seam is turned off the cube faces' middles, where it would cut a chamfer's
+/// face in two ([`a_chamfer_cut_at_the_grooves_seam_bounds_the_round`]).
+#[test]
+fn a_round_is_rolled_past_a_chamfered_rim() {
+    let b = body_turned(Point3::ORIGIN, 0.0, 45.0);
+    let past = EdgeOverflow::RollPast;
+    let added = 14.295_369_042;
+    let rim = chamfered(&b, 0.2);
+    let edges = upper(&rim, true);
+    let far = away_from_the_groove(&rim);
+    let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
+    let base = volume(&twin);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        not_exact(&as_stored(&rim, &edges, 1.2, past, proofs, false).unwrap_err());
+        let got = as_stored(&twin, &edges, 1.2, past, proofs, true)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        full_clean(&got);
+        assert_stand(&rim, &far, &got);
+        let v = volume(&got) - base;
+        assert!((v - added).abs() < 5e-5, "{proofs:?}: adds {v}");
+    }
+    // sections with the chamfer run on that are not one arc between the run's two ends: at 0.3
+    // it meets the round again by the sphere, at 0.5 it would cut it through
+    for (chamfer, r) in [(0.3, 0.9), (0.5, 1.2)] {
+        let rim = chamfered(&b, chamfer);
+        let edges = upper(&rim, true);
+        let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
+        for (part, nurbs) in [(&rim, false), (&twin, true)] {
+            let got = as_stored(part, &edges, r, past, Proofs::Sample, nurbs);
+            not_exact(&got.unwrap_err());
+        }
+    }
+}
+
+/// Refused as a round past the rim whose section is not made exactly.
+fn not_exact(e: &InsertError) {
+    let named = matches!(
+        e,
+        InsertError::Unrolled {
+            why: RollWhy::NotExact,
+            ..
+        }
+    );
+    assert!(named, "{e:?}");
+}
+
+/// The groove's seam at the middle of a cube face cuts the rim's chamfer there in two: a corner
+/// of the rim, which the round may not pass. It names the size that reaches it, in closed form
+/// for the chord of a ball 0.2 (module docs' `r` at the chamfer's foot on the wall,
+/// `rho = 9.8 + 0.2 * 2.2 / 5.2`).
+#[test]
+fn a_chamfer_cut_at_the_grooves_seam_bounds_the_round() {
+    let rim = chamfered(&body(), 0.2);
+    let limit = 0.918_604_651;
+    let how = EdgeOverflow::RollPast;
+    let e = round_with(&rim, upper(&rim, true), 1.2, how, Proofs::Sample).unwrap_err();
+    let InsertError::TooLarge { fits, .. } = e else {
+        panic!("{e:?}");
+    };
+    assert!(fits < limit && limit - fits < 0.0101, "{fits}");
+}
+
+/// The edges above z = 0 on neither the groove nor the ball.
+fn away_from_the_groove(b: &Brep) -> Vec<EdgeId> {
+    let round = |s: &Surface| matches!(s, Surface::Torus(_) | Surface::Sphere(_));
+    let clear = |e: &scx_brep::Edge<'_>| {
+        let mut on = e.fins().filter_map(|f| b.face(f.face));
+        e.start().point().z > 0.0 && !on.any(|f| round(f.surface()))
+    };
+    b.edges().filter(clear).map(scx_brep::Edge::id).collect()
+}
+
+/// [`body`], its upper rim chamfered by the chord between the feet of a ball `r`.
+fn chamfered(b: &Brep, r: f64) -> Brep {
+    let ask = BlendAsk {
+        edges: upper(b, false),
+        size: Size::Radius(mm(r)),
+        section: Section::Chord,
+    };
+    let opts = BlendOptions::default();
+    with_cx(Proofs::Sample, |cx| blend_with(b, &[ask], &opts, cx))
+        .unwrap()
+        .done
+        .body
+}
+
+/// `edges` rounded `r`, geometry promoted or (`stored`) not.
+fn as_stored(
+    b: &Brep,
+    edges: &[EdgeId],
+    r: f64,
+    edge_overflow: EdgeOverflow,
+    proofs: Proofs,
+    stored: bool,
+) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(stored);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        edge_overflow,
+        ..BlendOptions::default()
+    };
+    blend_with(b, &[ask], &opts, &mut cx).map(|x| x.done.body)
 }

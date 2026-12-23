@@ -45,7 +45,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::ExactRound;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{Cylinder, Surface, pcurve_of};
@@ -65,6 +65,7 @@ use crate::corner::{
 use crate::fill::{CornerFill, FillError};
 use crate::law_hole::{hole_fill, point_spring};
 use crate::plan::Bend;
+use crate::setback::flat_on::cut_error;
 use crate::setback::{
     HoleError, HoleSection, SectionForm, SetbackHole, SpringForm, arc, loop_of, loop_order,
 };
@@ -730,12 +731,12 @@ fn lifted(arc: &[[f64; 4]], z: Vec3, lift: &[f64; 4]) -> Option<Crv> {
 }
 
 /// Whether `corner` (already the convex N x N corner of more than four ball rounds along
-/// lines between planes, no face's corner concave: [`crate::corner::mixed_convex_nxn`]) is
+/// lines between planes or NURBS faces, no face's corner concave: [`crate::corner::mixed_convex_nxn`]) is
 /// the crossing of two convex ridges over four valleys (row `PF5994`): eight rounds, in the
 /// faces' loop about the vertex convex and concave in turn. Only the rounds' own kinds and
 /// order are asked, not the angle between a ridge's two halves: no dimension of the body turns
 /// one class into the other while its rounds stay as they are (row `PF6121`). Work: the loop.
-fn crossing_class(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+pub(crate) fn crossing_class(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let v = corner.vertex();
     let blended = corner.blended();
     if blended.len() != 8 {
@@ -827,7 +828,7 @@ fn crossing_hole(
     stop: &Stop,
 ) -> Result<SetbackHole, FillError> {
     let v = corner.vertex();
-    let hole = match crate::setback::setback_hole(body, plan, asks, corner, opts) {
+    let hole = match crate::setback::setback_hole(body, plan, asks, corner, opts, budget, stop) {
         Err(HoleError::Setback(SetbackError::TooLong { edge, largest }))
             if opts.asked(edge, v).is_some() =>
         {
@@ -863,7 +864,7 @@ fn crossing_hole(
             asks,
             opts,
             [spring.from, spring.to],
-            face,
+            (face, spring.normals[0]),
             tri,
             v,
             budget,
@@ -969,7 +970,7 @@ fn asked_room(
     let Some(c) = set_back_at(body, plan, asks, opts, far, budget, stop)? else {
         return Ok(largest);
     };
-    let theirs = unasked_least(body, plan, asks, c, e).map_err(HoleError::Setback)?;
+    let theirs = unasked_least(body, plan, asks, c, e, budget, stop).map_err(HoleError::Setback)?;
     let span = span_room(body, e).map_err(HoleError::Setback)?;
     Ok(Length::from_mm(largest.mm().min(span - theirs)))
 }
@@ -1014,10 +1015,190 @@ fn set_back_at<'p>(
     Ok(set_back.then_some(c))
 }
 
+/// Points whose hull, widened by the distance returned with them, holds the rail on `face` of
+/// the round `planned` along `edge`: over each span's uv box, which is certified to hold the
+/// ball's exact feet ([`scx_surface::blend::RailSpan::cells`]), the corners of the box on a
+/// plane the round was planned on, the control points of the net over it on a net
+/// ([`on_net`]). The distance is what the restriction's and the points' arithmetic, and that of
+/// the gap measured to them, may be out by. `None` where the round has no such spans on the
+/// face, its support is another surface, or a box has no one place on the net. Work: a unit for each
+/// span, and for each control point of a net it is cut from, charged first.
+///
+/// # Errors
+///
+/// [`FillError::Patch`] where `stop` is set or the budget runs out.
+fn rail_hull(
+    planned: &crate::Planned,
+    edge: EdgeId,
+    face: FaceId,
+    apart: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Vec<Point3>, f64)>, FillError> {
+    let mut out = Vec::new();
+    let mut degrees = [0, 0];
+    let mut margin = 0.0_f64;
+    let Some(trace) = planned.trace() else {
+        return Ok(None);
+    };
+    for run in trace.runs().iter().filter(|r| r.edge() == edge) {
+        let Some(k) = run.faces().iter().position(|&f| f == face) else {
+            return Ok(None);
+        };
+        let Some(support) = run
+            .blend()
+            .supports()
+            .get(k)
+            .map(scx_surface::blend::Support::surface)
+        else {
+            return Ok(None);
+        };
+        for span in run.spans() {
+            let Some(cell) = span.cells().get(k).copied() else {
+                return Ok(None);
+            };
+            match support {
+                Surface::Plane(p) => {
+                    step(1, budget, stop)?;
+                    out.extend(
+                        [
+                            (cell.x_min(), cell.y_min()),
+                            (cell.x_max(), cell.y_min()),
+                            (cell.x_max(), cell.y_max()),
+                            (cell.x_min(), cell.y_max()),
+                        ]
+                        .map(|(u, v)| p.point(Point2::new(u, v))),
+                    );
+                }
+                Surface::Nurbs(net) => {
+                    step(1 + net.points().points().len(), budget, stop)?;
+                    let cell = match on_net(net, cell, apart) {
+                        OnNet::Part(cell) => cell,
+                        OnNet::Off => continue,
+                        OnNet::Unplaced => return Ok(None),
+                    };
+                    let Ok(part) = net.restrict(&cell) else {
+                        return Ok(None);
+                    };
+                    let positive = |w: &f64| *w > 0.0;
+                    if !part
+                        .weights()
+                        .is_none_or(|w| w.points().iter().all(positive))
+                    {
+                        return Ok(None);
+                    }
+                    // the points cut are divided by weights no smaller than the least
+                    let weights = net.weights().map_or(1.0, |w| {
+                        let (lo, hi) = (w.points().iter())
+                            .fold((f64::INFINITY, 0.0_f64), |(lo, hi), &x| {
+                                (lo.min(x), hi.max(x))
+                            });
+                        hi / lo
+                    });
+                    if !(weights > 0.0 && weights.is_finite()) {
+                        return Ok(None);
+                    }
+                    for (d, axis) in degrees.iter_mut().zip([ParamAxis::U, ParamAxis::V]) {
+                        *d = net.degree(axis).max(*d);
+                    }
+                    let largest = (net.points().points().iter().flatten())
+                        .fold(0.0_f64, |m, x| m.max(x.abs()));
+                    margin = margin.max(2.0 * weights * cut_error(largest, degrees));
+                    let points = part.points().points().iter();
+                    out.extend(points.map(|&p| Point3::from_array(p)));
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+    let largest = out.iter().fold(0.0_f64, |m, p| m.max(p.to_vec().length()));
+    margin += cut_error(largest, []);
+    Ok((!out.is_empty()).then_some((out, margin)))
+}
+
+/// Where a rail's uv box lies on a net ([`on_net`]).
+enum OnNet {
+    /// The part of the net's domain that holds all of the box that is on the net.
+    Part(Extent2d),
+    /// Wholly past the net's ends.
+    Off,
+    /// Not in one piece on the net.
+    Unplaced,
+}
+
+/// The part of `net`'s domain that `cell` covers, widened outward by a hair, so that a box
+/// along the net's side, of no width inside it, is kept.
+///
+/// A march may run past the end of a net that does not close: what lies past it is on no face
+/// of the net, whose trims are in its domain, and is left out. Along a direction whose ends may
+/// meet (a corner of the one end within `apart` of the other's), what lies past an end may be on
+/// the net again, at the other: such a box is [`OnNet::Unplaced`].
+fn on_net(net: &NurbsSurface<3>, cell: Extent2d, apart: f64) -> OnNet {
+    let size = net.domain();
+    let axes = [
+        (ParamAxis::U, cell.x_interval(), size.x_interval()),
+        (ParamAxis::V, cell.y_interval(), size.y_interval()),
+    ];
+    let mut kept = [size.x_interval(), size.y_interval()];
+    for (slot, (axis, cell, size)) in kept.iter_mut().zip(axes) {
+        let hair = 1e-9 * size.length();
+        let (lo, hi) = (
+            (cell.min() - hair).next_down(),
+            (cell.max() + hair).next_up(),
+        );
+        if (lo < size.min() || hi > size.max()) && may_close(net, axis, apart) {
+            return OnNet::Unplaced;
+        }
+        if hi < size.min() || lo > size.max() {
+            return OnNet::Off;
+        }
+        let Some(part) =
+            Extent1d::new(lo.max(size.min()), hi.min(size.max())).filter(|e| e.length() > 0.0)
+        else {
+            return OnNet::Unplaced;
+        };
+        *slot = part;
+    }
+    let [u, v] = kept;
+    OnNet::Part(Extent2d::from_intervals(u, v))
+}
+
+/// Whether the two ends of `net` along `axis` may be one curve: not where a corner of the one
+/// is further than `apart` from the same corner of the other (a clamped end's corners are its
+/// first and last control points; an end not clamped is taken to meet).
+fn may_close(net: &NurbsSurface<3>, axis: ParamAxis, apart: f64) -> bool {
+    let clamped = |axis| {
+        let (knots, d) = (net.knots(axis), net.degree(axis));
+        let same = |a: Option<&f64>, b: Option<&f64>| a.is_some() && a == b;
+        same(knots.first(), knots.get(d))
+            && same(
+                knots.last(),
+                knots.len().checked_sub(d + 1).and_then(|k| knots.get(k)),
+            )
+    };
+    let points = net.points();
+    let (m, n) = (
+        points.nrows().saturating_sub(1),
+        points.ncols().saturating_sub(1),
+    );
+    let pairs = match axis {
+        ParamAxis::U => [[(0, 0), (m, 0)], [(0, n), (m, n)]],
+        ParamAxis::V => [[(0, 0), (0, n)], [(m, 0), (m, n)]],
+    };
+    let far = |pair: [(usize, usize); 2]| {
+        let [Some(p), Some(q)] = pair.map(|(i, j)| points.get(i, j).copied()) else {
+            return false;
+        };
+        (Point3::from_array(p) - Point3::from_array(q)).length() > apart
+    };
+    let open = clamped(ParamAxis::U) && clamped(ParamAxis::V) && pairs.into_iter().any(far);
+    !open
+}
+
 /// Spring triangle `tri` (its ends and its rails' crossing, which hold it) at vertex `v` on
 /// plane `face`, between the rounds along `own`, clear of what else is on the face (t2
 /// 1221zzRT): of each of the face's edges but `own` by more than its round's rail reach there
-/// (zero for a sharp edge), and of the springs of the set-back corners ([`set_back_at`]) at
+/// (zero for a sharp edge; on a NURBS face of the hull of the edge and its rail, [`rail_hull`]), and of the springs of the set-back corners ([`set_back_at`]) at
 /// the face's other vertices. Each spring is held by the hull of all its controls, and a
 /// contact is decided exactly ([`hull_gap`], t2 1221zzTZ); clear is by more than the body's
 /// accuracy, under which the points themselves are not told apart.
@@ -1034,7 +1215,7 @@ fn clear_on_face(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     own: [EdgeId; 2],
-    face: FaceId,
+    (face, proved): (FaceId, Option<Vec3>),
     tri: [Point3; 3],
     v: VertexId,
     budget: &mut Budget,
@@ -1042,10 +1223,12 @@ fn clear_on_face(
 ) -> Result<(), FillError> {
     let blocked = HoleError::SpringClearance { face };
     let f = body.face(face).ok_or(blocked)?;
-    let Surface::Plane(plane) = f.surface() else {
-        return Err(blocked.into());
+    // on a net, seen along the normal proved along the spring: what is apart so seen is apart
+    let n = match (f.surface(), proved) {
+        (Surface::Plane(plane), _) => Vec3::from(plane.normal(Point2::new(0.0, 0.0))),
+        (_, Some(n)) => n,
+        _ => return Err(blocked.into()),
     };
-    let n = Vec3::from(plane.normal(Point2::new(0.0, 0.0)));
     let apart = body.resolution().approx().mm();
     let clear = |held: &[Point3], reach: f64| match hull_gap(&tri, held, n) {
         Some(gap) if gap > reach + apart => Ok(()),
@@ -1065,6 +1248,17 @@ fn clear_on_face(
         let (pa, pb) = (pa.point(), pb.point());
         if line_away(body, edge.id(), a).is_none() {
             return Err(blocked.into());
+        }
+        if let (Surface::Nurbs(_), Some(planned)) =
+            (f.surface(), crate::corner::planned_of(plan, edge.id()))
+        {
+            let mut strip = vec![pa, pb];
+            let (rail, margin) =
+                rail_hull(planned, edge.id(), face, apart, budget, stop)?.ok_or(blocked)?;
+            strip.extend(rail);
+            step(strip.len(), budget, stop)?;
+            clear(&strip, margin)?;
+            continue;
         }
         let reach = if crate::corner::planned_of(plan, edge.id()).is_some() {
             let mut most = 0.0_f64;
@@ -1098,7 +1292,7 @@ fn clear_on_face(
             continue;
         };
         // the springs are the same for a round of a Gn section (`smooth`)
-        let theirs = crate::setback::hole(body, plan, asks, c, opts, true)?;
+        let theirs = crate::setback::hole(body, plan, asks, c, opts, true, budget, stop)?;
         for s in theirs.springs.iter().filter(|s| s.faces.contains(&face)) {
             let mut held = s.controls();
             step(held.len(), budget, stop)?;
@@ -1252,10 +1446,10 @@ fn over_one_axis(
     let hole = &fill.hole;
     let mut d = Vec3::new(0.0, 0.0, 0.0);
     for s in &hole.springs {
-        let Some(Surface::Plane(p)) = body.face(s.faces[0]).map(|f| f.surface().clone()) else {
+        let Some(n) = crate::fill::spring_outward(body, s.faces[0], s.normals[0]) else {
             return Ok(false);
         };
-        d += Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+        d += n;
     }
     let Some(d) = d.normalized().map(scx_num::math::UnitVec3::as_vec) else {
         return Ok(false);

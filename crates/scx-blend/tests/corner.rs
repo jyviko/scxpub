@@ -1266,8 +1266,7 @@ fn three_unequal_rounds_at_a_corner_set_back_alike_in_any_order() {
 /// nets themselves (the least, the default within the room, the ball's feet in the plane
 /// square to the edge), are the planes' closed form: rounds of 1 and 2.5 at the corner, the
 /// leasts and chosen setbacks to `2e-3` of the resolution (a station's Newton and bracket)
-/// and the feet to `4e-3` of it; the hole refuses its springs on the nets
-/// ([`SpringWhy::General`](scx_blend::SpringWhy::General)), up front.
+/// and the feet to `4e-3` of it; the hole there is built, its springs proved on the nets.
 #[test]
 fn the_setbacks_on_a_blocks_nurbs_twin_are_the_planes_closed_form() {
     let tol = Document::default().resolution().approx().mm();
@@ -1292,8 +1291,16 @@ fn the_setbacks_on_a_blocks_nurbs_twin_are_the_planes_closed_form() {
                 &mut Budget::unlimited(),
                 &Stop::new(),
             );
-            let hole =
-                scx_blend::setback_hole(b, &plan, &asks, &corner, &BlendOptions::default()).err();
+            let hole = scx_blend::setback_hole(
+                b,
+                &plan,
+                &asks,
+                &corner,
+                &BlendOptions::default(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .err();
             (s, hole)
         };
         let (want, open) = sets(&body);
@@ -1301,16 +1308,7 @@ fn the_setbacks_on_a_blocks_nurbs_twin_are_the_planes_closed_form() {
         assert_eq!(open, None, "the planes' hole at {r}");
         let (got, hole) = sets(&twin);
         let got = got.unwrap_or_else(|e| panic!("the twin at {r}: {e:?}"));
-        assert!(
-            matches!(
-                hole,
-                Some(scx_blend::HoleError::Spring {
-                    why: scx_blend::SpringWhy::General,
-                    ..
-                })
-            ),
-            "the twin's hole at {r}: {hole:?}"
-        );
+        assert_eq!(hole, None, "the twin's hole at {r}");
         for w in &want {
             let g = got.iter().find(|g| g.edge == w.edge).unwrap();
             for (what, a, b) in [

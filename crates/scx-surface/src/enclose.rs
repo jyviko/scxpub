@@ -1391,11 +1391,15 @@ fn ivl_box(p: Point3<Ivl>) -> Option<Extent3d> {
 
 /// A procedural surface's box: inside its net's box, the net's box (its control points
 /// read, as a NURBS surface's are) widened outward by the net's bound, and for a net that
-/// is a fit (bound above 0) where that box meets the definition's interval form; past it,
-/// interval arithmetic on the definition, cut at the arc breaks of each turn as a torus is.
+/// is a fit (bound above 0) where that box meets the definition's interval form; past it, and
+/// for an offset whose net's pad is an estimate and no bound ([`Procedural::proved_net_over`],
+/// row PF7055), interval arithmetic on the definition, cut at the arc breaks of each turn as a
+/// torus is, an offset's met with its base's box moved ([`Offset::moved_box`]).
+///
+/// [`Offset::moved_box`]: crate::procedural::Offset::moved_box
 #[inline(never)]
 fn procedural(p: &Procedural, uv: Extent2d) -> Option<Extent3d> {
-    if let Some((n, bound)) = p.net_over(&uv) {
+    if let Some((n, bound)) = p.proved_net_over(&uv) {
         let b = nurbs(n, uv)?;
         let (lo, hi) = (b.min(), b.max());
         let r = Ivl::new(-bound, bound);
@@ -1434,15 +1438,25 @@ fn procedural(p: &Procedural, uv: Extent2d) -> Option<Extent3d> {
     let (cu, cv) = p.cuts(PER_ARC);
     let u = (uv.min().x, uv.max().x);
     let v = (uv.min().y, uv.max().y);
-    analytic(u, v, cu, cv, |a, b, n| p.eval(a, b, n))
+    let own = analytic(u, v, cu, cv, |a, b, n| p.eval(a, b, n));
+    let Definition::Offset(o) = p.definition() else {
+        return own;
+    };
+    // The form reads the base and its normal over the whole box at once, wide on a face of
+    // many spans; the base's own box is as tight as its net.
+    match (own, o.moved_box(uv)) {
+        // Both hold the surface, so they meet; were rounding to part them, the form stands.
+        (Some(f), Some(m)) => Some(f.intersect(m).unwrap_or(f)),
+        (f, m) => f.or(m),
+    }
 }
 
 /// A procedural surface's range along `d`: for one that is exactly its net (a blend's), the
 /// net's, partials included; for a line or conic generator, the mean-value
 /// form on the definition's closed form (as an analytic kind's); for a NURBS generator, the
 /// net's range widened by its bound (inside its box) or the definition's interval range
-/// (past it), with the partials left unbounded (the net's partials are not within the
-/// bound of the definition's).
+/// (past it, and where the net's pad is an estimate: [`Procedural::proved_net_over`]), with the
+/// partials left unbounded (the net's partials are not within the bound of the definition's).
 #[inline(never)]
 fn procedural_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> {
     // A surface that is exactly its net (a blend's) has the net's points and so its partials:
@@ -1468,11 +1482,16 @@ fn procedural_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
         )?;
         return along_kind(&parts, d);
     }
-    let range = if let Some((n, bound)) = p.net_over(&uv) {
+    let range = if let Some((n, bound)) = p.proved_net_over(&uv) {
         let r = net_range_along(n, d, uv)?;
         let m = |x: Ivl| Ivl::from(x.mag());
         let pad = (m(d[0]) + m(d[1]) + m(d[2])) * Ivl::from(bound);
         r + Ivl::new(-pad.hi, pad.hi)
+    } else if let Definition::Offset(_) = p.definition() {
+        // the offset's box ([`procedural`]) along `d`
+        let b = procedural(p, uv)?;
+        let (lo, hi) = (b.min(), b.max());
+        d[0] * Ivl::new(lo.x, hi.x) + d[1] * Ivl::new(lo.y, hi.y) + d[2] * Ivl::new(lo.z, hi.z)
     } else {
         analytic_with(
             u,

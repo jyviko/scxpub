@@ -288,6 +288,246 @@ fn the_convex_crossings_least_on_the_nurbs_twin_is_the_planes() {
     }
 }
 
+/// `edges` of `b` rounded `r` under `proofs`, geometry promotion on or off.
+fn round_edges(
+    b: &Brep,
+    edges: Vec<scx_brep::EdgeId>,
+    r: f64,
+    proofs: Proofs,
+    promote: bool,
+) -> Result<Brep, scx_blend::InsertError> {
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let mut settings = Settings::new().with_geometry_promotion_disabled(!promote);
+    settings.proofs = proofs;
+    let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(b, &[ask], &mut cx).map(|d| d.done.body)
+}
+
+/// Row `PF6266` (option D): at each crossing of the 44 convex edges, the NURBS twin's hole is
+/// the planes', each of its creased springs' halves proved on the net it lies on: the same
+/// controls to the feet's accuracy, and on each half the plane's normal.
+#[test]
+fn the_convex_crossings_holes_on_the_nurbs_twin_are_the_planes() {
+    use scx_blend::{BlendOptions, SetbackHole, setback_hole};
+    use scx_num::budget::{Budget, Stop};
+    let body = joined(exact_deg());
+    let inside: Vec<_> = INSIDE.iter().map(|p| edge_at(&body, *p)).collect();
+    let asks = [BlendAsk {
+        edges: body
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|e| !inside.contains(e))
+            .collect(),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let tol = Document::default().resolution().approx();
+    let holes = |b: &Brep| -> Vec<SetbackHole> {
+        let plan = scx_blend::plan(b, &asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let corners = plan.corners().iter().filter(|c| c.others().len() == 4);
+        corners
+            .map(|c| {
+                setback_hole(
+                    b,
+                    &plan,
+                    &asks,
+                    c,
+                    &BlendOptions::default(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("{e:?}"))
+            })
+            .collect()
+    };
+    let (planes, nets) = (holes(&body), holes(&twin));
+    assert_eq!((planes.len(), nets.len()), (10, 10));
+    let mut halves = 0;
+    for (a, b) in planes.iter().zip(&nets) {
+        assert_eq!(a.springs.len(), b.springs.len());
+        for (x, y) in a.springs.iter().zip(&b.springs) {
+            assert_eq!((x.faces, x.normals), (y.faces, [None; 2]));
+            for (p, q) in x.controls().iter().zip(y.controls()) {
+                assert!((*p - q).length() <= 1e-2 * tol.mm(), "{p:?}, {q:?}");
+            }
+            for (face, n) in y.faces.iter().zip(y.normals) {
+                let scx_surface::Surface::Plane(k) = body.face(*face).unwrap().surface() else {
+                    panic!("a cube's face");
+                };
+                let m = Vec3::from(k.normal(scx_num::vector2d::Point2::new(0.0, 0.0)));
+                assert!(n.unwrap().cross(m).length() <= 1e-7, "{n:?}, {m:?}");
+                halves += 1;
+            }
+        }
+    }
+    assert_eq!(halves, 80, "40 springs, two halves each");
+}
+
+/// Rows `PF6266`, `PF6111`: the inside or the outside edges of the join's NURBS twin rounded,
+/// promotion on and off, are the join's own rounded: a sound solid of as many faces and the
+/// same volume, to the resolution over the body's area.
+fn twin_as_analytic(off: f64, r: f64, convex: bool, proofs: Proofs, promote: bool) {
+    let label = format!("off {off:e} r {r} convex {convex} {proofs:?} promote {promote}");
+    let body = joined(exact_deg() + off);
+    let inside: Vec<_> = INSIDE.iter().map(|p| edge_at(&body, *p)).collect();
+    let edges: Vec<_> = body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|e| inside.contains(e) != convex)
+        .collect();
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let want = round_edges(&body, edges.clone(), r, proofs, true)
+        .unwrap_or_else(|e| panic!("{label}, planes: {e}"));
+    let got = round_edges(&twin, edges, r, proofs, promote)
+        .unwrap_or_else(|e| panic!("{label}, twin: {e}"));
+    let report = crate::sc::with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+    println!(
+        "{label}: volume {} against {}, {} faces against {}, {:?}, {} undecided",
+        vol(&got),
+        vol(&want),
+        got.faces().count(),
+        want.faces().count(),
+        report.list,
+        report.undecided.len()
+    );
+    assert!(
+        report.list.is_empty() && report.class == scx_check::Class::Solid,
+        "{label}: {:?}",
+        report.list
+    );
+    assert_eq!(got.faces().count(), want.faces().count(), "{label}: faces");
+    let within = area(&want) * Document::default().resolution().approx().mm();
+    assert!((vol(&got) - vol(&want)).abs() <= within, "{label}");
+}
+
+#[test]
+fn the_inside_rounds_on_the_nurbs_twin_are_the_planes() {
+    twin_as_analytic(0.0, 1.0, false, Proofs::Sample, true);
+}
+
+#[test]
+fn the_inside_rounds_on_the_nurbs_twin_need_no_promotion() {
+    twin_as_analytic(0.0, 1.0, false, Proofs::Sample, false);
+}
+
+#[test]
+fn the_inside_rounds_on_the_nurbs_twin_are_the_planes_under_prove() {
+    twin_as_analytic(0.0, 1.0, false, Proofs::Prove, true);
+}
+
+#[test]
+fn the_half_size_inside_rounds_on_the_nurbs_twin_are_the_planes() {
+    twin_as_analytic(0.0, 0.5, false, Proofs::Sample, true);
+}
+
+#[test]
+fn the_inside_rounds_on_the_turned_nurbs_twins_are_the_planes() {
+    for off in [1e-6, -2.96e-5, 1e-4, -1e-4] {
+        twin_as_analytic(off, 1.0, false, Proofs::Sample, true);
+    }
+}
+
+/// Turned 1e-4 degrees off, an inside round's rail crosses the sharp edge beside it a true
+/// 2.87e-7 mm ahead of the vertex, where its ball's other contact lies past that face's end;
+/// turned the other way it crosses behind. The round's least is set by its other face: on the
+/// twin it is the planes' at each corner, at both signs.
+#[test]
+fn a_rail_crossing_just_ahead_of_the_vertex_keeps_the_planes_least_setbacks() {
+    use scx_blend::least_setback;
+    use scx_num::budget::{Budget, Stop};
+    let tol = Document::default().resolution().approx();
+    for off in [1e-4, -1e-4] {
+        let body = joined(exact_deg() + off);
+        let asks = [BlendAsk {
+            edges: INSIDE.iter().map(|p| edge_at(&body, *p)).collect(),
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        }];
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let leasts = |b: &Brep| -> Vec<f64> {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let plan = scx_blend::plan(b, &asks, tol, &mut budget, &stop).unwrap();
+            plan.corners()
+                .iter()
+                .map(|c| {
+                    least_setback(b, &plan, &asks, c, &mut budget, &stop)
+                        .unwrap_or_else(|e| panic!("off {off:e}: {e:?}"))
+                        .length
+                        .mm()
+                })
+                .collect()
+        };
+        let (planes, nets) = (leasts(&body), leasts(&twin));
+        assert!(!planes.is_empty() && planes.len() == nets.len());
+        for (a, b) in planes.iter().zip(&nets) {
+            assert!(
+                *a > 0.0 && (a - b).abs() <= 2e-3 * tol.mm(),
+                "off {off:e}: {a}, {b}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_outside_rounds_on_the_nurbs_twin_are_the_planes() {
+    twin_as_analytic(0.0, 1.0, true, Proofs::Sample, true);
+}
+
+#[test]
+fn the_outside_rounds_on_the_nurbs_twin_need_no_promotion() {
+    twin_as_analytic(0.0, 1.0, true, Proofs::Sample, false);
+}
+
+/// Rows `PF6266`, `PF6017`: every edge of the join's NURBS twin rounded, each crossing set back
+/// past its rails' crossings on the nets themselves, at the exact angle and at Brett's point,
+/// is the join's own: sound, of as many faces and the same volume.
+fn both_on_twin(off: f64, r: f64, promote: bool) {
+    let body = joined(exact_deg() + off);
+    let edges: Vec<_> = body.edges().map(scx_brep::Edge::id).collect();
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let want = round_edges(&body, edges.clone(), r, Proofs::Sample, true).unwrap();
+    let got = round_edges(&twin, edges, r, Proofs::Sample, promote)
+        .unwrap_or_else(|e| panic!("off {off:e} r {r} promote {promote}: {e}: {e:?}"));
+    let report = crate::sc::with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+    println!(
+        "off {off:e} r {r} promote {promote}: volume {} against {}, {} faces against {}",
+        vol(&got),
+        vol(&want),
+        got.faces().count(),
+        want.faces().count()
+    );
+    assert!(
+        report.list.is_empty() && report.class == scx_check::Class::Solid,
+        "{:?}",
+        report.list
+    );
+    assert_eq!(got.faces().count(), want.faces().count());
+    let within = area(&want) * Document::default().resolution().approx().mm();
+    assert!((vol(&got) - vol(&want)).abs() <= within);
+}
+
+#[test]
+fn every_edge_rounded_on_the_nurbs_twin_is_the_planes() {
+    both_on_twin(0.0, 1.0, true);
+}
+
+#[test]
+fn every_edge_rounded_on_the_nurbs_twin_needs_no_promotion() {
+    both_on_twin(0.0, 1.0, false);
+}
+
+#[test]
+fn every_edge_rounded_on_the_nurbs_twin_at_the_reported_point_is_the_planes() {
+    both_on_twin(-1e-4, 0.87, true);
+}
+
 /// The volume of the join at the exact angle with every edge rounded r 1 (Sample and Prove
 /// alike), measured once the closed-form checks of [`both_rounded`] passed: a regression
 /// record, not a truth (t2 1221zzRT), of the patch whose two derivatives across each inner side

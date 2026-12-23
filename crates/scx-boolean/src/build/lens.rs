@@ -50,6 +50,7 @@ use scx_surface::{Aim, Surface, curve_curve_gap, curve_surface_gap, point_curve_
 use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::Side;
 use crate::imprint::Imprint;
+use crate::own_crossing::OwnCrossings;
 
 /// A face of the draft that collapses, as [`lens`] or [`crevice`] reads it: `face` is left
 /// out, and `across` runs along `kept` where it ran along `gone` (one edge for a lens, the
@@ -102,6 +103,7 @@ struct Collapse {
 /// Also each face collapsed, with the face across that took its place ([`Lenses::across`]).
 pub(crate) fn lenses(
     m: &mut Imprint,
+    crossings: &OwnCrossings,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -132,7 +134,8 @@ pub(crate) fn lenses(
         // off it first, and the face read again.
         if let Some((g, v)) = seam_split(m, f)
             && (lens_along_chain(m, [f, g], v, &reaches, budget, stop) == Some(true)
-                || crevice(m, f, &reaches, doc, budget, stop).is_some_and(|c| c.strip.is_some()))
+                || crevice(m, f, crossings, &reaches, doc, budget, stop)
+                    .is_some_and(|c| c.strip.is_some()))
         {
             todo.extend(unseam(
                 m,
@@ -152,7 +155,7 @@ pub(crate) fn lenses(
         }
         let c = match lens(m, f, &reaches, doc, budget, stop) {
             Some(c) => c,
-            None => match crevice(m, f, &reaches, doc, budget, stop) {
+            None => match crevice(m, f, crossings, &reaches, doc, budget, stop) {
                 Some(Crevice { strip: Some(c), .. }) => c,
                 Some(Crevice {
                     across,
@@ -222,7 +225,7 @@ pub(crate) fn lenses(
             .flat_map(|l| &l.uses)
             .any(|u| touched.contains(&u.edge));
         if operand_faces(m, f, across).is_some()
-            && crevice(m, f, &reaches, doc, budget, stop)
+            && crevice(m, f, crossings, &reaches, doc, budget, stop)
                 .is_some_and(|c| raised_here || c.pinched || c.within_records)
         {
             return Err(refused(m, f, across));
@@ -1357,10 +1360,11 @@ fn other(m: &Imprint, e: EdgeId, f: FaceId) -> Option<FaceId> {
 /// the face's height times the difference of the axes' directions. A vertex of an edge
 /// `across` does not bound farther from its surface than the bar plus its own reach shows
 /// first, in closed form, that no point near it is within the bar: no crevice, and no gap
-/// is searched.
+/// is searched. Nor is one where the axes' turn over the face's height is past the bar.
 fn crevice(
     m: &Imprint,
     f: FaceId,
+    crossings: &OwnCrossings,
     reaches: &Reaches,
     doc: Document,
     budget: &mut Budget,
@@ -1412,6 +1416,12 @@ fn crevice(
         };
         g
     };
+    // PF6253: two walls decided to cross in two lines bound a lens or a crescent, which its
+    // ends close however thin it is; a wall parted in it leaves a piece within the reach of
+    // the other all over, and the lens's own end beside it.
+    if operand_faces(m, f, across).is_some_and(|[x, y]| crossings.lines(Side::A, x, y).is_some()) {
+        return None;
+    }
     let Surface::Cylinder(theirs) = m.draft.face(across)?.surface().clone() else {
         return None;
     };
@@ -1481,6 +1491,27 @@ fn crevice(
     let b = if a.dot(b) < 0.0 { -b } else { b };
     let tilt = (a - b).length() + 4.0 * f64::EPSILON;
     let height = vs.hi - vs.lo;
+    // The spread in closed form, whatever the boundary's bounds (a drill's mouth closed onto
+    // `across` within the resolution bounds its use by its gap from the face's surface,
+    // PF2894): every point of the face lies on its own cylinder, within the radii's
+    // difference, the distance of its axis's point at its height from the axis of `across`,
+    // and its radius times the axes' angle squared of that surface. The distance between
+    // two lines is convex along either, so its largest over the face's height is at an end.
+    let axis_off = |v: f64| {
+        let w = own.frame().origin() + a * v - o;
+        let scale = (w.length() + 1.0) * gamma(8);
+        (w - z * w.dot(z)).length() + scale
+    };
+    let r_own = own.radius().mm();
+    let closed =
+        ((r_own - r_across).abs() + axis_off(vs.lo).max(axis_off(vs.hi)) + r_own * tilt * tilt)
+            * (1.0 + gamma(8));
+    // perf: the spread below is the lesser of this and of the boundary's gaps plus the ruling's
+    // turn. Where the turn alone reaches the bar too (a letter's cap beside its side, the axes
+    // square), no gap can bring it under, and none is searched.
+    if closed >= summed && height * tilt >= summed {
+        return None;
+    }
     let acc = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
     // Each boundary point's distance from the surface of `across`, at most.
     let mut worst = 0.0_f64;
@@ -1534,21 +1565,6 @@ fn crevice(
         };
         worst = worst.max(gap + acc(u.bound.as_deref()));
     }
-    // The same in closed form, whatever the boundary's bounds (a drill's mouth closed onto
-    // `across` within the resolution bounds its use by its gap from the face's surface,
-    // PF2894): every point of the face lies on its own cylinder, within the radii's
-    // difference, the distance of its axis's point at its height from the axis of `across`,
-    // and its radius times the axes' angle squared of that surface. The distance between
-    // two lines is convex along either, so its largest over the face's height is at an end.
-    let axis_off = |v: f64| {
-        let w = own.frame().origin() + a * v - o;
-        let scale = (w.length() + 1.0) * gamma(8);
-        (w - z * w.dot(z)).length() + scale
-    };
-    let r_own = own.radius().mm();
-    let closed =
-        ((r_own - r_across).abs() + axis_off(vs.lo).max(axis_off(vs.hi)) + r_own * tilt * tilt)
-            * (1.0 + gamma(8));
     let spread = ((worst + height * tilt) * (1.0 + gamma(8))).min(closed);
     if spread.is_nan() || spread >= summed {
         return None;
@@ -1729,7 +1745,10 @@ fn near_bound(m: &Imprint, g: FaceId, e: EdgeId, zone: f64) -> Option<f64> {
         .iter()
         .flat_map(|l| &l.uses)
         .filter(|u| u.edge == e)
-        .map(|u| u.bound.as_deref().map_or(zone, |r| r.acc.length().mm()))
+        .map(|u| {
+            let stated = u.bound.as_deref().and_then(Recorded::stated);
+            stated.map_or(zone, |a| a.length().mm())
+        })
         .reduce(f64::max)
 }
 

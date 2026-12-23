@@ -1019,11 +1019,11 @@ fn the_walk_outwards_ends_between_adjacent_floats() {
 #[test]
 fn the_walk_outwards_passes_its_budget_and_its_stop_on() {
     let r = reach(|_, _| true, 0.0, 1.0, &mut Budget::new(0), &Stop::new());
-    assert!(matches!(r, Err(RevolvedError::Exhausted)), "{r:?}");
+    assert!(matches!(r, Err(Halted::Exhausted)), "{r:?}");
     let stop = Stop::new();
     stop.set();
     let r = reach(|_, _| true, 0.0, 1.0, &mut Budget::unlimited(), &stop);
-    assert!(matches!(r, Err(RevolvedError::Stopped)), "{r:?}");
+    assert!(matches!(r, Err(Halted::Stopped)), "{r:?}");
 }
 
 /// The parabola `r = 12 + 4t - 4t^2, z = 4t` over `t` in `[0, 0.1]`, turned about z.

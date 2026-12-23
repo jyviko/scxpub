@@ -68,13 +68,15 @@ pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
     CapCircle, Contact, ExtensionClip, ExtensionLimit, GreatArc, JointContact, JointEnd,
     KnotCrossing, KnotLine, LuneClip, LuneClipError, LuneSide, NetJoint, RailError, RailJoint,
-    RailKnot, RailSpan, RailSweep, SpanEnd, StationSides, ValleyLune, rail_curve,
+    RailKnot, RailSpan, RailSweep, SpanEnd, StationSides, ValleyLune, move_lifted, rail_curve,
     rail_curve_closed, span_lifted,
 };
 pub(crate) use section::order_of;
+pub(crate) use section::{GAUSS_NODES, GAUSS_WEIGHTS};
 
 mod breaks;
 mod close;
+mod corrected;
 mod exact;
 mod law;
 mod lead;
@@ -116,7 +118,8 @@ impl Side {
 /// proved to be a quadric, that quadric ([`Support::standing_for`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Support {
-    surface: Arc<Surface>,
+    /// The surface, and the wall beside it (row PF6407).
+    surface: Arc<corrected::Held>,
     side: Side,
     rail: Curve2,
     stand_in: Option<Arc<StandIn>>,
@@ -194,9 +197,9 @@ impl Support {
     /// The support on `surface`, the ball on `side` of it, its foot at spine parameter `t`
     /// seeded at `rail`'s point at `t` (in `surface`'s uv).
     #[must_use]
-    pub const fn new(surface: Arc<Surface>, side: Side, rail: Curve2) -> Self {
+    pub fn new(surface: Arc<Surface>, side: Side, rail: Curve2) -> Self {
         Self {
-            surface,
+            surface: corrected::Held::new(surface),
             side,
             rail,
             stand_in: None,
@@ -217,7 +220,7 @@ impl Support {
         stand_in: StandIn,
     ) -> Self {
         Self {
-            surface,
+            surface: corrected::Held::new(surface),
             side,
             rail,
             stand_in: Some(Arc::new(stand_in)),
@@ -236,6 +239,32 @@ impl Support {
             stand_in: self.stand_in.clone(),
             leads: self.leads.clone(),
         }
+    }
+
+    /// The same support, its proofs reading the corrected wall beside a NURBS surface, or the
+    /// surface as stored (row PF6407).
+    fn reading_corrected(mut self, corrected: bool) -> Self {
+        if matches!(self.surface(), Surface::Nurbs(_)) {
+            let surface = self.shared().clone();
+            self.surface = if corrected {
+                corrected::Held::new(surface)
+            } else {
+                corrected::Held::as_stored(surface)
+            };
+        }
+        self
+    }
+
+    /// The corrected net beside this support's surface, where it has one and its blend reads it
+    /// (row PF6407).
+    fn corrected(&self) -> Option<&corrected::Corrected> {
+        self.surface.corrected()
+    }
+
+    /// This support's patch at `at`, its knot spans taken from `sides`, as every proof reads
+    /// it (row PF6407).
+    fn wall(&self, at: Point2, sides: [scx_nurbs::Approach; 2]) -> Option<corrected::Wall<'_>> {
+        corrected::Wall::at_from(self.surface(), self.corrected(), at, sides)
     }
 
     /// The same support led from the face rolled off by `lead` too (row `PF5145`): a link
@@ -328,13 +357,13 @@ impl Support {
     /// The surface.
     #[must_use]
     pub fn surface(&self) -> &Surface {
-        &self.surface
+        self.surface.surface()
     }
 
     /// The shared surface.
     #[must_use]
-    pub const fn shared(&self) -> &Arc<Surface> {
-        &self.surface
+    pub fn shared(&self) -> &Arc<Surface> {
+        self.surface.surface()
     }
 
     /// The side the ball lies on.
@@ -634,7 +663,7 @@ impl Blend {
         {
             return Err(BlendError::RollingBallLaw);
         }
-        Ok(Self {
+        let mut blend = Self {
             supports,
             leads: lead::leads(&spine),
             spine,
@@ -643,7 +672,14 @@ impl Blend {
             narrows: [false; 2],
             opens: Opens::default(),
             uncut: None,
-        })
+        };
+        // one wall for every proof of this blend (row PF6407): the corrected one where a varying
+        // ball's fold test may cross its lines, else the stored one. Nothing proved of a
+        // constant size crosses a line, and widening its supports for it would loosen the net's
+        // higher orders on short knot spans
+        let varying = blend.touches();
+        blend.supports = blend.supports.map(|s| s.reading_corrected(varying));
+        Ok(blend)
     }
 
     /// The blend with every support's leads on the side of their seams the spine's point lies on

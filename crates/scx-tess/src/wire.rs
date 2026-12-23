@@ -98,6 +98,9 @@ pub(crate) struct Leveled {
     /// The edges of its polylines whose chord was measured, not proved (each owing
     /// [`Owed::SampledEdgeChord`](scx_num::cert::Owed::SampledEdgeChord)), in edge order.
     pub(crate) sampled_edges: Vec<EdgeIndex>,
+    /// The edges of its polylines with too few segments ([`EdgeSamples::is_short`]), in edge
+    /// order.
+    pub(crate) short_edges: Vec<EdgeIndex>,
     /// Their edge chord bound site's mark ([`Basis::Deferred`] of
     /// [`Owed::SampledEdgeChord`](scx_num::cert::Owed::SampledEdgeChord)); `None` where
     /// [`Leveled::sampled_edges`] is empty.
@@ -183,6 +186,7 @@ pub(crate) fn wire_levels_for(
     let mut edges = Vec::with_capacity(all.len());
     let mut params = Vec::with_capacity(all.len());
     let mut sampled_edges = Vec::new();
+    let mut short_edges = Vec::new();
     let mut edges_basis = None;
     for (e, samples) in all.into_iter().zip(sampled) {
         let id = e.id();
@@ -224,6 +228,9 @@ pub(crate) fn wire_levels_for(
             sampled_edges.push(edge_index(id));
             edges_basis = Some(basis);
         }
+        if samples.is_short() {
+            short_edges.push(edge_index(id));
+        }
         edges.push(EdgePolyline {
             edge: edge_index(id),
             points,
@@ -240,12 +247,14 @@ pub(crate) fn wire_levels_for(
         chord_bound: Vec::new(),
     };
     sampled_edges.sort_unstable();
+    short_edges.sort_unstable();
     Ok(Leveled {
         mesh,
         params,
         levels,
         relaxed_basis,
         sampled_edges,
+        short_edges,
         edges_basis,
     })
 }

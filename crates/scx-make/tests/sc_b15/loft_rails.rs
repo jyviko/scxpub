@@ -109,7 +109,7 @@ fn two_rails_to_the_apex_of_a_pyramid() {
     let apex = p3(0.0, 0.0, 30.0);
     let edge = |s: f64| polyline(&[[10.0 * s, 10.0 * s, 0.0], [0.0, 0.0, 30.0]]);
     let m = loft_rails_to_point(
-        &Section::new(xy(0.0), square(10.0)),
+        &[Section::new(xy(0.0), square(10.0))],
         apex,
         &[edge(1.0), edge(-1.0)],
         RailFit::Scale,
@@ -129,7 +129,7 @@ fn four_rails_to_the_apex_of_a_pyramid() {
     let apex = p3(0.0, 0.0, 30.0);
     let corner = |x: f64, y: f64| polyline(&[[10.0 * x, 10.0 * y, 0.0], [0.0, 0.0, 30.0]]);
     let m = loft_rails_to_point(
-        &Section::new(xy(0.0), square(10.0)),
+        &[Section::new(xy(0.0), square(10.0))],
         apex,
         &[
             corner(1.0, 1.0),

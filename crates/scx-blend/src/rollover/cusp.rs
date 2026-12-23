@@ -221,10 +221,21 @@ pub(crate) fn roll(
     let Some((size, section)) = second_ask else {
         return Ok(Rolled::Refused(None));
     };
+    // each pass's asks by their places in `asks`, which its refusal is named by
+    let holds = |of: &dyn Fn(EdgeId) -> bool| -> Vec<usize> {
+        let held = asks.iter().enumerate();
+        held.filter(|(_, a)| a.edges.iter().any(|&e| of(e)))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let refused = |e: InsertError, places: &[usize]| {
+        let e = crate::insert::asks_as_given(e, places);
+        Ok(Rolled::Refused(Some(Box::new(e))))
+    };
     let first = match crate::insert::blend_given(body, &lead, opts, cx) {
         Ok(first) => first,
         Err(e) if passes_on(&e) => return Err(e),
-        Err(e) => return Ok(Rolled::Refused(Some(Box::new(e)))),
+        Err(e) => return refused(e, &holds(&|e| !concave.contains(&e))),
     };
     let at = &first.done.body;
     let ball = size.radius().map_or(0.0, Length::mm);
@@ -293,7 +304,10 @@ pub(crate) fn roll(
     let second = match crate::insert::blend_as(at, core::slice::from_ref(&ask), &then, pass, cx) {
         Ok(second) => second,
         Err(e) if passes_on(&e) => return Err(e),
-        Err(e) => return Ok(Rolled::Refused(Some(Box::new(e)))),
+        // its one ask is every concave round's, of one size: the ask named is the first that
+        // holds one, a representative of several equal ones. It need not hold the round that
+        // failed, nor is it said that changing it alone would build
+        Err(e) => return refused(e, &holds(&|e| concave.contains(&e))),
     };
     let Blended {
         done: Done {

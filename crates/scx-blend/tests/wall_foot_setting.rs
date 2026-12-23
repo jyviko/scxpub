@@ -31,13 +31,15 @@
 )]
 use core::f64::consts::PI;
 
-use scx_blend::{Chamfer, InsertError, Size};
+use scx_blend::{Chamfer, InsertError, KeepError, Size};
 use scx_brep::{Brep, EdgeId, FaceId};
+use scx_num::vector3d::Vec3;
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    Where, blended, blended_cut_under, block, chamfer, chamfer_cut_under, classify, cut, edge_at,
-    extrude_in, extrude_xy, frame, mm, polygon, rel, round, round_cut_under, sound, union, vol,
+    Where, arc, blended, blended_cut_under, block, chamfer, chamfer_cut_under, classify, common,
+    cut, edge_at, ellipse_within, extrude_in, extrude_xy, frame, kept_below, line, mm, polygon,
+    rect, rel, round, round_cut_under, sound, union, vol, with_cx,
 };
 
 /// WR-631's stepped bar, swept 20 along z.
@@ -704,7 +706,8 @@ fn an_oblique_end_s_cut_past_its_edge_is_not_given_back() {
 /// Row `PF6714`: what a round stopped on a wall gives back under it does not depend on a second
 /// wall beside it, square to the face or leaning: with and without the wall the takes differ by
 /// the wall's width times `r t - (t sqrt(r^2 - t^2) + r^2 asin(t / r)) / 2`, `t` the round's
-/// contact past the wall's foot. solidcore cuts under the first wall where the second leans
+/// contact past the wall's foot; and the second wall alone gives back what lies inside its own
+/// leaning front (row `PF6778`). solidcore cuts under the first wall where the second leans
 /// (`bug:round-cuts-under-a-square-wall-beside-a-leaning-one`).
 #[test]
 fn a_wall_is_stopped_on_whatever_stands_beside_it() {
@@ -729,6 +732,16 @@ fn a_wall_is_stopped_on_whatever_stands_beside_it() {
                 vol(b) - vol(&got)
             };
             let (with, without) = (takes(&union(&one, &wall)), takes(&one));
+            // the second wall's front carried on down, `slope` nearer the edge for each 1
+            let slope = (top - 1.5) / 4.0;
+            let under = kept_below(true, r, |t, y| {
+                5.0 * (y - (1.5 - slope * t).max(0.0)).max(0.0)
+            });
+            let want = 40.0 * r * r * (1.0 - PI / 4.0) - under;
+            assert!(
+                (without - want).abs() < 1e-6,
+                "{what}: {without} against {want}"
+            );
             assert!(
                 (without - with - back).abs() < 1e-8,
                 "{what}: {without} less {with} against {back}"
@@ -864,8 +877,8 @@ fn a_blend_ends_on_a_leaning_foot_that_gets_no_column() {
 /// Rows `PF6714` and `PF6516`: as above with A's front leaning, `m` back for each 1 up, so A gets the
 /// column of a leaning wall. Its box too leaves B standing: the blend ends on B. Stopped on A it
 /// takes the chamfer's section less, over A's 10, the part of it past A's plane carried down,
-/// `t^2 / (2 (1 - m))` with `t = d - 1.5`; that where A runs on to the block's back (free on the
-/// face it is kept as a boss is, carried straight down: `t^2 / 2`).
+/// `t^2 / (2 (1 - m))` with `t = d - 1.5`, free on the face as where it runs on to the block's
+/// back (row `PF6778`, Brett D113).
 #[test]
 fn a_blend_beside_a_leaning_wall_ends_on_the_wall_its_edge_ends_on() {
     let base = union(
@@ -892,7 +905,7 @@ fn a_blend_beside_a_leaning_wall_ends_on_the_wall_its_edge_ends_on() {
                     (
                         "stop",
                         chamfer(&b, &[e], d),
-                        whole - 5.0 * t * t / if back < 30.0 { 1.0 } else { 1.0 - m },
+                        whole - 5.0 * t * t / (1.0 - m),
                     ),
                 ] {
                     let what = format!("{how} {d}, leaning {m}, A to {back}");
@@ -1115,6 +1128,64 @@ fn a_ridge_across_the_part_that_ends_the_edge_keeps_the_edge_past_it() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Row `PF4948`: the ridge square across the part and a wall standing 1.5 in from the edge, the
+/// edges either side of the ridge chamfered together under the wall. It is not built, and names
+/// the size whose rail stops short of the wall, which is built and takes both prisms.
+#[test]
+fn a_chamfer_not_cut_under_a_wall_names_the_size_short_of_it() {
+    let b = union(
+        &block([0.0; 3], [40.0, 30.0, 10.0]),
+        &block([20.0, 0.0, 10.0], [6.0, 30.0, 4.0]),
+    );
+    let b = union(&b, &block([5.0, 1.5, 10.0], [10.0, 8.5, 4.0]));
+    let picks = [16.0, 35.0].map(|x| edge_at(&b, [x, 0.0, 10.0]));
+    for d in [2.0, 3.0] {
+        let fits = match chamfer_cut_under(&b, &picks, d) {
+            Err(InsertError::TooLarge { fits, .. }) => fits,
+            got => panic!("{d}: {:?}", got.err()),
+        };
+        assert!((fits - 1.49).abs() < 1e-6, "{d}: {fits}");
+        let done = chamfer_cut_under(&b, &picks, fits).unwrap();
+        sound("short of the wall", &done);
+        let takes = vol(&b) - vol(&done);
+        assert!((takes - 34.0 * fits * fits / 2.0).abs() < 1e-7, "{takes}");
+    }
+}
+
+/// Row `PF4948`: a chamfer cut under a wall 1.5 in from its edge, beside another edge that cannot
+/// take the size: the rim of a rod of radius 1.8, or an edge with a closed bore just inside it.
+/// Asked in either order the refusal is at that other edge, and never names the wall's 1.49.
+#[test]
+fn a_chamfer_cut_under_a_wall_takes_no_blame_for_another_edge() {
+    let base = union(
+        &block([0.0; 3], [100.0, 30.0, 10.0]),
+        &block([5.0, 1.5, 10.0], [10.0, 8.5, 4.0]),
+    );
+    let rod = |o: [f64; 3], z: [f64; 3], x: [f64; 3], r: f64, h: f64| {
+        let f = frame(o, z, x);
+        with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(h), cx).unwrap().body)
+    };
+    let (ex, ey, ez) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let standing = union(&base, &rod([60.0, 15.0, 10.0], ez, ex, 1.8, 5.0));
+    let bored = cut(&base, &rod([40.0, 28.8, 8.8], ex, ey, 0.8, 20.0));
+    let d = 3.0;
+    for (b, at) in [
+        (&standing, [61.8, 15.0, 15.0]),
+        (&bored, [30.0, 30.0, 10.0]),
+    ] {
+        let (under, other) = (edge_at(b, [30.0, 0.0, 10.0]), edge_at(b, at));
+        let alone = chamfer_cut_under(b, &[under], d).unwrap();
+        assert!((vol(b) - vol(&alone) - 50.0 * d * d).abs() < 1e-7);
+        for picks in [[under, other], [other, under]] {
+            let why = chamfer_cut_under(b, &picks, d).map(drop).unwrap_err();
+            assert!(!matches!(why, InsertError::TooLarge { .. }), "{why:?}");
+            let said = format!("{why:?}");
+            assert!(said.contains(&format!("{other:?}")), "{said}");
+            assert!(!said.contains(&format!("{under:?}")), "{said}");
+        }
+    }
+}
+
 /// Row `PF6714`: a wall 3 long and 10 deep, square or its near side leaning, stands on the edge of a
 /// block, the edge picked on both sides of it. Each blend ends on it, in either setting and pick
 /// order: neither is run on under it, nor given back by the other's.
@@ -1159,4 +1230,424 @@ fn an_edge_picked_on_both_sides_of_a_wall_is_blended_up_to_it() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF7002`: a cylinder of radius 2.4 leaning 3 in 4 out of a block's top, its foot an ellipse
+/// that starts 1.5 back from the edge. Its face's box dips
+/// below the top, though the face does not, and the boss was passed over: the chamfer cut under it
+/// with [`WallFoot::Stop`] asked. Stopped, the blend leaves what lies inside the cylinder carried
+/// on below its foot (row `PF6778`, Brett D113): at each depth its section, the foot's ellipse
+/// moved along the axis. Leaning back, chamfers 2 and 3 leave 0.725655 and 8.238269; its near side
+/// touches the round of 3 at depth 1.2 and parts from it again, so rounds just either side of 3
+/// are asked too. Leaning back, out over the edge and along it, at the
+/// edge's middle and off it, on a block square to the axes and turned in space. Cut under, a chamfer
+/// takes all.
+#[test]
+fn a_blend_stops_under_a_leaning_cylinder() {
+    let turned = frame([3.0, -2.0, 5.0], [0.36, 0.48, 0.8], [0.8, -0.6, 0.0]);
+    let square = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let mut wrong = Vec::new();
+    for (place, f) in [("square", square), ("turned", turned)] {
+        let [x, y, z]: [Vec3; 3] = [f.x().into(), f.y().into(), f.z().into()];
+        let dir = |v: [f64; 3]| {
+            let d = x * v[0] + y * v[1] + z * v[2];
+            [d.x, d.y, d.z]
+        };
+        let at = |p: [f64; 3]| {
+            let q = f.origin() + x * p[0] + y * p[1] + z * p[2];
+            [q.x, q.y, q.z]
+        };
+        let base = extrude_in(&f, rect([0.0, 0.0], [40.0, 30.0]), vec![], 0.0, 10.0);
+        // the axis's lean, the foot's middle, and its half widths along the edge and across it
+        for (lean, [mx, my], [a, b]) in [
+            ([0.0, 0.6], [20.0, 4.5], [2.4, 3.0]),
+            ([0.0, 0.6], [11.0, 4.5], [2.4, 3.0]),
+            ([0.0, -0.6], [20.0, 4.5], [2.4, 3.0]),
+            ([0.6, 0.0], [20.0, 3.9], [3.0, 2.4]),
+        ] {
+            // turned in space, the one off the middle alone
+            if place == "turned" && (mx, my) != (11.0, 4.5) {
+                continue;
+            }
+            let axis = [lean[0], lean[1], 0.8];
+            let from = at([mx - 3.0 * axis[0], my - 3.0 * axis[1], 10.0 - 3.0 * 0.8]);
+            let boss = crate::sc::cylinder(from, dir(axis), 2.4, 11.0);
+            let body = union(&base, &boss);
+            let e = edge_at(&body, at([2.0, 0.0, 10.0]));
+            for d in [2.0_f64, 2.9, 3.0, 3.1] {
+                let within = |t: f64, y: f64| ellipse_within(my - t * lean[1] / 0.8, [a, b], y);
+                let flat = kept_below(false, d, within);
+                let rolled = kept_below(true, d, within);
+                if (lean, d) == ([0.0, 0.6], 3.0) {
+                    assert!((flat - 8.238269).abs() < 1e-6, "{flat}");
+                }
+                let (chamfered, rounded) = (20.0 * d * d, 40.0 * d * d * (1.0 - PI / 4.0));
+                let mut cases = vec![
+                    ("chamfer stop", chamfer(&body, &[e], d), chamfered - flat),
+                    ("round stop", round(&body, &[e], d), rounded - rolled),
+                ];
+                if place == "square" {
+                    let under = chamfer_cut_under(&body, &[e], d);
+                    cases.push(("chamfer under", under, chamfered));
+                }
+                for (how, got, want) in cases {
+                    let what = format!("{how} {d}, leaning {lean:?} at {mx}, {place}");
+                    match got {
+                        Err(why) => wrong.push(format!("{what}: {why:?}")),
+                        Ok(got) => {
+                            sound(&what, &got);
+                            let takes = vol(&body) - vol(&got);
+                            if (takes - want).abs() >= 1e-6 {
+                                wrong.push(format!("{what}: {takes} against {want}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF7002`: a post 6 square, 1.5 back from a block's edge, with an arm out over
+/// the edge whose end hangs down to 1 below the block's top or 1 above it, its underside 6 wide.
+/// The footprint's box, turned with the part, reaches 3 below that top. Stopped, a chamfer keeps the
+/// same prism under the post in every case.
+#[test]
+fn a_boss_whose_arm_hangs_below_its_support_is_read_alike_however_the_part_is_turned() {
+    let h = 0.5_f64.sqrt();
+    let mut wrong = Vec::new();
+    for hangs in [-1.0, 1.0] {
+        for d in [2.0_f64, 3.0] {
+            // the prism under the post, 6 long and past its side by `d - 1.5`, kept
+            let want = 20.0 * d * d - 3.0 * (d - 1.5) * (d - 1.5);
+            for (place, f) in [
+                ("square", frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])),
+                ("turned", frame([0.0; 3], [h, 0.0, h], [0.0, -1.0, 0.0])),
+            ] {
+                let [x, y, z]: [Vec3; 3] = [f.x().into(), f.y().into(), f.z().into()];
+                let at = |p: [f64; 3]| {
+                    let q = f.origin() + x * p[0] + y * p[1] + z * p[2];
+                    [q.x, q.y, q.z]
+                };
+                let base = extrude_in(&f, rect([0.0, 0.0], [40.0, 30.0]), vec![], 0.0, 10.0);
+                let side = frame(at([17.0, 0.0, 10.0]), [x.x, x.y, x.z], [y.x, y.y, y.z]);
+                let arm = polygon(&[
+                    [1.5, -3.0],
+                    [7.5, -3.0],
+                    [7.5, 8.0],
+                    [-9.0, 8.0],
+                    [-9.0, hangs],
+                    [-3.0, hangs],
+                    [-3.0, 4.0],
+                    [1.5, 4.0],
+                ]);
+                let body = union(&base, &extrude_in(&side, arm, vec![], 0.0, 6.0));
+                let e = edge_at(&body, at([2.0, 0.0, 10.0]));
+                let what = format!("chamfer {d}, the arm to {hangs}, {place}");
+                match chamfer(&body, &[e], d) {
+                    Err(why) => wrong.push(format!("{what}: {why:?}")),
+                    Ok(got) => {
+                        sound(&what, &got);
+                        let takes = vol(&body) - vol(&got);
+                        if (takes - want).abs() >= 1e-6 {
+                            wrong.push(format!("{what}: {takes} against {want}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A boss 10 long over x 15..25 and `y` from `foot[0]` to `foot[1]` on the block 40 x 30 x 10, 4
+/// high, its front and back leaning by `lean` for each 1 up.
+fn leaning_lug(foot: [f64; 2], [front, back]: [f64; 2]) -> Brep {
+    let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let side = polygon(&[
+        [foot[0], 10.0],
+        [foot[1], 10.0],
+        [foot[1] + 4.0 * back, 14.0],
+        [foot[0] + 4.0 * front, 14.0],
+    ]);
+    extrude_in(&f, side, vec![], 15.0, 25.0)
+}
+
+/// Row `PF6778` (Brett, D113): a lug's leaning sides go on below its foot on their own planes, for
+/// rounds and chamfers, whether the blend's line on the top runs into the foot (4) or passes behind
+/// it (5, 8). solidcore changes there from the lug's own sides to straight down
+/// (at a lean of 1 in 10 a round just past the foot's back keeps 10.8 for 11.5). A lug leaning 3 in
+/// 4 out over the edge leaves 6.428571 of a chamfer 3 over a foot from 1.5 to 7.5. Cut under, a
+/// chamfer whose line runs into the foot takes all.
+#[test]
+fn a_leaning_lug_s_sides_go_on_below_its_foot() {
+    let base = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let mut wrong = Vec::new();
+    for (foot, lean, sizes) in [
+        ([1.5, 4.5], [0.1, 0.1], &[3.0, 4.4, 4.6, 8.0][..]),
+        ([1.5, 4.5], [-0.1, -0.1], &[3.0, 4.4, 4.6, 8.0][..]),
+        ([1.5, 7.5], [-0.75, -0.75], &[3.0][..]),
+        ([1.5, 4.5], [0.75, 0.75], &[3.0, 8.0][..]),
+        // both sides drawn in towards the top, as a drafted lug's
+        ([1.5, 4.5], [0.1, -0.1], &[3.0, 8.0][..]),
+        // and widening towards it, the sides meeting 15 below the foot
+        ([1.5, 4.5], [-0.1, 0.1], &[3.0, 8.0][..]),
+    ] {
+        let b = union(&base, &leaning_lug(foot, lean));
+        let e = edge_at(&b, [20.0, 0.0, 10.0]);
+        for &d in sizes {
+            let within = |t: f64, y: f64| {
+                let (near, far) = (foot[0] - lean[0] * t, foot[1] - lean[1] * t);
+                10.0 * (y.min(far) - near.max(0.0)).max(0.0)
+            };
+            for (how, got, whole, rolled) in [
+                ("chamfer", chamfer(&b, &[e], d), 20.0 * d * d, false),
+                (
+                    "round",
+                    round(&b, &[e], d),
+                    40.0 * d * d * (1.0 - PI / 4.0),
+                    true,
+                ),
+            ] {
+                let what = format!("{how} {d}, a lug on {foot:?} leaning {lean:?}");
+                match got {
+                    Err(why) => wrong.push(format!("{what}: {why:?}")),
+                    Ok(got) => {
+                        sound(&what, &got);
+                        let (takes, want) =
+                            (vol(&b) - vol(&got), whole - kept_below(rolled, d, within));
+                        if (takes - want).abs() >= 1e-5 {
+                            wrong.push(format!("{what}: {takes} against {want}"));
+                        }
+                    }
+                }
+            }
+        }
+        let got = chamfer_cut_under(&b, &[e], 3.0).unwrap();
+        assert!((vol(&b) - vol(&got) - 180.0).abs() < 1e-7);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF6778`: a boss drawn in 1 in 4 on all four sides keeps the frustum its sides bound below
+/// it, and a cone widening upwards whose sides meet at their apex within the round's cut is refused,
+/// naming its side.
+#[test]
+fn a_drafted_boss_s_sides_go_on_and_sides_that_meet_first_are_refused() {
+    let base = block([0.0; 3], [40.0, 30.0, 20.0]);
+    // x along the edge and y up, so z towards it
+    let across = frame([20.0, 4.0, 20.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let trapeze = || polygon(&[[-3.0, -1.0], [3.0, -1.0], [2.0, 3.0], [-2.0, 3.0]]);
+    let turned = frame([0.0, 4.0, 20.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let one = extrude_in(&across, trapeze(), vec![], -5.0, 5.0);
+    let two = extrude_in(&turned, trapeze(), vec![], 10.0, 30.0);
+    let boss = common(&one, &two);
+    let b = union(&base, &boss);
+    let e = edge_at(&b, [20.0, 0.0, 20.0]);
+    // half widths 2.75 at the top, a quarter more for each 1 down
+    let within = |t: f64, y: f64| {
+        let half = 2.75 + 0.25 * t;
+        2.0 * half * (y.min(4.0 + half) - (4.0 - half).max(0.0)).max(0.0)
+    };
+    for (rolled, got, whole) in [
+        (true, round(&b, &[e], 7.5), 40.0 * 56.25 * (1.0 - PI / 4.0)),
+        (false, chamfer(&b, &[e], 7.5), 20.0 * 56.25),
+    ] {
+        let got = got.unwrap();
+        sound("drafted", &got);
+        let (takes, want) = (vol(&b) - vol(&got), whole - kept_below(rolled, 7.5, within));
+        assert!((takes - want).abs() < 1e-5, "{takes} against {want}");
+    }
+
+    // 2 at its foot, 6 at its top 1 up
+    let up = frame([20.0, 4.0, 20.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cone = with_cx(|cx| {
+        scx_make::cone(&up, [mm(2.0), mm(6.0)], mm(1.0), cx)
+            .unwrap()
+            .body
+    });
+    // the apex 0.5 down, where the round of 8 is 1.07 deep
+    let b = union(&base, &cone);
+    match round(&b, &[edge_at(&b, [20.0, 0.0, 20.0])], 8.0) {
+        Err(InsertError::Kept {
+            cause: KeepError::SidesDoNotClose { sides, why, .. },
+            ..
+        }) => assert_eq!((sides.len(), why), (1, None)),
+        other => panic!("{:?}", other.map(|b| vol(&b))),
+    }
+}
+
+/// Row `PF6778`: a boss with flat sides and round ends, tangent to each other, leaning 3 in 4 back
+/// or out over the edge, goes on below its foot on all four.
+#[test]
+fn a_leaning_boss_with_round_ends_goes_on_below_its_foot() {
+    let base = block([0.0; 3], [40.0, 30.0, 10.0]);
+    for lean in [0.6, -0.6] {
+        let axis = [0.0, lean, 0.8];
+        let from = [20.0, 4.5 - 3.0 * lean, 10.0 - 3.0 * 0.8];
+        let outline = vec![
+            line([-3.0, -2.4], [3.0, -2.4]),
+            arc([3.0, 0.0], 2.4, -PI / 2.0, PI),
+            line([3.0, 2.4], [-3.0, 2.4]),
+            arc([-3.0, 0.0], 2.4, PI / 2.0, PI),
+        ];
+        let boss = extrude_in(
+            &frame(from, axis, [1.0, 0.0, 0.0]),
+            outline,
+            vec![],
+            0.0,
+            11.0,
+        );
+        let b = union(&base, &boss);
+        let e = edge_at(&b, [20.0, 0.0, 10.0]);
+        let within = |t: f64, y: f64| {
+            let c = 4.5 - t * lean / 0.8;
+            let flat = 6.0 * (y.min(c + 3.0) - (c - 3.0).max(0.0)).max(0.0);
+            ellipse_within(c, [2.4, 3.0], y) + flat
+        };
+        for (rolled, got, whole) in [
+            (false, chamfer(&b, &[e], 3.0), 180.0),
+            (true, round(&b, &[e], 2.5), 250.0 * (1.0 - PI / 4.0)),
+        ] {
+            let got = got.unwrap();
+            sound("round ends", &got);
+            let d = if rolled { 2.5 } else { 3.0 };
+            let (takes, want) = (vol(&b) - vol(&got), whole - kept_below(rolled, d, within));
+            assert!(
+                (takes - want).abs() < 1e-5,
+                "{lean} {d}: {takes} against {want}"
+            );
+        }
+    }
+}
+
+/// Row `PF6778`: a post 2 deep and 40 high whose front or back leans 4e-6 for each 1 up, four zones
+/// over the 10 a chamfer of 12 runs below it and sixteen over its height, on a block away from the
+/// origin. Read over the foot's own depth it passed for upright, and the prism on its foot shaved
+/// up to 0.032 off it. It keeps its whole material above the top, and below it what lies inside its
+/// sides carried on.
+#[test]
+fn a_tall_post_that_leans_a_little_loses_nothing() {
+    let at = [300.0, -200.0, 100.0];
+    let base = block(at, [40.0, 30.0, 14.0]);
+    let above = block([0.0, -500.0, 114.0], [900.0, 900.0, 100.0]);
+    let mut wrong = Vec::new();
+    for lean in [
+        [4e-6, 0.0],
+        [-4e-6, 0.0],
+        [0.0, 4e-6],
+        [0.0, -4e-6],
+        [4e-6, 4e-6],
+        [-4e-6, -4e-6],
+    ] {
+        let f = frame([at[0], at[1], 114.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let side = polygon(&[
+            [1.5, 0.0],
+            [3.5, 0.0],
+            [3.5 + 40.0 * lean[1], 40.0],
+            [1.5 + 40.0 * lean[0], 40.0],
+        ]);
+        let b = union(&base, &extrude_in(&f, side, vec![], 15.0, 25.0));
+        let e = edge_at(&b, [at[0] + 2.0, at[1], 114.0]);
+        let within = |t: f64, y: f64| {
+            let (near, far) = (1.5 - lean[0] * t, 3.5 - lean[1] * t);
+            10.0 * (y.min(far) - near).max(0.0)
+        };
+        for (what, got, whole, rolled) in [
+            ("chamfer", chamfer(&b, &[e], 12.0), 20.0 * 144.0, false),
+            (
+                "round",
+                round(&b, &[e], 12.0),
+                40.0 * 144.0 * (1.0 - PI / 4.0),
+                true,
+            ),
+        ] {
+            let got = match got {
+                Ok(got) => got,
+                Err(why) => {
+                    wrong.push(format!("{what}, leaning {lean:?}: {why:?}"));
+                    continue;
+                }
+            };
+            sound(what, &got);
+            let (stands, stood) = (vol(&common(&got, &above)), vol(&common(&b, &above)));
+            if (stands - stood).abs() >= 1e-6 {
+                wrong.push(format!("{what}, leaning {lean:?}: {stands} of {stood}"));
+            }
+            let (takes, want) = (
+                vol(&b) - vol(&got),
+                whole - kept_below(rolled, 12.0, within),
+            );
+            if (takes - want).abs() >= 1e-5 {
+                wrong.push(format!("{what}, leaning {lean:?}: {takes} against {want}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF6778`: a lug leaning back 45 degrees, its foot 5 to 8 behind the edge, so its sides carried
+/// on run forward and out of the block's front under a chamfer of 9. A slot in the top in front of
+/// it, 2.5 to 3.5 behind the edge and deeper than the chamfer, crosses what lies between them. Where
+/// it is wider than the lug it parts that: the piece the lug stands on stays, the one past the slot
+/// goes as it does anywhere else along the edge. Where a web 4 wide is left in the slot's middle the
+/// two are one piece and both stay.
+#[test]
+fn a_slot_before_a_boss_parts_what_stays_from_what_goes() {
+    let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let side = polygon(&[[5.0, 14.0], [8.0, 14.0], [12.0, 18.0], [9.0, 18.0]]);
+    let lug = extrude_in(&f, side, vec![], 15.0, 25.0);
+    let slot = |from: f64, to: f64| block([from, 2.5, 6.0], [to - from, 1.0, 8.0]);
+    let whole = block([0.0; 3], [40.0, 30.0, 14.0]);
+    // the chamfer takes `y + t < 9` at depth t, the slots 6 of that for each 1 along the edge
+    let parted = cut(&whole, &slot(10.0, 30.0));
+    let webbed = cut(&cut(&whole, &slot(10.0, 18.0)), &slot(22.0, 30.0));
+    // inside the lug's sides, `5 - t < y < 8 - t`: 9 behind the slot, 3 across it and 7.5 before it
+    for (part, slotted, stays, past) in [
+        (parted, 20.0, 90.0, Where::Outside),
+        (webbed, 16.0, 90.0 + 4.0 * 3.0 + 75.0, Where::Inside),
+    ] {
+        let b = union(&part, &lug);
+        let got = chamfer(&b, &[edge_at(&b, [2.0, 0.0, 14.0])], 9.0).unwrap();
+        sound("slotted", &got);
+        let (takes, want) = (vol(&b) - vol(&got), 20.0 * 81.0 - 6.0 * slotted - stays);
+        assert!((takes - want).abs() < 1e-6, "{takes} against {want}");
+        // behind the slot, and before it
+        assert_eq!(classify(&got, [20.5, 4.5, 12.0]), Where::Inside);
+        assert_eq!(classify(&got, [20.5, 1.0, 9.0]), past);
+    }
+}
+
+/// Row `PF6778`: a leaning tube whose bore ends on the block's top keeps what lies under the bore
+/// too, as an upright one does: its bore's wall is no side to carry on below its floor.
+#[test]
+fn a_leaning_tube_keeps_what_lies_under_its_bore() {
+    let base = block([0.0; 3], [40.0, 30.0, 14.0]);
+    let above = block([0.0, -20.0, 14.0], [40.0, 60.0, 4.0]);
+    for lean in [0.0, 0.1, -0.1] {
+        let l = (1.0_f64 + lean * lean).sqrt();
+        let rod = |r: f64| {
+            let from = [20.0, 5.0 - 6.0 * lean, 8.0];
+            let rod = crate::sc::cylinder(from, [0.0, lean / l, 1.0 / l], r, 16.0);
+            common(&rod, &above)
+        };
+        let b = union(&base, &cut(&rod(3.0), &rod(2.0)));
+        let e = edge_at(&b, [2.0, 0.0, 14.0]);
+        for d in [5.0, 9.0] {
+            let within = |t: f64, y: f64| ellipse_within(5.0 - lean * t, [3.0, 3.0 * l], y);
+            for (got, whole, rolled) in [
+                (chamfer(&b, &[e], d), 20.0 * d * d, false),
+                (round(&b, &[e], d), 40.0 * d * d * (1.0 - PI / 4.0), true),
+            ] {
+                let got = got.unwrap();
+                sound("tube", &got);
+                let (takes, want) = (vol(&b) - vol(&got), whole - kept_below(rolled, d, within));
+                assert!(
+                    (takes - want).abs() < 1e-5,
+                    "{lean} {d} {rolled}: {takes} against {want}"
+                );
+            }
+        }
+    }
 }

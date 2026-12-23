@@ -1077,6 +1077,12 @@ fn piece_holding(within: &Brep, p: Point3, edge: EdgeId, cx: &mut Cx<'_>) -> Ste
             return Ok(None);
         }
     };
+    piece(within, held, cx)
+}
+
+/// The solid region `held` of `within` as a body of its own, its entities' ids kept: `None`
+/// where it is not solid or a piece is not parted from the others.
+pub(crate) fn piece(within: &Brep, held: RegionId, cx: &mut Cx<'_>) -> Step {
     if !within.region(held).is_some_and(scx_brep::Region::is_solid) {
         return Ok(None);
     }

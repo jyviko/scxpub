@@ -109,6 +109,7 @@ pub use curve::{Curve, Curve2, exact_zero_leg};
 pub use deform::{DeformError, Deformed, EndTangent, EndTarget};
 pub use edit::{ParamShift, length_shift, shifted_nurbs};
 pub use error::{CurveError, Degenerate, Part, SemiAxis, Unsupported};
+pub use hull::apart_at_most;
 pub use invert::{Closest, Foot, Inversion, POLISH_STEPS};
 pub use line::{Line, Line2};
 pub use meetings::{Meeting, Meetings};

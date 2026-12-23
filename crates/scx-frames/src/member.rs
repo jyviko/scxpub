@@ -657,6 +657,13 @@ mod tests {
             taken: Vec::new(),
         });
         changes.faces.removed.push(f[2]);
+        // f4 cut, its remnant removed and its other piece merged into f5 (row PF7052)
+        changes.faces.merged.push(Merge {
+            survivor: f[5],
+            absorbed: Vec::new(),
+            taken: vec![scx_brep::Origin::Face(f[4])],
+        });
+        changes.faces.removed.push(f[4]);
         changes.vertices.split.push(Split {
             from: v[0],
             pieces: vec![v[0], v[1]],
@@ -667,6 +674,7 @@ mod tests {
                 on(Entity::Face(f[2])),
                 on(Entity::Vertex(v[0])),
                 on(Entity::Face(f[3])),
+                on(Entity::Face(f[4])),
                 on(solid),
             ],
             &changes,
@@ -678,6 +686,7 @@ mod tests {
             on(Entity::Vertex(v[0])),
             on(Entity::Vertex(v[1])),
             on(Entity::Face(f[3])),
+            on(Entity::Face(f[5])),
         ];
         want.sort();
         assert_eq!(got, want);

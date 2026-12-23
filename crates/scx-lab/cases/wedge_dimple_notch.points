@@ -46,7 +46,7 @@ point round_0_5
   expect match
 
 point curves_round
-  note The design's three break curves only (by face name), rounded 1: PF5936 still reproduces (scx blend_unrolled); the pin builds 2809.601056 mm3, 13 faces.
+  note The design's three break curves only (by face name), rounded 1: both build 2809.601056 mm3, 13 faces, the truth (PF5936, scx-blend tests/dimple_notch.rs).
   row PF5936
   mode sample
   param R 10.0
@@ -55,11 +55,10 @@ point curves_round
   param nurbs off
   param r 1.0
   pin {"area":1866.3506582842156,"edges":35,"faces":13,"outcome":"valid","rank":4,"vertices":24,"volume":2809.6010562799324}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect match
 
 point curves_chamfer
-  note The three break curves chamfered 1: scx refuses (blend_unrolled); the pin builds.
+  note The three break curves chamfered 1: both build, 13 faces; scx 2807.935693 mm3 stands the sphere's foot along its arc (ruling D59, the truth), the pin 2807.932407 by chord (docs/12 chamfer-section-chord-setback); PF5936.
   row PF5936
   mode sample
   param R 10.0
@@ -68,8 +67,7 @@ point curves_chamfer
   param nurbs off
   param r 1.0
   pin {"area":1868.7821831589495,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":2807.9324068621704}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect truth 2807.935693 tol 0.00001 bug chamfer-section-chord-setback
 
 point wide_round_1_5
   note Brett's case-lab report (12-21): the smaller dimple (R 9.2) rounded 1.5: the rounds' rails cross the dimple's rim on the slope: the pin trims them there, 17 faces; scx the same since PF6220.

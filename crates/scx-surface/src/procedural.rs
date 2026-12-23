@@ -70,6 +70,7 @@ use scx_curve::Curve;
 use scx_curve::arcs::{ArcTrig, Arcs};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
+use scx_num::eft::two_prod;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -128,8 +129,8 @@ pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
 pub use screwed::{
     MeridianError, NetScrew, RECOGNISED as SCREW_RECOGNISED, Rail, ScrewLine, ScrewedError,
-    ScrewedOffset, Separator, as_screw, controls_in_meridian, meridian_rail, net_screw,
-    offset_screwed, screw_line,
+    ScrewedOffset, Separator, as_screw, continued_along_profile, controls_in_meridian,
+    meridian_rail, net_screw, offset_screwed, screw_line,
 };
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
@@ -532,12 +533,16 @@ struct Profile {
 }
 
 /// The control data of a generator, or of the turn about an axis, in `T`.
-struct Controls<T> {
-    degree: usize,
-    knots: Vec<f64>,
-    pts: Vec<Point3<T>>,
-    w: Vec<T>,
+pub(crate) struct Controls<T> {
+    pub(crate) degree: usize,
+    pub(crate) knots: Vec<f64>,
+    pub(crate) pts: Vec<Point3<T>>,
+    pub(crate) w: Vec<T>,
 }
+
+/// The degree, knots and enclosed control points `(w P, w)` of a generator
+/// ([`Revolution::generator_in`]).
+pub(crate) type HomogeneousControls = (usize, Vec<f64>, Vec<[Ivl; 4]>);
 
 /// The cosine and sine of `k` quarter turns, exactly.
 const fn quarter_turn(k: i64) -> (f64, f64) {
@@ -622,10 +627,10 @@ fn conic_fits(range: Extent1d) -> bool {
 /// parameter (PF1758), in the same parameter: the quarter arcs' controls ([`Arcs::bezier`],
 /// knots at the breaks), each coordinate and weight padded by [`ARC_PAD`] in a ring of ranges
 /// for the rounding of their `f64` construction.
-fn arc_controls<T: Ring>(o: Point3, a: Vec3, b: Vec3, range: Extent1d) -> Controls<T> {
+fn arc_controls<T: Ring>(o: Point3<T>, a: Vec3, b: Vec3, range: Extent1d) -> Controls<T> {
     let (knots, ctrl) = TURN.bezier(range.min(), range.max());
     let pad = |x: f64| T::lift(x).join_padded(T::lift(x), ARC_PAD);
-    let (o, a, b) = (o.map(T::lift), a.map(T::lift), b.map(T::lift));
+    let (a, b) = (a.map(T::lift), b.map(T::lift));
     Controls {
         degree: 2,
         knots,
@@ -771,10 +776,21 @@ impl Profile {
 
     /// The control data over the range, or (a conic) over the quarter arcs `quarters`.
     fn controls<T: Ring>(&self, root_half: T, quarters: Option<(i64, i64)>) -> Controls<T> {
+        self.controls_from(root_half, quarters, |p| p.map(T::lift))
+    }
+
+    /// [`Profile::controls`] with each point the definition states read by `place`: a line's or
+    /// conic's origin, a net's control points.
+    fn controls_from<T: Ring>(
+        &self,
+        root_half: T,
+        quarters: Option<(i64, i64)>,
+        place: impl Fn(Point3) -> Point3<T>,
+    ) -> Controls<T> {
         match &self.shape {
             Shape::Closed(Closed::Line { o, d }) => {
                 let (lo, hi) = (self.range.min(), self.range.max());
-                let at = |t: f64| o.map(T::lift) + d.map(T::lift) * T::lift(t);
+                let at = |t: f64| place(*o) + d.map(T::lift) * T::lift(t);
                 Controls {
                     degree: 1,
                     knots: vec![lo, lo, hi, hi],
@@ -784,10 +800,10 @@ impl Profile {
             }
             Shape::Closed(Closed::Conic { o, a, b }) => {
                 let Some((k0, k1)) = quarters.or_else(|| self.quarters()) else {
-                    return arc_controls(*o, *a, *b, self.range);
+                    return arc_controls(place(*o), *a, *b, self.range);
                 };
                 let (knots, ctrl) = turn_controls(k0, k1, root_half);
-                let (o, a, b) = (o.map(T::lift), a.map(T::lift), b.map(T::lift));
+                let (o, a, b) = (place(*o), a.map(T::lift), b.map(T::lift));
                 Controls {
                     degree: 2,
                     knots,
@@ -795,8 +811,8 @@ impl Profile {
                     w: ctrl.iter().map(|&(_, _, w)| w).collect(),
                 }
             }
-            Shape::Nurbs(n) => nurbs_controls(n),
-            Shape::Meridian(m) => nurbs_controls(m.fit()),
+            Shape::Nurbs(n) => nurbs_controls(n, place),
+            Shape::Meridian(m) => nurbs_controls(m.fit(), place),
         }
     }
 
@@ -857,15 +873,15 @@ impl Profile {
     }
 }
 
-/// A NURBS curve's control data in `T`.
-fn nurbs_controls<T: Ring>(n: &NurbsCurve<3>) -> Controls<T> {
+/// A NURBS curve's control data in `T`, its points read by `place`.
+fn nurbs_controls<T: Ring>(n: &NurbsCurve<3>, place: impl Fn(Point3) -> Point3<T>) -> Controls<T> {
     Controls {
         degree: n.degree(),
         knots: n.knots().to_vec(),
         pts: n
             .points()
             .iter()
-            .map(|p| Point3::from_array(*p).map(T::lift))
+            .map(|p| place(Point3::from_array(*p)))
             .collect(),
         w: n.weights().map_or_else(
             || vec![T::lift(1.0); n.points().len()],
@@ -1196,6 +1212,47 @@ impl Revolution {
     #[must_use]
     pub fn generator_nurbs(&self) -> Option<NurbsCurve<3>> {
         self.profile.nurbs()
+    }
+
+    /// The generator over its range in the coordinates `f . (p - origin)`, one for each `f` of
+    /// `frame`: its degree, its knots, and its control points `(w x, w y, w z, w)`, all enclosed.
+    ///
+    /// The axis point is taken off what the definition states, a line's or conic's origin or a
+    /// net's control points, before anything is added to it, so a lean too small to show in the
+    /// coordinates of points far from the world's origin is kept. A net with weights states its
+    /// points twice: a point of the curve is read from the stored `w P`
+    /// ([`NurbsCurve::weighted_points`]), its derivatives from the stored `P`, and each is the
+    /// other rounded. What is returned holds both, `w P - w origin` and `w (P - origin)`.
+    /// `None` for a screw's section, which no revolution has.
+    pub(crate) fn generator_in(&self, frame: [Vec3<Ivl>; 3]) -> Option<HomogeneousControls> {
+        let from = self.origin.map(Ivl::from);
+        let stored = match &self.profile.shape {
+            Shape::Meridian(_) => return None,
+            Shape::Nurbs(n) => n.weights().zip(n.weighted_points()).unwrap_or_default(),
+            Shape::Closed(_) => Default::default(),
+        };
+        let root_half = Ivl::from(0.5).sqrt();
+        let c = self.profile.controls_from(root_half, None, |p| {
+            Point3::from_array((p.map(Ivl::from) - from).to_array())
+        });
+        let mut pts: Vec<_> = c
+            .pts
+            .iter()
+            .zip(&c.w)
+            .map(|(p, &w)| (p.to_array().map(|x| w * x), w))
+            .collect();
+        for ((p, _), (&w, q)) in pts.iter_mut().zip(stored.0.iter().zip(stored.1)) {
+            for ((x, &h), o) in p.iter_mut().zip(q).zip(self.origin.to_array()) {
+                // the product with its error, exactly: far out an enclosure of it hides any lean
+                let (whole, rest) = two_prod(w, o);
+                *x = x.hull(Ivl::from(h) - Ivl::from(whole) - Ivl::from(rest));
+            }
+        }
+        let framed = pts.into_iter().map(|(p, w)| {
+            let [x, y, z] = frame.map(|f| f.dot(Vec3::from_array(p)));
+            [x, y, z, w]
+        });
+        Some((c.degree, c.knots, framed.collect()))
     }
 
     /// The unit radial direction `g` of the half-plane of the axis that holds the NURBS
@@ -2532,6 +2589,16 @@ impl Procedural {
     #[must_use]
     pub fn net_over(&self, uv: &Extent2d) -> Option<(&Arc<NurbsSurface<3>>, f64)> {
         contains(&self.net.domain(), uv).then_some((&self.net, self.net_pad()))
+    }
+
+    /// [`Procedural::net_over`] where the pad is a bound: `None` for an offset's net fitted
+    /// under [`scx_num::Proofs::Defer`] or `Sample`, whose pad is twice the largest distance
+    /// seen at samples ([`NetProof::Deferred`]) and holds nothing between them (row PF7055). A
+    /// blend's placed net is the surface itself, whatever its fit to the rolling ball owes.
+    pub(crate) fn proved_net_over(&self, uv: &Extent2d) -> Option<(&Arc<NurbsSurface<3>>, f64)> {
+        let estimate =
+            self.exact_net().is_none() && matches!(self.proof(), NetProof::Deferred { .. });
+        if estimate { None } else { self.net_over(uv) }
     }
 
     /// How far this surface's points lie from its net's at the same parameters, over the

@@ -5,14 +5,17 @@
 //! the checker (a coplanar circle scored against a face bounded by a circle, PF1179), so a tie
 //! at the coincidence reach is decided once, kernel-wide.
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{AXIS_TOLERANCE, Frame};
+use scx_num::interval::Ivl;
+use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::{Circle, Curve};
+use crate::{Circle, Curve, Ellipse, Hyperbola};
 
 /// The signed distance of a circle or an ellipse from the plane through `o` with unit
 /// normal `n`, as `d(s) = c + p cos s + q sin s`: `(c, p, q)`; `None` for other kinds.
@@ -93,11 +96,21 @@ pub fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<
 /// the radii's difference within a few units in its own last place, well under the rounding
 /// of copies the coincidence reach allows (`scx_num::tol::coincidence_reach_3d`), so a tie is decided as
 /// every other site decides it.
+///
+/// The circles are the stored ones: `b`'s and `a`'s axes may be off unit length and square by up to
+/// [`AXIS_TOLERANCE`], which moves a point of either by that much of its radius, past what the rounding of
+/// copies leaves. So what they are off by is read ([`Skew`]) and counted: `ra^2` and `rb^2` in
+/// `rho^2 - rb^2` each by its own plane's part, and `h` by the lean and length of `b`'s z axis. Axes that
+/// are exact add nothing. Two circles with one stored image are 0 apart ([`one_image`]): the height already
+/// holds the lean, which a second count of it would part from itself. Infinite where a term overflows.
 #[must_use]
 pub fn arc_gap(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
     const U: f64 = f64::EPSILON / 2.0;
     let (ca, cb) = (a.frame().origin(), b.frame().origin());
     let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    if one_image(a, b) {
+        return 0.0;
+    }
     let d = ca - cb;
     let piece = Curve::Circle(*a);
     let (Some((h0, h1)), Some((w0, w1))) = (
@@ -109,24 +122,47 @@ pub fn arc_gap(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
     let n = d.length();
     // `h`'s range: its constant `D . zb` (the difference and the dot), its amplitudes
     // `ra (xa . zb)` and `ra (ya . zb)`, and the sum at the angle.
-    let far = h0.abs().max(h1.abs()) + 12.0 * U * n + 24.0 * U * ra;
+    // Its steps are under half of that, which leaves the few roundings below their room.
+    let (sa, sb) = (Skew::plane(a.frame()), Skew::of(b.frame()));
+    let far = (h0.abs().max(h1.abs()) + 12.0 * U * n + 24.0 * U * ra + sb.lean * (n + ra))
+        * (1.0 + 2.0 * (sa.size + sb.plane.size + sb.lean + sb.tall));
     // `rho^2 - rb^2 = |D|^2 + (ra - rb)(ra + rb) + 2 D . (a - ca) - h^2`.
     let base = d.dot(d) + (ra - rb) * (ra + rb);
     let w = w0.abs().max(w1.abs());
     let err = 6.0 * U * n * n
         + 3.0 * U * ((ra - rb) * (ra + rb)).abs()
         + 40.0 * U * ra * n
-        + 4.0 * U * (base.abs() + 2.0 * w + far * far);
+        + 4.0 * U * (base.abs() + 2.0 * w + far * far)
+        + 8.0 * U * (ra * ra * sa.size + rb * rb * sb.plane.size);
+    // What the axes add to `rho^2 - rb^2`.
+    let (less, more) = (
+        ra * ra * sa.lo - rb * rb * sb.plane.hi,
+        ra * ra * sa.hi - rb * rb * sb.plane.lo,
+    );
+    // The least `b`'s stored circle is from its centre.
+    let rb = rb * (1.0 - sb.plane.size);
     let off = |e: f64| {
         let rho2 = rb * rb + e;
-        if rho2 > 0.0 {
+        if rho2 > 0.0 && rho2.is_finite() {
             e.abs() / (rho2.sqrt() + rb)
         } else {
             f64::INFINITY
         }
     };
-    let off = off(base + 2.0 * w0 - far * far - err).max(off(base + 2.0 * w1 + err));
+    let off =
+        off(base + 2.0 * w0 - far * far - (err - less)).max(off(base + 2.0 * w1 + (err + more)));
     fmath::hypot(far, off * (1.0 + 8.0 * U)) * (1.0 + 4.0 * U)
+}
+
+/// Whether the two circles are one set of points as they are stored, to the bit: one centre and radius, and
+/// each axis the other's or its reverse, which reverses y at most. Either sense.
+fn one_image(a: &Circle, b: &Circle) -> bool {
+    let along = |p: Vec3, q: Vec3| p == q || p == -q;
+    let (f, g) = (a.frame(), b.frame());
+    f.origin() == g.origin()
+        && a.radius() == b.radius()
+        && along(*f.x(), *g.x())
+        && along(*f.z(), *g.z())
 }
 
 /// A lower bound on how far every point of `a` over `t` is from the circle `b` (row PF2921):
@@ -154,11 +190,13 @@ pub fn arc_apart(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
         return 0.0;
     };
     let n = d.length();
-    let herr = 12.0 * U * n + 24.0 * U * ra;
-    let far = h0.abs().max(h1.abs()) + herr;
+    let (sa, sb) = (Skew::plane(a.frame()), Skew::of(b.frame()));
+    let herr = 12.0 * U * n + 24.0 * U * ra + sb.lean * (n + ra);
+    let scale = 2.0 * (sa.size + sb.plane.size + sb.lean + sb.tall);
+    let far = (h0.abs().max(h1.abs()) + herr) * (1.0 + scale);
     // The least `|h|`: zero where the range (widened by its rounding) holds zero.
     let near = if h0 > 0.0 || h1 < 0.0 {
-        (h0.abs().min(h1.abs()) - herr).max(0.0)
+        ((h0.abs().min(h1.abs()) - herr) * (1.0 - scale)).max(0.0)
     } else {
         0.0
     };
@@ -167,10 +205,18 @@ pub fn arc_apart(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
     let err = 6.0 * U * n * n
         + 3.0 * U * ((ra - rb) * (ra + rb)).abs()
         + 40.0 * U * ra * n
-        + 4.0 * U * (base.abs() + 2.0 * w + far * far);
+        + 4.0 * U * (base.abs() + 2.0 * w + far * far)
+        + 8.0 * U * (ra * ra * sa.size + rb * rb * sb.plane.size);
+    // What the axes add to `rho^2 - rb^2`.
+    let (less, more) = (
+        ra * ra * sa.lo - rb * rb * sb.plane.hi,
+        ra * ra * sa.hi - rb * rb * sb.plane.lo,
+    );
+    // The most `b`'s stored circle is from its centre.
+    let rb = rb * (1.0 + sb.plane.size);
     // `rho^2 - rb^2 = base + 2 w - h^2` over the piece.
-    let lo = base + 2.0 * w0.min(w1) - far * far - err;
-    let hi = base + 2.0 * w0.max(w1) - near * near + err;
+    let lo = base + 2.0 * w0.min(w1) - far * far - (err - less);
+    let hi = base + 2.0 * w0.max(w1) - near * near + (err + more);
     let off = if hi < 0.0 {
         // Inside: `rb - rho = -e / (rho + rb)`, `rho <= rb`.
         -hi / (2.0 * rb)
@@ -183,6 +229,69 @@ pub fn arc_apart(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
     (near.max(off) * (1.0 - 8.0 * U)).max(0.0)
 }
 
+/// How far a frame's stored axes are from unit length and square, each read from the exact products
+/// ([`Off`]): 0 for axes that are exact.
+struct Skew {
+    /// `|x cos s + y sin s|^2 - 1` at every `s`.
+    plane: Off,
+    /// A bound on the part of z along the plane of x and y.
+    lean: f64,
+    /// `||z|^2 - 1|`.
+    tall: f64,
+}
+
+impl Skew {
+    fn of(frame: &Frame) -> Self {
+        let (x, y, z) = (*frame.x(), *frame.y(), *frame.z());
+        Self {
+            plane: Self::plane(frame),
+            lean: Off::of(z, x, 0.0).size + Off::of(z, y, 0.0).size,
+            tall: Off::of(z, z, 1.0).size,
+        }
+    }
+
+    /// The first of the three alone: all a circle's own points need.
+    fn plane(frame: &Frame) -> Off {
+        let (x, y) = (*frame.x(), *frame.y());
+        let (xx, yy) = (Off::of(x, x, 1.0), Off::of(y, y, 1.0));
+        let xy = Off::of(x, y, 0.0).size;
+        Off {
+            lo: xx.lo.min(yy.lo) - xy,
+            hi: xx.hi.max(yy.hi) + xy,
+            size: xx.size.max(yy.size) + xy,
+        }
+    }
+}
+
+/// The range a small number stands in, and the most its size is.
+#[derive(Clone, Copy)]
+struct Off {
+    lo: f64,
+    hi: f64,
+    size: f64,
+}
+
+impl Off {
+    /// `p . q - want`, 0 where it is 0 term by term: the products and their sum are carried exactly, and only
+    /// the sum of what they leave is rounded, by under 7 units of roundoff of its own terms. The rest of the
+    /// 16 allowed is for the few steps that read it.
+    fn of(p: Vec3, q: Vec3, want: f64) -> Self {
+        let ((a, a1), (b, b1), (c, c1)) =
+            (two_prod(p.x, q.x), two_prod(p.y, q.y), two_prod(p.z, q.z));
+        let (s, s1) = two_sum(a, b);
+        let (s, s2) = two_sum(s, c);
+        let (s, s3) = two_sum(s, -want);
+        let parts = [s, s1, s2, s3, a1, b1, c1];
+        let sum: f64 = parts.iter().sum();
+        let lost = 8.0 * f64::EPSILON * parts.iter().map(|x| x.abs()).sum::<f64>();
+        Self {
+            lo: sum - lost,
+            hi: sum + lost,
+            size: sum.abs() + lost,
+        }
+    }
+}
+
 /// Whether `a` over `ta` and `b` over `tb` are one circle within `reach`: each piece within
 /// `reach` of the other's circle by [`arc_gap`], so a short arc that only touches another
 /// circle is not taken for it. Either sense: the bound is on the point sets. The kernel's one
@@ -191,6 +300,42 @@ pub fn arc_apart(a: &Circle, t: Extent1d, b: &Circle) -> f64 {
 #[must_use]
 pub fn one_circle(a: &Circle, ta: Extent1d, b: &Circle, tb: Extent1d, reach: f64) -> bool {
     arc_gap(a, ta, b) <= reach && arc_gap(b, tb, a) <= reach
+}
+
+/// Whether `a` over `ta` and `b` over `tb` are one hyperbola within `reach`, as [`one_circle`] is
+/// for circles, either way round: with `t` running the same way on both or, the least of the two,
+/// opposite ways, the points at one `|t|` are apart by at most the origins' offset, `cosh t` times
+/// that of the two arms to the turning points and `sinh t` times that of the arms across, each
+/// bounded with its rounding in interval arithmetic and `t` the farthest of either range.
+#[must_use]
+pub fn one_hyperbola(a: &Hyperbola, ta: Extent1d, b: &Hyperbola, tb: Extent1d, reach: f64) -> bool {
+    let far = [ta.min(), ta.max(), tb.min(), tb.max()]
+        .into_iter()
+        .fold(0.0, |m: f64, t| m.max(t.abs()));
+    let arm = |v: Vec3, by: f64| {
+        let by = Ivl::from(by);
+        [v.x, v.y, v.z].map(|x| Ivl::from(x) * by)
+    };
+    let apart = |p: [Ivl; 3], q: [Ivl; 3]| {
+        let ([px, py, pz], [qx, qy, qz]) = (p, q);
+        let (x, y, z) = (px - qx, py - qy, pz - qz);
+        (x * x + y * y + z * z).sqrt()
+    };
+    let arms = |h: &Hyperbola, way: f64| {
+        let f = h.frame();
+        let o = f.origin();
+        (
+            arm(Vec3::new(o.x, o.y, o.z), 1.0),
+            arm(f.x().as_vec(), h.semi_x().mm()),
+            arm(f.y().as_vec(), way * h.semi_y().mm() * h.sense().sign()),
+        )
+    };
+    let (sinh, cosh) = Ivl::from(far).sinh_cosh();
+    [1.0, -1.0].into_iter().any(|way| {
+        let ((oa, xa, ya), (ob, xb, yb)) = (arms(a, 1.0), arms(b, way));
+        let gap = apart(oa, ob) + cosh * apart(xa, xb) + sinh * apart(ya, yb);
+        gap.hi <= reach
+    })
 }
 
 /// [`one_circle`] over the whole of both circles.
@@ -207,8 +352,8 @@ fn whole_gap(a: &Circle, b: &Circle) -> f64 {
 
 /// Whether every point of `a` over `t` is within `reach` of `b` over `interval`: the piece
 /// within `reach` of the circle `b` by [`arc_gap`], and its angles on `b` inside `interval`,
-/// widened by what is left of `reach` at that gap. Only the piece counts: the two circles may
-/// part beyond it (two pins overlapping by the resolution, `PF740`).
+/// widened by what is left of `reach` at that gap ([`Arc`]). Only the piece counts: the two
+/// circles may part beyond it (two pins overlapping by the resolution, `PF740`).
 #[must_use]
 pub fn circle_on_arc(a: &Circle, t: Extent1d, b: &Circle, interval: Extent1d, reach: f64) -> bool {
     let (ra, rb) = (a.radius().mm(), b.radius().mm());
@@ -216,58 +361,196 @@ pub fn circle_on_arc(a: &Circle, t: Extent1d, b: &Circle, interval: Extent1d, re
         return false;
     }
     let gap = arc_gap(a, t, b);
-    if gap > reach {
+    // (written so that a bound that is not a number refuses)
+    let within = gap <= reach;
+    if !within {
         return false;
     }
     if interval.max() - interval.min() >= TAU {
         return true;
     }
-    let fb = b.frame();
-    let angle = |s: f64| {
-        let d = a.point(s) - fb.origin();
-        fmath::atan2(
-            d.dot(fb.y().as_vec()) * b.sense().sign(),
-            d.dot(fb.x().as_vec()),
-        )
-    };
     // The angle turns one way, so the piece's angles are those between its ends', and at most
-    // `ra / (rb - reach)` times as fast as `a`'s own: over steps of less than a quarter turn
+    // `ra / (rb - reach)` times as fast as `a`'s own: over steps of less than half a turn
     // each turn is the short way between the step's ends.
     let len = t.max() - t.min();
-    let most = len * ra / (rb - reach);
-    if most > 2.0 * TAU || !turns_one_way(a, t, b) {
+    let rate = ra / (rb - reach);
+    if len * rate > 2.0 * TAU || !turns_one_way(a, t, b) {
         return false;
     }
-    let steps = (most / 1.5).ceil().max(1.0);
-    let start = angle(t.min());
-    let (mut at, mut turned) = (start, 0.0);
+    let steps = (len * rate / 1.5).ceil().max(1.0);
+    let on = Arc { b, interval };
+    let first = on.local(&Curve::Circle(*a), t.min());
+    let (mut from, mut s, mut turned) = (first, t.min(), Ivl::from(0.0));
     let mut k = 1.0;
     while k <= steps {
-        let next = angle(if k < steps {
+        let next = if k < steps {
             t.min() + len * (k / steps)
         } else {
             t.max()
-        });
-        turned += (next - at + PI).rem_euclid(TAU) - PI;
-        at = next;
+        };
+        // Far from zero the step's own ends are rounded.
+        if (next - s) * rate > 3.0 {
+            return false;
+        }
+        let to = on.local(&Curve::Circle(*a), next);
+        turned = turned + turn(from, to);
+        (from, s) = (to, next);
         k += 1.0;
     }
-    let slack = (reach * reach - gap * gap).max(0.0).sqrt() / rb;
-    let lo = interval.min() - slack;
-    let first = start + turned.min(0.0);
-    lo + (first - lo).rem_euclid(TAU) + turned.abs() <= interval.max() + slack
+    // A point `gap` off the circle, its foot `u` past the arc's end, is within
+    // `hypot(gap, u sqrt(rb (rb + gap)))` of that end.
+    let left = Ivl::from(reach).square() - Ivl::from(gap).square();
+    let slack =
+        (Ivl::from(left.lo.max(0.0)) / (Ivl::from(rb) * (Ivl::from(rb) + Ivl::from(gap)))).sqrt();
+    on.holds(first, turned, slack.lo)
 }
 
-/// Whether the angle of `a`'s point about `b`'s axis never turns back over `t`: its rate's
+/// Whether every point of the ellipse `a` over `t`, a short piece, is within `reach` of the circle `b`
+/// over `interval`. The piece is within its sagitta of its chord (the larger semi-axis times
+/// `1 - cos(sweep / 2)`); a point of the chord is no further from the chord between its ends' feet on `b`
+/// than the further end is from its foot; and that chord is within `b`'s own sagitta of `b`. Their
+/// sum is the bound, and what is left of `reach` may be spent past the arc's ends. `false` for a piece
+/// that sweeps more than a quarter turn of either.
+///
+/// Every step is an enclosure ([`Arc`]), so a piece whose place is lost in rounding (an ellipse whose
+/// centre and axis cancel) is not on the arc.
+#[must_use]
+pub fn ellipse_on_arc(
+    a: &Ellipse,
+    t: Extent1d,
+    b: &Circle,
+    interval: Extent1d,
+    reach: f64,
+) -> bool {
+    let sweep = Ivl::from(t.max()) - Ivl::from(t.min());
+    let rb = b.radius().mm();
+    // (written so that a bound that is not a number refuses)
+    let within = |x: f64, most: f64| x <= most;
+    if !within(sweep.hi, FRAC_PI_2) || rb <= reach {
+        return false;
+    }
+    let on = Arc { b, interval };
+    let [first, last] = [t.min(), t.max()].map(|s| on.local(&Curve::Ellipse(*a), s));
+    let turned = turn(first, last);
+    if !within(turned.mag(), FRAC_PI_2) {
+        return false;
+    }
+    let sagitta = |r: Ivl, sweep: Ivl| {
+        let (s, _) = (sweep * Ivl::from(0.25)).sin_cos();
+        Ivl::from(2.0) * r * s.square()
+    };
+    let longer = Ivl::from(a.semi_x().mm().max(a.semi_y().mm())) * near(1.0);
+    let ends = on.off(first).hi.max(on.off(last).hi);
+    let gap =
+        Ivl::from(ends) + sagitta(longer, sweep) + sagitta(Ivl::from(rb), Ivl::from(turned.mag()));
+    let left = Ivl::from(reach) - Ivl::from(gap.hi);
+    left.lo >= 0.0 && on.holds(first, turned, (left / Ivl::from(rb)).lo)
+}
+
+/// `x`, a coordinate of a frame's axis, as an enclosure of that of an exact orthonormal frame the
+/// stored one rounds. `x` and `z` are each within half of [`AXIS_TOLERANCE`] of unit length, and turned by
+/// half of it each they are square, so `y`, their product, is within all of it and its own rounding.
+fn near(x: f64) -> Ivl {
+    Ivl::new(x - 2.0 * AXIS_TOLERANCE, x + 2.0 * AXIS_TOLERANCE)
+}
+
+/// `(sin t, cos t)`, each to its last place at any size of `t` (the reduction is exact), where an
+/// interval's own sine gives up far from zero.
+fn direction(t: f64) -> (Ivl, Ivl) {
+    let (sin, cos) = fmath::sin_cos(t);
+    (Ivl::checked(sin, sin), Ivl::checked(cos, cos))
+}
+
+/// The angle from the direction `p` to `q`, both in one circle's frame, the short way: all of
+/// `[-pi, pi]` where they may stand opposite, or either may be on the axis.
+fn turn(p: Vec3<Ivl>, q: Vec3<Ivl>) -> Ivl {
+    Ivl::atan2(p.x * q.y - p.y * q.x, p.x * q.x + p.y * q.y)
+}
+
+/// An arc of a circle, and points and angles enclosed in its own frame: what is far from zero (a
+/// centre, an angle's whole turns) is taken off first, and what rounding is left, the axes'
+/// included, is held in the enclosure.
+struct Arc<'a> {
+    b: &'a Circle,
+    interval: Extent1d,
+}
+
+impl Arc<'_> {
+    /// The point of `curve`, a circle or an ellipse, at `t` in the circle's frame, its angle there
+    /// growing with the circle's parameter; the whole line in each coordinate for any other curve.
+    fn local(&self, curve: &Curve, t: f64) -> Vec3<Ivl> {
+        let (frame, rx, ry): (&Frame, f64, f64) = match curve {
+            Curve::Circle(c) => {
+                let r = c.radius().mm();
+                (c.frame(), r, r * c.sense().sign())
+            }
+            Curve::Ellipse(e) => (
+                e.frame(),
+                e.semi_x().mm(),
+                e.semi_y().mm() * e.sense().sign(),
+            ),
+            _ => return Vec3::from([Ivl::whole(); 3]),
+        };
+        let on = self.b.frame();
+        let (sin, cos) = direction(t);
+        let (x, y) = (frame.x().as_vec().map(near), frame.y().as_vec().map(near));
+        let (c, o) = (
+            frame.origin().to_vec().map(Ivl::from),
+            on.origin().to_vec().map(Ivl::from),
+        );
+        let d = (c - o) + x * (Ivl::from(rx) * cos) + y * (Ivl::from(ry) * sin);
+        let along = |axis: Vec3| d.dot(axis.map(near));
+        Vec3::from([
+            along(on.x().as_vec()),
+            along(on.y().as_vec()) * Ivl::from(self.b.sense().sign()),
+            along(on.z().as_vec()),
+        ])
+    }
+
+    /// The distance from the circle of the point `p` ([`Self::local`]).
+    fn off(&self, p: Vec3<Ivl>) -> Ivl {
+        let rho = (p.x.square() + p.y.square()).sqrt();
+        ((rho - Ivl::from(self.b.radius().mm())).square() + p.z.square()).sqrt()
+    }
+
+    /// Whether the angles from `first`'s on through `turned` are all proved inside the arc, an arc
+    /// widened by `slack` at each end. They are read from the arc's middle, so no whole turn is
+    /// counted at the size of its parameters.
+    fn holds(&self, first: Vec3<Ivl>, turned: Ivl, slack: f64) -> bool {
+        let (lo, hi) = (self.interval.min(), self.interval.max());
+        if hi - lo >= TAU {
+            return true;
+        }
+        let mid = self.interval.mid();
+        let (sin, cos) = direction(mid);
+        let at = turn(Vec3::from([cos, sin, Ivl::from(0.0)]), first);
+        let slack = Ivl::from(slack);
+        let before = Ivl::from(mid) - Ivl::from(lo) + slack;
+        let after = Ivl::from(hi) - Ivl::from(mid) + slack;
+        let least = at + Ivl::from(turned.lo.min(0.0)) + before;
+        let most = after - at - Ivl::from(turned.hi.max(0.0));
+        least.lo >= 0.0 && most.lo >= 0.0
+    }
+}
+
+/// Whether the angle of `a`'s point about `b`'s axis is proved never to turn back over `t`: its rate's
 /// sign is that of `((a - cb) x a') . zb = ra^2 (za . zb) + (a - ca) . ((zb x D) x za)`, a
 /// sinusoid of `a`'s angle.
+///
+/// The stored axes put each coefficient off apart. That of `ra^2` is `(xa x ya) . (xb x yb)` in the stored
+/// planes, and each product is off its z axis by about `31u` at most, by the length and square checks together
+/// (`y` the rounded product): about `62u`. That of `ra |D|` is off by the same `31u` for `b`, and by at most
+/// `32u` for `a`, whose tangent is read as `za` across the radius. Within the `128u` (8 [`AXIS_TOLERANCE`])
+/// allowed of each, the rest is for the arithmetic. A sign it does not settle is no proof.
 fn turns_one_way(a: &Circle, t: Extent1d, b: &Circle) -> bool {
     let (za, zb) = (a.frame().z().as_vec(), b.frame().z().as_vec());
     let (ca, ra) = (a.frame().origin(), a.radius().mm());
-    let m = zb.cross(ca - b.frame().origin()).cross(za);
+    let d = ca - b.frame().origin();
+    let m = zb.cross(d).cross(za);
     let rate = ra * ra * za.dot(zb);
+    let lost = 8.0 * AXIS_TOLERANCE * ra * (ra + d.length());
     distance_range(&Curve::Circle(*a), t, ca, m)
-        .is_some_and(|(lo, hi)| rate + lo > 0.0 || rate + hi < 0.0)
+        .is_some_and(|(lo, hi)| rate + lo > lost || rate + hi < -lost)
 }
 
 #[cfg(test)]
@@ -282,8 +565,8 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::{arc_apart, distance_range, one_circle, same_circle};
-    use crate::{Circle, Curve};
+    use super::{arc_apart, distance_range, one_circle, one_hyperbola, same_circle};
+    use crate::{Circle, Curve, Hyperbola};
 
     fn circle(c: Point3, r: f64, z: Vec3) -> Circle {
         let frame = Frame::new(c, z, Vec3::X).unwrap();
@@ -488,5 +771,62 @@ mod tests {
         // The gap, about `d |sin|` from the line of centres, passes the allowance over all
         // but about 4 asin(0.53) of the turn (about 200 of the 314 pieces).
         assert!(decided > 150, "{decided}");
+    }
+
+    /// The outline of an upright flat on a cone, `x = 100 cosh t`, `y = 50 sinh t`, is itself on
+    /// a frame turned over, whichever way either runs; not moved, turned or resized by 1e-6.
+    #[test]
+    fn a_hyperbola_is_one_with_itself_turned_over_and_with_no_other() {
+        let reach = 1e-9;
+        let t = Extent1d::new(-1.3, 0.2).unwrap();
+        let make = |o: [f64; 3], z: Vec3, x: Vec3, semis: [f64; 2], sense: Sense| {
+            let frame = Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap();
+            let [a, b] = semis.map(Length::from_mm);
+            Hyperbola::new(frame, a, b, sense).unwrap()
+        };
+        let (o, y, down) = ([0.0, 50.0, 200.0], Vec3::Y, -Vec3::Z);
+        let a = make(o, y, down, [100.0, 50.0], Sense::Forward);
+        let one = |b: &Hyperbola| {
+            let both = [
+                one_hyperbola(&a, t, b, t, reach),
+                one_hyperbola(b, t, &a, t, reach),
+            ];
+            assert_eq!(both[0], both[1]);
+            both[0]
+        };
+        for (z, sense) in [
+            (y, Sense::Forward),
+            (y, Sense::Reversed),
+            (-y, Sense::Forward),
+            (-y, Sense::Reversed),
+        ] {
+            assert!(
+                one(&make(o, z, down, [100.0, 50.0], sense)),
+                "{z:?} {sense:?}"
+            );
+        }
+        let off = 1e-6;
+        let tilted = down + Vec3::X * off;
+        for (what, b) in [
+            (
+                "moved",
+                make([off, 50.0, 200.0], y, down, [100.0, 50.0], Sense::Forward),
+            ),
+            ("turned", make(o, y, tilted, [100.0, 50.0], Sense::Forward)),
+            (
+                "longer",
+                make(o, y, down, [100.0 + off, 50.0], Sense::Forward),
+            ),
+            (
+                "wider",
+                make(o, y, down, [100.0, 50.0 + off], Sense::Forward),
+            ),
+            (
+                "the other branch",
+                make(o, y, -down, [100.0, 50.0], Sense::Forward),
+            ),
+        ] {
+            assert!(!one(&b), "{what}");
+        }
     }
 }

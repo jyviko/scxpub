@@ -730,6 +730,17 @@ pub(crate) fn outward(body: &Brep, f: FaceId, natural: Vec3) -> Option<Vec3> {
     })
 }
 
+/// Whether the body's material lies on the side `side` of face `f`'s surface: a ball there cuts
+/// the edge it rounds, one on the other side fills it.
+pub(crate) fn solid_on(body: &Brep, f: FaceId, side: Side) -> bool {
+    let side = match side {
+        Side::Front => FaceSide::Front,
+        Side::Back => FaceSide::Back,
+    };
+    body.face(f)
+        .is_some_and(|face| face.shell(side).region().is_solid())
+}
+
 /// The edge `e` read at `t`.
 pub(crate) fn read(
     body: &Brep,

@@ -1,3 +1,8 @@
+A control-net edit (rows PF5257 and PF6870, `scx_local::move_face_cvs` and the rest, `cvs/rest.rs`, in
+every mode) asks the check of its result whether a face it moved passes through another; where a
+question about a moved face, or whether a planar face's loops bounded a region before, is not settled,
+the body stands and owes the question here.
+
 A direct edit's gate (row PF6377, `scx_offset::direct`'s local edit, in every mode) asks whether two
 faces of the edited body pass through each other, for the pairs with a face the edit touched. A pair
 its certified search leaves open for the geometry (a touch at the allowance, a tangency, an

@@ -62,6 +62,8 @@
 //! wall closes there on a collapsed edge, and there is no end cap. From one section the skin
 //! is of degree 1 across, so every wall is the exact cone or pyramid face on its segment.
 
+use core::ops::Range;
+
 use scx_brep::op::{Cx, Warning};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
@@ -85,6 +87,7 @@ use super::grid::{
     Cap, Cells, Flat, Grid, Points, cap_face, finish_solid, met_columns, snapped_met,
 };
 use super::leave::{self, Leave, LimitedSwell, Swell};
+use super::lies_back::lies_back;
 use super::nurbs;
 use super::rails::Crossing;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
@@ -197,6 +200,9 @@ pub struct Loft {
     pub connectors: Vec<Vec<SectionPoint>>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
     pub corners: Vec<usize>,
+    /// For each section, the later ones its walls may meet it at, folding
+    /// ([`Loft::with_folds`]); empty, or no entry, for none.
+    pub folds: Vec<Range<usize>>,
 }
 
 impl Loft {
@@ -208,6 +214,7 @@ impl Loft {
             swell: Swell::AsAsked,
             connectors: Vec::new(),
             corners: Vec::new(),
+            folds: Vec::new(),
         }
     }
 
@@ -260,6 +267,15 @@ impl Loft {
     #[must_use]
     pub fn with_corners(self, corners: Vec<usize>) -> Self {
         Self { corners, ..self }
+    }
+
+    /// With walls that may fold through themselves or lie on a cap where `folds` says: section
+    /// `i` may meet each section of `folds[i]`, all after it. For a sweep asked for with its
+    /// folds, at the bends it has marked. Any other two sections of a solid loft that show such
+    /// a wall refuse it ([`LoftRefusal::BackOnCap`], [`LoftRefusal::SectionsMeet`]).
+    #[must_use]
+    pub fn with_folds(self, folds: Vec<Range<usize>>) -> Self {
+        Self { folds, ..self }
     }
 }
 
@@ -523,6 +539,8 @@ fn loft_within(
         Ok(plan)
     };
     let plan = planned(Way::Step, cx, budget)?;
+    let zone = doc.resolution().zone().mm();
+    lies_back(&plan, &how.folds, zone, budget, stop)?;
     if let Some(made) = super::flat::flat(&plan, cx)? {
         return Ok(made);
     }
@@ -536,6 +554,8 @@ fn loft_within(
         // The first step runs against the rest of the loft (the module's rule).
         Err(e) if inside_out(&e) => {
             let plan = planned(Way::Back, cx, budget)?;
+            // Matched anew, its sections may lie back where the first plan's did not.
+            lies_back(&plan, &how.folds, zone, budget, stop)?;
             let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
             // returns the inside-out loft): the loft refused InsideOut and is made again the
@@ -969,12 +989,24 @@ impl Plan {
         let (Some(first), Some(last)) = (self.placed.first(), self.placed.last()) else {
             return Err(LoftError::Defect(LoftDefect::Matching).into());
         };
+        // Each end's plane through a point of the skin on it: its frame's origin may be far off
+        // along the plane, and a height over it as far off by rounding.
+        let caps = {
+            let row = skin.points().rows().next();
+            let end = |p: Option<&[f64; 3]>, on: &Placed| {
+                (p.map_or(on.origin, |&p| Point3::from_array(p)), on.n)
+            };
+            [
+                end(row.and_then(<[_]>::first), first),
+                end(row.and_then(<[_]>::last), last),
+            ]
+        };
         let dom = skin.domain();
         let mut cuts = self.cuts(skin);
         // The walls pinched to a point where the sections touch (PF3286).
         let touched = match (flat, self.apex) {
             (Flat::Solid(zone) | Flat::Uncapped(zone), None) => {
-                cuts.at_touches(skin, (last.origin, last.n), zone)?
+                cuts.at_touches(skin, caps[1], zone)?
             }
             _ => Vec::new(),
         };
@@ -990,9 +1022,7 @@ impl Plan {
         let vs = self.bands(dom.y_min(), dom.y_max());
         // The corners and sides the sections share within the zone are shared exactly (PF3059).
         let snapped = match (flat, self.apex) {
-            (Flat::Solid(zone) | Flat::Uncapped(zone), None) => {
-                snapped_met(skin, [(first.origin, first.n), (last.origin, last.n)], zone)?
-            }
+            (Flat::Solid(zone) | Flat::Uncapped(zone), None) => snapped_met(skin, caps, zone)?,
             _ => None,
         };
         let skin = snapped.as_ref().unwrap_or(skin);

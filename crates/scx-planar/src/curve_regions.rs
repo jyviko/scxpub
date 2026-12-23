@@ -650,10 +650,7 @@ fn nest(read: &Read, res: Resolution) -> Result<Vec<CurveRegion>, CurveRegionsEr
                 cause,
             }
         })?;
-        let mut pieces = read.pieces(c);
-        if region.outer_reversed() {
-            pieces.reverse();
-        }
+        let pieces = region.outer().sources().spread(&read.pieces(c));
         let area = region.area();
         lone.push(Lone {
             region,
@@ -738,14 +735,11 @@ fn nest(read: &Read, res: Resolution) -> Result<Vec<CurveRegion>, CurveRegionsEr
             piece: outer.least,
             cause,
         })?;
-        let mut loops = vec![outer.pieces.clone()];
-        for (h, rev) in holes.iter().zip(region.holes_reversed()) {
-            let mut p = h.pieces.clone();
-            if *rev {
-                p.reverse();
-            }
-            loops.push(p);
-        }
+        let own = core::iter::once(region.outer()).chain(region.holes());
+        let loops: Vec<Vec<usize>> = own
+            .zip(core::iter::once(&outer).chain(&holes))
+            .map(|(l, of)| l.sources().spread(&of.pieces))
+            .collect();
         let joins = loops.iter().map(|l| joins_of(l)).collect();
         out.push(CurveRegion { region, joins });
     }

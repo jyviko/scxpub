@@ -562,7 +562,19 @@ fn smooth(gs: &[&dyn Fn(f64) -> f64], end: f64) -> Vec<f64> {
 /// outside the box have closed-form tops (the lower of `sqrt(lower(x)^2 - y^2)` and `top`)
 /// and bottoms (the sphere); at a corner the fill lies under both sides' tops. Taken by
 /// quadrature to 1e-11, cut where a round meets the top's plane or the other round.
-fn capped_truth(a: f64, b: f64, top: f64, r: f64) -> f64 {
+pub(crate) fn capped_truth(a: f64, b: f64, top: f64, r: f64) -> f64 {
+    capped_truth_under(a, b, top, &|_| top, r)
+}
+
+/// [`capped_truth`] with the top going on past the sides `x = -a` and `x = a` at the height
+/// `beside(|x|)`, `top` at `a`: a top that bends past its rim there.
+pub(crate) fn capped_truth_under(
+    a: f64,
+    b: f64,
+    top: f64,
+    beside: &dyn Fn(f64) -> f64,
+    r: f64,
+) -> f64 {
     let (lx, xs) = side(a, r);
     let (ly, ys) = side(b, r);
     // along a round from its side (0) to the sphere: x = a + r - r cos(t)
@@ -571,20 +583,20 @@ fn capped_truth(a: f64, b: f64, top: f64, r: f64) -> f64 {
     let pieces = |f: &dyn Fn(f64) -> f64, cuts: &[f64], tol: f64| -> f64 {
         cuts.windows(2).map(|w| integral(f, w[0], w[1], tol)).sum()
     };
-    let strip = |a: f64, b: f64, lower: &dyn Fn(f64) -> f64, end: f64| {
-        // the circle of radius lower(x) stands over the top's plane for y under `over(x)`
-        let over2 = |x: f64| lower(x) * lower(x) - top * top;
+    let strip = |a: f64, b: f64, lower: &dyn Fn(f64) -> f64, end: f64, top: &dyn Fn(f64) -> f64| {
+        // the circle of radius lower(x) stands over the top for y under `over(x)`
+        let over2 = |x: f64| lower(x) * lower(x) - top(x) * top(x);
         let area = |t: f64| {
             let x = at(a, t);
             let c2 = lower(x) * lower(x);
             let y = over2(x).max(0.0).sqrt().min(b);
-            let under = top * y + arc_area(c2, b) - arc_area(c2, y);
+            let under = top(x) * y + arc_area(c2, b) - arc_area(c2, y);
             (under - arc_area(R * R - x * x, b)) * r * fmath::sin(t)
         };
         let cuts = smooth(&[&|t| over2(at(a, t)), &|t| over2(at(a, t)) - b * b], end);
         4.0 * pieces(&area, &cuts, 1e-12)
     };
-    let sides = strip(a, b, &lx, tx) + strip(b, a, &ly, ty);
+    let sides = strip(a, b, &lx, tx, beside) + strip(b, a, &ly, ty, &|_| top);
     let column = |t: f64| {
         let x = at(a, t);
         let tops = |p: f64| {
@@ -597,7 +609,7 @@ fn capped_truth(a: f64, b: f64, top: f64, r: f64) -> f64 {
         };
         let inner = |p: f64| {
             let (zx, zy, y) = tops(p);
-            (zx.min(zy).min(top) - (R * R - x * x - y * y).sqrt()) * r * fmath::sin(p)
+            (zx.min(zy).min(beside(x)) - (R * R - x * x - y * y).sqrt()) * r * fmath::sin(p)
         };
         let apart = |p: f64| {
             let (zx, zy, _) = tops(p);
@@ -605,14 +617,14 @@ fn capped_truth(a: f64, b: f64, top: f64, r: f64) -> f64 {
         };
         let over = |p: f64| {
             let (zx, zy, _) = tops(p);
-            zx.min(zy) - top
+            zx.min(zy) - beside(x)
         };
         pieces(&inner, &smooth(&[&apart, &over], ty), 1e-13) * r * fmath::sin(t)
     };
     // the corner's columns reach the top's plane up to where the nearest one (y = b) does
     let over = |t: f64| {
         let x = at(a, t);
-        (lx(x) * lx(x) - b * b).min(ly(b) * ly(b) - x * x) - top * top
+        (lx(x) * lx(x) - b * b).min(ly(b) * ly(b) - x * x) - beside(x) * beside(x)
     };
     union_truth(a, b, top) + sides + 4.0 * pieces(&column, &smooth(&[&over], tx), 1e-12)
 }

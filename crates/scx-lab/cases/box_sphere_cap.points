@@ -238,7 +238,7 @@ point ball_14_nurbs
 
 point ball_14_round
   note R 14, round 1: past 0.343 neighbouring rings cross; both kernels refuse. Owed: the rounds cut where they meet, a sharp line (decision D97), 7665.846738 (tests/ext.rs). A ball rolled along that line too would give 7658.471586, not what is wanted.
-  row PF6404
+  row PF6453
   mode sample
   param R 14.0
   param blend round
@@ -254,7 +254,7 @@ point ball_14_round
 
 point ball_14_round_nurbs
   note NURBS twin of ball_14_round: R 14, round 1: past 0.343 neighbouring rings cross; both kernels refuse. Owed: the rounds cut where they meet, a sharp line (decision D97), 7665.846738 (tests/ext.rs). A ball rolled along that line too would give 7658.471586, not what is wanted.
-  row PF6404
+  row PF6508
   mode sample
   param R 14.0
   param blend round
@@ -300,7 +300,7 @@ point ball_14_round_0_25_nurbs
 
 point ball_14_chamfer
   note R 14, chamfer 1: past 0.143 neighbouring chamfers cross; both kernels refuse. Owed: the chamfers cut where they meet, 7559.811157 (tests/ext.rs).
-  row PF6404
+  row PF6453
   mode sample
   param R 14.0
   param blend chamfer
@@ -316,7 +316,7 @@ point ball_14_chamfer
 
 point ball_14_chamfer_nurbs
   note NURBS twin of ball_14_chamfer: R 14, chamfer 1: past 0.143 neighbouring chamfers cross; both kernels refuse. Owed: the chamfers cut where they meet, 7559.811157 (tests/ext.rs).
-  row PF6404
+  row PF6508
   mode sample
   param R 14.0
   param blend chamfer

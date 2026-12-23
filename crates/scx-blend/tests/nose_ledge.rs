@@ -91,11 +91,15 @@ fn arc_nosed() -> Brep {
 }
 
 /// The nose of one face (a sketch arc, row PF6137's control) ends on the same ledge: the same
-/// solid as the two-face nose, the same end. Its r2 = 9 is PF6137's seam split.
+/// solid as the two-face nose, the same end, at every size: from about 9 the end's rails run
+/// on to the nose, and the round was cut there across the whole cylinder (row PF6137).
 #[test]
 fn a_one_face_nose_ends_on_the_same_ledge() {
-    let out = end_round(&arc_nosed(), 10.0, 20.0, 3.0).unwrap();
-    assert_solid(&out, ledge(10.0, 20.0, 10.0, 3.0), REL, "arc nose r2 3");
+    for r2 in [3.0, 9.0, 12.0, 20.0, 30.0] {
+        let out = end_round(&arc_nosed(), 10.0, 20.0, r2).unwrap();
+        let what = format!("arc nose r2 {r2}");
+        assert_solid(&out, ledge(10.0, 20.0, 10.0, r2), REL, &what);
+    }
 }
 
 /// The `(y, z)` outline `segs` swept along `x` from 0 to 100.

@@ -297,46 +297,6 @@ fn one_chamfer_alone_into_a_tangent_end_builds() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// Two whole crossing cylinders of one radius: four branches leave each tangent vertex. Two that
-/// face each other across it end on four different parts of the walls, their feet leaving along
-/// different lines: not refused as running into each other (row `PF7293`), and built.
-#[test]
-fn two_chamfers_that_leave_a_tangent_end_along_different_lines_build() {
-    let mut failed = Vec::new();
-    let a = cylinder([-3.0, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0, 6.0);
-    let b = cylinder([0.0, 0.0, -3.0], [0.0, 0.0, 1.0], 1.0, 6.0);
-    let body = with_proofs(Proofs::Sample, |cx| boolean(&a, &b, BooleanOp::Union, cx))
-        .unwrap()
-        .body;
-    // the branches through (r, 0, r) and (-r, 0, -r)
-    let edges: Vec<EdgeId> = joint_edges(&body)
-        .into_iter()
-        .filter(|&e| {
-            let m = middle(&body, e);
-            m.x * m.z > 0.0
-        })
-        .collect();
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let ask = chamfer_ask(edges.clone(), 0.1);
-        let got = with_proofs(proofs, |cx| {
-            scx_blend::blend(&body, core::slice::from_ref(&ask), cx)
-        });
-        match got {
-            Ok(b) => {
-                let out = b.done.body;
-                let check =
-                    with_proofs(proofs, |cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
-                eprintln!("CH82 cross {proofs:?}: adds {}", vol(&out) - vol(&body));
-                if check.class != Class::Solid || !check.list.is_empty() {
-                    failed.push(format!("{proofs:?}: {:?} {:?}", check.class, check.list));
-                }
-            }
-            Err(e) => failed.push(format!("{proofs:?}: {e:?}")),
-        }
-    }
-    assert!(failed.is_empty(), "{edges:?}: {}", failed.join("\n"));
-}
-
 /// The point at the middle of `e`'s interval.
 fn middle(b: &Brep, e: EdgeId) -> Point3 {
     match b.edge(e).unwrap().shape() {

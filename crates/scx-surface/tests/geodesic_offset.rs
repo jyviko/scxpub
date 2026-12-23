@@ -8,7 +8,7 @@
 //! seam reads the pieces across it; one winding too often round a cylinder, an offset leaving
 //! the surface and bad inputs are refused; every result is Sampled, owing `GeodesicOffset`.
 //! [`geodesic_from`] on a cylinder is the helix and stops at the box's top (slivers and a side
-//! before a break included); [`geodesic_end`] is a ruling's end with the circle's tangent
+//! before a break included), and settles up to where a net's parameter runs out; [`geodesic_end`] is a ruling's end with the circle's tangent
 //! carried, and on SolidCraft's slanted half cylinder the closed-form end of the unrolled cut.
 
 #![allow(
@@ -32,8 +32,8 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{End, interpolate};
 use scx_surface::{
-    Cylinder, GeodesicOffset, GeodesicOffsetError, Plane, Side, Sphere, Surface, geodesic_end,
-    geodesic_from, geodesic_offset,
+    Cylinder, GeodesicOffset, GeodesicOffsetError, Plane, Ray, Side, Sphere, Surface,
+    extend_to_hold, geodesic_end, geodesic_from, geodesic_offset,
 };
 
 fn mm(x: f64) -> Length {
@@ -343,6 +343,105 @@ fn a_geodesic_from_the_seam_reads_the_pieces_across_it() {
     }
 }
 
+/// A flat strip `x` 0..8, `y` -10..0 run on by a quarter cylinder of radius 10 tangent to it
+/// along y = 0, one net: across the join, a knot line, the second derivatives jump, and the
+/// speed across it goes from 10 to `10 sqrt 2`.
+fn strip_and_quarter() -> Surface {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let row = [
+        ([-10.0, 0.0], 1.0),
+        ([-5.0, 0.0], 1.0),
+        ([0.0, 0.0], 1.0),
+        ([10.0, 0.0], h),
+        ([10.0, 10.0], 1.0),
+    ];
+    let points = [0.0, 8.0]
+        .iter()
+        .flat_map(|&x| row.iter().map(move |&([y, z], _)| [x, y, z]))
+        .collect();
+    let weights = row.iter().chain(&row).map(|&(_, w)| w).collect();
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+        scx_nurbs_surface::Net::new(2, 5, points).unwrap(),
+        Some(scx_nurbs_surface::Net::new(2, 5, weights).unwrap()),
+    )
+    .unwrap();
+    Surface::Nurbs(std::sync::Arc::new(net))
+}
+
+/// `[y, z]` at the signed length `d` from the join of [`strip_and_quarter`], up its cylinder.
+fn from_the_join(d: f64) -> [f64; 2] {
+    if d > 0.0 {
+        [10.0 * (d / 10.0).sin(), 10.0 * (1.0 - (d / 10.0).cos())]
+    } else {
+        [d, 0.0]
+    }
+}
+
+/// Lines beside the join of [`strip_and_quarter`], offset 5 to either side: the ruling, or the
+/// line of the strip, 5 from the line along the section, whether it starts on the join, a
+/// rounding to either side of it (as a fitted edge's feet do) or runs across it. Started behind
+/// the join, the first Runge-Kutta stage of the shot up the cylinder read the strip's zero
+/// second derivatives, and no step count settled it; its direction read on the other piece, or
+/// carried across the join in the parameters, made it `sqrt 2` too long or too short (row
+/// `PF6493`).
+#[test]
+fn an_offset_from_or_across_a_joint_is_the_distance() {
+    let s = strip_and_quarter();
+    let dom = Extent2d::from_bounds(0.0, 0.0, 1.0, 2.0).unwrap();
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    for from in [0.0, -1e-11, 1e-11, -3.0, 2.0] {
+        let at = |x: f64| {
+            let [y, z] = from_the_join(from);
+            Point3::new(x, y, z)
+        };
+        let line: Curve = Line::through(at(0.0), at(8.0)).unwrap().into();
+        let mut far = Vec::new();
+        for side in [Side::Left, Side::Right] {
+            let o = offset(&s, &dom, &line, over, 5.0, side, 1e-7).unwrap();
+            sampled(&o);
+            assert!(o.worst.mm() <= 1e-7, "{from}: {o:?}");
+            let up = o.curve.point(0.5).y > at(0.0).y;
+            let want = from_the_join(if up { from + 5.0 } else { from - 5.0 });
+            for p in along(&o, over) {
+                let off = (p.y - want[0]).hypot(p.z - want[1]);
+                assert!(off <= 1e-7, "{from} {side:?}: {p:?} off {off:e}");
+            }
+            far.push(up);
+        }
+        assert!(far[0] != far[1], "{from}");
+    }
+}
+
+/// A geodesic of length 5 from a point on the join of [`strip_and_quarter`], or a rounding to
+/// either side of it, square to the join: up the cylinder and back over the strip (row
+/// `PF6493`).
+#[test]
+fn a_geodesic_from_a_joint_is_as_long_as_asked() {
+    let s = strip_and_quarter();
+    let dom = Extent2d::from_bounds(0.0, 0.0, 1.0, 2.0).unwrap();
+    for y in [0.0, -1e-11, 1e-11] {
+        for d in [5.0, -5.0_f64] {
+            let g = geodesic_from(
+                &s,
+                &dom,
+                Point3::new(4.0, y, 0.0),
+                Vec3::new(0.0, d, 0.0),
+                Length::from_mm(5.0),
+                Length::from_mm(1e-7),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let p = g.curve.point(5.0);
+            let want = from_the_join(d);
+            let off = (p.y - want[0]).hypot(p.z - want[1]).hypot(p.x - 4.0);
+            assert!(off <= 2e-7, "{y:e} {d}: {p:?} off {off:e}");
+        }
+    }
+}
+
 /// Pin `an_offset_winding_too_often_round_a_cylinder_is_refused`: a line up a cylinder of
 /// radius 5 offset 2 along it turns 0.4 rad round; offset 1e20 its stages run round far more
 /// often than the breaks are listed for, and it is refused rather than never returning.
@@ -595,6 +694,56 @@ fn a_side_within_the_margin_comes_before_a_break_beyond_it() {
     assert!(end.distance(want) <= 1e-8, "{end:?} vs {want:?}");
 }
 
+/// Row `PF6493`: a plane strip as a net of degree one whose parameter runs out at `x = 1`: along
+/// `x` it is `t / (t + 1)`, `t` from 0 to 1e5. Its geodesics are straight lines, up to that limit
+/// and however fast the parameter runs there: `d` along `x` ends at `x = d`, and across at 45
+/// degrees `d` on in both. Equal steps do not settle at 0.999 of the limit (4096 of them).
+#[test]
+fn a_geodesic_settles_up_to_where_the_parameter_runs_out() {
+    let k = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let far = 1e5 / (1e5 + 1.0);
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 4.0, 0.0],
+        [far, 0.0, 0.0],
+        [far, 4.0, 0.0],
+    ];
+    let w = 1e5 + 1.0;
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        k(),
+        k(),
+        scx_nurbs_surface::Net::new(2, 2, pts).unwrap(),
+        Some(scx_nurbs_surface::Net::new(2, 2, vec![1.0, 1.0, w, w]).unwrap()),
+    )
+    .unwrap();
+    let dom = net.domain();
+    let s = Surface::Nurbs(net.into());
+    let side =
+        Curve::Line(Line::new(Point3::new(0.0, 4.0, 0.0), Vec3::new(0.0, -4.0, 0.0)).unwrap());
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    for d in [0.4, 0.9, 0.99, 0.999, 0.9999] {
+        let o = offset(&s, &dom, &side, over, d, Side::Left, 1e-6)
+            .unwrap_or_else(|err| panic!("{d}: {err:?}"));
+        for p in along(&o, over) {
+            assert!((p.x - d).abs() <= 1e-6 && p.z.abs() <= 1e-9, "{d}: {p:?}");
+        }
+        let g = from(
+            &s,
+            &dom,
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            2f64.sqrt() * d,
+            1e-6,
+        )
+        .unwrap_or_else(|err| panic!("{d} across: {err:?}"));
+        let end = g.curve.point(span(&g.curve).1);
+        assert!(
+            end.distance(Point3::new(d, 1.0 + d, 0.0)) <= 1e-6,
+            "{d} across: {end:?}"
+        );
+    }
+}
+
 /// A start off the surface's box, a direction square to the surface and a set stop are
 /// refused (the pin's `InvalidInput` and cancellation).
 #[test]
@@ -627,4 +776,49 @@ fn a_geodesic_from_a_point_refuses_bad_inputs() {
         )
         .is_err()
     );
+}
+
+/// The leaning patch `(10 u + 6 v, 8 v, 0)` over the unit square, a net of degree one: its side
+/// `u = 1` stands at the slope 8 in 6, so a line leaving it square runs along `(0.8, -0.6)` and
+/// from the foot of the side leaves the patch below it, through `v = 0`, not only past `u = 1`.
+#[test]
+fn a_net_is_continued_past_a_side_beside_the_edge_where_a_geodesic_leaves_by_it() {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let k = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [6.0, 8.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [16.0, 8.0, 0.0],
+    ];
+    let s: Surface = NurbsSurface::new(k(), k(), Net::new(2, 2, pts).unwrap(), None)
+        .unwrap()
+        .into();
+    let bx = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let hold = |rays: &[Ray]| {
+        let mut budget = Budget::new(1_000_000);
+        extend_to_hold(&s, bx, bx, rays, mm(1e-6), &mut budget, &Stop::new()).unwrap()
+    };
+    let ray = |x: f64, y: f64, ax: f64, ay: f64, length: f64| Ray {
+        from: Point3::new(x, y, 0.0),
+        along: Vec3::new(ax, ay, 0.0),
+        length: mm(length),
+    };
+    // From the foot of the side to (13.2, -2.4): u = 1.5, v = -0.3.
+    let to = hold(&[ray(10.0, 0.0, 0.8, -0.6, 4.0)]).to;
+    assert!(to.x_max() >= 1.5 && to.x_max() < 1.6, "{to:?}");
+    assert!(to.y_min() <= -0.3 && to.y_min() > -0.4, "{to:?}");
+    assert_eq!((to.x_min(), to.y_max()), (0.0, 1.0));
+    // Straight down from the middle of the foot, 2 long: by the side alone, u running on inside
+    // from 0.5 to 0.65, v to -0.25.
+    let held = hold(&[ray(5.0, 0.0, 0.0, -1.0, 2.0)]);
+    let to = held.to;
+    assert!(to.y_min() <= -0.25 && to.y_min() > -0.35, "{to:?}");
+    assert_eq!((to.x_min(), to.x_max(), to.y_max()), (0.0, 1.0, 1.0));
+    // The patch goes on as itself, and one that stays inside moves nothing.
+    let p = held
+        .surface
+        .point(scx_num::vector2d::Point2::new(0.65, -0.25));
+    assert!(p.distance(Point3::new(5.0, -2.0, 0.0)) < 1e-12);
+    assert_eq!(hold(&[ray(8.0, 4.0, 1.0, 0.0, 1.0)]).to, bx);
 }

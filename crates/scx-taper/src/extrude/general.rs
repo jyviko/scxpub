@@ -174,7 +174,8 @@ struct Side {
     at_joint: f64,
 }
 
-/// The faces of `region`'s tapered extrusion with ellipse arcs or cubics, into `b`.
+/// The faces of `region`'s tapered extrusion with ellipse arcs or cubics, into `b`, by the
+/// segments given ([`scx_planar::Loop::sources`]); a refusal names the region's own segments.
 pub(super) fn solid(
     b: &mut Build<'_>,
     region: &Region,
@@ -221,10 +222,22 @@ pub(super) fn solid(
     let mut corners = Vec::new();
     for r in loops {
         let (faces, bottom, upper, gap_faces) = b.build_ring(r)?;
-        walls.push(faces);
+        // in the loop's order, to the order given
+        let mut faces: Vec<Vec<FaceId>> = faces.into_iter().map(|f| vec![f]).collect();
+        let sources = match walls.len() {
+            0 => region.outer().sources(),
+            k => region.holes().get(k - 1).ok_or_else(defect)?.sources(),
+        };
+        if sources.turned() {
+            faces.reverse();
+        }
+        let faces = sources.by_given(faces).into_iter();
+        walls.push(faces.map(|of| of.concat()).collect());
         bottoms.push(bottom);
         uppers.push(upper);
-        corners.extend(gap_faces);
+        for (at, f) in gap_faces {
+            corners.push((region.given(at).ok_or_else(defect)?, f));
+        }
     }
     let (start, end) = b.caps(Some(bottoms), uppers, false)?;
     Ok(TaperFaces {

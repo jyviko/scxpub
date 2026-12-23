@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! [`convex_along`]: whether an edge is convex, concave or tangent at every point of it,
-//! proved over the whole edge (research 74 §87).
+//! proved over the whole edge (research 74 §87); and [`descent_along`]: whether one of its faces goes
+//! down from it, proved the same way over the part of it in a box.
 //!
 //! [`convex_at`](crate::convex_at) proves the side at one end, [`convex_mid`](crate::convex_mid)
 //! at the middle; on a line or circle between analytic faces the side does not change along
@@ -37,9 +38,10 @@
 //! the smooth angle over it. Every point of the edge lies in a decided piece, so the answer
 //! is a proof over the closed edge, ends included, with no sample and no end reading.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceSide, Fin};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
@@ -85,7 +87,7 @@ pub enum ConvexAlong {
     /// A face of the edge does not bound material on exactly one side.
     NoMaterial {
         /// The face.
-        face: scx_brep::FaceId,
+        face: FaceId,
     },
 }
 
@@ -164,35 +166,7 @@ pub fn convex_along(
             }));
         }
     };
-    let side = |fin: Fin| -> Result<Result<Side<'_>, ConvexAlong>, BodyqError> {
-        let face = body
-            .face(fin.face)
-            .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
-                entity: Entity::Face(fin.face),
-            }))?;
-        let (front, back) = (
-            face.shell(FaceSide::Front).region().is_solid(),
-            face.shell(FaceSide::Back).region().is_solid(),
-        );
-        if front == back {
-            return Ok(Err(ConvexAlong::NoMaterial { face: fin.face }));
-        }
-        let run = if fin.sense == Sense::Forward {
-            1.0
-        } else {
-            -1.0
-        };
-        // a use's normal is read natural (sign 1), a field's `n0` turned by its sense
-        let (normal, sense) = match Field::of(face.surface()) {
-            Some((field, sense)) => (Normal::Field(field), sense),
-            None => (Normal::Use(along::Side::net(body, edge, fin, 1.0)?), 1.0),
-        };
-        Ok(Ok(Side {
-            normal,
-            into: if front { sense } else { -sense },
-            cross: sense * run,
-        }))
-    };
+    let side = |fin| side_of(body, edge, fin);
     let sides = match (side(fa)?, side(fb)?) {
         (Ok(a), Ok(b)) => [a, b],
         (Err(c), _) | (_, Err(c)) => return Ok(c),
@@ -260,6 +234,207 @@ pub fn convex_along(
         (None, Some(_)) => ConvexAlong::Concave,
         (None, None) => ConvexAlong::Tangent,
     })
+}
+
+/// How `fin`'s face is read along `edge`; the verdict for a face without material on exactly one side.
+fn side_of(
+    body: &Brep,
+    edge: EdgeId,
+    fin: Fin,
+) -> Result<Result<Side<'_>, ConvexAlong>, BodyqError> {
+    let face = body
+        .face(fin.face)
+        .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Face(fin.face),
+        }))?;
+    let (front, back) = (
+        face.shell(FaceSide::Front).region().is_solid(),
+        face.shell(FaceSide::Back).region().is_solid(),
+    );
+    if front == back {
+        return Ok(Err(ConvexAlong::NoMaterial { face: fin.face }));
+    }
+    let run = if fin.sense == Sense::Forward {
+        1.0
+    } else {
+        -1.0
+    };
+    // a use's normal is read natural (sign 1), a field's `n0` turned by its sense
+    let (normal, sense) = match Field::of(face.surface()) {
+        Some((field, sense)) => (Normal::Field(field), sense),
+        None => (Normal::Use(along::Side::net(body, edge, fin, 1.0)?), 1.0),
+    };
+    Ok(Ok(Side {
+        normal,
+        into: if front { sense } else { -sense },
+        cross: sense * run,
+    }))
+}
+
+/// How a face goes from one of its edges ([`descent_along`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Descent {
+    /// Down at every point read, but for points where it is level.
+    Down,
+    /// Up at every point read, but for points where it is level.
+    Up,
+    /// Level at every point read: its slope square to the edge is within the smooth angle.
+    Level,
+    /// Down at one parameter of the edge's curve and up at the other.
+    Mixed {
+        /// Where it goes down.
+        down: f64,
+        /// Where it goes up.
+        up: f64,
+    },
+    /// Not proved at this parameter.
+    Undecided {
+        /// The parameter.
+        at: f64,
+    },
+    /// No part of the edge is in the box.
+    Clear,
+}
+
+/// Whether `face` goes down against the unit direction `up` as it leaves `edge`, square to it: proved
+/// at every point of the part of the edge in `within` (all of it for `None`), its ends included. A
+/// slope of less than `smooth` radians is level.
+///
+/// The heights of the edge and of the face do not say this where the edge slopes: a face
+/// that rises from a sloping edge can lie wholly under the edge's upper end. The direction from the
+/// edge into the face is `n x C'`, the face's normal by the edge's direction along its use, and its
+/// share along `up` has one sign or is within the angle on each piece of the edge, by the Taylor models
+/// of [`convex_along`]. Each piece charges one unit to `budget`.
+///
+/// # Errors
+///
+/// Those of [`convex_along`]; refused for a `face` the edge is not one side of.
+pub fn descent_along(
+    body: &Brep,
+    edge: EdgeId,
+    face: FaceId,
+    (up, smooth): (V3, f64),
+    within: Option<&Extent3d>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Descent, BodyqError> {
+    if !(smooth > 0.0 && smooth < core::f64::consts::FRAC_PI_2) {
+        return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
+    }
+    let run = Edge::of(body, edge)?;
+    let missing = || {
+        BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Face(face),
+        })
+    };
+    let fins: Vec<Fin> = body
+        .edge(edge)
+        .into_iter()
+        .flat_map(|e| e.fins().collect::<Vec<_>>())
+        .filter(|f| f.face == face)
+        .collect();
+    let [fin] = fins[..] else {
+        return Err(missing());
+    };
+    let side = side_of(body, edge, fin)?.map_err(|_| missing())?;
+    let uses = match &side.normal {
+        Normal::Use(u) => vec![u],
+        Normal::Field(_) => Vec::new(),
+    };
+    let mut stack: Vec<(f64, f64, u8)> = run
+        .pieces_with(uses)
+        .into_iter()
+        .rev()
+        .map(|(lo, hi)| (lo, hi, 0))
+        .collect();
+    let (mut down, mut rise, mut level) = (None, None, false);
+    while let Some((lo, hi, depth)) = stack.pop() {
+        stop.check()?;
+        budget.charge(1)?;
+        let m = 0.5 * (lo + hi);
+        let pd = run.piece(lo, hi);
+        if let (Some((p, _)), Some(b)) = (&pd, within) {
+            let apart = |c: Tm, lo: f64, hi: f64| c.range().hi < lo || c.range().lo > hi;
+            if apart(p.x, b.min().x, b.max().x)
+                || apart(p.y, b.min().y, b.max().y)
+                || apart(p.z, b.min().z, b.max().z)
+            {
+                continue;
+            }
+        }
+        match slope_over(&side, pd.as_ref(), up, smooth, lo, hi) {
+            Some(Slope::Level) => level = true,
+            Some(Slope::Down) => {
+                down.get_or_insert(m);
+            }
+            Some(Slope::Up) => {
+                rise.get_or_insert(m);
+            }
+            None if depth < DEPTH && lo < m && m < hi => {
+                stack.push((m, hi, depth + 1));
+                stack.push((lo, m, depth + 1));
+            }
+            None => return Ok(Descent::Undecided { at: m }),
+        }
+        if let (Some(down), Some(up)) = (down, rise) {
+            return Ok(Descent::Mixed { down, up });
+        }
+    }
+    Ok(match (down, rise) {
+        (Some(_), _) => Descent::Down,
+        (None, Some(_)) => Descent::Up,
+        (None, None) if level => Descent::Level,
+        (None, None) => Descent::Clear,
+    })
+}
+
+/// What a face does square to one piece of an edge.
+enum Slope {
+    Down,
+    Up,
+    Level,
+}
+
+/// `side`'s slope against `up` square to the edge over `[lo, hi]`; `None` where the piece does not decide.
+fn slope_over(
+    side: &Side<'_>,
+    pd: Option<&(Vec3<Tm>, Vec3<Tm>)>,
+    up: V3,
+    smooth: f64,
+    lo: f64,
+    hi: f64,
+) -> Option<Slope> {
+    let (p, dp) = pd?;
+    let n = match &side.normal {
+        Normal::Field(f) => f.foot(*p)?.n0,
+        Normal::Use(u) => u.normal_model(pd, lo, hi)?,
+    };
+    let into = n.cross(*dp) * Tm::num(side.cross);
+    let along = Vec3::new(Tm::num(up.x), Tm::num(up.y), Tm::num(up.z));
+    let rise = into.dot(along).range();
+    // The normal is a unit one square to the edge, so `into` is as long as the edge's derivative. Its
+    // sine against `up`'s level is then `rise` over that length.
+    let square = |t: Tm| {
+        let r = t.range();
+        if r.lo > 0.0 || r.hi < 0.0 {
+            let least = r.lo.abs().min(r.hi.abs());
+            least * least
+        } else {
+            0.0
+        }
+    };
+    let speed = (square(dp.x) + square(dp.y) + square(dp.z)).sqrt();
+    // 2 / pi of an angle is no more than its sine, up to a right angle.
+    if rise.mag() < smooth * (2.0 / core::f64::consts::PI) * speed * (1.0 - 1e-12) {
+        Some(Slope::Level)
+    } else if rise.hi < 0.0 {
+        Some(Slope::Down)
+    } else if rise.lo > 0.0 {
+        Some(Slope::Up)
+    } else {
+        None
+    }
 }
 
 /// The piece `[lo, hi]`'s verdict from its Taylor models.

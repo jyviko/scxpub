@@ -28,14 +28,18 @@
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_brep::{
+    Brep, Document, Draft, EdgeId, EdgeShape, FaceId, FaceSide, FinishCause, GeometryCause, UseGeom,
+};
 use scx_check::{
-    Breach, Contacts, ContractError, Finding, Findings, Scope, Undecided, check, contract,
+    Breach, Contacts, ContractError, Finding, Findings, Scope, Undecided, Why, check, contract,
 };
 use scx_num::budget::Stop;
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::math::Affine;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
@@ -49,7 +53,7 @@ const A: f64 = 0.6;
 /// The tilt's scale: `K max |g| > 1` on `(0, A)` and `K |g(1/2)| < 1`.
 const K: f64 = 110.0;
 
-fn finish(d: scx_brep::Draft) -> Brep {
+fn finish(d: Draft) -> Brep {
     d.finish(&Document::default())
         .map_err(|u| u.cause)
         .unwrap()
@@ -394,4 +398,266 @@ fn contract_refuses_a_radial_edge_that_swaps_along_it() {
     let list = order_findings(&f);
     assert_eq!(list.len(), 1, "{:?} / {:?}", f.list, f.undecided);
     assert_bracketed(&s, edge, &list[0]);
+}
+
+/// Row PF6831: two blocks touching along an edge, sheared until the gaps between them there are a
+/// thousandth of a radian, and one face bulged through its neighbour (a net, tangent to its plane at
+/// the edge, bending by 2 a millimetre at the middle). Within the resolution the two cross and
+/// cross back, so by their bends the fins are out of order, and that is an estimate on a net: the
+/// finish refuses it as one, beside the reversed fins, which it proves wrong. A use of the bulged
+/// face that states a bound of 0.2, within which the finish cannot tell, lets the caller's order
+/// stand. The contract cannot tell either, whatever the body notes, and Full lists the edge
+/// undecided.
+#[test]
+fn an_order_wrong_by_an_estimated_lens_is_undecided() {
+    let b = sheared(1);
+    let near = nearly_one(&b).swap_remove(0);
+    let edge = near.edge;
+    let mut d = b.clone().into_draft();
+    near.bulge(&b, &mut d, 2.0, None);
+    let refused = |d: Draft| match d.finish(&Document::default()).unwrap_err().cause {
+        FinishCause::Geometry(c) => c,
+        c => panic!("{c}"),
+    };
+    let c = refused(d.clone());
+    assert!(
+        matches!(c, GeometryCause::RadialOrderEstimated { edge: e, owed: Owed::LensBends, .. } if e == edge),
+        "{c}"
+    );
+    let mut back = d.clone();
+    back.adjacency_mut(edge).unwrap().fins.reverse();
+    let c = refused(back);
+    assert!(
+        matches!(c, GeometryCause::RadialOrder { edge: e, .. } if e == edge),
+        "{c}"
+    );
+
+    near.bulge(&b, &mut d, 2.0, Some(0.2));
+    let mut noted = d.clone();
+    let s = finish(d);
+    assert!(!notes_lens(&s));
+    assert_estimated(&s, edge);
+    noted.rest_on(Owed::LensBends);
+    assert_estimated(&finish(noted), edge);
+}
+
+/// Row PF6831: nine cells, the black ones filled, sheared as above. The faces of one edge are out of
+/// order by an estimate, as above; those of another, bulged apart within their spread, are in order by
+/// one, which the finish notes on the body. That note says nothing of the first edge.
+#[test]
+fn a_note_from_another_edge_decides_no_order() {
+    let b = sheared(2);
+    let near = nearly_one(&b);
+    // each bulge adds to the blocks, never takes from them
+    let wrong = near.iter().find(|n| !n.solid).unwrap();
+    let right = near.iter().find(|n| n.solid).unwrap();
+    assert_ne!(wrong.edge, right.edge);
+    let mut d = b.clone().into_draft();
+    // away from its neighbour by 1 a millimetre, in a use good to 2e-3: a spread of 2e-3
+    right.bulge(&b, &mut d, -1.0, Some(2e-3));
+    assert!(notes_lens(&finish(d.clone())));
+    wrong.bulge(&b, &mut d, 2.0, Some(0.2));
+    let s = finish(d);
+    assert!(notes_lens(&s));
+    assert_estimated(&s, wrong.edge);
+}
+
+/// The contract and Full both leave the order of `edge` undecided.
+fn assert_estimated(s: &Brep, edge: EdgeId) {
+    assert_eq!(
+        radial_contract(s),
+        Err(ContractError::EdgeUndecided {
+            edge,
+            why: Why::Tangent
+        })
+    );
+    let f = found(s, Scope::Full);
+    assert!(order_findings(&f).is_empty(), "{:?}", f.list);
+    let open = order_undecided(&f);
+    assert!(
+        open.iter().any(
+            |u| matches!(u, Undecided::RadialOrder { edge: e, why: Why::Tangent, .. } if *e == edge)
+        ),
+        "{open:?}"
+    );
+}
+
+/// Whether the body notes that it rests on an estimated lens.
+fn notes_lens(s: &Brep) -> bool {
+    s.noted().iter().any(|n| n.owes() == Some(Owed::LensBends))
+}
+
+/// The gap of [`sheared`]'s faces.
+const GAP: f64 = 1e-3;
+
+/// Unit cells of a square, `n + 1` a side, the black ones filled, `y` sheared to `GAP` off `x`.
+fn sheared(n: usize) -> Brep {
+    let shear = Affine::from_axes(
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(1.0, GAP, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::ORIGIN,
+    );
+    let mut d = kind(Kind::Touching, 0, n).into_draft();
+    d.transform(&shear, &Document::default()).unwrap();
+    finish(d)
+}
+
+/// Two neighbours in the order of a four-fin edge that leave it nearly as one.
+struct Near {
+    edge: EdgeId,
+    /// The first, on no other four-fin edge.
+    face: FaceId,
+    /// From it to the second, along its normal.
+    toward: Vec3,
+    /// Whether the sector between them is solid.
+    solid: bool,
+}
+
+/// Every such pair of a [`sheared`] body.
+fn nearly_one(b: &Brep) -> Vec<Near> {
+    let four: Vec<_> = b.edges().filter(|e| e.fins().len() == 4).collect();
+    let mut out = Vec::new();
+    for e in &four {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("a curve edge");
+        };
+        let mid = 0.5 * (interval.min() + interval.max());
+        let tan = curve.tangent_dir(mid, Approach::Above).unwrap().as_vec();
+        let leaving: Vec<(FaceId, Vec3)> = (e.fins())
+            .map(|f| {
+                let u = e.uses().find(|u| u.face().id() == f.face).unwrap();
+                let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                    panic!("a pcurve");
+                };
+                let n = (u.face().surface())
+                    .normal(pc.point(mid), [Approach::Above; 2])
+                    .unwrap();
+                (f.face, n.as_vec().cross(tan) * f.sense.sign())
+            })
+            .collect();
+        for i in 0..4 {
+            let ((face, x), (_, y)) = (leaving[i], leaving[(i + 1) % 4]);
+            let shared = (four.iter())
+                .filter(|o| o.uses().any(|u| u.face().id() == face))
+                .count();
+            if x.dot(y) < 0.9 || shared > 1 {
+                continue;
+            }
+            let past = x.cross(y).dot(tan);
+            assert!((past - GAP).abs() < 0.1 * GAP, "{past}");
+            let toward = tan.cross(x);
+            let f = b.face(face).unwrap();
+            let q = f.uv_box().unwrap();
+            let q = Point2::new(q.x_interval().min(), q.y_interval().min());
+            let n = f.surface().normal(q, [Approach::Above; 2]).unwrap();
+            let side = if n.as_vec().dot(toward) > 0.0 {
+                FaceSide::Front
+            } else {
+                FaceSide::Back
+            };
+            out.push(Near {
+                edge: e.id(),
+                face,
+                toward,
+                solid: f.shell(side).region().is_solid(),
+            });
+        }
+    }
+    out
+}
+
+impl Near {
+    /// The first face bulged to bend by `bend` a millimetre toward the second, its use of the edge
+    /// stating `bound`.
+    fn bulge(&self, b: &Brep, d: &mut Draft, bend: f64, bound: Option<f64>) {
+        let f = d.face_mut(self.face).unwrap();
+        f.surface = bulged(b, self.face, self.edge, self.toward, bend);
+        let bound = bound.map(|mm| {
+            Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+                basis: Basis::Stated,
+            })
+        });
+        for l in &mut f.loops {
+            for u in l.uses.iter_mut().filter(|u| u.edge == self.edge) {
+                u.bound.clone_from(&bound);
+            }
+        }
+    }
+}
+
+/// The plane of `face`, whose uv box is its boundary, bulged toward `toward`: by a multiple of `s (1 - s) t^2
+/// (1 - t)` along its normal, `s` along `edge` and `t` across from it, so its rim and its tangent plane
+/// along `edge` stay and it bends there by `bend` a millimetre at the middle.
+fn bulged(body: &Brep, face: FaceId, edge: EdgeId, toward: Vec3, bend: f64) -> Surface {
+    let f = body.face(face).unwrap();
+    let s = f.surface().clone();
+    let bx = f.uv_box().unwrap();
+    let (u, v) = (bx.x_interval(), bx.y_interval());
+    let e = body.edge(edge).unwrap();
+    let EdgeShape::Curve { interval, .. } = e.shape() else {
+        panic!("a curve edge");
+    };
+    let use_ = e.uses().find(|u| u.face().id() == face).unwrap();
+    let UseGeom::Pcurve { curve: pc, .. } = use_.geom() else {
+        panic!("a pcurve");
+    };
+    let (q0, q1) = (pc.point(interval.min()), pc.point(interval.max()));
+    let along_u = (q0.y - q1.y).abs() < 1e-9;
+    let low = if along_u {
+        (q0.y - v.min()).abs() < 1e-9
+    } else {
+        (q0.x - u.min()).abs() < 1e-9
+    };
+    let (gb, mut hb) = (
+        bernstein(&[0.0, 1.0, -1.0], 2),
+        bernstein(&[0.0, 0.0, 1.0, -1.0], 3),
+    );
+    if !low {
+        hb.reverse();
+    }
+    let normal = (s
+        .normal(Point2::new(u.min(), v.min()), [Approach::Above; 2])
+        .unwrap())
+    .as_vec();
+    let corner = |a: f64, b: f64| s.point(Point2::new(a, b));
+    let o = corner(u.min(), v.min());
+    let across = if along_u {
+        (corner(u.min(), v.max()) - o).length()
+    } else {
+        (corner(u.max(), v.min()) - o).length()
+    };
+    // `g = 1/4` at the middle, and `h'' = 2` there over the width squared
+    let c = toward.dot(normal).signum() * 2.0 * bend * across * across;
+    let (du, dv) = if along_u { (2, 3) } else { (3, 2) };
+    let mut pts = Vec::new();
+    for i in 0..=du {
+        for j in 0..=dv {
+            let q = corner(
+                u.min() + (u.max() - u.min()) * i as f64 / du as f64,
+                v.min() + (v.max() - v.min()) * j as f64 / dv as f64,
+            );
+            let w = if along_u {
+                gb[i] * hb[j]
+            } else {
+                hb[i] * gb[j]
+            };
+            let q = q + normal * (c * w);
+            pts.push([q.x, q.y, q.z]);
+        }
+    }
+    let knots = |d: usize, lo: f64, hi: f64| {
+        let mut k = vec![lo; d + 1];
+        k.extend(vec![hi; d + 1]);
+        KnotVector::new(d, k).unwrap()
+    };
+    let net = Net::new(du + 1, dv + 1, pts).unwrap();
+    let n = NurbsSurface::new(
+        knots(du, u.min(), u.max()),
+        knots(dv, v.min(), v.max()),
+        net,
+        None,
+    );
+    Surface::Nurbs(Arc::new(n.unwrap()))
 }

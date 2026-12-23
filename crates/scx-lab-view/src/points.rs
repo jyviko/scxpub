@@ -93,13 +93,16 @@ pub fn status_text(p: &TestPoint) -> String {
     match &p.expect {
         Expect::Match => "matches the pin".to_string(),
         Expect::Ahead => "scx ahead of the pin".to_string(),
-        Expect::Known(a) => format!(
-            "known failure{}: {}",
-            p.row.as_ref().map_or_else(String::new, |r| format!(" {r}")),
-            a.not_made
-                .as_ref()
-                .map_or_else(|| a.outcome.clone(), |(_, _, name)| name.clone())
-        ),
+        Expect::Known(a) => {
+            let row = p.row.as_ref().map_or_else(String::new, |r| format!(" {r}"));
+            match &a.not_made {
+                Some((_, _, name)) => {
+                    format!("known failure{row}: refused, no body made ({name})")
+                }
+                // a body: wrong, or its truth still open; the note says which
+                None => format!("known{row}: a body made, {}", a.outcome),
+            }
+        }
         Expect::Truth(t) => format!(
             "truth {}: the pin {} (docs/12)",
             t.volume,
@@ -141,6 +144,27 @@ pub fn truth_lines(p: &TestPoint, scx: Option<&Answer>) -> Option<Vec<String>> {
         }
     }
     Some(out)
+}
+
+/// Where the pin's body is wrong though its check passes it (PF7275): that it is, with the true
+/// volume beside its own, and why, the headline of the docs/12 entry (its name alone for an
+/// entry this build does not know, from a newer server's points). `None` at any other point.
+#[must_use]
+pub fn pin_wrong_lines(p: &TestPoint) -> Option<[String; 2]> {
+    let w = p.pin_wrong.as_ref()?;
+    let truth = match (w.truth, p.pin.volume) {
+        (Some(v), Some(made)) => format!("the true volume is {v} mm3, its {made}"),
+        (Some(v), None) => format!("the true volume is {v} mm3"),
+        (None, _) => "nothing is to be built here".to_string(),
+    };
+    let why = crate::PIN_BUGS.iter().find(|(slug, _)| *slug == w.bug);
+    Some([
+        format!("SolidCraft's kernel builds this, but its body is wrong: {truth}"),
+        match why {
+            Some((slug, headline)) => format!("why: {headline} (docs/12 {slug})"),
+            None => format!("why: docs/12 {}", w.bug),
+        },
+    ])
 }
 
 /// How the picked point stands against what the viewer just built: its report judged as the
@@ -247,13 +271,48 @@ mod tests {
         let words: Vec<String> = points.list().iter().map(status_text).collect();
         assert_eq!(
             words,
-            ["matches the pin", "known failure PF5896: blend_trim"]
+            [
+                "matches the pin",
+                "known failure PF5896: refused, no body made (blend_trim)"
+            ]
         );
         assert_eq!(points.pin_commit(), Some("6b3886e7c2"));
         let bad = Points::load(Some("points 9\n"));
         assert!(bad.list().is_empty());
         assert!(bad.error.is_some_and(|e| e.contains("version")));
         assert_eq!(Points::load(None).error, None);
+    }
+
+    #[test]
+    fn a_point_with_a_wrong_pin_body_says_so_with_the_truth_and_why() {
+        use super::pin_wrong_lines;
+        let lines = |mark: &str| {
+            let file = FILE.replace("  expect known\n", &format!("{mark}  expect known\n"));
+            let points = Points::load(Some(&file));
+            assert_eq!(points.error, None);
+            assert_eq!(pin_wrong_lines(&points.list()[0]), None);
+            pin_wrong_lines(&points.list()[1])
+        };
+        assert_eq!(lines(""), None);
+        let (slug, headline) = crate::PIN_BUGS[0];
+        assert_eq!(
+            lines(&format!("  pin_wrong {slug} truth 0.75\n")),
+            Some([
+                "SolidCraft's kernel builds this, but its body is wrong: the true volume is \
+                 0.75 mm3, its 1"
+                    .to_string(),
+                format!("why: {headline} (docs/12 {slug})"),
+            ])
+        );
+        assert_eq!(
+            lines("  pin_wrong a-newer-entry refuse\n"),
+            Some([
+                "SolidCraft's kernel builds this, but its body is wrong: nothing is to be built \
+                 here"
+                    .to_string(),
+                "why: docs/12 a-newer-entry".to_string(),
+            ])
+        );
     }
 
     #[test]

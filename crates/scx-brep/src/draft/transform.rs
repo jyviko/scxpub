@@ -705,6 +705,21 @@ impl Bounds {
                 covers: mended.is_none(),
             });
         };
+        // a zero beside a debt states no accuracy: the image is that of none, still owing
+        if rec.stated().is_none() {
+            let rec = match &self.widened_zone {
+                Some(wide) => Arc::new(Recorded {
+                    acc: wide.acc,
+                    basis: rec.basis,
+                }),
+                None => Arc::clone(rec),
+            };
+            return Ok(Image {
+                allowed: self.reach(Some(&rec)),
+                rec: Some(rec),
+                covers: mended.is_none(),
+            });
+        }
         let certified = matches!(rec.basis, Basis::Certified(_));
         let read = certified || mended.is_some();
         let kept_at = if self.similar && carried == Carried::Exact && read {
@@ -2259,6 +2274,39 @@ mod mended {
                     let most = (k * from + moved) * (1.0 + 1e-12) + 400.0 * round;
                     assert!(got <= most, "{k} {at:e} {rec:?}: {got:e} over {most:e}");
                 }
+            }
+        }
+    }
+
+    /// A record made only to carry a debt states no accuracy: a map that stretches makes of it
+    /// what it makes of none, the resolution stretched, and keeps the debt. Read as a zero it
+    /// would stay one, and claim the image exact. A stated accuracy is stretched as it is.
+    #[test]
+    fn a_zero_that_owes_is_stretched_as_no_record_is() {
+        let basis = Basis::Decided {
+            owed: scx_num::cert::Owed::PointClass,
+        };
+        let owes = |mm: f64| {
+            Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+                basis,
+            })
+        };
+        for (k, from, to) in [
+            (100.0, 0.0, 1.0e-3),
+            (100.0, 2.0e-5, 2.0e-3),
+            (1.0, 0.0, 0.0),
+            (0.5, 0.0, 0.0),
+        ] {
+            let (_, bounds) = map(k, 0.0);
+            for got in [
+                bounds.map(Some(&owes(from)), entity(), None, || None),
+                bounds.map_use(Some(&owes(from)), entity(), Carried::Exact, None, || None),
+            ] {
+                let rec = got.unwrap().rec.unwrap();
+                assert_eq!(rec.basis, basis, "{k} {from:e}");
+                let acc = rec.acc.length().mm();
+                assert!((acc - to).abs() <= 1e-12 * to, "{k} {from:e}: {acc:e}");
             }
         }
     }

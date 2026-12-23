@@ -23,7 +23,8 @@
 //! where the hull of positive weights cannot. A weight at or below zero has no hull: then
 //! `None`, and the caller keeps the interval evaluator's enclosure.
 
-use scx_num::interval::Ivl;
+use scx_num::extent1d::Extent1d;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_nurbs::{Approach, MAX_DEGREE, NurbsCurve};
 
 /// How much narrower than its span a range is before its derivative comes from the
@@ -179,6 +180,49 @@ pub(crate) fn controls<const D: usize>(
     about: Option<[f64; D]>,
 ) -> Option<Vec<Homog<D>>> {
     blossoms(curve, s, a, b, about, false)
+}
+
+/// How far two polynomial curves of one degree are apart at one parameter, at most, over all of
+/// `over`: between two neighbouring knots of either, both are Bezier pieces on one parameter,
+/// and the distance of their points bounds the curves'. The points are enclosed from the poles
+/// as stored ([`controls`]), about one of them, so nothing cut or rounded beforehand is in
+/// the answer, and a place near the origin has the error of the poles it comes from.
+/// `None` for a rational curve, for two degrees and where `over` leaves a domain.
+#[must_use]
+pub fn apart_at_most(a: &NurbsCurve<3>, b: &NurbsCurve<3>, over: Extent1d) -> Option<f64> {
+    let polynomial = a.weights().is_none() && b.weights().is_none();
+    let inside = |c: &NurbsCurve<3>| {
+        let d = c.domain();
+        d.min() <= over.min() && over.max() <= d.max()
+    };
+    if !polynomial || a.degree() != b.degree() || !inside(a) || !inside(b) {
+        return None;
+    }
+    let mut cuts: Vec<f64> = a.knots().iter().chain(b.knots()).copied().collect();
+    cuts.retain(|&k| over.min() < k && k < over.max());
+    cuts.push(over.max());
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let mut far = 0.0_f64;
+    let mut from = over.min();
+    for to in cuts {
+        let span = |c: &NurbsCurve<3>| c.knot_vector().span(from, Approach::Above).ok();
+        let (s, t) = (span(a)?, span(b)?);
+        let about = Some(*b.points().get(t)?);
+        let (p, q) = (
+            controls(a, s, from, to, about)?,
+            controls(b, t, from, to, about)?,
+        );
+        for (p, q) in p.iter().zip(&q) {
+            let mut d = [0.0; 3];
+            for ((d, &p), &q) in d.iter_mut().zip(&p.p).zip(&q.p) {
+                *d = (p - q).mag();
+            }
+            far = far.max(norm3_upper(d));
+        }
+        from = to;
+    }
+    far.is_finite().then_some(far)
 }
 
 /// The homogeneous Bezier points of span `s`'s piece's derivative over `[a, b]`, `a < b`

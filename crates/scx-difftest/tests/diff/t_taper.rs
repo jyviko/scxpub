@@ -894,6 +894,7 @@ fn judge_scx(c: &Case) -> Vec<String> {
         .walls
         .iter()
         .flatten()
+        .flatten()
         .chain(a.faces.corners.iter().map(|(_, f)| f))
         .chain(core::iter::once(&a.faces.start))
         .chain(&a.faces.ends)

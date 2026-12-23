@@ -23,6 +23,7 @@ pub(crate) use geometry::{dog_legs, jumps, one_use, past_a_period};
 
 use std::collections::BTreeSet;
 
+use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -73,18 +74,18 @@ pub(crate) fn run(
     pending: &BTreeSet<EdgeId>,
     res: Resolution,
     oriented: bool,
-) -> Result<(), FinishCause> {
+) -> Result<Option<Owed>, FinishCause> {
     if let Some(&edge) = pending.first() {
         return Err(FinishCause::MissingCurve { edge });
     }
     references(t).map_err(FinishCause::Structure)?;
     structure(t).map_err(FinishCause::Structure)?;
     geometry::check(t, res, Sel::All, Sel::All).map_err(FinishCause::Geometry)?;
-    radial::check(t, res, Sel::All).map_err(FinishCause::Geometry)?;
+    let owed = radial::check(t, res, Sel::All).map_err(FinishCause::Geometry)?;
     if oriented {
         orient::check(t, Sel::All).map_err(FinishCause::Orientation)?;
     }
-    Ok(())
+    Ok(owed)
 }
 
 /// Every check over the instances `touched` names, in the order [`run`] takes them, with
@@ -97,7 +98,7 @@ pub(crate) fn run_touched(
     res: Resolution,
     touched: &Touched,
     oriented: bool,
-) -> Result<Vec<FaceId>, FinishCause> {
+) -> Result<(Vec<FaceId>, Option<Owed>), FinishCause> {
     if let Some(&edge) = pending.first() {
         return Err(FinishCause::MissingCurve { edge });
     }
@@ -161,11 +162,11 @@ pub(crate) fn run_touched(
     geometry::check(t, res, Sel::Only(&edges), Sel::Only(&faces)).map_err(FinishCause::Geometry)?;
     // The radial order reads an edge's curve and fins and its faces' surfaces and uses:
     // a write to any of them marks the edge (research 63 §6.15).
-    radial::check(t, res, Sel::Only(&plan.edges)).map_err(FinishCause::Geometry)?;
+    let owed = radial::check(t, res, Sel::Only(&plan.edges)).map_err(FinishCause::Geometry)?;
     // The orientation of a shell reads its faces' surfaces and uses and which shells they
     // name: a changed face marks both its shells.
     if !oriented {
-        return Ok(faces);
+        return Ok((faces, owed));
     }
     match plan.shells.as_deref() {
         None => orient::check(t, Sel::All),
@@ -182,7 +183,7 @@ pub(crate) fn run_touched(
         }
     }
     .map_err(FinishCause::Orientation)?;
-    Ok(faces)
+    Ok((faces, owed))
 }
 
 /// The face sides of each shell, in face then side order: found by one pass over the faces.

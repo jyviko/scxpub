@@ -31,6 +31,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Licence, Owed};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -987,6 +988,12 @@ impl Rolled {
 /// takes); a sphere's seam cut by a hole, its piece from the hole to a pole inside the band,
 /// read as a boundary, gave a size of 0 at the pole.
 ///
+/// With [`Walls::Under`] (a chamfer cut under the walls beside it, row PF4948), a concave edge
+/// between planes ([`cut_under`]) bounds nothing: past it the rail runs under the wall that
+/// stands there, and the chamfer is cut there as well. The pin names the size at that edge, which
+/// is not the largest it builds. The walls that stopped the refused rail ([`Stopped`]) are sized
+/// in the same search and kept apart ([`OnFaces::walled`]).
+///
 /// # Errors
 ///
 /// A stop or a spent budget.
@@ -1001,15 +1008,16 @@ pub(crate) fn largest_size_on_its_faces(
     ratio: [f64; 2],
     rolled: Option<&Rolled>,
     only: Option<FaceId>,
+    walls: Walls,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Sized>, InsertError> {
+) -> Result<OnFaces, InsertError> {
     let Some(blended) = body.edge(edge) else {
-        return Ok(None);
+        return Ok(OnFaces::default());
     };
     if rolled.is_some() && kind != FitKind::Radius {
         // the confirmation rolls the blend's ball: a rolled rail of another kind is not sized
-        return Ok(None);
+        return Ok(OnFaces::default());
     }
     let ends = [blended.start().id(), blended.end().id()];
     let max = match kind {
@@ -1019,9 +1027,8 @@ pub(crate) fn largest_size_on_its_faces(
     };
     // the supports of the confirming sections, shared by every trial radius
     let supports = rolled.map(|_| ball.surfaces.map(|s| std::sync::Arc::new(s.clone())));
-    let mut found: Option<(f64, FitSite)> = None;
-    // the least size at a boundary point not shown to bound or not (row PF5557)
-    let mut unresolved = f64::INFINITY;
+    // what bounds the rails, and what does with the walls that stopped the refused rail
+    let (mut bounds, mut walled) = (Bounds::default(), Bounds::default());
     // row PF6138: each face's least size, and whether the face is used up at it
     // ([`Bound::UsedUp`], [`strip_used_up`]): proved only for a ball of a radius or a chord
     // (one size in mm; the offsets' factor of [`FitKind::Scale`] stays open) rolling unrolled
@@ -1033,7 +1040,6 @@ pub(crate) fn largest_size_on_its_faces(
             && rolled.is_none_or(|r| !r.rolls())
             && ball.surfaces.iter().all(|s| matches!(s, Surface::Plane(_)))
     });
-    let mut faces_at: Vec<(f64, bool)> = Vec::new();
     for (rail, &face) in ball.faces.iter().enumerate() {
         if only.is_some_and(|o| o != face) {
             continue;
@@ -1042,7 +1048,7 @@ pub(crate) fn largest_size_on_its_faces(
             continue;
         };
         // this face's edges sized, with their least sizes
-        let mut on_face: Vec<(EdgeId, f64)> = Vec::new();
+        let (mut on_face, mut on_walled) = (Vec::new(), Vec::new());
         // the edges the rail rolled over, and the rail's ends: the blended edge's and theirs
         let mut over: Vec<EdgeId> = Vec::new();
         let mut rail_ends: Vec<VertexId> = ends.to_vec();
@@ -1081,6 +1087,15 @@ pub(crate) fn largest_size_on_its_faces(
             {
                 continue;
             }
+            let under = match walls {
+                Walls::Under(by) if along.is_some() && cut_under(body, e, own, budget, stop)? => {
+                    if !by.is_some_and(|by| by.at(edge, face, e.id())) {
+                        continue;
+                    }
+                    true
+                }
+                _ => false,
+            };
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 continue;
             };
@@ -1088,7 +1103,8 @@ pub(crate) fn largest_size_on_its_faces(
                 curve.point(interval.min() + (interval.max() - interval.min()) * s.clamp(0.0, 1.0))
             };
             // a point's size where it is shown to bound; one not shown to bound or not is
-            // kept apart (`unresolved`), a miss bounds nothing
+            // kept apart (`unresolved`, row PF5557), a miss bounds nothing
+            let mut unresolved = f64::INFINITY;
             let mut size_at = |s: f64, budget: &mut Budget| -> Result<f64, InsertError> {
                 let q = at(s);
                 let Some(touch) = ball_through(feet, ball, rail, q, max, ratio, budget, stop)?
@@ -1130,41 +1146,130 @@ pub(crate) fn largest_size_on_its_faces(
                 }
             };
             let (least, s) = least_along(&mut size_at, budget)?;
-            on_face.push((e.id(), least));
-            if least.is_finite() && found.is_none_or(|(f, _)| least < f) {
-                let site = FitSite {
-                    face,
-                    at: Some(at(s)),
-                };
-                found = Some((least, site));
+            let site = FitSite {
+                face,
+                at: Some(at(s)),
+            };
+            on_walled.push((e.id(), least));
+            walled.point(least, site, unresolved);
+            if !under {
+                on_face.push((e.id(), least));
+                bounds.point(least, site, unresolved);
             }
         }
-        let face_least = on_face
-            .iter()
-            .map(|(_, l)| *l)
-            .fold(f64::INFINITY, f64::min);
-        if face_least.is_finite() {
-            let used_up = along.is_some_and(|d| strip_used_up(f, blended, &on_face, d));
-            faces_at.push((face_least, used_up));
+        for (to, sized) in [(&mut bounds, &on_face), (&mut walled, &on_walled)] {
+            to.face(sized, |on| {
+                along.is_some_and(|d| strip_used_up(f, blended, on, d))
+            });
         }
     }
-    // an unresolved point below the least bound shown could be the bound: the size is
-    // withheld (row PF5557)
-    Ok(match found {
-        Some((least, _)) if unresolved < least => Some(Sized::Withheld(unresolved)),
-        None if unresolved.is_finite() => Some(Sized::Withheld(unresolved)),
-        Some((least, site)) => {
-            // used up where every face bounding at the least (within the edge's accuracy) is
-            // used up there: one face reached at a point is enough to leave the bound open
-            let used_up = faces_at
-                .iter()
-                .filter(|(at, _)| *at <= least + accuracy)
-                .all(|(_, used_up)| *used_up);
-            let bound = if used_up { Bound::UsedUp } else { Bound::Open };
-            Some(Sized::Fit(least, site, bound))
-        }
-        None => None,
+    Ok(OnFaces {
+        fit: bounds.sized(accuracy),
+        walled: walled.sized(accuracy),
     })
+}
+/// How a blend takes the walls that stand on its faces ([`largest_size_on_its_faces`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Walls {
+    /// Their feet bound its rails, as any edge does.
+    Bound,
+    /// It is cut under them ([`cut_under`]): they bound nothing, but for the size read apart where
+    /// the blend was refused at one.
+    Under(Option<Stopped>),
+}
+
+/// What a refused blend's own cause shows stopped its rail (row PF4948, t2 1222qU): a wall
+/// elsewhere may be cut under as asked, whatever failed here.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Stopped {
+    /// The rail of `edge`'s blend is off `face`.
+    Off {
+        /// The blended edge.
+        edge: EdgeId,
+        /// The face.
+        face: FaceId,
+    },
+    /// A rail leaves its face across this edge.
+    Across(EdgeId),
+}
+
+impl Stopped {
+    /// Whether the edge `foot` of `face` may be what stopped the rail of `blended` on it.
+    fn at(self, blended: EdgeId, face: FaceId, foot: EdgeId) -> bool {
+        match self {
+            Self::Off { edge, face: f } => edge == blended && f == face,
+            Self::Across(e) => e == foot,
+        }
+    }
+}
+
+/// The fits of one edge's blend on its faces ([`largest_size_on_its_faces`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct OnFaces {
+    /// The fit; `None` where no boundary point bounds it.
+    pub(crate) fit: Option<Sized>,
+    /// The same with the feet of the walls that stopped the refused rail ([`Stopped`]) read as
+    /// bounds too.
+    pub(crate) walled: Option<Sized>,
+}
+
+/// The bounds one search of [`largest_size_on_its_faces`] finds.
+struct Bounds {
+    /// The least size shown to bound, and where.
+    found: Option<(f64, FitSite)>,
+    /// The least size at a boundary point not shown to bound or not (row PF5557).
+    unresolved: f64,
+    /// Each face's least size, and whether the face is used up at it ([`strip_used_up`]).
+    faces_at: Vec<(f64, bool)>,
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        Self {
+            found: None,
+            unresolved: f64::INFINITY,
+            faces_at: Vec::new(),
+        }
+    }
+}
+
+impl Bounds {
+    /// An edge's least size, where, and the least it leaves unresolved.
+    fn point(&mut self, least: f64, site: FitSite, unresolved: f64) {
+        self.unresolved = self.unresolved.min(unresolved);
+        if least.is_finite() && self.found.is_none_or(|(f, _)| least < f) {
+            self.found = Some((least, site));
+        }
+    }
+
+    /// A face's edges sized, and whether it is used up at the least.
+    fn face(&mut self, sized: &[(EdgeId, f64)], used_up: impl Fn(&[(EdgeId, f64)]) -> bool) {
+        let least = sized.iter().map(|(_, l)| *l).fold(f64::INFINITY, f64::min);
+        if least.is_finite() {
+            self.faces_at.push((least, used_up(sized)));
+        }
+    }
+
+    /// The fit, `accuracy` the edge's. An unresolved point below the least bound shown could be
+    /// the bound: the size is withheld (row PF5557).
+    fn sized(self, accuracy: f64) -> Option<Sized> {
+        match self.found {
+            Some((least, _)) if self.unresolved < least => Some(Sized::Withheld(self.unresolved)),
+            None if self.unresolved.is_finite() => Some(Sized::Withheld(self.unresolved)),
+            Some((least, site)) => {
+                // used up where every face bounding at the least (within the edge's accuracy) is
+                // used up there: one face reached at a point is enough to leave the bound open
+                let used_up = self
+                    .faces_at
+                    .iter()
+                    .filter(|(at, _)| *at <= least + accuracy)
+                    .all(|(_, used_up)| *used_up);
+                let bound = if used_up { Bound::UsedUp } else { Bound::Open };
+                Some(Sized::Fit(least, site, bound))
+            }
+            None => None,
+        }
+    }
 }
 
 /// A fit on a blend's faces ([`largest_size_on_its_faces`]).
@@ -1610,6 +1715,33 @@ fn smooth(
         Ok(c) => Ok(c == Character::Smooth),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether `e` is a straight concave edge between two planes: a wall standing on the face a
+/// chamfer of size `own` runs over, which is cut under where the rail passes it.
+fn cut_under(
+    body: &Brep,
+    e: scx_brep::Edge<'_>,
+    own: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    use crate::PlanError;
+    use crate::plan::{Character, character};
+    let plane = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    };
+    if exact_line(e).is_none() || !e.fins().all(|x| plane(x.face)) {
+        return Ok(false);
+    }
+    match character(body, e.id(), own, budget, stop) {
+        Ok(c) => Ok(c == Character::Sharp(crate::Bend::Concave)),
+        Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => Err(InsertError::Stopped),
+        Err(e) if e.kind() == ErrorKind::Defect => Err(InsertError::Plan(e)),
         Err(_) => Ok(false),
     }
 }

@@ -15,7 +15,7 @@
 //! **The crossing.** On face `i` the rails of `a` and `b` cross at the point `P = S_i(u_i,
 //! v_i)` whose ball centres `P - s r_a n_i(P)` and `P - s r_b n_i(P)` are the centres of
 //! balls touching `A` and `B` too: `Q_a - s r_a n_A(Q_a)` and `Q_b - s r_b n_B(Q_b)` for
-//! feet `Q_a` on `A` and `Q_b` on `B` (`s` 1 at a convex corner, -1 at a concave one). Six
+//! feet `Q_a` on `A` and `Q_b` on `B` (`s` 1 for a convex round, -1 for a concave one). Six
 //! equations in the six parameters of `P`, `Q_a` and `Q_b`, solved by Newton in those
 //! parameters from the vertex's feet on the three surfaces (each the surface's nearest point
 //! to the vertex, [`Surface::invert`]), the Jacobian from the surfaces' second derivatives
@@ -30,16 +30,18 @@
 //! ahead on: the two centres agree; every foot lies in its surface's domain, the crossing on
 //! its face, trimmed ([`scx_bodyq::point_on_face`]), and the ball's other contact on its face
 //! where the round's least is taken (at the nearer of its two crossings that contact may lie
-//! past the other face's edge, the rail not being on the face yet); each of the ball's faces is at the radius
+//! past the other face's edge, or past the end of its net, the rail not being on the face yet:
+//! such a crossing is taken only where the other is checked farther on); each of the ball's faces is at the radius
 //! from its centre and no nearer (the certified nearest point, [`Surface::invert`], so a fold
 //! or a far sheet of a face that comes nearer is refused, not read as a contact), held to
 //! that round's own radius, never the corner's largest. Where a rail meets an edge left
 //! sharp, the point lies on that edge between its ends. Each ball's centre has a station on
 //! its round's edge ([`super::Round::station`], the pin's `along_edge`, an arc length, the
 //! centre in the plane square to the edge there), and a round's least is the farther of its
-//! two faces'.
+//! two faces'. Whether a crossing lies ahead is read from the pair's own two edges ([`ahead`]):
+//! one within what they and the solve leave open claims as far as it may lie.
 //!
-//! **The section** (slice 2, [`setbacks`]). At the setback `d` chosen along a round's edge
+//! **The section** (slice 2, [`ends`]). At the setback `d` chosen along a round's edge
 //! (the least, the far end's claim, the default and the room as beside quadrics) the ball's
 //! feet `Q_0`, `Q_1` on its two faces solve `Q_0 - s r n_0(Q_0) = Q_1 - s r n_1(Q_1)` with the
 //! centre in the plane square to the edge at its point `d` along it: Newton in the feet's
@@ -50,9 +52,9 @@
 //! path, which may lean off the edge as beside quadrics (row `PF6529`), short of square to it
 //! (`CrossingMiss::Oblique`). A far corner on a
 //! face that is no quadric claims its own least along the edge, solved here too. The hole's
-//! springs on these faces are not built yet: its builders refuse them (`SpringWhy::General`)
-//! up front, before any setback is solved, and the blend refuses such a corner as its route
-//! did (`ViaSetback`), as before these setbacks were found.
+//! springs are built on planes and on nets proved to hold them ([`crate::setback::flat_on`]);
+//! a corner with any other face is refused up front (`SpringWhy::General`), before any
+//! setback is solved.
 //!
 //! **What is owed** ([`Owed::CrossingNewton`](scx_num::cert::Owed::CrossingNewton), a
 //! pending site: Prove takes the same solve). Newton finds a crossing, and a section, on the
@@ -90,11 +92,11 @@ use scx_nurbs::arc_length::AtLength;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Surface, SurfaceError};
 
-use super::{Along, STEPS, ring_bend, ring_parts};
+use super::{Along, CurvedEnd, STEPS, ring_bend, ring_parts, sign_of};
 use crate::corner::{
     BlendOptions, CrossingMiss, EdgeSetback, ROOM_MARGIN, SetbackError, default_within,
 };
-use crate::{Bend, BlendAsk, Corner, Plan};
+use crate::{BlendAsk, Corner, Plan};
 
 /// The proof every least and section solved here owes (module docs, **What is owed**): a
 /// pending site, so Prove takes the same solve and reports it as Sample does
@@ -119,8 +121,8 @@ struct Kinds {
     planes: bool,
     /// Every face is a quadric (or a plane).
     quadrics: bool,
-    /// The first face that is not a plane.
-    curved: Option<FaceId>,
+    /// The first face whose own surface is neither a plane nor a net.
+    unbuilt: Option<FaceId>,
 }
 
 /// The kinds of the faces at `corner`; `None` where an edge or a face is not in `body`.
@@ -128,7 +130,7 @@ fn kinds(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Kinds> {
     let mut k = Kinds {
         planes: true,
         quadrics: true,
-        curved: None,
+        unbuilt: None,
     };
     for &e in corner.blended().iter().chain(corner.others()) {
         for fin in body.edge(e)?.fins() {
@@ -136,9 +138,17 @@ fn kinds(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Kinds> {
             match plan.surface_of(fin.face, face.surface()) {
                 Surface::Plane(_) => continue,
                 Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => k.planes = false,
+                Surface::Nurbs(_) => {
+                    (k.planes, k.quadrics) = (false, false);
+                    continue;
+                }
                 _ => (k.planes, k.quadrics) = (false, false),
             }
-            k.curved = k.curved.or(Some(fin.face));
+            // a net the plan reads as a quadric is a net still: the hole's edge is proved on
+            // the body's own face, promoted or not
+            if !matches!(face.surface(), Surface::Nurbs(_)) {
+                k.unbuilt = k.unbuilt.or(Some(fin.face));
+            }
         }
     }
     Some(k)
@@ -160,13 +170,15 @@ pub(crate) fn free_form(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     kinds(body, plan, corner).is_some_and(|k| !k.quadrics)
 }
 
-/// The first face at `corner` that is not a plane, where [`takes`] holds: the face a hole
-/// there names in refusing its springs (`HoleError::Spring`, `SpringWhy::General`).
-pub(crate) fn curved_face(body: &Brep, plan: &Plan, corner: &Corner) -> Option<FaceId> {
+/// The first face at `corner` that is neither a plane nor a net, where [`takes`] holds: no
+/// spring is built on it, and a hole there names it (`HoleError::Spring`,
+/// `SpringWhy::General`). On a net the flat spring is built where the net is proved to hold it
+/// ([`crate::setback::flat_on`]).
+pub(crate) fn unbuilt_face(body: &Brep, plan: &Plan, corner: &Corner) -> Option<FaceId> {
     if !takes(body, plan, corner) {
         return None;
     }
-    kinds(body, plan, corner)?.curved
+    kinds(body, plan, corner)?.unbuilt
 }
 
 /// One face at the corner: its surface moved to the corner's vertex, `1` or `-1` turning
@@ -227,6 +239,40 @@ impl Station {
         let [nu, nv] = self.dn;
         (self.p - self.n * sr, [du - nu * sr, dv - nv * sr])
     }
+
+    /// The unit direction the foot moves in as the ball's centre moves along the unit `path`
+    /// (square to the normal here): the rail's tangent. The centre's partials span the plane
+    /// square to the normal, and the foot's partials move with the same coefficients. `None`
+    /// where the centre stands still along some way (a ball as tight as the face's own bend).
+    fn rail(&self, sr: f64, path: Vec3) -> Option<Vec3> {
+        let (_, [cu, cv]) = self.centre(sr);
+        let across = cu.cross(cv);
+        let det = across.dot(across);
+        if !(det > 0.0 && det.is_finite()) {
+            return None;
+        }
+        let a = path.cross(cv).dot(across) / det;
+        let b = cu.cross(path).dot(across) / det;
+        let [du, dv] = self.d;
+        Some((du * a + dv * b).normalized()?.as_vec())
+    }
+}
+
+/// A round's end at its setback ([`Net::section`]), from the corner's vertex.
+struct End {
+    /// The ball's centre.
+    centre: Vec3,
+    /// The edge's unit tangent there, away from the vertex.
+    along: Vec3,
+    /// The ball path's unit direction, away from the vertex.
+    path: Vec3,
+    /// The ball's feet on the round's faces.
+    feet: [Vec3; 2],
+    /// The rails' unit tangents at the feet, away from the vertex.
+    rails: [Vec3; 2],
+    /// The edge curve's parameter and point at the setback.
+    param: f64,
+    point: Vec3,
 }
 
 impl Side {
@@ -380,6 +426,104 @@ impl Side {
     }
 }
 
+/// Where a crossing lies along a round's edge from the edge's own start ([`ahead`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ahead {
+    /// Ahead: it claims its station of the round.
+    Yes,
+    /// Behind: it claims nothing.
+    Behind,
+    /// Not told from behind, and no farther ahead than this.
+    Within(f64),
+    /// How well it is known is not known.
+    Unresolved,
+}
+
+/// Which side of a round's own start a crossing `along` its edge lies, known to `slack`.
+///
+/// `slack` is what two lines' crossing moves by along either where each line moves by a part
+/// of `apart` across itself: `apart` over the sine of their angle, `apart` how far the pair's
+/// two edges miss the vertex a join merged them at, and the solve's own accuracy with it.
+/// It is only an accuracy: a crossing that cannot be told from behind is not dropped, it
+/// claims as far as it may lie.
+fn ahead(along: f64, slack: f64) -> Ahead {
+    if !(along.is_finite() && slack.is_finite() && slack >= 0.0) {
+        Ahead::Unresolved
+    } else if along > slack {
+        Ahead::Yes
+    } else if along < -slack {
+        Ahead::Behind
+    } else {
+        Ahead::Within(along + slack)
+    }
+}
+
+/// What the crossings of one round hold it clear of: as far as those not told from behind may
+/// lie, and the farthest that was checked, with its contact. Apart, as only the second says
+/// where a crossing is.
+#[derive(Debug, Clone, Copy)]
+struct Claim<C> {
+    /// The farthest a crossing not told from behind may lie ([`Ahead::Within`]).
+    within: f64,
+    /// The farthest checked crossing's station, and its contact.
+    checked: Option<(f64, C)>,
+}
+
+impl<C> Default for Claim<C> {
+    fn default() -> Self {
+        Self {
+            within: 0.0,
+            checked: None,
+        }
+    }
+}
+
+impl<C: Copy> Claim<C> {
+    /// Adds a crossing that may lie as far ahead as `reach`.
+    fn within(&mut self, reach: f64) {
+        self.within = self.within.max(reach);
+    }
+
+    /// Adds a crossing checked at the station `d`, its ball's contact `at`. Of two at one
+    /// station the first is kept.
+    fn checked(&mut self, d: f64, at: C) {
+        if self.checked.is_none_or(|(far, _)| d > far) {
+            self.checked = Some((d, at));
+        }
+    }
+
+    /// Whether a checked crossing lies farther on than `d` by more than `tol`. How far one not
+    /// told from behind may lie says nothing here: it may lie behind.
+    fn clears(&self, d: f64, tol: f64) -> bool {
+        self.checked.is_some_and(|(far, _)| far > d + tol)
+    }
+
+    /// The farthest checked crossing's contact.
+    fn contact(&self) -> Option<C> {
+        self.checked.map(|(_, at)| at)
+    }
+
+    /// The least setback that clears every crossing.
+    fn least(&self) -> f64 {
+        self.checked
+            .map_or(self.within, |(d, _)| d.max(self.within))
+    }
+}
+
+/// The lesser of two sines; not a number where either is not, which `f64::min` would drop.
+fn lesser_sine(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
+}
+
+/// The sine of the angle between two directions; not a number where one has no length.
+fn sine_between([a, b]: [Vec3; 2]) -> f64 {
+    a.cross(b).length() / (a.length() * b.length())
+}
+
 /// Checks that a ball of radius `r` with the unit contact normals `n` has a path, square to
 /// both, whose direction is known to `tol` over `r` and runs one way along the unit `along`;
 /// `stray` is about how far the two normals may be out together.
@@ -443,15 +587,15 @@ fn from_surface(e: SurfaceError, face: FaceId) -> SetbackError {
 }
 
 /// The corner's ring on its faces ([`net`]): its rounds and faces, each face's surface and
-/// each round's edge moved to the vertex, the vertex's certified foot on each face, `1` at a
-/// convex corner and `-1` at a concave one, the body's resolution, and what Newton stops at:
+/// each round's edge moved to the vertex, the vertex's certified foot on each face, the body's resolution, and what Newton stops at:
 /// `1e-13` of the rounds' largest radius (at least 1), and the rounding of what it reads.
 struct Net<'a> {
     body: &'a Brep,
     vertex: VertexId,
     parts: super::Parts,
     sides: Vec<Side>,
-    s: f64,
+    /// Each round's side ([`super::sign_of`]), in the ring's order.
+    signs: Vec<f64>,
     tol: f64,
     target: f64,
 }
@@ -474,12 +618,35 @@ fn net<'a>(
     let not_ring = SetbackError::NotRing {
         vertex: corner.vertex(),
     };
-    let bend = ring_bend(plan, corner).ok_or(not_ring)?;
-    let parts = ring_parts(body, plan, asks, corner, bend).ok_or(not_ring)?;
-    net_of(body, plan, corner, bend, parts, budget, stop)
+    let (parts, signs) = ring_signs(body, plan, asks, corner).ok_or(not_ring)?;
+    net_of(body, plan, corner, signs, parts, budget, stop)
 }
 
-/// [`net`] from the corner's bend and ring parts, found up front ([`net`], [`far_claim`]).
+/// The ring of `corner` and each round's side: its rounds all of one bend ([`ring_bend`]), or
+/// every edge there rounded, convex and concave alike (a ridge crossing's). `None` elsewhere.
+fn ring_signs(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> Option<(super::Parts, Vec<f64>)> {
+    let one = ring_bend(plan, corner);
+    if one.is_none() && !corner.others().is_empty() {
+        return None;
+    }
+    let parts = ring_parts(body, plan, asks, corner)?;
+    let signs = parts
+        .rounds
+        .iter()
+        .map(|r| {
+            one.or_else(|| super::super::bend_of(plan, r.edge))
+                .map(sign_of)
+        })
+        .collect::<Option<Vec<f64>>>()?;
+    Some((parts, signs))
+}
+
+/// [`net`] from the rounds' sides and ring parts, found up front ([`net`], [`far_claim`]).
 ///
 /// # Errors
 ///
@@ -488,17 +655,13 @@ fn net_of<'a>(
     body: &'a Brep,
     plan: &Plan,
     corner: &Corner,
-    bend: Bend,
+    signs: Vec<f64>,
     mut parts: super::Parts,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Net<'a>, SetbackError> {
     let v = corner.vertex();
     let not_ring = SetbackError::NotRing { vertex: v };
-    let s = match bend {
-        Bend::Convex => 1.0,
-        Bend::Concave => -1.0,
-    };
     let home = Affine::translation(Point3::ORIGIN - parts.at);
     let mut sides = Vec::with_capacity(parts.faces.len());
     for &id in &parts.faces {
@@ -545,7 +708,7 @@ fn net_of<'a>(
         vertex: v,
         parts,
         sides,
-        s,
+        signs,
         tol,
         target: 1e-13 * size + ROUNDING * far,
     })
@@ -579,18 +742,22 @@ impl Net<'_> {
         let Self {
             parts,
             sides,
-            s,
+            signs,
             tol,
             target,
             ..
         } = self;
-        let (s, tol, target) = (*s, *tol, *target);
+        let (tol, target) = (*tol, *target);
         let not_ring = SetbackError::NotRing {
             vertex: self.vertex,
         };
-        let mut least = vec![0.0_f64; parts.rounds.len()];
-        // the ball's contact with the round's other face where its least is taken
-        let mut contact: Vec<Option<(FaceId, &Side, Vec3)>> = vec![None; parts.rounds.len()];
+        // what each round is held clear of; a checked crossing carries the ball's contact with
+        // the round's other face, and the face whose rounds cross there
+        let mut claims: Vec<Claim<(FaceId, &Side, Vec3)>> =
+            parts.rounds.iter().map(|_| Claim::default()).collect();
+        // a round's crossings whose ball's other contact lies past its face's net: the round,
+        // how far along its edge, and the refusal should its least not come from farther on
+        let mut nearer: Vec<(usize, f64, SetbackError)> = Vec::new();
         for (i, side) in sides.iter().enumerate() {
             stop.check().map_err(|_| SetbackError::Stopped)?;
             let miss = |why| SetbackError::NoCrossing { face: side.id, why };
@@ -611,7 +778,8 @@ impl Net<'_> {
                 sides.get(if f0 == i { f1 } else { f0 }).ok_or(not_ring)
             };
             let (fa, fb) = (other(ra)?, other(rb)?);
-            let (sa, sb) = (s * ra.radius, s * rb.radius);
+            let sign = |k: usize| signs.get(k).copied().ok_or(not_ring);
+            let (sa, sb) = (sign(ka)? * ra.radius, sign(kb)? * rb.radius);
             let mut x = [
                 side.seed.x,
                 side.seed.y,
@@ -673,20 +841,33 @@ impl Net<'_> {
             // a crossing behind the vertex along a round's edge claims nothing of it (as
             // `clearing`'s least is at least zero): a face whose rounds' crossings both lie
             // behind adds nothing, and its feet (on the faces continued past the vertex) are
-            // not read; one within the station's own accuracy of the vertex claims nothing either
-            let ahead = |r: &super::Round, c: Vec3| {
-                let side = if r.forward {
-                    Approach::Above
-                } else {
-                    Approach::Below
-                };
-                let j = r.curve.jet::<1>(r.start(), side);
-                let [d] = j.d;
-                let d = if r.forward { d } else { -d };
-                let along = (c - j.point.to_vec()).dot(d);
-                r.radius > 0.0 && along > 1e-3 * tol * d.length()
+            // not read. Decided from this pair's own edges alone ([`ahead`])
+            let apart = [ra, rb].map(|r| r.first().0.length()).iter().sum::<f64>();
+            let sine = {
+                let [(_, da), (_, db)] = [ra, rb].map(super::Round::first);
+                // at the vertex the edges' angle; at the crossing the balls' paths', the rails'
+                // own where the faces bend
+                let paths = [pi.n.cross(pa.n), pi.n.cross(pb.n)];
+                lesser_sine(sine_between([da, db]), sine_between(paths))
             };
-            let counts = [ahead(ra, ca), ahead(rb, cb)];
+            let slack = 1e-3 * tol + (apart + target) / sine;
+            let ways = [(ka, ra, ca), (kb, rb, cb)].map(|(k, r, c)| {
+                let (at, d) = r.first();
+                (k, r.radius > 0.0, (c - at).dot(d) / d.length())
+            });
+            let mut counts = [false; 2];
+            for (counts, (k, rounded, along)) in counts.iter_mut().zip(ways) {
+                if !rounded {
+                    continue;
+                }
+                match ahead(along, slack) {
+                    Ahead::Yes => *counts = true,
+                    Ahead::Behind => {}
+                    // the round is held clear of as far as the crossing may lie
+                    Ahead::Within(reach) => claims.get_mut(k).ok_or(not_ring)?.within(reach),
+                    Ahead::Unresolved => return Err(miss(CrossingMiss::Unresolved)),
+                }
+            }
             if counts == [false; 2] {
                 continue;
             }
@@ -708,15 +889,15 @@ impl Net<'_> {
                 if !counts {
                     continue;
                 }
-                if !f.holds(foot, tol) {
-                    return Err(miss(CrossingMiss::OffDomain));
-                }
                 if !(off.length() <= tol) {
                     return Err(miss(CrossingMiss::NotFound));
                 }
                 // the feet found are the ball's contacts, not a fold's or a far sheet's
                 side.touches(here, &pi, c, r.radius, tol, &miss, budget, stop)?;
-                f.touches(foot, &p, c, r.radius, tol, &miss, budget, stop)?;
+                let held = f.holds(foot, tol);
+                if held {
+                    f.touches(foot, &p, c, r.radius, tol, &miss, budget, stop)?;
+                }
                 let d = match r.station(Point3::ORIGIN + c, tol) {
                     Along::At(d) => d,
                     Along::PastEnd => return Err(SetbackError::NoSetback { edge: r.edge }),
@@ -724,23 +905,34 @@ impl Net<'_> {
                         return Err(miss(CrossingMiss::NoStation));
                     }
                 };
-                let slot = least.get_mut(k).ok_or(not_ring)?;
-                if d > *slot {
-                    *slot = d;
-                    if let Some(at) = contact.get_mut(k) {
-                        *at = Some((side.id, f, p.p));
-                    }
+                // past the net's end: the ball is not on that face yet, and nothing is read of
+                // the net there. It may only be the nearer of the round's two crossings (below)
+                if !held {
+                    nearer.push((k, d, miss(CrossingMiss::OffDomain)));
+                    continue;
                 }
+                claims
+                    .get_mut(k)
+                    .ok_or(not_ring)?
+                    .checked(d, (side.id, f, p.p));
+            }
+        }
+        // the crossings past a net's end claim nothing where a checked crossing of the round is
+        // farther on, by more than the points are told apart by; else its least is not known
+        for (k, d, off) in nearer {
+            if !claims.get(k).is_some_and(|c| c.clears(d, tol)) {
+                return Err(off);
             }
         }
         // a round clears the corner at the farther of its two faces' crossings: there its
         // ball touches both faces. At the nearer one the rail on the other face has not yet
-        // met that face's own next edge, and the contact there may lie past it
-        for (face, f, p) in contact.into_iter().flatten() {
+        // met that face's own next edge, and the contact there may lie past it. Every contact
+        // a crossing was let off by above is among these
+        for (face, f, p) in claims.iter().filter_map(Claim::contact) {
             let miss = |why| SetbackError::NoCrossing { face, why };
             self.on_face(f, p, &miss, budget, stop)?;
         }
-        Ok(least)
+        Ok(claims.iter().map(Claim::least).collect())
     }
 
     /// Checks that `p` (from the vertex) lies on `side`'s face, inside its edges or on one.
@@ -792,19 +984,19 @@ impl Net<'_> {
     }
 }
 
-/// The setbacks of `corner`'s rounds solved on its faces (module docs, **The section**), in
+/// The ends of `corner`'s rounds solved on its faces (module docs, **The section**), in
 /// the order of its blended edges: each round's least ([`least`]), its default and room as
 /// beside quadrics (`curved_setbacks`: the far end's claim, [`super::claim`], the default
 /// `max(1.5 r, least + r/4)` held to the room; a far corner on a face that is no quadric
 /// solved on its faces, [`far_claim`]), the setback asked or chosen, and its ball's
-/// feet on its two faces at that station ([`Net::section`]).
+/// feet, path and rails at that station ([`Net::section`]).
 ///
 /// # Errors
 ///
 /// As [`least`]; [`SetbackError::TooShort`] for an asked setback under the least,
 /// [`SetbackError::TooLong`] for one past the room or a default that shrinks under the
 /// least; [`SetbackError::NoSection`] where a round's end is not found or fails a check.
-pub(crate) fn setbacks(
+pub(crate) fn ends(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
@@ -812,7 +1004,7 @@ pub(crate) fn setbacks(
     opts: &BlendOptions,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<EdgeSetback>, SetbackError> {
+) -> Result<Vec<CurvedEnd>, SetbackError> {
     let net = net(body, plan, asks, corner, budget, stop)?;
     let least = net.least(budget, stop)?;
     let v = net.vertex;
@@ -839,7 +1031,7 @@ pub(crate) fn setbacks(
                 why: CrossingMiss::NoStation,
             })?
             .lower;
-        let claim = far_claim(body, plan, asks, opts, e, far, budget, stop)?;
+        let (claim, cut) = far_claim(body, plan, asks, opts, e, far, budget, stop)?;
         let room = length - claim - ROOM_MARGIN * crate::chain::accuracy(body, edge);
         let default = (1.5 * r).max(least + 0.25 * r);
         let chosen = match opts.asked(e, v) {
@@ -865,17 +1057,29 @@ pub(crate) fn setbacks(
                 opts.asked(e, far).filter(|_| far != v),
             )?,
         };
-        let section = net.section(k, chosen, budget, stop)?;
+        let at = net.section(k, chosen, budget, stop)?;
         let [f0, f1] = round.faces;
         let face = |i: usize| net.parts.faces.get(i).copied().ok_or(not_ring);
-        out.push(EdgeSetback {
-            edge: e,
-            least: Length::from_mm(least),
-            default: Length::from_mm(default),
-            chosen: Length::from_mm(chosen),
-            faces: [face(f0)?, face(f1)?],
-            section,
-            owed: Some(OWED),
+        let home = |p: Vec3| net.parts.at + p;
+        out.push(CurvedEnd {
+            set: EdgeSetback {
+                edge: e,
+                least: Length::from_mm(least),
+                default: Length::from_mm(default),
+                chosen: Length::from_mm(chosen),
+                faces: [face(f0)?, face(f1)?],
+                section: at.feet.map(home),
+                owed: Some(OWED),
+            },
+            radius: r,
+            centre: home(at.centre),
+            along: at.along,
+            path: at.path,
+            rails: at.rails,
+            room,
+            cut,
+            run: [round.start(), at.param],
+            point: home(at.point),
         });
     }
     Ok(out)
@@ -883,7 +1087,8 @@ pub(crate) fn setbacks(
 
 /// The far end's claim on round `e`'s edge from `far` ([`super::claim`]): where a face at the
 /// far corner is no quadric, its least along the edge solved on its faces ([`least`]; the
-/// quadrics' far ring reads none of them), else as beside quadrics.
+/// quadrics' far ring reads none of them), else as beside quadrics; and how much of it is
+/// where the far corner's rails cut the round.
 ///
 /// # Errors
 ///
@@ -898,21 +1103,22 @@ fn far_claim(
     far: VertexId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<f64, SetbackError> {
+) -> Result<(f64, f64), SetbackError> {
     // decided up front, as `super::far_ring`: a far corner on a free-form face is solved
-    // on its faces only where it is a ring (one bend, every face beside two of its edges);
+    // on its faces only where it is a ring (every face beside two of its edges, one bend or every edge rounded);
     // elsewhere its rounds' rails meet no ring and it claims as beside quadrics (none)
     if opts.asked(e, far).is_none()
         && let Some(c) = plan.corners().iter().find(|c| c.vertex() == far)
         && free_form(body, plan, c)
-        && let Some(bend) = ring_bend(plan, c)
-        && let Some(parts) = ring_parts(body, plan, asks, c, bend)
+        && let Some((parts, signs)) = ring_signs(body, plan, asks, c)
     {
-        let least = net_of(body, plan, c, bend, parts, budget, stop)?.least(budget, stop)?;
+        let least = net_of(body, plan, c, signs, parts, budget, stop)?.least(budget, stop)?;
         let k = c.blended().iter().position(|&x| x == e);
-        return Ok(k.and_then(|k| least.get(k).copied()).unwrap_or(0.0));
+        let cut = k.and_then(|k| least.get(k).copied()).unwrap_or(0.0);
+        return Ok((cut, cut));
     }
-    Ok(super::claim(body, plan, asks, opts, e, far)?.mm())
+    let c = super::claim(body, plan, asks, opts, e, far)?;
+    Ok((c.mm(), c.cut()))
 }
 
 impl Net<'_> {
@@ -929,7 +1135,7 @@ impl Net<'_> {
         d: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<[Point3; 2], SetbackError> {
+    ) -> Result<End, SetbackError> {
         let not_ring = SetbackError::NotRing {
             vertex: self.vertex,
         };
@@ -956,7 +1162,7 @@ impl Net<'_> {
             self.sides.get(f0).ok_or(not_ring)?,
             self.sides.get(f1).ok_or(not_ring)?,
         );
-        let sr = self.s * round.radius;
+        let sr = self.signs.get(k).ok_or(not_ring)? * round.radius;
         let foot = |side: &Side, x: Point3, budget: &mut Budget| {
             side.surface
                 .invert(x, None, None, budget, stop)
@@ -1034,12 +1240,22 @@ impl Net<'_> {
             stray += normal;
         }
         // the ball's path, which its contact circle is square to
-        let [n, feet] = [
-            feet.each_ref().map(|(_, _, p)| p.n),
-            feet.each_ref().map(|(_, _, p)| p.p),
-        ];
+        let n = feet.each_ref().map(|(_, _, p)| p.n);
         runs_along(n, stray, along, round.radius, self.tol).map_err(miss)?;
-        Ok(feet.map(|p| self.parts.at + p))
+        let singular = || miss(CrossingMiss::Singular);
+        let [n0, n1] = n;
+        let path = n0.cross(n1).normalized().ok_or_else(singular)?.as_vec();
+        let path = if path.dot(along) < 0.0 { -path } else { path };
+        let [r0, r1] = feet.each_ref().map(|(_, _, p)| p.rail(sr, path));
+        Ok(End {
+            centre: c,
+            along,
+            path,
+            feet: feet.map(|(_, _, p)| p.p),
+            rails: [r0.ok_or_else(singular)?, r1.ok_or_else(singular)?],
+            param: t,
+            point: station,
+        })
     }
 }
 

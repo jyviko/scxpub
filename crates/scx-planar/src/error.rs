@@ -156,6 +156,52 @@ pub enum PlanarError {
 }
 
 impl PlanarError {
+    /// The error with each segment it names given by `name`, a pair the lesser first.
+    #[must_use]
+    pub fn renamed(self, name: impl Fn(SegmentRef) -> SegmentRef) -> Self {
+        let pair = |a: SegmentRef, b: SegmentRef| {
+            let (a, b) = (name(a), name(b));
+            if a <= b { (a, b) } else { (b, a) }
+        };
+        match self {
+            Self::NotFinite { at } => Self::NotFinite { at: name(at) },
+            Self::OutOfRange { at } => Self::OutOfRange { at: name(at) },
+            Self::CircleWithOthers { at } => Self::CircleWithOthers { at: name(at) },
+            Self::Open {
+                in_loop,
+                joint,
+                gap,
+            } => {
+                let at = name(SegmentRef {
+                    in_loop,
+                    segment: joint,
+                });
+                Self::Open {
+                    in_loop: at.in_loop,
+                    joint: at.segment,
+                    gap,
+                }
+            }
+            Self::Degenerate { at, why } => Self::Degenerate { at: name(at), why },
+            Self::Crossing { a, b } => {
+                let (a, b) = pair(a, b);
+                Self::Crossing { a, b }
+            }
+            Self::Touching { a, b } => {
+                let (a, b) = pair(a, b);
+                Self::Touching { a, b }
+            }
+            Self::PointNotFinite
+            | Self::Empty { .. }
+            | Self::HoleOutside { .. }
+            | Self::HoleInHole { .. }
+            | Self::Undecided { .. }
+            | Self::Pinched { .. } => self,
+        }
+    }
+}
+
+impl PlanarError {
     /// The cause's kind (research 62 §10): the profile's fault, or a method's limit.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {

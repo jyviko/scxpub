@@ -27,7 +27,12 @@ pub(crate) fn plane_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
 
 /// [`plane_loops`] of a face of a draft: `None` also where a use's end is not in it.
 pub(crate) fn draft_plane_loops(face: Face<'_, Drafting<'_>>) -> Option<Vec<Vec<Segment>>> {
-    one_segment_a_use(pieces_with(face, None, |u| {
+    one_segment_a_use(draft_pieces(face)?)
+}
+
+/// [`plane_use_pieces`] of a draft's plane face, its use ends read exactly.
+fn draft_pieces(face: Face<'_, Drafting<'_>>) -> Option<Vec<Vec<Vec<Segment>>>> {
+    pieces_with(face, None, |u| {
         let (a, b) = (u.start()?, u.end()?);
         Some((
             u.edge()?.shape()?,
@@ -35,7 +40,26 @@ pub(crate) fn draft_plane_loops(face: Face<'_, Drafting<'_>>) -> Option<Vec<Vec<
             a.id() == b.id(),
             [0.0; 2],
         ))
-    })?)
+    })
+}
+
+/// A draft's plane face's loops as plane segments, outer first, a polynomial NURBS edge as
+/// its several Bezier spans, for a region check only.
+pub(crate) fn draft_region_loops(face: Face<'_, Drafting<'_>>) -> Option<Vec<Vec<Segment>>> {
+    Some(flat(draft_pieces(face)?))
+}
+
+/// [`draft_region_loops`] of a finished body's face.
+pub(crate) fn plane_region_spans(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
+    Some(flat(plane_use_pieces(face, None)?))
+}
+
+/// Each loop's uses' pieces in one list.
+fn flat(pieces: Vec<Vec<Vec<Segment>>>) -> Vec<Vec<Segment>> {
+    pieces
+        .into_iter()
+        .map(|lp| lp.into_iter().flatten().collect())
+        .collect()
 }
 
 /// Each use's pieces as its one segment: `None` where a use has several.

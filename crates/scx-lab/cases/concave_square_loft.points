@@ -196,8 +196,8 @@ point rims_nurbs
   expect match
 
 point loft
-  note The split loft (8 walls). scx 5105.401227, SolidCraft's pin route 5105.367867 (a04dce878a, drop); the lab's pin route lofts the halves of a side as two curves matched by solidcore's match (not joined into one run): 5154.410269. Which correspondence a mid-arc vertex gives is PF6127.
-  row PF6127
+  note Open question: no truth is derived for the split loft (8 walls). scx 5105.401227, SolidCraft's pin route 5105.367867 (a04dce878a, drop); the lab's pin route lofts the halves of a side as two curves matched by solidcore's match (not joined into one run): 5154.410269. PF7098.
+  row PF7098
   mode sample
   param a0 15.0
   param a1 30.0
@@ -217,8 +217,8 @@ point loft
   scx {"area":1782.1931125282551,"edges":24,"faces":10,"outcome":"clean","rank":4,"vertices":16,"volume":5105.401227435682}
 
 point loft_nurbs
-  note NURBS twin of loft: The split loft (8 walls). scx 5105.401227, SolidCraft's pin route 5105.367867 (a04dce878a, drop); the lab's pin route lofts the halves of a side as two curves matched by solidcore's match (not joined into one run): 5154.410269. Which correspondence a mid-arc vertex gives is PF6127.
-  row PF6127
+  note NURBS twin of loft: Open question: no truth is derived for the split loft (8 walls). scx 5105.401227, SolidCraft's pin route 5105.367867 (a04dce878a, drop); the lab's pin route lofts the halves of a side as two curves matched by solidcore's match (not joined into one run): 5154.410269. PF7098.
+  row PF7098
   mode sample
   param a0 15.0
   param a1 30.0
@@ -238,8 +238,8 @@ point loft_nurbs
   scx {"area":1782.1931125282551,"edges":24,"faces":10,"outcome":"clean","rank":4,"vertices":16,"volume":5105.401227435682}
 
 point design
-  note Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 rounds on 8 walls: 14 faces, 32 edges); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF6127).
-  row PF6130
+  note Open question: no truth is derived for Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 are collapsed pole edges, no defect: PF6130); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF7098).
+  row PF7098
   mode sample
   param a0 15.0
   param a1 30.0
@@ -259,8 +259,8 @@ point design
   scx {"area":1625.326462440895,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.1910332095395}
 
 point design_nurbs
-  note NURBS twin of design: Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 rounds on 8 walls: 14 faces, 32 edges); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF6127).
-  row PF6130
+  note NURBS twin of design: Open question: no truth is derived for Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 are collapsed pole edges, no defect: PF6130); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF7098).
+  row PF7098
   mode sample
   param a0 15.0
   param a1 30.0
@@ -280,7 +280,7 @@ point design_nurbs
   scx {"area":1625.326462440895,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.191033209539}
 
 point seams_unsplit
-  note The simplest gate: unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779856 (SolidCraft's 5168.779839; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
+  note Failure: the simplest gate, unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779856 (SolidCraft's 5168.779839; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
   row PF6126
   mode sample
   param a0 15.0
@@ -301,7 +301,7 @@ point seams_unsplit
   scx {"area":1650.4802037521135,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739739}
 
 point seams_unsplit_nurbs
-  note NURBS twin of seams_unsplit: The simplest gate: unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779856 (SolidCraft's 5168.779839; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
+  note NURBS twin of seams_unsplit: Failure: the simplest gate, unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779856 (SolidCraft's 5168.779839; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
   row PF6126
   mode sample
   param a0 15.0
@@ -322,7 +322,7 @@ point seams_unsplit_nurbs
   scx {"area":1650.4802037521133,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739737}
 
 point seams_from_x
-  note The loop from +x: scx 24 edges against 20 (the 4 extra edges of PF6130).
+  note Failure, of the count alone: the loop from +x, scx 24 edges against 20 (the 4 extra edges of PF6130).
   row PF6126
   mode sample
   param a0 15.0
@@ -343,7 +343,7 @@ point seams_from_x
   scx {"area":1650.4802037524553,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739739}
 
 point seams_from_x_nurbs
-  note NURBS twin of seams_from_x: The loop from +x: scx 24 edges against 20 (the 4 extra edges of PF6130).
+  note NURBS twin of seams_from_x: Failure, of the count alone: the loop from +x, scx 24 edges against 20 (the 4 extra edges of PF6130).
   row PF6126
   mode sample
   param a0 15.0
@@ -364,7 +364,7 @@ point seams_from_x_nurbs
   scx {"area":1650.4802037524553,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739738}
 
 point seams_from_x_cw
-  note The loop from +x, clockwise: scx's check finds TrimShape faults.
+  note Failure: the loop from +x, clockwise; scx's check finds TrimShape faults.
   row PF6126
   mode sample
   param a0 15.0
@@ -385,7 +385,7 @@ point seams_from_x_cw
   scx {"area":1650.4802037518812,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739739}
 
 point seams_from_x_cw_nurbs
-  note NURBS twin of seams_from_x_cw: The loop from +x, clockwise: scx's check finds TrimShape faults.
+  note NURBS twin of seams_from_x_cw: Failure: the loop from +x, clockwise; scx's check finds TrimShape faults.
   row PF6126
   mode sample
   param a0 15.0
@@ -406,7 +406,7 @@ point seams_from_x_cw_nurbs
   scx {"area":1650.480203751881,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
 
 point seams_from_y_cw
-  note The loop from +y, clockwise: scx 24 edges against 20.
+  note Failure, of the count alone: the loop from +y, clockwise, scx 24 edges against 20.
   row PF6126
   mode sample
   param a0 15.0
@@ -427,7 +427,7 @@ point seams_from_y_cw
   scx {"area":1650.4802037516263,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739735}
 
 point seams_from_y_cw_nurbs
-  note NURBS twin of seams_from_y_cw: The loop from +y, clockwise: scx 24 edges against 20.
+  note NURBS twin of seams_from_y_cw: Failure, of the count alone: the loop from +y, clockwise, scx 24 edges against 20.
   row PF6126
   mode sample
   param a0 15.0
@@ -448,7 +448,7 @@ point seams_from_y_cw_nurbs
   scx {"area":1650.4802037516265,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739737}
 
 point seams_from_mx
-  note The loop from -x, clockwise: scx's check finds TrimShape faults.
+  note Failure: the loop from -x, clockwise; scx's check finds TrimShape faults.
   row PF6126
   mode sample
   param a0 15.0
@@ -469,7 +469,7 @@ point seams_from_mx
   scx {"area":1650.4802037522343,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
 
 point seams_from_mx_nurbs
-  note NURBS twin of seams_from_mx: The loop from -x, clockwise: scx's check finds TrimShape faults.
+  note NURBS twin of seams_from_mx: Failure: the loop from -x, clockwise; scx's check finds TrimShape faults.
   row PF6126
   mode sample
   param a0 15.0
@@ -490,7 +490,7 @@ point seams_from_mx_nurbs
   scx {"area":1650.4802037522343,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
 
 point leave_first
-  note Only the base leaves at its angle: pin 4212.091813 (drop's 4212.091820); scx's check finds eight TrimShape faults.
+  note Failure: only the base leaves at its angle; pin 4212.091813 (drop's 4212.091820); scx's check finds eight TrimShape faults.
   row PF6126
   mode sample
   param a0 15.0
@@ -511,7 +511,7 @@ point leave_first
   scx {"area":1500.8153277145689,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":4212.091973282039}
 
 point leave_first_nurbs
-  note NURBS twin of leave_first: Only the base leaves at its angle: pin 4212.091813 (drop's 4212.091820); scx's check finds eight TrimShape faults.
+  note NURBS twin of leave_first: Failure: only the base leaves at its angle; pin 4212.091813 (drop's 4212.091820); scx's check finds eight TrimShape faults.
   row PF6126
   mode sample
   param a0 15.0
@@ -532,7 +532,7 @@ point leave_first_nurbs
   scx {"area":1500.815327714569,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":4212.09197328204}
 
 point seams_base
-  note Seams then the base outline r1: scx refuses (trace_rail), the pin builds 5159.908940.
+  note Failure: seams then the base outline r1; scx refuses (trace_rail), the pin builds 5159.908940.
   row PF6129
   mode sample
   param a0 15.0
@@ -553,7 +553,7 @@ point seams_base
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
 point seams_base_nurbs
-  note NURBS twin of seams_base: Seams then the base outline r1: scx refuses (trace_rail), the pin builds 5159.908940.
+  note NURBS twin of seams_base: Failure: seams then the base outline r1; scx refuses (trace_rail), the pin builds 5159.908940.
   row PF6129
   mode sample
   param a0 15.0
@@ -574,7 +574,7 @@ point seams_base_nurbs
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
 point design_base
-  note The design with the base outline r1: scx refuses (trace_rail), the pin builds 5022.586770.
+  note Failure: the design with the base outline r1; scx refuses (trace_rail), the pin builds 5022.586770.
   row PF6129
   mode sample
   param a0 15.0
@@ -595,7 +595,7 @@ point design_base
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
 point design_base_nurbs
-  note NURBS twin of design_base: The design with the base outline r1: scx refuses (trace_rail), the pin builds 5022.586770.
+  note NURBS twin of design_base: Failure: the design with the base outline r1; scx refuses (trace_rail), the pin builds 5022.586770.
   row PF6129
   mode sample
   param a0 15.0

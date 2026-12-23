@@ -103,3 +103,39 @@ fn refresh_takes_each_points_pin_answer_under_its_mode() {
     let proved = pin("proved");
     assert_eq!(proved.outcome, "NotSolidBecause", "{proved:?}");
 }
+
+/// A `pin_wrong` mark is of the body it was made for (PF7275): a refresh keeps it while the pin's
+/// answer is unchanged, and stops, naming the point and its docs/12 entry, where the pin builds
+/// another body or refuses.
+#[test]
+fn a_refresh_stops_where_a_wrong_pin_body_changed() {
+    let (source, _) = script("torus_box_corner");
+    let file = |mode: &str, pin: &str| {
+        let text = format!(
+            "points 1\npin 0000000000\n\npoint corner\n  note n\n  row PF1\n  mode {mode}\n  param edges corner\n  param half 16.0\n  param nurbs off\n  param r 1.0\n  pin {pin}\n  pin_wrong a-slug truth 7001\n  expect known\n  scx {{\"area\":null,\"kind\":\"refused\",\"name\":\"n\",\"node\":0,\"outcome\":\"n\",\"rank\":0,\"volume\":null}}\n"
+        );
+        scx_lab::points::PointFile::parse(&text).unwrap()
+    };
+    let refresh =
+        |f: &scx_lab::points::PointFile| scx_lab_pin::points::refresh(&source, f, "040be9a512");
+    let old = "{\"area\":1.0,\"edges\":1,\"faces\":1,\"outcome\":\"valid\",\"rank\":4,\"vertices\":1,\"volume\":7000.0}";
+
+    // another body, and (Prove) a refusal
+    for (mode, now) in [("sample", "\"valid\""), ("prove", "NotSolidBecause")] {
+        let e = refresh(&file(mode, old)).unwrap_err();
+        assert!(e.contains("corner (docs/12 a-slug)"), "{e}");
+        assert!(e.contains("7000") && e.contains(now), "{e}");
+    }
+
+    // the body it was made for
+    let mut same = file("sample", old);
+    let mode = same.points[0].mode;
+    same.points[0].pin =
+        scx_lab_pin::points::pin_answer(&source, &same.points[0].values, mode).unwrap();
+    let (out, lines, _) = refresh(&same).unwrap();
+    assert_eq!(out.points, same.points);
+    assert_eq!(lines, ["corner unchanged"]);
+    let text = out.to_text();
+    assert!(text.contains("  pin_wrong a-slug truth 7001\n"), "{text}");
+    assert_eq!(scx_lab::points::PointFile::parse(&text), Ok(out));
+}

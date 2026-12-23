@@ -26,10 +26,12 @@ pub enum ContractError {
     },
     /// The certified volume sign did not finish (its kind says why).
     Mass(MassError),
-    /// A radial edge in order at its middle whose order along the whole edge the
-    /// certificate could not close (`CF2c`): a piece it cannot cut finer
+    /// A radial edge whose order is neither proved nor proved wrong. Its order along the whole
+    /// edge the certificate could not close (`CF2c`): a piece it cannot cut finer
     /// ([`Why::Precision`]), the budget ([`Why::Exhausted`]) or a geometry it cannot enclose
-    /// ([`Why::Enclosure`]).
+    /// ([`Why::Enclosure`]). Or its order at the middle rests on an estimate of how two faces bend
+    /// ([`Why::Tangent`], row PF6831): in order by it on a body that does not note one, or out of
+    /// order by it alone, whatever the body notes.
     EdgeUndecided {
         /// The edge.
         edge: EdgeId,

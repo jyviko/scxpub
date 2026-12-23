@@ -3854,3 +3854,85 @@ fn an_open_leaning_profile_s_ends_are_not_one_wall() {
     let e = open(&hook(-10.0, -8.5), &mut short).unwrap_err();
     assert_eq!(e.name(), "property_exhausted", "{e:?}");
 }
+
+/// A path of cubics round a 100 x 60 rectangle from the middle of its lower side, the corners
+/// quarter turns (a cubic's, off a circle by 0.03 %) of the radii `corner`, that comes back
+/// over its start `s` higher, along the direction it left in.
+fn round_and_back(corner: [f64; 4], s: f64) -> PointPath {
+    let k = 0.552_284_749_830_793_4;
+    let line = |a: [f64; 2], b: [f64; 2]| {
+        let at = |t: f64| p3(a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), 0.0);
+        SpaceBezier::cubic([at(0.0), at(1.0 / 3.0), at(2.0 / 3.0), at(1.0)]).unwrap()
+    };
+    let turns = [
+        ([50.0, 0.0], [1.0, 0.0], [0.0, 1.0]),
+        ([50.0, 60.0], [0.0, 1.0], [-1.0, 0.0]),
+        ([-50.0, 60.0], [-1.0, 0.0], [0.0, -1.0]),
+        ([-50.0, s], [0.0, -1.0], [1.0, 0.0]),
+    ];
+    let mut at = [0.0, 0.0];
+    let mut spans = Vec::new();
+    for ((c, from, to), r) in turns.into_iter().zip(corner) {
+        let on = |d: [f64; 2], by: f64| [c[0] + d[0] * by, c[1] + d[1] * by];
+        let (a, b) = (on(from, -r), on(to, r));
+        spans.push(line(at, a));
+        let p = [a, on(from, -r * (1.0 - k)), on(to, r * (1.0 - k)), b];
+        spans.push(SpaceBezier::cubic(p.map(|q| p3(q[0], q[1], 0.0))).unwrap());
+        at = b;
+    }
+    spans.push(line(at, [0.0, s]));
+    segs(spans)
+}
+
+/// A tube of radius 5 that goes once round and ends over its own start (PF3287, t2's control on
+/// batch 1222iH): no bend is tight, so nothing local is wrong, but 2.5 off the start its end
+/// disc overlaps the start's in one plane. Refused by name. Asked to keep its folds, it is
+/// refused all the same: with none to mark, and with one marked at a corner of radius 3 a
+/// hundred away. Twelve off, clear of its start, it is the tube of its path's length.
+#[test]
+fn a_tube_that_ends_over_its_own_start_is_refused() {
+    use scx_make::loft::{LoftError, LoftRefusal};
+    use scx_paths::{SweepFold, sweep_point_path_with};
+    let made = |corner: [f64; 4], s: f64, fold: SweepFold| {
+        run(|cx| {
+            sweep_point_path_with(
+                &circle(5.0),
+                &[],
+                &plane(Point3::ORIGIN, Vec3::X),
+                &round_and_back(corner, s),
+                &PathFrame::Shaped(Shape::PLAIN),
+                fold,
+                cx,
+                &mut Budget::unlimited(),
+            )
+            .map(|m| (m.body, m.faces.folds.len()))
+        })
+    };
+    let on_cap = |r: Result<(Brep, usize), PathSweepCause>| {
+        assert!(
+            matches!(
+                r,
+                Err(PathSweepCause::Make(MakeError::Loft(LoftError::Refused(
+                    LoftRefusal::BackOnCap { .. }
+                ))))
+            ),
+            "{:?}",
+            r.map(|(_, folds)| folds)
+        );
+    };
+    let (wide, tight) = ([20.0; 4], [20.0, 3.0, 20.0, 20.0]);
+    on_cap(made(wide, 2.5, SweepFold::Refuse));
+    on_cap(made(wide, 2.5, SweepFold::Allow));
+    on_cap(made(tight, 2.5, SweepFold::Allow));
+    let (_, folds) = made(tight, 12.0, SweepFold::Allow).unwrap();
+    assert_eq!(folds, 1);
+    let (b, folds) = made(wide, 12.0, SweepFold::Refuse).unwrap();
+    assert_eq!(folds, 0);
+    let sides = 2.0 * 100.0 + 60.0 + 48.0 - 8.0 * 20.0;
+    near(
+        volume(&b),
+        25.0 * PI * (sides + 2.0 * PI * 20.0),
+        1e-3,
+        "tube round and back",
+    );
+}

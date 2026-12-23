@@ -281,7 +281,7 @@ pub(crate) fn net_region(
     };
     // no ball folds over the run (the round past the edge, too)
     if r.blend
-        .balls_fold(run, cx.stop)
+        .balls_fold(run, tol, cx.stop)
         // its one cause is the stop
         .map_err(|Stopped| CreaseError::Stopped)?
         .is_some()

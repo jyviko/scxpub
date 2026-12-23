@@ -24,6 +24,9 @@
 //! **Basis.** Sampled, as the pin's ([`BAND_CUT_BASIS`]): a bridge narrower than a step is
 //! not seen. The judgement decides only between this refusal and the build; a section the
 //! method cannot read counts as keeping material, so the doubt never refuses a blend.
+//! And a station found a cut is judged again by the ball grown from the edge there
+//! ([`Judge::edges_own_keeps`], row `PF6158`): its plane can hold another ball, on the faces'
+//! extensions, that the solve found instead.
 //! The run-on chain's tangents agree within the pin's [`RUNS_ON`].
 //!
 //! **The sections, read two ways** (row `PF3746`, the decision site
@@ -50,7 +53,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{Blend, FeetNear, Section, Size as DefSize};
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve};
 
 use crate::plan::FIT_MARGIN;
@@ -64,6 +67,9 @@ const STEPS: u32 = 32;
 
 /// The pin's `BISECTIONS` of the size at a cutting section, after the halving.
 const BISECTIONS: u32 = 40;
+
+/// The halvings of a cutting station's size its edge's own ball is grown from ([`grown`]).
+const HALVINGS: u32 = 10;
 
 /// The pin's `RUNS_ON`: the least cosine between an edge's direction into a vertex and the
 /// next edge's out of it for the band to run on (about half a degree).
@@ -346,6 +352,54 @@ fn scaled(size: &Size, f: f64) -> Option<Size> {
         }
         _ => None,
     }
+}
+
+/// `blend` with its size times `f`; `None` for a size with no scale of its own.
+fn shrunk(blend: &Blend, f: f64) -> Option<Blend> {
+    let times = |l: Length| Length::from_mm(l.mm() * f);
+    let size = match blend.size() {
+        DefSize::Constant(l) => DefSize::Constant(times(l)),
+        DefSize::ChordWidth(l) => DefSize::ChordWidth(times(l)),
+        DefSize::Offsets(o) => DefSize::Offsets(o.map(times)),
+        DefSize::Setbacks(o) => DefSize::Setbacks(o.map(times)),
+        DefSize::Chords(o) => DefSize::Chords(o.map(times)),
+        _ => return None,
+    };
+    Blend::new(
+        blend.supports().clone(),
+        blend.spine().clone(),
+        size,
+        blend.section(),
+    )
+    .ok()
+    .map(|b| b.narrowing_to(blend.narrows()))
+}
+
+/// The ball of `blend` at station `t` grown from the edge ([`Judge::edges_own_keeps`]), its feet
+/// at size nothing at `near`: solved at `1/2^10` of the size and on up by the root of 2, each
+/// from the last one's feet, settled to the trace's share of `tol`. `None` where a size has no
+/// section, or one whose centre leaps: from one size to the next the ball's centre goes on from
+/// the edge's point `at` by about the growth, and a step of more than half its distance is
+/// onto another ball.
+fn grown(
+    blend: &Blend,
+    (t, at): (f64, Point3),
+    mut near: [Point2; 2],
+    tol: f64,
+) -> Option<FeetNear> {
+    let mut last: Option<FeetNear> = None;
+    for i in (0..=2 * HALVINGS).rev() {
+        let n = shrunk(blend, fmath::exp2(-0.5 * f64::from(i)))?
+            .feet_settled_from(t, near)
+            .ok()
+            .filter(|n| n.residual <= crate::trace::SETTLED * tol)?;
+        if last.is_some_and(|l| n.centre.distance(l.centre) > 0.5 * n.centre.distance(at)) {
+            return None;
+        }
+        near = n.uv;
+        last = Some(n);
+    }
+    last
 }
 
 /// What a section is judged in: the body, the asks, the trace's tolerance and the stop, and
@@ -860,6 +914,94 @@ impl Judge<'_, '_, '_> {
         Ok(Some(out))
     }
 
+    /// Whether the ball grown from the edge at station `m` of `s`, whose solved section takes
+    /// all of the part, keeps material at the asked size (row `PF6158`). The band's ball is
+    /// the one that stands on the edge's point at size nothing: grown from `1/2^10` of the
+    /// size ([`grown`]), each size solved from the last one's feet. A station's plane can
+    /// hold others (one across a small round's cylinder from the edge, on the faces' far
+    /// extensions), which the solve at the full size alone cannot tell from it. `false` where
+    /// the edge's ball does not reach the asked size (it is too large there, and the section
+    /// found stands as the pin judges it) or takes all of the part itself.
+    ///
+    /// perf: 20 section solves at each station found a cut, beside the fit's 40 and more; none
+    /// where nothing is.
+    fn edges_own_keeps(
+        &mut self,
+        s: &mut Sections,
+        m: usize,
+        size: &Size,
+        section: Section,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let Some((at, t)) = s
+            .stations
+            .get(m)
+            .and_then(|x| x.plane.map(|(at, _)| (at, x.t)))
+        else {
+            return Ok(false);
+        };
+        // the sampled arm's blend, else the trace's at the station
+        let blend = if let Some((blend, faces, near)) = s.blend.as_ref() {
+            Some((blend.clone(), *faces, *near))
+        } else {
+            let mut found = None;
+            let read = crate::trace::blends_along(
+                self.body,
+                &s.chain,
+                s.edge,
+                size,
+                section,
+                self.tolerance,
+                &[Some(t)],
+                budget,
+                self.stop,
+                &self.rims,
+                |c| {
+                    if let crate::trace::At::Contact(c) = c {
+                        found = Some((c.blend, c.section.faces, c.section.near.uv));
+                    }
+                    false
+                },
+            );
+            if !self.read(read)? {
+                return Ok(false);
+            }
+            found
+        };
+        let Some((blend, faces, mut near)) = blend else {
+            return Ok(false);
+        };
+        // the edge's point on each support
+        for (s, slot) in blend.supports().iter().zip(&mut near) {
+            budget.charge(1).map_err(InsertError::Exhausted)?;
+            match s.surface().invert(at, Some(*slot), None, budget, self.stop) {
+                Ok(f) => *slot = f.foot().at,
+                Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => return Ok(false),
+            }
+        }
+        budget
+            .charge(2 * u64::from(HALVINGS))
+            .map_err(InsertError::Exhausted)?;
+        let Some(own) = grown(&blend, (t, at), near, self.tolerance.mm()) else {
+            return Ok(false);
+        };
+        let ball = Ball {
+            faces,
+            uv: own.uv,
+            feet: own.feet,
+            centre: own.centre,
+        };
+        if foot_past_a_pole(self.body, &ball) {
+            return Ok(false);
+        }
+        match s.stations.get_mut(m) {
+            Some(station) => self.keeps(station, &ball, section == Section::Chord, budget),
+            None => Ok(false),
+        }
+    }
+
     /// The fit of the blend whose sections are `s` (the pin's `band_cut_of`): the largest
     /// size keeping material at every section of a run that takes all of the part between
     /// the rails with material kept on both sides of it along the edge, or `beyond` an end
@@ -896,6 +1038,15 @@ impl Judge<'_, '_, '_> {
             }
             for m in first..=last {
                 if s.state(m) != Some(false) {
+                    continue;
+                }
+                // the station's plane can hold another ball than the band's (row PF6158): the
+                // one grown from the edge is the band's, and where it keeps material here
+                // nothing is cut
+                if self.edges_own_keeps(s, m, size, section, budget)? {
+                    if let Some(station) = s.stations.get_mut(m) {
+                        station.keeps = Some(true);
+                    }
                     continue;
                 }
                 // the largest share of the size keeping material behind its section here
@@ -1068,7 +1219,67 @@ impl Judge<'_, '_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::foreign;
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_curve::{Circle, Circle2, Curve, Curve2, Line2};
+    use scx_num::frame::{Frame, Frame2, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::blend::{Blend, Section, Side, Size, Support};
+    use scx_surface::{Cylinder, Plane, Surface};
+
+    use super::{foreign, grown};
+
+    /// Row `PF6158`: a post of radius 0.25 on a floor and a ball of 0.5 round its foot. The
+    /// station's plane holds two such balls, one beside the edge's point and one across the
+    /// post from it; the one grown from the edge is the first, its centre `(0.75, 0, 0.5)`.
+    #[test]
+    fn the_ball_grown_from_a_small_post_s_foot_is_the_one_beside_it() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let flat = Frame2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        let ring = Circle2::new(flat, mm(0.25), Sense::Forward).unwrap();
+        let foot = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        let blend = Blend::new(
+            [
+                Support::new(
+                    Arc::new(Surface::Plane(Plane::new(frame))),
+                    Side::Front,
+                    Curve2::Circle(ring),
+                ),
+                Support::new(
+                    Arc::new(Surface::Cylinder(
+                        Cylinder::new(frame, mm(0.25), Sense::Forward).unwrap(),
+                    )),
+                    Side::Front,
+                    Curve2::Line(foot),
+                ),
+            ],
+            Curve::Circle(Circle::new(frame, mm(0.25), Sense::Forward).unwrap()),
+            Size::Constant(mm(0.5)),
+            Section::Circle,
+        )
+        .unwrap();
+        // the cylinder's `u` is its arc length: half way round is `pi / 4`
+        let half = core::f64::consts::FRAC_PI_4;
+        for (x, turn) in [(0.75, 0.0), (-0.75, half)] {
+            let near = [Point2::new(x, 0.0), Point2::new(turn, 0.5)];
+            let n = blend.feet_settled_from(0.0, near).unwrap();
+            assert!(
+                (n.centre - Point3::new(x, 0.0, 0.5)).length() < 1e-9,
+                "{n:?}"
+            );
+        }
+        let edge = [Point2::new(0.25, 0.0), Point2::new(0.0, 0.0)];
+        let own = grown(&blend, (0.0, Point3::new(0.25, 0.0, 0.0)), edge, 1e-6).unwrap();
+        assert!(
+            (own.centre - Point3::new(0.75, 0.0, 0.5)).length() < 1e-9,
+            "{own:?}"
+        );
+    }
 
     /// The pin's states as `Option<bool>`: 0 kept, 1 cut, 2 not judged.
     fn states(s: &[u8]) -> Vec<Option<bool>> {

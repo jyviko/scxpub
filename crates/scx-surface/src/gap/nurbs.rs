@@ -460,8 +460,9 @@ pub(super) fn reads_past_box(p: &crate::Procedural) -> bool {
 /// along that direction (an iso line, a seam's pcurve on the cut) at a value in the domain:
 /// its interval values there are that value widened by rounding, past the cut. A point past an
 /// end by no more than the rounding of a parameter there ([`EDGE_SLACK`], as a net box's
-/// edge reads it) is on that end: a fitted seam's points sit on the cut to that rounding. On
-/// a padded net with no period the points are in the domain exactly, or nothing is proved.
+/// edge reads it) is on that end: a fitted seam's points sit on the cut to that rounding, and
+/// a fit along a side of a padded net's box on the side ([`NetPad::holds`] reads an enclosure
+/// so far past the side on it too, but not the wider one of a piece of the curve).
 /// Decided once per pcurve from its exact data, so a seam's pcurve on the cut keeps to
 /// its side.
 pub(super) fn kept_in(n: &NurbsSurface<3>, pcurve: &Curve2, padded: bool) -> [Option<Ivl>; 2] {
@@ -481,13 +482,11 @@ pub(super) fn kept_in(n: &NurbsSurface<3>, pcurve: &Curve2, padded: bool) -> [Op
         _ => false,
     };
     [(ParamAxis::U, 0), (ParamAxis::V, 1)].map(|(axis, k)| {
-        let slack = match n.period(axis) {
-            Some(_) => EDGE_SLACK,
-            None if padded => 0.0,
-            None => return None,
-        };
+        if n.period(axis).is_none() && !padded {
+            return None;
+        }
         let (a, b) = n.knot_vector(axis).ends();
-        let slack = |e: f64| slack * e.abs().max(1.0);
+        let slack = |e: f64| EDGE_SLACK * e.abs().max(1.0);
         let (lo, hi) = (a - slack(a), b + slack(b));
         within(k, lo, hi).then(|| Ivl::new(a, b))
     })

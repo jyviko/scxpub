@@ -379,21 +379,32 @@ fn a_rim_between_nurbs_walls_turned_about_an_oblique_axis() {
 }
 
 /// The left wall bulged 1e-4, twenty times the bound a wall is proved a plane within: it is
-/// never put on a plane, so the blend ends on its own net or is refused.
+/// never put on a plane, so the blend ends on its own net or is refused. The chamfer as wide as
+/// the rim, 1, is refused at its bound (row PF4948): the size it names builds, on the net.
 #[test]
 fn a_curved_wall_at_the_end_is_not_flattened() {
     let b = Basin::rim(1.0);
     let body = lofted(b, [0.0, 0.0, 0.0, 1e-4]);
     let left = wall(&body, b, 3);
     for case in CASES.into_iter().filter(|c| c.0 == 1.0) {
+        let on_the_net = |got: &Blended| {
+            sound(&got.done.body);
+            let wall = got.done.body.face(left).unwrap();
+            assert!(matches!(wall.surface(), Surface::Nurbs(_)));
+        };
         match blended(&body, case) {
             Ok(got) => {
-                sound(&got.done.body);
-                let wall = got.done.body.face(left).unwrap();
-                assert!(matches!(wall.surface(), Surface::Nurbs(_)));
+                on_the_net(&got);
                 // the bulge moves 4/9 of 1e-4 over the wall at most
                 let v = measures(&got.done.body).0;
                 assert!((v - case.4).abs() <= 0.1, "{v} != {}", case.4);
+            }
+            Err(InsertError::TooLarge { fits, .. }) => {
+                assert!(
+                    (fits - 0.99).abs() < 1e-6 && case.2 == 1.0,
+                    "{case:?}: {fits}"
+                );
+                on_the_net(&blended(&body, (case.0, case.1, fits, case.3, 0.0, 0.0)).unwrap());
             }
             Err(e) => assert!(
                 ["geom_run_out", "geom_rib_trace", "blend_unrolled"].contains(&e.name()),

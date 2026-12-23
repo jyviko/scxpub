@@ -18,7 +18,9 @@
 //!   surface's piece breaks ([`Surface::piece_breaks`]: an analytic kind's quarter arcs, a
 //!   NURBS surface's knot lines, a periodic surface's seam copies) so that every step reads
 //!   one piece, where the equation is smooth (a rational circle's second derivatives jump at
-//!   its quarters). The step count doubles from 16 until two
+//!   its quarters). The steps are equal but where the parameter lines bend much over the
+//!   distance, near where a net's parameter runs out or close by a pole: shorter there, by the
+//!   bend at the step's start (`BENDS`; the pin's are all equal). The step count doubles from 16 until two
 //!   successive end points lie within a tenth of the tolerance of each other (at most
 //!   [`MAX_STEPS`]). A geodesic crosses a periodic surface's seam; one leaving the parameter
 //!   box elsewhere is refused, and so is one whose way runs round a periodic surface more
@@ -29,8 +31,8 @@
 //! - The offset is the cubic B-spline interpolating the geodesics' end points at the stations'
 //!   own parameters. It is measured at the middle and the quarter points of every span (the
 //!   geodesic shot from the curve there against the spline's point there; the pin reads only
-//!   the middles); while the worst is past the tolerance the stations double (from 17, at
-//!   most [`MAX_STATIONS`]).
+//!   the middles); each span past the tolerance is halved (from 17 stations, at most
+//!   [`MAX_STATIONS`]; the pin doubles them all).
 //!
 //! What holds: at every station the offset passes through the geodesic's end (to the
 //! integration's settling); between stations its distance from the shot ends is measured at
@@ -65,18 +67,31 @@ use scx_nurbs::fit::{End, FitError, interpolate};
 use scx_nurbs::{Approach, NurbsError};
 use scx_nurbs_surface::ParamAxis;
 
-use crate::{Inversion, Surface, SurfaceError};
+use crate::{Definition, Inversion, Surface, SurfaceError};
 
 /// The most Runge-Kutta steps along one geodesic.
 pub const MAX_STEPS: usize = 4096;
 /// The most stations along the curve.
 pub const MAX_STATIONS: usize = 1025;
+/// The most times a span between two first stations is halved: past it a span is a millionth of
+/// the curve and its ends are the integration's rounding.
+const MAX_HALVINGS: u32 = 16;
 /// The stations the construction starts from.
 const FIRST_STATIONS: usize = 17;
 /// The steps the integration starts from.
 const FIRST_STEPS: usize = 16;
-/// The most steps, cuts at piece breaks included, per step asked (the pin's `MAX_CUTS`).
+/// The most steps, cuts at piece breaks included, per step asked (the pin's `MAX_CUTS`). Where
+/// the steps are shorter than asked ([`BENDS`]) any step count may take as many as the most
+/// asked, [`MAX_STEPS`], may.
 const MAX_CUTS: usize = 8;
+/// The steps are equal while the parameter lines bend no more than this in all over the
+/// distance, and shorter as they bend more: `BENDS / (steps x bend)`, the bend the length of
+/// `S_u u'' + S_v v''` (a unit of length to the power -1). Where a net's parameter runs out
+/// a length `g` ahead the bend is `2 / g`, so a step is `2 g / steps`, an eighth of the way
+/// left at [`FIRST_STEPS`], and equal steps (the pin's) need ever more of them: 4096 do not
+/// settle at 0.999 of the way. The two rules meet where `g` is half the distance, and the choice
+/// is the state's alone, so doubling the steps halves every one of them.
+const BENDS: f64 = 4.0;
 /// The Newton corrections of a step's length to land on a break (the pin's `NEWTON_CUTS`).
 const NEWTON_CUTS: usize = 3;
 /// A break this small a fraction of a step from either end is not cut at (the pin's
@@ -103,6 +118,8 @@ pub struct GeodesicOffset {
     pub worst: Length,
     /// The stations the offset was built through.
     pub stations: usize,
+    /// The stations' parameters, ascending, the interval's ends among them.
+    pub params: Vec<f64>,
     /// Always [`Basis::Sampled`] owing [`Owed::GeodesicOffset`]: `worst` is measured.
     pub basis: Basis,
 }
@@ -125,7 +142,8 @@ pub enum GeodesicOffsetError {
     NoTangent,
     /// A geodesic runs out of the surface's parameter box (not across a periodic seam).
     LeavesSurface,
-    /// A geodesic's end did not settle within [`MAX_STEPS`] steps.
+    /// A geodesic's end did not settle within [`MAX_STEPS`] steps, or one count of them ran to its
+    /// cap (`MAX_CUTS`) before the geodesic's end.
     NotSettled,
     /// A geodesic's way runs round a periodic surface more often than its piece breaks are
     /// listed for ([`Surface::piece_breaks`] has none past a few thousand turns): the
@@ -185,41 +203,29 @@ pub fn geodesic_offset(
         budget,
         stop,
     );
+    // Past the curve's radius of curvature on the surface the geodesics cross and the ends run
+    // back against the curve's direction carried to them: the offset folds over itself. Each
+    // chord is tested against the carried tangents at its own ends, in the tangent planes
+    // there: on a curved surface the source's tangent can point anywhere at the far end (the
+    // pin's test, `geodesic_offset`).
+    let folds = |stations: &[Shot]| {
+        stations.windows(2).any(|w| match w {
+            [p, q] => {
+                let chord = q.end - p.end;
+                // a chord within the tolerance points as the ends' own settling does
+                chord.length() > tolerance && (chord.dot(p.along) < 0.0 || chord.dot(q.along) < 0.0)
+            }
+            _ => false,
+        })
+    };
     fitted(
         &mut shoot,
-        |shoot, count| {
-            let steps = count - 1;
-            #[allow(clippy::cast_precision_loss)] // at most MAX_STATIONS
-            let at = |i: usize| ivl.evaluate(i as f64 / steps as f64);
-            let params: Vec<f64> = (0..count).map(at).collect();
-            let mut ends = Vec::with_capacity(count);
-            let mut carried = Vec::with_capacity(count);
-            for &t in &params {
-                let (end, tangent) = shoot.end_at(t)?;
-                ends.push(end);
-                carried.push(tangent);
-            }
-            // Past the curve's radius of curvature on the surface the geodesics cross and the
-            // ends run back against the curve's direction carried to them: the offset folds
-            // over itself. Each chord is tested against the carried tangents at its own ends,
-            // in the tangent planes there: on a curved surface the source's tangent can point
-            // anywhere at the far end (the pin's test, `geodesic_offset`).
-            let folds = ends
-                .windows(2)
-                .zip(carried.windows(2))
-                .any(|(e, t)| match (e, t) {
-                    ([p, q], [a, b]) => {
-                        let chord = *q - *p;
-                        chord.dot(*a) < 0.0 || chord.dot(*b) < 0.0
-                    }
-                    _ => false,
-                });
-            if folds {
-                return Err(GeodesicOffsetError::Folds);
-            }
-            Ok((params, ends))
+        ivl,
+        |shoot, t| {
+            let (end, along) = shoot.end_at(t)?;
+            Ok(Shot { t, end, along })
         },
-        |shoot, t| Ok(shoot.end_at(t)?.0),
+        folds,
         tolerance,
     )
 }
@@ -303,13 +309,8 @@ pub fn geodesic_offset_between(
         budget,
         stop,
     );
-    // the stations' own parameters, as the fit was built through them (`station_params`)
-    let steps = offset.stations.max(2) - 1;
-    #[allow(clippy::cast_precision_loss)] // at most MAX_STATIONS
-    let params: Vec<f64> = (0..=steps)
-        .map(|i| ivl.evaluate(i as f64 / steps as f64))
-        .collect();
     let mut worst = 0.0_f64;
+    let params = &offset.params;
     for (a, b) in params.iter().zip(params.iter().skip(1)) {
         for f in [0.25, 0.75] {
             let t = a + f * (b - a);
@@ -325,7 +326,7 @@ pub fn geodesic_offset_between(
 /// periodic seam, if it does before `length` (the part on the surface: the curve's interval
 /// says how long it is). Stations at even steps of that length, each the end of the geodesic
 /// of that length (as [`geodesic_offset`] shoots them, settled to a tenth of `tolerance`),
-/// interpolated, the stations doubled until the interpolant is within `tolerance` of the
+/// interpolated, the spans halved until the interpolant is within `tolerance` of the
 /// geodesic shot at every span's middle (at most [`MAX_STATIONS`];
 /// [`GeodesicOffset::worst`] says how near). On a plane a straight line; on a cylinder a
 /// helix, its rulings and circles included (the pin's
@@ -374,23 +375,7 @@ pub fn geodesic_from(
         budget,
         stop,
     );
-    let uv = match surface.invert(from, None, Some(domain), shoot.budget, stop)? {
-        Inversion::Inside(f) => f.at,
-        Inversion::Outside(_) => return Err(GeodesicOffsetError::NoFoot),
-    };
-    let d = shoot.derivs(uv, (0.0, 0.0))?;
-    let n: Vec3 =
-        d.su.cross(d.sv)
-            .normalized()
-            .ok_or(GeodesicOffsetError::Singular)?
-            .into();
-    let along: Vec3 = (direction - n * direction.dot(n))
-        .normalized()
-        .ok_or(GeodesicOffsetError::NoTangent)?
-        .into();
-    let (a, b) = Shoot::parameter_direction(&d, along)?;
-    let start = [uv.x, uv.y, a, b];
-    let first = d.p;
+    let (start, first, along) = shoot.leaving_point(from, direction)?;
     // the length on the surface: all of it, or up to the side it meets
     let mut ask = length;
     let mut stopped = shoot.reach(start, first, ask)?.1;
@@ -419,26 +404,252 @@ pub fn geodesic_from(
     };
     fitted(
         &mut shoot,
-        |shoot, count| {
-            #[allow(clippy::cast_precision_loss)] // at most MAX_STATIONS
-            let steps = (count - 1) as f64;
-            #[allow(clippy::cast_precision_loss)] // at most MAX_STATIONS
-            let params: Vec<f64> = (0..count).map(|i| run * (i as f64 / steps)).collect();
-            let mut points = Vec::with_capacity(count);
-            for &s in &params {
-                points.push(on(shoot, s)?);
-            }
-            Ok((params, points))
+        Extent1d::new(0.0, run).ok_or(GeodesicOffsetError::Interval)?,
+        |shoot, t| {
+            let end = on(shoot, t)?;
+            Ok(Shot { t, end, along })
         },
-        on,
+        |_| false,
         tolerance,
     )
+}
+
+/// The point of `curve` at `t` on `surface` and the unit direction, in the tangent plane there,
+/// in which its offset's geodesic to `side` leaves it ([`geodesic_offset`]).
+///
+/// # Errors
+///
+/// [`GeodesicOffsetError`]: no foot in `domain`, a singular surface or no tangent there.
+#[allow(clippy::too_many_arguments)] // the offset's inputs
+pub fn geodesic_leaves(
+    surface: &Surface,
+    domain: &Extent2d,
+    curve: &Curve,
+    t: f64,
+    side: Side,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Point3, Vec3), GeodesicOffsetError> {
+    let (_, tolerance) = checked(tolerance, tolerance)?;
+    let mut shoot = Shoot::new(
+        surface,
+        domain,
+        Some(curve),
+        0.0,
+        side,
+        tolerance,
+        budget,
+        stop,
+    );
+    let (_, d, w) = shoot.square_at(t)?;
+    Ok((d.p, w))
+}
+
+/// Where a geodesic from a point gets to in its box: how large a box it needs, not a point to
+/// build on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Way {
+    /// The parameters it starts at.
+    pub start: Point2,
+    /// The parameters it ends at: its end's, or where it leaves the box.
+    pub end: Point2,
+    /// Its parameters' rates there, a unit of length.
+    pub rate: (f64, f64),
+    /// The length it ran in the box.
+    pub ran: f64,
+    /// Whether it left the box there.
+    pub leaves: bool,
+}
+
+/// How many tolerances one step of [`geodesic_way`] and the same way in two may differ by, over
+/// the whole length. Near where a net's parameter runs out the rates grow without bound, and an
+/// error of the direction there turns into length: steps judged by their rates alone read 6%
+/// more length than an exact ball's net has. Judged so, the length read is within some ten
+/// tolerances of it however far the sides are out.
+pub(crate) const WAY_SLACK: f64 = 1e3;
+
+/// [`Way`] of the geodesic of length `length` leaving `from` along `direction`.
+///
+/// # Errors
+///
+/// As [`geodesic_from`]'s, but for those of its settling and its fit.
+#[allow(clippy::too_many_arguments)] // geodesic_from's inputs
+pub(crate) fn geodesic_way(
+    surface: &Surface,
+    domain: &Extent2d,
+    from: Point3,
+    direction: Vec3,
+    length: Length,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Way, GeodesicOffsetError> {
+    let (length, tolerance) = checked(length, tolerance)?;
+    let mut shoot = Shoot::new(
+        surface,
+        domain,
+        None,
+        length,
+        Side::Left,
+        tolerance,
+        budget,
+        stop,
+    );
+    let (start, _, _) = shoot.leaving_point(from, direction)?;
+    // whether two ends of a step `by` long agree: in space, and in where their directions lead
+    let slack = WAY_SLACK * tolerance / length;
+    let agree = |shoot: &Shoot<'_>, x: &Ran, y: &Ran, by: f64| {
+        let at = |(end, (a, b), _): &Ran| {
+            let d = shoot.derivs(*end, (-a, -b))?;
+            Ok::<_, GeodesicOffsetError>((d.p, d.su * *a + d.sv * *b))
+        };
+        let ((p, v), (q, w)) = (at(x)?, at(y)?);
+        let stop = match (x.2, y.2) {
+            (None, None) => 0.0,
+            (Some(s), Some(t)) => (s - t).abs(),
+            _ => return Ok(false),
+        };
+        let off = p.distance(q).max(stop).max((v - w).length() * length);
+        Ok::<_, GeodesicOffsetError>(off <= slack * by)
+    };
+    #[allow(clippy::cast_precision_loss)] // a few steps
+    let whole = length / FIRST_STEPS as f64;
+    let least = shoot.settle.min(whole);
+    let [u, v, a, b] = start;
+    let start = Point2::new(u, v);
+    let (mut end, mut rate) = (start, (a, b));
+    let (mut ran, mut step) = (0.0, whole);
+    loop {
+        let here = Way {
+            start,
+            end,
+            rate,
+            ran,
+            leaves: false,
+        };
+        let left = length - ran;
+        if left <= CUT_MARGIN * whole {
+            return Ok(here);
+        }
+        let by = step.min(left);
+        let state = [end.x, end.y, rate.0, rate.1];
+        // a stage out of the box, or a step that differs from its two halves, is too long
+        let run = |shoot: &mut Shoot<'_>, steps| match shoot.integrate_over(state, steps, by) {
+            Ok(next) => Ok(Some(next)),
+            Err(GeodesicOffsetError::LeavesSurface) => Ok(None),
+            Err(err) => Err(err),
+        };
+        let next = match (run(&mut shoot, 1)?, by > least) {
+            (Some(one), true) => match run(&mut shoot, 2)? {
+                Some(two) if agree(&shoot, &one, &two, by)? => Some(two),
+                _ => None,
+            },
+            (one, _) => one,
+        };
+        match next {
+            Some((at, to, stopped)) => {
+                (end, rate) = (at, to);
+                if let Some(some) = stopped {
+                    return Ok(Way {
+                        start,
+                        end,
+                        rate,
+                        ran: ran + some,
+                        leaves: true,
+                    });
+                }
+                // a step the length run does not grow by never ends the way
+                let on = ran + by;
+                if on <= ran {
+                    return Err(GeodesicOffsetError::NotSettled);
+                }
+                ran = on;
+                step = (2.0 * step).min(whole);
+            }
+            // at the side within the settling
+            None if by <= least => {
+                return Ok(Way {
+                    leaves: true,
+                    ..here
+                });
+            }
+            None => step = (0.5 * by).max(least),
+        }
+    }
+}
+
+/// [`geodesic_way`] settled as the offsets' own geodesics are ([`Shoot::reach`]): its length and
+/// its end to a tenth of the tolerance.
+///
+/// # Errors
+///
+/// As [`geodesic_from`]'s, but for those of its fit.
+// perf: 48 steps at the least, against the one or two of a way on a net that hardly bends.
+#[allow(clippy::too_many_arguments)] // geodesic_from's inputs
+pub(crate) fn settled_way(
+    surface: &Surface,
+    domain: &Extent2d,
+    from: Point3,
+    direction: Vec3,
+    length: Length,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Way, GeodesicOffsetError> {
+    let (length, tolerance) = checked(length, tolerance)?;
+    let mut shoot = Shoot::new(
+        surface,
+        domain,
+        None,
+        length,
+        Side::Left,
+        tolerance,
+        budget,
+        stop,
+    );
+    let (start, _, _) = shoot.leaving_point(from, direction)?;
+    let (_, (end, rate, stopped)) = shoot.settled(start, length)?;
+    Ok(Way {
+        start: Point2::new(start[0], start[1]),
+        end,
+        rate,
+        ran: stopped.unwrap_or(length),
+        leaves: stopped.is_some(),
+    })
 }
 
 /// The most times [`geodesic_from`] runs a geodesic that stopped at a side short of half its
 /// length again, twice as far as it got: each run at most halves the length, and 2^64 is
 /// past any ratio of finite lengths a tolerance resolves (the pin's `EXIT_HALVINGS`).
 pub const EXIT_HALVINGS: usize = 64;
+
+/// The breaks of `surface` strictly inside `lo..hi` across `axis`
+/// ([`Surface::piece_breaks`]); an offset's are its base's, whose second derivatives jump
+/// there and the offset's with them.
+fn breaks_of(surface: &Surface, axis: ParamAxis, lo: f64, hi: f64) -> Option<Vec<f64>> {
+    let offset = match surface {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Offset(o) => Some(o),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(o) = offset else {
+        return surface.piece_breaks(axis, lo, hi);
+    };
+    let [fu, fv] = o.flip();
+    let flip = match axis {
+        ParamAxis::U => fu,
+        ParamAxis::V => fv,
+    };
+    if flip {
+        let breaks = breaks_of(o.base(), axis, -hi, -lo)?;
+        Some(breaks.into_iter().rev().map(|x| -x).collect())
+    } else {
+        breaks_of(o.base(), axis, lo, hi)
+    }
+}
 
 /// A distance and a tolerance in mm, each refused unless finite and positive.
 fn checked(distance: Length, tolerance: Length) -> Result<(f64, f64), GeodesicOffsetError> {
@@ -452,23 +663,46 @@ fn checked(distance: Length, tolerance: Length) -> Result<(f64, f64), GeodesicOf
     Ok((distance, tolerance))
 }
 
-/// The cubic B-spline through the points `stations(count)` gives at its parameters, measured
-/// at the middle and quarter points of every span against `truth` there, the stations doubled from
-/// [`FIRST_STATIONS`] while the worst is past `tolerance` (at most [`MAX_STATIONS`]): the one
-/// fit [`geodesic_offset`] and [`geodesic_from`] make (the pin's `fitted`).
+/// A geodesic shot from the curve at `t`: its end, and the curve's direction carried to it (for
+/// a geodesic from a point the direction it left in, which nothing reads).
+#[derive(Clone, Copy)]
+struct Shot {
+    t: f64,
+    end: Point3,
+    along: Vec3,
+}
+
+/// The cubic through the ends `shoot` finds over `ivl`, from [`FIRST_STATIONS`] even stations,
+/// each span past the tolerance at its middle or a quarter point halved until none is (at most
+/// [`MAX_STATIONS`] stations and [`MAX_HALVINGS`] halvings of one span). Every shot is kept: a
+/// span's middle is its halves' station and its quarter points their middles.
+///
+/// The pin doubles all its stations. The ends' second derivative along the curve jumps where a
+/// geodesic starts or ends on one of the surface's knot lines, and the cubic is as far off
+/// beside the jump as the square of the span there, so only those spans need to be short: a
+/// loft with four knot lines within a thousandth of its width is not met at all with 1025 even
+/// stations.
 fn fitted<'a>(
     shoot: &mut Shoot<'a>,
-    mut stations: impl FnMut(
-        &mut Shoot<'a>,
-        usize,
-    ) -> Result<(Vec<f64>, Vec<Point3>), GeodesicOffsetError>,
-    mut truth: impl FnMut(&mut Shoot<'a>, f64) -> Result<Point3, GeodesicOffsetError>,
+    ivl: Extent1d,
+    mut shot: impl FnMut(&mut Shoot<'a>, f64) -> Result<Shot, GeodesicOffsetError>,
+    folds: impl Fn(&[Shot]) -> bool,
     tolerance: f64,
 ) -> Result<GeodesicOffset, GeodesicOffsetError> {
-    let mut count = FIRST_STATIONS;
+    #[allow(clippy::cast_precision_loss)] // a few stations
+    let even = |i: usize| ivl.evaluate(i as f64 / (FIRST_STATIONS - 1) as f64);
+    let mut stations: Vec<Shot> = Vec::with_capacity(FIRST_STATIONS);
+    for i in 0..FIRST_STATIONS {
+        stations.push(shot(shoot, even(i))?);
+    }
+    // each span's quarter points and middle, empty until it is read, and its halvings
+    let mut spans: Vec<(Vec<Shot>, u32)> = vec![(Vec::new(), 0); FIRST_STATIONS - 1];
     loop {
-        let (params, points) = stations(shoot, count)?;
-        let ends: Vec<[f64; 3]> = points.iter().map(|p| p.to_array()).collect();
+        if folds(&stations) {
+            return Err(GeodesicOffsetError::Folds);
+        }
+        let params: Vec<f64> = stations.iter().map(|s| s.t).collect();
+        let ends: Vec<[f64; 3]> = stations.iter().map(|s| s.end.to_array()).collect();
         let fit = interpolate(&ends, &params, 3, &End::Point, &End::Point)
             .map_err(GeodesicOffsetError::Fit)?
             .into_curve()
@@ -479,23 +713,53 @@ fn fitted<'a>(
         // pin reads only the middles, a pin bug: docs/12 `geodesic-offset-quarters-unread`)
         // perf: three shots a span where the pin shoots one
         let mut worst = 0.0_f64;
-        for (a, b) in params.iter().zip(params.iter().skip(1)) {
-            for f in [0.25, 0.5, 0.75] {
-                let t = a + f * (b - a);
-                worst = worst.max(fit.point(t).distance(truth(shoot, t)?));
+        let mut room = MAX_STATIONS.saturating_sub(stations.len());
+        let mut halved = false;
+        let mut next = Vec::with_capacity(2 * stations.len());
+        let mut next_spans = Vec::with_capacity(2 * spans.len());
+        for (w, (read, halvings)) in stations.windows(2).zip(spans) {
+            let [a, b] = w else { continue };
+            let at = |f: f64| a.t + f * (b.t - a.t);
+            let read = match read.as_slice() {
+                [_, _, _] => read,
+                // a half: its middle is known
+                [m] => vec![shot(shoot, at(0.25))?, *m, shot(shoot, at(0.75))?],
+                _ => vec![
+                    shot(shoot, at(0.25))?,
+                    shot(shoot, at(0.5))?,
+                    shot(shoot, at(0.75))?,
+                ],
+            };
+            let gap = read
+                .iter()
+                .map(|s| fit.point(s.t).distance(s.end))
+                .fold(0.0_f64, f64::max);
+            worst = worst.max(gap);
+            next.push(*a);
+            match read.as_slice() {
+                &[q, m, r] if gap > tolerance && room > 0 && halvings < MAX_HALVINGS => {
+                    room -= 1;
+                    halved = true;
+                    next.push(m);
+                    next_spans.push((vec![q], halvings + 1));
+                    next_spans.push((vec![r], halvings + 1));
+                }
+                _ => next_spans.push((read, halvings)),
             }
         }
-        if worst <= tolerance || count >= MAX_STATIONS {
+        if worst <= tolerance || !halved {
             return Ok(GeodesicOffset {
                 curve: fit,
                 worst: Length::from_mm(worst),
-                stations: count,
+                stations: stations.len(),
+                params,
                 basis: Basis::Sampled {
                     owed: Owed::GeodesicOffset,
                 },
             });
         }
-        count = (2 * count - 1).min(MAX_STATIONS);
+        next.extend(stations.last().copied());
+        (stations, spans) = (next, next_spans);
     }
 }
 
@@ -560,6 +824,10 @@ type Ran = (Point2, (f64, f64), Option<f64>);
 /// A state's step: `None` where one of its stages lies outside the box.
 type Stepped = Result<Option<[f64; 4]>, GeodesicOffsetError>;
 
+/// A state's rates `(u', v', u'', v'')` along its geodesic, and how much the parameter lines
+/// bend there ([`BENDS`]); `None` outside the box.
+type Rates = Result<Option<([f64; 4], f64)>, GeodesicOffsetError>;
+
 impl<'a> Shoot<'a> {
     #[allow(clippy::too_many_arguments)] // the shot's inputs
     fn new(
@@ -611,12 +879,11 @@ impl Shoot<'_> {
         self.curve.is_none()
     }
 
-    /// The point the geodesic from state `start` (at `first`) reaches `s` along, settled (the
-    /// step count doubled from [`FIRST_STEPS`] until two successive ends, and the lengths run
-    /// where they stopped at a side, lie within the settling), and the length it ran where it
-    /// stopped at a side of the box (the pin's `geodesic_from`'s `at`).
+    /// The point the geodesic from state `start` (at `first`) reaches `s` along, settled
+    /// ([`Shoot::settled`]), and the length it ran where it stopped at a side of the box (the
+    /// pin's `geodesic_from`'s `at`).
     fn reach(
-        &self,
+        &mut self,
         start: [f64; 4],
         first: Point3,
         s: f64,
@@ -624,12 +891,21 @@ impl Shoot<'_> {
         if s <= 0.0 {
             return Ok((first, None));
         }
+        let (p, (_, _, stopped)) = self.settled(start, s)?;
+        Ok((p, stopped))
+    }
+
+    /// The end of the geodesic from state `start`, `s` long, with its point: the step count
+    /// doubled from [`FIRST_STEPS`] until two successive ends, and the lengths run where they
+    /// stopped at a side, lie within the settling.
+    fn settled(&mut self, start: [f64; 4], s: f64) -> Result<(Point3, Ran), GeodesicOffsetError> {
         let mut steps = FIRST_STEPS;
         let (end, _, stopped) = self.integrate_over(start, steps, s)?;
         let mut last = (self.derivs(end, (0.0, 0.0))?.p, stopped);
         while steps < MAX_STEPS {
             steps *= 2;
             let (end, (a, b), stopped) = self.integrate_over(start, steps, s)?;
+            let ran = (end, (a, b), stopped);
             let next = (self.derivs(end, (-a, -b))?.p, stopped);
             let same_stop = match (next.1, last.1) {
                 (None, None) => true,
@@ -637,7 +913,7 @@ impl Shoot<'_> {
                 _ => false,
             };
             if next.0.distance(last.0) <= self.settle && same_stop {
-                return Ok(next);
+                return Ok((next.0, ran));
             }
             last = next;
         }
@@ -750,11 +1026,14 @@ impl Shoot<'_> {
         if dx == 0.0 || !(dx.is_finite() && far.is_finite()) {
             return Ok(None);
         }
-        let (lo, hi) = if dx > 0.0 { (x0, far) } else { (far, x0) };
-        let mut breaks = self
-            .surface
-            .piece_breaks(axis, lo, hi)
-            .ok_or(GeodesicOffsetError::Winds)?;
+        // A break at the far end itself counts, and `breaks_of` gives only those strictly
+        // inside: a stage that lands on a break exactly is read on the piece it comes from.
+        let (lo, hi) = if dx > 0.0 {
+            (x0, far.next_up())
+        } else {
+            (far.next_down(), x0)
+        };
+        let mut breaks = breaks_of(self.surface, axis, lo, hi).ok_or(GeodesicOffsetError::Winds)?;
         let (side, period) = match axis {
             ParamAxis::U => (self.domain.x_interval(), self.periods.0),
             ParamAxis::V => (self.domain.y_interval(), self.periods.1),
@@ -820,7 +1099,7 @@ impl Shoot<'_> {
     /// a step from state `from`; `None` where the state lies outside the box. A step lives in
     /// one piece (it is cut at breaks): a stage rounded past a break from `from` is read on
     /// the break, on `from`'s side (the pin's `Shoot::rate`).
-    fn rate(&self, s: [f64; 4], from: [f64; 4]) -> Stepped {
+    fn rate(&self, s: [f64; 4], from: [f64; 4]) -> Rates {
         let [u, v, a, b] = s;
         let read = |axis, x: f64, x0: f64, velocity: f64| {
             Ok::<_, GeodesicOffsetError>(
@@ -837,17 +1116,19 @@ impl Shoot<'_> {
         let q = d.suu * (a * a) + d.suv * (2.0 * a * b) + d.svv * (b * b);
         let (e, f, g, det) = d.det()?;
         let (ru, rv) = (-d.su.dot(q), -d.sv.dot(q));
-        Ok(Some([
-            a,
-            b,
-            (g * ru - f * rv) / det,
-            (e * rv - f * ru) / det,
-        ]))
+        let (da, db) = ((g * ru - f * rv) / det, (e * rv - f * ru) / det);
+        // |S_u a' + S_v b'|, by the equations a' and b' solve; a rounding may leave it below 0
+        let bend = (da * ru + db * rv).max(0.0).sqrt();
+        Ok(Some(([a, b, da, db], bend)))
     }
 
-    /// One Runge-Kutta step of length `h` from state `s`, its stages and end holding the
-    /// parameters [`Shoot::held`] names; `None` where a stage lies outside the box.
-    fn step(&self, s: [f64; 4], h: f64) -> Stepped {
+    /// One Runge-Kutta step of length `h` from state `s`, whose rates are `k1` (`None`: outside
+    /// the box), its stages and end holding the parameters [`Shoot::held`] names; `None` where a
+    /// stage lies outside the box. Each step tried is one unit of the budget, kept or not.
+    fn step(&mut self, s: [f64; 4], k1: Option<[f64; 4]>, h: f64) -> Stepped {
+        self.budget
+            .charge(1)
+            .map_err(|e| GeodesicOffsetError::Surface(SurfaceError::Exhausted(e)))?;
         let add = |s: [f64; 4], r: [f64; 4], f: f64| {
             let mut out = s;
             for (x, r) in out.iter_mut().zip(r) {
@@ -864,16 +1145,16 @@ impl Shoot<'_> {
             }
             s
         };
-        let Some(k1) = self.rate(s, s)? else {
+        let Some(k1) = k1 else {
             return Ok(None);
         };
-        let Some(k2) = self.rate(pin(add(s, k1, 0.5 * h)), s)? else {
+        let Some((k2, _)) = self.rate(pin(add(s, k1, 0.5 * h)), s)? else {
             return Ok(None);
         };
-        let Some(k3) = self.rate(pin(add(s, k2, 0.5 * h)), s)? else {
+        let Some((k3, _)) = self.rate(pin(add(s, k2, 0.5 * h)), s)? else {
             return Ok(None);
         };
-        let Some(k4) = self.rate(pin(add(s, k3, h)), s)? else {
+        let Some((k4, _)) = self.rate(pin(add(s, k3, h)), s)? else {
             return Ok(None);
         };
         let mut next = s;
@@ -883,11 +1164,11 @@ impl Shoot<'_> {
         Ok(Some(pin(next)))
     }
 
-    /// The end of the geodesic of length `distance` from state `start` in `steps` equal steps
-    /// of the classical Runge-Kutta rule, and its parameter direction there; refused where it
-    /// leaves the box.
+    /// The end of the geodesic of length `distance` from state `start` in `steps` steps of the
+    /// classical Runge-Kutta rule, more where the parameter lines bend ([`BENDS`]), and its
+    /// parameter direction there; refused where it leaves the box.
     fn integrate(
-        &self,
+        &mut self,
         start: [f64; 4],
         steps: usize,
     ) -> Result<(Point2, (f64, f64)), GeodesicOffsetError> {
@@ -904,7 +1185,7 @@ impl Shoot<'_> {
     /// ran all of `distance`). The length run is added up step by step (the pin's
     /// `Shoot::integrate_over`).
     fn integrate_over(
-        &self,
+        &mut self,
         start: [f64; 4],
         steps: usize,
         distance: f64,
@@ -923,7 +1204,7 @@ impl Shoot<'_> {
         let mut s = start;
         let mut left = distance;
         let mut ran = 0.0;
-        let most = steps.saturating_mul(MAX_CUTS);
+        let most = steps.max(MAX_STEPS).saturating_mul(MAX_CUTS);
         for _ in 0..most {
             #[allow(clippy::neg_cmp_op_on_partial_ord)] // stops on NaN too
             if !(left > CUT_MARGIN * h) {
@@ -937,11 +1218,15 @@ impl Shoot<'_> {
             if self.stops_at_sides() && self.leaving(s, left)? {
                 return self.stopped(s, ran);
             }
-            let hh = h.min(left);
+            // the state's rates, once for every step tried from it, and the step they allow
+            let (k1, bend) = self.rate(s, s)?.unzip();
+            #[allow(clippy::cast_precision_loss)] // at most MAX_STEPS
+            let bends = bend.unwrap_or(0.0) * steps as f64;
+            let hh = if bends * h > BENDS { BENDS / bends } else { h }.min(left);
             // a step one of whose stages runs out of the box: an offset's geodesic leaves the
             // surface (refused); one from a point is cut where the state's own direction meets
             // the box's side, or a break before it
-            let (next, out) = match self.step(s, hh)? {
+            let (next, out) = match self.step(s, k1, hh)? {
                 Some(next) => (next, false),
                 None if !self.stops_at_sides() => return Err(leaves()),
                 None => {
@@ -966,7 +1251,7 @@ impl Shoot<'_> {
                 // where the step meets the break: Newton's rule on the parameter along the
                 // geodesic, its rate the state's own (du/ds, dv/ds)
                 let mut cut = (f * hh).min(left);
-                let mut part = self.step(s, cut)?.ok_or_else(leaves)?;
+                let mut part = self.step(s, k1, cut)?.ok_or_else(leaves)?;
                 for _ in 0..NEWTON_CUTS {
                     let (Some(x), Some(rate)) = (part.get(axis), part.get(axis + 2)) else {
                         break;
@@ -976,12 +1261,13 @@ impl Shoot<'_> {
                         break;
                     }
                     cut = (cut + fix).max(0.0).min(left);
-                    part = self.step(s, cut)?.ok_or_else(leaves)?;
+                    part = self.step(s, k1, cut)?.ok_or_else(leaves)?;
                 }
                 s = part;
                 if let Some(x) = s.get_mut(axis) {
                     *x = at;
                 }
+                s = self.on_next_piece(s)?;
                 left -= cut;
                 ran += cut;
             } else if out {
@@ -996,7 +1282,9 @@ impl Shoot<'_> {
             if self.stops_at_sides() && self.leaving(s, left)? {
                 return self.stopped(s, ran);
             }
-            s = self.step(s, left)?.ok_or_else(leaves)?;
+            // The cap came first. The pin takes all that is left in one step here, however long;
+            // an end made so is no geodesic's, so the count is refused.
+            return Err(GeodesicOffsetError::NotSettled);
         }
         let [u, v, a, b] = s;
         Ok((
@@ -1016,6 +1304,100 @@ impl Shoot<'_> {
         Ok((end, (a, b), Some(ran)))
     }
 
+    /// The foot `uv` of a station, put on a break of the surface it lies within the settling
+    /// distance of (a tenth of the tolerance, across the break): a curve along a joint of the
+    /// surface (the edge a surface was continued past) has its feet a rounding to either side of
+    /// it, and a geodesic started a rounding short of the break would read its first stage's
+    /// second derivatives behind it, an error of the first order in the step that no halving
+    /// brings to a tenth of the tolerance and that differs from station to station. On the break
+    /// the piece is read by the geodesic's own direction ([`Shoot::derivs`]).
+    // perf: one break query per parameter per station.
+    fn on_break(&self, uv: Point2) -> Result<Point2, GeodesicOffsetError> {
+        let d = self.derivs(uv, (0.0, 0.0))?;
+        let put = |axis: ParamAxis, x: f64, speed: f64| -> Result<f64, GeodesicOffsetError> {
+            let near = self.settle / speed;
+            if !near.is_finite() {
+                return Ok(x);
+            }
+            Ok(breaks_of(self.surface, axis, x - near, x + near)
+                .ok_or(GeodesicOffsetError::Winds)?
+                .into_iter()
+                .min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()))
+                .unwrap_or(x))
+        };
+        Ok(Point2::new(
+            put(ParamAxis::U, uv.x, d.su.length())?,
+            put(ParamAxis::V, uv.y, d.sv.length())?,
+        ))
+    }
+
+    /// The state of a geodesic leaving `from` along `direction` (taken into the tangent plane
+    /// there), its foot's point and that unit direction.
+    fn leaving_point(
+        &mut self,
+        from: Point3,
+        direction: Vec3,
+    ) -> Result<([f64; 4], Point3, Vec3), GeodesicOffsetError> {
+        let uv = match self
+            .surface
+            .invert(from, None, Some(self.domain), self.budget, self.stop)?
+        {
+            Inversion::Inside(f) => f.at,
+            Inversion::Outside(_) => return Err(GeodesicOffsetError::NoFoot),
+        };
+        let uv = self.on_break(uv)?;
+        let d = self.derivs(uv, (0.0, 0.0))?;
+        let n: Vec3 =
+            d.su.cross(d.sv)
+                .normalized()
+                .ok_or(GeodesicOffsetError::Singular)?
+                .into();
+        let along: Vec3 = (direction - n * direction.dot(n))
+            .normalized()
+            .ok_or(GeodesicOffsetError::NoTangent)?
+            .into();
+        Ok((self.leaving_along(uv, &d, along)?, d.p, along))
+    }
+
+    /// The state of a geodesic leaving `uv` along the unit tangent `w`, `d` the derivatives read
+    /// there on one side: its parameter direction on the piece it runs into, whose first
+    /// derivatives differ from the other's at a joint only tangent (a strip run on by an arc at
+    /// another speed).
+    fn leaving_along(
+        &self,
+        uv: Point2,
+        d: &Derivs,
+        w: Vec3,
+    ) -> Result<[f64; 4], GeodesicOffsetError> {
+        let along = Self::parameter_direction(d, w)?;
+        let ahead = self.derivs(uv, along)?;
+        let (a, b) = if ahead.su == d.su && ahead.sv == d.sv {
+            along
+        } else {
+            Self::parameter_direction(&ahead, w)?
+        };
+        Ok([uv.x, uv.y, a, b])
+    }
+
+    /// State `s` on a break, its parameter direction read again on the piece it runs into: the
+    /// geodesic keeps its direction in space across the joint, and its parameters' rates change
+    /// with the surface's speed where the joint is only tangent. The state itself where the
+    /// first derivatives are the same on both sides.
+    // perf: two surface jets per break crossed.
+    fn on_next_piece(&self, s: [f64; 4]) -> Result<[f64; 4], GeodesicOffsetError> {
+        let [u, v, a, b] = s;
+        let Some(at) = self.inside(Point2::new(u, v)) else {
+            return Ok(s);
+        };
+        let behind = self.derivs(at, (-a, -b))?;
+        let ahead = self.derivs(at, (a, b))?;
+        if behind.su == ahead.su && behind.sv == ahead.sv {
+            return Ok(s);
+        }
+        let (a, b) = Self::parameter_direction(&ahead, behind.su * a + behind.sv * b)?;
+        Ok([u, v, a, b])
+    }
+
     /// The end of the geodesic of length `distance` leaving the curve at its parameter `t`,
     /// square to it, to the side asked, and the curve's unit tangent in the surface carried
     /// along the geodesic to that end (the offset's own direction there, in the tangent plane
@@ -1024,6 +1406,13 @@ impl Shoot<'_> {
     /// geodesic's direction, so at the end it is the same expression in the end's `w` and `n`
     /// (the pin's `Shoot::end_at`).
     fn end_at(&mut self, t: f64) -> Result<(Point3, Vec3), GeodesicOffsetError> {
+        let (foot, d, w) = self.square_at(t)?;
+        self.end_from(foot, &d, w)
+    }
+
+    /// Where the geodesic square to the curve at its parameter `t` leaves it, to the side asked:
+    /// the foot, the derivatives there and the unit direction in the tangent plane.
+    fn square_at(&mut self, t: f64) -> Result<(Point2, Derivs, Vec3), GeodesicOffsetError> {
         let curve = self.curve.ok_or(GeodesicOffsetError::NoTangent)?;
         let c = curve.jet::<1>(t, Approach::Above);
         let (p, [tangent]) = (c.point, c.d);
@@ -1034,6 +1423,7 @@ impl Shoot<'_> {
             Inversion::Inside(f) => f.at,
             Inversion::Outside(_) => return Err(GeodesicOffsetError::NoFoot),
         };
+        let foot = self.on_break(foot)?;
         let d = self.derivs(foot, (0.0, 0.0))?;
         let n: Vec3 =
             d.su.cross(d.sv)
@@ -1049,10 +1439,20 @@ impl Shoot<'_> {
             Side::Left => across,
             Side::Right => -across,
         };
-        let (a, b) = Self::parameter_direction(&d, w)?;
-        let start = [foot.x, foot.y, a, b];
+        Ok((foot, d, w))
+    }
+
+    /// [`Shoot::end_at`] for the geodesic leaving `foot` along `w` ([`Shoot::square_at`]).
+    fn end_from(
+        &mut self,
+        foot: Point2,
+        d: &Derivs,
+        w: Vec3,
+    ) -> Result<(Point3, Vec3), GeodesicOffsetError> {
+        let start = self.leaving_along(foot, d, w)?;
         let mut steps = FIRST_STEPS;
-        let mut last = self.derivs(self.integrate(start, steps)?.0, (0.0, 0.0))?.p;
+        let (first, _) = self.integrate(start, steps)?;
+        let mut last = self.derivs(first, (0.0, 0.0))?.p;
         while steps < MAX_STEPS {
             steps *= 2;
             let (end, (a, b)) = self.integrate(start, steps)?;
@@ -1080,3 +1480,7 @@ impl Shoot<'_> {
         Err(GeodesicOffsetError::NotSettled)
     }
 }
+
+#[cfg(test)]
+#[path = "geodesic_offset_tests.rs"]
+mod tests;

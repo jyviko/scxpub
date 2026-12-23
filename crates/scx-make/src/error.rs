@@ -356,7 +356,10 @@ pub enum Unsupported {
     /// A profile reaching past the axis of a bend between two straight stretches, where the
     /// stretches' walls past the axis run beside each other within the resolution: `reach`
     /// past the axis, `e (1 - cos turn)` apart, `apart`. The union of the parts cannot tell the
-    /// walls apart there (row `PF5372`: it left a body of zero-length edges, or failed).
+    /// walls apart there (row `PF5372`: it left a body of zero-length edges, or failed). A
+    /// profile that is one stretch past the axis at every height is swept there, its walls
+    /// mitred, whatever the reach (row `PF5371`); it is refused here only where
+    /// two of its points on the axis are one place to the resolution, `apart` their distance.
     WallsBesideAxis {
         /// The bend.
         piece: usize,
@@ -392,6 +395,13 @@ pub enum Unsupported {
     /// tangent to it: its surface has a cusp or a pinch there, not made.
     EllipseTouch {
         /// The segment.
+        at: SegmentRef,
+    },
+    /// An extrusion of a segment the region holds as several pieces
+    /// ([`scx_planar::SourceMap`]) whose walls do not go on across a cut as one: the result
+    /// names one wall for each segment given.
+    SplitWall {
+        /// The segment given.
         at: SegmentRef,
     },
     /// A sweep's helix piece in a path with a corner or a closed path, or carrying an
@@ -618,6 +628,7 @@ impl MakeError {
             Self::Refused(Refusal::Turn { .. }) => "turn",
             Self::Unsupported(Unsupported::SpindleTorus { .. }) => "spindle_torus",
             Self::Unsupported(Unsupported::EllipseTouch { .. }) => "ellipse_touch",
+            Self::Unsupported(Unsupported::SplitWall { .. }) => "split_wall",
             Self::Refused(Refusal::Path(_)) => "path",
             Self::Refused(Refusal::Placement { .. }) => "placement",
             Self::Refused(Refusal::MitreCrossing { .. }) => "mitre_crossing",
@@ -805,6 +816,13 @@ impl fmt::Display for MakeError {
             ),
             Self::Unsupported(Unsupported::SpindleTorus { at }) => {
                 write!(f, "{at} revolves to a spindle torus, which is not made yet")
+            }
+            Self::Unsupported(Unsupported::SplitWall { at }) => {
+                write!(
+                    f,
+                    "segment {} of {} is held in pieces whose walls do not make one",
+                    at.segment, at.in_loop
+                )
             }
             Self::Unsupported(Unsupported::EllipseTouch { at }) => {
                 write!(
@@ -1089,6 +1107,7 @@ impl scx_brep::Located for Unsupported {
             | Self::JoinedRun { .. }
             | Self::SpindleTorus { .. }
             | Self::EllipseTouch { .. }
+            | Self::SplitWall { .. }
             | Self::HelixPiece { .. }
             | Self::CornerOnArc { .. }
             | Self::EndsOverlap(..)

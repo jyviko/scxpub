@@ -878,12 +878,13 @@ impl Side {
     }
 }
 
-/// The pin's body from its record, the edges named in `differ` marked.
+/// The pin's body from its record, the edges named in `differ` marked. Its mesh is the sampled
+/// one whatever mode scx's side ran under: a drawing only, as the pin's own display mesh is.
 fn scene_of(record: &str, differ: &[String]) -> Result<Scene, String> {
     let doc = scx_brep::Document::default();
     let body = scx_record::read_text(record, &doc, scx_record::Limits::default())
         .map_err(|e| format!("the pin's record did not read: {e:?}"))?;
-    let mut s = Scene::of(&body)?;
+    let mut s = Scene::of(&body, scx_num::cert::Proofs::Sample)?;
     mark(&mut s, differ, &[]);
     Ok(s)
 }

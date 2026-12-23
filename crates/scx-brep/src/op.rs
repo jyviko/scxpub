@@ -1791,8 +1791,8 @@ pub fn decided_warnings(body: &Brep) -> Vec<Warning> {
 }
 
 /// The record `r` with `sampled` joined to its basis ([`Basis::join`]) and its accuracy kept
-/// (none is zero, the same reach): the record of an entity a ported pin method built or a retry
-/// decided.
+/// (none is zero, which beside a debt states none, [`Recorded::stated`]): the record of an entity
+/// a ported pin method built or a retry decided.
 #[must_use]
 pub fn owing(sampled: Basis, r: Option<&Recorded>) -> Arc<Recorded> {
     Arc::new(match r {

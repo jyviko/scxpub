@@ -1106,14 +1106,18 @@ pub enum SizeError {
     /// pin refuses these in its fillet solver), or they have none there and the chamfer of
     /// the straight section (docs/12 `chamfer-section-straight-fallback`) would land on that
     /// face all the same (the pin's `larger_than_face`, `NoRoom(RailLeavesFace)` at the face).
+    /// The first refuses a cut only: past the line the chamfer would fill a hollow, where a fill
+    /// shaves the face it replaces (Brett's ruling D107, row `PF5108`).
     ChamferThroughFace {
         /// The edge.
         edge: EdgeId,
         /// The face in the way.
         face: FaceId,
-        /// The largest size that fits there, millimetres: the first distance (a second one in
-        /// the asked proportion, an angle as asked) whose feet stand on both faces. `None`
-        /// where it is not read (a knife edge, whose faces meet tangent).
+        /// A size (the first distance, a second one in the asked proportion) whose line clears the
+        /// faces beside every edge of the chain and whose feet stand on them, one a rounding
+        /// wider not doing so; the largest that does where one of the two faces is straight in
+        /// the section. `None` where the chain's sections are not all exact, a foot of that size is
+        /// off its face, or the ask is another.
         fits: Option<Length>,
     },
     /// A distance-and-angle chamfer beside a curved face whose supports have no class that
@@ -1295,11 +1299,11 @@ impl fmt::Display for SizeError {
             Self::ChamferThroughFace { fits, .. } => {
                 write!(
                     f,
-                    "the chamfer's line would run through a face beside its edge: the chamfer \
-                     is larger than that face"
+                    "the chamfer's line would run through a face beside its edge: the chamfer is \
+                     larger than that face"
                 )?;
                 match fits {
-                    Some(d) => write!(f, "; it fits up to {} mm", d.mm()),
+                    Some(fits) => write!(f, "; a chamfer of {} mm clears it", fits.mm()),
                     None => Ok(()),
                 }
             }

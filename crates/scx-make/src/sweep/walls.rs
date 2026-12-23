@@ -76,6 +76,8 @@
 //! checks that (PF2805, module `clear`); a square one and a framed chain stay unchecked, as
 //! in the pin.
 
+mod past_axis;
+
 use core::f64::consts::{PI, SQRT_2, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -360,11 +362,16 @@ pub(super) fn built(
     if let (Profile::Region(region), true) = (profile, plan.oblique && plan.crossing < 0.0) {
         let mirror = super::placed::mirrored(region, doc.resolution(), |at| {
             MakeError::Unsupported(Unsupported::Segment(at))
-        })?;
+        })
+        .map_err(|e| crate::pieces::error_of_held(e, region))?;
         let back = super::placed::turned_over(frame)?;
-        // the mirror is built from the loops as stored: the joins go with them
+        // the mirror is built from the loops as stored: the joins go with them, and what it
+        // answers comes back to the pieces as given
         let stored = profile.stored_joins(joins);
-        return built(Profile::Region(&mirror), &stored, &back, path, doc);
+        let mut made = built(Profile::Region(&mirror), &stored, &back, path, doc)
+            .map_err(|e| crate::pieces::error_as_held(e, &mirror, region))?;
+        crate::pieces::sweep_as_held(&mirror, region, &mut made.faces);
+        return Ok(made);
     }
     // A pinched region (`Region::with_pinches`, PF1656) along one straight line is the pin's
     // linear sweep (`ops::sweep::sweep_placed`'s `path_as_line` route, `create_linear_sweep`):
@@ -818,7 +825,9 @@ struct Plan {
     on_axis: Vec<Vec<bool>>,
     /// By `(section, vertex)`, where a run of arc pieces keeping an outer vertex on their
     /// axes starts: the one vertex it is across them, and its accuracy beyond the
-    /// resolution (`turns`).
+    /// resolution (`turns`); and by a mitred bend's first section, a vertex past its axis or on
+    /// it, on the plane that halves the turn, with how far a segment's point on the axis made
+    /// one with it stands off.
     turns: Turns,
     /// By `(piece, loop, segment)`: a wall snapped to the horn torus (`Snaps`), the sliver it
     /// leaves out.
@@ -827,6 +836,8 @@ struct Plan {
     /// circle in the section is the rim (PF3569), and how far that stands off the profile's
     /// circle at most (`horn_sliver`), recorded as the rim edge's accuracy (PF3526).
     rim_gaps: BTreeMap<(usize, usize, usize), (f64, Surface)>,
+    /// By piece: a bend whose legs are mitred past its axis ([`past_axis`]).
+    mitres: Vec<Option<past_axis::Mitre>>,
     /// Whether the section is tilted from the path (an open chain, kc-make6 and kc-make7): its
     /// arcs' walls and rims on line pieces are their exact rational forms ([`oblique_wall`]),
     /// every wall on an arc piece the revolution of the segment's form ([`nurbs_rim`]).
@@ -1181,8 +1192,30 @@ impl Plan {
         let lone = lone_axis(path, path.is_closed(doc.resolution()), zone, lever);
         let capped = capped(path, path.is_closed(doc.resolution()), zone, lever);
         let capped_at = |i: usize| capped.get(i).copied().unwrap_or(Cap::None);
+        // the bends whose legs are mitred past their axes, from the profile as given
+        let past = match profile {
+            Profile::Region(region) if !oblique => {
+                let mut seen = Vec::with_capacity(n);
+                for (i, (piece, ..)) in joints.iter().enumerate() {
+                    let place = Place::station(&station(i)?, x, y);
+                    let outer = region.outer().segments();
+                    seen.push(super::mitred::Seen::of(
+                        piece,
+                        (place.ex, place.ey),
+                        outer,
+                        zone,
+                    ));
+                }
+                super::mitred::mitres(region, path, &seen, closed, zone)
+            }
+            _ => vec![None; n],
+        };
+        let is_past = |i: usize| past.get(i).copied().flatten().is_some();
         let mut axes = Vec::new();
         for (i, (piece, ..)) in joints.iter().enumerate() {
+            if is_past(i) {
+                continue;
+            }
             if let Piece::Arc {
                 centre,
                 axis,
@@ -1235,6 +1268,7 @@ impl Plan {
         let mut rigid = Vec::with_capacity(n);
         let mut runs = Vec::with_capacity(n);
         let mut on_axis: Vec<Vec<bool>> = Vec::new();
+        let mut bents: Vec<Option<past_axis::Bent>> = vec![None; n];
         for (i, (piece, ..)) in joints.iter().enumerate() {
             let s = station(i)?;
             let place = Place::station(&s, x, y);
@@ -1264,7 +1298,34 @@ impl Plan {
                     };
                     // an oblique section is kept off the axis by crossing it one way (above)
                     let gap = radius - inward;
-                    if !oblique && (gap.is_nan() || past_band(gap, near.past, capped_at(i).any())) {
+                    let mitred = is_past(i);
+                    if mitred {
+                        let bent = past_axis::Bent {
+                            piece: i,
+                            run: Run::Arc {
+                                foot: start - radial,
+                                axis: a,
+                                u,
+                                angle,
+                            },
+                            start: place,
+                            tangent: s.tangent.as_vec(),
+                            toward,
+                            radius,
+                            pad: super::mitred::Seen::of(piece, (place.ex, place.ey), outer, zone)
+                                .map_or(0.0, |s| s.pad()),
+                            zone,
+                        };
+                        on_axis.resize_with(i, Vec::new);
+                        on_axis.push(outer.iter().map(|s| bent.meets(s.start())).collect());
+                        if let Some(b) = bents.get_mut(i) {
+                            *b = Some(bent);
+                        }
+                    }
+                    if !mitred
+                        && !oblique
+                        && (gap.is_nan() || past_band(gap, near.past, capped_at(i).any()))
+                    {
                         return Err(tight());
                     }
                     // a lone bend's profile reaching short of its axis only by vertices
@@ -1285,11 +1346,12 @@ impl Plan {
                     } else {
                         near
                     };
-                    let in_band = if capped_at(i).any() {
-                        gap < near.short
-                    } else {
-                        gap <= near.short
-                    };
+                    let in_band = !mitred
+                        && if capped_at(i).any() {
+                            gap < near.short
+                        } else {
+                            gap <= near.short
+                        };
                     if !oblique && in_band && open {
                         return Err(tight());
                     }
@@ -1420,6 +1482,18 @@ impl Plan {
             sections.push(place);
         }
 
+        // A vertex past a mitred bend's axis, or on it, by section: its one place there.
+        let met = |k: usize, l: usize, j: usize, q: Point2| -> Option<Point3> {
+            let k = k % count;
+            let before = if k == 0 { n - 1 } else { k - 1 };
+            let p = [k, before]
+                .into_iter()
+                .find(|&p| bents.get(p).is_some_and(Option::is_some))?;
+            let on = l == 0 && on_axis.get(p).and_then(|f| f.get(j)) == Some(&true);
+            on.then(|| bents.get(p).copied().flatten().map(|b| b.mitre().point(q)))
+                .flatten()
+        };
+
         // Every edge along a piece is provably longer than its accuracy (SW1).
         for (p, &run) in runs.iter().enumerate() {
             let from = sections.get(p).ok_or(MakeError::Defect(Defect::Interval))?;
@@ -1440,7 +1514,9 @@ impl Plan {
                         // inside a joined run: no edge (PF2611)
                         continue;
                     }
-                    let length = rail_length(run, from.point(q), to.point(q));
+                    let [a, b] = [(p, from), (p + 1, to)]
+                        .map(|(k, place)| met(k, l, j, q).unwrap_or_else(|| place.point(q)));
+                    let length = rail_length(run, a, b);
                     if length.above(zone) != Verdict::Yes {
                         return Err(MakeError::Refused(Refusal::ShortPiece {
                             piece: p,
@@ -1448,7 +1524,7 @@ impl Plan {
                         }));
                     }
                     // an arc's edge as wide as the check reads it (bend-review-3 F1)
-                    if let Some(width) = rail_width(run, from.point(q))
+                    if let Some(width) = rail_width(run, a)
                         && width.above(zone) != Verdict::Yes
                     {
                         return Err(MakeError::Refused(Refusal::ShortPiece {
@@ -1460,8 +1536,25 @@ impl Plan {
             }
         }
 
-        let (mut turns, mut snaps) =
-            turns(&on_axis, &runs, &sections, outer, (closed, lone), zone)?;
+        let turned: Vec<Vec<bool>> = on_axis
+            .iter()
+            .enumerate()
+            .map(|(p, f)| if is_past(p) { Vec::new() } else { f.clone() })
+            .collect();
+        let (mut turns, mut snaps) = turns(&turned, &runs, &sections, outer, (closed, lone), zone)?;
+
+        for (p, bent) in bents.iter().enumerate() {
+            let Some(bent) = bent else { continue };
+            let place = bent.mitre();
+            for (j, (s, _)) in outer
+                .iter()
+                .zip(on_axis.get(p).into_iter().flatten())
+                .enumerate()
+                .filter(|(_, (_, on))| **on)
+            {
+                turns.insert((p, j), (place.point(s.start()), None, None));
+            }
+        }
 
         // Every check above read the segments as given; a run joined into one wall is the
         // same point set, so only its inner vertices go (PF2611).
@@ -1485,7 +1578,7 @@ impl Plan {
         let m = given.len().max(1);
         for (p, (&run, &(place, _))) in runs.iter().zip(&rigid).enumerate() {
             let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
-            let Some(lp) = loops.first_mut().filter(|_| !oblique) else {
+            let Some(lp) = loops.first_mut().filter(|_| !oblique && !is_past(p)) else {
                 continue;
             };
             let items = lp.segments.iter_mut().zip(&mut lp.circles).zip(&given);
@@ -1496,6 +1589,47 @@ impl Plan {
                     continue;
                 }
                 stopped_at_axis((p, run), &place, (s, circle), given, ends, zone)?;
+            }
+        }
+
+        let mut mitres: Vec<Option<past_axis::Mitre>> = vec![None; n];
+        let holes: Vec<Vec<Option<Segment>>> = loops
+            .iter()
+            .skip(1)
+            .map(|lp| {
+                let lines = lp.segments.iter().enumerate();
+                lines
+                    .map(|(i, s)| lp.form(i).is_none().then_some(*s))
+                    .collect()
+            })
+            .collect();
+        for (p, bent) in bents.iter().enumerate() {
+            let (Some(bent), Some(lp)) = (bent, loops.first()) else {
+                continue;
+            };
+            let items: Vec<(Segment, Option<Arc2>, bool)> = given
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (*s, arc2(s), lp.form(i).is_some()))
+                .collect();
+            let ends = [p, (p + 1) % count].map(|k| sections.get(k).copied());
+            let [Some(before), Some(after)] = ends else {
+                return Err(MakeError::Defect(Defect::Interval));
+            };
+            let mitre = bent.cut(
+                &items,
+                (&holes, [before, after]),
+                on_axis.get(p).map_or(&[], Vec::as_slice),
+                |i| lp.at(i),
+            )?;
+            // a vertex another point was made one with stands that far off it
+            for (j, off) in mitre.stand_off() {
+                if let Some(t) = turns.get_mut(&(p, j)) {
+                    t.1 = Some(off);
+                }
+            }
+            if let Some(slot) = mitres.get_mut(p) {
+                *slot = Some(mitre);
             }
         }
 
@@ -1522,7 +1656,24 @@ impl Plan {
                     let line = matches!(s, Segment::Line { .. });
                     // an end whose wall snaps to the horn torus there (`Snaps`)
                     let snap = |j: usize| on(j) && snaps.contains(&(p, j % m.max(1)));
-                    walls.push(if line && on(i) && on(i + 1) {
+                    // past a mitred bend's axis nothing turns; what crosses it has its own walls
+                    let past = l == 0
+                        && mitres
+                            .get(p)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|m| m.shapes(i));
+                    // on a leg, from and to the plane that halves the turn
+                    let ends = [(p, ends[0]), (p + 1, ends[1])].map(|(k, at)| {
+                        let k = k % count;
+                        let before = if k == 0 { n - 1 } else { k - 1 };
+                        [k, before]
+                            .into_iter()
+                            .filter(|_| l == 0)
+                            .find_map(|p| mitres.get(p)?.as_ref())
+                            .filter(|m| m.far.get(i) == Some(&true))
+                            .map_or(at, |m| &m.place)
+                    });
+                    walls.push(if past || (line && on(i) && on(i + 1)) {
                         None
                     } else {
                         let turning = if snap(i) || snap(i + 1) {
@@ -1579,6 +1730,7 @@ impl Plan {
             turns,
             removed,
             rim_gaps,
+            mitres,
             oblique,
             crossing: sign,
             tangents: [t_start, t_end],
@@ -2110,6 +2262,55 @@ fn revolution(generator: NurbsCurve<3>, foot: Point3, axis: Vec3) -> Result<Surf
     )))
 }
 
+/// Profile arc `g`'s curve in the section `place` and its interval from the arc's
+/// counter-clockwise first end: a circle in a station's section, an ellipse in a mitre's. For
+/// `horn`, the horn torus its wall is on, that torus's own circle there (PF3569).
+fn arc_curve(
+    place: &Place,
+    g: &Arc2,
+    horn: Option<&Surface>,
+) -> Result<(Curve, Extent1d), MakeError> {
+    let mut centre = place.point(g.centre);
+    Ok(if place.rigid {
+        let mut radius = g.radius;
+        if let Some(Surface::Torus(t)) = horn {
+            (centre, radius) = horn_circle(t, centre)?;
+        }
+        let frame = Frame::new(centre, place.ex.cross(place.ey), place.dir(g.from))
+            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        let interval = Extent1d::new(0.0, g.sweep).ok_or(MakeError::Defect(Defect::Interval))?;
+        (
+            Curve::Circle(Circle::new(frame, Length::from_mm(radius), Sense::Forward)?),
+            interval,
+        )
+    } else {
+        // The principal axes: the profile directions the placement keeps
+        // square, the eigenvectors of its Gram matrix.
+        let (g11, g12, g22) = (
+            place.ex.dot(place.ex),
+            place.ex.dot(place.ey),
+            place.ey.dot(place.ey),
+        );
+        let psi = 0.5 * fmath::atan2(2.0 * g12, g11 - g22);
+        let (c, s) = (fmath::cos(psi), fmath::sin(psi));
+        let (ax, ay) = (place.dir((c, s)), place.dir((-s, c)));
+        let frame =
+            Frame::new(centre, ax.cross(ay), ax).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        let t0 = g.a0 - psi;
+        let interval =
+            Extent1d::new(t0, t0 + g.sweep).ok_or(MakeError::Defect(Defect::Interval))?;
+        (
+            Curve::Ellipse(Ellipse::new(
+                frame,
+                Length::from_mm(g.radius * ax.length()),
+                Length::from_mm(g.radius * ay.length()),
+                Sense::Forward,
+            )?),
+            interval,
+        )
+    })
+}
+
 /// A spindle torus's arc on an arc piece (PF1604): its wall's generator, the exact NURBS form
 /// of the circle of the arc's rim edge in the piece's start section (as [`Build::rim`] writes
 /// it: a circle in the section's plane from the arc's counter-clockwise first end, over
@@ -2446,13 +2647,13 @@ fn placed_hull(loops: &[Lp], place: &Place) -> Result<Vec<Point3>, MakeError> {
 /// counter-clockwise-first end from the centre, at angle `a0`) over `sweep`, the radius
 /// the mean of its ends' distances; `sense` the segment's.
 #[derive(Debug, Clone, Copy)]
-struct Arc2 {
-    centre: Point2,
-    radius: f64,
+pub(super) struct Arc2 {
+    pub(super) centre: Point2,
+    pub(super) radius: f64,
     from: (f64, f64),
-    a0: f64,
-    sweep: f64,
-    sense: Sense,
+    pub(super) a0: f64,
+    pub(super) sweep: f64,
+    pub(super) sense: Sense,
 }
 
 impl Arc2 {
@@ -2486,7 +2687,7 @@ impl Arc2 {
     }
 }
 
-fn arc2(s: &Segment) -> Option<Arc2> {
+pub(super) fn arc2(s: &Segment) -> Option<Arc2> {
     match *s {
         Segment::Arc {
             centre,
@@ -2524,7 +2725,7 @@ fn arc2(s: &Segment) -> Option<Arc2> {
 
 /// Whether the direction at angle `phi` lies strictly inside the counter-clockwise arc from
 /// angle `a0` over `sweep`.
-fn within(phi: f64, a0: f64, sweep: f64) -> bool {
+pub(super) fn within(phi: f64, a0: f64, sweep: f64) -> bool {
     let off = (phi - a0).rem_euclid(TAU);
     off > 0.0 && off < sweep
 }
@@ -3961,10 +4162,12 @@ struct Build<'p, 'd> {
     /// place that collapses a feature and each wall snapped to the horn torus, named as left
     /// out.
     warnings: Vec<Warning>,
+    /// The edges and faces about mitred bends.
+    past: past_axis::Made,
 }
 
 impl<'p, 'd> Build<'p, 'd> {
-    const fn new(plan: &'p Plan, asm: Assembly<'d>) -> Self {
+    fn new(plan: &'p Plan, asm: Assembly<'d>) -> Self {
         Self {
             plan,
             asm,
@@ -3973,6 +4176,7 @@ impl<'p, 'd> Build<'p, 'd> {
             rails: BTreeMap::new(),
             sides: Vec::new(),
             warnings: Vec::new(),
+            past: past_axis::Made::default(),
         }
     }
 
@@ -4132,6 +4336,8 @@ impl<'p, 'd> Build<'p, 'd> {
         if let Some(&e) = self.rims.get(&(k, l, i)) {
             return Ok(e);
         }
+        // past a mitred bend's axis, on the plane that halves its turn
+        let place = self.far_place(k, l, i).unwrap_or(place);
         let s = self.segment(l, i)?;
         let (va, vb) = (self.vertex(k, l, i)?, self.vertex(k, l, i + 1)?);
         // a tilted section's arc, and its line next to an arc piece (the revolved wall's
@@ -4184,7 +4390,6 @@ impl<'p, 'd> Build<'p, 'd> {
                     Sense::Forward => [va, vb],
                     Sense::Reversed => [vb, va],
                 };
-                let mut centre = place.point(g.centre);
                 // a rim of a wall on the horn torus is the torus's own circle in the section
                 // (PF3569), the arc at the profile arc's own angles
                 let horn = self
@@ -4192,45 +4397,7 @@ impl<'p, 'd> Build<'p, 'd> {
                     .rim_gaps
                     .get(&(k, l, i))
                     .map(|(_, surface)| surface);
-                let curve = if place.rigid {
-                    let mut radius = g.radius;
-                    if let Some(Surface::Torus(t)) = horn {
-                        (centre, radius) = horn_circle(t, centre)?;
-                    }
-                    let frame = Frame::new(centre, place.ex.cross(place.ey), place.dir(g.from))
-                        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-                    let interval =
-                        Extent1d::new(0.0, g.sweep).ok_or(MakeError::Defect(Defect::Interval))?;
-                    (
-                        Curve::Circle(Circle::new(frame, Length::from_mm(radius), Sense::Forward)?),
-                        interval,
-                    )
-                } else {
-                    // The principal axes: the profile directions the placement keeps
-                    // square, the eigenvectors of its Gram matrix.
-                    let (g11, g12, g22) = (
-                        place.ex.dot(place.ex),
-                        place.ex.dot(place.ey),
-                        place.ey.dot(place.ey),
-                    );
-                    let psi = 0.5 * fmath::atan2(2.0 * g12, g11 - g22);
-                    let (c, s) = (fmath::cos(psi), fmath::sin(psi));
-                    let (ax, ay) = (place.dir((c, s)), place.dir((-s, c)));
-                    let frame = Frame::new(centre, ax.cross(ay), ax)
-                        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-                    let t0 = g.a0 - psi;
-                    let interval = Extent1d::new(t0, t0 + g.sweep)
-                        .ok_or(MakeError::Defect(Defect::Interval))?;
-                    (
-                        Curve::Ellipse(Ellipse::new(
-                            frame,
-                            Length::from_mm(g.radius * ax.length()),
-                            Length::from_mm(g.radius * ay.length()),
-                            Sense::Forward,
-                        )?),
-                        interval,
-                    )
-                };
+                let curve = arc_curve(&place, g, horn)?;
                 // a rim of a wall snapped to the horn torus records how far it stands off
                 // it (`Plan::rim_gaps`, PF3526)
                 let accuracy = self
@@ -4395,6 +4562,9 @@ impl<'p, 'd> Build<'p, 'd> {
     /// segment in the piece's start section, along the piece from its end, back along the
     /// segment in the end section, back along the piece to its start.
     fn wall(&mut self, p: usize, l: usize, i: usize) -> Result<Wall, MakeError> {
+        if let Some(w) = self.past_axis(p, l, i)? {
+            return Ok(w);
+        }
         let surface = self
             .plan
             .surfaces

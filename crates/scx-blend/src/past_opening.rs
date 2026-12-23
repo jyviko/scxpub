@@ -49,7 +49,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Place, Region, Segment};
-use scx_repair::{findings_spent, heal_cusps_kept};
+use scx_repair::heal_cusps_kept;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -1498,7 +1498,7 @@ pub(crate) fn cusps_healed(body: &Brep, whole: bool, cx: &mut Cx<'_>) -> Result<
     let exhausted = |cx: &Cx<'_>| Err(stopped(scx_num::error::ErrorKind::Exhausted, cx));
     // the reading and the heal on one balance (PF6211)
     let mut balance = cx.budget();
-    if whole && (findings_spent(&found) || balance.charge(work).is_err()) {
+    if whole && (found.ran_short() || balance.charge(work).is_err()) {
         return exhausted(cx);
     }
     let mark = cx.scratch.owed_mark();

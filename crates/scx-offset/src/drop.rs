@@ -59,6 +59,7 @@ use crate::blends::{PIN_TANGENCY_DEG, rail_normal, round_radius, rules};
 use crate::error::{OffsetError, OffsetSurfaceError, OffsetUnsupported, Part, ShellWhy};
 use crate::faces::offsets_by;
 use crate::join::{Join, Offset, offset_body_by};
+use crate::landing::Choose;
 use crate::shell::{Shelled, by_boolean, decided, wall};
 use crate::surface::offset_over;
 
@@ -381,14 +382,23 @@ fn offset_source(
     // The source's cone apexes take the ball about them, as on the shell's direct route (the
     // pin's extended offset caps every apex, whichever faces collapse: `crate::apex`).
     let other = crate::apex::capped(&source.body, &asks, Join::Extend, other, cx)?;
-    // The deletion's report stands with the offset's (row `PF3482`).
+    Ok(after(source, other))
+}
+
+/// The offset `other` of the deletion's body with the deletion's changes beside it, the
+/// deletion's report standing with the offset's (row `PF3482`).
+fn after(
+    source: Done<scx_local::Deleted>,
+    other: Done<Offset>,
+) -> (scx_brep::Changes, Done<Offset>) {
     let report = source.report.kind().then(other.report);
-    Ok((source.changes, Done::new(other.body, other.changes, report)))
+    (source.changes, Done::new(other.body, other.changes, report))
 }
 
 /// The inward shell of `body` by `thickness` with `dropped` deleted from the cavity's source
-/// (module docs): the body less the offset of `delete(body, dropped)`. A refusal of the deletion or of that
-/// offset is the shell's; there is no other route for this geometry.
+/// (module docs): the body less the offset of `delete(body, dropped)`, a slot whose moved floor
+/// lands there (as `choose` says) split off it (`crate::landing`). A refusal of the deletion or of that offset is
+/// the shell's.
 ///
 /// # Errors
 ///
@@ -400,6 +410,7 @@ pub(crate) fn hollow_dropped(
     region: RegionId,
     dropped: &Dropped,
     thickness: Length,
+    choose: Choose,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let source = delete(body, dropped, cx).map_err(|e| wall(e, thickness, body))?;
@@ -421,8 +432,16 @@ pub(crate) fn hollow_dropped(
     ) {
         return answer;
     }
-    let (deleted, mut other) =
-        offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?;
+    // A slot whose floor, moved in, lands on the source's bottom moved in, or passes it, is
+    // split off up front (row `PF5723`, `crate::landing`), as in [`crate::shell::hollow`].
+    let landed = crate::landing::cavity(&source.body, &open, thickness, choose, cx)
+        .map_err(|e| wall(e, thickness, body))?;
+    let (deleted, mut other) = match landed {
+        Some(other) => after(source, other),
+        None => {
+            offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?
+        }
+    };
     // The offset's changes run from the cavity's source; composed after the deletion's they
     // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in
     // `offset_dropped`; review 1218zz56).

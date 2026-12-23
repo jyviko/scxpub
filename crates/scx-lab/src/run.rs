@@ -579,7 +579,7 @@ fn loft_seams(case: &Case, made: &Made, of: usize) -> Vec<EdgeId> {
 }
 
 /// The edges of `made` bounding only faces descended from one sweep of `of`'s primitives
-/// that the [`Edges::Swept`] selection takes ([`crate::swept::takes`]), in id order.
+/// that the [`Edges::Swept`] selection takes ([`crate::swept::pick`]), in id order.
 fn swept_edges(
     case: &Case,
     made: &Made,
@@ -593,13 +593,15 @@ fn swept_edges(
             continue;
         };
         let set = case.picked(Pick::Shape(n));
-        for e in made.body.edges() {
-            if e.fins().all(|f| picked_face(made, f.face, &set))
-                && crate::swept::takes(s, &made.body, e.id(), part, at)?
-            {
-                out.insert(e.id());
-            }
-        }
+        out.extend(
+            crate::swept::pick(s, &made.body, part, at)?
+                .into_iter()
+                .filter(|&e| {
+                    made.body
+                        .edge(e)
+                        .is_some_and(|e| e.fins().all(|f| picked_face(made, f.face, &set)))
+                }),
+        );
     }
     Ok(out.into_iter().collect())
 }

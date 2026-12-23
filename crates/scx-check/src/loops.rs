@@ -114,9 +114,10 @@
 //!
 //! **Budget** (74 R6): each face in order gets an equal share of what is left, and each of its
 //! pairs an equal share of that; one unit per piece enclosed, and one per [`A_UNIT`] spans of the
-//! face's edges. A pair that spends its share
-//! or [`PIECES`] pieces for each half turn of the longer edge's tangent is
-//! [`Why::Exhausted`]. Each pair has at most one undecided entry.
+//! face's edges. A pair that spends its share is [`Why::Exhausted`]; one that reaches a limit
+//! of its own, [`PIECES`] pieces for each half turn of the longer edge's tangent or [`CUTS`]
+//! halvings of an edge against itself, is [`Why::Ceiling`]. Each pair has at most one undecided
+//! entry, its first; a share spent after that is told apart from it ([`Found::short`]).
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -1520,8 +1521,13 @@ impl<'a, 'b> Pair<'a, 'b> {
             if used > most && most == PIECES {
                 most = self.most_pieces();
             }
-            if used > most || budget.charge(2).is_err() {
-                open = open.or_else(|| Some((a.curve.point(middle(&pa)), Why::Exhausted)));
+            let stopped = if used > most {
+                Some(Why::Ceiling)
+            } else {
+                budget.charge(2).is_err().then_some(Why::Exhausted)
+            };
+            if let Some(why) = stopped {
+                open = open.or_else(|| Some((a.curve.point(middle(&pa)), why)));
                 break;
             }
             let (s, t) = (middle(&pa), middle(&pb));
@@ -1812,7 +1818,7 @@ impl<'a, 'b> Pair<'a, 'b> {
                 None => return Onward::Open(Why::Precision),
             }
         }
-        Onward::Open(Why::Exhausted)
+        Onward::Open(Why::Ceiling)
     }
 
     /// Over the pieces from `p` to its edge's `to` and from `q` to `over`: whether the two
@@ -2187,6 +2193,8 @@ fn face<'a>(
         } else {
             two(body, f, [a, b], &edges, &mut sub, stop, out)?;
         }
+        // The pair's entry keeps its first reason; that its share ran out is told here.
+        out.short |= sub.used() > share;
         budget.record(sub.used().min(share));
     }
     Ok(())
@@ -2337,10 +2345,13 @@ fn own(
         if clear(p.d.x) || clear(p.d.y) || clear(p.d.z) || side(&p.p) <= allowed {
             continue;
         }
-        if budget.charge(2).is_err() || p.cuts >= CUTS {
-            all.1 = all
-                .1
-                .or_else(|| Some((e.curve.point(p.lo), Why::Exhausted)));
+        let stopped = if p.cuts >= CUTS {
+            Some(Why::Ceiling)
+        } else {
+            budget.charge(2).is_err().then_some(Why::Exhausted)
+        };
+        if let Some(why) = stopped {
+            all.1 = all.1.or_else(|| Some((e.curve.point(p.lo), why)));
             break;
         }
         let [mut l, mut r] = e.halves(&p);

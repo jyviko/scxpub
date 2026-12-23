@@ -6,7 +6,9 @@
 //! `scx-lab-pin points refresh CASE.rhai FILE.points --pin SHA` rebuilds each point on the
 //! pinned solidcore and rewrites its pin answer and the file's pin commit (after a repin),
 //! saying for each `truth` point (PF6093) how far the pin's new answer is from the truth, and
-//! when it reaches it, that its docs/12 entry is due for review;
+//! when it reaches it, that its docs/12 entry is due for review. Where the pin's answer changed
+//! at a point whose body is marked wrong (`pin_wrong`), nothing is written: the mark is of the old
+//! body, so the new answer is judged first ([`refresh`]);
 //! `scx-lab-pin points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx]
 //! [--signature S] [--mode M] --pin SHA` appends a point at the values (the rest at their
 //! defaults), its expectation what scx does against the pin's answer;
@@ -70,7 +72,8 @@ fn pin_run(case: &scx_lab::Case, mode: Mode) -> PinRun {
 ///
 /// # Errors
 ///
-/// A point's values not fitting the case.
+/// A point's values not fitting the case, and every point marked `pin_wrong` whose answer
+/// changed, with its docs/12 slug: the mark was made for another body.
 pub fn refresh(
     source: &str,
     file: &PointFile,
@@ -80,6 +83,7 @@ pub fn refresh(
     out.pin_commit = sha.to_string();
     let mut lines = Vec::new();
     let mut runs = std::collections::BTreeMap::new();
+    let mut unjudged = Vec::new();
     for p in &mut out.points {
         let (answer, reach, body) =
             pin_with_reach(source, &p.values, p.mode).map_err(|e| format!("{}: {e}", p.name))?;
@@ -93,8 +97,17 @@ pub fn refresh(
             }
         ));
         lines.extend(truth_line(p, &answer));
+        unjudged.extend(unjudged_line(p, &answer));
         p.pin = answer.clone();
         runs.insert(p.name.clone(), (answer, reach, body));
+    }
+    if !unjudged.is_empty() {
+        return Err(format!(
+            "not refreshed, the pin's answer changed where its body is marked wrong:\n{}\n\
+             judge each new answer against its docs/12 entry; take the pin_wrong line out to \
+             refresh, and put it back only where the new body is wrong too",
+            unjudged.join("\n")
+        ));
     }
     // each twin's pin gate against its recorded lines, as CI's check does scx's (t2 1220zzKC:
     // the pin's exceptions are rechecked here, not only when the twin is made)
@@ -117,6 +130,18 @@ pub fn refresh(
         }
     }
     Ok((out, lines, stands))
+}
+
+/// A point marked `pin_wrong` whose pin answer changed (any measure of a body, or a refusal in
+/// its place): its name, docs/12 slug and both answers. `None` for any other.
+fn unjudged_line(p: &TestPoint, pin: &Answer) -> Option<String> {
+    let bug = &p.pin_wrong.as_ref().filter(|_| *pin != p.pin)?.bug;
+    Some(format!(
+        "{} (docs/12 {bug}): {} -> {}",
+        p.name,
+        p.pin.json().line(),
+        pin.json().line()
+    ))
 }
 
 /// A truth point's line at refresh (PF6093): the pin's new answer against the truth, and the
@@ -417,6 +442,8 @@ pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<Test
         mode: base.mode,
         values: twin_values(&base.values).unwrap_or_else(|| base.values.clone()),
         pin: t.pin[1].clone(),
+        // the twin's own body is not judged by the base's entry
+        pin_wrong: None,
         expect,
         twin_known,
         equivalence,
@@ -543,6 +570,7 @@ mod tests {
                 tol: 2e-4,
                 bug: "chamfer-held-at-feet-short-on-a-round".to_string(),
             }),
+            pin_wrong: None,
             twin_known: Vec::new(),
             equivalence: None,
         }

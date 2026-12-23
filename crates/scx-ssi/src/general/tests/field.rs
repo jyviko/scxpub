@@ -1967,7 +1967,7 @@ fn a_shallow_loop_through_a_proved_rim_crossing_is_traced() {
     let r = (2.0 * 3.0 * delta - delta * delta).sqrt();
     let ask = |at: Point2| {
         let [(a, ae), (b, be)] = &case.pair;
-        let crossing = [crate::general::RimCrossing { side: 1, uv: at }];
+        let crossing = [crate::general::RimCrossing::Through { side: 1, uv: at }];
         crate::general::intersect_crossing(
             a,
             ae,
@@ -1995,6 +1995,55 @@ fn a_shallow_loop_through_a_proved_rim_crossing_is_traced() {
     let (traced, _) = ask(Point2::new(1.0, 1.0));
     assert!(traced.branches.is_empty(), "{traced:?}");
     assert_eq!(traced.touches.len(), 1, "{traced:?}");
+}
+
+/// The pair of `case` traced, told that two rims cross at the points `nodes`.
+fn told(case: &Case, nodes: &[Point3]) -> Traced {
+    let [(a, ae), (b, be)] = &case.pair;
+    let crossings: Vec<_> = nodes
+        .iter()
+        .map(|&at| crate::general::RimCrossing::Node { at })
+        .collect();
+    let (traced, owed) = crate::general::intersect_crossing(
+        a,
+        ae,
+        b,
+        be,
+        acc(),
+        [Length::ZERO; 2],
+        &crossings,
+        res(),
+        zone(),
+        false,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("{}: {e:?}", case.name));
+    assert!(owed.is_none(), "{}: {owed:?}", case.name);
+    traced
+}
+
+/// A stated node changes nothing where the surfaces do not touch, crossing, at the point
+/// (row PF6586): a point of a section where they cross at an angle, one off both surfaces, and
+/// one half a millimetre along a curve from the pair's true node.
+#[test]
+fn a_node_that_is_none_leaves_the_answer_as_it_is() {
+    for (case, node) in node_cases() {
+        let plain = told(&case, &[]);
+        let on = plain
+            .branches
+            .iter()
+            .map(|b| {
+                p3(b.curve
+                    .point(b.curve.domain().mid(), Approach::Above)
+                    .unwrap())
+            })
+            .find(|p| dist(*p, node) > 0.5);
+        let on = on.unwrap_or_else(|| panic!("{}: no point off the node", case.name));
+        for at in [on, node + (on - node) * 3.0, node + (on - node) * 0.5] {
+            assert_eq!(told(&case, &[at]), plain, "{}: {at:?}", case.name);
+        }
+    }
 }
 
 // --- nodes ------------------------------------------------------------------------------

@@ -263,6 +263,10 @@ fn a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it() {
     )
     .unwrap();
     for (r, axis, kind, d) in [
+        // the cylinder is tangent there to the plane square to the edge: no ledge for a fill
+        // (row PF7308); the closed forms are 35635.837287 and 35563.650722
+        (10.0, [20.0, 38.0], Kind::Chamfer, 3.0),
+        (10.0, [20.0, 38.0], Kind::Round, 3.0),
         (10.0, [20.0, 38.0], Kind::Chamfer, 6.0),
         (5.0, [18.0, 30.0], Kind::Chamfer, 3.0),
         (5.0, [18.0, 30.0], Kind::Chamfer, 6.0),

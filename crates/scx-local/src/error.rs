@@ -509,6 +509,28 @@ impl fmt::Display for LocalError {
                 "edit refused: the body would be inside out (its shell encloses {volume} cubic mm \
                  on the wrong side)"
             ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::VerticesMeet { vertex, other })) => write!(
+                f,
+                "edit refused: it moves vertex {vertex} onto vertex {other}"
+            ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::LoopsCross { face })) => write!(
+                f,
+                "edit refused: the edges it moves cross on face {face}, which would bound no region"
+            ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::FacesCross { face, other })) => write!(
+                f,
+                "edit refused: face {face} would pass through face {other}"
+            ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::EdgeCrossed { edge })) => write!(
+                f,
+                "edit refused: the faces at edge {edge} would pass through each other"
+            ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::FaceFolds { face })) => {
+                write!(f, "edit refused: face {face} would fold over itself")
+            }
+            Self::Refused(LocalRefusal::Net(NetRefusal::Unsound { at })) => {
+                write!(f, "edit refused: it would leave no sound solid at {at}")
+            }
             Self::Unsupported(LocalCause::Dome(DomeUnsupported::Unproven { edge, limit })) => {
                 write!(
                     f,
@@ -903,6 +925,13 @@ impl fmt::Display for MeetUnsupported {
 
 impl fmt::Display for ExtendRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::SurfaceEnds { reach, .. } = self {
+            return write!(
+                f,
+                "the face's surface ends that way, as measured {} mm past the edge at the nearest: the edge cannot move that far all along it",
+                reach.mm()
+            );
+        }
         f.write_str(match self {
             Self::NoEdges => "no edge was named",
             Self::NoEdge(_) => "the body has no such edge",
@@ -920,6 +949,7 @@ impl fmt::Display for ExtendRefusal {
             }
             Self::Flips(_) => "an edge's moved ends meet or cross",
             Self::Crosses(_) => "a face's grown loops cross or touch",
+            Self::Laps(_) => "a grown face would run the whole way round its surface, onto itself",
             Self::Folds(_) => {
                 "the edge's offset along its face folds over itself: the distance is past the edge's radius of curvature on the surface"
             }
@@ -927,6 +957,16 @@ impl fmt::Display for ExtendRefusal {
             Self::OnMating(_) => "the face's surface is the mating surface",
             Self::TooFar(_) => {
                 "the face's surface cannot be continued that far past the edge's side"
+            }
+            Self::SurfaceEnds { .. } => "the face's surface ends before the edge is moved that far",
+            Self::SeveralUneven(_) => {
+                "two picked edges meet at a corner of a face that does not grow evenly past them: pick one of them at a time, or ask for the distance at the middle of each edge, which can grow several together"
+            }
+            Self::UnevenInSheet(_) => {
+                "a face of the sheet does not grow evenly past its edge, and a sheet of several faces is not grown the distance all along such an edge yet: ask for the distance at the middle of the edge"
+            }
+            Self::NeighbourEnds { .. } => {
+                "the face's surface ends before the edge beside the moved one is carried on to meet it"
             }
             Self::Parts(_) => {
                 "the faces grown on either side of a seam part along it: their extensions do not meet again"

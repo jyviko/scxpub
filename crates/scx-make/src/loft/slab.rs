@@ -71,7 +71,7 @@ use super::error::{LoftDefect, LoftError, LoftRefusal};
 const PARALLEL_PLANES: f64 = 1e-4 * core::f64::consts::PI / 180.0;
 
 /// How often an interval or a curve is halved before the search is given up.
-const HALVINGS: usize = 40;
+pub(super) const HALVINGS: usize = 40;
 
 /// The fewest sections the heights are tried for: two have the parameters 0 and 1 either way.
 const FEWEST: usize = 3;
@@ -464,7 +464,7 @@ fn cross(
 
 /// Whether `p`, a point of the plane of normal `n` that holds the closed curve `c`, is proved to
 /// be inside `c` and farther than `zone` from it. `false` is no answer.
-fn inside(c: &NurbsCurve<3>, p: Point3, n: Vec3, zone: f64) -> bool {
+pub(super) fn inside(c: &NurbsCurve<3>, p: Point3, n: Vec3, zone: f64) -> bool {
     p.is_finite()
         && winding(c, p, n, zone, HALVINGS).is_some_and(|w| w.abs() > core::f64::consts::PI)
 }

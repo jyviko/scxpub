@@ -12,6 +12,7 @@ use scx_planar::{Region, Segment};
 use super::walls::SweepFaces;
 use crate::MakeError;
 use crate::extrude::{continues_straight, loops_of};
+use crate::pieces::{loop_index, renamed};
 use crate::revolve::Wall;
 
 /// A profile with its straight runs merged ([`merged`]).
@@ -88,10 +89,11 @@ pub(super) fn merged(profile: &Region, joins: &[Vec<bool>]) -> Result<Option<Mer
     let holes: Vec<Vec<Segment>> = it.collect();
     let res = profile.resolution();
     let region = if pinches.is_empty() {
-        Region::new(outer, holes, res)?
+        Region::new(outer, holes, res)
     } else {
-        Region::with_pinches(outer, holes, res)?
-    };
+        Region::with_pinches(outer, holes, res)
+    }
+    .map_err(|e| error(e.into(), &from))?;
     Ok(Some(Merged {
         region,
         joins: new_joins,
@@ -99,8 +101,18 @@ pub(super) fn merged(profile: &Region, joins: &[Vec<bool>]) -> Result<Option<Mer
     }))
 }
 
+/// `e`, a refusal of the merged profile, naming the original profile's segments through `from`: a
+/// straight run by one of its own.
+pub(super) fn error(e: MakeError, from: &[Vec<usize>]) -> MakeError {
+    renamed(e, |at| {
+        let map = from.get(loop_index(at))?;
+        map.iter().position(|&m| m == at.segment)
+    })
+}
+
 /// `faces`, made from the merged profile, named by the original profile's segments through
-/// `from`: each segment of a straight run names the run's wall.
+/// `from`: each segment of a straight run names the run's wall, and what the run leaves past a
+/// corner. A segment that leaves nothing there keeps its empty place.
 pub(super) fn named(mut faces: SweepFaces, from: &[Vec<usize>]) -> SweepFaces {
     let spread_walls = |per_loop: &[Vec<Wall>]| -> Vec<Vec<Wall>> {
         from.iter()
@@ -110,14 +122,12 @@ pub(super) fn named(mut faces: SweepFaces, from: &[Vec<usize>]) -> SweepFaces {
     };
     faces.walls = faces.walls.iter().map(|p| spread_walls(p)).collect();
     for c in &mut faces.corners {
-        c.leads = c
-            .leads
+        c.leads = from
             .iter()
-            .map(|per_loop| -> Vec<Vec<FaceId>> {
-                from.iter()
-                    .zip(per_loop)
-                    .map(|(map, leads)| map.iter().filter_map(|&m| leads.get(m).copied()).collect())
-                    .collect()
+            .zip(&c.leads)
+            .map(|(map, leads)| -> Vec<Vec<FaceId>> {
+                let of = |&m: &usize| leads.get(m).cloned().unwrap_or_default();
+                map.iter().map(of).collect()
             })
             .collect();
     }

@@ -28,8 +28,9 @@ pub struct FootedFaces {
     /// The caps at the span's end ([`crate::TaperFaces::ends`]).
     pub ends: Vec<FaceId>,
     /// The walls of each segment, `[loop][segment]` as [`crate::TaperFaces::walls`]: the
-    /// foot's straight wall, then the sloping wall above the knee.
-    pub walls: Vec<Vec<[FaceId; 2]>>,
+    /// foot's straight wall, then the sloping wall above the knee; for a segment held as several
+    /// pieces, the one foot wall with each of its sloping walls.
+    pub walls: Vec<Vec<Vec<[FaceId; 2]>>>,
     /// Each wall a corner rule inserted above the knee ([`crate::TaperFaces::corners`]).
     pub corners: Vec<(SegmentRef, FaceId)>,
 }
@@ -129,7 +130,7 @@ pub fn extrude_footed_joined(
         .map(|(a, b)| {
             a.iter()
                 .zip(b)
-                .map(|(&a, &b)| Ok([low(a)?, high(b)?]))
+                .map(|(&a, b)| b.iter().map(|&b| Ok([low(a)?, high(b)?])).collect())
                 .collect::<Result<Vec<_>, FootedError>>()
         })
         .collect::<Result<Vec<_>, _>>()?;

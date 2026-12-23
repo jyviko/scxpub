@@ -18499,4 +18499,4 @@ The pin moves from SolidCraft 4ea5c83307 to 6fc7c8262c, whose `solidcore/` is th
 
 **Tests.** 188 `#[test]` functions under `solidcore/` (141 added, 47 changed) and 333 in SolidCraft outside it (209 added, 117 changed, 7 removed): 75 kernel geometry, 258 app only.
 
-**The lab.** Its 26 points files (851 points) are recorded at the new pin. No outcome, count or name changes, so no expectation or twin changes. Six volumes of `groove_tip_in_sphere` move by at most 2.1e-16 of themselves, and the area of `box_sphere_cap` `touch_round` by 4.4e-6 mm² (2153.863168437 to 2153.863164054) at the same volume; the cause was not traced.
+**The lab.** Its 26 points files (851 points) are recorded at the new pin. No outcome, count or name changes, so no expectation or twin changes. Six volumes of `groove_tip_in_sphere` move by one ULP each (at most 2.11e-16 of themselves), and the area of `box_sphere_cap` `touch_round` by 4.4e-6 mm² (2153.863168437 to 2153.863164054) at the same volume; the cause was not traced.

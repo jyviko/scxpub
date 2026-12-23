@@ -43,10 +43,12 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
-use scx_num::units::Accuracy;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize_kinds};
+use scx_surface::{
+    Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize, recognize_kinds,
+};
 
 use crate::{CornerRoute, InsertError, Plan, SetbackWhy};
 
@@ -63,6 +65,24 @@ pub(crate) enum Halt {
     Exhausted(Exhausted),
     /// The call was stopped.
     Stopped,
+}
+
+impl From<Halt> for InsertError {
+    fn from(h: Halt) -> Self {
+        match h {
+            Halt::Exhausted(e) => e.into(),
+            Halt::Stopped => Self::Stopped,
+        }
+    }
+}
+
+impl From<Halt> for crate::PlanError {
+    fn from(h: Halt) -> Self {
+        match h {
+            Halt::Exhausted(e) => e.into(),
+            Halt::Stopped => scx_num::budget::Stopped.into(),
+        }
+    }
 }
 
 /// The plane `face`'s surface is: a plane as it is, or a NURBS surface proved within `acc`
@@ -94,6 +114,76 @@ pub(crate) fn proved_plane(
         return Ok(None);
     };
     plane_over(s, &over, acc, budget, stop)
+}
+
+/// `face`'s surface as what it is over the face: a NURBS surface proved within `tol` of a
+/// plane, cylinder or cone over the face's uv box ([`scx_surface::recognize`]'s certificate,
+/// which also proves the normals agree) is read as that, any other surface as it is. For a
+/// step that uses the surface on the face only. `None` for no such face.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+///
+/// perf: one recognition per NURBS face read; an analytic face costs a clone.
+pub(crate) fn read_as(
+    body: &Brep,
+    face: FaceId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let s = f.surface();
+    if !matches!(s, Surface::Nurbs(_)) {
+        return Ok(Some(s.clone()));
+    }
+    let (Some(over), Some(acc)) = (
+        f.uv_box().and_then(|b| clipped(s, b)),
+        Accuracy::new(Length::from_mm(tol)),
+    ) else {
+        return Ok(Some(s.clone()));
+    };
+    match recognize(s, &over, acc, budget, stop) {
+        Ok(Some(Recognized {
+            surface: r @ (Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)),
+            deviation,
+            owed,
+            ..
+        })) if owed.is_empty() && deviation <= acc.length() => Ok(Some(r)),
+        Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
+        Err(SurfaceError::Stopped) => Err(Halt::Stopped),
+        Ok(_) | Err(_) => Ok(Some(s.clone())),
+    }
+}
+
+/// The plane `face`'s whole surface is, past the face too: a plane as it is, or a NURBS
+/// surface proved within `tol` of one over its whole domain (the pin's `is_planar` on the
+/// surface). For a step that uses the surface past the face. `None` for any other surface, a
+/// net that leaves the plane past the face included.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+///
+/// perf: one recognition per NURBS face read.
+pub(crate) fn whole_plane(
+    body: &Brep,
+    face: FaceId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Plane>, Halt> {
+    match body.face(face).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(p)) => Ok(Some(*p)),
+        Some(s @ Surface::Nurbs(n)) => match Accuracy::new(Length::from_mm(tol)) {
+            Some(acc) => plane_over(s, &n.domain(), acc, budget, stop),
+            None => Ok(None),
+        },
+        _ => Ok(None),
+    }
 }
 
 /// `b` clipped to `s`'s own domain where that is bounded; `None` where nothing is left.

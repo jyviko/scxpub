@@ -1464,3 +1464,51 @@ fn a_line_leaving_a_partly_collapsed_side_starts_where_the_side_leaves_its_point
     // The side beyond the point has one knot line (u = 0.75): no other cut.
     assert!(fit.spans.len() <= 4, "{}", fit.spans.len());
 }
+
+/// Row `PF6493`: a line of unit speed on a flat strip whose parameter along it runs out at
+/// `x = 1`: `x = t / (1 + t)`, so its pcurve is `s / (1 - s)`, a spike of 9999 at 0.9999 of the
+/// way. The search from one span swings past `t = -1`, where the net's weights vanish, and runs
+/// to the rounding about it at 0.999 and 0.9999; from spans chosen by how the net's weight
+/// changes ([`CurveFn::weight`]) it ends within the aim. Truth: the fit's image is the line.
+#[test]
+fn a_pcurve_up_to_where_the_parameter_runs_out_is_fitted() {
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let w = 1e5 + 1.0;
+    let far = 1e5 / w;
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 4.0, 0.0],
+        [far, 0.0, 0.0],
+        [far, 4.0, 0.0],
+    ];
+    let net = NurbsSurface::new(
+        k(),
+        k(),
+        Net::new(2, 2, pts).unwrap(),
+        Some(Net::new(2, 2, vec![1.0, 1.0, w, w]).unwrap()),
+    )
+    .unwrap();
+    let s = Surface::Nurbs(Arc::new(net));
+    let line =
+        Curve::Line(Line::new(Point3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    for d in [0.4, 0.9, 0.99, 0.999, 0.9999] {
+        let within = 5e-6;
+        let fit = spline_pcurve(
+            &line,
+            &s,
+            span(0.0, d),
+            PcurveAim::within(within),
+            res(1e-6),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|err| panic!("{d}: {err}"));
+        assert!(fit.bound <= within, "{d}: {}", fit.bound);
+        let image = Curve2::Nurbs(Arc::clone(&fit.pcurve));
+        for i in 0..=1000 {
+            let x = d * f64::from(i) / 1000.0;
+            let off = (s.point(image.point(x)) - Point3::new(x, 1.0, 0.0)).length();
+            assert!(off <= within, "{d} at {x}: {off:e}");
+        }
+    }
+}

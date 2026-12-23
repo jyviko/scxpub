@@ -37,7 +37,7 @@ use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_brep::op::Scratch;
 use scx_brep::{
     Brep, Document, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, FinOrderError,
-    RegionId, ShellId, ShellRecord, UvSide, VertexId,
+    RadialOrder, RegionId, ShellId, ShellRecord, UvSide, VertexId,
 };
 use scx_curve::{Circle, Curve};
 use scx_mass::{MassError, Sign, volume_sign};
@@ -99,7 +99,7 @@ pub(crate) fn radial_order(
     draft: &Draft,
     edge: EdgeId,
     zone: f64,
-) -> Result<Vec<Fin>, BooleanError> {
+) -> Result<RadialOrder, BooleanError> {
     draft
         .radial_order(edge, zone)
         .map_err(|cause| fin_order(edge, cause))

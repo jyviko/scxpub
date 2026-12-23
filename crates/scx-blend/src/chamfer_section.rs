@@ -39,11 +39,11 @@ use scx_num::fmath;
 use scx_num::predicates::cross_is_zero;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section as Profile;
+use scx_surface::blend::{Section as Profile, Side};
 use scx_surface::{Definition, StandIn, Surface};
 
 use crate::TraceError;
-use crate::chain::{Measured, Reading, curvature_vector};
+use crate::chain::{Measured, Reading, curvature_vector, solid_on};
 use crate::closed::Rims;
 use crate::size::{Chamfer, Size, SizeError};
 
@@ -79,27 +79,6 @@ impl Asked {
             },
         }
     }
-}
-
-/// The largest share in `(0, 1)` of a refused size that `fits` holds for, halving the interval
-/// between one that fits and one that does not; the share returned is one that was found to
-/// fit, `None` where none down to a millionth does. A refused size's feet leave its faces once
-/// as it grows from the edge.
-///
-/// perf: on the refusal alone, one point-on-face query a foot and step (up to about 100).
-///
-/// # Errors
-///
-/// `fits`'s own.
-fn largest_share(
-    mut fits: impl FnMut(f64) -> Result<bool, TraceError>,
-) -> Result<Option<f64>, TraceError> {
-    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-    for _ in 0..50 {
-        let mid = 0.5 * (lo + hi);
-        if fits(mid)? { lo = mid } else { hi = mid }
-    }
-    Ok((lo > 1e-6).then_some(lo))
 }
 
 /// What the exact section gives for a chamfer's sizes ([`offsets`]).
@@ -375,7 +354,7 @@ pub(crate) fn knife(kappa: [f64; 2], distances: [f64; 2]) -> Section {
 /// (the pin's `ChamferSizeInvalid`); [`SizeError::NotPositive`] and [`SizeError::NotAlong`]
 /// for distances not positive or along neither face; [`SizeError::ChamferThroughFace`] naming
 /// the face a distance has no foot on, past half its circle or past its end (the
-/// pin's `larger_than_face`, `NoRoom(RailLeavesFace)`); [`TraceError::NotTwoFaces`] and
+/// pin's `larger_than_face`, `NoRoom(RailLeavesFace)`), or the one in the way ([`in_the_way`]); [`TraceError::NotTwoFaces`] and
 /// [`TraceError::NoFoot`] where a face or its curvature does not read; and the budget's and
 /// stop's causes.
 ///
@@ -501,12 +480,62 @@ pub(crate) fn knife_at(
     match knife(kappa, distances) {
         Section::Fits {
             offsets, setbacks, ..
-        } => Ok(crate::size::AtWedge {
-            size: scx_surface::blend::Size::Offsets(offsets.map(Length::from_mm)),
-            offsets,
-            setbacks,
-        }),
+        } => {
+            // the material lies between the faces, or the void does
+            let between = if parting > 0.0 {
+                Side::Front
+            } else {
+                Side::Back
+            };
+            if let Some(on) = in_the_way(
+                &supports(0.0, kappa),
+                Asked::Distances(distances),
+                solid_on(body, r.faces[0], between),
+            ) {
+                let [f0, f1] = r.faces;
+                let face = if on == 0 { f0 } else { f1 };
+                return Err(refuse(SizeError::ChamferThroughFace {
+                    edge: e,
+                    face,
+                    fits: None,
+                }));
+            }
+            Ok(crate::size::AtWedge {
+                size: scx_surface::blend::Size::Offsets(offsets.map(Length::from_mm)),
+                offsets,
+                setbacks,
+            })
+        }
         Section::NoChamfer(_) => Err(knife_edge),
+    }
+}
+
+/// The support (0 or 1, the size's first along 0) a chamfer of `asked` may not run through,
+/// though both its feet stand on the faces' curves: one that bends away from the other, whose
+/// foot lies past the last point seen from the other foot. The line meets it on the way and runs
+/// behind it for the last stretch.
+///
+/// Brett's ruling D107 (row `PF5108`): a chamfer that cuts the solid between the faces (`cut`,
+/// a convex edge) is refused there, as it would fill that stretch of a hollow; one that fills
+/// the void between them shaves the stretch off the face it replaces. The line is on the far
+/// side of that face only from where it meets it to the foot, a circle and a line meeting
+/// twice, so a fill takes off one sliver beside its own foot. An angle's foot is the first point
+/// its line meets, and its line leaves its own face at that angle: nothing is in its way.
+fn in_the_way(supports: &[Support; 2], asked: Asked, cut: bool) -> Option<usize> {
+    let Asked::Distances([da, db]) = asked else {
+        return None;
+    };
+    if !cut {
+        return None;
+    }
+    let [a, b] = supports;
+    let foot = |f: &Support, d| f.arc_at(d).map(|s| f.point(s));
+    let (pa, pb) = (foot(a, da)?, foot(b, db)?);
+    let past = |f: &Support, p, d| f.kappa < -STRAIGHT && f.cuts(p, d);
+    if past(a, pb, da) {
+        Some(0)
+    } else {
+        past(b, pa, db).then_some(1)
     }
 }
 
@@ -668,6 +697,10 @@ pub(crate) enum Measure {
         exact: Exact,
         curved: Option<Curved>,
     },
+    /// Its section is exact and has no chamfer of the sizes asked: `face` is in the way of it
+    /// ([`blocked_by`]) and the straight section's chamfer lands on that face. Refused
+    /// [`SizeError::ChamferThroughFace`].
+    Through { exact: Exact, face: FaceId },
 }
 
 impl Measure {
@@ -675,7 +708,29 @@ impl Measure {
     pub(crate) const fn curved(&self) -> Option<Curved> {
         match self {
             Self::Exact { curved, .. } => *curved,
+            Self::Straight { .. } | Self::Through { .. } => None,
+        }
+    }
+
+    /// Its section, where that is exact.
+    const fn exact(&self) -> Option<&Exact> {
+        match self {
+            Self::Exact { exact, .. } | Self::Through { exact, .. } => Some(exact),
             Self::Straight { .. } => None,
+        }
+    }
+
+    /// The face its chamfer would run through, where it is refused for that: the one it has no
+    /// chamfer for, or the one in the way of its flat (`section`) on the faces' curves
+    /// ([`in_the_way`]).
+    pub(crate) fn through(&self, section: Profile) -> Option<FaceId> {
+        match self {
+            Self::Through { face, .. } => Some(*face),
+            Self::Exact {
+                exact,
+                curved: Some(_),
+            } if matches!(section, Profile::Chord) => exact.in_the_way(),
+            Self::Exact { .. } | Self::Straight { .. } => None,
         }
     }
 }
@@ -685,8 +740,13 @@ impl Measure {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Exact {
     edge: EdgeId,
-    /// The face the first size is along.
+    /// The face the first size is along, and the other.
     along: FaceId,
+    across: FaceId,
+    /// The edge's point it is read at, and the section's frame there ([`Section::Fits`]).
+    at: (Point3, [Vec3; 2]),
+    /// Whether the chamfer cuts the solid between the faces, not fills the void there.
+    cut: bool,
     wedge: f64,
     /// The faces' bends, the first size's face first.
     kappa: [f64; 2],
@@ -694,6 +754,58 @@ pub(crate) struct Exact {
 }
 
 impl Exact {
+    /// The face the chamfer on the faces' curves may not run through ([`in_the_way`]).
+    fn in_the_way(&self) -> Option<FaceId> {
+        let on = in_the_way(&supports(self.wedge, self.kappa), self.asked, self.cut)?;
+        Some(if on == 0 { self.along } else { self.across })
+    }
+
+    /// The first distance of the largest share of the refused size (an angle, and the two
+    /// distances' proportion, kept) that has a chamfer here, runs through no face and stands both
+    /// its feet on their faces, by halving; `None` where none down to a millionth does. A refused
+    /// size's feet leave its faces once as it grows from the edge.
+    ///
+    /// perf: on the refusal alone, two point-on-face queries a step, 50 steps.
+    ///
+    /// # Errors
+    ///
+    /// [`on_face`]'s.
+    fn largest_share(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<scx_num::units::Length>, TraceError> {
+        let (p, [x, y]) = self.at;
+        let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+        for _ in 0..50 {
+            let mid = 0.5 * (lo + hi);
+            let asked = self.asked.scaled(mid);
+            let mut holds = Self { asked, ..*self }.in_the_way().is_none();
+            if let (true, Section::Fits { feet, .. }) =
+                (holds, offsets(self.wedge, self.kappa, asked))
+            {
+                for (face, f) in [self.along, self.across].into_iter().zip(feet) {
+                    let q = p + x * f.x + y * f.y;
+                    holds = holds && on_face(body, self.edge, face, q, budget, stop)?;
+                }
+            } else {
+                holds = false;
+            }
+            if holds { lo = mid } else { hi = mid }
+        }
+        Ok((lo > 1e-6).then(|| scx_num::units::Length::from_mm(lo * self.asked.first())))
+    }
+
+    /// This section asked an equal chamfer of `d`, on its faces' curves, where it has one.
+    fn at_size(&self, d: f64) -> Option<(Self, Section)> {
+        let asked = Asked::Distances([d, d]);
+        match offsets(self.wedge, self.kappa, asked) {
+            Section::NoChamfer(_) => None,
+            fits @ Section::Fits { .. } => Some((Self { asked, ..*self }, fits)),
+        }
+    }
+
     /// The sizes a chamfer read on the straight section is built at, measured as the ones
     /// asked are on the faces' curves, the first along support 1 (in [`Asked`]'s form); `None`
     /// where the straight section holds no chamfer either. The straight section's offsets
@@ -924,6 +1036,13 @@ pub(crate) fn measured<'s>(
         Chamfer::Offsets { .. } => return Ok(straight),
     };
     let other = 1 - first;
+    // the faces' wedge lies on the side of face 0 that face 1 leaves it to
+    let between = if b1.dot(r.n[0]) > 0.0 {
+        Side::Front
+    } else {
+        Side::Back
+    };
+    let cut = solid_on(body, faces[0], between);
     let at = |xs: [f64; 2], i: usize| xs.get(i).copied().unwrap_or(0.0);
     // the section's frame: `x` into the first size's face, `y` towards the other
     let (x, y) = if first == 0 { (b0, m0) } else { (b1, m1) };
@@ -932,6 +1051,9 @@ pub(crate) fn measured<'s>(
     let exact = Exact {
         edge: e,
         along: if first == 0 { f0 } else { f1 },
+        across: if first == 0 { f1 } else { f0 },
+        at: (p, [x, y]),
+        cut,
         wedge,
         kappa,
         asked,
@@ -967,7 +1089,8 @@ pub(crate) fn measured<'s>(
         // the ones asked, docs/12 `chamfer-section-straight-fallback`, carried). Where a face
         // that bends away is in the way of the line asked ([`blocked_by`], #31445) and the
         // straight section's foot lands on that face all the same (the pin's `face_reaches`),
-        // it is refused as larger than that face (the pin's `larger_than_face`, row PF4822);
+        // it is refused as larger than that face (the pin's `larger_than_face`, row PF4822,
+        // [`Measure::Through`]);
         // past the face's end the straight section is built, and named where its sizes are not
         // the ones asked ([`Exact::note`], row PF4823).
         Section::NoChamfer(_) => {
@@ -990,44 +1113,34 @@ pub(crate) fn measured<'s>(
                 return Ok(straight_read);
             };
             let point = p + into * f.x + towards * f.y;
-            let mut on_face = |face: FaceId, point: Point3| {
-                scx_bodyq::face_contains(body, face, point, budget, stop).map_err(|cause| {
-                    match cause {
-                        scx_bodyq::BodyqError::Cancelled => TraceError::Stopped,
-                        scx_bodyq::BodyqError::Exhausted { limit } => {
-                            TraceError::Exhausted(scx_num::budget::Exhausted { limit })
-                        }
-                        _ => TraceError::NoFoot { edge: e, face },
-                    }
-                })
-            };
-            if !on_face(face, point)? {
-                return Ok(straight_read);
+            if on_face(body, e, face, point, budget, stop)? {
+                return Ok(Measure::Through { exact, face });
             }
-            // the feet of the asked size times `s` on both faces, the size's first first
-            let along = [faces.get(first), faces.get(other)].map(|f| f.copied().unwrap_or(face));
-            let feet_at = |s: f64| match offsets(wedge, kappa, asked.scaled(s)) {
-                Section::Fits { feet, .. } => Some(feet.map(|f| p + x * f.x + y * f.y)),
-                Section::NoChamfer(_) => None,
-            };
-            let share = largest_share(|s| {
-                let Some(feet) = feet_at(s) else {
-                    return Ok(false);
-                };
-                for (f, q) in along.into_iter().zip(feet) {
-                    if !on_face(f, q)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            })?;
-            Err(refuse(SizeError::ChamferThroughFace {
-                edge: e,
-                face,
-                fits: share.map(|s| scx_num::units::Length::from_mm(s * asked.first())),
-            }))
+            Ok(straight_read)
         }
     }
+}
+
+/// Whether `point`, a foot of edge `e`'s chamfer, is on `face`.
+///
+/// # Errors
+///
+/// The budget's and the stop's; [`TraceError::NoFoot`] where the face does not read.
+fn on_face(
+    body: &Brep,
+    e: EdgeId,
+    face: FaceId,
+    point: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    scx_bodyq::face_contains(body, face, point, budget, stop).map_err(|cause| match cause {
+        scx_bodyq::BodyqError::Cancelled => TraceError::Stopped,
+        scx_bodyq::BodyqError::Exhausted { limit } => {
+            TraceError::Exhausted(scx_num::budget::Exhausted { limit })
+        }
+        _ => TraceError::NoFoot { edge: e, face },
+    })
 }
 
 /// The cosine between the faces' normals at the feet of the setbacks `distances` along the
@@ -1232,7 +1345,25 @@ pub(crate) fn held_constant<'s>(
 ) -> Result<Option<Curved>, TraceError> {
     let [b0, b1] = r.into;
     let wedge = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
-    Ok(measured(body, e, r, wedge, size, stand_in, budget, stop)?.curved())
+    let m = measured(body, e, r, wedge, size, stand_in, budget, stop)?;
+    let Some(face) = m.through(Profile::Chord) else {
+        return Ok(m.curved());
+    };
+    let fits = match m.exact() {
+        Some(x) if x.cut && matches!(size, Size::Chamfer(Chamfer::Equal(_))) => {
+            largest(body, core::slice::from_ref(x), 0.0, budget, stop)?
+        }
+        Some(x) => x.largest_share(body, budget, stop)?,
+        None => None,
+    };
+    Err(TraceError::Size {
+        edge: e,
+        cause: SizeError::ChamferThroughFace {
+            edge: e,
+            face,
+            fits,
+        },
+    })
 }
 
 /// `v`, given in a reading's face order, with the face `first` names first (and back).
@@ -1251,7 +1382,9 @@ fn swap_first(v: [f64; 2], first: usize) -> [f64; 2] {
 ///
 /// [`SizeError::ChamferThroughFace`] where a link's sizes have no chamfer on its exact
 /// section, a face that bends away is in the way of it ([`blocked_by`]) and the straight
-/// section's chamfer lands on that face ([`measured`]); [`SizeError::AngleNotHeld`] for a
+/// section's chamfer lands on that face ([`measured`]), or where the chain is measured on its
+/// faces' curves and one is in the way of a link's cut there ([`in_the_way`], row `PF5108`), with
+/// the size that clears them all ([`largest`]); [`SizeError::AngleNotHeld`] for a
 /// distance and angle beside a face that bends in a section that is not exact (the straight
 /// section would end its line on the tangent plane, row `BL30`). A link on an exact section that the chain does not take keeps
 /// its straight section, as the pin's do (row `PF3040`).
@@ -1291,6 +1424,27 @@ pub(crate) fn on_chain(
             .map(|(c, _, _)| c.curved().map(|c| c.along_first)),
         0.5 * tol,
     );
+    let through = links.iter().find_map(|(m, _, e)| {
+        // a link the chain reads on the straight section is built at other sizes
+        let asked = whole || matches!(m, Measure::Through { .. });
+        Some((*e, m.through(section).filter(|_| asked)?))
+    });
+    if let Some((edge, face)) = through {
+        let equal = |(m, size, _): &(Measure, &Size, EdgeId)| {
+            matches!(size, Size::Chamfer(Chamfer::Equal(_)))
+                .then(|| m.exact().copied())
+                .flatten()
+        };
+        let sections: Option<Vec<Exact>> = links.iter().map(equal).collect();
+        let fits = match sections {
+            Some(s) => largest(body, &s, 0.5 * tol, budget, stop)?,
+            None => None,
+        };
+        return Err(TraceError::Size {
+            edge,
+            cause: SizeError::ChamferThroughFace { edge, face, fits },
+        });
+    }
     for (m, (taken, size, e)) in measured.iter_mut().zip(links) {
         let inexact = matches!(taken, Measure::Straight { bent: true });
         if matches!(size, Size::Chamfer(Chamfer::DistanceAngle { .. })) && inexact {
@@ -1318,6 +1472,86 @@ pub(crate) fn on_chain(
         }
     }
     Ok(notes)
+}
+
+/// The equal cut under the one asked, on a chain of the exact sections `links`, whose line touches
+/// a face at its foot: it clears every link ([`in_the_way`]) and the chain takes it, and the next
+/// `f64` up does not clear. `None` where the chain fills, where no such size is found, and where a
+/// foot of it is off its face.
+///
+/// It is the largest that clears where one of a link's faces is straight there. With the other's
+/// circle of radius `R`, the wedge `w` and `x = d / R`, the line clears while
+/// `x sin(x + w) >= 1 - cos x`. No root is past `x + w = pi`, where the sine is negative. Before
+/// it, `(1 - cos x) / (x sin(x + w))` has the logarithmic derivative
+/// `cot(x / 2) - 1 / x - cot(x + w) > cot(x / 2) - cot x - 1 / x = 1 / sin x - 1 / x > 0`, so it
+/// passes 1 once. (`w` a right angle: `(1 + x) cos x = 1`, 1.0653789897.) Two faces that both bend
+/// have no such proof, and the size is only one that clears.
+///
+/// perf: up to some sixty halvings of a dozen flops per link, two points read on their faces per
+/// link, on a refusal only.
+///
+/// # Errors
+///
+/// The budget's and the stop's, from the feet read on their faces.
+fn largest(
+    body: &Brep,
+    links: &[Exact],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<scx_num::units::Length>, TraceError> {
+    let Some(Asked::Distances([asked, _])) = links.first().map(|l| l.asked) else {
+        return Ok(None);
+    };
+    if !links.iter().all(|l| l.cut) {
+        return Ok(None);
+    }
+    // whether each link has a chamfer of `d` that the chain takes
+    let taken = |d: f64| {
+        let offsets = links.iter().map(|l| match l.at_size(d)?.1 {
+            Section::Fits { offsets, .. } => Some(offsets),
+            Section::NoChamfer(_) => None,
+        });
+        chain_takes_curved(offsets, tol)
+    };
+    let clears = |d: f64| {
+        links
+            .iter()
+            .all(|l| l.at_size(d).is_some_and(|(l, _)| l.in_the_way().is_none()))
+    };
+    let (mut low, mut high) = (0.0, asked);
+    loop {
+        let mid = 0.5 * (low + high);
+        if !(low < mid && mid < high) {
+            break;
+        }
+        if clears(mid) && taken(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    // past it the line is in a face's way: not the feet folding, or the chain's offsets parting
+    if !(low > 0.0 && taken(high)) {
+        return Ok(None);
+    }
+    for l in links {
+        let Some((_, Section::Fits { feet, .. })) = l.at_size(low) else {
+            return Ok(None);
+        };
+        let (p, [x, y]) = l.at;
+        for (face, f) in [l.along, l.across].into_iter().zip(feet) {
+            match scx_bodyq::face_contains(body, face, p + x * f.x + y * f.y, budget, stop) {
+                Ok(true) => {}
+                Err(scx_bodyq::BodyqError::Cancelled) => return Err(TraceError::Stopped),
+                Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+                    return Err(TraceError::Exhausted(scx_num::budget::Exhausted { limit }));
+                }
+                Ok(false) | Err(_) => return Ok(None),
+            }
+        }
+    }
+    Ok(Some(scx_num::units::Length::from_mm(low)))
 }
 
 /// Whether a tangent chain whose edges' offsets on curves are `members` (`None` for an edge
@@ -1419,6 +1653,36 @@ mod tests {
         let p = a.point(3.0) + a.inward(3.0) * qa;
         let q = b.point(fb) + b.inward(fb) * qb;
         assert!(close(p.x, q.x) && close(p.y, q.y), "{p:?} {q:?}");
+    }
+
+    /// Brett's ruling D107 (row `PF5108`): a plate and a ball of radius 5 centred on its face,
+    /// chamfered `d` on each. The line from the plate's foot `(5 + d, 0)` touches the ball at its
+    /// foot where `(1 + x) cos x = 1`, `x = d / 5`: at 5.326895. A cut is refused past it, naming
+    /// the ball whichever size is first; a fill is not. A knife edge between a wall and the round
+    /// of radius 5 it leaves tangentially: the line touches the round at its foot where
+    /// `x sin x = 1 - cos x`, `x = 2.331122`, `d` = 11.655612.
+    #[test]
+    fn a_cut_s_line_may_not_run_through_a_face_that_bends_away() {
+        let ball = supports(0.5 * PI, [0.0, -0.2]);
+        let turned = supports(0.5 * PI, [-0.2, 0.0]);
+        let knife = supports(0.0, [0.0, -0.2]);
+        for (at, d, on) in [
+            (&ball, 5.3268, None),
+            (&ball, 5.3270, Some(1)),
+            (&turned, 5.3268, None),
+            (&turned, 5.3270, Some(0)),
+            (&knife, 11.6555, None),
+            (&knife, 11.6557, Some(1)),
+        ] {
+            let asked = Asked::Distances([d, d]);
+            assert_eq!(in_the_way(at, asked, true), on, "{d}");
+            assert_eq!(in_the_way(at, asked, false), None, "{d}");
+        }
+        let angle = Asked::DistanceAngle {
+            distance: 6.0,
+            angle: 0.25 * PI,
+        };
+        assert_eq!(in_the_way(&ball, angle, true), None);
     }
 
     /// The pin's `a_knife_edge_s_sizes_with_no_chamfer` (#33301), each distance along its face
@@ -1547,6 +1811,9 @@ mod tests {
         let at = |kappa, wedge| Exact {
             edge: EdgeId::from_raw(0),
             along: FaceId::from_raw(0),
+            across: FaceId::from_raw(1),
+            at: (Point3::ORIGIN, [Vec3::X, Vec3::Y]),
+            cut: true,
             wedge,
             kappa,
             asked,

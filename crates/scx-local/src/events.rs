@@ -615,7 +615,7 @@ fn face_edges(f: Face<'_>) -> BTreeSet<EdgeId> {
 }
 
 /// The faces of `e`'s fins, in radial order (a face twice for a seam).
-fn edge_faces(body: &Brep, e: EdgeId) -> Vec<FaceId> {
+pub(crate) fn edge_faces(body: &Brep, e: EdgeId) -> Vec<FaceId> {
     body.edge(e)
         .map_or_else(Vec::new, |e| e.fins().map(|fin| fin.face).collect())
 }

@@ -421,10 +421,17 @@ fn classify_pieces(
                 contact: s.contact,
                 coincidence: Length::from_mm(coincidence),
             };
-            let sides = match sides_along(fm, ft, &along, budget, stop) {
-                Ok(x) => x,
-                Err(BodyqError::Unsupported(BodyqUnsupported::NoClearSide { .. })) => continue,
-                Err(e) => return Err(bodyq(e, side, mine)),
+            // PF6889: two balls that cross in a circle part along it in closed form, chosen by the
+            // pair before any side is read. perf: one closed form in place of the samples.
+            let zone = ops.a.resolution().zone().mm();
+            let sides = if let Some(x) = crate::ball_ring::sides(fm, ft, &along, zone) {
+                x
+            } else {
+                match sides_along(fm, ft, &along, budget, stop) {
+                    Ok(x) => x,
+                    Err(BodyqError::Unsupported(BodyqUnsupported::NoClearSide { .. })) => continue,
+                    Err(e) => return Err(bodyq(e, side, mine)),
+                }
             };
             let other = ops.of(side.other());
             for f in mine_fins {

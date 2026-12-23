@@ -447,6 +447,14 @@ pub enum LoftRefusal {
     /// cross the end face, while the skin at the planes' heights swings farther out of the slab
     /// or the sections' box than it.
     BackThroughEnd,
+    /// A section of a solid loft reaches an end section's plane inside that section, so the
+    /// wall would lie on the end face or go through it (PF3287).
+    BackOnCap {
+        /// The section that reaches the plane.
+        section: usize,
+        /// The end section.
+        end: usize,
+    },
     /// A loft to a point's apex is not past the last section's plane along the loft: within
     /// the resolution of it, or behind it ([`loft_to_point`](super::loft_to_point)).
     ApexNotAhead,
@@ -530,7 +538,8 @@ pub enum LoftRefusal {
     },
     /// A lofted sheet's sections meet at a point inside a wall, or at an end of some of them
     /// only: its faces would touch themselves there. (Where every section passes through one
-    /// point at a joint of their curves, the sheet is split there instead, PF946.)
+    /// point at a joint of their curves, the sheet is split there instead, PF946.) Or some of a
+    /// solid loft's sections share a point the others do not pass through (PF3287).
     SectionsMeet {
         /// The parameters of the skin there, along the sections and across them.
         at: [f64; 2],
@@ -804,6 +813,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::StationCount { .. }) => "loft_station_count",
             Self::Refused(LoftRefusal::StationMap { .. }) => "loft_station_map",
             Self::Refused(LoftRefusal::BackThroughEnd) => "loft_back_through_end",
+            Self::Refused(LoftRefusal::BackOnCap { .. }) => "loft_back_on_cap",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
@@ -1108,6 +1118,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::FreeForm { section, segment }) => write!(
                 f,
                 "segment {segment} of section {section} is an elliptical arc or a cubic, which a hull loft does not take"
+            ),
+            Self::Refused(LoftRefusal::BackOnCap { section, end }) => write!(
+                f,
+                "section {section} reaches the plane of end section {end} inside it: the loft's wall would lie back on the end face"
             ),
             Self::Refused(LoftRefusal::BackThroughEnd) => write!(
                 f,

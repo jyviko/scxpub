@@ -211,9 +211,9 @@ fn the_rod_wraps_past_its_threshold() {
 /// the D59 sections trimmed where the two walls' q are equal (the mirror plane):
 /// `tests/data/chamfer_wrap/wrap_truth.py`, checked by t2 at 1024/24, 2048/48 and 4096/96. scx
 /// removed 0.22817 and 0.22423 more until the torus's groove chamfer was built from each wall's
-/// whole-rim chamfer (`groove_tip::host`); the points' `same_failure` allowance (1e-4
-/// relative, about 2.5 and 6.9 here) cannot tell a fix from the failure, so these tests hold
-/// the tight bound. (Measured, release: 2e-6 on the torus.)
+/// whole-rim chamfer (`groove_tip::host`); a known point only records scx's body (it says
+/// that the body moved, not that it is right), so these tests hold the tight bound.
+/// (Measured, release: 2e-6 on the torus.)
 #[test]
 fn the_rim_chamfer_on_a_torus_is_option_f() {
     rim_chamfer_at_option_f("torus", 69059.89578);

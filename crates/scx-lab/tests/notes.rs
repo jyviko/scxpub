@@ -82,6 +82,7 @@ fn point(name: &str, w: &str, expect: &str, scx: Outcome, pin: Outcome) -> Point
         values: BTreeMap::from([("w".into(), w.into()), ("blend".into(), "round".into())]),
         row: (expect == "known").then(|| "PF100".into()),
         expect: expect.into(),
+        pin_wrong: None,
         scx: Some(scx),
         pin: Some(pin),
         error: None,
@@ -534,4 +535,30 @@ fn known_to_truth_is_a_fix_only_where_scx_moved() {
         outcome(true, 64.0, 6, None),
     );
     assert!(refused.contains("(fixed: scx now builds"), "{refused}");
+}
+
+/// PF7275: where only the pin builds, its bodies known to be wrong are counted apart from scx's
+/// gaps; one where scx builds too is neither.
+#[test]
+fn a_wrong_pin_body_is_not_counted_as_a_gap_of_scx() {
+    let no = || outcome(false, 0.0, 0, Some("blend: TooLarge"));
+    let yes = || outcome(true, 8.0, 7, None);
+    let wrong = |p: PointSnap| PointSnap {
+        pin_wrong: Some("a-slug".into()),
+        ..p
+    };
+    let points = vec![
+        point("gap", "1", "known", no(), yes()),
+        wrong(point("wrong", "2", "known", no(), yes())),
+        point("nothing", "3", "refused", no(), yes()),
+        wrong(point("both", "4", "known", yes(), yes())),
+        point("neither", "5", "known", no(), no()),
+    ];
+    let s = snap(1, vec![case(points)], &[("PF100", "open")]);
+    assert_eq!(Snapshot::parse(&s.json().line()).as_ref(), Ok(&s));
+    assert_eq!(
+        entry(None, &s, &[]).results,
+        "5 test points run: scx builds 1, the pin builds 4. Only the pin builds 3: 2 of those \
+         bodies are known to be wrong (docs/12), the other 1 are scx's gaps."
+    );
 }

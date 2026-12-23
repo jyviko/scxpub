@@ -60,9 +60,12 @@ pub enum NoArc {
     /// A value is not finite, the radius or the scale is not above 0, or a point is out of an
     /// `f64`'s range.
     BadValue,
-    /// The arc has no length: its two angles are written as one, to a writer's rounding (1e-9
-    /// degrees), or as rounded where it lies its ends are one point, or its middle is one of them:
-    /// three points do not hold it. The caller names the entity as skipped, as the 2-D reader does.
+    /// The arc has no length: its two angles are written as one, to a writer's rounding (closer
+    /// than 1e-9 degrees). Angles written a turn apart are not one. The caller names the entity as
+    /// skipped, as the 2-D reader does.
+    SameAngle,
+    /// The arc's angles are apart, but as rounded where it lies its ends are one point, or its
+    /// middle is one of them: three points do not hold it. The caller names it as skipped.
     Degenerate,
 }
 
@@ -255,8 +258,9 @@ pub fn circle_pieces(centre: Point3, radius: f64, frame: &Frame) -> Option<[[Poi
 /// hold its centre.
 ///
 /// # Errors
-/// [`NoArc::BadValue`] for a value or a point it cannot place, [`NoArc::Degenerate`] for an arc of
-/// no length, or too short for its place to hold three points of it.
+/// [`NoArc::BadValue`] for a value or a point it cannot place, [`NoArc::SameAngle`] for two
+/// angles written as one, [`NoArc::Degenerate`] for an arc too short for its place to hold three
+/// points of it.
 pub fn arc_pieces(
     centre: Point3,
     radius: f64,
@@ -268,7 +272,7 @@ pub fn arc_pieces(
     if !(degrees.iter().all(|d| d.is_finite()) && scale.is_finite() && scale > 0.0) {
         return Err(NoArc::BadValue);
     }
-    let turn = Turn::of(degrees).ok_or(NoArc::Degenerate)?;
+    let turn = Turn::of(degrees).ok_or(NoArc::SameAngle)?;
     let (from, sweep) = (turn.from, turn.sweep);
     let whole = |closed| {
         let halves = round.whole().ok_or(NoArc::BadValue)?;

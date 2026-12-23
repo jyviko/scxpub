@@ -169,8 +169,8 @@ fn torus_groove_rim_rounds_agree() {
 }
 
 /// N, `torus_box_corner`, the corner of three rounds of 0.5 on a torus: both build valid
-/// bodies (scx's crease fixed, PF5935), which differ at the corner fill: scx's cuts the upright
-/// round at constant height, the pin's follows the rolling ball (PF5935's setback, open).
+/// bodies on the rolling ball (row PF6158; volumes within 2e-9 of each other), which the
+/// body comparison still tells apart (27 faces against 28; where they differ is not traced).
 #[test]
 fn torus_box_corner_on_both() {
     let s = case(

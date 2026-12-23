@@ -29,14 +29,16 @@
 )]
 
 use core::f64::consts::PI;
+use std::collections::BTreeMap;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope, check};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face};
+use scx_check::{Class, Scope, Undecided, Why, check};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -44,11 +46,17 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_plastic::emboss::{CylinderEmboss, emboss_cylinder};
 use scx_surface::blend::Section;
+use scx_surface::{Definition, Surface};
 use scx_testkit::bodies::made::cylinder;
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    with_proofs(Proofs::Prove, f)
+}
+
+fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
@@ -89,12 +97,14 @@ fn upright(r: f64, z0: f64, h: f64) -> Brep {
 }
 
 /// The band `r - 1 .. r` over `z0 .. z1`.
-fn band(r: f64, z0: f64, z1: f64) -> Brep {
+fn band(proofs: Proofs, r: f64, z0: f64, z1: f64) -> Brep {
     let outer = upright(r, z0, z1 - z0);
     let inner = upright(r - 1.0, z0 - 1.0, z1 - z0 + 2.0);
-    with_cx(|cx| boolean(&outer, &inner, BooleanOp::Subtract, cx))
-        .unwrap()
-        .body
+    with_proofs(proofs, |cx| {
+        boolean(&outer, &inner, BooleanOp::Subtract, cx)
+    })
+    .unwrap()
+    .body
 }
 
 /// The edges of `b` lying at radius `r` about the z axis, on the slot's side (y > 0).
@@ -116,7 +126,7 @@ fn floor_edges(b: &Brep, r: f64) -> Vec<EdgeId> {
 
 /// `sleeve` with the `region` sunk `depth` into its wall at the plane y = r, the floor edges
 /// then chamfered by `chamfer` (a chord section).
-fn slotted(r: f64, height: f64, region: Region, depth: f64, chamfer: f64) -> Brep {
+fn slotted(proofs: Proofs, r: f64, height: f64, region: Region, depth: f64, chamfer: f64) -> Brep {
     let base = upright(r, 0.0, height);
     let plane = frame([0.0, r, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]);
     let e = CylinderEmboss {
@@ -125,7 +135,7 @@ fn slotted(r: f64, height: f64, region: Region, depth: f64, chamfer: f64) -> Bre
         at: None,
         depth: -depth,
     };
-    let pocket = with_cx(|cx| emboss_cylinder(&base, &e, cx))
+    let pocket = with_proofs(proofs, |cx| emboss_cylinder(&base, &e, cx))
         .unwrap()
         .body
         .body()
@@ -137,7 +147,7 @@ fn slotted(r: f64, height: f64, region: Region, depth: f64, chamfer: f64) -> Bre
         size: Size::Chamfer(Chamfer::Equal(Length::from_mm(chamfer))),
         section: Section::Chord,
     };
-    with_cx(|cx| blend(&pocket, &[ask], cx))
+    with_proofs(proofs, |cx| blend(&pocket, &[ask], cx))
         .unwrap()
         .done
         .body
@@ -151,12 +161,106 @@ fn solid_shells(b: &Brep) -> Vec<usize> {
         .collect()
 }
 
-fn sound(b: &Brep, what: &str) {
+/// What the Full check leaves undecided on the slot of #29445, its round end drawn as one arc,
+/// before the cut and after it.
+const SLOT_WHOLE: &[(&str, usize)] = &[
+    ("crossing chamfer wall", 2),
+    ("crossing cylinder wall", 2),
+    ("crossing other wall", 4),
+    ("order chamfer wall", 2),
+    ("order cylinder wall", 2),
+];
+/// The same with the round end drawn as two quarter arcs.
+const SLOT_SPLIT: &[(&str, usize)] = &[
+    ("crossing chamfer wall", 5),
+    ("crossing cylinder wall", 3),
+    ("crossing other wall", 4),
+    ("crossing wall wall", 1),
+    ("order chamfer wall", 3),
+    ("order cylinder wall", 3),
+    ("order wall wall", 1),
+];
+/// The same for #29753's round pocket chamfered as deep as it is, in the wider band.
+const ROUND: &[(&str, usize)] = &[
+    ("crossing chamfer wall", 8),
+    ("crossing cylinder wall", 4),
+    ("crossing wall wall", 2),
+    ("order chamfer wall", 4),
+    ("order cylinder wall", 4),
+    ("order wall wall", 2),
+];
+
+/// The Full check has no finding and calls `b` a solid. Two things it does not decide on a
+/// procedural face (the wrapped walls and the traced chamfer), as on the chamfered pocket
+/// before any cut (`emboss_round_chamfer.rs`): the face's crossing with another, and the order
+/// of the faces round an edge of it over a piece it cannot enclose. Nothing else may stay
+/// undecided, and of these no more than `open` lists: each kind of pair or edge by its faces'
+/// kinds, with how many there may be. One list serves both proof modes: a body built under
+/// [`Proofs::Sample`] may leave fewer, never more nor another kind.
+fn sound(b: &Brep, what: &str, open: &[(&str, usize)]) {
     let report = with_cx(|cx| check(b, cx, Scope::Full).unwrap());
     assert!(
-        report.is_clean() && report.class == Class::Solid,
+        report.list.is_empty() && report.class == Class::Solid,
         "{what}: {report:?}"
     );
+    let procedural = |f: Face<'_>| matches!(f.surface(), Surface::Procedural(_));
+    let kind = |f: Face<'_>| match f.surface() {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Blend(_) => "chamfer",
+            _ => "wall",
+        },
+        Surface::Plane(_) => "plane",
+        Surface::Cylinder(_) => "cylinder",
+        Surface::Nurbs(_) => "net",
+        // a cone, a sphere or a torus
+        _ => "other",
+    };
+    let named = |of: &str, mut kinds: Vec<&str>| {
+        kinds.sort_unstable();
+        format!("{of} {}", kinds.join(" "))
+    };
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    let of = |f| procedural(b.face(f).unwrap());
+    let beside = |e| {
+        b.faces()
+            .filter(|f| f.uses().any(|u| u.edge().id() == e))
+            .any(procedural)
+    };
+    for u in &report.undecided {
+        let known = match u {
+            Undecided::SsiRefused { a, b, cause } => {
+                cause.name() == "ssi_procedural" && (of(*a) || of(*b))
+            }
+            Undecided::RadialOrder { edge, why, .. } => {
+                matches!(why, Why::Enclosure) && beside(*edge)
+            }
+            _ => false,
+        };
+        assert!(known, "{what}: {u:?}");
+        let name = match u {
+            Undecided::SsiRefused { a, b: other, .. } => named(
+                "crossing",
+                vec![kind(b.face(*a).unwrap()), kind(b.face(*other).unwrap())],
+            ),
+            Undecided::RadialOrder { edge, .. } => named(
+                "order",
+                b.edge(*edge)
+                    .unwrap()
+                    .uses()
+                    .map(|u| kind(u.lp().face()))
+                    .collect(),
+            ),
+            _ => String::new(),
+        };
+        *found.entry(name).or_default() += 1;
+    }
+    for (kind, n) in &found {
+        let most = open.iter().find(|(k, _)| k == kind).map_or(0, |x| x.1);
+        assert!(
+            *n <= most,
+            "{what}: the check leaves {n} of {kind} undecided, {most} allowed: {found:?}"
+        );
+    }
 }
 
 /// Pin #28779, `cutting_revolved_band_with_debossed_pocket_chamfer_meeting_rim`: the slot's
@@ -165,7 +269,7 @@ fn sound(b: &Brep, what: &str) {
 /// 0.42 to 0.425, centroid (0, y, 7) with x within 1e-6 of 0 and z of 7. The pin counts 11 or
 /// 12 merged faces; scx counts its own faces, so the count is asserted loosely (9 to 16).
 #[test]
-#[ignore = "PF5043 #28779 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, Traced)"]
+#[ignore = "PF5043 #28779 the sense of a loop of the band does not show (LoopSense, face 0)"]
 fn probe3_band_cut_by_chamfer_meeting_the_rim() {
     let p = Point2::new;
     let slot = || {
@@ -182,12 +286,12 @@ fn probe3_band_cut_by_chamfer_meeting_the_rim() {
         .unwrap()
     };
     for chamfer in [0.2_f64, 0.2_f64 - 1e-12] {
-        let sleeve = slotted(22.0, 20.0, slot(), 0.2, chamfer);
-        let band = band(22.0, 4.0, 10.0);
+        let sleeve = slotted(Proofs::Prove, 22.0, 20.0, slot(), 0.2, chamfer);
+        let band = band(Proofs::Prove, 22.0, 4.0, 10.0);
         let cut = with_cx(|cx| boolean(&band, &sleeve, BooleanOp::Subtract, cx))
             .unwrap_or_else(|e| panic!("chamfer {chamfer}: {e:?}"))
             .body;
-        sound(&cut, &format!("chamfer {chamfer}"));
+        sound(&cut, &format!("chamfer {chamfer}"), &[]);
         assert_eq!(solid_shells(&cut), vec![1], "chamfer {chamfer}");
         let faces = cut.faces().len();
         assert!(
@@ -212,8 +316,17 @@ fn probe3_band_cut_by_chamfer_meeting_the_rim() {
 /// the pin's cut with two quarter arcs failed in the merge ("the radial sector search at a
 /// common edge found no face use of the other operand").
 #[test]
-#[ignore = "PF5044 #29445 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, Traced)"]
 fn probe3_band_cut_by_full_depth_chamfered_slot_split_at_an_arc() {
+    slot_split_at_an_arc(Proofs::Prove);
+}
+
+/// The same with every body built under [`Proofs::Sample`], and held to the same.
+#[test]
+fn a_band_cut_by_a_full_depth_chamfered_slot_is_sound_built_under_sample() {
+    slot_split_at_an_arc(Proofs::Sample);
+}
+
+fn slot_split_at_an_arc(proofs: Proofs) {
     const R: f64 = 30.0;
     const HEIGHT: f64 = 40.0;
     const DEPTH: f64 = 0.3;
@@ -255,13 +368,16 @@ fn probe3_band_cut_by_full_depth_chamfered_slot_split_at_an_arc() {
         Region::new(segs, vec![], Document::default().resolution()).unwrap()
     };
     let run = |split_end: bool| {
-        let sleeve = slotted(R, HEIGHT, region(split_end), DEPTH, DEPTH);
-        sound(&sleeve, &format!("split end {split_end}: sleeve"));
-        let band = band(R, 11.0, 19.0);
-        let cut = with_cx(|cx| boolean(&band, &sleeve, BooleanOp::Subtract, cx))
-            .unwrap_or_else(|e| panic!("split end {split_end}: {e:?}"))
-            .body;
-        sound(&cut, &format!("split end {split_end}: band"));
+        let sleeve = slotted(proofs, R, HEIGHT, region(split_end), DEPTH, DEPTH);
+        let open = if split_end { SLOT_SPLIT } else { SLOT_WHOLE };
+        sound(&sleeve, &format!("split end {split_end}: sleeve"), open);
+        let band = band(proofs, R, 11.0, 19.0);
+        let cut = with_proofs(proofs, |cx| {
+            boolean(&band, &sleeve, BooleanOp::Subtract, cx)
+        })
+        .unwrap_or_else(|e| panic!("split end {split_end}: {e:?}"))
+        .body;
+        sound(&cut, &format!("split end {split_end}: band"), open);
         (props(&cut).0, props(&sleeve).0)
     };
     let (band, sleeve) = run(true);
@@ -295,7 +411,7 @@ fn probe3_band_cut_by_full_depth_chamfered_slot_split_at_an_arc() {
 /// floor edge chamfered by `chamfer`, and the band `z_lo .. z_hi` (radii 29 to 30) cut by it:
 /// the band's volume and centroid, its face count, and the sleeve's volume. Both bodies are
 /// sound and the cut band is one solid of one shell.
-fn round_pocket(z_lo: f64, z_hi: f64, chamfer: f64) -> (f64, Point3, usize, f64) {
+fn round_pocket(proofs: Proofs, z_lo: f64, z_hi: f64, chamfer: f64) -> (f64, Point3, usize, f64) {
     let tag = format!("z {z_lo}..{z_hi} chamfer {chamfer}");
     let (c, r) = (Point2::new(0.0, ZC), RADIUS);
     let (e, w) = (Point2::new(r, ZC), Point2::new(-r, ZC));
@@ -308,13 +424,17 @@ fn round_pocket(z_lo: f64, z_hi: f64, chamfer: f64) -> (f64, Point3, usize, f64)
         Document::default().resolution(),
     )
     .unwrap();
-    let sleeve = slotted(30.0, 40.0, region, POCKET, chamfer);
-    sound(&sleeve, &format!("{tag}: sleeve"));
-    let band = band(30.0, z_lo, z_hi);
-    let cut = with_cx(|cx| boolean(&band, &sleeve, BooleanOp::Subtract, cx))
-        .unwrap_or_else(|e| panic!("{tag}: {e:?}"))
-        .body;
-    sound(&cut, &format!("{tag}: band"));
+    let sleeve = slotted(proofs, 30.0, 40.0, region, POCKET, chamfer);
+    // the ignored cases (chamfer 0.1, touching ends) have no list of their own yet
+    let open = ROUND;
+    sound(&sleeve, &format!("{tag}: sleeve"), open);
+    let band = band(proofs, 30.0, z_lo, z_hi);
+    let cut = with_proofs(proofs, |cx| {
+        boolean(&band, &sleeve, BooleanOp::Subtract, cx)
+    })
+    .unwrap_or_else(|e| panic!("{tag}: {e:?}"))
+    .body;
+    sound(&cut, &format!("{tag}: band"), open);
     assert_eq!(solid_shells(&cut), vec![1], "{tag}");
     let (volume, centroid) = props(&cut);
     (volume, centroid, cut.faces().len(), props(&sleeve).0)
@@ -350,25 +470,34 @@ fn holds_the_pocket(tag: &str, band: f64, sleeve: f64, c: Point3) {
 /// Pin #29753, `a_band_cut_by_a_cylinder_with_a_full_depth_chamfered_round_pocket_builds`: the
 /// band's flat ends touch the pocket's rim at its lowest and highest points.
 #[test]
-#[ignore = "PF5098 #29753 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, EdgeSurface)"]
+#[ignore = "PF5098 #29753 an edge touching the chamfer is not decided (Unsupported Nurbs, EdgeSurface)"]
 fn a_band_whose_ends_touch_a_full_depth_chamfered_round_pocket_is_cut() {
-    let (band, c, _, sleeve) = round_pocket(ZC - RADIUS, ZC + RADIUS, POCKET);
+    let (band, c, _, sleeve) = round_pocket(Proofs::Prove, ZC - RADIUS, ZC + RADIUS, POCKET);
     holds_the_pocket("touching", band, sleeve, c);
 }
 
 /// The same pocket in a band wider than it: the same solid.
 #[test]
-#[ignore = "PF5098 #29753 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, Traced)"]
 fn a_wider_band_keeps_the_same_full_depth_chamfered_round_pocket() {
-    let (band, c, _, sleeve) = round_pocket(14.5, 15.5, POCKET);
+    let (band, c, _, sleeve) = round_pocket(Proofs::Prove, 14.5, 15.5, POCKET);
     holds_the_pocket("wide", band, sleeve, c);
+}
+
+/// The same with every body built under [`Proofs::Sample`], and held to the same. Its sleeve
+/// has 8 faces, 10 under Prove: the chamfer's touch at the rim's lowest and highest points is
+/// read as a run there, not as a point, and the wall is not split at it (row PF5043). The two
+/// bodies enclose the same solid within what they record, and the cut has 8 faces in both.
+#[test]
+fn a_wider_band_keeps_the_same_chamfered_round_pocket_built_under_sample() {
+    let (band, c, _, sleeve) = round_pocket(Proofs::Sample, 14.5, 15.5, POCKET);
+    holds_the_pocket("wide, sampled", band, sleeve, c);
 }
 
 /// The same pocket chamfered half its depth, so a strip of its wall stays at the rim, the
 /// band's ends touching that wall along a line.
 #[test]
-#[ignore = "PF5098 #29753 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, EdgeSurface)"]
+#[ignore = "PF5098 #29753 an edge touching the pocket wall is not decided (Unsupported Nurbs, EdgeSurface)"]
 fn a_band_whose_ends_touch_a_half_depth_chamfered_round_pocket_is_cut() {
-    let (band, c, _, sleeve) = round_pocket(ZC - RADIUS, ZC + RADIUS, POCKET / 2.0);
+    let (band, c, _, sleeve) = round_pocket(Proofs::Prove, ZC - RADIUS, ZC + RADIUS, POCKET / 2.0);
     holds_the_pocket("half", band, sleeve, c);
 }

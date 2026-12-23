@@ -20,12 +20,9 @@
 //!   edge's is its centre.
 //!
 //! A pair with a fitted (NURBS) edge has no such search, as at the pin: the edge lies off both
-//! its faces within its record, and its nearest point is the deepest place of the fit. A NURBS
-//! or procedural face is the body's own surface, so unlike the pin it takes part, as a face
-//! with no core: it is searched from the other feature's core or plane. Its kind is not
-//! recognised here (row PF6194: a query promotes nothing its caller has not asked for), so two
-//! such faces, or two cones, have no facing pair and only the projections'
-//! answer (row PF6726).
+//! its faces within its record, and its nearest point is the deepest place of the fit. A pair
+//! with a free-form face or a cone is not searched here but by [`super::joint`]: such a face has
+//! no core, and the other feature's may lead to its far side (a NURBS shaft in a stored bore).
 //!
 //! Every pair is of points projected onto both features, so none can read nearer than the
 //! features are. Where a facing pair lies the other way round from the settled one, the
@@ -79,8 +76,7 @@ enum Shape {
         minor: f64,
     },
     Circle(Ring),
-    /// A feature with no core: a cone, a straight or other conic edge, a NURBS or procedural
-    /// face whatever its shape.
+    /// A feature with no core: a straight edge, or a conic one that is no circle.
     Other,
     /// A fitted or collapsed edge: takes no part.
     Fitted,

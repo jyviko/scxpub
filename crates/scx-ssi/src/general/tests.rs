@@ -876,6 +876,7 @@ mod seam_tangency;
 mod shared;
 mod shoulder_off;
 mod slot_corner;
+mod survey_ceiling;
 mod tangent;
 mod through_share;
 mod tube_top;

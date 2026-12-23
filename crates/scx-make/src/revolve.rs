@@ -107,7 +107,9 @@ pub enum Wall {
     /// pieces on a side, each piece its own face named by the segment, as the pin's
     /// `smlib_sweeps::halves_across` names each piece of the cut by the profile piece it lies
     /// on (any number of faces a segment); the side nearer the path first, each side's in the
-    /// order its loop runs. A revolve itself never names one.
+    /// order its loop runs. Or a segment the region holds as several pieces
+    /// ([`scx_planar::SourceMap`]) whose walls are not one: two faces or more, first to last as
+    /// the segment was given, from a revolve too.
     Pieces(Vec<FaceId>),
 }
 
@@ -266,15 +268,16 @@ pub(crate) fn revolve_joined_lens(
     cx.stop.check()?;
     let plan = Plan::new(
         &Loops::of_region(region),
-        joins,
+        &crate::pieces::joins_of_region(region, joins),
         frame,
         turn,
         false,
         (arcs, lens),
         *doc,
-    )?;
+    )
+    .map_err(|e| crate::pieces::error_of_region(e, region))?;
     let mut build = Build::new(&plan, Assembly::new(doc)?, false);
-    let walls = build.walls()?;
+    let walls = crate::pieces::walls_of_region(region, build.walls()?);
     let (start, end) = if plan.partial {
         (Some(build.cap(false)?), Some(build.cap(true)?))
     } else {
@@ -336,15 +339,16 @@ fn region_sheet(
     cx.stop.check()?;
     let plan = Plan::new(
         &Loops::of_region(region),
-        joins,
+        &crate::pieces::joins_of_region(region, joins),
         frame,
         turn,
         false,
         (arcs, Lens::Horn),
         *doc,
-    )?;
+    )
+    .map_err(|e| crate::pieces::error_of_region(e, region))?;
     let mut build = Build::new(&plan, Assembly::sheets(doc), true);
-    let walls = build.walls()?;
+    let walls = crate::pieces::walls_of_region(region, build.walls()?);
     Ok(Made {
         body: build.asm.finish()?,
         faces: RevolveSheetFaces { walls },
@@ -375,15 +379,20 @@ pub fn revolve_open(
     cx.stop.check()?;
     let plan = Plan::new(
         &Loops::of_chain(profile),
-        &[joins.to_vec()],
+        &[crate::pieces::joins_of_chain(profile, joins).into_owned()],
         frame,
         turn,
         false,
         (ArcRuns::Join, Lens::Horn),
         *doc,
-    )?;
+    )
+    .map_err(|e| crate::pieces::error_of_chain(e, profile))?;
     let mut build = Build::new(&plan, Assembly::sheets(doc), true);
-    let walls = build.walls()?;
+    let walls = build
+        .walls()?
+        .into_iter()
+        .map(|w| crate::pieces::walls_of_chain(profile, w))
+        .collect();
     Ok(Made {
         body: build.asm.finish()?,
         faces: RevolveSheetFaces { walls },
@@ -394,6 +403,8 @@ pub fn revolve_open(
 /// and whether the region turned it from the order given), or one chain of segments.
 struct Loops<'a> {
     segments: Vec<&'a [Segment]>,
+    /// Each loop's segments against the ones given.
+    sources: Vec<&'a scx_planar::SourceMap>,
     turned: Vec<bool>,
     ids: Vec<LoopId>,
     /// Whether the one loop is an open chain.
@@ -407,6 +418,10 @@ impl<'a> Loops<'a> {
             segments: core::iter::once(region.outer())
                 .chain(region.holes())
                 .map(scx_planar::Loop::segments)
+                .collect(),
+            sources: core::iter::once(region.outer())
+                .chain(region.holes())
+                .map(scx_planar::Loop::sources)
                 .collect(),
             turned: core::iter::once(region.outer_reversed())
                 .chain(region.holes_reversed().iter().copied())
@@ -422,6 +437,7 @@ impl<'a> Loops<'a> {
     fn of_chain(chain: &'a Polycurve) -> Self {
         Self {
             segments: vec![chain.segments()],
+            sources: vec![chain.sources()],
             turned: vec![false],
             ids: vec![LoopId::Outer],
             open: !chain.closed(),
@@ -449,10 +465,11 @@ pub(crate) fn revolve_cavity<'d>(
         true,
         (ArcRuns::Join, Lens::Horn),
         doc,
-    )?;
+    )
+    .map_err(|e| crate::pieces::error_of_region(e, region))?;
     let reach = plan.reach();
     let mut build = Build::new(&plan, asm, false);
-    let mut walls = build.walls()?;
+    let mut walls = crate::pieces::walls_of_region(region, build.walls()?);
     let walls = if walls.is_empty() {
         Vec::new()
     } else {
@@ -763,7 +780,29 @@ impl Plan {
             // curve (`kernel-solidcore` `revolved`, `free_form_degree`), and lines never: a
             // line turns as its own plane or cone, and arcs of one circle join only through
             // `ArcRuns::Join` above (PF2636).
-            crate::extrude::cut_where_pin_parts(&mut joined, lp, zone, crate::extrude::Lines::Part);
+            // Pieces of one segment given turn as one wall where the run's B-spline can: its
+            // control points off the axis ([`spline_piece`]). Else each turns as its own.
+            let clear = |i: usize| {
+                lp.get(i).is_some_and(|s| {
+                    let rho = |p: Point2| [side * p.x, p.y, 0.0];
+                    crate::extrude::piece_nurbs(s, &rho, refs(l, i))
+                        .is_ok_and(|c| c.points().iter().all(|p| p[0] > zone))
+                })
+            };
+            let cuts: Vec<bool> = (0..n)
+                .map(|i| {
+                    profile.sources.get(l).is_some_and(|m| m.goes_on(i))
+                        && clear(i)
+                        && i.checked_sub(1).is_some_and(clear)
+                })
+                .collect();
+            crate::extrude::cut_where_pin_parts(
+                &mut joined,
+                lp,
+                zone,
+                crate::extrude::Lines::Part,
+                &cuts,
+            );
             for item in curve_runs(runs, &joined, lp, profile.open) {
                 let run = match item {
                     Item::Arcs(run) => run,

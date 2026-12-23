@@ -297,6 +297,7 @@ fn rail_rail(
         form,
         base,
         base_at: 0.5,
+        normals: [None; 2],
     })
 }
 
@@ -319,6 +320,7 @@ pub(crate) fn point_spring(
         form: SpringForm::Point,
         base: x,
         base_at: 0.0,
+        normals: [None; 2],
     })
 }
 

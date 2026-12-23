@@ -85,7 +85,7 @@ pub fn prism(
         if i > 0 {
             asm.begin_solid()?;
         }
-        solids.push(extrude_into(
+        let faces = extrude_into(
             &mut asm,
             region,
             &[],
@@ -93,7 +93,9 @@ pub fn prism(
             &place,
             [lo, hi],
             start < end,
-        )?);
+        )
+        .map_err(|e| crate::pieces::error_of_region(e, region))?;
+        solids.push(crate::pieces::faces_of_region(region, faces)?);
     }
     Ok(Made {
         body: asm.finish()?,

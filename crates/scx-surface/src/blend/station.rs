@@ -18,10 +18,11 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 
 use super::breaks;
+use super::corrected::Wall;
 use super::rail::{KnotCrossing, KnotLine};
-use super::{Blend, FeetNear, Measure, Size, Station, StationError};
+use super::{Blend, FeetNear, Measure, Size, Station, StationError, Support};
 use crate::Surface;
-use crate::patch::{Jet, Patch};
+use crate::patch::Jet;
 use crate::procedural::dual::D1;
 
 mod chord;
@@ -429,7 +430,7 @@ fn held_lengths(
     uv: [Point2; 2],
 ) -> Result<[(f64, Vec3); 2], usize> {
     let [s1, s2] = blend.supports();
-    let short = |k: usize, s: &super::Support, uv: Point2| -> Result<(f64, Vec3), usize> {
+    let short = |k: usize, s: &Support, uv: Point2| -> Result<(f64, Vec3), usize> {
         let f = s.surface().jet::<0>(uv, ABOVE).get(0, 0).ok_or(k)?;
         let length = match s.lead_at(t) {
             None => section_arc(s.surface(), c, d, c, uv).zip(arc_slope(s.surface(), d, c, uv)),
@@ -631,7 +632,7 @@ fn wedge_read(
     }
     let [s1, s2] = blend.supports();
     let [k1, k2] = uv;
-    let at = |s: &super::Support, uv: Point2| -> Option<(Vec3, Vec3)> {
+    let at = |s: &Support, uv: Point2| -> Option<(Vec3, Vec3)> {
         let j = s.surface().jet::<1>(uv, ABOVE);
         let n = j.get(1, 0)?.cross(j.get(0, 1)?);
         let len = n.length();
@@ -672,7 +673,7 @@ fn wedge_read(
     let len = [e1.length() + h1, e2.length() + h2];
     // each section's normal curvature towards the wedge, where it leaves the spine's point
     // (on its first leg, the wedge's side there by the same turn) and at its foot
-    let at_foot = |s: &super::Support, uv: Point2, n: Vec3, m: Vec3| -> Option<f64> {
+    let at_foot = |s: &Support, uv: Point2, n: Vec3, m: Vec3| -> Option<f64> {
         let surface = s.surface();
         let up = Vec3::from(surface.normal(uv, ABOVE)?);
         let bend = surface.normal_curvature(uv, ABOVE, n.cross(d))?.along;
@@ -706,7 +707,7 @@ fn unit(v: Vec3) -> Option<Vec3> {
 /// face, the earliest of a chain, or `s` itself), the far end of that leg (the seam's point or
 /// the foot at `uv`) and a seed on the surface near the spine's point.
 fn first_leg_of(
-    s: &super::Support,
+    s: &Support,
     t: f64,
     c: Vec3,
     d: Vec3,
@@ -968,7 +969,7 @@ fn closes(
     };
     // each foot's sensed unit tangent along its section, its rate per unit fraction and the
     // turn of its wedge normal along it
-    let moving = |s: &super::Support,
+    let moving = |s: &Support,
                   uv: Point2,
                   (_, grad): (f64, Vec3),
                   ask: f64,
@@ -1103,7 +1104,7 @@ fn wedge_accepts(
         let [s1, s2] = blend.supports();
         let [(h1, _), (h2, _)] = held;
         let [k1, k2] = uv;
-        let gone = |s: &super::Support, uv: Point2, h: f64| {
+        let gone = |s: &Support, uv: Point2, h: f64| {
             s.surface()
                 .jet::<0>(uv, ABOVE)
                 .get(0, 0)
@@ -1147,7 +1148,7 @@ fn lengths(
     [(h1, _), (h2, _)]: [(f64, Vec3); 2],
 ) -> Option<[f64; 2]> {
     let [s1, s2] = blend.supports();
-    let to = |s: &super::Support, uv: Point2| {
+    let to = |s: &Support, uv: Point2| {
         let foot = s.surface().jet::<0>(uv, ABOVE).get(0, 0)?;
         Some((foot - c).length())
     };
@@ -2097,7 +2098,7 @@ fn station_columns(
     columns: &mut [[Ivl; 4]; 4],
 ) -> bool {
     let supports = blend.supports().each_ref();
-    let surfaces = supports.map(super::Support::surface);
+    let surfaces = supports.map(Support::surface);
     if ts.lo != ts.hi || !surfaces.iter().any(|s| matches!(s, Surface::Cylinder(_))) {
         return false;
     }
@@ -2178,7 +2179,7 @@ fn proved_from(
     .map_err(|support| StationError::NoSection { t, support })?;
     // the proof: each support's patch homed at Newton's foot, enclosed over boxes
     let [h1, h2] = uvs(x);
-    let (Some(p1), Some(p2)) = (Patch::at(surfaces[0], h1), Patch::at(surfaces[1], h2)) else {
+    let (Some(p1), Some(p2)) = (s1.wall(h1, ABOVE), s2.wall(h2, ABOVE)) else {
         return Err(StationError::Undecided { t, residual: None });
     };
     // where `read_over`, whether every box the proof read lies in its supports' home pieces,
@@ -2198,7 +2199,7 @@ fn proved_from(
     if at_x.is_none() {
         // a support not enclosed at its foot is refused by its name, not as a root Newton
         // missed (read only on this refusal, so a proved station pays nothing for it)
-        for (support, (patch, h)) in [(p1, h1), (p2, h2)].into_iter().enumerate() {
+        for (support, (patch, h)) in [(&p1, h1), (&p2, h2)].into_iter().enumerate() {
             if patch.jet(Ivl::from(h.x), Ivl::from(h.y)).is_none() {
                 return Err(StationError::NotEnclosed { t, support });
             }
@@ -2328,8 +2329,8 @@ fn point_columns(v: Option<&Value<Ivl>>) -> Option<[[f64; 4]; 4]> {
 /// The two offset points and the two feet over the proved box `root`, each an enclosure
 /// holding the exact one, and the system's value there.
 fn proved_points(
-    p1: &Patch<'_>,
-    p2: &Patch<'_>,
+    p1: &Wall<'_>,
+    p2: &Wall<'_>,
     signs: [f64; 2],
     size: SizeAt<Ivl>,
     c: Vec3<Ivl>,
@@ -2531,9 +2532,9 @@ pub(super) struct Home {
 }
 
 impl Home {
-    /// The patch of `s` homed here.
-    pub(super) fn patch(self, s: &Surface) -> Option<Patch<'_>> {
-        Patch::at_from(s, self.at, self.sides)
+    /// The patch of `s` homed here, its corrected wall held ([`Support::wall`]).
+    pub(super) fn patch(self, s: &Support) -> Option<Wall<'_>> {
+        s.wall(self.at, self.sides)
     }
 
     /// Whether the box `u x v` lies in this home's piece of `s` ([`in_piece`]), read on past
@@ -2734,6 +2735,218 @@ pub(super) fn point_root_on(
     .flatten()
 }
 
+/// The feet at `t`, a station of the run `ov` was proved over about `x` (every foot in its own
+/// piece), enclosed from one value of the system at `near`, moved into `ov`'s box: with `p` that
+/// point, `C` the inverse of the middle of `ov`'s Jacobian `M` and `r` the root,
+/// `r = p - C F(p) + (I - C M)(r - p)`, and `|r - p| <= |C F(p)| / (1 - q)` ([`solved`]).
+/// `None` where `q` is not below 1 or the system has no value there.
+pub(super) fn root_by(
+    blend: &Blend,
+    t: f64,
+    x: [f64; 4],
+    ov: &Over,
+    near: [f64; 4],
+) -> Option<[Ivl; 4]> {
+    let p: [f64; 4] = core::array::from_fn(|i| {
+        let r = at_ivl(ov.root, i);
+        at(near, i).max(r.lo).min(r.hi)
+    });
+    let f = system_over(blend, Ivl::from(t), Approach::Below, x, ov.held)?.0(p.map(Ivl::from))
+        .ok()??
+        .f;
+    let c_inv = ov.columns.map(|c| c.map(Ivl::mid)).inverse_of_columns()?;
+    let scales = foot_scales(&ov.columns)?;
+    let (cm, _) = contraction(&c_inv, &rows_of(&ov.columns));
+    let step = start_minus_y([Ivl::from(0.0); 4], &c_inv, &f);
+    let by = solved(step, scaled_contraction(&cm, &scales), scales)?;
+    let start = core::array::from_fn(|i| Ivl::from(at(p, i)) + at_ivl(step, i));
+    let r = plus_c_times(start, &cm, &by.map(|b| Ivl::new(-b, b)));
+    r.iter().all(|r| r.is_finite()).then_some(r)
+}
+
+/// A bound on each unknown of `d = step + E d`, `q` the norm of `E` that measures the unknowns
+/// by `scales`: `|step| / (1 - q)` in it. `None` where `q` is not below 1.
+fn solved(step: [Ivl; 4], q: f64, scales: [f64; 4]) -> Option<[f64; 4]> {
+    if q.is_nan() || q >= 1.0 {
+        return None;
+    }
+    let shares = core::array::from_fn(|i| {
+        let d = scales.get(i).copied().unwrap_or(f64::NAN);
+        (Ivl::from(at_ivl(step, i).mag()) / Ivl::from(d)).hi
+    });
+    let most = Ivl::from(greatest(shares)?) / (Ivl::from(1.0) - Ivl::from(q));
+    Some(scales.map(|d| (most * Ivl::from(d)).hi))
+}
+
+/// Whether the station's system read on `pieces` (the lines, the point each foot's home is
+/// taken at, and the box of its feet over `ts`; [`homes_on`]), each on its own side of the
+/// lines and joined over them, is proved to have at most one root for each `t` of `ts` in the
+/// hull of the boxes. The pieces' equations must agree on the lines.
+///
+/// Between two points of the hull the joined system changes by `M D`, `D` their difference and
+/// `M` a mean of the pieces' Jacobians, so in the hull `M` of them all. With `C` the inverse of
+/// its middle, `D = (I - C M) D` where the system has one value at both, and `D` is nought
+/// where `I - C M` has a norm below one in the scale of [`foot_scales`]. `false` where that is
+/// not proved, or the hull leaves the pieces.
+pub(super) fn one_root(blend: &Blend, ts: Ivl, pieces: &[(Lines, [f64; 4], [Ivl; 4])]) -> bool {
+    let proved = || -> Option<bool> {
+        let (_, _, first) = pieces.first()?;
+        let hull = (pieces.iter()).fold(*first, |h, (.., root)| {
+            core::array::from_fn(|i| at_ivl(h, i).hull(at_ivl(*root, i)))
+        });
+        let mut all: Option<[[Ivl; 4]; 4]> = None;
+        // the joined system is one: a held chamfer's equations as its first piece picks them
+        let mut held = Held::Read;
+        for (lines, x, _) in pieces {
+            let (value, picked) = system_over_on(blend, ts, Approach::Above, *x, *lines, held)?;
+            held = picked;
+            let columns = value(hull).ok()??.columns;
+            all = Some(match all {
+                None => columns,
+                Some(mut all) => {
+                    for (a, c) in all.iter_mut().flatten().zip(columns.iter().flatten()) {
+                        *a = a.hull(*c);
+                    }
+                    all
+                }
+            });
+        }
+        let columns = all?;
+        let c_inv = columns.map(|c| c.map(Ivl::mid)).inverse_of_columns()?;
+        let scales = foot_scales(&columns)?;
+        let (cm, _) = contraction(&c_inv, &rows_of(&columns));
+        Some(scaled_contraction(&cm, &scales) < 1.0)
+    };
+    proved().unwrap_or(false)
+}
+
+/// How far the ball moves, its centre and both feet, between two feet's parameters at the one
+/// `t` of `ts`, each somewhere in its box: an upper bound in mm, the feet on `lines`
+/// ([`homes_on`] at `x`). `None` where the boxes' hull leaves the pieces.
+pub(super) fn moved_between(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    lines: Lines,
+    [from, to]: [[Ivl; 4]; 2],
+) -> Option<f64> {
+    let hull: [Ivl; 4] = core::array::from_fn(|i| at_ivl(from, i).hull(at_ivl(to, i)));
+    let columns = system_over_on(blend, ts, Approach::Above, x, lines, Held::Read)?.0(hull)
+        .ok()??
+        .columns;
+    let by = core::array::from_fn(|i| (at_ivl(from, i) - at_ivl(to, i)).mag());
+    moved_within(blend, x, lines, hull, &columns, by)
+}
+
+/// How far the centre and both feet move where the feet's parameters move by at most `by`
+/// within `hull`, on whose pieces (`lines`, [`homes_on`] at `x`) `columns` is the system's
+/// Jacobian: its first three rows are the offset points' partials. The two offset points are
+/// one centre at a root, and at least one of them stays on one piece on the way, so the greater
+/// of their moves bounds the centre's.
+fn moved_within(
+    blend: &Blend,
+    x: [f64; 4],
+    lines: Lines,
+    hull: [Ivl; 4],
+    columns: &[[Ivl; 4]; 4],
+    by: [f64; 4],
+) -> Option<f64> {
+    let [s1, s2] = blend.supports();
+    let [h1, h2] = homes_on(x, lines);
+    let [u1, v1, u2, v2] = hull;
+    let [b0, b1, b2, b3] = by.map(Ivl::from);
+    let [c0, c1, c2, c3] = columns.map(|[x, y, z, _]| Vec3::new(x, y, z).norm());
+    let a = h1.patch(s1)?.jet(u1, v1)?;
+    let b = h2.patch(s2)?.jet(u2, v2)?;
+    greatest([
+        (c0 * b0 + c1 * b1).hi,
+        (c2 * b2 + c3 * b3).hi,
+        (a.su.norm() * b0 + a.sv.norm() * b1).hi,
+        (b.su.norm() * b2 + b.sv.norm() * b3).hi,
+    ])
+}
+
+/// How far the ball, its centre and both feet, stands on the corrected wall from where it
+/// stands on the stored one ([`super::corrected`], row PF6407), at one `t` of `ts`: an upper
+/// bound in mm, `ov` the box proved over `ts` about `x` on `lines`. It holds both walls' feet,
+/// each support being read there widened to both. Nought where no point is moved.
+///
+/// Along the way from one wall to the other, `S + s (S* - S)` with `s` in `[0, 1]`, the
+/// system at one point changes at the rate the dual numbers over `s` give: the point's move, and
+/// the size times its normal's, whatever the size's kind. The feet's parameters `d` then have
+/// `M d = -rate`, `M` a mean of the Jacobians in the box, and the centre and feet move by theirs
+/// and by the wall's own.
+pub(super) fn beside(
+    blend: &Blend,
+    ts: Ivl,
+    side: Approach,
+    x: [f64; 4],
+    lines: Lines,
+    ov: &Over,
+) -> Option<f64> {
+    let [s1, s2] = blend.supports();
+    let [h1, h2] = homes_on(x, lines);
+    let [u1, v1, u2, v2] = ov.root;
+    let (w1, w2) = (h1.patch(s1)?, h2.patch(s2)?);
+    let (d1, d2) = (w1.apart(u1, v1).ok()?, w2.apart(u2, v2).ok()?);
+    if d1.is_none() && d2.is_none() {
+        return Some(0.0);
+    }
+    let zero = Ivl::from(0.0);
+    let scalar = |v: Ivl, du: Ivl| D1 { v, du, dv: zero };
+    let vector = |v: Vec3<Ivl>, d: Vec3<Ivl>| {
+        Vec3::new(scalar(v.x, d.x), scalar(v.y, d.y), scalar(v.z, d.z))
+    };
+    let still = Vec3::new(zero, zero, zero);
+    let on = |w: &Wall<'_>, d: Option<&Jet>, u: Ivl, v: Ivl, sign: f64| -> Option<Foot<D1<Ivl>>> {
+        let j = w.jet(u, v)?;
+        let rate = |of: fn(&Jet) -> Vec3<Ivl>| vector(of(&j), d.map_or(still, of));
+        let j = Jet {
+            p: rate(|j| j.p),
+            su: rate(|j| j.su),
+            sv: rate(|j| j.sv),
+            suu: rate(|j| j.suu),
+            suv: rate(|j| j.suv),
+            svv: rate(|j| j.svv),
+        };
+        Some(foot(&j, sign))
+    };
+    let a = on(&w1, d1.as_ref(), u1, v1, s1.side().sign())?;
+    let b = on(&w2, d2.as_ref(), u2, v2, s2.side().sign())?;
+    let (cm, dm) = heading(blend, ts.mid());
+    let size = size_at(blend.size(), ts);
+    let held = held_at(blend, size, ts.mid(), cm, dm, uvs(x), ov.held).ok()?;
+    let fixed = |r: Ivl| scalar(r, zero);
+    let held = match held {
+        SizeAt::Radii(p, q) => SizeAt::Radii(fixed(p), fixed(q)),
+        SizeAt::Chords(p, q) => SizeAt::Chords(fixed(p), fixed(q)),
+        SizeAt::Setbacks(p, q) => SizeAt::Setbacks(fixed(p), fixed(q)),
+        SizeAt::Width(p) => SizeAt::Width(fixed(p)),
+        SizeAt::Tapered { d, short, bind } => SizeAt::Tapered {
+            d: d.map(fixed),
+            short: short.map(fixed),
+            bind,
+        },
+    };
+    let (c, d) = heading_over(blend, ts, side);
+    let v = system(&a, &b, held, vector(c, still), vector(d, still));
+    let c_inv = ov.columns.map(|c| c.map(Ivl::mid)).inverse_of_columns()?;
+    let scales = foot_scales(&ov.columns)?;
+    let (cm, _) = contraction(&c_inv, &rows_of(&ov.columns));
+    let step = start_minus_y([zero; 4], &c_inv, &v.f.map(|f| f.du));
+    let by = solved(step, scaled_contraction(&cm, &scales), scales)?;
+    let along = moved_within(blend, x, lines, ov.root, &ov.columns, by)?;
+    let [c1, c2] = v.centres;
+    let own = greatest([c1, c2, a.p, b.p].map(|p| Vec3::new(p.x.du, p.y.du, p.z.du).norm().hi))?;
+    let off = (Ivl::from(along) + Ivl::from(own)).hi;
+    off.is_finite().then_some(off)
+}
+
+/// The greatest of four bounds; `None` where one is not finite.
+fn greatest(v: [f64; 4]) -> Option<f64> {
+    (v.iter().all(|x| x.is_finite())).then(|| v.into_iter().fold(0.0, f64::max))
+}
+
 /// [`system_over`] with the feet on `lines` read on their sides ([`homes_on`]).
 fn system_over_on(
     blend: &Blend,
@@ -2749,7 +2962,7 @@ fn system_over_on(
     let size = blend.size();
     let (ci, di) = heading_over(blend, ts, side);
     let [h1, h2] = homes_on(x, lines);
-    let (p1, p2) = (h1.patch(surfaces[0])?, h2.patch(surfaces[1])?);
+    let (p1, p2) = (h1.patch(s1)?, h2.patch(s2)?);
     // row PF5145: a chamfer held from the edge read at the box's middle
     let (cm, dm) = heading(blend, ts.mid());
     // row PF5703: in the system `held` names, else the one picked there, which the box's
@@ -3175,7 +3388,7 @@ fn pinned_system(
             (true, ParamAxis::V) => [Approach::Above, Approach::Below],
         }
     };
-    let patch = |s: usize, sides| Patch::at_from(*surfaces.get(s)?, *homes.get(s)?, sides);
+    let patch = |s: usize, sides| blend.supports().get(s)?.wall(*homes.get(s)?, sides);
     let lo = [patch(0, below(0))?, patch(1, below(1))?];
     let hi = [patch(0, ABOVE)?, patch(1, ABOVE)?];
     let free: [usize; 3] = match line.index() {
@@ -3272,19 +3485,19 @@ pub(super) fn crossing_feet(
     x: [Ivl; 4],
 ) -> Option<CrossingFeet> {
     let [s1, s2] = blend.supports();
-    let surfaces = [s1.surface(), s2.surface()];
     let signs = [s1.side().sign(), s2.side().sign()];
     let homes = uvs(x.map(Ivl::mid));
     let mut boxes = [[Ivl::from(0.0); 2]; 2];
     let mut feet = Vec::with_capacity(2);
-    for (s, ((surface, sign), home)) in surfaces.iter().zip(signs).zip(homes).enumerate() {
+    for (s, ((support, sign), home)) in blend.supports().iter().zip(signs).zip(homes).enumerate() {
+        let surface = support.surface();
         let (u, v) = (*x.get(2 * s)?, *x.get(2 * s + 1)?);
         *boxes.get_mut(s)? = [u, v];
         if s != line.support {
             if !in_piece(surface, home, u, v) {
                 return None;
             }
-            let h = Patch::at(surface, home)?.jet(u, v)?;
+            let h = support.wall(home, ABOVE)?.jet(u, v)?;
             feet.push((h.p, foot(&h, sign).m));
             continue;
         }
@@ -3311,8 +3524,8 @@ pub(super) fn crossing_feet(
         if !(below_ok && above_ok) {
             return None;
         }
-        let l = Patch::at_from(surface, at, sides)?.jet(u, v)?;
-        let h = Patch::at(surface, at)?.jet(u, v)?;
+        let l = support.wall(at, sides)?.jet(u, v)?;
+        let h = support.wall(at, ABOVE)?.jet(u, v)?;
         let both = l.hull(&h);
         let m = crease_normal(&foot(&l, sign), &foot(&h, sign), foot(&both, sign).m);
         feet.push((both.p, m));
@@ -3410,8 +3623,8 @@ pub(super) fn feet_over_run(
     if !(h1.holds(surfaces[0], u1, v1) && h2.holds(surfaces[1], u2, v2)) {
         return None;
     }
-    let a = foot(&h1.patch(surfaces[0])?.jet(u1, v1)?, s1.side().sign());
-    let b = foot(&h2.patch(surfaces[1])?.jet(u2, v2)?, s2.side().sign());
+    let a = foot(&h1.patch(s1)?.jet(u1, v1)?, s1.side().sign());
+    let b = foot(&h2.patch(s2)?.jet(u2, v2)?, s2.side().sign());
     let zero = Ivl::from(0.0);
     let ser = |x: Ivl, d: Ivl| {
         let mut c = [zero; super::net::K];

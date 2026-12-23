@@ -65,7 +65,14 @@ fn footed(region: &Region, degrees: f64, foot: f64, sides: usize) -> Brep {
     .unwrap();
     clean(&made.body);
     assert_eq!(made.faces.ends.len(), 1);
-    let walls: Vec<[FaceId; 2]> = made.faces.walls.iter().flatten().copied().collect();
+    let walls: Vec<[FaceId; 2]> = made
+        .faces
+        .walls
+        .iter()
+        .flatten()
+        .flatten()
+        .copied()
+        .collect();
     assert_eq!(walls.len(), sides);
     let all: BTreeSet<FaceId> = walls.iter().flatten().copied().collect();
     assert_eq!(all.len(), 2 * sides, "a foot and a slope per side");

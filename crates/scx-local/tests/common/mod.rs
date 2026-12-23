@@ -75,6 +75,62 @@ pub fn class(b: &Brep) -> Class {
     with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class)
 }
 
+/// The step where two faces carried a seam on by different lengths (D108): one vertex at `near`,
+/// where the edge both faces use ends, and one edge of one face alone goes on from it to `far`, along
+/// the same tangent, the two used one after the other by that face; the sheet Full clean.
+pub fn stepped(b: &Brep, near: [f64; 3], far: [f64; 3]) {
+    use scx_nurbs::Approach;
+    let at = |p: [f64; 3]| {
+        let p = Point3::new(p[0], p[1], p[2]);
+        let mut found = b.vertices().filter(|v| v.point().distance(p) < 1e-6);
+        let v = found.next().unwrap_or_else(|| panic!("no vertex at {p:?}"));
+        assert!(found.next().is_none(), "one vertex at {p:?}");
+        v
+    };
+    let (near, far) = (at(near), at(far));
+    let rest = near.edges().find(|e| e.ends().contains(&far.id())).unwrap();
+    assert_eq!(rest.fins().len(), 1, "one face's alone");
+    let shared: Vec<_> = near.edges().filter(|e| e.fins().len() == 2).collect();
+    assert_eq!(shared.len(), 1, "one seam ends at the step");
+    assert_eq!(
+        near.edges().count(),
+        3,
+        "the seam, its rest, the short face's edge"
+    );
+    assert_eq!(far.edges().count(), 2, "the rest and the long face's edge");
+    let face = rest.fins().next().unwrap().face;
+    let senses: Vec<_> = shared[0].fins().map(|f| f.sense).collect();
+    assert_ne!(senses[0], senses[1], "the seam's uses are opposite");
+    let beside = b.face(face).unwrap().uses().any(|u| {
+        u.record().edge == rest.id()
+            && [u.prev(), u.next()]
+                .iter()
+                .any(|n| n.record().edge == shared[0].id())
+    });
+    assert!(beside, "the rest follows the seam round its face");
+    let leaves = |e: &scx_brep::Edge<'_>| {
+        let scx_brep::EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
+            panic!("a curve");
+        };
+        let d = if e.ends()[0] == near.id() {
+            curve.jet::<1>(interval.min(), Approach::Above).d[0]
+        } else {
+            curve.jet::<1>(interval.max(), Approach::Below).d[0] * -1.0
+        };
+        d.normalized().unwrap()
+    };
+    assert!(
+        leaves(&rest).dot(leaves(&shared[0]).as_vec()) < -1.0 + 1e-9,
+        "one curve"
+    );
+    let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    assert!(
+        found.is_clean() && found.class == Class::Sheet,
+        "{:?}",
+        found.list
+    );
+}
+
 /// `body` with face `f`'s surface (a plane, cylinder or other kind with a NURBS image) given
 /// as that image over exactly the box its edges' ends span, its pcurves fitted.
 pub fn with_nurbs_image(body: &Brep, f: FaceId) -> Brep {

@@ -336,8 +336,10 @@ pub(crate) fn chamfers_meet(
     // each asked edge's end on touching walls: the vertex and, per wall, the way its foot leaves
     let mut ends: Vec<(EdgeId, VertexId, [(FaceId, Vec3); 2])> = Vec::new();
     for a in asks {
-        let Size::Chamfer(Chamfer::Equal(d)) = a.size else {
-            continue;
+        let d = match a.size {
+            Size::Chamfer(Chamfer::Equal(d)) => d,
+            Size::Chamfer(Chamfer::Distances { first, second, .. }) if first == second => first,
+            _ => continue,
         };
         for &e in &a.edges {
             let Some(edge) = body.edge(e) else { continue };

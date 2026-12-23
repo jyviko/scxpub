@@ -2560,3 +2560,153 @@ fn a_base_patch_on_its_sample_grid_is_its_points_one_by_one() {
         }
     }
 }
+
+/// The knots of a degree 4 direction over `[0, 1]`, one span but for six simple knots about
+/// 0.275: `C3` at each, so no joint of the fit, and control point 5 acts on `(0.23, 0.32)`
+/// alone, between the first fit's Greville points (0, 1/3) and its samples (3/14, 5/14).
+fn blind_knots() -> KnotVector {
+    let mut k = vec![0.0; 5];
+    k.extend([0.23, 0.25, 0.265, 0.285, 0.30, 0.32]);
+    k.extend([1.0; 5]);
+    KnotVector::new(4, k).unwrap()
+}
+
+/// The Greville points of [`blind_knots`].
+fn blind_places() -> Vec<f64> {
+    let k = blind_knots();
+    (0..k.point_count())
+        .map(|i| k.knots()[i + 1..i + 5].iter().sum::<f64>() / 4.0)
+        .collect()
+}
+
+/// `base` moved by `d` over `over` under Sample: its estimate is a rounding.
+fn sampled_blind(base: &Surface, d: f64, over: Extent2d) -> Surface {
+    let o = Offset::regular_on(
+        base.clone(),
+        Length::from_mm(d),
+        over,
+        (over, &WholeBox),
+        (1e-5, Proofs::Sample),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let p = Procedural::new(o).unwrap();
+    assert!(matches!(p.proof(), NetProof::Deferred { .. }));
+    assert!(p.net_pad() <= 1e-5, "{}", p.net_pad());
+    Surface::Procedural(Arc::new(p))
+}
+
+/// Row PF7055 (review 1222pD): a net fitted under Sample states twice what it saw at its
+/// samples. A sheet 100 square at `z = 0`, a bump 9 wide on it between them, moved 1 up: the
+/// net is the flat sheet at `z = 1`, its estimate a rounding, and the offset's own point at
+/// the bump's top (`B + N`, `N` upright there by symmetry) stands clear above it. The
+/// certified box, the pieces' boxes and the range along `z` read the definition and hold every
+/// point; the net widened by its estimate does not (the box before the row). Away from the bump
+/// the box is as tight as the sheet: `z = 1` to a rounding.
+#[test]
+fn a_deferred_offsets_box_holds_what_its_samples_missed() {
+    let g = blind_places();
+    let points = g
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &x)| {
+            g.iter().enumerate().map(move |(j, &y)| {
+                let z = if i == 5 && j == 5 { 1.0 } else { 0.0 };
+                [100.0 * x, 100.0 * y, z]
+            })
+        })
+        .collect();
+    let n = NurbsSurface::new(
+        blind_knots(),
+        blind_knots(),
+        Net::new(g.len(), g.len(), points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let base = Surface::Nurbs(Arc::new(n));
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    let s = sampled_blind(&base, 1.0, whole);
+    let Surface::Procedural(p) = &s else {
+        unreachable!()
+    };
+    let near = boxed(0.23, 0.23, 0.32, 0.32);
+    let top = grid(near, 40)
+        .into_iter()
+        .map(|uv| s.point(uv).z)
+        .fold(0.0, f64::max);
+    let net = Surface::Nurbs(Arc::clone(p.shared_net()))
+        .box_over(whole)
+        .unwrap();
+    assert!(top > net.max().z + p.net_pad() + 0.1, "{top}: {net:?}");
+    for over in [whole, near, boxed(0.2, 0.1, 0.3, 0.9)] {
+        let b = s.box_over(over).unwrap();
+        let pieces = s.piece_boxes(over).unwrap();
+        let along = s.range_along(Vec3::Z, over).unwrap();
+        for uv in grid(over, 40) {
+            let q = s.point(uv);
+            assert!(b.contains_point(q, 0.0), "{uv:?}: {q:?} outside {b:?}");
+            assert!(pieces.iter().any(|b| b.contains_point(q, 0.0)), "{uv:?}");
+            assert!(along.lo <= q.z && q.z <= along.hi, "{uv:?}: {along:?}");
+        }
+    }
+    let flat = s.box_over(boxed(0.5, 0.5, 0.9, 0.9)).unwrap();
+    assert!(
+        (flat.min().z - 1.0).abs() < 1e-9 && (flat.max().z - 1.0).abs() < 1e-9,
+        "{flat:?}"
+    );
+}
+
+/// Row PF7055 on a closed face: the ring drawn 20 tall with a belt bulging between the samples,
+/// moved 0.5 out. Its box over the belt, on the net's own turn, on the next and across the
+/// cut, holds the points; a turn on, it is the first turn's box to a rounding.
+#[test]
+fn a_deferred_offsets_box_holds_what_its_samples_missed_on_every_turn() {
+    let Surface::Nurbs(r) = ring() else {
+        unreachable!()
+    };
+    let g = blind_places();
+    let points = r
+        .points()
+        .rows()
+        .flat_map(|row| {
+            let [x, y, _] = row[0];
+            g.iter()
+                .enumerate()
+                .map(move |(j, &v)| {
+                    let k = if j == 5 { 1.05 } else { 1.0 };
+                    [k * x, k * y, 20.0 * v]
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let n = NurbsSurface::new(
+        r.knot_vector(ParamAxis::U).clone(),
+        blind_knots(),
+        Net::new(13, g.len(), points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let base = Surface::Nurbs(Arc::new(n).with_smooth_periods());
+    // the ring runs anticlockwise about `z`, `u` before `v`: its normal points out. Fitted across
+    // the cut, so that the base keeps its period
+    let s = sampled_blind(&base, 0.5, boxed(-0.5, 0.0, 3.5, 1.0));
+    let Surface::Procedural(p) = &s else {
+        unreachable!()
+    };
+    assert!(matches!(s.domain().u, ParamDomain::Periodic { .. }));
+    let net = Surface::Nurbs(Arc::clone(p.shared_net()));
+    let at = |u: f64| s.point(Point2::new(u, 0.275)).x;
+    let missed = net.point(Point2::new(0.0, 0.275)).x + p.net_pad();
+    assert!(at(0.0) > missed + 0.01, "{} {missed}", at(0.0));
+    let belt = |u0: f64, u1: f64| s.box_over(boxed(u0, 0.23, u1, 0.32)).unwrap();
+    for (u0, u1) in [(0.0, 0.5), (4.0, 4.5), (3.5, 4.5), (0.0, 4.0), (4.0, 8.0)] {
+        let b = belt(u0, u1);
+        for uv in grid(boxed(u0, 0.23, u1, 0.32), 24) {
+            let q = s.point(uv);
+            assert!(b.contains_point(q, 1e-12), "{uv:?}: {q:?} outside {b:?}");
+        }
+    }
+    let (a, b) = (belt(0.0, 0.5), belt(4.0, 4.5));
+    assert!(a.min().distance(b.min()).max(a.max().distance(b.max())) < 1e-9);
+}

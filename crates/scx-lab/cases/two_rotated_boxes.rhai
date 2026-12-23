@@ -30,10 +30,10 @@
 // 4.155 more over the 10 crossings, a mean of 0.415 each, of two classes: 8 where the edges'
 // directions meet at |dot| 1/2, 10 (sqrt2 - 1) from each edge's middle, and 2 square
 // crossings at the edges' middles; neither class's share is derived, a local section check per
-// class is owed on PF6111); NURBS on it refuses
-// blend_via_setback; its chamfer refuses blend_corner; the pin refuses both
+// class is owed on PF6111); NURBS on it builds
+// the same (PF6266); its chamfer refuses blend_corner; the pin refuses both
 // (CornerUnsupported). Both, at off 0, s 1: scx builds the round (PF5994, volume 9915.50203;
-// NURBS on it refuses blend_via_setback) and refuses the chamfer (blend_corner); the pin refuses
+// NURBS on it the same) and refuses the chamfer (blend_corner); the pin refuses
 // them (NotSolidBecause, BlendFailed). At off -1e-4, s 0.87 (round_both_reported) scx builds the
 // round (volume 9942.69517, warned: the join closed its near-miss crossings); the pin refuses
 // (BlendFailed).

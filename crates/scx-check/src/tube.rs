@@ -38,8 +38,8 @@
 //! upper bound, and one within the allowance is contact. Else the piece with the larger box
 //! is split (a span in halves, a cell across its longer side in space, [`cell_halves`]). A
 //! pair that cannot be split, a box that
-//! cannot be had, the pair cap ([`PAIRS`]) and the budget leave the pair undecided, never
-//! clear: nothing is sampled into a pass. The pin's separate drop-point, trimmed-face
+//! cannot be had, the pair cap ([`PAIRS`], [`Why::Ceiling`]) and the budget
+//! ([`Why::Exhausted`]) leave the pair undecided, never clear: nothing is sampled into a pass. The pin's separate drop-point, trimmed-face
 //! classification, surface-cell, plane-cell and curve-interval proofs are this one search.
 //!
 //! **Each ball or tube is reported once**, at the first entity it is not proved clear of
@@ -181,6 +181,26 @@ impl Contact {
             Self::Within(b) => Some(*b),
             Self::Open(b, _) => *b,
         }
+    }
+
+    /// Left open for `why`, at the bracket reached; for a spent budget where its own search ran
+    /// out of it.
+    fn or_open(&self, why: Why) -> Self {
+        let why = match self {
+            Self::Open(_, own) => told(Some(why), *own),
+            Self::Clear | Self::Within(_) => why,
+        };
+        Self::Open(self.bracket(), why)
+    }
+}
+
+/// The reason to give where searches of one question were left open for `first` and then for
+/// `why`: a spent budget, whenever it came, since more budget may settle that search; else the
+/// first.
+fn told(first: Option<Why>, why: Why) -> Why {
+    match first {
+        Some(first) if why != Why::Exhausted => first,
+        _ => why,
     }
 }
 
@@ -362,8 +382,11 @@ fn contact(
         if asked.is_multiple_of(64) {
             stop.check().map_err(|_| CheckError::Cancelled)?;
         }
-        if asked >= PAIRS || budget.remaining() < 1 || budget.charge(1).is_err() {
-            // the pairs not taken bound nothing below
+        // the pairs not taken bound nothing below
+        if asked >= PAIRS {
+            return Ok(open(0.0, best, Why::Ceiling));
+        }
+        if budget.remaining() < 1 || budget.charge(1).is_err() {
             return Ok(open(0.0, best, Why::Exhausted));
         }
         asked += 1;
@@ -508,7 +531,7 @@ impl<'a> Neighbourhood<'a> {
         for &(anchor, ra) in &self.anchors {
             match contact(anchor, target, ra + rt, budget, stop)? {
                 Contact::Within(_) => return Ok(Ok(true)),
-                Contact::Open(_, why) => open = open.or(Some(why)),
+                Contact::Open(_, why) => open = Some(told(open, why)),
                 Contact::Clear => {}
             }
         }
@@ -574,14 +597,14 @@ fn ball(
                     adjacent = true;
                     break;
                 }
-                Err(why) => uncertain = uncertain.or(Some(why)),
+                Err(why) => uncertain = Some(told(uncertain, why)),
                 Ok(false) => {}
             }
         }
         if !adjacent {
             match near.touches(piece, rf, budget, stop)? {
                 Ok(true) => adjacent = true,
-                Err(why) => uncertain = uncertain.or(Some(why)),
+                Err(why) => uncertain = Some(told(uncertain, why)),
                 Ok(false) => {}
             }
         }
@@ -589,7 +612,7 @@ fn ball(
             continue;
         }
         let c = match uncertain {
-            Some(why) => Contact::Open(c.bracket(), why),
+            Some(why) => c.or_open(why),
             None => c,
         };
         report(c, entity, Entity::Face(f.id()), allowed, out);
@@ -613,7 +636,7 @@ fn ball(
                 report(c, entity, Entity::Edge(e.id()), allowed, out);
             }
             Err(why) => {
-                let c = Contact::Open(c.bracket(), why);
+                let c = c.or_open(why);
                 report(c, entity, Entity::Edge(e.id()), allowed, out);
             }
         }
@@ -775,5 +798,74 @@ mod tests {
             panic!("{c:?}");
         };
         assert!(d.lower() <= 5.0 && 5.0 <= d.upper());
+    }
+
+    /// Two slanted lines side by side, `1e-4` farther apart than the allowance: more pieces than
+    /// a search takes. It stops at its own limit with budget left and says so; an exact spend is
+    /// no budget run out, and one unit less is.
+    #[test]
+    fn the_most_pairs_of_a_search_are_no_spent_budget() {
+        let side = slanted(1.0 + 1e-4);
+        let other = slanted(0.0);
+        let ask = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let (a, b) = (
+                Piece::Span(&side, 0.0, 100.0),
+                Piece::Span(&other, 0.0, 100.0),
+            );
+            match contact(a, b, 1.0, &mut budget, &Stop::new()).unwrap() {
+                Contact::Open(_, why) => (why, budget.used()),
+                c => panic!("{c:?}"),
+            }
+        };
+        let most = PAIRS as u64;
+        assert_eq!(ask(1 << 40), (Why::Ceiling, most));
+        assert_eq!(ask(most), (Why::Ceiling, most));
+        assert_eq!(ask(most - 1), (Why::Exhausted, most - 1));
+    }
+
+    /// Two anchors, a line passing the first closer to the allowance than it is told from. The
+    /// budget that ends in the second's search is told, though the first was left open before.
+    #[test]
+    fn a_budget_spent_after_an_open_anchor_is_told() {
+        let line = slanted(1.0);
+        let target = Piece::Span(&line, -1.0, 1.0);
+        let allowed = 1.0 - 1e-12;
+        let anchor = (Piece::Point(Point3::ORIGIN), allowed);
+        let ask = |anchors: usize, limit: u64| {
+            let mut budget = Budget::new(limit);
+            let near = Neighbourhood {
+                anchors: vec![anchor; anchors],
+            };
+            let found = near
+                .touches(target, 0.0, &mut budget, &Stop::new())
+                .unwrap();
+            (found, budget.used())
+        };
+        let (found, one) = ask(1, 1 << 40);
+        assert_eq!(found, Err(Why::AtAllowance));
+        assert_eq!(ask(2, 1 << 40), (Err(Why::AtAllowance), 2 * one));
+        assert_eq!(ask(2, 2 * one), (Err(Why::AtAllowance), 2 * one));
+        for limit in [one, one + 1, 2 * one - 1] {
+            assert_eq!(ask(2, limit), (Err(Why::Exhausted), limit));
+        }
+        // the same where a face's own search ran out and its neighbours are open for another reason
+        let spent = Contact::Open(unbounded(), Why::Exhausted);
+        assert!(matches!(
+            spent.or_open(Why::Precision),
+            Contact::Open(_, Why::Exhausted)
+        ));
+        let touched = Contact::Within(Bracket::new(0.0, 1.0).unwrap());
+        assert!(matches!(
+            touched.or_open(Why::Precision),
+            Contact::Open(_, Why::Precision)
+        ));
+    }
+
+    /// The line along `(1, 1, 0)`, `off` from the origin at `0`, its nearest point.
+    fn slanted(off: f64) -> Curve {
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let at = Point3::new(-off * h, off * h, 0.0);
+        Curve::Line(scx_curve::Line::new(at, Vec3::new(1.0, 1.0, 0.0)).unwrap())
     }
 }

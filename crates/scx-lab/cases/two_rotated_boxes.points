@@ -87,9 +87,7 @@ point round_1_nurbs
   param off 0.0
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6017 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point round_0_5
   note The crossing edges rounded 0.5 at the exact turn: scx builds; the pin refuses.
@@ -111,9 +109,7 @@ point round_0_5_nurbs
   param off 0.0
   param s 0.5
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6017 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point round_1_off_1e_6
   note Rounded 1, turned 1e-6 deg: builds since PF5992 (the near-miss rounds' arc forms merged, no inner poles), volume continuous with off 0; the pin refuses.
@@ -136,9 +132,7 @@ point round_1_off_1e_6_nurbs
   param off 1e-6
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6017 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point round_1_typed_angle
   note Rounded 1 at the typed angle: builds since PF5992 (the near-miss rounds' arc forms merged, no inner poles); the pin refuses.
@@ -161,9 +155,7 @@ point round_1_typed_angle_nurbs
   param off -2.96e-5
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6017 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point round_1_off_1e_4
   note Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx builds (PF5999, the setback sections on the edges' lines), 180 faces, the exact angle's volume to 6e-7.
@@ -178,7 +170,7 @@ point round_1_off_1e_4
   expect ahead
 
 point round_1_off_1e_4_nurbs
-  note NURBS twin of round_1_off_1e_4: Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx builds (PF5999, the setback sections on the edges' lines), 180 faces, the exact angle's volume to 6e-7. The twin refuses blend_via_setback (PF6017).
+  note NURBS twin of round_1_off_1e_4: Rounded 1, turned 1e-4 deg (8e-6 mm, the join closes it within tolerance): scx builds (PF5999, the setback sections on the edges' lines), 180 faces, the exact angle's volume to 6e-7.
   mode sample
   param blend round
   param edges concave
@@ -186,9 +178,7 @@ point round_1_off_1e_4_nurbs
   param off 0.0001
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6017 verdict right=analytic
-  equivalence required the twin's NURBS images are exact over the domains used (the cube faces' planes, the edges' straight lines), so its join, picks and setbacks are the analytic input's, and scx builds the analytic input (round_1_off_1e_4, PF5999): the shape exists, and a refusal of the images is no answer
+  expect ahead
 
 point round_1_off_1e_3
   note Rounded 1, turned 1e-3 deg (the crossings apart, 32 faces): scx refuses blend_unrolled (PF6000); the pin refuses too; expected to build.
@@ -275,7 +265,7 @@ point round_both
   expect ahead
 
 point round_both_nurbs
-  note NURBS twin of round_both: All 64 edges rounded 1: scx builds the analytic faces and refuses the images (blend_via_setback); the pin refuses both (NotSolidBecause).
+  note NURBS twin of round_both: All 64 edges rounded 1: scx builds; the pin refuses (NotSolidBecause).
   mode sample
   param blend round
   param edges both
@@ -283,13 +273,11 @@ point round_both_nurbs
   param off 0.0
   param s 1.0
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect match
-  twin scx PF6017 verdict right=analytic
-  equivalence required the shape exists on either input: scx builds it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point chamfer_both
   note All 64 edges chamfered 1: both refuse (scx blend_corner, the pin BlendFailed); expected to build.
-  row PF5994
+  row PF5993
   mode sample
   param blend chamfer
   param edges both
@@ -331,9 +319,7 @@ point round_convex_nurbs
   param off 0.0
   param s 1.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6111 verdict right=analytic
-  equivalence required the shape exists on either input: scx builds it from the analytic faces, so a refusal of the NURBS images is no answer
+  expect ahead
 
 point round_both_reported
   note All 64 edges rounded 0.87, turned -1e-4 deg (lab report d67d9ad3).
@@ -356,6 +342,4 @@ point round_both_reported_nurbs
   param off -0.0001
   param s 0.87
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
-  twin scx PF6017 verdict right=analytic
-  equivalence required the shape exists on either input: scx builds it from the analytic faces, so a refusal of the images is no answer
+  expect ahead

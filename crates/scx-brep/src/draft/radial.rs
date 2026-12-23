@@ -16,6 +16,7 @@
 use core::fmt;
 use std::f64::consts::TAU;
 
+use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_nurbs::Approach;
@@ -144,6 +145,17 @@ struct Leaving {
     quadric: Option<f64>,
 }
 
+/// A radial order read from a draft ([`Draft::radial_order`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RadialOrder {
+    /// The fins, in order.
+    pub fins: Vec<Fin>,
+    /// The proof the order owes, where two of its faces are ordered by an estimate
+    /// ([`crate::radial_tie::Lens::Estimated`]). A caller that decides by the order notes it on
+    /// what it builds ([`Draft::rest_on`]).
+    pub owed: Option<Owed>,
+}
+
 impl Draft {
     /// Puts the fins of `edge` in radial order (see the module), `zone` how far a lift may
     /// stand from the edge where the edge records no accuracy.
@@ -155,8 +167,18 @@ impl Draft {
         let order = self.radial_order(edge, zone)?;
         self.adjacency_mut(edge)
             .ok_or(FinOrderError::Malformed { edge })?
-            .fins = order;
+            .fins = order.fins;
+        if let Some(owed) = order.owed {
+            self.rest_on(owed);
+        }
         Ok(())
+    }
+
+    /// Notes on the draft, and on the body it becomes ([`crate::Brep::noted`]), that it rests on
+    /// evidence that owes `owed`, a kind with no site ([`Basis::Sampled`]): of the whole body, so
+    /// no edge's record, which later operations read, is changed.
+    pub fn rest_on(&mut self, owed: Owed) {
+        self.t.note(Basis::Sampled { owed });
     }
 
     /// The fins of `edge` in radial order (see the module), read without moving them: what
@@ -166,7 +188,7 @@ impl Draft {
     /// # Errors
     ///
     /// [`FinOrderError`], as [`Draft::order_fins`].
-    pub fn radial_order(&self, edge: EdgeId, zone: f64) -> Result<Vec<Fin>, FinOrderError> {
+    pub fn radial_order(&self, edge: EdgeId, zone: f64) -> Result<RadialOrder, FinOrderError> {
         let e = self.edge(edge).ok_or(FinOrderError::Malformed { edge })?;
         let Some(EdgeShape::Curve { interval, .. }) = e.shape() else {
             return Err(FinOrderError::Malformed { edge });
@@ -186,9 +208,12 @@ impl Draft {
         &self,
         edges: &[Coincident],
         zone: f64,
-    ) -> Result<Vec<Fin>, FinOrderError> {
+    ) -> Result<RadialOrder, FinOrderError> {
         let Some(&Coincident { edge, .. }) = edges.first() else {
-            return Ok(Vec::new());
+            return Ok(RadialOrder {
+                fins: Vec::new(),
+                owed: None,
+            });
         };
         let malformed = || FinOrderError::Malformed { edge };
         let tied = || FinOrderError::Tied { edge };
@@ -264,6 +289,7 @@ impl Draft {
         // Runs of tied directions, each ordered by bend.
         let mut order = Vec::with_capacity(n);
         let mut run: Vec<Leaving> = Vec::new();
+        let mut owed = None;
         for (i, l) in leaving.iter().enumerate() {
             run.push(*l);
             // Moving the sample by `rho` turns each face's `d` by about its `kmax rho`, so
@@ -278,23 +304,29 @@ impl Draft {
             // against their directions and whose faces part by no more than `rho` between
             // their two crossings (a lens under the reach, [`crate::radial_tie`], PF3410) are
             // ordered by bend too: the one rule every radial reader calls.
-            if leaving.get(i + 1).is_some_and(|m| {
+            if let Some(m) = leaving.get(i + 1) {
                 let gap = m.angle - l.angle;
                 let spread = TIED + 2.0 * (l.kmax + m.kmax) * rho;
-                gap <= spread
-                    || n > 2
-                        && m.bend < l.bend
-                        && crate::radial_tie::lens_tied(
-                            gap + spread,
-                            [l, m].map(|v| crate::radial_tie::Leave {
-                                bend: v.bend,
-                                kmax: v.kmax,
-                                quadric: v.quadric,
-                            }),
-                            rho,
-                        )
-            }) {
-                continue;
+                let pair = [l, m].map(|v| crate::radial_tie::Leave {
+                    bend: v.bend,
+                    kmax: v.kmax,
+                    quadric: v.quadric,
+                });
+                if gap <= spread {
+                    // perf: one closed form a tied pair among three or more fins (PF6972)
+                    if n > 2 {
+                        let tie = crate::radial_tie::spread_tied(gap + spread, pair, rho);
+                        owed = owed.or_else(|| tie.owed());
+                    }
+                    continue;
+                }
+                if n > 2
+                    && m.bend < l.bend
+                    && let Some(lens) = crate::radial_tie::lens_tied(gap + spread, pair, rho)
+                {
+                    owed = owed.or_else(|| lens.owed());
+                    continue;
+                }
             }
             run.sort_by(|x, y| x.bend.total_cmp(&y.bend));
             for w in run.windows(2) {
@@ -312,7 +344,7 @@ impl Draft {
             }
             order.extend(run.drain(..).map(|l| l.fin));
         }
-        Ok(order)
+        Ok(RadialOrder { fins: order, owed })
     }
 }
 

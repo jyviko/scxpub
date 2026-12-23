@@ -532,8 +532,8 @@ fn walls_that_meet_go_on_in_stages() {
             // wall.
             let (b0, f0) = built(&dumbbell(), &plain(), [0.0, 0.4], 45.0, Corner::Extend);
             for k in [1, 3] {
-                let s = b.face(f.walls[0][k]).unwrap().surface().clone();
-                let s0 = b0.face(f0.walls[0][k]).unwrap().surface().clone();
+                let s = b.face(f.walls[0][k][0]).unwrap().surface().clone();
+                let s0 = b0.face(f0.walls[0][k][0]).unwrap().surface().clone();
                 assert_eq!(s, s0, "{hh} {k}");
             }
             // 12 walls less the 2 joined, the start cap and the end caps.
@@ -621,7 +621,7 @@ fn the_shape_changes_on_the_way_up() {
     let (b, f) = built(&notch, &plain(), [0.0, 1.0], 45.0, Corner::Extend);
     assert_eq!(f.ends.len(), 2);
     // The base is one face, below the split and on both sides above it.
-    let base = b.face(f.walls[0][0]).unwrap();
+    let base = b.face(f.walls[0][0][0]).unwrap();
     assert_eq!(base.loops().count(), 1);
     // A rounded corner whose arc reaches 0 at 1, then a ridge at 2 (two events).
     let rounded = region(

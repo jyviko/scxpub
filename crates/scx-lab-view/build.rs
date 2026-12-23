@@ -5,7 +5,9 @@
 //! regular file (never a link) of at most 1 MiB, its name plain and at most 64 long, at most
 //! 64 cases. With `SCX_LAB_PREVIEWS` naming a folder, each case's preview picture there
 //! and its test points' (PF6131: `NAME.KEY.qoi`, drawn by `lab-preview` at publish) is built in.
+//! So is the headline of each docs/12 entry a bundled point's `pin_wrong` line names (PF7275).
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::{env, fs};
@@ -70,6 +72,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "    ({name:?}, include_str!({:?})),",
             path.display().to_string()
         )?;
+    }
+    out.push_str("];\n");
+    // why a pin's body is wrong (PF7275): the headline of the docs/12 entry each names
+    let bugs = here.join("../../docs/12-solidcore-bugs.md");
+    println!("cargo::rerun-if-changed={}", bugs.display());
+    let bugs = fs::read_to_string(&bugs)?;
+    let mut slugs = BTreeSet::new();
+    for (_, path) in &points {
+        for line in fs::read_to_string(path)?.lines() {
+            let rest = line.trim_start().strip_prefix("pin_wrong ");
+            slugs.extend(rest.and_then(|r| r.split(' ').next()).map(str::to_string));
+        }
+    }
+    out.push_str(
+        "/// The docs/12 entries the bundled points' `pin_wrong` lines name: slug and headline.\n",
+    );
+    out.push_str("pub const PIN_BUGS: &[(&str, &str)] = &[\n");
+    for slug in &slugs {
+        let headline = bugs
+            .split_once(&format!("\n### `{slug}`\n"))
+            .and_then(|(_, entry)| entry.lines().find(|l| !l.trim().is_empty()))
+            .and_then(|l| l.trim().strip_prefix("**")?.split_once("**"))
+            .map(|(headline, _)| headline)
+            .ok_or_else(|| format!("docs/12 has no entry {slug} with a headline"))?;
+        writeln!(out, "    ({slug:?}, {headline:?}),")?;
     }
     out.push_str("];\n");
     // the preview pictures (PF6131), where the build is given a folder of them

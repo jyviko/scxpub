@@ -16,9 +16,10 @@
 //! of points at which the two features face each other are taken too, from their axes and
 //! centres ([`facing`]; the pin's #33138, row PF6542). Which of those searches runs is read
 //! from the two features' stored kinds, never from how the rounds ended: both kinds of pair
-//! stand beside each other and the nearest on both faces wins. Two free-form faces, or two
-//! cones, have no such search: the rounds alone answer there, slowly near a contact (they read
-//! too far, inside the bracket). A face's nearest point is its surface's: a closed form on an
+//! stand beside each other and the nearest on both faces wins. A pair with a free-form face or a
+//! cone has neither: the rounds end too far near a contact and nothing gives it an axis to start
+//! from, so both its points are moved at once, from the seed and from the faces' spans that lie
+//! near each other ([`joint`], row PF6726). A face's nearest point is its surface's: a closed form on an
 //! analytic surface ([`surface_foot`]), Newton from the last round's uv on a NURBS or procedural
 //! one ([`Surface::point_near`], the first round from the certified foot, as the pin's first
 //! projection has no hint); an edge's is [`super::onto_edge_at`]'s (its curve's foot inside its
@@ -46,6 +47,7 @@ use crate::error::{BodyqDefect, BodyqError};
 use crate::geom::surface_foot;
 
 mod facing;
+mod joint;
 
 /// Most face pairs near the nearest seeds whose points are settled (the pin adapter's
 /// `MAX_FACE_PAIRS`).
@@ -191,7 +193,7 @@ fn search(
     let reach = |chord: f64, size: f64| 2.0 * chord + 1e-9 * size.max(1.0);
     let (reach_a, reach_b) = (reach(seeds.chord[0], size_a), reach(seeds.chord[1], size_b));
     let mut tried = std::collections::BTreeSet::new();
-    for (_, s) in pairs {
+    for (far, s) in pairs {
         let (Some(face_a), Some(face_b)) = (a.face(s.a.0), b.face(s.b.0)) else {
             continue;
         };
@@ -201,6 +203,30 @@ fn search(
             for &kb in &xb {
                 stop.check()?;
                 if !tried.insert((entity(licence, ka), entity(licence, kb))) {
+                    continue;
+                }
+                // perf: two stored cones a hair apart cost 3.1 times the rounds they replace
+                // (29.0M instructions against 9.4M), which read 1.7e-3 too far there; splines cost
+                // a third to a tenth.
+                if how == Search::Whole && joint::takes(licence, ka, kb) {
+                    let Some(pair) = joint::Joint::new(licence, ka, kb, body_scale, contact) else {
+                        continue;
+                    };
+                    // The meshes' points are within their chords of the faces.
+                    let [chord_a, chord_b] = seeds.chord;
+                    let seeded = far + chord_a + chord_b;
+                    let least = best.map_or(seeded, |(d, _)| d.min(seeded));
+                    let mut take = |p, q| match keep(licence, (ka, p), (kb, q), contact, best) {
+                        ControlFlow::Break(()) => ControlFlow::Break(()),
+                        ControlFlow::Continue(()) => {
+                            ControlFlow::Continue(best.map_or(seeded, |(d, _)| d))
+                        }
+                    };
+                    let done =
+                        joint::nearest(licence, &pair, s.b.1, least, &mut take, budget, stop)?;
+                    if done.is_break() {
+                        return Ok(());
+                    }
                     continue;
                 }
                 let scale = body_scale.max(s.b.1.to_vec().length());

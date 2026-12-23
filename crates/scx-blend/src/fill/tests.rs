@@ -345,7 +345,16 @@ fn round_jets_follow_their_rails() {
     let (body, asks, plan) = curved_corner();
     let corner = corner_at(&body, &plan, p(15.0, 5.0, 4.0));
     let opts = BlendOptions::default();
-    let hole = setback_hole(&body, &plan, &asks, corner, &opts).unwrap();
+    let hole = setback_hole(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &opts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let curved = curved_setbacks(&body, &plan, &asks, corner, &opts)
         .unwrap()
         .unwrap();
@@ -416,7 +425,16 @@ fn circular_rounds_beside_a_cylinder_take_the_curved_graph_fill() {
         .unwrap()
         .unwrap();
     let fill = |margin| {
-        let hole = setback_hole(&body, &plan, &asks, corner, &opts).unwrap();
+        let hole = setback_hole(
+            &body,
+            &plan,
+            &asks,
+            corner,
+            &opts,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         let mut budget = Budget::unlimited();
         let stop = Stop::new();
         curved_graph(
@@ -507,8 +525,27 @@ fn a_spring_over_a_hole_in_its_face_is_refused_naming_the_scale_that_clears() {
     assert!(k > 0.5 && k < 1.0, "{k}");
     // the springs at `k` times the setbacks, and a little past it
     let off_at = |k: f64| {
-        let at = scaled_options(&body, &plan, &asks, corner, &opts, k).unwrap();
-        let hole = setback_hole(&body, &plan, &asks, corner, &at).unwrap();
+        let at = scaled_options(
+            &body,
+            &plan,
+            &asks,
+            corner,
+            &opts,
+            k,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let hole = setback_hole(
+            &body,
+            &plan,
+            &asks,
+            corner,
+            &at,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         let longest = hole
             .setbacks
             .iter()
@@ -544,8 +581,27 @@ fn a_hole_inside_the_corners_piece_of_a_face_is_refused() {
     let opts = BlendOptions::default();
     let off_at = |body: &Brep, plan: &Plan, asks: &[BlendAsk], k: f64| {
         let corner = corner_at(body, plan, v);
-        let at = scaled_options(body, plan, asks, corner, &opts, k).unwrap();
-        let hole = setback_hole(body, plan, asks, corner, &at).unwrap();
+        let at = scaled_options(
+            body,
+            plan,
+            asks,
+            corner,
+            &opts,
+            k,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let hole = setback_hole(
+            body,
+            plan,
+            asks,
+            corner,
+            &at,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         let curved = curved_setbacks(body, plan, asks, corner, &at)
             .unwrap()
             .unwrap();
@@ -591,7 +647,17 @@ fn asked_setbacks_too_short_beside_a_cylinder_name_the_scale_that_builds() {
     let v = p(15.0, 5.0, 4.0);
     let corner = corner_at(&body, &plan, v);
     let opts = BlendOptions::default();
-    let short = scaled_options(&body, &plan, &asks, corner, &opts, 0.8).unwrap();
+    let short = scaled_options(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &opts,
+        0.8,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let (made, _) = routed(&body, &asks, &plan, v, &short);
     let Err(FillError::SetbackTooShort {
         builds: Some(k),
@@ -601,7 +667,17 @@ fn asked_setbacks_too_short_beside_a_cylinder_name_the_scale_that_builds() {
         panic!("{made:?}")
     };
     assert!(k > 1.0 && k <= 1.25, "{k}");
-    let named = scaled_options(&body, &plan, &asks, corner, &opts, 0.8 * k).unwrap();
+    let named = scaled_options(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &opts,
+        0.8 * k,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let (made, _) = routed(&body, &asks, &plan, v, &named);
     assert_eq!(made.unwrap().faces.len(), 6);
 }

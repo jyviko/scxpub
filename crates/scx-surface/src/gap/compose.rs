@@ -17,7 +17,10 @@
 //! plane's chart at the curve's own parameter (a fill's edges, whose parameters are its
 //! plane's coordinates, `scx_repair::patch_loop`) is the affine image of the curve, so its
 //! piece is the curve's homogeneous Bernstein coefficients mapped ([`chart_piece`]),
-//! rational where the curve is. A weighted `s = x / W` gives
+//! rational where the curve is.
+//!
+//! **A weighted pcurve** (that image, or a NURBS pcurve with weights, PF7047). A weighted
+//! `s = x / W` gives
 //! `W^m B_i^m(s) = C(m, i) x^i (W - x)^(m-i)`, one factor `W^(m+n)` for every term of
 //! `S(p(t))`'s homogeneous form, which its ratio cancels; the degree is the polynomial one's.
 //!
@@ -268,9 +271,10 @@ struct UvPiece {
     w: Option<Poly>,
 }
 
-/// The pcurve's piece over `[a, b]`; `None` for a rational NURBS pcurve, one crossing a
-/// knot, or a kind other than a line, a NURBS curve or a plane's chart of a line or a NURBS
-/// curve ([`chart_piece`]).
+/// The pcurve's piece over `[a, b]`, a NURBS curve's from its homogeneous points and weights
+/// as they are stored, so with no remainder; `None` for a NURBS pcurve crossing a knot, or a
+/// kind other than a line, a NURBS curve or a plane's chart of a line or a NURBS curve
+/// ([`chart_piece`]).
 fn pcurve_piece(pcurve: &Curve2, (a, b): (f64, f64)) -> Option<UvPiece> {
     let ab = (Ivl::from(a), Ivl::from(b));
     match pcurve {
@@ -282,9 +286,21 @@ fn pcurve_piece(pcurve: &Curve2, (a, b): (f64, f64)) -> Option<UvPiece> {
                 w: None,
             })
         }
-        Curve2::Nurbs(n) if n.weights().is_none() => {
+        Curve2::Nurbs(n) => {
             let (p, knots) = (n.degree(), n.knots());
             let s = one_span(knots, p, a, b)?;
+            if let (Some(h), Some(ws)) = (n.weighted_points(), n.weights()) {
+                let at = |i: usize| {
+                    let &[x, y] = h.get(i)?;
+                    Some([x, y, *ws.get(i)?])
+                };
+                let bern = span_piece(knots, p, s, at, ab)?;
+                return Some(UvPiece {
+                    u: column(&bern, 0)?,
+                    v: column(&bern, 1)?,
+                    w: Some(column(&bern, 2)?),
+                });
+            }
             let bern = span_piece(knots, p, s, |i| n.points().get(i).copied(), ab)?;
             Some(UvPiece {
                 u: column(&bern, 0)?,
@@ -366,6 +382,30 @@ fn chart_piece(o: &OnChart, ab: (Ivl, Ivl)) -> Option<UvPiece> {
         v: along(f.y().as_vec())?,
         w,
     })
+}
+
+/// The largest ratio of two of a NURBS pcurve's weights that is composed: `2^(DEPTH - 6)`.
+///
+/// The ratio caps the work, by experience: it enters no certificate. A weight of degree `p`
+/// whose coefficients are `r` apart is at most `1 + p r h` apart over a part of width `h`
+/// beside its least one, so it is even there only after about `log2(p r)` halvings. At this
+/// ratio they are `DEPTH` less a few; past it a part is likely to run out of halvings before
+/// its bound closes, and the search, which reads the pcurve's own points, takes the edge.
+/// An even weight alone does not make the bound tight: a Bernstein hull may lie well above
+/// its polynomial at any ratio.
+///
+/// The enclosures too widen with the ratio, about `eps` times it of the points' size (5e-10
+/// at this ratio on a net 4 long): an aim finer than that leaves the part to the search
+/// after one piece, as [`Node::blur`] decides for any other.
+const SPREAD: f64 = (1_u32 << (DEPTH - 6)) as f64;
+
+/// Whether no weight of a NURBS pcurve (each positive, [`NurbsCurve::new`]) is more than
+/// [`SPREAD`] times another.
+fn evenly_weighted(w: &[f64]) -> bool {
+    let (lo, hi) = w
+        .iter()
+        .fold((f64::INFINITY, 0.0_f64), |(l, h), &x| (l.min(x), h.max(x)));
+    hi <= SPREAD * lo
 }
 
 /// The hull of a piece's values over `[0, 1]`: of its coefficients, or of their ratios to
@@ -1044,8 +1084,8 @@ pub(super) type Nets = BTreeMap<(usize, usize), Vec<Vec<[Ivl; 4]>>>;
 
 impl PcurveOnCells<'_> {
     /// Whether the edge has a closed form at all: the curve a line, a circle, an ellipse or a
-    /// NURBS curve, the pcurve a line, a polynomial NURBS curve or a plane's chart of a line
-    /// or a NURBS curve ([`on_plane`]), and the difference of no
+    /// NURBS curve, the pcurve a line, a NURBS curve whose weights are within [`SPREAD`]
+    /// of each other or a plane's chart of a line or a NURBS curve ([`on_plane`]), and the difference of no
     /// more than degree [`MOST`]. Asked once an edge, so an edge of any other kind builds no
     /// piece only to drop it.
     pub(super) fn composes(&self) -> bool {
@@ -1057,7 +1097,7 @@ impl PcurveOnCells<'_> {
         };
         let pcurve = match self.0.pcurve {
             Curve2::Line(_) => 1,
-            Curve2::Nurbs(n) if n.weights().is_none() => n.degree(),
+            Curve2::Nurbs(n) if n.weights().is_none_or(evenly_weighted) => n.degree(),
             // A plane's chart of a curve: of the curve's degree, rational where it is.
             Curve2::OnChart(o) => match on_plane(o) {
                 Some(Curve::Line(_)) => 1,

@@ -493,7 +493,7 @@ fn bent(
 
 /// The record edges of `body` bounding only faces descended from one sweep of `of`'s
 /// primitives that the [`Edges::Swept`] selection `(part, at)` takes, read on the
-/// body opened in scx ([`scx_lab::swept::takes`], as on scx); `Err` (the lab's refusal) where
+/// body opened in scx ([`scx_lab::swept::pick`], as on scx); `Err` (the lab's refusal) where
 /// the body does not open or an edge is not read.
 fn swept_edges(
     case: &Case,
@@ -525,19 +525,18 @@ fn swept_edges(
             continue;
         };
         let set = case.picked(Pick::Shape(n));
-        for (e, faces) in faces_of.iter().enumerate() {
-            if faces.is_empty() || !faces.iter().all(|&f| picked_face(&carried, f, &set)) {
-                continue;
-            }
-            let Some(&id) = opened.index.edges.get(e) else {
+        let picked = match scx_lab::swept::pick(s, &opened.body, part, at) {
+            Ok(p) => p,
+            Err(name) => return Ok(Err(name)),
+        };
+        for id in picked {
+            let Some(e) = opened.index.edges.iter().position(|&i| i == id) else {
                 return Ok(Err("lab_swept_unread"));
             };
-            match scx_lab::swept::takes(s, &opened.body, id, part, at) {
-                Ok(true) => {
-                    out.insert(e);
-                }
-                Ok(false) => {}
-                Err(name) => return Ok(Err(name)),
+            if faces_of.get(e).is_some_and(|fs| {
+                !fs.is_empty() && fs.iter().all(|&f| picked_face(&carried, f, &set))
+            }) {
+                out.insert(e);
             }
         }
     }
@@ -1093,7 +1092,8 @@ fn read(record: Record) -> (Read, Option<OpenedIds>) {
 }
 
 /// The pin's record as the `SCBREP05` file the pin writes, read by scx's reader and opened
-/// exactly; `Err` names the stage that refused it.
+/// exactly; `Err` names the stage that refused it, and for the opening its cause and the
+/// record entity it names.
 fn open(record: Record) -> Result<scx_import_sc::Opened, String> {
     let saved = Saved {
         solid: record,
@@ -1121,7 +1121,10 @@ fn open(record: Record) -> Result<scx_import_sc::Opened, String> {
         scx_import_sc::Trust::Exact,
         &mut PlainCx::new().cx(&doc),
     )
-    .map_err(|e| format!("scx_open_{}", variant_name(&format!("{:?}", e.cause))))
+    .map_err(|e| match &e.site {
+        Some(at) => format!("scx_open_{} at {at:?}: {}", e.name(), e.cause),
+        None => format!("scx_open_{}: {}", e.name(), e.cause),
+    })
 }
 
 /// Builds `case` on the pin and reports on its shown shape, its parts timed by `clock`

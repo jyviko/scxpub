@@ -3,7 +3,7 @@
 //! against double-double; the pieces of the edge's curve against the curve; and the gap
 //! over several cells, across knot lines and by whole periods, against the gap sampled.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{PI, SQRT_2, TAU};
 use std::sync::Arc;
 
 use scx_curve::{Circle, Ellipse, OnChart};
@@ -588,7 +588,8 @@ fn a_pcurve_along_a_padded_nets_side_is_held_by_its_poles() {
     assert_eq!(left, 0);
     assert!((1.1e-5..1.2e-5).contains(&b.upper()), "{b:?}");
     assert_eq!(kept_in(&n, &pcurve, false), [None, None]);
-    // one pole the least step past the side: its values are not proved on the box
+    // one pole past the side: on it by a parameter's rounding there, else its values are not
+    // proved on the box
     let Curve2::Nurbs(c) = &pcurve else {
         unreachable!()
     };
@@ -600,7 +601,9 @@ fn a_pcurve_along_a_padded_nets_side_is_held_by_its_poles() {
     };
     assert!(moved(side).iter().all(Option::is_some));
     assert!(moved(side.next_up()).iter().all(Option::is_some));
-    assert_eq!(moved(side.next_down())[1], None);
+    assert!(moved(side.next_down()).iter().all(Option::is_some));
+    let rounding = 8.0 * f64::EPSILON * side.abs().max(1.0);
+    assert_eq!(moved(side - 2.0 * rounding)[1], None);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -619,8 +622,8 @@ fn field<'a>(n: &'a NurbsSurface<3>, pcurve: &'a Curve2, curve: &'a Curve) -> Pc
 }
 
 /// A circle, an ellipse, a line and a spline edge compose over a polynomial pcurve; a parabola or
-/// a hyperbola, a rational pcurve, and a difference past degree `MOST` do not (they go to the
-/// search).
+/// a hyperbola, and a difference past degree `MOST` do not (they go to the search). A rational
+/// pcurve composes.
 #[test]
 fn only_the_edges_with_a_polynomial_form_compose() {
     let mm = Length::from_mm;
@@ -649,7 +652,7 @@ fn only_the_edges_with_a_polynomial_form_compose() {
     );
     assert!(!on_line(&hyperbola));
 
-    // A rational pcurve (a quarter circle in the parameter plane as weighted poles).
+    // A rational pcurve (a quarter circle in the parameter plane as weighted poles, PF7047).
     let w = FRAC_1_SQRT_2;
     let rational = Curve2::Nurbs(Arc::new(
         NurbsCurve::new(
@@ -659,7 +662,7 @@ fn only_the_edges_with_a_polynomial_form_compose() {
         )
         .unwrap(),
     ));
-    assert!(!PcurveOnCells(&field(&n, &rational, &spline)).composes());
+    assert!(PcurveOnCells(&field(&n, &rational, &spline)).composes());
 
     // Degree 8 pcurve on a bicubic: 8 * 6 + 2 is past 40.
     let high = uv_curve(
@@ -838,4 +841,243 @@ fn only_a_plane_charts_pcurve_composes() {
         .unwrap(),
     ));
     assert!(!PcurveOnCells(&field(&n, &on_cylinder, &curve)).composes());
+}
+
+// ---------------------------------------------------------------------------------------
+// PF7047: a NURBS pcurve with weights.
+
+/// The curve over `[0, end]` (one span) of these control points and weights.
+fn weighted<const D: usize>(points: Vec<[f64; D]>, w: Vec<f64>, end: f64) -> NurbsCurve<D> {
+    let p = points.len() - 1;
+    let mut knots = vec![0.0; p + 1];
+    knots.extend(vec![end; p + 1]);
+    NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points, Some(w)).unwrap()
+}
+
+/// The plane `z = 0` as a net whose parameters are `x` and `y`, over `[0, 4] x [0, 3]`.
+fn flat() -> NurbsSurface<3> {
+    let k = |b: f64| KnotVector::new(1, vec![0.0, 0.0, b, b]).unwrap();
+    let points = vec![[0.0; 3], [0.0, 3.0, 0.0], [4.0, 0.0, 0.0], [4.0, 3.0, 0.0]];
+    NurbsSurface::new(k(4.0), k(3.0), Net::new(2, 2, points).unwrap(), None).unwrap()
+}
+
+/// `count` control points inside the domain, and weights from 1 to `spread`, both met, the
+/// others spread evenly in size.
+fn spread_curve(seq: &mut Seq, count: usize, spread: f64) -> (Vec<[f64; 2]>, Vec<f64>) {
+    let points = (0..count)
+        .map(|_| [0.3 + 3.4 * seq.next(), 0.3 + 2.4 * seq.next()])
+        .collect();
+    let mut w: Vec<f64> = (0..count)
+        .map(|_| fmath::powf(spread, seq.next()))
+        .collect();
+    let i = seq.below(count);
+    w[i] = 1.0;
+    w[(i + 1 + seq.below(count - 1)) % count] = spread;
+    (points, w)
+}
+
+/// The largest `|S(p(t)) - C(t)|` at 8001 parameters over `[0, end]`, spread evenly in
+/// `log(t / (end - t))`: a curve whose weights differ by a factor turns from one control
+/// point to the next where that ratio is of the factor's size, however near an end.
+fn sampled_gap(n: &NurbsSurface<3>, pcurve: &Curve2, curve: &Curve, end: f64) -> f64 {
+    (-4000..=4000)
+        .map(|i| {
+            let t = end / (1.0 + fmath::powf(2.0, -f64::from(i) / 100.0));
+            let q = pcurve.point(t);
+            (on(n, [q.x, q.y]) - curve.point(t)).length()
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The closed form alone over `[0, end]`, nothing left to the search.
+fn closed(
+    (n, pcurve, curve): (&NurbsSurface<3>, &Curve2, &Curve),
+    end: f64,
+    aim: Aim,
+    budget: &mut Budget,
+) -> Bracket {
+    let field = field(n, pcurve, curve);
+    let cells = PcurveOnCells(&field);
+    assert!(cells.composes());
+    let found = cells
+        .gap(&[0.0, end], aim, &mut Nets::new(), budget, &Stop::new())
+        .unwrap();
+    assert!(found.left.is_empty(), "{:?} left", found.left);
+    found.bracket
+}
+
+fn reversed<const D: usize>(c: &NurbsCurve<D>) -> NurbsCurve<D> {
+    let (mut p, mut w) = (c.points().to_vec(), c.weights().unwrap().to_vec());
+    p.reverse();
+    w.reverse();
+    weighted(p, w, 1.0)
+}
+
+/// The bound holds the gap sampled and is the width asked above it, on polynomial and
+/// rational nets across their cell lines, for weights alike and up to 256 apart (past about
+/// 1000 a part may cross more cells than are composed, and is left to the search), and the
+/// same edge run backwards has the same gap.
+#[test]
+fn a_weighted_pcurves_bound_holds_the_gap() {
+    let mut seq = Seq(7047);
+    for spread in [1.0, 2.0, 16.0, 256.0] {
+        for case in 0..12 {
+            let (uv, w) = spread_curve(&mut seq, 3 + case % 4, spread);
+            let n = net_over(
+                [(3, 1), (2, 1), (3, 2)][case % 3],
+                [(3, 1), (1, 1), (2, 1)][case % 3],
+                case % 2 == 1,
+            );
+            let ends = [on(&n, uv[0]), on(&n, uv[uv.len() - 1])];
+            let p = weighted(uv, w, 1.0);
+            let back = Curve2::Nurbs(Arc::new(reversed(&p)));
+            let p = Curve2::Nurbs(Arc::new(p));
+            let c = Curve::Nurbs(Arc::new(weighted(
+                vec![ends[0].to_array(), [2.0, 1.5, 0.4], ends[1].to_array()],
+                vec![1.0, spread, 1.0],
+                1.0,
+            )));
+            let Curve::Nurbs(c3) = &c else { unreachable!() };
+            let c_back = Curve::Nurbs(Arc::new(reversed(c3)));
+            let aim = Aim::Width(1e-6);
+            let b = closed((&n, &p, &c), 1.0, aim, &mut Budget::new(20_000));
+            let most = sampled_gap(&n, &p, &c, 1.0);
+            assert!(b.upper - b.lower <= 1e-6, "{spread} {case}: {b:?}");
+            assert!(most <= b.upper, "{spread} {case}: {most} above {b:?}");
+            assert!(b.upper - most < 1e-3, "{spread} {case}: {most} under {b:?}");
+            let r = closed((&n, &back, &c_back), 1.0, aim, &mut Budget::new(20_000));
+            assert!(
+                r.lower <= b.upper && b.lower <= r.upper,
+                "{spread} {case}: {b:?} backwards {r:?}"
+            );
+        }
+    }
+}
+
+/// A curve over the plane at the height `d`, above or below, on its pcurve's own weights,
+/// has the gap `|d|` exactly: it is within an allowance just over that and proved past one
+/// just under it (by a millionth and the enclosures' width), in the units of one piece and no search, forwards and backwards.
+#[test]
+fn a_weighted_pcurve_just_outside_the_allowance_is_refused() {
+    let n = flat();
+    let mut seq = Seq(47);
+    for spread in [1.0, 3.0, SPREAD] {
+        // The enclosures of a piece are about `eps` times the spread of the points' size wide.
+        let blur = 64.0 * f64::EPSILON * spread * 4.0;
+        for d in [1e-5, -1e-5, 1e-2, -1e-2] {
+            let (uv, w) = spread_curve(&mut seq, 4, spread);
+            let p = weighted(uv.clone(), w.clone(), 1.0);
+            let c = weighted(uv.iter().map(|q| [q[0], q[1], d]).collect(), w, 1.0);
+            for (p, c) in [(reversed(&p), reversed(&c)), (p, c)] {
+                let (p, c) = (Curve2::Nurbs(Arc::new(p)), Curve::Nurbs(Arc::new(c)));
+                for (side, past) in [(1.0, false), (-1.0, true)] {
+                    let allowance = d.abs() + side * (1e-6 * d.abs() + blur);
+                    let mut budget = Budget::new(4);
+                    let b = closed((&n, &p, &c), 1.0, Aim::Against(allowance), &mut budget);
+                    assert_eq!(b.exceeds(allowance), Some(past), "{spread} {d}: {b:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A quarter circle's rational quadratic in the plane, weights `1, cos 45, 1`: on the same
+/// arc its gap is rounding, and off the circle at its own angle the gap is that of the two
+/// angles, `2 r sin(|phi(t) - t| / 2)`, whose largest value is read in closed form of `t`.
+#[test]
+fn a_weighted_arc_is_bounded_against_its_circle() {
+    let (n, r) = (flat(), 1.5);
+    let w = vec![1.0, FRAC_1_SQRT_2, 1.0];
+    let uv = vec![[0.5 + r, 0.5], [0.5 + r, 0.5 + r], [0.5, 0.5 + r]];
+    let p = Curve2::Nurbs(Arc::new(weighted(uv.clone(), w.clone(), PI / 2.0)));
+    let same = uv.iter().map(|q| [q[0], q[1], 0.0]).collect();
+    let same = Curve::Nurbs(Arc::new(weighted(same, w, PI / 2.0)));
+    let aim = Aim::Against(1e-12);
+    let b = closed((&n, &p, &same), PI / 2.0, aim, &mut Budget::new(4));
+    assert!(b.upper <= 1e-12, "{b:?}");
+
+    let frame = Frame::new(
+        Point3::new(0.5, 0.5, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let circle = Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap());
+    let aim = Aim::Width(1e-9);
+    let b = closed((&n, &p, &circle), PI / 2.0, aim, &mut Budget::new(20_000));
+    // The rational quarter at `s = 2 t / pi`: `tan(phi / 2)` is `s / (s + sqrt 2 (1 - s))`.
+    let most = (0..=20_000)
+        .map(|i| {
+            let s = f64::from(i) / 20_000.0;
+            let phi = 2.0 * fmath::atan2(s, s + SQRT_2 * (1.0 - s));
+            2.0 * r * fmath::sin((phi - s * PI / 2.0).abs() / 2.0)
+        })
+        .fold(0.0, f64::max);
+    assert!(most > 1e-3, "{most}");
+    assert!((b.upper - most).abs() < 2e-9 + 1e-8, "{b:?} {most}");
+    assert!(most <= b.upper, "{b:?} {most}");
+}
+
+/// PF7047's cost: an edge on its own weights over a net is proved from its pieces, a unit
+/// each, where the search needs many times that. Past [`SPREAD`] the edge is the search's.
+#[test]
+fn a_weighted_pcurve_needs_no_search() {
+    let n = flat();
+    let mut seq = Seq(4);
+    for ulp in [0.0, f64::EPSILON] {
+        let (uv, _) = spread_curve(&mut seq, 4, 1.0);
+        let w = vec![1.0, 1.0 + ulp, 1.0, 1.0 - ulp / 2.0];
+        let c = uv.iter().map(|q| [q[0], q[1], 0.0]).collect();
+        let c = Curve::Nurbs(Arc::new(weighted(c, w.clone(), 1.0)));
+        let p = Curve2::Nurbs(Arc::new(weighted(uv, w, 1.0)));
+        let aim = Aim::Against(1e-9);
+        let mut few = Budget::new(4);
+        let b = super::super::pcurve_edge_gap(
+            &crate::Surface::Nurbs(Arc::new(n.clone())),
+            &p,
+            &c,
+            &scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+            aim,
+            &mut few,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(b.upper <= 1e-9 && few.used() <= 2, "{b:?} {few:?}");
+        let mut same = Budget::new(4);
+        let f = field(&n, &p, &c);
+        assert!(super::super::search(&f, &[0.0, 1.0], aim, &mut same, &Stop::new()).is_err());
+    }
+    let (uv, w) = spread_curve(&mut seq, 4, 2.0 * SPREAD);
+    let c = chord(on(&n, uv[0]), on(&n, uv[3]));
+    let p = Curve2::Nurbs(Arc::new(weighted(uv, w, 1.0)));
+    assert!(!PcurveOnCells(&field(&n, &p, &c)).composes());
+}
+
+/// Weights [`SPREAD`] apart over a net of several cells: whatever is left to the search, the
+/// bracket holds the gap.
+#[test]
+fn a_widely_weighted_pcurve_is_bounded_with_the_searchs_help() {
+    let mut seq = Seq(24);
+    for case in 0..6 {
+        let (uv, w) = spread_curve(&mut seq, 3 + case % 3, SPREAD);
+        let n = net_over((2, 1), (2, 1), case % 2 == 1);
+        let c = chord(on(&n, uv[0]), on(&n, uv[uv.len() - 1]));
+        let p = Curve2::Nurbs(Arc::new(weighted(uv, w, 1.0)));
+        assert!(PcurveOnCells(&field(&n, &p, &c)).composes());
+        let b = super::super::pcurve_edge_gap(
+            &crate::Surface::Nurbs(Arc::new(n.clone())),
+            &p,
+            &c,
+            &scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+            Aim::Width(1e-4),
+            &mut Budget::new(20_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        let most = sampled_gap(&n, &p, &c, 1.0);
+        assert!(
+            most <= b.upper && b.upper - b.lower <= 1e-4,
+            "{case}: {most} {b:?}"
+        );
+    }
 }

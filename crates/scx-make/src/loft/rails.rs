@@ -165,12 +165,13 @@ pub(super) fn loft_rails_within(
     Ok(made)
 }
 
-/// [`loft_rails`] on to the point `apex`: the loft from the one `section` to `apex` (the plain
-/// [`loft_to_point`](super::loft_to_point)'s skin, its last row collapsed onto the apex), held
-/// to 1 to [`MAX_RAILS`] `rails` that run from the section to the apex (the pin's
-/// `loft_to_point_with_rails`, #20985; SolidCraft's `railed_to_point` takes up to its
+/// [`loft_rails`] on to the point `apex`: the loft through `sections`, one or more, to `apex`
+/// past the last (the plain [`loft_to_point`](super::loft_to_point)'s skin, its last row
+/// collapsed onto the apex), held to 1 to [`MAX_RAILS`] `rails` that run through every section
+/// to the apex (the pin's `loft_to_point_with_rails`, #20985, and
+/// `loft_sections_to_point_with_rails`, #34991; SolidCraft's `railed_to_point` takes up to its
 /// `MAX_LOFT_RAILS`, 16, three or more warping each station). The rails' stations are placed
-/// and certified as [`loft_rails`]'s; for three or more the section is first refined for the
+/// and certified as [`loft_rails`]'s; for three or more the sections are first refined for the
 /// warp as [`loft_rails`] refines its sections.
 ///
 /// Unlike the plain loft to a point this does not refuse a section of more than one piece: the
@@ -182,7 +183,7 @@ pub(super) fn loft_rails_within(
 /// As [`loft_rails`], and the plain loft to a point's refusals for the apex.
 #[allow(clippy::too_many_arguments)] // the loft's inputs, the rails' and the run's
 pub fn loft_rails_to_point(
-    section: &Section,
+    sections: &[Section],
     apex: Point3,
     rails: &[NurbsCurve<3>],
     fit: RailFit,
@@ -191,7 +192,7 @@ pub fn loft_rails_to_point(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let made = loft_rails_to_point_within(section, apex, rails, fit, tolerance, cx, &mut budget);
+    let made = loft_rails_to_point_within(sections, apex, rails, fit, tolerance, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     crate::owing(made, cx, mark)
 }
@@ -199,7 +200,7 @@ pub fn loft_rails_to_point(
 /// [`loft_rails_to_point`] under the caller's `budget`.
 #[allow(clippy::too_many_arguments)]
 fn loft_rails_to_point_within(
-    section: &Section,
+    sections: &[Section],
     apex: Point3,
     rails: &[NurbsCurve<3>],
     fit: RailFit,
@@ -215,7 +216,7 @@ fn loft_rails_to_point_within(
     check_tolerance(tolerance, *doc)?;
     let crossed = crossed(rails);
     let mut plan = Plan::build(
-        core::slice::from_ref(section),
+        sections,
         [super::build::LoftEnd::Free; 2],
         Holds {
             apex: Some(apex),
@@ -228,7 +229,7 @@ fn loft_rails_to_point_within(
         stop,
     )?;
     plan.owe(cx);
-    // Three or more rails warp each station, which moves its control points: the section
+    // Three or more rails warp each station, which moves its control points: the sections
     // (and the apex's collapsed row) takes the spans the warp needs first (SolidCraft's
     // `refined_for_rails` in `railed_ending`, as `loft_rails_within`).
     if rails.len() >= 3 {

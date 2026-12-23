@@ -51,6 +51,7 @@ use scx_num::budget::{Budget, Stop};
 
 use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::{Operands, Side, recorded, surface_foot};
+use crate::given::Given;
 
 /// One merged point: where the operands meet, as one place.
 #[derive(Debug, Clone, PartialEq)]
@@ -620,6 +621,10 @@ pub(crate) struct Merged {
 /// from the corner, which main builds through), and a piece whose length bracket is not
 /// found is never read.
 ///
+/// A touch `c` (`c.tangent`: `g` reaches `f`'s surface and turns back) is a place of its own,
+/// but where it is read on a face and the caller stated `g` one with an edge of the other side
+/// ([`Fact::SameEdge`](crate::Fact::SameEdge), row `PF6388`, [`Given::is_end_of`]).
+///
 /// Row `PF6816`: a crossing within coincidence of an edge of the face is read on that edge, so
 /// the contact names two edges and either of the rim's faces may be the one crossed. It is the
 /// vertex's touch where the reading above holds against each face the edge bounds, and against
@@ -631,16 +636,18 @@ pub(crate) struct Merged {
 /// perf: per crossing of an edge inside it with a face or an edge, a set lookup per end; where an end
 /// is held, a scan of the contacts, a length bound, a surface foot and two derivative and
 /// normal enclosures, then the piece's proof (a surface foot per end, more per halving).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn face_touch_of_vertex(
     ops: Operands<'_>,
     touched: &Touched,
+    given: &Given,
     contacts: &[Contact],
     held_vertices: &BTreeSet<(Side, VertexId)>,
     c: &Contact,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<VertexTouch>, BooleanError> {
-    if c.tangent {
+    if c.tangent && !given.states_edges() {
         return Ok(None);
     }
     for side in Side::BOTH {
@@ -663,7 +670,7 @@ pub(crate) fn face_touch_of_vertex(
             }
             On::Vertex(_) => continue,
         };
-        if faces.is_empty() || own_end(ops, side, c).is_some() {
+        if faces.is_empty() || (c.tangent && rim.is_some()) || own_end(ops, side, c).is_some() {
             continue;
         }
         let Some(ge) = ops.of(side).edge(g) else {
@@ -679,6 +686,13 @@ pub(crate) fn face_touch_of_vertex(
         let ends = [(EdgeEnd::Start, gi.min()), (EdgeEnd::End, gi.max())];
         'ends: for (v, (end, tv)) in ge.ends().into_iter().zip(ends) {
             if !held_vertices.contains(&(side, v)) {
+                continue;
+            }
+            if c.tangent
+                && !faces
+                    .iter()
+                    .all(|&f| given.is_end_of(ops, contacts, (side, g, v), f))
+            {
                 continue;
             }
             if let Some((e, te)) = rim
@@ -2474,8 +2488,17 @@ mod rim_touch_tests {
             &stop,
         )
         .unwrap();
-        let touch =
-            face_touch_of_vertex(ops, &touched, &contacts, &held, c, &mut budget, &stop).unwrap();
+        let touch = face_touch_of_vertex(
+            ops,
+            &touched,
+            &crate::given::Given::NONE,
+            &contacts,
+            &held,
+            c,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
         if let Some(t) = &touch {
             let mut both = faces.to_vec();
             both.sort_unstable();

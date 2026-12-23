@@ -350,7 +350,7 @@ fn touch(body: &Brep, plan: &Plan, e: EdgeId, v: VertexId) -> Option<Touch> {
     let st = blend
         .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
         .ok()?;
-    let (centre, radius) = blend.section_circle(&st).ok()?;
+    let (centre, radius) = blend.section_circle(&st, side).ok()?;
     let [f0, f1] = st.feet();
     let axis = (f0 - centre).cross(f1 - centre).normalized()?.as_vec();
     let chord = f0 + (f1 - f0) * 0.5;

@@ -42,9 +42,13 @@
 use scx_brep::EdgeShape;
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
+use scx_num::math::Affine;
 use scx_num::tol::zone_reach_3d;
 use scx_num::units::Length;
+use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Surface, SurfaceError};
@@ -52,7 +56,20 @@ use scx_surface::{Surface, SurfaceError};
 use super::Tracer;
 use crate::TraceError;
 use crate::chain::{curve_of, read, tangent};
+use crate::far_edge::{Left, Wedge};
 use crate::flat::line_of;
+
+/// What [`rests`] reads of a round's two rails.
+#[derive(Default)]
+pub(super) struct Rest {
+    /// The support whose rail rests on another edge of its face, so the round is off it.
+    pub(super) off: Option<usize>,
+    /// Per support, the step in its face's parameters from the rail in across the face, where
+    /// the round takes the face whole and its rail is on it ([`Left::on_face`]): past the
+    /// rounding of a foot's place, so a foot moved by it is told on the face
+    /// ([`Tracer::inward`]). Nothing elsewhere.
+    pub(super) inward: [Vec2; 2],
+}
 
 /// The support (0 or 1) whose rail, through `feet` at the edge's middle, lies within the
 /// zone of another sharp straight edge of its face over a length more than the zone, or
@@ -70,18 +87,19 @@ pub(super) fn rests(
     runs_to: [Point3; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<usize>, TraceError> {
+) -> Result<Rest, TraceError> {
+    let mut rest = Rest::default();
     let body = tracer.body;
     let zone = body.resolution().zone().mm();
     let (curve, [ta, tb]) = curve_of(body, tracer.edge)?;
     let Some(edge) = body.edge(tracer.edge) else {
-        return Ok(None);
+        return Ok(rest);
     };
     let EdgeShape::Curve { interval, .. } = edge.shape() else {
-        return Ok(None);
+        return Ok(rest);
     };
     let Some((_, d)) = line_of(curve, *interval, tracer.tol) else {
-        return Ok(None);
+        return Ok(rest);
     };
     let [from, to] = [ta, tb].map(|t| (curve.point(t) - middle.p).dot(d));
     let runs = runs_to.map(|p| (p - middle.p).dot(d));
@@ -162,6 +180,11 @@ pub(super) fn rests(
             false
         };
         if used_up && !meets_asked() {
+            if let Some(slot) = rest.inward.get_mut(k)
+                && let Some(l) = far_side(tracer, &f, middle.p, over).filter(|l| l.on_face())
+            {
+                *slot = inward(&f, foot, over, l.slack);
+            }
             continue;
         }
         for u in f.uses() {
@@ -208,11 +231,12 @@ pub(super) fn rests(
                 }
             }
             if holds {
-                return Ok(Some(k));
+                rest.off = Some(k);
+                return Ok(rest);
             }
         }
     }
-    Ok(None)
+    Ok(rest)
 }
 
 /// Whether the plane face `f` ends at the rail all over, across it and along it, so the blend
@@ -259,7 +283,9 @@ fn used_up(
     let body = tracer.body;
     let zone = body.resolution().zone().mm();
     let width = over.length();
-    let across = -zone * width..=(width + near) * width;
+    // within the strip across, its limits a zone wide or more, to the rounding of a place
+    let strip = (width + near + gamma(8) * (largest(middle) + width)) * width;
+    let across = |q: f64| q >= -zone * width && q <= strip;
     let along = from - zone..=to + zone;
     // as far as the trace runs on past either end
     let reach = runs[0].min(runs[1]).min(from) - zone..=runs[0].max(runs[1]).max(to) + zone;
@@ -271,6 +297,9 @@ fn used_up(
     let ends = std::cell::OnceCell::new();
     let ends = || ends.get_or_init(|| end_faces(body, &edge, tracer.faces, middle, d));
     let is_end_face = |g: scx_brep::FaceId| ends().iter().any(|(.., fs)| fs.contains(&g));
+    // row PF6353: the edges that must be of the face's side past a vertex ([`end_sides`]), read
+    // only once the whole boundary is found within the strip
+    let mut curved = Vec::new();
     let mut past = Vec::new();
     for u in f.uses() {
         let Some(e) = body.edge(u.record().edge) else {
@@ -280,39 +309,55 @@ fn used_up(
             return Ok(false);
         };
         if line_of(curve, *interval, tracer.tol).is_none() {
-            // an edge that is not a line: one shared with an end face, its enclosure across
-            // within the strip
+            // an edge that is not a line: one shared with an end face, or of the end's side
+            // (row PF6353), its enclosure across within the strip
             if !e.fins().any(|fin| is_end_face(fin.face)) {
-                return Ok(false);
+                curved.push(e.id());
             }
             // within the strip across and within the run along
-            let b = curve.enclose_over(interval.min(), interval.max());
-            let [lo, hi] = spread(&b, middle, over);
-            let [a, z] = spread(&b, middle, d);
-            if !(across.contains(&lo)
-                && across.contains(&hi)
-                && reach.contains(&a)
-                && reach.contains(&z))
-            {
+            let Some([[lo, hi], [a, z]]) = reaches(curve, *interval, middle, over, d) else {
+                return Ok(false);
+            };
+            if !(across(lo) && across(hi) && reach.contains(&a) && reach.contains(&z)) {
                 return Ok(false);
             }
         }
         for v in [e.start(), e.end()] {
             let h = (v.point() - middle).dot(over);
             let s = (v.point() - middle).dot(d);
-            if !across.contains(&h) {
+            if !across(h) {
                 return Ok(false);
             }
             if !reach.contains(&s) {
                 return Ok(false);
             }
             if !along.contains(&s) {
-                past.push((v.point(), s));
+                past.push((v.id(), v.point(), s));
             }
         }
     }
-    // a vertex past the span: on the edge's side of each end face at the vertex of that side
-    for (p, s) in past {
+    if curved.is_empty() && past.is_empty() {
+        return Ok(true);
+    }
+    // the rail on the face, not past it (row PF6353)
+    let sides = if far_side(tracer, f, middle, over).is_some_and(Left::on_face) {
+        end_sides(tracer, f.id(), budget, stop)?
+    } else {
+        Vec::new()
+    };
+    let in_sides = |x: scx_brep::EdgeId| sides.contains(&x);
+    if !curved.into_iter().all(in_sides) {
+        return Ok(false);
+    }
+    // a vertex past the span: on the edge's side of each end face at the vertex of that side,
+    // or on the end's side (row PF6353)
+    for (v, p, s) in past {
+        if body
+            .vertex(v)
+            .is_some_and(|v| v.edges().any(|x| in_sides(x.id())))
+        {
+            continue;
+        }
         let near = ends()
             .iter()
             .min_by(|a, b| (a.1 - s).abs().total_cmp(&(b.1 - s).abs()));
@@ -337,21 +382,150 @@ fn used_up(
     Ok(true)
 }
 
-/// The least and the most of `(q - middle) . w` over the box `b`, at its corners.
-fn spread(b: &Point3<scx_num::interval::Ivl>, middle: Point3, w: Vec3) -> [f64; 2] {
-    let lo = (b.x.lo - middle.x) * w.x.max(0.0)
-        + (b.x.hi - middle.x) * w.x.min(0.0)
-        + (b.y.lo - middle.y) * w.y.max(0.0)
-        + (b.y.hi - middle.y) * w.y.min(0.0)
-        + (b.z.lo - middle.z) * w.z.max(0.0)
-        + (b.z.hi - middle.z) * w.z.min(0.0);
-    let hi = (b.x.hi - middle.x) * w.x.max(0.0)
-        + (b.x.lo - middle.x) * w.x.min(0.0)
-        + (b.y.hi - middle.y) * w.y.max(0.0)
-        + (b.y.lo - middle.y) * w.y.min(0.0)
-        + (b.z.hi - middle.z) * w.z.max(0.0)
-        + (b.z.lo - middle.z) * w.z.min(0.0);
-    [lo, hi]
+/// The largest coordinate of `p`.
+fn largest(p: Point3) -> f64 {
+    p.x.abs().max(p.y.abs()).max(p.z.abs())
+}
+
+/// Row `PF6353`: what plane face `f` has left past the round's rail (`over` from the edge's line
+/// through `middle`) at its farthest vertex across ([`Wedge::left`]): read in the section, before
+/// the rail's foot is placed in the model's coordinates. `None` for a blend that is no
+/// round of one radius, or where the two are too near to tell and the rail is not proved a line.
+fn far_side(
+    tracer: &Tracer<'_>,
+    f: &scx_brep::Face<'_>,
+    middle: Point3,
+    over: Vec3,
+) -> Option<Left> {
+    if !crate::far_edge::is_round(&tracer.blend) {
+        return None;
+    }
+    let w = f
+        .uses()
+        .filter_map(|u| tracer.body.edge(u.record().edge))
+        .flat_map(|e| [e.start().point(), e.end().point()])
+        .max_by(|a, b| (*a - middle).dot(over).total_cmp(&(*b - middle).dot(over)))?;
+    // perf: the exact read only where the plain one, to far more than its rounding, does not tell
+    let width = over.length();
+    let plain = (w - middle).dot(over) / width - width;
+    let size = largest(middle).max(largest(w)) + width;
+    let sure = gamma(64) * size;
+    if plain.abs() > sure {
+        return Some(Left {
+            depth: Ivl::new(plain - sure, plain + sure),
+            slack: 0.0,
+            reaches: plain > 0.0,
+        });
+    }
+    let j = tracer.faces.iter().position(|&g| g == f.id())?;
+    Some(Wedge::of(&tracer.blend, j, over)?.left(w))
+}
+
+/// The step in plane face `f`'s parameters against `over`, across the face from the rail's `foot`
+/// back to the edge, longer than a foot's place is rounded by there: the stored coordinates'
+/// own `slack` and a few roundings of the parameters along the step.
+fn inward(f: &scx_brep::Face<'_>, foot: Point3, over: Vec3, slack: f64) -> Vec2 {
+    let (Surface::Plane(p), Some(u)) = (f.surface(), over.normalized()) else {
+        return Vec2::default();
+    };
+    let from = foot - p.frame().origin();
+    let [x, y] = [*p.frame().x(), *p.frame().y()];
+    let [a, b] = [u.dot(x), u.dot(y)];
+    let by = 4.0 * slack + gamma(8) * ((a * from.dot(x)).abs() + (b * from.dot(y)).abs());
+    Vec2::new(-a * by, -b * by)
+}
+
+/// Row `PF6353`: the side of face `face` past each vertex of the edge, along its end faces:
+/// the face's other edge there and those running on smoothly from it
+/// ([`crate::runout::side_chain`]) while the faces across them meet smoothly too. The end
+/// faces run on into each other there and cut the round all along that side, on the round's
+/// side of it, as one end face does; past a crease the next face cuts nothing (the round
+/// ends on the last smooth face carried on, and the face past the crease stays).
+fn end_sides(
+    tracer: &Tracer<'_>,
+    face: scx_brep::FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<scx_brep::EdgeId>, TraceError> {
+    let body = tracer.body;
+    let on_face = |x: &scx_brep::Edge<'_>| x.fins().any(|fin| fin.face == face);
+    let mut sides = Vec::new();
+    for v in body.edge(tracer.edge).iter().flat_map(|e| e.ends()) {
+        let first: Vec<_> = body
+            .vertex(v)
+            .iter()
+            .flat_map(|v| v.edges())
+            .filter(|x| x.id() != tracer.edge && on_face(x))
+            .collect();
+        let &[first] = first.as_slice() else {
+            continue;
+        };
+        let [a, b] = [first.start().id(), first.end().id()];
+        let mut at = if a == v { b } else { a };
+        sides.push(first.id());
+        let on = match crate::runout::side_chain(body, at, first.id(), face) {
+            Ok(Some(on)) => on,
+            // no edge runs on, or a pole's edge of no length at a joint
+            Ok(None) | Err(TraceError::Collapsed { .. }) => continue,
+            Err(e) => return Err(e),
+        };
+        for y in on.edges {
+            // the edges between the faces across the side at the joint
+            for x in body.vertex(at).iter().flat_map(|w| w.edges()) {
+                if !on_face(&x) && !smooth_across(tracer, &x, budget, stop)? {
+                    at = v;
+                }
+            }
+            let Some(edge) = body.edge(y).filter(|_| at != v) else {
+                break;
+            };
+            sides.push(y);
+            let [a, b] = [edge.start().id(), edge.end().id()];
+            at = if a == at { b } else { a };
+        }
+    }
+    Ok(sides)
+}
+
+/// Whether the surface runs on smoothly across edge `x`: its two faces tangent along it, or `x`
+/// a seam of one face on an analytic surface (its parameterisation, no feature). A spline's
+/// seam may be a sharp one and is not followed, nor is a pole or an edge of other than two
+/// uses.
+fn smooth_across(
+    tracer: &Tracer<'_>,
+    x: &scx_brep::Edge<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let on: Vec<_> = x.fins().map(|fin| fin.face).collect();
+    match on.as_slice() {
+        _ if matches!(x.shape(), EdgeShape::Collapsed) => Ok(false),
+        [a, b] if a == b => Ok(tracer
+            .body
+            .face(*a)
+            .is_some_and(|f| !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)))),
+        [_, _] => tangent(tracer.body, x.id(), tracer.scale, budget, stop),
+        _ => Ok(false),
+    }
+}
+
+/// The least and the most of `(q - middle) . over`, and of `(q - middle) . d` (`d` unit, square
+/// to `over`), over `curve` on `interval`: read from the box that encloses the curve laid in
+/// their own frame, so a turned part reads as it does square to the axes. `None` where it
+/// cannot be laid so.
+fn reaches(
+    curve: &Curve,
+    interval: Extent1d,
+    middle: Point3,
+    over: Vec3,
+    d: Vec3,
+) -> Option<[[f64; 2]; 2]> {
+    let to = Affine::into_plane_frame(middle, over, d).ok()?;
+    let (laid, shift) = curve.transformed(&to).ok()?;
+    let over_it = shift.extent(interval)?;
+    let b = laid.enclose_over(over_it.min(), over_it.max());
+    let width = over.length();
+    Some([[b.x.lo * width, b.x.hi * width], [b.y.lo, b.y.hi]])
 }
 
 /// Each end vertex of `edge`: its point, its place along `d` from `middle`, and its end faces
@@ -436,7 +610,7 @@ fn touches(
     // an edge whose enclosure is farther than that from the foot does not touch it: no
     // inversion asked (most curved edges of the face)
     let b = curve.enclose_over(interval.min(), interval.max());
-    let gap = |i: scx_num::interval::Ivl, c: f64| (i.lo - c).max(c - i.hi).max(0.0);
+    let gap = |i: Ivl, c: f64| (i.lo - c).max(c - i.hi).max(0.0);
     let (gx, gy, gz) = (gap(b.x, foot.x), gap(b.y, foot.y), gap(b.z, foot.z));
     if !(gx * gx + gy * gy + gz * gz <= reach * reach) {
         return Ok(false);

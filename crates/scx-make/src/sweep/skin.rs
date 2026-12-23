@@ -111,6 +111,15 @@ pub fn mapped(segments: &[Segment], map: &Affine) -> Result<Vec<Segment>, MapFau
         let circle = Circle::new(frame, radius, sense).map_err(MapFault::Curve)?;
         Ok(circle.transformed(map).map_err(MapFault::Curve)?.0)
     };
+    // the image runs in its sense about its own frame's normal, which a mirror turns to face
+    // down: seen from above, the way a segment's sense is read, it runs the other way
+    let from_above = |f: &Frame, sense: Sense| {
+        if f.z().as_vec().z < 0.0 {
+            sense.reversed()
+        } else {
+            sense
+        }
+    };
     let arc = |i: usize, curve: &Curve, start: Point2, end: Point2| -> Result<Segment, MapFault> {
         let centre = |f: &Frame| Point2::new(f.origin().x, f.origin().y);
         match curve {
@@ -118,7 +127,7 @@ pub fn mapped(segments: &[Segment], map: &Affine) -> Result<Vec<Segment>, MapFau
                 centre: centre(c.frame()),
                 start,
                 end,
-                sense: c.sense(),
+                sense: from_above(c.frame(), c.sense()),
             }),
             Curve::Ellipse(e) => {
                 let x = e.frame().x().as_vec() * e.semi_x().mm();
@@ -128,7 +137,7 @@ pub fn mapped(segments: &[Segment], map: &Affine) -> Result<Vec<Segment>, MapFau
                     ratio: e.semi_y().mm() / e.semi_x().mm(),
                     start,
                     end,
-                    sense: e.sense(),
+                    sense: from_above(e.frame(), e.sense()),
                 })
             }
             _ => Err(MapFault::Segment(i)),
@@ -164,7 +173,7 @@ pub fn mapped(segments: &[Segment], map: &Affine) -> Result<Vec<Segment>, MapFau
                     seam: Vec2::new(x.x, x.y)
                         .normalized()
                         .ok_or(MapFault::Segment(i))?,
-                    sense,
+                    sense: from_above(c.frame(), c.sense()),
                 });
             }
             Segment::Ellipse {
@@ -541,6 +550,7 @@ fn tubes(
 /// ([`one_curve_kinds`]: free-form segments of one degree); `None` for a loop with no run.
 #[must_use]
 pub fn skin_runs(profile: &Region, joins: &[Vec<bool>]) -> Vec<Option<Vec<bool>>> {
+    let joins = crate::pieces::joins_of_region(profile, joins);
     loops_of(profile)
         .enumerate()
         .map(|(l, (lp, turned, _))| {
@@ -562,7 +572,8 @@ pub fn skin_runs(profile: &Region, joins: &[Vec<bool>]) -> Vec<Option<Vec<bool>>
 pub fn chain_skin_runs(chain: &Polycurve, joins: &[bool]) -> Option<Vec<bool>> {
     let stored = chain.segments();
     let from: Vec<usize> = (0..stored.len()).collect();
-    let mut runs = section_joins(stored, joins, false, &from)?;
+    let joins = crate::pieces::joins_of_chain(chain, joins);
+    let mut runs = section_joins(stored, &joins, false, &from)?;
     if let (false, Some(first)) = (chain.closed(), runs.first_mut()) {
         *first = false;
     }
@@ -658,5 +669,53 @@ fn traced(
         _ => Err(MakeError::Defect(Defect::Absent(scx_brep::Absent {
             entity: Entity::Face(f),
         }))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mirror image of an arc runs through the images of its points, on the same side, whether
+    /// it is of a circle or of an ellipse, over less than a half turn or more. So does a turned one.
+    #[test]
+    fn a_mirrored_arc_runs_through_the_images_of_its_points() {
+        let axes = |x: f64, y: f64| {
+            let (x, y) = (Vec3::new(x, 0.0, 0.0), Vec3::new(0.0, y, 0.0));
+            Affine::from_axes(x, y, Vec3::new(0.0, 0.0, 1.0), Point3::ORIGIN)
+        };
+        let c = Point2::new(0.5, 0.25);
+        let on = |t: f64, b: f64| {
+            let (sin, cos) = scx_num::fmath::sin_cos(t);
+            Point2::new(c.x + 2.0 * cos, c.y + b * sin)
+        };
+        let mut given = vec![Segment::Circle {
+            centre: c,
+            radius: 2.0,
+            seam: scx_num::vector2d::UnitVec2::X,
+            sense: Sense::Forward,
+        }];
+        for sweep in [1.0, 4.0] {
+            for (from, to, sense) in [
+                (0.8, 0.8 + sweep, Sense::Forward),
+                (0.8 + sweep, 0.8, Sense::Reversed),
+            ] {
+                let (major, ends) = (Vec2::new(2.0, 0.0), [on(from, 0.5), on(to, 0.5)]);
+                given.push(Segment::ellipse(c, major, 0.25, ends, sense));
+                given.push(Segment::arc(c, on(from, 2.0), on(to, 2.0), sense));
+            }
+        }
+        for (x, y) in [(-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            let images = mapped(&given, &axes(x, y)).unwrap();
+            for (s, image) in given.iter().zip(&images) {
+                for k in 0..=8 {
+                    let q = s.point_at(f64::from(k) / 8.0);
+                    let far = image
+                        .point_at(f64::from(k) / 8.0)
+                        .distance(Point2::new(x * q.x, y * q.y));
+                    assert!(far < 1e-12, "{s:?} by {x}, {y} at {k}: {far}");
+                }
+            }
+        }
     }
 }

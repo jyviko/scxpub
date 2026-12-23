@@ -580,7 +580,8 @@ impl Build<'_> {
             quadric,
         };
         let (x, y) = (leave(bk, kk, qk), leave(bl, kl, ql));
-        let tied = gap <= spread || lens_tied(gap + spread, [x, y], rho);
+        // an estimated lens is this decision's too: `WallsOrder` owes the readers' tie
+        let tied = gap <= spread || lens_tied(gap + spread, [x, y], rho).is_some();
         Ok((tied || !kept).then_some(Leaving {
             angle,
             kept,

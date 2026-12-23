@@ -1863,6 +1863,90 @@ fn cut_by_end_faces(
     )
 }
 
+/// Rows `PF6408`, `PF6355`: whether the smooth crossing `l` of a rail of `run`, at `v` where
+/// the chain ends (no other run's edge meets `v`), ends the rail there, the end faces cutting
+/// the round, instead of rolling on. `ls` is the run's leaves. The end faces are those round
+/// `v` ([`crate::corner::faces_round`]). It is so where the face crossed onto curves tighter
+/// than the ball there ([`crate::end_tight::tighter_than_ball`]), so the ball does not touch it
+/// past the seam, and that face cuts the round:
+/// - it is the rail's own end face, wherever the crossing lies (a pocket floor's round from 4
+///   to 6 that starts at 6 on the end, at 4, of the one before); or
+/// - it is the face next to it, their cuts following each other
+///   ([`crate::corner::end_chain`]), the crossing past the End's plane at `v` (the third law
+///   round at a cube's corner: one rail crosses onto the second round, its end face, the
+///   other onto the first round beside it).
+///
+/// Only for a ball's round ([`crate::end_tight::rolls_a_ball`]): a chamfer or a conic goes on as
+/// it did.
+///
+/// Both readings, the tighter face and the place past the plane, are proofs over everywhere
+/// the crossing may be ([`crate::end_tight`]); where one is not shown, this is `false`.
+///
+/// A flatter face beyond cuts nothing: the rail runs on over it and may never reach its end
+/// face (the pin's `passes_over_its_end_face`, a wall's foot rounded past the plate's round).
+///
+/// Not at an End at a smooth vertex ([`at_smooth_end`]), which a cap ends, not an end face. A
+/// tighter face beyond that is no end face at `v` cuts nothing there: the round is refused as
+/// too large (row `PF1143`).
+///
+/// The pin's rule in its rollover (`fillet_solver/p2.rs`, `find_rollover_side_edge`): a rail's
+/// first or last piece off its face, at an end its corner has not processed, is no rollover
+/// but that corner's to cut.
+#[allow(clippy::too_many_arguments)]
+fn ends_on_end_faces(
+    body: &Brep,
+    runs: &[Run],
+    run: &Run,
+    ls: &[Leave],
+    l: &Leave,
+    v: VertexId,
+    size: f64,
+    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, &[FaceId]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<bool>, PlanError> {
+    if !crate::end_tight::rolls_a_ball(run) {
+        return Ok(Retried::clean(false));
+    }
+    let e = run.edge();
+    let others = others_at(body, v, &[e])?;
+    let Some((round, _)) = crate::corner::faces_round(body, &others, run.faces()) else {
+        return Ok(Retried::clean(false));
+    };
+    let own = match l.rail() {
+        0 => round.first(),
+        1 => round.last(),
+        _ => None,
+    };
+    let own = own == Some(&l.onto());
+    let past = || crate::end_tight::past_end_plane(body, e, v, l);
+    let beside = || {
+        let other = ls
+            .iter()
+            .find(|o| o.end() == l.end() && o.rail() != l.rail())?;
+        let mut onto = [l.onto(); 2];
+        *onto.get_mut(other.rail())? = other.onto();
+        crate::corner::end_chain(body, &others, run.faces(), onto)
+    };
+    if run.faces().contains(&l.onto()) || !(own || past() && beside().is_some()) {
+        return Ok(Retried::clean(false));
+    }
+    for other in runs {
+        if other.edge() != e && ends(body, other.edge())?.contains(&v) {
+            return Ok(Retried::clean(false));
+        }
+    }
+    if !crate::end_tight::tighter_than_ball(body, run, l, bend_of.get(&e), budget)? {
+        return Ok(Retried::clean(false));
+    }
+    let sized = (size, Reach::of_run(run));
+    let smooth = at_smooth_end(body, e, v, sized, (bend_of, earlier), budget, stop)?;
+    Ok(Retried {
+        value: !smooth.value,
+        retried: smooth.retried,
+    })
+}
+
 /// Row `PF5638` (t2 1218zzB9b): whether rail `rail` of the round on `e` (supports `supports`,
 /// the rails in their order), leaving onto `onto` at `e`'s end vertex `v`, crosses onto its
 /// own face beyond: `onto` is neither a support nor one of the end faces round `v`
@@ -2812,6 +2896,33 @@ pub(crate) fn plan_past(
     .0
 }
 
+/// Row `PF6388`: [`plan`] with each chain's face other than `base` continued past its rims
+/// from the start: a boss's foot on `base`, every wall continued ([`crate::capped_foot`]).
+pub(crate) fn plan_walls(
+    body: &Brep,
+    asks: &[BlendAsk],
+    base: FaceId,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+    proofs: Proofs,
+) -> Result<Plan, PlanError> {
+    plan_ends(
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        RunOut::No,
+        false,
+        TracePast::Beside(base),
+        None,
+        &[],
+        proofs,
+    )
+    .0
+}
+
 /// Row `PT17`: [`plan`] with every rail on either of `faces` traced on its support continued
 /// past the face from the start (`trace::traced_past`), whether or not the rail starts off
 /// it: the plan of a round on a cone wall (`RollWhy::ConeWall`), whose rail on the cone
@@ -2864,6 +2975,8 @@ enum TracePast {
     /// These faces, from the start, each run's march past its open ends stopped at the
     /// given stations ([`plan_continuing`]).
     Faces([FaceId; 2], [Option<f64>; 2]),
+    /// Each chain's face other than this one, from the start ([`plan_walls`]).
+    Beside(FaceId),
 }
 
 /// The face [`plan_past`] continues for a chain whose trace starts off `face`: the one its
@@ -3083,7 +3196,7 @@ fn plan_body(
     }
 
     // Links: two asked edges, the only ones at the vertex, open, of one convexity and one
-    // ask's size and section, running on into each other with no sharp side edge between
+    // ask's size (radii as [`one_radius`] reads them) and section, running on into each other with no sharp side edge between
     // them ([`side_at`]).
     let same_ask = |a: EdgeId, b: EdgeId| {
         let (Some(&i), Some(&j)) = (ask_of.get(&a), ask_of.get(&b)) else {
@@ -3092,7 +3205,9 @@ fn plan_body(
         match (asks.get(i), asks.get(j)) {
             (Some(x), Some(y)) => {
                 x.section == y.section
-                    && (x.size == y.size || one_side(body, [a, b], [&x.size, &y.size]))
+                    && (x.size == y.size
+                        || one_radius([&x.size, &y.size])
+                        || one_side(body, [a, b], [&x.size, &y.size]))
             }
             _ => false,
         }
@@ -3317,6 +3432,19 @@ fn plan_body(
         let traced = if let Some(t) = same {
             *tried |= t.off(body);
             Ok(t.clone())
+        } else if let TracePast::Beside(base) = past {
+            let mut walls: Vec<FaceId> = chain
+                .links()
+                .iter()
+                .filter_map(|l| body.edge(l.edge()))
+                .flat_map(|e| e.fins().map(|f| f.face))
+                .filter(|f| *f != base)
+                .collect();
+            walls.sort_unstable();
+            walls.dedup();
+            traced_past(
+                body, &chain, &a.size, a.section, tolerance, &walls, &rims, budget, stop,
+            )
         } else if let TracePast::Faces(faces, to) = past {
             crate::trace::traced_past_to(
                 body, &chain, &a.size, a.section, tolerance, &faces, to, &rims, budget, stop,
@@ -3476,7 +3604,7 @@ fn plan_body(
                             tolerance.mm(),
                             budget,
                             stop,
-                        )) =>
+                        )?) =>
             {
                 // row PF6216: round a closed chain every face of its links is continued, not
                 // only the one along the chain: the sheet is cut by the faces beyond them, and
@@ -3788,6 +3916,7 @@ fn plan_body(
                         false
                     });
                     let size = a.size.scale().mm();
+                    let mut on_end_faces: Vec<Leave> = Vec::new();
                     for l in ls.iter().filter(|l| l.smooth()) {
                         if back.iter().any(|(j, m, _)| *j == k && m == l) {
                             rolls.push((k, *l));
@@ -3826,7 +3955,29 @@ fn plan_body(
                                 }
                                 None => false,
                             };
-                        if !cut {
+                        // a rail already rolled on to the end (its piece traced there) ends
+                        // with that piece
+                        let on_ends = !cut
+                            && !ends_to.iter().any(|(j, m, _)| *j == k && m == l)
+                            && match ev.get(l.end()) {
+                                Some(&v) => ends_on_end_faces(
+                                    body,
+                                    t.runs(),
+                                    run,
+                                    &ls,
+                                    l,
+                                    v,
+                                    size,
+                                    (&bend_of, earlier),
+                                    budget,
+                                    stop,
+                                )?
+                                .owing(&mut retried),
+                                None => false,
+                            };
+                        if on_ends {
+                            on_end_faces.push(*l);
+                        } else if !cut {
                             rolls.push((k, *l));
                         }
                     }
@@ -3854,6 +4005,7 @@ fn plan_body(
                             Some(v) => {
                                 rolled_on
                                     || onto_next
+                                    || on_end_faces.contains(l)
                                     || face_holds(body, l.onto(), v)
                                     || end_face_corner(body, run, l, v).is_some()
                                     || at_end_corner_side(body, &chain, run, l)
@@ -6527,6 +6679,7 @@ fn beyond_end_section(
         smooth: false,
         slight: false,
         owed: Some(scx_num::cert::Owed::RailEnd),
+        contact: None,
     }))
 }
 
@@ -7101,6 +7254,13 @@ impl From<Stopped> for PlanError {
     fn from(_: Stopped) -> Self {
         Self::Stopped
     }
+}
+
+/// Whether two asks' radii are one ([`crate::corner::same_radius`], as every corner reads them):
+/// their links are then one chain, rolled at the first ask's radius, no join of two sizes.
+fn one_radius(sizes: [&Size; 2]) -> bool {
+    matches!(sizes, [Size::Radius(x), Size::Radius(y)]
+        if crate::corner::same_radius(x.mm(), y.mm()))
 }
 
 /// Whether the chamfers `sizes` of the edges `edges`, linked at a vertex, are one size there

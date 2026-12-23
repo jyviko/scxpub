@@ -43,6 +43,56 @@ const TWINS_OWED: [&str; 6] = [
     "wedge_dimple_notch",
 ];
 
+/// PF7275: a point whose solidcore body is marked wrong names a docs/12 entry that holds both
+/// figures, the true volume and solidcore's (its area where nothing is to be built), so nobody
+/// has to judge the body again. Every points file, published or not.
+#[test]
+fn every_wrong_pin_body_is_on_record_with_its_truth() {
+    let bugs = std::fs::read_to_string(cases_dir().join("../../../docs/12-solidcore-bugs.md"))
+        .unwrap_or_else(|e| unreachable!("docs/12: {e}"));
+    let entries: std::collections::BTreeMap<&str, Vec<f64>> = bugs
+        .split("\n### `")
+        .skip(1)
+        .filter_map(|e| e.split_once("`\n"))
+        .map(|(slug, body)| {
+            let digits = body.split(|c: char| !c.is_ascii_digit() && c != '.');
+            let numbers = digits.filter_map(|w| w.trim_matches('.').parse().ok());
+            (slug, numbers.collect())
+        })
+        .collect();
+    let mut seen = 0;
+    for file in std::fs::read_dir(cases_dir()).unwrap_or_else(|e| unreachable!("cases: {e}")) {
+        let path = file.unwrap_or_else(|e| unreachable!("cases: {e}")).path();
+        if path.extension().is_none_or(|x| x != "points") {
+            continue;
+        }
+        let at = path.display();
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| unreachable!("{at}: {e}"));
+        let points = PointFile::parse(&text).unwrap_or_else(|e| unreachable!("{at}: {e}"));
+        for p in &points.points {
+            let Some(w) = &p.pin_wrong else { continue };
+            let Some(numbers) = entries.get(w.bug.as_str()) else {
+                panic!("{at} {}: docs/12 has no entry {}", p.name, w.bug)
+            };
+            let made = match w.truth {
+                Some(_) => p.pin.volume,
+                None => p.pin.area,
+            };
+            // the entries write six decimals, some five
+            for v in [w.truth, made].into_iter().flatten() {
+                assert!(
+                    numbers.iter().any(|n| (n - v).abs() <= 1.1e-5),
+                    "{at} {}: docs/12 {} does not state {v}",
+                    p.name,
+                    w.bug
+                );
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen > 0, "no wrong pin body is marked");
+}
+
 #[test]
 fn every_point_of_every_published_case_holds() {
     let mut cases = Vec::new();
@@ -115,8 +165,10 @@ fn every_point_of_every_published_case_holds() {
             })
             .collect();
         for h in handles {
-            // a thread that died leaves its point unanswered, which is named below
-            let _ = h.join();
+            // a point that panicked fails the test with its own message
+            if let Err(why) = h.join() {
+                std::panic::resume_unwind(why);
+            }
         }
     });
     let mut bad = Vec::new();
@@ -178,6 +230,7 @@ fn cube(name: &str, s: f64, pin: Answer, expect: Expect) -> TestPoint {
         mode: Mode::Sample,
         values,
         pin,
+        pin_wrong: None,
         expect,
         twin_known: Vec::new(),
         equivalence: None,

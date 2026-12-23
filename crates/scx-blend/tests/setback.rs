@@ -109,7 +109,15 @@ fn unequal(opts: &BlendOptions) -> (Brep, [EdgeId; 3], Result<SetbackHole, HoleE
     let [x, y, z] = edges;
     let asks = [ask(vec![x], 1.0), ask(vec![y], 2.0), ask(vec![z], 3.0)];
     let plan = planned(&body, &asks);
-    let hole = setback_hole(&body, &plan, &asks, corner_of(&plan, 3), opts);
+    let hole = setback_hole(
+        &body,
+        &plan,
+        &asks,
+        corner_of(&plan, 3),
+        opts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
     (body, edges, hole)
 }
 
@@ -289,7 +297,16 @@ fn a_setback_at_the_least_is_short_and_one_just_past_is_open() {
         }],
         ..BlendOptions::default()
     };
-    let err = setback_hole(&body, &plan, &asks, corner, &opts).unwrap_err();
+    let err = setback_hole(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &opts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_err();
     let HoleError::Setback(SetbackError::TooShort { edge, least }) = err else {
         panic!("{err:?}")
     };
@@ -306,7 +323,17 @@ fn a_setback_at_the_least_is_short_and_one_just_past_is_open() {
         }],
         ..BlendOptions::default()
     };
-    let found = open_scale(&body, &plan, &asks, corner, &past, ScaleGrid::THOUSANDTHS).unwrap();
+    let found = open_scale(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &past,
+        ScaleGrid::THOUSANDTHS,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert_eq!(
         found.found,
         ScaleFound::At {
@@ -315,7 +342,16 @@ fn a_setback_at_the_least_is_short_and_one_just_past_is_open() {
             claim: ScaleClaim::Proved(ScaleProof::GridStart),
         }
     );
-    let hole = setback_hole(&body, &plan, &asks, corner, &past).unwrap();
+    let hole = setback_hole(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &past,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     for (e, d) in [(x, 3.000_003), (y, 3.5), (z, 4.5)] {
         let s = hole.setbacks.iter().find(|s| s.edge == e).unwrap();
         assert!((s.chosen.mm() - d).abs() <= 1e-12, "{e:?}");
@@ -328,6 +364,8 @@ fn a_setback_at_the_least_is_short_and_one_just_past_is_open() {
         corner,
         &BlendOptions::default(),
         ScaleGrid::THOUSANDTHS,
+        &mut Budget::unlimited(),
+        &Stop::new(),
     )
     .unwrap();
     assert_eq!(
@@ -379,7 +417,15 @@ fn tolerant_hole(body: &Brep, d: f64) -> Result<SetbackHole, HoleError> {
         }],
         ..BlendOptions::default()
     };
-    setback_hole(body, &plan, &asks, corner, &opts)
+    setback_hole(
+        body,
+        &plan,
+        &asks,
+        corner,
+        &opts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
 }
 
 #[test]
@@ -497,6 +543,8 @@ fn corners_the_hole_does_not_take_are_named() {
         &asks,
         corner_of(&plan, 1),
         &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
     )
     .unwrap_err();
     assert!(matches!(err, HoleError::SharpEdge { .. }), "{err:?}");
@@ -518,6 +566,8 @@ fn corners_the_hole_does_not_take_are_named() {
         &asks,
         corner_of(&plan, 3),
         &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
     )
     .unwrap_err();
     assert_eq!(err, HoleError::NotCircle { edge: x });
@@ -554,6 +604,8 @@ fn a_chamfers_section_is_its_chord() {
         &asks,
         corner_of(&plan, 3),
         &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
     )
     .unwrap();
     let s = hole.sections.iter().find(|s| s.edge == x).unwrap();

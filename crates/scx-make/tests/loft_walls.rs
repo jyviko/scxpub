@@ -358,19 +358,44 @@ fn a_square_end_with_no_side_to_leave_to_is_refused() {
     }
 }
 
-/// Three squares whose first and last lie in one plane, the middle one above it (an arch):
-/// the loft is a valid solid whose two caps face down, outward, and whose volume is positive
-/// (a local reversal of a cap is a violation of the shell orientation, apart from the sign
-/// of the volume).
+/// Three squares, the first and last side by side in one plane and the middle one upright
+/// between them, 10 above it (an arch): the loft is a valid solid whose two caps face down,
+/// outward, and whose volume is positive (a local reversal of a cap is a violation of the
+/// shell orientation, apart from the sign of the volume). With the last square on the first
+/// the skin goes up and comes back down itself, `S(u, v) = S(u, 1 - v)`: a wall of no
+/// thickness round no volume, refused (PF3287; this test held that body until then, its
+/// positive volume rounding).
 #[test]
 fn a_loft_returning_to_its_start_plane_has_two_outward_downward_caps() {
+    let at = |o: [f64; 3], n: [f64; 3], x: [f64; 3]| {
+        Frame::new(Point3::from(o), Vec3::from(n), Vec3::from(x)).unwrap()
+    };
+    let upright = at([10.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
+    let last = at([20.0, 0.0, 0.0], [0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]);
+    let up = Section::new(level(0.0), square(5.0, true));
     let m = made(&[
-        Section::new(level(0.0), square(5.0, true)),
-        Section::new(level(10.0), square(3.0, true)),
-        Section::new(level(0.0), square(5.0, true)),
+        up.clone(),
+        Section::new(upright, square(3.0, true)),
+        Section::new(last, square(5.0, true)),
     ]);
+    let back = [up.clone(), Section::new(level(10.0), square(3.0, true)), up];
+    let e = loft(
+        &back,
+        &Loft::new(),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .err();
+    assert!(
+        matches!(
+            e,
+            Some(MakeError::Loft(LoftError::Refused(
+                LoftRefusal::SectionsMeet { .. }
+            )))
+        ),
+        "{e:?}"
+    );
     assert_valid(&m.body);
-    assert!(measure(&m.body).volume > 0.0);
+    assert!(measure(&m.body).volume > 100.0);
     for cap in [m.faces.start.unwrap(), m.faces.end.unwrap()] {
         let face = m.body.face(cap).unwrap();
         let Surface::Plane(plane) = face.surface() else {

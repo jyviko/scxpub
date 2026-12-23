@@ -228,7 +228,16 @@ fn the_creased_spring_is_on_its_faces_and_tangent_to_its_rails() {
     let body = block();
     let asks = asks_of(&body, [1.0, 2.0]);
     let plan = planned(&body, &asks);
-    let hole = setback_hole(&body, &plan, &asks, turn(&plan), &BlendOptions::default()).unwrap();
+    let hole = setback_hole(
+        &body,
+        &plan,
+        &asks,
+        turn(&plan),
+        &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert_eq!(hole.sections.len(), 2);
     assert_eq!(hole.springs.len(), 2);
     assert!(matches!(hole.springs[0].form, SpringForm::Parabola { .. }));

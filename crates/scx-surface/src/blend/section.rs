@@ -36,6 +36,7 @@ pub(crate) mod tay;
 #[cfg(test)]
 mod tests;
 mod unimodal;
+pub(crate) use area::{GAUSS_NODES, GAUSS_WEIGHTS};
 
 /// A station's section: the curve from foot 0 to foot 1, and for a Gⁿ section its weight.
 #[derive(Debug, Clone, PartialEq)]

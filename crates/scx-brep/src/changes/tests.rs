@@ -440,6 +440,66 @@ fn merges_name_the_survivor_through_chains() {
     );
 }
 
+/// Row PF7052: a face cut in two whose own id is removed, its one piece left merged into a
+/// neighbour: only the merge's `taken` names it, no split and no new face. `kept` names the
+/// neighbour. Taken twice, by both neighbours, it went to both; one of those cut by a later
+/// edit, to each piece of the cut and the other. An operand's face of the same number is not
+/// it, and a face removed whole went nowhere.
+#[test]
+fn a_face_goes_where_its_merged_pieces_went() {
+    let (s, _) = edit_of(4);
+    let [left, f, right, last] = [s.faces[0], s.faces[1], s.faces[2], s.faces[3]];
+    let piece = |d: &mut Draft, of: Origin| {
+        let g = d
+            .add_face(FaceRecord::new(plane(0.0), [s.shell, s.shell], Vec::new()))
+            .unwrap();
+        d.derive(g, of).unwrap();
+        g
+    };
+    // one piece, merged away
+    let mut d = s.draft.clone();
+    let g = piece(&mut d, Origin::Face(f));
+    d.remove_face(f).unwrap();
+    d.merge_face(g, right).unwrap();
+    let (_, c) = done(d);
+    assert_eq!(c.faces.removed, [f]);
+    assert!(c.faces.created.is_empty() && c.faces.split.is_empty());
+    assert_eq!(c.faces.kept(f), [right]);
+    assert_eq!(c.faces.kept(right), [right]);
+    // two pieces, one to each side
+    let mut d = s.draft.clone();
+    let (g, h) = (
+        piece(&mut d, Origin::Face(f)),
+        piece(&mut d, Origin::Face(f)),
+    );
+    d.remove_face(f).unwrap();
+    d.merge_face(g, right).unwrap();
+    d.merge_face(h, left).unwrap();
+    let (body, c) = done(d);
+    let mut to = c.faces.kept(f);
+    to.sort_unstable();
+    assert_eq!(to, [left, right]);
+    // then the right one cut
+    let mut d = body.edit();
+    let cut = piece(&mut d, Origin::Face(right));
+    let (body, next) = done(d);
+    let both = c.then(next, &body, |o| o);
+    let mut to = both.faces.kept(f);
+    to.sort_unstable();
+    assert_eq!(to, [left, right, cut]);
+    // the tool's face of `f`'s number, and `f` gone whole
+    let mut d = s.draft.clone();
+    let g = piece(
+        &mut d,
+        Origin::Operand(Operand::from_raw(1), Entity::Face(f)),
+    );
+    d.remove_face(f).unwrap();
+    d.merge_face(g, last).unwrap();
+    let (_, c) = done(d);
+    assert_eq!(c.faces.merged.len(), 1);
+    assert!(c.faces.kept(f).is_empty());
+}
+
 #[test]
 fn derive_refuses_what_it_cannot_name() {
     let (mut s, _) = edit_of(1);

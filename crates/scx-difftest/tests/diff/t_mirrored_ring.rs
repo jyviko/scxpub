@@ -138,8 +138,8 @@ fn blended(body: &Brep, edges: Vec<EdgeId>, size: Size, section: Section) -> (Br
 /// edges rounded at 2 in one call. At each of the tab's four corners on the ring the long
 /// edge's convex round meets the two concave rounds there, and every edge at the vertex is
 /// rounded: the pin's concave N x N corner (`SmFilletCorner::Create`'s `ConcaveNByN`), which
-/// the pin fills with its patch in that one call, as here; two passes (concave first) would
-/// end the convex round at a smooth vertex with no cap that fits.
+/// the pin fills with its patch. Here the long edges are rounded first and the concave ball rolls
+/// on round them (row PF6656).
 fn ring_rounded() -> (Brep, f64) {
     let body = ring_and_tab();
     let mut edges = edges_where(&body, |p| {
@@ -164,19 +164,13 @@ fn the_mirrored_ring_rounds_its_tab_in_one_call() {
     let (made, v) = ring_rounded();
     // the pin's 23 faces: four corner patches among them
     assert_eq!(made.faces().count(), 23);
-    // scx's own volume, a regression value. The pin's body (`blend_ordered`, read by a pin
-    // probe) is 24291.623298279, 4.3e-5 more: a different fill shape, not a wrong result
-    // (row PF1712, as BL29c). scx's concave N x N face meets the rounds G1 by construction,
-    // its side on the convex round a cubic in the round's parameters; the pin cuts that
-    // round by a plane through the side's ends (row PF1719). The corner interior is not
-    // unique given the G1 boundary, so no closed form fixes this volume; a mesh of the body
-    // at chords 0.04, 0.02, 0.01, 0.005 mm sits 5.1, 2.9, 1.2, 0.66 below it (nearly halving
-    // with the chord), so the body is closed and the exact integral matches its surfaces.
-    // Row PF1734: 24290.522030 (set with PF1712) became 24290.584859 when PF1717 (a concave
-    // N x N corner beside a net round: its mate and side on the net, the pin's
-    // calc_mate_geom section) merged; reverting e713257b9 alone restores the old value. The
-    // new fill is the pin's section, and 0.063 nearer the pin.
-    assert!((v - 24290.584859026647).abs() < 1e-6, "{v}");
+    // The rolled ball's volume (rows PF6243, PF6656): the tab's outline with its long edges
+    // rounded, over the ring's outer cylinder, and the canal of the ball 2 off both, as a line
+    // and a surface integral (Gauss-Legendre, 16 to 40 points agreeing to 1e-13 of it). The
+    // pin's body (`blend_ordered`) is 24291.623298279, its corner patches too full
+    // (docs/12 `pin-sphere-box-mixed-corner-not-rolled`); scx's patch in one pass was
+    // 24290.584859027.
+    assert!((v - 24_288.819_661_858_6).abs() < 1e-8, "{v}");
 }
 
 /// The pin's `a_round_along_a_whole_circle_builds_alike_on_both_ends_of_a_mirrored_ring`

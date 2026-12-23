@@ -27,3 +27,4 @@ flat_disc_corner
 trim_touch
 slanted_cut
 boss_over_edge
+cone_flat_rim

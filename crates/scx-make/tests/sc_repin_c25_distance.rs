@@ -6,9 +6,9 @@
 //! points onto the faces in turn hardly moves them towards the line the bodies face each other
 //! along; the sampled arm finds it from the features' axes (row PF6542). Every distance is
 //! derived by hand from the makers' values. The same bodies with faces written as their exact
-//! NURBS forms never read further than the projection rounds alone do, and as derived where the
-//! other body's feature still has its axis outside; the certified arm's bracket holds the same
-//! distances.
+//! NURBS forms read the same (row PF6726), never further than the projection rounds alone by
+//! more than 1e-9 of the size; the
+//! certified arm's bracket holds the same distances.
 
 #![allow(
     clippy::unwrap_used,
@@ -49,7 +49,7 @@ fn corners(body: &Brep, chord: f64) -> Vec<(FaceId, Point3)> {
 
 /// The mesh points of `a` and `b` read at `chord` within the nearest pair's distance and
 /// `2 (chord + chord)`.
-fn seeds(a: &Brep, b: &Brep, chord: f64) -> Vec<NearSeed> {
+pub(crate) fn seeds(a: &Brep, b: &Brep, chord: f64) -> Vec<NearSeed> {
     let (ca, cb) = (corners(a, chord), corners(b, chord));
     let mut least = f64::INFINITY;
     for x in &ca {
@@ -103,7 +103,7 @@ fn measured(a: &Brep, b: &Brep, chord: f64) -> f64 {
 
 /// What the sampled arm answers from `pairs` with `work` units, whole or by its rounds alone:
 /// the gap reached, whether it ran to its end, and the units it used.
-fn sampled(
+pub(crate) fn sampled(
     (a, b): (&Brep, &Brep),
     pairs: &[NearSeed],
     chord: f64,
@@ -132,12 +132,12 @@ fn sampled(
 }
 
 /// The distance of the witness's points, if there is one.
-fn between(g: &BoundaryGap) -> Option<f64> {
+pub(crate) fn between(g: &BoundaryGap) -> Option<f64> {
     g.witness.map(|w| w.a.point.distance(w.b.point))
 }
 
 /// `b` with every face written as its exact NURBS form.
-fn twin(b: &Brep) -> Brep {
+pub(crate) fn twin(b: &Brep) -> Brep {
     let t = scx_bodyq::nurbs_twin(b, &[]).unwrap();
     assert!(t.kept.is_empty(), "{:?}", t.kept);
     t.body
@@ -155,7 +155,7 @@ fn apart(failed: &mut Vec<String>, a: &Brep, b: &Brep, want: f64, size: f64, wha
     }
 }
 
-fn none(failed: &[String]) {
+pub(crate) fn none(failed: &[String]) {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
@@ -417,10 +417,11 @@ fn classes(gap: f64) -> Vec<(&'static str, Brep, Brep, f64)> {
 }
 
 /// The same bodies with the faces of one, the other or both written as NURBS surfaces. No kind
-/// is recognised, so a pair is right where the other feature's stored axis, centre or plane, or
-/// a circular rim's centre, leads to it. The rest (row PF6726) has only the projection rounds,
-/// which read too far: up to 0.0088 for a ball touching a plate. They read what the rounds do,
-/// and never less than the truth.
+/// is recognised: both points are moved at once over the two surfaces' own parameters (row
+/// PF6726). Each distance is held to the derived one within 1e-9 of the size, and by itself to
+/// the projection rounds' plus the same 1e-9 of the size: at a gap where both are right either
+/// may be the longer by a rounding. The rounds alone read up to 0.0088 for a ball touching a
+/// plate.
 #[test]
 fn bodies_written_as_nurbs_are_never_read_further_than_by_the_rounds() {
     let mut failed = Vec::new();
@@ -435,16 +436,9 @@ fn bodies_written_as_nurbs_are_never_read_further_than_by_the_rounds() {
                     between(&g).unwrap()
                 };
                 let (d, rounds) = (read(true), read(false));
-                // A shaft's own axis is not where its bore's leads: the nearest wall of the
-                // shaft to the bore's axis is the far one.
-                let open = match which {
-                    "both" => !what.starts_with("rod "),
-                    "second" => what == "shaft in bore",
-                    _ => false,
-                };
                 let slack = 1e-9 * size;
                 let right = (d - gap).abs() <= slack;
-                if d > rounds || d < gap - slack || !(right || open) {
+                if d > rounds + slack || !right {
                     failed.push(format!(
                         "{what} {gap}, the {which} as NURBS: {d}, by the rounds {rounds}"
                     ));
@@ -456,7 +450,7 @@ fn bodies_written_as_nurbs_are_never_read_further_than_by_the_rounds() {
 }
 
 /// The face of `body` whose surface passes `is`.
-fn face_with(body: &Brep, is: impl Fn(&Surface) -> bool) -> FaceId {
+pub(crate) fn face_with(body: &Brep, is: impl Fn(&Surface) -> bool) -> FaceId {
     body.faces().find(|f| is(f.surface())).unwrap().id()
 }
 

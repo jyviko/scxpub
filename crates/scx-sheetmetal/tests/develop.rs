@@ -1358,3 +1358,80 @@ fn a_straight_side_split_at_a_vertex_bounds_the_band_as_one_side() {
         "the side split cuts the same band: {whole:?} vs {split:?}"
     );
 }
+
+/// A panel with a thin ellipse arc of more than a half turn, ripped along the side before it and
+/// cut back there by 2.5e-7. That is near enough for the two to meet, so the arc's start is moved
+/// to the new edge's end, for which it is split. Both pieces are the arc's, and each line keeps
+/// the number it had, whichever way the rip runs along the side. A region made of the outline
+/// holds it piece for piece.
+#[test]
+fn a_rip_keeps_the_numbers_past_an_arc_it_splits() {
+    let (a, b, from, sweep) = (10.0, 0.2, 0.8, 4.0);
+    let at = |t: f64| p(a * f64::cos(t), b * f64::sin(t));
+    let ends = [at(from), at(from + sweep)];
+    let top = p(12.0, 6.0);
+    let major = Vec2::new(a, 0.0);
+    let mut outer = vec![Segment::ellipse(
+        p(0.0, 0.0),
+        major,
+        b / a,
+        ends,
+        Sense::Forward,
+    )];
+    let corners = [ends[1], p(1.0, -5.0), p(12.0, -5.0), top, ends[0]];
+    outer.extend(corners.windows(2).map(|w| Segment::Line {
+        start: w[0],
+        end: w[1],
+    }));
+    let profile = Outline::of_segments(outer, Vec::new()).unwrap();
+    let long = top.distance(ends[0]);
+    let beside = rect(0.0, 0.0, long, 3.0);
+    // the ripped side on each panel, the profile on the left of its way, the other on the right
+    let sides = [[top, ends[0]], [p(0.0, 3.0), p(long, 3.0)]];
+    for back in [false, true] {
+        let mut on = sides;
+        let mut panels = vec![
+            plane("profile", profile.clone()),
+            plane("beside", beside.clone()),
+        ];
+        let mut cuts = [len(2.5e-7), len(0.0)];
+        if back {
+            on = [[sides[1][1], sides[1][0]], [sides[0][1], sides[0][0]]];
+            panels.reverse();
+            cuts.reverse();
+        }
+        let way = |s: [Point2; 2]| *(s[1] - s[0]).normalized().unwrap();
+        let s = sheet(SheetParts {
+            panels,
+            joints: vec![Joint {
+                a: anchor(0, on[0][0], way(on[0])),
+                b: anchor(1, on[1][0], way(on[1])),
+                kind: JointKind::Rip(Rip {
+                    edges: (on[0].to_vec(), on[1].to_vec()),
+                    curves: (Vec::new(), Vec::new()),
+                    turns: vec![0.0; 2],
+                    lap: Lap::Cut(cuts[0], cuts[1]),
+                }),
+            }],
+            ..SheetParts::default()
+        });
+        let id = u32::from(back);
+        let dev = laid(&s, &at_origin(id));
+        let flat = dev.panel(PanelId::new(id)).unwrap();
+        let count = |e: EdgeFrom| flat.from[0].iter().filter(|&&f| f == e).count();
+        assert_eq!(count(EdgeFrom::Own(0)), 2, "{:?}", flat.from);
+        for k in 1..4 {
+            assert_eq!(count(EdgeFrom::Own(k)), 1, "{:?}", flat.from);
+        }
+        assert_eq!(count(EdgeFrom::Rip(JointId::new(0))), 1);
+        assert_eq!(flat.from[0].len(), 6);
+        let region = scx_planar::Region::new(
+            flat.outline.outer().to_vec(),
+            Vec::new(),
+            scx_num::units::Resolution::default(),
+        )
+        .unwrap();
+        assert!(!region.outer().sources().is_split());
+        assert_eq!(region.outer().sources().given_len(), 6);
+    }
+}

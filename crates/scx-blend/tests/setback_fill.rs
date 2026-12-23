@@ -249,7 +249,17 @@ fn the_fill_of_unequal_rounds_is_g1_and_repeats() {
     let ScaleFound::At { scale, .. } = found.found else {
         panic!("{found:?}")
     };
-    let at = scaled_options(&body, &plan, &asks, corner, &opts, scale).unwrap();
+    let at = scaled_options(
+        &body,
+        &plan,
+        &asks,
+        corner,
+        &opts,
+        scale,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let (_, f) = fill([1.0, 2.0, 3.0], &at);
     let f = f.unwrap();
     graph_g1(&body, &f, "unequal");
@@ -338,7 +348,17 @@ fn the_g1_scale_search_takes_the_fill_unchanged() {
         "{err:?}"
     );
     let g1_default = |k: f64| {
-        let at = scaled_options(&body, &plan, &asks, corner, &BlendOptions::default(), k).unwrap();
+        let at = scaled_options(
+            &body,
+            &plan,
+            &asks,
+            corner,
+            &BlendOptions::default(),
+            k,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         match setback_fill(
             &body,
             &plan,

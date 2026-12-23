@@ -64,7 +64,11 @@ fn each_source_names_its_provenance() {
     assert_eq!(str_at(&j, &[full[0], full[1], "check"]), view::CHECK_PIN);
     assert_eq!(at(&j, &[full[0], full[1], "available"]), &Json::Bool(true));
     let scx = ["sources", "solidcore_geometry_scx_mesher"];
-    assert_eq!(str_at(&j, &[scx[0], scx[1], "mesh"]), view::MESHER_SCX);
+    // the words themselves: the call the viewer makes for this body, and its mode
+    assert_eq!(
+        str_at(&j, &[scx[0], scx[1], "mesh"]),
+        "scx-tess display_plan, Proofs::Sample"
+    );
     assert!(str_at(&j, &[scx[0], scx[1], "geometry"]).contains("opened in scx"));
     assert_eq!(at(&j, &[scx[0], scx[1], "available"]), &Json::Bool(true));
     let chk = ["sources", "scx_check_of_pin"];

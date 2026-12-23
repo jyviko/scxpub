@@ -34,7 +34,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, InsertError, MadeBlend, RollWhy, SeamsHeld, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{PlainCx, Scratch, WarningKind};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
@@ -267,8 +267,7 @@ fn a_root_round_off_the_corner_rolls_on_its_rim_cut_by_the_plate_s_sides() {
         assert!((t.minor().mm() - r).abs() < 1e-12, "{t:?}");
         // the pin's 11 less its wall split at the cylinder's seam
         assert_eq!(out.faces().count(), 10, "h {h} r {r}");
-        // built by the roll's own cut, not the routed path after it (RD72, owed on an edge of
-        // the result); the split of the roll's region tool owes its own retry, cut away with
+        // no retry owed on an edge of the result; the split of the roll's region tool owes its own retry, cut away with
         // the tool's edges, which the result states at body level (row PF3476)
         let retried = WarningKind::Sampled {
             owed: Owed::ScxRetry,
@@ -409,5 +408,69 @@ fn a_root_round_on_part_of_a_foot_split_by_the_seam_is_refused() {
             matches!(wall.surface(), Surface::Cylinder(_)),
             "h {h}: {err:?}"
         );
+    }
+}
+
+/// Row PF5502: the arc's ends on nets, each plate side alone, both, and every face. With
+/// promotion the round is the planes'; with it disabled (PF6194) the turn has no end to stand
+/// on, and it is refused by name: never the crease trim's round past the rim.
+#[test]
+fn a_root_round_ending_on_nets_is_the_planes_or_refused() {
+    let doc = Document::default();
+    let stop = Stop::new();
+    for (at, h, r) in [(30.0, 1.0, 1.25), (28.0, 1.0, 1.25)] {
+        let (body, foot) = boss_at(at, h);
+        let want = if at == 30.0 {
+            added(h, r)
+        } else {
+            added_off_corner(h, r, 2.0)
+        };
+        let ids: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+        // the plate's sides x = 30 and y = 30
+        let sides: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|&f| {
+                let Surface::Plane(p) = body.face(f).unwrap().surface() else {
+                    return false;
+                };
+                let (o, n): (_, Vec3) = (p.frame().origin(), p.frame().z().into());
+                n.z.abs() < 1e-9 && (o - Point3::new(30.0, 30.0, 0.0)).dot(n).abs() < 1e-9
+            })
+            .collect();
+        assert_eq!(sides.len(), 2);
+        for nets in [vec![sides[0]], vec![sides[1]], sides.clone(), ids] {
+            let mixed = scx_bodyq::nurbs_twin_of(&body, &nets).unwrap().body;
+            for disabled in [false, true] {
+                let settings = Settings::new().with_geometry_promotion_disabled(disabled);
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let ask = BlendAsk {
+                    edges: vec![foot],
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                };
+                let got = blend(&mixed, &[ask], &mut cx);
+                let name = format!("at {at}, {} nets, disabled {disabled}", nets.len());
+                match got {
+                    Ok(got) => {
+                        assert!(!disabled, "{name}: built");
+                        let more = vol(&got.done.body) - vol(&mixed);
+                        assert!((more - want).abs() < 1e-7, "{name}: {more}, want {want}");
+                    }
+                    Err(e) => assert!(
+                        disabled
+                            && matches!(
+                                e,
+                                InsertError::Unrolled {
+                                    why: RollWhy::FarEdge { .. },
+                                    ..
+                                } | InsertError::TooLarge { .. }
+                            ),
+                        "{name}: {e:?}"
+                    ),
+                }
+            }
+        }
     }
 }

@@ -875,6 +875,16 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
     })
 }
 
+/// Whether [`coaxial`] reads two spheres of radii `r1` and `r2`, their centres `d` apart, as
+/// crossing in a circle: not one sphere, apart, or a touch ([`Depth::Zone`]). The meridians and
+/// their meeting are its own ([`shared`], [`circles`]).
+pub(super) fn balls_cross([r1, r2]: [f64; 2], d: f64, tol: f64, zone: f64) -> bool {
+    let (c1, c2) = (Point2::new(0.0, 0.0), Point2::new(0.0, d));
+    let depth = Depth::Zone { zone, moved: 0.0 };
+    let met = circles(c1, r1, c2, r2, tol, tol, depth);
+    matches!(met, Some(Meet::Points(at)) if at.len() == 2 && at.iter().any(|(q, _)| q.x > tol))
+}
+
 /// Two spheres, or two surfaces of revolution on one axis, within `tol` over their
 /// extents; curves along `n_a x n_b`. [`Closed::General`] for any other pair of curved
 /// kinds and between `tol` and the snap's slack.

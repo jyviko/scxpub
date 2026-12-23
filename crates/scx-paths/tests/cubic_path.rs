@@ -16,8 +16,9 @@ use scx_make::{PathFrame, Shape};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_paths::{PathPiece, PathSeg, PointPath, SpaceBezier, sweep_point_path};
 use scx_planar::{Region, Segment};
@@ -241,13 +242,8 @@ fn a_section_beside_an_s_shaped_cubic_is_its_area_times_the_length() {
 #[test]
 fn a_section_beside_five_waves_of_a_spline_is_its_area_times_the_length() {
     let k = 2.0 * PI / 80.0;
-    let at = |x: f64| [x, 10.0 * scx_num::fmath::sin(k * x), 0.0];
-    let third = |x: f64| {
-        (
-            20.0 / 3.0,
-            20.0 / 3.0 * 10.0 * k * scx_num::fmath::cos(k * x),
-        )
-    };
+    let at = |x: f64| [x, 10.0 * fmath::sin(k * x), 0.0];
+    let third = |x: f64| (20.0 / 3.0, 20.0 / 3.0 * 10.0 * k * fmath::cos(k * x));
     let ctrls: Vec<[[f64; 3]; 4]> = (0..20)
         .map(|i| {
             let (a, b) = (20.0 * f64::from(i), 20.0 * f64::from(i + 1));
@@ -310,7 +306,7 @@ fn a_section_beside_a_cubic_on_a_tilted_plane_is_the_flat_one() {
 #[test]
 fn a_section_inside_a_wavy_ring_closes_on_itself() {
     let step = PI / 4.0;
-    let (sin, cos) = (scx_num::fmath::sin, scx_num::fmath::cos);
+    let (sin, cos) = (fmath::sin, fmath::cos);
     let radius = |a: f64| 60.0 + 6.0 * cos(4.0 * a);
     let on = |k: i32| {
         let a = f64::from(k % 8) * step;
@@ -354,4 +350,52 @@ fn a_section_beside_a_conic_quarter_circle_is_the_arc_s() {
     let (b, _) = along_spans(&fillet(), vec![PathSeg::Bezier(conic)], Vec3::Y, Vec3::Z);
     clean(&b);
     held(measures(&b).0, 18.0 * 48.0 * PI / 2.0, 50.0 * PI / 2.0);
+}
+
+/// A profile holding a segment as two pieces, a thin ellipse arc whose end is a hair off its
+/// joint (PF6690), sweeps to the faces of the profile whose arc ends on it: one wall a segment.
+#[test]
+fn an_arc_the_region_splits_sweeps_to_one_wall() {
+    let (a, b, from, sweep) = (1.0, 0.02, 0.8, 4.0);
+    let at = |t: f64, off: f64| {
+        let (sin, cos) = fmath::sin_cos(t);
+        let normal = Vec2::new(b * cos, a * sin).normalized().unwrap();
+        Point2::new(a * cos, b * sin) + *normal * off
+    };
+    let ends = [at(from, 0.0), at(from + sweep, 0.0)];
+    let made = [0.0, 2.5e-7].map(|off| {
+        let (o, major) = (Point2::new(0.0, 0.0), Vec2::new(a, 0.0));
+        let mut outer = vec![Segment::ellipse(o, major, b / a, ends, Sense::Forward)];
+        let corners = [
+            at(from + sweep, off),
+            Point2::new(0.5, -1.0),
+            Point2::new(2.0, -1.0),
+            Point2::new(2.0, 1.0),
+            ends[0],
+        ];
+        outer.extend(corners.windows(2).map(|w| Segment::line(w[0], w[1])));
+        let region = Region::new(outer, Vec::new(), Document::default().resolution()).unwrap();
+        assert_eq!(region.outer().sources().is_split(), off > 0.0);
+        let body = along_cubic(
+            &region,
+            [
+                [0.0, 0.0, 0.0],
+                [0.0, 20.0, 0.0],
+                [15.0, 35.0, 0.0],
+                [40.0, 40.0, 0.0],
+            ],
+        );
+        clean(&body);
+        (body.faces().count(), measures(&body).0)
+    });
+    let [(faces, volume), (split_faces, split_volume)] = made;
+    assert_eq!(split_faces, faces);
+    // Pappus: the areas differ by the move over the line and the arc's piece it moves, under 2.4
+    // long; the path is shorter than its control polygon, 66.7, and the profile's far side, 2 off
+    // it, runs longer by 2 of its quarter turn: under 70.
+    let most = 2.5e-7 * 2.4 * 70.0;
+    assert!(
+        (split_volume - volume).abs() <= most,
+        "{split_volume} {volume}"
+    );
 }

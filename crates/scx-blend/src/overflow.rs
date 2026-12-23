@@ -326,6 +326,12 @@ pub enum RollWhy {
     /// or a concave chain cut other than at end planes and mitres (the crease trim adds a
     /// concave round's region, row `BL36d`).
     Concave,
+    /// The ball leaves its face and rolls on that face's far edge ([`crate::on_edge`]), and the
+    /// round there is not built.
+    FarEdge {
+        /// The far edge the ball rolls on.
+        edge: EdgeId,
+    },
     /// A face the roll changes is not a plane.
     NotPlane {
         /// The face.
@@ -577,6 +583,12 @@ impl fmt::Display for RollWhy {
                 ),
             },
             Self::Concave => write!(f, "the chain is concave"),
+            Self::FarEdge { .. } => {
+                write!(
+                    f,
+                    "the ball rolls on the face's far edge, and that is not built"
+                )
+            }
             Self::NotPlane { .. } => write!(f, "the face is not a plane"),
             Self::ConeWall {
                 cause: Some(cause), ..
@@ -3038,6 +3050,7 @@ impl scx_brep::Located for RollWhy {
                 [face.loci(), onto.map_or_else(Vec::new, |g| g.loci())].concat()
             }
             Self::NotLine { edge }
+            | Self::FarEdge { edge }
             | Self::Short { edge }
             | Self::RunsInto { edge }
             | Self::PastAxis { edge }

@@ -655,12 +655,28 @@ impl core::fmt::Display for Owed {
 
 /// An entity's recorded accuracy and its basis. Stored as `Option<Recorded>` on an edge,
 /// a vertex or an edge use: `None` means within the body's resolution stamp.
+///
+/// An accuracy of zero on a basis that owes ([`Basis::owes`]) means the same: the entity had
+/// no record, and one was made for the basis alone, to carry the mark. It is no claim that the
+/// entity lies on its geometry exactly: a rail traced under [`Proofs::Sample`] stood 5.5e-7 mm
+/// from the exact one with such a record. Read the number through [`Recorded::stated`] or
+/// floored at the resolution, never as it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Recorded {
-    /// The accuracy.
+    /// The accuracy; zero beside a debt states none ([`Recorded::stated`]).
     pub acc: Accuracy,
     /// Where it came from.
     pub basis: Basis,
+}
+
+impl Recorded {
+    /// The accuracy the record states, `None` where it states none and the entity lies within
+    /// the body's resolution, as one with no record does: zero on a basis that owes (see the
+    /// type).
+    #[must_use]
+    pub fn stated(&self) -> Option<Accuracy> {
+        (self.acc > Accuracy::ZERO || self.basis.owes().is_none()).then_some(self.acc)
+    }
 }
 
 #[cfg(test)]
@@ -692,6 +708,28 @@ mod tests {
             basis: Basis::Certified(cert),
         };
         assert!(matches!(rec.basis, Basis::Certified(c) if c.reads.keys() == [10, 11]));
+    }
+
+    /// A zero beside a debt states no accuracy; any other number, and a zero that owes
+    /// nothing, is stated.
+    #[test]
+    fn a_zero_that_owes_states_no_accuracy() {
+        let owed = Owed::PointClass;
+        let small = Accuracy::new(Length::from_mm(1.0e-9)).unwrap();
+        for basis in [
+            Basis::Sampled { owed },
+            Basis::Deferred { owed },
+            Basis::Decided { owed },
+        ] {
+            let rec = |acc| Recorded { acc, basis };
+            assert_eq!(rec(Accuracy::ZERO).stated(), None);
+            assert_eq!(rec(small).stated(), Some(small));
+        }
+        let exact = Recorded {
+            acc: Accuracy::ZERO,
+            basis: Basis::Measured,
+        };
+        assert_eq!(exact.stated(), Some(Accuracy::ZERO));
     }
 
     #[test]

@@ -18,6 +18,7 @@
 //! pcurve's bound (research 80, `BL45g`). A surface that does not close exactly is not
 //! unrolled, and the trace's seam refusal stands.
 
+use scx_curve::Curve2;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
@@ -70,6 +71,55 @@ pub(crate) fn home(s: &Surface, uv: Point2) -> (Point2, Option<Moves>) {
         ParamAxis::U => (Point2::new(moved, uv.y), Some(([k, 0.0], [Some(l), None]))),
         ParamAxis::V => (Point2::new(uv.x, moved), Some(([0.0, k], [None, Some(l)]))),
     }
+}
+
+/// Where pcurve `c`, over `over` and near its parameter `t`, crosses the line `s` is cut open
+/// along (an end of its domain on the axis it closes on, or a whole length from one): `t`
+/// itself where `s` does not close, `None` where it does and `c` does not cross the line
+/// nearest its point at `t`. A rail split where it crosses a seam in space is a rounding of
+/// that crossing off the line, and its piece would run past the domain's end by it.
+pub(crate) fn at_cut(s: &Surface, c: &Curve2, over: Extent1d, t: f64) -> Option<f64> {
+    let Some((axis, l, d)) = closed_on(s) else {
+        return Some(t);
+    };
+    let x = |t: f64| {
+        let q = c.point(t);
+        match axis {
+            ParamAxis::U => q.x,
+            ParamAxis::V => q.y,
+        }
+    };
+    let cut = d.min() + ((x(t) - d.min()) / l).round() * l;
+    let off = |t: f64| x(t) - cut;
+    // the crossing is bracketed from `t` outward, each way at most to `over`'s end
+    let mut h = over.length() * f64::EPSILON;
+    let (mut lo, mut hi) = loop {
+        let (a, b) = ((t - h).max(over.min()), (t + h).min(over.max()));
+        if (off(a) <= 0.0) != (off(b) <= 0.0) {
+            break (a, b);
+        }
+        if a == over.min() && b == over.max() || !h.is_finite() {
+            return None;
+        }
+        h *= 2.0;
+    };
+    let below = off(lo) <= 0.0;
+    loop {
+        let m = 0.5 * (lo + hi);
+        if !(lo < m && m < hi) {
+            break;
+        }
+        if (off(m) <= 0.0) == below {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    Some(if off(lo).abs() <= off(hi).abs() {
+        lo
+    } else {
+        hi
+    })
 }
 
 /// The axis `s` closes on, its length and its domain along it: a NURBS face's that closes

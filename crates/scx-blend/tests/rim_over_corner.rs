@@ -437,7 +437,7 @@ fn an_interrupted_second_rim_keeps_the_first_proof_in_the_budget() {
 }
 
 #[test]
-fn round_the_upright_and_both_landing_rails_in_one_pass() {
+fn round_the_upright_and_both_landing_rails_in_one_request() {
     use scx_num::vector3d::Vec3;
     let p = Point3::new;
     let doc = Document::default();
@@ -472,26 +472,32 @@ fn round_the_upright_and_both_landing_rails_in_one_pass() {
             let lower = round(&b, sharp.clone(), r);
             let result = blend(&rim, &[ask(picks.clone(), r)], cx).unwrap();
             let body = &result.done.body;
-            // A mixed three-way corner has a net at the foot. A
-            // separate pass through the foot arc would give a torus
-            // with the same four vertices but a different section.
-            let foot_patch = |part: &Brep| {
-                part.faces()
-                    .find(|f| {
-                        matches!(f.surface(), Surface::Nurbs(_))
-                            && f.uses().all(|u| u.start().point().distance(foot) < 2. * r)
+            // The ball rolls round the upright's round at the foot: the
+            // ring torus of tube r whose circle runs 2 r from the upright
+            // round's axis, r over the floor. (The rail that runs on past
+            // the foot once made it the pin's patch, a net with the same
+            // four vertices whose sections are not the ball's; PF6656.)
+            // and the closed form: the two blocks, the upright's round over
+            // the base, the round along each rail and turned about its axis
+            let quarter = std::f64::consts::FRAC_PI_4;
+            let cut = r * r * (1. - quarter);
+            let blocks = 16_000. - 15. * 14. * z;
+            let turned = 2. * quarter * (cut * r + r * r * r * (5. / 6. - quarter));
+            let truth = blocks - cut * (20. - z) + cut * (15. + 14. - 2. * r) + turned;
+            let got = vol(&lower);
+            assert!((got - truth).abs() < 1e-6, "z {z} r {r}: {got} vs {truth}");
+            let axis = p(20. - r, 20. - r, z + r);
+            for part in [body, &lower] {
+                let at_foot = part
+                    .faces()
+                    .filter(|f| {
+                        matches!(f.surface(), Surface::Torus(t)
+                            if (t.minor().mm() - r).abs() < 1e-9
+                                && (t.major().mm() - 2. * r).abs() < 1e-9
+                                && t.frame().origin().distance(axis) < 1e-9)
                     })
-                    .unwrap()
-                    .surface()
-                    .clone()
-            };
-            let actual = foot_patch(body);
-            let expected = foot_patch(&lower);
-            for u in [0.25, 0.5, 0.75] {
-                for v in [0.25, 0.5, 0.75] {
-                    let uv = Point2::new(u, v);
-                    assert!(actual.point(uv).distance(expected.point(uv)) < 1e-7);
-                }
+                    .count();
+                assert_eq!(at_foot, 1, "z {z} r {r}");
             }
             if r >= 2. {
                 check(body, &round(&lower, top(&lower), 2.));

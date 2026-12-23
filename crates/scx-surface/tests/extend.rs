@@ -18,21 +18,24 @@
 
 use std::sync::Arc;
 
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{self, hypot};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::Boundary;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, SideGrown, SideMargins, Sphere, Surface,
-    SurfaceError, Torus, continuation_for, extend, extend_by_distance, extend_by_distance_at,
-    extend_by_margin, extend_by_side_margins, extend_offset_by_distance, extend_sides,
-    extend_sides_over, extend_sides_over_by,
+    Cone, ContinueAs, Continuity, Cylinder, Extrusion, Joint, Offset, Plane, Procedural,
+    Revolution, SideGrown, SideMargins, Sphere, Surface, SurfaceError, Torus, continuation_for,
+    distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
+    extend_by_side_margins, extend_offset_by_distance, extend_sides, extend_sides_over,
+    extend_sides_over_by,
 };
 
 fn frame() -> Frame {
@@ -837,7 +840,7 @@ fn parabola_offset(x: f64, z: f64, d: f64) -> Point3 {
 fn an_offset_extended_by_a_distance_is_the_offset_of_its_base_extended() {
     let d = 0.2;
     let dom = boxed(0.0, 0.0, 1.0, 1.0);
-    let made = scx_surface::Offset::new(
+    let made = Offset::new(
         parabola(),
         Length::from_mm(d),
         dom,
@@ -846,7 +849,7 @@ fn an_offset_extended_by_a_distance_is_the_offset_of_its_base_extended() {
         &Stop::new(),
     )
     .unwrap();
-    let off = Surface::Procedural(Arc::new(scx_surface::Procedural::new(made).unwrap()));
+    let off = Surface::Procedural(Arc::new(Procedural::new(made).unwrap()));
     let grow = |s: &Surface, dom: Extent2d, side| {
         extend_offset_by_distance(
             s,
@@ -908,6 +911,58 @@ fn an_offset_extended_by_a_distance_is_the_offset_of_its_base_extended() {
         ),
         Err(SurfaceError::NotExtendable { .. })
     ));
+}
+
+/// [`parabola`]'s offset by 0.2, and by 0.2 to its other side, grown 0.75 across the offset
+/// itself past either end of `u`, and with its `u` reversed (row `PF6493`): the offset's arc is
+/// the base's with `d` times the normal's turn, `d (atan 2b - atan 2a)`, so the new end is where
+/// that is 0.75 (closed form).
+#[test]
+fn an_offset_is_extended_by_the_distance_across_itself() {
+    let dom = boxed(0.0, 0.0, 1.0, 1.0);
+    for d in [0.2, -0.2] {
+        let made = Offset::new(
+            parabola(),
+            Length::from_mm(d),
+            dom,
+            1e-9,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let off = Surface::Procedural(Arc::new(Procedural::new(made).unwrap()));
+        let (rev, _) = off.reversed(ParamAxis::U);
+        let turned = |x: f64| fmath::atan2(2.0 * x, 1.0);
+        for (s, dom, side) in [
+            (&off, dom, Boundary::UMax),
+            (&off, dom, Boundary::UMin),
+            (&rev, boxed(-1.0, 0.0, 0.0, 1.0), Boundary::UMax),
+        ] {
+            let e = scx_surface::extend_offset_across(
+                s,
+                dom,
+                side,
+                0.75,
+                ContinueAs::Natural,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(e.sampled, None, "{d} {side:?}");
+            let e = e.by;
+            let to = e.to.x_interval();
+            // the parabola is even: read from its vertex, or from x = 1
+            let (from, end) = match side {
+                Boundary::UMin => (0.0, -to.min()),
+                _ if dom.x_min() < 0.0 => (0.0, to.max()),
+                _ => (1.0, to.max()),
+            };
+            let ran = parabola_arc(end) - parabola_arc(from) + d * (turned(end) - turned(from));
+            // proved: the closed form's miss is within the bound, but for its own rounding
+            assert!((ran - 0.75).abs() < e.bound + 1e-14, "{d} {side:?}: {ran}");
+            assert!(e.bound < 1e-7, "{d} {side:?}: {}", e.bound);
+        }
+    }
 }
 
 /// The pin's `a_huge_sheet_extends_ruled_on_every_side_rational_or_not` (#13714, the
@@ -1031,7 +1086,6 @@ fn round(r: f64, a: f64, z: f64) -> (Surface, Extent2d) {
 /// [`round`] with the section `section`: the chord's face is the plane through the feet.
 fn round_of(r: f64, a: f64, z: f64, section: scx_surface::blend::Section) -> (Surface, Extent2d) {
     use scx_curve::{Curve, Curve2, Line, Line2};
-    use scx_num::extent1d::Extent1d;
     use scx_num::vector2d::Vec2;
     use scx_surface::blend::{Blend, NetFit, Side, Size, Support};
     use scx_surface::{BlendSurface, Procedural};
@@ -1464,17 +1518,17 @@ fn sides_extended_in_turn_refuse_an_analytic_kind() {
 #[test]
 fn a_revolved_line_grows_to_its_apex_at_most() {
     let rev = |origin: Point3| {
-        let r = scx_surface::Revolution::from_generator(
+        let r = Revolution::from_generator(
             &scx_surface::Generator::Line {
                 origin,
                 direction: Vec3::new(0.5, 0.0, 1.0),
             },
-            scx_num::extent1d::Extent1d::new(0.0, 2.0).unwrap(),
+            Extent1d::new(0.0, 2.0).unwrap(),
             Point3::new(0.0, 0.0, 0.0),
             Vec3::new(0.0, 0.0, 1.0).normalized().unwrap(),
         )
         .unwrap();
-        Surface::Procedural(Arc::new(scx_surface::Procedural::new(r).unwrap()))
+        Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
     };
     let fb = Extent2d::from_bounds(0.0, 0.0, 0.25, 2.0).unwrap();
     // radius 2 at v = 0, the apex at v = -4
@@ -1656,12 +1710,11 @@ fn natural_sides_round_an_edge_rows_circle_stop_at_a_quarter_of_the_turn_left() 
 #[test]
 fn procedural_surfaces_extend_on_every_side_in_turn() {
     use core::f64::consts::FRAC_PI_2;
-    use scx_num::extent1d::Extent1d;
     use scx_surface::{Extrusion, Procedural, Revolution};
-    let line = scx_curve::Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let line = Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
     let rev: Surface = Procedural::new(
         Revolution::new(
-            &scx_curve::Curve::Line(line),
+            &Curve::Line(line),
             Extent1d::new(0.0, 10.0).unwrap(),
             Point3::ORIGIN,
             Vec3::new(0.0, 0.0, 1.0),
@@ -1705,10 +1758,10 @@ fn procedural_surfaces_extend_on_every_side_in_turn() {
         assert!((p.z - z).abs() < 1e-6, "{p:?}");
         assert!((hypot(p.x, p.y) - 5.0).abs() < 1e-9, "{p:?}");
     }
-    let c = scx_curve::Circle::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
+    let c = Circle::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
     let ext: Surface = Procedural::new(
         Extrusion::new(
-            &scx_curve::Curve::Circle(c),
+            &Curve::Circle(c),
             Extent1d::new(0.0, FRAC_PI_2).unwrap(),
             Vec3::new(0.0, 0.0, 10.0),
             Extent1d::new(0.0, 1.0).unwrap(),
@@ -1740,13 +1793,12 @@ fn procedural_surfaces_extend_on_every_side_in_turn() {
 
 /// The revolution of `circle` over `[0, pi/2]` about z, with its face box: a quarter turn in
 /// `u` and the generator's whole range in `v`.
-fn revolved_arc(circle: scx_curve::Circle) -> (Surface, Extent2d) {
+fn revolved_arc(circle: Circle) -> (Surface, Extent2d) {
     use core::f64::consts::FRAC_PI_2;
-    use scx_num::extent1d::Extent1d;
     use scx_surface::{Procedural, Revolution};
     let rev: Surface = Procedural::new(
         Revolution::new(
-            &scx_curve::Curve::Circle(circle),
+            &Curve::Circle(circle),
             Extent1d::new(0.0, FRAC_PI_2).unwrap(),
             Point3::ORIGIN,
             Vec3::new(0.0, 0.0, 1.0),
@@ -1781,7 +1833,7 @@ fn turn_about_z(a: Point3, b: Point3) -> f64 {
 #[test]
 fn a_revolved_circle_arc_turns_on_round_its_axis_as_a_torus() {
     use core::f64::consts::PI;
-    let circle = scx_curve::Circle::new(
+    let circle = Circle::new(
         Frame::new(
             Point3::new(10.0, 0.0, 0.0),
             Vec3::new(0.0, -1.0, 0.0),
@@ -1850,7 +1902,7 @@ fn a_revolved_circle_arc_turns_on_round_its_axis_as_a_torus() {
 /// axis are left (`AroundAxis`), as any other generator's.
 #[test]
 fn a_revolved_circle_off_the_axis_plane_keeps_its_sides_round_the_axis() {
-    let circle = scx_curve::Circle::new(
+    let circle = Circle::new(
         Frame::new(
             Point3::new(10.0, 0.0, 0.0),
             Vec3::new(0.0, -1.0, 0.5),
@@ -1879,7 +1931,7 @@ fn a_revolved_circle_off_the_axis_plane_keeps_its_sides_round_the_axis() {
 /// The offset by `d` of `base` over `face`, procedural (its points exact; the coarse aim is
 /// only its fit's).
 fn offset_of(base: Surface, face: Extent2d, d: f64) -> Surface {
-    let made = scx_surface::Offset::new(
+    let made = Offset::new(
         base,
         Length::from_mm(d),
         face,
@@ -1888,7 +1940,7 @@ fn offset_of(base: Surface, face: Extent2d, d: f64) -> Surface {
         &Stop::new(),
     )
     .unwrap();
-    Surface::Procedural(Arc::new(scx_surface::Procedural::new(made).unwrap()))
+    Surface::Procedural(Arc::new(Procedural::new(made).unwrap()))
 }
 
 /// The pin's `revolution_turned_on` under its offsets (ledger-surface-7): the offset by 0.5 of
@@ -1900,7 +1952,7 @@ fn offset_of(base: Surface, face: Extent2d, d: f64) -> Surface {
 #[test]
 fn an_offset_of_a_revolved_circle_arc_turns_on_round_its_axis_as_its_base() {
     use core::f64::consts::PI;
-    let circle = scx_curve::Circle::new(
+    let circle = Circle::new(
         Frame::new(
             Point3::new(10.0, 0.0, 0.0),
             Vec3::new(0.0, -1.0, 0.0),
@@ -1946,10 +1998,7 @@ fn an_offset_of_a_revolved_circle_arc_turns_on_round_its_axis_as_its_base() {
         assert!((radius * turned - d).abs() <= 1e-9 * d, "{turned}");
     }
     // Nine tenths of the turn made: a quarter of the open tenth, pi / 20, is less than 2 / 10.
-    let wide = Extent2d::from_intervals(
-        scx_num::extent1d::Extent1d::new(0.0, 0.9).unwrap(),
-        face.y_interval(),
-    );
+    let wide = Extent2d::from_intervals(Extent1d::new(0.0, 0.9).unwrap(), face.y_interval());
     let off = offset_of(base, wide, 0.5);
     let e = extend_sides_over(
         &off,
@@ -1974,7 +2023,7 @@ fn an_offset_of_a_revolved_circle_arc_turns_on_round_its_axis_as_its_base() {
 /// keeps its sides round the axis (`AroundAxis`), as the pin leaves its base's.
 #[test]
 fn an_offset_of_a_revolution_of_no_torus_keeps_its_sides_round_the_axis() {
-    let circle = scx_curve::Circle::new(
+    let circle = Circle::new(
         Frame::new(
             Point3::new(10.0, 0.0, 0.0),
             Vec3::new(0.0, -1.0, 0.5),
@@ -2322,14 +2371,14 @@ fn a_round_over_part_of_its_section_is_its_net_restricted_and_extends_back() {
     let src = blend_face(&s);
     let (v0, v1) = (dom.y_min(), dom.y_max());
     let cut = v0 + 0.3 * (v1 - v0);
-    let part = scx_num::extent1d::Extent1d::new(cut, v1).unwrap();
+    let part = Extent1d::new(cut, v1).unwrap();
     let on = src.over_v(part).unwrap();
     assert_eq!(on.net().domain().y_interval(), part);
     assert_eq!(on.net().domain().x_interval(), dom.x_interval());
     // the bound grown by the insertions' rounding only (t2 1221zzPY)
     assert!(on.bound() >= src.bound() && on.bound() <= src.bound() + 1e-12);
     assert!(on.across().is_some());
-    let face = Surface::Procedural(Arc::new(scx_surface::Procedural::new(on).unwrap()));
+    let face = Surface::Procedural(Arc::new(Procedural::new(on).unwrap()));
     assert_eq!(face.domain().v, scx_num::domain::ParamDomain::Bounded(part));
     for i in 0..=4 {
         for j in 0..=4 {
@@ -2361,7 +2410,7 @@ fn a_round_over_part_of_its_section_is_its_net_restricted_and_extends_back() {
     let p = grown.point(Point2::new(dom.x_max() + 1.0, 0.5 * (cut + v1)));
     assert!((hypot(p.y - r, p.z - r) - r).abs() < 1e-6, "{p:?}");
     // a part off the section is refused
-    let off = scx_num::extent1d::Extent1d::new(v1 + 0.1, v1 + 0.2).unwrap();
+    let off = Extent1d::new(v1 + 0.1, v1 + 0.2).unwrap();
     assert!(src.over_v(off).is_err());
 }
 
@@ -2378,12 +2427,477 @@ fn a_blend_face_cut_an_ulp_inside_its_end_ends_there_and_an_ulp_strip_is_refused
     let lo = v0 - 0.25 * (v1 - v0);
     let grown = Extent2d::from_bounds(dom.x_min(), lo, dom.x_max(), v1).unwrap();
     let wide = extend(&s, grown).unwrap().surface;
-    let part = scx_num::extent1d::Extent1d::new(lo, v1.next_down()).unwrap();
+    let part = Extent1d::new(lo, v1.next_down()).unwrap();
     let on = blend_face(&wide).over_v(part).unwrap();
     assert_eq!(on.net().domain().y_interval(), part);
     assert!(on.across().is_some());
     let mid = v0 + 0.3 * (v1 - v0);
-    let strip = scx_num::extent1d::Extent1d::new(mid, mid.next_up()).unwrap();
+    let strip = Extent1d::new(mid, mid.next_up()).unwrap();
     let err = src.over_v(strip).unwrap_err();
     assert!(matches!(err, SurfaceError::NotExtendable { .. }), "{err:?}");
+}
+
+const EVERY_WAY: [ContinueAs; 4] = [
+    ContinueAs::Natural,
+    ContinueAs::Tangent,
+    ContinueAs::Curvature,
+    ContinueAs::Ruled,
+];
+const SIDES: [Boundary; 4] = [
+    Boundary::UMin,
+    Boundary::UMax,
+    Boundary::VMin,
+    Boundary::VMax,
+];
+
+/// The quadratic of the rows `[x, y, z]` at v = 0 and at v = 1, over the unit box.
+fn two_rows(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> Surface {
+    let points = a.into_iter().zip(b).flat_map(|(p, q)| [p, q]).collect();
+    NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, points).unwrap(),
+        None,
+    )
+    .unwrap()
+    .into()
+}
+
+/// The length of `s` along u at `v`, from `u0` to `u1`, by Simpson's rule on its points' chords
+/// refined once (Richardson): under 1e-9 on the smooth rows here.
+fn length_at(s: &Surface, v: f64, u0: f64, u1: f64) -> f64 {
+    let chords = |n: u32| -> f64 {
+        let at = |i: u32| s.point(Point2::new(u0 + (u1 - u0) * f64::from(i) / f64::from(n), v));
+        (0..n).map(|i| (at(i + 1) - at(i)).length()).sum()
+    };
+    (4.0 * chords(2000) - chords(1000)) / 3.0
+}
+
+/// The pin's `a_side_is_uniform_where_one_step_makes_one_distance_on_every_row` (solidcore#33017):
+/// one step past a side is one distance all along it exactly where the rows across it are one
+/// row moved. The parabola extruded meets 0.5 at every point of the side; the loft from
+/// `y = x^2` to `y = 2 x^2` meets it at the middle only, and is said not to be uniform.
+#[test]
+fn a_side_is_uniform_where_one_step_makes_one_distance_on_every_row() {
+    let dom = boxed(0.0, 0.0, 1.0, 1.0);
+    let past = |s: &Surface, v: f64| {
+        let e = extend_by_distance(s, dom, Boundary::UMax, 0.5, ContinueAs::Natural).unwrap();
+        length_at(&e.extended.surface, v, 1.0, e.to.max().x)
+    };
+    let uniform = |s: &Surface| {
+        distance_is_uniform(s, dom, Boundary::UMax, 0.5, ContinueAs::Natural).unwrap()
+    };
+    let s = parabola();
+    assert!(uniform(&s));
+    for v in [0.1, 0.25, 0.5, 0.75, 0.9] {
+        let l = past(&s, v);
+        assert!((l - 0.5).abs() < 1e-6, "{l} at v = {v}");
+    }
+    let row = |y: f64, z: f64| [[0.0, 0.0, z], [0.5, 0.0, z], [1.0, y, z]];
+    let loft = two_rows(row(1.0, 0.0), row(2.0, 1.0));
+    assert!(!uniform(&loft));
+    assert!((past(&loft, 0.5) - 0.5).abs() < 1e-6);
+    let (low, high) = (past(&loft, 0.1), past(&loft, 0.9));
+    assert!((low - high).abs() > 1e-3, "{low} and {high}");
+}
+
+/// The pin's `distance_is_uniform_on_every_kind_and_side` (solidcore#33017), on scx's kinds.
+/// Against the pin: a cone, sphere and torus are themselves in every continuation, so their
+/// generators are uniform in all of them (the pin's sphere and torus: Natural only).
+#[test]
+fn distance_is_uniform_on_every_kind_and_side() {
+    let f = frame();
+    let unit = boxed(0.0, 0.0, 1.0, 1.0);
+    let says =
+        |what: &str, s: &Surface, dom: Extent2d, want: &dyn Fn(Boundary, ContinueAs) -> bool| {
+            for side in SIDES {
+                for how in EVERY_WAY {
+                    assert_eq!(
+                        distance_is_uniform(s, dom, side, 0.5, how).unwrap(),
+                        want(side, how),
+                        "{what} {side:?} {how:?}"
+                    );
+                }
+            }
+        };
+    let every = |_: Boundary, _: ContinueAs| true;
+    let none = |_: Boundary, _: ContinueAs| false;
+    let generators =
+        |side: Boundary, _: ContinueAs| matches!(side, Boundary::VMin | Boundary::VMax);
+    let natural = |side: Boundary, how: ContinueAs| {
+        matches!(side, Boundary::VMin | Boundary::VMax) && how == ContinueAs::Natural
+    };
+    says("plane", &Plane::new(f).into(), unit, &every);
+    let cylinder = Cylinder::new(f, mm(2.0), Sense::Forward).unwrap();
+    says("cylinder", &cylinder.into(), unit, &every);
+    let cone = Cone::new(f, mm(2.0), 0.3, Sense::Forward).unwrap();
+    says("cone", &cone.into(), unit, &generators);
+    let ball = Sphere::new(f, mm(2.0), Sense::Forward).unwrap();
+    says(
+        "sphere",
+        &ball.into(),
+        boxed(0.0, -0.5, 1.0, 0.5),
+        &generators,
+    );
+    let ring = Torus::new(f, mm(5.0), mm(1.0), Sense::Forward).unwrap();
+    says("torus", &ring.into(), unit, &generators);
+
+    // rows moved square to themselves, polynomial and rational; and moved at a slant
+    says("parabola", &parabola(), unit, &every);
+    says("quarter", &quarter(), unit, &every);
+    let row = |x: f64, z: f64| [[x, 0.0, z], [x + 0.5, 0.0, z], [x + 1.0, 1.0, z]];
+    says(
+        "slanted",
+        &two_rows(row(0.0, 0.0), row(0.5, 1.0)),
+        unit,
+        &none,
+    );
+
+    // extrusions of a parabolic arc and of a quarter circle in z = 0
+    let arc = |points: Vec<[f64; 3]>, weights: Option<Vec<f64>>| {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        Curve::from(NurbsCurve::new(knots, points, weights).unwrap())
+    };
+    let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let swept = |c: &Curve, by: Vec3| {
+        let e = Extrusion::new(c, ext(0.0, 1.0), by, ext(0.0, 1.0)).unwrap();
+        Surface::from(Procedural::new(e).unwrap())
+    };
+    let bent = arc(
+        vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]],
+        None,
+    );
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let round = arc(
+        vec![[10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]],
+        Some(vec![1.0, h, 1.0]),
+    );
+    says(
+        "extrusion",
+        &swept(&bent, Vec3::new(0.0, 0.0, 2.0)),
+        unit,
+        &every,
+    );
+    says(
+        "oblique",
+        &swept(&bent, Vec3::new(1.0, 0.0, 2.0)),
+        unit,
+        &none,
+    );
+    says(
+        "right cylinder",
+        &swept(&round, Vec3::new(0.0, 0.0, 20.0)),
+        unit,
+        &every,
+    );
+
+    // a line turned about z: on a meridian plane at a slant (a cone), uniform along it, Natural;
+    // off it, (2, t, t), its turned copies are not square to the parallels: never
+    let turned = |b: Point3| {
+        let a = Point3::new(2.0, 0.0, 0.0);
+        let line = Curve::from(Line::new(a, b - a).unwrap());
+        let r =
+            Revolution::new(&line, ext(0.0, (b - a).length()), Point3::ORIGIN, Vec3::Z).unwrap();
+        Surface::from(Procedural::new(r).unwrap())
+    };
+    says(
+        "meridian",
+        &turned(Point3::new(1.0, 0.0, 1.0)),
+        unit,
+        &natural,
+    );
+    says("askew", &turned(Point3::new(2.0, 1.0, 1.0)), unit, &none);
+    // a ruling skew to the axis by a little, (10, 0.05, 0.1) from (10, 0, 0), is on no meridian
+    // plane, wherever it and the axis stand together; one on a meridian is, where the
+    // coordinates' own rounding leaves that readable
+    let far = |b: Vec3, x: f64| {
+        let a = Point3::new(x + 10.0, 0.0, 0.0);
+        let line = Curve::from(Line::new(a, b).unwrap());
+        let axis = Point3::new(x, 0.0, 0.0);
+        let r = Revolution::new(&line, ext(0.0, b.length()), axis, Vec3::Z).unwrap();
+        Surface::from(Procedural::new(r).unwrap())
+    };
+    for x in [0.0, 1e3, 1e6, 1e9] {
+        let skew = far(Vec3::new(0.0, 0.05, 0.1), x);
+        says(&format!("skew at {x}"), &skew, unit, &none);
+        let on = far(Vec3::new(0.0, 0.0, 0.1), x);
+        let how = ContinueAs::Natural;
+        assert!(
+            distance_is_uniform(&on, unit, Boundary::VMax, 0.5, how).unwrap(),
+            "a right cylinder at {x}"
+        );
+    }
+
+    // an offset is as its base is
+    let moved = |base: Surface| {
+        let mut budget = Budget::unlimited();
+        let o = Offset::new(base, mm(0.25), unit, 1e-9, &mut budget, &Stop::new()).unwrap();
+        Surface::from(Procedural::new(o).unwrap())
+    };
+    says("offset parabola", &moved(parabola()), unit, &every);
+    let twisted = two_rows(
+        [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        [[0.0, 1.0, 0.0], [0.5, 1.0, 0.25], [1.0, 1.0, 0.5]],
+    );
+    says("offset twist", &moved(twisted), unit, &none);
+}
+
+/// Row `PF6493`, reviews 1222lA and 1222mR: a generator is taken for a meridian by what it turns
+/// round the axis over the stretch it is run on by, measured against the parallel there.
+///
+/// The line from (0.01, 0.005, 0) to (1e8, 0, 1e6) turned about z stands off the plane through
+/// its far end and the axis by 5e-11 of its length, but by 27 degrees off the meridian where it
+/// starts: a step of 1 there is 0.894 square to the small parallel. The line from (0.01, 0, 0) is
+/// a meridian at both ends, in any placement of the pair that rounds little beside the radius.
+/// The parabola (10, 1e-6 t^2, t) leaves its meridian plane as it goes: 1e-4 past t = 0 by 1e-14,
+/// 1 past it by 1e-6.
+#[test]
+fn a_generator_is_a_meridian_by_the_parallel_it_leaves_and_as_far_as_it_is_run_on() {
+    let turned = |c: &Curve, over: f64, x: f64| {
+        let over = Extent1d::new(0.0, over).unwrap();
+        let r = Revolution::new(c, over, Point3::new(x, 0.0, 0.0), Vec3::Z).unwrap();
+        Surface::from(Procedural::new(r).unwrap())
+    };
+    let ruled = |y: f64, x: f64| {
+        let (a, b) = (
+            Point3::new(x + 0.01, y, 0.0),
+            Point3::new(x + 1e8, 0.0, 1e6),
+        );
+        Curve::from(Line::new(a, b - a).unwrap())
+    };
+    let even = |s: &Surface, top: f64, side: Boundary, d: f64| {
+        distance_is_uniform(s, boxed(0.0, 0.0, 1.0, top), side, d, ContinueAs::Natural).unwrap()
+    };
+    let skew = ruled(0.005, 0.0);
+    // run on so far along its line that a step of 1e-3 rounds to nothing: unsure is no
+    assert!(!even(&turned(&skew, 1e8, 0.0), 1e8, Boundary::VMin, 1e-3));
+    let skew = turned(&skew, 1.0, 0.0);
+    assert!(!even(&skew, 1.0, Boundary::VMin, 1e-3));
+    for d in [1.0, 100.0] {
+        assert!(
+            !even(&skew, 1.0, Boundary::VMin, d),
+            "{d} past the small end"
+        );
+        // at the great end the parallel's own turn is 5e-3 / 1e8 off the line
+        assert!(
+            even(&skew, 1.0, Boundary::VMax, d),
+            "{d} past the great end"
+        );
+    }
+    for x in [0.0, 16.0] {
+        let on = turned(&ruled(0.0, x), 1.0, x);
+        assert!(even(&on, 1.0, Boundary::VMin, 1e-3), "a meridian at {x}");
+        assert!(even(&on, 1.0, Boundary::VMax, 1.0), "a meridian at {x}");
+        // its first point is 0.01 from the axis
+        assert!(!even(&on, 1.0, Boundary::VMin, 1.0), "past the axis at {x}");
+    }
+    // review 1222pB: from (x, 1, 0) a line leaves along (6e-5, 0, 1), beside the axis at x: all
+    // its lean is along the parallel, 1.8e-9 of the distance, and is lost in the points' own
+    // coordinates at x = 2^30, where a step of 2^-10 moves x by a quarter of what they can show
+    let near = |x: f64, dx: f64| {
+        let line = Line::new(Point3::new(x, 1.0, 0.0), Vec3::new(dx, 0.0, 1.0)).unwrap();
+        turned(&Curve::from(line), 1.0, x)
+    };
+    for x in [0.0, 1_073_741_824.0] {
+        for side in [Boundary::VMin, Boundary::VMax] {
+            let d = 1.0 / 1024.0;
+            assert!(!even(&near(x, 6e-5), 1.0, side, d), "a lean at {x}");
+            assert!(even(&near(x, 0.0), 1.0, side, d), "no lean at {x}");
+        }
+    }
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![[10.0, 0.0, 0.0], [10.0, 0.0, 0.5], [10.0, 1e-6, 1.0]];
+    let bent = Curve::from(NurbsCurve::new(knots, points, None).unwrap());
+    let s = turned(&bent, 1.0, 0.0);
+    assert!(even(&s, 1.0, Boundary::VMin, 1e-4));
+    assert!(!even(&s, 1.0, Boundary::VMin, 1.0));
+    assert!(!even(&s, 1.0, Boundary::VMax, 1e-4));
+}
+
+/// Row `PF6493`, review 1222qQ: a lean is measured in a frame square to the axis, over a stretch
+/// proved as long as the distance.
+///
+/// About the axis along (1, 1, 0) the generator leaves its rim, 8e-6 off the axis, by (5, 5, 7)e6,
+/// 9.95e6 long, and then runs along (3, 0, 0)e6, half of whose way is round the axis. A distance of
+/// 1e7 takes in 5e4 of that. Seen from an axis point 2^30 away the rim's direction out is lost to
+/// rounding: a frame taken from it leans on the axis, reads the first leg too long and stops
+/// before the second.
+#[test]
+fn a_lean_past_a_knot_is_met_wherever_the_axis_is_placed() {
+    let far = 1_073_741_824.0;
+    for scale in [1.0, 1024.0] {
+        let h = 8e-6;
+        let points = [
+            [-1e6, -1e6, h],
+            [0.0, 0.0, h],
+            [5e6, 5e6, h + 7e6],
+            [8e6, 5e6, h + 7e6],
+        ]
+        .map(|[x, y, z]| [(far + x) * scale, (far + y) * scale, z * scale]);
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+        let c = Curve::from(NurbsCurve::new(knots, points.to_vec(), None).unwrap());
+        for at in [far * scale, 0.0] {
+            let over = Extent1d::new(0.0, 3.0).unwrap();
+            let axis = Vec3::new(1.0, 1.0, 0.0);
+            let r = Revolution::new(&c, over, Point3::new(at, at, 0.0), axis).unwrap();
+            let s = Surface::from(Procedural::new(r).unwrap());
+            let even = distance_is_uniform(
+                &s,
+                boxed(0.0, 0.0, 1.0, 1.0),
+                Boundary::VMax,
+                1e7 * scale,
+                ContinueAs::Natural,
+            );
+            assert!(!even.unwrap(), "axis through {at}, scale {scale}");
+        }
+    }
+}
+
+/// Row `PF6493`: an ordinary meridian is proved one, whatever its axis and wherever it stands: a
+/// line, a circle and a spline with inner knots, without weights and with, each in a half-plane of
+/// the axis.
+#[test]
+fn an_ordinary_meridian_is_even_about_any_axis() {
+    for x in [0.0, 2000.0] {
+        let o = Point3::new(x, -0.5 * x, 0.25 * x);
+        for axis in [Vec3::Z, Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.0, 2.0, 3.0)] {
+            let z = axis.normalized().unwrap().as_vec();
+            let out = Vec3::new(0.3, -1.0, 0.2).cross(z).normalized().unwrap();
+            let at = |r: f64, h: f64| o + out.as_vec() * r + z * h;
+            let frame = Frame::new(at(10.0, 1.0), out.cross(z), out.as_vec()).unwrap();
+            let circle = Circle::new(frame, Length::from_mm(3.0), Sense::Forward).unwrap();
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0];
+            let net = [
+                (10.0, 0.0),
+                (11.0, 1.0),
+                (12.0, 3.0),
+                (11.0, 5.0),
+                (10.0, 6.0),
+                (12.0, 8.0),
+            ];
+            let points: Vec<_> = net.iter().map(|&(r, h)| at(r, h).to_array()).collect();
+            // weighted by 1 + 0.3 t^2, positive however far it is run on
+            let spline = |weights: Option<Vec<f64>>| {
+                let knots = KnotVector::new(3, knots.clone()).unwrap();
+                Curve::from(NurbsCurve::new(knots, points.clone(), weights).unwrap())
+            };
+            let slope = out.as_vec() * 0.6 + z * 0.8;
+            for (c, top) in [
+                (Curve::from(Line::new(at(10.0, 0.0), slope).unwrap()), 5.0),
+                (Curve::from(circle), 1.2),
+                (spline(None), 3.0),
+                (spline(Some(vec![1.0, 1.0, 1.2, 2.1, 3.1, 3.7])), 3.0),
+            ] {
+                let r = Revolution::new(&c, Extent1d::new(0.0, top).unwrap(), o, axis).unwrap();
+                let v = r.range();
+                let s = Surface::from(Procedural::new(r).unwrap());
+                for side in [Boundary::VMin, Boundary::VMax] {
+                    for d in [0.1, 1.0, 4.0] {
+                        let even = distance_is_uniform(
+                            &s,
+                            boxed(0.0, v.min(), 1.0, v.max()),
+                            side,
+                            d,
+                            ContinueAs::Natural,
+                        );
+                        assert!(
+                            even.unwrap(),
+                            "{c:?} about {axis:?} at {x}, {side:?} by {d}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Row `PF6493`, review 1222sE: a net with weights states its points twice, `w P` and `P`, each the
+/// other rounded, and is a meridian only where both are.
+///
+/// Three points of a line up beside the axis, `h = 2^-13` apart, the last of weight 5:
+/// - about z through (0, K, 0), `K = 0.6 2^30`, every `P` is on `y = K`, but `5 K` rounds, so the
+///   curve's points leave that plane by `2^-23 / 5` in `h`;
+/// - about z through (k, k, 0), `k = 2^29`, every `w P` is on the half-plane of (1, 3), but the
+///   last `P` rounds off it by `2^-23 / sqrt(10)`, and with it the derivatives.
+///
+/// A distance of 1e-4 allows 1e-13. The same two where nothing rounds are even, as far out.
+#[test]
+fn a_rational_generator_is_a_meridian_only_where_both_its_nets_are() {
+    let even = |c: &NurbsCurve<3>, at: [f64; 2], d: f64| {
+        let over = Extent1d::new(0.0, 2.0).unwrap();
+        let o = Point3::new(at[0], at[1], 0.0);
+        let r = Revolution::new(&Curve::from(c.clone()), over, o, Vec3::Z).unwrap();
+        let s = Surface::from(Procedural::new(r).unwrap());
+        let unit = boxed(0.0, 0.0, 1.0, 1.0);
+        distance_is_uniform(&s, unit, Boundary::VMax, d, ContinueAs::Natural).unwrap()
+    };
+    let h = 1.0 / 8192.0;
+    let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let weights = vec![1.0, 1.0, 5.0];
+
+    let far = 0.6 * 1_073_741_824.0;
+    let points = vec![[1.0, far, -h], [1.0, far, 0.0], [1.0, far, h]];
+    let c = NurbsCurve::new(knots(), points, Some(weights.clone())).unwrap();
+    assert_eq!(c.weighted_points().unwrap()[2][1], 3_221_225_472.0);
+    assert!(c.point(1.234_375, Approach::Above).unwrap()[1] > far);
+    assert!(!even(&c, [0.0, far], 1e-4), "the points lean");
+
+    let far = 536_870_912.0;
+    let points = vec![[1.0, far, -h], [1.0, far, 0.0], [1.0, far, h]];
+    let c = NurbsCurve::new(knots(), points, Some(weights.clone())).unwrap();
+    assert!(even(&c, [0.0, far], 1e-4), "5 K is exact");
+    let ruled = |more: f64| {
+        let (x, y) = (5.0 + more, 3.0 * (5.0 + more));
+        let first = [far + 1.0, far + 3.0];
+        let weighted = vec![
+            [first[0], first[1], -h],
+            [first[0], first[1], 0.0],
+            [5.0 * far + x, 5.0 * far + y, 5.0 * h],
+        ];
+        NurbsCurve::from_homogeneous(knots(), weighted, weights.clone()).unwrap()
+    };
+    assert!(even(&ruled(0.0), [far, far], 1e-4), "P is exact");
+    let c = ruled(1.0 / 524_288.0);
+    let [x, y, _] = c.weighted_points().unwrap()[2];
+    assert_eq!(y - 5.0 * far, 3.0 * (x - 5.0 * far), "no lean in w P");
+    let [x, y, _] = c.points()[2];
+    assert_eq!((y - far) - 3.0 * (x - far), 1.0 / 8_388_608.0);
+    assert!(!even(&c, [far, far], 1e-4), "the derivatives lean");
+}
+
+/// Row `PF6493`, review 1222sE: a meridian weighted by 1 + t^2, `P` and `w P` both exact, about an
+/// axis through (2000.5, -1000.25, 0). Both readers keep it on `y = -1000.25`, and it is even.
+#[test]
+fn an_exact_rational_meridian_is_even_far_from_the_origin() {
+    let o = Point3::new(2000.5, -1000.25, 0.0);
+    let points = [(10.0, 0.0), (12.5, 1.0), (11.0, 3.0), (13.0, 5.0)];
+    let points = points.map(|(r, z)| [o.x + r, o.y, z]).to_vec();
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let c = NurbsCurve::new(knots, points, Some(vec![1.0, 1.0, 3.0, 5.0])).unwrap();
+    let weights = c.weights().unwrap().iter();
+    for ((p, q), w) in c
+        .points()
+        .iter()
+        .zip(c.weighted_points().unwrap())
+        .zip(weights)
+    {
+        assert_eq!((p[1], q[1]), (o.y, w * o.y));
+    }
+    for k in 0..=64 {
+        let t = f64::from(k) / 32.0;
+        let y = c.point(t, Approach::Above).unwrap()[1];
+        let (p, [d]) = c.jet::<1>(t, Approach::Above).unwrap();
+        assert!((y - o.y).abs() < 1e-12 && (p[1] - o.y).abs() < 1e-12);
+        assert!(d[1].abs() < 1e-11, "{t}: {d:?}");
+    }
+    let over = Extent1d::new(0.0, 2.0).unwrap();
+    let r = Revolution::new(&Curve::from(c), over, o, Vec3::Z).unwrap();
+    let s = Surface::from(Procedural::new(r).unwrap());
+    for side in [Boundary::VMin, Boundary::VMax] {
+        for d in [0.1, 1.0, 4.0] {
+            let how = ContinueAs::Natural;
+            let even = distance_is_uniform(&s, boxed(0.0, 0.0, 1.0, 2.0), side, d, how);
+            assert!(even.unwrap(), "{side:?} by {d}");
+        }
+    }
 }

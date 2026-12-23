@@ -71,6 +71,7 @@ mod rounding;
 mod sign_memo;
 mod spec;
 mod tseries;
+mod turn;
 
 pub use body::{area, face_area, mass, shell_estimate, volume};
 pub use edge::edge_length;

@@ -145,6 +145,40 @@ pub(crate) fn closed_region(
     inside: Point3,
     doc: Document,
 ) -> Result<(Brep, Vec<FaceId>), RegionError> {
+    solid(vertices, edges, faces, Fronts::Off(inside), doc)
+}
+
+/// [`closed_region`] with each face's way out given (row `PF6388`: a region that runs round a
+/// boss has no one point inside that every face looks away from): `Forward` where the
+/// surface's normal points out of the solid, in `faces`' order.
+///
+/// # Errors
+///
+/// [`RegionError`], each variant as it says.
+pub(crate) fn fronted_region(
+    vertices: &[Point3],
+    edges: Vec<RegionEdge>,
+    faces: Vec<RegionFace>,
+    fronts: &[Sense],
+    doc: Document,
+) -> Result<(Brep, Vec<FaceId>), RegionError> {
+    solid(vertices, edges, faces, Fronts::Given(fronts), doc)
+}
+
+/// How a region's faces are turned: away from a point inside, or as given.
+#[derive(Clone, Copy)]
+enum Fronts<'a> {
+    Off(Point3),
+    Given(&'a [Sense]),
+}
+
+fn solid(
+    vertices: &[Point3],
+    edges: Vec<RegionEdge>,
+    faces: Vec<RegionFace>,
+    fronts: Fronts<'_>,
+    doc: Document,
+) -> Result<(Brep, Vec<FaceId>), RegionError> {
     let mut draft = Draft::new();
     let outside = draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
     let region = draft.add_region(true)?;
@@ -193,8 +227,14 @@ pub(crate) fn closed_region(
         // at the loop's middle in uv: on its boundary a face may touch its neighbour
         // tangentially (a round meets its support along the rail), where the side of `inside`
         // says nothing
-        let n = Vec3::from(f.surface.normal(at, ABOVE).ok_or(turn)?);
-        let sides = if n.dot(inside - f.surface.point(at)) < 0.0 {
+        let out_front = match fronts {
+            Fronts::Off(inside) => {
+                let n = Vec3::from(f.surface.normal(at, ABOVE).ok_or(turn)?);
+                n.dot(inside - f.surface.point(at)) < 0.0
+            }
+            Fronts::Given(all) => *all.get(i).ok_or(RegionError::Index)? == Sense::Forward,
+        };
+        let sides = if out_front {
             [outside, solid]
         } else {
             [solid, outside]

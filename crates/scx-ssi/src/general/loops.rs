@@ -259,6 +259,8 @@ pub struct Survey<'s> {
     /// every pair it is in (by the valleys, the proofs, the halving), and its jet is the same
     /// bits each time ([`Survey::whole_jet`]).
     jets: ByBox<Jet>,
+    /// The most work units its pairs may take together ([`SURVEY_WORK`]).
+    work: u64,
 }
 
 /// A judge of a pair the critical solve cannot resolve, at the refusal's point and size,
@@ -517,7 +519,15 @@ impl<'s> Survey<'s> {
             found: Candidates::new_kept(a, ae, b, be, acc, res, keep, budget, stop)?,
             surfaces: [a, b],
             jets: ByBox::default(),
+            work: SURVEY_WORK,
         })
+    }
+
+    /// The survey with `work` in place of [`SURVEY_WORK`], for a test of the limit itself.
+    #[cfg(test)]
+    pub(super) const fn with_work(mut self, work: u64) -> Self {
+        self.work = work;
+        self
     }
 
     /// The jet of surface `k`'s patch `patch` over the whole of the piece `uv`: what
@@ -608,8 +618,13 @@ impl<'s> Survey<'s> {
     ) -> Result<Vec<Plan>, SsiError> {
         let tol = self.found.tolerance();
         let mut out: Vec<Plan> = Vec::new();
+        // What the survey has left of its own limit.
+        let mut left = self.work;
         for &pair in self.found.pairs() {
-            let examined = self.examined(&pair, node.as_deref_mut(), seeding, budget, stop);
+            let before = budget.used();
+            let judge = node.as_deref_mut();
+            let examined = self.examined(&pair, judge, seeding, left, budget, stop);
+            left = left.saturating_sub(budget.used() - before);
             let plans = match (examined, aside.as_deref_mut()) {
                 (Err(SsiError::Unresolved { .. }), Some(a)) => {
                     a.push(pair);
@@ -774,54 +789,85 @@ impl<'s> Survey<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Plan>, SsiError> {
-        self.examined(&pair, None, Seeding::Proved, budget, stop)
+        self.examined(&pair, None, Seeding::Proved, self.work, budget, stop)
     }
 
-    /// [`Survey::examine`], with a refused pair offered to `node` ([`Survey::plans_with`]).
+    /// [`Survey::examine`], with a refused pair offered to `node` ([`Survey::plans_with`]), on
+    /// at most `left` units: past them it is [`SsiError::Ceiling`] at the part being examined.
     fn examined(
         &self,
         pair: &PiecePair,
         mut node: Option<&mut Judge<'_>>,
         seeding: Seeding,
+        left: u64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Plan>, SsiError> {
+        // A caller's budget below the survey's own limit is the limit, so running out there is
+        // the caller's.
+        let mut own = Budget::new(left.min(budget.remaining()));
+        let capped = own.limit() == left;
         let mut out = Vec::new();
         let mut stack = vec![*pair];
         while let Some(p) = stack.pop() {
-            budget.charge(1)?;
-            stop.check()?;
-            // Pieces of very different sizes are evened before the plan (row PF1546).
-            if let Some(children) = self.evened(&p, budget, stop)? {
-                stack.extend(children.into_iter().rev());
-                continue;
+            let parts = self.part(&p, node.as_deref_mut(), seeding, &mut out, &mut own, stop);
+            match parts {
+                Ok(parts) => stack.extend(parts.into_iter().rev()),
+                Err(SsiError::Budget(_)) if capped => {
+                    budget.charge(left)?;
+                    return Err(p.ceiling());
+                }
+                Err(e) => {
+                    // The caller's budget names its own limit where it ran out.
+                    budget.charge(own.used())?;
+                    return Err(e);
+                }
             }
-            let split = match self.plan(&p, seeding, budget, stop) {
-                Ok(Ok(Some(plan))) => {
-                    out.push(plan);
-                    continue;
-                }
-                // Proved apart by halving before the critical solve: no plan.
-                Ok(Ok(None)) => continue,
-                Ok(Err(which)) => self.split(&p, which, budget, stop)?,
-                // A solve that reached the resolution (a critical set that is not isolated,
-                // such as a line where the tangent planes are parallel): no smaller pair
-                // isolates it, so the pair is refused unless halving proves it apart.
-                Err(e @ SsiError::Unresolved { .. }) => {
-                    match self.apart_or(&p, e, budget, stop) {
-                        Err(SsiError::Unresolved { at, size })
-                            if node
-                                .as_deref_mut()
-                                .is_some_and(|n| n(at, size.mm(), budget)) => {}
-                        r => r?,
-                    }
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            stack.extend(split.into_iter().rev());
         }
+        budget.charge(own.used())?;
         Ok(out)
+    }
+
+    /// One part `p` of a pair [`Survey::examined`] takes: its plan put in `out` where it has
+    /// one, else the parts to examine in its place, in order.
+    fn part(
+        &self,
+        p: &PiecePair,
+        node: Option<&mut Judge<'_>>,
+        seeding: Seeding,
+        out: &mut Vec<Plan>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<PiecePair>, SsiError> {
+        budget.charge(1)?;
+        stop.check()?;
+        // Pieces of very different sizes are evened before the plan (row PF1546).
+        if let Some(children) = self.evened(p, budget, stop)? {
+            return Ok(children);
+        }
+        match self.plan(p, seeding, budget, stop) {
+            Ok(Ok(Some(plan))) => out.push(plan),
+            // Proved apart by halving before the critical solve: no plan.
+            Ok(Ok(None)) => {}
+            Ok(Err(which)) => return self.split(p, which, budget, stop),
+            // A solve that reached the resolution (a critical set that is not isolated,
+            // such as a line where the tangent planes are parallel): no smaller pair
+            // isolates it, so the pair is refused unless halving proves it apart.
+            Err(e @ SsiError::Unresolved { .. }) => match self.apart_or(p, e, budget, stop) {
+                Err(e @ SsiError::Unresolved { at, size }) => {
+                    let holds = node.is_some_and(|n| n(at, size.mm(), budget));
+                    // The judge answers no when the work ran out in it: that is what ended the
+                    // part, not the refusal.
+                    budget.charge(0)?;
+                    if !holds {
+                        return Err(e);
+                    }
+                }
+                r => r?,
+            },
+            Err(e) => return Err(e),
+        }
+        Ok(Vec::new())
     }
 
     /// The plan of one pair (`None` when halving proves it apart before the critical
@@ -2019,6 +2065,18 @@ const APART_NODES: usize = 64;
 /// crosses (5 of about 1,300 in the survey tests take more), far below a sweep to the
 /// resolution (thousands to hundreds of thousands).
 const TRIAL: u64 = 256;
+
+/// The most work units one survey spends on its pairs, whatever the caller's budget (whose
+/// default is no limit): past them the pair of surfaces is refused at the part being examined
+/// ([`SsiError::Ceiling`], row PF7135). Two surfaces a hair apart and nearly parallel are
+/// halved down to their gap, which takes `(size / gap)^2` parts, and every piece made is kept
+/// ([`Candidates::piece_of_a`]), so the limit bounds the memory too. A stop for a search that
+/// is not getting there, not a tolerance: it refuses, and never changes an answer.
+///
+/// Chosen, not derived: the most the full check grants a pair of faces (`PAIR_WORK` in
+/// `scx-check`, row PF6737), so no survey the check would let run is stopped here. A valid
+/// swept body's check needs over 2^22.
+pub const SURVEY_WORK: u64 = 1 << 24;
 
 /// The most boxes the critical solve outside a flat valley's box may take (module docs, "Flat
 /// contacts"): past it the valley's refusal stands. An isolated contact of order 4 in a pair of

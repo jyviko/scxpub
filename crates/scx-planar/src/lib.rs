@@ -106,6 +106,7 @@ mod segment_point;
 pub mod sketch_geom;
 mod sketch_projection;
 mod slab_fill;
+mod sources;
 pub mod spline;
 mod stack;
 pub mod tidy;
@@ -145,8 +146,8 @@ pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use general::conic_share_lift;
 pub use general::{
-    Clearance, CornerCut, one_wall_across, smooth_joint, smooth_joint_moved, walls_apart,
-    walls_apart_cut,
+    Clearance, CornerCut, one_wall_across, one_wall_over_cut, smooth_joint, smooth_joint_moved,
+    walls_apart, walls_apart_cut,
 };
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
@@ -194,6 +195,7 @@ pub use sketch_projection::{
     read_in_plane, sketch_cubic, split_spline_at,
 };
 pub use slab_fill::{MAX_SLAB_EDGES, SlabFillError};
+pub use sources::{GivenPiece, SourceMap};
 pub use stack::{Directed, Stack, StackCorner, StackSource};
 pub use transform::{
     chord_coordinates, scale_point, scale_value, scaled_axis, scaled_positive, transform_anchor,

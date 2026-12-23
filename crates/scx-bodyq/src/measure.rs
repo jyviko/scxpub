@@ -30,11 +30,13 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Surface, recognize};
+use scx_surface::{Plane, Surface, recognize};
 
 use crate::classify::{PointClass, classify_point};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
@@ -537,29 +539,7 @@ pub fn face_plane_normal(
     stop: &Stop,
 ) -> Result<Option<Vec3>, BodyqError> {
     let f = body.face(face).ok_or_else(|| no_face(face))?;
-    let planar = match f.surface() {
-        Surface::Plane(_) => true,
-        s @ Surface::Nurbs(_) => match f.uv_box() {
-            Some(over) => flat_over(body, f, s, &over, budget, stop)?,
-            None => false,
-        },
-        // A revolution, extrusion or blend (SolidCraft's revolved and blend records): its
-        // exact NURBS image over the face, in the same uv, recognized as a NURBS surface is
-        // (KC-6, SolidCraft's `sketch_plane_of_face` asks the pin's `IsPlanar` of these too).
-        // A procedural surface whose net is a fit (a sweep, an offset or in-volume image) is
-        // not planar.
-        Surface::Procedural(_) => match crate::iso_line::exact_image(f)? {
-            // Read over the box the image holds: the face's, or the surface's whole period
-            // where the face's is longer than one.
-            Some(net) => {
-                let over = net.domain();
-                flat_over(body, f, &Surface::Nurbs(Arc::new(net)), &over, budget, stop)?
-            }
-            None => false,
-        },
-        _ => false,
-    };
-    if !planar {
+    if read_plane(f, own_accuracy(body, f), budget, stop)?.is_none() {
         return Ok(None);
     }
     let first = f
@@ -582,28 +562,102 @@ pub fn face_plane_normal(
         .map(|n| n.as_vec() * sign))
 }
 
-/// Whether `surface` (the face's own, or its exact net) is recognized as a plane over `over`
-/// within the face's accuracy, the body's resolution where none is recorded (the
-/// pin's `IsPlanar` at the face's tolerance).
-fn flat_over(
-    body: &Brep,
+/// The accuracy a face is read within: its own, or the body's resolution where none is recorded. Its
+/// edges' and vertices' records are not about its surface (research 98, PF2329 S3).
+fn own_accuracy(body: &Brep, f: scx_brep::Face<'_>) -> Accuracy {
+    f.accuracy()
+        .unwrap_or_else(|| Accuracy::new(body.resolution().zone()).unwrap_or(Accuracy::ZERO))
+}
+
+/// The plane a face is read as ([`read_plane`]).
+struct ReadPlane {
+    plane: Plane,
+    /// The proved bound of the face's distance from it.
+    off: Length,
+    /// Whether its normal is proved to be on the face's own side.
+    sided: bool,
+}
+
+/// The plane a face lies in within `accuracy` (the pin's `IsPlanar`): its own, or the one its net is
+/// recognized as over the face, with the proved bound of the net's distance from it.
+fn read_plane(
     f: scx_brep::Face<'_>,
-    surface: &Surface,
-    over: &Extent2d,
+    accuracy: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, BodyqError> {
-    // A face with no recorded accuracy is within the body's resolution. The face's own
-    // accuracy: its edges' and vertices' records are not about its surface (research 98,
-    // PF2329 S3).
-    let accuracy = match f.accuracy() {
-        Some(a) => a,
-        None => scx_num::units::Accuracy::new(body.resolution().zone())
-            .unwrap_or(scx_num::units::Accuracy::ZERO),
+) -> Result<Option<ReadPlane>, BodyqError> {
+    let flat = |surface: &Surface, over: &Extent2d, budget: &mut Budget| {
+        let read = recognize(surface, over, accuracy, budget, stop)
+            .map_err(|e| BodyqError::of_surface(e, f.id()))?;
+        Ok(read.and_then(|r| match r.surface {
+            Surface::Plane(plane) => Some(ReadPlane {
+                plane,
+                off: r.deviation,
+                sided: r.owed.is_empty(),
+            }),
+            _ => None,
+        }))
     };
-    Ok(recognize(surface, over, accuracy, budget, stop)
-        .map_err(|e| BodyqError::of_surface(e, f.id()))?
-        .is_some_and(|r| matches!(r.surface, Surface::Plane(_))))
+    match f.surface() {
+        Surface::Plane(plane) => Ok(Some(ReadPlane {
+            plane: *plane,
+            off: Length::from_mm(0.0),
+            sided: true,
+        })),
+        s @ Surface::Nurbs(_) => match f.uv_box() {
+            Some(over) => flat(s, &over, budget),
+            None => Ok(None),
+        },
+        // A revolution, extrusion or blend (SolidCraft's revolved and blend records): its
+        // exact NURBS image over the face, in the same uv, recognized as a NURBS surface is
+        // (KC-6, SolidCraft's `sketch_plane_of_face` asks the pin's `IsPlanar` of these too).
+        // A procedural surface whose net is a fit (a sweep, an offset or in-volume image) is
+        // not planar.
+        Surface::Procedural(_) => match crate::iso_line::exact_image(f)? {
+            // Read over the box the image holds: the face's, or the surface's whole period
+            // where the face's is longer than one.
+            Some(net) => {
+                let over = net.domain();
+                flat(&Surface::Nurbs(Arc::new(net)), &over, budget)
+            }
+            None => Ok(None),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// The plane every point of face `face` is proved to lie within the body's resolution of, its z out
+/// of the face's material; `None` for a face that is not proved to. A plane's own, or the one its net
+/// is recognized as: that plane's normal, not the net's at some point of it as
+/// [`face_plane_normal`] reads, which a net that waves within the resolution turns.
+///
+/// # Errors
+///
+/// As [`face_plane_normal`].
+pub fn face_plane_within(
+    body: &Brep,
+    face: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Frame>, BodyqError> {
+    let f = body.face(face).ok_or_else(|| no_face(face))?;
+    let zone = body.resolution().zone();
+    let within = Accuracy::new(zone).unwrap_or(Accuracy::ZERO);
+    let Some(read) = read_plane(f, within, budget, stop)? else {
+        return Ok(None);
+    };
+    // Where the net's side is not proved the plane's may be the other.
+    if read.off.mm() > zone.mm() || !read.sided {
+        return Ok(None);
+    }
+    let [front, back] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region().is_solid());
+    if front && back {
+        return Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { face }));
+    }
+    // A recognized surface keeps the side of the one it is read from.
+    let on = read.plane.frame();
+    let z = Vec3::from(on.z()) * if front { -1.0 } else { 1.0 };
+    Ok(Frame::new(on.origin(), z, on.x().as_vec()))
 }
 
 /// The plane a sketch on face `face` lies in when the face is flat: a point of the face (the

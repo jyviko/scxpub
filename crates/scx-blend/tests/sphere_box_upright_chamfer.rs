@@ -171,10 +171,73 @@ fn a_smaller_box_s_uprights() {
 /// above the sides' own by `5 - 7 / sqrt(2)`. The volume is the cone's and, over the box's
 /// octagon, `15 - (12 - r)`, with `2 - r` more inside `r = 2`: `r` over a triangle from the
 /// axis to an edge at distance `d`, half `h` long, is `d^3 / 3 (sec tan + asinh tan)` at
-/// `tan = h / d`. The cone's net twin ends at the face's edge, below the arcs, and is not run
-/// on for them: refused.
+/// `tan = h / d`. The cone's net twin ends at the face's edge, below the arcs, and is run
+/// on for them.
 #[test]
 fn a_square_box_on_a_cone() {
+    both_forms(
+        "cone",
+        |proofs| on_a_cone(0.0, proofs),
+        3.0,
+        2,
+        cone_truth(),
+    );
+}
+
+/// The same solid turned an eighth of a turn: the cone's seam runs through one upright. The
+/// cone's net twin closes there and does not repeat, so that chamfer's arc, past the face's end
+/// in `v`, is written past the net's own end in `u` too, over the place its other end holds:
+/// the one-sheet proof does not read that as one, and the four together are refused by the
+/// rib there, in the uprights' order and the other way round, never built wrong. The other
+/// three uprights, clear of the seam, build on both forms, the net's volume the cone's.
+#[test]
+fn a_square_box_turned_onto_the_cone_s_seam() {
+    let truth = cone_truth();
+    let part = 3.0 * 8.0 * 4.5;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let body = on_a_cone(core::f64::consts::FRAC_PI_4, proofs);
+        let v = vol(&chamfered(&body, 3.0, proofs, true));
+        assert!((v - truth).abs() < 1e-6, "{proofs:?}: {v}, not {truth}");
+        let net = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let mut edges = uprights(&net);
+        for _ in 0..2 {
+            match chamfer(&net, edges.clone(), 3.0, (proofs, false)) {
+                Ok(made) => {
+                    let v = vol(&made);
+                    assert!((v - truth).abs() < 1e-6, "{proofs:?}: {v}, not {truth}");
+                }
+                Err(e) => {
+                    let said = format!("{e:?}");
+                    assert!(said.contains("RibNeedsGeneral"), "{proofs:?}: {said}");
+                }
+            }
+            edges.reverse();
+        }
+        // the seam runs along the cone at x > 0, y = 0
+        let clear = |b: &Brep| -> Vec<EdgeId> {
+            let on = |e: &EdgeId| b.edge(*e).unwrap().start().point().x < 5.0;
+            uprights(b).into_iter().filter(on).collect()
+        };
+        assert_eq!(clear(&net).len(), 3);
+        let [a, b] = [(&body, true), (&net, false)]
+            .map(|(b, promotes)| vol(&chamfer(b, clear(b), 3.0, (proofs, promotes)).unwrap()));
+        assert!((a - b).abs() < 1e-6, "{proofs:?}: {a}, {b}");
+        assert!(a > truth && a < truth + part, "{proofs:?}: {a}");
+    }
+}
+
+/// [`a_square_box_on_a_cone`]'s body, the box turned `turn` about the axis.
+fn on_a_cone(turn: f64, proofs: Proofs) -> Brep {
+    with_cx(proofs, true, |cx| {
+        let cone = cone(&Frame::WORLD, [mm(12.0), mm(2.0)], mm(10.0), cx)
+            .unwrap()
+            .body;
+        posted(&cone, [10.0; 2], turn, 2.0, cx)
+    })
+}
+
+/// [`a_square_box_on_a_cone`]'s volume.
+fn cone_truth() -> f64 {
     let over = |d: f64, h: f64| {
         let t = h / d;
         d * d * d / 3.0 * (t * (1.0 + t * t).sqrt() + scx_num::fmath::asinh(t))
@@ -182,28 +245,7 @@ fn a_square_box_on_a_cone() {
     let root = 2.0_f64.sqrt();
     let octagon = 4.0 * (over(5.0, 2.0) + over(7.0 / root, 3.0 / root));
     let pi = core::f64::consts::PI;
-    let truth = pi * 10.0 / 3.0 * 172.0 + 3.0 * 82.0 + octagon + 8.0 * pi / 3.0;
-    let body = |proofs| {
-        with_cx(proofs, true, |cx| {
-            let cone = cone(&Frame::WORLD, [mm(12.0), mm(2.0)], mm(10.0), cx)
-                .unwrap()
-                .body;
-            posted(&cone, [10.0; 2], 0.0, 2.0, cx)
-        })
-    };
-    for proofs in [Proofs::Prove, Proofs::Sample] {
-        let body = body(proofs);
-        let v = vol(&chamfered(&body, 3.0, proofs, true));
-        assert!((v - truth).abs() < 1e-6, "{proofs:?}: {v}, not {truth}");
-        let net = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
-        match chamfer(&net, uprights(&net), 3.0, (proofs, false)) {
-            Ok(b) => panic!("the net's cone builds: {}, not {truth}", vol(&b)),
-            Err(e) => assert!(
-                format!("{e:?}").contains("RibNeedsGeneral"),
-                "{proofs:?}: {e:?}"
-            ),
-        }
-    }
+    pi * 10.0 / 3.0 * 172.0 + 3.0 * 82.0 + octagon + 8.0 * pi / 3.0
 }
 
 /// Two branches in one box: a post across a ball's cavity in a cube of 30, both its ends on

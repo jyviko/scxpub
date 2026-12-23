@@ -992,7 +992,7 @@ fn a_meeting_off_its_vertex_is_the_joint() {
 /// boundary circles, 3140 long, lie side by side in the plane of the frame at any point
 /// and 0.9 apart along the surface's normal. Clear by the pieces' heights; before, by
 /// their boxes alone, which part only once the pieces are shorter than the gap, and the
-/// pair ran out of pieces (`Why::Exhausted`).
+/// pair ran out of pieces (`Why::Ceiling`).
 #[test]
 fn edges_round_a_thin_tube_are_apart_by_their_heights() {
     let (major, minor) = (500.0, 0.45);
@@ -1055,5 +1055,86 @@ fn a_rod_just_past_the_resolution_across_is_decided_beside_its_seam_s_ends() {
         let f = found(&thin_rod_wall(k * zone));
         assert!(f.is_clean(), "k {k}: {f:?}");
         assert!(f.spent.work < 10_000, "k {k}: {}", f.spent.work);
+    }
+}
+
+/// A face between a side along `x` and a polyline over it that crosses it twice, 1e-3 deep, at
+/// `x = -1.75e-2` and `-1.25e-2`, and then dips past it by 1e-6 at `x = -5e-3`, closer than the
+/// allowance: a place never told from a crossing. The search reads the last half of an edge
+/// first, so it leaves the dip open before it comes to the crossings.
+fn dipped_and_crossed() -> Brep {
+    let xy = [
+        [-2e-2, 1e-3],
+        [-1.5e-2, -1e-3],
+        [-1e-2, 1e-3],
+        [-5e-3, -1e-6],
+        [0.0, 1e-3],
+        [1e-2, 5e-3],
+    ];
+    let knots = (0..xy.len()).map(|i| i as f64 / (xy.len() - 1) as f64);
+    let knots = core::iter::once(0.0).chain(knots).chain([1.0]).collect();
+    let poly = Curve::Nurbs(Arc::new(
+        NurbsCurve::<3>::new(
+            KnotVector::new(1, knots).unwrap(),
+            xy.iter().map(|&[x, y]| [x, y, 0.0]).collect(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let mut s = flat(&[[-3e-2, 0.0], [1e-2, 0.0], [1e-2, 5e-3], [-2e-2, 1e-3]]);
+    let side = s.line(0, 1);
+    let up = s.line(1, 2);
+    let back = (s.edge(poly, 0.0, 1.0, 3, 2), Sense::Reversed);
+    let close = s.line(3, 0);
+    s.on(&plane(), &[vec![side, up, back, close]])
+}
+
+/// A pair open first for its geometry, whose share of the budget then runs out before its
+/// crossing is found, ran short all the same: on any limit the check gives the whole answer or
+/// says that it ran short, alone and as part of the full check.
+#[test]
+fn a_share_spent_after_an_open_piece_is_told() {
+    let b = dipped_and_crossed();
+    let ask = |limit: u64, full: bool| {
+        let doc = Document::with_resolution(b.resolution());
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::default(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        if full {
+            check(&b, &mut cx, Scope::Full)
+        } else {
+            loops_cross(&b, &mut cx)
+        }
+    };
+    let geometric =
+        |f: &Findings| !f.undecided.is_empty() && !f.undecided.iter().any(Undecided::ran_short);
+    for full in [false, true] {
+        let whole = ask(1 << 30, full).unwrap();
+        assert!(!whole.ran_short() && geometric(&whole), "{whole:?}");
+        let crosses = |f: &Findings| {
+            let is = |x: &&Finding| matches!(x, Finding::LoopsCross { .. });
+            f.list.iter().filter(is).count()
+        };
+        assert!(crosses(&whole) > 0, "{whole:?}");
+        let most = 4 * whole.spent.work;
+        let mut hidden = 0;
+        for limit in core::iter::successors(Some(16_u64), |l| Some(l + l / 16 + 1))
+            .take_while(|&l| l < 4 * most)
+        {
+            let Ok(f) = ask(limit, full) else { continue };
+            if f.ran_short() {
+                hidden += usize::from(geometric(&f));
+            } else {
+                assert_eq!(
+                    (&f.list, &f.undecided),
+                    (&whole.list, &whole.undecided),
+                    "limit {limit}, full {full}"
+                );
+            }
+        }
+        assert!(
+            full || hidden > 0,
+            "no limit cut the pair after its open piece"
+        );
     }
 }

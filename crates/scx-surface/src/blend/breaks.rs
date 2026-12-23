@@ -32,7 +32,7 @@ use crate::patch::Patch;
 use crate::procedural::base;
 
 /// The interior knots of `kv` strictly between `lo` and `hi`, increasing, each once.
-fn knots(kv: &KnotVector, lo: f64, hi: f64) -> impl DoubleEndedIterator<Item = f64> {
+pub(super) fn knots(kv: &KnotVector, lo: f64, hi: f64) -> impl DoubleEndedIterator<Item = f64> {
     let (d, knots) = (kv.domain(), kv.knots());
     let from = knots.partition_point(|&k| k <= lo.max(d.min()));
     let to = knots.partition_point(|&k| k < hi.min(d.max())).max(from);

@@ -594,6 +594,38 @@ impl Finding {
     }
 }
 
+impl Undecided {
+    /// The entities the question is at, as [`Finding::sites`] gives a finding's.
+    #[must_use]
+    pub fn sites(&self) -> (Entity, Option<Entity>) {
+        let (_, first, second, _, _) = gaps::undecided_key(self);
+        (first, second)
+    }
+
+    /// Whether its reading ran out of its share of the budget (a curve's shape test,
+    /// [`ShapeOpen::Exhausted`], or a gap, crossing, order or clearance, [`Why::Exhausted`]):
+    /// undecided for want of budget, not for the geometry.
+    #[must_use]
+    pub fn ran_short(&self) -> bool {
+        match self {
+            Self::CurveShape { open, .. } => *open == ShapeOpen::Exhausted,
+            Self::EdgeOffFace { why, .. }
+            | Self::PcurveOffEdge { why, .. }
+            | Self::VertexOffEdge { why, .. }
+            | Self::DegenerateEdge { why, .. }
+            | Self::EdgesWithinCoincidence { why, .. }
+            | Self::EdgeAlongChain { why, .. }
+            | Self::VerticesWithinCoincidence { why, .. }
+            | Self::TubeNotClear { why, .. }
+            | Self::FacesCross { why, .. }
+            | Self::ShellsTouch { why, .. }
+            | Self::LoopsCross { why, .. }
+            | Self::RadialOrder { why, .. } => *why == Why::Exhausted,
+            _ => false,
+        }
+    }
+}
+
 /// Why an edge curve's shape is undecided ([`Undecided::CurveShape`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -633,9 +665,9 @@ pub enum TrimFault {
 pub enum Why {
     /// The item's share of the caller's budget ran out (74 R6): more budget may settle it.
     Exhausted,
-    /// A pair of faces' search reached a limit of its own (the work one pair may spend, the
-    /// pieces it holds, the branches a solve takes) with budget left: more budget does not
-    /// settle it.
+    /// A search reached a limit of its own (the work one pair of faces may spend, the pieces
+    /// an edge or a pair is cut into, the branches a solve takes) with budget left: more
+    /// budget does not settle it.
     Ceiling,
     /// The pieces that keep the bracket open cannot be cut finer in floating point.
     Precision,
@@ -974,6 +1006,9 @@ pub struct Findings {
     /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
     /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
     pub unchecked: Vec<(Entity, Owed)>,
+    /// Whether a question ran out of its share of the budget that `undecided` does not say it
+    /// of ([`Findings::ran_short`]).
+    short: bool,
 }
 
 impl Findings {
@@ -993,6 +1028,15 @@ impl Findings {
     #[must_use]
     pub fn is_proved(&self) -> bool {
         self.is_clean() && self.unchecked.is_empty()
+    }
+
+    /// Whether a question ran out of its share of the budget ([`Undecided::ran_short`]), one
+    /// a cx under `Proofs::Sample` files as owed and not as undecided (a pair of faces, an
+    /// edge against itself) among them, and one open first for its geometry. A gap or a shape the pin's samples then answered is
+    /// not: it has its answer.
+    #[must_use]
+    pub fn ran_short(&self) -> bool {
+        self.short || self.undecided.iter().any(Undecided::ran_short)
     }
 }
 
@@ -1027,6 +1071,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
             unchecked: Vec::new(),
+            short: false,
         })
     })
 }
@@ -1069,6 +1114,7 @@ pub fn faces_cross_new(
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
             unchecked: Vec::new(),
+            short: false,
         })
     })
 }
@@ -1149,6 +1195,7 @@ pub fn faces_cross_since(
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
             unchecked: Vec::new(),
+            short: false,
         })
     })
 }
@@ -1210,6 +1257,7 @@ pub fn faces_cross_of_capped(
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
             unchecked: Vec::new(),
+            short: false,
         })
     })
 }
@@ -1258,6 +1306,7 @@ pub fn faces_cross_lifted(
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
             unchecked: Vec::new(),
+            short: false,
         })
     })?;
     Ok(lic.unproved(found))
@@ -1308,6 +1357,7 @@ pub fn faces_cross_except(
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
             unchecked: Vec::new(),
+            short: false,
         })
     })
 }
@@ -1327,6 +1377,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
         let Found {
             mut list,
             mut undecided,
+            short,
             ..
         } = loops::run(body, budget, cx.stop)?;
         list.sort_by_key(gaps::finding_key);
@@ -1341,6 +1392,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             knees: Vec::new(),
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
+            short,
         })
     })
 }
@@ -1540,6 +1592,7 @@ pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Chec
             knees: Vec::new(),
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
+            short: false,
         })
     })
 }
@@ -1569,6 +1622,7 @@ pub fn edge_gaps(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findi
             knees: Vec::new(),
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
+            short: false,
         })
     })
 }
@@ -1622,6 +1676,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
             knees,
             vanishing_touches: Vec::new(),
             unchecked,
+            short: false,
         })
     })
 }
@@ -1762,6 +1817,7 @@ pub fn tube_clearance(
             knees: Vec::new(),
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
+            short: false,
         })
     })
 }
@@ -1797,6 +1853,7 @@ pub fn vertex_clearance(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckE
             knees: Vec::new(),
             vanishing_touches: Vec::new(),
             unchecked: Vec::new(),
+            short: false,
         })
     })
 }
@@ -2160,6 +2217,7 @@ fn checked(
         undecided.extend(order.undecided);
         let mut knees = Vec::new();
         let mut vanishing_touches = Vec::new();
+        let mut short = order.short;
         if scope.own_result() {
             // Under `Scope::Feature` in a cx that does not prove, the pairs left unasked are
             // owed, never taken as checked (row PF3765, ruled 12-13): `check_since` leaves the
@@ -2203,6 +2261,7 @@ fn checked(
                 // Under Proofs::Sample a pair the crossing test could not settle is owed, not
                 // undecided (row PF4322, ruled 12-15); a proved crossing stays a finding.
                 if samples {
+                    short |= crossed.undecided.iter().any(Undecided::ran_short);
                     let (owed, rest) = owed_open_pairs(crossed.undecided);
                     unchecked.extend(owed);
                     undecided.extend(rest);
@@ -2215,6 +2274,8 @@ fn checked(
             list.extend(slits::run(body, budget, cx.stop)?);
             let looped = loops::run(body, budget, cx.stop)?;
             list.extend(looped.list);
+            // read before the site below may file one of them as owed
+            short |= looped.short || looped.undecided.iter().any(Undecided::ran_short);
             // The own-edge site (row PF5138): under Proofs::Sample a NURBS edge the search
             // could not settle against itself is owed, not undecided (the pin's loop test
             // never pairs an edge with itself); a proved crossing stays a finding.
@@ -2268,6 +2329,7 @@ fn checked(
             knees,
             vanishing_touches,
             unchecked,
+            short,
         })
     })
 }

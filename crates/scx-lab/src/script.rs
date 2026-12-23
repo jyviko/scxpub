@@ -49,9 +49,9 @@
 //! - `swept(frame, profile, path[, #{ twist: deg, scale: s }])`, a profile (or `holed(outer,
 //!   [inner, ...])`) swept along `line(length)`, `arc_path(radius, deg)`, `helix_path(radius,
 //!   pitch, turns)` or `spline_path([[x, y, z], ...])` in the frame's coordinates, twisted and
-//!   scaled along it; `sweep_edges(shape, "along" | "start" | "end")` the edges it made, kept to a
-//!   distance from the path by `near_path(edges, lo, hi)` and to a corner by
-//!   `ends_at(edges, [x, y, z])` ([`crate::swept`], PF6366);
+//!   scaled along it; `sweep_edges(shape, "along" | "start" | "end")` the edges it made, kept to the
+//!   profile's corners at a distance from the path by `near_path(edges, lo, hi)` and to one
+//!   corner by `at_corner(edges, [x, y])` ([`crate::swept`], PF6366);
 //! - `round(body, edges, radius)`, `chamfer(body, edges, distance)`, the edges `between`,
 //!   `in_plane`, `meeting`, `convex`, `concave`, `loft_seams` or `sweep_edges`, or an array of them (one blend
 //!   of all their edges), and an optional
@@ -1042,20 +1042,34 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             );
             let mut j = j.0;
             match &mut j {
-                Edges::Swept { at, .. } if at.path.is_none() && lo <= hi => {
+                Edges::Swept {
+                    part: crate::swept::Part::Along,
+                    at,
+                    ..
+                } if at.path.is_none() && lo <= hi => {
                     at.path = Some([lo, hi]);
                 }
-                _ => return fail("near_path: a sweep_edges(..) selection, lo <= hi".to_string()),
+                _ => {
+                    return fail(
+                        "near_path: a sweep_edges(.., \"along\") selection, lo <= hi".to_string(),
+                    );
+                }
             }
             Ok(Joint(j))
         },
     );
-    e.register_fn("ends_at", |j: Joint, point: Array| -> Fallible<Joint> {
-        let p = vec3(&point, "ends_at point")?;
+    e.register_fn("at_corner", |j: Joint, corner: Array| -> Fallible<Joint> {
+        let [x, y] = corner.as_slice() else {
+            return fail("at_corner: a corner is [x, y] in the profile".to_string());
+        };
+        let c = [
+            finite(num(x, "at_corner x")?, "at_corner x")?,
+            finite(num(y, "at_corner y")?, "at_corner y")?,
+        ];
         let mut j = j.0;
         match &mut j {
-            Edges::Swept { at, .. } if at.end.is_none() => at.end = Some(p),
-            _ => return fail("ends_at: a sweep_edges(..) selection and a point".to_string()),
+            Edges::Swept { at, .. } if at.corner.is_none() => at.corner = Some(c),
+            _ => return fail("at_corner: a sweep_edges(..) selection and a corner".to_string()),
         }
         Ok(Joint(j))
     });

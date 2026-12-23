@@ -515,6 +515,27 @@ pub fn screw(
     motion: &Screw,
     cx: &mut Cx<'_>,
 ) -> Result<Made<ScrewFaces>, MakeError> {
+    let mut made = screwed(region, plane, axis, motion, cx)
+        .map_err(|e| crate::pieces::error_of_region(e, region))?;
+    // The faces of each piece, as those of the segment given that it is of.
+    let loops = core::iter::once(region.outer()).chain(region.holes());
+    for (walls, l) in made.faces.walls.iter_mut().zip(loops) {
+        if l.sources().is_split() {
+            let built = l.sources().by_given(core::mem::take(walls));
+            *walls = built.into_iter().map(|of| of.concat()).collect();
+        }
+    }
+    Ok(made)
+}
+
+/// [`screw`], its walls and refusals by the region's pieces.
+fn screwed(
+    region: &Region,
+    plane: &Frame,
+    axis: ScrewAxis,
+    motion: &Screw,
+    cx: &mut Cx<'_>,
+) -> Result<Made<ScrewFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
     let zone = doc.resolution().zone().mm();

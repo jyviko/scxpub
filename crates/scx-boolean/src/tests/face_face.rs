@@ -437,6 +437,318 @@ fn circle_on_arc_is_certified_by_its_gap_and_angles() {
     assert!(circle_on_arc(&wide, q(0.0, 360.0), &cap, whole, 1e-5));
 }
 
+/// PF6779: the ellipse a plane leaning 30 degrees cuts a unit cylinder in, where it runs up to the
+/// cylinder's rim at z = 0. The plane is 4e-6 short of touching the rim, so the ellipse is 6.9e-6
+/// over it at the rim's nearest point and meets it 0.0028 away. That piece is within 1.2e-5 of the rim and
+/// not within 6e-6; a piece as long again, a quarter turn from there, or a rim that ends before it, is not.
+#[test]
+fn ellipse_on_arc_bounds_a_short_piece_by_its_ends_and_sagittas() {
+    use scx_curve::circle_gap::ellipse_on_arc;
+    use scx_curve::{Circle, Ellipse};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let rim = Circle::new(
+        Frame::new(pt([0.0; 3]), up, x).unwrap(),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    // the plane z = sqrt(3) (x - 1 + 4e-6), along (1, 0, sqrt(3)) and y
+    let (off, lean) = (4e-6, 3.0_f64.sqrt());
+    let frame = Frame::new(
+        pt([0.0, 0.0, lean * (off - 1.0)]),
+        Vec3::new(-lean, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, lean),
+    )
+    .unwrap();
+    let cut = Ellipse::new(
+        frame,
+        Length::from_mm(2.0),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let meet = fmath::acos(1.0 - off);
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let whole = q(0.0, TAU);
+    assert!((cut.point(meet) - pt([1.0 - off, fmath::sin(meet), 0.0])).length() < 1e-9);
+    assert!(ellipse_on_arc(&cut, q(0.0, meet), &rim, whole, 1.2e-5));
+    assert!(!ellipse_on_arc(&cut, q(0.0, meet), &rim, whole, 6e-6));
+    assert!(!ellipse_on_arc(
+        &cut,
+        q(0.0, 2.0 * meet),
+        &rim,
+        whole,
+        1.2e-5
+    ));
+    assert!(!ellipse_on_arc(&cut, q(0.0, PI / 2.0), &rim, whole, 1.2e-5));
+    assert!(ellipse_on_arc(
+        &cut,
+        q(0.0, meet),
+        &rim,
+        q(-0.1, 0.1),
+        1.2e-5
+    ));
+    assert!(!ellipse_on_arc(
+        &cut,
+        q(0.0, meet),
+        &rim,
+        q(0.001, 1.0),
+        1.2e-5
+    ));
+}
+
+/// PF6779 (t2, 1222rI): an ellipse of semi-axes 1e12 and 1e6, its centre 1e12 to the side, that passes
+/// 5e-6 inside a rim of radius 10. Its cosine is 1 to rounding a hundred-millionth of a turn on, where it
+/// is truly 4.5e-5 inside: the place is lost, so it is not on the rim. The same ellipse a million times
+/// smaller has its place, and is told both ways.
+#[test]
+fn ellipse_on_arc_refuses_a_place_lost_in_rounding() {
+    use scx_curve::circle_gap::ellipse_on_arc;
+    use scx_curve::{Circle, Ellipse};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    let at = |c: f64| Frame::new(pt([c, 0.0, 0.0]), up, x).unwrap();
+    let rim = Circle::new(at(0.0), Length::from_mm(10.0), Sense::Forward).unwrap();
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let whole = q(0.0, TAU);
+    let cut = |a: f64| {
+        let (a, b) = (Length::from_mm(a), Length::from_mm(a * 1e-6));
+        Ellipse::new(at(10.0 - a.mm()), a, b, Sense::Forward).unwrap()
+    };
+    // `10 - 2 a sin^2(t / 2)` across and `1e-6 a sin(t)` up, from the rim
+    let off = |a: f64, t: f64| {
+        let s = fmath::sin(t / 2.0);
+        let (x, y) = (10.0 - 2.0 * a * s * s, 1e-6 * a * fmath::sin(t));
+        (fmath::hypot(x, y) - 10.0).abs()
+    };
+    assert!((off(1e12, 1e-8) - 4.5e-5).abs() < 1e-9);
+    assert!(!ellipse_on_arc(
+        &cut(1e12),
+        q(1e-8, 1.01e-8),
+        &rim,
+        whole,
+        1e-5
+    ));
+    assert!(off(1e6, 1e-6) < 6e-7 && off(1e6, 1e-5) > 4.9e-5);
+    assert!(ellipse_on_arc(
+        &cut(1e6),
+        q(1e-6, 1.01e-6),
+        &rim,
+        whole,
+        1e-5
+    ));
+    assert!(!ellipse_on_arc(
+        &cut(1e6),
+        q(1e-5, 1.01e-5),
+        &rim,
+        whole,
+        1e-5
+    ));
+}
+
+/// PF7180 (t2, 1222rI): a rim's arc counted from 2^52, two radians long. It starts 2.0777712 past a whole
+/// number of turns (in 40 digits), and doubles there are 1 apart, so a place on it is told only once the turns
+/// are taken off: a piece just inside either end is on it, and one a tenth outside either is not. The angle
+/// -2 is 2.2054 past its start, a fifth outside.
+#[test]
+fn a_piece_on_an_arc_far_from_zero_is_told_by_its_place_in_the_turn() {
+    use scx_curve::circle_gap::{circle_on_arc, ellipse_on_arc};
+    use scx_curve::{Circle, Ellipse};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    let far = 4_503_599_627_370_496.0_f64;
+    let start = fmath::atan2(fmath::sin(far), fmath::cos(far));
+    assert!((start - 2.077_771_2).abs() < 1e-6);
+    let frame = Frame::new(
+        pt([0.0; 3]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let (r, near) = (Length::from_mm(10.0), Length::from_mm(10.0 - 1e-6));
+    let rim = Circle::new(frame, r, Sense::Forward).unwrap();
+    let oval = Ellipse::new(frame, r, near, Sense::Forward).unwrap();
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let arc = q(far, far + 2.0);
+    for (at, on) in [
+        (start + 1e-3, true),
+        (start + 1.0, true),
+        (start + 1.998, true),
+        (start - 0.1, false),
+        (start + 2.1, false),
+        (-2.0, false),
+        (start - 5e-4, false),
+        (start + 1.9995, false),
+    ] {
+        let piece = q(at, at + 1e-3);
+        assert_eq!(circle_on_arc(&rim, piece, &rim, arc, 1e-5), on, "{at}");
+        assert_eq!(ellipse_on_arc(&oval, piece, &rim, arc, 1e-5), on, "{at}");
+    }
+}
+
+/// `circle_on_arc` against t2's first control (1222rI): a circle of radius 1e12 whose centre is as far to the
+/// side cancels the same way, and its bound counts that rounding.
+#[test]
+fn circle_on_arc_refuses_a_place_lost_in_rounding() {
+    use scx_curve::Circle;
+    use scx_curve::circle_gap::circle_on_arc;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    let circle = |c: f64, r: f64| {
+        let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(pt([c, 0.0, 0.0]), up, x).unwrap();
+        Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+    };
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let (rim, wide) = (circle(0.0, 10.0), circle(10.0 - 1e12, 1e12));
+    let whole = q(0.0, TAU);
+    for t in [q(1e-8, 1.01e-8), q(0.0, 1e-14)] {
+        assert!(!circle_on_arc(&wide, t, &rim, whole, 1e-5));
+    }
+}
+
+/// PF6779 (t2, 1222tM): two rims round one centre whose x axes are stored 8 units of `2^-53` long and short,
+/// as [`Frame::from_axes`] allows. The radii are 1e-5 and 3e-14 apart, inside the reach, but the stored points
+/// are 1.000000004758306e-5 apart, outside it. With exact axes the same radii are one rim within that reach.
+/// The bound is never under the stored points' distance, nor the lower bound over it.
+#[test]
+fn circle_on_arc_counts_how_far_the_axes_are_off_unit() {
+    use scx_curve::Circle;
+    use scx_curve::circle_gap::{arc_apart, arc_gap, circle_on_arc};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::tol::rounding_of_copies;
+
+    let u = f64::EPSILON / 2.0;
+    let circle = |x: f64, r: f64| {
+        let (x, z) = (Vec3::new(x, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let frame = Frame::from_axes(pt([0.0; 3]), x, z).unwrap();
+        Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+    };
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let (piece, arc) = (q(0.0, 1e-3), q(-1.0, 1.0));
+    let (wide, rim) = (10.000_010_000_000_03, 10.0);
+    let reach = 1e-5 + rounding_of_copies(wide).mm();
+    let (long, short) = (1.0 + 8.0 * u, 1.0 - 8.0 * u);
+    let stored = circle(long, wide).point(0.0).x - circle(short, rim).point(0.0).x;
+    assert!(stored > reach, "{stored:e} {reach:e}");
+    for (xa, xb, on) in [
+        (1.0, 1.0, true),
+        (long, long, true),
+        (short, long, true),
+        (long, short, false),
+    ] {
+        let (a, b) = (circle(xa, wide), circle(xb, rim));
+        let apart = a.point(0.0).x - b.point(0.0).x;
+        let gap = arc_gap(&a, piece, &b);
+        // (the difference is exact; each point is rounded by half a unit at 10)
+        assert!(gap >= apart - 2.0 * f64::EPSILON * 8.0, "{gap:e} {apart:e}");
+        let least = arc_apart(&a, piece, &b);
+        assert!(least <= apart + 16.0 * f64::EPSILON, "{least:e} {apart:e}");
+        assert_eq!(
+            circle_on_arc(&a, piece, &b, arc, reach),
+            on,
+            "{xa} {xb} {gap:e}"
+        );
+    }
+}
+
+/// PF6779 (t2, 1222vQ): a circle is on itself, with nothing between, however far its stored axes are from
+/// square: x leans 6 units of `2^-53` along z, as [`Frame::from_axes`] allows. So is the same circle reversed,
+/// or stored with an axis the other way round. A rim that ends before the piece still does not hold it.
+#[test]
+fn a_circle_whose_axes_are_not_square_is_on_itself() {
+    use scx_curve::Circle;
+    use scx_curve::circle_gap::{arc_gap, circle_on_arc, same_circle};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::tol::rounding_of_copies;
+
+    let lean = 3.0 * f64::EPSILON;
+    let circle = |flip: [f64; 2], r: f64, sense| {
+        let x = Vec3::new(1.0, 0.0, lean) * flip[0];
+        let z = Vec3::new(0.0, 0.0, 1.0) * flip[1];
+        let frame = Frame::from_axes(pt([0.0; 3]), x, z).unwrap();
+        Circle::new(frame, Length::from_mm(r), sense).unwrap()
+    };
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let piece = q(0.0, 1e-3);
+    for (r, reach) in [(10.0, rounding_of_copies(10.0).mm()), (3e9, 1e-5)] {
+        let c = circle([1.0, 1.0], r, Sense::Forward);
+        for flip in [[1.0, 1.0], [-1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let d = circle(flip, r, sense);
+                assert!(same_circle(&c, &d, reach), "{r} {flip:?} {sense:?}");
+                let gap = arc_gap(&c, piece, &d).max(arc_gap(&d, piece, &c));
+                assert!(gap <= 0.0, "{gap:e}");
+            }
+        }
+    }
+    let (c, reach) = (
+        circle([1.0, 1.0], 10.0, Sense::Forward),
+        rounding_of_copies(10.0).mm(),
+    );
+    assert!(circle_on_arc(&c, piece, &c, q(-1.0, 1.0), reach));
+    assert!(!circle_on_arc(&c, piece, &c, q(0.5, 1.0), reach));
+}
+
+/// PF6779 (t2, 1222vQ): two circles of radius 1e154, 4e153 apart, whose squares overflow: the bound is
+/// infinite, not 0, and neither lies on the other.
+#[test]
+fn a_bound_that_overflows_is_no_proof() {
+    use scx_curve::Circle;
+    use scx_curve::circle_gap::{arc_gap, circle_on_arc, same_circle};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::tol::rounding_of_copies;
+
+    let circle = |c: f64| {
+        let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(pt([c, 0.0, 0.0]), up, x).unwrap();
+        Circle::new(frame, Length::from_mm(1e154), Sense::Forward).unwrap()
+    };
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let (a, b) = (circle(4e153), circle(0.0));
+    let reach = 1e-5 + rounding_of_copies(1.4e154).mm();
+    let (piece, whole) = (q(0.0, 1e-3), q(0.0, TAU));
+    let gap = arc_gap(&a, piece, &b);
+    assert!(gap >= 4e153, "{gap:e}");
+    assert!(!circle_on_arc(&a, piece, &b, whole, reach));
+    assert!(!same_circle(&a, &b, reach));
+}
+
+/// PF6779 (t2, 1222tM): a unit circle that leaves a rim of radius 10 square to it, its x axis stored 8 units
+/// of `2^-53` short. Its angle about the rim's centre goes at the rate `r^2 - r cos(s) + 10 r sin(s)`, `r` that
+/// length, so it starts backward and turns at about 1e-16: not proved to go one way. A
+/// micrometre on it goes one way by far, and is on the rim.
+#[test]
+fn circle_on_arc_declines_a_piece_that_may_turn_back() {
+    use scx_curve::Circle;
+    use scx_curve::circle_gap::circle_on_arc;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    let circle = |c: [f64; 3], x: f64, r: f64| {
+        let (x, z) = (Vec3::new(x, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let frame = Frame::from_axes(pt(c), x, z).unwrap();
+        Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+    };
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let rim = circle([0.0; 3], 1.0, 10.0);
+    let across = circle([-1.0, 10.0, 0.0], 1.0 - 4.0 * f64::EPSILON, 1.0);
+    let arc = q(1.0, 2.0);
+    assert!(!circle_on_arc(&across, q(0.0, 2e-6), &rim, arc, 1e-5));
+    assert!(circle_on_arc(&across, q(1e-6, 2e-6), &rim, arc, 1e-5));
+}
+
 /// `PF1179`: a bore's rim exactly the tolerance inside a clipped sphere's rim, one plane, one
 /// centre away from the origin, is on the rim's whole arc at the coincidence reach (the
 /// tolerance plus the rounding of copies at the operands' size): `circle_on_arc`'s certified

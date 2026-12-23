@@ -47,6 +47,7 @@ use crate::cert::Iv;
 use crate::error::{LoopId, SegmentRef};
 use crate::region::Region;
 use crate::segment::Segment;
+use crate::sources::SourceMap;
 
 mod past;
 
@@ -388,10 +389,9 @@ pub fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) 
         return o;
     }
     let dir = o.slope.signum();
-    o.add_ring(&outer, LoopId::Outer, region.outer_reversed(), corner, dir);
-    for (i, h) in holes.iter().enumerate() {
-        let rev = region.holes_reversed().get(i).copied().unwrap_or(false);
-        o.add_ring(h, LoopId::Hole(i), rev, corner, dir);
+    o.add_ring(&outer, LoopId::Outer, region.outer().sources(), corner, dir);
+    for (i, (h, given)) in holes.iter().zip(region.holes()).enumerate() {
+        o.add_ring(h, LoopId::Hole(i), given.sources(), corner, dir);
     }
     o.outer = outer;
     o.holes = holes;
@@ -415,7 +415,7 @@ fn general_segment(region: &Region) -> Option<SegmentRef> {
             l.segments()
                 .iter()
                 .position(Segment::is_general)
-                .map(|segment| SegmentRef { in_loop, segment })
+                .and_then(|segment| region.given(SegmentRef { in_loop, segment }))
         })
 }
 
@@ -599,12 +599,19 @@ impl Offset {
         }
     }
 
-    fn add_ring(&mut self, segs: &[Segment], in_loop: LoopId, rev: bool, corner: Corner, dir: f64) {
+    fn add_ring(
+        &mut self,
+        segs: &[Segment],
+        in_loop: LoopId,
+        sources: &SourceMap,
+        corner: Corner,
+        dir: f64,
+    ) {
         let n = segs.len();
         let first = self.pieces.len();
         let src = |i: usize| SegmentRef {
             in_loop,
-            segment: if rev { n - 1 - i } else { i },
+            segment: sources.given_index(i).unwrap_or(i),
         };
         if let [
             Segment::Circle {

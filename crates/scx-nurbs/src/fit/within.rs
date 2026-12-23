@@ -111,7 +111,7 @@ use scx_num::trig::Trig;
 use super::FitError;
 use super::along::{dot, least_squares_along, unit};
 use crate::deviation::{SpanDistance, distance_by_span, distance_floor};
-use crate::{Approach, KnotVector, MAX_DEGREE, NurbsCurve};
+use crate::{Approach, KnotVector, MAX_DEGREE, NurbsCurve, NurbsError};
 
 /// The most control points a fit may have: the search stops ([`Ended::Cap`]) rather than add
 /// a knot past it. The pin's `most`, as its caller passes it.
@@ -128,6 +128,13 @@ pub const CLOSE: f64 = 0.125;
 /// A span past the aim whose bound is at most this many widths of its point enclosures is at
 /// the rounding of the evaluation: no fit is proved closer.
 pub const FLOOR_UNITS: f64 = 4.0;
+
+/// The most the weight of the surface a curve is the uv on may change over a span the search
+/// starts from, either way, as a factor ([`CurveFn::weight`]). Where a net's parameter runs out
+/// a length `g` ahead the uv goes as `1 / g`, and the weight as `1 / g^p` at degree `p`: the
+/// spans shorten in step with `g`, and only where the weight does change so. A plain quarter arc's weight changes by at most 1.18, and a ball's
+/// both ways by 1.38: no span is cut there, beside a pole or not.
+pub const WEIGHT_RATIO: f64 = 16.0;
 
 /// A curve a fit can follow: `D` coordinates of one parameter, evaluated over any scalar with
 /// sine and cosine ([`Trig`]): `f64` for samples, [`Ivl`] for enclosures at points, [`Jet2`]
@@ -146,6 +153,24 @@ pub trait CurveFn<const D: usize> {
 
     /// The curve as a B-spline, when it is one, for FT1's Bezier-hull bound.
     fn as_nurbs(&self) -> Option<&NurbsCurve<D>> {
+        None
+    }
+
+    /// The range each coordinate is known to keep to, where the fit must keep to it too: each
+    /// round's control points are held to it, and so is the whole fit (it lies in their hull).
+    /// The round is certified as held. The curve lies there, so what is held back is the fit's
+    /// own error, which falls as the spans are halved.
+    fn keeps_to(&self) -> [Option<Extent1d>; D] {
+        [None; D]
+    }
+
+    /// The weight at `C(t)` of the surface the curve is the uv on, above zero: the
+    /// search starts from spans over which the weight changes by no more than [`WEIGHT_RATIO`].
+    /// Where a net's parameter runs out the uv runs off and the weight changes without bound; one
+    /// span's fit swings the other way, past where the weights vanish: the point there is at
+    /// infinity, and halving where the fit misses most stays about it and never comes to the end. `None` where there is no weight: the search
+    /// starts from one span.
+    fn weight(&self, _t: f64) -> Option<f64> {
         None
     }
 }
@@ -752,6 +777,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
     } else {
         vec![lo, hi]
     };
+    breaks = weighed(source, &breaks, most.saturating_sub(p), budget, stop)?;
     let mut params = samples(&breaks, p).ok_or(short)?;
     let mut fits = 0_usize;
     let mut memo = Memo::new();
@@ -779,6 +805,7 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
         }
         let fit = least_squares_along(&knots, &data, &params, start, end)?;
         let curve = fit.spline.into_curve().map_err(FitError::from)?;
+        let curve = kept_to(curve, &source.keeps_to()).map_err(FitError::from)?;
         fits += 1;
         let points = curve.points();
         let held = |reach: Option<f64>, from: Option<&[f64; D]>, to: Option<&[f64; D]>, t| {
@@ -852,6 +879,75 @@ pub(super) fn search_by<const D: usize, C: SpanCertificate<D>>(
             }
         }
     }
+}
+
+/// `curve` with its control points held to `ranges` ([`CurveFn::keeps_to`]); itself, bit for
+/// bit, where they lie there.
+fn kept_to<const D: usize>(
+    curve: NurbsCurve<D>,
+    ranges: &[Option<Extent1d>; D],
+) -> Result<NurbsCurve<D>, NurbsError> {
+    let out = |x: f64, r: &Option<Extent1d>| r.is_some_and(|r| x < r.min() || x > r.max());
+    if !curve
+        .points()
+        .iter()
+        .any(|p| p.iter().zip(ranges).any(|(&x, r)| out(x, r)))
+    {
+        return Ok(curve);
+    }
+    let mut points = curve.points().to_vec();
+    for p in &mut points {
+        for (x, r) in p.iter_mut().zip(ranges) {
+            if let Some(r) = r {
+                *x = x.clamp(r.min(), r.max());
+            }
+        }
+    }
+    NurbsCurve::new(
+        curve.knot_vector().clone(),
+        points,
+        curve.weights().map(<[f64]>::to_vec),
+    )
+}
+
+/// `breaks` with every span over whose ends the source's weight differs by more than
+/// [`WEIGHT_RATIO`] ([`CurveFn::weight`]) halved until none does, or there are `most` spans:
+/// chosen from the curve before any fit, by the halvings the search itself makes. Each halving
+/// is one unit of the budget.
+// perf: the source's weight at each break, two for a fit whose span is not halved.
+pub(super) fn weighed<S: CurveFn<D>, const D: usize>(
+    source: &S,
+    breaks: &[f64],
+    most: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, FitError> {
+    let at = |t: f64| (t, source.weight(t));
+    let far = |a: Option<f64>, b: Option<f64>| {
+        a.zip(b)
+            .is_some_and(|(a, b)| a.max(b) > WEIGHT_RATIO * a.min(b))
+    };
+    let mut ahead: Vec<(f64, Option<f64>)> = breaks.iter().rev().map(|&t| at(t)).collect();
+    let Some(mut last) = ahead.pop() else {
+        return Ok(breaks.to_vec());
+    };
+    let mut out = vec![last.0];
+    while let Some(&next) = ahead.last() {
+        let room = out.len() + ahead.len() <= most;
+        match middle(last.0, next.0) {
+            Some(m) if room && far(last.1, next.1) => {
+                stop.check()?;
+                budget.charge(1)?;
+                ahead.push(at(m));
+            }
+            _ => {
+                out.push(next.0);
+                last = next;
+                ahead.pop();
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The breaks with the span `at` halved, and their samples; or why the search ends there

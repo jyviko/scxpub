@@ -1163,12 +1163,15 @@ fn a_nearly_straight_bow_bulging_past_the_rails_ends_takes_the_plane_through_its
 /// foot on the loft's side; the keel and the sheer, met at the bow's ends, lie behind it and
 /// cross it.
 /// Both orders build the same sheet with the rails and the bow on it, reaching no further
-/// forward than the bow's ends, its area within 0.03% of the straight bow's (4939.440,
-/// 4194.567, 3777.989 at `u` 0.15, 0.3, 0.5). Main (the plane through the bow's centroid)
+/// forward than the bow's ends, its area within 0.01% of the straight bow's (4939.440,
+/// 4194.567, 3777.989 at `u` 0.15, 0.3, 0.5). Until PF7185 the stations leaned with the bow's
+/// bulge, by up to 0.0061 mm, and every area was farther from the straight bow's (4939.066 and
+/// 4938.706 at `u` 0.15). Before PF3557, main (the plane through the bow's centroid)
 /// builds 4939.025 and 4938.643 at `u` 0.15 (f 0.5, 0.99), refuses `u` 0.3 and `u` 0.5 at f
 /// 0.99, and at `u` 0.5, f 0.5 builds a sheet reaching 0.31 mm forward of the bow, 3795.382
-/// (PF4217); the pin builds 4724.054 and 4723.750 at `u` 0.15 on its own pairing and refuses
-/// the rest ("a guide rail that does not reach a station's plane").
+/// (PF4217); the pin of 12-06 built 4724.054 and 4723.750 at `u` 0.15 on its own pairing and
+/// refused the rest ("a guide rail that does not reach a station's plane"). The pin of PF7185
+/// (6fc7c8262c) refuses all six.
 #[test]
 fn a_rail_meeting_a_nearly_straight_bow_inside_its_bulge_moves_the_plane_to_it() {
     let keel: Vec<Point3> = (0..=50).map(|i| p3(f64::from(i) * 2.0, 0.0, 0.0)).collect();
@@ -1188,12 +1191,12 @@ fn a_rail_meeting_a_nearly_straight_bow_inside_its_bulge_moves_the_plane_to_it()
     };
     let t = tol(keel.iter().chain(&sheer)).length().mm();
     let cases = [
-        (0.5, 0.15, 4_939.065_718),
-        (0.5, 0.3, 4_194.355_592),
-        (0.5, 0.5, 3_777.887_487),
-        (0.99, 0.15, 4_938.705_755),
-        (0.99, 0.3, 4_194.179_144),
-        (0.99, 0.5, 3_777.805_640),
+        (0.5, 0.15, 4_939.232_952),
+        (0.5, 0.3, 4_194.418_877),
+        (0.5, 0.5, 3_777.896_439),
+        (0.99, 0.15, 4_939.036_808),
+        (0.99, 0.3, 4_194.304_408),
+        (0.99, 0.5, 3_777.823_357),
     ];
     for (f, u, want) in cases {
         let off = f * t;

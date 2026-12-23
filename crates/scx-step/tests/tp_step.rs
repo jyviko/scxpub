@@ -10505,6 +10505,18 @@ fn reads_as(wall: VaseWall, width: f64, fault: VaseFault, want: f64, turns: bool
     );
     assert!(s.findings.list.is_empty(), "{case}: {:?}", s.findings.list);
     assert_eq!(turned(&s) > 0, turns, "{case}: {:?}", s.notes);
+    // the stretched net is no surface of revolution: it stays the file's net
+    if matches!(wall, VaseWall::Oval | VaseWall::OvalBack) {
+        let nets = s
+            .body
+            .faces()
+            .filter(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)));
+        assert_eq!(
+            nets.count(),
+            1,
+            "{case}: the wall is read as another surface"
+        );
+    }
     s
 }
 

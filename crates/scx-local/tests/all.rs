@@ -19,6 +19,7 @@ mod draft_roof;
 mod edge_edit;
 mod extend;
 mod extend_each_other;
+mod extend_step;
 mod face_rebuild;
 mod fans;
 mod junction;

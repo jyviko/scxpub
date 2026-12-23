@@ -677,6 +677,48 @@ mod tests {
         });
     }
 
+    /// Row PF7052: a neighbour that grew and is held only by the face its piece was merged into
+    /// (its own id removed) is held to its reach all the same. The top of a cube of 10, run on
+    /// to `x = 30`, stands 20 past its old boundary: refused at a reach of 5, with one of 20.
+    #[test]
+    fn growth_in_a_face_that_took_the_neighbour_in_is_held_to_its_reach() {
+        over_a_top(u64::MAX, |work, top| {
+            let doc = Document::default();
+            let size = [30.0, 10.0, 10.0].map(Length::from_mm);
+            let made = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc)).unwrap();
+            let mut changes = Changes::default();
+            changes.faces.removed.push(top);
+            changes.faces.merged.push(scx_brep::Merge {
+                survivor: made.faces.top,
+                absorbed: Vec::new(),
+                taken: vec![scx_brep::Origin::Face(top)],
+            });
+            let held = Measured {
+                available: Length::from_mm(5.0),
+                need: None,
+            };
+            let kept = Kept::from([(Vec::new(), BTreeMap::from([(top, held)]))]);
+            let out = held_to(
+                work,
+                &kept,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                (&made.body, &changes),
+            );
+            let Err(LocalError::Refused(crate::error::LocalRefusal::Delete(
+                DeleteRefusal::InsufficientReach { supports, .. },
+            ))) = out
+            else {
+                panic!("{out:?}")
+            };
+            let [s] = supports.as_slice() else {
+                panic!("{supports:?}")
+            };
+            assert_eq!(s.face, top);
+            assert!((s.sufficient.mm() - 20.0).abs() < 1e-3, "{s:?}");
+        });
+    }
+
     /// Halving a stretch of the boundary down is work, and stops when it runs out.
     #[test]
     fn halving_the_boundary_draws_on_the_budget() {

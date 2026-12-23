@@ -875,6 +875,26 @@ pub(crate) fn inset(
     let Some(made) = term(&moved, &bx, big, &mut report, cx)? else {
         return Err(OffsetError::NoSolid);
     };
+    let (brep, changes) = derived(body, &made, &moved, &of_face, &BTreeSet::new(), cx)?;
+    Ok(Some(Done::new(brep, changes, report.kind())))
+}
+
+/// `made`, bounded by the sides `moved`, written over `body`'s records: a face is the offset of
+/// every face of `body` whose moved side it lies on (`of_face`), or that face itself where it
+/// is one of `opened`, left where it is.
+///
+/// # Errors
+///
+/// [`OffsetError::Defect`]: a face on no moved side (it would be the box's) or whose side does
+/// not read ([`OffsetDefect::Geometry`]), or the body not written (`crate::regions::transplant`).
+fn derived(
+    body: &Brep,
+    made: &Brep,
+    moved: &[Side],
+    of_face: &BTreeMap<FaceId, usize>,
+    opened: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Result<(Brep, scx_brep::Changes), OffsetError> {
     let tol = body.resolution().zone().mm();
     let mut origins: Vec<(FaceId, Vec<Origin>)> = Vec::new();
     for face in made.faces() {
@@ -882,15 +902,74 @@ pub(crate) fn inset(
         let from: Vec<Origin> = of_face
             .iter()
             .filter(|&(_, &i)| moved.get(i).is_some_and(|m| m.same(&on, tol)))
-            .map(|(&f, _)| Origin::Offset(Entity::Face(f)))
+            .map(|(&f, _)| {
+                if opened.contains(&f) {
+                    Origin::Face(f)
+                } else {
+                    Origin::Offset(Entity::Face(f))
+                }
+            })
             .collect();
-        // A face on no moved side would be the box's: not the inset.
         if from.is_empty() {
             return Err(unmade());
         }
         origins.push((face.id(), from));
     }
-    let (brep, changes) = transplant(body, &made, &origins, cx).map_err(OffsetError::Defect)?;
+    transplant(body, made, &origins, cx).map_err(OffsetError::Defect)
+}
+
+/// The cavity of the inward shell of `body` by the wall `d < 0`, open through the planes
+/// `opened`, where `body` is proved to be the union of the kept terms of its faces' sides
+/// (module docs): the same union with every closed side moved by the wall and the open ones
+/// left where they are. For a caller that knows from the faces that the offset face by face
+/// loses one (`crate::landing::rib_closes`), so no offset is tried first.
+///
+/// `Ok(None)` only where the reading is not proved, or an open face is not a plane. Once it is
+/// proved the union owns the answer, as [`inset`]'s term does.
+///
+/// # Errors
+///
+/// As [`inset`], the Booleans' being those of the union.
+pub(crate) fn cavity(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    d: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let plane = |f: &FaceId| {
+        body.face(*f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    };
+    if !opened.iter().all(plane) {
+        return Ok(None);
+    }
+    let Some(Reading {
+        sides,
+        of_face,
+        open,
+        kept,
+        bx,
+        big,
+        work,
+        ..
+    }) = read(body, opened, d, Samples::of, cx)?
+    else {
+        return Ok(None);
+    };
+    let mut report = Report::<NoItems>::empty(work);
+    let moved: Vec<Side> = sides
+        .iter()
+        .enumerate()
+        .map(|(i, s)| if open.contains(&i) { *s } else { s.moved(-d) })
+        .collect();
+    let terms: Vec<Vec<Side>> = kept
+        .iter()
+        .map(|ids| ids.iter().filter_map(|&i| moved.get(i).copied()).collect())
+        .collect();
+    let Some(made) = union_of(&terms, &bx, big, &mut report, cx)? else {
+        return Err(OffsetError::NoSolid);
+    };
+    let (brep, changes) = derived(body, &made, &moved, &of_face, opened, cx)?;
     Ok(Some(Done::new(brep, changes, report.kind())))
 }
 

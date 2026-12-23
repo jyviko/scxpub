@@ -38,16 +38,23 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::NurbsCurve;
 use scx_nurbs::arc_length::AtLength;
 use scx_nurbs_surface::{Boundary, NurbsSurfaceError, ParamAxis};
 
 use crate::procedural::{Definition, Offset, Procedural};
 use crate::{Result, Surface, SurfaceError};
 
+mod hold;
 mod mirror;
+mod offset_across;
 mod sides;
+mod uniform;
 
+pub use hold::{Held, HoldError, Ray, extend_as_itself, extend_to_hold};
+pub use offset_across::{AcrossOffset, extend_offset_across};
 pub use sides::{ExtendedSides, SideGrown, extend_sides, extend_sides_over, extend_sides_over_by};
+pub use uniform::distance_is_uniform;
 
 /// A surface over a wider domain ([`extend`]): the surface and where continued pieces meet
 /// the old ones.
@@ -880,18 +887,66 @@ pub fn extend_by_distance_at(
         ),
     };
     let high = matches!(side, Boundary::UMax | Boundary::VMax);
+    // The first bracket is `at`'s own width across: a joined surface's whole span can reach
+    // past where its end piece's continuation stays defined (a rational end's weight).
+    let width = match across {
+        ParamAxis::U => at.x_interval().length(),
+        ParamAxis::V => at.y_interval().length(),
+    };
+    let RunOn { param, bound } = run_on(
+        &row,
+        across,
+        span,
+        high,
+        width,
+        [distance, ACROSS_STOP * distance],
+    )?;
+    let grown = if high {
+        Extent1d::new(span.min(), param)
+    } else {
+        Extent1d::new(param, span.max())
+    }
+    .ok_or(SurfaceError::NotReached { distance })?;
+    let to = match across {
+        ParamAxis::U => Extent2d::from_intervals(grown, dom.y_interval()),
+        ParamAxis::V => Extent2d::from_intervals(dom.x_interval(), grown),
+    };
+    Ok(ByDistance {
+        extended: extend(surface, to)?,
+        to,
+        bound,
+        extension: None,
+        source: 0.0,
+        retried: None,
+    })
+}
+
+/// A row across a side run on past it by a distance ([`run_on`]).
+struct RunOn {
+    /// Where it has run the distance.
+    param: f64,
+    /// A bound on how far along the row that may lie from the exact place.
+    bound: f64,
+}
+
+/// The `row` across a side (along `axis`) continued as itself past the high or low end of
+/// `span` until it has run `distance` from there, to `accuracy`. `width`: the first trial's
+/// parameter length, doubled until the row is long enough.
+fn run_on(
+    row: &NurbsCurve<3>,
+    axis: ParamAxis,
+    span: Extent1d,
+    high: bool,
+    width: f64,
+    [distance, accuracy]: [f64; 2],
+) -> Result<RunOn> {
     let (b, along) = if high {
         (span.max(), distance)
     } else {
         (span.min(), -distance)
     };
     let have = row.domain();
-    // The first bracket is `at`'s own width across: a joined surface's whole span can reach
-    // past where its end piece's continuation stays defined (a rational end's weight).
-    let mut e = match across {
-        ParamAxis::U => at.x_interval().length(),
-        ParamAxis::V => at.y_interval().length(),
-    };
+    let mut e = width;
     for _ in 0..BRACKET_TRIES {
         let reach = if high {
             Extent1d::new(have.min(), (b + e).max(have.max()))
@@ -901,33 +956,13 @@ pub fn extend_by_distance_at(
         .ok_or(SurfaceError::NotReached { distance })?;
         let longer = row
             .extended(reach)
-            .map_err(|cause| NurbsSurfaceError::Edit {
-                axis: across,
-                cause,
-            })?;
+            .map_err(|cause| NurbsSurfaceError::Edit { axis, cause })?;
         match longer
-            .parameter_at_length(b, along, ACROSS_STOP * distance)
+            .parameter_at_length(b, along, accuracy)
             .map_err(SurfaceError::Across)?
         {
             AtLength::Reached { param, bound } => {
-                let grown = if high {
-                    Extent1d::new(span.min(), param)
-                } else {
-                    Extent1d::new(param, span.max())
-                }
-                .ok_or(SurfaceError::NotReached { distance })?;
-                let to = match across {
-                    ParamAxis::U => Extent2d::from_intervals(grown, dom.y_interval()),
-                    ParamAxis::V => Extent2d::from_intervals(dom.x_interval(), grown),
-                };
-                return Ok(ByDistance {
-                    extended: extend(surface, to)?,
-                    to,
-                    bound,
-                    extension: None,
-                    source: 0.0,
-                    retried: None,
-                });
+                return Ok(RunOn { param, bound });
             }
             AtLength::PastEnd { .. } => e *= 2.0,
         }
@@ -962,8 +997,8 @@ fn inside(a: Extent1d, b: Extent1d) -> bool {
 /// geometrically smooth there; its fitted net is a refit, not continued).
 ///
 /// The bounds are the base's, as the pin's: `bound` holds the length across measured on the
-/// base (the offset's own length across differs from it by the offset's curvature term, which
-/// is not measured), `extension` and `source` the base's construction bounds. The new net has
+/// base (the offset's own length across differs from it by the offset's curvature term:
+/// [`extend_offset_across`] measures that), `extension` and `source` the base's construction bounds. The new net has
 /// its own certified bound ([`crate::Offset::bound`]) and proof.
 ///
 /// # Errors
@@ -996,14 +1031,20 @@ pub fn extend_offset_by_distance(
     };
     let flip = o.flip();
     let base_dom = flipped(dom, flip);
-    let base_side = match (side, flip) {
-        (Boundary::UMin, [true, _]) => Boundary::UMax,
-        (Boundary::UMax, [true, _]) => Boundary::UMin,
-        (Boundary::VMin, [_, true]) => Boundary::VMax,
-        (Boundary::VMax, [_, true]) => Boundary::VMin,
-        (s, _) => s,
-    };
+    let base_side = offset_side(side, flip);
     let base = extend_by_distance(o.base(), base_dom, base_side, distance, how)?;
+    offset_of_grown(o, base, budget, stop)
+}
+
+/// Offset `o` over its base as `base` grew it ([`extend_offset_by_distance`], whose bounds it
+/// carries).
+fn offset_of_grown(
+    o: &Offset,
+    base: ByDistance,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ByDistance> {
+    let flip = o.flip();
     let (surface, to) = offset_over(o, base.extended.surface.clone(), base.to, budget, stop)?;
     Ok(ByDistance {
         extended: Extended {
@@ -1058,6 +1099,17 @@ pub(crate) fn offset_over(
     let grown = grown.transformed(o.place())?;
     let made = Procedural::new(grown).map_err(SurfaceError::Procedural)?;
     Ok((Surface::Procedural(Arc::new(made)), flipped(base_to, flip)))
+}
+
+/// The base's side under side `side` of an offset that runs against it where `flip` says.
+const fn offset_side(side: Boundary, flip: [bool; 2]) -> Boundary {
+    match (side, flip) {
+        (Boundary::UMin, [true, _]) => Boundary::UMax,
+        (Boundary::UMax, [true, _]) => Boundary::UMin,
+        (Boundary::VMin, [_, true]) => Boundary::VMax,
+        (Boundary::VMax, [_, true]) => Boundary::VMin,
+        (s, _) => s,
+    }
 }
 
 /// `b` with each direction negated where `flip` says.

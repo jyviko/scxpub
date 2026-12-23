@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use scx_bodyq::{ContinuityTolerances, Order};
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_check::{Class, Contacts, Scope, contract};
 use scx_local::{
@@ -16,6 +16,7 @@ use scx_local::{
     NetRefusal, NetUnsupported, edit_faces, tied_points,
 };
 use scx_make::Span;
+use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Recorded};
 use scx_num::fmath::hypot;
 use scx_num::frame::Frame;
@@ -922,9 +923,9 @@ fn volume_of(b: &Brep) -> f64 {
     scx_mass::mass(
         b,
         &spec,
-        &mut scx_brep::op::Scratch::new(),
+        &mut Scratch::new(),
         &mut scx_num::budget::Budget::unlimited(),
-        &scx_num::budget::Stop::new(),
+        &Stop::new(),
     )
     .unwrap()
     .volume
@@ -1349,4 +1350,75 @@ fn a_rational_face_holds_a_row_of_weights_one() {
     let ends = |b: &Brep| -> Vec<Point3> { b.vertices().map(scx_brep::Vertex::point).collect() };
     assert_eq!(ends(&made), ends(&body));
     clean(&made);
+}
+
+/// A tube of radius 5, wall 0.06 and height 10.5 whose top rim is chamfered down to its bore
+/// (0.06 in, 0.5 up), turned round the z axis; with its outer wall.
+fn chamfered_tube(cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let ring = [q(4.94, 0.0), q(5.0, 0.0), q(5.0, 10.0), q(4.94, 10.5)];
+    let sides = (0..ring.len())
+        .map(|i| Segment::line(ring[i], ring[(i + 1) % ring.len()]))
+        .collect();
+    let region = Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+    // the profile's y runs up the axis
+    let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let b = scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx)
+        .unwrap()
+        .body;
+    let wall = b
+        .faces()
+        .find(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 5.0).abs() < 1e-9),
+        )
+        .unwrap()
+        .id();
+    (b, wall)
+}
+
+/// One limit holds the whole edit (PF5257): the outer wall refitted within 1e-4, whose top
+/// edge is fitted anew on the chamfer's cone, spends work on that fit and then on the check of
+/// the tube it makes. A limit that is enough for the larger of the two alone is not enough for
+/// both.
+#[test]
+fn a_rebuild_s_fits_and_its_check_share_one_limit() {
+    use scx_num::cert::Proofs;
+    let d = Document::default();
+    let stop = Stop::new();
+    let run = |proofs: Proofs, limit: Option<u64>| {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut s, mut t) = (Scratch::new(), Scratch::new());
+        let (b, wall) = chamfered_tube(&mut Cx::new(&d, &settings, &mut s, &stop, &NoTrace));
+        let asked = FaceRebuild {
+            face: wall,
+            degree: [3, 1],
+            spans: [256, 1],
+        };
+        let limits = EditLimits {
+            tolerance: 1e-4,
+            keep: None,
+        };
+        let held = limit.map_or(settings, |l| settings.with_budget(l));
+        let mut cx = Cx::new(&d, &held, &mut t, &stop, &NoTrace);
+        edit_faces(&b, &[asked], &limits, &mut cx).map(|r| (b, r.done))
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let (before, whole) = run(proofs, None).unwrap();
+        // the edit asks its check proving in every mode
+        let proving = Settings::new().with_proofs(Proofs::Prove);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&d, &proving, &mut scratch, &stop, &NoTrace);
+        let check = scx_check::check_since(&whole.body, &before, &[], &mut cx, Scope::Feature)
+            .unwrap()
+            .spent
+            .work;
+        let fits = whole.report.work - check;
+        assert!(check > 0 && fits > 0, "check {check}, fits {fits}");
+        let short = run(proofs, Some(check.max(fits)));
+        assert!(
+            matches!(&short, Err(e) if e.kind() == scx_num::error::ErrorKind::Exhausted),
+            "{proofs:?}, check {check}, fits {fits}: {:?}",
+            short.map(|(_, r)| r.report)
+        );
+    }
 }

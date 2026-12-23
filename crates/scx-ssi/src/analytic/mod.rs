@@ -195,7 +195,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis, coincide};
-use scx_surface::{Closed, Cylinder, Plane, Procedural, Surface};
+use scx_surface::{Closed, Cylinder, Plane, Procedural, Sphere, Surface};
 
 /// The sine of the angle within which a crossing is a tangent: `sin 2deg` (the pin's
 /// `deg2rad(2.0)` with `is_perpendicular_to`), for the extrusion routes' crossings.
@@ -467,6 +467,16 @@ pub fn crescent_generator(
     let tol = tol.mm();
     let clip = clip::Clip::new(clip::Part::of(a, ae)?, clip::Part::of(b, be)?, tol);
     generator::crescent_line([&ra, &rb], &clip, tol)
+}
+
+/// Whether [`intersect`] reads the whole spheres `a` and `b` as crossing in a circle, at the
+/// tolerance `tol` and the document's `zone`, both in mm: `false` where they are one sphere,
+/// apart, or one touch, the lens between them proved thinner than the zone (one exactly the zone
+/// deep crosses). Read from the difference of the centres, so moving both changes nothing.
+#[must_use]
+pub fn spheres_cross(a: &Sphere, b: &Sphere, tol: f64, zone: f64) -> bool {
+    let d = (b.frame().origin() - a.frame().origin()).length();
+    coaxial::balls_cross([a.radius().mm(), b.radius().mm()], d, tol, zone)
 }
 
 /// The centroid of a polygon's vertices.

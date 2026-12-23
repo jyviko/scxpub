@@ -47,7 +47,9 @@
 //! the caller's sides instead of a pointer. `sm_MxRoots` recurses at most 61 deep (its own
 //! `depth > 60` stop, as the fork).
 
+use scx_num::expansion::Expansion;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
@@ -67,10 +69,18 @@ pub enum MixedStep {
     JoinSingular,
     /// A joint's new span is not positive ([`c1`]).
     JoinSpanNotPositive,
-    /// A side's tangent leaves its neighbour's tangent plane at a corner ([`first_order`]).
+    /// A side's tangent leaves its neighbour's tangent plane at a corner ([`first_order`]):
+    /// finite data that do not fit ([`conditions`]).
     SideLeavesTangentPlane,
-    /// The corner's twists are not compatible ([`twists`]).
+    /// The corner's twists cannot meet the tolerance in the common tangent plane ([`twists`]):
+    /// finite data that do not fit ([`conditions`]).
     TwistsIncompatible,
+    /// A side, a field or a direction a condition reads is missing or not a number: nothing is
+    /// known of whether the sides fit.
+    FieldUndefined,
+    /// The conditions' solve left them unmet, and they are not shown not to fit
+    /// ([`conditions`]).
+    ConditionsUndecided,
     /// A face's weights are not all positive ([`srf_to_bspline`]).
     FaceWeightNotPositive,
     /// The concave edge has no circle through three of its points.
@@ -101,6 +111,8 @@ impl MixedStep {
             Self::JoinSpanNotPositive => "mixed_join_span_not_positive",
             Self::SideLeavesTangentPlane => "mixed_side_leaves_tangent_plane",
             Self::TwistsIncompatible => "mixed_twists_incompatible",
+            Self::FieldUndefined => "mixed_field_undefined",
+            Self::ConditionsUndecided => "mixed_conditions_undecided",
             Self::FaceWeightNotPositive => "mixed_face_weight_not_positive",
             Self::ConcaveEdgeStraight => "mixed_concave_edge_straight",
             Self::TrimlineStalls => "mixed_trimline_stalls",
@@ -703,6 +715,19 @@ fn roots(bz: &[f64], level: f64, a: f64, b: f64, depth: u32, out: &mut Vec<f64>)
     roots(&r, level, 0.5 * (a + b), b, depth + 1, out)
 }
 
+/// The patch of `srf` that holds `(x, y)`, the earlier one on a break.
+fn patch_at(srf: &Srf, x: f64, y: f64) -> Result<(usize, usize)> {
+    let mut i = 0;
+    let mut j = 0;
+    while i + 2 < srf.ub.len() && x > *g(&srf.ub, i + 1)? {
+        i += 1;
+    }
+    while j + 2 < srf.vb.len() && y > *g(&srf.vb, j + 1)? {
+        j += 1;
+    }
+    Ok((i, j))
+}
+
 /// `sm_MxCompose`: `S(pc(t))`, the surface's homogeneous form along a polynomial curve
 /// in its parameters, exact: `pc` is split where it crosses the patches' breaks, and on
 /// each piece the patch's Bernstein basis in `(s(t), t(t))` is expanded by products.
@@ -749,14 +774,7 @@ pub fn compose(srf: &Srf, pc: &Crv) -> Result<Crv> {
         let m = bez_eval(q, 0.5)?;
         let x = m[0] / m[3];
         let y = m[1] / m[3];
-        let mut i = 0;
-        let mut j = 0;
-        while i + 2 < srf.ub.len() && x > *g(&srf.ub, i + 1)? {
-            i += 1;
-        }
-        while j + 2 < srf.vb.len() && y > *g(&srf.vb, j + 1)? {
-            j += 1;
-        }
+        let (i, j) = patch_at(srf, x, y)?;
         let u0 = *g(&srf.ub, i)?;
         let du = *g(&srf.ub, i + 1)? - *g(&srf.ub, i)?;
         let v0 = *g(&srf.vb, j)?;
@@ -935,6 +953,405 @@ fn solve(a: &[Vec<f64>], b: &[f64]) -> Result<(Vec<f64>, f64)> {
     Ok((x, res.sqrt()))
 }
 
+/// What one side brings to a condition at a corner: its three columns, `c`, `c'` (or `T`)
+/// and `D` there, homogeneous, and how far each may stand from its exact direction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Spread {
+    cols: [V4; 3],
+    /// [`Side::err`]: 0 where none is stated.
+    err: [f64; 3],
+}
+
+/// One corner's condition: a combination of its sides' columns, plus `per_k` times the shared
+/// `k`, is `known`.
+#[derive(Debug, Clone, PartialEq)]
+struct Corner {
+    /// One side (the first order) or the two that meet there (the twists).
+    sides: Vec<Spread>,
+    known: V4,
+    per_k: V4,
+}
+
+/// A grade of the exterior algebra of R^4, exact: entry `m` is the minor on the rows in the
+/// bits of `m`.
+type Wedge = [Expansion; 16];
+
+/// The empty product: no column taken yet.
+fn no_columns() -> Wedge {
+    let mut w = Wedge::default();
+    w[0] = Expansion::of(1.0);
+    w
+}
+
+/// The power of two that brings `v`'s largest entry to `[1, 2)` (1 where there is none), so
+/// that the minors' enclosures stay in range. A column's length is not part of its span.
+fn to_unit(v: &V4) -> f64 {
+    let top = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    let power = f64::from_bits(top.to_bits() & 0x7ff0_0000_0000_0000);
+    if power > 0.0 && power.is_finite() {
+        1.0 / power
+    } else {
+        1.0
+    }
+}
+
+/// `w` and the column `v scale`, exactly.
+fn wedge(w: &Wedge, v: &V4, scale: f64) -> Wedge {
+    let mut out = Wedge::default();
+    let scale = Expansion::of(scale);
+    for (i, x) in v.iter().map(|&x| Expansion::of(x).mul(&scale)).enumerate() {
+        let bit = 1usize << i;
+        for (m, part) in w.iter().enumerate() {
+            if m & bit != 0 || part.sign() == 0 || x.sign() == 0 {
+                continue;
+            }
+            // the row moves past the taken rows after it
+            let odd = (m >> i).count_ones() % 2 == 1;
+            if let Some(slot) = out.get_mut(m | bit) {
+                let term = part.mul(&x);
+                *slot = if odd {
+                    slot.sub(&term)
+                } else {
+                    slot.add(&term)
+                };
+            }
+        }
+    }
+    out
+}
+
+/// The only minor of four columns: their determinant.
+fn determinant(w: &Wedge) -> Expansion {
+    w.last().cloned().unwrap_or_default()
+}
+
+/// The length of a list of enclosures.
+fn length(v: impl Iterator<Item = Ivl>) -> Ivl {
+    v.fold(Ivl::from(0.0), |s, x| s.add_ulp(x.mul_ulp(x)))
+        .sqrt_ulp()
+}
+
+/// The content the columns span.
+fn content(w: &Wedge) -> Ivl {
+    length(w.iter().map(Expansion::enclosure))
+}
+
+/// Whether `b` stands farther than `bound` from every combination of `cols`: exact, for the
+/// stored columns whatever their coefficients. The distance is the content of an independent
+/// set of the columns with `b`, over the content without it.
+fn out_of_reach<'a>(cols: impl Iterator<Item = &'a V4>, b: &V4, bound: f64) -> bool {
+    let mut span = no_columns();
+    for v in cols {
+        let with = wedge(&span, v, to_unit(v));
+        if with.iter().any(|x| x.sign() != 0) {
+            span = with;
+        }
+    }
+    let scale = to_unit(b);
+    let limit = Ivl::from(bound)
+        .mul_ulp(Ivl::from(scale))
+        .mul_ulp(content(&span));
+    limit.is_finite() && content(&wedge(&span, b, scale)).mig() > limit.hi
+}
+
+/// The tangent plane of a corner in R^4, as the exact cofactors `N` of one side's columns.
+struct Plane {
+    n: Wedge,
+    /// `|N|`.
+    size: Ivl,
+    /// `|N|` over the product of the columns' lengths: how well they span it.
+    spread: f64,
+}
+
+impl Plane {
+    /// The plane of `from`'s columns where `on`'s lie in it too, each within its own error.
+    ///
+    /// `from`'s columns must span it whatever their errors `e_i` are: turning them moves `N` by
+    /// at most `E`, the sum over every choice of one to three of them of `e_i` for those and
+    /// `|v_i|` for the others (`N` is linear in each), and `|N| > E` is asked. The plane then
+    /// needs no correction of `from`'s columns, and one of `|N.v| / |N|` for each `v` of `on`'s,
+    /// which has to be within `v`'s error.
+    fn of(from: &Spread, on: &Spread) -> Option<Self> {
+        let mut n = no_columns();
+        let (mut lengths, mut moved) = (Ivl::from(1.0), Ivl::from(0.0));
+        for (v, &e) in from.cols.iter().zip(&from.err) {
+            let scale = to_unit(v);
+            n = wedge(&n, v, scale);
+            let unit = Ivl::from(scale);
+            let len = length(v.iter().map(|&x| Ivl::from(x).mul_ulp(unit)));
+            let e = Ivl::from(e).mul_ulp(unit);
+            moved = moved.mul_ulp(len.add_ulp(e)).add_ulp(lengths.mul_ulp(e));
+            lengths = lengths.mul_ulp(len);
+        }
+        let size = content(&n);
+        if !(size.is_finite() && moved.is_finite() && size.lo > moved.hi) {
+            return None;
+        }
+        on.cols
+            .iter()
+            .zip(&on.err)
+            .all(|(v, &e)| {
+                let scale = to_unit(v);
+                let off = determinant(&wedge(&n, v, scale)).enclosure().mag();
+                off <= Ivl::from(e).mul_ulp(Ivl::from(scale)).mul_ulp(size).lo
+            })
+            .then(|| Self {
+                n,
+                size,
+                spread: size.div_ulp(lengths).lo,
+            })
+    }
+
+    /// The values of the shared `k` with which `known` stands within `bound` of the plane:
+    /// `|N.(known - k per_k)| <= bound |N|`, outward. `None`: there is none.
+    fn allows(&self, c: &Corner, bound: f64) -> Option<Ivl> {
+        let limit = Ivl::from(bound).mul_ulp(self.size).hi;
+        let off = determinant(&wedge(&self.n, &c.known, 1.0)).enclosure();
+        let per_k = determinant(&wedge(&self.n, &c.per_k, 1.0));
+        if per_k.sign() == 0 {
+            return (off.mig() <= limit || !limit.is_finite()).then(Ivl::whole);
+        }
+        Some(
+            off.add_ulp(Ivl::new(-limit, limit))
+                .div_ulp(per_k.enclosure()),
+        )
+    }
+
+    /// The plane's normal `N`: `N.v` is the determinant of its columns and `v`.
+    fn normal(&self) -> [Ivl; 4] {
+        std::array::from_fn(|i| {
+            let rest = 15 & !(1usize << i);
+            let minor = self
+                .n
+                .get(rest)
+                .map_or_else(|| Ivl::from(0.0), Expansion::enclosure);
+            // row `i` moves past the taken rows after it
+            if (rest >> i).count_ones() % 2 == 1 {
+                Ivl::from(0.0).sub_ulp(minor)
+            } else {
+                minor
+            }
+        })
+    }
+
+    /// What `c`'s columns with the coefficients `x`, moved into this plane, miss of
+    /// `known - k per_k`, outward: `r - N (N.r) / (N.N) - known + k per_k` with `r` the stored
+    /// columns' sum. Each `N.v` is a determinant, taken exactly.
+    fn misses(&self, c: &Corner, x: &[f64], k: f64) -> [Ivl; 4] {
+        let cols = c.sides.iter().flat_map(|s| &s.cols);
+        let off = cols.zip(x).fold(Ivl::from(0.0), |s, (v, &x)| {
+            let off = determinant(&wedge(&self.n, v, 1.0)).enclosure();
+            s.add_ulp(off.mul_ulp(Ivl::from(x)))
+        });
+        let share = off.div_ulp(self.size).div_ulp(self.size);
+        let mut out = c.misses(x, k);
+        for (slot, n) in out.iter_mut().zip(self.normal()) {
+            *slot = slot.sub_ulp(n.mul_ulp(share));
+        }
+        out
+    }
+
+    /// The reflection that takes the plane's unit normal to the last axis, up to sign: a
+    /// column's last entry is then its part off the plane.
+    fn turn(&self) -> impl Fn(&V4) -> V4 + use<> {
+        let mut w = self.normal().map(|n| n.mid() / self.size.mid());
+        w[3] += if w[3] < 0.0 { -1.0 } else { 1.0 };
+        let dot = |a: &V4, b: &V4| a.iter().zip(b).map(|(p, q)| p * q).sum::<f64>();
+        let ww = dot(&w, &w);
+        move |v| sub(*v, mul(w, 2.0 * dot(&w, v) / ww))
+    }
+}
+
+impl Corner {
+    /// The one tangent plane both sides' columns lie in, from either side: each side's own, with
+    /// the other's within its errors of it. `None` where there is one side, or where either
+    /// reading fails: planes that differ, or that are not resolved.
+    fn planes(&self) -> Option<[Plane; 2]> {
+        let [p, q] = self.sides.as_slice() else {
+            return None;
+        };
+        Some([Plane::of(p, q)?, Plane::of(q, p)?])
+    }
+
+    /// What the stored columns with the coefficients `x` miss of `known - k per_k`, outward.
+    fn misses(&self, x: &[f64], k: f64) -> [Ivl; 4] {
+        let mut out = self.known.map(|b| Ivl::from(-b));
+        let cols = self.sides.iter().flat_map(|s| &s.cols);
+        for (v, x) in cols.zip(x.iter().copied()).chain([(&self.per_k, k)]) {
+            for (slot, &e) in out.iter_mut().zip(v) {
+                *slot = slot.add_ulp(Ivl::from(e).mul_ulp(Ivl::from(x)));
+            }
+        }
+        out
+    }
+
+    /// This corner's rows: its sides' columns, `per_k` and `known`, in the frame of its plane
+    /// where it has one. There the sides' columns have no part off the plane: their last
+    /// entries are 0, not rounded to it, while `per_k` and `known` keep theirs.
+    fn posed(&self, plane: Option<&Plane>) -> (Vec<V4>, V4, V4) {
+        let cols = self.sides.iter().flat_map(|s| s.cols);
+        match plane {
+            None => (cols.collect(), self.per_k, self.known),
+            Some(p) => {
+                let turn = p.turn();
+                let flat = |v: V4| {
+                    let [x, y, z, _] = turn(&v);
+                    [x, y, z, 0.0]
+                };
+                (
+                    cols.map(flat).collect(),
+                    turn(&self.per_k),
+                    turn(&self.known),
+                )
+            }
+        }
+    }
+}
+
+/// The table of the corners' rows: each side's three unknowns, corner after corner, then `k`
+/// where it is asked for.
+fn table(rows: &[(Vec<V4>, V4, V4)], want_k: bool) -> (Vec<Vec<f64>>, Vec<f64>) {
+    let sides: usize = rows.iter().map(|r| r.0.len()).sum();
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    let mut before = 0;
+    for (cols, per_k, known) in rows {
+        for (i, &rhs) in known.iter().enumerate() {
+            let at = |v: &V4| v.get(i).copied().unwrap_or(0.0);
+            let mut row = vec![0.0; before];
+            row.extend(cols.iter().map(at));
+            row.resize(sides, 0.0);
+            if want_k {
+                row.push(at(per_k));
+            }
+            a.push(row);
+            b.push(rhs);
+        }
+        before += cols.len();
+    }
+    (a, b)
+}
+
+/// Whether the coefficients `x` meet every corner's condition within `bound` over them all,
+/// every figure rounded outward: each corner in its plane of `planes` ([`Plane::misses`]), or
+/// on its stored columns where it has none. `x` is laid out as [`table`]'s unknowns.
+///
+/// It reads the exact plane, not the rows [`Corner::posed`] rounds into its frame: those only
+/// give [`solve`] its candidate.
+fn meets(
+    corners: &[Corner],
+    planes: &[Option<&Plane>],
+    x: &[f64],
+    want_k: bool,
+    bound: f64,
+) -> bool {
+    let (mut left, k) = match x.split_last() {
+        Some((&k, rest)) if want_k => (rest, k),
+        _ => (x, 0.0),
+    };
+    let mut off = Vec::with_capacity(4 * corners.len());
+    for (c, plane) in corners.iter().zip(planes) {
+        let Some((own, rest)) = left.split_at_checked(3 * c.sides.len()) else {
+            return false;
+        };
+        left = rest;
+        off.extend(match plane {
+            Some(p) => p.misses(c, own, k),
+            None => c.misses(own, k),
+        });
+    }
+    length(off.into_iter()).hi <= bound
+}
+
+/// Whether the corners' conditions are proved not to fit within `bound`. One corner that
+/// cannot be met is enough, whatever the others are:
+///
+/// - its `known` is out of reach of its stored columns, whatever their coefficients
+///   ([`out_of_reach`]);
+/// - or its sides share a tangent plane, and the condition cannot be met in it. Both sides'
+///   readings of the plane have to say so. The shared `k` is one number: where every corner
+///   allows some `k` but no `k` is allowed by all of them, they do not fit either.
+fn do_not_fit(corners: &[Corner], planes: &[Option<[Plane; 2]>], bound: f64) -> bool {
+    let alone = corners.iter().any(|c| {
+        let k = c.per_k.iter().any(|&x| x != 0.0).then_some(&c.per_k);
+        let cols = c.sides.iter().flat_map(|s| &s.cols).chain(k);
+        out_of_reach(cols, &c.known, bound)
+    });
+    let mut left = Some(Ivl::whole());
+    for (c, planes) in corners.iter().zip(planes) {
+        let Some([p, q]) = planes else {
+            continue;
+        };
+        let here = match (p.allows(c, bound), q.allows(c, bound)) {
+            (Some(a), Some(b)) => Some(a.hull(b)),
+            (a, b) => a.or(b),
+        };
+        left = left.zip(here).and_then(|(a, b)| {
+            let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
+            (lo <= hi).then(|| Ivl::new(lo, hi))
+        });
+    }
+    alone || left.is_none()
+}
+
+/// The solution of the corners' conditions within `bound` over them all, or which of three
+/// answers they have instead (row `PF6158`):
+///
+/// - [`MixedStep::FieldUndefined`]: an entry, or the bound, is not a finite number;
+/// - `unmet`: they are proved not to fit ([`do_not_fit`]);
+/// - [`MixedStep::ConditionsUndecided`]: [`solve`]'s solution leaves more than `bound`, and
+///   that is not proved of every solution. One may stand along a direction the solver dropped
+///   (`1e-14` of the largest eigenvalue), or the sides' tangent planes may differ.
+///
+/// **The model.** The sides that meet at a corner are tangent to one plane there, and their
+/// ribbons lie in it. The stored directions leave it by their rounding, which gives a corner's
+/// six columns a fourth direction that only terms some `1e8` long could use. So where the two
+/// sides' directions are one plane within the errors they were made with
+/// ([`Corner::planes`]), the condition is posed in that plane, for the solve and for the proof
+/// that it does not fit alike ([`Corner::posed`]). A solution is accepted where it meets the
+/// bound in that exact plane and on the stored rows, both read outward ([`meets`]). Where the planes differ, or no errors are stated, the stored rows are all there is.
+///
+/// The answer is the same in every mode: nothing here is an estimate. Of the twists `unmet`
+/// says that they cannot meet the tolerance in the common tangent plane. It does not say that
+/// the stored table has no solution, nor that no smooth patch joins the sides.
+// perf: a plane is two exact 4 x 4 determinants a column, on every corner; the proof runs only
+// where the conditions are not met
+fn conditions(corners: &[Corner], want_k: bool, bound: f64, unmet: MixedStep) -> Result<Vec<f64>> {
+    let known = |x: &f64| x.is_finite();
+    let stored: Vec<_> = corners.iter().map(|c| c.posed(None)).collect();
+    let (a, b) = table(&stored, want_k);
+    if !(bound.is_finite() && b.iter().all(known) && a.iter().flatten().all(known)) {
+        return Err(unbuildable(MixedStep::FieldUndefined));
+    }
+    let planes: Vec<_> = corners.iter().map(Corner::planes).collect();
+    // the better spanned of the two readings, whichever side is named first
+    let best: Vec<_> = planes
+        .iter()
+        .map(|two| {
+            two.as_ref()
+                .map(|[p, q]| if q.spread > p.spread { q } else { p })
+        })
+        .collect();
+    let posed: Vec<_> = corners
+        .iter()
+        .zip(&best)
+        .map(|(c, plane)| c.posed(*plane))
+        .collect();
+    let (pa, pb) = table(&posed, want_k);
+    let (x, _) = solve(&pa, &pb)?;
+    let stored = vec![None; corners.len()];
+    if meets(corners, &best, &x, want_k, bound) && meets(corners, &stored, &x, want_k, bound) {
+        return Ok(x);
+    }
+    Err(unbuildable(if do_not_fit(corners, &planes, bound) {
+        unmet
+    } else {
+        MixedStep::ConditionsUndecided
+    }))
+}
+
+/// The first-order conditions' bound over the corner's size ([`first_order`]).
+const FIRST_ORDER: f64 = 1e-9;
+
 /// `SmMxSide`: a side of a corner face, its ribbon `g = alpha c + beta c' + gamma D`
 /// (with `T` in `c'`'s place where the side has one).
 #[derive(Debug, Clone, Default)]
@@ -955,6 +1372,10 @@ pub struct Side {
     pub dir_der: [V4; 2],
     /// `Dk`: `D'`'s part per unit of k at the ends.
     pub dir_k: [V4; 2],
+    /// How far `c`, `c'` (or `T`) and `D` at the ends may stand from the exact directions they
+    /// are read from ([`image_errors`]). 0 where none is stated: such a side shares a tangent
+    /// plane with another only exactly.
+    pub err: [[f64; 3]; 2],
     /// `T`: the cross field in `c'`'s place, where `c` is only C1.
     pub t: Crv,
     /// `bT`.
@@ -978,6 +1399,123 @@ pub fn side_ends(s: &mut Side) -> Result<()> {
     Ok(())
 }
 
+/// How far the stored `c`, `c'` and `D` of a side stand from exact ones, at both its ends: the
+/// side is `c`, the image in `srf` of the curve `pc` in its parameters (polynomial, over
+/// `[0, 1]`) times a scalar, and `dir` is the patch's `S_u` along `pc`.
+///
+/// `S`, `S_u` and `S_v` at the end are enclosed from the patch's control points, each known to
+/// one unit in the last place of the largest coordinate of its patch: they are rounded sums of
+/// coordinates of that size. `c = r S(pc)` and `c' = r (S_u u' + S_v v') + r' S`, with `r` and
+/// `r'` the ones that give the stored weights (`r` moves `c'` along `c` only, inside its
+/// span). An error is the distance from the stored column to the farthest value enclosed, so it
+/// holds the composition's, the differences' and the scalar's roundings. Nothing of another
+/// side is read, and an infinite figure is given as 0, none stated.
+pub fn image_errors(srf: &Srf, pc: &Crv, c: &Crv, dir: &Crv) -> Result<[[f64; 3]; 2]> {
+    let d = deriv(c)?;
+    let slopes = deriv(pc)?;
+    let mut out = [[0.0; 3]; 2];
+    let last_piece = c.seg.len().checked_sub(1).ok_or_else(out_of_table)?;
+    for (e, (slot, s)) in out.iter_mut().zip([0, last_piece]).enumerate() {
+        let t = e as f64;
+        // the patch the side's end piece runs in, as [`compose`] reads it
+        let q = eval(pc, 0.5 * (*g(&c.brk, s)? + *g(&c.brk, s + 1)?))?;
+        let (i, j) = patch_at(srf, q[0] / q[3], q[1] / q[3])?;
+        let uv = eval(pc, t)?;
+        let [p, pu, pv] = enclosed(srf, (i, j), [uv[0], uv[1]])?;
+        // `pc`'s own derivative at its end: one difference of stored doubles and a product
+        let v = eval(&slopes, t)?;
+        let [du, dv] = [v[0], v[1]].map(|x| Ivl::outward_ulp(x.next_down(), x.next_up()));
+        let (c0, c1, d0) = (eval(c, t)?, eval(&d, t)?, eval(dir, t)?);
+        let along: [Ivl; 4] = core::array::from_fn(|k| match (pu.get(k), pv.get(k)) {
+            (Some(&a), Some(&b)) => a.mul_ulp(du).add_ulp(b.mul_ulp(dv)),
+            _ => Ivl::whole(),
+        });
+        let r = Ivl::from(c0[3]).div_ulp(p[3]);
+        let r1 = Ivl::from(c1[3]).sub_ulp(r.mul_ulp(along[3])).div_ulp(p[3]);
+        let off = |stored: &V4, exact: &mut dyn Iterator<Item = Ivl>| {
+            let far = length(
+                stored
+                    .iter()
+                    .zip(exact)
+                    .map(|(&x, y)| Ivl::from(Ivl::from(x).sub_ulp(y).mag())),
+            )
+            .hi;
+            if far.is_finite() { far } else { 0.0 }
+        };
+        *slot = [
+            off(&c0, &mut p.iter().map(|&x| r.mul_ulp(x))),
+            off(
+                &c1,
+                &mut along
+                    .iter()
+                    .zip(&p)
+                    .map(|(&a, &x)| r.mul_ulp(a).add_ulp(r1.mul_ulp(x))),
+            ),
+            off(&d0, &mut pu.iter().copied()),
+        ];
+    }
+    Ok(out)
+}
+
+/// `S`, `S_u` and `S_v` of `srf`'s patch `(i, j)` at `(u, v)`, homogeneous, enclosed for every
+/// patch whose control points are within one unit in the last place of the largest coordinate
+/// of the stored ones ([`image_errors`]).
+fn enclosed(srf: &Srf, (i, j): (usize, usize), [u, v]: [f64; 2]) -> Result<[[Ivl; 4]; 3]> {
+    let pts = srf.at(i, j)?;
+    let size = pts.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+    let known = size * f64::EPSILON;
+    let mut net: Vec<Vec<[Ivl; 4]>> = pts
+        .chunks(srf.dv + 1)
+        .map(|row| {
+            row.iter()
+                .map(|p| p.map(|x| Ivl::outward_ulp(x - known, x + known)))
+                .collect()
+        })
+        .collect();
+    let (ends_u, ends_v) = (
+        [*g(&srf.ub, i)?, *g(&srf.ub, i + 1)?],
+        [*g(&srf.vb, j)?, *g(&srf.vb, j + 1)?],
+    );
+    // de Casteljau in `v`, then in `u`: the value and the derivative
+    let mut rows = Vec::with_capacity(net.len());
+    for row in &mut net {
+        rows.push(casteljau(row, ends_v, v)?);
+    }
+    let mut value: Vec<_> = rows.iter().map(|r| r[0]).collect();
+    let mut across: Vec<_> = rows.iter().map(|r| r[1]).collect();
+    let [p, pu] = casteljau(&mut value, ends_u, u)?;
+    let [pv, _] = casteljau(&mut across, ends_u, u)?;
+    Ok([p, pu, pv])
+}
+
+/// A Bezier segment over `[a, b]` with enclosed points, and its derivative, at `t`.
+fn casteljau(b: &mut Vec<[Ivl; 4]>, [t0, t1]: [f64; 2], t: f64) -> Result<[[Ivl; 4]; 2]> {
+    let len = Ivl::from(t1).sub_ulp(Ivl::from(t0));
+    let at = Ivl::from(t).sub_ulp(Ivl::from(t0)).div_ulp(len);
+    let back = Ivl::from(t1).sub_ulp(Ivl::from(t)).div_ulp(len);
+    let combine = |p: &[Ivl; 4], q: &[Ivl; 4], a: Ivl, b: Ivl| -> [Ivl; 4] {
+        let mut r = *p;
+        for (x, &y) in r.iter_mut().zip(q) {
+            *x = x.mul_ulp(a).add_ulp(y.mul_ulp(b));
+        }
+        r
+    };
+    let n = b.len().checked_sub(1).ok_or_else(out_of_table)?;
+    let mut slope = [Ivl::from(0.0); 4];
+    while b.len() > 1 {
+        if let [p, q] = b.as_slice() {
+            let rate = Ivl::from(n as f64).div_ulp(len);
+            slope = combine(p, q, Ivl::from(0.0).sub_ulp(rate), rate);
+        }
+        *b = b
+            .iter()
+            .zip(b.iter().skip(1))
+            .map(|(p, q)| combine(p, q, back, at))
+            .collect();
+    }
+    Ok([first(b)?, slope])
+}
+
 /// `sm_MxCrvDerivAt`: the `k`-th derivative of `c` at `t`.
 pub fn crv_deriv_at(c: &Crv, t: f64, k: usize) -> Result<V4> {
     let mut r = c.clone();
@@ -988,7 +1526,11 @@ pub fn crv_deriv_at(c: &Crv, t: f64, k: usize) -> Result<V4> {
 }
 
 /// `sm_MxFirstOrder`: `alpha c + beta c' + gamma D` at the side's end `e` = `target`,
-/// the first-order corner condition (residual within `1e-9 scale`).
+/// the first-order corner condition (residual within [`FIRST_ORDER`] of `scale`).
+///
+/// # Errors
+///
+/// [`conditions`]'s, [`MixedStep::SideLeavesTangentPlane`] where they do not fit.
 pub fn first_order(s: &mut Side, e: usize, target: V4, scale: f64) -> Result<()> {
     let t = e as f64;
     let c = eval(&s.c, t)?;
@@ -998,17 +1540,20 @@ pub fn first_order(s: &mut Side, e: usize, target: V4, scale: f64) -> Result<()>
         crv_deriv_at(&s.c, t, 1)?
     };
     let d = *g(&s.dir_val, e)?;
-    let mut a = Vec::new();
-    let mut b = Vec::new();
-    for (((&ck, &c1k), &dk), &tk) in c.iter().zip(c1.iter()).zip(d.iter()).zip(target.iter()) {
-        a.push(vec![ck, c1k, dk]);
-        b.push(tk);
-    }
-    let (x, res) = solve(&a, &b)?;
-    if res > 1e-9 * scale {
-        // Mixed corner: a side's tangent leaves its neighbour's tangent plane at a corner
-        return Err(unbuildable(MixedStep::SideLeavesTangentPlane));
-    }
+    let corner = Corner {
+        sides: vec![Spread {
+            cols: [c, c1, d],
+            err: [0.0; 3],
+        }],
+        known: target,
+        per_k: V4::default(),
+    };
+    let x = conditions(
+        &[corner],
+        false,
+        FIRST_ORDER * scale,
+        MixedStep::SideLeavesTangentPlane,
+    )?;
     let slot = gm(&mut s.val, e)?;
     for (k, sl) in slot.iter_mut().take(3).enumerate() {
         *sl = *g(&x, k)?;
@@ -1032,17 +1577,21 @@ pub struct TwistTerm {
 /// summing to 0; the unknowns each term's `(alpha', beta', gamma')` and, with
 /// `want_k`, the shared scalar k of the field `M = A + k B` (returned). Residual within
 /// `1e-8 scale`.
+///
+/// # Errors
+///
+/// [`conditions`]'s, [`MixedStep::TwistsIncompatible`] where they do not fit.
 pub fn twists(sides: &mut [Side], eqs: &[[TwistTerm; 2]], scale: f64, want_k: bool) -> Result<f64> {
     let terms: Vec<TwistTerm> = eqs.iter().flat_map(|q| q.iter().copied()).collect();
-    let n = 3 * terms.len() + usize::from(want_k);
-    let mut a = Vec::new();
-    let mut b = Vec::new();
-    for (qi, eq) in eqs.iter().enumerate() {
-        let mut rows = vec![vec![0.0; n]; 4];
-        let mut rhs = [0.0; 4];
-        for (h, term) in eq.iter().enumerate() {
+    let mut corners = Vec::new();
+    for eq in eqs {
+        let mut corner = Corner {
+            sides: Vec::new(),
+            known: V4::default(),
+            per_k: V4::default(),
+        };
+        for term in eq {
             let s = g(sides, term.side)?;
-            let idx = 3 * (2 * qi + h);
             let t = term.e as f64;
             let c = eval(&s.c, t)?;
             let c1 = crv_deriv_at(&s.c, t, 1)?;
@@ -1054,34 +1603,29 @@ pub fn twists(sides: &mut [Side], eqs: &[[TwistTerm; 2]], scale: f64, want_k: bo
                 crv_deriv_at(&s.c, t, 2)?
             };
             let d = *g(&s.dir_val, term.e)?;
-            let v = *g(&s.val, term.e)?;
-            let (al, be, ga) = (v[0], v[1], v[2]);
+            let [al, be, ga] = *g(&s.val, term.e)?;
             let known = add(
                 add(mul(c1, al), mul(f1, be)),
                 mul(*g(&s.dir_der, term.e)?, ga),
             );
-            let dk = *g(&s.dir_k, term.e)?;
-            for (k, rk) in rhs.iter_mut().enumerate() {
-                let row = gm(&mut rows, k)?;
-                *gm(row, idx)? += term.sign * *g(&c, k)?;
-                *gm(row, idx + 1)? += term.sign * *g(&f, k)?;
-                *gm(row, idx + 2)? += term.sign * *g(&d, k)?;
-                if want_k {
-                    *gm(row, n - 1)? += term.sign * ga * *g(&dk, k)?;
-                }
-                *rk -= term.sign * *g(&known, k)?;
+            corner.sides.push(Spread {
+                cols: [c, f, d].map(|v| mul(v, term.sign)),
+                err: *g(&s.err, term.e)?,
+            });
+            if want_k {
+                let part = mul(*g(&s.dir_k, term.e)?, term.sign * ga);
+                corner.per_k = add(corner.per_k, part);
             }
+            corner.known = sub(corner.known, mul(known, term.sign));
         }
-        for (row, &rk) in rows.into_iter().zip(rhs.iter()) {
-            a.push(row);
-            b.push(rk);
-        }
+        corners.push(corner);
     }
-    let (x, res) = solve(&a, &b)?;
-    if res > 1e-8 * scale {
-        // Mixed corner: the corner's twists are not compatible
-        return Err(unbuildable(MixedStep::TwistsIncompatible));
-    }
+    let x = conditions(
+        &corners,
+        want_k,
+        1e-8 * scale,
+        MixedStep::TwistsIncompatible,
+    )?;
     for (i, term) in terms.iter().enumerate() {
         let s = gm(sides, term.side)?;
         let slot = gm(&mut s.der, term.e)?;
@@ -1089,7 +1633,7 @@ pub fn twists(sides: &mut [Side], eqs: &[[TwistTerm; 2]], scale: f64, want_k: bo
             *sl = *g(&x, 3 * i + k)?;
         }
     }
-    if want_k { Ok(*g(&x, n - 1)?) } else { Ok(0.0) }
+    if want_k { last(&x) } else { Ok(0.0) }
 }
 
 /// `sm_MxRibbon`: the side's cross-derivative ribbon.
@@ -1632,6 +2176,275 @@ mod tests {
         let (x, res) = solve(&[vec![1.0, 1.0]], &[2.0]).unwrap();
         assert!((x[0] - 1.0).abs() < 1e-14 && (x[1] - 1.0).abs() < 1e-14);
         assert!(res < 1e-14);
+    }
+
+    const UNMET: MixedStep = MixedStep::TwistsIncompatible;
+    const UNDECIDED: Result<Vec<f64>> = Err(MixedStep::ConditionsUndecided);
+
+    /// A corner of one side with these columns, or of two with an error for each column.
+    fn corner(sides: &[([V4; 3], f64)], known: V4) -> Corner {
+        Corner {
+            sides: sides
+                .iter()
+                .map(|&(cols, e)| Spread { cols, err: [e; 3] })
+                .collect(),
+            known,
+            per_k: [0.0; 4],
+        }
+    }
+
+    /// Two columns in the first two rows.
+    fn pair(p: [f64; 2], q: [f64; 2]) -> [V4; 3] {
+        [[p[0], p[1], 0.0, 0.0], [q[0], q[1], 0.0, 0.0], [0.0; 4]]
+    }
+
+    fn one(cols: [V4; 3], known: V4, bound: f64) -> Result<Vec<f64>> {
+        conditions(&[corner(&[(cols, 0.0)], known)], false, bound, UNMET)
+    }
+
+    /// Row `PF6158`: a table the solver leaves unmet says nothing by itself. `x = 0`,
+    /// `1e-10 y = 1` has the exact solution `(0, 1e10)`, along a direction [`solve`] drops:
+    /// undecided at any bound under 1, never "do not fit". `x = 0`, `0 y = 1` does not fit: the
+    /// direction is truly missing. A table with an entry that is no number says nothing.
+    #[test]
+    fn conditions_left_unmet_are_told_apart() {
+        let up = [0.0, 1.0, 0.0, 0.0];
+        for small in [1e-8, 1e-10, 1e-100, 5e-324, -1e-10] {
+            for bound in [2e-9, 1e-8, 1e-2] {
+                let got = one(pair([1.0, 0.0], [0.0, small]), up, bound);
+                assert_eq!(got, UNDECIDED, "{small:e} {bound:e}");
+            }
+        }
+        let flat = pair([1.0, 0.0], [0.0, 0.0]);
+        assert_eq!(one(flat, up, 1e-8), Err(UNMET));
+        let met = one(flat, [3.0, 0.0, 0.0, 0.0], 1e-8);
+        assert_eq!(met, Ok(vec![3.0, 0.0, 0.0]));
+        let undefined = Err(MixedStep::FieldUndefined);
+        assert_eq!(one(flat, [0.0, f64::NAN, 0.0, 0.0], 1e-8), undefined);
+        let endless = pair([1.0, 0.0], [0.0, f64::INFINITY]);
+        assert_eq!(one(endless, up, 1e-8), undefined);
+    }
+
+    /// Row `PF6158`: the unit an unknown is read in does not choose the answer. Columns
+    /// `(1, 0)` and `s (1, 1/16)` reach `(0, 1)` exactly, with `(-16, 16 / s)`: solved at
+    /// `s = 1`, dropped by the solver at `s = 2^-30`, and never "do not fit". Nor are `(1, 0)`
+    /// and `(1, e)` for any `e` but 0, however long the two terms that cancel.
+    #[test]
+    fn a_columns_length_never_makes_a_table_unfit() {
+        let up = [0.0, 1.0, 0.0, 0.0];
+        let of = |s: f64| one(pair([1.0, 0.0], [s, s / 16.0]), up, 1e-8);
+        let x = of(1.0).unwrap();
+        assert!((x[0] + 16.0).abs() < 1e-9 && (x[1] - 16.0).abs() < 1e-9);
+        assert_eq!(of(1.0 / f64::from(1u32 << 30)), UNDECIDED);
+        for long in [1e-3, 1.0, 1e3] {
+            for e in [1e-8, 1e-15] {
+                let got = one(pair([1.0, 0.0], [long, e * long]), up, 1e-8);
+                assert_eq!(got, UNDECIDED, "{long:e} {e:e}");
+            }
+            let got = one(pair([1.0, 0.0], [long, 0.0]), up, 1e-8);
+            assert_eq!(got, Err(UNMET), "{long:e}");
+        }
+    }
+
+    /// Row `PF6158`: the first order's own criterion, a table of three columns: `b` off their
+    /// span by the bound's own size, on both sides of it. The span is `x + y = z` in a frame no
+    /// axis lies in, so the distance is `h / sqrt(3)`.
+    #[test]
+    fn three_columns_exclude_what_stands_off_their_span() {
+        let cols = [
+            [1.0, 0.0, 1.0, 0.0],
+            [0.0, 1.0, 1.0, 0.0],
+            [3.0, -2.0, 1.0, 1.0],
+        ];
+        let off = |h: f64| [1.0, 1.0, 2.0 - h, 5.0];
+        let root = 3f64.sqrt();
+        assert!(one(cols, off(0.999e-6 * root), 1e-6).is_ok());
+        assert_eq!(one(cols, off(1.001e-6 * root), 1e-6), Err(UNMET));
+    }
+
+    /// Row `PF6158`: each corner is read by its own columns. The first corner's equation misses
+    /// its third direction; the second's has it, at `1e-9`, which the solver drops. Whatever the
+    /// second's coefficient, the first does not fit. With the first corner met instead, the
+    /// second's small direction keeps the answer undecided.
+    #[test]
+    fn each_corner_is_read_by_its_own_columns() {
+        let axes =
+            |x: f64, y: f64, z: f64| [[x, 0.0, 0.0, 0.0], [0.0, y, 0.0, 0.0], [0.0, 0.0, z, 0.0]];
+        let up = [0.0, 0.0, 1.0, 0.0];
+        let of = |third: f64| {
+            let corners = [
+                corner(&[(axes(1e6, 1e6, third), 0.0)], up),
+                corner(&[(axes(1.0, 1.0, 1e-9), 0.0)], up),
+            ];
+            conditions(&corners, false, 1e-8, UNMET)
+        };
+        assert_eq!(of(0.0), Err(UNMET));
+        assert_eq!(of(1e6), UNDECIDED);
+    }
+
+    /// The columns of the two sides of a corner in the plane `z = 0`, the second side's tilted
+    /// out of it by `tilt` in its last column.
+    fn sides(tilt: f64) -> [[V4; 3]; 2] {
+        let p = [2.0, 3.0, 0.0, 1.0];
+        [
+            [p, [1.0, 0.5, 0.0, 0.0], [-0.25, 2.0, 0.0, 0.5]],
+            [p, [0.5, 1.5, 0.0, 0.25], [1.0, -1.0, tilt, 0.0]],
+        ]
+    }
+
+    /// Row `PF6158`: the twists in the common tangent plane. The second side's last column
+    /// leaves the first's plane by a rounding, so the stored six reach every direction, with
+    /// terms `1e15` long. Within the columns' errors the two planes are one: a miss of the
+    /// bound square to it does not fit, one inside the bound is solved, either side first. A
+    /// tilt past the errors, or none stated, is undecided, and so is a reading one side fails.
+    #[test]
+    fn twists_are_met_in_the_common_tangent_plane_or_not_at_all() {
+        let of = |tilt: f64, err: f64, miss: f64| {
+            let [p, q] = sides(tilt);
+            let known = [0.5, -0.75, miss, 0.25];
+            let run =
+                |p, q| conditions(&[corner(&[(p, err), (q, err)], known)], false, 1e-8, UNMET);
+            let (there, back) = (run(p, q), run(q, p));
+            match (&there, &back) {
+                (Ok(x), Ok(y)) => {
+                    let swapped = y.iter().skip(3).chain(y.iter().take(3));
+                    assert!(x.iter().zip(swapped).all(|(a, b)| (a - b).abs() < 1e-12));
+                }
+                _ => assert_eq!(there, back, "{tilt:e} {err:e} {miss:e}"),
+            }
+            there
+        };
+        let tilt = 4e-16;
+        assert_eq!(of(tilt, 1e-15, 1.001e-8), Err(UNMET));
+        assert_eq!(of(tilt, 1e-15, -1.001e-8), Err(UNMET));
+        assert!(of(tilt, 1e-15, 0.999e-8).is_ok());
+        // exactly one plane needs no errors
+        assert_eq!(of(0.0, 0.0, 1.001e-8), Err(UNMET));
+        // tilted just past the errors, and with none stated
+        assert_eq!(of(1.01e-15, 1e-15, 1.001e-8), UNDECIDED);
+        assert_eq!(of(tilt, 0.0, 1.001e-8), UNDECIDED);
+        // tilted far enough that the stored table holds the miss: solved, as stored
+        assert!(of(0.1, 1e-15, 1e-4).is_ok());
+    }
+
+    /// Row `PF6158`: what is accepted meets the bound in the exact plane, not in the rounded
+    /// frame it was solved in. `known = (1, 0, 1 + d, 0)` with `d = 2^-26 + 2^-51` stands
+    /// `d / sqrt 2 = 1.0536712441742e-8` off the plane `x = z`; the reflection's arithmetic
+    /// reads 1.05367123914846e-8, and the stored six, leaning by `2^-46`, reach a little
+    /// closer. A bound between is not met. It is not excluded either: in the other side's plane
+    /// the miss is `2^-46 / sqrt 2` less.
+    #[test]
+    fn a_solution_is_accepted_in_the_exact_plane() {
+        let two = |n: i32| f64::from_bits(u64::from((1023 + n).unsigned_abs()) << 52);
+        let (e2, e4) = ([0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+        let lean = 1.0 + two(-46);
+        let p = [[1.0, 0.0, 1.0, 0.0], e2, e4];
+        let q = [[1.0, 0.0, lean, 0.0], [0.125, 1.0, 0.125 * lean, 0.0], e4];
+        let known = [1.0, 0.0, 1.0 + (two(-26) + two(-51)), 0.0];
+        let err = two(-45);
+        for [a, b] in [[p, q], [q, p]] {
+            let of = |bound: f64| {
+                let c = corner(&[(a, err), (b, err)], known);
+                conditions(&[c], false, bound, UNMET)
+            };
+            assert_eq!(of(1.053_671_242_174_2e-8), UNDECIDED);
+            assert!(of(1.0537e-8).is_ok());
+            assert_eq!(of(1.0536e-8), Err(UNMET));
+        }
+    }
+
+    /// Row `PF6158`: a side whose three directions are one line to their errors spans no plane,
+    /// and what it would exclude is undecided, however exactly the other side lies in it.
+    #[test]
+    fn a_side_that_does_not_span_the_plane_excludes_nothing() {
+        let p = [2.0, 3.0, 0.0, 1.0];
+        let of = |lean: f64| {
+            let near = [p, [1.0, 0.5, 0.0, 0.0], [1.0, 0.5 + lean, 0.0, 0.0]];
+            let [_, q] = sides(4e-16);
+            let c = corner(&[(near, 1e-15), (q, 1e-15)], [0.0, 0.0, 1e-7, 0.0]);
+            conditions(&[c], false, 1e-8, UNMET)
+        };
+        assert_eq!(of(1.0), Err(UNMET));
+        assert_eq!(of(1e-15), UNDECIDED);
+    }
+
+    /// Row `PF6158`: with a shared `k` a miss at `k = 0` proves nothing. One corner is met by
+    /// `k = 2`; a second that asks for the same `k` is met with it; one that asks for another
+    /// is not, though each alone is; and one that `k` does not move is excluded by itself.
+    #[test]
+    fn a_shared_k_is_one_number_for_every_corner() {
+        let of = |asks: &[(f64, f64)]| {
+            let corners: Vec<Corner> = asks
+                .iter()
+                .map(|&(per_k, miss)| {
+                    let [p, q] = sides(4e-16);
+                    Corner {
+                        per_k: [0.1, 0.2, per_k, 0.0],
+                        ..corner(&[(p, 1e-15), (q, 1e-15)], [0.5, -0.75, miss, 0.25])
+                    }
+                })
+                .collect();
+            conditions(&corners, true, 1e-8, UNMET).map(|x| *x.last().unwrap())
+        };
+        let near = |k: Result<f64>, want: f64| (k.unwrap() - want).abs() < 1e-6;
+        assert!(near(of(&[(1.0, 2.0)]), 2.0));
+        assert!(near(of(&[(1.0, 2.0), (0.5, 1.0)]), 2.0));
+        assert!(near(of(&[(0.5, 1.5)]), 3.0));
+        assert_eq!(of(&[(1.0, 2.0), (0.5, 1.5)]), Err(UNMET));
+        assert_eq!(of(&[(1.0, 2.0), (0.0, 1e-7)]), Err(UNMET));
+    }
+
+    /// Row `PF6158`: the errors stated for a side hold its directions' distance from the exact
+    /// ones, and are their rounding's size. The patch is a quarter cylinder about `x` standing
+    /// off the origin, tangent to `z = 0` along its edge `v = 0`; the side leaves that edge
+    /// askew. Its directions there lie in `z = 0` within the errors.
+    #[test]
+    fn a_sides_errors_are_the_rounding_of_its_own_patch() {
+        let w = 0.5f64.sqrt();
+        let row = |x: f64| {
+            [
+                point(Point3::new(x, 7.3, 0.0), 1.0),
+                point(Point3::new(x, 8.8, 0.0), w),
+                point(Point3::new(x, 8.8, 1.5), 1.0),
+            ]
+        };
+        let srf = Srf {
+            du: 1,
+            dv: 2,
+            ub: vec![-1.0, 4.0],
+            vb: vec![0.0, 1.0],
+            p: vec![row(-1.0).into_iter().chain(row(4.0)).collect()],
+        };
+        let pc = Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![vec![
+                [0.3, 0.0, 0.0, 1.0],
+                [0.9, 1.0 / 3.0, 0.0, 1.0],
+                [1.1, 2.0 / 3.0, 0.0, 1.0],
+                [2.0, 1.0, 0.0, 1.0],
+            ]],
+        };
+        let c = unit_weights(&compose(&srf, &pc).unwrap()).unwrap();
+        let su = srf_transpose(&srf_deriv_v(&srf_transpose(&srf).unwrap()).unwrap()).unwrap();
+        let dir = compose(&su, &pc).unwrap();
+        let errs = image_errors(&srf, &pc, &c, &dir).unwrap();
+        for (e, errs) in errs.iter().enumerate() {
+            for (k, x) in errs.iter().enumerate() {
+                assert!((1e-16..1e-12).contains(x), "end {e}, column {k}: {x:e}");
+            }
+        }
+        let at = [
+            eval(&c, 0.0).unwrap(),
+            crv_deriv_at(&c, 0.0, 1).unwrap(),
+            eval(&dir, 0.0).unwrap(),
+        ];
+        for (v, e) in at.iter().zip(errs[0]) {
+            assert!(v[2].abs() <= e, "{v:?} {e:e}");
+        }
+        // a side moved off its patch by 1e-9 is stated to be
+        let moved = map(&c, |q| [q[0], q[1], q[2] + 1e-9 * q[3], q[3]]);
+        let far = image_errors(&srf, &pc, &moved, &dir).unwrap()[0][0];
+        assert!((far - 1e-9).abs() < 1e-13, "{far:e}");
     }
 
     /// Row `PF2527` (docs/12 `mx-compose-unsorted-cuts`): a side running down `u` across two

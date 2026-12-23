@@ -173,6 +173,23 @@ impl<'a> NetRead<'a> {
         let gap = if gap > 0.0 { gap.next_up() } else { gap };
         Some(Self { net, uv, gap })
     }
+
+    /// The gap `g` of the module docs whole, rounded up: how far a point of the face may lie from
+    /// the net's points over its domain, what the box runs past an end with no period
+    /// (`run_on`) included. `None` where the face is not read as a net, or that is not enclosed.
+    pub(crate) fn strayed(&self) -> Option<f64> {
+        let Surface::Nurbs(net) = self.net else {
+            return None;
+        };
+        strayed(net, self.gap, &self.uv)
+    }
+}
+
+/// `gap` and what `uv` runs past the end of `net` ([`run_on`]), rounded up; `None` where that is
+/// no bound.
+fn strayed(net: &NurbsSurface<3>, gap: f64, uv: &Extent2d) -> Option<f64> {
+    let gap = (Ivl::from(gap) + run_on(net, uv)?).hi;
+    (gap.is_finite() && gap >= 0.0).then_some(gap)
 }
 
 /// Whether `plane` (a face's, its box `plane_uv`) and the net face `read`, standing on each other as `contact` along a rim of
@@ -184,9 +201,22 @@ pub(crate) fn meets_along(
     reach: f64,
     contact: Contact,
 ) -> Tangent {
+    rim_met(plane, plane_uv, read, reach, contact)
+        .map_or(Tangent::NoProof, |(_, _, delta)| Tangent::Proved { delta })
+}
+
+/// The rim [`meets_along`] proves the two meet along, the end row where the parameter named is at
+/// its least (`false`) or greatest, with its `delta`.
+pub(crate) fn rim_met(
+    plane: &Surface,
+    plane_uv: &Extent2d,
+    read: &NetRead<'_>,
+    reach: f64,
+    contact: Contact,
+) -> Option<(ParamAxis, bool, f64)> {
     let NetRead { net, uv, gap } = read;
     let (Surface::Plane(plane), Surface::Nurbs(net)) = (plane, *net) else {
-        return Tangent::NoProof;
+        return None;
     };
     let net = (&**net, *gap);
     for axis in [ParamAxis::U, ParamAxis::V] {
@@ -194,11 +224,11 @@ pub(crate) fn meets_along(
             if let Tangent::Proved { delta } =
                 on_face(plane, plane_uv, net, uv, axis, high, reach, contact)
             {
-                return Tangent::Proved { delta };
+                return Some((axis, high, delta));
             }
         }
     }
-    Tangent::NoProof
+    None
 }
 
 /// How far the other face reaches past the plane of the proof, on the side of the net's rows off it.
@@ -383,12 +413,9 @@ fn side(
         return Tangent::NoProof;
     };
     // A common point is one of the face's, within `gap` of the net's.
-    let Some(gap) = run_on(net, uv).map(|past_end| (Ivl::from(gap) + past_end).hi) else {
+    let Some(gap) = strayed(net, gap, uv) else {
         return Tangent::NoProof;
     };
-    if !(gap.is_finite() && gap >= 0.0) {
-        return Tangent::NoProof;
-    }
     let bound =
         (Ivl::from(e) + Ivl::from(past.by) + Ivl::from(gap)) / (Ivl::from(m) * Ivl::from(ratio));
     // `x^k <= bound` for `k` rows in the plane: `x <= bound^(1/k)`, its root proved an upper
@@ -1848,6 +1875,15 @@ mod tests {
                 at(lo, hi)
             );
         }
+        // what a read of the face says of it, for the check against a cone too: `x` runs on by 10
+        // a unit
+        let strayed = |hi: f64| {
+            let uv = Extent2d::from_bounds(0.5, 0.0, hi, 1.0).unwrap();
+            NetRead::of(&n, &uv, (&n, 1e-7)).unwrap().strayed()
+        };
+        // the read's own gap, rounded up
+        assert!(strayed(1.0).is_some_and(|g| (1e-7..1.000_001e-7).contains(&g)));
+        assert!(strayed(1.001).is_some_and(|g| g > 1e-2 && g < 2e-2));
         // a box off the domain altogether
         assert_eq!(at(1.2, 1.3), Tangent::NoProof);
         // the box past the rim itself: the face runs on through the plane there

@@ -828,3 +828,37 @@ fn circles_crossing_beside_their_seam_vertices_cross() {
     ]);
     assert_eq!(found.len(), 2, "{found:?}");
 }
+
+/// The polyline of [`departing_over`] that crosses the line once in each of its spans, 1e-4 deep.
+fn crossed_in_each_span(spans: u32, budget: &mut Budget) -> Told {
+    let long = 10.0 * f64::from(spans);
+    let y = |x: f64| match (x / 10.0).round() {
+        0.0 => 0.0,
+        k if k % 2.0 == 0.0 => 1e-4,
+        _ => -1e-4,
+    };
+    departing_over(y, SLACK, (long, spans), budget)
+}
+
+/// More crossings than a pair is cut into pieces for: the search stops at its own limit, with
+/// budget left, and more budget does not move it. A share spent exactly is not one run out, and
+/// one unit less is.
+#[test]
+fn the_most_pieces_of_a_pair_are_no_spent_budget() {
+    let mut spare = Budget::new(1 << 40);
+    let (found, open) = crossed_in_each_span(6000, &mut spare);
+    assert!(!found.is_empty() && found.len() < 6000, "{}", found.len());
+    assert!(matches!(open, Some((_, Why::Ceiling))), "{open:?}");
+    assert!(spare.used() < spare.limit());
+
+    let mut free = Budget::new(1 << 40);
+    let (all, open) = crossed_in_each_span(16, &mut free);
+    assert!(open.is_none() && !all.is_empty(), "{open:?}");
+    let mut exact = Budget::new(free.used());
+    let (same, open) = crossed_in_each_span(16, &mut exact);
+    assert!(open.is_none() && same.len() == all.len(), "{open:?}");
+    assert_eq!(exact.used(), exact.limit());
+    let mut short = Budget::new(free.used() - 1);
+    crossed_in_each_span(16, &mut short);
+    assert!(short.used() > short.limit());
+}

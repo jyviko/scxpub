@@ -34,6 +34,7 @@ mod fit;
 mod fixtures;
 mod fold_pieces;
 mod general_segments;
+mod given_pieces;
 mod inward_overlap;
 mod join;
 mod loop_corner;

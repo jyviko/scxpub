@@ -147,8 +147,17 @@ fn a_closed_edges_two_ends_are_two_removals() {
             let touches: Vec<VertexTouch> = contacts
                 .iter()
                 .filter_map(|c| {
-                    face_touch_of_vertex(ops, &touched, &contacts, &held, c, &mut budget, &stop)
-                        .unwrap()
+                    face_touch_of_vertex(
+                        ops,
+                        &touched,
+                        &crate::given::Given::NONE,
+                        &contacts,
+                        &held,
+                        c,
+                        &mut budget,
+                        &stop,
+                    )
+                    .unwrap()
                 })
                 .collect();
             assert_eq!(touches.len(), 5, "k {k}, reversed {reversed}");

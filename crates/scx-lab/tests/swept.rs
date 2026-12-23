@@ -10,6 +10,7 @@
 use scx_lab::case::{Node, Value};
 use scx_lab::run::{Mode, ModeReport, blend_targets, run};
 use scx_lab::{Point, load};
+use scx_num::vector3d::Point3;
 
 const CASE: &str = include_str!("../cases/twisted_star_sweeps.rhai");
 const PI: f64 = core::f64::consts::PI;
@@ -263,7 +264,7 @@ fn a_fitted_helix_is_cut_only_where_its_walls_crease() {
     let fit: Vec<_> = (0..=n)
         .map(|i| {
             let th = 0.25 * PI * f64::from(i) / f64::from(n);
-            scx_num::vector3d::Point3::new(
+            Point3::new(
                 rh * th.cos() - rh,
                 (c * rh * th.sin() - rh * c * th) / s,
                 (rh * rh * th.sin() + c * c * th) / s,
@@ -354,6 +355,253 @@ fn sweep_edges_pick_the_tips_roots_hole_corners_and_caps() {
                 _ => {}
             }
         }
+    }
+}
+
+/// Which edges each selection takes where the section reaches the bend's axis (PF7090): every
+/// corner still sweeps its one edge, the tip past the axis (rp 9) on the other side of it, but
+/// the tip on the axis (rp 10), which turns in place. The caps' two rims past the axis are cut
+/// there: the two walls at the tip each have an edge more on each cap, and the edge between the
+/// two caps along the axis is neither cap's.
+#[test]
+fn sweep_edges_are_named_past_the_bends_axis() {
+    for (rp, tips, cap) in [(9.0, 4, 18), (10.0, 3, 16), (12.0, 4, 16), (30.0, 4, 16)] {
+        for (edges, count) in [
+            ("tips", tips),
+            ("roots", 8),
+            ("holes", 4),
+            ("along", 12 + tips),
+            ("cap1", cap),
+            ("caps", 2 * cap),
+            ("root_vertex", 3),
+            ("hole_vertex", 3),
+            ("all", 12 + tips + 2 * cap),
+        ] {
+            let (case, n) = blend_node(&at(&[
+                ("edges", text(edges)),
+                ("path", text("arc")),
+                ("rp", num(rp)),
+            ]));
+            let (body, picked) = blend_targets(&case, n, Mode::Sample)
+                .unwrap_or_else(|e| panic!("rp {rp} {edges}: {e:?}"));
+            assert_eq!(picked.len(), count, "rp {rp} {edges}");
+            for e in picked {
+                // the bend's axis is the line x = rp, z = 0; halfway round, a corner at x stands
+                // rp - x from it on the diagonal of the first quarter
+                let mid = scx_bodyq::edge_middle(&body, e).unwrap_or_else(|| unreachable!());
+                let (x, z) = (rp - mid.x, mid.z);
+                match edges {
+                    "tips" | "roots" | "holes" | "along" => {
+                        assert!((x - z).abs() < 1e-6, "rp {rp} {edges}: {mid:?}");
+                        let r = (rp - x.signum() * x.hypot(z)).hypot(mid.y);
+                        let want = match edges {
+                            "tips" => 10.0,
+                            "roots" => 6.0,
+                            "holes" => star(10.0, 2.0, 6.0).sg.abs() * 2f64.sqrt(),
+                            _ => continue,
+                        };
+                        assert!((r - want).abs() < 1e-6, "rp {rp} {edges}: {mid:?}");
+                    }
+                    // the end section, a quarter round: the plane x = rp
+                    "cap1" => assert!(x.abs() < 1e-6, "rp {rp}: {mid:?}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// A half turn lays the end section in the start's plane, on the far side of the bend's axis
+/// x = rp (PF7090): clear of the axis (rp 12), and with the tip on it (rp 10), a corner of both
+/// sections that names neither cap.
+#[test]
+fn a_half_turn_s_caps_are_told_apart_by_the_corners_that_move() {
+    for (rp, along) in [(10.0, 15), (12.0, 16)] {
+        for (edges, count) in [
+            ("cap1", 16),
+            ("caps", 32),
+            ("along", along),
+            ("root_vertex", 3),
+            ("hole_vertex", 3),
+        ] {
+            let (case, n) = blend_node(&at(&[
+                ("edges", text(edges)),
+                ("path", text("arc")),
+                ("rp", num(rp)),
+                ("ang", num(180.0)),
+            ]));
+            let (body, picked) = blend_targets(&case, n, Mode::Sample)
+                .unwrap_or_else(|e| panic!("rp {rp} {edges}: {e:?}"));
+            assert_eq!(picked.len(), count, "rp {rp} {edges}");
+            let mids: Vec<_> = picked
+                .iter()
+                .map(|&e| scx_bodyq::edge_middle(&body, e).unwrap_or_else(|| unreachable!()))
+                .collect();
+            // both caps lie in z = 0, the start's at x < rp and the end's at x > rp
+            let (rims, paths): (Vec<Point3>, Vec<Point3>) =
+                mids.into_iter().partition(|m| m.z.abs() < 1e-6);
+            let past = rims.iter().filter(|m| m.x > rp).count();
+            let want = match edges {
+                "cap1" => (16, 16, 0),
+                "caps" => (32, 16, 0),
+                "along" => (0, 0, along),
+                _ => (2, 2, 1),
+            };
+            assert_eq!((rims.len(), past, paths.len()), want, "rp {rp} {edges}");
+            // halfway round, a corner's edge stands on x = rp
+            assert!(
+                paths.iter().all(|m| (m.x - rp).abs() < 1e-6),
+                "rp {rp} {edges}: {paths:?}"
+            );
+        }
+    }
+}
+
+/// Without a corner that moves nothing tells a half turn's caps apart, and a path that comes back
+/// to its start has none to read (PF7090): both are refused by name. A quarter turn of the same
+/// disc is read by its planes.
+#[test]
+fn caps_that_nothing_tells_apart_are_unread() {
+    for (deg, want) in [
+        (90.0, Ok(1)),
+        (180.0, Err("lab_swept_unread".to_string())),
+        (360.0, Err("lab_swept_unread".to_string())),
+    ] {
+        let source = format!(
+            r#"describe("t", "t");
+            let b = swept(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), disc([0.0, 0.0], 5.0), arc_path(20.0, {deg:?}));
+            show(round(b, sweep_edges(b, "end"), 0.2));"#
+        );
+        let case = load(&source, &Point::new()).unwrap_or_else(|e| panic!("{e:?}"));
+        let got = blend_targets(&case, case.nodes.len() - 1, Mode::Sample)
+            .map(|(_, e)| e.len())
+            .map_err(|e| e.name);
+        assert_eq!(got, want, "{deg}");
+    }
+}
+
+/// How many edges `part` takes at `corner` of a four-cornered plate swept round an arc of
+/// `radius`, `deg` degrees; its corner `[10, 0]` is on the axis of the arc of radius 10.
+fn plate_edges(radius: f64, deg: f64, part: &str, corner: &str) -> Result<usize, String> {
+    let source = format!(
+        r#"describe("t", "t");
+        let p = arcs([[10.0, 0.0], [0.0, 3.0], [-10.0, 0.0], [0.0, -3.0]], [0.0, 0.0, 0.0, 0.0]);
+        let b = swept(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), p, arc_path({radius:?}, {deg:?}));
+        show(round(b, at_corner(sweep_edges(b, "{part}"), {corner}), 0.2));"#
+    );
+    let case = load(&source, &Point::new()).unwrap_or_else(|e| panic!("{e:?}"));
+    blend_targets(&case, case.nodes.len() - 1, Mode::Sample)
+        .map(|(_, e)| e.len())
+        .map_err(|e| e.name)
+}
+
+/// A corner on the axis sweeps no edge, but both caps have their two edges there (PF7090), a
+/// quarter and a half turn round.
+#[test]
+fn a_corner_on_the_axis_keeps_its_cap_edges() {
+    for deg in [90.0, 180.0] {
+        for (part, want) in [
+            ("start", Ok(2)),
+            ("end", Ok(2)),
+            ("along", Err("lab_swept_corner_gone".to_string())),
+        ] {
+            assert_eq!(
+                plate_edges(10.0, deg, part, "[10.0, 0.0]"),
+                want,
+                "{deg} {part}"
+            );
+        }
+        assert_eq!(plate_edges(10.0, deg, "end", "[0.0, 3.0]"), Ok(2), "{deg}");
+    }
+}
+
+/// A selection with nothing to take says why (PF7090): the tip on the axis sweeps no edge, and
+/// a point that is no corner of the profile is named as such.
+#[test]
+fn a_corner_that_sweeps_no_edge_is_refused_by_name() {
+    for (corner, name) in [
+        ("[10.0, 0.0]", "lab_swept_corner_gone"),
+        ("[9.0, 0.0]", "lab_swept_no_corner"),
+    ] {
+        let got = plate_edges(10.0, 90.0, "along", corner);
+        assert_eq!(got, Err(name.to_string()), "{corner}");
+    }
+}
+
+/// The edges along an arc rounded (PF7090): each runs on a circle about the bend's axis, so its
+/// round is a torus and the body a turned section, V = th times the integral of |x - rp| over the
+/// section with a plain fillet in each corner. The tip past the axis (rp 9) counts on its far
+/// side as well; the tip on it (rp 10) sweeps no edge.
+/// The allowance is the bands' fit: at rp 12 those of the roots stand up to 4.7e-6 mm off the
+/// exact tori, inside the body's 1e-5 resolution, 3.1e-5 of volume in all.
+#[test]
+fn rounds_along_an_arc_are_tori_about_its_axis() {
+    let s = star(10.0, 2.0, 6.0);
+    // each corner of the first quarter: its two circles, whether the ball is inside them or
+    // outside (-1, 1), and whether its round takes material or adds it (-1, 1)
+    let (up, down, disc) = (
+        ([0.0, -s.c], s.big),
+        ([0.0, s.c], s.big),
+        ([0.0, 0.0], s.rc),
+    );
+    let corners = [
+        ([s.t, 0.0], up, down, -1.0, -1.0),
+        ([s.yi, -s.xi], up, disc, 1.0, 1.0),
+        ([s.yi, s.xi], down, disc, 1.0, 1.0),
+        ([s.sg, s.sg], ([-s.c, 0.0], s.big), up, -1.0, 1.0),
+    ];
+    // each corner's signed area and its centroid's x, at its four quarter turns
+    let mut pieces = Vec::new();
+    for (q, a, b, ball, sign) in corners {
+        let near = |(c, r): Circ| ((c[0], c[1]), r + ball * 0.2);
+        let m = meet(near(a), near(b), q);
+        let (pa, pb) = (foot(m, a), foot(m, b));
+        let mut ring = arc(a, q, pa, 2000);
+        ring.extend(arc((m, 0.2), pa, pb, 2000));
+        ring.extend(arc(b, pb, q, 2000));
+        let (mut area, mut mx, mut my) = (0.0, 0.0, 0.0);
+        for (p, n) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let w = p[0] * n[1] - n[0] * p[1];
+            area += 0.5 * w;
+            mx += w * (p[0] + n[0]) / 6.0;
+            my += w * (p[1] + n[1]) / 6.0;
+        }
+        let (x, y) = (mx / area, my / area);
+        pieces.extend([x, -y, -x, y].map(|x| (sign * area.abs(), x)));
+    }
+    for (rp, edges) in [
+        (9.0, "tips"),
+        (9.0, "along"),
+        (10.0, "along"),
+        (12.0, "along"),
+    ] {
+        let point = |edges: &str| {
+            at(&[
+                ("edges", text(edges)),
+                ("path", text("arc")),
+                ("rp", num(rp)),
+            ])
+        };
+        let plain = volume(&sample(&point("none")));
+        // on the axis the tip itself (x 9.7) sweeps no edge
+        let added: f64 = pieces
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| edges == "along" || *i < 4)
+            .filter(|(_, (_, x))| rp != 10.0 || *x < 9.4)
+            .map(|(_, (a, x))| a * (x - rp).abs())
+            .sum();
+        let want = plain + 0.5 * PI * added;
+        let m = sample(&point(edges));
+        let v = volume(&m);
+        assert!(
+            (v - want).abs() <= 1e-4,
+            "rp {rp} {edges}: {v} against {want}: {m:?}"
+        );
+        assert!(
+            m.unmet.is_empty() && m.findings.is_empty() && m.undecided == 0,
+            "rp {rp} {edges}: {m:?}"
+        );
     }
 }
 

@@ -577,7 +577,10 @@
 //! the complete rim in the general intersector, unless their cells prove the two faces apart
 //! (module `parted`; not asked where both faces fill the uv boxes the intersector is asked
 //! over), further than any touch. At a shared vertex the corner strips still bound the pinch
-//! (row PF2470) and the remaining intersection is scored against the vertex reach.
+//! (row PF2470) and the remaining intersection is scored against the vertex reach, except
+//! that two flat faces (planes, or nets proved flat) at an angle are asked whole, as their
+//! planes ([`crossing_planes`], row `PF6386`): the strips would take a contact along a rim
+//! from that vertex with them.
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
 //! scored costs one unit and the foot and edge searches inside it charge their own.
@@ -1413,6 +1416,96 @@ fn flat_coincident(
     }
 }
 
+/// The line two flat faces cross in, each a plane or a net proved flat (nothing owed), asked of the
+/// planes over the faces' boxes charted there, with the two planes and how far a net is off its own
+/// at most, `d`. `None` for any other pair: it is asked as before (rows PF6386, PF6758).
+///
+/// A common point of the two faces is off their planes by signed residuals `r_1`, `r_2`, each at
+/// most `d`. Across the planes' line at the angle `theta`, the one step that takes both away is
+/// `r_1 v_1 + r_2 v_2`, `v_i` in the other plane and `1 / sin(theta)` long, so by the triangle
+/// inequality it is at most `2 d / sin(theta)`. The pair is asked so where that is within the share of
+/// `allowed` ([`WITHIN`]) a traced branch may be off by too, and its pieces' claims count it: planes
+/// at any angle, nets the flatter the smaller it is.
+fn crossing_planes(
+    faces: [(Face<'_>, Extent2d); 2],
+    allowed: f64,
+    accs: [Accuracy; 2],
+    res: Resolution,
+    stop: &Stop,
+    budget: &mut Budget,
+) -> Option<(Intersection, [Surface; 2], f64)> {
+    // Flatter than half the share or no angle does.
+    let within = Accuracy::new(Length::from_mm(0.5 * allowed * WITHIN))?;
+    let mut off = 0.0_f64;
+    let mut read = |f: Face<'_>| match f.surface() {
+        s @ Surface::Plane(_) => Some(s.clone()),
+        s @ Surface::Nurbs(_) => {
+            let mut own = Budget::new(budget.remaining());
+            let kinds = RecognizeKinds::Plane;
+            let found = recognize_kinds(s, &inside_box(f)?, within, kinds, &mut own, stop);
+            // Whole, so a charge that failed on it has failed on the pair's budget too.
+            budget.record(own.used());
+            let r = found.ok()??;
+            off = off.max(r.deviation.mm());
+            (r.owed.is_empty() && r.deviation <= within.length()).then_some(r.surface)
+        }
+        _ => None,
+    };
+    let [(a, ea), (b, eb)] = faces;
+    let (pa, pb) = (read(a)?, read(b)?);
+    let (Surface::Plane(x), Surface::Plane(y)) = (&pa, &pb) else {
+        return None;
+    };
+    let normals = [x.frame().z().as_vec(), y.frame().z().as_vec()];
+    let step = line_step(normals, off).filter(|&step| step <= allowed * WITHIN)?;
+    let (ba, bb) = (
+        grown_plane(plane_box(a.surface(), &pa, ea)?, allowed),
+        grown_plane(plane_box(b.surface(), &pb, eb)?, allowed),
+    );
+    let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
+    match analytic::intersect(&pa, &ba, &pb, &bb, reach, res) {
+        Closed::Solved(Intersection::Pieces { mut curves, points }) => {
+            // The computed line's own distance from the planes' true line, and the nets' points'
+            // from that: one after the other.
+            for c in &mut curves {
+                let near = (c.near.mm() + step) * (1.0 + 4.0 * f64::EPSILON);
+                c.near = Length::from_mm(near);
+            }
+            Some((Intersection::Pieces { curves, points }, [pa, pb], off))
+        }
+        _ => None,
+    }
+}
+
+/// An upper bound of `2 off / sin(theta)`, `theta` the angle between planes of these normals (not
+/// quite unit as stored): how far a point within `off` of each plane is from their line at most
+/// ([`crossing_planes`]). Exactly 0 where `off` is, at any angle but none. `None` for parallel planes,
+/// and where `off` is positive and the sine is not proved to be. The cross product is enclosed:
+/// each of its components is a difference of products near 1, so at a small angle its error is far
+/// more than some ulps of the sine.
+fn line_step([m, n]: [Vec3; 2], off: f64) -> Option<f64> {
+    if off == 0.0 {
+        return (m.cross(n).length() > 0.0).then_some(0.0);
+    }
+    let of = |v: Vec3| [v.x, v.y, v.z].map(Ivl::from);
+    let length = |v: [Ivl; 3]| (v[0].square() + v[1].square() + v[2].square()).sqrt();
+    let (m, n) = (of(m), of(n));
+    let cross = length([
+        m[1] * n[2] - m[2] * n[1],
+        m[2] * n[0] - m[0] * n[2],
+        m[0] * n[1] - m[1] * n[0],
+    ]);
+    let step = Ivl::from(2.0 * off) * length(m) * length(n) / cross;
+    (cross.is_positive() && step.hi.is_finite()).then_some(step.hi)
+}
+
+/// A plane face's box grown past every side by twice the allowance: the closed form cuts the
+/// line at the boxes' own sides, and may lose one that passes a corner within the allowance.
+fn grown_plane(bx: Extent2d, allowed: f64) -> Extent2d {
+    let (lo, hi, by) = (bx.min(), bx.max(), 2.0 * allowed);
+    Extent2d::from_bounds(lo.x - by, lo.y - by, hi.x + by, hi.y + by).unwrap_or(bx)
+}
+
 /// [`records_near_in`] reading the faces' boxes.
 #[cfg(test)]
 fn records_near(a: Face<'_>, b: Face<'_>, zone: f64) -> Option<Accuracy> {
@@ -2011,17 +2104,30 @@ fn pair<'n, 'b: 'n>(
         if proved_one.is_none() && smooth_joint && !asks_closed_forms(a.surface(), b.surface()) {
             let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
             flat_coincident([(a, ea), (b, eb)], zone, reach, res, flats, stop, budget)
+                .map(|(x, planes)| (x, planes, None))
+        } else if proved_one.is_none()
+            && check_contact
+            && !by_distance
+            && !asks_closed_forms(a.surface(), b.surface())
+        {
+            // The strips cut round a shared vertex take a contact along a rim with them: two
+            // flat faces at an angle are asked as their planes, whole (module doc, "Shells
+            // touching").
+            // perf: PF6386: a plane recognition of each net of a pair of shells apart that
+            // share a vertex, in place of the pair's trace where both are flat.
+            crossing_planes([(a, ea), (b, eb)], allowed, accs, res, stop, budget)
+                .map(|(x, planes, off)| (x, planes, Some(off)))
         } else {
             None
         };
     // The surfaces the closed form's pieces are charted on: the faces' own, or their planes.
     let charted_on: [&Surface; 2] = match &flat_one {
-        Some((_, [pa, pb])) => [pa, pb],
+        Some((_, [pa, pb], _)) => [pa, pb],
         None => [a.surface(), b.surface()],
     };
     let closed = if proved_one.is_some() {
         proved_one
-    } else if let Some((x, _)) = &flat_one {
+    } else if let Some((x, _, _)) = &flat_one {
         Some(x.clone())
     } else if asks_closed_forms(a.surface(), b.surface()) {
         // The closed forms read the same reach: the intersector's tolerance is the largest
@@ -2769,12 +2875,12 @@ fn pair<'n, 'b: 'n>(
     // cylinder, with that cylinder (module doc, "Flat faces as their planes", continuing
     // boundaries; "A net on its partner's cylinder").
     let flat = match &flat_one {
-        Some((_, planes)) => {
+        Some((_, planes, off)) => {
             let mut out = [None, None];
             for ((slot, face), plane) in out.iter_mut().zip([a, b]).zip(planes) {
                 match (face.surface(), plane) {
                     (Surface::Nurbs(_), Surface::Plane(p)) => {
-                        *slot = Some((Lean::Plane(p.frame().z().as_vec()), OnceCell::new()));
+                        *slot = Some((Lean::Plane(p.frame().z().as_vec(), *off), OnceCell::new()));
                     }
                     (_, Surface::Cylinder(c)) => {
                         *slot = Some((Lean::Cylinder(*c), OnceCell::new()));
@@ -4646,8 +4752,9 @@ type FlatRead = (Lean, OnceCell<Option<(Option<f64>, f64)>>);
 #[derive(Clone, Copy, Debug)]
 enum Lean {
     /// A NURBS face read as its plane: the plane's unit normal, its surface's normals bounded
-    /// against it over the whole face.
-    Plane(Vec3),
+    /// against it over the whole face, and how far the whole face is proved off that plane
+    /// where its pair is asked as two planes at an angle ([`crossing_planes`]).
+    Plane(Vec3, Option<f64>),
     /// A face read as a cylinder (row PF2992): the radial direction at the shared corner,
     /// the surface's normals bounded against it cell by cell.
     Cylinder(scx_surface::Cylinder),
@@ -5429,7 +5536,7 @@ impl Pair<'_> {
         // The direction the normals are bounded against: the plane's normal, or the
         // cylinder's radial direction at the corner.
         let n = match lean {
-            Lean::Plane(n) => *n,
+            Lean::Plane(n, _) => *n,
             Lean::Cylinder(c) => {
                 let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
                 let v = at - o;
@@ -5455,7 +5562,7 @@ impl Pair<'_> {
         let found = if let Some(x) = cell.get() {
             *x
         } else {
-            let whole = matches!(lean, Lean::Plane(_)).then_some(n);
+            let whole = matches!(lean, Lean::Plane(..)).then_some(n);
             let x = self.flat_bounds(*face, whole, uv, budget, stop)?;
             cell.set(x).ok();
             x
@@ -5620,6 +5727,9 @@ impl Pair<'_> {
     /// `|w.d| / |d|`), the edge is part of that line, and the hull holds the piece, so the
     /// least over the hull points, less each point's rounding along `w`, bounds the piece.
     /// For any other edge, [`piece_apart`].
+    ///
+    /// A net asked as its plane ([`Lean::Plane`] with its distance `off` from it, row
+    /// PF6386) is read the same on that plane, its pcurves' images `off` farther from it.
     fn outside_plane(
         &self,
         it: &Item<'_>,
@@ -5638,7 +5748,13 @@ impl Pair<'_> {
             let (Some(face), Some(bounds)) = (self.faces.get(k), self.bounds.get(k)) else {
                 continue;
             };
-            if !matches!(face.surface(), Surface::Plane(_)) || bounds.is_empty() {
+            // How far the face is off its plane.
+            let off = match (face.surface(), self.flat.get(k)) {
+                (Surface::Plane(_), _) => 0.0,
+                (_, Some(Some((Lean::Plane(_, Some(off)), _)))) => *off,
+                _ => continue,
+            };
+            if bounds.is_empty() {
                 continue;
             }
             // Each pcurve's image lies within its use's reach of its edge (`gaps` proves the
@@ -5654,7 +5770,7 @@ impl Pair<'_> {
                 .uses()
                 .fold(0.0f64, |m, u| m.max(crate::gaps::allowance(u, zone)));
             let c = it.claim / 3.0;
-            let need = (Ivl::from(c) + Ivl::from(acc)).hi;
+            let need = (Ivl::from(c) + Ivl::from(acc) + Ivl::from(off)).hi;
             let mut least = f64::INFINITY;
             for b in bounds.iter() {
                 let l = piece_apart(it.curve, (s0, s1), b, bx, need, &hull, budget, stop)?;
@@ -5666,8 +5782,17 @@ impl Pair<'_> {
             if least <= need {
                 continue;
             }
-            let foot = face_uv(self.body, face.id(), p, budget, stop)?;
-            if foot.side == Some(UvSide::Outside) {
+            let outside = face_uv(self.body, face.id(), p, budget, stop)?.side
+                == Some(UvSide::Outside)
+                || off > 0.0 && {
+                    // Past a net's rim no side is told: farther from the whole net than the
+                    // plane lies from both, the middle's foot on the plane is no point of it.
+                    let far = (Ivl::from(c) + Ivl::from(off)).hi * (1.0 + 4.0 * f64::EPSILON);
+                    let net = face.surface();
+                    net.distance_floor(p, face.uv_box().as_ref(), far)
+                        .is_some_and(|d| d > far)
+                };
+            if outside {
                 best = Some(best.map_or(-least, |x: f64| x.min(-least)));
             }
         }
@@ -6027,6 +6152,42 @@ impl Pair<'_> {
                         upper = upper.min(inner);
                     }
                 }
+            }
+        }
+        // A touch's score is at most its distance from a vertex the faces share less the reach
+        // held there, whatever its feet: read without the slack of a foot stopped at a net's
+        // rim, which is as long as that distance itself (row PF6386).
+        if self.offset != 0.0 {
+            for &(at, r) in self.kept.iter().chain(it.hold.iter().flatten()) {
+                let reach = (box_far(at, &bx) + claim / 3.0) * (1.0 + 4.0 * f64::EPSILON);
+                upper = upper.min((Ivl::from(reach) + Ivl::from(self.offset) - Ivl::from(r)).hi);
+            }
+        }
+        // A piece of the line of two flat faces asked as their planes ([`crossing_planes`], row
+        // PF6386) runs on past a net's rim, where a point's foot stops and tells no side. Its
+        // true points lie within `c` of it: farther from the net than that and its own reach they
+        // are none of the face's, and no crossing; by the allowance besides, no touch. Only such
+        // a net: a branch traced on the net itself and off it has a false bound and proves
+        // nothing (row PF6943).
+        // perf: PF6386: a certified floor on each such piece still open whose foot is that far off.
+        if upper > self.allowed && lower <= self.allowed && matches!(it.target, Target::Both) {
+            let past = if self.offset == 0.0 {
+                0.0
+            } else {
+                self.allowed
+            };
+            let want = (far + claim / 3.0 + past) * (1.0 + 16.0 * f64::EPSILON);
+            let off = 0.5 * slack > want
+                && self.faces.iter().zip(&self.flat).any(|(f, flat)| {
+                    matches!(flat, Some((Lean::Plane(_, Some(_)), _)))
+                        && f.surface()
+                            .distance_floor(p, f.uv_box().as_ref(), want)
+                            .is_some_and(|d| d >= want)
+                });
+            if off {
+                upper = f64::NEG_INFINITY;
+                lower = f64::NEG_INFINITY;
+                unproved = false;
             }
         }
         // A boundary piece wholly off face `k`'s surface by more than the allowance is not
@@ -7576,6 +7737,14 @@ mod tests {
         };
         let zone = body.resolution().zone().mm();
         assert_eq!(crate::gaps::stated(None, zone), zone);
+        // a record made only to carry a debt states no accuracy either
+        let owes = scx_brep::op::owing(
+            scx_num::cert::Basis::Decided {
+                owed: scx_num::cert::Owed::PointClass,
+            },
+            None,
+        );
+        assert_eq!(crate::gaps::stated(Some(&owes), zone), zone);
         assert_eq!(crate::gaps::reach_mm(None, zone), zone);
         let mut uses = 0;
         for f in body.faces() {
@@ -9001,16 +9170,18 @@ mod tests {
             panic!("{hold:?}")
         };
         assert_eq!(at, q);
-        assert!(r > reach && r < 100.0 * reach, "{r} vs {reach}");
+        // The face lies on one side of its rim's line and the item leaves by the other, so the
+        // whole item is held.
+        assert!(r > 100.0 * reach, "{r} vs {reach}");
         let held = pair.touch(&[item], &[], &mut budget, &stop);
         assert!(matches!(held, Ok(Outcome::Clean)), "{held:?}");
-        // A short piece across the corner's bisector, a third of the hold's radius out: in the
-        // face by far more than the allowance.
-        let Ok(chord) = scx_curve::Line::new(q + turn(45.0, 1.0) * (r / 3.0), t1 - t2) else {
+        // A short piece across the corner's bisector, inside the other item's hold: in the face by
+        // more than the allowance.
+        let Ok(chord) = scx_curve::Line::new(q + turn(45.0, 1.0) * (3.0 * rv), t1 - t2) else {
             panic!("a line")
         };
         let chord = Curve::Line(chord);
-        let second = Item::on(&chord, -r / 10.0, r / 10.0);
+        let second = Item::on(&chord, -rv / 10.0, rv / 10.0);
         let both = pair.touch(&[item, second], &[], &mut budget, &stop);
         assert!(matches!(both, Ok(Outcome::Over { .. })), "{both:?}");
         // A line leaving into the corner: no hold.
@@ -9021,6 +9192,265 @@ mod tests {
         let into = Item::on(&inward, 0.0, 100.0 * reach);
         let none = pair.wedge_hold(&into, &mut budget, &stop);
         assert!(matches!(none, Ok(None)), "{none:?}");
+    }
+
+    /// Row PF6386: the step from a point near two planes to their line is bounded from above at a small
+    /// angle too, where the rounded cross product comes out too long: the sine of these normals is
+    /// 1.00000000000002e-6 and comes out 1.00000000003e-6, and the step is 6e-18 over the share.
+    #[test]
+    fn the_step_to_the_line_of_two_planes_is_bounded_at_a_small_angle() {
+        let m = Vec3::new(0.982_004_235_117_270_3, 0.188_858_894_976_500_57, 0.0);
+        let n = Vec3::new(0.982_004_046_257_884_3, 0.188_859_876_980_641_27, 0.0);
+        let off = 3.125_000_000_086_736_6e-13;
+        // From the stored components in 60 digits.
+        let truth = 6.250_000_000_061_859e-7;
+        let share = 1e-5 * WITHIN;
+        for pair in [[m, n], [n, m], [m, n * -1.0]] {
+            let rounded = 2.0 * off / pair[0].cross(pair[1]).length() * (1.0 + 16.0 * f64::EPSILON);
+            assert!(rounded <= share, "the control: {rounded:e}");
+            let Some(step) = line_step(pair, off) else {
+                panic!("the planes are at an angle")
+            };
+            assert!(step >= truth && step > share, "{step:e}");
+            assert!(step <= truth * (1.0 + 1e-8), "{step:e}");
+            // Exact planes have nothing to step over.
+            assert_eq!(line_step(pair, 0.0), Some(0.0));
+        }
+        // Parallel, and at an angle no enclosure tells from none.
+        let near = Vec3::new(m.x, m.y.next_up(), 0.0);
+        assert_eq!(line_step([m, m], 0.0), None);
+        assert_eq!(line_step([m, m], off), None);
+        assert_eq!(line_step([m, near], off), None);
+        assert_eq!(line_step([m, near], 0.0), Some(0.0));
+    }
+
+    /// Row PF6386: two flat faces are asked as their planes where twice the nets' distance off them,
+    /// over the sine of their angle, is within the share: exact nets at a sine of 0.5 and 0.01, a net
+    /// with a corner 1e-7 off (2.5e-8 to 1e-7 off any plane) at 0.5 and not at 0.01, where its points
+    /// may be 5e-6 along from the line. The pieces' claims hold that distance.
+    #[test]
+    fn flat_nets_are_asked_as_planes_where_their_line_is_near_enough() {
+        use scx_testkit::bodies::made::Span;
+        let doc = Document::default();
+        let square = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let ring: Vec<_> = (0..4)
+            .filter_map(|i| Some((square.get(i)?, square.get((i + 1) % 4)?)))
+            .map(|(a, b)| {
+                let at = |q: &[f64; 2]| Point2::new(q[0], q[1]);
+                scx_planar::Segment::line(at(a), at(b))
+            })
+            .collect();
+        let Ok(region) = scx_planar::Region::new(ring, vec![], doc.resolution()) else {
+            panic!("a region")
+        };
+        // A plate whose far face passes through the origin, its normal `sin` from z, that face a
+        // net with one corner `up` off.
+        let plate = |sin: f64, up: f64| {
+            let z = Vec3::new(0.0, -sin, (1.0 - sin * sin).sqrt());
+            let Some(frame) = Frame::new(Point3::new(0.0, 0.0, 0.0), z, Vec3::X) else {
+                panic!("a frame")
+            };
+            let span = Span::new(Length::from_mm(-1.0), Length::from_mm(0.0));
+            let made = scx_testkit::bodies::made::extrude(&region, &frame, span, &doc);
+            let Ok(made) = made else { panic!("a plate") };
+            let far = |f: &Face<'_>| match f.surface() {
+                Surface::Plane(p) => {
+                    let n = p.frame().z().as_vec();
+                    n.cross(z).length() < 1e-9 && (p.frame().origin().to_vec()).dot(z).abs() < 1e-9
+                }
+                _ => false,
+            };
+            let Some(face) = made.body.faces().find(far) else {
+                panic!("a far face")
+            };
+            let id = face.id();
+            let Some(bx) = face.uv_box() else {
+                panic!("a box")
+            };
+            let (lo, hi) = (bx.min(), bx.max());
+            let points = [
+                (lo.x, lo.y, up),
+                (lo.x, hi.y, 0.0),
+                (hi.x, lo.y, 0.0),
+                (hi.x, hi.y, 0.0),
+            ]
+            .map(|(u, v, up)| face.surface().point(Point2::new(u, v)) + z * up)
+            .map(|p| [p.x, p.y, p.z]);
+            let knots = |lo: f64, hi: f64| KnotVector::new(1, vec![lo, lo, hi, hi]);
+            let (Ok(ku), Ok(kv), Ok(net)) = (
+                knots(lo.x, hi.x),
+                knots(lo.y, hi.y),
+                scx_nurbs_surface::Net::new(2, 2, points.to_vec()),
+            ) else {
+                panic!("a net")
+            };
+            let Ok(net) = NurbsSurface::new(ku, kv, net, None) else {
+                panic!("a surface")
+            };
+            let mut draft = made.body.into_draft();
+            let Some(f) = draft.face_mut(id) else {
+                panic!("the face")
+            };
+            f.surface = Surface::Nurbs(Arc::new(net));
+            let Ok((body, _)) = draft.finish(&doc) else {
+                panic!("a body")
+            };
+            (body, id)
+        };
+        let (flat, flat_id) = plate(0.0, 0.0);
+        let allowed = 1e-5;
+        for (sin, up, asked) in [
+            (0.5, 0.0, true),
+            (0.01, 0.0, true),
+            (0.5, 1e-7, true),
+            (0.01, 1e-7, false),
+        ] {
+            let (other, id) = plate(sin, up);
+            let (Some(a), Some(b)) = (flat.face(flat_id), other.face(id)) else {
+                panic!("the faces")
+            };
+            let (Some(ea), Some(eb)) = (a.uv_box(), b.uv_box()) else {
+                panic!("boxes")
+            };
+            let acc = doc.resolution().zone_accuracy();
+            let found = crossing_planes(
+                [(a, ea), (b, eb)],
+                allowed,
+                [acc, acc],
+                doc.resolution(),
+                &Stop::new(),
+                &mut Budget::unlimited(),
+            );
+            assert_eq!(found.is_some(), asked, "{sin} {up}");
+            let Some((Intersection::Pieces { curves, .. }, _, off)) = found else {
+                continue;
+            };
+            assert_eq!(curves.len(), 1, "{sin} {up}");
+            assert!(off >= 0.25 * up && off <= up + 1e-12, "{sin} {up} {off}");
+            for c in &curves {
+                let near = c.near.mm();
+                assert!(near >= 2.0 * off / sin, "{sin} {up} {near}");
+                assert!(near <= allowed * WITHIN + 1e-9, "{sin} {up} {near}");
+            }
+        }
+    }
+
+    /// How far the touch of a line is held at the corner `(0, 0)` of a flat face, a polygon with
+    /// polygons for holes, against an allowance of 0.01: the line `(sqrt(1 - y y), y)`, asked over
+    /// `0..0.7` from its foot, which is `past` allowances from the corner toward `(-y, sqrt(1 - y y))`.
+    fn corner_hold(outer: &[[f64; 2]], holes: &[&[[f64; 2]]], y: f64, past: f64) -> Option<f64> {
+        use scx_planar::{Region, Segment};
+        use scx_testkit::bodies::made::Span;
+        let doc = Document::default();
+        let ring = |p: &[[f64; 2]]| {
+            let at = |q: &[f64; 2]| Point2::new(q[0], q[1]);
+            let next = p.iter().cycle().skip(1);
+            let sides = p.iter().zip(next);
+            sides
+                .map(|(a, b)| Segment::line(at(a), at(b)))
+                .collect::<Vec<_>>()
+        };
+        let holes = holes.iter().map(|h| ring(h)).collect();
+        let Ok(region) = Region::new(ring(outer), holes, doc.resolution()) else {
+            panic!("a region")
+        };
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let made = scx_testkit::bodies::made::extrude(&region, &Frame::WORLD, span, &doc);
+        let Ok(made) = made else { panic!("a plate") };
+        let body = made.body;
+        let top = body
+            .faces()
+            .find(|f| f.bounding_box().is_some_and(|b| b.min().z > 0.5));
+        let Some(face) = top else {
+            panic!("a top face")
+        };
+        let Some(bb) = bounds(face) else {
+            panic!("the face has edges")
+        };
+        let (allowed, q) = (0.01, Point3::new(0.0, 0.0, 1.0));
+        let pair = Pair {
+            body: &body,
+            faces: [face, face],
+            bounds: [bb.clone(), bb],
+            caps: [face, face].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 2.0 * allowed,
+            kept: vec![(q, 3.0 * allowed)],
+            corners: Vec::new(),
+            runs: Vec::new(),
+            trims: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+            flat: [None, None],
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let x = (1.0 - y * y).sqrt();
+        let foot = q + Vec3::new(-y, x, 0.0) * (past * allowed);
+        let Ok(line) = scx_curve::Line::new(foot, Vec3::new(x, y, 0.0)) else {
+            panic!("a line")
+        };
+        let line = Curve::Line(line);
+        let hold = pair.wedge_hold(&Item::on(&line, 0.0, 0.7), &mut budget, &stop);
+        let Ok(hold) = hold else { panic!("{hold:?}") };
+        hold.map(|(_, r)| r)
+    }
+
+    /// Row PF6758: a line into the corner of a square, at 0.1 to a rim, that passes over a hole and
+    /// comes back over the face. A point of it in the hole is outside the face and yet no way out
+    /// of the corner: nothing is held, though both rims' half-planes hold the whole face. A line
+    /// out past the same rim is held whole, and so is one that starts out there; one that starts
+    /// 0.9 of the allowance inside runs over the face to 8.96 allowances from the corner before it
+    /// is out, a touch beside the vertex, and is not held.
+    #[test]
+    fn a_line_over_a_hole_beside_the_corner_is_not_held() {
+        let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let hole = [[0.34, 0.025], [0.45, 0.025], [0.45, 0.075], [0.34, 0.075]];
+        let hold = |y: f64, past: f64| corner_hold(&square, &[&hole], y, past);
+        for past in [0.0, 0.9] {
+            assert_eq!(hold(0.1, past), None, "{past}");
+        }
+        for past in [0.0, -0.9] {
+            assert!(hold(-0.1, past).is_some_and(|r| r > 0.7), "{past}");
+        }
+        for past in [0.2, 0.9] {
+            assert_eq!(hold(-0.1, past), None, "{past}");
+        }
+        // Slower than the sampled steps prove, and still out before the rim's end.
+        assert!(hold(-0.014, 0.0).is_some_and(|r| r > 0.7));
+        assert_eq!(hold(-0.014, 0.9), None);
+    }
+
+    /// The same where the face comes back past the corner's half-plane, 0.5 along the rim, and at a
+    /// corner of three quarters of a turn: the line is held as far as the corner's two rims stay
+    /// nearer than the other edges, where it is out of the face from the vertex on, and not at all
+    /// where it first runs over the face.
+    #[test]
+    fn a_line_leaving_one_corner_of_a_bent_face_is_held_there_alone() {
+        let step = [
+            [0.0, 0.0],
+            [0.5, 0.0],
+            [0.5, -0.5],
+            [1.0, -0.5],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ];
+        let r = corner_hold(&step, &[], -0.1, 0.0);
+        assert!(r.is_some_and(|r| r > 0.4 && r < 0.5), "{r:?}");
+        assert_eq!(corner_hold(&step, &[], -0.1, 0.9), None);
+        let bent = [
+            [0.0, 0.0],
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 0.0],
+        ];
+        let r = corner_hold(&bent, &[], 0.1, 0.0);
+        assert!(r.is_some_and(|r| r > 0.7), "{r:?}");
+        assert_eq!(corner_hold(&bent, &[], 0.1, -0.9), None);
+        assert_eq!(corner_hold(&bent, &[], -0.1, 0.0), None);
     }
 
     /// A boundary scored against a face of a surface the pair shares (module doc, "Coincident
@@ -9935,7 +10365,7 @@ mod tests {
         let asked = read([None, None]);
         let upper = piece(&asked, d0, d1).unwrap();
         assert!(upper > allowed, "{upper}");
-        let flat = read([None, Some((Lean::Plane(Vec3::Z), OnceCell::new()))]);
+        let flat = read([None, Some((Lean::Plane(Vec3::Z, None), OnceCell::new()))]);
         assert_eq!(piece(&flat, d0, d1), Some(f64::NEG_INFINITY));
         // A piece that reaches the corner is not cleared here (the corner's bound holds it).
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());

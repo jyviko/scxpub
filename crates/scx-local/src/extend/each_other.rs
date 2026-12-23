@@ -23,7 +23,8 @@
 //!   still holds part of its far end, they don't meet right across each other (short: a
 //!   farther reach may).
 //! - Each cut face must cross no other face of the sheet: a neighbour off the edges they share
-//!   (a meeting edge along a shared line edge is read exactly; any other meeting counts as a
+//!   (a meeting edge along a shared line edge is read exactly, one along a shared curved edge is
+//!   proved within the zone of it all along; any other meeting, one not decided too, counts as a
 //!   crossing), any other face anywhere.
 //! - The faces joined to the two by edges are sewn with the cuts within ten times the zone; a
 //!   part of the sheet apart from them is added back unsewn.
@@ -39,13 +40,16 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, VertexId,
 };
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_stitch::{Want, gather, sew_within};
+use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 
-use super::{Continuation, Extended, extend_sheet};
+use super::{Continuation, Extended, Measure, extend_sheet};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::remove::remove_faces;
 
@@ -325,7 +329,9 @@ impl Meet<'_> {
         how: Continuation,
         cx: &mut Cx<'_>,
     ) -> Result<Result<Brep, LocalError>, LocalError> {
-        match extend_sheet(body, &[edge], Length::from_mm(reach), how, cx) {
+        // a reach, cut back where the two meet: a limit on the edge's offset is none here
+        let by = Length::from_mm(reach);
+        match extend_sheet(body, &[edge], by, how, Measure::AtMiddle, cx) {
             Ok(done) => {
                 self.add(done.report);
                 Ok(Ok(done.body))
@@ -473,6 +479,7 @@ impl Meet<'_> {
         skip: FaceId,
         cx: &mut Cx<'_>,
     ) -> Result<(), LocalError> {
+        let mut budget = cx.budget();
         let faces: Vec<FaceId> = self.sheet.faces().map(scx_brep::Face::id).collect();
         for h in faces {
             if h == f || h == skip {
@@ -483,7 +490,7 @@ impl Meet<'_> {
             let crosses = if shared.is_empty() {
                 meeting(piece, &other, cx)?
             } else {
-                meets_off_shared(self.sheet, piece, &other, &shared, cx)?
+                meets_off_shared(self.sheet, piece, &other, &shared, &mut budget, cx)?
             };
             if crosses {
                 return Err(MeetRefusal::Crosses(h).into());
@@ -642,6 +649,8 @@ pub(super) fn crosses_nothing_now(
     free: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), LocalError> {
+    // one allowance for every meeting edge proved to lie along a shared one
+    let mut budget = cx.budget();
     let faces: Vec<FaceId> = out.faces().map(scx_brep::Face::id).collect();
     let mut alone: BTreeMap<FaceId, Brep> = BTreeMap::new();
     let mut taken = |f: FaceId, cx: &mut Cx<'_>| -> Result<Brep, LocalError> {
@@ -668,7 +677,7 @@ pub(super) fn crosses_nothing_now(
             let crosses = if shared.is_empty() {
                 meeting(&piece, &other, cx)?
             } else {
-                meets_off_shared(out, &piece, &other, &shared, cx)?
+                meets_off_shared(out, &piece, &other, &shared, &mut budget, cx)?
             };
             if crosses {
                 return Err(super::ExtendRefusal::CrossesFace(h).into());
@@ -904,23 +913,70 @@ fn meeting(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<bool, LocalError> {
 
 /// The pin's `meets_off_shared`: whether `piece` meets `other` (a face it is sewn to along
 /// `sheet`'s edges `shared`) anywhere but along those edges. A meeting line segment with both
-/// ends on one shared line edge lies on it (a segment is the hull of its ends); any other
-/// meeting edge is a crossing.
+/// ends on one shared line edge lies on it (a segment is the hull of its ends); one on a curved
+/// shared edge is proved to ([`along_one_of`]); any other meeting edge is a crossing. The pin
+/// takes every curved one for a crossing, so it has no answer where two faces share a curved edge.
 fn meets_off_shared(
     sheet: &Brep,
     piece: &Brep,
     other: &Brep,
     shared: &[EdgeId],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, LocalError> {
     let tol = cx.doc.resolution().zone().mm();
     let segments = line_edges(sheet, shared.iter().copied());
     for (curve, [t0, t1]) in meeting_edges(piece, other, cx)? {
-        let Curve::Line(l) = &curve else {
+        if let Curve::Line(l) = &curve
+            && lies_on((l.point(t0), l.point(t1)), &segments, tol)
+        {
+            continue;
+        }
+        if !along_one_of((&curve, [t0, t1]), sheet, shared, tol, budget, cx.stop)? {
             return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `curve` over `[t0, t1]` is proved to lie within `tol` of one of `sheet`'s curved edges
+/// `shared`, all along and within that edge's ends ([`curve_curve_gap`]), the searches charged to
+/// `budget`. Undecided is no: the meeting is then a crossing.
+fn along_one_of(
+    (curve, [t0, t1]): (&Curve, [f64; 2]),
+    sheet: &Brep,
+    shared: &[EdgeId],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let Some(over) = Extent1d::new(t0, t1) else {
+        return Ok(false);
+    };
+    for &e in shared {
+        let edge = sheet.edge(e).ok_or(LocalDefect::Boundary)?;
+        let EdgeShape::Curve {
+            curve: along,
+            interval,
+        } = edge.shape()
+        else {
+            continue;
         };
-        if !lies_on((l.point(t0), l.point(t1)), &segments, tol) {
-            return Ok(true);
+        if matches!((curve, along), (Curve::Line(_), Curve::Line(_))) {
+            continue;
+        }
+        let aim = Aim::Against(tol);
+        match curve_curve_gap(curve, &over, along, interval, aim, budget, stop) {
+            Ok(gap) if gap.upper() <= tol => return Ok(true),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(LocalError::Stopped),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(x),
+                ..
+            }) => return Err(CurveError::Exhausted(x).into()),
+            Ok(_) | Err(_) => {}
         }
     }
     Ok(false)
@@ -1078,5 +1134,127 @@ impl scx_brep::Located for MeetUnsupported {
             Self::OnlySide(c0) => c0.loci(),
             Self::NoRest => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use scx_brep::op::PlainCx;
+    use scx_curve::{Circle, Line};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_planar::{Region, Segment};
+
+    use super::*;
+
+    /// A half disc of radius 10 in the world's x, y plane, y at least 0, and its arc.
+    fn half_disc() -> (Brep, EdgeId) {
+        let p = Point2::new;
+        let doc = scx_brep::Document::default();
+        let outline = vec![
+            Segment::arc(p(0.0, 0.0), p(10.0, 0.0), p(-10.0, 0.0), Sense::Forward),
+            Segment::line(p(-10.0, 0.0), p(10.0, 0.0)),
+        ];
+        let r = Region::new(outline, vec![], doc.resolution()).unwrap();
+        let b = scx_make::sheet(&[r], &Frame::WORLD, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let arc = b
+            .edges()
+            .find(|e| {
+                !matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                )
+            })
+            .unwrap()
+            .id();
+        (b, arc)
+    }
+
+    /// Row `PF6811`, review 1222qS: a meeting curve is taken for a shared curved edge only where the
+    /// whole of it lies within the zone of that one edge.
+    #[test]
+    fn a_meeting_curve_is_a_shared_edge_only_all_along() {
+        let (b, arc) = half_disc();
+        let all: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+        let stop = Stop::new();
+        let along = |c: &Curve, over: [f64; 2], shared: &[EdgeId]| {
+            let mut budget = Budget::new(1_000_000);
+            along_one_of((c, over), &b, shared, 1e-5, &mut budget, &stop).unwrap()
+        };
+        let mm = Length::from_mm;
+        let on: Curve = Circle::new(Frame::WORLD, mm(10.0), Sense::Forward)
+            .unwrap()
+            .into();
+        assert!(along(&on, [0.5, 1.0], &[arc]), "a piece of the arc");
+        assert!(
+            along(&on, [0.5, 1.0], &all),
+            "whichever of the shared it is"
+        );
+        assert!(!along(&on, [2.0, 4.0], &[arc]), "past the edge's end");
+        // the chord between two of the arc's points, and a bow 1e-3 out between the same two
+        let (p, q) = (on.point(0.5), on.point(1.0));
+        let chord: Curve = Line::new(p, q - p).unwrap().into();
+        assert!(!along(&chord, [0.0, 1.0], &[arc]), "its ends alone");
+        let bow = |out: f64| -> Curve {
+            let w = scx_num::fmath::cos(0.25);
+            let m = on.point(0.75) - Point3::ORIGIN;
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let mid = Point3::ORIGIN + m * (1.0 / w + out);
+            let pts = vec![p.to_array(), mid.to_array(), q.to_array()];
+            NurbsCurve::new(knots, pts, Some(vec![1.0, w, 1.0]))
+                .unwrap()
+                .into()
+        };
+        assert!(
+            along(&bow(0.0), [0.0, 1.0], &[arc]),
+            "the arc as a NURBS curve"
+        );
+        assert!(
+            !along(&bow(1e-3), [0.0, 1.0], &[arc]),
+            "its interior outside"
+        );
+    }
+
+    /// Row `PF6811`, review 1222qS: the searches of one check draw on one allowance. What one takes
+    /// is enough for it, and is not enough for two.
+    #[test]
+    fn meeting_curves_searched_draw_on_one_allowance() {
+        let (b, arc) = half_disc();
+        let stop = Stop::new();
+        // the arc as a NURBS curve, searched rather than known to be the same circle
+        let on: Curve = Circle::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward)
+            .unwrap()
+            .into();
+        let w = scx_num::fmath::cos(0.25);
+        let mid = Point3::ORIGIN + (on.point(0.75) - Point3::ORIGIN) * (1.0 / w);
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = [on.point(0.5), mid, on.point(1.0)].map(Point3::to_array);
+        let c: Curve = NurbsCurve::new(knots, points.to_vec(), Some(vec![1.0, w, 1.0]))
+            .unwrap()
+            .into();
+        let ask =
+            |budget: &mut Budget| along_one_of((&c, [0.0, 1.0]), &b, &[arc], 1e-5, budget, &stop);
+        let mut free = Budget::unlimited();
+        assert!(ask(&mut free).unwrap());
+        let one = free.used();
+        assert!(one > 0);
+        let mut budget = Budget::new(2 * one - 1);
+        assert!(ask(&mut budget).unwrap());
+        assert!(
+            matches!(
+                ask(&mut budget),
+                Err(LocalError::Defect(LocalDefect::Curve(
+                    CurveError::Exhausted(_)
+                )))
+            ),
+            "the second finds the allowance spent"
+        );
     }
 }

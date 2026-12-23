@@ -5,7 +5,7 @@
 
 use scx_num::fmath;
 
-use crate::scene::{cross, dot, norm};
+use crate::scene::{cross, dot, norm, sub};
 
 /// The vertical field of view, in radians.
 const FOV: f64 = 0.6;
@@ -21,7 +21,9 @@ pub struct Camera {
     pub yaw: f64,
     /// The rise toward z, in radians, within a right angle either way.
     pub pitch: f64,
-    /// The size of what is looked at (the near and far planes follow it).
+    /// The centre of the sphere holding what is drawn ([`Camera::hold`]).
+    pub centre: [f64; 3],
+    /// That sphere's radius: the near and far planes keep all of it, wherever the target is.
     pub radius: f64,
 }
 
@@ -63,8 +65,24 @@ impl Camera {
             distance: radius / fmath::tan(FOV / 2.0) * 1.15,
             yaw: -0.9,
             pitch: 0.5,
+            centre,
             radius,
         }
+    }
+
+    /// Keeps the spheres (centre, radius) of all that is drawn between the near and far
+    /// planes: the view stays, the planes follow. A body can grow or move while the view is
+    /// kept (a value dragged, the solidcore side), and the target leaves its centre by a pan.
+    pub fn hold(&mut self, drawn: impl IntoIterator<Item = ([f64; 3], f64)>) {
+        let mut drawn = drawn.into_iter();
+        let Some((centre, mut radius)) = drawn.next() else {
+            return;
+        };
+        for (c, r) in drawn {
+            radius = radius.max(norm(sub(c, centre)) + r);
+        }
+        self.centre = centre;
+        self.radius = radius;
     }
 
     /// The frame for a view `aspect` wide per unit high.
@@ -80,8 +98,11 @@ impl Camera {
         let forward = [-back[0], -back[1], -back[2]];
         let right = unit(cross(forward, [0.0, 0.0, 1.0]));
         let up = cross(right, forward);
-        let near = (self.distance - 2.0 * self.radius).max(self.distance * 1e-3);
-        let far = self.distance + 2.0 * self.radius;
+        // the sphere's depth, a quarter wider for the normals and marks drawn about the body
+        let depth = dot(sub(self.centre, at), forward);
+        let reach = 1.25 * self.radius;
+        let near = (depth - reach).max(self.distance * 1e-3);
+        let far = (depth + reach).max(2.0 * near);
         Eye {
             at,
             forward,
@@ -184,6 +205,7 @@ impl Eye {
 #[cfg(test)]
 mod tests {
     use super::Camera;
+    use crate::scene::{dot, sub};
 
     #[test]
     fn the_target_projects_to_the_middle_and_the_matrix_agrees() {
@@ -213,5 +235,30 @@ mod tests {
         let (o, d) = e.ray(s[0], s[1]);
         let t = (q[0] - o[0]) / d[0];
         assert!((o[1] + t * d[1] - q[1]).abs() < 1e-9);
+    }
+
+    /// Both ends of the sphere (centre, radius) along the view lie between the planes.
+    fn holds(c: &Camera, centre: [f64; 3], radius: f64) {
+        let e = c.eye(1.5);
+        let z = dot(sub(centre, e.at), e.forward);
+        assert!(e.near <= z - radius && z + radius <= e.far, "{e:?} {z}");
+    }
+
+    #[test]
+    fn the_planes_keep_the_body_after_a_pan_and_after_it_grew() {
+        // The target 2.5 radii before or behind the body: planes about the target cut it.
+        let mut c = Camera::framing([0.0; 3], 1.0);
+        c.pitch = 0.0;
+        c.yaw = 0.0;
+        c.target = [-2.5, 0.0, 0.0];
+        holds(&c, [0.0; 3], 1.0);
+        c.target = [2.5, 0.0, 0.0];
+        holds(&c, [0.0; 3], 1.0);
+        // Grown to 2.5 radii with the view kept, and beside a second body.
+        let mut c = Camera::framing([0.0; 3], 1.0);
+        c.hold([([0.0; 3], 2.5)]);
+        holds(&c, [0.0; 3], 2.5);
+        c.hold([([0.0; 3], 1.0), ([0.5, 0.0, 0.0], 1.5)]);
+        holds(&c, [0.5, 0.0, 0.0], 1.5);
     }
 }

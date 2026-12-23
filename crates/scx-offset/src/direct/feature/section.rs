@@ -450,25 +450,15 @@ impl Section {
             return Err(refuse());
         }
         // Sources follow the oriented loops. The maker indexes the
-        // walls in the order supplied before Region turned each loop.
-        let reversed = core::iter::once(piece.region.outer_reversed())
-            .chain(piece.region.holes_reversed().iter().copied());
-        let loops = core::iter::once(&sources.outer)
-            .chain(&sources.holes)
-            .zip(reversed);
+        // walls by the segments supplied to Region.
+        let loops = core::iter::once(&sources.outer).chain(&sources.holes);
         let shapes = core::iter::once(piece.region.outer()).chain(piece.region.holes());
-        for (((lp, turned), shape), walls) in loops.zip(shapes).zip(&faces.walls) {
+        for ((lp, shape), walls) in loops.zip(shapes).zip(&faces.walls) {
+            let walls = shape.sources().spread(walls);
             if lp.len() != walls.len() || lp.len() != shape.segments().len() {
                 return Err(refuse());
             }
-            let mut segments = lp.iter().zip(shape.segments());
-            for &id in walls {
-                let (segs, segment) = if turned {
-                    segments.next_back()
-                } else {
-                    segments.next()
-                }
-                .ok_or_else(refuse)?;
+            for (id, (segs, segment)) in walls.into_iter().zip(lp.iter().zip(shape.segments())) {
                 if segs.is_empty() {
                     return Err(refuse());
                 }

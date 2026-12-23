@@ -352,8 +352,9 @@ impl PinMesh {
 
 /// The pin's mesher, as the JSON names it.
 pub const MESHER_PIN: &str = "solidcore-tess display plan (SolidCraft's Body::mesh)";
-/// scx's mesher, as the JSON names it (the viewer runs it on the opened body).
-pub const MESHER_SCX: &str = "scx-tess display_mesh";
+/// scx's mesher, as the JSON names it: the viewer runs it on the opened body, sampled whichever
+/// mode scx's own side ran under (scx-lab-view's `pin::scene_of`).
+pub const MESHER_SCX: &str = "scx-tess display_plan, Proofs::Sample";
 /// The pin's check, as the JSON names it.
 pub const CHECK_PIN: &str = "solidcore Body::check(All)";
 /// scx's check of the pin's body, as the JSON names it.

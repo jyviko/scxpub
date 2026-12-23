@@ -126,6 +126,7 @@ pub(crate) fn curved_rim(
     (!corners.is_empty()).then_some(Saddle {
         first: rim,
         corners,
+        rolled: false,
     })
 }
 
@@ -263,6 +264,7 @@ mod tests {
                     rim: [e, e],
                 },
             }],
+            rolled: false,
         };
         let fill = |vertex, cause| InsertError::Fill { vertex, cause };
         let uncertain = || FillError::Planar(PlanarFillRefusal::NotCertified);

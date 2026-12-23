@@ -757,6 +757,32 @@ pub(crate) fn continued(
     }
 }
 
+/// A screw sweep continued along its profile for its offset to be made of, with the margins
+/// left for the offset itself ([`scx_surface::continued_along_profile`], row PF6863); `None`
+/// for any other surface.
+///
+/// # Errors
+///
+/// Every refusal of the continuation, as [`screwed`] gives them.
+pub(crate) fn continued_screw(
+    surface: &Surface,
+    d: Length,
+    (fb, margins): (Extent2d, scx_surface::SideMargins),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, scx_surface::SideMargins)>, OffsetSurfaceError> {
+    scx_surface::continued_along_profile(surface, fb, margins, d.mm(), budget, stop)
+        .map_err(screw_refused)
+}
+
+/// A screw's refusal as this crate's own cause.
+fn screw_refused(e: ScrewedError) -> OffsetSurfaceError {
+    match e {
+        ScrewedError::Stopped => OffsetSurfaceError::Stopped,
+        e => OffsetSurfaceError::Surface(OffsetError::Screwed(e)),
+    }
+}
+
 /// A revolution's refusal as this crate's own cause, or as it is.
 fn refused(e: RevolvedError, d: f64) -> OffsetSurfaceError {
     from_revolved(e, d).unwrap_or(OffsetSurfaceError::Surface(OffsetError::Revolved(e)))
@@ -789,8 +815,7 @@ pub(crate) fn screwed(
             o.bound,
         ))),
         Ok(None) => Ok(None),
-        Err(ScrewedError::Stopped) => Err(OffsetSurfaceError::Stopped),
-        Err(e) => Err(OffsetSurfaceError::Surface(OffsetError::Screwed(e))),
+        Err(e) => Err(screw_refused(e)),
     }
 }
 

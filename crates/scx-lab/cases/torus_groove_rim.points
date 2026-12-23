@@ -57,6 +57,7 @@ point rims_chamfer
   param s 1.0
   param seam 0.0
   pin {"area":2040.8001447741733,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5570.447046077724}
+  pin_wrong equal-chamfer-distance-held-at-one-station truth 5566.97985
   expect known
   scx {"area":2040.4452819090377,"edges":103,"faces":37,"outcome":"warned","rank":3,"vertices":68,"volume":5569.615788716592}
 
@@ -78,8 +79,9 @@ point rims_chamfer_nurbs
   param s 1.0
   param seam 0.0
   pin {"area":2043.743511333734,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5576.149247113646}
+  pin_wrong equal-chamfer-distance-held-at-one-station truth 5566.97985
   expect known
-  scx {"area":2040.4453069312385,"edges":103,"faces":37,"outcome":"warned","rank":3,"vertices":68,"volume":5569.615786881767}
+  scx {"area":2040.4452813621674,"edges":103,"faces":37,"outcome":"warned","rank":3,"vertices":68,"volume":5569.615786881767}
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
   equivalence required the shape exists on either input: scx's two bodies agree to 1.9e-6 mm3; the pin's move 5.70 mm3 apart, both over the derived 5566.97985
 
@@ -140,6 +142,7 @@ point flat_faces_chamfer
   param s 1.0
   param seam 0.0
   pin {"area":2058.036571051946,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5590.353775571998}
+  pin_wrong equal-chamfer-distance-held-at-one-station truth 5589.15429
   expect known
   scx {"area":2057.4016331493,"edges":79,"faces":29,"outcome":"warned","rank":3,"vertices":52,"volume":5589.190155829506}
 
@@ -161,8 +164,9 @@ point flat_faces_chamfer_nurbs
   param s 1.0
   param seam 0.0
   pin {"area":2058.0363970188287,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5590.353775572022}
+  pin_wrong equal-chamfer-distance-held-at-one-station truth 5589.15429
   expect known
-  scx {"area":2057.4016638021358,"edges":79,"faces":29,"outcome":"warned","rank":3,"vertices":52,"volume":5589.190155830656}
+  scx {"area":2057.4016381906063,"edges":79,"faces":29,"outcome":"warned","rank":3,"vertices":52,"volume":5589.190155830654}
 
 point flat_faces_round
   note Only the arcs on the flat faces rounded 1. The NURBS twin refused (report a1c50011) until PF6348: a rail runs out 3.2e-10 past the cylinder's rim, where the round's cut is tangent to it. Volume derived without either kernel: 5619.93488047.
@@ -409,7 +413,7 @@ point junction_round_1_1_roll_past
   expect ahead
 
 point junction_round_1_1_roll_past_nurbs
-  note NURBS twin of junction_round_1_1_roll_past: The junction round 1.1 rolled past the groove's rim: the torus kept, the cube's faces cut it. Truth 6557.420142 (quadrature of the exact region, PF6362, D98). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  note NURBS twin of junction_round_1_1_roll_past: The junction round 1.1 rolled past the groove's rim: the torus kept, the cube's faces cut it. Truth 6557.420142 (quadrature of the exact region, PF6362, D98). A twin runs with geometry promotion disabled: the round cuts its sides as they are stored, NURBS faces (PF6827).
   row PF6362
   mode sample
   param blend none
@@ -426,8 +430,7 @@ point junction_round_1_1_roll_past_nurbs
   param s 1.0
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF6827 verdict right=analytic
+  expect ahead
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_1_5_roll_past
@@ -451,7 +454,7 @@ point junction_round_1_5_roll_past
   expect ahead
 
 point junction_round_1_5_roll_past_nurbs
-  note NURBS twin of junction_round_1_5_roll_past: The junction round 1.5 rolled past the groove's rim: truth 6569.857703 (quadrature of the exact region, PF6362, D98). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  note NURBS twin of junction_round_1_5_roll_past: The junction round 1.5 rolled past the groove's rim: truth 6569.857703 (quadrature of the exact region, PF6362, D98). A twin runs with geometry promotion disabled: the round cuts its sides as they are stored, NURBS faces (PF6827).
   row PF6362
   mode sample
   param blend none
@@ -468,8 +471,7 @@ point junction_round_1_5_roll_past_nurbs
   param s 1.0
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF6827 verdict right=analytic
+  expect ahead
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point after_rim_round_0_5
@@ -614,8 +616,8 @@ point after_rim_chamfer_0_1
   scx {"area":2113.133349129431,"edges":83,"faces":31,"outcome":"warned","rank":3,"vertices":54,"volume":6517.422910154345}
 
 point after_rim_chamfer_0_25
-  note The lower rim chamfered 1, then the lower junction rounded 0.25: both refuse. scx names a smaller size it has built.
-  row PF6364
+  note The lower rim chamfered 1, then the lower junction rounded 0.25: the two meet, both refuse. scx names a smaller size it has built. Owed: the round running on over the chamfer's edge, which waits for the rim chamfer's own truth (PF1992).
+  row PF1992
   mode sample
   param blend chamfer
   param jblend round
@@ -712,6 +714,7 @@ point lower_rim_chamfer
   param s 1.0
   param seam 0.0
   pin {"area":2114.8727024033474,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6517.7597205752545}
+  pin_wrong equal-chamfer-distance-held-at-one-station truth 6516.026124
   expect known
   scx {"area":2114.6952729706577,"edges":81,"faces":30,"outcome":"warned","rank":3,"vertices":53,"volume":6517.3440918946935}
 
@@ -733,8 +736,9 @@ point lower_rim_chamfer_nurbs
   param s 1.0
   param seam 0.0
   pin {"area":2116.344298666489,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6520.610821093214}
+  pin_wrong equal-chamfer-distance-held-at-one-station truth 6516.026124
   expect known
-  scx {"area":2114.695285650308,"edges":81,"faces":30,"outcome":"warned","rank":3,"vertices":53,"volume":6517.344090977281}
+  scx {"area":2114.695272865682,"edges":81,"faces":30,"outcome":"warned","rank":3,"vertices":53,"volume":6517.344090977281}
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
   equivalence required the same bounded rim and setbacks through the conversion; both pin answers miss the derived 6516.026124 (+1.733597 analytic, +4.584697 as NURBS)
 

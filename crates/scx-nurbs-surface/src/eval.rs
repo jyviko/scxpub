@@ -36,6 +36,17 @@ impl<const D: usize> NurbsSurface<D> {
         self.point_with(uv, &bu, &bv)
     }
 
+    /// The weight at `uv`, the denominator of `S(u, v)`, on the pieces `side` picks; 1 on a
+    /// polynomial surface. Errors as [`NurbsSurface::point`] where a basis cannot be evaluated.
+    pub fn weight(&self, uv: [f64; 2], side: [Approach; 2]) -> Result<f64> {
+        let [u, v] = uv;
+        let bu = self.basis_at(ParamAxis::U, u, side[0])?;
+        let bv = self.basis_at(ParamAxis::V, v, side[1])?;
+        Ok(self.weights().map_or(1.0, |w| {
+            tensor_point(w, (bu.first(), bv.first()), bu.values(), bv.values())
+        }))
+    }
+
     /// `S(u, v)` and its partials `S^(i,j)` for every `i + j <= N`, on the pieces `side`
     /// picks.
     ///
@@ -524,6 +535,24 @@ mod tests {
                     assert!(close(&got, &want, 1e-14 * 8.0), "{uv:?} {got:?} {want:?}");
                 }
             }
+        }
+    }
+
+    /// Halfway over a bilinear net of weights 1, 2, 3 and 4 the weight is their mean, a quarter
+    /// of the way in `v` alone 1.25; a polynomial surface's is 1.
+    #[test]
+    fn the_weight_is_the_denominator() {
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+        let net = |w: Option<Vec<f64>>| {
+            let w = w.map(|w| Net::new(2, 2, w).unwrap());
+            NurbsSurface::new(k(), k(), Net::new(2, 2, points.clone()).unwrap(), w).unwrap()
+        };
+        let s = net(Some(vec![1.0, 2.0, 3.0, 4.0]));
+        for side in SIDES {
+            assert_eq!(s.weight([0.5, 0.5], side).unwrap(), 2.5);
+            assert_eq!(s.weight([0.0, 0.25], side).unwrap(), 1.25);
+            assert_eq!(net(None).weight([0.3, 0.7], side).unwrap(), 1.0);
         }
     }
 

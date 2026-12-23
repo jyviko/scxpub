@@ -429,6 +429,14 @@ pub enum ShellWhy {
         /// The open face lost.
         face: FaceId,
     },
+    /// An inward shell with a slot or notch whose floor, moved in, lands on the wall behind it
+    /// (row `PF5723`, `crate::landing`), where the rest of the body's offset comes within the
+    /// wall of the cut away from the faces the cut runs out through: the cut's walls may not
+    /// be taken off that offset on their own.
+    LandedCut {
+        /// The floor that lands.
+        face: FaceId,
+    },
 }
 
 /// Why a sheet is not thickened or offset ([`OffsetUnsupported::Sheet`]).
@@ -1203,7 +1211,9 @@ impl scx_brep::Located for SheetWhy {
 impl scx_brep::Located for ShellWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::RimSplits { face } | Self::OpeningLost { face } => face.loci(),
+            Self::RimSplits { face } | Self::OpeningLost { face } | Self::LandedCut { face } => {
+                face.loci()
+            }
             Self::OverhangsRound { vertex } => vertex.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),
         }

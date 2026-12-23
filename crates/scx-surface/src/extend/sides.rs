@@ -190,7 +190,10 @@ pub fn extend_sides_over_by(
 /// The exact NURBS form `surface`'s sides are read on over face box `face` (module docs),
 /// with the axes along which it runs against the surface (an offset's flipped base); `None`
 /// for a kind with no such form.
-fn form_of(surface: &Surface, face: Extent2d) -> Result<Option<(NurbsSurface<3>, [bool; 2])>> {
+pub(super) fn form_of(
+    surface: &Surface,
+    face: Extent2d,
+) -> Result<Option<(NurbsSurface<3>, [bool; 2])>> {
     Ok(match surface {
         Surface::Nurbs(n) => Some(((**n).clone(), [false; 2])),
         Surface::Procedural(p) => match p.definition() {
@@ -210,7 +213,7 @@ fn form_of(surface: &Surface, face: Extent2d) -> Result<Option<(NurbsSurface<3>,
 }
 
 /// `side` on a form that runs against its surface along the axes `flip`.
-const fn side_on(side: Boundary, flip: [bool; 2]) -> Boundary {
+pub(super) const fn side_on(side: Boundary, flip: [bool; 2]) -> Boundary {
     match (side, flip) {
         (Boundary::UMin, [true, _]) => Boundary::UMax,
         (Boundary::UMax, [true, _]) => Boundary::UMin,

@@ -27,7 +27,7 @@
 //   twist     degrees over the path (the pin's limit, four turns either way); scale the end scale
 //   edges     none / tips / roots / holes / along (all 16 along the path) / caps (the 32 cap
 //             edges) / cap1 (the 16 end-cap edges) / root_vertex / hole_vertex (the 3 at one
-//             end-cap corner, straight path) / all (the design: 48); r the round's radius
+//             end-cap corner) / all (the design: 48); r the round's radius
 // It opens untwisted, all 48 edges rounded: both kernels build that, and it checks clean when
 // proved. The design is the same at twist = 90 (point `design`): scx refuses it (PF6367).
 //
@@ -158,11 +158,9 @@ if edges != "none" {
     } else if edges == "cap1" {
         sweep_edges(body, "end")
     } else if edges == "root_vertex" || edges == "hole_vertex" {
-        // the three edges that end at one corner of the end cap (a straight path)
-        let p = if edges == "root_vertex" { [yi * scale, -xi * scale] } else { [sg * scale, sg * scale] };
-        let q = turned(p, twist);
-        let q = [q[0], q[1], len];
-        [ends_at(along, q), ends_at(sweep_edges(body, "end"), q)]
+        // the three edges that end at one corner of the end cap
+        let p = if edges == "root_vertex" { [yi, -xi] } else { [sg, sg] };
+        [at_corner(along, p), at_corner(sweep_edges(body, "end"), p)]
     } else {
         [along, sweep_edges(body, "start"), sweep_edges(body, "end")]
     };

@@ -30,6 +30,9 @@
 //! sweeps nothing ([`Wall::OnAxis`]); one whose faces all lie inside the stretches is
 //! [`Wall::Buried`] (the side past the axis usually is: it sweeps round inside both legs).
 //!
+//! A bend between two straight legs whose profile is one stretch past the axis at every height is
+//! not swept by its far side at all: the legs cover it, mitred there (module `mitred`, PF5371).
+//!
 //! Exact for lines, arcs, circles, ellipse and hyperbola arcs (the planar Boolean's exact
 //! atoms); a cubic or a Bezier is cut as chords and put back exact, the sweep's basis then
 //! the Boolean's [`CHORDED`](scx_planar::CHORDED) (owing `ChordArrangement`). Each side's
@@ -52,6 +55,7 @@ use scx_planar::{LoopId, Region, RegionBooleanError, RegionOp, Segment, Which};
 
 use super::cornered::{Part, unite};
 use super::ends::turned;
+use super::mitred;
 use super::walls::{SweepFaces, reach};
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
@@ -67,7 +71,7 @@ use scx_num::units::{Length, Resolution};
 const PIN_CUT: f64 = 1e-7;
 
 /// The station at fraction `f` of `path`.
-fn station(path: &Path, f: f64) -> Result<Station, MakeError> {
+pub(super) fn station(path: &Path, f: f64) -> Result<Station, MakeError> {
     frames(path, &[Stop::At(f)])
         .map_err(|e| MakeError::Defect(Defect::Station(e)))?
         .first()
@@ -76,22 +80,31 @@ fn station(path: &Path, f: f64) -> Result<Station, MakeError> {
 }
 
 /// A reached bend: its piece, its axis seen from the profile there.
-struct Bend {
-    piece: usize,
-    radius: f64,
-    reach: f64,
+pub(super) struct Bend {
+    pub(super) piece: usize,
+    pub(super) radius: f64,
+    pub(super) reach: f64,
     /// The direction in the profile's plane from the path toward the axis, and the band
     /// about the axis (each side) within which the profile is not taken past it.
-    toward: (f64, f64),
+    pub(super) toward: (f64, f64),
     near: super::walls::Band,
     /// The magnitudes the reach past the axis is made of (the arc's centre's and start's
     /// distances from the origin, the radius and the reach), whose rounding (`gamma_8` of
     /// them, as `walls::keeps_off_axis` reads a circle on the axis) a reach past the axis
     /// must pass to be past it.
-    scale: f64,
+    pub(super) scale: f64,
 }
 
 impl Bend {
+    fn seen(&self) -> mitred::Seen {
+        mitred::Seen {
+            radius: self.radius,
+            reach: self.reach,
+            toward: self.toward,
+            scale: self.scale,
+        }
+    }
+
     /// PF3400: whether a lone bend's ([`super::walls::Cap::Lone`]) profile reaches past its
     /// axis by less than the zone (its band, [`super::walls::band`]) but past the rounding,
     /// through a segment other than a line that crosses the axis (a circle's lens past it).
@@ -157,18 +170,40 @@ fn reached(
     zone: f64,
     closed: bool,
 ) -> Result<Vec<Option<Bend>>, MakeError> {
+    Ok(bends_reached(profile, plane, path, zone, closed)?.0)
+}
+
+/// The bends reached and, by piece, the length of the legs' mitre at each ([`bends_reached`]).
+type Reached = (Vec<Option<Bend>>, Vec<Option<f64>>);
+
+/// [`reached`], and how long the legs' mitre past each bend's axis is where the legs are mitred
+/// there ([`mitred::mitres`]): decided from the profile and the path alone. Such a bend is not
+/// reached: the walls hold it, with the stretch it is in.
+fn bends_reached(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+    closed: bool,
+) -> Result<Reached, MakeError> {
     let capped = super::walls::capped(path, closed, zone, lever(profile));
-    Ok(axes(profile, plane, path, zone, &capped)?
+    let axes = axes(profile, plane, path, zone, &capped)?;
+    let seen: Vec<_> = axes.iter().map(|b| b.as_ref().map(Bend::seen)).collect();
+    let mitres = mitred::mitres(profile, path, &seen, closed, zone);
+    let bends = axes
         .into_iter()
-        .map(|b| {
+        .zip(&mitres)
+        .map(|(b, mitre)| {
             b.filter(|b| {
                 let cap = capped.get(b.piece).is_some_and(|c| c.any());
-                super::walls::past_band(b.radius - b.reach, b.near.past, cap)
-                    || (matches!(capped.get(b.piece), Some(super::walls::Cap::Lone { .. }))
-                        && b.lens_under_zone(profile, zone))
+                mitre.is_none()
+                    && (super::walls::past_band(b.radius - b.reach, b.near.past, cap)
+                        || (matches!(capped.get(b.piece), Some(super::walls::Cap::Lone { .. }))
+                            && b.lens_under_zone(profile, zone)))
             })
         })
-        .collect())
+        .collect();
+    Ok((bends, mitres))
 }
 
 /// [`Refusal::TightArc`] at the first arc piece of `path` whose axis the profile placed in
@@ -303,7 +338,8 @@ pub(super) fn takes(
     {
         return Ok(false);
     }
-    let bends = reached(profile, plane, path, zone, closed)?;
+    let (bends, mitres) = bends_reached(profile, plane, path, zone, closed)?;
+    refuse_slants_in_place(profile, plane, path, (&bends, &mitres), closed, zone)?;
     if bends.iter().all(Option::is_none) {
         return Ok(false);
     }
@@ -572,37 +608,21 @@ fn lever(profile: &Region) -> f64 {
     super::walls::farthest(profile.outer().segments())
 }
 
-/// The two sides of a bend revolved, through piece `through` (the bend's own, or the last of
-/// the bends after it about its axis, [`run_through`], turned with it as one): each part's body
-/// and its walls for each of those pieces, [`Wall::OnAxis`] where that side has none of a
-/// segment, ranked 1 on the side nearer the path, 2 past the axis.
-#[allow(clippy::too_many_arguments)]
-fn sides(
+/// The bend's frame, its turn, and the profile's outer loop and holes in the frame's plane
+/// ([`carried`]).
+type Carried = (Frame, f64, Vec<Segment>, Vec<Vec<Segment>>);
+
+/// The profile placed in `plane`, where `path` brings it to `bend`: the frame at the centre of
+/// the bend, its y axis the bend's axis and its z the path's tangent there, the bend's turn
+/// about y, and the profile's loops in the frame's plane, the path at `x = -radius` and the axis
+/// at `x = 0`.
+fn carried(
     profile: &Region,
-    joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
     bend: &Bend,
-    through: usize,
-    basis: &mut Option<Basis>,
-    removed: &mut Vec<Removed>,
-    cx: &mut Cx<'_>,
-) -> Result<Vec<(u8, Part)>, MakeError> {
-    let res = cx.doc.resolution();
+) -> Result<Carried, MakeError> {
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
-    let last = through + 1 == joints.len();
-    let zone = res.zone().mm();
-    // one bend round the whole of a closed path (as the walls read it, `Cap::Walls`' whole)
-    let whole = path.is_closed(res) && joints.len() == 1;
-    // the whole path one turn about one axis (PF3238): its sides meet only along the axis
-    let lone = bend.piece == 0
-        && last
-        && super::walls::lone_axis(path, false, zone, lever(profile)).is_some();
-    // a cap at one end of the run, a stretch at the other (PF3340)
-    let end = matches!(
-        super::walls::capped(path, false, zone, lever(profile)).get(bend.piece),
-        Some(super::walls::Cap::End { .. })
-    );
     let Some(&(
         Piece::Arc {
             centre,
@@ -615,21 +635,11 @@ fn sides(
     else {
         return Err(MakeError::Defect(Defect::Interval));
     };
-    let (k, _) = if angle < 0.0 {
+    let (k, turn) = if angle < 0.0 {
         (axis.as_vec() * -1.0, -angle)
     } else {
         (axis.as_vec(), angle)
     };
-    // the run's whole turn: its pieces turn one way about one axis
-    let turn: f64 = joints
-        .get(bend.piece..=through)
-        .unwrap_or_default()
-        .iter()
-        .map(|(p, _)| match *p {
-            Piece::Arc { angle, .. } => angle.abs(),
-            _ => 0.0,
-        })
-        .sum();
     let tight = || {
         MakeError::Refused(Refusal::TightArc {
             piece: bend.piece,
@@ -678,16 +688,19 @@ fn sides(
         .map(|h| moved(h.segments()))
         .collect::<Result<Vec<_>, _>>()?;
     let outer = moved(profile.outer().segments())?;
-    // PF3488: a lone bend's tip past the axis thinner than the resolution is gone (`tips`)
-    let (outer, slots) = if lone {
-        let (outer, slots, gone) = tips(&outer, turn, zone);
-        let slots = (!gone.is_empty()).then_some(slots);
-        removed.extend(gone);
-        (outer, slots)
-    } else {
-        (outer, None)
-    };
-    let mapped = Region::new(outer, holes, res)?;
+    Ok((frame, turn, outer, holes))
+}
+
+/// `mapped`, `profile` carried to `bend` ([`carried`]), cut along the axis: its pieces nearer the
+/// path (`near`) or past the axis, each segment naming the profile's.
+fn pieces_at_axis(
+    mapped: &Region,
+    near: bool,
+    bend: &Bend,
+    profile: &Region,
+    cx: &Cx<'_>,
+) -> Result<Vec<scx_planar::RegionPiece>, MakeError> {
+    let res = cx.doc.resolution();
     // the path lies at x = -radius: the near side is x < 0
     let size = core::iter::once(profile.outer())
         .chain(profile.holes())
@@ -698,37 +711,137 @@ fn sides(
         })
         .fold(bend.radius, f64::max);
     let far = 4.0 * (size + bend.radius) + 1.0;
+    let corners = if near {
+        [(-far, -far), (0.0, -far), (0.0, far), (-far, far)]
+    } else {
+        [(0.0, -far), (far, -far), (far, far), (0.0, far)]
+    };
+    let half: Vec<Segment> = corners
+        .iter()
+        .zip(corners.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(Point2::new(a.0, a.1), Point2::new(b.0, b.1)))
+        .collect();
+    let half = Region::new(half, Vec::new(), res)?;
+    let mut budget = cx.budget();
+    // PF4089: a piece of the cut the zone leaves on a boundary is decided at the pin's
+    // band ([`PIN_CUT`])
+    let fine =
+        Resolution::new(Length::from_mm(PIN_CUT)).ok_or(MakeError::Defect(Defect::Interval))?;
+    scx_planar::boolean_with_sources_points(
+        &[mapped],
+        &[&half],
+        RegionOp::Intersect,
+        (res, fine),
+        &mut budget,
+        cx.stop,
+    )
+    .map_err(|e| match e {
+        RegionBooleanError::Stopped => MakeError::Stopped(Stopped),
+        e => MakeError::Unsupported(Unsupported::BendCut(e)),
+    })
+}
+
+/// The walls of a sweep of the piece `region` of `profile`, by the profile's loops and segments,
+/// `None` where the piece has no part of one: each segment of the piece names the profile's it
+/// lies on (its `sources`), as the pin's `halves_across` names each piece by the profile piece
+/// nearest its midpoint, any number of pieces a segment (PF4794).
+pub(super) fn named_walls(
+    profile: &Region,
+    sources: &scx_planar::Sources,
+    made: &[Vec<Wall>],
+) -> Result<Vec<Vec<Option<Wall>>>, MakeError> {
+    let mut walls: Vec<Vec<Option<Wall>>> = core::iter::once(profile.outer())
+        .chain(profile.holes())
+        .map(|l| vec![None; l.segments().len()])
+        .collect();
+    let loops = core::iter::once(&sources.outer).chain(sources.holes.iter());
+    for (l, segs) in loops.enumerate() {
+        for (j, from) in segs.iter().enumerate() {
+            let Some(w) = made.get(l).and_then(|w| w.get(j)) else {
+                return Err(MakeError::Defect(Defect::Interval));
+            };
+            for s in from.iter().filter(|s| s.operand == Which::A) {
+                let at = match s.in_loop {
+                    LoopId::Outer => 0,
+                    LoopId::Hole(h) => h + 1,
+                };
+                let Some(slot) = walls.get_mut(at).and_then(|w| w.get_mut(s.segment)) else {
+                    return Err(MakeError::Defect(Defect::Interval));
+                };
+                *slot = Some(match slot.take() {
+                    None => w.clone(),
+                    Some(had) => joined(&[had, w.clone()]),
+                });
+            }
+        }
+    }
+    Ok(walls)
+}
+
+/// The two sides of a bend revolved, through piece `through` (the bend's own, or the last of
+/// the bends after it about its axis, [`run_through`], turned with it as one): each part's body
+/// and its walls for each of those pieces, [`Wall::OnAxis`] where that side has none of a
+/// segment, ranked 1 on the side nearer the path, 2 past the axis.
+#[allow(clippy::too_many_arguments)]
+fn sides(
+    profile: &Region,
+    joins: &[Vec<bool>],
+    plane: &Frame,
+    path: &Path,
+    bend: &Bend,
+    through: usize,
+    basis: &mut Option<Basis>,
+    removed: &mut Vec<Removed>,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<(u8, Part)>, MakeError> {
+    let res = cx.doc.resolution();
+    let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
+    let last = through + 1 == joints.len();
+    let zone = res.zone().mm();
+    // one bend round the whole of a closed path (as the walls read it, `Cap::Walls`' whole)
+    let whole = path.is_closed(res) && joints.len() == 1;
+    // the whole path one turn about one axis (PF3238): its sides meet only along the axis
+    let lone = bend.piece == 0
+        && last
+        && super::walls::lone_axis(path, false, zone, lever(profile)).is_some();
+    // a cap at one end of the run, a stretch at the other (PF3340)
+    let end = matches!(
+        super::walls::capped(path, false, zone, lever(profile)).get(bend.piece),
+        Some(super::walls::Cap::End { .. })
+    );
+    // the run's whole turn: its pieces turn one way about one axis
+    let turn: f64 = joints
+        .get(bend.piece..=through)
+        .unwrap_or_default()
+        .iter()
+        .map(|(p, _)| match *p {
+            Piece::Arc { angle, .. } => angle.abs(),
+            _ => 0.0,
+        })
+        .sum();
+    let tight = || {
+        MakeError::Refused(Refusal::TightArc {
+            piece: bend.piece,
+            radius: bend.radius,
+            reach: bend.reach,
+        })
+    };
+    let (frame, _, outer, holes) = carried(profile, plane, path, bend)?;
+    let centre = frame.origin();
+    // PF3488: a lone bend's tip past the axis thinner than the resolution is gone (`tips`)
+    let (outer, slots) = if lone {
+        let (outer, slots, gone) = tips(&outer, turn, zone);
+        let slots = (!gone.is_empty()).then_some(slots);
+        removed.extend(gone);
+        (outer, slots)
+    } else {
+        (outer, None)
+    };
+    let mapped = Region::new(outer, holes, res)?;
     let mut out = Vec::new();
     for sign in [-1.0, 1.0] {
         let near = sign < 0.0;
-        let corners = if near {
-            [(-far, -far), (0.0, -far), (0.0, far), (-far, far)]
-        } else {
-            [(0.0, -far), (far, -far), (far, far), (0.0, far)]
-        };
-        let half: Vec<Segment> = corners
-            .iter()
-            .zip(corners.iter().cycle().skip(1))
-            .map(|(&a, &b)| Segment::line(Point2::new(a.0, a.1), Point2::new(b.0, b.1)))
-            .collect();
-        let half = Region::new(half, Vec::new(), res)?;
-        let mut budget = cx.budget();
-        // PF4089: a piece of the cut the zone leaves on a boundary is decided at the pin's
-        // band ([`PIN_CUT`])
-        let fine =
-            Resolution::new(Length::from_mm(PIN_CUT)).ok_or(MakeError::Defect(Defect::Interval))?;
-        let cut = scx_planar::boolean_with_sources_points(
-            &[&mapped],
-            &[&half],
-            RegionOp::Intersect,
-            (res, fine),
-            &mut budget,
-            cx.stop,
-        )
-        .map_err(|e| match e {
-            RegionBooleanError::Stopped => MakeError::Stopped(Stopped),
-            e => MakeError::Unsupported(Unsupported::BendCut(e)),
-        })?;
+        let cut = pieces_at_axis(&mapped, near, bend, profile, cx)?;
         let cut = match &slots {
             Some(slots) => resourced(cut, slots),
             None => cut,
@@ -851,36 +964,7 @@ fn sides(
                 (Arcs::Join, lens),
                 cx,
             )?;
-            // the profile's walls, each segment's faces on this side or none: each piece of
-            // the cut names the profile segments it lies on (its sources), as the pin's
-            // `halves_across` names each piece by the profile piece nearest its midpoint, any
-            // number of pieces a segment (PF4794)
-            let mut walls: Vec<Vec<Option<Wall>>> = core::iter::once(profile.outer())
-                .chain(profile.holes())
-                .map(|l| vec![None; l.segments().len()])
-                .collect();
-            let loops = core::iter::once(&src.outer).chain(src.holes.iter());
-            for (l, segs) in loops.enumerate() {
-                for (j, from) in segs.iter().enumerate() {
-                    let Some(w) = made.faces.walls.get(l).and_then(|w| w.get(j)) else {
-                        return Err(MakeError::Defect(Defect::Interval));
-                    };
-                    for s in from.iter().filter(|s| s.operand == Which::A) {
-                        let at = match s.in_loop {
-                            LoopId::Outer => 0,
-                            LoopId::Hole(h) => h + 1,
-                        };
-                        let Some(slot) = walls.get_mut(at).and_then(|w| w.get_mut(s.segment))
-                        else {
-                            return Err(MakeError::Defect(Defect::Interval));
-                        };
-                        *slot = Some(match slot.take() {
-                            None => w.clone(),
-                            Some(had) => joined(&[had, w.clone()]),
-                        });
-                    }
-                }
-            }
+            let walls = named_walls(profile, &src, &made.faces.walls)?;
             out.push((
                 if near { 1 } else { 2 },
                 Part {
@@ -1471,7 +1555,7 @@ impl Fin {
 /// free-form of one degree ([`one_curve_kinds`], the sweep's rule). A run the axis cuts keeps
 /// its parts on each side; nothing joins across the axis, where the side's loop runs along
 /// the cut.
-fn side_joins(
+pub(super) fn side_joins(
     profile: &Region,
     joins: &[Vec<bool>],
     region: &Region,
@@ -1652,6 +1736,64 @@ fn refuse_curves_round_bends_in_a_row(
     Ok(())
 }
 
+/// [`Unsupported::WallsBesideAxis`] at the first bend between two lines that is not reached and
+/// whose profile passes its axis all the same, within the zone, by a line slanted to the axis that
+/// runs on past it by more ([`mitred::slants_past`]). The walls would turn the line's end in place
+/// and it would stand off the line's own walls by over the resolution (rows `PF5371`, `PF6903`: a
+/// pointed bar's tip, a pcurve off its surface); mitred, its far side would be thinner than the
+/// resolution.
+fn refuse_slants_in_place(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    (reached, mitres): (&[Option<Bend>], &[Option<f64>]),
+    closed: bool,
+    zone: f64,
+) -> Result<(), MakeError> {
+    let joints: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
+    let capped = super::walls::capped(path, closed, zone, lever(profile));
+    let line = |i: Option<usize>| {
+        i.and_then(|i| joints.get(i))
+            .is_some_and(|p| matches!(p, Piece::Line { .. }))
+    };
+    let all = axes(profile, plane, path, zone, &capped)?;
+    for (i, (b, at)) in all.iter().zip(reached).enumerate() {
+        let (Some(b), None, Some(Piece::Arc { angle, .. })) = (b, at, joints.get(i)) else {
+            continue;
+        };
+        if mitres.get(i).copied().flatten().is_some() {
+            continue;
+        }
+        let [before, after] = mitred::legs(i, joints.len(), closed);
+        let (past, pad) = (b.reach - b.radius, gamma(16) * b.scale);
+        if past > pad
+            && line(before)
+            && line(after)
+            && mitred::slants_past(
+                profile.outer().segments(),
+                b.toward,
+                (b.radius, pad),
+                angle.abs(),
+                zone,
+            )
+        {
+            return Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
+                piece: i,
+                reach: past,
+                apart: beside(past, *angle),
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// How far apart the straight walls either side of a bend of `angle` stand at its ends, `past`
+/// past its axis.
+fn beside(past: f64, angle: f64) -> f64 {
+    let half = fmath::sin(0.5 * angle.abs());
+    2.0 * past * half * half
+}
+
 /// [`Unsupported::WallsBesideAxis`] at the first bend of `bends` between two lines whose
 /// stretches' walls past its axis are within the zone of each other (row `PF5372`).
 ///
@@ -1663,6 +1805,9 @@ fn refuse_curves_round_bends_in_a_row(
 /// passes, or failed. Read before anything is built, over the whole range, so what is left out
 /// does not depend on how the union happens to fail. (A turn of a quarter or more parts the
 /// walls by the reach at least, over the zone here: [`super::walls::band`].)
+///
+/// Where the legs are mitred past the axis ([`mitred::mitres`], row `PF5371`) their walls are
+/// never beside each other, and the bend is not reached.
 fn refuse_walls_beside(
     bends: &[Option<Bend>],
     joints: &[(Piece, f64)],
@@ -1678,17 +1823,12 @@ fn refuse_walls_beside(
         let (Some(b), Some((Piece::Arc { angle, .. }, _))) = (bend, joints.get(i)) else {
             continue;
         };
-        let (before, after) = if closed {
-            (Some((i + n - 1) % n), Some((i + 1) % n))
-        } else {
-            (i.checked_sub(1), Some(i + 1))
-        };
+        let past = b.reach - b.radius;
+        let [before, after] = mitred::legs(i, n, closed);
         if !(line(before) && line(after)) || angle.abs() >= FRAC_PI_2 {
             continue;
         }
-        let past = b.reach - b.radius;
-        let half = fmath::sin(0.5 * angle.abs());
-        let apart = 2.0 * past * half * half;
+        let apart = beside(past, *angle);
         if apart <= zone {
             return Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
                 piece: b.piece,
@@ -1719,7 +1859,7 @@ pub(super) fn plain(
     let res = cx.doc.resolution();
     let zone = res.zone().mm();
     let closed = path.is_closed(res);
-    let bends = reached(profile, plane, path, zone, closed)?;
+    let (bends, _) = bends_reached(profile, plane, path, zone, closed)?;
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let n = joints.len();
     let (x, z) = (plane.x().as_vec(), plane.z().as_vec());
@@ -1861,15 +2001,20 @@ pub(super) fn plain(
             *slot = Some(w);
         }
     }
-    for b in bends.iter().flatten() {
+    let by_sides = bends
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.is_some())
+        .map(|(piece, _)| piece);
+    for piece in by_sides {
         let sides: Vec<Vec<Vec<Option<Wall>>>> = whole
             .loose
             .iter()
-            .filter(|(i, _)| *i == b.piece)
+            .filter(|(i, _)| *i == piece)
             .map(|(_, w)| w.clone())
             .collect();
-        let w = merged(&sides).ok_or_else(|| lost(b.piece))?;
-        if let Some(slot) = walls.get_mut(b.piece) {
+        let w = merged(&sides).ok_or_else(|| lost(piece))?;
+        if let Some(slot) = walls.get_mut(piece) {
             *slot = Some(w);
         }
     }

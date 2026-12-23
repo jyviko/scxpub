@@ -836,8 +836,22 @@ fn to_point(
     rails: &[NurbsCurve<3>],
     tolerance: f64,
 ) -> Result<Made<LoftFaces>, LoftError> {
+    through_to_point(
+        &[Section::new(level(0.0), section.to_vec())],
+        apex,
+        rails,
+        tolerance,
+    )
+}
+
+fn through_to_point(
+    sections: &[Section],
+    apex: Point3,
+    rails: &[NurbsCurve<3>],
+    tolerance: f64,
+) -> Result<Made<LoftFaces>, LoftError> {
     match loft_rails_to_point(
-        &Section::new(level(0.0), section.to_vec()),
+        sections,
         apex,
         rails,
         RailFit::Scale,
@@ -2075,5 +2089,97 @@ fn a_fuselage_along_four_rails_is_one_solid_in_every_order_of_them() {
         let r: Vec<NurbsCurve<3>> = order.iter().map(|&k| rails[k].clone()).collect();
         let m = railed(&sections, &r, tol).unwrap_or_else(|e| panic!("{order:?}: {e}"));
         same_solid(&given.body, &m.body, 400.0, &format!("{order:?}"));
+    }
+}
+
+/// The pin's `a_loft_of_three_or_more_sections_closes_at_a_point` (#34991), its rails: circles
+/// of radius 15 and 10 at 0 and 10 on to the point at 30, along the cone's own side line, are the
+/// cone; along a rail bowed out past it, a larger valid solid inside the cylinder; and a square
+/// pyramid's sections along its four corner lines are the pyramid.
+#[test]
+fn rails_through_two_sections_on_to_the_apex_guide_the_loft() {
+    let apex = Point3::new(0.0, 0.0, 30.0);
+    let circles = [
+        Section::new(level(0.0), circle(15.0)),
+        Section::new(level(10.0), circle(10.0)),
+    ];
+    let pi = core::f64::consts::PI;
+    let cone = pi * 2250.0;
+    let side = polyline(&[[15.0, 0.0, 0.0], [0.0, 0.0, 30.0]]);
+    let m = through_to_point(&circles, apex, &[side], 2e-3).unwrap();
+    assert_valid(&m.body);
+    assert_certified(&m, 1, 2e-3);
+    let v = volume_of(&m.body);
+    assert!((v - cone).abs() < 1e-6 * cone, "{v} against {cone}");
+    let bowed = polyline(&[
+        [15.0, 0.0, 0.0],
+        [10.0, 0.0, 10.0],
+        [7.0, 0.0, 20.0],
+        [0.0, 0.0, 30.0],
+    ]);
+    let m = through_to_point(&circles, apex, &[bowed], 2e-3).unwrap();
+    assert_valid(&m.body);
+    let v = volume_of(&m.body);
+    assert!(v > cone * 1.02 && v < pi * 225.0 * 30.0, "{v}");
+    let squares = [
+        Section::new(level(0.0), square(15.0)),
+        Section::new(level(10.0), square(10.0)),
+    ];
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(x, y)| polyline(&[[15.0 * x, 15.0 * y, 0.0], [0.0, 0.0, 30.0]]));
+    let m = through_to_point(&squares, apex, &corners, 2e-3).unwrap();
+    assert_valid(&m.body);
+    assert_eq!(m.faces.walls.len(), 4);
+    let v = volume_of(&m.body);
+    assert!((v - 9000.0).abs() < 1e-6 * 9000.0, "{v}");
+}
+
+/// The pin's `a_loft_to_a_point_through_sections_makes_one_wall_per_drawn_curve` (#34991): a
+/// closed spline of five spans told to be one drawn curve, and a circle, on to a point: one wall
+/// and the base, along a rail through them as without one.
+#[test]
+fn a_drawn_spline_through_a_circle_to_a_point_is_one_wall() {
+    // the closed smooth cubic through the pin's five points, by its Bezier spans: tangents a
+    // third of the chord between each point's neighbours, over 2
+    let p = [
+        [0.0, 12.0],
+        [-11.41, 3.71],
+        [-7.05, -9.71],
+        [7.05, -9.71],
+        [11.41, 3.71],
+    ];
+    let at = |i: usize| p[i % 5];
+    let way = |i: usize| {
+        let (a, b) = (at(i + 4), at(i + 1));
+        [(b[0] - a[0]) / 6.0, (b[1] - a[1]) / 6.0]
+    };
+    let spline: Vec<Segment> = (0..5)
+        .map(|i| {
+            let (a, b, s, e) = (at(i), at(i + 1), way(i), way(i + 1));
+            Segment::cubic(
+                Point2::new(a[0], a[1]),
+                Point2::new(a[0] + s[0], a[1] + s[1]),
+                Point2::new(b[0] - e[0], b[1] - e[1]),
+                Point2::new(b[0], b[1]),
+            )
+        })
+        .collect();
+    let sections = [
+        Section::new(level(0.0), spline).with_joins(vec![false, true, true, true, true]),
+        Section::new(level(10.0), circle(6.0)).with_joins(vec![false]),
+    ];
+    let apex = Point3::new(0.0, 0.0, 30.0);
+    let plain = scx_make::loft::loft_to_point(
+        &sections,
+        apex,
+        scx_make::loft::LoftEnd::Free,
+        &mut PlainCx::new().cx(&fine()),
+    )
+    .unwrap();
+    let rail = polyline(&[[0.0, 12.0, 0.0], [0.0, 6.0, 10.0], [0.0, 0.0, 30.0]]);
+    let railed = through_to_point(&sections, apex, &[rail], 2e-3).unwrap();
+    for m in [plain, railed] {
+        assert_valid(&m.body);
+        assert_eq!(m.faces.walls.len(), 1);
     }
 }

@@ -104,6 +104,18 @@ pub enum SsiError {
         /// The contact.
         at: Point3,
     },
+    /// The survey of the pair reached its own limit of work ([`SURVEY_WORK`]) with this region
+    /// undecided: two surfaces a hair apart and nearly parallel over a wide stretch are halved
+    /// down to their gap there, and no proof is in reach. The limit is the method's own: a
+    /// larger budget does not raise it (row PF7135).
+    ///
+    /// [`SURVEY_WORK`]: crate::general::SURVEY_WORK
+    Ceiling {
+        /// The middle of the region being examined.
+        at: Point3,
+        /// Its size: the longest side of its box.
+        size: Length,
+    },
     /// Operand `operand` (0 or 1) is a procedural surface, which this method has no patch
     /// enclosure for yet: refused before any work, not subdivided to the budget.
     Procedural {
@@ -117,7 +129,7 @@ pub enum SsiError {
 }
 
 impl SsiError {
-    /// The error's kind: [`ErrorKind::Unsupported`] for the six refusals (the pair is
+    /// The error's kind: [`ErrorKind::Unsupported`] for the seven refusals (the pair is
     /// valid and this method cannot finish it), [`ErrorKind::Exhausted`] for the budget and
     /// [`ErrorKind::Cancelled`] for the stop.
     #[must_use]
@@ -128,6 +140,7 @@ impl SsiError {
             | Self::Singular { .. }
             | Self::Uncertified { .. }
             | Self::Untraced { .. }
+            | Self::Ceiling { .. }
             | Self::Procedural { .. } => ErrorKind::Unsupported,
             Self::Budget(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -143,6 +156,7 @@ impl SsiError {
             Self::Singular { .. } => "ssi_singular",
             Self::Uncertified { .. } => "ssi_uncertified",
             Self::Untraced { .. } => "ssi_untraced",
+            Self::Ceiling { .. } => "ssi_ceiling",
             Self::Procedural { .. } => "ssi_procedural",
             Self::Budget(e) => e.name(),
             Self::Stopped => Stopped.name(),
@@ -158,7 +172,8 @@ impl SsiError {
             | Self::Stalled { at, .. }
             | Self::Singular { at, .. }
             | Self::Uncertified { at }
-            | Self::Untraced { at } => Some(at),
+            | Self::Untraced { at }
+            | Self::Ceiling { at, .. } => Some(at),
             Self::Procedural { .. } | Self::Budget(_) | Self::Stopped => None,
         }
     }
@@ -251,6 +266,12 @@ impl fmt::Display for SsiError {
             Self::Untraced { at } => {
                 write!(f, "a tangential contact at {} is not traced", At(at))
             }
+            Self::Ceiling { at, size } => write!(
+                f,
+                "the search reached its limit of work with a region of size {} at {} undecided",
+                size.mm(),
+                At(at)
+            ),
             Self::Procedural { operand } => write!(
                 f,
                 "operand {operand} is a procedural surface, not yet intersected in general"

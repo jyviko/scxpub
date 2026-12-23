@@ -91,7 +91,8 @@ fn a_nurbs_sphere_with_a_box_corner_on_its_seam_is_drawn() {
         let [(_, body, _)] = inputs.as_slice() else {
             unreachable!("{name}: {} inputs", inputs.len())
         };
-        let s = Scene::of(body).unwrap_or_else(|e| unreachable!("{name}: {e}"));
+        let s =
+            Scene::of(body, Mode::Sample.proofs()).unwrap_or_else(|e| unreachable!("{name}: {e}"));
         assert!(s.unmeshed.is_empty(), "{name}: {:?}", s.unmeshed);
         assert_eq!(s.faces.len(), 6, "{name}");
         // the sphere's face: the one reaching z -10
@@ -218,7 +219,7 @@ fn what_a_failed_nodes_error_names_is_marked_on_its_inputs() {
         let failed = scx_lab::run::shown_body(&case, Mode::Sample)
             .map(|_| ())
             .unwrap_err();
-        let (s, what) = failed_inputs(&case, &failed, Mode::Sample)
+        let (s, _, what) = failed_inputs(&case, &failed, Mode::Sample)
             .unwrap_or_else(|| unreachable!("no inputs"));
         let named_faces: Vec<&str> = s
             .faces
@@ -243,6 +244,61 @@ fn what_a_failed_nodes_error_names_is_marked_on_its_inputs() {
     }
 }
 
+/// PF7138 (Brett's report on `box_sphere_cap`: the body before a refused chamfer, drawn under
+/// "Feature check", read as a built body failing a check): a refused operation is named, no
+/// body is claimed, and the line says what is drawn. A refused blend and a refused Boolean.
+#[test]
+fn a_refused_operation_says_no_body_was_made_and_what_is_shown() {
+    let round = "describe(\"step\", \"a box rounded too large\");\n\
+        let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 2.0, 2.0, 1.0);\n\
+        let b = box(frame([0.5, 0.5, 1.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let u = union(a, b);\n\
+        show(round(u, between(a, b), 3.0));";
+    let slab = "describe(\"slab\", \"a block less all of it but a slab\");\n\
+        let a = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 1.0, 1.0, 1.0);\n\
+        let b = box(frame([0.00001, -1.0, -1.0], [0.0, 0.0, 1.0]), 2.0, 3.0, 3.0);\n\
+        show(subtract(a, b));";
+    let chamfer = round.replace("show(round(", "show(chamfer(");
+    for (source, line, node) in [
+        (
+            round,
+            "Round refused: no body made. Shown: the body before it",
+            3,
+        ),
+        (
+            &*chamfer,
+            "Chamfer refused: no body made. Shown: the body before it",
+            3,
+        ),
+        (
+            slab,
+            "Subtraction refused: no body made. Shown: its body and its tool (orange), before it",
+            2,
+        ),
+    ] {
+        let b = show(&Request {
+            seq: 1,
+            case: 0,
+            source: source.into(),
+            point: Point::new(),
+            mode: Mode::Sample,
+        });
+        let n = b.failed.unwrap_or_else(|| unreachable!("{line}: built"));
+        assert_eq!(n.headline(), line);
+        assert!(
+            n.reason.starts_with("reason: ") && n.reason.ends_with(&format!(", node {node}")),
+            "{}",
+            n.reason
+        );
+        // a thumbnail claims nothing shown: it is a placeholder with these words
+        let scene = b.scene.unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(
+            scx_lab_view::thumb::whole(&scene, Some(&n)),
+            Err(n.said.clone())
+        );
+    }
+}
+
 /// Only marks drawn are counted (t2 1218zzHC): a named face the mesh left out (no triangle)
 /// and a named edge with no segment (collapsed, or not meshed) are marked but not counted.
 #[test]
@@ -262,7 +318,7 @@ fn a_named_face_with_no_mesh_or_edge_with_no_segment_is_not_counted() {
         .map_or_else(|| unreachable!(), scx_brep::Face::id);
     let edge = *edges.first().unwrap_or_else(|| unreachable!());
     let named = [Entity::Face(face), Entity::Edge(edge)];
-    let fresh = || Scene::of(&body).unwrap_or_else(|e| unreachable!("{e}"));
+    let fresh = || Scene::of(&body, Mode::Sample.proofs()).unwrap_or_else(|e| unreachable!("{e}"));
     assert_eq!(fresh().name(&body, &named), 2);
     // the face's mesh missing
     let mut s = fresh();
@@ -307,9 +363,10 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
         name: "test".into(),
         entities: Vec::new(),
     };
-    let (s, what) =
+    let (s, shown, what) =
         failed_inputs(&case, &at(blend), Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
     assert_eq!(s.faces.len(), 6, "{what}");
+    assert_eq!(shown, "Shown: the body before it");
     assert!(
         s.faces
             .iter()
@@ -327,7 +384,7 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
     );
     // The union's inputs: the sphere as the body, the box as the tool, tinted.
     let union = node(|n| matches!(n, Node::Boolean { .. }));
-    let (s, _) =
+    let (s, shown, _) =
         failed_inputs(&case, &at(union), Mode::Sample).unwrap_or_else(|| unreachable!("no inputs"));
     let tools: Vec<_> = s
         .faces
@@ -335,6 +392,7 @@ fn a_failed_steps_inputs_are_drawn_as_they_stood_the_tool_tinted() {
         .filter(|f| f.tint == Some(TOOL_TINT))
         .collect();
     assert_eq!(tools.len(), 6);
+    assert_eq!(shown, "Shown: its body and its tool (orange), before it");
     assert!(
         tools
             .iter()
@@ -503,7 +561,12 @@ fn the_build_workers_answer_is_the_scene_as_built() {
     s.unmeshed.push("f9 not meshed:\ttab".into());
     s.centre = [1.0, 2.0, 3.0];
     s.radius = 4.5;
-    let failed = Some(("not made: node 2".to_string(), "showing\r".to_string()));
+    let failed = Some(scx_lab_view::job::NoBody {
+        said: "Chamfer refused: no body made".into(),
+        shown: "Shown: the body before it".into(),
+        reason: "reason: a\tb (refused), node 2".into(),
+        marks: "node 1\r".into(),
+    });
     let back = shown_of(&shown_text(8, &Ok(s.clone()), failed.as_ref()));
     assert_eq!(back, Some((8, Ok(s), failed)));
     let back = shown_of(&shown_text(9, &Err("refused".into()), None));

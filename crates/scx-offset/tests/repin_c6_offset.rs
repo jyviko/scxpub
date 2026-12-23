@@ -15,6 +15,7 @@ use scx_check::{Class, Scope};
 use scx_local::{Motion, move_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -567,6 +568,11 @@ fn round(b: &Brep, edges: Vec<EdgeId>, r: f64) -> Brep {
     blended(b, edges, Size::Radius(mm(r)), Section::Circle).unwrap()
 }
 
+/// Whether `b` was made by a route taken on another's refusal.
+fn fell_back(b: &Brep) -> bool {
+    b.noted().iter().any(|n| n.owed() == Some(Owed::ScxRetry))
+}
+
 fn shelled(b: &Brep, open: &[FaceId], t: f64) -> Result<Brep, scx_offset::OffsetError> {
     with_cx(|cx| shell(b, open, mm(-t), Join::Extend, cx)).map(|done| done.body)
 }
@@ -942,6 +948,10 @@ fn slotted_plate_misses(cases: &[(f64, f64, &[f64])]) -> (Vec<String>, usize) {
                     if c != Class::Solid || rel(v, want) > 1e-5 {
                         wrong.push(format!("r {r} h {h} t {t}: {c:?} {v} vs {want}"));
                     }
+                    // A landed slot's route is chosen up front, never on a refusal.
+                    if h - t <= if t < r { r } else { t } && fell_back(&got) {
+                        wrong.push(format!("r {r} h {h} t {t}: ScxRetry"));
+                    }
                 }
                 Err(e) => wrong.push(format!("r {r} h {h} t {t}: {e:?}")),
             }
@@ -963,11 +973,10 @@ fn a_slotted_rounded_plate_shells_just_past_the_round_inset() {
     assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
 }
 
-/// The walls where the moved slot floor (at `h - t`) lands exactly on the moved bottom round's
-/// top (at `t + (r - t) = r`), `h - t = r`: scx refuses `WallsTouch` (contact `Touch`
-/// or `RunAlong`, face 3); the pin builds them at the closed form.
+/// Row `PF5723`: the walls where the moved slot floor (at `h - t`) lands exactly on the moved
+/// bottom round's top (at `t + (r - t) = r`), `h - t = r`: the front wall between them has no
+/// height left, and the floor meets the round.
 #[test]
-#[ignore = "PF4590 follow-up (row to come): shell refuses WallsTouch where the moved slot floor is tangent to the moved round"]
 fn a_slotted_rounded_plate_shells_where_its_slot_floor_meets_the_rounds_top() {
     let (wrong, n) = slotted_plate_misses(&[
         (3.5, 5.5, &[2.0]),
@@ -980,10 +989,26 @@ fn a_slotted_rounded_plate_shells_where_its_slot_floor_meets_the_rounds_top() {
     assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
 }
 
-/// The walls past the bottom round's radius with the slot through it: scx refuses
-/// `PatchEnclosesFace` (the local delete, face 28); the pin builds them at the closed form.
+/// Row `PF5723`: the same landing from both sides, the floor above the round's top by up to
+/// 0.01 (`h - t > r`, a strip of the wall stays between them) and below it by as much (the
+/// floor cuts the round), through the resolution on the way.
 #[test]
-#[ignore = "PF4590 follow-up (row to come): shell refuses PatchEnclosesFace once the wall passes the bottom round's radius"]
+fn a_slotted_rounded_plate_shells_on_both_sides_of_the_landing() {
+    let off = [1e-2, 1e-3, 1e-4, 3e-5, 1e-5, 3e-6, 1e-6, 1e-7, 1e-9];
+    let walls: Vec<f64> = off
+        .iter()
+        .map(|d| 2.0 - d)
+        .chain([2.0])
+        .chain(off.iter().rev().map(|d| 2.0 + d))
+        .collect();
+    let (wrong, n) = slotted_plate_misses(&[(4.0, 6.0, &walls), (3.0, 5.0, &walls)]);
+    assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
+}
+
+/// Row `PF5723`: the walls at and past the bottom round's radius, which drop the round from the
+/// cavity's source; the slot's moved floor lands on the moved bottom (2.5) or passes it, and
+/// the slot runs through the cavity's floor.
+#[test]
 fn a_slot_through_a_plates_rounded_bottom_edge_shells_past_the_rounds_radius() {
     let (wrong, n) = slotted_plate_misses(&[
         (2.5, 5.0, &[2.5, 2.8, 3.2]),
@@ -991,6 +1016,232 @@ fn a_slot_through_a_plates_rounded_bottom_edge_shells_past_the_rounds_radius() {
         (3.0, 6.0, &[3.2]),
     ]);
     assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
+}
+
+/// Row `PF5723`: the landing on the moved bottom itself, `h - t = t`, from both sides, past the
+/// bottom round's radius.
+#[test]
+fn a_slotted_plate_shells_on_both_sides_of_its_slot_floors_landing_on_the_bottom() {
+    let off = [1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-9];
+    let walls: Vec<f64> = off
+        .iter()
+        .map(|d| 3.0 - d)
+        .chain([3.0])
+        .chain(off.iter().rev().map(|d| 3.0 + d))
+        .collect();
+    let (wrong, n) = slotted_plate_misses(&[(2.5, 6.0, &walls)]);
+    assert!(wrong.is_empty(), "{} of {n}: {wrong:#?}", wrong.len());
+}
+
+/// A 40 x 40 x 10 block with a notch 6 wide through its front, its end a half round of radius 3
+/// reaching y = 36.
+fn round_ended_notch() -> Brep {
+    op(
+        &op(
+            &block([0.0; 3], [40.0, 40.0, 10.0]),
+            &block([17.0, -1.0, -1.0], [6.0, 34.0, 12.0]),
+            BooleanOp::Subtract,
+        ),
+        &cylinder([20.0, 33.0, -1.0], 3.0, 12.0),
+        BooleanOp::Subtract,
+    )
+}
+
+/// [`round_ended_notch`] shelled closed by 2: the round's offset is tangent to the back wall's
+/// at (20, 38), where the cavity would pinch along a line, so it is refused, though the face
+/// has one loop; 1.9 builds.
+#[test]
+fn a_round_ended_notch_tangent_to_the_back_once_shelled_stays_refused() {
+    let b = round_ended_notch();
+    let s = shelled(&b, &[], 1.9).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(class(&s), Class::Solid);
+    let e = shelled(&b, &[], 2.0).unwrap_err();
+    assert!(
+        matches!(e, scx_offset::OffsetError::WallsTouch { .. }),
+        "{e:?}"
+    );
+}
+
+/// Row `PF6814`: [`round_ended_notch`] shelled closed by `t` past 2: the round's offset passes the
+/// back wall's, so the cavity comes apart in two, one each side of the notch. It is the inset
+/// square less the notch grown by `t`: a strip of half width `3 + t` up to the round's axis at
+/// `y = 33`, and the round of that radius above it, cut off by the back wall's offset.
+#[test]
+fn a_round_ended_notch_shelled_past_the_back_leaves_two_cavities() {
+    for t in [2.001, 2.1, 2.5] {
+        let s = shelled(&round_ended_notch(), &[], t).unwrap_or_else(|e| panic!("{t}: {e:?}"));
+        assert_eq!(class(&s), Class::Solid, "{t}");
+        let empty = s.regions().filter(|r| !r.is_solid()).count();
+        assert_eq!(empty, 3, "{t}: the outside and two cavities");
+        let (r, top) = (3.0 + t, 7.0 - t);
+        let cap = top * (r * r - top * top).sqrt() + r * r * fmath::asin(top / r);
+        let side = 40.0 - 2.0 * t;
+        let cavity = (side * side - 2.0 * r * (33.0 - t) - cap) * (10.0 - 2.0 * t);
+        let notch = (6.0 * 33.0 + 4.5 * PI) * 10.0;
+        let want = 16000.0 - notch - cavity;
+        assert!(rel(vol(&s), want) < 1e-9, "{t}: {} vs {want}", vol(&s));
+    }
+}
+
+/// A cut in a frame's coordinates: a box by its corner and size, an upright cylinder by its
+/// foot, radius and height, or a cylinder along y by a point of its axis, its radius and length.
+enum Cut {
+    Box([f64; 3], [f64; 3]),
+    Round([f64; 3], f64, f64),
+    Bore([f64; 3], f64, f64),
+}
+
+/// The block 80 x 40 x 10 (its corner at the origin of `f`) less `cuts`, in the order given.
+fn cut_block(f: &Frame, cuts: &[&Cut]) -> Brep {
+    let at = |p: [f64; 3]| {
+        let o = f.origin() + f.x().as_vec() * p[0] + f.y().as_vec() * p[1] + f.z().as_vec() * p[2];
+        Frame::new(o, f.z().as_vec(), f.x().as_vec()).unwrap()
+    };
+    cuts.iter().fold(block_on(f, [80.0, 40.0, 10.0]), |b, c| {
+        let tool = match c {
+            Cut::Box(p, size) => block_on(&at(*p), *size),
+            Cut::Round(p, r, h) => cylinder_on(&at(*p), *r, *h),
+            Cut::Bore(p, r, l) => {
+                let along = Frame::new(at(*p).origin(), f.y().as_vec(), f.x().as_vec());
+                cylinder_on(&along.unwrap(), *r, *l)
+            }
+        };
+        op(&b, &tool, BooleanOp::Subtract)
+    })
+}
+
+/// A notch 6 wide through the block at `x`, its flat end at `y`.
+fn flat_notch(x: f64, y: f64) -> Cut {
+    Cut::Box([x - 3.0, -1.0, -1.0], [6.0, y + 1.0, 12.0])
+}
+
+/// A slot 10 wide and 12 long into the block's front at `x`, its floor at `h`.
+fn front_slot(x: f64, h: f64) -> Cut {
+    Cut::Box([x - 5.0, -1.0, h], [10.0, 13.0, 12.0])
+}
+
+/// Row `PF5723`: a flat notch or a slot alone, its end moved exactly onto the moved face
+/// behind it (4 = 2 + 2) and past it, shelled closed by 2, square to the axes and turned. The
+/// cavity is the block's inset 76 x 36 x 6 less the grown cut inside it: 10 x 36 x 6 for the
+/// notch, 14 x 12 x 6 for the slot.
+#[test]
+fn a_cut_whose_end_lands_on_the_wall_behind_it_shells() {
+    for f in [up([0.0; 3]), turned_at([12.0, -7.0, 3.0], 0.3)] {
+        for (cut, taken, grown) in [
+            (flat_notch(60.0, 36.0), 6.0 * 36.0 * 10.0, 10.0 * 36.0 * 6.0),
+            (flat_notch(60.0, 36.5), 6.0 * 36.5 * 10.0, 10.0 * 36.0 * 6.0),
+            (front_slot(60.0, 4.0), 10.0 * 12.0 * 6.0, 14.0 * 12.0 * 6.0),
+            (front_slot(60.0, 3.5), 10.0 * 12.0 * 6.5, 14.0 * 12.0 * 6.0),
+        ] {
+            let b = cut_block(&f, &[&cut]);
+            let s = shelled(&b, &[], 2.0).unwrap_or_else(|e| panic!("{e:?}"));
+            assert_eq!(class(&s), Class::Solid);
+            assert!(!fell_back(&s), "chosen up front");
+            let want = 32000.0 - taken - (76.0 * 36.0 * 6.0 - grown);
+            assert!(rel(vol(&s), want) < 1e-9, "{} vs {want}", vol(&s));
+        }
+    }
+}
+
+/// Row `PF5723` (review 1222fO): the same cuts beside a pinch of the cavity they have no part
+/// in, a round-ended notch tangent to the back once shelled, a hole tangent to the front or
+/// a bore tangent to the top and bottom.
+/// The pinch is refused whichever cut comes first, on whichever side it stands, and on
+/// whichever face: the notches share the top and bottom, the slot's strip is on the front.
+#[test]
+fn a_pinch_beside_a_cut_that_lands_stays_refused() {
+    let mut wrong = Vec::new();
+    for (pinch, land) in [(20.0, 60.0), (60.0, 20.0)] {
+        let round_end = [
+            Cut::Box([pinch - 3.0, -1.0, -1.0], [6.0, 34.0, 12.0]),
+            Cut::Round([pinch, 33.0, -1.0], 3.0, 12.0),
+        ];
+        let hole = [Cut::Round([pinch, 7.0, -1.0], 3.0, 12.0)];
+        // Tangent to the top and bottom: its loops touch the front's and back's, not the faces a
+        // notch's strip is on, and it is a feature the split could take off by itself.
+        let bore = [Cut::Bore([pinch, -1.0, 5.0], 1.0, 42.0)];
+        for pinched in [round_end.as_slice(), hole.as_slice(), bore.as_slice()] {
+            for cut in [
+                flat_notch(land, 36.0),
+                flat_notch(land, 36.5),
+                front_slot(land, 4.0),
+                front_slot(land, 3.5),
+            ] {
+                let mut cuts: Vec<&Cut> = pinched.iter().collect();
+                cuts.push(&cut);
+                for turn in 0..2 {
+                    let e = shelled(&cut_block(&up([0.0; 3]), &cuts), &[], 2.0);
+                    if !matches!(e, Err(scx_offset::OffsetError::WallsTouch { .. })) {
+                        wrong.push(format!(
+                            "pinch at {pinch}, {} cuts, order {turn}: {:?}",
+                            cuts.len(),
+                            e.map(|b| vol(&b))
+                        ));
+                    }
+                    cuts.rotate_right(1);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// Row `PF5723`: a cut that lands, in a drilled block with another feature the wall breaks through
+/// (a blind hole near a corner, a flange thinner than two walls, a pocket whose floor is),
+/// shelled closed by 2. The shell is the one with no cut there, less what the cut takes, plus
+/// what the grown cut takes off the cavity; and it owes what that shell owes.
+#[test]
+fn a_cut_that_lands_beside_a_feature_the_wall_breaks_through_shells() {
+    let whole = block([0.0; 3], [80.0, 40.0, 10.0]);
+    let drilled = op(
+        &whole,
+        &cylinder([30.0, 20.0, -1.0], 3.0, 12.0),
+        BooleanOp::Subtract,
+    );
+    let flange = block([-10.0, 0.0, 0.0], [11.0, 40.0, 3.0]);
+    let blind = cylinder([6.5, 6.5, 5.0], 5.0, 20.0);
+    let pocket = block([10.0, 10.0, 3.0], [10.0, 10.0, 12.0]);
+    let rib = block([10.0, 0.0, 9.0], [3.0, 40.0, 9.0]);
+    let edge = block([0.0, 0.0, 9.0], [3.0, 40.0, 9.0]);
+    let mut wrong = Vec::new();
+    for (name, b) in [
+        ("rib", op(&drilled, &rib, BooleanOp::Union)),
+        ("edge rib", op(&drilled, &edge, BooleanOp::Union)),
+        ("flange", op(&drilled, &flange, BooleanOp::Union)),
+        ("blind", op(&drilled, &blind, BooleanOp::Subtract)),
+        ("pocket", op(&drilled, &pocket, BooleanOp::Subtract)),
+    ] {
+        let plain = shelled(&b, &[], 2.0).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        // The wall closes a flange or a rib, so it holds no cavity, and the cavity beside a landed
+        // cut is chosen from the planes, with no retry.
+        let closed = ["flange", "rib", "edge rib"].contains(&name);
+        if closed {
+            // The block's inset less the drilled hole grown.
+            let cavity = 76.0 * 36.0 * 6.0 - 25.0 * PI * 6.0;
+            assert!(rel(vol(&plain), vol(&b) - cavity) < 1e-9);
+        }
+        for (at, size, taken, grown) in [
+            ([57.0, -1.0, -1.0], [6.0, 37.0, 12.0], 2160.0, 2160.0),
+            ([57.0, -1.0, -1.0], [6.0, 37.5, 12.0], 2190.0, 2160.0),
+            ([55.0, -1.0, 4.0], [10.0, 13.0, 12.0], 720.0, 1008.0),
+            ([55.0, -1.0, 3.5], [10.0, 13.0, 12.0], 780.0, 1008.0),
+        ] {
+            let want = vol(&plain) - taken + grown;
+            match shelled(&op(&b, &block(at, size), BooleanOp::Subtract), &[], 2.0) {
+                Ok(s) => {
+                    let (c, v) = (class(&s), vol(&s));
+                    if c != Class::Solid
+                        || rel(v, want) > 1e-9
+                        || fell_back(&s) != (!closed && fell_back(&plain))
+                    {
+                        wrong.push(format!("{name} {at:?} {size:?}: {c:?} {v} vs {want}"));
+                    }
+                }
+                Err(e) => wrong.push(format!("{name} {at:?} {size:?}: {e:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
 
 /// #32837 (`issue_32555_shell_open_plate_slot_through_rounded_bottom_edge`): the slot down

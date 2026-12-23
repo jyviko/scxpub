@@ -68,6 +68,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{cos, sin, sin_cos};
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
@@ -77,8 +78,9 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::dual::D1;
+use super::revolved::{Halted, reach};
 use super::{Definition, Generator, Motion, Procedural, ProceduralError, Profile, Screw, Sweep};
-use crate::Surface;
+use crate::{SideMargins, Surface, extend_by_side_margins};
 
 mod meridian;
 mod order;
@@ -344,6 +346,15 @@ impl ScrewedError {
     }
 }
 
+impl From<Halted> for ScrewedError {
+    fn from(h: Halted) -> Self {
+        match h {
+            Halted::Exhausted => Self::Exhausted,
+            Halted::Stopped => Self::Stopped,
+        }
+    }
+}
+
 impl fmt::Display for ScrewedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -395,6 +406,108 @@ pub fn as_screw(surface: &Surface) -> Option<(Surface, Option<f64>)> {
     }
 }
 
+/// `surface`, a screw sweep [`as_screw`] reads, continued along its profile past the face's box
+/// `fb` by `margins` ([`extend_by_side_margins`]), for the offset by `d` to be made of (row
+/// PF6863); with it the margins left, those past the ends of its turn, for the offset itself: a
+/// screw continued along its turn is the same screw. `None` where `surface` is read as no screw.
+///
+/// The offset generator is a fit, and a fit says nothing past the range it was made over:
+/// continued there by its own polynomial it left the exact offset of a bulging flank by `3.4e-5`
+/// at a move of `-0.3`, past the zone, with nothing recorded. The profile is the exact curve, so
+/// it is continued first and its offset fitted, and bounded, over all of it, as a revolution's
+/// meridian is ([`super::continued_along_meridian`]). A net read as a screw is continued as the
+/// screw it is read as.
+///
+/// Past an end the continuation runs only as far as the offset is proved regular ([`regular`]'s
+/// test, interval by interval), walked outwards in steps halved where the enclosure does not
+/// prove them, a conic's quarter by quarter ([`OffsetGenerator::pieces`]): past a fold the offset is no surface to continue onto. An edge that needs more
+/// finds the net ends short.
+///
+/// The work charged is one unit a step.
+///
+/// # Errors
+///
+/// [`ScrewedError::Exhausted`] and [`ScrewedError::Stopped`] from `budget` and `stop`;
+/// [`ScrewedError::Built`] for a sweep of the continued profile that is refused.
+pub fn continued_along_profile(
+    surface: &Surface,
+    fb: Extent2d,
+    margins: SideMargins,
+    d: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, SideMargins)>, ScrewedError> {
+    let Some((base, _)) = as_screw(surface) else {
+        return Ok(None);
+    };
+    let along_v = SideMargins {
+        u_min: 0.0,
+        u_max: 0.0,
+        ..margins
+    };
+    let turn = SideMargins {
+        v_min: 0.0,
+        v_max: 0.0,
+        ..margins
+    };
+    let (grown, to) = extend_by_side_margins(&base, fb, along_v);
+    let (Some((have, _)), Some((sweep, screw))) = (screw_of(&base), screw_of(&grown)) else {
+        return Ok(None);
+    };
+    let have = have.range();
+    let range = sweep.range();
+    let g = OffsetGenerator::new(sweep, screw, d);
+    let clear = |a: f64, b: f64| g.proved(a, b);
+    // a conic's continuation runs on to its next quarter: no farther than was asked
+    let low = to.y_min().max(range.min()).min(have.min());
+    let high = to.y_max().min(range.max()).max(have.max());
+    let mut kept = [have.min(), have.max()];
+    for (from, to) in g.pieces(low, have.min()).into_iter().rev() {
+        kept[0] = reach(clear, to, from, budget, stop)?;
+        if kept[0] != from {
+            break;
+        }
+    }
+    for (from, to) in g.pieces(have.max(), high) {
+        kept[1] = reach(clear, from, to, budget, stop)?;
+        if kept[1] != to {
+            break;
+        }
+    }
+    let kept = Extent1d::new(kept[0], kept[1]);
+    let Some(kept) = kept.filter(|k| *k != have) else {
+        return Ok(Some((base, turn)));
+    };
+    if kept == range {
+        return Ok(Some((grown, turn)));
+    }
+    // a NURBS generator's range is its domain: the curve itself is cut, on the same parameter
+    let generator = match sweep.generator() {
+        Generator::Nurbs(n) => Generator::Nurbs(Arc::new(n.trimmed(kept).map_err(|_| {
+            ScrewedError::Built(ProceduralError::Range {
+                min: kept.min(),
+                max: kept.max(),
+            })
+        })?)),
+        g => g,
+    };
+    let made = Sweep::from_generator(&generator, kept, Motion::Screw(screw.clone()))
+        .and_then(|s| Procedural::new(Definition::Sweep(s)))
+        .map_err(ScrewedError::Built)?;
+    Ok(Some((Surface::Procedural(Arc::new(made)), turn)))
+}
+
+/// The sweep and the screw of a procedural screw sweep; `None` for any other surface.
+fn screw_of(surface: &Surface) -> Option<(&Sweep, &Screw)> {
+    let Surface::Procedural(p) = surface else {
+        return None;
+    };
+    let Definition::Sweep(sweep) = p.definition() else {
+        return None;
+    };
+    Some((sweep, sweep.screw()?))
+}
+
 /// The offset of `surface` by `d` along its natural normal as the screw sweep of its offset
 /// generator fitted within `within`, on the source's stations and `uv` (module docs): `None`
 /// where `surface` is no screw sweep [`as_screw`] reads.
@@ -419,24 +532,10 @@ pub fn offset_screwed(
     let Some((base, recognised)) = as_screw(surface) else {
         return Ok(None);
     };
-    let Surface::Procedural(p) = &base else {
+    let Some((sweep, screw)) = screw_of(&base) else {
         return Ok(None);
     };
-    let Definition::Sweep(sweep) = p.definition() else {
-        return Ok(None);
-    };
-    let Some(screw) = sweep.screw() else {
-        return Ok(None);
-    };
-    let source = OffsetGenerator {
-        profile: &sweep.profile,
-        origin: screw.origin(),
-        axis: screw.axis().as_vec(),
-        lambda: screw.pitch() / core::f64::consts::TAU,
-        d,
-        range: sweep.range(),
-        breaks: super::revolved::breaks(&sweep.profile, sweep.range()),
-    };
+    let source = OffsetGenerator::new(sweep, screw, d);
     regular(&source, budget, stop)?;
     // The pin's route for a line (`offset_screw_support`: `approximate_profile`, row PF4397):
     // chords, certified in every mode. Any other generator (the pin has no affine source for
@@ -577,19 +676,71 @@ impl CurveFn<3> for OffsetGenerator<'_> {
     }
 
     fn eval<T: Trig>(&self, s: T) -> [T; 3] {
-        let (c, _) = self.parts(s);
+        let (lo, hi) = s.ends();
+        let (c, _) = self.parts(s, 0.5 * (lo + hi));
         c.to_array()
     }
 }
 
-impl OffsetGenerator<'_> {
+impl<'a> OffsetGenerator<'a> {
+    /// The generator of `sweep`, turned by `screw`, offset by `d`.
+    fn new(sweep: &'a Sweep, screw: &Screw, d: f64) -> Self {
+        Self {
+            profile: &sweep.profile,
+            origin: screw.origin(),
+            axis: screw.axis().as_vec(),
+            lambda: screw.pitch() / core::f64::consts::TAU,
+            d,
+            range: sweep.range(),
+            breaks: super::revolved::breaks(&sweep.profile, sweep.range()),
+        }
+    }
+
+    /// `[from, to]` cut at the quarter points of a conic generator strictly inside it, in order;
+    /// whole for any other, and empty where it is a point. A conic is one rational formula on each
+    /// quarter and [`Self::parts`] reads an interval on one quarter, so an enclosure over an
+    /// interval across a quarter point says nothing of the part past it.
+    fn pieces(&self, from: f64, to: f64) -> Vec<(f64, f64)> {
+        let conic = self.profile.arcs().is_some();
+        let inside = self
+            .breaks
+            .iter()
+            .copied()
+            .filter(|q| conic && from < *q && *q < to);
+        let mut out = Vec::new();
+        let mut at = from;
+        for end in inside.chain([to]) {
+            if at < end {
+                out.push((at, end));
+            }
+            at = end;
+        }
+        out
+    }
+
+    /// Over `[from, to]`, inside one of [`Self::pieces`]: the offset's area factor against the
+    /// source's ([`regular`]) and the source normal's squared length, enclosed. The quarter is the
+    /// one `from` starts: the middle of two neighbouring floats rounds to one of them, and where
+    /// that is `to`, a quarter point, it is on the next.
+    fn factors(&self, from: f64, to: f64) -> (Ivl, Ivl) {
+        let (c, v) = self.parts(D1::v(Ivl::new(from, to)), from);
+        let tangent = c.map(|x| x.dv).to_vec();
+        let base = v.map(|x| x.v);
+        let area = self.turning(c.map(|x| x.v)).cross(tangent).dot(base);
+        (area, base.dot(base))
+    }
+
+    /// Whether the offset is proved regular over `[from, to]`, inside one of [`Self::pieces`], by
+    /// its enclosure there alone.
+    fn proved(&self, from: f64, to: f64) -> bool {
+        let (area, length) = self.factors(from, to);
+        length.lo > 0.0 && area.lo > 0.0 && area.hi.is_finite()
+    }
+
     /// The offset generator's point `C` at `s` and the source's normal `V` there, not unit
-    /// (module docs).
-    fn parts<T: Trig>(&self, s: T) -> (Point3<T>, Vec3<T>) {
-        let (lo, hi) = s.ends();
-        let g = self
-            .profile
-            .point_on(D1::u(s), 0.5 * (lo + hi), Approach::Above);
+    /// (module docs), a conic read on the quarter `near` lies on, or starts.
+    fn parts<T: Trig>(&self, s: T, near: f64) -> (Point3<T>, Vec3<T>) {
+        let g = self.profile.point_on(D1::u(s), near, Approach::Above);
         let p = g.map(|c| c.v);
         let dp = g.map(|c| c.du).to_vec();
         let v = self.turning(p).cross(dp);
@@ -615,19 +766,20 @@ const MAX_DEPTH: u32 = 48;
 /// source's) is positive. That area factor is a concave quadratic in the distance, positive
 /// at zero, so positive at `d` it is positive at every distance between: the offset reaches no
 /// focal fold. An interval whose enclosure is wholly not positive is a fold; one that straddles
-/// is halved. One unit of `budget` per interval.
+/// is halved. A conic is proved quarter by quarter ([`OffsetGenerator::pieces`]). One unit of
+/// `budget` per interval.
 fn regular(g: &OffsetGenerator<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), ScrewedError> {
-    let mut pending = vec![(g.range.min(), g.range.max(), 0_u32)];
+    let mut pending: Vec<_> = g
+        .pieces(g.range.min(), g.range.max())
+        .into_iter()
+        .rev()
+        .map(|(from, to)| (from, to, 0_u32))
+        .collect();
     let mut leaves = 0_usize;
     while let Some((from, to, depth)) = pending.pop() {
         stop.check().map_err(|_| ScrewedError::Stopped)?;
         budget.charge(1).map_err(|_| ScrewedError::Exhausted)?;
-        let (c, v) = g.parts(D1::v(Ivl::new(from, to)));
-        let at = c.map(|x| x.v);
-        let tangent = c.map(|x| x.dv).to_vec();
-        let base = v.map(|x| x.v);
-        let area = g.turning(at).cross(tangent).dot(base);
-        let length = base.dot(base);
+        let (area, length) = g.factors(from, to);
         if length.lo > 0.0 && area.lo > 0.0 && area.hi.is_finite() {
             continue;
         }
@@ -643,4 +795,68 @@ fn regular(g: &OffsetGenerator<'_>, budget: &mut Budget, stop: &Stop) -> Result<
         leaves += 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// Row PF6863 (t2 1222rX): between a quarter point and the float next to it, either side, a
+    /// conic is read on the quarter it is in, though the middle of the two rounds to one of them:
+    /// also as a continuation down across the quarter point asks it, step by step.
+    #[test]
+    fn a_conic_a_float_from_its_quarter_point_is_read_on_its_own_quarter() {
+        let screw = Screw::stationed(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::Z.normalized().unwrap(),
+            2.0,
+            None,
+            vec![0.0, 0.5, 1.0],
+        )
+        .unwrap();
+        let sweep = Sweep::from_generator(
+            &Generator::Conic {
+                origin: Point3::new(4.0, 0.0, 0.0),
+                a: Vec3::new(0.96, 0.0, -0.5),
+                b: Vec3::new(0.25, 0.0, 1.9),
+            },
+            Extent1d::new(0.05, 0.7).unwrap(),
+            Motion::Screw(screw.clone()),
+        )
+        .unwrap();
+        let g = OffsetGenerator::new(&sweep, &screw, 0.3);
+        let bits =
+            |(area, length): (Ivl, Ivl)| [area.lo, area.hi, length.lo, length.hi].map(f64::to_bits);
+        // the same enclosure on the quarter `near` is inside of
+        let on = |from: f64, to: f64, near: f64| {
+            let (c, v) = g.parts(D1::v(Ivl::new(from, to)), near);
+            let base = v.map(|x| x.v);
+            let area = g.turning(c.map(|x| x.v)).cross(c.map(|x| x.dv).to_vec());
+            bits((area.dot(base), base.dot(base)))
+        };
+        for q in [0.25_f64, 0.5] {
+            let (below, above) = (q.next_down(), q.next_up());
+            assert_eq!(0.5 * (below + q), q, "the middle rounds up");
+            for (from, to, near, other) in
+                [(below, q, q - 0.1, q + 0.1), (q, above, q + 0.1, q - 0.1)]
+            {
+                assert_eq!(g.pieces(from, to), [(from, to)]);
+                assert_eq!(bits(g.factors(from, to)), on(from, to, near), "{from}");
+                assert_ne!(on(from, to, near), on(from, to, other), "{from}");
+                assert!(g.proved(from, to), "{from}");
+            }
+            assert_eq!(g.pieces(below, above), [(below, q), (q, above)]);
+            // down across the quarter point, as the walk takes the pieces
+            for (from, to) in g.pieces(below, above).into_iter().rev() {
+                let clear = |a: f64, b: f64| {
+                    assert_eq!((a, b), (from, to));
+                    bits(g.factors(a, b)) == on(a, b, if a < q { q - 0.1 } else { q + 0.1 })
+                };
+                let end = reach(clear, to, from, &mut Budget::unlimited(), &Stop::new());
+                assert_eq!(end.ok(), Some(from));
+            }
+        }
+    }
 }

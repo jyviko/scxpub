@@ -991,6 +991,9 @@ fn replaced_on_nets(
     let mut definitions: Vec<Arc<Procedural>> = Vec::new();
     // each such net's own gap from its screw sweep, part of its fit's bound (row `PF4481`)
     let mut lifts: BTreeMap<FaceId, f64> = BTreeMap::new();
+    // the faces whose net is their own offset at the same `uv`, each with what its fit owes
+    // (row `PF7043`)
+    let mut same_uv: crate::smooth::SameUv = BTreeMap::new();
     // the faces whose nets are fitted once their creases are met (row PF5792): each one's
     // place in `with`, which holds its implicit offset till then
     let mut asked: Vec<(usize, FaceId, crate::meets::Ask)> = Vec::new();
@@ -1002,7 +1005,8 @@ fn replaced_on_nets(
     for (face, _, along, meet) in made {
         // A stand-in's distance from the exact offset: a net's, a revolution's, proved (row
         // PF2849) or a deferred fit's estimate marked so (rows PF2873, PF4296).
-        if let Some(fit) = meet.fit() {
+        let fit = meet.fit();
+        if let Some(fit) = fit {
             fits.insert(face, fit);
         }
         alongs.insert(face, along.mm());
@@ -1019,9 +1023,17 @@ fn replaced_on_nets(
                 net,
                 deferred,
                 definition,
+                same_uv: on_own,
                 ..
             } => {
                 nets |= matches!(net, Surface::Nurbs(_));
+                if let (true, Some(fit)) = (on_own, fit) {
+                    let owed = match fit {
+                        scx_local::Fit::Proved(_) => None,
+                        scx_local::Fit::Deferred { basis, .. } => Some(basis),
+                    };
+                    same_uv.insert(face, owed);
+                }
                 if let Some(p) = &definition {
                     lifts.insert(face, p.bound());
                 }
@@ -1094,6 +1106,7 @@ fn replaced_on_nets(
                 *exact = exact.transformed(&shift).map_err(|_| off_cap(*face))?.0;
             }
             *s = moved;
+            same_uv.remove(face);
             shifts.insert(*face, shift);
             cap_rails.extend(edges);
         }
@@ -1216,7 +1229,14 @@ fn replaced_on_nets(
     // one surface (row `PF1431`, coplanar walls of a swept or extruded body).
     // So does an end of a near-tangent carried edge go to its moved end (row `PF2212`).
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
-    let (mut given, mut records) = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
+    let (mut given, mut records) = crate::smooth::moved_edges(
+        body,
+        &alongs,
+        (&new, &same_uv),
+        cx.settings.proofs,
+        budget,
+        stop,
+    );
     let moved: BTreeSet<EdgeId> = given.keys().copied().collect();
     given.extend(cap_rails);
     // An edge between two pieces of one screw flank goes to the flank's fixed meridian

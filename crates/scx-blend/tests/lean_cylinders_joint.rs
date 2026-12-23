@@ -15,8 +15,7 @@
 //! held within the bound the rounds' approximation gives: the resolution's approximation
 //! tolerance (5e-6 mm) times the rounds' area, under 1 mm^2 (a joint under 8 mm long, each
 //! round's section under 0.16 mm across), so 5e-6 mm^3 and 5e-6 mm^2. The chamfers at `rb` 1
-//! are held to the same bound against the pin's body with `b`'s seam off the joint, the one
-//! solid wherever the seam lies (docs/12 `chamfer-wedge-at-link-middle`).
+//! are refused by name (row `PF7293`).
 
 #![allow(
     clippy::unwrap_used,
@@ -199,32 +198,23 @@ fn a_leaning_joint_rounded_past_the_end_disc_s_rim_is_the_pins() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// Row `PF5738`: at `rb` 1 the joint chamfered 0.05 and 0.1 is the same solid wherever `b`'s
-/// seam lies, and it is the pin's with the seam off the joint (`b`'s frame x along `y`). With
-/// the seam where the case lab puts it, splitting the edge on `a`'s end disc at its middle,
-/// the pin reads the chamfer's wedge at each half's middle and sets both feet back 0.048476
-/// (0.096951) instead of 0.05 (0.1) where that edge crosses `y = 0`, the section in which both
-/// faces are lines: 26.194238868 and 26.219416885 (docs/12 `chamfer-wedge-at-link-middle`).
+/// Row `PF7293`: at `rb` 1 the walls touch at `(0, +-1, 0)`, where the joint's two equal chamfers
+/// run into each other along the walls' rulings: refused by that name wherever `b`'s seam lies.
+/// (Row `PF5738` held them to the pin's bodies with the seam off the joint, 26.194349676773 at
+/// 0.05 and 26.219907078111 at 0.1, which do not narrow by those points and so are no truth.)
 #[test]
-fn a_leaning_joint_chamfered_past_the_end_disc_s_rim_is_the_seam_free_body() {
+fn a_leaning_joint_chamfered_round_its_tangent_points_is_refused_by_name() {
     let mut failed = Vec::new();
-    for (d, pin_v, pin_a) in [
-        (0.05, 26.194_349_676_773, 57.138_180_470_206),
-        (0.1, 26.219_907_078_111, 57.078_147_497_485),
-    ] {
+    for d in [0.05, 0.1] {
         for hint in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)] {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let size = Size::Chamfer(Chamfer::Equal(mm(d)));
                 match built(&joined_with(1.0, hint), 1.0, size, Section::Chord, proofs) {
-                    Ok(got) => {
-                        let (v, a) = measures(&got);
-                        if !((v - pin_v).abs() <= BOUND && (a - pin_a).abs() <= BOUND) {
-                            failed.push(format!(
-                                "d {d} seam {hint:?} {proofs:?}: v {v} a {a} vs {pin_v} {pin_a}"
-                            ));
-                        }
-                    }
-                    Err(e) => failed.push(format!("d {d} seam {hint:?} {proofs:?}: {e}")),
+                    Err(e) if e.contains("ChamfersMeetAlong") => {}
+                    got => failed.push(format!(
+                        "d {d} seam {hint:?} {proofs:?}: {:?}",
+                        got.map(|b| measures(&b))
+                    )),
                 }
             }
         }
@@ -254,18 +244,6 @@ fn a_leaning_joint_s_link_between_its_tangent_points_is_traced_sampled() {
             Size::Radius(mm(0.1)),
             Section::Circle,
             26.187_880_619_610,
-        ),
-        (
-            0.05,
-            Size::Chamfer(Chamfer::Equal(mm(0.05))),
-            Section::Chord,
-            26.194_349_676_773,
-        ),
-        (
-            0.1,
-            Size::Chamfer(Chamfer::Equal(mm(0.1))),
-            Section::Chord,
-            26.219_907_078_111,
         ),
     ] {
         let b = joined(1.0);

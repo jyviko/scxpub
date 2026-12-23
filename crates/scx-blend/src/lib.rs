@@ -80,6 +80,7 @@
 mod apart;
 pub(crate) mod band_cut;
 mod blended_fans;
+mod capped_foot;
 mod carried;
 mod carried_down;
 mod carry_on;
@@ -88,6 +89,7 @@ mod chamfer_section;
 mod cliff;
 mod closed;
 mod closed_turn;
+mod cone_flat;
 mod cone_join;
 mod cone_wall;
 mod corner;
@@ -102,7 +104,9 @@ mod delete_later;
 mod edge_reach;
 mod end_face;
 mod end_fits;
+mod end_tight;
 mod error;
+mod far_edge;
 mod fill;
 mod fill_past_rim;
 mod fit;
@@ -159,6 +163,7 @@ pub mod rolling_corner;
 mod rollover;
 mod room;
 mod round_into_wall;
+mod run_on;
 mod runout;
 mod saddle_mitre;
 mod seam_pieces;
@@ -170,6 +175,8 @@ mod split_back;
 mod split_support;
 mod stand_in;
 mod still_line;
+mod strip;
+mod strip_end;
 mod swath;
 mod taken_whole;
 mod tangent_roll;
@@ -187,6 +194,7 @@ mod vertex_chamfer;
 mod wedge;
 
 pub use band_cut::BAND_CUT_BASIS;
+pub use capped_foot::{CappedFootError, FootPart};
 pub use carried::{
     CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, plane_face_survives,
     rolled_off_other_face, slab_outline,
@@ -216,7 +224,7 @@ pub use geom::{
 pub use groove_tip::GrooveTipError;
 pub use insert::{
     Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems,
-    OverOpeningWhy, RunOutWhy, SwallowedWhy, blend, blend_with,
+    OverOpeningWhy, RollRefusedWhy, RunOutWhy, SwallowedWhy, blend, blend_with,
 };
 pub use keep_features::KeepError;
 pub use kept::kept;

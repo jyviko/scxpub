@@ -457,7 +457,14 @@ pub fn loft_to_point_with_rails(
         .ok_or(HelixCause::Rails)?;
     let section = Section::new(*plane, segments.to_vec());
     let Made { body, faces } = cx.metered(budget, |cx| {
-        scx_make::loft::loft_rails_to_point(&section, apex, &curves, fit, tolerance, cx)
+        scx_make::loft::loft_rails_to_point(
+            core::slice::from_ref(&section),
+            apex,
+            &curves,
+            fit,
+            tolerance,
+            cx,
+        )
     })?;
     let basis = apex_basis(&body, cx);
     Ok(Made {

@@ -16,6 +16,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
+use super::super::corrected::Off;
 use super::ser::{D1, Ser};
 
 /// The point of `n`'s piece holding `home` (its knot spans taken from `sides` where `home`
@@ -24,7 +25,8 @@ use super::ser::{D1, Ser};
 /// b!) du^a dv^b` in homogeneous coordinates about the piece's point `c` at `home`, `du = u -
 /// home.x`, `dv = v - home.y`, each `H^(a,b)` the piece's exact partial at `home` enclosed.
 /// The form is exact for the polynomial piece, and continues it past the piece (research 80,
-/// `BL8n` decision 1).
+/// `BL8n` decision 1). With `off`, the partials are widened to hold those of the corrected wall
+/// beside the piece too (row PF6407).
 ///
 /// Why not de Boor's triangle over the series (the route before row PF2589): a step `b + alpha (c - b)` on a knot interval of
 /// length `w` takes `alpha`'s coefficients `u_k / w` and the difference `c - b` of two
@@ -40,6 +42,7 @@ pub(super) fn point(
     n: &NurbsSurface<3>,
     home: Point2,
     sides: [Approach; 2],
+    off: Option<&Off>,
     u: Ser,
     v: Ser,
 ) -> Option<[D1<Ser>; 3]> {
@@ -66,7 +69,12 @@ pub(super) fn point(
     let mut any_w = !n.is_rational();
     let coords = if n.is_rational() { 4 } else { 3 };
     monomials(du, dv, p, q, |a, b, mono, mono_u, mono_v| {
-        let (x, w) = ex.homogeneous(a, b)?;
+        let (mut x, w) = ex.homogeneous(a, b)?;
+        if let Some(off) = off {
+            for (x, e) in x.iter_mut().zip(off.homogeneous(a, b)) {
+                *x = *x + e;
+            }
+        }
         let k = fact(a) * fact(b);
         for (e, (slot, value)) in h
             .iter_mut()

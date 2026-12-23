@@ -544,25 +544,22 @@ fn seamed<'s>(segs: &'s [Segment], a: &[&Region], b: &[&Region]) -> Cow<'s, [Seg
 
 /// Every segment of the operands as a [`SegmentSource`] (marked whole), in the order
 /// [`atoms`] numbers them: `a`'s regions then `b`'s, each region's outer loop then its
-/// holes, each loop's segments in order. A loop [`Region::new`] turned names its segments
-/// by their slots as given.
+/// holes, each loop's segments in order, each named by the segment given to [`Region::new`]
+/// that it came from ([`crate::Loop::sources`]).
 fn source_table(a: &[&Region], b: &[&Region]) -> Vec<SegmentSource> {
     let mut out = Vec::new();
     for (operand, rs) in [(Which::A, a), (Which::B, b)] {
         for (region, r) in rs.iter().enumerate() {
-            let loops = core::iter::once((LoopId::Outer, r.outer(), r.outer_reversed())).chain(
-                r.holes().iter().enumerate().map(|(h, l)| {
-                    let turned = r.holes_reversed().get(h).copied().unwrap_or(false);
-                    (LoopId::Hole(h), l, turned)
-                }),
-            );
-            for (in_loop, l, turned) in loops {
-                let n = l.segments().len();
-                out.extend((0..n).map(|k| SegmentSource {
+            let holes = r.holes().iter().enumerate();
+            let loops = core::iter::once((LoopId::Outer, r.outer()))
+                .chain(holes.map(|(h, l)| (LoopId::Hole(h), l)));
+            for (in_loop, l) in loops {
+                let given = l.sources();
+                out.extend((0..l.segments().len()).map(|k| SegmentSource {
                     operand,
                     region,
                     in_loop,
-                    segment: if turned { n - 1 - k } else { k },
+                    segment: given.given_index(k).unwrap_or(k),
                     whole: true,
                 }));
             }
@@ -614,17 +611,40 @@ impl Prov {
     }
 
     /// The operand segments, whole where every piece of the run lies on the segment and
-    /// every piece of the segment is in the run.
+    /// every piece of the segment is in the run. A segment its region holds as several
+    /// ([`crate::SourceMap`]), neighbours in `table`, is one here, whole where all of them are.
     fn named(&self, table: &[SegmentSource], pieces_of: &[usize]) -> Vec<SegmentSource> {
-        self.counts
-            .iter()
-            .filter_map(|(&s, &c)| {
-                let i = s as usize;
-                let mut src = *table.get(i)?;
-                src.whole = !self.part && c == self.len && pieces_of.get(i) == Some(&c);
-                Some(src)
-            })
-            .collect()
+        let mut out: Vec<SegmentSource> = Vec::with_capacity(self.counts.len());
+        for &s in self.counts.keys() {
+            let i = s as usize;
+            let Some(&src) = table.get(i) else { continue };
+            if out.last()
+                == Some(&SegmentSource {
+                    whole: false,
+                    ..src
+                })
+                || out.last() == Some(&src)
+            {
+                continue;
+            }
+            let first = table
+                .iter()
+                .take(i)
+                .rev()
+                .take_while(|&&t| t == src)
+                .count();
+            let held = table.iter().enumerate().skip(i - first);
+            let mut on = 0;
+            let mut all = true;
+            for (k, _) in held.take_while(|&(_, &t)| t == src) {
+                let c = u32::try_from(k).ok().and_then(|k| self.counts.get(&k));
+                on += c.copied().unwrap_or(0);
+                all &= c.is_some() && c == pieces_of.get(k);
+            }
+            let whole = !self.part && all && on == self.len;
+            out.push(SegmentSource { whole, ..src });
+        }
+        out
     }
 }
 
@@ -3322,12 +3342,14 @@ pub(crate) fn regions(
             );
             Region::with_pinches(outer, holes, res).map_err(pinched_or_undecided)?
         };
-        // Turned with the loops [`Region::new`] turned.
-        let turned = core::iter::once(region.outer_reversed())
-            .chain(region.holes_reversed().iter().copied());
-        for (p, reversed) in provs.iter_mut().zip(turned) {
-            if reversed {
-                p.reverse();
+        // Turned with the loops [`Region::new`] turned, and a segment it split on every piece.
+        for (p, l) in provs
+            .iter_mut()
+            .zip(core::iter::once(region.outer()).chain(region.holes()))
+        {
+            *p = l.sources().spread(p);
+            for (k, prov) in p.iter_mut().enumerate() {
+                prov.part |= l.sources().given(k).is_some_and(|g| g.pieces > 1);
             }
         }
         out.push(Built {

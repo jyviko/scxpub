@@ -306,7 +306,16 @@ fn corner_filled(asks: &[BlendAsk], area: [f64; 3], opts: &BlendOptions) {
         .iter()
         .find(|c| c.blended().len() == 3)
         .unwrap();
-    let hole = setback_hole(&body, &planned, asks, corner, opts).unwrap();
+    let hole = setback_hole(
+        &body,
+        &planned,
+        asks,
+        corner,
+        opts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let k = grown(&body, asks, opts);
     let s = edges.map(|e| {
         hole.setbacks
@@ -389,7 +398,16 @@ fn a_chamfer_meeting_rounds_at_a_block_corner_is_filled() {
             .iter()
             .find(|c| c.blended().len() == 3)
             .unwrap();
-        let hole = setback_hole(&body, &planned, &asks, corner, &BlendOptions::default()).unwrap();
+        let hole = setback_hole(
+            &body,
+            &planned,
+            &asks,
+            corner,
+            &BlendOptions::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         let opts = BlendOptions {
             setbacks: hole
                 .setbacks
@@ -624,4 +642,77 @@ fn a_setback_just_past_the_rails_crossing_names_one_its_real_fill_builds() {
     sound(&made.done.body);
     let v = vol(&made.done.body);
     assert!((v - 47_372.610_212_906).abs() < 1e-9 * v, "{v}");
+}
+
+/// Rows `PF6266`, `PF6111`: the corner's edge on the top is kept only where the trimmed face
+/// holds it, on planes and on their NURBS twin alike. With rounds of 1 set back `s` it runs from
+/// `(10 - s, 9)` to `(9, 10 - s)`, its middle at `9 - (s - 1) / 4` in x and y. A pocket 0.4
+/// wide there cuts it, and is refused; one 2 mm further in is clear, and the twin's body is the
+/// planes'.
+#[test]
+fn a_pocket_under_the_corner_s_edge_is_refused_on_planes_and_on_their_nurbs_twin() {
+    let block = block();
+    let opts = |b: &Brep| {
+        let set = |e: &EdgeId| SetBack {
+            edge: *e,
+            vertex: None,
+            distance: mm(3.0),
+        };
+        BlendOptions {
+            setbacks: corner_edges(b).iter().map(set).collect(),
+            ..BlendOptions::default()
+        }
+    };
+    let asks = |b: &Brep| corner_edges(b).map(|e| ask(vec![e], 1.0));
+    let s = 3.0 * grown(&block, &asks(&block), &opts(&block));
+    let pocketed = |at: f64| {
+        let frame = Frame::new(
+            p(at - 0.2, at - 0.2, 9.5),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let doc = Document::default();
+        let cut = made::block(&frame, [mm(0.4), mm(0.4), mm(1.0)], &doc)
+            .unwrap()
+            .body;
+        let mut cx = scx_brep::op::PlainCx::new();
+        scx_boolean::boolean(
+            &block,
+            &cut,
+            scx_boolean::BooleanOp::Subtract,
+            &mut cx.cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let middle = 9.0 - (s - 1.0) / 4.0;
+    for (at, clear) in [(middle, false), (middle - 2.0, true)] {
+        let planes = pocketed(at);
+        let twin = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        let built = [&planes, &twin].map(|b| run(b, &asks(b), &opts(b)));
+        println!(
+            "s {s}, pocket at {at}: {:?}",
+            built.each_ref().map(|r| r
+                .as_ref()
+                .map(|b| vol(&b.done.body))
+                .map_err(ToString::to_string))
+        );
+        if !clear {
+            assert!(built.iter().all(Result::is_err), "pocket at {at}");
+            continue;
+        }
+        let [a, b] = built.map(|r| r.unwrap().done.body);
+        for body in [&a, &b] {
+            sound(body);
+            let mut cx = scx_brep::op::PlainCx::new();
+            let doc = Document::default();
+            let report = scx_check::check(body, &mut cx.cx(&doc), Scope::Full).unwrap();
+            assert!(report.list.is_empty(), "{:?}", report.list);
+        }
+        assert_eq!(a.faces().len(), b.faces().len());
+        // the surface's area is under 600, the block's
+        let within = 600.0 * Document::default().resolution().approx().mm();
+        assert!((vol(&a) - vol(&b)).abs() <= within);
+    }
 }

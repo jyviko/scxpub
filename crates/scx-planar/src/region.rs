@@ -12,13 +12,15 @@ use scx_num::vector2d::Point2;
 use crate::cert::{IP, Iv, greater};
 use crate::contact::{Contact, Shape, contact, point_apart};
 use crate::error::{Degenerate, LoopId, PlanarError, SegmentRef};
-use crate::segment::Segment;
+use crate::segment::{Moved, Segment};
+use crate::sources::SourceMap;
 use crate::winding::{orientation, signed_area, winding};
 
 /// A closed loop: each segment ends exactly where the next (cyclically) starts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loop {
     segments: Vec<Segment>,
+    sources: SourceMap,
 }
 
 impl Loop {
@@ -26,6 +28,12 @@ impl Loop {
     #[must_use]
     pub fn segments(&self) -> &[Segment] {
         &self.segments
+    }
+
+    /// Which segment given each of its segments came from, and whether the region turned it.
+    #[must_use]
+    pub const fn sources(&self) -> &SourceMap {
+        &self.sources
     }
 
     /// The area it encloses, positive when counter-clockwise.
@@ -68,7 +76,6 @@ pub struct Region {
     outer: Loop,
     holes: Vec<Loop>,
     resolution: Resolution,
-    outer_reversed: bool,
     holes_reversed: Vec<bool>,
     pinches: Vec<Point2>,
     /// Per pinch, the rays of the region's loops (as oriented) counter-clockwise round it.
@@ -82,9 +89,8 @@ pub struct Region {
 pub(crate) struct Parts {
     /// The outer loop and the holes inside it, with the pinches where two of them meet.
     pub(crate) region: Region,
-    /// Each lobe: its index among the holes given, its loop counter-clockwise, and whether
-    /// that turned it.
-    pub(crate) lobes: Vec<(usize, Loop, bool)>,
+    /// Each lobe: its index among the holes given, its loop counter-clockwise.
+    pub(crate) lobes: Vec<(usize, Loop)>,
     /// The pinches where a lobe meets another loop, each with the rays of every loop
     /// counter-clockwise round it: the region's loops numbered as in it (the outer loop 0,
     /// hole `k` at `1 + k`), then the lobes in order.
@@ -99,12 +105,29 @@ pub(crate) struct Pending {
     pub(crate) open: bool,
 }
 
+/// `e`, naming each segment of `loops` as it was given.
+fn as_given(e: PlanarError, loops: &[Pending], from: &[Option<Vec<usize>>]) -> PlanarError {
+    if from.iter().all(Option::is_none) {
+        return e;
+    }
+    e.renamed(|at| {
+        let l = loops.iter().position(|l| l.id == at.in_loop);
+        let from = l.and_then(|l| from.get(l)).and_then(Option::as_ref);
+        let segment = from.and_then(|f| f.get(at.segment));
+        SegmentRef {
+            segment: segment.copied().unwrap_or(at.segment),
+            ..at
+        }
+    })
+}
+
 /// A chain of segments end to end, open or closed, validated as [`Region::new`] validates a
 /// loop: the profile of an open (uncapped) extrusion, whose walls make a sheet. Its segments
-/// keep the order and direction they were given.
+/// keep the order and direction they were given ([`Polycurve::sources`] where one was split).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Polycurve {
     segments: Vec<Segment>,
+    sources: SourceMap,
     closed: bool,
     resolution: Resolution,
 }
@@ -144,13 +167,16 @@ impl Polycurve {
             }
             _ => true,
         };
-        close(&mut l, r)?;
+        let from = [close(&mut l, r)?];
         exact_forms(&mut l, r);
-        check_degenerate(&l, r)?;
         let loops = [l];
-        check_contacts(&loops, r, &[])?;
-        let [l] = loops;
+        let [l] = &loops;
+        check_degenerate(l, r)
+            .and_then(|()| check_contacts(&loops, r, &[]))
+            .map_err(|e| as_given(e, &loops, &from))?;
+        let ([l], [from]) = (loops, from);
         Ok(Self {
+            sources: sources_of(l.segments.len(), from),
             segments: l.segments,
             closed: !l.open,
             resolution: res,
@@ -161,6 +187,27 @@ impl Polycurve {
     #[must_use]
     pub fn segments(&self) -> &[Segment] {
         &self.segments
+    }
+
+    /// Which segment given each of its segments came from.
+    #[must_use]
+    pub const fn sources(&self) -> &SourceMap {
+        &self.sources
+    }
+
+    /// The chain, rebuilt from the segments `parent` holds, naming the segments given to `parent` as
+    /// its own given ones ([`SourceMap::through`]).
+    #[must_use]
+    pub fn through(mut self, parent: &Self) -> Self {
+        self.sources = self.sources.through(&parent.sources);
+        self
+    }
+
+    /// The chain as if it were given the segments it holds.
+    #[must_use]
+    pub fn renumbered(mut self) -> Self {
+        self.sources = SourceMap::as_given(self.segments.len());
+        self
     }
 
     /// Whether its last segment ends where its first starts.
@@ -196,7 +243,9 @@ impl Region {
     /// 2. every loop closes ([`PlanarError::Open`]): each segment ends within `res` of
     ///    where the next starts, the outer loop first, then the holes, the first joint
     ///    first. The joints are then made exact: each segment's end becomes the next
-    ///    segment's start. A cubic or ellipse arc proved a line or a circular arc within
+    ///    segment's start, and an ellipse arc that would miss it and has no single rational
+    ///    form is split ([`Segment::moved_to`]; [`Loop::sources`] says which segment given each
+    ///    piece came from, and errors name that segment). A cubic or ellipse arc proved a line or a circular arc within
     ///    `res` is then that line or arc ([`Segment::exact_form`]), its ends kept;
     /// 3. no segment is degenerate ([`PlanarError::Degenerate`]);
     /// 4. no two segments cross ([`PlanarError::Crossing`]) or touch
@@ -283,11 +332,25 @@ impl Region {
         for l in &loops {
             check_numbers(l, true)?;
         }
+        let mut from = Vec::with_capacity(loops.len());
         for l in &mut loops {
-            close(l, r)?;
+            from.push(close(l, r)?);
             exact_forms(l, r);
         }
-        for l in &loops {
+        Self::checked(&loops, r, pinched, may_lobe)
+            .map_err(|e| as_given(e, &loops, &from))
+            .and_then(|(pinches, lobe)| Self::assembled(loops, from, res, &pinches, &lobe))
+    }
+
+    /// The checks of [`Region::parts`] on loops closed exactly: their pinches, and which holes
+    /// are lobes.
+    fn checked(
+        loops: &[Pending],
+        r: f64,
+        pinched: bool,
+        may_lobe: &[bool],
+    ) -> Result<(Vec<Point2>, Vec<bool>), PlanarError> {
+        for l in loops {
             check_degenerate(l, r)?;
         }
         let pinches = if pinched {
@@ -296,7 +359,7 @@ impl Region {
         } else {
             Vec::new()
         };
-        check_contacts(&loops, r, &pinches)?;
+        check_contacts(loops, r, &pinches)?;
         if !pinches.is_empty() {
             let segs: Vec<(LoopId, &[Segment])> = loops
                 .iter()
@@ -321,28 +384,45 @@ impl Region {
                 }
             }
         }
-        let lobe = check_nesting(&loops, &pinches, may_lobe)?;
-        let mut out = loops.into_iter().map(|l| {
+        let lobe = check_nesting(loops, &pinches, may_lobe)?;
+        Ok((pinches, lobe))
+    }
+
+    /// The parts of [`Region::parts`], from its checked loops, `from` the index each segment had
+    /// where one of its loop was split.
+    fn assembled(
+        loops: Vec<Pending>,
+        from: Vec<Option<Vec<usize>>>,
+        res: Resolution,
+        pinches: &[Point2],
+        lobe: &[bool],
+    ) -> Result<Parts, PlanarError> {
+        let r = res.zone().mm();
+        let mut out = loops.into_iter().zip(from).map(|(l, from)| {
             let ccw = orientation(&l.segments).ok_or(PlanarError::Undecided { in_loop: l.id })?;
-            Ok((l, ccw))
+            let sources = sources_of(l.segments.len(), from);
+            let whole = Loop {
+                segments: l.segments,
+                sources,
+            };
+            Ok((whole, ccw))
         });
         let (outer, outer_ccw) = out.next().ok_or(PlanarError::Empty {
             in_loop: LoopId::Outer,
         })??;
-        let outer_reversed = !outer_ccw;
         let mut holes = Vec::new();
         let mut holes_reversed = Vec::new();
         let mut lobes = Vec::new();
         for (i, h) in out.enumerate() {
             let (h, ccw) = h?;
             if lobe.get(i).copied().unwrap_or(false) {
-                lobes.push((i, oriented(h.segments, ccw), !ccw));
+                lobes.push((i, oriented(h, ccw)));
             } else {
-                holes.push(oriented(h.segments, !ccw));
+                holes.push(oriented(h, !ccw));
                 holes_reversed.push(ccw);
             }
         }
-        let outer = oriented(outer.segments, outer_ccw);
+        let outer = oriented(outer, outer_ccw);
         let starts = |l: &Loop, p: Point2| l.segments.iter().any(|s| s.start() == p);
         // the region's own pinches, where two of its loops meet; the joints, where a lobe
         // meets another loop
@@ -367,11 +447,11 @@ impl Region {
         let all: Vec<&[Segment]> = main
             .iter()
             .copied()
-            .chain(lobes.iter().map(|(_, l, _)| l.segments.as_slice()))
+            .chain(lobes.iter().map(|(_, l)| l.segments.as_slice()))
             .collect();
         let mut joints = Vec::new();
-        for &p in &pinches {
-            if lobes.iter().any(|(_, l, _)| starts(l, p)) {
+        for &p in pinches {
+            if lobes.iter().any(|(_, l)| starts(l, p)) {
                 joints.push((p, crate::pinch::order(&all, p, r)?));
             }
         }
@@ -380,7 +460,6 @@ impl Region {
                 outer,
                 holes,
                 resolution: res,
-                outer_reversed,
                 holes_reversed,
                 pinches: own,
                 rays,
@@ -391,13 +470,12 @@ impl Region {
     }
 
     /// The region of a lobe ([`Parts::lobes`]): its loop, counter-clockwise, checked with the
-    /// rest by [`Region::parts`], and whether that turned it.
-    pub(crate) const fn lobe(outer: Loop, reversed: bool, res: Resolution) -> Self {
+    /// rest by [`Region::parts`].
+    pub(crate) const fn lobe(outer: Loop, res: Resolution) -> Self {
         Self {
             outer,
             holes: Vec::new(),
             resolution: res,
-            outer_reversed: reversed,
             holes_reversed: Vec::new(),
             pinches: Vec::new(),
             rays: Vec::new(),
@@ -411,10 +489,12 @@ impl Region {
     /// vector.
     pub(crate) const fn proved(outer: Vec<Segment>, res: Resolution) -> Self {
         Self {
-            outer: Loop { segments: outer },
+            outer: Loop {
+                sources: SourceMap::as_given(outer.len()),
+                segments: outer,
+            },
             holes: Vec::new(),
             resolution: res,
-            outer_reversed: false,
             holes_reversed: Vec::new(),
             pinches: Vec::new(),
             rays: Vec::new(),
@@ -569,7 +649,58 @@ impl Region {
     /// The outer loop was given clockwise and was reversed.
     #[must_use]
     pub const fn outer_reversed(&self) -> bool {
-        self.outer_reversed
+        self.outer.sources.turned()
+    }
+
+    /// The loop `id`; `None` past the last hole.
+    #[must_use]
+    pub fn in_loop(&self, id: LoopId) -> Option<&Loop> {
+        match id {
+            LoopId::Outer => Some(&self.outer),
+            LoopId::Hole(k) => self.holes.get(k),
+        }
+    }
+
+    /// The segment given that the region's segment `at` came from ([`Loop::sources`]); `None`
+    /// past its loops or segments.
+    #[must_use]
+    pub fn given(&self, at: SegmentRef) -> Option<SegmentRef> {
+        let segment = self.in_loop(at.in_loop)?.sources.given_index(at.segment)?;
+        Some(SegmentRef { segment, ..at })
+    }
+
+    /// The region, rebuilt loop for loop from the segments `parent` holds, naming the segments
+    /// given to `parent` as its own given ones ([`SourceMap::through`]).
+    #[must_use]
+    pub fn through(mut self, parent: &Self) -> Self {
+        let own = core::iter::once(&mut self.outer).chain(&mut self.holes);
+        for (l, of) in own.zip(core::iter::once(&parent.outer).chain(&parent.holes)) {
+            l.sources = l.sources.through(&of.sources);
+        }
+        self.holes_reversed = self.holes.iter().map(|h| h.sources.turned()).collect();
+        self
+    }
+
+    /// The region as if it were given the segments it holds, the way it holds them.
+    #[must_use]
+    pub fn renumbered(mut self) -> Self {
+        for l in core::iter::once(&mut self.outer).chain(&mut self.holes) {
+            l.sources = SourceMap::as_given(l.segments.len());
+        }
+        self.holes_reversed = vec![false; self.holes.len()];
+        self
+    }
+
+    /// The region with the segments of each loop that share an entry of `same` (by loop, in the
+    /// order given) marked as pieces of one ([`SourceMap::goes_on`]), still numbered apart.
+    pub(crate) fn marked(mut self, same: Vec<Vec<usize>>) -> Self {
+        let own = core::iter::once(&mut self.outer).chain(&mut self.holes);
+        for (l, same) in own.zip(same) {
+            if same.windows(2).any(|w| matches!(w, [a, b] if a == b)) {
+                l.sources = l.sources.clone().marked(same);
+            }
+        }
+        self
     }
 
     /// Per hole, it was given counter-clockwise and was reversed.
@@ -675,13 +806,19 @@ fn exact_forms(l: &mut Pending, r: f64) {
     }
 }
 
-fn oriented(segments: Vec<Segment>, keep: bool) -> Loop {
-    let segments = if keep {
-        segments
-    } else {
-        segments.iter().rev().map(Segment::reversed).collect()
-    };
-    Loop { segments }
+fn oriented(l: Loop, keep: bool) -> Loop {
+    if keep {
+        return l;
+    }
+    Loop {
+        segments: l.segments.iter().rev().map(Segment::reversed).collect(),
+        sources: l.sources.reversed(),
+    }
+}
+
+/// The map of a loop of `len` segments, `from` the index each had where one was split.
+fn sources_of(len: usize, from: Option<Vec<usize>>) -> SourceMap {
+    from.map_or_else(|| SourceMap::as_given(len), SourceMap::split)
 }
 
 /// The largest coordinate magnitude accepted: a kilometre's thousandfold, in millimetres.
@@ -726,51 +863,54 @@ pub(crate) fn check_numbers(l: &Pending, circles_alone: bool) -> Result<(), Plan
     Ok(())
 }
 
-/// Checks each joint closes within `res` and makes it exact, one segment for one: a region's segments
-/// are numbered as they were given, so an ellipse arc that only a split would end at its joint
-/// ([`Segment::moved_to`]) can still miss it here. A drawn loop is closed by [`close_split`] first.
-pub(crate) fn close(l: &mut Pending, res: f64) -> Result<(), PlanarError> {
+/// Checks each joint of `l` closes within `res` and makes it exact: each segment ends where the
+/// next starts, an ellipse arc split where it has to be to end there ([`Segment::moved_to`]), and
+/// the segment after a whole circle starts at the circle's seam. Gives the index each segment had
+/// where one was split, `None` where each is still one.
+pub(crate) fn close(l: &mut Pending, res: f64) -> Result<Option<Vec<usize>>, PlanarError> {
     check_joints(l, res)?;
-    let starts: Vec<Point2> = l.segments.iter().map(Segment::start).collect();
-    let joints = l.segments.len().saturating_sub(usize::from(l.open));
-    for (seg, next) in l
-        .segments
-        .iter_mut()
-        .zip(starts.iter().cycle().skip(1))
-        .take(joints)
-    {
-        *seg = seg.with_end(*next);
-    }
-    Ok(())
-}
-
-/// [`close`] of a closed loop, with an ellipse arc split where it has to be to end at its joint, and
-/// the segment after a whole circle starting at the circle's seam. Gives the index each segment had.
-pub(crate) fn close_split(l: &mut Pending, res: f64) -> Result<Vec<usize>, PlanarError> {
-    check_joints(l, res)?;
+    let n = l.segments.len();
     let seam = |s: &Segment| matches!(s, Segment::Circle { .. }).then(|| s.start());
-    let given = core::mem::take(&mut l.segments);
-    let n = given.len();
     // Where each starts: at the seam of a circle before it, else where it was given.
-    let starts: Vec<Point2> = given
+    let starts: Vec<Point2> = l
+        .segments
         .iter()
-        .zip(given.iter().cycle().skip(n.saturating_sub(1)))
+        .zip(l.segments.iter().cycle().skip(n.saturating_sub(1)))
         .map(|(s, before)| match (seam(s), seam(before)) {
             (None, Some(at)) => at,
             _ => s.start(),
         })
         .collect();
-    let mut from = Vec::with_capacity(n);
-    for (i, (s, (&start, &end))) in given
-        .into_iter()
+    let joints = n.saturating_sub(usize::from(l.open));
+    let mut split: Vec<(usize, Vec<Segment>)> = Vec::new();
+    for (i, (s, (&start, &next))) in l
+        .segments
+        .iter_mut()
         .zip(starts.iter().zip(starts.iter().cycle().skip(1)))
         .enumerate()
     {
-        let moved = s.moved_to([start, end]);
-        from.extend(moved.segments().iter().map(|_| i));
-        l.segments.extend_from_slice(moved.segments());
+        let end = if i < joints { next } else { s.end() };
+        match s.moved_to([start, end]) {
+            Moved::One(one) => *s = one,
+            Moved::Split(pieces) => split.push((i, pieces)),
+        }
     }
-    Ok(from)
+    if split.is_empty() {
+        return Ok(None);
+    }
+    let more: usize = split.iter().map(|(_, pieces)| pieces.len()).sum();
+    let mut segments = Vec::with_capacity(n + more);
+    let mut from = Vec::with_capacity(n + more);
+    let mut split = split.into_iter().peekable();
+    for (i, s) in core::mem::take(&mut l.segments).into_iter().enumerate() {
+        match split.next_if(|&(at, _)| at == i) {
+            Some((_, pieces)) => segments.extend(pieces),
+            None => segments.push(s),
+        }
+        from.resize(segments.len(), i);
+    }
+    l.segments = segments;
+    Ok(Some(from))
 }
 
 /// Whether each joint of `l` closes within `res`.
@@ -905,18 +1045,25 @@ pub fn touching_pairs(
     for l in &loops {
         check_numbers(l, true)?;
     }
+    let mut from = Vec::with_capacity(loops.len());
     for l in &mut loops {
-        close(l, r)?;
+        from.push(close(l, r)?);
     }
     for l in &loops {
-        check_degenerate(l, r)?;
+        check_degenerate(l, r).map_err(|e| as_given(e, &loops, &from))?;
     }
     let mut touching: Vec<(SegmentRef, SegmentRef)> = contacts(&loops, r, &[])
         .into_iter()
         .filter(|&(c, _, _)| c == Contact::Touching)
-        .map(|(_, a, b)| (a, b))
+        .map(
+            |(_, a, b)| match as_given(PlanarError::Touching { a, b }, &loops, &from) {
+                PlanarError::Touching { a, b } => (a, b),
+                _ => (a, b),
+            },
+        )
         .collect();
     touching.sort_unstable();
+    touching.dedup();
     Ok(touching)
 }
 

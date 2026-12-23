@@ -41,7 +41,7 @@ pub(crate) struct Rule {
 
 impl Rule {
     /// The integrand evaluations a piece takes.
-    const fn evaluations(&self) -> u64 {
+    pub(crate) const fn evaluations(&self) -> u64 {
         (2 * self.nodes.len() - 1) as u64
     }
 
@@ -54,6 +54,11 @@ impl Rule {
     /// Whether the node at index `i` of [`Rule::nodes`] reads the sample's rounding.
     fn rounds_at(&self, i: usize) -> bool {
         !self.sparse || i == 0 || i + 1 == self.nodes.len()
+    }
+
+    /// How far past the outermost node a piece's end lies, as a fraction of the half width.
+    pub(crate) fn past_last_node(&self) -> f64 {
+        1.0 - self.nodes.last().copied().unwrap_or(0.0)
     }
 
     /// The node nearest the centre, as a fraction of the half width.
@@ -178,6 +183,9 @@ pub(crate) enum Fail {
     Exhausted(u64),
     /// The stop flag was set.
     Cancelled,
+    /// The integrand asked for its range to be cut first ([`crate::turn`], which answers it: no
+    /// caller of its own sees it).
+    Cut,
 }
 
 /// The budget and stop flag one measurement charges and checks, and the evaluations it took.

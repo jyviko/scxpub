@@ -285,6 +285,21 @@ fn a_short_arc_is_held_by_three_points_or_named() {
     }
 }
 
+/// Angles are the same as written, not as directions. 45.00000000000001 is one step of an f64 past
+/// 45: from 405 the arc is that step, 7.1e-15 degrees, and three points on a unit circle do not hold
+/// it. Its angles are 360 apart, so it is too short, not one angle. From 405 to 45 is a circle.
+#[test]
+fn angles_a_turn_apart_are_not_one_angle() {
+    let unit = |degrees| arc_pieces(Point3::ORIGIN, 1.0, degrees, &UP, 1.0);
+    assert_eq!(unit([405.0, 45.000_000_000_000_01]), Err(NoArc::Degenerate));
+    assert_eq!(unit([45.0, 45.000_000_000_000_01]), Err(NoArc::SameAngle));
+    let whole = unit([405.0, 45.0]);
+    assert!(
+        matches!(whole, Ok(ArcPieces::Whole { closed: None, .. })),
+        "{whole:?}"
+    );
+}
+
 /// A `CIRCLE` says it is one: it asks nothing of angles.
 #[test]
 fn a_circle_is_two_halves_that_close() {
@@ -331,11 +346,14 @@ fn an_arc_of_equal_angles_has_no_length() {
         (0.0, 1e-11),
         (0.1, 0.1 - 1e-12),
         (720.0, 720.000_000_000_5),
+        (0.0, 9.999e-10),
+        (9.999e-10, 0.0),
     ] {
         let got = arc_pieces(c, 5.0, [from, to], &UP, 1.0);
-        assert_eq!(got, Err(NoArc::Degenerate), "{from} to {to}");
+        assert_eq!(got, Err(NoArc::SameAngle), "{from} to {to}");
     }
-    // Past the rounding it is a short arc, as is one across 0.
+    // At the rounding and past it, it is a short arc, as is one across 0.
+    one(Point3::ORIGIN, 5.0, [0.0, 1e-9], &UP);
     let [a, _, b] = one(Point3::ORIGIN, 5.0, [0.0, 2e-9], &UP);
     assert!((a.distance(b) - 5.0 * 2e-9_f64.to_radians()).abs() < 1e-15);
     one(

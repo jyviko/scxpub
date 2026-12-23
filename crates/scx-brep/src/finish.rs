@@ -18,6 +18,7 @@
 
 use core::fmt;
 
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 
 use crate::draft::Draft;
@@ -562,6 +563,19 @@ pub enum GeometryCause {
         /// The edge's parameter at the sample.
         at: f64,
     },
+    /// An edge's fins are out of radial order as an estimate reads them, and by nothing else: with
+    /// each pair of faces that an estimate orders by their bends ([`crate::radial_tie::Lens`]) taken
+    /// at its best, the directions are not proved to turn more than once. No proof that the order is
+    /// wrong ([`Self::RadialOrder`] is one): the finish does not build an order that its own
+    /// reading rejects.
+    RadialOrderEstimated {
+        /// The edge.
+        edge: EdgeId,
+        /// The edge's parameter at the sample.
+        at: f64,
+        /// The proof the estimate owes.
+        owed: Owed,
+    },
 }
 
 impl GeometryCause {
@@ -581,7 +595,8 @@ impl GeometryCause {
             | Self::FaceWraps { face, .. } => Some(*face),
             Self::EdgeEndOffVertex { .. }
             | Self::EdgeTooShort { .. }
-            | Self::RadialOrder { .. } => None,
+            | Self::RadialOrder { .. }
+            | Self::RadialOrderEstimated { .. } => None,
         }
     }
 
@@ -601,6 +616,7 @@ impl GeometryCause {
             Self::LoopOrientation { .. } => "loop_orientation",
             Self::FaceWraps { .. } => "face_wraps",
             Self::RadialOrder { .. } => "radial_order",
+            Self::RadialOrderEstimated { .. } => "radial_order_estimated",
         }
     }
 }
@@ -722,6 +738,12 @@ impl fmt::Display for GeometryCause {
                 f,
                 "the fins of edge {edge} are out of radial order at parameter {at}"
             ),
+            Self::RadialOrderEstimated { edge, at, owed } => write!(
+                f,
+                "the fins of edge {edge} read as out of radial order at parameter {at} by an \
+                 estimate alone ({}), which does not prove it",
+                owed.name()
+            ),
         }
     }
 }
@@ -776,7 +798,9 @@ impl crate::Located for GeometryCause {
     fn loci(&self) -> Vec<crate::Locus> {
         match self {
             Self::EdgeEndOffVertex { edge, vertex, .. } => [edge.loci(), vertex.loci()].concat(),
-            Self::EdgeTooShort { edge, .. } | Self::RadialOrder { edge, .. } => edge.loci(),
+            Self::EdgeTooShort { edge, .. }
+            | Self::RadialOrder { edge, .. }
+            | Self::RadialOrderEstimated { edge, .. } => edge.loci(),
             Self::OutsideDomain { face, edge, .. }
             | Self::PcurveOffEdge { face, edge, .. }
             | Self::PeriodJump { face, edge, .. }

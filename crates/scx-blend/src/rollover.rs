@@ -117,7 +117,7 @@ fn upright(s: &Surface, up: Vec3) -> bool {
 }
 
 /// The unit normal line of an upright `s` at `q` (sign free).
-fn normal_at(s: &Surface, q: Point3) -> Option<Vec3> {
+pub(crate) fn normal_at(s: &Surface, q: Point3) -> Option<Vec3> {
     match s {
         Surface::Plane(p) => Some(p.frame().z().into()),
         Surface::Cylinder(c) => {

@@ -485,6 +485,7 @@ impl Rolling<'_> {
         let (_, edge_t) = curve_of(self.body, edge)?;
         let tracer = Tracer {
             sides: super::Sides::default(),
+            inward: [scx_num::vector2d::Vec2::default(); 2],
             body: self.body,
             edge,
             faces: self.faces,

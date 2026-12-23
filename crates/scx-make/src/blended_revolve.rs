@@ -91,10 +91,11 @@ const SAME: f64 = 1e-12;
 #[non_exhaustive]
 pub enum BlendedFault {
     /// The regions have different numbers of loops, a loop of one has another number of
-    /// segments than the same loop of the other, or the region turned a loop of one to run
-    /// its way and not the same loop of the other.
+    /// segments than the same loop of the other, the region turned a loop of one to run its
+    /// way and not the same loop of the other, or a segment given is held as several pieces
+    /// ([`scx_planar::SourceMap`]) in one and not as many in the other.
     Loops,
-    /// The pair at `at` (in the regions' own order) has no common layout: other knots once
+    /// The pair at `at` (its segment as given to both regions) has no common layout: other knots once
     /// raised to one degree, or end weights in another ratio.
     Pair {
         /// The pair.
@@ -128,7 +129,7 @@ pub struct BlendedRevolveFaces {
     /// The cap at the turn's end: the second region.
     pub end: FaceId,
     /// The wall of each pair, `[loop][segment]` in the regions' own order (loop 0 the outer
-    /// loop, `1 + k` hole `k`); `None` for a pair on the axis.
+    /// loop, `1 + k` hole `k`, every piece the regions hold); `None` for a pair on the axis.
     pub walls: Vec<Vec<Option<FaceId>>>,
 }
 
@@ -354,7 +355,9 @@ pub fn blended_revolve(
             .iter()
             .zip(&loops_b)
             .all(|((la, ta, _), (lb, tb, _))| {
-                ta == tb && la.segments().len() == lb.segments().len()
+                let same = |k| la.sources().given_index(k) == lb.sources().given_index(k);
+                let n = la.segments().len();
+                ta == tb && n == lb.segments().len() && (0..n).all(same)
             });
     if !paired {
         return Err(MakeError::Refused(Refusal::Blended(BlendedFault::Loops)));
@@ -370,6 +373,8 @@ pub fn blended_revolve(
                 in_loop: *id,
                 segment: i,
             };
+            // a refusal names the segment given, the same in both regions (`paired`)
+            let at = from.given(at).unwrap_or(at);
             let (mut fa, mut fb) = pair(sa, sb, at)?;
             for f in [&mut fa, &mut fb] {
                 for p in &mut f.points {

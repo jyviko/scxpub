@@ -1751,9 +1751,26 @@ impl App {
     }
 
     fn right(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        steady(ui, "report panel", |ui| {
             if self.building {
                 ui.label(RichText::new("building...").italics());
+            }
+            // first of all: what is drawn is not the shape (PF7138)
+            if let Some(n) = self.built.as_ref().and_then(|b| b.failed.as_ref()) {
+                ui.label(
+                    RichText::new(n.headline())
+                        .color(Color32::LIGHT_RED)
+                        .strong()
+                        .size(16.0),
+                );
+                ui.colored_label(Color32::LIGHT_RED, &n.reason);
+                ui.label(&n.marks);
+                ui.separator();
+            }
+            // nor is a picture with faces missing (PF7205)
+            if let Some(u) = self.scene().and_then(Scene::undrawn) {
+                ui.label(RichText::new(u).color(Color32::LIGHT_RED).strong());
+                ui.separator();
             }
             if self.beside {
                 self.beside_table(ui);
@@ -1765,7 +1782,9 @@ impl App {
             if let Err(e) = &b.case {
                 ui.colored_label(Color32::LIGHT_RED, format!("case refused: {e}"));
             }
-            if let Some(scope) = self.checking {
+            if let Some(scope) = self.checking
+                && b.failed.is_none()
+            {
                 ui.label(RichText::new(format!("{} running...", check_name(scope))).italics());
             }
             if let Some((scope, why)) = &self.check_failed {
@@ -1783,10 +1802,6 @@ impl App {
                 if !reduced.is_empty() {
                     list(ui, "reduced checks", &reduced);
                 }
-            }
-            if let Some((why, what)) = &b.failed {
-                ui.colored_label(Color32::LIGHT_RED, why);
-                ui.label(what);
             }
             if let Err(e) = &b.scene {
                 ui.colored_label(Color32::LIGHT_RED, format!("no body to show: {e}"));
@@ -2142,6 +2157,14 @@ impl App {
             (whole, None)
         };
         let aspect = f64::from(rect.width() / rect.height().max(1.0));
+        let mut camera = self.camera;
+        camera.hold(
+            [self.scene(), self.pin_scene().filter(|_| self.beside)]
+                .into_iter()
+                .flatten()
+                .map(|s| (s.centre, s.radius)),
+        );
+        self.camera = camera;
         let shift = ui.input(|i| i.modifiers.shift);
         let d = response.drag_delta();
         let (dx, dy) = (f64::from(d.x), f64::from(d.y));
@@ -2236,12 +2259,19 @@ impl App {
             if let Err(e) = &b.scene {
                 lines.push((e.clone(), Color32::from_rgb(200, 40, 40)));
             }
-            if let Some((why, what)) = &b.failed {
-                lines.push((why.clone(), Color32::from_rgb(200, 40, 40)));
-                lines.push((what.clone(), Color32::from_rgb(60, 60, 70)));
+            if let Some(u) = b.scene.as_ref().ok().and_then(Scene::undrawn) {
+                lines.push((u, Color32::from_rgb(200, 40, 40)));
+            }
+            if let Some(n) = &b.failed {
+                lines.push((n.headline(), Color32::from_rgb(200, 40, 40)));
+                lines.push((n.reason.clone(), Color32::from_rgb(200, 40, 40)));
+                lines.push((n.marks.clone(), Color32::from_rgb(60, 60, 70)));
             }
         }
-        if let Some((scope, r)) = &self.report {
+        // no body, no check: the lines above say so
+        if let Some((scope, r)) = &self.report
+            && r.not_made.is_none()
+        {
             lines.push((
                 format!(
                     "{}: {} (rank {}), {}",
@@ -2259,7 +2289,9 @@ impl App {
                 Color32::from_rgb(200, 40, 40),
             ));
         }
-        if let Some(scope) = self.checking {
+        if let Some(scope) = self.checking
+            && self.built.as_ref().is_none_or(|b| b.failed.is_none())
+        {
             lines.push((
                 format!("{} running...", check_name(scope)),
                 Color32::from_rgb(60, 60, 70),
@@ -2285,7 +2317,11 @@ impl App {
             backed(&painter, vec![(pos, galley)]);
         }
         if let Some(r) = pin_rect {
-            overlay(ui, r, self.pin_lines());
+            let mut lines = self.pin_lines();
+            if let Some(u) = self.pin_scene().and_then(Scene::undrawn) {
+                lines.push((u, Color32::from_rgb(200, 40, 40)));
+            }
+            overlay(ui, r, lines);
         }
         self.show_hover(ui, response, rect, pin_rect);
     }
@@ -2676,10 +2712,12 @@ fn overlay(ui: &egui::Ui, rect: egui::Rect, lines: Vec<(String, Color32)>) {
     let painter = ui.painter().with_clip_rect(rect);
     let font = egui::FontId::proportional(15.0);
     let mut at = rect.left_top() + egui::vec2(10.0, 10.0);
+    // a long line wraps: beside solidcore's view the half is narrow (PF7138)
+    let width = (rect.width() - 20.0).max(60.0);
     let placed: Vec<_> = lines
         .into_iter()
         .map(|(text, colour)| {
-            let galley = painter.layout_no_wrap(text, font.clone(), colour);
+            let galley = painter.layout(text, font.clone(), colour, width);
             let pos = at;
             at.y += galley.size().y + 4.0;
             (pos, galley)
@@ -2741,6 +2779,7 @@ fn check_name(scope: Scope) -> &'static str {
 fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
     ui.label(
         RichText::new(match scope {
+            _ if r.not_made.is_some() => "Nothing checked: no body was made",
             Scope::Full => "Full check: every test, the face pairs too",
             _ => "Feature check (each edit): every test but the face pairs",
         })
@@ -2799,7 +2838,9 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
         }
     }
     ui.separator();
-    list(ui, &format!("{} findings", check_name(scope)), &r.findings);
+    if r.not_made.is_none() {
+        list(ui, &format!("{} findings", check_name(scope)), &r.findings);
+    }
     if r.undecided > 0 {
         ui.label(format!("undecided checks: {}", r.undecided));
     }
@@ -2815,7 +2856,7 @@ fn report(ui: &mut egui::Ui, scope: Scope, r: &ModeReport) {
 const POINT_LINES: f32 = 4.0;
 
 /// The lines about the test point `p` (`None`: the values are none of the points), each in
-/// its colour: its standing, note, signature, a truth point's comparison (PF6093) and how it
+/// its colour: its standing, why the pin's body is wrong where it is (PF7275), note, signature, a truth point's comparison (PF6093) and how it
 /// stands against `full`, the Full check of what was just built, where there is one.
 fn point_lines(
     p: Option<&scx_lab::points::TestPoint>,
@@ -2833,6 +2874,9 @@ fn point_lines(
         crate::picker::status_colour(&word, known),
     )];
     let plain = Color32::LIGHT_GRAY;
+    for line in points::pin_wrong_lines(p).into_iter().flatten() {
+        out.push((line, Color32::LIGHT_YELLOW));
+    }
     out.push((p.note.clone(), plain));
     if let Some(sig) = &p.signature {
         out.push((format!("signature {sig}"), plain));
@@ -2974,14 +3018,18 @@ impl eframe::App for App {
         egui::Panel::left("case")
             .default_size(280.0)
             .min_size(260.0)
-            .show(ui, |ui| self.left(ui));
+            .show(ui, |ui| steady(ui, "case panel", |ui| self.left(ui)));
         if self.editor.open && self.missing.is_none() {
             let edited = self.running.is_some();
             let mut act = None;
             egui::Panel::left("script")
                 .default_size(380.0)
                 .min_size(260.0)
-                .show(ui, |ui| act = self.editor.ui(ui, self.now, edited));
+                .show(ui, |ui| {
+                    act = steady(ui, "script panel", |ui| {
+                        self.editor.ui(ui, self.now, edited)
+                    });
+                });
             if let Some(a) = act {
                 self.edit_script(&a);
             }
@@ -3001,6 +3049,18 @@ impl eframe::App for App {
         self.picker_window(&ctx);
         egui::CentralPanel::no_frame().show(ui, |ui| self.view(ui));
     }
+}
+
+/// A side panel's contents, taking the panel's size whatever they are (PF7077, Brett 12-22).
+/// A panel remembers the size its contents took, so a longer line or a wider table made it
+/// grow, and a shorter one shrink. In here the contents wrap to the panel's width, and what
+/// does not fit scrolls, so only a drag of its edge changes a panel's size.
+fn steady<R>(ui: &mut egui::Ui, id: &str, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::ScrollArea::both()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .show(ui, contents)
+        .inner
 }
 
 /// The Report window's form: the description, then every value the report carries
@@ -3140,6 +3200,44 @@ mod tests {
         assert!(seen > 10, "only {seen} bundled points");
         // a case without points has no block
         assert_eq!(block_height(0, None), 0.0);
+    }
+
+    #[test]
+    fn a_side_panel_keeps_its_size_whatever_it_holds() {
+        // PF7077 (Brett): the panels grew and shrank with their contents.
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        // a frame with contents of this size on both sides: the panels' widths
+        let frame = |wide: f32, tall: f32| {
+            let mut widths = [0.0; 2];
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                let block = |ui: &mut egui::Ui| {
+                    steady(ui, "block", |ui| {
+                        ui.allocate_exact_size(egui::vec2(wide, tall), Sense::hover());
+                    });
+                };
+                let left = egui::Panel::left("l").default_size(280.0).min_size(260.0);
+                let right = egui::Panel::right("r").default_size(340.0).min_size(320.0);
+                widths[0] = left.show(ui, block).response.rect.width();
+                widths[1] = right.show(ui, block).response.rect.width();
+            });
+            out.textures_delta.clear();
+            widths
+        };
+        frame(10.0, 10.0); // the first frame lays the panels out
+        let start = frame(10.0, 10.0);
+        assert!(start[0] >= 260.0 && start[1] >= 320.0, "{start:?}");
+        for (wide, tall) in [(900.0, 10.0), (900.0, 3000.0), (10.0, 3000.0), (10.0, 10.0)] {
+            for _ in 0..3 {
+                assert_eq!(frame(wide, tall), start, "contents {wide} by {tall}");
+            }
+        }
     }
 
     /// The shapes `overlay` paints over a 400 x 300 view, one headless frame.

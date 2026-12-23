@@ -187,7 +187,7 @@
 3369-fillet-edge-ends-on-tangent-seam#3 built truth pin=built -
 3655-chamfer-edge-order-box#3 built truth pin=built -
 3662-round-mirror-set-r0-5#2 built sampled pin=built owed=RailBand
-3750-fillet-top-face-slot-rims-into-rounded-wall-foot-r0-5#1 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.5 folds over itself along the edge (its touch circles move back); no size shown to build is named)
+3750-fillet-top-face-slot-rims-into-rounded-wall-foot-r0-5#1 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.5 folds over itself along the edge (its touch circles move back), and scx does not build a round past that; no size shown to build is named)
 3753-circular-pattern-of-hole-and-its-rim-chamfer#3 built truth pin=built -
 3779-chamfer-all-spline-spans#3 built - pin=built -
 3779-fillet-all-spline-spans#3 built - pin=built -

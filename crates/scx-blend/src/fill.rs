@@ -79,7 +79,8 @@ use scx_surface::certificate::SpanBound;
 
 use crate::corner::curved::certify::CurvedFillWhy;
 use crate::corner::curved::{
-    CurvedCorner, CurvedEnd, curved_setbacks, distance, gradient, hessian_times, hessian_turn,
+    CurvedCorner, CurvedEnd, curved_setbacks, distance, general, gradient, hessian_times,
+    hessian_turn,
 };
 use crate::corner::quadric_ball::Quadric;
 use crate::corner::{BlendOptions, Order2Fill, ask_of, room_and_cut, smooth_planar};
@@ -466,7 +467,7 @@ pub fn setback_fill(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SetbackFill, FillError> {
-    let hole = setback_hole(body, plan, asks, corner, opts)?;
+    let hole = setback_hole(body, plan, asks, corner, opts, budget, stop)?;
     if let Some(sides) = graph_sides(body, &hole) {
         let tolerance = body.resolution().approx().mm();
         let fill = graph_fill(&sides, tolerance, &mut Work { budget, stop })?;
@@ -513,20 +514,56 @@ pub fn setback_fill(
     })
 }
 
+/// How far, over the resolution, the crossing of a net's rails may stand off a round's path
+/// for the graph fill, whose springs run along it ([`graph_sides`]).
+const RAIL_STRAY: f64 = 1.0e-3;
+
+/// The unit normal out of the solid of `face` along a spring: the one proved on a net
+/// ([`Spring::normals`]), else the plane's.
+pub(crate) fn spring_outward(body: &Brep, face: FaceId, proved: Option<Vec3>) -> Option<Vec3> {
+    let Some(n) = proved else {
+        return outward(body, face);
+    };
+    let front = body.face(face)?.shell(scx_brep::FaceSide::Front);
+    Some(if front.region().is_solid() { -n } else { n })
+}
+
 /// The graph fill's sides of `hole` ([`setback_fill`]): `None` unless it has three or more
 /// sections, each a ball's arc between planes, and every spring is a parabola.
 fn graph_sides(body: &Brep, hole: &SetbackHole) -> Option<Vec<FillSide>> {
+    // the graph's rails run along each round's path: on a net whose rail leaves it, its spring
+    // would not be the one proved there, and the n-sided patch takes the hole's own
+    let tol = body.resolution().approx().mm();
+    let rails_straight = |k: usize, s: &Spring| {
+        let SpringForm::Parabola { crossing } = s.form else {
+            return false;
+        };
+        if s.normals == [None; 2] {
+            return true;
+        }
+        let [p, q] = s.ends;
+        let next = (k + 1) % hole.sections.len();
+        [(p, k), (q, next)].into_iter().all(|(end, i)| {
+            hole.sections
+                .get(i)
+                .is_some_and(|x| (crossing - end).cross(x.along).length() <= RAIL_STRAY * tol)
+        })
+    };
     if hole.sections.len() < 3
         || !hole
             .springs
             .iter()
-            .all(|s| matches!(s.form, SpringForm::Parabola { .. }))
+            .enumerate()
+            .all(|(k, s)| rails_straight(k, s))
     {
         return None;
     }
+    // section k's first face is the one of the spring before it
+    let before = hole.springs.iter().cycle().skip(hole.springs.len() - 1);
     hole.sections
         .iter()
-        .map(|section| {
+        .zip(before)
+        .map(|(section, spring)| {
             let SectionForm::Arc { centre, .. } = section.form else {
                 return None;
             };
@@ -536,7 +573,7 @@ fn graph_sides(body: &Brep, hole: &SetbackHole) -> Option<Vec<FillSide>> {
                 toward: -section.along,
                 face: FacePlane {
                     point: section.ends[0],
-                    normal: outward(body, face)?,
+                    normal: spring_outward(body, face, spring.normals[1])?,
                 },
             })
         })
@@ -809,9 +846,9 @@ pub(crate) fn corner_fill(
         && let Some(curved) =
             curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
     {
-        let hole = setback_hole(body, plan, asks, corner, opts)?;
+        let hole = setback_hole(body, plan, asks, corner, opts, budget, stop)?;
         if let Some(refusal) =
-            springs_refusal(body, plan, asks, corner, opts, &hole, &curved, stop)?
+            springs_refusal(body, plan, asks, corner, opts, &hole, &curved, budget, stop)?
         {
             return Err(refusal);
         }
@@ -859,7 +896,7 @@ fn grown_fill(
 ) -> Result<SetbackFill, FillError> {
     let fill_at = |opts: &BlendOptions, margin: bool, budget: &mut Budget| match curved {
         Some(c) => {
-            let hole = setback_hole(body, plan, asks, corner, opts)?;
+            let hole = setback_hole(body, plan, asks, corner, opts, budget, stop)?;
             curved_graph(body, hole, c, margin, &mut Work { budget, stop })
         }
         None => setback_fill(body, plan, asks, corner, opts, budget, stop),
@@ -881,7 +918,17 @@ fn grown_fill(
     // each round's most: its room less a quarter of its radius, and its rail reach where a
     // far corner cuts its round (the pin's `grow_curved` growth bounds, #13647), or its own
     // setback where that is longer
-    let hole = setback_hole(body, plan, asks, corner, opts)?;
+    let hole = setback_hole(body, plan, asks, corner, opts, budget, stop)?;
+    // on nets, the rooms solved on the faces (row PF6266)
+    let nets = if general::takes(body, plan, corner) {
+        general::ends(body, plan, asks, corner, opts, budget, stop).map_err(HoleError::from)?
+    } else {
+        Vec::new()
+    };
+    let solved = |e: EdgeId| {
+        let ends = curved.map_or(nets.as_slice(), |c| c.ends.as_slice());
+        ends.iter().find(|x| x.set.edge == e)
+    };
     let mut most = Vec::with_capacity(hole.sections.len());
     let mut rooms = Vec::with_capacity(hole.sections.len());
     // the least rail reach that holds a setback below twice it, where one does
@@ -893,8 +940,7 @@ fn grown_fill(
             return Err(not_certified);
         };
         // beside curved faces the room along the edge's own length (an arc's, not its chord)
-        let (room, cut) = match curved.and_then(|c| c.ends.iter().find(|e| e.set.edge == set.edge))
-        {
+        let (room, cut) = match solved(set.edge) {
             Some(end) => (end.room, end.cut),
             None => {
                 room_and_cut(body, plan, asks, opts, set.edge, v).map_err(HoleError::Setback)?
@@ -938,8 +984,8 @@ fn grown_fill(
     };
     // asked setbacks grown past their rail reach are held there, all at one scale
     let held_scale = |k: f64| if asked { k.min(reach_scale) } else { k };
-    let at = |k: f64| -> Result<BlendOptions, FillError> {
-        let mut at = scaled_options(body, plan, asks, corner, opts, held_scale(k))?;
+    let at = |k: f64, budget: &mut Budget| -> Result<BlendOptions, FillError> {
+        let mut at = scaled_options(body, plan, asks, corner, opts, held_scale(k), budget, stop)?;
         for s in &mut at.setbacks {
             if let Some(&(_, m)) = most.iter().find(|(e, _)| *e == s.edge) {
                 s.distance = Length::from_mm(s.distance.mm().min(m));
@@ -989,7 +1035,7 @@ fn grown_fill(
         if k == 1.0 {
             return Ok(false);
         }
-        let opts = at(k)?;
+        let opts = at(k, budget)?;
         let tried = key(&opts);
         if built.iter().any(|(t, ..)| *t == tried) {
             return Ok(true);
@@ -1020,7 +1066,7 @@ fn grown_fill(
     })?;
     match search.found {
         ScaleFound::At { scale, .. } => {
-            let found = key(&at(scale)?);
+            let found = key(&at(scale, budget)?);
             let scale = held_scale(scale);
             let (grown, fill) = built
                 .into_iter()
@@ -1273,6 +1319,7 @@ fn springs_refusal(
     opts: &BlendOptions,
     hole: &SetbackHole,
     curved: &CurvedCorner,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FillError>, FillError> {
     let Some(at_base) = springs_off(body, hole, curved, stop)? else {
@@ -1283,12 +1330,12 @@ fn springs_refusal(
         least = least.max(s.least.mm() / s.chosen.mm());
         longest = longest.max(s.chosen.mm());
     }
-    let off = |k: f64| -> Result<bool, FillError> {
-        let Ok(at) = scaled_options(body, plan, asks, corner, opts, k) else {
+    let mut off = |k: f64| -> Result<bool, FillError> {
+        let Ok(at) = scaled_options(body, plan, asks, corner, opts, k, budget, stop) else {
             return Ok(true);
         };
         let (Ok(h), Ok(Some(c))) = (
-            setback_hole(body, plan, asks, corner, &at),
+            setback_hole(body, plan, asks, corner, &at, budget, stop),
             curved_setbacks(body, plan, asks, corner, &at),
         ) else {
             return Ok(true);
@@ -1296,7 +1343,7 @@ fn springs_refusal(
         Ok(springs_off(body, &h, &c, stop)?.is_some())
     };
     let tol = body.resolution().approx().mm();
-    let clear = largest_clear_scale(least, longest, tol, off)?;
+    let clear = largest_clear_scale(least, longest, tol, &mut off)?;
     Ok(Some(FillError::Curved(match at_base {
         Off::Leaves(face) => CurvedFillWhy::SpringLeaves { face, clear },
         Off::Holds(face) => CurvedFillWhy::PieceHolds { face, clear },
@@ -1388,7 +1435,7 @@ fn order2_fill(
     work: &mut Work<'_>,
 ) -> Result<CornerFill, FillError> {
     needs_exact(plan, asks, corner, opts)?;
-    let mut hole = hole(body, plan, asks, corner, opts, true)?;
+    let mut hole = hole(body, plan, asks, corner, opts, true, work.budget, work.stop)?;
     let mut memo = SectionMemo::new();
     let mut sides = Vec::with_capacity(hole.sections.len());
     for section in &mut hole.sections {
@@ -1629,7 +1676,7 @@ pub(crate) fn spring_sides(
         return Ok(vec![spring_side(body, spring)?]);
     };
     let [p, q] = spring.ends;
-    let half = |controls: [Point3; 3], face: FaceId| -> Result<_, FillError> {
+    let half = |controls: [Point3; 3], k: usize| -> Result<_, FillError> {
         let curve = NurbsCurve::new(
             KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
                 .map_err(|_| defect("a crease half's knots"))?,
@@ -1641,14 +1688,11 @@ pub(crate) fn spring_sides(
         Ok((
             PatchSide::new(Curve::Nurbs(Arc::new(curve)), over),
             Neighbour::Plane {
-                normal: plane_normal(body, face)?,
+                normal: spring_normal(body, spring, k)?,
             },
         ))
     };
-    Ok(vec![
-        half([p, a, at], spring.faces[0])?,
-        half([at, b, q], spring.faces[1])?,
-    ])
+    Ok(vec![half([p, a, at], 0)?, half([at, b, q], 1)?])
 }
 
 /// A spring's side of the fill and what lies across it: its face's plane (a crease, two
@@ -1680,7 +1724,7 @@ pub(crate) fn spring_side(
         _ => Ok((
             bezier(spring)?,
             Neighbour::Plane {
-                normal: plane_normal(body, spring.faces[0])?,
+                normal: spring_normal(body, spring, 0)?,
             },
         )),
     }
@@ -1701,6 +1745,16 @@ fn bezier(spring: &Spring) -> Result<PatchSide, FillError> {
         why: "the unit interval",
     }))?;
     Ok(PatchSide::new(Curve::Nurbs(Arc::new(curve)), unit))
+}
+
+/// The normal of the face of `spring`'s half `k` along it: the one proved on a net
+/// ([`Spring::normals`]), else the plane's.
+pub(crate) fn spring_normal(body: &Brep, spring: &Spring, k: usize) -> Result<Vec3, FillError> {
+    match (spring.normals.get(k), spring.faces.get(k)) {
+        (Some(Some(n)), _) => Ok(*n),
+        (_, Some(&f)) => plane_normal(body, f),
+        _ => Err(defect("a spring's half")),
+    }
 }
 
 /// The normal of a plane face.
@@ -1735,7 +1789,7 @@ pub fn g1_scale(
     stop: &Stop,
 ) -> Result<ScaleSearch, FillError> {
     search_scale(grid, Monotone::unproven(), |k| {
-        let at = scaled_options(body, plan, asks, corner, opts, k)?;
+        let at = scaled_options(body, plan, asks, corner, opts, k, budget, stop)?;
         match setback_fill(body, plan, asks, corner, &at, budget, stop) {
             Ok(fill) => Ok(fill.is_g1()),
             Err(FillError::Hole(HoleError::Pinched { .. }) | FillError::Planar(_)) => Ok(false),

@@ -2053,8 +2053,8 @@ fn descended(at: Vec<AtCorner>, map: &impl Fn(FaceId) -> Vec<FaceId>) -> Vec<AtC
 
 /// Every face of a Boolean's left operand's face `f` in its result, each once: `f` while it
 /// is live (neither removed nor absorbed; a split keeps `f`'s id on one piece), the face it
-/// merged into, and each piece made of it (`Changes::faces::split_of` and the new faces whose
-/// origin it is).
+/// merged into, and each piece made of it (`Changes::faces::split_of`, the new faces whose
+/// origin it is, and the survivors that took such a piece in).
 fn kept_all(changes: &Changes, f: FaceId) -> Vec<FaceId> {
     changes.faces.kept(f)
 }
@@ -4177,5 +4177,58 @@ mod tests {
         assert_eq!(caps, pieces);
         // a face the union leaves alone is itself
         assert_eq!(kept_all(&done.changes, a.faces.top), [a.faces.top]);
+    }
+
+    /// Row PF7052: a slot across a block's bottom parts it in two, `0..12` and `14..20`. A tool
+    /// that takes the first in up to `x = 6` and fills the slot flush leaves one bottom,
+    /// `6..20`: all that is left of either, and a cap held on the first is it.
+    #[test]
+    fn a_left_face_buried_at_one_end_and_joined_at_the_other_names_the_joined_face() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mut join = |a: &Brep, b: &Brep, op| {
+            boolean_with(a, b, op, MergeFaces::AcrossOperandEdges, cx).unwrap()
+        };
+        // the same shape mirrored in x: whichever piece of the face keeps its id, one of the two
+        // buries it
+        for mirrored in [false, true] {
+            let cuboid = |[x, y, z]: [f64; 3], size: [f64; 3]| {
+                let x = if mirrored { 20.0 - x - size[0] } else { x };
+                boxed([x, y, z], size, &mut PlainCx::new().cx(&doc)).body
+            };
+            let x = |x: f64| if mirrored { 20.0 - x } else { x };
+            // the faces flat across `axis` at `at` that hold `x`
+            let flat = |b: &Brep, axis: usize, at: f64, x: f64| -> FaceId {
+                b.faces()
+                    .find(|f| {
+                        f.bounding_box().is_some_and(|e| {
+                            let near = |p: Point3| (p.to_array()[axis] - at).abs() < 1e-2;
+                            near(e.min())
+                                && near(e.max())
+                                && e.min().x < x + 0.1
+                                && x - 0.1 < e.max().x
+                        })
+                    })
+                    .unwrap()
+                    .id()
+            };
+            let block = cuboid([0.0; 3], [20.0, 4.0, 4.0]);
+            let slot = cuboid([12.0, -1.0, -1.0], [2.0, 6.0, 3.0]);
+            let a = join(&block, &slot, BooleanOp::Subtract).body;
+            let fill = cuboid([12.0, 0.0, 0.0], [2.0, 4.0, 2.0]);
+            let link = cuboid([5.0, 1.0, 0.5], [8.0, 2.0, 1.0]);
+            let end = cuboid([-1.0, -1.0, -1.0], [7.0, 6.0, 3.0]);
+            let tool = join(&fill, &link, BooleanOp::Union).body;
+            let tool = join(&tool, &end, BooleanOp::Union).body;
+            let [first, second] = [3.0, 17.0].map(|at| flat(&a, 2, 0.0, x(at)));
+            assert_ne!(first, second);
+            let done = join(&a, &tool, BooleanOp::Union);
+            let joined = flat(&done.body, 2, 0.0, x(17.0));
+            assert_eq!(joined, flat(&done.body, 2, 0.0, x(9.0)));
+            assert_eq!(kept_all(&done.changes, first), [joined], "{mirrored}");
+            assert_eq!(kept_all(&done.changes, second), [joined], "{mirrored}");
+            assert_eq!(capped(&[first], &[], &done.changes), [joined]);
+        }
     }
 }

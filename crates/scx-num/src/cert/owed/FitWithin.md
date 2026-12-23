@@ -21,7 +21,9 @@ The site's one fork is `scx_nurbs::fit::fit_within_under` (`BoundSite::FitWithin
 `bound(rerun)`, research 105, row PF3301), gated up front on a source that is not a polynomial
 B-spline.
 Twin: scx-nurbs::fit::within_tests::a_deferred_fit_is_marked_and_within_its_aim_of_the_closed_form.
-Accepts: `scx_local::replace::Fit::read` (a saddle end's reach reads a deferred meridian's
+Accepts: `scx_offset::smooth::moved_meridian`, `scx_local::replace::Fit::read` (the first carries
+the edge two pieces of one revolution share, its record deferred as their fits are, row PF7043;
+for the second a saddle end's reach reads a deferred meridian's
 estimate as the face's allowance under Defer and Sample, row PF4296; scx-offset `join.rs`
 notes the deferral with `Cx::defer_at`, converted in PF3479).
 Owed: each span's certificate as `fit_within` takes it (FT1's hull for a B-spline source,

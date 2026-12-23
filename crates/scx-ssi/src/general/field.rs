@@ -5382,8 +5382,10 @@ pub(super) fn traced(
     // no shallow lens's touch (`lens`).
     let rim_crossings: Vec<Point2> = crossings
         .iter()
-        .filter(|c| c.side == nside)
-        .map(|c| c.uv)
+        .filter_map(|c| match *c {
+            super::RimCrossing::Through { side, uv } if side == nside => Some(uv),
+            _ => None,
+        })
         .collect();
     let ([sa, sb], [ea, eb]) = (surfaces, extents);
     let (ns, fs, ne, fe) = if nside == 0 {

@@ -18,6 +18,8 @@ scx-algo = { path = "../scx-algo" }
 scx-boolean = { path = "../scx-boolean" }
 # The Draft every operation writes, and the bodies it reads.
 scx-brep = { path = "../scx-brep" }
+# A net edit's result: whether a face it moved passes through another (PF6870).
+scx-check = { path = "../scx-check" }
 scx-curve = { path = "../scx-curve" }
 # The faces' natural boundaries (MK15, MK15b): an untrimmed outer loop is made there.
 scx-make = { path = "../scx-make" }
@@ -33,8 +35,6 @@ scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
-# The tests hold each result to the check and to closed-form areas and volumes.
-scx-check = { path = "../scx-check" }
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }
 # A face between two solids (a stacked pair of blocks) has no known outward side (PF5831).

@@ -28,7 +28,7 @@
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::vector3d::Vec3;
 
-use crate::{Approach, NurbsCurve};
+use crate::{Approach, KnotVector, NurbsCurve};
 
 /// Bounds on a curve's derivatives in `u` over a piece of one knot span
 /// ([`NurbsCurve::piece_bounds`]).
@@ -242,18 +242,8 @@ impl NurbsCurve<3> {
     /// blossoms `B(lo^(p-k), hi^k)` from the curve's own control points and knots. `None`
     /// where `[lo, hi]` is not such a piece.
     pub(crate) fn piece_coefficients(&self, lo: f64, hi: f64) -> Option<([Poly; 4], [f64; 3])> {
-        if !(lo < hi && lo.is_finite() && hi.is_finite()) {
-            return None;
-        }
         let kv = self.knot_vector();
-        let span = kv.span_of(0.5 * lo + 0.5 * hi, Approach::Above);
-        let knots = kv.knots();
-        let (&a, &b) = (knots.get(span)?, knots.get(span + 1)?);
-        let (low, high) = kv.ends();
-        // The end spans continue past the domain, as the curve does.
-        if !((lo >= a || a <= low) && (hi <= b || b >= high)) {
-            return None;
-        }
+        let span = piece_span(kv, lo, hi)?;
         let p = self.degree();
         let points = self.points().get(span.checked_sub(p)?..=span)?;
         let &[o0, o1, o2] = points.first()?;
@@ -278,17 +268,62 @@ impl NurbsCurve<3> {
                 })
                 .collect(),
         };
-        // Coefficient `k` on the piece: the blossom at `lo` `p - k` times and `hi` `k` times.
         let mut coef: [Poly; 4] = Default::default();
-        for k in 0..=p {
-            let args = (0..p).map(|r| if r < p - k { lo } else { hi });
-            let c = blossom(&homogeneous, knots, span, p, args)?;
-            for (poly, x) in coef.iter_mut().zip(c) {
+        for c in coefficients_on(&homogeneous, kv, span, lo, hi) {
+            for (poly, x) in coef.iter_mut().zip(c?) {
                 poly.push(x);
             }
         }
         Some((coef, o))
     }
+}
+
+/// The Bernstein coefficients over `[lo, hi]`, a piece of one knot span of `knots`, of the
+/// homogeneous curve whose control points `(w P, w)` are enclosed by `points`: the blossoms
+/// `B(lo^(p-k), hi^k)`, each enclosed, so they hold those of every curve whose control points
+/// `points` hold. Past either end of the domain the end span's polynomial continues, as a
+/// curve's does. `None` where `[lo, hi]` is not such a piece or `points` are not one for each
+/// basis function.
+#[must_use]
+pub fn enclosed_piece(
+    knots: &KnotVector,
+    points: &[[Ivl; 4]],
+    lo: f64,
+    hi: f64,
+) -> Option<Vec<[Ivl; 4]>> {
+    let span = piece_span(knots, lo, hi)?;
+    let points = points.get(span.checked_sub(knots.degree())?..=span)?;
+    coefficients_on(points, knots, span, lo, hi).collect()
+}
+
+/// The span `[lo, hi]` is a piece of, the end spans continued past the domain; `None` where a
+/// knot lies strictly inside or `lo < hi` are not two numbers.
+fn piece_span(knots: &KnotVector, lo: f64, hi: f64) -> Option<usize> {
+    if !(lo < hi && lo.is_finite() && hi.is_finite()) {
+        return None;
+    }
+    let span = knots.span_of(0.5 * lo + 0.5 * hi, Approach::Above);
+    let u = knots.knots();
+    let (&a, &b) = (u.get(span)?, u.get(span + 1)?);
+    let (low, high) = knots.ends();
+    // The end spans continue past the domain, as the curve does.
+    ((lo >= a || a <= low) && (hi <= b || b >= high)).then_some(span)
+}
+
+/// The coefficients of the span's polynomial on `[lo, hi]` in order, `points` its control
+/// points: coefficient `k` is the blossom at `lo` `p - k` times and `hi` `k` times.
+fn coefficients_on(
+    points: &[[Ivl; 4]],
+    knots: &KnotVector,
+    span: usize,
+    lo: f64,
+    hi: f64,
+) -> impl Iterator<Item = Option<[Ivl; 4]>> {
+    let p = knots.degree();
+    (0..=p).map(move |k| {
+        let args = (0..p).map(|r| if r < p - k { lo } else { hi });
+        blossom(points, knots.knots(), span, p, args)
+    })
 }
 
 /// `N1 = A' w - A w'`, `M = A'' w - w'' A` and `N2 = A'' w² - 2 w' N1 - w'' A w = M w - 2 w' N1`
@@ -574,6 +609,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!(arc.bezier_piece(0.4, 0.41), None);
+    }
+
+    /// `(x, y, z, w) = (u^2, 1 / 1024 + u, 0, 1)` as a quadratic on knots 0, 1, 2: over `[1.5, 3]`,
+    /// past its end, the coefficients are the blossoms `(a b, 1 / 1024 + (a + b) / 2)`, held
+    /// closely, and still held where each control point is known only to 1e-6.
+    #[test]
+    fn an_enclosed_net_holds_the_continued_curves_coefficients() {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let y = |a: f64, b: f64| 1.0 / 1024.0 + 0.5 * (a + b);
+        // the control points: the blossoms at the knots (0, 0), (0, 1), (1, 2), (2, 2)
+        let net = [(0.0, 0.0), (0.0, 1.0), (1.0, 2.0), (2.0, 2.0)].map(|(a, b)| [a * b, y(a, b)]);
+        for spread in [0.0, 1e-6] {
+            let about = |v: f64| Ivl::new(v - spread, v + spread);
+            let net = net.map(|[x, y]| [about(x), about(y), Ivl::from(0.0), Ivl::from(1.0)]);
+            let c = enclosed_piece(&knots, &net, 1.5, 3.0).unwrap();
+            assert_eq!(c.len(), 3);
+            for ([cx, cy, cz, cw], (a, b)) in c.iter().zip([(1.5, 1.5), (1.5, 3.0), (3.0, 3.0)]) {
+                for (got, v) in [(cx, a * b), (cy, y(a, b)), (cz, 0.0), (cw, 1.0)] {
+                    assert!(got.lo <= v && v <= got.hi, "{got:?} {v}");
+                    assert!(got.hi - got.lo <= 40.0 * spread + 1e-13, "{got:?} {v}");
+                }
+            }
+            assert_eq!(
+                enclosed_piece(&knots, &net, 0.5, 1.5),
+                None,
+                "a knot inside"
+            );
+            assert_eq!(
+                enclosed_piece(&knots, &net[..2], 1.5, 3.0),
+                None,
+                "a net too short"
+            );
+        }
     }
 
     /// A polynomial helix-like cubic: the bounds hold its sampled values.

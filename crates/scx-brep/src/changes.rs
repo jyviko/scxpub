@@ -325,9 +325,11 @@ impl<I: Tracked> EntityChanges<I> {
 
     /// Every entity of the edited body's kind that `id`, an entity of the body the edit was
     /// given, went to, each once: `id` while it is live (neither removed nor absorbed; a split
-    /// keeps `id` on one piece), the entity it merged into, each piece of its split and each
-    /// new entity that names it as an origin. Empty when it is gone with nothing taking its
-    /// place.
+    /// keeps `id` on one piece), the entity it merged into, each piece of its split, each new
+    /// entity that names it as an origin, and each survivor that took in a piece of it
+    /// ([`Merge::taken`]: where such a piece is all that is left, `id` is removed and no split
+    /// lists it). `id` is the edited body's: an operand's entity of the same number, named by
+    /// [`Origin::Operand`], is another. Empty when it is gone with nothing taking its place.
     #[must_use]
     pub fn kept(&self, id: I) -> Vec<I> {
         let absorbed = self.merged.iter().any(|m| m.absorbed.contains(&id));
@@ -351,6 +353,12 @@ impl<I: Tracked> EntityChanges<I> {
                     .iter()
                     .filter(|(_, os)| os.contains(id.origin()))
                     .map(|(c, _)| *c),
+            )
+            .chain(
+                self.merged
+                    .iter()
+                    .filter(|m| m.taken.contains(&id.origin()))
+                    .map(|m| m.survivor),
             );
         for g in made {
             if !out.contains(&g) {

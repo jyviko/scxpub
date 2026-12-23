@@ -67,7 +67,8 @@
 //! Anything else is [`Breach::NonManifoldEdge`] (an odd count, or a count under two) or
 //! [`Breach::EdgeNotRadial`] (the angles, the sectors, or a pair proved to pass through
 //! zero along the edge), naming the edge; a certificate that cannot close (a piece it
-//! cannot cut finer, the budget) is [`ContractError::EdgeUndecided`]. Only edges of more
+//! cannot cut finer, the budget), or angles out of order by an estimate of the bends and by
+//! nothing else, is [`ContractError::EdgeUndecided`]. Only edges of more
 //! than two fins are tested, so a body without one costs what it did.
 //!
 //! **Closed** follows from 2 and 3 with finish: two fins per edge, both faces bounding the
@@ -134,7 +135,7 @@ use scx_brep::{
 };
 use scx_mass::{MassError, MassRefusal, Sign, SignedVolume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -266,7 +267,8 @@ fn solid_volume(body: &Brep, shells: &BTreeMap<ShellId, SignedVolume>) -> Ivl {
 /// [`ContractError::Broken`] naming the first test the body fails, at its lowest id;
 /// [`ContractError::Undecided`] for a face whose region the loops' area cannot sign;
 /// [`ContractError::EdgeUndecided`] for a radial edge whose order along it the certificate
-/// cannot close;
+/// cannot close, or whose order rests on an estimate that the body does not note, or that reads
+/// it as wrong;
 /// [`ContractError::Mass`] when the certified sign cannot be finished (a sign still
 /// undecided at its cap, the budget, the stop flag).
 pub fn contract(body: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Proved, ContractError> {
@@ -681,10 +683,21 @@ fn structure(
             continue;
         }
         if contacts == Contacts::Radial && fins > 2 && fins % 2 == 0 {
-            if !radial(e, zone) {
-                return broken(Breach::EdgeNotRadial { edge: e.id() });
+            match radial(e, zone) {
+                Ring::InOrder => {}
+                // whatever the body notes: a note is the whole body's, and names neither this
+                // edge nor the way the estimate went (row PF6831)
+                Ring::Estimated(_) => {
+                    return Err(ContractError::EdgeUndecided {
+                        edge: e.id(),
+                        why: Why::Tangent,
+                    });
+                }
+                Ring::Out => {
+                    return broken(Breach::EdgeNotRadial { edge: e.id() });
+                }
             }
-            along(e, zone, budget)?;
+            along(e, zone, body.noted(), budget)?;
         } else {
             return broken(Breach::NonManifoldEdge { edge: e.id(), fins });
         }
@@ -707,8 +720,15 @@ fn structure(
 
 /// The order of a radial edge (already in order at its middle) along the whole interval:
 /// each pair not tied at the middle (within its spread) certified clear of zero (see the
-/// crate doc).
-fn along(edge: Edge<'_>, zone: f64, budget: &mut Budget) -> Result<(), ContractError> {
+/// crate doc). A pair ordered by an estimated lens, or within its spread by bends that are
+/// estimates (row PF6972), is taken only where the body `noted` that it rests on one
+/// ([`Owed::LensBends`], row PF6831): the contract has no warning to give it in.
+fn along(
+    edge: Edge<'_>,
+    zone: f64,
+    noted: &[Basis],
+    budget: &mut Budget,
+) -> Result<(), ContractError> {
     let id = edge.id();
     let Some(w) = radial::Edgewise::new(edge, zone) else {
         return Err(ContractError::EdgeUndecided {
@@ -716,6 +736,14 @@ fn along(edge: Edge<'_>, zone: f64, budget: &mut Budget) -> Result<(), ContractE
             why: Why::Enclosure,
         });
     };
+    if let Some(owed) = w.lens_owed().or_else(|| w.spread_owed())
+        && !notes(noted, owed)
+    {
+        return Err(ContractError::EdgeUndecided {
+            edge: id,
+            why: Why::Tangent,
+        });
+    }
     let ask: Vec<usize> = w
         .pairs()
         .iter()
@@ -730,6 +758,11 @@ fn along(edge: Edge<'_>, zone: f64, budget: &mut Budget) -> Result<(), ContractE
         }
         radial::Verdict::Open { why, .. } => Err(ContractError::EdgeUndecided { edge: id, why }),
     }
+}
+
+/// Whether a body's notes say that it rests on evidence that owes `owed`.
+fn notes(noted: &[Basis], owed: Owed) -> bool {
+    noted.iter().any(|n| n.owes() == Some(owed))
 }
 
 /// Two directions closer than this, in radians, are one: the faces are tangent.
@@ -761,11 +794,24 @@ struct Leaving {
     rho: f64,
 }
 
+/// The order of an edge's fins at its middle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ring {
+    /// Strict radial order.
+    InOrder,
+    /// Not in order by the way an estimate orders one pair or more by their bends, and by nothing
+    /// else: read the other way those pairs leave the fins turning once. No proof that the order
+    /// is wrong; what it owes (row PF6831).
+    Estimated(Owed),
+    /// Not in order.
+    Out,
+}
+
 /// Whether the fins of `edge` (an even number, over two) leave it in strict radial order
 /// with solid and void sectors by turns (see the crate doc); `zone` is the body's
 /// resolution, how far a lift may stand from the edge where no accuracy is recorded.
-fn radial(edge: Edge<'_>, zone: f64) -> bool {
-    leavings(edge, zone).is_some_and(|(tan, fins)| is_radial(tan, &fins))
+fn radial(edge: Edge<'_>, zone: f64) -> Ring {
+    leavings(edge, zone).map_or(Ring::Out, |(tan, fins)| ring(tan, &fins))
 }
 
 /// How the two faces of a two-fin edge meet at its middle (CF3, the contact classifier
@@ -956,12 +1002,17 @@ fn leavings_where(
 /// over the pair's spread, or within it with the next bending further counter-clockwise by
 /// more than both bends' slack (faces tangent along the edge at the body's resolution,
 /// ordered past it by their bends; PF1672, as the Boolean's `order_fins` ties them).
-fn is_radial(tan: Vec3, fins: &[Leaving]) -> bool {
+///
+/// A pair in order by its bends is a gap of nothing and one out of order a whole turn. Where the
+/// bends are an estimate ([`scx_brep::radial_tie::Lens`]) it may be either.
+fn ring(tan: Vec3, fins: &[Leaving]) -> Ring {
     let n = fins.len();
-    let mut turn = 0.0;
+    // the turn with each pair estimated by its bends in order, and with each out of it
+    let (mut turn, mut most) = (0.0, 0.0);
+    let (mut opposed, mut owes) = (false, None);
     for (i, a) in fins.iter().enumerate() {
         let Some(b) = fins.get((i + 1) % n) else {
-            return false;
+            return Ring::Out;
         };
         let theta = fmath::atan2(a.d.cross(b.d).dot(tan), a.d.dot(b.d));
         let spread = a.spread + b.spread;
@@ -969,29 +1020,54 @@ fn is_radial(tan: Vec3, fins: &[Leaving]) -> bool {
         // directions and the faces parting by no more than the reach between their two
         // crossings: a lens under the reach, ordered by bend as a tie is
         // ([`scx_brep::radial_tie`], PF3410; the build's and the finish's rule).
-        let lens = n > 2
-            && (b.bend - a.bend).signum() != theta.signum()
-            && scx_brep::radial_tie::lens_tied(
-                theta.abs() + spread,
-                [a, b].map(|v| scx_brep::radial_tie::Leave {
-                    bend: v.bend,
-                    kmax: v.kmax,
-                    quadric: v.quadric,
-                }),
-                a.rho.max(b.rho),
-            );
-        if theta.abs() > spread && !lens {
-            turn += if theta > 0.0 { theta } else { theta + TAU };
-        } else if b.bend - a.bend <= a.slack + b.slack {
-            return false;
+        let pair = [a, b].map(|v| scx_brep::radial_tie::Leave {
+            bend: v.bend,
+            kmax: v.kmax,
+            quadric: v.quadric,
+        });
+        let (gap, rho) = (theta.abs() + spread, a.rho.max(b.rho));
+        let bends = b.bend - a.bend;
+        let by_bends = if theta.abs() <= spread {
+            Some(scx_brep::radial_tie::spread_tied(gap, pair, rho))
+        } else if n > 2 && bends.signum() != theta.signum() {
+            scx_brep::radial_tie::lens_tied(gap, pair, rho)
+        } else {
+            None
+        };
+        let Some(lens) = by_bends else {
+            let gap = if theta > 0.0 { theta } else { theta + TAU };
+            turn += gap;
+            most += gap;
+            continue;
+        };
+        if bends.abs() <= a.slack + b.slack {
+            return Ring::Out;
+        }
+        match lens.owed() {
+            Some(owed) => {
+                owes = Some(owed);
+                most += TAU;
+                opposed |= bends < 0.0;
+            }
+            None if bends < 0.0 => return Ring::Out,
+            None => {}
         }
     }
+    let by_turns = fins
+        .windows(2)
+        .all(|w| matches!(w, [x, y] if x.solid != y.solid))
+        && matches!((fins.first(), fins.last()), (Some(x), Some(y)) if x.solid != y.solid);
+    if !by_turns {
+        return Ring::Out;
+    }
     // The gaps add up to a whole number of turns; anything but one is out of order.
-    (0.5 * TAU..1.5 * TAU).contains(&turn)
-        && fins
-            .windows(2)
-            .all(|w| matches!(w, [x, y] if x.solid != y.solid))
-        && matches!((fins.first(), fins.last()), (Some(x), Some(y)) if x.solid != y.solid)
+    if !opposed && (0.5 * TAU..1.5 * TAU).contains(&turn) {
+        return Ring::InOrder;
+    }
+    match owes {
+        Some(owed) if turn < 1.5 * TAU && most >= 0.5 * TAU => Ring::Estimated(owed),
+        _ => Ring::Out,
+    }
 }
 
 #[cfg(test)]
@@ -1021,34 +1097,38 @@ mod tests {
             .collect()
     }
 
+    fn in_order(tan: Vec3, fins: &[Leaving]) -> bool {
+        ring(tan, fins) == Ring::InOrder
+    }
+
     const Q: f64 = core::f64::consts::FRAC_PI_2;
 
     #[test]
     fn four_fins_in_order_with_sectors_by_turns_pass() {
-        assert!(is_radial(
+        assert!(in_order(
             T,
             &fins(&[0.3, 0.3 + Q, 0.3 + 2.0 * Q, 0.3 + 3.0 * Q])
         ));
         // Any rotation of the list, and a start behind the wrap.
-        assert!(is_radial(
+        assert!(in_order(
             T,
             &fins(&[5.0, 5.0 + Q, 5.0 + 2.0 * Q, 5.0 + 3.0 * Q])
         ));
-        assert!(is_radial(T, &fins(&[0.0, 0.5, 3.0, 3.5, 4.0, 5.0])));
+        assert!(in_order(T, &fins(&[0.0, 0.5, 3.0, 3.5, 4.0, 5.0])));
     }
 
     #[test]
     fn a_swapped_or_reversed_order_is_refused() {
-        assert!(!is_radial(T, &fins(&[0.0, 2.0 * Q, Q, 3.0 * Q])));
-        assert!(!is_radial(T, &fins(&[0.0, 3.0 * Q, 2.0 * Q, Q])));
-        assert!(!is_radial(T, &fins(&[0.0, 0.5, 3.0, 2.0, 4.0, 5.0])));
+        assert!(!in_order(T, &fins(&[0.0, 2.0 * Q, Q, 3.0 * Q])));
+        assert!(!in_order(T, &fins(&[0.0, 3.0 * Q, 2.0 * Q, Q])));
+        assert!(!in_order(T, &fins(&[0.0, 0.5, 3.0, 2.0, 4.0, 5.0])));
     }
 
     #[test]
     fn tangent_fins_are_refused() {
-        assert!(!is_radial(T, &fins(&[0.0, Q, Q + 1e-11, 3.0 * Q])));
-        assert!(!is_radial(T, &fins(&[0.0, Q, 2.0 * Q, TAU - 1e-11])));
-        assert!(!is_radial(T, &fins(&[0.0, 0.0, 2.0 * Q, 3.0 * Q])));
+        assert!(!in_order(T, &fins(&[0.0, Q, Q + 1e-11, 3.0 * Q])));
+        assert!(!in_order(T, &fins(&[0.0, Q, 2.0 * Q, TAU - 1e-11])));
+        assert!(!in_order(T, &fins(&[0.0, 0.0, 2.0 * Q, 3.0 * Q])));
     }
 
     #[test]
@@ -1059,29 +1139,62 @@ mod tests {
         f[2].bend = 0.5;
         f[1].slack = 1e-9;
         f[2].slack = 1e-9;
-        assert!(is_radial(T, &f));
+        assert!(in_order(T, &f));
         f.swap(1, 2);
         f[1].solid = false;
         f[2].solid = true;
-        assert!(!is_radial(T, &f));
+        assert!(!in_order(T, &f));
         // Bends within their slack are refused.
         let mut g = fins(&[0.0, Q, Q, 2.0 * Q]);
         g[1].slack = 1.0;
         g[2].bend = 0.5;
-        assert!(!is_radial(T, &g));
+        assert!(!in_order(T, &g));
         // A tie across the wrap: the last fin leaves with the first, bending less.
         let mut w = fins(&[0.0, Q, 2.0 * Q, 0.0]);
         w[0].bend = 1.0;
-        assert!(is_radial(T, &w));
+        assert!(in_order(T, &w));
+    }
+
+    /// Rows PF6831 and PF6972: two faces listed against their bends, a thousandth of a radian apart
+    /// the other way (a lens) or within their spread. Out of order by a proof on a cylinder, by an
+    /// estimate that says so on a surface of no known form; and out of order for good where the
+    /// rest of the ring, or its sectors, are wrong whichever way the two lie.
+    #[test]
+    fn an_order_wrong_by_an_estimate_alone_is_not_proved_wrong() {
+        for apart in [1e-3, 0.0] {
+            for (quadric, says) in [
+                (Some(0.0), Ring::Out),
+                (None, Ring::Estimated(Owed::LensBends)),
+            ] {
+                // the second leaves ahead of the first, which bends past it by 1 a millimetre
+                let mut f = fins(&[Q, Q + apart, 2.0 * Q, 3.0 * Q]);
+                for v in &mut f {
+                    (v.quadric, v.rho) = (Some(0.0), 5e-6);
+                    v.slack = 1e-9;
+                }
+                (f[0].bend, f[0].kmax, f[0].quadric) = (1.0, 1.0, quadric);
+                assert_eq!(ring(T, &f), says, "{apart} {quadric:?}");
+                let mut right = f.clone();
+                right.swap(0, 1);
+                (right[0].solid, right[1].solid) = (true, false);
+                assert_eq!(ring(T, &right), Ring::InOrder, "{apart} {quadric:?}");
+                let mut worse = f.clone();
+                worse.swap(2, 3);
+                (worse[2].solid, worse[3].solid) = (true, false);
+                assert_eq!(ring(T, &worse), Ring::Out, "{apart} {quadric:?}");
+                f[2].solid = false;
+                assert_eq!(ring(T, &f), Ring::Out, "{apart} {quadric:?}");
+            }
+        }
     }
 
     #[test]
     fn sectors_that_do_not_alternate_are_refused() {
         let mut f = fins(&[0.0, Q, 2.0 * Q, 3.0 * Q]);
         f[1].solid = true;
-        assert!(!is_radial(T, &f));
+        assert!(!in_order(T, &f));
         // Alternating over the list but not across the wrap: an odd count.
-        assert!(!is_radial(T, &fins(&[0.0, Q, 2.0 * Q])));
+        assert!(!in_order(T, &fins(&[0.0, Q, 2.0 * Q])));
     }
 
     /// By design the scoped contract does not read a record the edit left alone (74 CF7):

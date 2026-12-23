@@ -107,6 +107,12 @@ pub enum TessRefusal {
         /// The id.
         edge: EdgeIndex,
     },
+    /// A closed edge too small for the resolution to be drawn as a loop: no two points of its
+    /// curve were found that, with its vertex, make a triangle.
+    LoopTooSmall {
+        /// The edge.
+        edge: EdgeIndex,
+    },
     /// Display guides a guided mesh (scx-tess's `mesh_with_guides`) cannot take as asked.
     Guide {
         /// The guide's place in the list given, none for the request as a whole.
@@ -309,6 +315,7 @@ impl TessError {
             Self::Refused(TessRefusal::FaceTooFine { .. }) => "face_too_fine",
             Self::Refused(TessRefusal::NoFace { .. }) => "no_face",
             Self::Refused(TessRefusal::NoEdge { .. }) => "no_edge",
+            Self::Refused(TessRefusal::LoopTooSmall { .. }) => "loop_too_small",
             Self::Refused(TessRefusal::Guide { .. }) => "guide",
             Self::Unsupported(TessUnsupported::EdgeKind { .. }) => "edge_kind",
             Self::Unsupported(TessUnsupported::FaceKind { .. }) => "face_kind",
@@ -399,6 +406,11 @@ impl fmt::Display for TessError {
             Self::Refused(TessRefusal::NoEdge { edge }) => {
                 write!(f, "e{} is not a live edge", edge.raw())
             }
+            Self::Refused(TessRefusal::LoopTooSmall { edge }) => write!(
+                f,
+                "e{} is a loop too small to draw at this resolution",
+                edge.raw()
+            ),
             Self::Refused(TessRefusal::Guide { guide, fault }) => {
                 if let Some(g) = guide {
                     write!(f, "display guide {g}: ")?;

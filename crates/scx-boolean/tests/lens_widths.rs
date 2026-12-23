@@ -3,9 +3,8 @@
 //! `pi (4 r + d) h^2 / 12`, `d = 2 r - h` between their centres. The pin refused the overlaps
 //! under its tolerance. A union and a cut are held to 1e-9 of a ball, which does not see the lens;
 //! the common part is held to 1e-6 of the lens, and is empty under the resolution (1e-5). At the
-//! resolution itself the pin's is empty and scx keeps the lens (D103): clean where no
-//! seam of a ball crosses it. Where a ball's seam does, its volume is held and the Full check
-//! finds nothing wrong, but leaves the seam's two pieces inside the lens undecided (PF6889).
+//! resolution itself the pin's is empty and scx keeps the lens (D103), a seam of a ball in it or
+//! not (PF6889), and the Full check leaves nothing open.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -17,8 +16,8 @@ use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Findings, Scope, Undecided, Why};
+use scx_brep::{Brep, Document};
+use scx_check::{Class, Findings, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -40,41 +39,11 @@ struct Got {
     counts: [usize; 3],
     volume: f64,
     report: Findings,
-    /// The edges on the first ball's seam, in the plane `y = 0`.
-    seam: Vec<EdgeId>,
 }
 
 impl Got {
     fn is_sound(&self) -> bool {
         self.report.class == Class::Solid && self.report.is_clean()
-    }
-
-    /// A solid with nothing found wrong, and nothing undecided but the seam's pieces in the
-    /// lens (PF6889): their gap to the other ball, the allowance itself, and the order of the
-    /// faces round them. An upper bound: a body with none of these passes too.
-    fn is_sound_but_for_the_seam(&self) -> bool {
-        self.report.class == Class::Solid
-            && self.report.list.is_empty()
-            && self.seam.len() <= 2
-            && self.report.undecided.iter().all(|u| match u {
-                Undecided::EdgeOffFace {
-                    edge,
-                    gap,
-                    allowed,
-                    why: Why::AtAllowance,
-                    ..
-                } => {
-                    self.seam.contains(edge)
-                        && gap.lower() <= allowed.mm()
-                        && gap.upper() <= 1.001 * allowed.mm()
-                }
-                Undecided::RadialOrder {
-                    edge,
-                    why: Why::Tangent,
-                    ..
-                } => self.seam.contains(edge),
-                _ => false,
-            })
     }
 }
 
@@ -92,17 +61,6 @@ fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Got, String> {
         body.vertices().count(),
     ];
     let report = scx_check::check(&body, &mut cx, Scope::Full).map_err(|e| format!("{e:?}"))?;
-    let seam = body
-        .edges()
-        .filter(|e| match e.shape() {
-            EdgeShape::Curve { curve, interval } => (0..=8).all(|i| {
-                let t = interval.min() + interval.length() * f64::from(i) / 8.0;
-                curve.point(t).y.abs() <= 1e-9
-            }),
-            EdgeShape::Collapsed => false,
-        })
-        .map(scx_brep::Edge::id)
-        .collect();
     let volume = if counts == [0; 3] {
         0.0
     } else {
@@ -120,7 +78,6 @@ fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Got, String> {
         counts,
         volume,
         report,
-        seam,
     })
 }
 
@@ -150,10 +107,8 @@ fn balls_overlapping_by_less_than_the_tolerance_are_joined_cut_and_met() {
                         BooleanOp::Intersect if h < 1e-5 => {
                             g.counts == [0; 3] && g.report.class == Class::Empty
                         }
-                        // at the resolution itself it is kept (D103)
-                        BooleanOp::Intersect if h == 1e-5 && y == 0.0 => {
-                            measured && g.is_sound_but_for_the_seam()
-                        }
+                        // at the resolution itself it is kept too (D103)
+                        BooleanOp::Intersect if h == 1e-5 && y == 0.0 => measured && g.is_sound(),
                         BooleanOp::Intersect => measured && g.is_sound() && g.counts == [2, 1, 1],
                         _ => measured && g.is_sound(),
                     }

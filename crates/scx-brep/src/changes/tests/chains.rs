@@ -232,6 +232,22 @@ fn back(steps: &[&Changes], e: Entity) -> BTreeSet<Entity> {
     now
 }
 
+/// [`EntityChanges::kept`] of `e`, each entity named once.
+fn kept(c: &Changes, e: Entity) -> BTreeSet<Entity> {
+    fn kind<I: Tracked>(k: &EntityChanges<I>, id: I) -> BTreeSet<Entity> {
+        let to = k.kept(id);
+        let set: BTreeSet<Entity> = to.iter().map(|&x| x.into()).collect();
+        assert_eq!(set.len(), to.len(), "{id:?} went to {to:?}");
+        set
+    }
+    match e {
+        Entity::Face(f) => kind(&c.faces, f),
+        Entity::Edge(g) => kind(&c.edges, g),
+        Entity::Vertex(v) => kind(&c.vertices, v),
+        Entity::Region(_) | Entity::Shell(_) => BTreeSet::new(),
+    }
+}
+
 fn live(b: &Brep) -> Vec<Entity> {
     let mut all: Vec<Entity> = b.faces().map(|f| f.id().into()).collect();
     all.extend(b.edges().map(|e| Entity::from(e.id())));
@@ -271,6 +287,8 @@ fn check(chain: &[Vec<Op>]) {
             let f = fold(&bodies, &changes, i, j);
             let steps: Vec<&Changes> = changes[i..j].iter().collect();
             for x in live(&bodies[i]) {
+                // `kept` names what the walk reaches, over one edit and over a fold
+                assert_eq!(kept(&f, x), follow(&steps, x), "kept {x:?} over {i}..{j}");
                 assert_eq!(
                     follow(&[&f], x),
                     follow(&steps, x),

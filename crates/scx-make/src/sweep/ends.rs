@@ -80,11 +80,12 @@ fn halves(
             faces: r.named(made.faces),
         });
     }
-    if super::bent::takes(profile, plane, path, res.zone().mm(), path.is_closed(res))? {
+    let closed = path.is_closed(res);
+    if super::bent::takes(profile, plane, path, res.zone().mm(), closed)? {
         // round a closed path (no corner, no hole: [`super::bent::takes`]) the parts are the
         // swept point set, so its stretches' walls may be buried; on an open path the unions
         // are strict
-        return super::bent::plain(profile, joins, plane, path, path.is_closed(res), cx);
+        return super::bent::plain(profile, joins, plane, path, closed, cx);
     }
     if super::cornered::takes_region(profile, plane, path, res)? {
         return super::cornered::plain(profile, joins, plane, path, cx);

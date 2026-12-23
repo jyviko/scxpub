@@ -42,8 +42,16 @@
 //! the split, as a through feature does. The pin's merge builds such a body with the notch's
 //! back wall inset ended at the round's step under the opening, a wall thinner than asked
 //! there (docs/12 `shell-notch-wall-ends-at-step`); the split carries it up to the opening.
+//! A hollow round (a cylinder with its material outside) tangent to a notch's wall is of the
+//! notch too (row `PF6814`): the round end of a slot, or a fillet at its floor. The tangent
+//! edge is smooth in `B` as in the body, and both offsets keep it so. A notch joined so whose
+//! deletion refuses is not split off, as a pocket is not.
 //!
-//! **Where.** It is tried only where the shell's offset refuses with `TopologyChanges` and
+//! **A landed floor** (row `PF5723`). Where a slot's moved floor lands on the face below it, or
+//! passes it, the split is chosen up front for that feature alone ([`cavity_less`],
+//! `crate::landing`); the rest of the body keeps the ordinary offset and its gate.
+//!
+//! **Where.** Otherwise it is tried only where the shell's offset refuses with `TopologyChanges` and
 //! the shell's other routes declined. An open shell takes it too (row `PF1485`): its cavity
 //! opens through the open faces, so `A`'s cavity is `A`'s offset with the same faces open
 //! (`offset_faces_opened`), and the identity holds because no feature has an open face (a
@@ -60,14 +68,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{ConvexAlong, convex_along};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, EdgeId, Face, FaceId, FaceSide};
 use scx_num::budget::Budget;
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
+use scx_surface::Surface;
 
-use crate::error::OffsetError;
+use crate::error::{OffsetError, OffsetUnsupported, ShellWhy};
 use crate::join::{Join, Offset, offset_body_by, offset_faces_opened};
+use crate::landing::Landed;
 use crate::shell::{Shelled, solid_boolean};
 
 /// Whether `lp` is a hole of its face that leaves the face its outer loop when dropped: it
@@ -93,9 +104,26 @@ fn hole_of(body: &Brep, face: FaceId, lp: usize) -> bool {
 }
 
 /// One feature of the body: its faces, and whether it runs through to a far rim.
+#[derive(Clone)]
 pub(crate) struct Feature {
     faces: Vec<FaceId>,
     through: bool,
+}
+
+impl Feature {
+    /// Its faces.
+    pub(crate) fn faces(&self) -> &[FaceId] {
+        &self.faces
+    }
+
+    /// A feature of `faces`, for a test that names its own.
+    #[cfg(test)]
+    pub(crate) fn of(faces: Vec<FaceId>) -> Self {
+        Self {
+            faces,
+            through: false,
+        }
+    }
 }
 
 /// The faces of each feature of `body` (module docs); empty where there is none. `None` where
@@ -218,25 +246,35 @@ pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Option<Vec<Feature>> {
     Some(found)
 }
 
+/// Whether `face` is a cylinder with its material outside: a hollow round.
+fn hollow_round(face: Face<'_>) -> bool {
+    let Surface::Cylinder(c) = face.surface() else {
+        return false;
+    };
+    let away = if c.sense().sign() > 0.0 {
+        FaceSide::Front
+    } else {
+        FaceSide::Back
+    };
+    let solid = |side| face.shell(side).region().is_solid();
+    solid(away) && !solid(away.other())
+}
+
 /// The notches of `body` among faces no pocket took (module docs, **Notches**): each set of
-/// two or more faces joined by edges concave along their whole length, every edge it shares
+/// two or more faces joined by edges concave along their whole length, or tangent along it to a
+/// hollow round, every edge it shares
 /// with the rest of the body convex along its whole length, with something of the body left
 /// beside it. Each is a feature that leaves the body across several faces, so a deletion that
-/// refuses declines the split (as a through feature's).
+/// refuses declines the split (as a through feature's), but for one a tangent edge joins.
 fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
     let mut budget = Budget::unlimited();
-    // Each edge's side, asked once: `Some(true)` convex, `Some(false)` concave along its whole
-    // length; `None` for any other answer (tangent, mixed, undecided or not read), which
-    // neither joins a notch nor bounds one.
-    let mut seen: BTreeMap<EdgeId, Option<bool>> = BTreeMap::new();
+    // Each edge's side, asked once; `None` where it is not read. Convex bounds a notch, concave
+    // joins one, tangent joins one at a hollow round; any other answer does neither.
+    let mut seen: BTreeMap<EdgeId, Option<ConvexAlong>> = BTreeMap::new();
     let mut along = |e: EdgeId| {
-        *seen.entry(e).or_insert_with(|| {
-            match convex_along(body, e, EFF_ZERO_RAD, &mut budget, cx.stop) {
-                Ok(ConvexAlong::Convex) => Some(true),
-                Ok(ConvexAlong::Concave) => Some(false),
-                _ => None,
-            }
-        })
+        *seen
+            .entry(e)
+            .or_insert_with(|| convex_along(body, e, EFF_ZERO_RAD, &mut budget, cx.stop).ok())
     };
     let total = body.faces().len();
     let mut done: BTreeSet<FaceId> = taken.clone();
@@ -250,6 +288,7 @@ fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
         let mut piece: BTreeSet<FaceId> = BTreeSet::from([f.id()]);
         let mut rim: BTreeSet<EdgeId> = BTreeSet::new();
         let mut stack = vec![f.id()];
+        let mut smooth = false;
         while let Some(g) = stack.pop() {
             let Some(gf) = body.face(g) else { continue };
             for u in gf.uses() {
@@ -258,7 +297,11 @@ fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
                     if x.face == g || piece.contains(&x.face) {
                         continue;
                     }
-                    if along(e.id()) == Some(false) {
+                    let turns = along(e.id());
+                    let tangent = turns == Some(ConvexAlong::Tangent)
+                        && (hollow_round(gf) || body.face(x.face).is_some_and(hollow_round));
+                    if tangent || turns == Some(ConvexAlong::Concave) {
+                        smooth |= tangent;
                         piece.insert(x.face);
                         stack.push(x.face);
                     } else {
@@ -277,13 +320,13 @@ fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
             || piece.len() >= total
             || piece.iter().any(|g| taken.contains(g))
             || rim.is_empty()
-            || !rim.iter().all(|&e| along(e) == Some(true))
+            || !rim.iter().all(|&e| along(e) == Some(ConvexAlong::Convex))
         {
             continue;
         }
         found.push(Feature {
             faces: piece.into_iter().collect(),
-            through: true,
+            through: !smooth,
         });
     }
     found
@@ -376,87 +419,172 @@ fn cavity(
         .into_iter()
         .filter(|p| p.faces.iter().all(|f| !opened.contains(f)))
         .collect();
-    let delete = |faces: &[FaceId], cx: &mut Cx<'_>| match scx_local::delete_faces(body, faces, cx)
-    {
-        Ok(d) => Ok(Some(d)),
-        Err(e) => kept(OffsetError::Local(e)),
+    match split(body, opened, thickness, join, pieces, &[], cx) {
+        Ok(made) => Ok(Some(made)),
+        Err(Unsplit::NoFeature) => Ok(None),
+        Err(Unsplit::Step(e)) => kept(e),
+        // Never the body returned whole, and returned, not declined: the route after the split
+        // returns the body whole (row PF6018).
+        Err(Unsplit::Empty) => Err(OffsetError::NoSolid),
+    }
+}
+
+/// Why [`split`] made no cavity.
+enum Unsplit {
+    /// There is no feature to split off.
+    NoFeature,
+    /// A step refused, stopped, ran out or failed.
+    Step(OffsetError),
+    /// Every step was made and nothing of the cavity stays.
+    Empty,
+}
+
+impl From<OffsetError> for Unsplit {
+    fn from(e: OffsetError) -> Self {
+        Self::Step(e)
+    }
+}
+
+/// The cavity of `body`'s inward shell by `thickness` (negative), open through `opened`, split
+/// off the features `landed` (`crate::landing`): every other feature stays in `A`, whose
+/// cavity is made as that body's own is, by its offset through the ordinary gate, or by the
+/// split of its features where that changes topology. The split was chosen from the body, so there is no other
+/// route after it: whatever a step refuses is the shell's refusal.
+///
+/// # Errors
+///
+/// [`OffsetError::NoSolid`] where nothing of the cavity stays;
+/// [`ShellWhy::LandedCut`] where a made offset comes near a landed feature's grown material on a
+/// face it does not own ([`Landed::apart`]); [`ShellWhy::OpeningLost`] where a deletion takes an
+/// open face; otherwise the refusal of the step, a stop as [`OffsetError::Stopped`].
+pub(crate) fn cavity_less(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    thickness: Length,
+    landed: &[Landed],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let pieces = landed.iter().map(|l| l.feature.clone()).collect();
+    split(body, opened, thickness, Join::Extend, pieces, landed, cx).map_err(|e| match e {
+        Unsplit::Step(e) if e.kind() == ErrorKind::Cancelled => OffsetError::Stopped,
+        Unsplit::Step(e) => e,
+        Unsplit::NoFeature | Unsplit::Empty => OffsetError::NoSolid,
+    })
+}
+
+/// [`cavity`] less the features `pieces`; `landed` are those of them chosen up front
+/// ([`cavity_less`]), empty where the offset's refusal chose the split.
+fn split(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    thickness: Length,
+    join: Join,
+    pieces: Vec<Feature>,
+    landed: &[Landed],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, Unsplit> {
+    let delete = |faces: &[FaceId], cx: &mut Cx<'_>| {
+        scx_local::delete_faces(body, faces, cx).map_err(OffsetError::Local)
     };
     // Each pocket's deletion alone, kept for its material; a piece whose deletion refuses is
-    // not a pocket. A through feature whose deletion refuses would stay in `A`, whose offset
+    // not a pocket, but for a landed one, which was chosen. A through feature whose deletion refuses would stay in `A`, whose offset
     // then meets the same change of topology: the split declines at once.
     let mut alone = Vec::new();
     for piece in pieces {
-        match delete(&piece.faces, cx)? {
-            Some(one) => alone.push((piece.faces, one)),
-            None if piece.through => return Ok(None),
-            None => {}
+        match delete(&piece.faces, cx) {
+            Ok(one) => alone.push((piece.faces, one)),
+            Err(e) if piece.through || !landed.is_empty() => return Err(e.into()),
+            Err(e) => {
+                kept::<()>(e)?;
+            }
         }
     }
     if alone.is_empty() {
-        return Ok(None);
+        return Err(Unsplit::NoFeature);
     }
     let all_faces: Vec<FaceId> = alone.iter().flat_map(|(p, _)| p.iter().copied()).collect();
-    let Some(filled) = delete(&all_faces, cx)? else {
-        return Ok(None);
-    };
+    let filled = delete(&all_faces, cx)?;
     // The open faces are kept by the deletions (a feature's rim face loses only that loop).
-    if opened.iter().any(|&o| filled.body.face(o).is_none()) {
-        return Ok(None);
+    if let Some(&face) = opened.iter().find(|&&o| filled.body.face(o).is_none()) {
+        return Err(refused(ShellWhy::OpeningLost { face }));
     }
     let filled: Done<Offset> = filled.kind();
     // perf: per pocket a deletion, a Boolean, an offset and a Boolean, and one offset of `A`
     // (and for a shell a Boolean), against the one offset (and Boolean) of the own route;
-    // taken only where that route refused (`TopologyChanges`).
+    // taken only where that route refused (`TopologyChanges`) or is known to (`crate::landing`).
     let a = &filled.body;
     let a_asks: Vec<(FaceId, Length)> = a
         .faces()
-        .map(scx_brep::Face::id)
+        .map(Face::id)
         .filter(|f| !opened.contains(f))
         .map(|f| (f, thickness))
         .collect();
-    let inner = match offset_faces_opened(a, &a_asks, opened, join, cx) {
-        Ok(o) => o.done,
-        Err(e) => return kept(e),
+    // A rib the wall closes: `A`'s offset loses its crest and walls, so where `A` is proved to be
+    // the union of its faces' sides that union is its cavity, chosen from its planes with no
+    // offset tried.
+    // perf: the reading's Booleans, only on a body with such a rib beside a landed cut.
+    let read = if !landed.is_empty()
+        && join == Join::Extend
+        && crate::landing::rib_closes(a, opened, -thickness.mm())
+    {
+        crate::terms::cavity(a, opened, thickness.mm(), cx)?
+    } else {
+        None
     };
-    let inner = match crate::apex::capped(a, &a_asks, join, inner, cx) {
-        Ok(o) => o,
-        Err(e) => return kept(e),
+    let whole = match read {
+        Some(made) => Ok(made),
+        None => offset_faces_opened(a, &a_asks, opened, join, cx).map(|o| o.done),
+    };
+    let inner = match whole {
+        Ok(o) => crate::apex::capped(a, &a_asks, join, o, cx)?,
+        // Owed::ScxRetry (RD54): `A` without its landed cut is a body as any other, and where its
+        // other features break through its offset its cavity is their split, taken on that
+        // refusal as it is for the shell of `A` alone. The landed cut has no second route.
+        Err(e @ OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. }))
+            if !landed.is_empty() =>
+        {
+            let other = cavity(a, opened, thickness, join, cx)?;
+            let made = other.ok_or(Unsplit::Step(e))?;
+            cx.scratch.owe(Owed::ScxRetry, None);
+            made
+        }
+        Err(e) => return Err(e.into()),
     };
     let mut made = filled.then(inner);
+    if let Some(l) = landed
+        .iter()
+        .find(|l| !l.apart(&made.body, &made.changes, -thickness.mm()))
+    {
+        return Err(refused(ShellWhy::LandedCut { face: l.floor }));
+    }
     let out = Length::from_mm(-thickness.mm());
     // Each pocket grown alone: grown pockets may run into each other, which their union
     // (taken here as one subtraction after another) settles.
     for (_, one) in alone {
         made.report.extend(one.report.kind());
-        let b = match solid_boolean(&one.body, body, BooleanOp::Subtract, cx) {
-            Ok(d) => d,
-            Err(e) => return kept(OffsetError::Boolean(e)),
-        };
+        let b = solid_boolean(&one.body, body, BooleanOp::Subtract, cx)
+            .map_err(OffsetError::Boolean)?;
         made.report.extend(b.report.kind());
         let b_asks: Vec<(FaceId, Length)> = b.body.faces().map(|f| (f.id(), out)).collect();
-        let grown = match offset_body_by(&b.body, &b_asks, join, cx) {
-            Ok(o) => o,
-            Err(e) => return kept(e),
-        };
-        let grown = match crate::apex::capped(&b.body, &b_asks, join, grown, cx) {
-            Ok(o) => o,
-            Err(e) => return kept(e),
-        };
+        let grown = offset_body_by(&b.body, &b_asks, join, cx)?;
+        let grown = crate::apex::capped(&b.body, &b_asks, join, grown, cx)?;
         made.report.extend(grown.report);
-        made = match solid_boolean(&made.body, &grown.body, BooleanOp::Subtract, cx) {
-            Ok(d) => made.then(d.kind()),
-            Err(e) => return kept(OffsetError::Boolean(e)),
-        };
+        let less = solid_boolean(&made.body, &grown.body, BooleanOp::Subtract, cx)
+            .map_err(OffsetError::Boolean)?;
+        made = made.then(less.kind());
     }
     // The identity's cavity is empty: the grown pockets cover the body's inward offset, so
     // the walls cross everywhere and no cavity stays (a cup whose floor and walls are both
-    // thinner than twice the wall, row PF6018). The shell has no cavity to cut: refused as
-    // an empty cavity is on every route (`NoSolid`), never the body returned whole, and returned,
-    // not declined (`kept`): the route after the split returns the body whole.
+    // thinner than twice the wall, row PF6018). The shell has no cavity to cut.
     if !made.body.regions().any(scx_brep::Region::is_solid) {
-        return Err(OffsetError::NoSolid);
+        return Err(Unsplit::Empty);
     }
-    Ok(Some(made))
+    Ok(made)
+}
+
+/// The shell's refusal `why`, as a step's.
+fn refused(why: ShellWhy) -> Unsplit {
+    Unsplit::Step(OffsetError::Unsupported(OffsetUnsupported::Shell(why)))
 }
 
 #[cfg(test)]
@@ -472,7 +600,7 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
 
     use super::*;
-    use crate::error::{OffsetDefect, OffsetUnsupported};
+    use crate::error::OffsetDefect;
 
     fn mm(v: f64) -> Length {
         Length::from_mm(v)

@@ -90,9 +90,19 @@ pub enum SpringWhy {
     Behind,
     /// A weight would not stay positive.
     Weight,
-    /// The face is neither a plane nor a quadric (or a quadric beside an edge left sharp):
-    /// springs on it are not built yet (row `PF6266`, its shape law open).
+    /// The face is neither a plane, a quadric nor a NURBS surface (or it is a quadric beside
+    /// an edge left sharp or a NURBS face): springs on it are not built (row `PF6266`).
     General,
+    /// The face is a NURBS surface that does not hold the flat edge its rails prescribe over
+    /// its whole length, within the resolution (row `PF6266`): springs on such a face are not
+    /// built, its shape law open.
+    FlatOffFace,
+    /// The face is a NURBS surface that holds the flat edge, but its normal leaves the edge's
+    /// plane's along it.
+    FlatTurns,
+    /// The face is a NURBS surface not proved, nor refuted, to hold the flat edge with its
+    /// plane's normal along it.
+    FlatUnproved,
 }
 
 impl core::fmt::Display for SpringWhy {
@@ -105,8 +115,13 @@ impl core::fmt::Display for SpringWhy {
             Self::Parallel => "the rails run parallel in the face's parameter plane",
             Self::Behind => "the rails cross behind an end in the face's parameter plane",
             Self::Weight => "a weight of the spring would not stay positive",
-            Self::General => {
-                "springs on a face that is neither a plane nor a quadric are not built"
+            Self::General => "springs are not built on a face of its kind at such a corner",
+            Self::FlatOffFace => "the NURBS face bends away from the flat edge between the rails",
+            Self::FlatTurns => {
+                "the NURBS face's normal turns along the flat edge between the rails"
+            }
+            Self::FlatUnproved => {
+                "the NURBS face is not proved flat along the edge between the rails"
             }
         })
     }

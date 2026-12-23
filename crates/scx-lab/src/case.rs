@@ -393,15 +393,14 @@ pub enum Edges {
     },
     /// `sweep_edges(of, part)` (PF6366): the edges of `of`'s descendants of a sweep
     /// ([`crate::swept`]) in its start or end section, or along its path
-    /// ([`crate::swept::Swept::part`]); with `near_path(.., lo, hi)` only those whose middle lies `lo` to
-    /// `hi` from the path in the profile's units, and with `ends_at(.., point)` only those with
-    /// an end at a world point ([`crate::swept::takes`]).
+    /// ([`crate::swept::pick`]); with `near_path(.., lo, hi)` only those of the profile's corners
+    /// `lo` to `hi` from the path, and with `at_corner(.., [x, y])` only those of the corner there.
     Swept {
         /// The shape whose sweeps' edges are matched.
         of: usize,
         /// Which part.
         part: crate::swept::Part,
-        /// Only edges lying here (near the path, or ending at a point).
+        /// Only edges of these of the profile's corners.
         at: crate::swept::Where,
     },
     /// `on_side(sel, point, normal)` (PF6361): the edges `sel` picks whose nine readings (both

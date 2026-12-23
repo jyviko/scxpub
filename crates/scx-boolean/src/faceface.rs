@@ -47,7 +47,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
 use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId};
-use scx_curve::circle_gap::circle_on_arc;
+use scx_curve::circle_gap::{circle_on_arc, ellipse_on_arc};
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
@@ -75,6 +75,7 @@ use scx_surface::{
     Aim, Closed, GapError, Short, Surface, SurfaceKind, curve_surface_gap, one_period, read_as,
 };
 
+use crate::ball_ring::seam_dip;
 use crate::boolean::Interference;
 use crate::contact::{ByPlace, On, Refusal, Span, Touched, near_face};
 use crate::coplanar_circles;
@@ -443,6 +444,9 @@ pub(crate) struct FaceFace {
     /// the union unless the pair's film is recorded closed there, the dropped piece then the
     /// gap the film closes.
     pub(crate) dropped_across: BTreeSet<[FaceId; 2]>,
+    /// The walls decided to cross in two lines, as stage 2 decided them (PF6253): the build
+    /// reads no crevice between the two ([`crate::build`]'s lenses).
+    pub(crate) crossings: OwnCrossings,
 }
 
 impl FaceFace {
@@ -2678,7 +2682,9 @@ fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
 /// Whether a piece on `faces` (a section, or a stretch of the edge `from` names) lies on a wall
 /// of the other side than `side`'s that crosses a wall `side`'s edge `e` bounds in two lines
 /// (PF6253, [`OwnCrossings`]): the piece and `e` are then slices of the two walls, which meet on those
-/// lines and run along each other nowhere, however near they stand.
+/// lines and run along each other nowhere, however near they stand. The same for a piece on a
+/// chamfer past such a wall's rim at `e`'s level (PF6645, [`OwnCrossings::past_rim`]): the section of
+/// `e`'s own cap with the chamfer is the chamfer's rim, not `e`.
 fn walls_cross(
     ops: Operands<'_>,
     ix: &Index,
@@ -2707,10 +2713,15 @@ fn walls_cross(
 
 /// Whether the edge `ed` of `side` bounds a wall that crosses the wall `f` of the other side in
 /// two lines (PF6253, [`OwnCrossings`]): it meets `f` on those lines alone, and no stretch of it
-/// lies on `f`, though between them it may stand within the coincidence of `f` all along.
+/// lies on `f`, though between them it may stand within the coincidence of `f` all along. The same
+/// for such a wall's rim and a chamfer past the other wall's rim at its level
+/// ([`OwnCrossings::past_rim`]), and for an edge of that chamfer and the wall (PF6645).
 fn bounds_a_crossing(ix: &Index, side: Side, ed: Edge<'_>, f: FaceId) -> bool {
-    ed.fins()
-        .any(|fin| ix.crossings.lines(side, fin.face, f).is_some())
+    ix.crossings.past_rim(side, ed.id(), f)
+        || ix.crossings.edge(side, ed.id(), [f])
+        || ed
+            .fins()
+            .any(|fin| ix.crossings.lines(side, fin.face, f).is_some())
 }
 
 /// The distance from `p` to the nearer end of the edge `ed` where that is within `reach`:
@@ -6620,7 +6631,70 @@ fn rim_crossings(ix: &Index, found: &[Point], faces: [FaceId; 2]) -> Vec<general
             });
             let on_rim = other.iter().any(|o| matches!(o, On::Edge { .. }));
             if let (Some(uv), true) = (inside, on_rim) {
-                out.push(general::RimCrossing { side, uv });
+                out.push(general::RimCrossing::Through { side, uv });
+            }
+        }
+    }
+    out
+}
+
+/// The nodes of the face pair `faces` that the stated tangent contacts `stated` name (row
+/// PF6586): each of stage 3's merged points on a stated edge that bounds one of the two faces, a
+/// face tangent to a support along it, and on an edge that bounds the other face and that
+/// support. Where the other face is tangent to the support too (the intersector proves it on the
+/// two surfaces, [`general::RimCrossing::Node`]) the pair's section passes through the point.
+fn stated_nodes(
+    ops: Operands<'_>,
+    ix: &Index,
+    found: &[Point],
+    stated: &[crate::given::TangentPair],
+    faces: [FaceId; 2],
+) -> Vec<general::RimCrossing> {
+    let [fa, fb] = faces;
+    let mut out = Vec::new();
+    for &(_, _, side, fact) in stated {
+        let crate::Fact::TangentAlong {
+            edge,
+            own,
+            face: support,
+            ..
+        } = fact
+        else {
+            continue;
+        };
+        let (mine, other) = match side {
+            Side::A => (fa, fb),
+            Side::B => (fb, fa),
+        };
+        if own != mine || support == other {
+            continue;
+        }
+        let bounds = |e: EdgeId| {
+            ops.of(side.other()).edge(e).is_some_and(|e| {
+                let on = |f: FaceId| e.fins().any(|fin| fin.face == f);
+                on(other) && on(support)
+            })
+        };
+        for i in ix.through(fa, fb) {
+            let Some(p) = found.get(i) else {
+                continue;
+            };
+            let [on_a, on_b] = &p.on;
+            let (here, there) = match side {
+                Side::A => (on_a, on_b),
+                Side::B => (on_b, on_a),
+            };
+            if here
+                .iter()
+                .any(|o| matches!(*o, On::Edge { edge: e, .. } if e == edge))
+                && there
+                    .iter()
+                    .any(|o| matches!(*o, On::Edge { edge: e, .. } if bounds(e)))
+            {
+                let node = general::RimCrossing::Node { at: p.at };
+                if !out.contains(&node) {
+                    out.push(node);
+                }
             }
         }
     }
@@ -6723,6 +6797,7 @@ fn pairs<'o>(
     );
     let res = ops.a.resolution();
     let mut out = FaceFace {
+        crossings: found.touched.apart().clone(),
         vertex_touches: found.touches.clone(),
         shortened: found.shortened.clone(),
         ..FaceFace::default()
@@ -6821,6 +6896,25 @@ fn pairs<'o>(
                 }
                 _ => crate::tangent_along::Contact::TANGENT,
             };
+            // a cone's round (row PF6586): proved from its definition, not its net's rows
+            if let (Surface::Cone(cone), crate::Fact::TangentAlong { order: 1, .. }) = (plane, fact)
+            {
+                let met = read.map_or(crate::tangent_ball::Contact::NoProof, |read| {
+                    crate::tangent_ball::meets_along(cone, own, &read, reach)
+                });
+                match met {
+                    crate::tangent_ball::Contact::Proved => {}
+                    crate::tangent_ball::Contact::Estimated => {
+                        out.sampled.push(([fa, fb], Owed::TangentContact));
+                    }
+                    crate::tangent_ball::Contact::NoProof => {
+                        return Err(BooleanError::Unsupported(BooleanUnsupported::TangentFact {
+                            fact,
+                        }));
+                    }
+                }
+                continue;
+            }
             let met = read.map_or(crate::tangent_along::Tangent::NoProof, |read| {
                 crate::tangent_along::meets_along(plane, plane_uv, &read, reach, contact)
             });
@@ -7032,7 +7126,14 @@ fn pairs<'o>(
                     _ if sampled => Route::Sampled,
                     _ => Route::Proved,
                 };
-                let crossings = rim_crossings(&ix, &found.points, [fa, fb]);
+                let mut crossings = rim_crossings(&ix, &found.points, [fa, fb]);
+                crossings.extend(stated_nodes(
+                    ops,
+                    &ix,
+                    &found.points,
+                    &found.tangent,
+                    [fa, fb],
+                ));
                 let ask = Ask {
                     faces: [fa, fb],
                     surfaces: [na.clone(), nb.clone()],
@@ -9371,6 +9472,7 @@ fn stretch(
     if let Some(w) = t
         && !weld
         && (inside_between_crossings(line, w, other.face.surface(), reach)
+            || seam_inside(ops, (side, ed), line, w, other.face.surface(), reach)
             || net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?)
     {
         return Ok(None);
@@ -9563,6 +9665,7 @@ fn crossing_runs(
                     // A window between two crossings the edge is proved to make with the
                     // surface is inside it, not on it (PF2234).
                     if inside_between_crossings(curve, over, other.face.surface(), reach)
+                        || seam_inside(ops, (side, ed), curve, over, other.face.surface(), reach)
                         || net_inside_between_crossings(
                             other, curve, *interval, over, reach, budget, stop,
                         )?
@@ -10216,8 +10319,7 @@ fn spread_end(
 /// provably farther than `reach` inside the cylinder (PF2938: a wall's top edge 1.00000125e-5
 /// inside a tilted hole between crossings 1.79e-2 apart, beside which the hole's section with
 /// the wall's top runs; lying on the hole, it left the hole's loops off its face). Such a
-/// stretch is no span at any reading. Anything else is `false`, and the stretch is read as
-/// before.
+/// stretch is no span at any reading. Anything else is `false`, and the stretch is read as before.
 // perf: one closed-form root pair per line edge read against a sphere or a cylinder, and one
 // interval distance for a cylinder; nothing for other kinds.
 fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> bool {
@@ -10248,6 +10350,29 @@ fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> 
     };
     let mid = (0.5 * (lo.mid() + hi.mid())).clamp(t.min(), t.max());
     between && depth_in_cylinder(o + d * mid, c, z, r).lo > reach
+}
+
+/// PF6889: [`inside_between_crossings`] for a ball's seam `ed` of `side`, on the curve `e`,
+/// against another ball `s`, where the two balls cross in a circle: the stretch `t` lies between
+/// the seam's two crossings ([`seam_dip`]), each end of `t` between them or within `reach` of one.
+/// `false` for any other edge or surface: an edge that bounds its faces is read as before.
+// perf: one kind match per window or stretch; two closed forms for a ball's seam near a ball.
+fn seam_inside(
+    ops: Operands<'_>,
+    (side, ed): (Side, Edge<'_>),
+    e: &Curve,
+    t: Extent1d,
+    s: &Surface,
+    reach: f64,
+) -> bool {
+    let (Curve::Circle(c), Surface::Sphere(k)) = (e, s) else {
+        return false;
+    };
+    let read = (reach, ops.a.resolution().zone().mm());
+    seam_dip(ops.of(side), ed, c, k, t.mid(), read).is_some_and(|dip| {
+        let slack = reach / c.radius().mm();
+        dip[0] - slack <= t.min() && t.max() <= dip[1] + slack
+    })
 }
 
 /// PF3434: [`inside_between_crossings`] for a line edge `e` (over `interval`) against a
@@ -12555,7 +12680,7 @@ fn on_edge(
 /// the arc is within its sagitta of its chord (`PT18b`: a cap circle grazing a box side a
 /// hair inside its tangent, where the window opens past the corner the merge holds). A circle
 /// also holds on a circular boundary edge whose arc it stays within coincidence of over the
-/// whole gap ([`circle_on_arc`], `PF2233`). On a closed curve the point beyond may be a period
+/// whole gap ([`circle_on_arc`], `PF2233`), and so does an ellipse ([`ellipse_on_arc`], PF6779). On a closed curve the point beyond may be a period
 /// on or back. A piece open at both ends has each end carried so, to two different points.
 /// `None` for any other edge, or no such point.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
@@ -12653,6 +12778,22 @@ fn bridged(
     })
 }
 
+/// Whether a circle or an ellipse over `t` is within `reach` of `rim` over `interval`; `false` for any
+/// other curve.
+fn conic_on_arc(
+    curve: &Curve,
+    t: Extent1d,
+    rim: &scx_curve::Circle,
+    interval: Extent1d,
+    reach: f64,
+) -> bool {
+    match curve {
+        Curve::Circle(c) => circle_on_arc(c, t, rim, interval, reach),
+        Curve::Ellipse(e) => ellipse_on_arc(e, t, rim, interval, reach),
+        _ => false,
+    }
+}
+
 /// Whether the gap of `curve` from its open end `open` to the cut at `at` (the merged point
 /// `i`) lies on a boundary edge of `of`, as [`bridged`] reads it.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
@@ -12697,7 +12838,9 @@ fn gap_on_edge(
     // flat face's rim by up to the coincidence, the two touching at the point the merge
     // holds, `PF2233`): [`circle_on_arc`], a certified bound over the gap's whole arc, at
     // the edge's coincidence as below.
-    if let (Curve::Circle(c), Some(gap)) = (curve, gap) {
+    // An ellipse too, by [`ellipse_on_arc`] (PF6779: a pocket's leaning side cuts a hole's wall in
+    // one, and at the hole's rim runs 4e-6 inside the point the two are merged at).
+    if let (Curve::Circle(_) | Curve::Ellipse(_), Some(gap)) = (curve, gap) {
         let size = |x: Point3| x.x.abs().max(x.y.abs()).max(x.z.abs());
         let arc = first.iter().any(|&e| {
             (second.contains(&e) || holds(e))
@@ -12719,7 +12862,7 @@ fn gap_on_edge(
                         far,
                     )
                     .mm();
-                    circle_on_arc(c, gap, rim, *interval, reach)
+                    conic_on_arc(curve, gap, rim, *interval, reach)
                 })
         });
         if arc {

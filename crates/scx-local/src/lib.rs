@@ -106,8 +106,8 @@ pub use edge_edit::{
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use events::{Decision, EventKind, LocalEvent, LocalEvents, Unclassified, local_events};
 pub use extend::{
-    Continuation, ExtendRefusal, ExtendUnsupported, Extended, MeetRefusal, MeetUnsupported,
-    extend_each_other, extend_sheet, mate_sheet_edge,
+    Continuation, ExtendRefusal, ExtendUnsupported, Extended, Measure, MeetRefusal,
+    MeetUnsupported, extend_each_other, extend_sheet, mate_sheet_edge,
 };
 pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
 pub use grown::{LumpBound, emptied_rounds, fallen_lump, open_direction, stands, stranded_faces};

@@ -522,3 +522,140 @@ fn a_tie_reads_the_same_in_either_order_of_its_faces() {
         }
     }
 }
+
+/// A crossing is ahead, behind, or not told from either within what the pair's edges leave
+/// open: then it claims as far as it may lie, and is never dropped.
+#[test]
+fn a_crossing_near_its_edge_s_start_claims_as_far_as_it_may_lie() {
+    // the turned boxes' own, 1e-4 degrees off: 2.87e-7 ahead, known to a thousandth of `tol`
+    assert_eq!(ahead(2.87e-7, 1e-3 * tol()), Ahead::Yes);
+    assert_eq!(ahead(-2.87e-7, 1e-3 * tol()), Ahead::Behind);
+    assert_eq!(ahead(1.0, 3.0), Ahead::Within(4.0));
+    assert_eq!(ahead(-1.0, 3.0), Ahead::Within(2.0));
+    assert_eq!(ahead(0.0, 0.0), Ahead::Within(0.0));
+    // edges in one line leave their crossing anywhere
+    let same = sine_between([Vec3::new(1.0, 0.0, 0.0); 2]);
+    assert_eq!(ahead(1.0, 1e-9 / same), Ahead::Unresolved);
+    // two lines started a hair either side of x and turned 15 degrees towards it cross at
+    // `hair / sin 15` along each, within twice the hair over the sine of the 30 between them
+    let hair = 1e-6;
+    let turn = |deg: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+        Vec3::new(c, s, 0.0)
+    };
+    let sine = sine_between([turn(15.0), turn(-15.0)]);
+    let along = hair / scx_num::fmath::sin(15.0_f64.to_radians());
+    assert!(along > 2.0 * hair && along < 2.0 * hair / sine);
+}
+
+/// A crossing past a net's end, 2 tolerances along its round, is let off only by a checked
+/// crossing more than one tolerance farther on: not by one that may lie 4 along and may lie
+/// behind, whichever comes first, nor by a tie.
+#[test]
+fn only_a_checked_crossing_lets_off_one_past_a_net_s_end() {
+    let (tol, d) = (tol(), 2.0 * tol());
+    let Ahead::Within(reach) = ahead(0.0, 4.0 * tol) else {
+        panic!("told from behind")
+    };
+    assert!(reach > d + tol);
+    let mut open = Claim::<u8>::default();
+    open.within(reach);
+    assert!(!open.clears(d, tol));
+    assert_eq!((open.least(), open.contact()), (reach, None));
+    // each order: (checked station, whether it lets the crossing off)
+    for (far, clears) in [(2.0, false), (2.5, false), (3.5, true), (6.0, true)] {
+        let far = far * tol;
+        let mut first = Claim::default();
+        first.within(reach);
+        first.checked(far, 1_u8);
+        let mut last = Claim::default();
+        last.checked(far, 1_u8);
+        last.within(reach);
+        for claim in [first, last] {
+            assert_eq!(claim.clears(d, tol), clears, "{claim:?}");
+            // its contact is read though the other may lie farther
+            assert_eq!(claim.contact(), Some(1));
+            assert_eq!(claim.least(), far.max(reach));
+        }
+    }
+    // exactly one tolerance farther is a tie
+    let mut tie = Claim::default();
+    tie.checked(d + tol, 1_u8);
+    assert!(!tie.clears(d, tol));
+}
+
+/// The farther of two checked crossings gives the contact in either order; of two at one
+/// station, the first.
+#[test]
+fn the_farthest_checked_crossing_gives_the_contact() {
+    for order in [[(1.0, 'a'), (3.0, 'b')], [(3.0, 'b'), (1.0, 'a')]] {
+        let mut claim = Claim::default();
+        for (d, at) in order {
+            claim.checked(d, at);
+        }
+        assert_eq!((claim.least(), claim.contact()), (3.0, Some('b')));
+    }
+    let mut claim = Claim::default();
+    claim.checked(3.0, 'a');
+    claim.checked(3.0, 'b');
+    assert_eq!(claim.contact(), Some('a'));
+}
+
+/// A direction of no length has no sine, and the other's does not stand in for it.
+#[test]
+fn a_sine_that_is_not_known_is_not_dropped() {
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let none = sine_between([x, Vec3::new(0.0, 0.0, 0.0)]);
+    let right = sine_between([x, Vec3::new(0.0, 1.0, 0.0)]);
+    assert_eq!(right, 1.0);
+    for sine in [lesser_sine(none, right), lesser_sine(right, none)] {
+        assert_eq!(ahead(1.0, 1e-9 / sine), Ahead::Unresolved);
+    }
+    assert_eq!(lesser_sine(right, 0.5), 0.5);
+}
+
+/// Three rounds of 1e-3 at a block's corner, on its NURBS twin: each crossing lies 1e-3 along
+/// both of its rounds. An edge that starts 6e-4 off the vertex leaves the crossing of the two
+/// others, short as it is, where it was, and only its own are less well known.
+#[test]
+fn an_edge_that_misses_the_vertex_changes_no_other_pair_s_claim() {
+    let doc = Document::default();
+    let body = scx_bodyq::nurbs_twin(&block(), &[]).unwrap().body;
+    let v = body.vertices().next().unwrap().id();
+    let edges: Vec<EdgeId> = (body.edges())
+        .filter(|e| e.ends().contains(&v))
+        .map(Edge::id)
+        .collect();
+    let r = 1e-3;
+    let asks = [BlendAsk {
+        edges,
+        size: crate::Size::Radius(Length::from_mm(r)),
+        section: scx_surface::blend::Section::Circle,
+    }];
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let plan = crate::plan(&body, &asks, doc.resolution().approx(), &mut budget, &stop).unwrap();
+    let corner = plan.corners().iter().find(|c| c.vertex() == v).unwrap();
+    let mut net = net(&body, &plan, &asks, corner, &mut budget, &stop).unwrap();
+    let before = net.least(&mut budget, &stop).unwrap();
+    assert_eq!(before.len(), 3);
+    for l in &before {
+        assert!((l - r).abs() <= 1e-3 * tol(), "{before:?}");
+    }
+    // the third edge moved across itself, along the first
+    let along = net.parts.rounds[0].first().1.normalized().unwrap().as_vec();
+    let third = &mut net.parts.rounds[2];
+    let shift = Affine::translation(along * 6e-4);
+    third.curve = third.curve.transformed(&shift).unwrap().0;
+    let shared = net
+        .sides
+        .iter()
+        .enumerate()
+        .find(|(i, _)| !net.parts.rounds[2].faces.contains(i));
+    assert!(shared.is_some(), "the first two rounds' own face");
+    let after = net.least(&mut budget, &stop).unwrap();
+    for k in 0..3 {
+        // its own crossings are ahead by more than the 6e-4 they are known to
+        assert!((after[k] - r).abs() <= 1e-3 * tol(), "{after:?}");
+    }
+    assert_eq!(after[..2], before[..2]);
+}

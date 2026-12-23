@@ -473,3 +473,33 @@ pub fn mesh_points(b: &Brep, chord: f64) -> Vec<Point3> {
         .unwrap()
         .positions
 }
+
+/// What a chamfer or a round of size `d` along a block's edge would take from inside a boss's own
+/// sides carried on below its foot (row `PF6778`): at each depth `t` below the top the blend takes
+/// `y` from 0 to its line there, and `area(t, y)` is the boss's section inside that. Simpson's rule
+/// over the angle `t = d (1 - cos s)`, in which the round's line is smooth.
+pub fn kept_below(rolled: bool, d: f64, area: impl Fn(f64, f64) -> f64) -> f64 {
+    let n = 40_000_u32;
+    let h = core::f64::consts::FRAC_PI_2 / f64::from(n);
+    let at = |i: u32| {
+        let s = h * f64::from(i);
+        let (sin, cos) = (fmath::sin(s), fmath::cos(s));
+        let y = if rolled { d * (1.0 - sin) } else { d * cos };
+        d * sin * area(d * (1.0 - cos), y)
+    };
+    (0..n / 2)
+        .map(|i| at(2 * i) + 4.0 * at(2 * i + 1) + at(2 * i + 2))
+        .sum::<f64>()
+        * h
+        / 3.0
+}
+
+/// The area of the ellipse about `y = c`, of half widths `a` along the edge and `b` across it, with
+/// `y` from 0 to `to`.
+pub fn ellipse_within(c: f64, [a, b]: [f64; 2], to: f64) -> f64 {
+    let below = |y: f64| {
+        let u = ((y - c) / b).clamp(-1.0, 1.0);
+        a * b * (u * (1.0 - u * u).sqrt() + fmath::asin(u))
+    };
+    (below(to) - below(0.0)).max(0.0)
+}

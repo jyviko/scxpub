@@ -772,6 +772,24 @@ pub fn span_lifted(
     if !(eu.is_finite() && ev.is_finite() && u.is_finite() && v.is_finite()) {
         return Ok(None);
     }
+    move_lifted(surface, [u, v], [eu, ev], budget)
+}
+
+/// How far in model space a point of `surface` may move, a bound, where its parameters start
+/// in the box `at` and each moves by at most `by`: `|S_u| by_u + |S_v| by_v`, the partials
+/// bounded over the box widened by `by`, every piece it reaches
+/// ([`Patch::jet1_over_pieces`]), outward. `Ok(None)` where they cannot be bounded.
+///
+/// # Errors
+///
+/// [`Exhausted`] where the pieces past the first exhaust `budget`.
+pub fn move_lifted(
+    surface: &Surface,
+    at: [Ivl; 2],
+    by: [f64; 2],
+    budget: &mut Budget,
+) -> Result<Option<f64>, Exhausted> {
+    let ([u, v], [eu, ev]) = (at, by);
     let u = u + Ivl::new(-eu, eu);
     let v = v + Ivl::new(-ev, ev);
     let Some(jet) = Patch::jet1_over_pieces(surface, u, v, budget)? else {

@@ -13,13 +13,14 @@
 
 use core::f64::consts::PI;
 
+use scx_blend::{InsertError, PlanError, SizeError, TraceError};
 use scx_boolean::BooleanOp;
 use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
 
 use crate::sc::{
-    block, chain, chamfer, cut, edge_at, frame, mm, rel, round, sound, union, vol, with_cx,
+    block, chain, chamfer, cut, edge_at, frame, mm, refused, rel, round, sound, union, vol, with_cx,
 };
 
 /// The ball of radius `r` about `c`, its poles along z.
@@ -160,50 +161,91 @@ fn a_chamfer_of_a_ball_socket_open_at_a_plate_s_side_builds_between_sizes_that_d
     }
 }
 
+/// The first positive root of `(1 + x) cos x = 1`: the line of a chamfer `x` times a ball's
+/// radius, each foot its size along its face (ruling D59), touches the ball at its foot there.
+/// The foot on the plate is `r + d` from the ball's centre, the one on the ball seen from it
+/// square to the line, so `(r + d) cos(d / r) = r`.
+const TOUCHES: f64 = 1.065_378_989_7;
+
+/// The chamfer `d` of the rim `edges` of the hollow `b` is refused as one whose line runs through
+/// the ball, before its foot on it, and names the size that does not: [`TOUCHES`] of the ball's
+/// radius `r`, whatever was asked (Brett's ruling D107, row `PF5108`).
+fn refused_past_the_touch(case: &str, b: &Brep, edges: &[EdgeId], r: f64, d: f64) -> f64 {
+    let err = refused(chamfer(b, edges, d));
+    let InsertError::Plan(PlanError::Trace {
+        cause:
+            TraceError::Size {
+                cause:
+                    ref cause @ SizeError::ChamferThroughFace {
+                        face,
+                        fits: Some(fits),
+                        ..
+                    },
+                ..
+            },
+        ..
+    }) = err
+    else {
+        panic!("{case}: {err:?}");
+    };
+    let on = b.face(face).unwrap().surface();
+    assert!(matches!(on, scx_surface::Surface::Sphere(_)), "{case}");
+    let fits = fits.mm();
+    assert!((fits - TOUCHES * r).abs() < 1e-9 * r, "{case}: {fits}");
+    let named = format!("a chamfer of {fits} mm clears it");
+    assert!(cause.to_string().contains(&named), "{case}: {cause}");
+    fits
+}
+
 /// solidcore's `a_chamfer_of_a_balls_pocket_takes_off_what_was_asked_or_is_refused`
 /// (solidcore/crates/solidcore-ops/tests/blend.rs, #32168's table): a ball's pocket in a
 /// plate 60 x 60 x 20, its centre on the top. A chamfer of its rim takes off its closed form
-/// ([`sphere_on_plane_chamfer`]) to 1e-6 up to the ball's radius and is refused past it; at
-/// the radius itself, where its line touches the ball at its foot, it is one or the other.
-/// The last case's pocket breaks out through the plate's side, its centre 2.5 from it; it is
-/// refused (the chamfer is wider than the ball).
+/// ([`sphere_on_plane_chamfer`]) to 1e-6 up to the size whose line touches the ball at its foot
+/// ([`TOUCHES`]), and is refused past it, naming that size, which builds (Brett's ruling D107:
+/// a cut does not fill a hollow; solidcore refuses every size past the ball's radius). The last
+/// case's pocket breaks out through the plate's side, its centre 2.5 from it; it is refused (the
+/// chamfer is wider than the ball).
 #[test]
-#[ignore = "PF5108: scx builds a rim chamfer wider than the ball"]
 fn a_chamfer_of_a_balls_pocket_takes_off_what_was_asked_or_is_refused() {
-    let mut wrong = Vec::new();
-    for (r, side, d) in [
-        (5.0, 30.0, 4.0),
-        (5.0, 30.0, 4.9),
-        (5.0, 30.0, 5.0),
-        (5.0, 30.0, 5.5),
-        (5.0, 30.0, 6.0),
-        (5.0, 30.0, 6.2),
-        (5.0, 30.0, 6.5),
-        (5.0, 30.0, 7.0),
-        (5.0, 30.0, 7.05),
-        (3.0, 30.0, 2.94),
-        (3.0, 30.0, 3.0),
-        (3.0, 30.0, 3.9),
-        (3.0, 30.0, 4.2),
-        (5.0, 2.5, 7.0),
-    ] {
-        let b = cut(
+    let pocket = |r: f64, side: f64| {
+        cut(
             &block([side - 60.0, -30.0, -20.0], [60.0, 60.0, 20.0]),
             &ball([0.0; 3], r),
-        );
-        let before = vol(&b);
-        match chamfer(&b, &rim(&b, r), d) {
-            Ok(after) => {
-                let (off, want) = (before - vol(&after), sphere_on_plane_chamfer(r, d));
-                if d > r || rel(off, want) > 1e-6 {
-                    wrong.push((r, side, d, off));
-                }
-            }
-            Err(_) if d >= r => {}
-            Err(e) => panic!("{r}, {side}, {d}: {e:?}"),
+        )
+    };
+    for (r, builds, past) in [
+        (
+            5.0,
+            &[4.0, 4.9, 5.0, 5.2, 5.326][..],
+            &[5.327, 5.5, 6.0, 6.2, 6.5, 7.0, 7.05, 8.5][..],
+        ),
+        (3.0, &[2.94, 3.0, 3.19][..], &[3.2, 3.9, 4.2][..]),
+    ] {
+        let b = pocket(r, 30.0);
+        for &d in builds {
+            chamfers_by_the_closed_form(&format!("ball {r}, chamfer {d}"), &b, r, d);
+        }
+        for &d in past {
+            let case = format!("ball {r}, chamfer {d}");
+            let fits = refused_past_the_touch(&case, &b, &rim(&b, r), r, d);
+            chamfers_by_the_closed_form(&format!("{case}: the {fits} named"), &b, r, fits);
         }
     }
-    assert!(wrong.is_empty(), "ball, side, asked, taken off: {wrong:?}");
+    let open = pocket(5.0, 2.5);
+    let err = refused(chamfer(&open, &rim(&open, 5.0), 7.0));
+    assert!(
+        matches!(
+            err,
+            InsertError::Plan(PlanError::Trace {
+                cause: TraceError::Size {
+                    cause: SizeError::ChamferThroughFace { .. },
+                    ..
+                },
+                ..
+            })
+        ),
+        "{err:?}"
+    );
 }
 
 /// solidcore's `a_chamfer_of_a_large_balls_rim_is_measured_along_the_ball`
@@ -226,31 +268,41 @@ fn a_chamfer_of_a_large_balls_rim_is_measured_along_the_ball() {
 }
 
 /// solidcore's `a_chamfer_wider_than_the_ball_beside_its_rim_is_refused_at_every_size`
-/// (solidcore/crates/solidcore-ops/tests/blend.rs, #32168 on balls of other sizes): as
-/// pockets and standing on the plate, a chamfer of the rim is refused at every size past the
-/// ball's radius `r`, where its line touches the ball at its foot; past it the line runs
-/// through the ball before it comes to the foot asked. Sizes 0.04, 0.5 and 0.9 r have their
-/// closed form ([`sphere_on_plane_chamfer`]) to 1e-6.
+/// (solidcore/crates/solidcore-ops/tests/blend.rs, #32168 on balls of other sizes), as Brett's
+/// ruling D107 has it (row `PF5108`). Past the size whose line touches the ball at its foot
+/// ([`TOUCHES`]) the line runs through the ball before it comes to the foot asked. As a pocket
+/// (a cut, which would fill the hollow there) the chamfer is refused, naming that size. As a
+/// ball standing on the plate (a fill) it builds, the sliver of the ball past the line shaved
+/// off; the change is the closed form still ([`sphere_on_plane_chamfer`], what it adds less what
+/// it shaves). Past a quarter of the ball no chamfer of the size asked is on its curve, and both
+/// are refused. Every size short of the touch has its closed form to 1e-6.
 #[test]
-#[ignore = "PF5108: scx builds a rim chamfer wider than the ball"]
 fn a_chamfer_wider_than_the_ball_beside_its_rim_is_refused_at_every_size() {
-    let mut built = Vec::new();
     for r in [5.0, 30.0, 300.0] {
         for (op, side) in NUB_AND_SOCKET {
             let b = sphere_on_plate(r, side, op);
             let edges = rim(&b, r);
-            let case = format!("ball of {r}, plate on {side}, {op:?}");
-            for d in [0.04, 0.5, 0.9].map(|x| x * r) {
-                chamfers_by_the_closed_form(&format!("{case}, {d}"), &b, r, d);
+            let cuts = matches!(op, BooleanOp::Subtract);
+            let case = |x: f64| format!("ball of {r}, plate on {side}, {op:?}, {x} r");
+            for x in [0.04, 0.5, 0.9, 1.01, 1.065] {
+                chamfers_by_the_closed_form(&case(x), &b, r, x * r);
             }
-            for d in [1.01, 1.1, 1.2, 1.23, 1.3, 1.4, 1.41, 1.42, 1.7, 1.99, 2.1].map(|x| x * r) {
-                if let Ok(after) = chamfer(&b, &edges, d) {
-                    built.push((case.clone(), d, vol(&after) - vol(&b)));
+            for x in [1.0654, 1.1, 1.2, 1.23, 1.3, 1.4, 1.41, 1.42] {
+                if cuts {
+                    refused_past_the_touch(&case(x), &b, &edges, r, x * r);
+                } else {
+                    chamfers_by_the_closed_form(&case(x), &b, r, x * r);
+                }
+            }
+            for x in [1.7, 1.99, 2.1] {
+                if cuts {
+                    refused_past_the_touch(&case(x), &b, &edges, r, x * r);
+                } else {
+                    refused(chamfer(&b, &edges, x * r));
                 }
             }
         }
     }
-    assert!(built.is_empty(), "not refused: {built:?}");
 }
 
 /// solidcore's `a_round_of_a_rim_touching_another_edge_is_refused_on_every_side`

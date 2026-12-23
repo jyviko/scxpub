@@ -13,18 +13,21 @@
 )]
 
 use crate::along_common;
-use crate::common::nurbs_twin;
+use crate::common::{nurbs_twin, polyhedron};
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use along_common::{between, doc, extrude_polygon, nurbs_crease, seams, stadium};
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, ConvexAlong, Convexity, convex_along, convex_at, convex_mid,
+    BodyqError, BodyqRefusal, ConvexAlong, Convexity, Descent, convex_along, convex_at, convex_mid,
+    descent_along,
 };
-use scx_brep::{Brep, EdgeId};
+use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::cylinder;
 
 /// The offset's smooth angle.
@@ -220,4 +223,106 @@ fn a_cylinder_s_nurbs_twin_is_convex_round_its_rims_and_tangent_at_its_seam() {
     .unwrap();
     let most = twin_agrees(&m.body);
     assert!(most <= 64, "{most}");
+}
+
+/// How a face goes from an edge, against `up`, over the part of the edge in `within`.
+fn descent(
+    body: &Brep,
+    edge: EdgeId,
+    face: FaceId,
+    up: Vec3,
+    within: Option<&Extent3d>,
+) -> Descent {
+    let mut budget = Budget::unlimited();
+    let tilt = (up, SMOOTH);
+    descent_along(body, edge, face, tilt, within, &mut budget, &Stop::new()).unwrap()
+}
+
+/// Two planes over a triangle and a quadrangle that meet in a sloping line: z = -x on one side of
+/// x = 1 + y, z = x - 2 - 2 y on the other. Each goes up from the line, though the second lies wholly
+/// under the line's upper end; seen from below each goes down. The same with every face a net.
+#[test]
+fn a_face_that_rises_from_a_sloping_edge_is_not_taken_to_go_down() {
+    let top = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, -1.0],
+        [5.0, 3.5, -4.0],
+        [3.0, 2.0, -3.0],
+        [0.0, 2.0, 0.0],
+    ];
+    let at = |c: [f64; 3]| Point3::new(c[0], c[1], c[2]);
+    let mut points = top.to_vec();
+    points.extend(top.map(|c| [c[0], c[1], -10.0]));
+    let corners: Vec<Point3> = points.iter().map(|&c| at(c)).collect();
+    let mut rings: Vec<Vec<usize>> = vec![vec![0, 1, 3, 4], vec![1, 2, 3], vec![9, 8, 7, 6, 5]];
+    rings.extend((0..5).map(|i| vec![i, i + 5, (i + 1) % 5 + 5, (i + 1) % 5]));
+    let rings: Vec<&[usize]> = rings.iter().map(Vec::as_slice).collect();
+    let made = polyhedron(&points, &rings);
+    for body in [made.clone(), nurbs_twin(&made)] {
+        // the line's edge, and the top's first, from (0, 0) to (0, 2)
+        let edge = |a: Point3, b: Point3| {
+            body.edges()
+                .find(|e| {
+                    let [s, t] = [e.start().point(), e.end().point()];
+                    let same = |p: Point3, q: Point3| (p - q).length() < 1e-9;
+                    (same(s, a) && same(t, b)) || (same(s, b) && same(t, a))
+                })
+                .unwrap()
+        };
+        let line = edge(corners[1], corners[3]);
+        assert_eq!(line.fins().count(), 2);
+        for fin in line.fins() {
+            assert_eq!(
+                descent(&body, line.id(), fin.face, Vec3::Z, None),
+                Descent::Up
+            );
+            let down = descent(&body, line.id(), fin.face, -Vec3::Z, None);
+            assert_eq!(down, Descent::Down);
+        }
+        let first = edge(corners[0], corners[4]);
+        for fin in first.fins() {
+            // the slope, and the block's end, which goes straight down
+            assert_eq!(
+                descent(&body, first.id(), fin.face, Vec3::Z, None),
+                Descent::Down
+            );
+            // and against the slope's own way along the edge it is level
+            let along = descent(&body, first.id(), fin.face, Vec3::Y, None);
+            assert_eq!(along, Descent::Level);
+        }
+        let far = Extent3d::from_corners(at([8.0, 0.0, -1.0]), at([9.0, 1.0, 0.0])).unwrap();
+        let clear = descent(
+            &body,
+            line.id(),
+            line.fins().next().unwrap().face,
+            Vec3::Z,
+            Some(&far),
+        );
+        assert_eq!(clear, Descent::Clear);
+    }
+}
+
+/// A cylinder's end from its rim, against a direction across it: down on one half of the rim and up on
+/// the other, and one of the two alone over a box round that half.
+#[test]
+fn a_descent_that_changes_along_an_edge_is_mixed_and_is_read_over_the_part_asked() {
+    let made = cylinder(
+        &Frame::WORLD,
+        Length::from_mm(5.0),
+        Length::from_mm(10.0),
+        &doc(),
+    )
+    .unwrap();
+    let (body, end) = (made.body, made.faces.top);
+    let rim = body.face(end).unwrap().uses().next().unwrap().edge().id();
+    let over = |x0: f64, x1: f64| {
+        let within =
+            Extent3d::from_corners(Point3::new(x0, -1.0, 9.0), Point3::new(x1, 1.0, 11.0)).unwrap();
+        descent(&body, rim, end, Vec3::X, Some(&within))
+    };
+    let whole = descent(&body, rim, end, Vec3::X, None);
+    assert!(matches!(whole, Descent::Mixed { .. }), "{whole:?}");
+    // from the rim at x = 5 into the end is towards -x
+    assert_eq!(over(4.0, 6.0), Descent::Down);
+    assert_eq!(over(-6.0, -4.0), Descent::Up);
 }

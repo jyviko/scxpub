@@ -28,6 +28,7 @@ use scx_make::loft::{
 use scx_make::{Made, MakeError};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -423,4 +424,180 @@ fn an_apex_on_either_side_of_the_section_gives_the_same_cone() {
             assert_eq!(e, LoftError::Refused(LoftRefusal::StepInPlane), "{z}");
         }
     }
+}
+
+/// The arch of the pin's joined spans: a cubic from `(20, 0)` over to `(-20, 0)`
+/// and the line back, at `k` of its size; the cubic whole, or cut at a quarter into two pieces
+/// told to be one drawn curve.
+fn arch(z: f64, k: f64, split: bool) -> Section {
+    let p = [[20.0, 0.0], [20.0, 30.0], [-20.0, 30.0], [-20.0, 0.0]].map(|q| [q[0] * k, q[1] * k]);
+    let mid = |a: [f64; 2], b: [f64; 2]| [0, 1].map(|i| a[i] + (b[i] - a[i]) * 0.25);
+    let cubic = |p: [[f64; 2]; 4]| {
+        let [a, b, c, d] = p.map(|q| Point2::new(q[0], q[1]));
+        Segment::cubic(a, b, c, d)
+    };
+    let base = Segment::line(Point2::new(p[3][0], p[3][1]), Point2::new(p[0][0], p[0][1]));
+    if !split {
+        return Section::new(level(z), vec![cubic(p), base]).with_joins(vec![false, false]);
+    }
+    let (a, b, c) = (mid(p[0], p[1]), mid(p[1], p[2]), mid(p[2], p[3]));
+    let (d, e) = (mid(a, b), mid(b, c));
+    let f = mid(d, e);
+    Section::new(
+        level(z),
+        vec![cubic([p[0], a, d, f]), cubic([f, e, c, p[3]]), base],
+    )
+    .with_joins(vec![false, true, false])
+}
+
+/// The pin's `a_loft_of_three_or_more_sections_closes_at_a_point` (#34991): sections on one cone
+/// or pyramid with the point as its apex loft into that solid, `A h / 3`, whichever way their
+/// planes face; a circle, a rounded slot and a point into one valid solid of less volume than their cylinder.
+#[test]
+fn sections_on_one_cone_loft_to_its_apex() {
+    let down = |z: f64| {
+        Frame::new(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, -1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    };
+    let cone = |f: &dyn Fn(f64) -> Frame| {
+        [
+            Section::new(f(0.0), disk(15.0)),
+            Section::new(f(10.0), disk(10.0)),
+        ]
+    };
+    let pyramid = |f: &dyn Fn(f64) -> Frame| {
+        [
+            Section::new(f(0.0), square(10.0)),
+            Section::new(f(10.0), square(5.0)),
+        ]
+    };
+    for f in [&level as &dyn Fn(f64) -> Frame, &down] {
+        let m = to_point(&cone(f), [0.0, 0.0, 30.0], LoftEnd::Free);
+        assert_near(measure(&m.body).volume, PI * 2250.0, 1e-9, "cone");
+        let m = to_point_valid(&pyramid(f), [0.0, 0.0, 20.0]);
+        assert_eq!(m.faces.walls.len(), 4);
+        assert_near(measure(&m.body).volume, 8000.0 / 3.0, 1e-9, "pyramid");
+    }
+    let (x, y, r) = (12.0, 5.0, 3.0);
+    let corner = |cx: f64, cy: f64, a: [f64; 2], b: [f64; 2]| {
+        Segment::arc(
+            Point2::new(cx, cy),
+            Point2::new(cx + a[0], cy + a[1]),
+            Point2::new(cx + b[0], cy + b[1]),
+            Sense::Forward,
+        )
+    };
+    let side =
+        |a: [f64; 2], b: [f64; 2]| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]));
+    let slot = vec![
+        side([r - x, -y], [x - r, -y]),
+        corner(x - r, r - y, [0.0, -r], [r, 0.0]),
+        side([x, r - y], [x, y - r]),
+        corner(x - r, y - r, [r, 0.0], [0.0, r]),
+        side([x - r, y], [r - x, y]),
+        corner(r - x, y - r, [0.0, r], [-r, 0.0]),
+        side([-x, y - r], [-x, r - y]),
+        corner(r - x, r - y, [-r, 0.0], [0.0, -r]),
+    ];
+    let hull = to_point_valid(
+        &[
+            Section::new(level(0.0), disk(15.0)),
+            Section::new(level(15.0), slot),
+        ],
+        [0.0, 0.0, 30.0],
+    );
+    let v = measure(&hull.body).volume;
+    assert!(v > 0.0 && v < PI * 225.0 * 30.0, "{v}");
+}
+
+/// The pin's `a_loft_to_a_point_not_past_its_last_section_is_refused` and
+/// `a_loft_to_a_point_saved_by_0_69_0_builds_on_open` (#34991): circles of radius 15 at 0 and
+/// 10 at 20 to a point between them, on the last one's plane or behind the first are refused; to
+/// the point at 30 they are one solid of a wall and a base whose volume lies between the frustum
+/// with the cone on it (the wall bows out past those) and the cylinder round them.
+#[test]
+fn a_point_past_the_last_circle_builds_and_one_before_it_is_refused() {
+    let two = [
+        Section::new(level(0.0), disk(15.0)),
+        Section::new(level(20.0), disk(10.0)),
+    ];
+    for z in [10.0, 20.0, -10.0] {
+        let e = refused(&two, [0.0, 0.0, z]);
+        assert_eq!(e, LoftError::Refused(LoftRefusal::ApexNotAhead), "{z}");
+    }
+    let m = to_point(&two, [0.0, 0.0, 30.0], LoftEnd::Free);
+    assert_eq!(m.faces.walls.len(), 1);
+    let v = measure(&m.body).volume;
+    let low = PI * 20.0 / 3.0 * (225.0 + 100.0 + 150.0) + PI * 100.0 * 10.0 / 3.0;
+    assert!(v > low && v < PI * 225.0 * 30.0, "{v} against {low}");
+    let wall = m.body.face(m.faces.walls[0]).unwrap().surface();
+    for i in 0..8 {
+        let (x, y) = (
+            10.0 * fmath::cos(f64::from(i)),
+            10.0 * fmath::sin(f64::from(i)),
+        );
+        let off = wall
+            .invert(
+                Point3::new(x, y, 20.0),
+                None,
+                None,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .foot()
+            .distance;
+        assert!(off < 1e-9, "the second circle is on the wall: {off}");
+    }
+}
+
+/// The pin's `a_loft_to_a_point_places_its_rows_by_the_drawn_curves` (#34991): how a drawn curve
+/// is cut into pieces moves no row, so three arches to a point are one body, each arch whole or
+/// cut in two.
+#[test]
+fn a_cut_in_a_drawn_curve_does_not_move_the_loft_to_a_point() {
+    let loft = |split: bool| {
+        let s = [(0.0, 1.0), (30.0, 0.8), (60.0, 0.6)].map(|(z, k)| arch(z, k, split));
+        to_point_valid(&s, [0.0, 5.0, 100.0])
+    };
+    let (whole, cut) = (loft(false), loft(true));
+    assert_eq!(whole.faces.walls.len(), cut.faces.walls.len());
+    let (a, b) = (measure(&whole.body), measure(&cut.body));
+    assert_near(b.volume, a.volume, 1e-9, "volume");
+    assert_near(b.area, a.area, 1e-9, "area");
+    assert!(a.centroid().unwrap().distance(b.centroid().unwrap()) < 1e-7);
+}
+
+/// Sections up a dome loft into about that dome, however they are drawn. The dome of radius 30
+/// whose level cuts are squares of half side `sqrt(900 - z^2)` holds `4 (2/3) 30^3 = 72000`; the
+/// loft through its cuts at 0, 15 and 26 is within half a percent of it. One through circles of
+/// a ball is the same drawn whole or in two halves. The pin spaces the sections by their centres'
+/// distances: 64490 for the squares, and 55149 or 81289 for the circles, whole or in halves.
+#[test]
+fn sections_up_a_dome_loft_into_it_however_they_are_drawn() {
+    let r = |z: f64| (900.0 - z * z).sqrt();
+    let squares = [0.0, 15.0, 26.0].map(|z| Section::new(level(z), square(r(z))));
+    let v = measure(&to_point_valid(&squares, [0.0, 0.0, 30.0]).body).volume;
+    assert_near(v, 72000.0, 5e-3, "the dome of squares");
+
+    let halves = |r: f64| {
+        let (a, b) = (Point2::new(r, 0.0), Point2::new(-r, 0.0));
+        let o = Point2::new(0.0, 0.0);
+        vec![
+            Segment::arc(o, a, b, Sense::Forward),
+            Segment::arc(o, b, a, Sense::Forward),
+        ]
+    };
+    let whole = [0.0, 24.0].map(|z| Section::new(level(z), disk(r(z))));
+    let cut = [0.0, 24.0].map(|z| Section::new(level(z), halves(r(z))));
+    let [a, b] = [whole, cut].map(|s| measure(&to_point_valid(&s, [0.0, 0.0, 30.0]).body).volume);
+    assert_near(b, a, 1e-9, "circles whole and in halves");
+    assert!(
+        a < PI * 900.0 * 30.0,
+        "no more than the cylinder round them holds: {a}"
+    );
 }

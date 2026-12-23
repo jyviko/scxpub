@@ -12,12 +12,15 @@
 //!   (`scx-lab-pin points refresh`);
 //! - scx's expected outcome ([`Expect`]): it `match`es the pin; it is `ahead` (scx builds a
 //!   valid body where the pin refuses or is invalid: a pin bug, docs/12); it builds a derived
-//!   `truth` the pin misses (a docs/12 entry, PF6093); or a `known` failure owned by a row, with
-//!   scx's recorded answer.
+//!   `truth` the pin misses (a docs/12 entry, PF6093); or it is `known`: an open row owns the
+//!   point, and scx's answer is recorded, not approved.
 //!
 //! [`check`] runs a point on scx and judges it ([`Status`]). A regression fails, and so does a
-//! known failure that now matches the pin ([`Status::Fixed`]) until the file is updated
-//! (`scx-lab points adopt`), so a fix is credited and recorded in the commit that makes it.
+//! known refusal or invalid body that is now a valid one, matching the pin or ahead of it
+//! ([`Status::Fixed`]), until the file is updated (`scx-lab points adopt`), so a fix is
+//! credited and recorded in the commit that makes it. A known point that records a valid body
+//! is never adopted (PF7099): agreeing with the pin says nothing of a body already judged
+//! wrong or open, so a changed one fails until a person judges it and edits the file.
 //!
 //! The file, line by line (a `#` line is a comment, blank lines and indentation are free):
 //!
@@ -37,7 +40,21 @@
 //! ```
 //!
 //! A `known` point adds the row (`row`, required) and scx's recorded answer:
-//! `expect known` then `scx {...}`.
+//! `expect known` then `scx {...}`. It is one of two things, and its note is to say which:
+//!
+//! - **a measured failure**: scx refuses what can be built, its body fails the check, or its
+//!   volume is off one derived from the construction (the note gives both figures);
+//! - **an open truth question**: scx builds a valid body and nothing derived says it is wrong. The
+//!   right volume is not derived yet, or the shape is free and has no one volume (a six-sided
+//!   corner patch, D104). A difference from the pin is not a failure by itself.
+//!
+//! A note written or changed says "failure" (or "fails") or "open question" in so many words.
+//!
+//! `pin_wrong SLUG truth V` on a known point says the pin's body is wrong though its own check
+//! passes it (PF7108, PF7275): SLUG the docs/12 entry, which holds the pin's figure, V and how V,
+//! the true volume (mm^3), was derived outside both kernels; `pin_wrong SLUG refuse` where nothing
+//! is to be built. The point is scx's gap, not a body only the pin builds, and a valid body of
+//! scx's there is judged by hand, never adopted for agreeing with the pin.
 //!
 //! A `truth` point (PF6093) is for where both kernels may build but the pin is wrong, and the
 //! right answer is derived from the construction: `expect truth V tol T bug SLUG`, V the true
@@ -62,7 +79,7 @@ use scx_brep::Brep;
 
 use crate::case::{Case, NURBS, Point, Value};
 use crate::json::Json;
-use crate::run::{Mode, ModeReport};
+use crate::run::{Mode, ModeReport, VOLUME_ACCURACY};
 use crate::script::load;
 
 /// The format's version, the file's first line.
@@ -279,9 +296,11 @@ pub enum Expect {
     Match,
     /// scx builds a valid body where the pin does not (a pin bug).
     Ahead,
-    /// A known failure, owned by the point's row: scx's answer is this one. It is a failure
-    /// against the truth, usually one the pin does not share; where the pin refuses too, it
-    /// is scx's refusal of what could be built (a beyond-pin row).
+    /// Owned by the point's open row: scx's answer is this one, recorded and not approved.
+    /// Either a measured failure (against a derived truth, usually one the pin does not share;
+    /// where the pin refuses too, scx's refusal of what could be built, a beyond-pin row), or
+    /// an open truth question: a valid body nothing derived yet says is right or wrong. The
+    /// point's note is to say which.
     Known(Answer),
     /// Both may build but the pin is wrong (a docs/12 entry), and scx builds a derived truth
     /// (PF6093): scx's valid body must be within the truth's allowance of its volume. The
@@ -402,6 +421,41 @@ pub struct Truth {
     pub tol: f64,
     /// The docs/12 slug of the pin's miss.
     pub bug: String,
+}
+
+/// Why a pin's body that passes its own check is wrong (PF7275). In the file:
+/// `pin_wrong SLUG truth V`, or `pin_wrong SLUG refuse`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinWrong {
+    /// The docs/12 entry: the pin's figure, the truth and its derivation.
+    pub bug: String,
+    /// The true volume (mm^3); `None` where the right answer is to build nothing.
+    pub truth: Option<f64>,
+}
+
+impl PinWrong {
+    /// Its words after `pin_wrong `.
+    #[must_use]
+    pub fn words(&self) -> String {
+        match self.truth {
+            Some(v) => format!("{} truth {v}", self.bug),
+            None => format!("{} refuse", self.bug),
+        }
+    }
+
+    /// The words after `pin_wrong `: `SLUG truth V`, V finite, or `SLUG refuse`.
+    fn parse(rest: &str) -> Option<Self> {
+        let w: Vec<&str> = rest.split_whitespace().collect();
+        let (slug, truth) = match w.as_slice() {
+            [slug, "refuse"] => (slug, None),
+            [slug, "truth", v] => (slug, Some(v.parse::<f64>().ok().filter(|x| x.is_finite())?)),
+            _ => return None,
+        };
+        plain_slug(slug).then(|| Self {
+            bug: (*slug).to_string(),
+            truth,
+        })
+    }
 }
 
 /// Whose answer reaches a [`Truth`].
@@ -533,6 +587,9 @@ pub struct TestPoint {
     pub values: Point,
     /// The pin's recorded answer.
     pub pin: Answer,
+    /// Why the pin's body is wrong, where it is though its check passes it: at a known point only
+    /// (a truth or a refusal names its own).
+    pub pin_wrong: Option<PinWrong>,
     /// What scx is expected to do.
     pub expect: Expect,
     /// The twin gate's known discrepancies at this point, a NURBS twin ([`twin_compare`]):
@@ -746,6 +803,7 @@ struct Draft {
     mode: Option<Mode>,
     values: Point,
     pin: Option<Answer>,
+    pin_wrong: Option<PinWrong>,
     expect: Option<String>,
     scx: Option<Answer>,
     twin_known: Vec<TwinKnown>,
@@ -791,6 +849,11 @@ impl Draft {
         if matches!(expect, Expect::Known(_)) && self.row.is_none() {
             return Err(at("a known failure is owned by a row: a row line"));
         }
+        if self.pin_wrong.is_some() && !(matches!(expect, Expect::Known(_)) && pin.valid()) {
+            return Err(at(
+                "a pin_wrong line is for a known failure where the pin's body passes its check",
+            ));
+        }
         if self.values.is_empty() {
             return Err(at("no param lines (a point is every parameter's value)"));
         }
@@ -806,6 +869,7 @@ impl Draft {
             mode: self.mode.unwrap_or(Mode::Sample),
             values: self.values,
             pin,
+            pin_wrong: self.pin_wrong,
             expect,
             twin_known: self.twin_known,
             equivalence: self.equivalence,
@@ -925,6 +989,13 @@ impl PointFile {
                                 .map_err(|at| bad(&format!("{k}: not JSON (byte {at})")))?;
                             *slot = Some(Answer::from_json(&j).map_err(|e| bad(&e))?);
                         }
+                        "pin_wrong" => {
+                            once(d.pin_wrong.is_some())?;
+                            let w = PinWrong::parse(rest).ok_or_else(|| {
+                                bad("`pin_wrong SLUG truth V` or `pin_wrong SLUG refuse`: the docs/12 entry")
+                            })?;
+                            d.pin_wrong = Some(w);
+                        }
                         "expect" => {
                             once(d.expect.is_some())?;
                             d.expect = Some(rest.to_string());
@@ -985,6 +1056,9 @@ impl PointFile {
                 let _ = writeln!(out, "  param {k} {}", v.text());
             }
             let _ = writeln!(out, "  pin {}", p.pin.json().line());
+            if let Some(w) = &p.pin_wrong {
+                let _ = writeln!(out, "  pin_wrong {}", w.words());
+            }
             let _ = writeln!(out, "  expect {}", p.expect.line());
             if let Expect::Known(a) = &p.expect {
                 let _ = writeln!(out, "  scx {}", a.json().line());
@@ -1014,8 +1088,9 @@ pub enum Status {
     /// scx no longer does what was expected: the expected answer is not met (a `match` or
     /// `ahead` point that does not, or a known failure that is now a different one).
     Regressed(String),
-    /// A known failure now matches the pin (or is ahead of it): the expectation is out of
-    /// date and fails until the file is updated (`scx-lab points adopt`).
+    /// A known refusal or invalid body is now a valid one that matches the pin (or is ahead of
+    /// it): the expectation is out of date and fails until the file is updated (`scx-lab
+    /// points adopt`). Never a known point whose record is a valid body.
     Fixed(Agreement),
     /// The point cannot be run (a parameter missing or outside its range, the script not
     /// loading): the file is out of date with the case.
@@ -1242,7 +1317,7 @@ pub fn dims_word(dims: &BTreeSet<Dim>) -> String {
 ///   - **volume**, a warning threshold: `reach` (mm, the two results' resolutions summed)
 ///     plus the largest recorded face accuracy of either body, times the larger area (a
 ///     first-order estimate of the volume between two boundaries that far apart), plus
-///     both integrations' errors ([`crate::run::VOLUME_ACCURACY`] of each volume);
+///     both integrations' errors ([`VOLUME_ACCURACY`] of each volume);
 ///   - **shape**: [`twin_shape`].
 #[must_use]
 pub fn twin_compare(
@@ -1294,8 +1369,8 @@ pub fn twin_compare(
                         .flatten()
                         .map(|acc| acc.length().mm())
                         .fold(0.0, f64::max);
-                    let allowed = (reach + fitted) * a0.max(a1)
-                        + crate::run::VOLUME_ACCURACY * (v0.abs() + v1.abs());
+                    let allowed =
+                        (reach + fitted) * a0.max(a1) + VOLUME_ACCURACY * (v0.abs() + v1.abs());
                     let gap = (v1 - v0).abs();
                     if gap > allowed {
                         diff(
@@ -1480,8 +1555,23 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
             // the failure as recorded holds, whether or not the pin fails there too (a refusal
             // the pin makes as well is still scx's failure to build the truth)
             if same_failure(answer, was) {
-                Status::Holds
+                moved(answer, was).map_or(Status::Holds, Status::Regressed)
+            } else if answer.valid() && (was.valid() || lost_measure(answer, was)) {
+                // a valid body in place of a valid one, or one that lost a recorded measure:
+                // the pin agreeing, or failing, does not say it is right
+                Status::Regressed(by_hand(answer, was))
+            } else if let (true, Some(w)) = (answer.valid(), &p.pin_wrong) {
+                let to = w.truth.map_or_else(
+                    || "nothing is to be built there".to_string(),
+                    |v| format!("the truth is {v}: judge it by hand and write `expect truth`"),
+                );
+                Status::Regressed(format!(
+                    "scx builds now ({}), and the pin's body is wrong (docs/12 {}): {to}",
+                    describe(answer),
+                    w.bug
+                ))
             } else if answer.valid() && !matches!(now, Agreement::Differ(_)) {
+                // a refusal built, or an invalid body repaired (its volume may move with it)
                 Status::Fixed(now)
             } else {
                 // another failure (another refusal, another wrong body) is not a fix
@@ -1545,6 +1635,51 @@ fn same_failure(now: &Answer, was: &Answer) -> bool {
         && measure(now.area, was.area)
 }
 
+/// How far a known point's volume may be from its record and the body still be the recorded
+/// one, relative (PF7099): the record and the run are each integrated to [`VOLUME_ACCURACY`].
+/// [`MEASURE_GAP`] is for two kernels' bodies; at a known point it hid scx reaching the truth
+/// (`cylinder_out_of_nowhere` `f2_3`, 5.5e-7 of its volume from the failure to the ledge).
+const RECORD_GAP: f64 = 2.0 * VOLUME_ACCURACY;
+
+/// Why a known point's body is not the one recorded, though its answer is alike
+/// ([`same_failure`]): its volume moved past [`RECORD_GAP`]. Whether the new body is the
+/// truth, or another to record, is judged by hand.
+///
+/// The volume alone: `scx_mass` closes each face onto its edges for it where a trim's
+/// deviation is recorded, so fitting that trim anew leaves it. An area is of the faces as
+/// trimmed, and its stated error is the integration's alone (PF7143): a trim fitted anew
+/// within its recorded accuracy moves the area of an unchanged body by more than that error.
+/// [`same_failure`] still holds it to [`MEASURE_GAP`].
+fn moved(now: &Answer, was: &Answer) -> Option<String> {
+    let (v, w) = (now.volume?, was.volume?);
+    ((v - w).abs() > RECORD_GAP * w.abs()).then(|| by_hand(now, was))
+}
+
+/// Whether `was` records a volume or an area that `now` does not have.
+fn lost_measure(now: &Answer, was: &Answer) -> bool {
+    (was.volume.is_some() && now.volume.is_none()) || (was.area.is_some() && now.area.is_none())
+}
+
+/// What a changed known point asks of a person: both bodies' figures, and the line to record.
+fn by_hand(now: &Answer, was: &Answer) -> String {
+    let figures = |a: &Answer| {
+        let figure = |x: Option<f64>| x.map_or_else(|| "none".to_string(), |x| format!("{x:?}"));
+        format!(
+            "{} volume {} area {}",
+            describe(a),
+            figure(a.volume),
+            figure(a.area)
+        )
+    };
+    format!(
+        "the known point's body changed: was {}, now {}; judge the body against the truth, then \
+         expect it or record it: scx {}",
+        figures(was),
+        figures(now),
+        now.json().line()
+    )
+}
+
 /// One point's result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Checked {
@@ -1602,6 +1737,7 @@ pub fn check(source: &str, file: &PointFile) -> Vec<Checked> {
 
 /// `file` with every [`Status::Fixed`] point of `checked` adopted: its expectation becomes
 /// `match` (or `ahead`), the row it stands for kept. Other points are left as they are: a
+/// known point that records a valid body is judged by hand (it is never [`Status::Fixed`]); a
 /// truth point's volume and allowance come from its derivation, never from a run, so adopting
 /// never touches them (a truth point is never [`Status::Fixed`]).
 #[must_use]
@@ -1674,6 +1810,7 @@ pub fn new_point(
         mode,
         values: case.point.clone(),
         pin: pin.clone(),
+        pin_wrong: None,
         expect: Expect::Match,
         twin_known: Vec::new(),
         equivalence: None,
@@ -1708,8 +1845,8 @@ pub fn new_point(
 #[cfg(test)]
 mod tests {
     use super::{
-        Agreement, Answer, Checked, Expect, PointFile, Status, TestPoint, Truth, TruthRight, adopt,
-        judge, remark, report_line,
+        Agreement, Answer, Checked, Expect, PinWrong, PointFile, Status, TestPoint, Truth,
+        TruthRight, adopt, judge, remark, report_line,
     };
     use crate::case::{Point, Value};
     use crate::run::Mode;
@@ -1750,9 +1887,59 @@ mod tests {
             mode: Mode::Sample,
             values,
             pin,
+            pin_wrong: None,
             expect,
             twin_known: Vec::new(),
             equivalence: None,
+        }
+    }
+
+    /// PF7108: where the pin's valid body is wrong, a body of scx's equal to it is not a fix;
+    /// the line reads back, and is for a known point whose pin body passes its check.
+    #[test]
+    fn a_wrong_pin_body_is_not_a_fix_to_reach() {
+        let mut p = point(clean(10.0), Expect::Known(refused(3, "blend_trim")));
+        assert!(matches!(judge(&p, &clean(10.0)), Status::Fixed(_)));
+        for truth in [None, Some(9.5)] {
+            p.pin_wrong = Some(PinWrong {
+                bug: "a-slug".to_string(),
+                truth,
+            });
+            assert!(matches!(judge(&p, &clean(10.0)), Status::Regressed(_)));
+            let f = PointFile {
+                pin_commit: "6b3886e7c2".to_string(),
+                points: vec![p.clone()],
+            };
+            assert_eq!(PointFile::parse(&f.to_text()), Ok(f));
+        }
+        for bad in [
+            "a-slug",
+            "a-slug truth",
+            "a-slug truth NaN",
+            "a slug refuse",
+        ] {
+            assert_eq!(PinWrong::parse(bad), None, "{bad}");
+        }
+        assert!(matches!(
+            judge(&p, &refused(3, "blend_trim")),
+            Status::Holds
+        ));
+        let file = |p: TestPoint| PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![p],
+        };
+        for bad in [
+            TestPoint {
+                expect: Expect::Match,
+                ..p.clone()
+            },
+            TestPoint {
+                pin: refused(3, "NoRoom"),
+                ..p
+            },
+        ] {
+            let e = PointFile::parse(&file(bad).to_text()).unwrap_err();
+            assert!(e.contains("pin_wrong"), "{e}");
         }
     }
 
@@ -1914,6 +2101,23 @@ mod tests {
         ));
         assert_eq!(judge(&k, &clean(10.0)), Status::Fixed(Agreement::Match));
         assert!(!judge(&k, &clean(10.0)).passes());
+        // a known wrong body near the pin's holds only as recorded (PF7099): any move is judged
+        // by hand, never a match with the pin's wrong body (f2_3's figures: the failure and the
+        // truth, 5.5e-7 of the volume apart)
+        let wrong = point(
+            clean(135_669.260_552),
+            Expect::Known(clean(135_669.260_552)),
+        );
+        assert_eq!(judge(&wrong, &clean(135_669.260_552)), Status::Holds);
+        assert_eq!(judge(&wrong, &clean(135_669.260_552 + 1e-5)), Status::Holds);
+        assert!(matches!(
+            judge(&wrong, &clean(135_669.334_937)),
+            Status::Regressed(w) if w.contains("body changed")
+        ));
+        // the same body with a trim fitted anew: its area moves, its volume does not
+        let mut refit = clean(135_669.260_552);
+        refit.area = refit.area.map(|a| a * (1.0 + 2.5e-8));
+        assert_eq!(judge(&wrong, &refit), Status::Holds);
         // a refusal the pin makes too is still a known failure; building it is ahead of the pin
         let both = point(
             refused(3, "TooLarge"),
@@ -2178,6 +2382,83 @@ mod tests {
         assert_eq!(t.right(&clean(1.0), &refused(3, "x")), TruthRight::Neither);
         // a point of another expectation has no remark
         assert_eq!(remark(&point(clean(1.0), Expect::Match), &clean(1.0)), None);
+    }
+
+    /// Whether `now` at a point known as `was` is adopted, by the check's own judgement; the
+    /// point left alone must be the one recorded.
+    fn adopted(pin: Answer, was: Answer, now: &Answer) -> Option<Expect> {
+        let p = point(pin, Expect::Known(was));
+        let checked = [Checked {
+            name: p.name.clone(),
+            status: judge(&p, now),
+            answer: Some(now.clone()),
+            remark: None,
+        }];
+        assert!(!checked[0].status.passes(), "a change always fails first");
+        let file = PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![p.clone()],
+        };
+        let after = adopt(&file, &checked).points.remove(0);
+        (after != p).then_some(after.expect)
+    }
+
+    #[test]
+    fn a_known_valid_body_that_changed_is_never_adopted() {
+        // f2_3 (PF7099): recorded warned on the pin's wrong volume, now clean on the truth. The
+        // new volume is the pin's to 1e-4, which says nothing of either
+        let (wrong, right) = (135_669.260_552, 135_669.334_937);
+        let warned = |volume| Answer {
+            rank: 3,
+            outcome: "warned".to_string(),
+            ..clean(volume)
+        };
+        assert_eq!(adopted(clean(wrong), warned(wrong), &clean(right)), None);
+        // the rank alone, and the area alone
+        assert_eq!(adopted(clean(wrong), warned(wrong), &clean(wrong)), None);
+        let mut area = clean(wrong);
+        area.area = Some(101.0);
+        assert_eq!(adopted(clean(wrong), area, &clean(wrong)), None);
+        // the pin refuses: another valid body is not ahead of it by being another
+        let pin = refused(3, "NoRoom");
+        assert_eq!(adopted(pin.clone(), clean(10.0), &clean(11.0)), None);
+        // nor is one whose volume or area is no longer measured, a repaired body's included
+        for lose in [
+            |a: &mut Answer| a.volume = None,
+            |a: &mut Answer| a.area = None,
+        ] {
+            let mut lost = clean(10.0);
+            lose(&mut lost);
+            let invalid = Answer {
+                rank: 1,
+                outcome: "invalid".to_string(),
+                ..clean(10.0)
+            };
+            assert_eq!(adopted(pin.clone(), clean(10.0), &lost), None);
+            assert_eq!(adopted(pin.clone(), invalid, &lost), None);
+        }
+    }
+
+    #[test]
+    fn a_known_refusal_built_or_invalid_body_repaired_is_adopted() {
+        let pin = refused(3, "NoRoom");
+        let was = refused(3, "blend_trim");
+        assert_eq!(
+            adopted(clean(10.0), was.clone(), &clean(10.0)),
+            Some(Expect::Match)
+        );
+        assert_eq!(adopted(pin, was, &clean(10.0)), Some(Expect::Ahead));
+        let invalid = Answer {
+            rank: 1,
+            outcome: "invalid".to_string(),
+            ..clean(11.0)
+        };
+        assert_eq!(
+            adopted(clean(10.0), invalid.clone(), &clean(10.0)),
+            Some(Expect::Match)
+        );
+        // repaired, but not to the pin's body: judged by hand
+        assert_eq!(adopted(clean(10.0), invalid, &clean(11.0)), None);
     }
 
     #[test]

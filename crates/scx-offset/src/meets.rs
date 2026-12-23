@@ -66,9 +66,12 @@
 //! - **A screw.** A net read as a screw sweep (`scx_surface::net_screw`: a thread's flank,
 //!   which SolidCraft records as a screw sweep and scx imports as its net), or a procedural
 //!   screw sweep, is offset as the pin offsets the definition (`ScrewOffsetSection`, #14683):
-//!   the screw of its offset generator on the face's own stations and `uv`, proved regular,
-//!   continued past its turn by the same screw and by the margins as a revolution's is (row
-//!   PF3907, ruled 12-14). The general route continued the flank's net past the axis.
+//!   the screw of its offset generator on the face's own stations and `uv`, proved regular
+//!   (row PF3907, ruled 12-14). Its profile is continued by the face's margins before it is
+//!   offset, as a revolution's meridian is and for the same reason
+//!   (`scx_surface::continued_along_profile`, row `PF6863`), and only as far as the offset is
+//!   proved regular; past its turn the offset is continued by the same screw. The general route
+//!   continued the flank's net past the axis.
 //! - **Within the net.** The replacement takes a new surface over the domain it is given
 //!   (it continues only the kept neighbours, `LO3n`), so every face ends inside its net: an
 //!   edge that would run past it does not close, and is refused as a gap.
@@ -95,7 +98,8 @@ use crate::faces::offsets_by;
 use crate::margin::extension_margins;
 use crate::moved_round::{MovedRound, moved_round};
 use crate::surface::{
-    Apex, Regular, Route, clamped, continued, fold_on, offset_with, revolved, screwed,
+    Apex, Regular, Route, clamped, continued, continued_screw, fold_on, offset_with, revolved,
+    screwed,
 };
 
 /// An asked face's surface for the replacement, or why it has none.
@@ -108,9 +112,9 @@ pub(crate) enum Meet {
     Revolved {
         /// The offset, continued by the face's margins.
         net: Surface,
-        /// The bound of its gap from the exact offset at the same `uv`, a revolution's over its
-        /// continuation too, a screw's over the source's domain
-        /// (`scx_surface::RevolvedOffset::bound`); under `Proofs::Defer` the
+        /// The bound of its gap from the exact offset at the same `uv`, over its continuation
+        /// too (`scx_surface::RevolvedOffset::bound`, `scx_surface::ScrewedOffset::bound`);
+        /// under `Proofs::Defer` the
         /// meridian fit's part of it is the fit's sampled estimate.
         bound: f64,
         /// Whether the meridian's fit was deferred under `Proofs::Defer` (`Owed::FitWithin`,
@@ -121,6 +125,10 @@ pub(crate) enum Meet {
         /// for a thread flank's offset: the replacement cuts the net with a coaxial cylinder
         /// along the sweep's rows, as the pin's `thread_cylinder_section` (row `PF4280`).
         definition: Option<Arc<Procedural>>,
+        /// Whether `net` is a NURBS net on the `uv` of the face's own, read as a revolution
+        /// ([`Route::Revolved`]): at every `uv` of the two it is the face's offset to `bound`
+        /// (row `PF7043`, [`crate::smooth::moved_edges`]).
+        same_uv: bool,
     },
     /// The certified net (deferred under `Proofs::Defer`, module docs) that stands in for
     /// the face's offset: the face must end inside it.
@@ -463,7 +471,7 @@ pub(crate) fn continued_ruled(
 /// A NURBS face read as a revolution, continued along its meridian by its margins and offset
 /// by `along` as one over all of it (module docs, "A revolution"), decided by the net before
 /// anything is fitted; else a screw sweep (a NURBS net read as one, or a procedural one),
-/// offset as the screw of its offset generator on its own domain and continued the same way
+/// continued along its profile the same way and offset as the screw of its offset generator
 /// (module docs, "A screw"); `None` for any other face, a face not moved, and a revolution
 /// whose offset [`revolved`] does not give (those go to [`meet_surface`]). The join asks this
 /// first, of every face, so it knows which faces go through a continuation of their base
@@ -489,15 +497,28 @@ pub(crate) fn meet_revolved(
     if along.mm() == 0.0 {
         return Ok(None);
     }
-    let screw = |budget: &mut Budget| {
-        screwed(s, along, (aim, proofs), budget, stop)
-            .map(|m| m.map(|(made, bound)| (made, bound, None)))
-    };
     let grown_by = || {
         let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
         let margins =
             extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);
         Ok::<_, OffsetSurfaceError>((fb, margins))
+    };
+    // A screw is continued along its profile before it is offset, as a revolution along its
+    // meridian (row PF6863); `rest` is its turn's margins.
+    // perf: the fit runs over the continuation as well.
+    let screw = |budget: &mut Budget| {
+        let Some((read, _)) = scx_surface::as_screw(s) else {
+            return Ok((None, None));
+        };
+        let (fb, margins) = grown_by()?;
+        let Some((base, rest)) = continued_screw(&read, along, (fb, margins), budget, stop)? else {
+            return Ok((None, None));
+        };
+        let made = screwed(&base, along, (aim, proofs), budget, stop)?;
+        Ok::<_, OffsetSurfaceError>((
+            made.map(|(made, bound)| (made, bound, None)),
+            Some((fb, rest)),
+        ))
     };
     // A net read as a revolution is continued along its meridian before it is offset, so that
     // the fit of the offset meridian, and its bound, hold over the continuation too (row
@@ -519,10 +540,10 @@ pub(crate) fn meet_revolved(
         Surface::Nurbs(_) => match revolved(base, along, (aim, proofs), budget, stop)? {
             Some(made) => (Some(made), rest),
             // A thread's flank read as its screw (row PF3907, ruled 12-14).
-            None => (screw(budget)?, None),
+            None => screw(budget)?,
         },
         // A screw sweep of scx's own takes the route as it is.
-        Surface::Procedural(_) => (screw(budget)?, None),
+        Surface::Procedural(_) => screw(budget)?,
         _ => (None, None),
     };
     let Some((made, bound, torus)) = made else {
@@ -538,6 +559,7 @@ pub(crate) fn meet_revolved(
             bound,
             deferred: made.deferred.is_some(),
             definition: None,
+            same_uv: false,
         }));
     }
     let (fb, margins) = match rest {
@@ -556,11 +578,14 @@ pub(crate) fn meet_revolved(
         ),
         _ => (net, bound, None),
     };
+    let same_uv = matches!((s, &net), (Surface::Nurbs(_), Surface::Nurbs(_)))
+        && matches!(made.route, Route::Revolved);
     Ok(Some(Meet::Revolved {
         net,
         bound,
         deferred: made.deferred.is_some(),
         definition,
+        same_uv,
     }))
 }
 

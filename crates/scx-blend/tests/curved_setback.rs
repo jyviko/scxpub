@@ -303,6 +303,8 @@ fn d_prism_hole_has_its_spring_on_the_cylinder() {
         &prism.asks,
         prism.corner(),
         &BlendOptions::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
     )
     .unwrap();
     assert_eq!(hole.sections.len(), 3);
@@ -962,7 +964,7 @@ fn d_prism_least_on_its_nurbs_twins_is_the_quadrics() {
 /// alike, and the feet to `2e-3` of it more (the station along the edge, then Newton to
 /// `1e-13` of the corner's size). An asked setback is held to the same room: 30 along the
 /// arc is taken, 40 refused naming the same largest. The hole there refuses its springs on
-/// the nets (`SpringWhy::General`): not built yet, refused up front.
+/// the cylinder's net, which holds no flat edge (`SpringWhy::FlatOffFace`): refused by name.
 #[test]
 fn d_prism_setbacks_on_its_nurbs_twins_are_the_quadrics() {
     let tol = Document::default().resolution().approx().mm();
@@ -1069,9 +1071,17 @@ fn d_prism_setbacks_on_its_nurbs_twins_are_the_quadrics() {
                 ),
                 other => panic!("{label}: 40 along the arc gave {other:?}"),
             }
-            match setback_hole(&body, &plan, &prism.asks, corner, &BlendOptions::default()) {
+            match setback_hole(
+                &body,
+                &plan,
+                &prism.asks,
+                corner,
+                &BlendOptions::default(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            ) {
                 Err(HoleError::Spring {
-                    why: SpringWhy::General,
+                    why: SpringWhy::FlatOffFace,
                     ..
                 }) => {}
                 other => panic!("{label}: the hole gave {other:?}"),
@@ -1531,4 +1541,90 @@ fn the_setback_queries_a_thousand_kilometres_off_are_those_at_the_origin() {
             );
         }
     }
+}
+
+/// Every edge of `body` with all of 11 points along it `on`.
+fn edges_on(body: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
+    let all = |e: &EdgeShape| match e {
+        EdgeShape::Curve { curve, interval } => (0..=10)
+            .map(|i| interval.min() + interval.length() * f64::from(i) / 10.0)
+            .all(|t| on(curve.point(t))),
+        EdgeShape::Collapsed => false,
+    };
+    body.edges()
+        .filter(|e| all(e.shape()))
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// `rounds` (edges and their radius) of `body` blended in one pass: a solid the Full check
+/// finds nothing on, of `faces` faces.
+fn blended_whole(body: &Brep, rounds: &[(Vec<EdgeId>, f64)], faces: usize) -> f64 {
+    let asks: Vec<BlendAsk> = rounds
+        .iter()
+        .map(|(edges, r)| BlendAsk {
+            edges: edges.clone(),
+            size: Size::Radius(mm(*r)),
+            section: Section::Circle,
+        })
+        .collect();
+    with_cx(|cx| {
+        let out = scx_blend::blend(body, &asks, cx)
+            .unwrap_or_else(|e| panic!("{e}: {e:?}"))
+            .done
+            .body;
+        let report = scx_check::check(&out, cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "{report:?}");
+        assert!(report.list.is_empty(), "{:?}", report.list);
+        let v = volume(
+            &out,
+            RelAccuracy::new(1e-11).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        println!("volume {v}, {} faces", out.faces().count());
+        assert_eq!(out.faces().count(), faces);
+        v
+    })
+}
+
+/// The pin's `cone_frustum_corner_is_a_setback_beside_the_cone`: a cone's frustum (radius 10,
+/// narrowing at 30 degrees to z 6) less `x < 0`; the top's diameter, the generators and every
+/// piece of the top's arc rounded 1.25, 1.5 and 2. The pin rounds one generator only.
+/// The flat, the cone, the top and the bottom, 4 rounds and 6 patches at each corner: 20.
+#[test]
+fn a_cone_frustum_s_corner_is_set_back_beside_the_cone() {
+    let tan = fmath::tan(30f64.to_radians());
+    let (rt, rm) = (10.0 - 6.0 * tan, 10.0 - 3.0 * tan);
+    let cone = with_cx(|cx| scx_make::cone(&up(p(0.0, 0.0, 0.0)), [mm(10.0), mm(rt)], mm(6.0), cx))
+        .unwrap()
+        .body;
+    let cut = with_cx(|cx| {
+        scx_make::block(
+            &up(p(-20.0, -20.0, -1.0)),
+            [mm(20.0), mm(40.0), mm(10.0)],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let b = with_cx(|cx| boolean(&cone, &cut, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let arc = edges_on(&b, |q| {
+        (q.z - 6.0).abs() <= 1e-7 && (fmath::hypot(q.x, q.y) - rt).abs() <= 1e-7
+    });
+    assert!(!arc.is_empty());
+    let rounds = [
+        (vec![edge_at(&b, p(0.0, 0.0, 6.0))], 1.25),
+        (
+            vec![edge_at(&b, p(0.0, rm, 3.0)), edge_at(&b, p(0.0, -rm, 3.0))],
+            1.5,
+        ),
+        (arc, 2.0),
+    ];
+    blended_whole(&b, &rounds, 20);
 }

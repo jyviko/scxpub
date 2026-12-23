@@ -53,10 +53,11 @@ pub fn re_origin(
     start: Point3,
     zone: f64,
 ) -> Result<Option<(Region, Frame)>, MakeError> {
-    match shift(plane, start, zone)? {
-        Some(Moved { by, plane }) => Ok(Some((moved_region(region, by)?, plane))),
-        None => Ok(None),
-    }
+    let Some(Moved { by, plane }) = shift(plane, start, zone)? else {
+        return Ok(None);
+    };
+    let moved = moved_region(region, by).map_err(|e| crate::pieces::error_of_region(e, region))?;
+    Ok(Some((moved.through(region), plane)))
 }
 
 /// [`re_origin`] for the chain `chain` (an open sweep's profile, [`sweep_open`](crate::sweep_open)).
@@ -72,7 +73,7 @@ pub fn re_origin_chain(
     zone: f64,
 ) -> Result<Option<(Polycurve, Frame)>, MakeError> {
     match shift(plane, start, zone)? {
-        Some(Moved { by, plane }) => Ok(Some((moved_chain(chain, by)?, plane))),
+        Some(Moved { by, plane }) => Ok(Some((moved_chain(chain, by)?.through(chain), plane))),
         None => Ok(None),
     }
 }
@@ -90,6 +91,19 @@ pub fn re_origin_chain(
 ///
 /// [`carried_back`]'s, or the region's refusal of the moved loops ([`MakeError::Refused`]).
 pub fn carry_back(
+    region: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+    beside: Beside,
+) -> Result<Option<(Region, Frame)>, MakeError> {
+    let moved = carried_to_start(region, plane, path, zone, beside)
+        .map_err(|e| crate::pieces::error_of_region(e, region))?;
+    Ok(moved.map(|(moved, plane)| (moved.through(region), plane)))
+}
+
+/// [`carry_back`], the region numbered by the segments `region` holds.
+pub(super) fn carried_to_start(
     region: &Region,
     plane: &Frame,
     path: &Path,
@@ -254,34 +268,36 @@ fn shift(plane: &Frame, start: Point3, zone: f64) -> Result<Option<Moved>, MakeE
     }))
 }
 
-/// `region` translated in its plane by `by` (`None`: as it is).
+/// `region` translated in its plane by `by` (`None`: where it is), numbered by the segments it holds.
 ///
 /// # Errors
 ///
 /// The region's refusal of the moved loops ([`MakeError::Refused`]).
 pub(super) fn moved_region(region: &Region, by: Option<Vec2>) -> Result<Region, MakeError> {
     let Some(by) = by else {
-        return Ok(region.clone());
+        return Ok(region.clone().renumbered());
     };
     let moved = |l: &[Segment]| l.iter().map(|s| s.translated(by)).collect::<Vec<_>>();
     let holes = region.holes().iter().map(|h| moved(h.segments())).collect();
     let outer = moved(region.outer().segments());
     // a pinch moves with its loops: each loop's point there is moved alike, to the bit
-    Ok(if region.pinches().is_empty() {
-        Region::new(outer, holes, region.resolution())?
+    let moved = if region.pinches().is_empty() {
+        Region::new(outer, holes, region.resolution())
     } else {
-        Region::with_pinches(outer, holes, region.resolution())?
-    })
+        Region::with_pinches(outer, holes, region.resolution())
+    };
+    moved.map_err(|e| crate::pieces::error_of_held(e.into(), region))
 }
 
-/// The chain `chain` translated in its plane by `by` (`None`: as it is).
+/// The chain `chain` translated in its plane by `by` (`None`: where it is), numbered by the segments
+/// it holds.
 ///
 /// # Errors
 ///
 /// The chain's refusal of the moved segments ([`MakeError::Refused`]).
 pub(super) fn moved_chain(chain: &Polycurve, by: Option<Vec2>) -> Result<Polycurve, MakeError> {
     let Some(by) = by else {
-        return Ok(chain.clone());
+        return Ok(chain.clone().renumbered());
     };
     let moved = chain.segments().iter().map(|s| s.translated(by)).collect();
     Ok(Polycurve::new(moved, chain.resolution())?)
@@ -596,8 +612,9 @@ pub fn facing_on(
     }
     let mirror = mirrored(region, region.resolution(), |at| {
         MakeError::Unsupported(Unsupported::Segment(at))
-    })?;
-    Ok(Some((mirror, turned_over(plane)?)))
+    })
+    .map_err(|e| crate::pieces::error_of_region(crate::pieces::error_of_held(e, region), region))?;
+    Ok(Some((mirror.through(region), turned_over(plane)?)))
 }
 
 /// [`facing_on`] for the chain `chain`: its segments mirrored in their order, so the chain
@@ -626,7 +643,7 @@ pub fn facing_on_chain(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some((
-        Polycurve::new(segments, chain.resolution())?,
+        Polycurve::new(segments, chain.resolution())?.through(chain),
         turned_over(plane)?,
     )))
 }

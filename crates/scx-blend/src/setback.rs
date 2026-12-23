@@ -44,6 +44,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Circle, Curve, Line, Parabola};
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -56,12 +57,16 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::corner::curved::{CurvedCorner, FaceShape, curved_setbacks, general};
-use crate::corner::{BlendOptions, EdgeSetback, SetBack, SetbackError, ask_of, closed_setbacks};
+use crate::corner::{
+    BlendOptions, EdgeSetback, SetBack, SetbackError, ask_of, closed_setbacks, setbacks,
+};
 
+pub(crate) mod flat_on;
 pub(crate) mod piece;
 pub(crate) mod spring_on;
 
 use crate::{BlendAsk, Corner, CornerKind, JoinKind, Plan, Size};
+use flat_on::FlatMiss;
 use spring_on::spring_on;
 pub use spring_on::{CurvedFace, SpringWhy};
 
@@ -193,6 +198,10 @@ pub struct Spring {
     pub base: Point3,
     /// The base point's parameter, inside `over`.
     pub base_at: f64,
+    /// Where a half's face is a NURBS surface proved to hold it (`flat_on`, row `PF6266`): the
+    /// unit normal the face has along that whole half, on the side of its `S_u x S_v`, square
+    /// to the half's own plane. `None` on any other face.
+    pub normals: [Option<Vec3>; 2],
 }
 
 /// What a [`Spring`] is, as a Bezier from `ends[0]` to `ends[1]` over `[0, 1]`.
@@ -392,7 +401,11 @@ impl HoleError {
             | Self::Setback(_)
             | Self::Seam { .. } => Some("BL14g"),
             Self::Spring {
-                why: SpringWhy::General,
+                why:
+                    SpringWhy::General
+                    | SpringWhy::FlatOffFace
+                    | SpringWhy::FlatTurns
+                    | SpringWhy::FlatUnproved,
                 ..
             } => Some("PF6266"),
             _ => None,
@@ -526,20 +539,57 @@ fn end_on(s: &EdgeSetback, face: FaceId) -> Option<Point3> {
 /// [`HoleError::Pinched`] for a setback at the least on a face;
 /// [`HoleError::NoLoop`] and [`HoleError::NoCentre`] where the faces or sections do not
 /// close.
+#[allow(clippy::too_many_arguments)] // the corner's inputs and the limits
 pub fn setback_hole(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
     opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<SetbackHole, HoleError> {
-    hole(body, plan, asks, corner, opts, false)
+    hole(body, plan, asks, corner, opts, false, budget, stop)
+}
+
+/// [`setback_hole`] in closed form, between planes or beside quadrics, with nothing solved:
+/// what a corner's route may ask before anything is built. A corner on any other face is
+/// refused ([`SpringWhy::General`]).
+pub(crate) fn closed_hole(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> Result<SetbackHole, HoleError> {
+    if general::takes(body, plan, corner) {
+        let face = corner
+            .blended()
+            .iter()
+            .filter_map(|&e| body.edge(e))
+            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+            .find(|&f| {
+                body.face(f)
+                    .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
+            })
+            .ok_or_else(|| HoleError::NoLoop {
+                vertex: corner.vertex(),
+            })?;
+        return Err(HoleError::Spring {
+            face,
+            why: SpringWhy::General,
+        });
+    }
+    // no face is solved on, so nothing is charged
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    setback_hole(body, plan, asks, corner, opts, &mut budget, &stop)
 }
 
 /// [`setback_hole`], taking also rounds of a Gⁿ section where `smooth` (row `BL14c`): their
 /// balls are the circular rounds' (the same radius, the same feet), so the hole's setbacks,
 /// rail ends and springs are the same, and its sections are still the balls' arcs (the
 /// caller puts the Gⁿ curve in their place).
+#[allow(clippy::too_many_arguments)] // the corner's inputs and the limits
 pub(crate) fn hole(
     body: &Brep,
     plan: &Plan,
@@ -547,6 +597,8 @@ pub(crate) fn hole(
     corner: &Corner,
     opts: &BlendOptions,
     smooth: bool,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<SetbackHole, HoleError> {
     let v = corner.vertex();
     let circles = || -> Result<(), HoleError> {
@@ -576,7 +628,7 @@ pub(crate) fn hole(
         };
         if chain {
             circles()?;
-            return turn_hole(body, plan, asks, corner, opts);
+            return turn_hole(body, plan, asks, corner, opts, budget, stop);
         }
         return Err(HoleError::SharpEdge { edge });
     }
@@ -610,17 +662,8 @@ pub(crate) fn hole(
     if let Some(curved) = curved_setbacks(body, plan, asks, corner, opts)? {
         return curved_hole(v, &curved);
     }
-    // row PF6266: at a corner on faces neither closed form takes (a NURBS face, a torus, a
-    // quadric beside a sharp edge) no spring is built yet (its shape law is open): refused
-    // up front, from the faces' surfaces, before any setback is solved, so such a corner
-    // costs what it did before the setbacks there were found (`setbacks` gives them)
-    if let Some(face) = general::curved_face(body, plan, corner) {
-        return Err(HoleError::Spring {
-            face,
-            why: SpringWhy::General,
-        });
-    }
-    let sets = closed_setbacks(body, plan, asks, corner, opts)?;
+    let round_ends = round_ends(body, plan, asks, corner, opts, budget, stop)?;
+    let sets: Vec<EdgeSetback> = round_ends.iter().map(|e| e.set).collect();
     let order = loop_order(v, &sets)?;
     let scale = sets.iter().fold(0.0_f64, |m, s| m.max(s.chosen.mm()));
     let n = order.len();
@@ -637,31 +680,177 @@ pub(crate) fn hole(
         let (j, _) = *order.get((k + 1) % n).ok_or(bad_loop)?;
         let si = sets.get(i).ok_or(bad_loop)?;
         let sj = sets.get(j).ok_or(bad_loop)?;
-        let (base, ai, _) = crate::corner::foot_away(body, si.edge, v)
-            .ok_or(HoleError::NoCentre { edge: si.edge })?;
-        let aj = away(body, sj.edge, v).ok_or(HoleError::NoCentre { edge: sj.edge })?;
+        let ei = round_ends.get(i).ok_or(bad_loop)?;
+        let ej = round_ends.get(j).ok_or(bad_loop)?;
         let p_prev = end_on(si, prev_face).ok_or(bad_loop)?;
         let p_next = end_on(si, next_face).ok_or(bad_loop)?;
-        // on the edge's line, as the setbacks' rail ends (row PF5999)
-        let foot = base + ai * si.chosen.mm();
         let ends = [p_prev, p_next];
         let faces = [prev_face, next_face];
-        out.sections.push(if is_chord(si.edge) {
-            chord(si.edge, ai, ends, faces)?
-        } else {
-            section(si.edge, ai, foot, ends, faces)?
+        out.sections.push(match ei.at {
+            RoundAt::Line { along, .. } if is_chord(si.edge) => chord(si.edge, along, ends, faces)?,
+            _ => ei.section(ends, faces)?,
         });
         let q = end_on(sj, next_face).ok_or(bad_loop)?;
-        out.springs.push(spring(
+        let rail = |e: &RoundEnd| e.rail_on(next_face).ok_or(bad_loop);
+        let made = spring(
             next_face,
             [si.edge, sj.edge],
             [p_next, q],
-            [ai, aj],
+            [rail(ei)?, rail(ej)?],
             scale,
-        )?);
+        )?;
+        out.springs.push(held(body, made, budget, stop)?);
         out.setbacks.push(*si);
     }
     Ok(out)
+}
+
+/// A round's end at its setback, as the hole reads it: between planes along its edge's line,
+/// or solved on its faces ([`general::ends`], row `PF6266`).
+struct RoundEnd {
+    set: EdgeSetback,
+    /// The rails' unit tangents at the round's feet, away from the vertex, in the order of
+    /// `set.faces`.
+    rails: [Vec3; 2],
+    at: RoundAt,
+}
+
+/// Where a [`RoundEnd`]'s section lies.
+#[derive(Clone, Copy)]
+enum RoundAt {
+    /// Square to the edge's line, unit `along` away from the vertex, at `foot` on it.
+    Line { along: Vec3, foot: Point3 },
+    /// The contact circle of the ball of `radius` about `centre`, square to its unit `path`.
+    Ball {
+        centre: Point3,
+        path: Vec3,
+        radius: f64,
+    },
+}
+
+impl RoundEnd {
+    /// The rail's unit tangent on `face`, away from the vertex.
+    fn rail_on(&self, face: FaceId) -> Option<Vec3> {
+        let mut rails = self.set.faces.iter().zip(self.rails);
+        rails.find_map(|(f, t)| (*f == face).then_some(t))
+    }
+
+    /// The round's arc between its rail ends `ends` on `faces`.
+    fn section(&self, ends: [Point3; 2], faces: [FaceId; 2]) -> Result<HoleSection, HoleError> {
+        let edge = self.set.edge;
+        match self.at {
+            RoundAt::Line { along, foot } => section(edge, along, foot, ends, faces),
+            RoundAt::Ball {
+                centre,
+                path,
+                radius,
+            } => arc(edge, path, centre, radius, ends, faces),
+        }
+    }
+}
+
+/// The ends of `corner`'s rounds at their setbacks, in the order of its blended edges: in
+/// closed form between planes ([`closed_setbacks`]), else solved on the faces, planes and
+/// nets (row `PF6266`). A corner with any other face there is refused up front, from the
+/// faces' surfaces, before any setback is solved ([`SpringWhy::General`]).
+fn round_ends(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<RoundEnd>, HoleError> {
+    if general::takes(body, plan, corner) {
+        if let Some(face) = general::unbuilt_face(body, plan, corner) {
+            return Err(HoleError::Spring {
+                face,
+                why: SpringWhy::General,
+            });
+        }
+        let ends = general::ends(body, plan, asks, corner, opts, budget, stop)?;
+        return Ok(ends
+            .into_iter()
+            .map(|e| RoundEnd {
+                set: e.set,
+                rails: e.rails,
+                at: RoundAt::Ball {
+                    centre: e.centre,
+                    path: e.path,
+                    radius: e.radius,
+                },
+            })
+            .collect());
+    }
+    closed_setbacks(body, plan, asks, corner, opts)?
+        .into_iter()
+        .map(|set| {
+            let (base, along, _) = crate::corner::foot_away(body, set.edge, corner.vertex())
+                .ok_or(HoleError::NoCentre { edge: set.edge })?;
+            Ok(RoundEnd {
+                set,
+                rails: [along; 2],
+                // on the edge's line, as the setbacks' rail ends (row PF5999)
+                at: RoundAt::Line {
+                    along,
+                    foot: base + along * set.chosen.mm(),
+                },
+            })
+        })
+        .collect()
+}
+
+/// `spring` with each half that lies on a NURBS face proved on it, over its whole length and
+/// with its plane's normal there ([`flat_on`], row `PF6266`), and those normals noted; one
+/// between planes as it is.
+fn held(
+    body: &Brep,
+    mut spring: Spring,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Spring, HoleError> {
+    let [p, q] = spring.ends;
+    let halves = match spring.form {
+        SpringForm::Parabola { crossing } => vec![(0, [p, crossing, q])],
+        SpringForm::Crease {
+            inner: [a, b], at, ..
+        } => vec![(0, [p, a, at]), (1, [at, b, q])],
+        _ => return Ok(spring),
+    };
+    for (k, controls) in halves {
+        let Some(&face) = spring.faces.get(k) else {
+            continue;
+        };
+        let surface = body.face(face).map(scx_brep::Face::surface);
+        let Some(surface @ Surface::Nurbs(_)) = surface else {
+            continue;
+        };
+        let proved = flat_on::flat_on(surface, controls, body.resolution(), budget, stop).map_err(
+            |miss| {
+                let why = match miss {
+                    FlatMiss::Handles => return HoleError::Pinched { face },
+                    FlatMiss::Exhausted(x) => {
+                        return HoleError::Setback(SetbackError::Exhausted(x));
+                    }
+                    FlatMiss::Stopped => return HoleError::Setback(SetbackError::Stopped),
+                    FlatMiss::NoNet => SpringWhy::General,
+                    FlatMiss::OffFace => SpringWhy::FlatOffFace,
+                    FlatMiss::Turns => SpringWhy::FlatTurns,
+                    FlatMiss::Unproved => SpringWhy::FlatUnproved,
+                };
+                HoleError::Spring { face, why }
+            },
+        )?;
+        if let Some(slot) = spring.normals.get_mut(k) {
+            *slot = Some(proved.normal);
+        }
+    }
+    // a whole parabola's one face has it on both halves
+    if matches!(spring.form, SpringForm::Parabola { .. }) {
+        spring.normals[1] = spring.normals[0];
+    }
+    Ok(spring)
 }
 
 /// The hole at a corner beside curved faces ([`curved_setbacks`]): each round's section the
@@ -745,6 +934,7 @@ fn curved_hole(v: VertexId, curved: &CurvedCorner) -> Result<SetbackHole, HoleEr
             form: SpringForm::Curved { face },
             base: made.base,
             base_at: 0.5,
+            normals: [None; 2],
         });
         out.setbacks.push(ei.set);
     }
@@ -994,22 +1184,15 @@ fn turn_hole(
     asks: &[BlendAsk],
     corner: &Corner,
     opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<SetbackHole, HoleError> {
     let v = corner.vertex();
     let bad_loop = HoleError::NoLoop { vertex: v };
     let sharps = corner.others();
     let first = *sharps.first().ok_or(bad_loop)?;
-    // row PF6266: at a corner on faces neither closed form takes (a NURBS face, a torus, a
-    // quadric beside a sharp edge) no spring is built yet (its shape law is open): refused
-    // up front, from the faces' surfaces, before any setback is solved, so such a corner
-    // costs what it did before the setbacks there were found (`setbacks` gives them)
-    if let Some(face) = general::curved_face(body, plan, corner) {
-        return Err(HoleError::Spring {
-            face,
-            why: SpringWhy::General,
-        });
-    }
-    let sets = closed_setbacks(body, plan, asks, corner, opts)?;
+    let round_ends = round_ends(body, plan, asks, corner, opts, budget, stop)?;
+    let sets: Vec<EdgeSetback> = round_ends.iter().map(|e| e.set).collect();
     // the two faces of a sharp edge
     let faces_of = |e: EdgeId| -> Result<[FaceId; 2], HoleError> {
         let not_taken = HoleError::SharpEdge { edge: e };
@@ -1073,21 +1256,24 @@ fn turn_hole(
         return Err(HoleError::SharpEdge { edge: first });
     }
     let end = |s: &EdgeSetback, f: FaceId| end_on(s, f).ok_or(bad_loop);
+    // each round's rails' tangents on the face it comes from and the one it goes on to
     let mut axes = Vec::with_capacity(chain.len());
     let mut sections = Vec::with_capacity(chain.len());
     for (s, faces) in &chain {
-        let (base, a, _) = crate::corner::foot_away(body, s.edge, v)
-            .ok_or(HoleError::NoCentre { edge: s.edge })?;
+        let e = round_ends
+            .iter()
+            .find(|e| e.set.edge == s.edge)
+            .ok_or(bad_loop)?;
         let ends = [end(s, faces[0])?, end(s, faces[1])?];
-        let foot = base + a * s.chosen.mm();
-        sections.push(section(s.edge, a, foot, ends, *faces)?);
-        axes.push(a);
+        sections.push(e.section(ends, *faces)?);
+        let rail = |f: FaceId| e.rail_on(f).ok_or(bad_loop);
+        axes.push([rail(faces[0])?, rail(faces[1])?]);
     }
     let r = sections.iter().fold(0.0_f64, |m, x| m.max(x.size().mm()));
     let scale = chain.iter().fold(r, |m, (s, _)| m.max(s.chosen.mm()));
     let room = 1e-12 * scale.max(1.0);
     // the creased spring across sharp edge `sharp`, from round `sb` (axis `ab`) on its face
-    // `fb` to round `sa` (axis `aa`) on its face `fa`
+    // `fb` to round `sa` (axis `aa`) on its face `fa`, each axis its rail's tangent there
     let crease = |sharp: EdgeId,
                   (sb, ab, fb): (&EdgeSetback, Vec3, FaceId),
                   (sa, aa, fa): (&EdgeSetback, Vec3, FaceId)|
@@ -1183,21 +1369,22 @@ fn turn_hole(
             },
             base: cut,
             base_at: 0.5,
+            normals: [None; 2],
         })
     };
     // after each round, a parabola on the face it shares with the next, or the crease across
     // the sharp edge between them
     let n = chain.len();
     let mut springs = Vec::with_capacity(n);
-    for (k, ((si, [_, top]), ai)) in chain.iter().zip(&axes).enumerate() {
-        let (Some((sj, [next, _])), Some(&aj), Some(&over)) = (
+    for (k, ((si, [_, top]), [_, ai])) in chain.iter().zip(&axes).enumerate() {
+        let (Some((sj, [next, _])), Some(&[aj, _]), Some(&over)) = (
             chain.get((k + 1) % n),
             axes.get((k + 1) % n),
             crossed.get(k),
         ) else {
             return Err(bad_loop);
         };
-        springs.push(match over {
+        let made = match over {
             Some(c) => crease(c, (si, *ai, *top), (sj, aj, *next))?,
             None => spring(
                 *top,
@@ -1206,7 +1393,8 @@ fn turn_hole(
                 [*ai, aj],
                 scale,
             )?,
-        });
+        };
+        springs.push(held(body, made, budget, stop)?);
     }
     Ok(SetbackHole {
         vertex: v,
@@ -1274,6 +1462,7 @@ fn cubic_spring(
             p + (q - p) * 0.5
         },
         base_at: 0.5,
+        normals: [None; 2],
     })
 }
 
@@ -1407,8 +1596,21 @@ pub(crate) fn spring(
     let s = r.dot(a) + t * c;
     let x = p - a * s;
     let room = 1e-12 * scale.max(1.0);
-    let met = (x - (q - b * t)).length() <= 1e-9 * scale.max(1.0);
-    if !(s > room && t > room && met) {
+    let apart = (x - (q - b * t)).length();
+    // the rails' tangents pass each other: no flat edge joins the ends, whatever the setback
+    if !(apart <= 1e-9 * scale.max(1.0)) {
+        return Err(HoleError::Spring {
+            face,
+            why: SpringWhy::FlatOffFace,
+        });
+    }
+    if !(s > room && t > room) {
+        return Err(pinched);
+    }
+    // `x` is on the first rail's tangent: at `q` the edge leaves the second's by at most
+    // `apart` over its own handle, and `x` read off the second by as much over the first's. A
+    // handle too short to hold its rail's direction is a collapsed one
+    if !(apart <= scx_make::G1_ANGLE * s.min(t)) {
         return Err(pinched);
     }
     // B(u) = p + 2u D + u² A, D = X - p, A = p - 2X + q; its vertex at u0 = -D.A / |A|², and
@@ -1445,6 +1647,7 @@ pub(crate) fn spring(
         form: SpringForm::Parabola { crossing: x },
         base,
         base_at: at(0.5),
+        normals: [None; 2],
     })
 }
 
@@ -1453,7 +1656,8 @@ pub(crate) fn spring(
 ///
 /// # Errors
 ///
-/// [`HoleError::Setback`] where the setbacks under `opts` have no closed form.
+/// [`HoleError::Setback`] where the setbacks under `opts` are not found.
+#[allow(clippy::too_many_arguments)] // the corner's inputs, the scale and the limits
 pub fn scaled_options(
     body: &Brep,
     plan: &Plan,
@@ -1461,8 +1665,10 @@ pub fn scaled_options(
     corner: &Corner,
     opts: &BlendOptions,
     k: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<BlendOptions, HoleError> {
-    let sets = closed_setbacks(body, plan, asks, corner, opts)?;
+    let sets = setbacks(body, plan, asks, corner, opts, budget, stop)?;
     let mut out = opts.clone();
     let mine = sets.iter().map(|s| SetBack {
         edge: s.edge,
@@ -1657,12 +1863,13 @@ pub fn search_scale<E>(
 const OPEN_MONOTONE: &str = "at scale k each setback is k d (d its own); a spring's room along each rail is k d minus the distance to the rails' crossing, which k does not move, so it grows with k and once positive stays positive";
 
 /// The least scale on `grid` of the setbacks at `corner` under `opts` at which the hole
-/// has room for every spring ([`HoleError::Pinched`] nowhere), proved least
+/// has room for every spring ([`HoleError::Pinched`] nowhere), proved least between planes
 /// ([`ScaleProof::Monotone`]).
 ///
 /// # Errors
 ///
 /// Any [`setback_hole`] error but [`HoleError::Pinched`], at the first scale it meets.
+#[allow(clippy::too_many_arguments)] // the corner's inputs, the grid and the limits
 pub fn open_scale(
     body: &Brep,
     plan: &Plan,
@@ -1670,10 +1877,18 @@ pub fn open_scale(
     corner: &Corner,
     opts: &BlendOptions,
     grid: ScaleGrid,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<ScaleSearch, HoleError> {
-    search_scale(grid, Monotone::proved(OPEN_MONOTONE), |k| {
-        let at = scaled_options(body, plan, asks, corner, opts, k)?;
-        match setback_hole(body, plan, asks, corner, &at) {
+    // the argument is of straight rails: on a net they may bend, and nothing is proved
+    let monotone = if general::takes(body, plan, corner) {
+        Monotone::unproven()
+    } else {
+        Monotone::proved(OPEN_MONOTONE)
+    };
+    search_scale(grid, monotone, |k| {
+        let at = scaled_options(body, plan, asks, corner, opts, k, budget, stop)?;
+        match setback_hole(body, plan, asks, corner, &at, budget, stop) {
             Ok(_) => Ok(true),
             Err(HoleError::Pinched { .. }) => Ok(false),
             Err(e) => Err(e),

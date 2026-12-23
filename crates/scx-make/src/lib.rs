@@ -51,6 +51,7 @@ pub mod loft;
 mod nurbs_form;
 mod nurbs_solid;
 mod patch;
+mod pieces;
 mod polyhedron;
 mod prism;
 mod radial;
@@ -119,6 +120,7 @@ pub use patch::{
     gordon_across, iso_fill, loft_curves, loft_curves_across, n_sided, n_sided_curvature,
     n_sided_tangent, stands_as_height_field,
 };
+pub use pieces::{error_of_region, joins_of_chain, joins_of_region};
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};
 pub use radial::{RadialCone, RadialFaces, radial};
@@ -160,8 +162,8 @@ pub use sweep::{
     facing_on, facing_on_chain, fractions, frame_spin, has_region_walls, has_walls, helix_step,
     helix_steps, law_lean, leans_under_laws, merged_straight, placement_at, placement_at_corner,
     placements, profile_extent_along, profile_reach, re_origin, re_origin_chain, square_chain,
-    stored_joins, sweep, sweep_joined, sweep_open, sweep_open_joined, sweep_path,
-    sweep_path_reaching, tilted_by_laws,
+    sweep, sweep_joined, sweep_open, sweep_open_joined, sweep_path, sweep_path_reaching,
+    tilted_by_laws,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_selected::{Selection, sweep_selected};

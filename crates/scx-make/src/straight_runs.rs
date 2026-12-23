@@ -6,7 +6,7 @@
 //! gets one sloped wall where the straight extrusion ([`crate::extrude_joined`]) gets one
 //! plane.
 
-use scx_planar::{PlanarError, Region, Segment};
+use scx_planar::{PlanarError, Region, Segment, SegmentRef};
 
 use crate::extrude::{continues_straight, joins_in_loop, loops_of, runs_of};
 
@@ -23,6 +23,8 @@ pub struct StraightRuns {
     /// For each loop and each segment of `region`, the given index of the last segment of its
     /// run along the loop (the one whose end is the run's end).
     last: Vec<Vec<usize>>,
+    /// As `last`, the first segment of its run (the one whose start is the run's start).
+    first: Vec<Vec<usize>>,
 }
 
 impl StraightRuns {
@@ -40,6 +42,13 @@ impl StraightRuns {
         self.last.get(l).and_then(|m| m.get(segment)).copied()
     }
 
+    /// The segment as given whose start is the start of segment `segment` of loop `l` of
+    /// [`StraightRuns::region`]: the first of its run along the loop.
+    #[must_use]
+    pub fn first_given(&self, l: usize, segment: usize) -> Option<usize> {
+        self.first.get(l).and_then(|m| m.get(segment)).copied()
+    }
+
     /// Whether any run was merged: `false` where the region is the one given.
     #[must_use]
     pub fn any_merged(&self) -> bool {
@@ -51,7 +60,8 @@ impl StraightRuns {
 }
 
 /// `region` with each run that `joins` names (as [`crate::extrude_joined`] reads them:
-/// `joins[l][i]` where segment `i` of loop `l`, as given, goes on segment `i - 1`) merged into
+/// `joins[l][i]` where segment `i` of loop `l`, as given, goes on segment `i - 1`; a segment the
+/// region holds as several pieces counts as that many, [`crate::joins_of_region`]) merged into
 /// one line where its lines carry on one another straight ([`continues_straight`], the pin's
 /// bar). Every other joint stays: an arc, a circle and a free-form piece keep their own
 /// segments, as the pin's taper keeps them (it joins no free-form pieces).
@@ -61,7 +71,7 @@ impl StraightRuns {
 /// The merged region's own checks ([`Region::new`], [`Region::with_pinches`] for a region
 /// with pinches); a merged line is the run's chord, which lies on the run within the pin's
 /// straightness bar, so a region the given one passed passes here unless a run's merge moves
-/// it across the resolution.
+/// it across the resolution. They name the segments as given, a run by its last.
 pub fn straight_runs(region: &Region, joins: &[Vec<bool>]) -> Result<StraightRuns, PlanarError> {
     if !joins.iter().flatten().any(|&j| j) {
         // nothing joined: the region as given, each segment its own run
@@ -71,12 +81,14 @@ pub fn straight_runs(region: &Region, joins: &[Vec<bool>]) -> Result<StraightRun
         return Ok(StraightRuns {
             region: region.clone(),
             merged: maps.clone(),
-            last: maps,
+            last: maps.clone(),
+            first: maps,
         });
     }
     let mut loops: Vec<Vec<Segment>> = Vec::with_capacity(1 + region.holes().len());
     let mut merged = Vec::with_capacity(loops.capacity());
-    let mut last = Vec::with_capacity(loops.capacity());
+    let mut last: Vec<Vec<usize>> = Vec::with_capacity(loops.capacity());
+    let mut first = Vec::with_capacity(loops.capacity());
     for (k, (l, turned, _)) in loops_of(region).enumerate() {
         let segs = l.segments();
         let n = segs.len();
@@ -93,6 +105,7 @@ pub fn straight_runs(region: &Region, joins: &[Vec<bool>]) -> Result<StraightRun
         let mut out = Vec::with_capacity(n);
         let mut to = vec![0; n];
         let mut ends = Vec::with_capacity(n);
+        let mut starts = Vec::with_capacity(n);
         for run in runs_of(&joined, n) {
             let (Some(&a), Some(&b)) = (run.first(), run.last()) else {
                 continue;
@@ -113,22 +126,35 @@ pub fn straight_runs(region: &Region, joins: &[Vec<bool>]) -> Result<StraightRun
             }
             // turned, the run's last along the region's loop is the first as given
             ends.push(given(b));
+            starts.push(given(a));
         }
         loops.push(out);
         merged.push(to);
         last.push(ends);
+        first.push(starts);
     }
     let mut it = loops.into_iter();
     let outer = it.next().unwrap_or_default();
     let holes: Vec<Vec<Segment>> = it.collect();
     let region = if region.pinches().is_empty() {
-        Region::new(outer, holes, region.resolution())?
+        Region::new(outer, holes, region.resolution())
     } else {
-        Region::with_pinches(outer, holes, region.resolution())?
-    };
+        Region::with_pinches(outer, holes, region.resolution())
+    }
+    .map_err(|e| {
+        e.renamed(|at| {
+            let l = crate::pieces::loop_index(at);
+            let segment = last.get(l).and_then(|m| m.get(at.segment)).copied();
+            SegmentRef {
+                segment: segment.unwrap_or(at.segment),
+                ..at
+            }
+        })
+    })?;
     Ok(StraightRuns {
         region,
         merged,
         last,
+        first,
     })
 }

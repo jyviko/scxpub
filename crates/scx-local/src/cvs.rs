@@ -68,12 +68,12 @@ use std::sync::Arc;
 
 use core::fmt;
 
-use scx_brep::op::{Cx, Done, Report, record_owed, sampled_warnings};
+use scx_brep::op::{Cx, Done, Report, marked, note_owed};
 use scx_brep::{
     Absent, Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceSide, Fin, FinishCause,
-    Given, OrientationCause, PcurveWriteError, UseGeom, VertexId,
+    FitCause, Given, OrientationCause, PcurveWriteError, UseGeom, VertexId,
 };
-use scx_curve::{AngleAxis, Curve, Curve2, Line, Line2};
+use scx_curve::{AngleAxis, Curve, Curve2, CurveError, Line, Line2};
 use scx_make::{EditableError, EditableUnsupported, editable_sheet};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -93,6 +93,7 @@ use crate::error::{LocalDefect, LocalError, LocalRefusal};
 
 mod edit;
 mod field;
+mod rest;
 
 pub use edit::{
     EDIT_MAX_SAMPLES, EdgeEdited, EdgeKind, EditLimits, EditReport, Edited, FaceEdited,
@@ -230,6 +231,45 @@ pub enum NetRefusal {
         /// The volume the finish's orientation test found on the wrong side, cubic
         /// millimetres ([`scx_brep::OrientationCause::Inward`]).
         volume: f64,
+    },
+    /// A moved vertex comes within the body's zone of another it stood apart from (a box's
+    /// top corner moved down onto its bottom one): the two would be one.
+    VerticesMeet {
+        /// The moved vertex.
+        vertex: VertexId,
+        /// The vertex it comes to.
+        other: VertexId,
+    },
+    /// The loops of a planar face whose edges moved cross or touch, or leave a hole outside
+    /// (a side of a box whose top corner is moved past the bottom one): it bounds no region
+    /// of its plane.
+    LoopsCross {
+        /// The planar face.
+        face: FaceId,
+    },
+    /// A moved face of a solid passes through another face of it.
+    FacesCross {
+        /// One face.
+        face: FaceId,
+        /// The other.
+        other: FaceId,
+    },
+    /// A moved face of a solid passes through the face beside it at the edge they share: the
+    /// faces round the edge change their order along it.
+    EdgeCrossed {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A moved face of a solid folds over itself.
+    FaceFolds {
+        /// The face.
+        face: FaceId,
+    },
+    /// The solid the edit makes fails another question of the check
+    /// ([`scx_check::Finding`]) that its body passed.
+    Unsound {
+        /// Where the check found the fault.
+        at: Entity,
     },
     /// An offset field ([`field_of_moves`], [`field_face`]) the net refuses: a move past the
     /// net, not finite or held by a lock; a rational net other than the field's.
@@ -1410,6 +1450,11 @@ fn prove_followed(
     ) {
         Ok(fits) => fits,
         Err(PcurveWriteError::Absent(a)) => return Err(LocalDefect::Absent(a).into()),
+        // Work cut short says nothing of the edge.
+        Err(PcurveWriteError::Fit {
+            cause: FitCause::Exhausted(e),
+            ..
+        }) => return Err(CurveError::Exhausted(e).into()),
         Err(e) => {
             cx.stop.check().map_err(|_| LocalError::Stopped)?;
             let named = pcurve_edge(&e).filter(|x| edges.contains(x));
@@ -1541,6 +1586,8 @@ fn splice(
             r.point = Point3::from_array(to);
         }
     }
+    // Decided before an edge is run on between two vertices the move brings together.
+    rest::vertices_apart(body, &shifted, tol)?;
     // each other edge a shifted vertex ends: a line between planar faces runs on to it
     let mut followed: BTreeMap<EdgeId, Curve> = BTreeMap::new();
     for e in body.edges() {
@@ -1732,26 +1779,28 @@ fn splice(
             }
         }
     }
+    let mark = cx.scratch.owed_mark();
+    rest::loops_hold(body, &draft, &refit, cx)?;
     for &n in &refit {
         draft
             .write_pcurves(n, cx.doc)
             .map_err(LocalDefect::Pcurves)?;
     }
-    if !fitted.is_empty() {
-        let tol = zone(body);
-        let mut budget = cx.budget();
-        for (&n, edges) in &fitted {
-            steps += prove_followed(&mut draft, n, edges, tol, &mut budget, cx)?;
-        }
+    // One budget for the edit's searches: the neighbours' fits and the result's check.
+    let mut budget = cx.budget();
+    for (&n, edges) in &fitted {
+        steps += prove_followed(&mut draft, n, edges, tol, &mut budget, cx)?;
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let mark = cx.scratch.owed_mark();
     let (mut made, changes) = draft.finish(cx.doc).map_err(|un| match un.cause {
         FinishCause::Orientation(OrientationCause::Inward { volume, .. }) => {
             LocalError::from(NetRefusal::InsideOut { volume })
         }
         cause => LocalDefect::Finish(cause).into(),
     })?;
+    let fits = budget.used();
+    rest::stays_solid(body, &made, &mut budget, cx)?;
+    steps += budget.used() - fits;
     for e in edits {
         steps += e.points.len() as u64;
         // A plane's Coons spline taken on the pin's sampled no-fold grid: the edited face
@@ -1760,11 +1809,8 @@ fn splice(
             cx.scratch.owe(Owed::CoonsFold, Some(Entity::Face(e.face)));
         }
     }
-    let report = match record_owed(&mut made, cx.scratch, mark) {
-        Some(mut warnings) => {
-            warnings.extend(sampled_warnings(&made));
-            Report::new(warnings, Vec::new(), Vec::new(), steps)
-        }
+    let report = match note_owed(&mut made, cx.scratch, mark) {
+        Some(warnings) => Report::new(marked(warnings, &made), Vec::new(), Vec::new(), steps),
         None => Report::empty(steps),
     };
     Ok(Done::new(made, changes, report))
@@ -1773,10 +1819,15 @@ fn splice(
 impl scx_brep::Located for NetRefusal {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::PastTolerance { face, .. } => face.loci(),
+            Self::PastTolerance { face, .. }
+            | Self::LoopsCross { face }
+            | Self::FaceFolds { face } => face.loci(),
             Self::SpansDiffer { edge, faces } => [edge.loci(), faces.loci()].concat(),
             Self::HeldEdge { edge, neighbour } => [edge.loci(), neighbour.loci()].concat(),
-            Self::ContinuityLost { edge, .. } => edge.loci(),
+            Self::ContinuityLost { edge, .. } | Self::EdgeCrossed { edge } => edge.loci(),
+            Self::VerticesMeet { vertex, other } => [vertex.loci(), other.loci()].concat(),
+            Self::FacesCross { face, other } => [face.loci(), other.loci()].concat(),
+            Self::Unsound { at } => at.loci(),
             Self::Edit(..)
             | Self::Rebuild
             | Self::TooLarge { .. }

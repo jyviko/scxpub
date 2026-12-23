@@ -117,6 +117,10 @@ pub(crate) struct Found {
     /// record so taken; and (`crate::curves`, row PF4439) the edges whose tests 12 and 14 the
     /// pin's sampled minimiser read under `Proofs::Sample`.
     pub(crate) unchecked: Vec<(EdgeId, Owed)>,
+    /// Whether an item asked for more than its share of the budget, whatever its entry then
+    /// says or if it has none ([`Findings::ran_short`](crate::Findings::ran_short)): the
+    /// boundaries' pairs and the orders about an edge tell it here.
+    pub(crate) short: bool,
 }
 
 /// How [`run`] answers a gap whose record is [`Basis::Deferred`] (module doc).
@@ -147,11 +151,14 @@ pub(crate) enum OpenGaps {
 /// What a record states, in mm: its accuracy as given, and the zone where there is none
 /// (row `PF2744`). The one reading of an entity's record in the check: an edge, a vertex or
 /// a use with no record lies within the body's resolution (`scx_brep::Edge::accuracy`), not
-/// on its geometry exactly, so `None` is never read as 0. A proof that bounds a distance by
+/// on its geometry exactly, so `None` is never read as 0, nor is a record made only to carry a
+/// debt ([`Recorded::stated`]). A proof that bounds a distance by
 /// records reads them so ([`trim_bound`]); an allowance floors them at the zone too
 /// ([`reach`]).
 pub(crate) fn stated(recorded: Option<&Recorded>, zone: f64) -> f64 {
-    recorded.map_or(zone, |r| r.acc.length().mm())
+    recorded
+        .and_then(Recorded::stated)
+        .map_or(zone, |a| a.length().mm())
 }
 
 /// The reach of a recorded accuracy: finish's rule, [`stated`] and at least the zone.
@@ -301,6 +308,11 @@ const LIFT_WIDTH: f64 = 0.25;
 /// measured against its point. `None` for a curve edge's use with no pcurve, or a search
 /// that does not end in its work.
 pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
+    lift_to(u, LIFT_WIDTH * zone)
+}
+
+/// [`lift`] searched until its bracket is `width` wide.
+pub(crate) fn lift_to(u: Use<'_>, width: f64) -> Option<f64> {
     let mut budget = Budget::new(LIFT_WORK);
     let stop = Stop::new();
     let surface = u.face().surface();
@@ -314,7 +326,7 @@ pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
                 pc,
                 curve,
                 interval,
-                Aim::Width(LIFT_WIDTH * zone),
+                Aim::Width(width),
                 &mut budget,
                 &stop,
             )
@@ -324,7 +336,7 @@ pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
             surface,
             lift_of(u),
             Target::Point(u.edge().start().point()),
-            LIFT_WIDTH * zone,
+            width,
             &mut budget,
             &stop,
         ),

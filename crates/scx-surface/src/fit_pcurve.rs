@@ -745,6 +745,14 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
     fn eval<T: Trig>(&self, t: T) -> [T; 2] {
         self.source.eval(t)
     }
+
+    fn keeps_to(&self) -> [Option<Extent1d>; 2] {
+        self.source.keeps_to()
+    }
+
+    fn weight(&self, t: f64) -> Option<f64> {
+        self.source.weight(t)
+    }
 }
 
 /// [`fit_within_by`] of `source`, cut first at its kinks where it `may` have any. The whole
@@ -2360,6 +2368,37 @@ impl CurveFn<2> for InverseSource<'_> {
 
     fn breaks(&self) -> &[f64] {
         &self.breaks
+    }
+
+    /// A procedural face's net holds its bound inside its box only, so its feet are taken
+    /// there ([`Self::foot`]) and the fit keeps there too: a curve that leaves a corner along
+    /// a side has its next pole on that side, and the fit's own error put it past it, where
+    /// nothing is proved however short the spans (row `PF6493`). Not in a direction the net
+    /// closes in, where the uv may run on across the seam.
+    fn keeps_to(&self) -> [Option<Extent1d>; 2] {
+        let boxed = matches!(self.surface, Surface::Procedural(_));
+        [(ParamAxis::U, 0), (ParamAxis::V, 1)].map(|(axis, k)| {
+            self.domain
+                .get(k)
+                .copied()
+                .filter(|_| boxed && self.net.period(axis).is_none())
+        })
+    }
+
+    /// The net's own weight at the edge's uv, a procedural face's the net its feet are found on.
+    /// `None` for a net without weights, and where it does not stand above zero.
+    fn weight(&self, t: f64) -> Option<f64> {
+        if !self.net.is_rational() {
+            return None;
+        }
+        let uv = self.eval(t);
+        let side = if t < self.over.max() {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let w = self.net.weight(uv, [side; 2]).ok()?;
+        (w > 0.0 && w.is_finite()).then_some(w)
     }
 
     /// At a parameter, the nearest point's uv. The inverse is a search taken at points: over

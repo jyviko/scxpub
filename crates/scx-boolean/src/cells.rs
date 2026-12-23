@@ -29,6 +29,7 @@ use scx_brep::{
     Brep, Document, EdgeGeom, EdgeShape, EdgeUse, Entity, FaceId, Fin, LoopRecord, Origin,
     RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
+use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 
@@ -592,11 +593,42 @@ pub(crate) fn shells(
                 Entry::Occupied(o) => mirrored.push((*o.get(), shell)),
             }
         }
-        let known = BTreeMap::new();
+        let known = signs(&sides, &sets, &all);
         pinch::nest(&mut m.draft, &all, &mirrored, &known, doc, budget, stop)?;
         unused(m, &claimed);
     }
     Ok(())
+}
+
+/// The signs of `shells`, the shells of `sets` in their order, that the sets settle with nothing
+/// measured. The outside always has a boundary, so the one void set there is bounds it: its
+/// sign is negative, the material lying beyond it. A material set with a face the outside lies
+/// behind is positive: were it a cavity's, all behind it would lie within it, the outside too.
+/// With more void sets than one, which of them bounds the outside is not known here, and none
+/// is settled.
+fn signs(
+    sides: &Sides,
+    sets: &BTreeMap<FaceSide, (bool, Vec<FaceSide>)>,
+    shells: &[ShellId],
+) -> BTreeMap<ShellId, Sign> {
+    let mut voids = sets.iter().filter(|(_, (solid, _))| !solid);
+    let (Some((&outside, _)), None) = (voids.next(), voids.next()) else {
+        return BTreeMap::new();
+    };
+    sets.iter()
+        .zip(shells)
+        .filter_map(|((&root, (_, members)), &shell)| {
+            if root == outside {
+                Some((shell, Sign::Negative))
+            } else {
+                let before_it = |&(f, k): &FaceSide| sides.find((f, 1 - k)) == outside;
+                members
+                    .iter()
+                    .any(before_it)
+                    .then_some((shell, Sign::Positive))
+            }
+        })
+        .collect()
 }
 
 /// Writes each touch inside a face where both faces keep a piece (the result meeting
@@ -726,4 +758,65 @@ fn uses_vertex(m: &Imprint, f: FaceId, v: VertexId) -> bool {
             .flat_map(|l| &l.uses)
             .any(|u| m.draft.edge(u.edge).is_some_and(|e| e.ends().contains(&v)))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The signs of the sets `walls` make of `faces` faces: each pair of sides joined, each side
+    /// of the kind `solid` says; shells numbered as the sets come.
+    fn signs_of(solid: &[[bool; 2]], joined: &[(FaceSide, FaceSide)]) -> Vec<Option<Sign>> {
+        let mut sides = Sides(BTreeMap::new());
+        for &(a, b) in joined {
+            sides.join(a, b);
+        }
+        let mut sets: BTreeMap<FaceSide, (bool, Vec<FaceSide>)> = BTreeMap::new();
+        for (f, kinds) in solid.iter().enumerate() {
+            for (k, &kind) in kinds.iter().enumerate() {
+                let side = (face(f), k);
+                let set = sets.entry(sides.find(side)).or_insert((kind, Vec::new()));
+                set.1.push(side);
+            }
+        }
+        let shells: Vec<ShellId> = (0..sets.len())
+            .map(|i| ShellId::from_raw(i as u32))
+            .collect();
+        let known = signs(&sides, &sets, &shells);
+        shells.iter().map(|s| known.get(s).copied()).collect()
+    }
+
+    fn face(i: usize) -> FaceId {
+        FaceId::from_raw(i as u32)
+    }
+
+    #[test]
+    fn both_halves_of_a_body_split_by_a_wall_are_told_with_nothing_measured() {
+        // faces 0 and 1 bound the body, material behind each; face 2 is the wall between
+        let joined = [
+            ((face(0), 0), (face(1), 0)),
+            ((face(0), 1), (face(2), 0)),
+            ((face(1), 1), (face(2), 1)),
+        ];
+        let got = signs_of(&[[false, true], [false, true], [true, true]], &joined);
+        let want = [Sign::Negative, Sign::Positive, Sign::Positive];
+        assert_eq!(got, want.map(Some));
+    }
+
+    #[test]
+    fn a_wall_closed_inside_the_body_is_left_to_be_measured() {
+        // face 0 is the body, face 1 a closed wall in it: its two sides bound the core and the
+        // hollow round it, and nothing of the outside lies behind either
+        let got = signs_of(&[[false, true], [true, true]], &[]);
+        assert_eq!(
+            got,
+            [Some(Sign::Negative), Some(Sign::Positive), None, None]
+        );
+    }
+
+    #[test]
+    fn a_body_with_a_cavity_settles_no_sign() {
+        let got = signs_of(&[[false, true], [true, false]], &[]);
+        assert_eq!(got, [None; 4]);
+    }
 }

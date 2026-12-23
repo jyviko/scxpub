@@ -113,6 +113,7 @@ use crate::error::{
     ShellWhy, WallLimit,
 };
 use crate::join::{Join, Offset, Passed, gate_new, offset_body_by};
+use crate::landing::{Choose, landed};
 use crate::pinch::Pinched;
 use crate::regions::{Route, by_regions};
 use crate::terms::by_terms;
@@ -566,6 +567,18 @@ pub(crate) fn hollow(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
+    hollow_choosing(body, open, thickness, join, landed, cx)
+}
+
+/// [`hollow`] with `choose` for what says which cuts land ([`landed`]).
+pub(crate) fn hollow_choosing(
+    body: &Brep,
+    open: &[FaceId],
+    thickness: Length,
+    join: Join,
+    choose: Choose,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
     let t = thickness.mm();
     let pair = pair(body)?;
     let mut opened: BTreeSet<FaceId> = BTreeSet::new();
@@ -622,7 +635,15 @@ pub(crate) fn hollow(
             .faces
             .extend(crate::sharpen::hair_rounds(body, &opened, -t, cx)?);
         if !dropped.is_empty() {
-            return hollow_dropped(body, &opened, pair.region, &dropped, thickness, cx);
+            return hollow_dropped(body, &opened, pair.region, &dropped, thickness, choose, cx);
+        }
+        // A slot whose moved floor lands on the moved face below it, or passes it, is split off
+        // the cavity's source, decided up front from the faces' supports (row `PF5723`,
+        // `crate::landing`).
+        if let Some(other) = crate::landing::cavity(body, &opened, thickness, choose, cx)
+            .map_err(|e| wall(e, thickness, body))?
+        {
+            return by_boolean(body, &other, &opened, t, Report::empty(0), cx);
         }
     }
     // An open face's step along a round run on past an edge whose offsets part: the cavity's

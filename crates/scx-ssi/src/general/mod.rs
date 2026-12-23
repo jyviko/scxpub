@@ -77,7 +77,7 @@ mod valley;
 mod zeros;
 
 pub use implicit::Implicit;
-pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
+pub use loops::{Critical, CriticalKind, Loops, Plan, SURVEY_WORK, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
 pub use rim_curves::crossing_reach;
 pub use sampled::{
@@ -549,11 +549,23 @@ pub fn intersect_read(
 /// [`intersect_crossing`]). Such a point is a zero of both surfaces, so a closed curve of
 /// them through it crosses the other face's rim there: it is not one point.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RimCrossing {
-    /// The side whose surface the crossing is on, at `uv`.
-    pub side: usize,
-    /// Where on that side's surface.
-    pub uv: Point2,
+pub enum RimCrossing {
+    /// The other side's rim crosses this side's surface.
+    Through {
+        /// The side whose surface the crossing is on, at `uv`.
+        side: usize,
+        /// Where on that side's surface.
+        uv: Point2,
+    },
+    /// Two rims cross where both faces are tangent to one support: the contact lines of two
+    /// rounds on a face (row PF6586). The surfaces' own curves cross there, and nets that stand
+    /// `d` off the surfaces pass the point by at up to `sqrt(2 r d)` and turn beside it (4e-5 mm
+    /// at a radius of 7 for 1.6e-10). Where the nets are proved to touch there, crossing
+    /// ([`touch_end`]), the march ends its branches at the point.
+    Node {
+        /// The point.
+        at: Point3,
+    },
 }
 
 /// [`intersect_read`] (and so [`intersect`] or [`intersect_sampled`], with no gaps), told the
@@ -986,9 +998,11 @@ fn traced_here(
     let gaps = gaps.map(|[ga, gb]| if swap { [gb, ga] } else { [ga, gb] });
     let crossings: Vec<RimCrossing> = crossings
         .iter()
-        .map(|c| RimCrossing {
-            side: if swap { 1 - c.side } else { c.side },
-            uv: c.uv,
+        .map(|c| match *c {
+            RimCrossing::Through { side, uv } if swap => {
+                RimCrossing::Through { side: 1 - side, uv }
+            }
+            c => c,
         })
         .collect();
     if swap {
@@ -1027,16 +1041,39 @@ fn traced_here(
         );
     }
     let found = survey.candidates();
-    match field::trace_by(
-        found,
-        [a, b],
-        [ae, be],
-        (found.floor(), within.mm()),
-        &crossings,
-        rule,
-        budget,
-        stop,
-    ) {
+    // The nodes the caller states, each taken only where the two surfaces are proved to touch,
+    // crossing, within the resolution of it, which is then the node's own reach. Any other is
+    // left out and the pair answered as if it were not stated. Decided before any trace.
+    let mut given: Vec<TouchEnd> = Vec::new();
+    for c in &crossings {
+        let &RimCrossing::Node { at } = c else {
+            continue;
+        };
+        let floor = found.floor();
+        if let Some((t, touch_end::Contact::Crossing)) =
+            touch_end([a, b], [ae, be], at, 0.0, floor, budget, stop)?
+            && (t.point - at).length() <= floor
+        {
+            given.push(t);
+        }
+    }
+    let field = match given.first() {
+        Some(t) => Err(SsiError::Unresolved {
+            at: t.point,
+            size: Length::from_mm(t.err),
+        }),
+        None => field::trace_by(
+            found,
+            [a, b],
+            [ae, be],
+            (found.floor(), within.mm()),
+            &crossings,
+            rule,
+            budget,
+            stop,
+        ),
+    };
+    match field {
         // A pcurve of a branch over a NURBS patch is a B-spline, which turns.
         Ok(Some(t)) if swap => {
             return t.turned().ok_or_else(|| SsiError::Uncertified {
@@ -1062,7 +1099,9 @@ fn traced_here(
         // contact, or none, keeps the refusal.
         Err(e @ SsiError::Unresolved { at, size }) => {
             let tacnode = Tacnode::of(a, b, tol).filter(|t| t.holds(at, size.mm()));
-            let ends: Vec<TouchEnd> = if crosses_at(a, ae, b, be, at, budget, stop) {
+            let ends: Vec<TouchEnd> = if !given.is_empty() {
+                given
+            } else if crosses_at(a, ae, b, be, at, budget, stop) {
                 Vec::new()
             } else if let Some(end) = match tacnode {
                 // The pin's torus/cylinder tacnode (#30927): its contact, where the four
@@ -1549,8 +1588,12 @@ fn settled(
             };
             survey.plans_with(&mut node, loops::Seeding::of(rule), budget, stop)
         };
-        if let Some(e) = ended {
-            return Err(e);
+        match ended {
+            // The judge ran on the survey's own share of the budget: whose limit ended it, the
+            // caller's or the survey's, is what the survey says.
+            Some(e @ SsiError::Budget(_)) => return Err(planned.err().unwrap_or(e)),
+            Some(e) => return Err(e),
+            None => {}
         }
         (planned?, Vec::new())
     };

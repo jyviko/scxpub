@@ -686,7 +686,7 @@ fn least_key(
 
 /// An edge's two faces as [`widest_wedge`] and [`narrowest_station`] enclose them: each
 /// face's surface, its use's pcurve and sense, and the edge's parameter interval in order.
-struct Sides<'a> {
+pub(crate) struct Sides<'a> {
     faces: [(&'a Surface, &'a Curve2); 2],
     /// `1` where the uses run the same way, `-1` where they run against each other.
     sign: f64,
@@ -745,7 +745,7 @@ impl<'a> Sides<'a> {
     ///
     /// [`TraceError::WedgeUnbounded`] for an edge without two pcurve uses;
     /// [`TraceError::NoEdge`] and the curve's.
-    fn of(body: &'a Brep, e: EdgeId) -> Result<Self, TraceError> {
+    pub(crate) fn of(body: &'a Brep, e: EdgeId) -> Result<Self, TraceError> {
         let unbounded = TraceError::WedgeUnbounded { edge: e };
         let (_, [t0, t1]) = curve_of(body, e)?;
         let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
@@ -788,6 +788,37 @@ impl<'a> Sides<'a> {
         let read = at + Ivl::new(-w, w);
         let (lo, hi) = (c.lo.max(read.lo), c.hi.min(read.hi));
         Ok(if lo <= hi { Ivl::new(lo, hi) } else { c })
+    }
+
+    /// Whether the faces are proved to fold by more than `fold` (radians, off running straight
+    /// on into each other) at every one of the edge's parameters `[a, z]` (at `a` alone where
+    /// `z <= a`), by either of two bounds: the wedge below `pi - fold`, as its cosine is above
+    /// `fold^2 / 2 - 1 >= -cos fold`; or its sine above `fold >= sin fold`, from the normals'
+    /// cross product. The cosine alone does not show it over a knot line where a net's speed
+    /// jumps, however short the piece: the normals' lengths on its two sides do not cancel
+    /// there, where their directions still stand apart. A cusp is no straight run on (its wedge
+    /// is 0). `false` proves nothing.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget.
+    pub(crate) fn sharp_over(
+        &self,
+        a: f64,
+        z: f64,
+        fold: f64,
+        budget: &mut Budget,
+    ) -> Result<bool, TraceError> {
+        let least = round_up(round_up(round_up(fold * fold) * 0.5) - 1.0);
+        if self.cos_over(a, z, budget)?.lo > least {
+            return Ok(true);
+        }
+        budget.charge(1)?;
+        let Some([n0, n1]) = self.normals_over(a, z) else {
+            return Ok(false);
+        };
+        let (cross, lengths) = (length(n0.cross(n1)), length(n0) * length(n1));
+        Ok(cross.lo > round_up(fold * lengths.hi))
     }
 
     /// [`Sides::cos_over`] from the faces' normals over the box their pcurves reach alone.

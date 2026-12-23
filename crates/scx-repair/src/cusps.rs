@@ -633,7 +633,7 @@ fn certify(
 ) -> Result<Result<(), CuspCause>, RepairError> {
     let shapes = scx_check::shapes(trial, touched, cx).map_err(checked)?;
     *work = work.saturating_add(shapes.spent.work);
-    *spent |= findings_spent(&shapes);
+    *spent |= shapes.ran_short();
     let curve_open = shapes
         .list
         .iter()
@@ -656,7 +656,7 @@ fn certify(
     }
     let gaps = scx_check::edge_gaps(trial, touched, cx).map_err(checked)?;
     *work = work.saturating_add(gaps.spent.work);
-    *spent |= findings_spent(&gaps);
+    *spent |= gaps.ran_short();
     let (n, u) = (gaps.list.len(), gaps.undecided.len());
     let gaps_ok = if edit == Edit::Split {
         n == 0 && u == 0
@@ -814,7 +814,7 @@ fn attempt_trim(
     };
     let shapes = scx_check::shapes(&tb, touched, cx).map_err(checked)?;
     *work = work.saturating_add(shapes.spent.work);
-    *spent |= findings_spent(&shapes);
+    *spent |= shapes.ran_short();
     let trims = trim_faults(&shapes, touched);
     let trims_ok = trims
         .iter()
@@ -834,7 +834,7 @@ fn attempt_trim(
     }
     let gaps = scx_check::edge_gaps(&tb, touched, cx).map_err(checked)?;
     *work = work.saturating_add(gaps.spent.work);
-    *spent |= findings_spent(&gaps);
+    *spent |= gaps.ran_short();
     if gaps.list.len() > before.gaps.0 || gaps.undecided.len() > before.gaps.1 {
         *cause = CuspCause::NotCertified { edge };
         return Ok(None);
@@ -968,35 +968,11 @@ pub struct CuspsHealed {
     /// not.
     pub work: u64,
     /// Whether a check the heal asked ran out of its share of the budget
-    /// ([`findings_spent`]): a trial's, which refuses that edit (a later one may be kept), or
+    /// ([`Findings::ran_short`]): a trial's, which refuses that edit (a later one may be kept), or
     /// the touched edges' recheck, which keeps nothing. The heal goes on as before; a caller
     /// whose operation must finish what it selected reads this as exhaustion (row `PF6211`,
     /// docs/01's budget: running out is `Exhausted`, never a skipped item).
     pub spent: bool,
-}
-
-/// Whether `found` holds an item whose reading ran out of its share of the budget (a curve's
-/// shape test, [`scx_check::ShapeOpen::Exhausted`], or a gap, crossing or clearance,
-/// [`scx_check::Why::Exhausted`]): undecided for want of budget, not for the geometry.
-#[must_use]
-pub fn findings_spent(found: &Findings) -> bool {
-    use scx_check::{ShapeOpen, Why};
-    found.undecided.iter().any(|u| match u {
-        Undecided::CurveShape { open, .. } => *open == ShapeOpen::Exhausted,
-        Undecided::EdgeOffFace { why, .. }
-        | Undecided::PcurveOffEdge { why, .. }
-        | Undecided::VertexOffEdge { why, .. }
-        | Undecided::DegenerateEdge { why, .. }
-        | Undecided::EdgesWithinCoincidence { why, .. }
-        | Undecided::EdgeAlongChain { why, .. }
-        | Undecided::VerticesWithinCoincidence { why, .. }
-        | Undecided::TubeNotClear { why, .. }
-        | Undecided::FacesCross { why, .. }
-        | Undecided::ShellsTouch { why, .. }
-        | Undecided::LoopsCross { why, .. }
-        | Undecided::RadialOrder { why, .. } => *why == Why::Exhausted,
-        _ => false,
-    })
 }
 
 /// [`heal_cusps_found`] (failing items skipped) on the shape findings `found` of `body`,
@@ -1067,7 +1043,7 @@ pub fn heal_cusps_kept(
     done.report.work = done.report.work.saturating_add(after.spent.work);
     let work = done.report.work;
     let (before, left) = (shape_count(found, &was), shape_count(&after, &now));
-    let spent = spent || findings_spent(&after);
+    let spent = spent || after.ran_short();
     if left >= before || !after.undecided.is_empty() {
         return none(work, spent, cx);
     }
@@ -1094,7 +1070,7 @@ fn heal_found(
 }
 
 /// [`heal_found`], and whether a check of a trial ran out of its share of the budget
-/// ([`findings_spent`]): an edit refused, or a later one kept, for want of budget.
+/// ([`Findings::ran_short`]): an edit refused, or a later one kept, for want of budget.
 fn heal_found_spent(
     body: &Brep,
     found: &Findings,
@@ -1129,7 +1105,7 @@ fn heal_found_spent(
         }
         let gaps = scx_check::edge_gaps(&cur, &[cusp.edge], cx).map_err(checked)?;
         work = work.saturating_add(gaps.spent.work);
-        spent |= findings_spent(&gaps);
+        spent |= gaps.ran_short();
         let before = Before {
             trims: trim_faults(found, &[cusp.edge]),
             gaps: (gaps.list.len(), gaps.undecided.len()),
@@ -1252,7 +1228,7 @@ fn heal_found_spent(
     let read = if mended {
         refound = scx_check::shapes(&cur, &[], cx).map_err(checked)?;
         work = work.saturating_add(refound.spent.work);
-        spent |= findings_spent(&refound);
+        spent |= refound.ran_short();
         &refound
     } else {
         found
@@ -1262,7 +1238,7 @@ fn heal_found_spent(
         let item = items.len() + k;
         let gaps = scx_check::edge_gaps(&cur, &[sharp.edge], cx).map_err(checked)?;
         work = work.saturating_add(gaps.spent.work);
-        spent |= findings_spent(&gaps);
+        spent |= gaps.ran_short();
         let before = TrimBefore {
             trims: trim_faults(read, &[sharp.edge]),
             curve: curve_faults(read, sharp.edge),

@@ -173,6 +173,87 @@ fn a_wrong_rail_on_a_law_that_fits_fails() {
     );
 }
 
+/// The half-cylinder's arc under every law of the lab, on the analytic body and on its NURBS
+/// twin (PF6407: the wall's knot line, down the middle of the arc or at its cut, was read as
+/// a fold): each is the half-cylinder less what no ball of the law reaches. The volumes are
+/// the midpoint rule's limits (160, 320 and 640 divisions each way, error as `1 / n^2`,
+/// apart from both kernels), the law carried on past the ends as the kernels carry it, to 1e-4.
+#[test]
+fn an_arcs_round_holds_the_laws_volume_on_both_forms() {
+    let laws: [(&str, &str, f64, f64, f64); 6] = [
+        ("two", "linear", 2.0, 3.0, 1_530.563_868),
+        ("three", "linear", 2.0, 2.0, 1_530.621_268),
+        ("three", "smooth", 2.0, 2.0, 1_527.910_275),
+        ("two", "linear", 1.0, 2.0, 1_555.636_180),
+        ("two", "linear", 1.0, 5.0, 1_507.599_696),
+        ("two", "linear", 2.0, 0.0, 1_562.122_418),
+    ];
+    for (stations, law, r0, r1, want) in laws {
+        for split in ["on", "off"] {
+            for nurbs in ["off", "on"] {
+                let m = sample(&[
+                    ("shape", text("arc")),
+                    ("stations", text(stations)),
+                    ("law", text(law)),
+                    ("r0", Value::Num(r0)),
+                    ("r1", Value::Num(r1)),
+                    ("split", text(split)),
+                    ("nurbs", text(nurbs)),
+                ]);
+                let what = format!("{stations} {law} {r0} {r1}, split {split}, nurbs {nurbs}");
+                assert!(clean(m.as_ref()), "{what}: {m:?}");
+                assert!(
+                    m.as_ref()
+                        .and_then(|m| m.volume)
+                        .is_some_and(|(v, _)| (v - want).abs() < 1e-4),
+                    "{what}, want {want}: {m:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The same laws on the NURBS twin with every step proved (PF6639: the net across the wall's
+/// knot line had no enclosed touch circle there): Prove builds each at the integral's volume,
+/// to its last digit given.
+#[test]
+fn an_arcs_nurbs_twin_is_built_in_prove_too() {
+    let laws: [(&str, &str, f64, f64, f64); 6] = [
+        ("two", "linear", 2.0, 3.0, 1_530.563_868),
+        ("three", "linear", 2.0, 2.0, 1_530.621_268),
+        ("three", "smooth", 2.0, 2.0, 1_527.910_275),
+        ("two", "linear", 1.0, 2.0, 1_555.636_180),
+        ("two", "linear", 1.0, 5.0, 1_507.599_696),
+        ("two", "linear", 2.0, 0.0, 1_562.122_418),
+    ];
+    for (stations, law, r0, r1, want) in laws {
+        for split in ["on", "off"] {
+            let case = load(
+                CASE,
+                &at(&[
+                    ("shape", text("arc")),
+                    ("stations", text(stations)),
+                    ("law", text(law)),
+                    ("r0", Value::Num(r0)),
+                    ("r1", Value::Num(r1)),
+                    ("split", text(split)),
+                    ("nurbs", text("on")),
+                ]),
+            )
+            .unwrap();
+            let m = run(&case, &[Mode::Prove]).modes.into_iter().next();
+            let what = format!("{stations} {law} {r0} {r1}, split {split}");
+            assert!(clean(m.as_ref()), "{what}: {m:?}");
+            assert!(
+                m.as_ref()
+                    .and_then(|m| m.volume)
+                    .is_some_and(|(v, _)| (v - want).abs() < 1e-6),
+                "{what}, want {want}: {m:?}"
+            );
+        }
+    }
+}
+
 /// The box edge's 1 -> 20 law, whose ball outgrows the 10 high wall, so it has no rails gate:
 /// its volume against a quadrature apart from both kernels.
 ///

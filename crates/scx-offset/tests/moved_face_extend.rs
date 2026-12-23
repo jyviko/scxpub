@@ -16,15 +16,17 @@ use scx_check::{Class, Scope};
 use scx_make::{Bound, Turn, Wall};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_offset::{Join, OffsetError, OffsetFacesError, OffsetSurfaceError, offset_faces};
 use scx_planar::{Region, Segment};
-use scx_surface::{Plane, Surface};
+use scx_surface::{OffsetError as SurfaceOffsetError, Plane, RevolvedError, Surface};
 
 fn doc() -> Document {
     Document::default()
@@ -217,7 +219,7 @@ fn a_revolved_arcs_wall_moved_in_stands_the_distance_off_the_arc_past_its_ends()
         assert!(past.iter().all(|&n| n > 0), "d {d}: past the ends {past:?}");
         assert!(worst < zone, "d {d}: {worst:e} off the exact offset");
         let (got, want) = (vol(&done.body), exact_volume(d));
-        // the zone over the wall, whose area is under 12 pi
+        // tighter than the zone over the wall, whose area is about 20 pi: a regression's bar
         assert!((got - want).abs() < 1.2e-4, "d {d}: volume {got} vs {want}");
     }
 }
@@ -301,7 +303,8 @@ fn a_revolved_arcs_wall_turning_along_v_moves_the_same() {
         let r = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
         assert!(r.is_clean() && r.class == Class::Solid, "d {d}: {r:?}");
         let (got, want) = (vol(&done.body), exact(d));
-        // the zone over the wall, whose area is under 6 pi
+        // tighter than the zone over the wall, whose area is 9.8 pi at -0.50 and 13.1 pi at
+        // +0.25: a regression's bar
         assert!((got - want).abs() < 6e-5, "d {d}: volume {got} vs {want}");
     }
 }
@@ -312,18 +315,295 @@ fn a_revolved_arcs_wall_turning_along_v_moves_the_same() {
 fn a_moved_wall_whose_continuation_is_cut_short_is_refused() {
     let (b, wall) = body();
     let d = doc();
-    let said: Vec<String> = (0..64)
+    let causes: Vec<Option<OffsetError>> = (0..64)
         .map(|limit| {
             let settings = Settings::new().with_budget(limit);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
             let by = [(wall, Length::from_mm(-0.5))];
-            let made = offset_faces(&b, &by, Join::Extend, &mut cx);
-            format!("{:?}", made.map(|_| "built").unwrap_err())
+            offset_faces(&b, &by, Join::Extend, &mut cx).err()
         })
         .collect();
-    assert!(
-        said.iter().any(|e| e.contains("Revolved(Exhausted)")),
-        "{said:?}"
-    );
+    let continued = |e: &Option<OffsetError>| {
+        matches!(
+            e,
+            Some(OffsetError::Faces(OffsetFacesError::Face {
+                face,
+                cause: OffsetSurfaceError::Surface(SurfaceOffsetError::Revolved(
+                    RevolvedError::Exhausted
+                )),
+            })) if *face == wall
+        )
+    };
+    assert!(causes.iter().any(continued), "{causes:?}");
+}
+
+/// How [`two_pieces`] writes the wall.
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)]
+struct Cut {
+    /// The nets turn along `v`.
+    swapped: bool,
+    /// Both pieces are on the whole turn's net, not each on its own part of it.
+    whole: bool,
+    /// The first piece is a quarter turn, not a half.
+    quarter: bool,
+    /// The second piece is written first.
+    second_first: bool,
+}
+
+/// The body of [`body`] without its bore, its wall two pieces on nets, each net passed through
+/// `write` with its piece's number.
+fn two_pieces_with(
+    cut: Cut,
+    write: impl Fn(usize, NurbsSurface<3>) -> NurbsSurface<3>,
+) -> (Brep, Vec<FaceId>) {
+    let (made, wall) = body();
+    let Surface::Procedural(turned) = made.face(wall).unwrap().surface() else {
+        panic!("the arc's wall is a revolution")
+    };
+    let n = if cut.swapped {
+        turned.net().swapped()
+    } else {
+        turned.net().clone()
+    };
+    let d = n.domain();
+    let sheet = |s: &Surface, bound: &Bound| {
+        scx_make::face(s, bound, &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    let (at, across) = if cut.quarter {
+        (0.25, p(0.0, 2.0))
+    } else {
+        (0.5, p(-2.0, 0.0))
+    };
+    let mut parts: Vec<Brep> = [(0.0, at), (at, 1.0)]
+        .iter()
+        .enumerate()
+        .map(|(i, &(a, b))| {
+            let of = if cut.swapped {
+                Extent2d::from_bounds(d.x_min(), a, d.x_max(), b)
+            } else {
+                Extent2d::from_bounds(a, d.y_min(), b, d.y_max())
+            }
+            .unwrap();
+            let on = if cut.whole {
+                n.clone()
+            } else {
+                n.restrict(&of).unwrap()
+            };
+            sheet(&Surface::Nurbs(Arc::new(write(i, on))), &Bound::Box(of))
+        })
+        .collect();
+    if cut.second_first {
+        parts.reverse();
+    }
+    for y in [0.0, 4.0] {
+        let plane = Frame::new(
+            Point3::new(0.0, y, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let a = p(2.0, 0.0);
+        let segs = vec![
+            Segment::arc(p(0.0, 0.0), a, across, Sense::Forward),
+            Segment::arc(p(0.0, 0.0), across, a, Sense::Forward),
+        ];
+        let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+        parts.push(sheet(
+            &Surface::Plane(Plane::new(plane)),
+            &Bound::Region(region),
+        ));
+    }
+    let refs: Vec<&Brep> = parts.iter().collect();
+    let b = with_cx(|cx| scx_stitch::stitch(&refs, scx_stitch::Want::Solid, cx))
+        .unwrap()
+        .done
+        .body;
+    let walls = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    (b, walls)
+}
+
+/// [`two_pieces_with`] the nets as they are.
+fn two_pieces(cut: Cut) -> (Brep, Vec<FaceId>) {
+    two_pieces_with(cut, |_, n| n)
+}
+
+/// `b` with each of `by`'s faces moved by its distance, under `proofs`.
+fn moved(b: &Brep, by: &[(FaceId, f64)], proofs: Proofs) -> Result<Brep, OffsetError> {
+    let by: Vec<_> = by.iter().map(|&(f, d)| (f, Length::from_mm(d))).collect();
+    let d = doc();
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    offset_faces(b, &by, Join::Extend, &mut cx).map(|done| done.body)
+}
+
+/// Row PF7043: a wall cut into two along its turn, both pieces moved by one distance, builds as
+/// the whole wall does: the two offsets are one surface along the meridians they share, so those
+/// go to the offset's meridians there, not to a section of the two, which touch. In and out, each
+/// piece on the whole net or on its own, turning along either parameter, equal pieces or not, in
+/// either order, proved or sampled (every distance on one form, the farthest two on the others).
+#[test]
+fn a_revolved_wall_in_two_pieces_moves_as_the_whole_wall() {
+    let plain = Cut::default();
+    let far = &[-0.50, 0.50][..];
+    let all = &[-0.50, -0.25, -0.01, 0.25, 0.50][..];
+    for (cut, proofs, moves) in [
+        (plain, Proofs::Prove, all),
+        (plain, Proofs::Sample, far),
+        (
+            Cut {
+                whole: true,
+                ..plain
+            },
+            Proofs::Prove,
+            far,
+        ),
+        (
+            Cut {
+                swapped: true,
+                ..plain
+            },
+            Proofs::Prove,
+            far,
+        ),
+        (
+            Cut {
+                swapped: true,
+                whole: true,
+                ..plain
+            },
+            Proofs::Prove,
+            far,
+        ),
+        (
+            Cut {
+                quarter: true,
+                ..plain
+            },
+            Proofs::Prove,
+            far,
+        ),
+        (
+            Cut {
+                quarter: true,
+                ..plain
+            },
+            Proofs::Sample,
+            far,
+        ),
+        (
+            Cut {
+                quarter: true,
+                second_first: true,
+                ..plain
+            },
+            Proofs::Prove,
+            far,
+        ),
+    ] {
+        let (b, walls) = two_pieces(cut);
+        assert_eq!(walls.len(), 2);
+        // no bore: `exact_volume` leaves out its 4 pi
+        let exact = |d: f64| exact_volume(d) + 4.0 * PI;
+        assert!((vol(&b) - exact(0.0)).abs() < 1e-8);
+        for &d in moves {
+            let what = format!("{cut:?} {proofs:?} d {d}");
+            let by: Vec<_> = walls.iter().map(|&w| (w, d)).collect();
+            let done = moved(&b, &by, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let r = with_cx(|cx| scx_check::check(&done, cx, Scope::Full).unwrap());
+            assert!(r.is_clean() && r.class == Class::Solid, "{what}: {r:?}");
+            assert_eq!(done.faces().len(), 4, "{what}");
+            let (got, want) = (vol(&done), exact(d));
+            assert!(
+                (got - want).abs() < 1.2e-4,
+                "{what}: volume {got} vs {want}"
+            );
+            // the two shared meridians say how far off either face they may be
+            let meridians: Vec<_> = done
+                .edges()
+                .filter(|e| {
+                    e.uses()
+                        .all(|u| matches!(u.face().surface(), Surface::Nurbs(_)))
+                })
+                .collect();
+            assert_eq!(meridians.len(), 2, "{what}");
+            for e in meridians {
+                let r = e.accuracy().unwrap_or_else(|| panic!("{what}: no record"));
+                assert!(r.acc.length() <= doc().resolution().zone(), "{what}: {r:?}");
+            }
+        }
+    }
+}
+
+/// Two pieces moved by unlike distances are not one surface along their meridians, and neither
+/// are two whose nets part beside the meridian between two of the edge's stations (one's row next
+/// to the edge lifted by 0.01 over a short run, the edge itself and every station's normal as
+/// they were): nothing is carried, whichever piece comes first or is the one lifted, proved or
+/// sampled.
+#[test]
+fn a_revolved_wall_whose_pieces_part_is_not_carried() {
+    let lifted = |n: NurbsSurface<3>| {
+        // a short run of the height, clear of every eighth of it
+        let d = n.domain();
+        let mut n = n;
+        for k in [0.52, 0.54, 0.56, 0.58, 0.60] {
+            let v = d.y_min() + k * (d.y_max() - d.y_min());
+            n = n.insert_knot(ParamAxis::V, v, 1).unwrap();
+        }
+        let net = n.points();
+        let (across, up) = (net.nrows(), net.ncols());
+        // the control point whose basis lives inside that run
+        let first = n
+            .knots(ParamAxis::V)
+            .iter()
+            .position(|&k| k > d.y_min() + 0.51 * (d.y_max() - d.y_min()))
+            .unwrap();
+        let points: Vec<[f64; 3]> = (0..across * up)
+            .map(|i| {
+                let mut q = *net.get(i / up, i % up).unwrap();
+                if i / up == 1 && i % up == first {
+                    q[0] += 0.01;
+                    q[2] += 0.01;
+                }
+                q
+            })
+            .collect();
+        NurbsSurface::new(
+            n.knot_vector(ParamAxis::U).clone(),
+            n.knot_vector(ParamAxis::V).clone(),
+            Net::new(across, up, points).unwrap(),
+            n.weights().cloned(),
+        )
+        .unwrap()
+    };
+    for (second_first, proofs) in [(false, Proofs::Prove), (true, Proofs::Sample)] {
+        let cut = Cut {
+            second_first,
+            ..Cut::default()
+        };
+        let (b, walls) = two_pieces(cut);
+        for by in [
+            vec![(walls[0], 0.25), (walls[1], 0.50)],
+            vec![(walls[0], 0.25)],
+            vec![(walls[1], 0.25)],
+        ] {
+            let got = moved(&b, &by, proofs);
+            assert!(got.is_err(), "{cut:?} {proofs:?} {by:?}");
+        }
+        for piece in [0, 1] {
+            let (b, walls) = two_pieces_with(cut, |i, n| if i == piece { lifted(n) } else { n });
+            let by: Vec<_> = walls.iter().map(|&w| (w, 0.25)).collect();
+            let got = moved(&b, &by, proofs);
+            assert!(got.is_err(), "{cut:?} {proofs:?} lifted {piece}");
+        }
+    }
 }

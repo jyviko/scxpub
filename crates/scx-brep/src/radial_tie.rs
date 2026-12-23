@@ -51,24 +51,69 @@
 //! that turns sharply inside the lens, as one running at a cone's apex does, has `n` near 0
 //! there and ties nothing. No slope or curvature is assumed bounded.
 //!
-//! **What is allowed, not proved.**
-//! - The sample may stand `rho` from the edge. A bend there is taken to move by `4 kmax^2 rho`
-//!   plus the curvatures' rounding, as every radial reader takes it (`bend_spread` in the finish
-//!   check, the tie slack in [`crate::Draft::radial_order`]), and on a cone by `3 T kmax^2 rho`
-//!   more: along its ruling the curvature changes by `kmax^2 T` a unit of length. The conic is
-//!   the sample's own.
+//! **The bend's move between the sample and the edge** (row PF6831). The sample may stand `rho`
+//! from the edge. A bend there is taken to move by `4 k^2 rho`, `k = kmax`, plus the curvatures'
+//! rounding, as every radial reader takes it (`bend_spread` in the finish check, the tie slack in
+//! [`crate::Draft::radial_order`]), and on a cone of half-angle tangent `T` by `3 T k^2 rho` more.
+//! On a quadric that is a bound where `k rho (1 + T)^2 <= 1/16` ([`Leave::still`]). A plane's and
+//! a sphere's bend is the same everywhere. A cone's section along the unit tangent `d` bends by
+//! `k (1 - (d . g)^2)`, `g` its ruling, and it is `1 / (k T)` from its apex. Let the point move by
+//! `rho` along it, `x = k rho` and `y = T x`, the share of the way to the apex. Then
+//!
+//! - `k` changes by at most `k y / (1 - y)`;
+//! - the ruling turns by at most `y / (1 - y)` and the normal by `x / (1 - y)`;
+//! - `d`, square to the normal and to the edge's tangent, turns by at most the normal's turn over
+//!   its cosine;
+//! - so `d . g` changes by some `w <= 1.02 x + y / (1 - y)`, and the bend by
+//!   `k (y / (1 - y) + 2 w + w^2)`.
+//!
+//! That is `k (2 x + 3 y)` and terms of the second order, which are under `0.3 k x` where the
+//! condition holds: `y <= 1/64`, `y <= 1 / (16 T)`, `x + y <= 1 / (16 (1 + T))`. The allowance leaves
+//! `2 k x` for them. A cylinder is `T = 0`. The edge's tangent is taken to lie in both faces at the
+//! sample, as every reader takes it.
+//!
+//! **What is an estimate** ([`Lens::Estimated`], owed [`LensBends`](scx_num::cert::Owed::LensBends)).
+//! - The same allowance on any other surface, or on a quadric past that condition.
 //! - A torus, a NURBS or a procedural surface has no such conic. Its `h''` is taken within
 //!   `4 kmax^2 L + 3 kmax sigma^2` of its bend, `sigma = tan gap + kmax L`: the readers' allowance
-//!   for a change of curvature that the second partials do not bound, and is an estimate.
+//!   for a change of curvature that the second partials do not bound.
+//!
+//! A reader that takes such a tie records it.
+//!
+//! **Two faces within their spread** (row PF6972) are ordered by their bends too, where those part
+//! by more than the same allowance. The directions at the edge may still be apart by the gap read
+//! and the spread together, against the bends: that is a lens again, and the order is proved where
+//! it is one under the reach by bounds alone ([`spread_tied`]). Anywhere else it is an estimate.
 //!
 //! No constant beyond the readers' own: `rho` is the edge's reach, the bends and largest
 //! curvatures are the faces' own.
 
+use scx_num::cert::Owed;
 use scx_num::interval::{Ivl, round_up};
 
 /// The relative rounding of a curvature read from a surface's second partials, as the
 /// radial readers count it (generous for the analytic kinds, not certified for NURBS).
 pub const CURVATURE_SLACK: f64 = 1e-9;
+
+/// What a tie by a lens rests on (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lens {
+    /// Bounds alone.
+    Proved,
+    /// An estimate of how a face's bend changes.
+    Estimated,
+}
+
+impl Lens {
+    /// The proof it owes: what a reader that takes it records.
+    #[must_use]
+    pub const fn owed(self) -> Option<Owed> {
+        match self {
+            Self::Proved => None,
+            Self::Estimated => Some(Owed::LensBends),
+        }
+    }
+}
 
 /// One face leaving an edge at a sample, as the lens rule reads it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,7 +162,13 @@ impl Leave {
         out.is_finite().then_some(out)
     }
 
-    /// How far its bend may move between the sample and the edge (module docs: an allowance).
+    /// Whether [`Self::second`] and [`Self::moved`] are bounds and not estimates (module docs).
+    fn still(&self, rho: f64) -> bool {
+        self.quadric
+            .is_some_and(|t| 16.0 * self.kmax * rho * (1.0 + t) * (1.0 + t) <= 1.0)
+    }
+
+    /// How far its bend may move between the sample and the edge (module docs).
     fn moved(&self, rho: f64) -> f64 {
         let k = self.kmax;
         (4.0 + 3.0 * self.quadric.unwrap_or(0.0)) * k * k * rho
@@ -129,16 +180,17 @@ impl Leave {
 /// them the other way, part by no more than `rho` between their two crossings, so their
 /// bends order them (module docs). `gap` is the most their directions may be apart, the
 /// readers' spreads already added; the caller checks the bends disagree with the
-/// directions. `false` where the bends do not part by more than their moves over the lens,
-/// the gap is past an eighth of a turn, or any input is not finite.
+/// directions. `None` where the bends do not part by more than their moves over the lens,
+/// the gap is past an eighth of a turn, or any input is not finite. A tie says whether it is
+/// proved: a caller that takes an estimated one records what it owes ([`Lens::owed`]).
 #[must_use]
-pub fn lens_tied(gap: f64, [x, y]: [Leave; 2], rho: f64) -> bool {
+pub fn lens_tied(gap: f64, [x, y]: [Leave; 2], rho: f64) -> Option<Lens> {
     let diff = (x.bend - y.bend).abs();
     if !(gap.is_finite() && diff.is_finite() && rho.is_finite()) || diff <= 0.0 {
-        return false;
+        return None;
     }
     if gap.abs() >= 0.25 * core::f64::consts::PI {
-        return false;
+        return None;
     }
     let gap = gap.abs();
     let tan = round_up(scx_num::fmath::tan(gap));
@@ -152,19 +204,29 @@ pub fn lens_tied(gap: f64, [x, y]: [Leave; 2], rho: f64) -> bool {
         Ivl::new(0.0, round_up(sin)),
         Ivl::new(scx_num::interval::round_down(cos), 1.0),
     );
-    let (Some(up), Some(down)) = (
-        most.second(still, tan, length),
-        least.second(turned, tan, length),
-    ) else {
-        return false;
-    };
+    let up = most.second(still, tan, length)?;
+    let down = least.second(turned, tan, length)?;
     let b = up.lo - down.hi - most.moved(rho) - least.moved(rho);
-    b >= 0.5 * diff && tan * tan <= 2.0 * b * rho
+    (b >= 0.5 * diff && tan * tan <= 2.0 * b * rho).then(|| {
+        if x.still(rho) && y.still(rho) {
+            Lens::Proved
+        } else {
+            Lens::Estimated
+        }
+    })
+}
+
+/// What the order of two faces rests on that leave within their spread and are ordered by their
+/// bends, `gap` the most their directions may be apart (module docs, row PF6972). It decides no
+/// order: the caller has found the bends to part by more than its allowance.
+#[must_use]
+pub fn spread_tied(gap: f64, pair: [Leave; 2], rho: f64) -> Lens {
+    lens_tied(gap, pair, rho).unwrap_or(Lens::Estimated)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Leave, lens_tied};
+    use super::{Leave, Lens, lens_tied};
 
     /// A cone (bend about 0.3) and a cylinder of radius 1 crossing along a ruling at
     /// `gap`: tied by a lens only while `gap^2 / (2 b)` is within the reach.
@@ -182,12 +244,12 @@ mod tests {
         };
         let rho = 1e-5;
         // b is about 1.3 less its move: gap 4e-3 parts by about 6.2e-6.
-        assert!(lens_tied(4e-3, [x, y], rho));
-        assert!(lens_tied(4e-3, [y, x], rho));
+        assert_eq!(lens_tied(4e-3, [x, y], rho), Some(Lens::Proved));
+        assert_eq!(lens_tied(4e-3, [y, x], rho), Some(Lens::Proved));
         // gap 6e-3 parts by about 1.4e-5: a lens past the reach.
-        assert!(!lens_tied(6e-3, [x, y], rho));
+        assert_eq!(lens_tied(6e-3, [x, y], rho), None);
         // Equal bends: no second crossing.
-        assert!(!lens_tied(1e-6, [x, x], rho));
+        assert_eq!(lens_tied(1e-6, [x, x], rho), None);
     }
 
     /// Bends that part by less than their move over the lens tie no lens.
@@ -203,7 +265,7 @@ mod tests {
             kmax: 1.0,
             quadric: Some(0.0),
         };
-        assert!(!lens_tied(1e-9, [x, y], 1e-5));
+        assert_eq!(lens_tied(1e-9, [x, y], 1e-5), None);
     }
 
     /// A wall for the tests: largest curvature `k`, a cone of tangent `t` (0 a cylinder), its
@@ -281,11 +343,11 @@ mod tests {
             };
             let gap = scx_num::fmath::atan(0.003);
             assert!(
-                !lens_tied(gap, [one.leave(), cone.leave()], 1e-5),
+                lens_tied(gap, [one.leave(), cone.leave()], 1e-5).is_none(),
                 "{theta}"
             );
             assert!(
-                !lens_tied(gap, [cone.leave(), one.leave()], 1e-5),
+                lens_tied(gap, [cone.leave(), one.leave()], 1e-5).is_none(),
                 "{theta}"
             );
         }
@@ -313,7 +375,7 @@ mod tests {
                             theta: core::f64::consts::FRAC_PI_2,
                         };
                         for gap in [1e-5, 1e-4, 3e-4, 1e-3, 1.5e-3, 3e-3, 5e-3] {
-                            if !lens_tied(gap, [wall.leave(), rod.leave()], rho) {
+                            if lens_tied(gap, [wall.leave(), rod.leave()], rho).is_none() {
                                 continue;
                             }
                             tied += 1;
@@ -378,13 +440,79 @@ mod tests {
             let pair = || [wall.leave(), rod.leave()];
             let spread = 2.0 * (wall.k + rod.k) * rho;
             for w in [3e-5, 1e-4, 3e-4, 1e-3] {
-                assert!(lens_tied(w + spread, pair(), rho), "{z} {w:e}");
+                assert_eq!(
+                    lens_tied(w + spread, pair(), rho),
+                    Some(Lens::Proved),
+                    "{z} {w:e}"
+                );
             }
             // the lens at its widest is `w^2 / (2 (k - k'))`
             let limit = (2.0 * (wall.k - rod.k) * rho).sqrt();
-            assert!(!lens_tied(1.05 * limit, pair(), rho), "{z}");
+            assert_eq!(lens_tied(1.05 * limit, pair(), rho), None, "{z}");
             let any = pair().map(|l| Leave { quadric: None, ..l });
-            assert_eq!(lens_tied(1e-4 + spread, any, rho), z > 1.0, "{z}");
+            let want = (z > 1.0).then_some(Lens::Estimated);
+            assert_eq!(lens_tied(1e-4 + spread, any, rho), want, "{z}");
         }
+    }
+
+    /// Row PF6831: what a cone's bend moves by within `rho` along it is under the allowance
+    /// wherever [`Leave::still`] says it is a bound: read off the cone itself, a wall at `s` from
+    /// its apex along a ruling, moved every way, its direction square to one edge tangent.
+    #[test]
+    fn a_cones_bend_moves_by_less_than_its_allowance_where_it_is_still() {
+        use scx_num::vector3d::Vec3;
+        let (mut still, mut most) = (0, 0.0_f64);
+        for t in [0.0_f64, 0.05, 0.6, 1.0, 3.0, 50.0, 2e4] {
+            for x in [1e-6, 1e-3, 1.0 / 64.0, 1.0 / 16.0] {
+                let rho = 1e-5;
+                let k = x / rho / ((1.0 + t) * (1.0 + t));
+                let (cos, sin) = (
+                    1.0 / scx_num::fmath::hypot(1.0, t),
+                    t / scx_num::fmath::hypot(1.0, t),
+                );
+                // The ruling and the normal at the azimuth `phi`, and the curvature `s` on from the
+                // sample; a cylinder's rulings are parallel.
+                let at = |phi: f64, s: f64| {
+                    let out = Vec3::new(scx_num::fmath::cos(phi), scx_num::fmath::sin(phi), 0.0);
+                    let g = out * sin + Vec3::Z * cos;
+                    (g, out * cos - Vec3::Z * sin, k / (1.0 + k * t * s))
+                };
+                let bend = |(g, n, k): (Vec3, Vec3, f64), along: Vec3| {
+                    let d = n.cross(along).normalized().unwrap().as_vec();
+                    k * (1.0 - d.dot(g) * d.dot(g))
+                };
+                for degrees in [0.0_f64, 10.0, 45.0, 80.0, 90.0, 135.0] {
+                    let (e, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+                    let (g, n, _) = at(0.0, 0.0);
+                    let along = g * c + n.cross(g) * e;
+                    let own = bend(at(0.0, 0.0), along);
+                    let leave = Leave {
+                        bend: own,
+                        kmax: k,
+                        quadric: Some(t),
+                    };
+                    assert!(leave.still(rho * (1.0 - 1e-9)), "{t} {x}");
+                    still += 1;
+                    for way in 0..24 {
+                        let way = f64::from(way) * core::f64::consts::TAU / 24.0;
+                        let (up, round) = scx_num::fmath::sin_cos(way);
+                        let s = rho * up;
+                        // the way round, at the radius nearer the apex: at least as far
+                        let r = cos / k * (1.0 + k * t * s.min(0.0));
+                        let moved = bend(at(rho * round / r, s), along);
+                        let by = (moved - own).abs();
+                        assert!(by <= leave.moved(rho), "{t} {x} {degrees} {way}: {by:e}");
+                        most = most.max(by / leave.moved(rho));
+                    }
+                }
+            }
+        }
+        assert!(still > 100 && most > 0.3, "{still} {most}");
+        let steep = Leave {
+            bend: 1.0,
+            kmax: 1.0,
+            quadric: Some(2e4),
+        };
+        assert!(!steep.still(1e-5));
     }
 }

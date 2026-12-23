@@ -97,6 +97,12 @@ pub struct PlanStats {
     /// [`crate::EdgePolyline::chord`] is the largest sag measured. Empty under
     /// [`scx_num::cert::Proofs::Prove`].
     pub sampled_edges: Vec<EdgeIndex>,
+    /// Open edges drawn as one segment, where an edge has two at the least, because the search
+    /// for a point of the curve apart from both vertices by the resolution found none, as on an
+    /// edge barely longer than it; in edge order. The chord still holds. A closed edge with no
+    /// loop is in [`PlanStats::unsampled_edges`] instead
+    /// ([`TessRefusal::LoopTooSmall`](crate::TessRefusal::LoopTooSmall)).
+    pub short_edges: Vec<EdgeIndex>,
     /// The mark of the edge chord's bound site where its sampled arm took
     /// [`PlanStats::sampled_edges`]: [`Basis::Deferred`] of the site's kind
     /// ([`PlanStats::edges_owe`]); `None` where none was.

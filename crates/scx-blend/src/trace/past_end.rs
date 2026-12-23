@@ -94,6 +94,7 @@ fn march_past(
     let (_, edge_t) = curve_of(body, e)?;
     let tracer = Tracer {
         sides: super::Sides::default(),
+        inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
         edge: e,
         faces: run.faces,

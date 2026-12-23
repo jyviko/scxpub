@@ -35,8 +35,12 @@
 // centre curve's radius of curvature there, b h / a (b = 5 + d, a = 10 - d, h = sqrt(75 -
 // 30 d)), equals d at 2.3036 (PF6117). A round is expected to build to 2.3; past 2.3036 the
 // expected outcome is open (a trimmed envelope or a refusal, PF6117). At hx 20 the rounds
-// (round_large) reach 11 at R 4 in both kernels; larger rounds scx builds where the pin
-// refuses are suspect (PF6114).
+// (round_large) lie on the flat top while their contact, w from the rim, is within its 15 - R:
+// w = d up to the thickness 10, and past it, the ball resting on the hole's bottom edge,
+// w = sqrt(20 d - 100). So the flat's room is d = 5, 7, 9 and 11.05 at R 10, 8, 6 and 4. A
+// ball larger than R cannot roll on inside the earlier round and is refused past the flat's
+// room (PF6114: every size past 10 at R 6 to 10, past 11.05 at R 4). A smaller one can roll
+// on (R 10 from 5, R 8 from 7: not built yet, PF6888).
 //
 // Expected (closed form, distance along each face): d 8: 21698.958397 mm^3; d 9: 21250.603204;
 // d 10: 20749.4388 (truths of PF5366, n 40, nr 64); d 10 pi / 3: 20503.402509; d 10.5:
@@ -73,8 +77,8 @@ sweep("round", #{ d: [1.0, 2.0, 3.0], second: ["round"] });
 // the round's own limit at the defaults: expected to build to 2.3 (the envelope folds at
 // 2.3036); both kernels refuse from 2.31, though contact holds to 2.5 (PF6117)
 sweep("round_limit", #{ d: [2.2, 2.3, 2.31, 2.33, 2.35, 2.4, 2.45, 2.5, 2.6], second: ["round"] });
-// rounds far larger where the hole is on the top plane: both kernels build to 11 at R 4;
-// scx's builds past the room the pin refuses are suspect (PF6114)
+// rounds far larger where the hole is on the top plane: 11 at R 4 is within the flat's room,
+// 12 is refused, as 12 is at R 10 (PF6114)
 sweep("round_large", #{ d: [3.0, 5.0, 7.5, 9.0, 11.0, 12.0], hx: [20.0], R: [4.0, 10.0], second: ["round"] });
 // the chamfer at the break-out and past it (10 pi / 3 at R 10), and where R < 10 leaves a left
 // face, the foot passing the round's lower end onto it (R 8: 9.491 down the round, 11.491 to

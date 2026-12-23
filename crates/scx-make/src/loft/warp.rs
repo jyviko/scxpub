@@ -111,7 +111,10 @@ pub(super) fn warp_station(
             rails,
         }));
     }
-    // Least squares for the images U, V of e1, e2: q - q_mid ~ s U + t V.
+    // Least squares for the images U, V of e1, e2: q - q_mid - normal (d . normal) ~ s U + t V.
+    // `affine` keeps each point's part along the normal, so the fit leaves it out: fitted too,
+    // it counts twice where the guided points lean across the normal (a section in space takes
+    // the loft's direction for its normal), and the station leans off its section.
     let (mut ss, mut st, mut tt) = (0.0, 0.0, 0.0);
     let (mut bs, mut bt) = (Vec3::ZERO, Vec3::ZERO);
     for (p, q) in guided.iter().zip(targets) {
@@ -120,8 +123,9 @@ pub(super) fn warp_station(
         ss += s * s;
         st += s * t;
         tt += t * t;
-        bs += (*q - q_mid) * s;
-        bt += (*q - q_mid) * t;
+        let across = *q - q_mid - normal * d.dot(normal);
+        bs += across * s;
+        bt += across * t;
     }
     let det = ss * tt - st * st;
     if det.is_nan() || det <= 1e-10 * ((ss + tt) * (ss + tt)).max(1e-300) {
@@ -481,4 +485,40 @@ pub(super) fn refine(
         }
     }
     Ok(CompatibleCurves::from_curves(&out)?)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_nurbs::KnotVector;
+
+    /// The pin's `a_station_on_its_rails_stays_there_whichever_way_its_normal_leans` (#36339): a
+    /// station on its rails stays, and rails one step off move all of it by that step, with the
+    /// normal 30 degrees off the station's plane's. The station is refined as a loft refines it:
+    /// with no more control points to move than rails, the field undoes a wrong affine move.
+    #[test]
+    fn a_station_on_its_rails_stays_there_whichever_way_its_normal_leans() {
+        let corners = [
+            [10.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [-10.0, 0.0, 0.0],
+            [0.0, -10.0, 0.0],
+            [10.0, 0.0, 0.0],
+        ];
+        let knots = vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+        let square =
+            NurbsCurve::new(KnotVector::new(1, knots).unwrap(), corners.to_vec(), None).unwrap();
+        let sections = CompatibleCurves::from_curves(&[square.clone(), square]).unwrap();
+        let station = refine(&sections, WARP_SPANS).unwrap().curve(0).unwrap();
+        let us = [0.0, 0.8, 2.0, 2.8];
+        let normal = Vec3::new(0.0, 0.5, 0.75f64.sqrt());
+        for step in [Vec3::ZERO, Vec3::new(1.0, -2.0, 3.0)] {
+            let targets = us.map(|u| point_at(&station, u).unwrap() + step);
+            let moved = warp_station(&station, &us, &targets, normal, 20.0, (0, 0.5)).unwrap();
+            for (got, from) in points_of(&moved).iter().zip(points_of(&station)) {
+                assert!(got.distance(from + step) < 1e-12, "{got:?} from {from:?}");
+            }
+        }
+    }
 }

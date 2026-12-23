@@ -1865,13 +1865,28 @@ pub(crate) fn net_side_turn(
     // face's box grown by ten times the gap, and the side face takes it on with the cut
     // ([`Rib::grown`]). Where x lies within the run, the side surface is read as it is.
     let bounded = matches!(side_f.surface(), Surface::Nurbs(_) | Surface::Procedural(_));
-    let (side, past, grown) = if bounded && runs_on {
-        let to = scx_surface::grown_by(side_f.surface(), side_box, 10.0 * gap);
+    // so too where the small side rail, traced on the side surface continued, meets the large
+    // round off the surface's own domain (row PF6388: both rails pass over the sharp edge's
+    // end): the cut starts there, so the surface is continued at least that far
+    let met = small_side.on_support.point(tx);
+    let off = match side_f.surface() {
+        Surface::Nurbs(n) => !n.domain().contains_point(met, 0.0),
+        _ => false,
+    };
+    let (side, past, grown) = if bounded && (runs_on || off) {
+        let near = scx_surface::grown_by(side_f.surface(), side_box, 10.0 * gap);
+        let to = match Extent2d::from_corners(met, met) {
+            Some(at) if off && !near.contains_point(met, 0.0) => {
+                scx_surface::grown_by(side_f.surface(), side_box.union(at), 10.0 * gap)
+            }
+            _ => near,
+        };
         let wide = scx_surface::extend(side_f.surface(), to)
             .map_err(|_| CornerError::SideCutOffFace { face: side_face })?;
         let grown = crate::geom::Grown {
             over: to,
             on_own: false,
+            run_on: false,
         };
         (wide.surface, to, Some(grown))
     } else {
@@ -2346,8 +2361,8 @@ fn traced_mitre(
             // Prove and Defer (the march then tried, RD48); under Sample the rib is traced
             // between the side point and the rails' crossing `c` as the pin's intersector
             // traces with "Certify geometry" off (row PF4442), both ends kept as given: the rib
-            // ends at the middle of `c`'s feet on the two nets, a gap to the rails' ends not
-            // bounded against the merge reach (a miss is a `Rib` refusal, never a bad body)
+            // ends at the middle of `c`'s feet on the two nets, its gap to the shared rails
+            // bounded by the merge reach below
             let tol = within.mm();
             // the branch's way from the side point to the crossing: its derivative there, its
             // sign from which of the two comes first along the branch
@@ -2381,6 +2396,15 @@ fn traced_mitre(
             over = rib.domain();
             let rib = Curve::Nurbs(Arc::new(rib));
             side = rib.point(over.min());
+            // the rib's end is the rails' crossing: both shared rails end there, so neither may
+            // stand farther off it than they may off each other (row `PF6158`)
+            let end = rib.point(over.max());
+            for rail in [n.rails[0][0], n.rails[1][0]] {
+                let (_, off) = rail_foot(rail, end, budget, stop)?;
+                if !(off <= reach) {
+                    return Err(CornerError::Trace(SsiError::Uncertified { at: end }));
+                }
+            }
             retraced = Some((rib, on));
         }
         let (sa_t, _) = rail_foot(n.rails[0][1], side, budget, stop)?;
@@ -4924,7 +4948,7 @@ fn line_foot(rail: &FaceRail, p: Point3) -> Option<(f64, f64)> {
 
 /// The parameter where the shallower round's side rail `rail` first meets the deeper round
 /// `fd` from its end `k`, where it left its support: on a cylinder by
-/// [`rail_on_cylinder`]; on a cone by [`crate::law_turn::rail_on_cone`] for a line (row
+/// [`rail_on_cylinder`], or by [`nearest_meeting`] for a circle (row `PF7089`); on a cone by [`crate::law_turn::rail_on_cone`] for a line (row
 /// `PF712`), by [`nearest_meeting`] to `vertex` for any other rail (row `PF6449`); on a torus where the rail,
 /// a line of the plane the torus is cut by, meets the cut circle; on a torus cut off its axis,
 /// where the rail meets the torus ([`first_meeting`], every meeting isolated). With it, whether
@@ -4943,6 +4967,17 @@ fn rail_stops(
     stop: &Stop,
 ) -> Result<Option<(f64, bool)>, CornerError> {
     Ok(match (deep, cut) {
+        // a circular rail (row `PF7089`): the first round's rail on a slot's floor, run on
+        // past the slot's wall to the wall's upright round. Every meeting over its circle is
+        // isolated, and the one nearest the vertex taken, as on a cone below
+        (ExactRound::Cylinder(_), _) if matches!(rail.curve, Curve::Circle(_)) => {
+            let Some(domain) = face_box(fd) else {
+                return Ok(None);
+            };
+            let (over, cut) = (whole_turn(rail, k), (&fd.surface, domain));
+            nearest_meeting(&rail.curve, over, vertex, cut, res, budget, stop)?
+                .map(|n| (n.t, n.rivals.is_empty()))
+        }
         (ExactRound::Cylinder(c), _) => match past_end(rail, k, c) {
             Some(t) => Some((t, true)),
             None => rail_on_cylinder(rail, k, c),
@@ -4969,8 +5004,9 @@ fn rail_stops(
             let Some(domain) = face_box(fd) else {
                 return Ok(None);
             };
+            let over = whole_turn(rail, k);
             let cone = (&fd.surface, domain);
-            nearest_meeting(&rail.curve, rail.over, vertex, cone, res, budget, stop)?
+            nearest_meeting(&rail.curve, over, vertex, cone, res, budget, stop)?
                 .map(|n| (n.t, n.rivals.is_empty()))
         }
         (ExactRound::Torus(torus), Cut::Marched) => {
@@ -5009,6 +5045,22 @@ fn rail_stops(
         }
         _ => None,
     })
+}
+
+/// The run a side rail is searched over for where it stops on the deeper round, from its end
+/// `k`: a circle's whole turn from its other end, any other rail's own run. Beside a convex
+/// sharp edge between two concave blends (a box's foot on a ball, row `PF6101`), or a concave
+/// one between two convex (a slot's wall and floor, row `PF7089`), the rail stops past its
+/// end, round its own circle. The pin searches a rail's whole curve (`rail_crossings`,
+/// `fillet_geom/p4.rs`, over its `natural_interval`).
+fn whole_turn(rail: &FaceRail, k: usize) -> Extent1d {
+    let over = rail.over;
+    let turn = match &rail.curve {
+        Curve::Circle(_) if k == 0 => Extent1d::new(over.max() - TAU, over.max()),
+        Curve::Circle(_) => Extent1d::new(over.min(), over.min() + TAU),
+        _ => None,
+    };
+    turn.unwrap_or(over)
 }
 
 /// The deeper round's cut by the shallower one's side face.

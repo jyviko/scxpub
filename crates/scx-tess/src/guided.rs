@@ -79,8 +79,10 @@ enum Station {
         at: f64,
         /// The edge's interval, its start vertex at the first.
         ends: [f64; 2],
-        /// [`crate::edge::station_slack`]: the sample within it is the station's.
-        slack: f64,
+        /// The curve's point there.
+        point: Point3,
+        /// How near a sample is the station's.
+        near: crate::edge::Beside,
     },
 }
 
@@ -307,14 +309,15 @@ fn steps(grid: &Grid, s: &Points, a: u32, b: u32, face: FaceId) -> Result<u32, T
     Ok(needed as u32)
 }
 
-/// The wireframe node of an edge station: the sample nearest its parameter, within its slack
-/// ([`crate::edge::insert_parameters`] left one there), a vertex at an end of the interval.
+/// The wireframe node of an edge station: the place of its edge that
+/// [`crate::edge::insert_parameters`] made its own, by the same rule ([`crate::edge::place_of`]).
 fn node_of(mesh: &Mesh, lines: &Lines<'_>, station: &Station) -> Option<u32> {
     let Station::Edge {
         edge,
         at,
-        ends: [lo, hi],
-        slack,
+        ends,
+        point,
+        near,
     } = *station
     else {
         return None;
@@ -322,19 +325,12 @@ fn node_of(mesh: &Mesh, lines: &Lines<'_>, station: &Station) -> Option<u32> {
     let li = lines.line_of.get(edge.index()).copied()?;
     let line = mesh.edges.get(li)?;
     let inner = lines.params.get(li)?;
-    let k = inner.partition_point(|p| *p < at);
-    // The samples either side of it: point `k` of the line is inner sample `k - 1`.
-    let before = k
-        .checked_sub(1)
-        .and_then(|i| inner.get(i))
-        .map_or(lo, |p| *p);
-    let after = inner.get(k).copied().unwrap_or(hi);
-    let (off, k) = if at - before < after - at {
-        (at - before, k)
-    } else {
-        (after - at, k + 1)
+    let place = |k: usize| {
+        let i = *line.points.get(k)?;
+        mesh.positions.get(i as usize).copied()
     };
-    line.points.get(k).copied().filter(|_| off <= slack)
+    let k = crate::edge::place_of((at, point), ends, inner, place, near)?;
+    line.points.get(k).copied()
 }
 
 /// The points of `s` exactly on the piece from `a` to `b` in the triangulation's last `xy`,
@@ -1158,9 +1154,13 @@ pub fn mesh_with_guides(
                         edge: edge_id(edge),
                         at: parameter,
                         ends: [lo, hi],
-                        slack: *slacks
-                            .entry(edge_id(edge))
-                            .or_insert_with(|| crate::edge::station_slack(curve, lo, hi, zone)),
+                        point: curve.point(parameter),
+                        near: crate::edge::Beside {
+                            slack: *slacks
+                                .entry(edge_id(edge))
+                                .or_insert_with(|| crate::edge::station_slack(curve, lo, hi, zone)),
+                            zone,
+                        },
                     }
                 }
             });

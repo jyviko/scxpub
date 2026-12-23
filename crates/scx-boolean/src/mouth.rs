@@ -57,6 +57,7 @@
 
 use scx_brep::{EdgeShape, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::Point3;
@@ -803,6 +804,9 @@ fn exact_circle_touch(
 /// (a ring touched at two places) are each named. A piece a coincident pair's copy stands for
 /// is not joined (its copy is), which reads no more joins than the build keeps.
 ///
+/// With them, the proof they owe where an order they were read by rests on an estimate
+/// ([`scx_brep::RadialOrder::owed`]).
+///
 /// Its work is one pass over the draft's faces and their uses, and where a line parts the
 /// pieces across edges, the radial order of each touch line's fins.
 ///
@@ -818,7 +822,7 @@ pub(crate) fn sole_links(
     pinch: Pinch,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<BTreeSet<[FaceId; 2]>, BooleanError> {
+) -> Result<(BTreeSet<[FaceId; 2]>, Option<Owed>), BooleanError> {
     // Each draft edge's pieces, with their operand faces; a touch's line is the edges between
     // a piece of its `a` face and one of its `b` face (a section's edge, or the cylinder's
     // seam where it lies on the line).
@@ -947,7 +951,7 @@ pub(crate) fn sole_links(
     };
     let named = parted(&mut parts);
     if named.is_empty() {
-        return Ok(named);
+        return Ok((named, None));
     }
     // The parts so far are pieces joined across edges: shells, not material. Two closed
     // voids inside one solid that meet along a line (a rod touching a cavity's face along
@@ -963,6 +967,7 @@ pub(crate) fn sole_links(
     // perf: the radial order of each touch line's fins, only where a line parts the
     // pieces and three or more of its fins are kept.
     let zone = ops.a.resolution().zone().mm();
+    let mut owed = None;
     for &e in lines.keys().chain(&own_lines) {
         // A crevice's line inside both walls has no fins yet: no sector to join.
         let Some(edge) = m.draft.edge(e).filter(|x| x.fins().len() > 0) else {
@@ -975,7 +980,10 @@ pub(crate) fn sole_links(
         let mine: Vec<scx_brep::Fin> = if on.len() < 3 {
             on
         } else {
-            crate::pinch::radial_order(&m.draft, e, zone)?
+            let order = crate::pinch::radial_order(&m.draft, e, zone)?;
+            owed = owed.or(order.owed);
+            order
+                .fins
                 .into_iter()
                 .filter(|fin| kept.contains_key(&fin.face))
                 .collect()
@@ -992,7 +1000,7 @@ pub(crate) fn sole_links(
             }
         }
     }
-    Ok(parted(&mut parts))
+    Ok((parted(&mut parts), owed))
 }
 
 /// Whether the draft edge `e` is one operand's own line between two of its solid regions:

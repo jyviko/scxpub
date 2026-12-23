@@ -229,7 +229,22 @@ fn write_extrusion(
     };
     let place = Place::of(frame);
     let mut asm = Assembly::on(draft, doc)?;
-    let faces = extrude_into(&mut asm, region, joins, arcs, &place, [lo, hi], start < end)?;
+    let joins = crate::pieces::joins_of_region(region, joins);
+    let faces = extrude_into(
+        &mut asm,
+        region,
+        &joins,
+        arcs,
+        &place,
+        [lo, hi],
+        start < end,
+    )
+    .and_then(|faces| crate::pieces::faces_of_region(region, faces))
+    .map_err(|e| match e {
+        // names the segment given already
+        e @ MakeError::Unsupported(Unsupported::SplitWall { .. }) => e,
+        e => crate::pieces::error_of_region(e, region),
+    })?;
     Ok((asm.into_draft(), faces))
 }
 
@@ -337,21 +352,32 @@ fn sheet_extruded(
     };
     let place = Place::of(frame);
     let mut asm = Assembly::one_sheet(doc)?;
+    let sources = profile.sources();
     let ring = ring(
         &mut asm,
         &place,
         profile.segments(),
-        joins,
+        [
+            &crate::pieces::joins_of_chain(profile, joins),
+            &cuts_of(sources, profile.segments().len()),
+        ],
         [lo, hi],
         (LoopId::Outer, false),
         profile.closed(),
         Lines::Part,
         arcs,
         &mut Pins::none(),
-    )?;
+    )
+    .map_err(|e| crate::pieces::error_of_chain(e, profile))?;
+    let at = |segment| SegmentRef {
+        in_loop: LoopId::Outer,
+        segment,
+    };
     Ok(Made {
         body: asm.finish()?,
-        faces: SheetWalls { walls: ring.walls },
+        faces: SheetWalls {
+            walls: crate::pieces::one_face(sources, ring.walls, at)?,
+        },
     })
 }
 
@@ -372,7 +398,7 @@ pub(crate) fn extrude_walls(
             &mut asm,
             &place,
             l.segments(),
-            &[],
+            [&[], &cuts_of(l.sources(), l.segments().len())],
             [lo, hi],
             (in_loop, turned),
             true,
@@ -484,20 +510,30 @@ fn straight_span(before: &Segment, here: &Segment) -> bool {
 /// where one wall goes on across the joint ([`scx_planar::one_wall_across`]). Every other
 /// joint is cut, so a line keeps its plane and an arc its cylinder, also between arcs of one
 /// circle or at an arc's G2 joint with a cubic.
+///
+/// A joint of `cuts` is no caller's: the two are pieces of one segment given
+/// ([`scx_planar::SourceMap::goes_on`]), whose wall goes on wherever it can
+/// ([`scx_planar::one_wall_over_cut`]), asked or not.
 pub(crate) fn cut_where_pin_parts(
     joins: &mut [bool],
     segments: &[Segment],
     zone: f64,
     lines: Lines,
+    cuts: &[bool],
 ) {
     let n = segments.len();
     for (i, joined) in joins.iter_mut().enumerate().take(n) {
-        if !*joined {
+        let cut = cuts.get(i).copied().unwrap_or(false);
+        if !*joined && !cut {
             continue;
         }
         let (Some(before), Some(here)) = (segments.get((i + n - 1) % n), segments.get(i)) else {
             continue;
         };
+        if cut {
+            *joined = scx_planar::one_wall_over_cut(before, here);
+            continue;
+        }
         *joined = (lines == Lines::Merge && continues_straight(before, here))
             || ((one_curve_kinds(before, here) || straight_span(before, here))
                 && scx_planar::one_wall_across(before, here, zone));
@@ -526,6 +562,11 @@ pub(crate) fn runs_of(joins: &[bool], n: usize) -> Vec<Vec<usize>> {
     runs
 }
 
+/// Which segments of a loop are later pieces of the segment before them ([`cut_where_pin_parts`]).
+pub(crate) fn cuts_of(sources: &scx_planar::SourceMap, n: usize) -> Vec<bool> {
+    (0..n).map(|k| sources.goes_on(k)).collect()
+}
+
 /// Segment `i` of a loop of `n` as `Region::new` was given it, `turned` when the region ran
 /// the loop the other way.
 pub(crate) const fn given(in_loop: LoopId, turned: bool, n: usize, i: usize) -> SegmentRef {
@@ -536,7 +577,8 @@ pub(crate) const fn given(in_loop: LoopId, turned: bool, n: usize, i: usize) -> 
 }
 
 /// Writes the solid of `region` between heights `[lo, hi]` into the solid `asm` is on: the
-/// walls, then the two caps. `ascending` is whether the span started at `lo`.
+/// walls, then the two caps. `ascending` is whether the span started at `lo`. `joins` and the
+/// walls returned number every piece the region holds ([`crate::pieces`]).
 pub(crate) fn extrude_into(
     asm: &mut Assembly<'_>,
     region: &Region,
@@ -618,7 +660,7 @@ fn component_into(
             *asm.doc(),
             place,
             l.segments(),
-            &joined,
+            [&joined, &cuts_of(l.sources(), n)],
             [lo, hi],
             (in_loop, turned, false),
             true,
@@ -688,12 +730,11 @@ fn component_into(
     let (Some(top), Some(bottom)) = (top, bottom) else {
         return Err(MakeError::Defect(Defect::Interval));
     };
-    let turned: Vec<bool> = rings.plans.iter().map(|p| p.turned).collect();
     let rings = rings.finish()?;
     let walls = rings
         .iter()
-        .zip(turned)
-        .map(|(ring, turned)| {
+        .zip(loops_of(region))
+        .map(|(ring, (_, turned, _))| {
             let mut as_given = ring.walls.clone();
             if turned {
                 as_given.reverse();
@@ -1083,7 +1124,7 @@ fn ring_plan<'s>(
     doc: Document,
     place: &Place,
     segments: &'s [Segment],
-    joins: &[bool],
+    [joins, cuts]: [&[bool]; 2],
     [lo, hi]: [f64; 2],
     (in_loop, turned, rims_as_given): (LoopId, bool, bool),
     closed: bool,
@@ -1097,7 +1138,8 @@ fn ring_plan<'s>(
     if !closed && let Some(first) = joins.first_mut() {
         *first = false;
     }
-    cut_where_pin_parts(&mut joins, segments, doc.resolution().zone().mm(), lines);
+    let zone = doc.resolution().zone().mm();
+    cut_where_pin_parts(&mut joins, segments, zone, lines, cuts);
     // a pinch's vertex starts a run: its upright is shared with the other loops there
     for (j, s) in joins.iter_mut().zip(segments) {
         if pins.is(s.start()) {
@@ -1522,7 +1564,7 @@ fn ring(
     asm: &mut Assembly<'_>,
     place: &Place,
     segments: &[Segment],
-    joins: &[bool],
+    joins: [&[bool]; 2],
     [lo, hi]: [f64; 2],
     (in_loop, turned): (LoopId, bool),
     closed: bool,

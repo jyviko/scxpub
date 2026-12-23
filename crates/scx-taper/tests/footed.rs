@@ -79,7 +79,7 @@ fn a_footed_square_taper_is_a_prism_under_a_frustum() {
     assert_eq!(made.faces.ends.len(), 1);
     assert_eq!(made.faces.walls[0].len(), 4);
     assert_eq!(made.body.faces().count(), 10);
-    for [low, high] in &made.faces.walls[0] {
+    for [low, high] in made.faces.walls[0].iter().flatten() {
         assert_ne!(low, high);
         let Surface::Plane(p) = made.body.face(*low).unwrap().surface() else {
             panic!("foot wall");

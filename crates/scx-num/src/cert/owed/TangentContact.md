@@ -15,3 +15,8 @@ within a sixteenth of the approximation tolerance of each other as computed. The
 places it by `SurfaceIntersector::refine_point`, a crossing solve taken at ten times
 the tolerance on a tangent curve, and judges the span by the same `test_span_accuracy`.
 Owed for it: an enclosure of that gap.
+A round stated to touch its cone along its rail (row `PF6586`, `scx_boolean`'s
+`Fact::TangentAlong`) is not traced: the ball of the round's definition meets the cone at the
+rail alone, proved, and the net is read as near that definition as its own sampled distance
+says. The pin traces such a pair. Owed for it: the net's certified distance from its
+definition.

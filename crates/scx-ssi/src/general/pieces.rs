@@ -384,6 +384,15 @@ impl PiecePair {
             size: Length::from_mm(r.max_length()),
         }
     }
+
+    /// The refusal of a survey that reached its own limit of work at this pair.
+    pub(super) fn ceiling(&self) -> SsiError {
+        let r = self.region();
+        SsiError::Ceiling {
+            at: r.mid(),
+            size: Length::from_mm(r.max_length()),
+        }
+    }
 }
 
 /// The surviving pairs of two surfaces over their extents, with what is needed to halve

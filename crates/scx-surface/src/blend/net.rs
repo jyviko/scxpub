@@ -111,6 +111,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use super::breaks;
+use super::corrected::Off;
 use super::section::SectionMemo;
 use super::spine::Spine;
 use super::station::{self, Home, Lines, OFF_LINES, Over, SizeAt};
@@ -121,6 +122,7 @@ use crate::Surface;
 
 mod coarse;
 mod definition;
+mod lines;
 mod mitre;
 mod revolve;
 mod ser;
@@ -143,6 +145,21 @@ pub(super) const FOURTH: usize = 4;
 /// The coefficients a span end's series is taken to: those its certificate reads from the
 /// end (`FOURTH..K - 1`; the last, `K - 1`, it takes over the span).
 const KNOT_ORDER: usize = K - 1;
+
+/// The coefficients a sampled span end's series is taken to: it stores the control points and
+/// their first derivative and bounds nothing by a higher one (row `PF6158`). A touch circle's
+/// centre is read by its derivative, whose own first needs the second; a Gⁿ section keeps the
+/// proved order, which its derivatives of the feet read.
+///
+/// perf: all of a torus-box's edges rounded 0.5 (1490 sampled knots) from 17.99G to 15.07G
+/// instructions, 2M a knot.
+fn sampled_order(blend: &Blend, layout: Layout) -> usize {
+    match layout {
+        Layout::Smooth(_) => KNOT_ORDER,
+        _ if blend.touches() => 3,
+        _ => 2,
+    }
+}
 use ser::D1;
 pub(crate) use ser::Ser;
 
@@ -759,17 +776,18 @@ fn station_feet(blend: &Blend, s: &FeetNear) -> Feet<f64> {
             |own| own.m,
         ),
         vanishes,
-        circle: Circle::of(blend, || centre_rate(blend, s)),
+        circle: Circle::of(blend, || centre_rate(blend, s, Approach::Above, OFF_LINES)),
     }
 }
 
 /// The centre's tangent `m'` along the spine at the station `s`: the middle of the first
 /// coefficient of the centre's series, the feet proved about `s` by Krawczyk's test at its
-/// own `t` (the series the net's knots read, row `PF1092`); `None` where it is not proved.
-fn centre_rate(blend: &Blend, s: &FeetNear) -> Option<Vec3> {
-    let x = feet_x(s);
-    let ov = station::over(blend, Ivl::from(s.t), Approach::Above, x)?;
-    let sol = station_solved(blend, Ivl::from(s.t), Approach::Above, x, &ov, 2)?;
+/// own `t` (the series the net's knots read, row `PF1092`), the spine read from `side` and
+/// the feet on `lines` on their sides; `None` where it is not proved.
+fn centre_rate(blend: &Blend, s: &FeetNear, side: Approach, lines: Lines) -> Option<Vec3> {
+    let (t, x) = (Ivl::from(s.t), feet_x(s));
+    let ov = station::over_met_on(blend, t, side, x, lines).ok()?;
+    let sol = station_solved_on(blend, t, side, x, lines, &ov, 2)?;
     let d = sol.feet.c.map(|c| c.at(1));
     let d = Vec3::new(d.x.mid(), d.y.mid(), d.z.mid());
     (d.is_finite() && d.dot(d) > 0.0).then_some(d)
@@ -781,10 +799,18 @@ impl Blend {
     /// envelope along (row `PF1092`, the pin's touch circle), its centre moved along the
     /// centres' tangent `c'` to the plane through both feet square to it.
     ///
+    /// `side` is the side of `s` the round it is a section of lies on: at a knot of the spine
+    /// or a knot line of a support, `c'` is that side's piece's (a round ending on such a
+    /// line, row `PF6407`).
+    ///
     /// # Errors
     ///
     /// [`StationError::Undecided`] where the centres' tangent is not proved at `s`.
-    pub fn section_circle(&self, s: &Station) -> Result<(Point3, f64), StationError> {
+    pub fn section_circle(
+        &self,
+        s: &Station,
+        side: Approach,
+    ) -> Result<(Point3, f64), StationError> {
         let (c, [f0, _]) = (s.centre(), s.feet());
         if !self.touches() {
             return Ok((c, s.radius()));
@@ -793,7 +819,9 @@ impl Blend {
             t: s.t(),
             residual: None,
         };
-        let d = centre_rate(self, &s.near()).ok_or(undecided)?;
+        let near = s.near();
+        let lines = knot_lines(self, near.t, side, feet_x(&near));
+        let d = centre_rate(self, &near, side, lines).ok_or(undecided)?;
         let m = f0 - c;
         let centre = c + d * (m.dot(d) / d.dot(d));
         let r = (f0 - centre).length();
@@ -838,6 +866,17 @@ impl Blend {
     ///   first fold lies between the span's start (every span before it is proved) and the
     ///   middle, and its onset is solved there; a dip between two of the scan's stations is
     ///   found so. A building round never reaches the floor, so it reads no middle.
+    /// - A span whose feet meet a knot line of a NURBS support is proved on every piece they
+    ///   may stand on ([`lines::progress_across`], row PF6407), the wall there read
+    ///   as the one its rounded points stand for ([`Corrected`](super::corrected::Corrected)): the
+    ///   seam between two quarters of a wall is not a fold. One not so proved is undecided, in every mode.
+    /// - Two spans that meet are proved to follow the same balls there
+    ///   ([`lines::one_branch`]); else the join is undecided, refused at its radius.
+    // perf: one more value of the system for each join of two spans; beside a knot line, or
+    // where the spine turns, a point box and Newton's root
+    ///
+    /// `tol` is the operation's accuracy, in mm: the most the corrected wall's ball may stand from
+    /// the stored wall's, and the ball move at a knot of the spine that turns.
     ///
     /// `None` where every span is proved. `Some(radius)` at the fold's onset, or, for a span
     /// still unproved at the floor, the radius at its middle (undecided, refused). Decided from
@@ -847,7 +886,12 @@ impl Blend {
     /// # Errors
     ///
     /// [`Stopped`] from `stop`.
-    pub fn balls_fold(&self, along: Extent1d, stop: &Stop) -> Result<Option<f64>, Stopped> {
+    pub fn balls_fold(
+        &self,
+        along: Extent1d,
+        tol: f64,
+        stop: &Stop,
+    ) -> Result<Option<f64>, Stopped> {
         if !self.touches() {
             return Ok(None);
         }
@@ -872,9 +916,15 @@ impl Blend {
                 _ => None,
             })
             .collect();
+        let mut before: Option<lines::Proved> = None;
         while let Some((a, b, depth)) = stack.pop() {
             stop.check()?;
-            if progress_over(self, a, b, &seeds).is_some_and(|lo| lo > 0.0) {
+            if let Some(span) = progress_over(self, [a, b], &seeds, tol).filter(|p| p.least > 0.0) {
+                // the spans come in order, so the one before ends at `a`
+                if (before.as_ref()).is_some_and(|w| !lines::one_branch(self, a, w, &span, tol)) {
+                    return Ok(Some(radius_at(self, a, &seeds)));
+                }
+                before = Some(span);
                 continue;
             }
             let mid = 0.5 * (a + b);
@@ -1276,19 +1326,54 @@ fn least_progress(
 /// `[a, b]`: the centres' and radii's series over the span, the arc in the hull of its two
 /// arcs' control points (their weights above zero). `None` where the span's feet are not
 /// proved.
-fn progress_over(blend: &Blend, a: f64, b: f64, seeds: &Seeds) -> Option<f64> {
-    let sm = seeds.station(blend, 0.5 * (a + b)).ok()?;
-    let x = station_x(&sm);
+///
+/// The route is chosen from where the feet stand: a span whose feet come near a knot line of a
+/// NURBS support is proved piece by piece ([`lines::progress_across`]), any other in the one
+/// piece about its middle station. `tol` is the accuracy the corrected wall's ball is held to
+/// there.
+fn progress_over(
+    blend: &Blend,
+    [a, b]: [f64; 2],
+    seeds: &Seeds,
+    tol: f64,
+) -> Option<lines::Proved> {
+    let mid = 0.5 * (a + b);
+    let x = station_x(&seeds.station(blend, mid).ok()?);
+    // perf: only a NURBS support has knot lines, so only it reads the span's end stations
+    if (blend.supports().iter()).any(|s| matches!(s.surface(), Surface::Nurbs(_))) {
+        let end = |t: f64| seeds.station(blend, t).map_or(x, |s| station_x(&s));
+        let met = lines::lines_met(blend, [end(a), x, end(b)])?;
+        if on_a_line(met) {
+            return lines::progress_across(blend, [a, b], x, met, tol);
+        }
+    }
     let ts = Ivl::new(a, b);
     let ov = station::over(blend, ts, Approach::Above, x)?;
-    let sol = station_solved(blend, ts, Approach::Above, x, &ov, 3)?;
+    let least = progress_on(blend, ts, x, OFF_LINES, &ov)?;
+    Some(lines::Proved {
+        least,
+        mid,
+        pieces: vec![(OFF_LINES, x, ov)],
+    })
+}
+
+/// The bound of [`progress_over`] from the feet's box `ov` over `ts` about `x`, the feet on
+/// `lines` read on their sides.
+fn progress_on(blend: &Blend, ts: Ivl, x: [f64; 4], lines: Lines, ov: &Over) -> Option<f64> {
+    let sol = station_solved_on(blend, ts, Approach::Above, x, lines, ov, 3)?;
     let feet = &sol.feet;
     let at = |v: Vec3<Ser>, k: usize| v.map(|s| s.at(k));
     let (c, cp) = (at(feet.c, 0), at(feet.c, 1));
     let cpp = at(feet.c, 2) * Ivl::from(2.0);
     let (r, rp, rpp) = (feet.r.at(0), feet.r.at(1), feet.r.at(2) * Ivl::from(2.0));
     let a0 = cp.dot(cp) - rp * rp - r * rpp;
-    let q = controls(Layout::TwoArcs, feet, Vec3::new(0.0, 0.0, 0.0))?;
+    // about a point near the span's centres: a control point is read back from its homogeneous
+    // row through the arc's enclosed weight, which widens it by its distance from that point.
+    // About the world's origin the spans were halved the more the further the body stood from
+    // it (row PF6858). Moving to the point is interval arithmetic, so its rounding is counted
+    let o = c.map(Ivl::mid);
+    let to_c = lifted::<Ivl>(o) - c;
+    let q = controls(Layout::TwoArcs, feet, o)?;
     let mut most = f64::NEG_INFINITY;
     for h in &q {
         let [x, y, z, w] = h.map(|s| s.at(0));
@@ -1296,10 +1381,10 @@ fn progress_over(blend: &Blend, a: f64, b: f64, seeds: &Seeds) -> Option<f64> {
             return None;
         }
         let p = Vec3::new(x / w, y / w, z / w);
-        most = most.max((p - c).dot(cpp).hi);
+        most = most.max((p + to_c).dot(cpp).hi);
     }
-    let lo = a0.lo - most;
-    lo.is_finite().then_some(lo)
+    let least = a0.lo - most;
+    least.is_finite().then_some(least)
 }
 
 /// The control points of the section at the station `s`, in `f64`.
@@ -1327,9 +1412,10 @@ fn section_controls(
 
 // ------------------------------------------------------------------- the series solve
 
-/// The surface `s` and its first partials as series, at the feet's series `u`, `v`; `None`
+/// The surface of `s` (widened to hold its corrected wall) and its first partials as series, at the feet's series `u`, `v`; `None`
 /// where the box leaves the home piece or the kind has no formula over a ring.
-fn surface_series(s: &Surface, home: Home, u: Ser, v: Ser) -> Option<[Vec3<Ser>; 3]> {
+fn surface_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<[Vec3<Ser>; 3]> {
+    let (corrected, s) = (s.corrected(), s.surface());
     if !home.holds(s, u.value(), v.value()) {
         return None;
     }
@@ -1341,7 +1427,10 @@ fn surface_series(s: &Surface, home: Home, u: Ser, v: Ser) -> Option<[Vec3<Ser>;
         Surface::Cone(k) => k.eval(du, dv, near).to_array(),
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
         Surface::Torus(k) => k.eval(du, dv, near).to_array(),
-        Surface::Nurbs(n) => taylor::point(n, near, home.sides, u, v)?,
+        Surface::Nurbs(n) => {
+            let off = Off::of(s, corrected, near, home.sides).ok()?;
+            taylor::point(n, near, home.sides, off.as_ref(), u, v)?
+        }
         Surface::Procedural(p) => return Some(procedural_series(p, near, u, v)),
     };
     let [x, y, z] = p;
@@ -1457,7 +1546,7 @@ fn system_series(
     let [u1, v1, u2, v2] = *x;
     let [h1, h2] = homes;
     let foot = |s: &super::Support, home, u, v| -> Option<(Vec3<Ser>, Vec3<Ser>)> {
-        let [p, su, sv] = surface_series(s.surface(), home, u, v)?;
+        let [p, su, sv] = surface_series(s, home, u, v)?;
         let n = su.cross(sv);
         let k = Ser::lift(s.side().sign()) / n.dot(n).sqrt();
         Some((p, n * k))
@@ -1990,7 +2079,12 @@ fn series_side(
     let c = if let Some(frame) = frame {
         frame.over(layout, [(ov.root, x, t); 2], ts, origin)?
     } else {
-        let sol = station_solved_on(blend, ts, approach, x, lines, &ov, KNOT_ORDER)?;
+        let order = if proved {
+            KNOT_ORDER
+        } else {
+            sampled_order(blend, layout)
+        };
+        let sol = station_solved_on(blend, ts, approach, x, lines, &ov, order)?;
         exact_controls(blend, layout, &sol, origin, memo).ok()?
     };
     let enclose = |c: &[Hom<Ser>]| Enclosed {
@@ -2590,14 +2684,15 @@ fn closed_controls(
 
 /// The station's series over the span `a..b` (`ts`), about the home `x` of its middle
 /// station, on the branch of the ends' sections `ea` and `eb`; else the certificate's answer
-/// for the span: a break where the span crosses one, else over.
+/// for the span: a break where the span crosses one, else over. With it, how far its balls
+/// stand on the corrected wall from the stored one's ([`station::beside`]).
 fn span_solved(
     blend: &Blend,
     [a, b]: [&Knot; 2],
     [ea, eb]: [&Enclosed; 2],
     x: [f64; 4],
     ts: Ivl,
-) -> Result<Solved, Cert> {
+) -> Result<(Solved, f64), Cert> {
     let Some(ov) = station::over(blend, ts, Approach::Above, x) else {
         return Err(if crosses(blend, a, b, x) {
             Cert::Failed(Undecided::Break)
@@ -2616,7 +2711,12 @@ fn span_solved(
     if !on_branch {
         return Err(Cert::Over(f64::INFINITY));
     }
-    station_solved(blend, ts, Approach::Above, x, &ov, K).ok_or(Cert::Over(f64::INFINITY))
+    let solved = || {
+        let sol = station_solved(blend, ts, Approach::Above, x, &ov, K)?;
+        let beside = station::beside(blend, ts, Approach::Above, x, OFF_LINES, &ov)?;
+        Some((sol, beside))
+    };
+    solved().ok_or(Cert::Over(f64::INFINITY))
 }
 
 /// An interval holding the equal-area weight of the Gⁿ section of order `n` (the pin's
@@ -2634,7 +2734,7 @@ fn span_weight(blend: &Blend, n: usize, a: &Knot, b: &Knot, memo: &mut SectionMe
         return None;
     }
     let sm = station::solve(blend, 0.5 * (a.t + b.t)).ok()?;
-    let sol = span_solved(blend, [a, b], [ea, eb], station_x(&sm), Ivl::new(a.t, b.t)).ok()?;
+    let (sol, _) = span_solved(blend, [a, b], [ea, eb], station_x(&sm), Ivl::new(a.t, b.t)).ok()?;
     smooth::weight_over(blend, n, &sol, memo)
 }
 
@@ -2685,6 +2785,7 @@ fn certify_with(
     let x = station_x(&sm);
     let o = sm.centre() - Point3::ORIGIN;
     let ts = Ivl::new(a.t, b.t);
+    let mut beside = 0.0;
     let exact = if let Some(frame) = frame {
         let Some(c) = frame.over(layout, [(ea.root, a.x, a.t), (eb.root, b.x, b.t)], ts, o) else {
             return Cert::Over(f64::INFINITY);
@@ -2694,7 +2795,10 @@ fn certify_with(
         c
     } else {
         let sol = match span_solved(blend, [a, b], [ea, eb], x, ts) {
-            Ok(sol) => sol,
+            Ok((sol, off)) => {
+                beside = off;
+                sol
+            }
             Err(cert) => return cert,
         };
         match exact_controls(blend, layout, &sol, o, memo) {
@@ -2776,7 +2880,14 @@ fn certify_with(
     if !(least > 0.0) {
         return Cert::Over(f64::INFINITY);
     }
-    let bound = ((Ivl::from(dx.hi) + Ivl::from(reach.hi) * Ivl::from(dw.hi)) / Ivl::from(least)).hi;
+    let bound = (Ivl::from(dx.hi) + Ivl::from(reach.hi) * Ivl::from(dw.hi)) / Ivl::from(least);
+    // the corrected wall's ball against the stored one's, once in the bound (row PF6407);
+    // nought is not added: the sum would round a bound no point's move is in
+    let bound = if beside > 0.0 {
+        (bound + Ivl::from(beside)).hi
+    } else {
+        bound.hi
+    };
     if !bound.is_finite() {
         return Cert::Over(f64::INFINITY);
     }
@@ -4055,7 +4166,7 @@ fn crossing_owed(blend: &Blend, layout: Layout, j: &NetJoint) -> Option<f64> {
         r: cf.r,
         m: cf.m,
         vanishes: blend.vanishes(),
-        circle: Circle::of(blend, || None),
+        circle: Circle::of(blend, || crossing_rate(blend, j)),
     };
     let o = Vec3::new(cf.f[0].x.mid(), cf.f[0].y.mid(), cf.f[0].z.mid());
     let ctrl = controls(layout, &feet, o)?;
@@ -4077,6 +4188,44 @@ fn crossing_owed(blend: &Blend, layout: Layout, j: &NetJoint) -> Option<f64> {
     }
     let owed = ((Ivl::from(dx.hi) + Ivl::from(reach.hi) * Ivl::from(dw.hi)) / Ivl::from(least)).hi;
     owed.is_finite().then_some(owed)
+}
+
+/// The centre's tangent `m'` along the spine at every station across `j`'s line, enclosed: on
+/// each piece read on past the line, over the crossing's parameters, the feet the root alone in
+/// a box that holds all of the crossing's. So a varying ball's touch circles are enclosed
+/// there (row PF6639). `None` where a piece's feet are not so proved, or a knot of the spine
+/// stands among the parameters (its two sides turn apart).
+fn crossing_rate(blend: &Blend, j: &NetJoint) -> Option<Vec3<Ivl>> {
+    let ts = j.ts;
+    if breaks::spine_knots(blend.spine(), ts.lo.next_down(), ts.hi.next_up())
+        .next()
+        .is_some()
+    {
+        return None;
+    }
+    let on = |side: Approach| -> Option<Vec3<Ivl>> {
+        let mut lines = OFF_LINES;
+        let axis = match j.line.axis {
+            ParamAxis::U => 0,
+            ParamAxis::V => 1,
+        };
+        *lines.get_mut(j.line.support)?.get_mut(axis)? = Some((side, j.line.knot));
+        let near = j.x.map(Ivl::mid);
+        let x = station::point_root_on(blend, ts.mid(), Approach::Above, near, lines)?;
+        let ov = station::over_met_on(blend, ts, Approach::Above, x, lines).ok()?;
+        if !breaks::within(j.x, ov.region) {
+            return None;
+        }
+        let sol = station_solved_on(blend, ts, Approach::Above, x, lines, &ov, 2)?;
+        Some(sol.feet.c.map(|c| c.at(1)))
+    };
+    let (below, above) = (on(Approach::Below)?, on(Approach::Above)?);
+    let d = Vec3::new(
+        below.x.hull(above.x),
+        below.y.hull(above.y),
+        below.z.hull(above.z),
+    );
+    [d.x, d.y, d.z].iter().all(|c| c.is_finite()).then_some(d)
 }
 
 fn check(along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {

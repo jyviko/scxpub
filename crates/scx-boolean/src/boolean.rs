@@ -583,11 +583,15 @@ pub(crate) fn meet_sampling(
     if let Some(pinch) = pinch
         && !ff.touching.is_empty()
     {
-        let links = crate::mouth::sole_links(ops, &ff, &imprinted, &classes, pinch, budget, stop)?;
+        let (links, owed) =
+            crate::mouth::sole_links(ops, &ff, &imprinted, &classes, pinch, budget, stop)?;
         if links != ff.touching {
             found.links = Some(links);
             (ff, imprinted, classes) =
                 stages_4_to_6(ops, &given, &mut found, doc, proofs, sampling, budget, stop)?;
+        }
+        if let Some(owed) = owed {
+            imprinted.draft.rest_on(owed);
         }
     }
     let met = Meet {

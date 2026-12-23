@@ -44,7 +44,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Definition, Surface, SurfaceJets};
+use scx_surface::{Definition, IsoU, Surface, SurfaceJets};
 use std::sync::Arc;
 
 use crate::bands::Bands;
@@ -57,6 +57,7 @@ use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::integrand::Set;
 use crate::kronrod::{self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Rule, Tol};
 use crate::rounding::{gamma, larger};
+use crate::turn::{self, End, One, Watch};
 
 /// The samples a piece is read at to find its crossings, its extent and its length.
 const SAMPLES: u32 = 16;
@@ -637,7 +638,8 @@ fn area_estimate(sides: Vec3) -> f64 {
 /// Maps the integrator's failure at `face` to the error it is.
 pub(crate) fn fail(at: Entity, f: Fail) -> MassError {
     match f {
-        Fail::Step => MassError::Defect(MassDefect::StepControl { at }),
+        // (a cut is answered by [`turn::integrate`]; none comes here)
+        Fail::Step | Fail::Cut => MassError::Defect(MassDefect::StepControl { at }),
         Fail::NotFinite => MassError::Defect(MassDefect::IntegrandNotFinite { at }),
         Fail::Exhausted(limit) => MassError::Exhausted { limit },
         Fail::Cancelled => MassError::Cancelled,
@@ -689,6 +691,71 @@ struct Inner<'n> {
     /// each sample bounded by the offset's own enclosure there ([`Terms::Enclosed`]), in
     /// place of its fitted net's polygon, which is not what is evaluated.
     offset: Option<&'n scx_surface::Offset>,
+    /// How the integrals along `v` and along `u` are watched for the normal turning over: not
+    /// at all on a plane, cylinder, cone, sphere or torus, nor for a volume.
+    along_v: Watch,
+    along_u: Watch,
+}
+
+/// The normals an outer integral's sample reads for [`turn`]: at the two ends of each inner
+/// window, each times the half of its window it stands for.
+#[derive(Default)]
+struct Reads {
+    places: Vec<Place>,
+    normals: Vec<Vec3>,
+}
+
+/// An end of an inner window.
+struct Place {
+    v: f64,
+    /// Into the window.
+    side: Approach,
+    half: f64,
+    /// Whether it is the inner integral's own end, which moves along a trim, not a line the
+    /// surface is cut at.
+    moves: bool,
+}
+
+impl Reads {
+    /// Into `row` the normals on the line `u` read from `side` at the last sample's places, an
+    /// end that moves at `v`, each times `scale` too.
+    #[allow(clippy::too_many_arguments)]
+    fn again(
+        &self,
+        jets: &mut SurfaceJets<'_, 1>,
+        (u, side): (f64, Approach),
+        v: f64,
+        scale: f64,
+        row: &mut Vec<Vec3>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), Fail> {
+        meter.charge(self.places.len() as u64)?;
+        let mut line = jets.iso_u(u, side);
+        for p in &self.places {
+            let at = if p.moves { v } else { p.v };
+            row.push(normal_on(&mut line, at, p.side)? * (p.half * scale));
+        }
+        Ok(())
+    }
+}
+
+/// The side a range's `end` is read from.
+fn inside(end: End) -> Approach {
+    match end {
+        End::Stop => Approach::Below,
+        End::Start | End::Inside => Approach::Above,
+    }
+}
+
+/// `S_u x S_v` on a line at `v`, read from `side`.
+// Out of line: the few reads of a normal alone leave the samples' own evaluation inlined.
+#[inline(never)]
+fn normal_on(line: &mut IsoU<'_, '_, 1>, v: f64, side: Approach) -> Result<Vec3, Fail> {
+    let j = line.jet(v, side);
+    let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+        return Err(Fail::NotFinite);
+    };
+    Ok(su.cross(sv))
 }
 
 /// A plane's origin and its `x` and `y` axes.
@@ -1413,7 +1480,8 @@ impl Inner<'_> {
     /// `G(u, v) = ∫_base^v F(u, s) ds` into `g` and its error into `ge`, and into `peak` the
     /// largest of the integrand (`f`) and of its change along `u` through the point (`du`) at
     /// the nodes: what an error in `v` or in `u` moves `G` by, per unit. The surface is read
-    /// at `u` from `side` ([`Cell::read`]).
+    /// at `u` from `side` ([`Cell::read`]). With `reads`, the normals [`Reads`] says.
+    #[allow(clippy::too_many_arguments)]
     fn at(
         &self,
         (u, side): (f64, Approach),
@@ -1422,8 +1490,13 @@ impl Inner<'_> {
         g: &mut [f64],
         ge: &mut [f64],
         peak: &mut Peaks,
+        mut reads: Option<&mut Reads>,
         meter: &mut Meter<'_>,
     ) -> Result<(), Fail> {
+        if let Some(r) = reads.as_deref_mut() {
+            r.places.clear();
+            r.normals.clear();
+        }
         let (lo, hi, sign) = if v >= base {
             (base, v, 1.0)
         } else {
@@ -1475,14 +1548,16 @@ impl Inner<'_> {
             } else {
                 &[&K15]
             };
-            kronrod::integrate(
+            let (first, last) = turn::integrate(
                 rules,
                 (a, b),
                 tol,
+                self.along_v,
                 g.get_mut(..n).unwrap_or_default(),
                 ge.get_mut(..n).unwrap_or_default(),
                 meter,
-                |s, out, _| {
+                &mut line,
+                |line, s, out, row: Option<&mut One>, _| {
                     let (point, su, sv) = if let Some(a) = &self.plane {
                         ((a.origin + a.x * u + a.y * s).to_vec(), a.x, a.y)
                     } else {
@@ -1494,6 +1569,9 @@ impl Inner<'_> {
                     };
                     let p = point - self.reference;
                     let nrm = su.cross(sv);
+                    if let Some(row) = row {
+                        row.set(nrm);
+                    }
                     self.set.eval(p, nrm, out.value);
                     for (f, v) in peak.f.iter_mut().zip(out.value.iter()) {
                         *f = larger(v.abs(), *f);
@@ -1513,7 +1591,30 @@ impl Inner<'_> {
                     }
                     Ok(())
                 },
+                |line, s, end, row, meter| {
+                    meter.charge(1)?;
+                    row.set(normal_on(line, s, inside(end))?);
+                    Ok(())
+                },
             )?;
+            if let Some(r) = reads.as_deref_mut() {
+                for (n, at, side) in [(first, a, Approach::Above), (last, b, Approach::Below)] {
+                    let n = if let Some(n) = n {
+                        n.get()
+                    } else {
+                        meter.charge(1)?;
+                        normal_on(&mut line, at, side)?
+                    };
+                    let half = 0.5 * (b - a);
+                    r.places.push(Place {
+                        v: at,
+                        side,
+                        half,
+                        moves: at == v,
+                    });
+                    r.normals.push(n * half);
+                }
+            }
         }
         if sign < 0.0 {
             for x in g.iter_mut().take(n) {
@@ -1530,6 +1631,11 @@ impl Inner<'_> {
 /// not is bounded only by 100,000 pieces a call, two deep (see [`integrate`]).
 pub(crate) const FIRST_WORK: u64 = 200_000;
 
+/// The evaluations any first attempt may take: four times the costliest one seen to converge, a
+/// loft's wall of 840 knots (2.4 million). Past it the inner integrals' error is what stops it
+/// ([`InnerError::Noise`]): such a wall took 486 million to give up, and half a million after.
+const ANY_FIRST_WORK: u64 = 50 * FIRST_WORK;
+
 /// The face's `set` integrals about its reference, each piece held to `accuracy / 10`.
 ///
 /// Where the coordinates' own rounding (`eps` of the distance from the origin, over the
@@ -1545,7 +1651,8 @@ pub(crate) const FIRST_WORK: u64 = 200_000;
 /// exactly, and the test is made on the moved coordinates: it then integrates as it does in
 /// place (74 `MR1t` as built). Every other face is evaluated where it is, as before.
 ///
-/// Where the outer rule still gives up, the face is integrated once more with the inner
+/// Where the outer rule still gives up, or takes more work than any face that converges
+/// ([`ANY_FIRST_WORK`]), the face is integrated once more with the inner
 /// integrals' stated error read as the outer samples' noise ([`InnerError::Noise`]). Each
 /// `G(u, v)` is its own adaptive integral, and where its cuts change with `u` it steps by up
 /// to its error: the outer rule sees a jump whose difference of rules shrinks with the piece
@@ -1588,7 +1695,9 @@ pub(crate) fn integrate(
     let local = local.as_ref();
     let held = accuracy / 10.0;
     let (first, held, reported) = if noise <= held {
+        meter.allow(Some(ANY_FIRST_WORK));
         let first = attempt(face, set, held, 0.0, local, InnerError::Carried, meter);
+        meter.allow(None);
         (first, held, 0.0)
     } else {
         meter.allow(Some(FIRST_WORK));
@@ -1740,7 +1849,25 @@ fn attempt(
         (None, Some(n)) => Terms::hull(n).with_polygon(n, (u_lo, u_hi), (v_lo, v_hi)),
         (None, None) => Terms::of(evaluated),
     };
+    // The normal of a net of degrees `(p, q)` is a polynomial of degrees `2p - 1` and `2q - 1`.
+    let along = |axis: ParamAxis| Watch {
+        areas: match evaluated {
+            Surface::Plane(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_) => 0,
+            _ => set.volume_start(),
+        },
+        // the reference is in the face's box
+        size: 2.0 * size,
+        degree: net_of(evaluated)
+            .filter(|n| !n.is_rational())
+            .map(|n| (2 * n.degree(axis)).saturating_sub(1)),
+    };
     let inner = Inner {
+        along_v: along(ParamAxis::V),
+        along_u: along(ParamAxis::U),
         set,
         reference: reference - origin,
         terms,
@@ -1855,14 +1982,23 @@ fn attempt(
             } else {
                 outer(small)
             };
-            kronrod::integrate(
+            // the trim's speed along `u` belongs to the integrand, so its normals' degree is not
+            // the net's
+            let watch = Watch {
+                degree: None,
+                ..inner.along_u
+            };
+            turn::integrate(
                 rules,
                 (a, b),
                 tol,
+                watch,
                 value.get_mut(..n).unwrap_or_default(),
                 error.get_mut(..n).unwrap_or_default(),
                 meter,
-                |t, out, meter| {
+                // the trim's speed along `u` at the last sample beside what it read
+                &mut (&mut jets, Reads::default(), 0.0),
+                |(jets, reads, speed), t, out, row: Option<&mut Vec<Vec3>>, meter| {
                     // Where the sample's rounding is read on an exact pcurve, its point and
                     // derivative come with their chart rounding from one curve jet.
                     let (q, d, chart_noise, chart_moved) = match &chart {
@@ -1885,12 +2021,17 @@ fn attempt(
                     inner.at(
                         cell.read(q.x, dq),
                         (base, q.y),
-                        &mut jets,
+                        jets,
                         &mut g,
                         &mut ge,
                         &mut peak,
+                        row.is_some().then_some(&mut *reads),
                         meter,
                     )?;
+                    if let Some(row) = row {
+                        *speed = d.x.abs();
+                        row.extend(reads.normals.iter().map(|n| *n * *speed));
+                    }
                     // The pcurve's rounding (72 §14.31): a point off by `dq` in `v` moves
                     // `G` by the integrand there times `dq`, and in `u` by `G`'s change
                     // along `u`, at most the integrand's over the span from the base; the
@@ -1934,6 +2075,11 @@ fn attempt(
                         }
                     }
                     Ok(())
+                },
+                |(jets, reads, speed), t, _, row, meter| {
+                    let q = p.point(t);
+                    let at = cell.read(q.x, point_rounding(q, build));
+                    reads.again(jets, at, q.y, *speed, row, meter)
                 },
             )
             .map_err(|f| fail(at, f))?;
@@ -2025,23 +2171,29 @@ fn attempt(
                 &K7
             };
             let count = f64::from(cell.count);
-            kronrod::integrate(
+            turn::integrate(
                 &[rule],
                 (a, b),
                 tol,
+                inner.along_u,
                 value.get_mut(..n).unwrap_or_default(),
                 error.get_mut(..n).unwrap_or_default(),
                 meter,
-                |u, out, meter| {
+                &mut (&mut jets, Reads::default()),
+                |(jets, reads), u, out, row: Option<&mut Vec<Vec3>>, meter| {
                     inner.at(
                         (u, Approach::Above),
                         (lo, hi),
-                        &mut jets,
+                        jets,
                         out.value,
                         out.error,
                         &mut widest,
+                        row.is_some().then_some(&mut *reads),
                         meter,
                     )?;
+                    if let Some(row) = row {
+                        row.extend(reads.normals.iter().map(|n| *n * count.abs()));
+                    }
                     for (v, e) in out.value.iter_mut().zip(out.error.iter_mut()) {
                         *v *= count;
                         *e = *e * count.abs() + gamma(1) * v.abs();
@@ -2053,6 +2205,9 @@ fn attempt(
                         }
                     }
                     Ok(())
+                },
+                |(jets, reads), u, end, row, meter| {
+                    reads.again(jets, (u, inside(end)), hi, count.abs(), row, meter)
                 },
             )
             .map_err(|f| fail(at, f))?;
@@ -2069,6 +2224,7 @@ fn attempt(
                     &mut g,
                     &mut ge,
                     &mut widest,
+                    None,
                     meter,
                 )
                 .map_err(|f| fail(at, f))?;

@@ -2,7 +2,7 @@
 //! Where the largest size on a blend's faces is bound (#24997).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use super::{Feet, FitKind, STEPS, Sized, Touch, largest_size_on_its_faces, least_meeting};
+use super::{Feet, FitKind, STEPS, Sized, Touch, Walls, largest_size_on_its_faces, least_meeting};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_make::{Span, extrude};
@@ -70,10 +70,13 @@ fn the_fit_names_the_face_and_the_boundary_point_its_rail_reaches() {
         [1.0, 1.0],
         None,
         None,
+        Walls::Bound,
         &mut budget,
         &stop,
     )
-    .unwrap() else {
+    .unwrap()
+    .fit
+    else {
         panic!("no fit");
     };
     assert!((fit - 2.0).abs() < 1e-6, "{fit}");
@@ -115,10 +118,12 @@ fn only_one_face_sizes_only_the_rail_on_it() {
             [1.0, 1.0],
             None,
             Some(only),
+            Walls::Bound,
             &mut budget,
             &stop,
         )
         .unwrap()
+        .fit
     };
     let Some(Sized::Fit(fit, site, _)) = sized(top) else {
         panic!("no fit");
@@ -189,10 +194,12 @@ fn a_seam_cut_by_a_hole_bounds_nothing() {
         [1.0, 1.0],
         None,
         None,
+        Walls::Bound,
         &mut budget,
         &stop,
     )
-    .unwrap();
+    .unwrap()
+    .fit;
     assert!(
         match fit {
             None => true,
@@ -433,10 +440,12 @@ fn a_fit_whose_sections_fail_names_no_size() {
             [1.0, 1.0],
             Some(&rolled),
             None,
+            Walls::Bound,
             &mut budget,
             &stop,
         )
         .unwrap()
+        .fit
     };
     let Some(Sized::Fit(fit, ..)) = sized(1e-6) else {
         panic!("no fit confirmed");

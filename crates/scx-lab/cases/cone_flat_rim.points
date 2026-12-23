@@ -1,0 +1,258 @@
+points 1
+pin 6fc7c8262c
+
+point unblended_touch
+  note No blend, the flat touching the rim at one point: 4 faces.
+  mode sample
+  param blend none
+  param d 50.0
+  param nurbs off
+  param s 5.0
+  pin {"area":82816.29790079572,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":1602067.7915766889}
+  expect match
+
+point unblended_touch_nurbs
+  note NURBS twin of unblended_touch: No blend, the flat touching the rim at one point: 4 faces.
+  row PF7110
+  mode sample
+  param blend none
+  param d 50.0
+  param nurbs on
+  param s 5.0
+  pin {"area":82816.29716331654,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":1602067.7915766905}
+  expect known
+  scx {"area":82816.29728896674,"edges":8,"faces":5,"outcome":"differs","rank":2,"vertices":5,"volume":1602067.7915755392}
+  twin scx PF7110 verdict right=analytic
+  equivalence required the images are the same faces, so the cut must part them alike: 4 faces
+
+point unblended_inside
+  note No blend, the flat half a millimetre inside the rim: a straight edge 14.1 long between it and the top, 4 faces.
+  mode sample
+  param blend none
+  param d 49.5
+  param nurbs off
+  param s 5.0
+  pin {"area":82663.61636840015,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":1596668.9030733027}
+  expect match
+
+point unblended_inside_nurbs
+  note NURBS twin of unblended_inside: No blend, the flat half a millimetre inside the rim: a straight edge 14.1 long between it and the top, 4 faces.
+  row PF7110
+  mode sample
+  param blend none
+  param d 49.5
+  param nurbs on
+  param s 5.0
+  pin {"area":82663.61565632431,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":1596668.9030733022}
+  expect known
+  scx {"area":82663.61540486265,"edges":9,"faces":5,"outcome":"differs","rank":2,"vertices":6,"volume":1596668.9030721595}
+  twin scx PF7110 verdict right=analytic
+  equivalence required the images are the same faces, so the cut must part them alike: 4 faces
+
+point unblended_outside
+  note No blend, the flat half a millimetre outside the rim: its outline turns 1 below the top, 4 faces.
+  mode sample
+  param blend none
+  param d 50.5
+  param nurbs off
+  param s 5.0
+  pin {"area":82964.3060683082,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":1607402.7137241114}
+  expect match
+
+point unblended_outside_nurbs
+  note NURBS twin of unblended_outside: No blend, the flat half a millimetre outside the rim: its outline turns 1 below the top, 4 faces.
+  mode sample
+  param blend none
+  param d 50.5
+  param nurbs on
+  param s 5.0
+  pin {"area":82964.30533069535,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":1607402.7137241124}
+  expect match
+
+point touch_round_1
+  note The exact touch, round 1: the two rounds meet in a sharp line (D97), 6 faces, the volume by integration (scx-blend tests/touching_flat.rs). The pin rolls the ball over the touch.
+  row PF6586
+  mode sample
+  param blend round
+  param d 50.0
+  param nurbs off
+  param s 1.0
+  pin {"area":82755.35925742703,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1602037.2759624487}
+  expect truth 1602038.86547 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
+
+point touch_round_1_nurbs
+  note NURBS twin of touch_round_1: The exact touch, round 1: the two rounds meet in a sharp line (D97), 6 faces, the volume by integration (scx-blend tests/touching_flat.rs). The pin rolls the ball over the touch.
+  mode sample
+  param blend round
+  param d 50.0
+  param nurbs on
+  param s 1.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF7026 verdict right=analytic
+  twin pin pin-round-at-a-cone-rim-s-touch-rolled verdict right=undecided
+  equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only
+
+point touch_round_5
+  note The exact touch, round 5: the two rounds meet in a sharp line (D97), 6 faces, the volume by integration. The pin's rolled body is 88 mm3 under it.
+  row PF6586
+  mode sample
+  param blend round
+  param d 50.0
+  param nurbs off
+  param s 5.0
+  pin {"area":82486.2748500005,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1601254.6411203365}
+  expect truth 1601342.76655 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
+
+point touch_round_5_nurbs
+  note NURBS twin of touch_round_5: The exact touch, round 5: the two rounds meet in a sharp line (D97), 6 faces, the volume by integration. The pin's rolled body is 88 mm3 under it.
+  mode sample
+  param blend round
+  param d 50.0
+  param nurbs on
+  param s 5.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF7026 verdict right=analytic
+  twin pin pin-round-at-a-cone-rim-s-touch-rolled verdict right=undecided
+  equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only
+
+point touch_round_5_prove
+  note The exact touch, round 5, under Prove: as in Sample.
+  row PF6586
+  mode prove
+  param blend round
+  param d 50.0
+  param nurbs off
+  param s 5.0
+  pin {"area":82486.27484999974,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1601254.6411203365}
+  expect truth 1601342.76655 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
+
+point touch_round_5_prove_nurbs
+  note NURBS twin of touch_round_5_prove: The exact touch, round 5, under Prove: as in Sample.
+  mode prove
+  param blend round
+  param d 50.0
+  param nurbs on
+  param s 5.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF7026 verdict right=analytic
+  twin pin pin-round-at-a-cone-rim-s-touch-rolled verdict right=undecided
+  equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only
+
+point touch_round_20
+  note The exact touch, round 20: 6 faces, the volume by integration.
+  row PF6586
+  mode sample
+  param blend round
+  param d 50.0
+  param nurbs off
+  param s 20.0
+  pin {"area":81198.52394523555,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1587306.2036531083}
+  expect truth 1590049.812246 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
+
+point touch_round_20_nurbs
+  note NURBS twin of touch_round_20: The exact touch, round 20: 6 faces, the volume by integration.
+  mode sample
+  param blend round
+  param d 50.0
+  param nurbs on
+  param s 20.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF7026 verdict right=analytic
+  twin pin pin-round-at-a-cone-rim-s-touch-rolled verdict right=undecided
+  equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only
+
+point inside_round_5
+  note Half a millimetre inside the touch, round 5; the straight edge is not picked and is used up. The volume by integration.
+  row PF6586
+  mode sample
+  param blend round
+  param d 49.5
+  param nurbs off
+  param s 5.0
+  pin {"area":null,"kind":"pin","name":"ContinuesInto","node":3,"outcome":"ContinuesInto","rank":0,"volume":null}
+  expect truth 1595947.324257 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
+
+point inside_round_5_nurbs
+  note NURBS twin of inside_round_5: Half a millimetre inside the touch, round 5; the straight edge is not picked and is used up. The volume by integration.
+  mode sample
+  param blend round
+  param d 49.5
+  param nurbs on
+  param s 5.0
+  pin {"area":null,"kind":"pin","name":"ContinuesInto","node":3,"outcome":"ContinuesInto","rank":0,"volume":null}
+  expect match
+  twin scx PF7026 verdict right=analytic
+  equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only
+
+point inside_round_10
+  note A millimetre inside the touch, round 10. The volume by integration.
+  row PF6586
+  mode sample
+  param blend round
+  param d 49.0
+  param nurbs off
+  param s 10.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect truth 1588290.6647 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
+
+point inside_round_10_nurbs
+  note NURBS twin of inside_round_10: A millimetre inside the touch, round 10. The volume by integration.
+  mode sample
+  param blend round
+  param d 49.0
+  param nurbs on
+  param s 10.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF7026 verdict right=analytic
+  equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only
+
+point outside_round_5
+  note Half a millimetre outside the touch, round 5; the rounds overlap on the cone above the outline. 6 faces, the volume by integration.
+  row PF6586
+  mode sample
+  param blend round
+  param d 50.5
+  param nurbs off
+  param s 5.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect truth 1606677.580648 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
+
+point outside_round_5_nurbs
+  note NURBS twin of outside_round_5: Half a millimetre outside the touch, round 5; the rounds overlap on the cone above the outline. 6 faces, the volume by integration.
+  mode sample
+  param blend round
+  param d 50.5
+  param nurbs on
+  param s 5.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+  twin scx PF7026 verdict right=analytic
+  equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only
+
+point outside_round_10
+  note A millimetre outside the touch, round 10. 6 faces, the volume by integration.
+  row PF6586
+  mode sample
+  param blend round
+  param d 51.0
+  param nurbs off
+  param s 10.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect truth 1609762.101 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
+
+point outside_round_10_nurbs
+  note NURBS twin of outside_round_10: A millimetre outside the touch, round 10. 6 faces, the volume by integration.
+  mode sample
+  param blend round
+  param d 51.0
+  param nurbs on
+  param s 10.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF7026 verdict right=analytic
+  equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only

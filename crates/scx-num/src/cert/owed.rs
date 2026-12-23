@@ -200,4 +200,6 @@ owed_kinds! {
     HeldRevolutionFit = 74, "held_revolution_fit", "none", pending;
     EditPairs = 77, "edit_pairs", "solidcore::topology::brep::local_operation::refuse_unsound", pending;
     WedgeKept = 87, "wedge_kept", "none", pending;
+    LensBends = 81, "lens_bends", "none", pending;
+    OffsetLength = 76, "offset_length", "none", pending;
 }

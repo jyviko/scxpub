@@ -41,8 +41,11 @@
 //! `max(1/r, 1/(R − r))`.
 //!
 //! Every non-line edge has at least two segments and a closed one at least three, so no face
-//! closes into a sliver. No conic segment turns by more than a quarter (the pin's
-//! `QUARTER_TURN`); a NURBS segment's turn is bounded only when the spec asks for an angle,
+//! closes into a sliver: but an open edge with no point found apart from both its vertices by
+//! the resolution is one segment, and named ([`EdgeSamples::is_short`]), and a closed one with
+//! no loop is refused ([`TessRefusal::LoopTooSmall`]).
+//!
+//! No conic segment turns by more than a quarter (the pin's `QUARTER_TURN`); a NURBS segment's turn is bounded only when the spec asks for an angle,
 //! since its enclosure of the turn is too loose to be a free floor (research 72 §14.15).
 
 use core::convert::Infallible;
@@ -108,6 +111,8 @@ pub struct EdgeSamples {
     /// [`Owed::SampledEdgeChord`]) where its sampled arm took the samples; `None` where
     /// [`EdgeSamples::chord`] is a proved bound.
     basis: Option<Basis>,
+    /// See [`EdgeSamples::is_short`].
+    short: bool,
 }
 
 impl EdgeSamples {
@@ -148,6 +153,16 @@ impl EdgeSamples {
         self.basis
     }
 
+    /// Whether an open edge is one segment, where it has two at the least, because the bounded
+    /// search for a point of its curve apart from both its vertices by the resolution's zone
+    /// found none. (A closed edge left without a loop by this is refused,
+    /// [`TessRefusal::LoopTooSmall`].) The samples still hold [`EdgeSamples::chord`]. A plan
+    /// names the edge ([`crate::PlanStats::short_edges`]).
+    #[must_use]
+    pub const fn is_short(&self) -> bool {
+        self.short
+    }
+
     /// The number of segments: one more than the samples.
     #[must_use]
     pub fn segments(&self) -> usize {
@@ -160,6 +175,7 @@ impl EdgeSamples {
             points: Vec::new(),
             chord: Length::ZERO,
             basis: None,
+            short: false,
         }
     }
 }
@@ -512,23 +528,25 @@ pub(crate) fn sample_edge_for(
         cache.edge_points(edge, rank, params)
     })
     .map_err(|e| e.on_edge(edge_index(id)))?;
-    if let (Some(a), Some(b)) = (out.points.first(), out.points.last()) {
-        let zone = spec.resolution().zone().mm();
-        let (a, b) = (*a, *b);
-        let on = |v: Point3, p: Point3| (p - v).dot(p - v) <= zone * zone;
-        let (v, w) = (edge.start().point(), edge.end().point());
-        if on(v, a) || on(w, b) {
-            let head = out.points.iter().take_while(|&&p| on(v, p)).count();
-            let tail = out.points.iter().rev().take_while(|&&p| on(w, p)).count();
-            trim(&mut out, head, tail, need.least, zone);
-        }
-    }
     if spec.size_field().is_some() {
         let ends = out.params.iter().copied().zip(out.points.iter().copied());
         (out.params, out.points) =
             grade(|t| curve.point(t), lo, hi, ends, &spec.ask(), budget, stop)?;
     }
-    Ok(out)
+    // Last, on the list as every face of the edge gets it: the size field's halvings too are at
+    // parameters' middles, which a curve slow at its end can put at the vertex.
+    let ends = Ends {
+        at: [edge.start().point(), edge.end().point()],
+        over: [lo, hi],
+        zone: need.zone,
+    };
+    if clear_ends(&mut out, &ends, need.least, |t| curve.point(t)) {
+        Ok(out)
+    } else {
+        Err(TessError::Refused(TessRefusal::LoopTooSmall {
+            edge: edge_index(id),
+        }))
+    }
 }
 
 /// How near two parameters of `curve` over `[lo, hi]` are one place of it but for rounding:
@@ -557,6 +575,55 @@ pub(crate) fn rounding(lo: f64, hi: f64, ulps: f64, speed: f64, most: f64) -> f6
     (ulps * f64::EPSILON * lo.abs().max(hi.abs())).min(reach)
 }
 
+/// How near a place of an edge is a station's ([`place_of`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Beside {
+    /// In parameter: [`station_slack`].
+    pub(crate) slack: f64,
+    /// In space, of a vertex: the resolution's zone.
+    pub(crate) zone: f64,
+}
+
+/// Which place of an edge the station at parameter `at`, whose point is `p`, is: `0` its start
+/// vertex, `k` its sample `k - 1` of `params`, one past the last sample its end vertex; `None`
+/// where it is a place of its own. `place(k)` is place `k`'s point.
+///
+/// It is the nearer in parameter of the two places either side of it, where that is within the
+/// slack; or one of the two that is the same point, a vertex within the zone, as
+/// [`clear_ends`] takes a sample there to be the vertex, a sample to the bit. (On a curve that
+/// is slow or stands still, parameters far apart are one point.)
+pub(crate) fn place_of(
+    (at, p): (f64, Point3),
+    [lo, hi]: [f64; 2],
+    params: &[f64],
+    place: impl Fn(usize) -> Option<Point3>,
+    near: Beside,
+) -> Option<usize> {
+    let k = params.partition_point(|s| *s < at);
+    let before = k.checked_sub(1).and_then(|i| params.get(i));
+    let (below, above) = (
+        at - before.copied().unwrap_or(lo),
+        params.get(k).copied().unwrap_or(hi) - at,
+    );
+    // The nearer first; of two as near, the later.
+    let two = if below < above {
+        [(k, below), (k + 1, above)]
+    } else {
+        [(k + 1, above), (k, below)]
+    };
+    let [(first, off), _] = two;
+    if off <= near.slack {
+        return Some(first);
+    }
+    two.into_iter().map(|(k, _)| k).find(|&k| {
+        let vertex = k == 0 || k > params.len();
+        place(k).is_some_and(|q| {
+            let d = (p - q).dot(p - q);
+            d == 0.0 || (vertex && d <= near.zone * near.zone)
+        })
+    })
+}
+
 /// Adds `parameters` to `out` as samples of `edge` (the pin's `insert_parameters`): each one
 /// not already a sample or an end of the edge's interval, at the curve's point there, in
 /// order. One within [`station_slack`] of an end, a sample or one just added is that one,
@@ -564,9 +631,13 @@ pub(crate) fn rounding(lo: f64, hi: f64, ulps: f64, speed: f64, most: f64) -> f6
 /// node every face of it shares. Only adds samples, so the chord, angle and edge-length bounds
 /// the counts proved still hold ([`grade`]'s argument).
 ///
+/// One at the same point as the vertex or the sample beside it is that one too ([`place_of`]):
+/// a second point there would undo [`clear_ends`].
+///
 /// # Errors
 ///
-/// [`TessRefusal::Guide`] with [`GuideFault::Edge`] for a parameter not finite or outside the
+/// [`TessRefusal::Guide`] with [`GuideFault::Edge`] for a parameter whose place another taken in
+/// with it left it without, not finite or outside the
 /// edge's interval, or a collapsed edge; [`TessRefusal::TooFine`] for more segments than a
 /// mesh indexes.
 pub(crate) fn insert_parameters(
@@ -589,71 +660,276 @@ pub(crate) fn insert_parameters(
     {
         return Err(off);
     }
-    let mut extra: Vec<f64> = parameters
-        .iter()
-        .copied()
-        .filter(|t| *t != lo && *t != hi)
-        .collect();
-    extra.sort_by(f64::total_cmp);
+    let ends = Ends {
+        at: [edge.start().point(), edge.end().point()],
+        over: [lo, hi],
+        zone,
+    };
     let slack = station_slack(curve, lo, hi, zone);
-    let mut last = None;
-    extra.retain(|t| {
-        let next = out.params.partition_point(|p| p < t);
-        let beside = |p: Option<&f64>| p.is_some_and(|p| (p - t).abs() <= slack);
-        let there = beside(Some(&lo))
-            || beside(Some(&hi))
-            || beside(out.params.get(next))
-            || beside(next.checked_sub(1).and_then(|k| out.params.get(k)))
-            || beside(last.as_ref());
-        if !there {
-            last = Some(*t);
-        }
-        !there
-    });
-    if extra.is_empty() {
-        return Ok(());
+    if !insert(out, &ends, slack, parameters, |t| curve.point(t)) {
+        return Err(off);
     }
-    let count = out.params.len() + extra.len();
+    let count = out.params.len();
     if count as f64 >= MAX_SEGMENTS {
         return Err(TessError::Refused(TessRefusal::TooFine {
             edge: edge_index(edge.id()),
             needed: count as f64,
         }));
     }
-    let mut all: Vec<(f64, Point3)> = out
-        .params
-        .iter()
-        .copied()
-        .zip(out.points.iter().copied())
-        .chain(extra.into_iter().map(|t| (t, curve.point(t))))
-        .collect();
-    all.sort_by(|a, b| a.0.total_cmp(&b.0));
-    (out.params, out.points) = all.into_iter().unzip();
     Ok(())
 }
 
-/// Drops the first `head` and the last `tail` samples, each within the resolution's `zone` of
-/// the edge's own end vertex: the vertex is that point, and a triangle between the two is one
-/// of no width (a break at an end a curve only nearly reaches, where the vertex lies off it).
-/// Never below `least` segments, and the chord grows by what moving a segment's end to the
-/// vertex can add, the zone. Dropped here, on the edge, so each of its faces sees one list.
-fn trim(out: &mut EdgeSamples, head: usize, tail: usize, least: u64, zone: f64) {
-    let spare = out.params.len().saturating_sub(
-        usize::try_from(least)
-            .unwrap_or(usize::MAX)
-            .saturating_sub(1),
-    );
-    let head = head.min(spare);
-    let tail = tail.min(spare - head);
-    if head + tail == 0 {
-        return;
+/// [`insert_parameters`] on an edge's `ends`: whether every parameter has its place in the
+/// final list ([`place_of`]).
+fn insert(
+    out: &mut EdgeSamples,
+    ends: &Ends,
+    slack: f64,
+    parameters: &[f64],
+    point: impl Fn(f64) -> Point3,
+) -> bool {
+    let near = Beside {
+        slack,
+        zone: ends.zone,
+    };
+    let [start, end] = ends.at;
+    let find = |params: &[f64], points: &[Point3], t: f64, p: Point3| {
+        let place = |k: usize| match k.checked_sub(1) {
+            None => Some(start),
+            Some(i) => points.get(i).copied().or(Some(end)),
+        };
+        place_of((t, p), ends.over, params, place, near)
+    };
+    let mut asked: Vec<(f64, Point3)> = parameters.iter().map(|&t| (t, point(t))).collect();
+    asked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for &(t, p) in &asked {
+        if find(&out.params, &out.points, t, p).is_none() {
+            let at = out.params.partition_point(|s| *s < t);
+            out.params.insert(at, t);
+            out.points.insert(at, p);
+            out.short = false;
+        }
     }
-    let keep = out.params.len() - tail;
-    out.params.truncate(keep);
-    out.points.truncate(keep);
+    asked
+        .iter()
+        .all(|&(t, p)| find(&out.params, &out.points, t, p).is_some())
+}
+
+/// An edge's ends, for [`clear_ends`].
+struct Ends {
+    /// The start and end vertices' points, one point for a closed edge.
+    at: [Point3; 2],
+    /// The edge's parameter interval.
+    over: [f64; 2],
+    /// The resolution's.
+    zone: f64,
+}
+
+/// Drops the samples at each end of `out` that lie within the zone of the end's vertex: the
+/// vertex is that point, and a triangle between the two is one of no width (a break at an end a
+/// curve only nearly reaches, where the vertex lies off it), or two points at one place, which no
+/// face triangulates (a knot just inside the end of a piece of a curve, where the piece beside it
+/// ends on the knot itself: PF7205).
+///
+/// Where that leaves fewer than `least` segments, new samples take their place, at middles of
+/// the intervals `out` had between two places that are left, halved again as needed, the widest
+/// first; never within a dropped group, whose way back to the vertex no segment would follow. A
+/// new sample stands past the zone from both vertices and from the samples beside it: equal
+/// steps of the parameter say nothing of that on a curve slow at its end. Where the bounded
+/// search finds none, an open edge stays one segment and says so ([`EdgeSamples::is_short`]).
+///
+/// A closed edge repaired here must stay a loop ([`is_loop`]): one or two segments out and back
+/// bound no face, nor do three on one line. Where the search leaves it none, it keeps the samples
+/// it had, less those at one point with the one before, if they are a loop: a small loop, all of
+/// it about the zone from its vertex. Its chord is the one it had, grown by the farthest a sample
+/// left out lies from the one it is taken for. Else the answer is false, and `out` is no loop. A
+/// list with no sample at a vertex is left as it is, and not asked whether it is a loop.
+///
+/// The chord: each interval of `out` that joins two places left is still a segment, its ends
+/// moved to a vertex by at most the zone, which the chord grows by; the curve within a dropped
+/// group is within the chord of samples at the vertex. A new sample splits one of those
+/// intervals, so a proved bound, which falls with the step, holds on both parts. A measured one
+/// ([`EdgeSamples::basis`]) says nothing of a part: the parts are measured where the sampled arm
+/// measures a segment, at its quarter points and middle.
+///
+/// Done here, on the edge, so each of its faces sees one list.
+fn clear_ends(
+    out: &mut EdgeSamples,
+    ends: &Ends,
+    least: u64,
+    point: impl Fn(f64) -> Point3,
+) -> bool {
+    /// The most points looked at for the samples to put in, two at the most.
+    const LOOKS: usize = 128;
+    let ([start, end], [lo, hi], zone) = (ends.at, ends.over, ends.zone);
+    let on = |v: Point3, p: Point3| (p - v).dot(p - v) <= zone * zone;
+    let len = out.params.len();
+    let head = out.points.iter().take_while(|p| on(start, **p)).count();
+    let tail = out.points.iter().rev().take_while(|p| on(end, **p));
+    let tail = tail.count().min(len - head);
+    if head + tail == 0 {
+        return true;
+    }
+    // An open edge is asked two segments, a closed one three.
+    let closed = least > 2;
+    let had = closed.then(|| out.clone());
+    // The edge's own places, by parameter: the intervals the chord was read over.
+    let mut stations = Vec::with_capacity(len + 2);
+    stations.push(lo);
+    stations.extend_from_slice(&out.params);
+    stations.push(hi);
+    out.params.truncate(len - tail);
+    out.points.truncate(len - tail);
     out.params.drain(..head);
     out.points.drain(..head);
     out.chord = out.chord + Length::from_mm(zone);
+    let want = usize::try_from(least).unwrap_or(usize::MAX);
+    let done = |points: &[Point3]| points.len() + 1 >= want && (!closed || is_loop(start, points));
+    if done(&out.points) {
+        return true;
+    }
+    // The intervals between two places left: from the last sample at the start to the first at
+    // the end.
+    let mut parts: Vec<(f64, f64)> = stations
+        .windows(2)
+        .skip(head)
+        .take(len + 1 - tail - head)
+        .filter_map(|w| match *w {
+            [a, b] => Some((a, b)),
+            _ => None,
+        })
+        .collect();
+    let mut put = Vec::new();
+    for _ in 0..LOOKS {
+        // The first of the widest.
+        let widest = parts
+            .iter()
+            .enumerate()
+            .reduce(|w, p| if p.1.1 - p.1.0 > w.1.1 - w.1.0 { p } else { w });
+        let Some((k, &(a, b))) = widest else {
+            break;
+        };
+        parts.swap_remove(k);
+        let t = 0.5 * (a + b);
+        if !(a < t && t < b) {
+            continue;
+        }
+        parts.extend([(a, t), (t, b)]);
+        let p = point(t);
+        let at = out.params.partition_point(|s| *s < t);
+        let before = at.checked_sub(1).and_then(|k| out.points.get(k));
+        let beside = [before, out.points.get(at)];
+        // Not a number is not apart.
+        let apart = |q: &Point3| (p - *q).dot(p - *q) > zone * zone;
+        if ends
+            .at
+            .iter()
+            .chain(beside.into_iter().flatten())
+            .all(apart)
+        {
+            out.params.insert(at, t);
+            out.points.insert(at, p);
+            if done(&out.points) {
+                put.push(t);
+                break;
+            }
+            if out.params.len() + 1 >= want {
+                // The last one wanted, and still no loop: another place for it.
+                out.params.remove(at);
+                out.points.remove(at);
+            } else {
+                put.push(t);
+            }
+        }
+    }
+    if !done(&out.points) {
+        let Some(mut small) = had else {
+            out.short = true;
+            return true;
+        };
+        let far = small.points.iter().map(|p| (*p - start).dot(*p - start));
+        let least = LOOP_LEAST * far.fold(0.0, f64::max);
+        // How far a sample moves to be `q`: `None` where it is apart from it.
+        let moves = |p: Point3, q: Point3| {
+            let d = (p - q).dot(p - q);
+            (d <= least).then(|| {
+                if d > 0.0 {
+                    round_up(sqrt(round_up(d)))
+                } else {
+                    0.0
+                }
+            })
+        };
+        let (mut last, mut to_last) = (start, 0.0_f64);
+        let mut kept: Vec<(f64, Point3)> = Vec::with_capacity(len);
+        for (&t, &p) in small.params.iter().zip(&small.points) {
+            if let Some(d) = moves(p, last) {
+                to_last = to_last.max(d);
+            } else {
+                kept.push((t, p));
+                last = p;
+            }
+        }
+        // The run before the end is the end, and with it what was moved to that run.
+        let mut to_end = 0.0_f64;
+        while let Some(d) = kept.last().and_then(|&(_, p)| moves(p, end)) {
+            to_end = to_end.max(d);
+            kept.pop();
+        }
+        let moved = to_last + to_end;
+        if moved > 0.0 {
+            small.chord = Length::from_mm(round_up(small.chord.mm() + round_up(moved)));
+        }
+        (small.params, small.points) = kept.into_iter().unzip();
+        let whole = is_loop(start, &small.points);
+        *out = small;
+        return whole;
+    }
+    if out.basis.is_none() {
+        return true;
+    }
+    stations.extend_from_slice(&put);
+    stations.sort_unstable_by(f64::total_cmp);
+    for w in stations.windows(2) {
+        let &[a, b] = w else { continue };
+        if !put.contains(&a) && !put.contains(&b) {
+            continue;
+        }
+        let (pa, pb) = (point(a), point(b));
+        for f in [0.25, 0.5, 0.75] {
+            let off = crate::cap::to_segment(point(a + f * (b - a)), pa, pb);
+            out.chord = out.chord.max(Length::from_mm(off + zone));
+        }
+    }
+    true
+}
+
+/// The square of [`crate::face::LEAST_HEIGHT`], for [`is_loop`].
+const LOOP_LEAST: f64 = crate::face::LEAST_HEIGHT * crate::face::LEAST_HEIGHT;
+
+/// Whether the closed polyline from `at` through `points` and back is a loop: the points beside
+/// each other apart, none back at `at` on the way (two loops, not one), and some triangle on `at` as high over its longest side as a face's
+/// triangulation takes ([`crate::face::LEAST_HEIGHT`]).
+fn is_loop(at: Point3, points: &[Point3]) -> bool {
+    let square = |v: scx_num::vector3d::Vec3| v.dot(v);
+    let longest = points.iter().map(|p| square(*p - at)).fold(0.0, f64::max);
+    let ring = || core::iter::once(at).chain(points.iter().copied());
+    let apart = ring()
+        .zip(ring().skip(1).chain([at]))
+        .all(|(p, q)| square(q - p) > LOOP_LEAST * longest);
+    let Some(far) = points
+        .iter()
+        .find(|p| square(**p - at) >= longest)
+        .map(|p| *p - at)
+    else {
+        return false;
+    };
+    let once = points
+        .iter()
+        .all(|p| square(*p - at) > LOOP_LEAST * longest);
+    // Twice a triangle's area is its height times its side.
+    let wide = |p: &Point3| square(far.cross(*p - at)) > LOOP_LEAST * longest * longest;
+    apart && once && points.iter().any(wide)
 }
 
 /// Splits `samples`' segments, at the middle of their parameters, until none is longer than
@@ -918,6 +1194,7 @@ fn samples_with(
         points,
         chord: Length::from_mm(plan.chord),
         basis,
+        short: false,
     })
 }
 
@@ -3096,33 +3373,331 @@ mod tests {
         assert!(matches!(e, CurveSampleError::TooFine { .. }), "{e}");
     }
 
+    /// The point at `t` of the polyline through `nodes`, each at its parameter: a degree-one
+    /// net, its speed another on each side of a node.
+    fn along(nodes: &[(f64, [f64; 2])], t: f64) -> Point3 {
+        let k = nodes
+            .partition_point(|n| n.0 <= t)
+            .clamp(1, nodes.len() - 1);
+        let ((a, p), (b, q)) = (nodes[k - 1], nodes[k]);
+        let f = (t - a) / (b - a);
+        let mix = |i: usize| p[i] + f * (q[i] - p[i]);
+        Point3::new(mix(0), mix(1), 0.)
+    }
+
+    /// `at` samples of the polyline `nodes` cleared at its ends, whose vertices are `ends`.
+    fn cleared(
+        nodes: &[(f64, [f64; 2])],
+        ends: [[f64; 2]; 2],
+        at: &[f64],
+        least: u64,
+    ) -> EdgeSamples {
+        let mut s = EdgeSamples {
+            chord: Length::from_mm(0.25),
+            params: at.to_vec(),
+            points: at.iter().map(|&t| along(nodes, t)).collect(),
+            basis: None,
+            short: false,
+        };
+        let ends = Ends {
+            at: ends.map(|[x, y]| Point3::new(x, y, 0.)),
+            over: [nodes[0].0, nodes[nodes.len() - 1].0],
+            zone: 1e-5,
+        };
+        assert!(clear_ends(&mut s, &ends, least, |t| along(nodes, t)));
+        s
+    }
+
+    /// `nodes` run the other way over the same interval, `[0, 1]`.
+    fn backward(nodes: &[(f64, [f64; 2])]) -> Vec<(f64, [f64; 2])> {
+        nodes.iter().rev().map(|&(t, p)| (1.0 - t, p)).collect()
+    }
+
     #[test]
-    fn trimmed_samples_keep_the_least_segments_and_widen_the_chord() {
-        // (head, tail, least) on five samples, and which of them stay.
-        for (head, tail, least, kept) in [
-            (0, 0, 1, 0..5),
-            (1, 0, 1, 1..5),
-            (0, 2, 1, 0..3),
-            (1, 1, 1, 1..4),
-            (5, 5, 1, 5..5),
-            (2, 2, 4, 2..5),
-            (1, 1, 6, 0..5),
-        ] {
-            let params: Vec<f64> = (1..6).map(f64::from).collect();
-            let points: Vec<Point3> = params.iter().map(|&t| Point3::new(t, 0., 0.)).collect();
-            let mut s = EdgeSamples {
-                chord: Length::from_mm(0.25),
-                params: params.clone(),
-                points: points.clone(),
-                basis: None,
-            };
-            trim(&mut s, head, tail, least, 1e-6);
-            let label = format!("{head} {tail} {least}");
-            assert_eq!(s.params, params[kept.clone()], "{label}");
-            assert_eq!(s.points, points[kept.clone()], "{label}");
-            let grown = if kept.len() < 5 { 0.25 + 1e-6 } else { 0.25 };
-            assert!((s.chord.mm() - grown).abs() < 1e-15, "{label}");
+    fn a_sample_at_a_vertex_gives_way_to_one_apart_from_it() {
+        // (what, the curve, its vertices, its samples, the samples after)
+        type Case<'a> = (&'a str, Vec<(f64, [f64; 2])>, [f64; 2], Vec<f64>, Vec<f64>);
+        const S: f64 = 5e-6; // half the zone
+        let on = |x: f64| [x, 0.0];
+        let cases: Vec<Case<'_>> = vec![
+            (
+                "away from both",
+                vec![(0., on(0.)), (1., on(1.))],
+                [0., 1.],
+                vec![0.5],
+                vec![0.5],
+            ),
+            // The middle of the whole is the sample dropped.
+            (
+                "slow start",
+                vec![(0., on(0.)), (0.5, on(S)), (1., on(1.))],
+                [0., 1.],
+                vec![0.5],
+                vec![0.75],
+            ),
+            (
+                "slow both",
+                vec![(0., on(0.)), (0.6, on(S)), (0.7, on(1. - S)), (1., on(1.))],
+                [0., 1.],
+                vec![0.6, 0.7],
+                vec![0.65],
+            ),
+            // The curve starts off its vertex, and the sample is the vertex itself.
+            (
+                "on the vertex",
+                vec![(0., on(-S)), (0.5, on(0.)), (1., on(1.))],
+                [0., 1.],
+                vec![0.5],
+                vec![0.75],
+            ),
+            // 0.75 and 0.875 are in the zone still.
+            (
+                "slow past the middle",
+                vec![(0., on(0.)), (0.9, on(9e-6)), (1., on(1.))],
+                [0., 1.],
+                vec![0.5],
+                vec![0.9375],
+            ),
+        ];
+        for (what, nodes, [v, w], at, want) in cases {
+            for reversed in [false, true] {
+                let what = format!("{what}, reversed {reversed}");
+                let turned = |t: &[f64]| t.iter().rev().map(|t| 1.0 - t).collect::<Vec<_>>();
+                let s = if reversed {
+                    cleared(&backward(&nodes), [on(w), on(v)], &turned(&at), 2)
+                } else {
+                    cleared(&nodes, [on(v), on(w)], &at, 2)
+                };
+                let want = if reversed {
+                    turned(&want)
+                } else {
+                    want.clone()
+                };
+                assert_eq!(s.params.len(), want.len(), "{what}: {:?}", s.params);
+                for (a, b) in s.params.iter().zip(&want) {
+                    assert!((a - b).abs() < 1e-12, "{what}: {:?}", s.params);
+                }
+                assert!(!s.is_short(), "{what}");
+                let moved = if what.starts_with("away") {
+                    0.25
+                } else {
+                    0.25 + 1e-5
+                };
+                assert!((s.chord.mm() - moved).abs() < 1e-15, "{what}");
+            }
         }
+    }
+
+    #[test]
+    fn a_closed_edge_with_a_slow_start_keeps_three_segments_apart() {
+        let corners = [[0., 0.], [5e-6, 0.], [1., 0.], [0., 1.], [0., 0.]];
+        let nodes: Vec<_> = [0., 0.5, 0.7, 0.85, 1.].into_iter().zip(corners).collect();
+        for (nodes, at) in [(nodes.clone(), [0.5, 0.7]), (backward(&nodes), [0.3, 0.5])] {
+            let s = cleared(&nodes, [[0., 0.]; 2], &at, 3);
+            assert_eq!(s.segments(), 3, "{:?}", s.params);
+            assert!(!s.is_short());
+            assert!(s.params.is_sorted_by(|a, b| a < b), "{:?}", s.params);
+            let mut ring = vec![Point3::ORIGIN];
+            ring.extend_from_slice(s.points());
+            for (i, p) in ring.iter().enumerate() {
+                for q in &ring[..i] {
+                    assert!(p.distance(*q) > 1e-5, "{:?}", s.points());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_edge_with_no_point_apart_from_its_vertices_says_so() {
+        // 1.5 zones long: every point of it is within the zone of an end.
+        let nodes = [(0., [0., 0.]), (1., [1.5e-5, 0.])];
+        let s = cleared(&nodes, [[0., 0.], [1.5e-5, 0.]], &[0.5], 2);
+        assert!(s.is_short() && s.params.is_empty(), "{s:?}");
+    }
+
+    /// The closed polyline through `corners` (in zones), its parameters even, and its samples
+    /// at them cleared; whether that is a loop.
+    fn looped(corners: &[[f64; 2]]) -> (EdgeSamples, bool) {
+        const ZONE: f64 = 1e-5;
+        let n = (corners.len() - 1) as f64;
+        let nodes: Vec<_> = (0..)
+            .zip(corners)
+            .map(|(k, c)| (f64::from(k) / n, c.map(|x| x * ZONE)))
+            .collect();
+        let params: Vec<f64> = nodes[1..corners.len() - 1].iter().map(|n| n.0).collect();
+        let mut s = EdgeSamples {
+            chord: Length::ZERO,
+            points: params.iter().map(|&t| along(&nodes, t)).collect(),
+            params,
+            basis: None,
+            short: false,
+        };
+        let ends = Ends {
+            at: [along(&nodes, 0.); 2],
+            over: [0., 1.],
+            zone: ZONE,
+        };
+        let whole = clear_ends(&mut s, &ends, 3, |t| along(&nodes, t));
+        (s, whole)
+    }
+
+    #[test]
+    fn a_small_closed_edge_stays_a_loop_or_is_refused() {
+        // Both corners near the vertex are in its zone, and every point of the two sides left
+        // is within the zone of the far one: nothing to put in, so it keeps the corners it had.
+        let diamond = [[0., 0.], [0.8, 0.55], [1.6, 0.], [0.8, -0.55], [0., 0.]];
+        let (s, whole) = looped(&diamond);
+        assert!(whole && !s.is_short(), "{s:?}");
+        assert_eq!(s.params(), [0.25, 0.5, 0.75]);
+        assert_eq!(s.chord(), Length::ZERO);
+        // The same with a corner's point given twice: once.
+        let twice = [
+            diamond[0], diamond[1], diamond[1], diamond[2], diamond[3], diamond[4],
+        ];
+        let (s, whole) = looped(&twice);
+        assert!(whole, "{s:?}");
+        assert_eq!(s.params().len(), 3, "{s:?}");
+        assert_eq!(s.chord(), Length::ZERO);
+        // The second of the two moved by 1e-9 zones: still one place, the move in the chord.
+        let mut moved = twice;
+        moved[2] = [0.8, 0.550_000_001];
+        let (s, whole) = looped(&moved);
+        assert!(whole, "{s:?}");
+        assert_eq!(s.params().len(), 3, "{s:?}");
+        let off = (moved[2][1] - moved[1][1]) * 1e-5;
+        let chord = s.chord().mm();
+        assert!(chord > 0.999 * off && chord < 1.001 * off, "{s:?}");
+        // Back at its vertex half way: two loops, not one.
+        let eight = [
+            [0., 0.],
+            [0.8, 0.3],
+            [0.3, 0.8],
+            [0., 0.],
+            [-0.8, 0.3],
+            [-0.3, 0.8],
+            [0., 0.],
+        ];
+        let (s, whole) = looped(&eight);
+        assert!(!whole, "{s:?}");
+        // The same with places enough left once the sample near its start is dropped.
+        let eight = [
+            [0., 0.],
+            [0.1, 0.],
+            [2., 0.],
+            [0., 2.],
+            [0., 0.],
+            [-2., 0.],
+            [0., -2.],
+            [0., 0.],
+        ];
+        let (s, whole) = looped(&eight);
+        assert!(!whole, "{s:?}");
+        // Out and back along one line is no loop, short or long, nor is standing still.
+        for x in [0.8, 100.] {
+            let (s, whole) = looped(&[[0., 0.], [0.5, 0.], [x, 0.], [0.5, 0.], [0., 0.]]);
+            assert!(!whole, "{x}: {s:?}");
+        }
+        let (s, whole) = looped(&[[0., 0.]; 5]);
+        assert!(!whole, "{s:?}");
+    }
+
+    #[test]
+    fn a_station_at_a_vertex_is_the_vertex() {
+        const S: f64 = 5e-6;
+        // The curve starts off its vertex and is at it half way; its one sample was there.
+        let nodes = vec![(0., [-S, 0.]), (0.5, [0., 0.]), (1., [1., 0.])];
+        for reversed in [false, true] {
+            let run = if reversed {
+                backward(&nodes)
+            } else {
+                nodes.clone()
+            };
+            let at = if reversed {
+                [[1., 0.], [0., 0.]]
+            } else {
+                [[0., 0.], [1., 0.]]
+            };
+            let ends = Ends {
+                at: at.map(|[x, y]| Point3::new(x, y, 0.)),
+                over: [0., 1.],
+                zone: 1e-5,
+            };
+            let near = Beside {
+                slack: 1e-13,
+                zone: ends.zone,
+            };
+            let mut s = cleared(&run, at, &[0.5], 2);
+            let before = s.clone();
+            // The vertex the station is, and one of its own past the sample there.
+            let (vertex, own) = if reversed { (2, 0.125) } else { (0, 0.875) };
+            assert!(insert(&mut s, &ends, 1e-13, &[0.5], |t| along(&run, t)));
+            assert_eq!(s, before, "reversed {reversed}");
+            assert!(insert(&mut s, &ends, 1e-13, &[own, 0.5], |t| along(
+                &run, t
+            )));
+            assert_eq!(s.params().len(), 2, "{s:?}");
+            // The guide's lookup, by the same rule on the final list: the vertex, one later
+            // along a reversed curve, whose list has grown before it.
+            let vertex = if vertex == 0 { 0 } else { s.params().len() + 1 };
+            let place = |k: usize| match k {
+                0 => Some(ends.at[0]),
+                k => s.points().get(k - 1).copied().or(Some(ends.at[1])),
+            };
+            let found = place_of((0.5, along(&run, 0.5)), ends.over, s.params(), place, near);
+            assert_eq!(found, Some(vertex), "reversed {reversed}");
+            let mut line = vec![ends.at[0]];
+            line.extend_from_slice(s.points());
+            line.push(ends.at[1]);
+            assert!(
+                line.windows(2).all(|w| w[0].distance(w[1]) > ends.zone),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_station_makes_a_short_edge_no_longer_short() {
+        // In the start's zone but for the last millionth of the parameter, which the bounded
+        // search never looks at.
+        let nodes = [(0., [0., 0.]), (1. - 1e-6, [1e-6, 0.]), (1., [1., 0.])];
+        let mut s = cleared(&nodes, [[0., 0.], [1., 0.]], &[0.5], 2);
+        assert!(s.is_short(), "{s:?}");
+        let ends = Ends {
+            at: [Point3::ORIGIN, Point3::new(1., 0., 0.)],
+            over: [0., 1.],
+            zone: 1e-5,
+        };
+        let on = |t: f64| along(&nodes, t);
+        assert!(insert(&mut s, &ends, 1e-13, &[0.5], on));
+        assert!(s.is_short() && s.params.is_empty(), "{s:?}");
+        assert!(insert(&mut s, &ends, 1e-13, &[1. - 5e-7], on));
+        assert!(!s.is_short() && s.params.len() == 1, "{s:?}");
+    }
+
+    #[test]
+    fn a_measured_chord_is_measured_again_on_the_parts_of_a_split() {
+        // A corner between the sample at the vertex and the end: as if measured at 0.
+        let nodes = [
+            (0., [0., 0.]),
+            (0.5, [5e-6, 0.]),
+            (0.6, [1., 1.]),
+            (1., [2., 0.]),
+        ];
+        let mut s = cleared(&nodes, [[0., 0.], [2., 0.]], &[], 2);
+        s.chord = Length::ZERO;
+        s.params = vec![0.5];
+        s.points = vec![along(&nodes, 0.5)];
+        s.basis = Some(Basis::Sampled {
+            owed: Owed::SampledEdgeChord,
+        });
+        let ends = Ends {
+            at: [Point3::ORIGIN, Point3::new(2., 0., 0.)],
+            over: [0., 1.],
+            zone: 1e-5,
+        };
+        assert!(clear_ends(&mut s, &ends, 2, |t| along(&nodes, t)));
+        assert_eq!(s.params, [0.75]);
+        assert!(s.chord.mm() > 0.1, "{:?}", s.chord);
     }
 
     #[test]

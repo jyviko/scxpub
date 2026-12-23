@@ -33,12 +33,16 @@ pub struct Jets<'a, const D: usize, const N: usize> {
     v: Bases<N>,
 }
 
-/// The bases of one direction already computed: the last one read, and up to [`KEPT`] more
-/// by parameter bits and side.
+/// The bases of one direction already computed: up to [`KEPT`] in the order they were first read,
+/// then one place for the last one computed past them.
 #[derive(Debug, Clone, Default)]
 struct Bases<const N: usize> {
-    last: Option<((u64, Approach), BasisJet<N>)>,
-    kept: HashMap<(u64, Approach), BasisJet<N>, BuildHasherDefault<Bits>>,
+    /// Each basis is written once: the others say its place here.
+    read: Vec<BasisJet<N>>,
+    /// The last one computed.
+    last: Option<((u64, Approach), usize)>,
+    /// Those kept, by parameter bits and side.
+    kept: HashMap<(u64, Approach), usize, BuildHasherDefault<Bits>>,
 }
 
 impl<const D: usize> NurbsSurface<D> {
@@ -77,26 +81,33 @@ impl<const N: usize> Bases<N> {
         side: Approach,
     ) -> Result<&BasisJet<N>> {
         let key = (t.to_bits(), side);
-        let in_last = self.last.as_ref().is_some_and(|(k, _)| *k == key);
-        let in_kept = !in_last && self.kept.contains_key(&key);
-        if !(in_last || in_kept) {
+        let known = match self.last {
+            Some((k, at)) if k == key => Some(at),
+            _ => self.kept.get(&key).copied(),
+        };
+        let at = if let Some(at) = known {
+            at
+        } else {
             // The last basis's span is where a walk or a quadrature's next node most often
             // lies: tried first, it spares the search.
-            let b = match &self.last {
-                Some((_, l)) => s.basis_jet_near::<N>(axis, t, side, l.span())?,
+            let near = self.last.and_then(|(_, at)| self.read.get(at));
+            let b = match near {
+                Some(l) => s.basis_jet_near::<N>(axis, t, side, l.span())?,
                 None => s.basis_jet_at::<N>(axis, t, side)?,
             };
-            if self.kept.len() < KEPT {
-                self.kept.insert(key, b);
+            let at = self.read.len().min(KEPT);
+            if let Some(past) = self.read.get_mut(at) {
+                *past = b;
+            } else {
+                self.read.push(b);
             }
-            self.last = Some((key, b));
-        }
-        let found = if in_kept {
-            self.kept.get(&key)
-        } else {
-            self.last.as_ref().map(|(_, b)| b)
+            if at < KEPT {
+                self.kept.insert(key, at);
+            }
+            self.last = Some((key, at));
+            at
         };
-        found.ok_or(NurbsSurfaceError::Defect {
+        self.read.get(at).ok_or(NurbsSurfaceError::Defect {
             why: "a basis just kept was not found",
         })
     }

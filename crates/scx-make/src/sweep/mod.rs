@@ -69,6 +69,7 @@ mod bridges;
 mod clear;
 mod cornered;
 mod merged;
+mod mitred;
 pub(crate) use cornered::stitched_face;
 mod gap;
 mod in_plane;
@@ -1567,6 +1568,28 @@ pub fn sweep_open_joined(
     frame: &PathFrame,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
+    // The skin takes no joins yet (`JoinedRoute::Skin`), so a segment's pieces are joined only
+    // where the caller asks for runs.
+    let built = if joins.contains(&true) {
+        crate::pieces::joins_of_chain(profile, joins)
+    } else {
+        std::borrow::Cow::Borrowed(joins)
+    };
+    let mut made = open_joined(profile, &built, plane, path, frame, cx)
+        .map_err(|e| crate::pieces::error_of_chain(e, profile))?;
+    crate::pieces::sweep_of_chain(profile, &mut made.faces);
+    Ok(made)
+}
+
+/// [`sweep_open_joined`], its joins, walls and refusals by the chain's pieces.
+fn open_joined(
+    profile: &Polycurve,
+    joins: &[bool],
+    plane: &Frame,
+    path: &Path,
+    frame: &PathFrame,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
     let joins = [joins.to_vec()];
     let joins: &[Vec<bool>] = if joins.iter().flatten().any(|&j| j) {
         &joins
@@ -1630,15 +1653,32 @@ pub fn sweep_open_joined(
             None => None,
         }
     };
-    let (profile, plane) = match &carried {
-        Some((moved, start)) => (moved, start),
-        None => (profile, plane),
-    };
     // a chain squared is lines only, which join nothing; one carried keeps its order
-    if cornered::takes(path, res) {
+    let Some((moved, start)) = &carried else {
+        return open_from_start(profile, joins, plane, path, cx);
+    };
+    let of = joins.first().map_or(&[][..], Vec::as_slice);
+    let built = [crate::pieces::joins_of_chain(moved, of).into_owned()];
+    let joins = if joins.is_empty() { joins } else { &built };
+    let mut made = open_from_start(moved, joins, start, path, cx)
+        .map_err(|e| crate::pieces::error_of_chain(e, moved))?;
+    crate::pieces::sweep_of_chain(moved, &mut made.faces);
+    Ok(made)
+}
+
+/// The plain open sweep of a chain where it is swept from.
+fn open_from_start(
+    profile: &Polycurve,
+    joins: &[Vec<bool>],
+    plane: &Frame,
+    path: &Path,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
+    let doc = *cx.doc;
+    if cornered::takes(path, doc.resolution()) {
         return cornered::open(profile, joins, plane, path, cx);
     }
-    walls::build_open(profile, joins, plane, path, *doc)
+    walls::build_open(profile, joins, plane, path, doc)
 }
 
 /// [`sweep_open`] by any frame but the plain one (KC-18 item 4): along a smooth open path,
@@ -1861,14 +1901,45 @@ pub fn sweep_joined(
     frame: &PathFrame,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
+    let built = crate::pieces::joins_of_region(profile, joins);
+    let split = !matches!(built, std::borrow::Cow::Borrowed(_));
+    // the procedural walls join no run of a pinched region (`JoinedRoute::Pinched`): a segment's
+    // pieces keep a wall each there unless the caller asks for runs itself
+    let asked = joins.iter().flatten().any(|&j| j);
+    let joins = if split && !asked && !profile.pinches().is_empty() {
+        &[]
+    } else {
+        &*built
+    };
+    let mut made = swept_joined(profile, joins, plane, path, frame, cx)
+        .map_err(|e| crate::pieces::error_of_region(e, profile))?;
+    crate::pieces::sweep_of_region(profile, &mut made.faces);
+    Ok(made)
+}
+
+/// [`sweep_joined`], its joins, walls and refusals by the profile's pieces.
+fn swept_joined(
+    profile: &Region,
+    joins: &[Vec<bool>],
+    plane: &Frame,
+    path: &Path,
+    frame: &PathFrame,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
     let reads = |f: &PathFrame| lawless_parallel(f) || *f == PathFrame::Shaped(Shape::PLAIN);
     let made = if (reads(frame) || upright_square(frame, path).is_some_and(|f| reads(&f)))
         && let Some(m) = merged::merged(profile, joins)?
     {
-        joined_region(&m.region, &m.joins, plane, path, frame, cx).map(|made| Made {
-            body: made.body,
-            faces: merged::named(made.faces, &m.from),
-        })
+        let joins = crate::pieces::joins_of_region(&m.region, &m.joins);
+        joined_region(&m.region, &joins, plane, path, frame, cx)
+            .map(|mut made| {
+                crate::pieces::sweep_of_region(&m.region, &mut made.faces);
+                Made {
+                    body: made.body,
+                    faces: merged::named(made.faces, &m.from),
+                }
+            })
+            .map_err(|e| merged::error(crate::pieces::error_of_region(e, &m.region), &m.from))
     } else {
         joined_region(profile, joins, plane, path, frame, cx)
     };
@@ -1904,14 +1975,6 @@ fn plain_turn(path: &Path, frame: &PathFrame, doc: Document) -> Result<Option<Pa
     }
 }
 
-/// `joins` as given for `profile` ([`sweep_joined`]) in the stored order of each loop
-/// ([`Region::outer`], [`Region::holes`]): the joins of a region built from those loops as
-/// stored, as [`re_origin`] and [`carry_back`] build the moved region.
-#[must_use]
-pub fn stored_joins(profile: &Region, joins: &[Vec<bool>]) -> Vec<Vec<bool>> {
-    walls::Profile::Region(profile).stored_joins(joins)
-}
-
 /// `profile` with each run of lines that `joins` joins and that carry on in one straight
 /// line made the one line it is, and its joins as given to it (PF2632, the pin's
 /// `merged_lines(continues_straight)`, as [`sweep_joined`] sweeps it); `None` where no such
@@ -1919,12 +1982,15 @@ pub fn stored_joins(profile: &Region, joins: &[Vec<bool>]) -> Vec<Vec<bool>> {
 ///
 /// # Errors
 ///
-/// The merged region's refusal ([`MakeError::Refused`]).
+/// The merged region's refusal ([`MakeError::Refused`]), naming the segments given.
 pub fn merged_straight(
     profile: &Region,
     joins: &[Vec<bool>],
 ) -> Result<Option<Straightened>, MakeError> {
-    Ok(merged::merged(profile, joins)?.map(|m| Straightened {
+    let joins = crate::pieces::joins_of_region(profile, joins);
+    let merged =
+        merged::merged(profile, &joins).map_err(|e| crate::pieces::error_of_region(e, profile))?;
+    Ok(merged.map(|m| Straightened {
         region: m.region,
         joins: m.joins,
     }))
@@ -2072,22 +2138,37 @@ fn joined_along(
         } else {
             Beside::Stays
         };
-        carry_back(profile, plane, path, zone, beside)?
+        placed::carried_to_start(profile, plane, path, zone, beside)?
     } else {
         None
     };
-    // the moved region is built from the loops as stored: the joins go with them
-    let stored;
-    let joins = if carried.is_some() {
-        stored = walls::Profile::Region(profile).stored_joins(joins);
-        &stored
-    } else {
-        joins
+    let Some((moved, start)) = carried else {
+        return from_start(profile, joins, plane, path, (frame, linear_translate), cx);
     };
-    let (profile, plane) = match &carried {
-        Some((moved, start)) => (moved, start),
-        None => (profile, plane),
-    };
+    // the moved region is built from the loops as stored: the joins go with them, and what it
+    // answers comes back to the pieces as given
+    let stored = walls::Profile::Region(profile).stored_joins(joins);
+    let joins = crate::pieces::joins_of_region(&moved, &stored);
+    let mut made = from_start(&moved, &joins, &start, path, (frame, linear_translate), cx)
+        .map_err(|e| crate::pieces::error_as_held(e, &moved, profile))?;
+    crate::pieces::sweep_as_held(&moved, profile, &mut made.faces);
+    Ok(made)
+}
+
+/// [`joined_along`] once the profile is where it is swept from: `linear` where the frame is the
+/// plain one in place of a parallel one along one straight line.
+fn from_start(
+    profile: &Region,
+    joins: &[Vec<bool>],
+    plane: &Frame,
+    path: &Path,
+    (frame, linear_translate): (&PathFrame, bool),
+    cx: &mut Cx<'_>,
+) -> Result<Made<SweepFaces>, MakeError> {
+    let doc = cx.doc;
+    let zone = doc.resolution().zone().mm();
+    let plain = *frame == PathFrame::Shaped(Shape::PLAIN);
+    let smooth = smooth_open(path, doc.resolution());
     let on_start = along::starts_on(plane, path, zone)?;
     // A plain profile not square at the path's start (and not carried there) is carried from
     // where it lies along a smooth open path (PF1046), on the procedural walls; one kept

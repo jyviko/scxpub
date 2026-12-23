@@ -127,8 +127,8 @@ point round_past_rod_end
   expect ahead
 
 point round_past_rod_end_nurbs
-  note NURBS twin of round_past_rod_end: lean 30.5 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6104) where it builds the analytic base; the pin refuses both (TooLarge).
-  row PF6104
+  note NURBS twin of round_past_rod_end: lean 30.5 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
+  row PF6205
   mode sample
   param blend round
   param lean 30.5
@@ -138,7 +138,7 @@ point round_past_rod_end_nurbs
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6104 verdict right=analytic
+  twin scx PF6205 verdict right=analytic
   equivalence required the shape exists on either input: the round run past the rim and cut by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
 
 point round_past_rod_end_rim
@@ -153,8 +153,8 @@ point round_past_rod_end_rim
   expect ahead
 
 point round_past_rod_end_rim_nurbs
-  note NURBS twin of round_past_rod_end_rim: lean 30.7 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6104) where it builds the analytic base; the pin refuses both (TooLarge).
-  row PF6104
+  note NURBS twin of round_past_rod_end_rim: lean 30.7 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
+  row PF6205
   mode sample
   param blend round
   param lean 30.7
@@ -164,7 +164,7 @@ point round_past_rod_end_rim_nurbs
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6104 verdict right=analytic
+  twin scx PF6205 verdict right=analytic
   equivalence required the shape exists on either input: the round run past the rim and cut by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
 
 point round_past_rod_end_both
@@ -180,7 +180,7 @@ point round_past_rod_end_both
 
 point round_past_rod_end_both_nurbs
   note NURBS twin of round_past_rod_end_both: lean 29 on the cylinders' NURBS images; scx refuses them (blend_unrolled: the crease ring takes analytic cylinders only, PF6205) where it builds the analytic base; the pin refuses both (TooLarge).
-  row PF6104
+  row PF6205
   mode sample
   param blend round
   param lean 29.0
@@ -190,7 +190,7 @@ point round_past_rod_end_both_nurbs
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6104 verdict right=analytic
+  twin scx PF6205 verdict right=analytic
   equivalence required the shape exists on either input: the round run past both rails' ends and cut by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
 
 point round_past_rod_end_low
@@ -296,3 +296,82 @@ point round_past_rod_end_dip_high_nurbs
   scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
   twin scx PF6205 verdict right=analytic
   equivalence required the shape exists on either input: the round cut in two across its seam by the disc's plane is the same solid on the cylinders' NURBS images, so a refusal of the images is no answer
+
+point round_17_pin_refuses
+  note The pin refuses (NoRoom); scx builds. Truth 20.793600 (quadrature).
+  mode sample
+  param blend round
+  param lean 17.0
+  param nurbs off
+  param rb 0.49
+  param size 0.11
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+
+point round_17_pin_refuses_nurbs
+  note NURBS twin of round_17_pin_refuses: The pin refuses (NoRoom); scx builds. Truth 20.793600 (quadrature).
+  row PF7209
+  mode sample
+  param blend round
+  param lean 17.0
+  param nurbs on
+  param rb 0.49
+  param size 0.11
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+
+point seam_beside_corner_15
+  note The leaning cylinder's seam parts the edge on the end disc beside the rim corner: scx refuses, the pin builds. Truth 21.052627 (quadrature). The same solid builds with the seam elsewhere (PF7209).
+  row PF7209
+  mode sample
+  param blend round
+  param lean 15.0
+  param nurbs off
+  param rb 0.49
+  param size 0.11
+  pin {"area":52.855382157861584,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":21.05262767331979}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
+
+point seam_beside_corner_15_nurbs
+  note NURBS twin of seam_beside_corner_15: The leaning cylinder's seam parts the edge on the end disc beside the rim corner: scx refuses, the pin builds. Truth 21.052627 (quadrature). The same solid builds with the seam elsewhere (PF7209).
+  row PF7209
+  mode sample
+  param blend round
+  param lean 15.0
+  param nurbs on
+  param rb 0.49
+  param size 0.11
+  pin {"area":52.85537338800065,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":21.052627463115392}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_capped_foot","node":3,"outcome":"blend_capped_foot","rank":0,"volume":null}
+  twin pin PF7209 undecided-shape right=undecided
+  equivalence required the images are the same two cylinders, so the round is one solid; the seam parts the same edge beside the same corner in both forms
+
+point seam_beside_corner_16
+  note As seam_beside_corner_15, the seam 1.3 degrees from the corner. Truth 20.909976 (quadrature) (PF7209).
+  row PF7209
+  mode sample
+  param blend round
+  param lean 16.0
+  param nurbs off
+  param rb 0.49
+  param size 0.11
+  pin {"area":52.23018745805644,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":20.90997700280076}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
+
+point seam_beside_corner_16_nurbs
+  note NURBS twin of seam_beside_corner_16: As seam_beside_corner_15, the seam 1.3 degrees from the corner. Truth 20.909976 (quadrature) (PF7209).
+  row PF7209
+  mode sample
+  param blend round
+  param lean 16.0
+  param nurbs on
+  param rb 0.49
+  param size 0.11
+  pin {"area":52.23017717744343,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":20.90997694169972}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_capped_foot","node":3,"outcome":"blend_capped_foot","rank":0,"volume":null}
+  twin pin PF7209 undecided-shape right=undecided
+  equivalence required the images are the same two cylinders, so the round is one solid; the seam parts the same edge beside the same corner in both forms

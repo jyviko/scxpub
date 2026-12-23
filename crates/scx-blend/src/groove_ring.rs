@@ -547,10 +547,11 @@ fn write_chains(
         };
         let r = r.mm();
         let groove = Groove::of(body, plan, c, tol).ok_or_else(|| bad.clone())?;
-        // a rim with no flat face along the axis (already rounded or chamfered) is neither rolled
-        // past nor rolled on: the size that stays on the wall is looked for
+        // kept, a rim with no flat face along the axis is not rolled on: the size that stays on
+        // the wall is looked for. Rolled past, any outer face is cut as it is, a NURBS one as
+        // stored, or refused by what the cut does there ([`Work::creases`])
         let flats = flats(body, &groove, tol, budget, cx)?;
-        if flats.is_empty() {
+        if flats.is_empty() && past != PastWall::RollPast {
             return Err(concave(&bad));
         }
         let (limit, corner) = groove.limit(body, &flats, tol).ok_or_else(|| bad.clone())?;
@@ -694,6 +695,7 @@ impl Work<'_, '_, '_> {
             &wall,
             &torus,
             band(&round, vs).ok_or_else(bad)?,
+            g,
             first,
         )?;
         let id = self.ring(g, &m, x, r, [&wall, &ball], &creases, &sides_from, first)?;
@@ -2087,12 +2089,17 @@ impl Work<'_, '_, '_> {
 
     /// The outer faces' new edges: each run of the rim's dropped pieces in an outer face's
     /// loop replaced by the round's section with that face. Each with its use on the round.
+    ///
+    /// A face smooth to the wall where the round leaves it is refused ([`RollWhy::Concave`]): the
+    /// ball rolls on over it and does not cut it. The section dips from the wall's rim into the
+    /// groove, off the face, where the face has no other edge to run out over.
     fn creases(
         &mut self,
         body: &Brep,
         wall: &Clipped,
         torus: &Surface,
         band: Extent2d,
+        g: &Groove,
         first: EdgeId,
     ) -> Result<Vec<(Arc1, EdgeUse)>, InsertError> {
         let refused = self.bad;
@@ -2120,7 +2127,8 @@ impl Work<'_, '_, '_> {
                 let k = l.uses.iter().position(|u| !gone(u)).ok_or_else(bad)?;
                 l.uses.rotate_left(k);
                 let mut put: Vec<EdgeUse> = Vec::with_capacity(l.uses.len());
-                let mut run: Option<[VertexId; 2]> = None;
+                // a run of dropped pieces: its ends, and its first and last use
+                let mut run: Option<([VertexId; 2], [&EdgeUse; 2])> = None;
                 // one more turn than uses, to close a run at the loop's end
                 for u in l.uses.iter().map(Some).chain([None]) {
                     if let Some(u) = u.filter(|u| gone(u)) {
@@ -2130,10 +2138,15 @@ impl Work<'_, '_, '_> {
                         } else {
                             [b, a]
                         };
-                        run = Some([run.map_or(a, |r| r[0]), b]);
+                        run = Some(match run {
+                            Some(([from, _], [start, _])) => ([from, b], [start, u]),
+                            None => ([a, b], [u, u]),
+                        });
                         continue;
                     }
-                    if let Some(ends) = run.take() {
+                    if let Some((ends, [start, end])) = run.take() {
+                        self.sharp_at(g, &surface, start, true)?;
+                        self.sharp_at(g, &surface, end, false)?;
                         let (arc, on_round, on_face) =
                             self.crease(body, [torus, &surface], [band, fbox], f, ends, first)?;
                         out.push((arc, on_round));
@@ -2154,6 +2167,22 @@ impl Work<'_, '_, '_> {
                 .ok_or_else(|| self.bad.clone())?;
         }
         Ok(out)
+    }
+
+    /// Refuses a round past the wall where the outer face on `surface` runs on smoothly from it
+    /// ([`leaves_sharp`]).
+    fn sharp_at(
+        &mut self,
+        g: &Groove,
+        surface: &Surface,
+        u: &EdgeUse,
+        start: bool,
+    ) -> Result<(), InsertError> {
+        match leaves_sharp(g, surface, u, start) {
+            Some(true) => Ok(()),
+            Some(false) => Err(concave(self.bad)),
+            None => Err(self.bad.clone()),
+        }
     }
 
     /// The round's section with the outer face `f` between `ends` (in its loop's sense): the
@@ -2269,6 +2298,54 @@ impl Work<'_, '_, '_> {
         }
         Err(bad())
     }
+}
+
+/// Whether the outer face on `surface` leaves the wall at an edge, not smoothly: at the start
+/// (`start`) or the end of `u`, the face's use of a dropped piece of the rim. `None` where a
+/// normal cannot be read.
+///
+/// The face's normal is the one on the piece's own side: where a surface knot passes through
+/// the point, from the side the piece's pcurve comes from. Where the piece runs along a
+/// parameter line, the two sides of the line must have one normal: with two the face has a
+/// crease there, which of them the round meets is not decided, and the answer is no.
+fn leaves_sharp(g: &Groove, surface: &Surface, u: &EdgeUse, start: bool) -> Option<bool> {
+    use scx_nurbs::Approach::{Above, Below};
+    /// The share of the pcurve's speed under which it runs along a parameter line.
+    const ALONG: f64 = 1e-6;
+    /// The sine under which two sides' normals are one: their own rounding.
+    const ONE_NORMAL: f64 = 1e-9;
+    let UseGeom::Pcurve { curve, interval } = &u.geom else {
+        return None;
+    };
+    let first = start == (u.sense == Sense::Forward);
+    let (t, side, into) = if first {
+        (interval.min(), Above, 1.0)
+    } else {
+        (interval.max(), Below, -1.0)
+    };
+    let jet = curve.jet::<1>(t, side);
+    let [d] = jet.d;
+    let speed = fmath::hypot(d.x, d.y);
+    let sides = |d: f64| match d * into {
+        d if d > ALONG * speed => vec![Above],
+        d if d < -ALONG * speed => vec![Below],
+        _ => vec![Above, Below],
+    };
+    let mut normals = Vec::new();
+    for a in sides(d.x) {
+        for b in sides(d.y) {
+            normals.push(Vec3::from(surface.normal(jet.point, [a, b])?));
+        }
+    }
+    let n = *normals.first()?;
+    let one = |m: &Vec3| n.dot(*m) > 0.0 && n.cross(*m).length() <= ONE_NORMAL;
+    if !normals.iter().all(one) {
+        return Some(false);
+    }
+    let w = surface.point(jet.point) - g.centre;
+    let x = crate::crease::unit(w - g.axis * w.dot(g.axis))?;
+    let wall = crate::crease::unit(w - x * g.major)?;
+    Some(wall.cross(n).length() > crate::touching_faces::TANGENT)
 }
 
 /// The use of `a` on a net along one of its sides, exact: at `at` plus `way` times the edge's
@@ -2908,5 +2985,67 @@ mod tests {
         let got = rounded(round, &g, &[own], true).unwrap();
         assert!((got.off - 9.0).abs() < 1e-9 && (got.lead - 1.0).abs() < 1e-9);
         assert!(rounded(round, &g, &[flat(&g, 10.0 + 2e-6, own.out)], true).is_none());
+    }
+
+    /// A C0 knot (`u = 0`) of the outer face passes through the rim: on the wall's tangent
+    /// plane below it, along the axis above. The face is sharp to the wall for a piece that
+    /// leaves above the knot and smooth for one that leaves below, however the piece is run
+    /// through. A piece along the knot is refused: its two sides have two normals, also where
+    /// each of the two is sharp to the wall.
+    #[test]
+    fn a_knot_through_the_rim_is_read_on_the_pieces_own_side() {
+        let g = groove(Point3::ORIGIN, Vec3::Z);
+        // on the wall, whose normal there is (-0.8, 0, 0.6)
+        let p = Point3::new(8.0, 0.0, 3.0);
+        let face = |below: Vec3| {
+            let rows = [p - below, p, p + Vec3::Z];
+            let net = rows
+                .iter()
+                .flat_map(|q| [*q - Vec3::Y, *q + Vec3::Y])
+                .map(|q| [q.x, q.y, q.z]);
+            let net = scx_nurbs_surface::Net::new(3, 2, net.collect()).unwrap();
+            let u = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+            let s = scx_nurbs_surface::NurbsSurface::new(u, v, net, None).unwrap();
+            Surface::Nurbs(Arc::new(s))
+        };
+        // the piece from `from` in the way `way`, asked at its start: as it is, used the other
+        // way about, and with its pcurve drawn the other way
+        let asked = |s: &Surface, from: Point2, way: Vec2| {
+            let used = |at: Point2, way: Vec2, sense: Sense| {
+                EdgeUse::new(
+                    EdgeId::from_raw(0),
+                    sense,
+                    UseGeom::Pcurve {
+                        curve: Curve2::Line(Line2::new(at, way).unwrap()),
+                        interval: Extent1d::new(0.0, 1.0).unwrap(),
+                    },
+                )
+            };
+            let on = used(from, way, Sense::Forward);
+            let back = used(from, way, Sense::Reversed);
+            let drawn_back = used(from + way, -way, Sense::Reversed);
+            let got = [(&on, true), (&back, false), (&drawn_back, true)];
+            let got = got.map(|(u, start)| leaves_sharp(&g, s, u, start));
+            assert!(got.iter().all(|x| *x == got[0]), "{way:?}: {got:?}");
+            got[0]
+        };
+        let knot = Point2::new(0.0, 0.0);
+        let smooth_below = face(Vec3::new(0.6, 0.0, 0.8));
+        for v in [-0.5, 0.0, 0.5] {
+            assert_eq!(asked(&smooth_below, knot, Vec2::new(0.5, v)), Some(true));
+            assert_eq!(asked(&smooth_below, knot, Vec2::new(-0.5, v)), Some(false));
+        }
+        let sharp_below = face(Vec3::new(1.0, 0.0, 1.0));
+        for way in [Vec2::new(0.0, 0.5), Vec2::new(0.0, -0.5)] {
+            assert_eq!(asked(&smooth_below, knot, way), Some(false));
+            assert_eq!(asked(&sharp_below, knot, way), Some(false));
+            // the same run beside the knot has one normal
+            let beside = Point2::new(0.25, 0.0);
+            assert_eq!(asked(&sharp_below, beside, way), Some(true));
+        }
+        for u in [-0.5, 0.5] {
+            assert_eq!(asked(&sharp_below, knot, Vec2::new(u, 0.0)), Some(true));
+        }
     }
 }

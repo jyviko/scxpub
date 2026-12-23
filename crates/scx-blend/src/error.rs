@@ -464,6 +464,34 @@ pub enum TraceError {
 }
 
 impl TraceError {
+    /// The same refusal with the edge it names (where it names one and nothing else) as `to`
+    /// gives it: a later pass's edge as the asked edge it is a piece of.
+    pub(crate) fn on(mut self, to: impl Fn(EdgeId) -> EdgeId) -> Self {
+        if let Self::NoEdge { edge }
+        | Self::Repeated { edge }
+        | Self::Gap { edge }
+        | Self::Collapsed { edge }
+        | Self::NotTwoFaces { edge }
+        | Self::Smooth { edge }
+        | Self::Osculating { edge }
+        | Self::KnifeEdge { edge }
+        | Self::BallFolds { edge, .. }
+        | Self::RailBelowResolution { edge, .. }
+        | Self::RailPastAxis { edge, .. }
+        | Self::Stalled { edge, .. }
+        | Self::TangentEnd { edge, .. }
+        | Self::Folds { edge, .. }
+        | Self::LeavesWedge { edge, .. }
+        | Self::WedgeUnbounded { edge }
+        | Self::Station { edge, .. }
+        | Self::Rail { edge, .. }
+        | Self::Support { edge, .. } = &mut self
+        {
+            *edge = to(*edge);
+        }
+        self
+    }
+
     /// The cause's kind (research 62 §10): [`ErrorKind::Refused`] where the input cannot be
     /// built as asked (the answer stands: the caller changes the input), and
     /// [`ErrorKind::Unsupported`] only where scx lacks the route or the proof (the pin or
@@ -673,7 +701,7 @@ impl fmt::Display for TraceError {
                 write!(
                     f,
                     "the rolling ball of radius {radius} folds over itself along the edge \
-                     (its touch circles move back)"
+                     (its touch circles move back), and scx does not build a round past that"
                 )?;
                 match fits {
                     Some(fits) => write!(f, ": a radius below {fits} fits"),

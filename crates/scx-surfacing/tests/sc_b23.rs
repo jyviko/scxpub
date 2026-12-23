@@ -13,7 +13,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use scx_boolean::{BooleanOp, Tool, boolean, trim_by};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
-use scx_local::{Continuation, extend_sheet};
+use scx_local::{Continuation, Measure, extend_sheet};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -330,7 +330,7 @@ fn a_trimmed_curved_edge_grows_its_trim_in_every_continuation() {
         Continuation::Tangent,
         Continuation::Curvature,
     ] {
-        let out = with_cx(|cx| extend_sheet(&off, &[e], mm(3.0), how, cx))
+        let out = with_cx(|cx| extend_sheet(&off, &[e], mm(3.0), how, Measure::AllAlong, cx))
             .unwrap_or_else(|x| panic!("{how:?}: {x:?}"))
             .body;
         assert_eq!(out.faces().len(), 1, "{how:?}");

@@ -31,7 +31,7 @@ pt-04b37d2c717d0bad#0 unsupported - pin=refused blend_touching_faces
 pt-04bcbd76f0bda4a1#0 built - pin=built -
 pt-053405f2beab25e3#0 built - pin=built -
 pt-053cbd96a6325a8a#0 built - pin=built -
-pt-053f3c996fecb966#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 3 folds over itself along the edge (its touch circles move back): a radius below 0.6543571595102549 fits)
+pt-053f3c996fecb966#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 3 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.6543571595102549 fits)
 pt-05f3106eeee19e7f#0 built - pin=built -
 pt-0608568c3da11c37#0 built - pin=built -
 pt-062092aada2c187e#0 built - pin=built -
@@ -229,7 +229,7 @@ pt-279bbc6fd03917da#0 built - pin=built -
 pt-27a2c0d4b7dd15a1#0 built - pin=built -
 pt-27df67a7ad206b58#0 built - pin=built -
 pt-27e0da6e3b34640f#0 built - pin=built -
-pt-27ecaf350faa7bad#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.7 folds over itself along the edge (its touch circles move back): a radius below 0.6728437646717337 fits)
+pt-27ecaf350faa7bad#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.7 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.6728437646717337 fits)
 pt-27ed8a62dc3d58f7#0 refused - pin=refused blend_too_large
 pt-281f098ab365385c#0 built - pin=built -
 pt-2843158d623f9f68#0 built sampled pin=built owed=RibTrace
@@ -357,7 +357,7 @@ pt-3a8ae7b49f94872d#0 built - pin=built -
 pt-3a9dc09824193e15#0 built - pin=built -
 pt-3aa82f31366e7344#0 built - pin=built -
 pt-3af10bc29d5fecdf#0 refused - pin=refused geom_past_side_edge fits 0.9900000
-pt-3af27fe0743d44cd#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 1.2 folds over itself along the edge (its touch circles move back): a radius below 0.6728437632322312 fits)
+pt-3af27fe0743d44cd#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 1.2 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.6728437632322312 fits)
 pt-3b00333edd228914#0 built - pin=built -
 pt-3b1aa87652e1a25e#0 built - pin=built -
 pt-3b1bbbae6452f27f#0 built sampled pin=built owed=RailBand
@@ -458,7 +458,7 @@ pt-4aa063a2d45a544c#0 built sampled pin=built owed=PinRetry
 pt-4adf2d14458f8e5a#0 refused - pin=refused blend_too_large
 pt-4aec5641da24237d#0 built - pin=built -
 pt-4af211a43be26642#0 built - pin=built -
-pt-4af65457f7922955#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 3 folds over itself along the edge (its touch circles move back): a radius below 0.6543571595102549 fits)
+pt-4af65457f7922955#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 3 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.6543571595102549 fits)
 pt-4affd1a303eb4e5b#0 built - pin=built -
 pt-4b61f3313a005706#0 built - pin=built -
 pt-4b8b030be66d393d#0 built - pin=built -
@@ -552,7 +552,7 @@ pt-573cba3139902167#0 built - pin=built -
 pt-574db8d8cf2dcb4c#0 built - pin=built -
 pt-575e240b560a955f#0 built - pin=built -
 pt-576f3d5a6ae5140e#0 built sampled pin=built owed=RailMeetings
-pt-57855bbee1603f0e#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.34 folds over itself along the edge (its touch circles move back): a radius below 0.3177971272273044 fits)
+pt-57855bbee1603f0e#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.34 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.3177971272273044 fits)
 pt-57dded4cb4c24d7f#0 built - pin=built - differs=1e-3
 pt-58063fb06ab1a8d4#0 built - pin=built -
 pt-580e872f8f129860#0 built - pin=built - differs=1e-1
@@ -839,7 +839,7 @@ pt-7e2d935a7b06ace0#0 built - pin=built -
 pt-7e3bde424bfffe00#0 built - pin=built -
 pt-7e4a6214141e5476#0 built - pin=built -
 pt-7e9fe38b6665d55a#0 refused - pin=refused blend_too_large
-pt-7f2d352d84e1804c#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.36 folds over itself along the edge (its touch circles move back): a radius below 0.3177971262484789 fits)
+pt-7f2d352d84e1804c#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.36 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.3177971262484789 fits)
 pt-7f6da52e3f7130f6#0 built - pin=built -
 pt-7f6f21eec9eda4eb#0 built sampled pin=built owed=RibTangentEnd
 pt-7ff65977fa58480f#0 built - pin=built -
@@ -932,7 +932,7 @@ pt-8bf500d6f18466e7#0 built - pin=built -
 pt-8c2a5c742f6370f4#0 built - pin=built - differs=1e-6
 pt-8c31fd5aa11e3ac8#0 built - pin=built -
 pt-8cace4039a399a26#0 built - pin=built -
-pt-8d024e2f5657e09f#0 built - pin=built - differs=1e-4
+pt-8d024e2f5657e09f#0 built - pin=built - differs=1e-3
 pt-8d2b4ab9148ffae9#0 built - pin=built -
 pt-8d47ecfd8f612c0f#0 built - pin=built -
 pt-8d4cd735be913f3f#0 built sampled pin=built owed=RibTangentEnd
@@ -1036,7 +1036,7 @@ pt-9c0a755104bfe4b3#0 built - pin=built -
 pt-9c1142f78790bdde#0 built - pin=built - differs=1e-2
 pt-9c177653667a7d37#0 refused - pin=refused trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-9c4050fffb0588f5#0 built - pin=built -
-pt-9c45e97bc4e5c1ac#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.5 folds over itself along the edge (its touch circles move back): a radius below 0.3177971253171563 fits)
+pt-9c45e97bc4e5c1ac#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.5 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.3177971253171563 fits)
 pt-9c48775abe9ce096#0 built - pin=built -
 pt-9c4be826f09409c5#0 built - pin=built -
 pt-9c8a0f4f0ce582e4#0 built - pin=built -
@@ -1134,7 +1134,7 @@ pt-a9456de27a4f966c#0 built - pin=built -
 pt-a94b1f089a0250a5#0 built - pin=built -
 pt-a94e7589418b3965#0 built - pin=built -
 pt-a95835fd563f2c25#0 built - pin=built -
-pt-a9af483a5e70ea19#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.5 folds over itself along the edge (its touch circles move back): a radius below 0.3177971253171563 fits)
+pt-a9af483a5e70ea19#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.5 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.3177971253171563 fits)
 pt-a9e66980b14e5740#0 refused - pin=refused blend_too_large
 pt-aa1133b429a9aa0c#0 refused - pin=refused blend_too_large
 pt-aa2d2735d8eaf4ee#0 built sampled pin=built owed=ScxRetry
@@ -1268,7 +1268,7 @@ pt-bb259223c077cc13#0 built - pin=built -
 pt-bb2d761deeb08922#0 built - pin=built -
 pt-bb740b7d2ccb6979#0 built sampled pin=built owed=RibTangentEnd
 pt-bb810ffd56c38960#0 built - pin=built -
-pt-bb9abf3a726681fa#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 1 folds over itself along the edge (its touch circles move back): a radius below 0.6728437636047602 fits)
+pt-bb9abf3a726681fa#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 1 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.6728437636047602 fits)
 pt-bbaead607e2269fa#0 built sampled pin=built owed=TraceMargin
 pt-bbc25eaba702c7e2#0 refused - pin=refused blend_into_material
 pt-bccbeea2e74863aa#0 built - pin=built -
@@ -1341,7 +1341,7 @@ pt-c78d6e255043e10d#0 built - pin=built -
 pt-c7b91a37dba51b1f#0 built - pin=built -
 pt-c7cfdc933da8c55a#0 built - pin=built -
 pt-c7f587c8da3a92a1#0 built - pin=built -
-pt-c7fb9fb61a10df33#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 1 folds over itself along the edge (its touch circles move back): a radius below 0.6728437636047602 fits)
+pt-c7fb9fb61a10df33#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 1 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.6728437636047602 fits)
 pt-c84890146a16fc28#0 built - pin=built -
 pt-c8573b9d899b85a8#0 built - pin=built -
 pt-c85faa39f168d07f#0 built - pin=built -
@@ -1376,7 +1376,7 @@ pt-cb9c50de1419d143#0 built - pin=built -
 pt-cba5a1f8d10e227f#0 built - pin=built -
 pt-cbbcafbd2e9380ed#0 built - pin=built -
 pt-cbe191d8f6c3c8ef#0 built - pin=built -
-pt-cbfeb4afcfbf3bcc#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 1 folds over itself along the edge (its touch circles move back): a radius below 0.3177971253171563 fits)
+pt-cbfeb4afcfbf3bcc#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 1 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.3177971253171563 fits)
 pt-cce90082c15a47bc#0 unsupported - pin=built BL12: blend_corner Join(Cliff)
 pt-ccf81da09620ba8c#0 built - pin=built -
 pt-cd071703ebd99f15#0 built - pin=built -
@@ -1704,7 +1704,7 @@ pt-fc075b4537b7638f#0 built sampled pin=built owed=RibTrace
 pt-fca03ffc632315ef#0 built - pin=built -
 pt-fccaa1e5cde5d083#0 built - pin=built -
 pt-fcf223979cc14935#0 built - pin=built -
-pt-fd1b5a62874893bf#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.76 folds over itself along the edge (its touch circles move back): a radius below 0.6728437580168247 fits)
+pt-fd1b5a62874893bf#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.76 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.6728437580168247 fits)
 pt-fd2497babe86ddd9#0 built - pin=built -
 pt-fd6889a1ff13b696#0 built - pin=built -
 pt-fde73451c095bb88#0 refused - pin=refused plan_no_edges

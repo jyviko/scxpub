@@ -170,7 +170,7 @@ pub(super) fn tie_angles(w: &Edgewise<'_>, contact: Length) -> Option<Vec<f64>> 
         .iter()
         .map(|q| {
             if !q.tied() {
-                return Some(q.theta);
+                return Some(w.untied_theta(q));
             }
             let (la, lb) = (w.legs.get(q.a)?, w.legs.get(q.b)?);
             let na = la

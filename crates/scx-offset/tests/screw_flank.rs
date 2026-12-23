@@ -8,7 +8,12 @@
 //! `Θ ∫∫ ρ dA` over its meridian section (Pappus), and a screw sweep moved along its normals is
 //! a screw sweep again, so the moved body's volume is `Θ` times the moment of the section with
 //! the moved flank's meridian curve in place of the old one, worked out here by quadrature.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
 
 use core::f64::consts::PI;
 
@@ -218,5 +223,172 @@ fn the_flanks_sections_are_decided_under_sample_only() {
         assert_eq!(checked.class, scx_check::Class::Solid);
         assert!(checked.list.is_empty(), "{:?}", checked.list);
         assert!(checked.undecided.is_empty(), "{:?}", checked.undecided);
+    }
+}
+
+/// A flank of a screw about z in the plane of the axis, `t` from the outer wall (0) to the inner
+/// (1): `r = R2 - t`, `z` the quadratic of control heights `z`; and its exact offset.
+#[derive(Clone, Copy)]
+struct Flank {
+    z: [f64; 3],
+}
+
+impl Flank {
+    /// The slope `dz / dt` at `t`.
+    fn slope(self, t: f64) -> f64 {
+        let [z0, z1, z2] = self.z;
+        2.0 * ((z1 - z0) * (1.0 - t) + (z2 - z1) * t)
+    }
+
+    /// The offset by `d` (out of the material below it) of the point at `t`, read back along the
+    /// screw to the half-plane: its radius and height.
+    fn moved(self, t: f64, d: f64) -> (f64, f64) {
+        let c = PITCH / (2.0 * PI);
+        let [z0, z1, z2] = self.z;
+        let r = R2 - t;
+        let z = z0 * (1.0 - t) * (1.0 - t) + 2.0 * z1 * t * (1.0 - t) + z2 * t * t;
+        let dz = self.slope(t);
+        // (c k + k x G) x G', with G = (r, 0, z) and G' = (-1, 0, dz)
+        let n = [r * dz, -c, r];
+        let k = d / (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        let (x, y) = (r + k * n[0], k * n[1]);
+        (fmath::hypot(x, y), z + k * n[2] - c * fmath::atan2(y, x))
+    }
+
+    /// The `t` whose moved point is at radius `rho`, by the secant rule.
+    fn at(self, rho: f64, d: f64) -> f64 {
+        let f = |t: f64| self.moved(t, d).0 - rho;
+        let (mut a, mut b) = (R2 - rho - 0.01, R2 - rho);
+        for _ in 0..60 {
+            let (fa, fb) = (f(a), f(b));
+            if fa == fb {
+                break;
+            }
+            (a, b) = (b, b - fb * (b - a) / (fb - fa));
+        }
+        assert!(f(b).abs() < 1e-12, "{rho} {d}: {}", f(b));
+        b
+    }
+
+    /// The volume of the body under the flank moved by `d`, over one turn: Simpson's rule on the
+    /// radius.
+    fn volume(self, d: f64) -> f64 {
+        let n = 400;
+        let h = (R2 - R1) / f64::from(n);
+        let sum: f64 = (0..=n)
+            .map(|i| {
+                let rho = R1 + h * f64::from(i);
+                let w = match i {
+                    0 => 1.0,
+                    i if i == n => 1.0,
+                    i if i % 2 == 1 => 4.0,
+                    _ => 2.0,
+                };
+                w * rho * self.moved(self.at(rho, d), d).1
+            })
+            .sum();
+        2.0 * PI * sum * h / 3.0
+    }
+
+    /// The farthest the moved flank of `body` stands from the exact offset by `d`, between the
+    /// walls: over the old range of `t` and past it. Read as the height off it at the same
+    /// radius, along the normal. The flank is the face every point of which is near the offset.
+    fn stands(self, body: &Brep, d: f64, what: &str) -> (f64, f64) {
+        let c = PITCH / (2.0 * PI);
+        let mut found = None;
+        for f in body.faces() {
+            let Some(b) = f.uv_box() else { continue };
+            let (us, vs) = (b.x_interval(), b.y_interval());
+            let (mut worst, mut seen, mut far) = ([0.0_f64; 2], [0_u32; 2], 0.0_f64);
+            for i in 0..=16 {
+                for j in 0..=100 {
+                    let q = f.surface().point(Point2::new(
+                        us.min() + us.length() * f64::from(i) / 16.0,
+                        vs.min() + vs.length() * f64::from(j) / 100.0,
+                    ));
+                    // the axis is y, a right-handed turn about it from x towards -z
+                    let rho = fmath::hypot(q.x, q.z);
+                    if !(R1 - 1e-3..=R2 + 1e-3).contains(&rho) {
+                        continue;
+                    }
+                    let t = self.at(rho, d);
+                    let up = q.y - c * fmath::atan2(-q.z, q.x) - self.moved(t, d).1;
+                    let up = (up - PITCH * (up / PITCH).round()).abs();
+                    far = far.max(up);
+                    let (r, dz) = (R2 - t, self.slope(t));
+                    let off = up * r / (r * r * (1.0 + dz * dz) + c * c).sqrt();
+                    let k = usize::from(!(0.0..=1.0).contains(&t));
+                    worst[k] = worst[k].max(off);
+                    seen[k] += 1;
+                }
+            }
+            if far < 0.02 && seen[0] > 100 {
+                assert!(found.is_none(), "{what}: two flanks");
+                assert!(seen[1] > 10, "{what}: nothing past the end");
+                found = Some((worst[0], worst[1]));
+            }
+        }
+        found.unwrap_or_else(|| panic!("{what}: no flank"))
+    }
+}
+
+/// Row PF6863: a slanted flank, straight or bent, moved into the material runs on past its old
+/// outer end to the wall, and moved out of it past its inner one. The moved face stands within
+/// the zone of the exact offset over all of the face, past the old range as inside it, and the
+/// body has the volume of the exact offset: `2 pi` times the integral of `z(rho) rho` over the
+/// section, one turn (Pappus).
+#[test]
+fn a_slanted_flank_moved_stands_the_distance_off_past_its_end() {
+    let doc = Document::default();
+    let zone = doc.resolution().zone().mm();
+    let axis = ScrewAxis::of(&Frame::WORLD);
+    for z in [[0.6, 0.9, 1.2], [0.6, 1.0, 1.2], [0.6, 0.75, 1.2]] {
+        let flank = Flank { z };
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let top = if z[1] == 0.9 {
+            Segment::line(p(R2, z[0]), p(R1, z[2]))
+        } else {
+            Segment::conic(p(R2, z[0]), p(2.5, z[1]), p(R1, z[2]), 1.0).unwrap()
+        };
+        let segs = vec![
+            Segment::line(p(R1, 0.0), p(R2, 0.0)),
+            Segment::line(p(R2, 0.0), p(R2, z[0])),
+            top,
+            Segment::line(p(R1, z[2]), p(R1, 0.0)),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let motion = Screw {
+            pitch: PITCH,
+            turns: 1.0,
+            law: vec![],
+        };
+        let cx = &mut PlainCx::new();
+        let made = screw(&region, &Frame::WORLD, axis, &motion, &mut cx.cx(&doc)).unwrap();
+        let wall = made.faces.walls[0][2].clone();
+        assert_eq!(wall.len(), 1);
+        for d in [0.1, -0.1, -0.2, -0.3] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{z:?} {d} {proofs:?}");
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let by = [(wall[0], Length::from_mm(d))];
+                let body = offset_faces(&made.body, &by, Join::Extend, &mut cx)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .body;
+                let (inside, past) = flank.stands(&body, d, &what);
+                assert!(inside <= zone && past <= zone, "{what}: {inside} {past}");
+                let (got, want) = (vol(&body), flank.volume(d));
+                // the flank is no longer than sqrt(1 + 2^2) in the section, nor wider than a turn
+                // at the outer wall
+                let off = zone * 2.0 * PI * R2 * 3.0;
+                assert!((got - want).abs() <= off, "{what}: {got} for {want}");
+                if d == -0.3 {
+                    let checked = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                    assert_eq!(checked.class, scx_check::Class::Solid, "{what}");
+                    assert!(checked.list.is_empty(), "{what}: {:?}", checked.list);
+                }
+            }
+        }
     }
 }

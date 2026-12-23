@@ -7,7 +7,7 @@
 //! (`4.08e-5` for a ball of radius 12,000 `1e-5` past touching). Boxes cannot show such a pair (the leavings' common turn about
 //! the edge does not cancel in a box), and the centred form's slope there is the formula's own
 //! interval dependency (terms about `1e26` cancelling to zero): it needs about 16k pieces, past
-//! [`super::MAX_PIECES`], and the edge was [`Why::Exhausted`].
+//! [`super::MAX_PIECES`], and the edge was [`Why::Ceiling`].
 //!
 //! **The closed form.** Where the edge's curve is a circle and each face's surface is one of
 //! revolution about its axis (a plane square to it, a cylinder, cone, sphere or torus about it,

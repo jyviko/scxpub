@@ -56,7 +56,7 @@ use crate::touched::Touched;
 use crate::view::{At, Drafting, Edge, Face, Region, Shell, Vertex};
 
 pub use heal::{EdgeJoin, FaceMerge, Healed, Left, Refusal, Why};
-pub use radial::{Coincident, FinOrderError};
+pub use radial::{Coincident, FinOrderError, RadialOrder};
 pub use reverse::ReverseError;
 pub use split::SplitError;
 pub use transform::TransformError;
@@ -72,6 +72,13 @@ pub struct Draft {
     log: Log,
     /// What the draft touched of the body it was made from, for `finish`.
     touched: Touched,
+}
+
+/// Notes the proof `owed` by a check that passed ([`Tables::note`]).
+fn note_owed(t: &mut Tables, owed: Option<Owed>) {
+    if let Some(owed) = owed {
+        t.note(Basis::Sampled { owed });
+    }
 }
 
 /// How a finish settles the sides of the closed shells.
@@ -342,12 +349,13 @@ impl Draft {
         }
         let check = matches!(sides, Sides::Checked);
         match check::run_touched(&self.t, &self.pending, res, &self.touched, check) {
-            Ok(dirty) => {
+            Ok((dirty, owed)) => {
                 let seed = self.touched.seed(dirty);
                 let written = self.log.written_faces();
                 let mut t = self.t;
                 owe_outgrown(&mut t, &self.log, res.zone().mm());
                 let changes = self.log.changes(&t);
+                note_owed(&mut t, owed);
                 crate::made::carry(&mut t, &written, &changes);
                 settle_along(&mut t, &changes, res.zone().mm());
                 let held = sides.hold();
@@ -390,11 +398,12 @@ impl Draft {
     ) -> Result<(Brep, Changes), Box<Unfinished>> {
         let check = matches!(sides, Sides::Checked);
         match check::run(&self.t, &self.pending, res, check) {
-            Ok(()) => {
+            Ok(owed) => {
                 let written = self.log.written_faces();
                 let mut t = self.t;
                 owe_outgrown(&mut t, &self.log, res.zone().mm());
                 let changes = self.log.changes(&t);
+                note_owed(&mut t, owed);
                 crate::made::carry(&mut t, &written, &changes);
                 settle_along(&mut t, &changes, res.zone().mm());
                 Ok((Brep::from_tables(t, res, sides.hold()), changes))

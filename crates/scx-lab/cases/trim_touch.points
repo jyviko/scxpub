@@ -176,6 +176,7 @@ point flat_touch_nurbs
   param op trim
   param sheet flat
   pin {"area":79.99999999999997,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin_wrong trim-cuts-at-a-touch refuse
   expect known
   scx {"area":null,"kind":"unsupported","name":"touch_depth","node":2,"outcome":"touch_depth","rank":0,"volume":null}
 
@@ -200,6 +201,7 @@ point flat_touch_split_nurbs
   param op split
   param sheet flat
   pin {"area":79.99999999999997,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin_wrong trim-cuts-at-a-touch refuse
   expect known
   scx {"area":null,"kind":"unsupported","name":"touch_depth","node":2,"outcome":"touch_depth","rank":0,"volume":null}
 
@@ -224,6 +226,7 @@ point round_touch_nurbs
   param op trim
   param sheet round
   pin {"area":52.35987755982987,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin_wrong trim-cuts-at-a-touch refuse
   expect known
   scx {"area":null,"kind":"unsupported","name":"touch_depth","node":2,"outcome":"touch_depth","rank":0,"volume":null}
 
@@ -248,6 +251,7 @@ point round_dip_9e6_nurbs
   param op trim
   param sheet round
   pin {"area":52.26500921578592,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin_wrong trim-cuts-at-a-touch refuse
   expect known
   scx {"area":null,"kind":"unsupported","name":"touch_depth","node":2,"outcome":"touch_depth","rank":0,"volume":null}
 
@@ -272,6 +276,7 @@ point flat_dip_9e6_nurbs
   param op trim
   param sheet flat
   pin {"area":79.90513171288369,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin_wrong trim-cuts-at-a-touch refuse
   expect known
   scx {"area":null,"kind":"unsupported","name":"touch_depth","node":2,"outcome":"touch_depth","rank":0,"volume":null}
   twin pin PF6582 undecided-shape right=undecided

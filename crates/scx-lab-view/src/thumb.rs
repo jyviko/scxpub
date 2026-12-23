@@ -12,6 +12,7 @@
 use scx_lab::{Mode, Point};
 
 use crate::camera::Camera;
+use crate::job::NoBody;
 use crate::scene::{Scene, cross, dot};
 
 /// The preview's width and height, in pixels.
@@ -276,9 +277,9 @@ pub fn of_case_at(
 /// # Errors
 ///
 /// Why the scene is not the whole body.
-pub fn whole(scene: &Scene, failed: Option<&(String, String)>) -> Result<(), String> {
-    if let Some((why, _)) = failed {
-        return Err(why.clone());
+pub fn whole(scene: &Scene, failed: Option<&NoBody>) -> Result<(), String> {
+    if let Some(n) = failed {
+        return Err(n.said.clone());
     }
     if let Some(face) = scene.unmeshed.first() {
         return Err(format!("not drawn whole: {face}"));
@@ -540,13 +541,15 @@ mod tests {
     fn only_a_whole_body_is_drawn() {
         assert_eq!(whole(&one_triangle(), None), Ok(()));
         // the inputs of a failed operation are not the model
-        let failed = (
-            "not made: node 3 blend".to_string(),
-            "showing its input".to_string(),
-        );
+        let failed = NoBody {
+            said: "Round refused: no body made".into(),
+            shown: "Shown: the body before it".into(),
+            reason: "reason: blend (refused), node 3".into(),
+            marks: "node 2".into(),
+        };
         assert_eq!(
             whole(&one_triangle(), Some(&failed)),
-            Err("not made: node 3 blend".to_string())
+            Err("Round refused: no body made".to_string())
         );
         // a face the mesher refused: a fragment, not the model
         let mut part = one_triangle();
@@ -577,10 +580,7 @@ mod tests {
             .find(|p| p.name == "edges_all_seam_short_link_nurbs")
             .unwrap();
         let got = of_case_at(source, &p.values, p.mode, POINT_WIDTH, POINT_HEIGHT);
-        assert!(
-            got.as_ref().is_err_and(|e| e.starts_with("not made")),
-            "{got:?}"
-        );
+        assert_eq!(got.err().as_deref(), Some("Round refused: no body made"));
     }
 
     #[test]

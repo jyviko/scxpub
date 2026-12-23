@@ -12,6 +12,7 @@ use scx_lab::nurbs::{Conversion, Converted};
 use scx_lab::run::{ModeReport, NotMade, Outcome, Scope};
 use scx_lab::{Mode, Point, Value};
 
+use crate::job::NoBody;
 use crate::scene::{EdgeInfo, FaceInfo, Scene, VertexInfo, VertexMark};
 
 /// A check asked of the worker: the request's number, the scope, the case (by its index in
@@ -423,14 +424,11 @@ fn rgb_of(s: &str) -> Option<[u8; 3]> {
 /// The build's result as a message (the build worker's answer): the request's number, why
 /// the shown shape was not made and what is drawn instead, and the scene or why there is
 /// none. The case itself is not sent: the page loaded it before asking.
-pub fn shown_text(
-    seq: u64,
-    scene: &Result<Scene, String>,
-    failed: Option<&(String, String)>,
-) -> String {
+pub fn shown_text(seq: u64, scene: &Result<Scene, String>, failed: Option<&NoBody>) -> String {
     let mut s = format!("shown\t{seq}\n");
-    if let Some((why, what)) = failed {
-        _ = writeln!(s, "failed\t{}\t{}", esc(why), esc(what));
+    if let Some(n) = failed {
+        let [a, b, c, d] = [&n.said, &n.shown, &n.reason, &n.marks].map(|t| esc(t));
+        _ = writeln!(s, "failed\t{a}\t{b}\t{c}\t{d}");
     }
     match scene {
         Err(e) => _ = writeln!(s, "noscene\t{}", esc(e)),
@@ -507,7 +505,7 @@ pub fn shown_text(
 
 /// What a build message carries: the request's number, the scene or why there is none, and
 /// the failure shown instead.
-pub type ShownWire = (u64, Result<Scene, String>, Option<(String, String)>);
+pub type ShownWire = (u64, Result<Scene, String>, Option<NoBody>);
 
 /// Reads [`shown_text`]'s message.
 pub fn shown_of(text: &str) -> Option<ShownWire> {
@@ -522,7 +520,15 @@ pub fn shown_of(text: &str) -> Option<ShownWire> {
     for l in lines {
         let f: Vec<&str> = l.split('\t').collect();
         match f.as_slice() {
-            ["failed", why, what] => failed = Some((unesc(why), unesc(what))),
+            ["failed", said, shown, reason, marks] => {
+                let [said, shown, reason, marks] = [said, shown, reason, marks].map(|t| unesc(t));
+                failed = Some(NoBody {
+                    said,
+                    shown,
+                    reason,
+                    marks,
+                });
+            }
             ["noscene", e] => scene = Some(Err(unesc(e))),
             ["scene", centre, radius] => {
                 sc.centre = <[f64; 3]>::try_from(nums_of(centre)?.as_slice()).ok()?;

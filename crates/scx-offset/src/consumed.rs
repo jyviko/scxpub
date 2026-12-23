@@ -101,6 +101,12 @@ fn conic_reach(o: f64, a: f64, b: f64, interval: Extent1d) -> Vec<(f64, f64)> {
 /// Bounds on `u · q` over every point `q` of `face` (module docs), or `None` where the face
 /// or one of its edges is of a kind not read.
 pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
+    extent_from(face, Point3::ORIGIN, u)
+}
+
+/// [`extent`] measured from the point `from`: the bounds of `u · (q - from)`, rounded at the
+/// size of the face and its distance from `from`, not at its distance from the origin.
+pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64, f64)> {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut take = |m: f64, r: f64| {
         lo = lo.min(m - r);
@@ -110,16 +116,16 @@ pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => {
             for e in face.uses().map(scx_brep::Use::edge) {
                 match e.shape() {
-                    EdgeShape::Collapsed => take(u.dot(e.start().point().to_vec()), 0.0),
+                    EdgeShape::Collapsed => take(u.dot(e.start().point() - from), 0.0),
                     EdgeShape::Curve { curve, interval } => match curve {
                         Curve::Line(_) => {
-                            take(u.dot(e.start().point().to_vec()), 0.0);
-                            take(u.dot(e.end().point().to_vec()), 0.0);
+                            take(u.dot(e.start().point() - from), 0.0);
+                            take(u.dot(e.end().point() - from), 0.0);
                         }
                         Curve::Circle(c) => {
                             let (fx, fy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
                             let (r, s) = (c.radius().mm(), c.sense().sign());
-                            let o = u.dot(c.frame().origin().to_vec());
+                            let o = u.dot(c.frame().origin() - from);
                             for (m, h) in
                                 conic_reach(o, r * fx.dot(u), r * s * fy.dot(u), *interval)
                             {
@@ -129,7 +135,7 @@ pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
                         Curve::Ellipse(c) => {
                             let (fx, fy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
                             let (a, b) = (c.semi_x().mm(), c.semi_y().mm() * c.sense().sign());
-                            let o = u.dot(c.frame().origin().to_vec());
+                            let o = u.dot(c.frame().origin() - from);
                             for (m, h) in conic_reach(o, a * fx.dot(u), b * fy.dot(u), *interval) {
                                 take(m, h);
                             }
@@ -139,7 +145,7 @@ pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
                 }
             }
         }
-        Surface::Sphere(s) => take(u.dot(s.frame().origin().to_vec()), s.radius().mm()),
+        Surface::Sphere(s) => take(u.dot(s.frame().origin() - from), s.radius().mm()),
         Surface::Nurbs(s) => {
             let positive = s
                 .weights()
@@ -149,7 +155,7 @@ pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
             }
             let uv = face.uv_box()?.intersect(s.domain())?;
             for p in net_hull(s, uv, 1)? {
-                take(u.dot(p.to_vec()), 0.0);
+                take(u.dot(p - from), 0.0);
             }
         }
         _ => return None,

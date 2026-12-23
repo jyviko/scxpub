@@ -370,6 +370,7 @@ pub(crate) fn plan_run(
     stats.relaxed_faces = relax_jobs(&mut jobs, &wired.levels, spec, &grids);
     stats.relaxed_basis = wired.relaxed_basis;
     stats.sampled_edges = wired.sampled_edges;
+    stats.short_edges = wired.short_edges;
     stats.edges_basis = wired.edges_basis;
     let mut on = (wired.mesh, wired.params);
     for refused in &stats.unsampled_edges {
@@ -544,6 +545,11 @@ pub(crate) fn plan_run(
     stats.averaged_poles = round.averaged_poles;
     stats.pinched = round.pinched;
     stats.unmeshed.sort_unstable_by_key(|r| r.face);
+    // As drawn: a round's cut of a short edge gives it a point.
+    stats.short_edges.retain(|e| {
+        let line = mesh.edges.iter().find(|l| l.edge == *e);
+        line.is_some_and(|l| l.points.len() < 3)
+    });
     Ok((mesh, stats, written))
 }
 
@@ -1386,7 +1392,7 @@ fn mesh_face(
 /// The height of a planar face's triangle over its longest side, at the least: a flatter one is
 /// three points of a line, rounded, and a side that short joins one point to itself. Far below what points within the resolution of each other
 /// leave, which are a triangle with a normal of its own.
-const LEAST_HEIGHT: f64 = 1e-9;
+pub(crate) const LEAST_HEIGHT: f64 = 1e-9;
 
 /// Whether a triangle of the planar `face`, `mesh`'s from `from`, is flat ([`LEAST_HEIGHT`]):
 /// two of its edges touch where the body has no vertex for both, and the triangle between their

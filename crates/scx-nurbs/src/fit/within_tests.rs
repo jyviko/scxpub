@@ -3,7 +3,7 @@
 //! analytic source, or from a B-spline source's own exact evaluation), never against the pin's
 //! output. The pin's `within.rs` tests are ported; the analytic sources are new.
 
-use super::within::{Memo, Plug, Source, Unplugged, Work, search, search_by};
+use super::within::{Memo, Plug, Source, Unplugged, Work, search, search_by, weighed};
 use super::*;
 use crate::{Approach, KnotVector, NurbsCurve};
 use scx_num::budget::{Budget, Stop};
@@ -1379,4 +1379,81 @@ fn each_sample_is_taken_once_across_rounds() {
     at.sort_unstable();
     at.dedup();
     assert_eq!(taken, at.len());
+}
+
+/// Row `PF6493`: a curve that touches the side `y = 0` it keeps above, `(t, (1 - cos t)
+/// (1 + c t))`, fitted free and held there ([`CurveFn::keeps_to`]).
+struct Touching {
+    c: f64,
+    kept: bool,
+}
+impl CurveFn<2> for Touching {
+    fn domain(&self) -> Extent1d {
+        Extent1d::new(0.0, 2.0).unwrap()
+    }
+    fn breaks(&self) -> &[f64] {
+        &[]
+    }
+    fn eval<T: Trig>(&self, t: T) -> [T; 2] {
+        let (_, c) = t.sin_cos();
+        [t, (k::<T>(1.0) - c) * (k::<T>(1.0) + k::<T>(self.c) * t)]
+    }
+    fn keeps_to(&self) -> [Option<Extent1d>; 2] {
+        [None, self.kept.then(|| Extent1d::new(0.0, 10.0).unwrap())]
+    }
+}
+
+/// Row `PF6493`: the fit's own error puts a pole past a side the curve touches; held, every
+/// pole is in the range the curve keeps to and the fit is still proved within its aim.
+#[test]
+fn a_fit_keeps_to_the_range_its_curve_keeps_to() {
+    let mut past = 0;
+    for c in [-0.4, 0.0, 0.7, 3.0] {
+        for within in [1e-2, 1e-4, 1e-6] {
+            let below = |kept: bool| {
+                let fitted = fit(&Touching { c, kept }, within, 3, None, None).unwrap();
+                assert_eq!(fitted.ended, Ended::Within, "{c} {within} {kept}");
+                assert!(fitted.bound <= within, "{c} {within} {kept}");
+                fitted.curve.points().iter().filter(|p| p[1] < 0.0).count()
+            };
+            past += below(false);
+            assert_eq!(below(true), 0, "{c} {within}");
+        }
+    }
+    assert!(past > 0, "no free fit ran past the side");
+}
+
+/// Row `PF6493`: a line whose weight falls by `2^64` over it, evenly in the exponent.
+struct Fading;
+impl CurveFn<2> for Fading {
+    fn domain(&self) -> Extent1d {
+        Extent1d::new(0.0, 1.0).unwrap()
+    }
+    fn breaks(&self) -> &[f64] {
+        &[]
+    }
+    fn eval<T: Trig>(&self, t: T) -> [T; 2] {
+        [t, k::<T>(0.0)]
+    }
+    fn weight(&self, t: f64) -> Option<f64> {
+        Some(scx_num::fmath::exp2(-64.0 * t))
+    }
+}
+
+/// Row `PF6493`: starting spans are halved until the weight changes by no more than 16 over
+/// each: sixteen even spans for `2^64`, fifteen halvings, each one unit of the budget.
+#[test]
+fn the_halvings_by_weight_are_paid_for() {
+    let cut = |limit| {
+        let mut budget = Budget::new(limit);
+        weighed(&Fading, &[0.0, 1.0], 100, &mut budget, &Stop::new()).map(|b| (b, budget.used()))
+    };
+    let (breaks, used) = cut(15).unwrap();
+    let even: Vec<f64> = (0..=16).map(|i| f64::from(i) / 16.0).collect();
+    assert_eq!((breaks, used), (even, 15));
+    let limit = 14;
+    assert_eq!(
+        cut(limit).unwrap_err(),
+        FitError::Exhausted(scx_num::budget::Exhausted { limit })
+    );
 }

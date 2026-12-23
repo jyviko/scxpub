@@ -2287,3 +2287,84 @@ mod pf3482 {
         assert!(done.report.warnings.contains(&named), "{:?}", done.report);
     }
 }
+
+#[cfg(test)]
+mod pf7052 {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Point3;
+
+    use super::*;
+
+    /// Row PF7052: a blend made again beside a face that took the rest of its support in is the
+    /// old blend still. A block slotted across at `12..14`; the step swallows the block up to
+    /// `x = 6` and fills the slot flush, so all that is left of the bottom `0..12` is part of
+    /// the bottom `6..20`. The step's face at `x = 6` stands for the remade blend of the
+    /// block's end face: it meets the top and that bottom, and takes the end face's lineage.
+    #[test]
+    fn a_blend_beside_the_face_that_took_its_support_in_keeps_its_lineage() {
+        let doc = Document::default();
+        let run = |a: &Brep, b: &Brep, op| boolean(a, b, op, &mut PlainCx::new().cx(&doc)).unwrap();
+        // the same shape mirrored in x: whichever piece of the face keeps its id, one of the two
+        // buries it
+        for mirrored in [false, true] {
+            let cuboid = |[x, y, z]: [f64; 3], size: [f64; 3]| {
+                let x = if mirrored { 20.0 - x - size[0] } else { x };
+                let f = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+                scx_make::block(&f, size.map(Length::from_mm), &mut PlainCx::new().cx(&doc))
+                    .unwrap()
+                    .body
+            };
+            let x = |x: f64| if mirrored { 20.0 - x } else { x };
+            // the faces flat across `axis` at `at` that hold `x`
+            let flat = |b: &Brep, axis: usize, at: f64, x: f64| -> FaceId {
+                b.faces()
+                    .find(|f| {
+                        f.bounding_box().is_some_and(|e| {
+                            let near = |p: Point3| (p.to_array()[axis] - at).abs() < 1e-2;
+                            near(e.min())
+                                && near(e.max())
+                                && e.min().x < x + 0.1
+                                && x - 0.1 < e.max().x
+                        })
+                    })
+                    .unwrap()
+                    .id()
+            };
+            let block = cuboid([0.0; 3], [20.0, 4.0, 4.0]);
+            let slot = cuboid([12.0, -1.0, -1.0], [2.0, 6.0, 3.0]);
+            let body = run(&block, &slot, BooleanOp::Subtract).body;
+            let fill = cuboid([12.0, 0.0, 0.0], [2.0, 4.0, 2.0]);
+            let link = cuboid([5.0, 1.0, 0.5], [8.0, 2.0, 1.0]);
+            let tool = run(&fill, &link, BooleanOp::Union).body;
+            let end = cuboid([-1.0, -1.0, -1.0], [7.0, 6.0, 6.0]);
+            let tool = run(&tool, &end, BooleanOp::Union).body;
+            let supports = [flat(&body, 2, 0.0, x(3.0)), flat(&body, 2, 4.0, x(3.0))];
+            let mut out = run(&body, &tool, BooleanOp::Union);
+            assert_eq!(
+                flat(&out.body, 2, 0.0, x(9.0)),
+                flat(&out.body, 2, 0.0, x(17.0))
+            );
+            let made = flat(&out.body, 0, x(6.0), x(6.0));
+            let face = flat(&body, 0, x(0.0), x(0.0));
+            let old = Carried {
+                face,
+                supports,
+                size: AskSize::Radius(Length::from_mm(1.0)),
+                section: Section::Circle,
+                route: Route::Reblend,
+                linked: false,
+                picked: false,
+                stretches: None,
+            };
+            restore(&body, &[old], &[made], &mut out);
+            let origins = out.changes.faces.origins(made).unwrap();
+            let origins: Vec<_> = origins.iter().collect();
+            assert_eq!(origins, [&Origin::Face(face)], "{mirrored}");
+        }
+    }
+}

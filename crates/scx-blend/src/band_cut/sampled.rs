@@ -26,13 +26,12 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Unproved};
-use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_surface::SurfaceError;
 use scx_surface::blend::{Blend, FeetNear, Section, Size as DefSize};
 
-use super::{Ball, Judge, Station, foot_past_a_pole, judge, sections_read};
+use super::{Ball, Judge, Station, foot_past_a_pole, judge, sections_read, shrunk};
 use crate::trace::SETTLED;
 use crate::{BlendAsk, InsertError, PlanError, Size, TraceError};
 
@@ -222,7 +221,8 @@ fn seeds(
 /// ball standing on support 0 at `uv`, the foot on support 1 of the ball's centre (Newton's
 /// drop started at `guess`), kept where it lies nearer the centre than the two offsets
 /// together. `None` for a size with no offsets of its own, a contact with no normal, or a
-/// drop that finds no foot or lies farther.
+/// drop that finds no foot, one on the support's far side from the edge (row `PF6158`), or one
+/// that lies farther.
 ///
 /// # Errors
 ///
@@ -254,6 +254,16 @@ fn carried(
         Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
         Err(_) => return Ok(None),
     };
+    // past the support's centre of curvature the foot nearest the centre lies on the
+    // support's far side, its normal turned back against the one at the edge (a small round's
+    // cylinder, the ball's centre past its axis): the seed of another ball, one across the
+    // support from the edge, so the edge's own foot stays the guess (row `PF6158`)
+    let normal = |uv| s1.surface().normal(uv, [Approach::Above; 2]);
+    if let (Some(at_edge), Some(there)) = (normal(guess), normal(foot))
+        && at_edge.as_vec().dot(there.as_vec()) < 0.0
+    {
+        return Ok(None);
+    }
     let reach = (s1.surface().point(foot) - centre).length();
     Ok((reach < r0.abs() + r1.abs()).then_some(foot))
 }
@@ -393,20 +403,9 @@ pub(super) fn keeps_at(
     budget: &mut Budget,
 ) -> Result<bool, InsertError> {
     let section = blend.section();
-    let times = |l: Length| Length::from_mm(l.mm() * f);
-    let trial = match blend.size() {
-        DefSize::Constant(l) => DefSize::Constant(times(l)),
-        DefSize::ChordWidth(l) => DefSize::ChordWidth(times(l)),
-        DefSize::Offsets(o) => DefSize::Offsets(o.map(times)),
-        DefSize::Setbacks(o) => DefSize::Setbacks(o.map(times)),
-        DefSize::Chords(o) => DefSize::Chords(o.map(times)),
-        _ => return Ok(false),
-    };
-    let (supports, narrows) = (blend.supports().clone(), blend.narrows());
-    let Ok(blend) = Blend::new(supports, blend.spine().clone(), trial, section) else {
+    let Some(blend) = shrunk(blend, f) else {
         return Ok(false);
     };
-    let blend = blend.narrowing_to(narrows);
     let (faces, seed) = (*faces, *seed);
     let chord = section == Section::Chord;
     let mut near = station.near;

@@ -64,6 +64,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::faceface::{FaceFace, one_run, poles};
 use crate::geom::{Operands, Side, passes_within, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
+use crate::own_crossing::OwnCrossings;
 use crate::pinch;
 
 mod caps;
@@ -1853,7 +1854,17 @@ fn selected(
         .filter(|e| e.fins().count() == 2)
         .map(|e| (e.id(), e.ends()))
         .collect();
-    let (absorbed, joined) = merge(ops, &mut m, &mut kept, across, promotes, doc, budget, stop)?;
+    let (absorbed, joined) = merge(
+        ops,
+        &mut m,
+        &mut kept,
+        &ff.crossings,
+        across,
+        promotes,
+        doc,
+        budget,
+        stop,
+    )?;
     drop_lenses(&mut m, &mut kept, doc, &mut warnings, budget, stop)?;
     let slit_ends = edges(&mut m, cellular, ops.a.resolution().zone().mm())?;
     let mut joinable: BTreeSet<VertexId> = m.points.iter().copied().collect();
@@ -1898,7 +1909,7 @@ fn selected(
     let (mut raised, collapsed) = if cellular {
         (Vec::new(), BTreeMap::new())
     } else {
-        let done = lens::lenses(&mut m, doc, budget, stop)?;
+        let done = lens::lenses(&mut m, &ff.crossings, doc, budget, stop)?;
         for x in &done.warnings {
             if let Entity::Face(f) = x.entity {
                 kept.remove(&f);
@@ -2405,6 +2416,7 @@ fn merge(
     ops: Operands<'_>,
     m: &mut Imprint,
     kept: &mut BTreeMap<FaceId, Kept>,
+    crossings: &OwnCrossings,
     across: MergeFaces,
     promotes: bool,
     doc: Document,
@@ -2412,6 +2424,7 @@ fn merge(
     stop: &Stop,
 ) -> Result<(Absorbed, Vec<Joined>), BooleanError> {
     let mut set = Joins::new(kept.keys().copied());
+    let facing = facing_partings(ops, m, kept, crossings, budget, stop)?;
     let mut same_surface: BTreeMap<(Side, FaceId, Side, FaceId), bool> = BTreeMap::new();
     let edges: Vec<EdgeId> = m.draft.edges().map(scx_brep::Edge::id).collect();
     for e in edges {
@@ -2464,9 +2477,14 @@ fn merge(
             continue;
         }
         // Two faces of one operand stay apart across its own edge unless asked (`PF1686`).
+        // Two walls' partings within the resolution of each other go too ([`facing_partings`]).
         // One side of a fold's step may hold several operands' walls: faces of different
         // operands there bound different cells, and merge as two operands' faces do.
-        if k0.side == k1.side && k0.cells == k1.cells && across == MergeFaces::KeepOperandEdges {
+        if k0.side == k1.side
+            && k0.cells == k1.cells
+            && across == MergeFaces::KeepOperandEdges
+            && !facing.contains(&e)
+        {
             continue;
         }
         // On one surface, the material lies on one side where the natural normals agree and
@@ -2580,6 +2598,111 @@ fn merge(
             .ok_or_else(defect)?;
     }
     Ok((absorbed, joined))
+}
+
+/// The lines that part two crossing walls at one place of the document (PF6253): each parts a
+/// wall of one operand into two of its faces, the walls are decided to cross in two lines
+/// ([`OwnCrossings`]), and a line that parts the other wall in the result, or is its seam
+/// there, comes within the reach of it.
+///
+/// What two rods sunk 1e-5 share is a lens as thin as that. Its walls both parted there, the
+/// partings' ends are two vertices nearer each other than the resolution, on two edges. One
+/// vertex, or one line, cannot stand for both: it would pinch the lens. A parting is no place of
+/// the shape (its wall is one cylinder across it), so one that runs beside the other wall goes,
+/// and no point of the result moves: both in what the rods share, whichever is first; in one
+/// rod less a shorter one, the shorter's, inside the notch, where the longer's runs on past it
+/// and stays. A parting that comes near none of the other's stays, as the operand had it.
+///
+/// Only an edge that runs beside the other wall over its whole length goes ([`Parting::beside`]).
+/// Inside the lens the shorter wall's ends cut the longer one's parting; just outside it, where
+/// the walls still stand within the reach, nothing does, and the longer one's is one edge that runs
+/// on past them: it stays whole.
+// perf: one pass over the draft's edges where some pair of walls crosses in two lines, and the
+// distance of each two partings of one pair; charged by the edge, the pair and the two.
+fn facing_partings(
+    ops: Operands<'_>,
+    m: &Imprint,
+    kept: &BTreeMap<FaceId, Kept>,
+    crossings: &OwnCrossings,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<EdgeId>, BooleanError> {
+    let mut out = BTreeSet::new();
+    if crossings.is_empty() {
+        return Ok(out);
+    }
+    let mut partings: BTreeMap<usize, [Vec<Parting>; 2]> = BTreeMap::new();
+    for e in m.draft.edges() {
+        budget.charge(1)?;
+        let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+            continue;
+        };
+        if curve.as_line().is_none() {
+            continue;
+        }
+        let mut fins = e.fins().map(|f| f.face);
+        let (Some(f0), Some(f1), None) = (fins.next(), fins.next(), fins.next()) else {
+            continue;
+        };
+        let (Some(k0), Some(k1)) = (kept.get(&f0), kept.get(&f1)) else {
+            continue;
+        };
+        // two pieces of one operand face are one face of the result, and the line between them goes
+        if k0.side != k1.side || (k0.of == k1.of && f0 != f1) {
+            continue;
+        }
+        for i in crossings.parting(k0.side, [k0.of, k1.of]) {
+            budget.charge(1)?;
+            let [a, b] = partings.entry(i).or_default();
+            let of = match k0.side {
+                Side::A => a,
+                Side::B => b,
+            };
+            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+            of.push(Parting {
+                edge: e.id(),
+                ends,
+                beside: crossings.beside(i, ends),
+                accuracy: e.accuracy().map(|r| r.acc),
+            });
+        }
+    }
+    for [a, b] in partings.values() {
+        for p in a {
+            for q in b {
+                stop.check()?;
+                budget.charge(1)?;
+                if p.gap(q) <= ops.coincidence(p.accuracy, q.accuracy) {
+                    out.extend([p, q].iter().filter(|x| x.beside).map(|x| x.edge));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A straight edge that parts a wall ([`facing_partings`]).
+struct Parting {
+    edge: EdgeId,
+    ends: [Point3; 2],
+    /// Whether the whole of it runs at the heights both walls share.
+    beside: bool,
+    accuracy: Option<Accuracy>,
+}
+
+impl Parting {
+    /// How near this parting and `o`, parallel to rounding, come: the least distance of an end of
+    /// one from the other.
+    fn gap(&self, o: &Self) -> f64 {
+        let from = |p: Point3, [a, b]: [Point3; 2]| {
+            let d = b - a;
+            let t = ((p - a).dot(d) / d.dot(d)).clamp(0.0, 1.0);
+            p.distance(a + d * t)
+        };
+        let ours = self.ends.map(|p| from(p, o.ends));
+        let theirs = o.ends.map(|p| from(p, self.ends));
+        ours.into_iter().chain(theirs).fold(f64::INFINITY, f64::min)
+    }
 }
 
 /// The edges `f`'s loops use in the draft, an edge once per use.

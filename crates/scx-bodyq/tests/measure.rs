@@ -14,14 +14,19 @@
 use scx_bodyq::{
     AxisSpan, BodyqError, BodyqRefusal, ClassifiedPoint, MaterialSides, NormalFace,
     SquareFaceLevel, classify_with_normals, coaxial_overlap, distance_across_surface, edge_points,
-    face_normal_at, face_plane_normal, face_square_level, levels_along, material_sides_at,
+    face_normal_at, face_plane_normal, face_plane_within, face_square_level, levels_along,
+    material_sides_at,
 };
+use scx_brep::iso_face::{box_loops, iso_sheet};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_testkit::bodies::made::{block, cone, cylinder};
 
 fn p(x: f64, y: f64, z: f64) -> Point3 {
@@ -226,6 +231,51 @@ fn a_plane_face_has_its_outward_normal_and_a_round_wall_none() {
         &Stop::new(),
     );
     assert_eq!(wall.unwrap(), None);
+}
+
+/// A net 0.1 wide that waves 4e-6 off z = 3, within the resolution, so that its normal turns by 8e-5 at
+/// its sides. Every point of it is within the resolution of the plane it is read as, which is
+/// level to that over its width; one that waves by 1e-3 lies in none.
+#[test]
+fn a_net_that_waves_within_the_resolution_lies_in_the_plane_it_is_read_as() {
+    let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let on = |off: f64| {
+        let points = (0..9_i32)
+            .map(|k| {
+                let (i, j) = (k / 3, k % 3);
+                let lift = if i == 1 || j == 1 { off } else { 0.0 };
+                [0.05 * f64::from(i), 0.05 * f64::from(j), 3.0 + lift]
+            })
+            .collect();
+        let net = Net::new(3, 3, points).unwrap();
+        let net = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+        let surface = scx_surface::Surface::Nurbs(std::sync::Arc::new(net.clone()));
+        let loops = box_loops(&net.domain()).unwrap();
+        let mut budget = Budget::unlimited();
+        let body = iso_sheet(
+            &surface,
+            &net,
+            loops,
+            true,
+            &mut budget,
+            Document::default(),
+        )
+        .unwrap()
+        .0;
+        let face = body.faces().next().unwrap().id();
+        let plane = face_plane_within(&body, face, &mut budget, &Stop::new()).unwrap();
+        (surface, plane)
+    };
+    let (surface, plane) = on(4e-6);
+    let plane = plane.unwrap();
+    let z = Vec3::from(plane.z());
+    assert!(z.cross(v(0.0, 0.0, 1.0)).length() * 0.1 < 1e-5, "{z:?}");
+    for k in 0..121 {
+        let uv = Point2::new(0.1 * f64::from(k / 11), 0.1 * f64::from(k % 11));
+        let off = (surface.point(uv) - plane.origin()).dot(z);
+        assert!(off.abs() <= 1e-5, "{uv:?}: {off}");
+    }
+    assert!(on(1e-3).1.is_none());
 }
 
 /// After the pin's kernel `a_plane_square_to_the_direction_is_found_at_its_signed_level`: the

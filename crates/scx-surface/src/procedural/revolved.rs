@@ -532,6 +532,24 @@ pub fn continued_along_meridian(
     Ok(Some((base, turn)))
 }
 
+/// Why [`reach`] ended before it was done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Halted {
+    /// The budget ran out.
+    Exhausted,
+    /// The caller stopped it.
+    Stopped,
+}
+
+impl From<Halted> for RevolvedError {
+    fn from(h: Halted) -> Self {
+        match h {
+            Halted::Exhausted => Self::Exhausted,
+            Halted::Stopped => Self::Stopped,
+        }
+    }
+}
+
 /// How often a step outwards is halved ([`reach`]): down to `2^-10` of the way.
 const HALVINGS: u32 = 10;
 
@@ -539,17 +557,17 @@ const HALVINGS: u32 = 10;
 /// parameter): the end of the last one that is, `from` where none is. Every step taken moves
 /// strictly on, and no more than [`HALVINGS`] are halved, so it ends whatever the floats: a step
 /// too small to leave the parameter it starts from ends it there.
-fn reach(
+pub(super) fn reach(
     clear: impl Fn(f64, f64) -> bool,
     from: f64,
     to: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<f64, RevolvedError> {
+) -> Result<f64, Halted> {
     let (mut at, mut step, mut halved) = (from, to - from, 0);
     while at != to {
-        stop.check().map_err(|_| RevolvedError::Stopped)?;
-        budget.charge(1).map_err(|_| RevolvedError::Exhausted)?;
+        stop.check().map_err(|_| Halted::Stopped)?;
+        budget.charge(1).map_err(|_| Halted::Exhausted)?;
         let next = if (to - at).abs() <= step.abs() {
             to
         } else {

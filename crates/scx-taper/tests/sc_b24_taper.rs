@@ -202,7 +202,7 @@ fn area_of(b: &Brep, faces: impl IntoIterator<Item = FaceId>) -> f64 {
 }
 
 fn walls(f: &TaperFaces) -> Vec<FaceId> {
-    f.walls.iter().flatten().copied().collect()
+    f.walls.iter().flatten().flatten().copied().collect()
 }
 
 fn rel(a: f64, b: f64) -> f64 {

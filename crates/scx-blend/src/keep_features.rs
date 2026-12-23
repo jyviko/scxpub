@@ -5,7 +5,8 @@
 //! A boss or a cut whose footprint is an inner loop of a face a round rolls on, lying whole in
 //! the strip of that face the round takes (its band), stays: the round is built as if the
 //! feature were not there, a cut's walls go on down to the round, and a boss's walls are
-//! continued down from its footprint, along the face's normal, to the round.
+//! continued down from its footprint to the round: along the face's normal, or, where one
+//! leans, each on its own surface (row `PF6778`, below).
 //!
 //! **The pin's method** (`FilletSession::keep_features_in_bands`): the round's sheet is built
 //! along the whole edge; each sheet face is sectioned by each feature wall (a boss's walls
@@ -60,10 +61,27 @@
 //! Boolean here does the same). A boss stands only on a plane. One whose walls keep inside its
 //! footprint's column (planes and cylinders along the normal, cones about it narrowing away
 //! from the face, capped by planes square to it) is put back by that column; one leaving it
-//! (widening, leaning out or overhanging) whose faces' boxes lie on its side of the support's
-//! plane is put back by a column that is the footprint's below the plane and, above it, a
+//! (widening, leaning out or overhanging) whose faces lie on its side of the support's
+//! plane (`stands_above`) is put back by a column that is the footprint's below the plane and, above it, a
 //! prism holding the boss's boxes, so the boss stands whole on its walls continued down from
-//! the footprint, as the pin's (PF1076). Anything else (a boss on a curved support, or one
+//! the footprint, as the pin's (PF1076).
+//!
+//! **Sides that lean** (row `PF6778`, Brett D113). Under a convex blend with
+//! [`crate::WallFoot::Stop`], a boss one of whose walls does not run along the support's normal
+//! has every wall carried on below its foot on that wall's own surface, clipped to the part:
+//! `R ∪ (B ∩ D)`, with `D` the boss alone (the body less `B0`) and the face it was cut off by
+//! moved down past the round ([`scx_local::move_faces`]), of `B ∩ D` the piece the boss stands
+//! on. A bore down to the face the boss stands on ends there: what lies below its floor stays. So
+//! no crease is left at the foot, and free walls follow the rule of those that run off
+//! the part (row `PF6516`). Where the walls meet each other before the round closes them
+//! (a cone's apex in the cut), the boss is refused, [`KeepError::SidesDoNotClose`], and where they are
+//! not proved to keep clear of each other, [`KeepError::SidesNotTold`]. The pin
+//! goes on straight down here for walls leaning up to its angular tolerance, and along the
+//! walls where the round's contact line runs into the foot, so its result jumps between the
+//! two as the round grows; its own source calls the first a stand-in. A concave round and a
+//! blend cut under the walls keep the footprint's column.
+//!
+//! Anything else (a boss on a curved support, or one
 //! reaching below its support's plane) takes the blend as it is, which refuses a footprint in
 //! the band as [`InsertError::Consumed`]; the pin refuses a boss on a curved support too
 //! (`WallsNotUpright`).
@@ -87,10 +105,8 @@
 //! feature astride a constant round's contact line takes the blend as it is.
 //!
 //! **Differs from the pin.** The pin refuses a boss whose walls lean past the fillet's angular
-//! tolerance (30 and 45 degrees in its tests); a cone narrowing away from the face is inside
-//! its footprint's column at any lean and is kept here, the column under the footprint as for
-//! an upright boss, and a boss widening away from it is kept whole at any lean (the pin
-//! keeps a cone widening 11.3 degrees at the same closed form and refuses 26.6). That refusal is the tolerance cap of the pin's normal test, not a limit of
+//! tolerance (30 and 45 degrees in its tests, and a cone widening 26.6); here a boss is kept
+//! at any lean, on its own sides (above). That refusal is the tolerance cap of the pin's normal test, not a limit of
 //! the result. On a rim the pin keeps a hole but loses its void (its volume is the round's
 //! without the hole) and refuses a boss (`RoundNotSewn`); in a concave round's band it loses
 //! a boss standing through the fill. Here each is its closed form (the tests in
@@ -102,6 +118,7 @@ use scx_bodyq::{BodyqDefect, BodyqError};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins};
+use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, extrude};
@@ -157,6 +174,25 @@ pub enum KeepError {
         /// The box's or the move's failure, where one failed.
         why: Option<BodyqError>,
     },
+    /// A boss's sloping sides, carried on below its foot, do not close on the blend or on the
+    /// part's own faces (row PF6778): they come together first (a cone at its apex, two planes
+    /// at a line), or they could not be carried on that far.
+    SidesDoNotClose {
+        /// The face the boss stands on.
+        support: FaceId,
+        /// The boss's faces at its foot.
+        sides: Vec<FaceId>,
+        /// The step that failed, where one did.
+        why: Option<Box<LocalError>>,
+    },
+    /// Carried on below its foot, a boss's sloping sides are not proved to keep clear of each
+    /// other, or the piece of the part the boss stands on is not told from the others.
+    SidesNotTold {
+        /// The face the boss stands on.
+        support: FaceId,
+        /// The boss's faces at its foot.
+        sides: Vec<FaceId>,
+    },
 }
 
 impl KeepError {
@@ -165,10 +201,11 @@ impl KeepError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Delete(e) => e.kind(),
+            Self::SidesDoNotClose { why: Some(e), .. } => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
-            Self::OtherRound { .. } => ErrorKind::Unsupported,
-            Self::SealedCut { .. } => ErrorKind::Refused,
+            Self::OtherRound { .. } | Self::SidesNotTold { .. } => ErrorKind::Unsupported,
+            Self::SealedCut { .. } | Self::SidesDoNotClose { why: None, .. } => ErrorKind::Refused,
             Self::Unbounded { why: Some(e), .. } => e.kind(),
             Self::Unbounded { why: None, .. } => ErrorKind::Defect,
         }
@@ -200,6 +237,22 @@ impl core::fmt::Display for KeepError {
                     "a through cut's prism has no proved end over its support"
                 )
             }
+            Self::SidesDoNotClose { why: Some(e), .. } => {
+                write!(
+                    f,
+                    "a boss's sloping sides are not carried on below its foot: {e}"
+                )
+            }
+            Self::SidesNotTold { .. } => write!(
+                f,
+                "a boss's sloping sides, carried on below its foot, are not proved to stay clear of \
+                 each other, or to hold one piece of the part"
+            ),
+            Self::SidesDoNotClose { why: None, .. } => write!(
+                f,
+                "a boss's sloping sides, carried on below its foot, meet each other before they \
+                 reach the blend"
+            ),
         }
     }
 }
@@ -239,12 +292,28 @@ struct Column {
     segs: Vec<Segment>,
     /// The footprint's box.
     footbox: Extent3d,
+    /// The boss's faces at its foot.
+    walls: Vec<FaceId>,
     /// For a boss leaving its footprint's column (widening, leaning or overhanging, wholly on
     /// the boss's side of the support's plane): the rectangle `[x0, y0, x1, y1]` in the frame
     /// that holds the boss's faces' boxes, grown by its own size each way. Above the support
     /// the column is that rectangle's prism, below it the footprint's, the pin's walls
     /// continued down from the footprint under a boss kept whole.
     over: Option<[f64; 4]>,
+    /// For a boss with a side at its foot that leans to the support's normal, under a convex
+    /// blend stopped on the walls: what carries its sides on (row PF6778).
+    slopes: Option<Slopes>,
+}
+
+/// A boss's sides at its foot, to be carried on below it along their own surfaces.
+struct Slopes {
+    /// The faces at the foot.
+    walls: Vec<FaceId>,
+    /// The foot's edges.
+    rim: Vec<scx_brep::EdgeId>,
+    /// The depth below the foot at which the sides come together, where that is read: a cone's
+    /// apex, a sphere's lowest point, the end of a foot edge between two straight ones.
+    meet: Option<f64>,
 }
 
 /// The features `asks` keep on `body` (module docs), decided before the blend.
@@ -505,7 +574,7 @@ pub(crate) fn ahead(
                         &rim,
                         &asked,
                         foot,
-                        (size, concave),
+                        (size, concave, stops && !concave),
                         &mut budget,
                         cx,
                     )?
@@ -1467,7 +1536,8 @@ type Planar = (Vec3, Frame, Option<Vec<Segment>>);
 /// plane (module docs). In a `concave` round's band a cut whose faces reach the support or
 /// an asked edge runs on through the body: it is kept as [`Through`] where its walls are
 /// planes, cylinders or swept NURBS along the support's normal on a plane with a footprint of
-/// segments (PF2614), else `None` as before.
+/// segments (PF2614), else `None` as before. With `own` a boss's leaning sides go on along their
+/// own surfaces ([`Slopes`], row PF6778).
 #[allow(clippy::too_many_arguments)]
 fn feature(
     body: &Brep,
@@ -1475,7 +1545,7 @@ fn feature(
     rim: &[scx_brep::EdgeId],
     asked: &BTreeSet<scx_brep::EdgeId>,
     (planar, footbox): (Option<Planar>, Extent3d),
-    (size, concave): (f64, bool),
+    (size, concave, own): (f64, bool, bool),
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Feature>, InsertError> {
@@ -1589,27 +1659,31 @@ fn feature(
         return Ok(None);
     };
     let up = if side > 0.0 { normal } else { -normal };
-    let reach = footbox.max_length();
     let Some(frame) = Frame::new(o, up, frame.x().into()) else {
         return Ok(None);
     };
+    // the most a wall runs, up to the boss's top or down to the body's far side: what leans by
+    // more than the zone over it is no upright wall
+    let Some(whole) = body.bounding_box() else {
+        return Ok(None);
+    };
+    let reach = corners(whole)
+        .into_iter()
+        .map(|c| (c - o).dot(up).abs())
+        .fold(footbox.max_length(), f64::max);
     let over = if faces
         .iter()
         .all(|&f| inside_column(body, f, &walls, up, &frame, reach, zone))
     {
         None
     } else {
-        // a boss leaving its column is kept whole where its faces' boxes lie on its side of
-        // the support's plane (the prism over the support then holds it, and nothing of the
-        // body below the plane is read from it)
+        // a boss leaving its column is kept whole where its faces lie on its side of the
+        // support's plane (the prism over the support then holds it, and nothing of the body
+        // below the plane is read from it)
+        if !stands_above(body, &faces, &rims, &frame, budget, cx)? {
+            return Ok(None);
+        }
         let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
-        // the boxes are grown by the body's resolution, as the footprint's box is: a face
-        // box may reach below the plane as far as the footprint's does, and a zone more
-        let floor = corners(footbox)
-            .into_iter()
-            .map(|c| (c - o).dot(up))
-            .fold(0.0, f64::min)
-            - zone;
         let mut rect = [
             f64::INFINITY,
             f64::INFINITY,
@@ -1622,9 +1696,6 @@ fn feature(
             };
             for c in corners(b) {
                 let w = c - o;
-                if w.dot(up) < floor {
-                    return Ok(None);
-                }
                 let (px, py) = (w.dot(x), w.dot(y));
                 rect = [
                     rect[0].min(px),
@@ -1651,6 +1722,15 @@ fn feature(
     } else {
         segs.into_iter().map(mirror_y).collect()
     };
+    let slopes = (own
+        && !walls
+            .iter()
+            .all(|&w| upright(body, w, up, zone / reach.max(zone))))
+    .then(|| Slopes {
+        meet: sides_meet(body, &walls, &rims, &frame),
+        walls: walls.iter().copied().collect(),
+        rim: rim.to_vec(),
+    });
     Ok(Some(Feature {
         support,
         faces,
@@ -1658,10 +1738,182 @@ fn feature(
             frame,
             segs,
             footbox,
+            walls: walls.into_iter().collect(),
             over,
+            slopes,
         }),
         through: None,
     }))
+}
+
+/// Whether wall `w` runs along `up`, to the angle `tilt`: a plane, a cylinder or a swept NURBS.
+fn upright(body: &Brep, w: FaceId, up: Vec3, tilt: f64) -> bool {
+    let along = |z: Vec3| z.cross(up).length() <= tilt;
+    body.face(w).is_some_and(|face| match face.surface() {
+        Surface::Plane(p) => Vec3::from(p.frame().z()).dot(up).abs() <= tilt,
+        Surface::Cylinder(c) => along(c.frame().z().into()),
+        Surface::Nurbs(n) => swept_along(n, along),
+        _ => false,
+    })
+}
+
+/// The least depth below `frame`'s plane at which a boss's sides `walls`, carried on below its
+/// foot `rims`, come together, of those read in closed form: a cone's apex, a sphere's lowest
+/// point, and a straight foot edge whose two corners, each running on along the straight side
+/// edge that leaves it, meet.
+fn sides_meet(
+    body: &Brep,
+    walls: &BTreeSet<FaceId>,
+    rims: &BTreeSet<scx_brep::EdgeId>,
+    frame: &Frame,
+) -> Option<f64> {
+    let up: Vec3 = frame.z().into();
+    let depth = |p: Point3| (frame.origin() - p).dot(up);
+    let ends = walls.iter().filter_map(|&w| match body.face(w)?.surface() {
+        Surface::Cone(c) => Some(depth(c.pole().point)),
+        Surface::Sphere(s) => Some(depth(s.frame().origin()) + s.radius().mm()),
+        _ => None,
+    });
+    // how a foot corner moves along the plane for each unit down
+    let run = |v: scx_brep::VertexId| -> Option<Vec3> {
+        let mut sides = body.vertex(v)?.edges().filter(|e| !rims.contains(&e.id()));
+        let (side, None) = (sides.next()?, sides.next()) else {
+            return None;
+        };
+        let EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        } = side.shape()
+        else {
+            return None;
+        };
+        let d = side.end().point() - side.start().point();
+        let climb = d.dot(up);
+        (climb.abs() > 1e-9 * d.length()).then(|| up - d * (1.0 / climb))
+    };
+    let edges = rims.iter().filter_map(|&e| {
+        let edge = body.edge(e)?;
+        let EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        } = edge.shape()
+        else {
+            return None;
+        };
+        let (a, b) = (edge.start(), edge.end());
+        let span = b.point() - a.point();
+        let closing = (run(a.id())? - run(b.id())?).dot(span);
+        (closing > 0.0).then(|| span.dot(span) / closing)
+    });
+    ends.chain(edges).filter(|h| *h > 0.0).reduce(f64::min)
+}
+
+/// Whether every one of a boss's `faces` is proved to stand on the z side of `frame`'s plane, its
+/// support's, or below it by no more than its footprint may lie off that plane: the body's
+/// resolution and the records of the edges `rims` of the footprint. A face is read by its range
+/// along z, never by its box, which in a turned part reaches below the plane by as much as it is
+/// wide; where the range dips under a face that does not (a cylinder leaning over the support, row
+/// `PF7002`), by its edges. `false` too where a face has no finite range.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn stands_above(
+    body: &Brep,
+    faces: &[FaceId],
+    rims: &BTreeSet<scx_brep::EdgeId>,
+    frame: &Frame,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let up: Vec3 = frame.z().into();
+    let foot = frame.origin().to_vec().dot(up);
+    let off = rims
+        .iter()
+        .filter_map(|&e| body.edge(e)?.accuracy())
+        .map(|a| a.acc.length().mm())
+        .fold(0.0, f64::max)
+        + body.resolution().zone().mm();
+    for &f in faces {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1)?;
+        let Some(face) = body.face(f) else {
+            return Ok(false);
+        };
+        let (Ok(range), Some(b)) = (scx_bodyq::face_range_along(face, up), face.bounding_box())
+        else {
+            return Ok(false);
+        };
+        // what the sums lose to rounding at these coordinates
+        let far = [b.min(), b.max(), frame.origin()]
+            .iter()
+            .flat_map(|p| p.to_array().map(f64::abs))
+            .fold(1.0, f64::max);
+        let floor = -off - 64.0 * f64::EPSILON * far;
+        if !(range.lo.is_finite() && range.hi.is_finite() && floor.is_finite()) {
+            return Ok(false);
+        }
+        if range.lo - foot < floor && !edges_hold_above(body, f, rims, frame, floor, budget, cx)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether face `f` of a boss is proved to keep above `floor` along `frame`'s z by its edges: those
+/// of `rims`, its footprint's, lie on the frame's plane. The height is linear along each line of a
+/// plane, a cylinder or a cone, so the face's least is at an edge, or at the apex of a cone where
+/// the face holds that. `false` for any other surface and where an edge or the apex is not read.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn edges_hold_above(
+    body: &Brep,
+    f: FaceId,
+    rims: &BTreeSet<scx_brep::EdgeId>,
+    frame: &Frame,
+    floor: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    match face.surface() {
+        Surface::Plane(_) | Surface::Cylinder(_) => {}
+        Surface::Cone(c) => {
+            let apex = c.pole().point;
+            let height = (apex - frame.origin()).dot(frame.z().into());
+            if !(height.is_finite() && height >= floor) {
+                match scx_bodyq::face_contains(body, f, apex, budget, cx.stop) {
+                    Ok(false) => {}
+                    Err(BodyqError::Cancelled) => return Err(InsertError::Stopped),
+                    Err(BodyqError::Exhausted { limit }) => {
+                        return Err(InsertError::Exhausted(scx_num::budget::Exhausted { limit }));
+                    }
+                    Ok(true) | Err(_) => return Ok(false),
+                }
+            }
+        }
+        _ => return Ok(false),
+    }
+    for u in face.uses() {
+        let e = u.edge().id();
+        if rims.contains(&e) {
+            continue;
+        }
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1)?;
+        let Some(seen) = crate::edge_reach::Framed::new(body, e, frame) else {
+            return Ok(false);
+        };
+        let [least, most] = seen.whole_along(Vec3::new(0.0, 0.0, 1.0));
+        if !(least.is_finite() && most.is_finite() && least >= floor) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A segment with its y coordinates negated (the frame turned half about its x axis).
@@ -1862,12 +2114,16 @@ pub(crate) fn blend_kept(
         body.edge(m.edge)
             .is_some_and(|e| e.fins().any(|f| f.face == support))
     };
+    // the bosses alone, by the body's own ids: the body less the body without its features
+    let mut stood: Option<Brep> = None;
     for f in &kept.features {
         let Some(Column {
             frame,
             segs,
             footbox,
+            walls,
             over,
+            slopes,
         }) = &f.column
         else {
             continue;
@@ -1896,12 +2152,30 @@ pub(crate) fn blend_kept(
             .map(|c| (c - o).dot(up))
             .fold(0.0, f64::max)
             + whole.max_length();
+        // a boss with leaning sides: itself, its foot moved down past the blend
+        let sloped = match slopes {
+            None => None,
+            Some(s) => {
+                let alone = if let Some(alone) = stood.take() {
+                    alone
+                } else {
+                    let alone = boolean(body, &deleted.body, BooleanOp::Subtract, cx)
+                        .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+                    work += alone.report.work;
+                    alone.body
+                };
+                let boss = carried_boss(&alone, s, frame, depth_of(sheet), f.support, cx)?;
+                stood = Some(alone);
+                Some(boss)
+            }
+        };
         // the column's box, and the rounds that do not roll on the support kept clear of it
         let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
         let rect_at = |[x0, y0, x1, y1]: [f64; 4], h: f64| {
             [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[a, b]| o + x * a + y * b + up * h)
         };
         let column_box = match over {
+            _ if sloped.is_some() => sloped.as_ref().and_then(|(b, _)| b.bounding_box()),
             None => Extent3d::hull(
                 corners(*footbox)
                     .into_iter()
@@ -1926,14 +2200,18 @@ pub(crate) fn blend_kept(
                 face: other.face,
             }));
         }
-        let region = Region::new(segs.clone(), Vec::new(), cx.doc.resolution())
-            .map_err(|e| refuse(f.support)(KeepError::Make(e.into())))?;
-        let top = if over.is_some() { 0.0 } else { height };
-        let span = Span::new(Length::from_mm(-depth), Length::from_mm(top));
-        let mut column = extrude(&region, frame, span, cx)
-            .map_err(|e| refuse(f.support)(KeepError::Make(e)))?
-            .body;
-        if let Some([x0, y0, x1, y1]) = *over {
+        let (mut column, cap) = if let Some((boss, cap)) = sloped {
+            (boss, Some(cap))
+        } else {
+            let region = Region::new(segs.clone(), Vec::new(), cx.doc.resolution())
+                .map_err(|e| refuse(f.support)(KeepError::Make(e.into())))?;
+            let top = if over.is_some() { 0.0 } else { height };
+            let span = Span::new(Length::from_mm(-depth), Length::from_mm(top));
+            let made = extrude(&region, frame, span, cx)
+                .map_err(|e| refuse(f.support)(KeepError::Make(e)))?;
+            (made.body, None)
+        };
+        if let (Some([x0, y0, x1, y1]), None) = (*over, cap) {
             // the prism over the support holding the boss, on the footprint's column below
             let [a, b, c, d] =
                 [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[u, v]| Point2::new(u, v));
@@ -1957,10 +2235,27 @@ pub(crate) fn blend_kept(
         // perf: SD92: a boss with a polynomial NURBS footprint makes NURBS walls on both the
         // boss and its column; these two Booleans then cost 47.7G instructions for the 4-span
         // spline boss under a round r 8 (main refused it at 0.325G; pin figure owed)
-        let tool = boolean(body, &column, BooleanOp::Intersect, cx)
+        let mut tool = boolean(body, &column, BooleanOp::Intersect, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        // past a gap in the part the column holds nothing of what the boss stands on
+        if tool.body.regions().filter(|r| r.is_solid()).count() > 1 {
+            let told = with_boss(&tool.body, walls, &tool.changes, cx)?;
+            tool.body = told.ok_or_else(|| {
+                refuse(f.support)(KeepError::SidesNotTold {
+                    support: f.support,
+                    sides: walls.clone(),
+                })
+            })?;
+        }
         let step = boolean(&at, &tool.body, BooleanOp::Union, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        if let (Some(cap), Some(s)) = (cap, slopes) {
+            // the sides close where nothing is left of the face moved down
+            let left = from_tool(&step.changes, &from_tool(&tool.changes, &[cap]));
+            if left.iter().any(|&g| step.body.face(g).is_some()) {
+                return Err(refuse(f.support)(s.open(f.support, None)));
+            }
+        }
         work += tool.report.work + step.report.work;
         // the tool's entities stand for the body's they came from, where the round left them
         let of_tool = |e: Entity| -> Vec<Origin> {
@@ -2067,6 +2362,199 @@ pub(crate) fn blend_kept(
     }
     let report = reported(&at, work);
     Ok(Blended::new(Done::new(at, changes, report), made, fills))
+}
+
+impl Slopes {
+    /// The refusal of these sides.
+    fn open(&self, support: FaceId, why: Option<LocalError>) -> KeepError {
+        KeepError::SidesDoNotClose {
+            support,
+            sides: self.walls.clone(),
+            why: why.map(Box::new),
+        }
+    }
+
+    /// The refusal of these sides where they are not told apart.
+    fn unsure(&self, support: FaceId) -> KeepError {
+        KeepError::SidesNotTold {
+            support,
+            sides: self.walls.clone(),
+        }
+    }
+}
+
+/// The faces of a Boolean's result that came from its tool's `faces`.
+fn from_tool(c: &Changes, faces: &[FaceId]) -> Vec<FaceId> {
+    let named = |o: &Origin| matches!(*o, Origin::Operand(op, Entity::Face(f)) if op.raw() == 1 && faces.contains(&f));
+    c.faces
+        .created
+        .iter()
+        .filter(|(_, os)| os.iter().any(named))
+        .map(|(f, _)| *f)
+        .collect()
+}
+
+/// The piece of `part` that holds what is left of the body's faces `walls`, the changes from the
+/// body being `c`: `None` where none is left or they lie on several pieces, so which one the boss
+/// stands on is not told, or where the piece touches another.
+fn with_boss(
+    part: &Brep,
+    walls: &[FaceId],
+    c: &Changes,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let held: BTreeSet<scx_brep::RegionId> = walls
+        .iter()
+        .flat_map(|&w| c.faces.kept(w))
+        .filter_map(|w| part.face(w))
+        .flat_map(|w| [FaceSide::Front, FaceSide::Back].map(|s| w.shell(s).region()))
+        .filter(|r| r.is_solid())
+        .map(scx_brep::Region::id)
+        .collect();
+    let mut held = held.into_iter();
+    match (held.next(), held.next()) {
+        (Some(one), None) => crate::carry_on::piece(part, one, cx),
+        _ => Ok(None),
+    }
+}
+
+/// Whether the sides `walls` of `boss`, carried on, are proved to keep clear of each other but at
+/// the edges they share, and none of them to turn over its own edge.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn sides_clear(boss: &Brep, walls: &[FaceId], cx: &mut Cx<'_>) -> Result<Clear, InsertError> {
+    let of = |f: FaceId| walls.contains(&f);
+    let loops = scx_check::loops_cross(boss, cx).map_err(crate::room::lift)?;
+    let crossed = loops.list.iter().any(|f| match *f {
+        Finding::LoopsCross { face, .. } | Finding::EdgesOverlap { face, .. } => of(face),
+        _ => false,
+    });
+    if crossed {
+        return Ok(Clear::Meet);
+    }
+    let mut unsure = loops.undecided.iter().any(|u| match *u {
+        Undecided::LoopsCross { face, .. } => of(face),
+        _ => true,
+    });
+    if walls.len() > 1 {
+        let pairs: BTreeSet<_> = walls
+            .iter()
+            .flat_map(|&a| walls.iter().map(move |&b| (a, b)))
+            .filter(|(a, b)| a < b)
+            .collect();
+        let met = scx_check::faces_cross_of(boss, &pairs, cx).map_err(crate::room::lift)?;
+        if !met.list.is_empty() {
+            return Ok(Clear::Meet);
+        }
+        unsure |= !met.undecided.is_empty();
+    }
+    Ok(if unsure { Clear::Unsure } else { Clear::Yes })
+}
+
+/// [`sides_clear`]'s answer.
+enum Clear {
+    /// Proved clear.
+    Yes,
+    /// Two sides meet, or one crosses itself.
+    Meet,
+    /// Not decided.
+    Unsure,
+}
+
+/// `boss`, cut off at its foot by the face `cap`, with the pockets that open there filled: a bore
+/// down to the support has its floor there, so its wall is no side to carry on, and what lies below
+/// that floor stays with the rest under the boss. The filled boss is proved to hold all of the boss.
+fn foot_filled(
+    boss: Brep,
+    cap: FaceId,
+    s: &Slopes,
+    support: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, FaceId), InsertError> {
+    let refuse = |cause| InsertError::Kept {
+        face: support,
+        cause,
+    };
+    let pockets: BTreeSet<FaceId> = boss
+        .face(cap)
+        .into_iter()
+        .flat_map(|f| f.loops().collect::<Vec<_>>())
+        .filter(|l| !l.uses().any(|u| s.rim.contains(&u.edge().id())))
+        .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .filter_map(|e| boss.edge(e))
+        .flat_map(|e| e.fins().map(|fin| fin.face).collect::<Vec<_>>())
+        .filter(|&f| f != cap)
+        .collect();
+    if pockets.is_empty() {
+        return Ok((boss, cap));
+    }
+    let pockets: Vec<FaceId> = pockets.into_iter().collect();
+    let filled = scx_local::delete_faces(&boss, &pockets, cx)
+        .map_err(|e| refuse(s.open(support, Some(e))))?;
+    let lost = boolean(&boss, &filled.body, BooleanOp::Subtract, cx)
+        .map_err(|e| refuse(KeepError::Boolean(e)))?;
+    let cap = filled.changes.faces.kept(cap).first().copied();
+    match cap {
+        Some(cap) if !lost.body.regions().any(scx_brep::Region::is_solid) => Ok((filled.body, cap)),
+        _ => Err(refuse(s.unsure(support))),
+    }
+}
+
+/// The boss with the sides `s` out of `alone` (the body's bosses, by the body's own ids), the
+/// face it was cut off by moved down so far that its sides, each on its own surface, run past
+/// `reach` below the foot, or to just short of where they come together: that body and the moved
+/// face.
+fn carried_boss(
+    alone: &Brep,
+    s: &Slopes,
+    frame: &Frame,
+    reach: f64,
+    support: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, FaceId), InsertError> {
+    let refuse = |why| InsertError::Kept {
+        face: support,
+        cause: s.open(support, why),
+    };
+    let unsure = || InsertError::Kept {
+        face: support,
+        cause: s.unsure(support),
+    };
+    let boss = with_boss(alone, &s.walls, &Changes::default(), cx)?.ok_or_else(unsure)?;
+    let cap = s
+        .rim
+        .iter()
+        .filter_map(|&e| boss.edge(e))
+        .flat_map(|e| e.fins().map(|fin| fin.face).collect::<Vec<_>>())
+        .find(|f| !s.walls.contains(f))
+        .ok_or_else(|| refuse(None))?;
+    let (boss, cap) = foot_filled(boss, cap, s, support, cx)?;
+    let past = reach * (1.0 + 1.0 / 8.0);
+    let depth = s
+        .meet
+        .map_or(past, |meet| past.min(meet * (1.0 - 1.0 / 1024.0)));
+    let up: Vec3 = frame.z().into();
+    let down = scx_local::Motion::Translate(up * -depth);
+    let moved = scx_local::move_faces(&boss, &[cap], down, cx).map_err(|e| refuse(Some(e)))?;
+    let cap = moved
+        .changes
+        .faces
+        .kept(cap)
+        .first()
+        .copied()
+        .ok_or_else(|| refuse(None))?;
+    let walls: Vec<FaceId> = s
+        .walls
+        .iter()
+        .flat_map(|&w| moved.changes.faces.kept(w))
+        .collect();
+    match sides_clear(&moved.body, &walls, cx)? {
+        Clear::Yes => Ok((moved.body, cap)),
+        Clear::Meet => Err(refuse(None)),
+        Clear::Unsure => Err(unsure()),
+    }
 }
 
 /// How far the fills of the rounds rolling on a through cut's support reach along its normal
@@ -2332,6 +2820,100 @@ impl scx_brep::Located for KeepError {
             Self::OtherRound { face } => face.loci(),
             Self::SealedCut { edge, cut } => [edge.loci(), cut.loci()].concat(),
             Self::Unbounded { support, .. } => support.loci(),
+            Self::SidesDoNotClose { support, sides, .. }
+            | Self::SidesNotTold { support, sides } => [support.loci(), sides.loci()].concat(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    /// Row PF7002: a boss with an arm out over the block's edge whose end hangs 1 below the block's
+    /// top does not stand above it, however the part is turned; one whose arm ends 1 above does, and
+    /// so does a cylinder leaning 3 in 4, whose face's box dips below. (The footprint's box, turned,
+    /// reaches 3 below the top, and was the allowance.)
+    #[test]
+    fn a_boss_below_its_support_is_told_from_one_above_however_the_part_is_turned() {
+        let h = 0.5_f64.sqrt();
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mm = Length::from_mm;
+        for (z, x) in [
+            (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)),
+            (Vec3::new(h, 0.0, h), Vec3::new(0.0, -1.0, 0.0)),
+            (Vec3::new(0.36, 0.48, 0.8), Vec3::new(0.8, -0.6, 0.0)),
+        ] {
+            let y = z.cross(x);
+            let at = |p: [f64; 3]| Point3::new(0.0, 0.0, 0.0) + x * p[0] + y * p[1] + z * p[2];
+            let mut prism = |f: &Frame, pts: &[[f64; 2]], span: [f64; 2]| {
+                let p = |i: usize| Point2::new(pts[i % pts.len()][0], pts[i % pts.len()][1]);
+                let segs = (0..pts.len())
+                    .map(|i| Segment::line(p(i), p(i + 1)))
+                    .collect();
+                let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
+                extrude(&region, f, Span::new(mm(span[0]), mm(span[1])), &mut cx)
+                    .unwrap()
+                    .body
+            };
+            let foot = Frame::new(at([0.0, 0.0, 10.0]), z, x).unwrap();
+            let block = prism(
+                &foot,
+                &[[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]],
+                [-10.0, 0.0],
+            );
+            let side = Frame::new(at([17.0, 0.0, 10.0]), x, y).unwrap();
+            let mut arm = |end: f64| {
+                let outline = [
+                    [1.5, -3.0],
+                    [7.5, -3.0],
+                    [7.5, 8.0],
+                    [-9.0, 8.0],
+                    [-9.0, end],
+                    [-3.0, end],
+                    [-3.0, 4.0],
+                    [1.5, 4.0],
+                ];
+                prism(&side, &outline, [0.0, 6.0])
+            };
+            let (below, above) = (arm(-1.0), arm(1.0));
+            let axis = Frame::new(at([20.0, 2.7, 7.6]), y * 0.6 + z * 0.8, x).unwrap();
+            let leaning = scx_make::cylinder(&axis, mm(2.4), mm(11.0), &mut cx)
+                .unwrap()
+                .body;
+            for (boss, stands) in [(below, false), (above, true), (leaning, true)] {
+                let body = boolean(&block, &boss, BooleanOp::Union, &mut cx)
+                    .unwrap()
+                    .body;
+                let along = |p: Point3| (p - at([0.0; 3])).dot(x);
+                // the block's own faces reach its corners
+                let faces: Vec<FaceId> = body
+                    .faces()
+                    .filter(|f| {
+                        f.uses()
+                            .all(|u| (1.0..39.0).contains(&along(u.start().point())))
+                    })
+                    .map(scx_brep::Face::id)
+                    .collect();
+                let rims: BTreeSet<_> = body
+                    .edges()
+                    .filter(|e| {
+                        let on = e.fins().filter(|n| faces.contains(&n.face)).count();
+                        on == 1 && e.fins().count() == 2
+                    })
+                    .map(scx_brep::Edge::id)
+                    .collect();
+                assert!(!faces.is_empty() && !rims.is_empty());
+                let mut budget = cx.budget();
+                assert_eq!(
+                    stands_above(&body, &faces, &rims, &foot, &mut budget, &cx),
+                    Ok(stands),
+                    "up {z:?}"
+                );
+            }
         }
     }
 }

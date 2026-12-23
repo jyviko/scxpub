@@ -178,6 +178,15 @@ fn column_under_footprint() -> f64 {
     simpson(f, -PI / 2.0, PI / 2.0, 4000)
 }
 
+/// What the round r 8 would take from inside a cone boss's own side carried on below its foot, a
+/// circle of r 2 about y 4, the side `slope` wider for each 1 down (row `PF6778`, Brett D113).
+fn cone_below_footprint(slope: f64) -> f64 {
+    crate::sc::kept_below(true, 8.0, |t, y| {
+        let r = (2.0 + slope * t).max(1e-12);
+        crate::sc::ellipse_within(4.0, [r, r], y)
+    })
+}
+
 fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, spans: u32) -> f64 {
     let h = (b - a) / f64::from(spans);
     let inner: f64 = (1..spans)
@@ -307,20 +316,21 @@ fn cones_are_kept() {
     let (v, n) = rounded(&boss, 8.0).unwrap();
     assert_near_closed_form(
         v,
-        rounded_r8() + frustum(2.0, 1.0, 5.0) + column_under_footprint(),
+        rounded_r8() + frustum(2.0, 1.0, 5.0) + cone_below_footprint(0.2),
     );
-    // the pin has 11; here the column's wall is one cylinder face
-    assert_eq!(n, 10);
+    // row PF6778: the cone goes on below its foot as one face (the pin goes straight down there:
+    // 11 faces, and 14.714 left for 18.62)
+    assert_eq!(n, 9);
     let pit = with(&cone([20.0, 4.0, 15.0], 1.0, 2.0, 5.5), BooleanOp::Subtract);
     let (v, n) = rounded(&pit, 8.0).unwrap();
     assert_near_closed_form(v, rounded_r8() - cone_pit_void());
     assert_eq!(n, 9);
 }
 
-/// A boss leaning 19, 30 and 45 degrees: each kept, its footprint's column carried down to
-/// the round. The pin keeps 19 and refuses 30 and 45, past its fillet's angular tolerance; a
-/// cone narrowing away from the top lies inside its footprint's column at any lean, so the
-/// closed form holds for each (a departure from the pin, docs/research/88).
+/// A boss leaning 19, 30 and 45 degrees: each kept, its own side carried on down to the round
+/// and, where it widens past the block's front, clipped there (row PF6778). The pin keeps 19 on
+/// its footprint's column (14.714 left for 25.46) and refuses 30 and 45, past its fillet's
+/// angular tolerance.
 #[test]
 fn a_leaning_boss_is_kept_at_any_lean() {
     for h in [2.9, 1.732, 1.0] {
@@ -328,29 +338,28 @@ fn a_leaning_boss_is_kept_at_any_lean() {
         let (v, n) = rounded(&boss, 8.0).unwrap();
         assert_near_closed_form(
             v,
-            rounded_r8() + frustum(2.0, 1.0, h) + column_under_footprint(),
+            rounded_r8() + frustum(2.0, 1.0, h) + cone_below_footprint(1.0 / h),
         );
-        assert_eq!(n, 10, "lean of height {h}");
+        assert_eq!(n, 9, "lean of height {h}");
     }
 }
 
 /// A boss widening away from the top (a cone r 2 at its foot, 2.5, 3 and 4.5 at its top 5
-/// up: walls leaning out 5.7, 11.3 and 26.6 degrees) is kept whole, the column under its
-/// footprint carried down to the round, as the pin's walls continued from the footprint
-/// (PF1076). The pin keeps 2.5 and 3 at the same closed form (pin probe 23545.182453612 and
-/// 23564.817407697, 11 faces: its column wall in two) and refuses 4.5 (`WallsNotUpright`),
-/// past its fillet's angular tolerance; that refusal is the tolerance cap of its normal
-/// test, not a limit of the result, so each lean is kept here to the closed form.
+/// up: walls leaning out 5.7, 11.3 and 26.6 degrees) is kept whole, its own side carried on
+/// down to the round (row PF6778: 13.37, 12.25 and 9.77 left). The pin keeps 2.5 and 3 on the
+/// column straight under the footprint (14.714 left: pin probe 23545.182453612 and
+/// 23564.817407697, 11 faces) and refuses 4.5 (`WallsNotUpright`), past its fillet's angular
+/// tolerance.
 #[test]
-fn a_widening_boss_is_kept_whole_on_its_footprint_s_column() {
+fn a_widening_boss_is_kept_whole_on_its_own_side() {
     for top in [2.5, 3.0, 4.5] {
         let boss = with(&cone([20.0, 4.0, 20.0], 2.0, top, 5.0), BooleanOp::Union);
         let (v, n) = rounded(&boss, 8.0).unwrap();
         assert_near_closed_form(
             v,
-            rounded_r8() + frustum(2.0, top, 5.0) + column_under_footprint(),
+            rounded_r8() + frustum(2.0, top, 5.0) + cone_below_footprint((2.0 - top) / 5.0),
         );
-        assert_eq!(n, 10, "top {top}");
+        assert_eq!(n, 9, "top {top}");
     }
 }
 
@@ -638,6 +647,34 @@ fn rim_column_under_disc() -> f64 {
     )
 }
 
+/// What the rim round r 3 would take from inside the cone boss on that disc carried on below it,
+/// 1 in 8 wider for each 1 down (row PF6778): at each depth the cone's disc about 18.5 less the
+/// part of it within the round's circle there, the lens of two circles.
+fn rim_cone_below_disc() -> f64 {
+    let past = |t: f64, big: f64| {
+        let (c, r) = (18.5, 0.5 + t / 8.0);
+        if big <= c - r {
+            return PI * r * r;
+        }
+        if big >= c + r {
+            return 0.0;
+        }
+        let near = (c * c + r * r - big * big) / (2.0 * c);
+        let far = c - near;
+        let part = |r: f64, d: f64| r * r * fmath::acos(d / r) - d * (r * r - d * d).sqrt();
+        PI * r * r - part(r, near) - part(big, far)
+    };
+    simpson(
+        |s| {
+            let t = 3.0 * (1.0 - fmath::cos(s));
+            3.0 * fmath::sin(s) * past(t, 17.0 + 3.0 * fmath::sin(s))
+        },
+        0.0,
+        PI / 2.0,
+        40_000,
+    )
+}
+
 /// The same column under the square 18..19 x -0.5..0.5.
 fn rim_column_under_square() -> f64 {
     simpson(
@@ -676,9 +713,9 @@ fn bosses_in_a_rim_round_s_band_are_kept() {
     println!("rim cone boss: volume {v:.17}, faces {faces}");
     assert_near_closed_form(
         v,
-        rim_rounded_r3() + frustum(0.5, 0.25, 2.0) + rim_column_under_disc(),
+        rim_rounded_r3() + frustum(0.5, 0.25, 2.0) + rim_cone_below_disc(),
     );
-    assert_eq!(faces, 7);
+    assert_eq!(faces, 6);
     let boss = block([18.0, -0.5, 10.0], [1.0, 1.0, 2.0]);
     let (v, faces) = rim_rounded_with(&boss, BooleanOp::Union);
     println!("rim box boss: volume {v:.17}, faces {faces}");

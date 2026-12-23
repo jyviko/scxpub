@@ -257,6 +257,7 @@ point chamfer_pair
   param seam 0.0
   param t 0.3
   pin {"area":2296.4744070191527,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3547.8991764464076}
+  pin_wrong equal-chamfer-distance-held-at-one-station truth 3546.7691
   expect known
   scx {"area":2297.8354958319196,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.127089367393}
 
@@ -274,8 +275,9 @@ point chamfer_pair_nurbs
   param seam 0.0
   param t 0.3
   pin {"area":2296.4737703158976,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3547.89917644641}
+  pin_wrong equal-chamfer-distance-held-at-one-station truth 3546.7691
   expect known
-  scx {"area":2297.8355170581794,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.1270899047427}
+  scx {"area":2297.8355003611064,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.1270899047454}
 
 point chamfer_pair_seam_y
   note chamfer_pair with the seam of the cone turned to +y: the same solid, and the same body in scx; the pin builds another.
@@ -291,6 +293,7 @@ point chamfer_pair_seam_y
   param seam 90.0
   param t 0.3
   pin {"area":2295.193301816772,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":3546.662024670356}
+  pin_wrong equal-chamfer-distance-held-at-one-station truth 3546.7691
   expect known
   scx {"area":2297.835495831919,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.1270893673914}
 
@@ -308,5 +311,6 @@ point chamfer_pair_seam_y_nurbs
   param seam 90.0
   param t 0.3
   pin {"area":2295.1874692870997,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":3546.6620246703583}
+  pin_wrong equal-chamfer-distance-held-at-one-station truth 3546.7691
   expect known
-  scx {"area":2297.835517057822,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.127089904744}
+  scx {"area":2297.8355003611873,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.127089904744}

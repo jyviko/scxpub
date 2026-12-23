@@ -53,6 +53,11 @@
 // separate step from `edges` = all, which blends the top edges in the same blend as the rest, so
 // the two are not taken together: with both on the case refuses (a script error naming them).
 
+// `base` (PF6656) is what the box stands on: the sphere (the default), or `slab`, a 24 x 24 x 5
+// block whose flat top is the floor, at z = 0: the box from 0.9 `sink` below it (inside the slab at
+// every `sink`) to `rise` above it. There a mixed corner is a torus in closed form, on stored planes
+// and on their NURBS images alike.
+
 describe("sphere_box", "Box standing out of a sphere's top, united; the junction loop, the box's upright edges, both, or every edge rounded in one blend; the sphere's seam crossing the loop at chosen places");
 
 let w      = param("w", 6.0, #{ min: 1.0, max: 18.0, unit: "mm" });
@@ -66,6 +71,7 @@ let edges  = choice("edges", "junction", ["junction", "vertical", "both", "all"]
 let fillet = param("fillet", 1.0, #{ min: 0.1, max: 4.0, unit: "mm" });
 let fillet_top = choice("fillet_top", "off", ["off", "on"]);
 let top_fillet = param("top_fillet", 0.5, #{ min: 0.1, max: 3.0, unit: "mm" });
+let base   = choice("base", "sphere", ["sphere", "slab"]);
 
 const R = 10.0;
 
@@ -83,7 +89,9 @@ if fillet_top == "on" && blend != "none" && edges == "all" {
 // `angle` says.
 let turn = angle;
 
-let s = if poles == "horizontal" {
+let s = if base == "slab" {
+    box(frame([-12.0, -12.0, -5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), 24.0, 24.0, 5.0)
+} else if poles == "horizontal" {
     sphere(frame([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]), R)
 } else {
     sphere(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), R)
@@ -91,8 +99,8 @@ let s = if poles == "horizontal" {
 
 let c = cos_deg(turn);
 let sn = sin_deg(turn);
-let bottom = sqrt(R * R - hd * hd) - sink;
-let top = R + rise;
+let bottom = if base == "slab" { -0.9 * sink } else { sqrt(R * R - hd * hd) - sink };
+let top = if base == "slab" { rise } else { R + rise };
 // The box's corner at its own (-w/2, -d/2), turned.
 let ox = -0.5 * w * c + 0.5 * d * sn;
 let oy = -0.5 * w * sn - 0.5 * d * c;
@@ -207,8 +215,12 @@ gate(#{ w: 6.0, d: 6.0, rise: 5.0, sink: 2.0, fillet: 1.0, edges: "both" });
 // volume moving with the turn and the poles (bug:pin-sphere-box-all-edges-volume-moves-with-seam)
 gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, angle: 30.0, poles: "horizontal", edges: "all" });
 // chamfers (Brett 12-20): the upright edges (both kernels at the closed form), the junction loop
-// (the pin builds, scx refuses, PF6101), the square box's upright edges (scx at the closed form, the
+// (PF6101; both at their own chamfer law's derived volume), the square box's upright edges (scx at the closed form, the
 // pin refuses, bug:pin-sphere-box-upright-chamfer-refused)
 gate(#{ blend: "chamfer", edges: "vertical" });
 gate(#{ blend: "chamfer" });
 gate(#{ w: 10.0, d: 10.0, rise: 5.0, sink: 2.0, fillet: 3.0, blend: "chamfer", edges: "vertical" });
+// the box on a flat floor (PF6656), its junction and upright edges rounded: with room, and with 4e-5
+// left of each side between the uprights' rounds
+gate(#{ base: "slab", w: 6.0, d: 6.0, rise: 8.0, edges: "both" });
+gate(#{ base: "slab", w: 6.0, d: 6.0, rise: 8.0, edges: "both", fillet: 2.99998 });

@@ -471,7 +471,10 @@ fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d) -> Option<Extent1d> {
     if !fits {
         return None;
     }
-    let end = i1.max() + shift;
+    // no turn between them: both intervals are the one curve's own parameters, and `shift` is
+    // the rounding of the joint, which would carry the end past an open curve's domain
+    let turns = p.is_some_and(|p| (shift / p).round() != 0.0);
+    let end = if turns { i1.max() + shift } else { i1.max() };
     if p.is_some_and(|p| end - i0.min() > p * (1.0 + RUN_ON)) {
         return None;
     }
@@ -2235,6 +2238,46 @@ impl crate::Located for Why {
             | Self::Interval
             | Self::Uses
             | Self::Curves => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use std::sync::Arc;
+
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::run_on;
+
+    /// Two pieces of one spline whose joint is stored one rounding apart, the second ending at
+    /// the spline's last knot (a rail along a line and an arc, row `PF6656`): the joined
+    /// interval ends at that knot too, not the rounding past it, where the curve is not defined.
+    #[test]
+    fn pieces_of_a_spline_run_on_to_its_last_knot_whichever_way_their_joint_rounds() {
+        let (from, joint, to) = (
+            3.872_983_346_153_173,
+            3.999_999_999_970_917_5,
+            5.570_796_239_086_285_5,
+        );
+        let knots = KnotVector::new(1, vec![from, from, to, to]).unwrap();
+        let points = vec![[from, 0.0, 0.0], [to, 0.0, 0.0]];
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let up = f64::next_up;
+        for (end, start) in [
+            (joint, joint),
+            (up(up(joint)), joint),
+            (joint, up(up(joint))),
+        ] {
+            let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+            let run = run_on(&curve, over(from, end), over(start, to)).unwrap();
+            assert_eq!(
+                [run.min().to_bits(), run.max().to_bits()],
+                [from, to].map(f64::to_bits)
+            );
         }
     }
 }

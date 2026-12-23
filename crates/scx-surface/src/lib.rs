@@ -196,11 +196,13 @@ pub use edit::UvMap;
 pub use enclose::{Along, AlongForm, AlongKept, AlongPart, KindPart};
 pub use error::{Size, SurfaceError};
 pub use extend::{
-    ACROSS_STOP, ByDistance, ContinueAs, Continuity, Extended, ExtendedSides, Joint, MARGIN_ANGLE,
-    MARGIN_BASIS, MARGIN_STATIONS, SideGrown, SideMargins, continuation_for, extend,
-    extend_by_distance, extend_by_distance_at, extend_by_margin, extend_by_side_margins,
+    ACROSS_STOP, AcrossOffset, ByDistance, ContinueAs, Continuity, Extended, ExtendedSides, Held,
+    HoldError, Joint, MARGIN_ANGLE, MARGIN_BASIS, MARGIN_STATIONS, Ray, SideGrown, SideMargins,
+    continuation_for, distance_is_uniform, extend, extend_as_itself, extend_by_distance,
+    extend_by_distance_at, extend_by_margin, extend_by_side_margins, extend_offset_across,
     extend_offset_by_distance, extend_ruled_by_margin, extend_ruled_past, extend_sides,
-    extend_sides_over, extend_sides_over_by, extended_within, grown_by, grown_by_sides,
+    extend_sides_over, extend_sides_over_by, extend_to_hold, extended_within, grown_by,
+    grown_by_sides,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
@@ -215,7 +217,8 @@ pub use gap::{
 };
 pub use geodesic_offset::{
     EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side,
-    geodesic_end, geodesic_from, geodesic_offset, geodesic_offset_between, spans_period,
+    geodesic_end, geodesic_from, geodesic_leaves, geodesic_offset, geodesic_offset_between,
+    spans_period,
 };
 pub use health::{
     Flaw, Health, NET_TOL, SECTION_TOL, crease, creased_at, flat_corner_params, flat_corners,
@@ -241,10 +244,10 @@ pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
     Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_row_gap,
-    flat_projection, is_chart_image, is_projection, near_form, pcurve_of, pcurve_of_projection,
-    pcurve_standing, pcurve_through, phased_helix, phased_row, rounding_covers_radius, row_on_wall,
-    row_path, ruling_past_apex, samples_bound_a_turn, spline_off_plane, standing_of,
-    standing_rounding, twin_pcurve,
+    flat_projection, is_chart_image, is_projection, lifts_in_kind, near_form, pcurve_of,
+    pcurve_of_projection, pcurve_standing, pcurve_through, phased_helix, phased_row,
+    rounding_covers_radius, row_on_wall, row_path, ruling_past_apex, samples_bound_a_turn,
+    spline_off_plane, standing_of, standing_rounding, twin_pcurve,
 };
 pub use pieces::FormPiece;
 pub use plane::Plane;
@@ -256,8 +259,9 @@ pub use procedural::{
     ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, Rail, RailPiece, Revolution,
     RevolvedError, RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewLine, ScrewedError, ScrewedOffset,
     SectionFault, Separator, Sweep, WholeBox, as_screw, collapses_everywhere,
-    continued_along_meridian, controls_in_meridian, fit_floor, meridian_rail, net_revolution,
-    net_screw, offset_revolved, offset_screwed, revolution_axis, same_revolution, screw_line,
+    continued_along_meridian, continued_along_profile, controls_in_meridian, fit_floor,
+    meridian_rail, net_revolution, net_screw, offset_revolved, offset_screwed, revolution_axis,
+    same_revolution, screw_line,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as};

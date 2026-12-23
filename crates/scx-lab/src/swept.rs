@@ -21,20 +21,30 @@
 //! The twist (degrees) turns the profile about the path, linear in the path's length; the
 //! scale grows it from 1 at the start to `scale` at the end, linear in the length.
 //!
-//! The edges a sweep made: `sweep_edges(shape, "along" | "start" | "end")`, the edges of
-//! faces descended from a sweep of `shape`'s whose ends and middle all lie in the start
-//! section's plane (`start`), all in the end section's plane (`end`), or not (`along`: the
-//! edges the profile's corners sweep, [`Swept::part`]). `near_path(edges, lo, hi)` keeps those whose middle
-//! lies `lo` to `hi` from the path in the profile's own units (the distance over the scale
-//! there, [`Swept::near`]): the star's roots at `rc`, its hole corners nearer.
-//! `ends_at(edges, [x, y, z])` keeps those with an end at a world point ([`Where::end`]).
+//! The edges a sweep made, named from its construction and read on the body from the start
+//! section, whose corners stand where the frame puts them (PF7090). Open sweeps only: a path that
+//! comes back to its start makes no caps to read. `sweep_edges(shape, "along" | "start" | "end")`:
+//! - `start`, `end`: the edges between a cap and a wall. An edge between the two caps, the cut
+//!   a bend's axis makes through a section reaching past it, is neither's. Where one plane holds
+//!   both sections (a half turn), the corners that move tell the caps apart: the edge each sweeps
+//!   runs from the start's cap to the end's.
+//! - `along`: the edges the profile's corners sweep. Each is followed from its corner in the
+//!   start section, edge by edge where the walls are creased on the way, to the end cap: on
+//!   either side of a bend's axis. A corner on the axis turns in place and sweeps none.
+//!
+//! `near_path(edges, lo, hi)` keeps the `along` edges of the corners `lo` to `hi` from the path
+//! in the profile as drawn: the star's roots at `rc`, its hole corners nearer. `at_corner(edges,
+//! [x, y])` keeps those of the profile's one corner there: `along` the edge it sweeps, `start`
+//! and `end` the cap edges meeting it there, which a corner turning in place on the axis has too.
 //!
 //! | lab | scx | pin |
 //! |---|---|---|
 //! | `swept(...)` | `scx_paths::sweep_point_path` of the region (holes too) along the path's segments (`scx_paths::PathSeg`: line, arc, helix, the spline's cubic spans), [`scx_make::PathFrame::Shaped`] perpendicular with the twist (radians) and the end scale | `solidcore_ops::sweep::controlled::sweep_controlled` of the profile's curves placed by the frame along the path's pieces (line, arc, helix), perpendicular, the twist (radians) and the end scale; a spline path, which that sweep has no piece for: `solidcore_ops::sweep::sweep_placed` (the spans as one C1 cubic) when neither twisted nor scaled, else refused (`Unsupported`) |
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, Vertex};
 use scx_num::budget::Budget;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -102,7 +112,7 @@ pub struct Swept {
     pub scale: f64,
 }
 
-/// Which edges of a sweep [`Edges::Swept`](crate::case::Edges::Swept) takes ([`Swept::part`]).
+/// Which edges of a sweep [`Edges::Swept`](crate::case::Edges::Swept) takes ([`pick`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     /// Those the profile's corners sweep along the path.
@@ -136,14 +146,10 @@ impl Part {
     }
 }
 
-/// How far (mm) an edge's points may lie off a section's plane and be in it: the kernels
-/// place a cap's edges in its plane within their roundings (1e-9 here), while an edge along
-/// the path leaves it by the path's length at its middle.
+/// How far (mm) a point may lie off a section's plane and be in it, or off a corner of the
+/// start section and be it: the kernels place both within their roundings (1e-9 here), far
+/// below any edge of a case.
 pub const IN_SECTION: f64 = 1e-6;
-
-/// The samples a segment of the path is read at to find the point nearest an edge's middle,
-/// before the nearest is refined.
-const NEAR_SAMPLES: usize = 256;
 
 impl Swept {
     /// The path's segments in world coordinates, placed by `f`. `None` for a path that makes
@@ -197,12 +203,6 @@ impl Swept {
         }
     }
 
-    /// The scale at `fraction` of the path's length: linear from 1 to [`Swept::scale`].
-    #[must_use]
-    pub fn scale_at(&self, fraction: f64) -> f64 {
-        1.0 + (self.scale - 1.0) * fraction
-    }
-
     /// The section planes: the start's (the frame's origin, its `z`) and the end's (the path's
     /// end, its direction there), each a point and a unit normal. `None` for a path with no
     /// segments or no direction at its end.
@@ -217,123 +217,278 @@ impl Swept {
         ])
     }
 
-    /// Which part of the sweep the edge through `points` (its ends and middle) is: the start
-    /// or end section's where all lie within [`IN_SECTION`] of its plane, else along the path.
+    /// The profile's corners, where its segments meet: the outer loop's, then each hole's.
+    /// `None` for a loop that makes no segments.
     #[must_use]
-    pub fn part(sections: &[(Point3, Vec3); 2], points: &[Point3]) -> Part {
-        let on =
-            |(o, n): (Point3, Vec3)| points.iter().all(|&p| (p - o).dot(n).abs() <= IN_SECTION);
-        if on(sections[0]) {
-            Part::Start
-        } else if on(sections[1]) {
-            Part::End
-        } else {
-            Part::Along
+    pub fn corners(&self) -> Option<Vec<[f64; 2]>> {
+        let mut out = Vec::new();
+        for l in core::iter::once(&self.section.outer).chain(&self.section.holes) {
+            out.extend(l.segments()?.iter().map(|g| {
+                let p = g.start();
+                [p.x, p.y]
+            }));
         }
+        Some(out)
     }
 
-    /// How far `p` lies from the path in the profile's own units: its distance from the
-    /// nearest point of the path over the scale there ([`Swept::scale_at`]). Each segment is
-    /// read at [`NEAR_SAMPLES`] points by length and the nearest refined by golden sections
-    /// between its neighbours. `None` for a path that makes no segments or does not evaluate.
-    #[must_use]
-    pub fn near(&self, f: &Frame, p: Point3) -> Option<f64> {
-        let segs = self.segs(f)?;
-        let lengths = segs
-            .iter()
-            .map(PathSeg::length)
-            .collect::<Option<Vec<_>>>()?;
-        let total: f64 = lengths.iter().sum();
-        if !(total > 0.0 && total.is_finite()) {
-            return None;
-        }
-        let mut best: Option<f64> = None;
-        let mut before = 0.0;
-        for (seg, len) in segs.iter().zip(&lengths) {
-            let dist = |x: f64| seg.along(x).map(|(q, _)| q.distance(p));
-            #[allow(clippy::cast_precision_loss)]
-            let step = 1.0 / NEAR_SAMPLES as f64;
-            let mut k_best = (0.0, f64::INFINITY);
-            for k in 0..=NEAR_SAMPLES {
-                #[allow(clippy::cast_precision_loss)]
-                let x = k as f64 * step;
-                let d = dist(x)?;
-                if d < k_best.1 {
-                    k_best = (x, d);
-                }
-            }
-            let (mut lo, mut hi) = ((k_best.0 - step).max(0.0), (k_best.0 + step).min(1.0));
-            let g = 0.5 * (5f64.sqrt() - 1.0);
-            for _ in 0..60 {
-                let (a, b) = (hi - g * (hi - lo), lo + g * (hi - lo));
-                if dist(a)? <= dist(b)? {
-                    hi = b;
-                } else {
-                    lo = a;
-                }
-            }
-            let x = 0.5 * (lo + hi);
-            let d = dist(x)?.min(k_best.1);
-            let s = self.scale_at((before + x * len) / total);
-            let d = d / s;
-            if best.is_none_or(|b| d < b) {
-                best = Some(d);
-            }
-            before += len;
-        }
-        best
+    /// Whether the profile's corner `c` stands on the bend's axis and turns in place: it is one
+    /// point of both sections. A twist or a scale moves it off the axis.
+    fn stands_still(&self, c: [f64; 2]) -> bool {
+        matches!(self.path, Path::Arc { radius, .. } if (c[0] - radius).abs() <= IN_SECTION)
+            && self.twist == 0.0
+            && self.scale - 1.0 == 0.0
     }
 }
 
-/// How far (mm) an edge's end may lie from the point `ends_at` names: ten times the pin's
-/// 1e-5 mm body tolerance, and far below any edge of a case.
-pub const AT_POINT: f64 = 1e-4;
-
-/// Where a [`crate::case::Edges::Swept`] selection's edges must lie, beyond their part.
+/// Which of the profile's corners a [`crate::case::Edges::Swept`] selection keeps to.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Where {
-    /// `near_path(.., lo, hi)`: the edge's middle this far from the path (profile units).
+    /// `near_path(.., lo, hi)`: the corners this far from the path, in the profile as drawn.
     pub path: Option<[f64; 2]>,
-    /// `ends_at(.., point)`: an end of the edge at this point (world, within [`AT_POINT`]).
-    pub end: Option<[f64; 3]>,
+    /// `at_corner(.., [x, y])`: the corner there, in the profile as drawn (within
+    /// [`IN_SECTION`]).
+    pub corner: Option<[f64; 2]>,
 }
 
-/// Whether `edge` of `body` is one a [`crate::case::Edges::Swept`] selection of `s` takes:
-/// of `part`, with an end where `at` asks, and its middle near the path where `at` asks ([`Swept::near`]). Shared by the lab's scx and pin builds
-/// (the pin's body read into scx).
+/// The sweep or the body does not read as one: no section planes, a path that comes back to its
+/// start, an edge with no middle, two caps in one plane that no moving corner tells apart, or a
+/// corner whose edge does not go on as one edge to the end cap.
+const UNREAD: &str = "lab_swept_unread";
+/// The profile has no corner where the selection asks.
+const NO_CORNER: &str = "lab_swept_no_corner";
+/// None of the corners asked for sweeps an edge of the body: each stands on the bend's axis and
+/// turns in place, its walls join smoothly, or a later operation took it.
+const CORNER_GONE: &str = "lab_swept_corner_gone";
+
+/// A swept body read from its start section: which faces are the caps, and where each corner's
+/// edge runs (module docs).
+struct Reading<'a> {
+    body: &'a Brep,
+    /// The caps, [`Part::Start`] or [`Part::End`].
+    caps: BTreeMap<FaceId, Part>,
+    /// Each of the profile's corners: its drawn place and its place in the start section.
+    corners: Vec<([f64; 2], Point3)>,
+}
+
+impl<'a> Reading<'a> {
+    fn new(s: &Swept, body: &'a Brep) -> Option<Self> {
+        let f = frame(&s.at)?;
+        let sections = s.sections(&f)?;
+        let [(o0, n0), (o1, n1)] = sections;
+        if o0.distance(o1) <= IN_SECTION && (n0 - n1).length() <= IN_SECTION {
+            return None;
+        }
+        let corners: Vec<_> = s
+            .corners()?
+            .into_iter()
+            .map(|c| (c, f.to_world(Point3::new(c[0], c[1], 0.0))))
+            .collect();
+        let mut caps = BTreeMap::new();
+        let mut shared = BTreeSet::new();
+        for face in body.faces() {
+            let mut points = Vec::new();
+            for u in face.uses() {
+                let e = u.edge();
+                points.extend([e.start().point(), e.end().point()]);
+                if swept(e) {
+                    points.push(scx_bodyq::edge_middle(body, e.id())?);
+                }
+            }
+            let on = |(o, n): (Point3, Vec3)| {
+                !points.is_empty() && points.iter().all(|&p| (p - o).dot(n).abs() <= IN_SECTION)
+            };
+            let part = match (on(sections[0]), on(sections[1])) {
+                (true, false) => Part::Start,
+                (false, true) => Part::End,
+                (false, false) => continue,
+                // a half turn: one plane holds both sections; named below
+                (true, true) => {
+                    shared.insert(face.id());
+                    Part::Start
+                }
+            };
+            caps.insert(face.id(), part);
+        }
+        let mut r = Self {
+            body,
+            caps,
+            corners,
+        };
+        if !shared.is_empty() {
+            let named = r.told_apart(s, &shared)?;
+            r.caps.extend(named);
+        }
+        Some(r)
+    }
+
+    /// Which cap each of `shared`, the caps in the one plane that holds both sections, is, by the
+    /// corners that move: the edge each sweeps leaves the start's cap and arrives at the end's.
+    /// A corner on the bend's axis, and a point that is a corner of both sections, says nothing.
+    /// `None` for a cap with no such corner, or whose corners disagree.
+    fn told_apart(&self, s: &Swept, shared: &BTreeSet<FaceId>) -> Option<BTreeMap<FaceId, Part>> {
+        let (mut from, mut to) = (BTreeMap::new(), BTreeMap::new());
+        for &(c, p) in &self.corners {
+            if s.stands_still(c) {
+                continue;
+            }
+            if let Some((_, Some([a, b]))) = self.track(p) {
+                from.insert(a.id(), a);
+                to.insert(b.id(), b);
+            }
+        }
+        let at_a_start = |v: Vertex<'_>| {
+            self.corners
+                .iter()
+                .any(|&(_, p)| v.point().distance(p) <= IN_SECTION)
+        };
+        let starts = from.iter().filter(|(v, _)| !to.contains_key(v));
+        let ends = to.iter().filter(|&(_, &v)| !at_a_start(v));
+        let mut named = BTreeMap::new();
+        for (v, part) in starts
+            .map(|(_, &v)| (v, Part::Start))
+            .chain(ends.map(|(_, &v)| (v, Part::End)))
+        {
+            for face in v.edges().flat_map(|e| e.fins().map(|f| f.face)) {
+                if shared.contains(&face) && *named.entry(face).or_insert(part) != part {
+                    return None;
+                }
+            }
+        }
+        (named.len() == shared.len()).then_some(named)
+    }
+
+    /// The cap `e` bounds with a wall; `None` for an edge of no cap or between two.
+    fn rim(&self, e: Edge<'_>) -> Option<Part> {
+        let mut parts = e.fins().map(|f| self.caps.get(&f.face).copied());
+        match (parts.next()?, parts.next()?, parts.next()) {
+            (Some(p), None, None) | (None, Some(p), None) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The edges at `v` between two different walls.
+    fn between_walls(&self, v: Vertex<'a>) -> Vec<Edge<'a>> {
+        v.edges()
+            .filter(|&e| {
+                let faces: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
+                swept(e) && faces.len() == 2 && faces.iter().all(|f| !self.caps.contains_key(f))
+            })
+            .collect()
+    }
+
+    /// The edges the corner at `at` sweeps, in order from the start section to the first cap they
+    /// come to, and the vertices they leave and arrive at; empty where it sweeps none. `None`
+    /// where they do not go on as one edge.
+    fn track(&self, at: Point3) -> Option<Track<'a>> {
+        let mut first = self
+            .body
+            .vertices()
+            .filter(|v| v.point().distance(at) <= IN_SECTION)
+            .flat_map(|v| self.between_walls(v).into_iter().map(move |e| (v, e)));
+        let Some((mut v, mut e)) = first.next() else {
+            return Some((Vec::new(), None));
+        };
+        if first.next().is_some() {
+            return None;
+        }
+        let from = v;
+        let mut out = vec![e.id()];
+        loop {
+            v = if e.start().id() == v.id() {
+                e.end()
+            } else {
+                e.start()
+            };
+            if v.edges().any(|e| self.rim(e).is_some()) {
+                return Some((out, Some([from, v])));
+            }
+            // a crease of the walls across the path: the corner goes on in the edge that shares
+            // no face with this one
+            let faces: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
+            let on: Vec<_> = self
+                .between_walls(v)
+                .into_iter()
+                .filter(|n| n.fins().all(|f| !faces.contains(&f.face)))
+                .collect();
+            let [next] = on.as_slice() else {
+                return None;
+            };
+            if out.contains(&next.id()) {
+                return None;
+            }
+            e = *next;
+            out.push(e.id());
+        }
+    }
+}
+
+/// The edges a corner sweeps, and the vertices they leave and arrive at ([`Reading::track`]).
+type Track<'a> = (Vec<EdgeId>, Option<[Vertex<'a>; 2]>);
+
+/// Whether `e` has a length: the closed side of a wall at a pole has none.
+fn swept(e: Edge<'_>) -> bool {
+    matches!(e.shape(), EdgeShape::Curve { .. })
+}
+
+/// The edges of `body` a [`crate::case::Edges::Swept`] selection of `s` takes, in id order:
+/// of `part`, of the corners `at` keeps to (module docs). Shared by the lab's scx and pin
+/// builds (the pin's body read into scx).
 ///
 /// # Errors
 ///
-/// `lab_swept_unread` for a sweep whose frame or path makes no section planes or an edge
-/// with no middle.
-pub fn takes(
-    s: &Swept,
-    body: &Brep,
-    edge: EdgeId,
-    part: Part,
-    at: Where,
-) -> Result<bool, &'static str> {
-    let f = frame(&s.at).ok_or("lab_swept_unread")?;
-    let sections = s.sections(&f).ok_or("lab_swept_unread")?;
-    let e = body.edge(edge).ok_or("lab_swept_unread")?;
-    let mid = scx_bodyq::edge_middle(body, edge).ok_or("lab_swept_unread")?;
-    let points = [e.start().point(), mid, e.end().point()];
-    if Swept::part(&sections, &points) != part {
-        return Ok(false);
+/// `lab_swept_unread` for a sweep whose frame, profile or path makes no sections or a body that
+/// does not read as one, `lab_swept_no_corner` where the profile has no corner that `at` asks
+/// for, `lab_swept_corner_gone` where none of those it has sweeps an edge.
+pub fn pick(s: &Swept, body: &Brep, part: Part, at: Where) -> Result<Vec<EdgeId>, &'static str> {
+    let r = Reading::new(s, body).ok_or(UNREAD)?;
+    let rims = || body.edges().filter(|&e| swept(e) && r.rim(e) == Some(part));
+    if part != Part::Along && at == Where::default() {
+        return Ok(rims().map(Edge::id).collect());
     }
-    if let Some([x, y, z]) = at.end {
-        let p = Point3::new(x, y, z);
-        if points[0].distance(p).min(points[2].distance(p)) > AT_POINT {
-            return Ok(false);
+    let corners: Vec<_> = r
+        .corners
+        .iter()
+        .filter(|([x, y], _)| {
+            at.path
+                .is_none_or(|[lo, hi]| (lo..=hi).contains(&fmath::hypot(*x, *y)))
+                && at
+                    .corner
+                    .is_none_or(|[u, v]| fmath::hypot(x - u, y - v) <= IN_SECTION)
+        })
+        .collect();
+    if corners.is_empty() {
+        return Err(NO_CORNER);
+    }
+    let mut out = BTreeSet::new();
+    let meeting = |p: Point3| {
+        let at = move |v: Vertex<'_>| v.point().distance(p) <= IN_SECTION;
+        rims()
+            .filter(move |e| at(e.start()) || at(e.end()))
+            .map(Edge::id)
+    };
+    for &(c, p) in corners {
+        // the end section has a corner that stands still where the start section has it
+        if part == Part::Start || part == Part::End && s.stands_still(c) {
+            out.extend(meeting(p));
+            continue;
+        }
+        let (edges, ends) = r.track(p).ok_or(UNREAD)?;
+        let Some([_, to]) = ends else {
+            continue;
+        };
+        if !to.edges().any(|e| r.rim(e) == Some(Part::End)) {
+            return Err(UNREAD);
+        }
+        if part == Part::Along {
+            out.extend(edges);
+        } else {
+            out.extend(rims().filter(|e| e.ends().contains(&to.id())).map(Edge::id));
         }
     }
-    if let Some([lo, hi]) = at.path {
-        let d = s.near(&f, mid).ok_or("lab_swept_unread")?;
-        if !(lo..=hi).contains(&d) {
-            return Ok(false);
-        }
+    if out.is_empty() {
+        return Err(CORNER_GONE);
     }
-    Ok(true)
+    Ok(out.into_iter().collect())
 }
 
 /// `s` built on scx in world coordinates ([`scx_paths::sweep_point_path`], module docs).

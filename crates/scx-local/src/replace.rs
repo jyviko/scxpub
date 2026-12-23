@@ -1760,7 +1760,7 @@ fn passed_seam(
 }
 
 /// The resolutions by which [`loops_hold`] grows loop boxes before it lets them clear a face.
-const LOOP_BOX_PAD: f64 = 8.0;
+pub(crate) const LOOP_BOX_PAD: f64 = 8.0;
 
 /// Each face among `faces` still bounds a region in `made`: no segment of its loops crosses
 /// or touches another, in its own loop or another, and on a plane face no hole lies outside

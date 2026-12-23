@@ -187,6 +187,119 @@ fn ends_on_the_wings_edges(deg: [f64; 2], r: f64) {
     }
 }
 
+/// An L `(-10..10)^2` less `x > 0, z > 0`, along `y` to 20 from the further of the planes
+/// `y = a z` and `y = b x`, `a < b`: two end faces that lean in and share one edge, down from the
+/// corner at the origin.
+fn step_between(a: f64, b: f64) -> Brep {
+    let l = [
+        [-10.0, -10.0],
+        [-10.0 * a / b, -10.0],
+        [10.0, -10.0],
+        [10.0, 0.0],
+        [0.0, 0.0],
+        [0.0, 10.0],
+        [-10.0, 10.0],
+    ];
+    let near = l.map(|[x, z]: [f64; 2]| Point3::new(x, (a * z).max(b * x), z));
+    // the far end has no corner where the near one's shared edge ends
+    let far = [0, 2, 3, 4, 5, 6].map(|i: usize| Point3::new(l[i][0], 20.0, l[i][1]));
+    let corners = [&near[..], &far[..]].concat();
+    let rings: [&[usize]; 9] = [
+        &[4, 5, 6, 0, 1],
+        &[1, 2, 3, 4],
+        &[12, 11, 10, 9, 8, 7],
+        &[2, 1, 0, 7, 8],
+        &[3, 2, 8, 9],
+        &[4, 3, 9, 10],
+        &[5, 4, 10, 11],
+        &[6, 5, 11, 12],
+        &[0, 6, 12, 7],
+    ];
+    scx_make::polyhedron(
+        &corners,
+        &rings,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
+}
+
+/// What the round of radius `r` fills in [`step_between`]'s corner, up to both end faces' planes:
+/// its section between the corner and the arc, 20 long less the further plane's `y`. The integral
+/// of that, linear on either side of the planes' line, is a third of its value along the arc over
+/// the fan from the corner, taken by Simpson's rule on each side.
+fn cut_by_both(a: f64, b: f64, r: f64) -> f64 {
+    let at = |t: f64| (r * (1.0 - fmath::sin(t)), r * (1.0 - fmath::cos(t)));
+    let lost = |t: f64| {
+        let (x, z) = at(t);
+        let turn = x * r * fmath::sin(t) + z * r * fmath::cos(t);
+        (a * z).max(b * x) * turn / 3.0
+    };
+    let end = core::f64::consts::FRAC_PI_2;
+    let (mut lo, mut hi) = (0.0, end);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        let (x, z) = at(mid);
+        if b * x > a * z { lo = mid } else { hi = mid }
+    }
+    let simpson = |from: f64, to: f64| {
+        let n = 400;
+        let h = (to - from) / f64::from(n);
+        let sum: f64 = (0..=n)
+            .map(|i| {
+                let w = match i {
+                    0 => 1.0,
+                    i if i == n => 1.0,
+                    i if i % 2 == 1 => 4.0,
+                    _ => 2.0,
+                };
+                w * lost(from + h * f64::from(i))
+            })
+            .sum();
+        sum * h / 3.0
+    };
+    20.0 * r * r * (1.0 - core::f64::consts::FRAC_PI_4) - simpson(0.0, lo) - simpson(lo, end)
+}
+
+/// Row `PF7168`: two end faces that lean in by 12 and 14 degrees and share an edge. Neither
+/// plane is reached on the other side's face, and both cut the round: each rail ends on its own
+/// side edge, and no face is added at that end.
+#[test]
+fn two_end_faces_leaning_in_beside_each_other_both_cut() {
+    let [a, b] = [12.0f64, 14.0].map(|d| fmath::tan(d.to_radians()));
+    let body = step_between(a, b);
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let ends = [0.0, 20.0].map(|y| Point3::new(0.0, y, 0.0));
+    for (form, solid) in [("planes", &body), ("twin", &twin)] {
+        let [p, q] = ends.map(|at| vertex_at(solid, at).unwrap());
+        let edge = solid
+            .edges()
+            .find(|e| e.ends().contains(&p) && e.ends().contains(&q))
+            .unwrap()
+            .id();
+        for (r, proofs) in [1.0, 3.0]
+            .into_iter()
+            .flat_map(|r| [Proofs::Sample, Proofs::Prove].map(|m| (r, m)))
+        {
+            let name = format!("{form} r {r} {proofs:?}");
+            let asks = [BlendAsk {
+                edges: vec![edge],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            }];
+            let x = run_in(solid, &asks, &BlendOptions::default(), proofs)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            sound(&x, proofs);
+            let (fill, want) = (vol(&x) - vol(solid), cut_by_both(a, b, r));
+            assert!((fill - want).abs() < 1e-6, "{name}: {fill} for {want}");
+            assert_eq!(x.faces().count(), 10, "{name}");
+            for at in [Point3::new(r, b * r, 0.0), Point3::new(0.0, a * r, r)] {
+                assert!(vertex_at(&x, at).is_some(), "{name}: no rail end at {at:?}");
+            }
+        }
+    }
+}
+
 /// The closed form's own figures: a square end leaves 0.411 mm^3 at each end at 5 degrees out
 /// and 1.485 at 10.
 #[test]
@@ -214,6 +327,37 @@ fn both_wings_out() {
 fn both_wings_in() {
     ends_on_the_wings_edges([5.0, 5.0], 3.0);
     ends_on_the_wings_edges([10.0, 3.0], 1.0);
+}
+
+/// Row `PF7168`: both wings steeply in, by different angles. From about 8.75 degrees beside 10
+/// each lower edge leaves the other wing's underside by more than 10 degrees, and the plane of the
+/// squarer underside was asked to close the round. The rail runs off its own wall before that
+/// plane, so the round was refused between two settings that build; it ends on both edges as
+/// they do, on either side of that angle and at equal drafts.
+#[test]
+fn both_wings_steeply_in_below_and_above_ten_degrees_apart() {
+    for r in [1.0, 3.0] {
+        ends_on_the_wings_edges([8.7, 10.0], r);
+        ends_on_the_wings_edges([8.8, 10.0], r);
+    }
+}
+
+/// Row `PF7168`, the reported drafts, each way round.
+#[test]
+fn wings_drafted_in_by_9_and_10() {
+    for r in [1.0, 3.0] {
+        ends_on_the_wings_edges([9.0, 10.0], r);
+        ends_on_the_wings_edges([10.0, 9.0], r);
+    }
+}
+
+/// Row `PF7168`, up to equal drafts, where neither underside is the squarer.
+#[test]
+fn wings_drafted_in_by_nearly_and_just_10() {
+    for r in [1.0, 3.0] {
+        ends_on_the_wings_edges([9.5, 10.0], r);
+        ends_on_the_wings_edges([10.0, 10.0], r);
+    }
 }
 
 #[test]

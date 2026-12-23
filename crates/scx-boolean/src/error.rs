@@ -922,6 +922,7 @@ fn fact_entities(fact: &Fact) -> Vec<(Operand, Entity)> {
     let other = |o: Operand| if o == a { b } else { a };
     match *fact {
         Fact::FaceOnFace { a: fa, b: fb } => vec![(a, fa.into()), (b, fb.into())],
+        Fact::SameEdge { a: ea, b: eb } => vec![(a, ea.into()), (b, eb.into())],
         Fact::EdgeOnFace {
             operand,
             edge,

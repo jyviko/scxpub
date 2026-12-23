@@ -37,7 +37,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
 use crate::error::{LoopId, PlanarError, SegmentRef};
-use crate::region::{Pending, Region, check_numbers, close_split};
+use crate::region::{Pending, Region, check_numbers, close};
 use crate::segment::Segment;
 
 /// A region built from loops as drawn ([`Region::drawn`]): the region, and for each of its
@@ -232,7 +232,7 @@ impl Region {
                 }
                 // each joint within the reading's closure, made exact: the segment before a
                 // circle now ends at its seam; the one after starts there too
-                let from = close_split(&mut l, read.near)?;
+                let from = closed_from(&mut l, read.near)?;
                 let mut kept = Built {
                     segments: Vec::with_capacity(n - circles),
                     from: Vec::with_capacity(n - circles),
@@ -263,7 +263,7 @@ impl Region {
             } else {
                 // each joint within the reading's closure made exact, so the checks at the
                 // resolution see the loop closed as it was read
-                let from = close_split(&mut l, read.near)?
+                let from = closed_from(&mut l, read.near)?
                     .into_iter()
                     .map(|segment| SegmentRef {
                         in_loop: id,
@@ -323,7 +323,7 @@ impl Region {
         };
         let (region, lobes, joints) = built.map_err(|e| map.error(e))?;
         // the region's loops: the outer loop and the holes that are not lobes
-        let is_lobe = |k: usize| lobes.iter().any(|&(i, _, _)| i == k);
+        let is_lobe = |k: usize| lobes.iter().any(|&(i, _)| i == k);
         let main_from: Vec<Vec<SegmentRef>> = from
             .iter()
             .enumerate()
@@ -333,7 +333,7 @@ impl Region {
         let main_loops = main_from.len();
         let lobe_from: Vec<SegmentRef> = lobes
             .iter()
-            .filter_map(|&(i, _, _)| from.get(i + 1).and_then(|f| f.first()).copied())
+            .filter_map(|&(i, _)| from.get(i + 1).and_then(|f| f.first()).copied())
             .collect();
         let joints = joints
             .into_iter()
@@ -366,10 +366,22 @@ impl Region {
             .collect();
         let lobes = lobes
             .into_iter()
-            .map(|(_, l, turned)| Region::lobe(l, turned, res))
+            .map(|(_, l)| Region::lobe(l, res))
             .collect();
+        // numbers of the given segments along each loop, one for a run of pieces of one
+        let runs = |l: &Vec<SegmentRef>| {
+            let mut at = 0;
+            l.iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let on = i.checked_sub(1).and_then(|b| l.get(b)) == Some(s);
+                    at += usize::from(i > 0 && !on);
+                    at
+                })
+                .collect()
+        };
         Ok(Drawn {
-            region,
+            region: region.marked(main_from.iter().map(runs).collect()),
             from: main_from,
             lobes,
             lobe_from,
@@ -378,7 +390,12 @@ impl Region {
     }
 }
 
-/// A loop passing a point twice, split there ([`split_at_repeats`]).
+/// [`close`], giving the index every segment had.
+fn closed_from(l: &mut Pending, near: f64) -> Result<Vec<usize>, PlanarError> {
+    let from = close(l, near)?;
+    Ok(from.unwrap_or_else(|| (0..l.segments.len()).collect()))
+}
+
 /// The vertices where two of `loops` meet, each loop's own (within `r` of a vertex of
 /// another loop): where they touch there the touch is drawn, a pinch (PF4605).
 fn shared_vertices(loops: &[Vec<Segment>], r: f64) -> Vec<Point2> {
@@ -403,6 +420,7 @@ fn shared_vertices(loops: &[Vec<Segment>], r: f64) -> Vec<Point2> {
     at
 }
 
+/// A loop passing a point twice, split there ([`split_at_repeats`]).
 struct Split {
     /// The pieces, the one the region keeps the loop's place for first.
     pieces: Vec<Built>,
@@ -432,7 +450,7 @@ fn split_at_repeats(l: &Pending, read: Reading) -> Option<Split> {
         segments: l.segments.clone(),
         open: false,
     };
-    let from = close_split(&mut closed, read.near).ok()?;
+    let from = closed_from(&mut closed, read.near).ok()?;
     // the pin's rule: starts of one run of short segments are one point within `tol`, any
     // other two within `near`
     let near = |(a, i): (Point2, usize), (b, j): (Point2, usize)| {
@@ -688,46 +706,10 @@ impl Map<'_> {
 
     /// `e`, naming the loops and segments as given.
     fn error(&self, e: PlanarError) -> PlanarError {
-        let pair = |a: SegmentRef, b: SegmentRef| {
-            let (a, b) = (self.at(a), self.at(b));
-            if a <= b { (a, b) } else { (b, a) }
-        };
         match e {
-            PlanarError::NotFinite { at } => PlanarError::NotFinite { at: self.at(at) },
-            PlanarError::OutOfRange { at } => PlanarError::OutOfRange { at: self.at(at) },
             PlanarError::Empty { in_loop } => PlanarError::Empty {
                 in_loop: self.in_loop(in_loop),
             },
-            PlanarError::CircleWithOthers { at } => {
-                PlanarError::CircleWithOthers { at: self.at(at) }
-            }
-            PlanarError::Open {
-                in_loop,
-                joint,
-                gap,
-            } => {
-                let at = self.at(SegmentRef {
-                    in_loop,
-                    segment: joint,
-                });
-                PlanarError::Open {
-                    in_loop: at.in_loop,
-                    joint: at.segment,
-                    gap,
-                }
-            }
-            PlanarError::Degenerate { at, why } => PlanarError::Degenerate {
-                at: self.at(at),
-                why,
-            },
-            PlanarError::Crossing { a, b } => {
-                let (a, b) = pair(a, b);
-                PlanarError::Crossing { a, b }
-            }
-            PlanarError::Touching { a, b } => {
-                let (a, b) = pair(a, b);
-                PlanarError::Touching { a, b }
-            }
             PlanarError::HoleOutside { hole } => match self.circle(hole) {
                 Some(at) => PlanarError::CircleWithOthers { at },
                 None => e,
@@ -741,7 +723,7 @@ impl Map<'_> {
             PlanarError::Undecided { in_loop } => PlanarError::Undecided {
                 in_loop: self.in_loop(in_loop),
             },
-            PlanarError::Pinched { .. } | PlanarError::PointNotFinite => e,
+            e => e.renamed(|at| self.at(at)),
         }
     }
 }

@@ -174,6 +174,19 @@ fn a_slit_torus_has_both_rims_chamfered_at_option_f() {
     torus_at_option_f(6.15, 5.0, 1.5, Proofs::Sample, 69010.15243);
 }
 
+/// Past s* = 1.412942 the two bevels' rails pass each other across the bisector at the tube's
+/// lowest line, 2 (s - s*) apart: 0.014 mm at s 1.42 and 0.054 at 1.44. There the full check could
+/// not decide the torus against either bevel (row `PF6901`): the band along a rail was as wide as
+/// the gap to the other rail, which on the torus lies across its period.
+///
+/// The volumes are the module doc's truth (`wrap_truth.py`, whose 4096/64 to 16384/256 agree to
+/// 1e-8) taken off the slit torus.
+#[test]
+fn a_slit_torus_past_the_closing_size_is_decided_under_sample() {
+    torus_at_option_f(6.15, 5.0, 1.42, Proofs::Sample, 69018.243199);
+    torus_at_option_f(6.15, 5.0, 1.44, Proofs::Sample, 69016.290937);
+}
+
 /// Past s* (`(10 + zA) tan(half)` = 1.412942 at 5 degrees, zA 6.15) each bevel runs on round the
 /// tube and closes on itself: warned once a rim (D95), on the closing rail itself, a bevel to
 /// torus edge, where it passes nearest the bisector x = 0. That is the tube's lowest line, where

@@ -13,16 +13,23 @@
     clippy::indexing_slicing
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellId,
+    ShellRecord, VertexId, VertexRecord,
+};
 use scx_check::{Finding, Findings, Scope};
-use scx_curve::ParamShift;
+use scx_curve::{Curve, Line, ParamShift};
 use scx_num::budget::Stop;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::UvMap;
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::{Plane, Surface, UvMap};
 use scx_testkit::bodies::{Kind, generate};
 
 fn found(b: &Brep, scope: Scope) -> Findings {
@@ -220,8 +227,7 @@ fn checking_a_nurbs_void_still_finds_contacts_on_its_rim() {
         for id in &void {
             let face = body.face(*id).unwrap();
             let net = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
-            draft.face_mut(*id).unwrap().surface =
-                scx_surface::Surface::Nurbs(std::sync::Arc::new(net));
+            draft.face_mut(*id).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
         }
         let b = draft
             .finish(&Document::default())
@@ -240,5 +246,342 @@ fn checking_a_nurbs_void_still_finds_contacts_on_its_rim() {
         assert!(f.undecided.is_empty(), "{:?}", f.undecided);
         assert_eq!(f.list.len(), count);
         assert_eq!(contacts(&f), expected);
+    }
+}
+
+/// `body` with the surfaces of `faces` as nets.
+fn as_nets(body: &Brep, faces: &BTreeSet<FaceId>) -> Brep {
+    let mut draft = body.clone().into_draft();
+    for id in faces {
+        let face = body.face(*id).unwrap();
+        let net = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+        draft.face_mut(*id).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    }
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// `body` as it is, with its void, its skin and every face as nets.
+fn twins(body: &Brep, void: &BTreeSet<FaceId>) -> [Brep; 4] {
+    let all: BTreeSet<FaceId> = body.faces().map(|f| f.id()).collect();
+    let skin = &all - void;
+    [&BTreeSet::new(), void, &skin, &all].map(|f| as_nets(body, f))
+}
+
+/// Rows of a void turned with its corner or edge up, how far under the skin that is, and how many of
+/// its faces touch the skin: the three at the corner, or the edge's own two and the two at its
+/// ends, each that far from the skin at its nearest. The allowance is `1e-5`.
+fn depths() -> Vec<(Affine, f64, usize)> {
+    let of = |turn: Affine, n: usize| {
+        [(1e-7, n), (5e-6, n), (9.9e-6, n), (1.01e-5, 0), (3e-5, 0)].map(|(d, n)| (turn, d, n))
+    };
+    // 0.01 rad from level its surface crosses the skin's 5e-4 off, but its high edge is as near.
+    let tilt = Affine::rotation(centre(), Vec3::new(1.0, 0.0, 0.0), 0.01).unwrap();
+    [of(corner_up(), 3), of(edge_up(), 4), of(tilt, 4)].concat()
+}
+
+/// Row PF6757: a void's corner or edge a hair inside the skin touches it on nets as on planes,
+/// though its nets end short of where their surfaces would cross the skin.
+#[test]
+fn a_void_a_hair_inside_the_skin_touches_it_on_any_surface() {
+    for (turn, below, want) in depths() {
+        let (body, void) = raised(turn, 3.0 - below);
+        for (k, b) in twins(&body, &void).iter().enumerate() {
+            let f = found(b, Scope::Full);
+            let (skin, got) = (top(b), touches(&f));
+            let at = format!("{want} faces, {below} below, twin {k}");
+            assert!(f.undecided.is_empty(), "{at}: {:?}", f.undecided);
+            assert_eq!(f.list.len(), want, "{at}: {:?}", f.list);
+            assert_eq!(got.len(), want, "{at}: {:?}", f.list);
+            for (x, y, p) in got {
+                assert!(x == skin && void.contains(&y), "{at}: {x:?} {y:?}");
+                assert!((p.z - 3.0).abs() <= 1e-5, "{at}: {p:?}");
+            }
+        }
+    }
+}
+
+/// The box `[0, 3]^3` and in it a tetrahedral void from the box's own corner `(0, 0, 3)`: to
+/// `(2, 2, 3 - drop)` and to two points well inside. The two shells share that corner. The box's
+/// faces as NURBS where `nets[0]`, the void's where `nets[1]`. Returns the body, the box's top
+/// face and the void's: the two along the edge to the far point, the one leaving the far point
+/// alone, and the one opposite the shared corner.
+fn void_from_a_corner(drop: f64, nets: [bool; 2]) -> (Brep, FaceId, [FaceId; 4]) {
+    void_from_near_a_corner(drop, 1.5, 0.0, nets)
+}
+
+/// [`void_from_a_corner`] with its two inner points `low` under the skin, and its three edges from
+/// the shared corner starting `above` over it, within what the corner's place may be off by.
+fn void_from_near_a_corner(
+    drop: f64,
+    low: f64,
+    above: f64,
+    nets: [bool; 2],
+) -> (Brep, FaceId, [FaceId; 4]) {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let solid = d.add_region(true).unwrap();
+    let hollow = d.add_region(false).unwrap();
+    let wall = d.add_shell(ShellRecord::new(solid)).unwrap();
+    let lining = d.add_shell(ShellRecord::new(solid)).unwrap();
+    let void = d.add_shell(ShellRecord::new(hollow)).unwrap();
+    let mut pts: Vec<Point3> = (0..8)
+        .map(|i| {
+            let at = |bit: i32| 3.0 * f64::from(i >> bit & 1);
+            Point3::new(at(0), at(1), at(2))
+        })
+        .collect();
+    pts.extend([
+        Point3::new(2.0, 2.0, 3.0 - drop),
+        Point3::new(1.5, 0.5, 3.0 - low),
+        Point3::new(0.5, 1.5, 3.0 - low),
+    ]);
+    // Where the void's edges start, past the box's own points.
+    let start = pts[4] + Vec3::new(0.0, 0.0, above);
+    let v: Vec<VertexId> = pts
+        .iter()
+        .map(|&p| d.add_vertex(VertexRecord::new(p)).unwrap())
+        .collect();
+    let mut edges: BTreeMap<(usize, usize), EdgeId> = BTreeMap::new();
+    let mut face = |ring: &[usize], sides: [ShellId; 2]| {
+        let mut uses = Vec::new();
+        let mut pts = pts.clone();
+        if ring.iter().any(|&i| i > 7) {
+            pts[4] = start;
+        }
+        for (i, &a) in ring.iter().enumerate() {
+            let b = ring[(i + 1) % ring.len()];
+            let (lo, hi) = (a.min(b), a.max(b));
+            let e = *edges.entry((lo, hi)).or_insert_with(|| {
+                let curve = Curve::Line(Line::new(pts[lo], pts[hi] - pts[lo]).unwrap());
+                let interval = Extent1d::new(0.0, 1.0).unwrap();
+                let shape = EdgeShape::Curve { curve, interval };
+                d.add_edge(EdgeGeom::new(shape, [v[lo], v[hi]])).unwrap()
+            });
+            uses.push((
+                e,
+                if a < b {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                },
+            ));
+        }
+        let (p, q, r) = (pts[ring[0]], pts[ring[1]], pts[ring[2]]);
+        let plane = Frame::new(p, (q - p).cross(r - p), q - p).unwrap();
+        let plane = Surface::Plane(Plane::new(plane));
+        let loops = d.exact_loops(&plane, &[uses], &doc).unwrap();
+        d.add_face(FaceRecord::new(plane, sides, loops)).unwrap()
+    };
+    let skin = [
+        [4, 5, 7, 6],
+        [0, 2, 3, 1],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ]
+    .map(|ring| face(&ring, [outside, wall]));
+    // Each ring counter-clockwise from outside the void.
+    let inner = [[4, 9, 8], [4, 8, 10], [4, 10, 9], [8, 9, 10]].map(|r| face(&r, [lining, void]));
+    let b = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let mut d = b.clone().into_draft();
+    for (ids, _) in [(&skin[..], nets[0]), (&inner[..], nets[1])]
+        .iter()
+        .filter(|x| x.1)
+    {
+        for &id in *ids {
+            let f = b.face(id).unwrap();
+            let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+            d.face_mut(id).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+        }
+    }
+    (
+        d.finish(&doc).map_err(|u| u.cause).unwrap().0,
+        skin[0],
+        inner,
+    )
+}
+
+/// Row PF6386: the void's edge from the shared corner lies in the box's top face along its whole
+/// length, so its two faces touch the top
+/// along it and the face opposite the corner touches the
+/// top at the edge's far end; the void's other face meets the top at the shared corner alone, no
+/// touch. The same on planes and on nets. The strips cut beside a shared vertex lost the two
+/// touches along the edge wherever a face was a net.
+#[test]
+fn a_void_edge_on_the_skin_from_a_shared_corner_touches_it() {
+    // On the skin, and its far point half the allowance below it.
+    for (drop, nets) in [0.0, 5e-6]
+        .into_iter()
+        .flat_map(|d| [[false; 2], [true, false], [false, true], [true; 2]].map(|n| (d, n)))
+    {
+        let (b, top, [left, right, _, end]) = void_from_a_corner(drop, nets);
+        let f = found(&b, Scope::Full);
+        let got = touches(&f);
+        let pairs: BTreeSet<_> = got.iter().map(|&(a, c, _)| (a, c)).collect();
+        let want = [left, right, end].map(|x| (top.min(x), top.max(x)));
+        assert_eq!(pairs, BTreeSet::from(want), "{nets:?} {drop} {f:?}");
+        assert!(f.undecided.is_empty(), "{nets:?} {:?}", f.undecided);
+        // On the edge x = y, z = 3, past the shared corner.
+        for (_, _, w) in got {
+            assert!(
+                (w.x - w.y).abs() < 1e-5 && (w.z - 3.0).abs() < 1e-5,
+                "{w:?}"
+            );
+            assert!(w.x > 1e-5 && w.x < 2.0 + 1e-5, "{w:?}");
+        }
+    }
+}
+
+/// Row PF6758: the same void with its far point below the skin: the shells meet at the shared corner alone,
+/// however slowly the edge leaves the skin, and nothing is reported or left open but the corner.
+#[test]
+fn a_void_leaving_the_skin_from_a_shared_corner_touches_nothing() {
+    for nets in [[false; 2], [true, false], [false, true], [true; 2]] {
+        for drop in [1.0, 0.1, 1e-2, 1e-3, 3e-5] {
+            let f = found(&void_from_a_corner(drop, nets).0, Scope::Full);
+            assert!(
+                f.list
+                    .iter()
+                    .all(|x| matches!(x, Finding::VertexNotManifold { .. })),
+                "{nets:?} {drop}: {:?}",
+                f.list
+            );
+            assert!(f.undecided.is_empty(), "{nets:?} {drop}: {:?}", f.undecided);
+        }
+    }
+}
+
+/// Row PF6758: the void's edges start 9e-6 over the shared corner, within its place, and the edge
+/// along the skin goes down through it 1.7e-4 out at a drop of 0.15 over 2.8, eight times as far as
+/// the vertex reaches: the void's two faces there touch the skin beside the corner. One line of
+/// theirs with it leaves their half-plane in the end, and the hold once took it all from there.
+#[test]
+fn a_void_edge_through_the_skin_beside_a_shared_corner_touches_it() {
+    for nets in [[false; 2], [true, false], [false, true], [true; 2]] {
+        let (b, top, [left, right, ..]) = void_from_near_a_corner(0.15, 1.5, 9e-6, nets);
+        let f = found(&b, Scope::Full);
+        let got = touches(&f);
+        let pairs: BTreeSet<_> = got.iter().map(|&(a, c, _)| (a, c)).collect();
+        let want = [left, right].map(|x| (top.min(x), top.max(x)));
+        assert_eq!(pairs, BTreeSet::from(want), "{nets:?} {f:?}");
+        assert!(f.undecided.is_empty(), "{nets:?} {:?}", f.undecided);
+        for (_, _, w) in got {
+            let out = (w - Point3::new(0.0, 0.0, 3.0)).length();
+            assert!(out > 2e-5 && out < 1e-3, "{nets:?} {w:?}");
+        }
+    }
+}
+
+/// Row PF6386: the edge on the skin from the shared corner, its two faces at a sine of 0.345, 0.321
+/// and 0.07 to the skin: they touch it on nets as on planes at any angle.
+#[test]
+fn a_void_edge_on_the_skin_touches_it_however_flat_its_faces_lie() {
+    for (low, nets) in [0.26, 0.24, 0.05]
+        .into_iter()
+        .flat_map(|d| [[false; 2], [true, false], [false, true], [true; 2]].map(|n| (d, n)))
+    {
+        let (b, top, [left, right, _, end]) = void_from_near_a_corner(0.0, low, 0.0, nets);
+        let f = found(&b, Scope::Full);
+        let pairs: BTreeSet<_> = touches(&f).iter().map(|&(a, c, _)| (a, c)).collect();
+        let want = [left, right, end].map(|x| (top.min(x), top.max(x)));
+        assert_eq!(pairs, BTreeSet::from(want), "{low} {nets:?} {f:?}");
+        assert!(f.undecided.is_empty(), "{low} {nets:?} {:?}", f.undecided);
+    }
+}
+
+/// `body` with the triangular plane faces `faces` bowed by up to `h` along their normals, as
+/// nets of degree three that keep the three edges where they are.
+fn bowed(body: &Brep, faces: &[FaceId], h: f64) -> Brep {
+    let mut draft = body.clone().into_draft();
+    for &id in faces {
+        let face = body.face(id).unwrap();
+        let Surface::Plane(plane) = face.surface() else {
+            panic!("a plane face")
+        };
+        let f = *plane.frame();
+        let apart = |q: [f64; 2], p: [f64; 2]| (q[0] - p[0]).abs().max((q[1] - p[1]).abs()) > 1e-9;
+        let mut at: Vec<[f64; 2]> = Vec::new();
+        for u in face.uses() {
+            for v in [u.edge().start(), u.edge().end()] {
+                let d = v.point() - f.origin();
+                let p = [d.dot(f.x().as_vec()), d.dot(f.y().as_vec())];
+                if at.iter().all(|q| apart(*q, p)) {
+                    at.push(p);
+                }
+            }
+        }
+        let [a, b, c] = at[..] else {
+            panic!("three corners")
+        };
+        let cross = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+            (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        };
+        let area = cross(a, b, c);
+        let bx = face.uv_box().unwrap();
+        let (lo, hi) = (bx.min(), bx.max());
+        let node = |i: usize, lo: f64, hi: f64| lo + (hi - lo) * i as f64 / 3.0;
+        // The bow at the 4 x 4 nodes, then as Bernstein coefficients, one way and the other.
+        let mut z = [[0.0; 4]; 4];
+        for (i, row) in z.iter_mut().enumerate() {
+            for (j, z) in row.iter_mut().enumerate() {
+                let p = [node(i, lo.x, hi.x), node(j, lo.y, hi.y)];
+                *z = 27.0 * h * cross(b, c, p) * cross(c, a, p) * cross(a, b, p)
+                    / (area * area * area);
+            }
+        }
+        let bernstein = |f: [f64; 4]| {
+            [
+                f[0],
+                (-5.0 * f[0] + 18.0 * f[1] - 9.0 * f[2] + 2.0 * f[3]) / 6.0,
+                (2.0 * f[0] - 9.0 * f[1] + 18.0 * f[2] - 5.0 * f[3]) / 6.0,
+                f[3],
+            ]
+        };
+        let z = z.map(bernstein);
+        let cols: [[f64; 4]; 4] =
+            std::array::from_fn(|j| bernstein(std::array::from_fn(|i| z[i][j])));
+        let mut points = Vec::new();
+        for i in 0..4 {
+            for (j, col) in cols.iter().enumerate() {
+                let p = f.origin()
+                    + f.x().as_vec() * node(i, lo.x, hi.x)
+                    + f.y().as_vec() * node(j, lo.y, hi.y)
+                    + f.z().as_vec() * col[i];
+                points.push([p.x, p.y, p.z]);
+            }
+        }
+        let knots = |lo: f64, hi: f64| KnotVector::new(3, [[lo; 4], [hi; 4]].concat()).unwrap();
+        let net = NurbsSurface::new(
+            knots(lo.x, hi.x),
+            knots(lo.y, hi.y),
+            Net::new(4, 4, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        draft.face_mut(id).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    }
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// A void whose two faces along the edge are bowed by a micron, or by 0.05, is not read as flat,
+/// and its shells still meet at the shared corner alone where the edge leaves the skin.
+#[test]
+fn a_bowed_void_leaving_the_skin_from_a_shared_corner_touches_nothing() {
+    for h in [1e-6, 0.05, -0.05] {
+        let (b, _, inner) = void_from_a_corner(1.0, [false; 2]);
+        let f = found(&bowed(&b, &inner[..2], h), Scope::Full);
+        let corner = |x: &Finding| matches!(x, Finding::VertexNotManifold { .. });
+        assert!(f.list.iter().all(corner), "{h}: {:?}", f.list);
+        assert!(f.undecided.is_empty(), "{h}: {:?}", f.undecided);
     }
 }

@@ -479,8 +479,8 @@ pub(crate) fn by_section(
     let mut origins: Vec<(FaceId, Vec<Origin>)> = Vec::new();
     let loops = core::iter::once(piece.outer()).chain(piece.holes());
     for (lp, walls) in loops.zip(&turned.faces.walls) {
-        for (seg, wall) in lp.segments().iter().zip(walls) {
-            let ids = match wall {
+        for (seg, wall) in lp.segments().iter().zip(lp.sources().spread(walls)) {
+            let ids = match &wall {
                 Wall::OnAxis | Wall::Buried => continue,
                 w => w.faces(),
             };
@@ -551,7 +551,7 @@ fn by_prism_section(
     let mut origins: Vec<(FaceId, Vec<Origin>)> = Vec::new();
     let loops = core::iter::once(piece.outer()).chain(piece.holes());
     for (lp, walls) in loops.zip(&prism_made.faces.walls) {
-        for (seg, &wall) in lp.segments().iter().zip(walls) {
+        for (seg, wall) in lp.segments().iter().zip(lp.sources().spread(walls)) {
             origins.push((wall, traced(body, &reading, seg, d, &flat, tol)));
         }
     }
