@@ -150773,5 +150773,5 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
   `one_sided`, within the limits above. The four sweeps' pairs are shown in about
   1.3 s (`sweep_stadium` at radius 2.5, up to 43000 halvings of the choice shown), 0.65 s (`sweep_joined`), 0.53 s (`sweep_any_curve`) and 0.1 ms (`sweep_on_its_edge`) each, measured once on a
   shared machine. A choice a sampled point is seen to breach is given up at once; that only refuses, and proves nothing.
-  Instructions of the operation alone under Prove, before and after: the closed stadium 53.6 G and 93.2 G, its stretch with one end 5.5 G and 25.3 G (18.1 G and 37.8 G with the disc one arc, the pin 8.2 G);
-  under Sample 1 to 4 % more. Three ordinary cuts on nets cost what they did.
+  Instructions of the operation alone under Prove, before and after: the closed stadium 53.6 G and 94.6 G, its stretch with one end 5.5 G and 26.0 G (18.1 G and 40.0 G with the disc one arc, the pin 8.2 G);
+  under Sample 1 to 5 % more. Three ordinary cuts on nets cost what they did.
