@@ -44240,7 +44240,7 @@ solidcore::topology::brep::flat_corners_off::side_trims	solidcore-kernel	topolog
 solidcore::topology::brep::flat_corners_off::continued_off	solidcore-kernel	topology/brep/flat_corners_off.rs	185	26	brep	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::topology::brep::flat_corners_off::corner_span	solidcore-kernel	topology/brep/flat_corners_off.rs	213	19	brep	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::topology::brep::p4::stitch_faces_exact_sweep_with	solidcore-kernel	topology/brep/p4.rs	2050	22	brep	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::topology::brep::p4::keep_shrink_bounds	solidcore-kernel	topology/brep/p4.rs	2481	20	brep	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
+solidcore::topology::brep::p4::keep_shrink_bounds	solidcore-kernel	topology/brep/p4.rs	2481	20	brep	replaced	scx_offset::shell::shell		PI-ledger	new at pin 0711cd35e3 (repin-c28); PF7214: #35912; the pin's cylinder cavity 2e-5 high builds on scx unchanged, to (1e5, -2e5, 5e4)
 solidcore::topology::brep::p4::cone_strip_bounds_kept	solidcore-kernel	topology/brep/p4.rs	2571	33	brep	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::topology::brep::p5::stitch_and_orient_exact_sweep_with	solidcore-kernel	topology/brep/p5.rs	3676	32	brep	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::topology::face::p1::set_surface_continued	solidcore-kernel	topology/face/p1.rs	1473	12	brep	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
@@ -44340,7 +44340,7 @@ solidcore::offset::construction::sheets::offset_net_bound_unrounded	solidcore-ke
 solidcore::offset::construction::sheets::net_bound_by	solidcore-kernel	offset/construction/sheets.rs	3521	75	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::offset::construction::sheets::general_offset_within	solidcore-kernel	offset/construction/sheets.rs	3680	18	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::offset::construction::sheets::RegularityForms::new_cone	solidcore-kernel	offset/construction/sheets.rs	4768	103	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::offset::construction::sheets::RegularityForms::not_inverted	solidcore-kernel	offset/construction/sheets.rs	4917	59	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
+solidcore::offset::construction::sheets::RegularityForms::not_inverted	solidcore-kernel	offset/construction/sheets.rs	4700	59	offset	replaced	scx_surface::procedural::offset		PI-ledger	new at pin 0711cd35e3 (repin-c28); PF7214: #33190; the fold check asks the factors' sum (Psi) as well as their product (Phi)
 solidcore::offset::construction::sheets::proved_normal	solidcore-kernel	offset/construction/sheets.rs	5974	58	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::primitive::primitive_creation::p1::primitives::PrimitiveCreation::create_linear_sweep_to_cap	solidcore-kernel	primitive/primitive_creation/p1/primitives.rs	1678	18	make	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::primitive::primitive_creation::p1::primitives::PrimitiveCreation::linear_sweep_with_cap	solidcore-kernel	primitive/primitive_creation/p1/primitives.rs	1697	192	make	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
@@ -44512,9 +44512,9 @@ solidcore::offset::offset_executive::p2::OffsetExecutive::squeeze_eliminated_str
 solidcore::offset::offset_executive::p2::api_shell_brep_full_as	solidcore-offset	offset/offset_executive/p2.rs	5142	97	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::offset::offset_executive::p2::shell_trying_clearances	solidcore-offset	offset/offset_executive/p2.rs	5487	22	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::offset::offset_executive::reach::opening::smooth_openings	solidcore-offset	offset/offset_executive/reach/opening.rs	634	40	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::offset::offset_faces::joined_without_splits	solidcore-offset	offset/offset_faces.rs	465	16	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::offset::offset_faces::continued_as_far	solidcore-offset	offset/offset_faces.rs	3990	34	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::offset::offset_faces::OffsetFacesExecutive::follow_once	solidcore-offset	offset/offset_faces.rs	5171	26	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
+solidcore::offset::offset_faces::joined_without_splits	solidcore-offset	offset/offset_faces.rs	465	16	offset	replaced	scx_offset::join::offset_faces		PI-ledger	new at pin 0711cd35e3 (repin-c28); PF7214: #36806; the pin's two-boss cases build on scx unchanged, every face under its own id
+solidcore::offset::offset_faces::continued_as_far	solidcore-offset	offset/offset_faces.rs	3990	34	offset	replaced	scx_local::draft		PI-ledger	new at pin 0711cd35e3 (repin-c28); PF7214: #35270; the pin's two cases (drawn corner, drawn ledge) build on scx unchanged: sc_repin_c28_offset
+solidcore::offset::offset_faces::OffsetFacesExecutive::follow_once	solidcore-offset	offset/offset_faces.rs	5171	26	offset	replaced	scx_offset::join::offset_faces		PI-ledger	new at pin 0711cd35e3 (repin-c28); PF7214: #36806; as joined_without_splits; its retry is not ported
 solidcore::offset::offset_geometry_creation::OffsetExecutive::exact_blunt_ends	solidcore-offset	offset/offset_geometry_creation.rs	915	3	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::offset::offset_geometry_creation::OffsetExecutive::note_blunt_end	solidcore-offset	offset/offset_geometry_creation.rs	919	1	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::offset::shell_seams::sphere_placed	solidcore-offset	offset/shell_seams.rs	868	9	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
