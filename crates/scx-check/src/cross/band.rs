@@ -268,7 +268,7 @@
 //! the run's reach needs.
 //! Then, at a smooth joint, the ball that holds each run so left is asked for, where it reaches
 //! past the widest (row `PF6275`: up to four times the run, where the joint crosses the chart
-//! askew). At an end where no ball that wide is proved the run is cut a level finer, and the
+//! askew). At an end where no ball reaching past the run is proved it is cut a level finer, and the
 //! first cut whose runs are all sized so is taken ([`first_held`]); where none is, or the
 //! edge's share runs out, the band above stands.
 //! The graded band is taken where it brings every such run within its ball; otherwise the
@@ -2063,14 +2063,19 @@ fn band_of(
             // At a smooth joint the corner's ball must hold the run a cut leaves: along the joint
             // beside it the asks do not resolve (module doc, "Runs within the ball"). The ball
             // the corner will ask for there (`corner::reach_toward`, `corner::local`) lies within
-            // the widest, or one at least so wide is proved with this edge's trims alone: `local`
-            // cuts a ball short at a near edge, and one cut short need not hold the run. An end
-            // whose ball cannot be sized is not cut on. Sizing only: the corner proves its own.
+            // the widest, or one that reaches as far as the run is proved with this edge's trims
+            // alone: `local` cuts a ball short at a near edge, and one cut short of the run does
+            // not hold it. One short of what was asked for but past the run stands: that asks for
+            // the hull of the foot, the run and the kept tube's first box, and a finer cut only
+            // makes the ball smaller (row `PF2563`'s round foot: a run of 0.104, 1.847 asked,
+            // 1.668 proved; a level finer left a pair undecided). An end whose ball cannot be
+            // sized is not cut on. Sizing only: the corner proves its own.
             // perf: row PF6275: an image hull a dropped run at a smooth joint; where it reaches
             // past the widest ball, a corner's ball; and where that is not proved, one more proof
             // of the band a level, up to [`most_levels`].
             let ends = [edge.start().id(), edge.end().id()];
             let held = |(tubes, _): &Bands, end: usize, budget: &mut Budget| {
+                let run = reach_of(tubes).get(end).copied().unwrap_or(0.0);
                 let Some((&v, at)) = ends
                     .get(end)
                     .and_then(|v| Some((v, body.vertex(*v)?.point())))
@@ -2091,7 +2096,7 @@ fn band_of(
                 let ball = super::corner::local(
                     body, faces, surfaces, bounds, v, 0.0, allowed, 0.0, want, &trims, budget, stop,
                 );
-                matches!(ball, super::corner::Local::Ball { r, .. } if r >= want)
+                matches!(ball, super::corner::Local::Ball { r, .. } if r >= run)
             };
             let most = |end: usize, k: usize| {
                 let widest = ends.get(end).zip(reach.get(end)).and_then(|(&v, &d)| {
