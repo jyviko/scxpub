@@ -152473,3 +152473,36 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
 - **Pin:** no function ported; it refuses more of these (docs/12 `rods-on-nearly-one-axis-refused`).
 - A wider form, for any two crossing cylinders, is on branch `area-near-axis-1`: it changed curves in ordinary parts and was not finished.
 - sampled: none. retries: none.
+
+## PF7632 as built (12-23, area-window-raise-1): a window inside a profile on a partial wall stays open
+
+- The exact wrap (`emboss_cylinder`) found a profile on a partial wall by one point of it and never asked whether a window lay inside it.
+  Raised it built across the window; sunk it was refused, since the window's own space counted as breaking out of the body. The pin
+  (bce254529d) answers the same way, and its raised body fails its own check (docs/12 `emboss-wrap-covers-a-window-in-the-wall`).
+- `outline::lies` now says which loops of the face lie inside the profile (`Lies::On { turn, round }`), and is `Unknown` where a loop is told
+  to be neither in nor out.
+- Raised, such a profile is bent past both ends of the slab over the wall and met with it. The slab is the one `emboss` cuts its pieces
+  from (`slab::slab`), so an opening goes on the same way in both routes: square to the wall. It is made once, and only for such a profile.
+- Sunk, the tool is the whole profile as before. What it holds outside the body may be bounded by the wall and by the faces at the sides of
+  the windows it is drawn round, read from the Boolean's lineage; any other face of the body there is still `Meets`. So a profile sunk deeper
+  than a pocket is refused at the pocket's floor, as before and as at the pin.
+- Each face at the window's sides is named by a `ProfileClipped`, as in `emboss`.
+- A loop inside a profile is not always a window (`wrap/within.rs`). The face across each of its edges says which: it falls away from the wall
+  (`convex_along` convex, proved along the whole edge) at an opening, and rises from it (concave) at the foot of something standing. An edge that is
+  neither, a tangent one, is `Unsettled`. Only a window's sides may bound what a sunk profile holds outside the body.
+- Sunk round a boss, the profile is bent past both ends of the slab over the wall and met with it, as raised round a window; the slab has its windows
+  closed (`slab::slab`, `shut`) and leaves out the bosses. So the land under a boss's foot stays, square to the wall, and a window beside it is still cut
+  with its own sides. The boss's sides are named by `ProfileClipped`. Before, on main too, the cut ran under the boss and cut it off the body.
+- Refused up front as `Meets`: raised round a boss (as before, by a Boolean); sunk round a boss and a window that share a rim.
+- Other faces of the wall inside a profile, a printed patch or the land in a groove or a hollow boss, are the wall: raised and sunk with it, and a printed
+  outline names nothing.
+- Unchanged: a profile across a window's side is `CrossesEdge`.
+- Tests (`emboss_wrap`): one window in a rod, a tube, a bore and with slanted ends, raised and sunk, on two turns, each against its closed
+  volume, clean under the full check and open at three depths; two windows, one of them in the profile's own hole; a pocket shallower
+  than the depth and a thin tube.
+  A boss alone and beside a window, on a rod, a tube and in a bore, on two turns: one lump, closed volume, solid under the foot, eight or four sides
+  named; beside a shallow pocket, a thin tube's window, or a window on the same rim, `Meets`. A printed patch, a groove round land, a hollow boss.
+- Not done: more of the wall that lies where the sketch touches it is still `AmbiguousWall`, as at the pin.
+- sampled: none new. retries: none. slow-downs: a raised profile round a window makes the slab and one more Boolean (not measured: main's
+  answer there was wrong); every profile on a partial wall asks where one point of each loop lies.
+  Sunk round a boss, the same slab and Boolean. Round any loop, each edge of it is asked how it turns.

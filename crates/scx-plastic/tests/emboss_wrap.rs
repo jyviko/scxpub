@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::f64::consts::{PI, TAU};
 
 use scx_bodyq::{BodyqError, PointClass, classify_point};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -462,15 +462,35 @@ fn slanted_flat() -> Brep {
         .body
 }
 
-/// `body` less the box from `lo` to `hi`.
-fn cut_box(body: &Brep, lo: [f64; 3], hi: [f64; 3]) -> Brep {
-    let tool = block(
+/// The box from `lo` to `hi`.
+fn box_of(lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    block(
         &frame(lo, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]].map(Length::from_mm),
         &doc(),
     )
     .unwrap()
+    .body
+}
+
+/// `body` with a hole of radius `r` along z through all of it.
+fn drilled(body: &Brep, r: f64) -> Brep {
+    let bore = cylinder(
+        &frame([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(r),
+        Length::from_mm(22.0),
+        &doc(),
+    )
+    .unwrap()
     .body;
+    with_cx(|cx| boolean(body, &bore, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// `body` less the box from `lo` to `hi`.
+fn cut_box(body: &Brep, lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    let tool = box_of(lo, hi);
     with_cx(|cx| boolean(body, &tool, BooleanOp::Subtract, cx))
         .unwrap()
         .body
@@ -698,12 +718,6 @@ fn put_round(
     (made, clips.collect())
 }
 
-/// The area under the circle of radius `r` over the strip `|x| < 1` and over the line `y = 0`, halved:
-/// the integral of `r' asin(1 / r')` over the radii `r'` up to `r`.
-fn strip(r: f64) -> f64 {
-    0.5 * (r * r * (1.0 / r).asin() + (r * r - 1.0).sqrt())
-}
-
 /// A profile drawn round a whole window of a partial wall leaves the window open, raised and sunk alike
 /// (Brett, D105). The window is 2 wide and 3 high. Raised, the sides of the opening stand square to the wall,
 /// so it adds the badge's wrapped volume less that over the window's outline; sunk, it takes the material
@@ -711,19 +725,6 @@ fn strip(r: f64) -> f64 {
 /// the window's sides.
 #[test]
 fn a_profile_drawn_round_a_window_leaves_it_open() {
-    let tube = |from: &Brep, r: f64| {
-        let bore = cylinder(
-            &frame([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
-            Length::from_mm(r),
-            Length::from_mm(22.0),
-            &doc(),
-        )
-        .unwrap()
-        .body;
-        with_cx(|cx| boolean(from, &bore, BooleanOp::Subtract, cx))
-            .unwrap()
-            .body
-    };
     let window = |b: &Brep, y: f64| cut_box(b, [-1.0, y, 6.0], [1.0, 25.0, 9.0]);
     let slanted = {
         // its ends on the planes z = 6 + 0.3 x and z = 9 + 0.3 x: ellipse arcs on the wall
@@ -742,9 +743,13 @@ fn a_profile_drawn_round_a_window_leaves_it_open() {
     };
     for (what, body, outward) in [
         ("a pocket", window(&short_rod(R), 5.0), true),
-        ("a tube's", window(&tube(&short_rod(R), 6.0), 0.0), true),
+        ("a tube's", window(&drilled(&short_rod(R), 6.0), 0.0), true),
         ("a slanted one", slanted, true),
-        ("a bore's", window(&tube(&short_rod(20.0), R), 5.0), false),
+        (
+            "a bore's",
+            window(&drilled(&short_rod(20.0), R), 5.0),
+            false,
+        ),
     ] {
         let v0 = volume(&body);
         for depth in [1.0, -1.0] {
@@ -755,7 +760,7 @@ fn a_profile_drawn_round_a_window_leaves_it_open() {
                 let over = if depth > 0.0 {
                     wrapped(3.0 * 2.0 * R * 0.1_f64.asin(), R, rr)
                 } else {
-                    3.0 * 2.0 * (strip(R) - strip(rr)).abs()
+                    3.0 * 2.0 * (sector(1.0, R) - sector(1.0, rr)).abs()
                 };
                 let what = format!("{what}, depth {depth}, turn {turn}");
                 close(
@@ -819,17 +824,7 @@ fn each_window_a_profile_is_drawn_round_stays_open() {
 #[test]
 fn sunk_round_a_window_a_profile_breaks_out_of_nothing_but_the_window() {
     let shallow = cut_box(&short_rod(R), [-1.0, 9.5, 6.0], [1.0, 12.0, 9.0]);
-    let bore = cylinder(
-        &frame([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
-        Length::from_mm(9.5),
-        Length::from_mm(22.0),
-        &doc(),
-    )
-    .unwrap()
-    .body;
-    let thin = with_cx(|cx| boolean(&short_rod(R), &bore, BooleanOp::Subtract, cx))
-        .unwrap()
-        .body;
+    let thin = drilled(&short_rod(R), 9.5);
     let thin = cut_box(&thin, [-1.0, 0.0, 6.0], [1.0, 12.0, 9.0]);
     let over = wrapped(20.0 - 6.0 * R * 0.1_f64.asin(), R, R + 1.0);
     for body in [shallow, thin] {
@@ -840,6 +835,169 @@ fn sunk_round_a_window_a_profile_breaks_out_of_nothing_but_the_window() {
         let v0 = volume(&body);
         let (out, _) = put_round(&body, &[badge()], true, 1.0);
         close(volume(&out) - v0, over, 1e-6, "raised");
+    }
+}
+
+/// `body` with the box from `lo` to `hi` joined to it.
+fn with_box(body: &Brep, lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    let boss = box_of(lo, hi);
+    with_cx(|cx| boolean(body, &boss, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// The area under the circle of radius `r` about the origin, above `y = 0`, from `x = 0` to `x = a`.
+fn sector(a: f64, r: f64) -> f64 {
+    0.5 * (r * r * (a / r).asin() + a * (r * r - a * a).sqrt())
+}
+
+/// What a box 3 high whose sides are the planes `x = a` and `x = b` holds between the radii `r` and `rr`.
+fn slot(a: f64, b: f64, r: f64, rr: f64) -> f64 {
+    let up_to = |r: f64| sector(b, r) - sector(a, r);
+    3.0 * (up_to(r) - up_to(rr)).abs()
+}
+
+/// The arc of the wall between the planes `x = a` and `x = b`.
+fn arc(a: f64, b: f64) -> f64 {
+    R * ((b / R).asin() - (a / R).asin())
+}
+
+/// Where the point `radius` from the axis lies, on the ruling the plane `x = at` meets the wall in, at
+/// height 7.5.
+fn class_under(b: &Brep, at: f64, radius: f64) -> PointClass {
+    let (x, y) = (at / R, (1.0 - at * at / (R * R)).sqrt());
+    let p = Point3::new(x * radius, y * radius, 7.5);
+    classify_point(b, p, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+/// A boss inside a sunk profile stands on the wall as it did: the cut leaves the material under its foot,
+/// square to the wall, whether or not a window is inside the profile too. The window is taken down with its
+/// own sides. Each side of the boss and of the window is named, and is where the cut stops.
+/// Raised, a boss is in the way.
+#[test]
+fn a_boss_inside_a_sunk_profile_keeps_the_land_under_it() {
+    let sleeve = drilled(&short_rod(20.0), R);
+    for (what, wall, outward) in [
+        ("rod", short_rod(R), true),
+        ("tube", drilled(&short_rod(R), 6.0), true),
+        ("bore", sleeve, false),
+    ] {
+        let boss = with_box(
+            &wall,
+            [0.5, if outward { 9.0 } else { 7.0 }, 6.0],
+            [1.5, if outward { 13.0 } else { 11.0 }, 9.0],
+        );
+        let window = cut_box(&boss, [-1.5, 8.0, 6.0], [-0.5, 12.0, 9.0]);
+        let rr = if outward { R - 1.0 } else { R + 1.0 };
+        for (body, open) in [(&boss, 0.0), (&window, slot(-1.5, -0.5, R, rr))] {
+            for turn in [0.0, 1.0] {
+                let what = format!("{what}, window {open}, turn {turn}");
+                let profile = turned([-2.0, 5.0], [2.0, 10.0], turn);
+                let (out, clips) = put_round(body, std::slice::from_ref(&profile), outward, -1.0);
+                assert_eq!(out.lumps().count(), 1, "{what}");
+                let taken = wrapped(20.0 - 3.0 * arc(0.5, 1.5), R, rr) - open;
+                close(volume(body) - volume(&out), taken, 1e-6, &what);
+                let air = PointClass::In(out.outside().id());
+                for radius in [0.5 * (R + rr), R] {
+                    assert!(
+                        matches!(class_under(&out, 1.0, radius), PointClass::In(r) if PointClass::In(r) != air),
+                        "{what}: under the boss at {radius}"
+                    );
+                    assert_eq!(class_under(&out, 0.0, radius), air, "{what}: beside it");
+                }
+                let by: BTreeSet<FaceId> = clips.iter().map(|c| c.1).collect();
+                let sides = if open > 0.0 { 8 } else { 4 };
+                assert_eq!((clips.len(), by.len()), (sides, sides), "{what}");
+                for (_, by, at) in clips {
+                    // on a side of the boss or of the window, at the wall
+                    assert!(((at.x * at.x + at.y * at.y).sqrt() - R).abs() < 1e-6);
+                    let side = body.face(by).unwrap().bounding_box().unwrap();
+                    assert!(side.max().x < -0.4 || side.min().x > 0.4, "{what}: {at:?}");
+                }
+                let raised = wrap(body, &[profile], sketch(outward), 1.0);
+                assert_eq!(raised.unwrap_err(), EmbossCause::Meets { raised: true });
+            }
+        }
+    }
+}
+
+/// Beside a boss, too, a profile sunk deeper than a pocket is refused at the pocket's floor, and at a tube's
+/// bore; and so is a window that shares the boss's foot, where the wall ends on one side and goes up on the
+/// other.
+#[test]
+fn a_boss_inside_a_sunk_profile_lets_it_break_out_of_nothing_more() {
+    let boss = |b: &Brep| with_box(b, [0.5, 9.0, 6.0], [1.5, 13.0, 9.0]);
+    let shallow = cut_box(&boss(&short_rod(R)), [-1.5, 9.5, 6.0], [-0.5, 12.0, 9.0]);
+    let thin = with_box(
+        &cut_box(
+            &drilled(&short_rod(R), 9.5),
+            [-1.5, 0.0, 6.0],
+            [-0.5, 12.0, 9.0],
+        ),
+        [0.5, 9.7, 6.0],
+        [1.5, 13.0, 9.0],
+    );
+    let beside = cut_box(&boss(&short_rod(R)), [-0.5, 8.0, 6.0], [0.5, 14.0, 9.0]);
+    for (what, body) in [("a pocket", shallow), ("a tube", thin), ("one rim", beside)] {
+        for depth in [1.0, -1.0] {
+            let got = wrap(&body, &[badge()], sketch(true), depth);
+            let raised = depth > 0.0;
+            assert_eq!(got.unwrap_err(), EmbossCause::Meets { raised }, "{what}");
+        }
+    }
+}
+
+/// More of the wall inside a profile is raised and sunk with the rest of it: a patch marked off by an
+/// outline printed on the wall, which cuts nothing off; the land a groove goes round; and, sunk, the land
+/// inside a hollow boss. None of them is where the sketch touches the wall, which two faces there would leave open.
+#[test]
+fn more_of_the_wall_inside_a_profile_goes_with_it() {
+    let printed = {
+        let patch = box_of([0.3, 5.0, 6.0], [1.5, 12.0, 9.0]);
+        with_cx(|cx| imprint(&short_rod(R), &patch, Imprint::Edges, cx))
+            .unwrap()
+            .body
+    };
+    let ring = |lo: f64, hi: f64| {
+        cut_box(
+            &box_of([-1.5, lo, 6.0], [1.5, hi, 9.0]),
+            [0.3, lo - 1.0, 7.0],
+            [0.8, hi + 1.0, 8.0],
+        )
+    };
+    let groove = with_cx(|cx| boolean(&short_rod(R), &ring(5.0, 12.0), BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let hollow = with_cx(|cx| boolean(&short_rod(R), &ring(9.0, 13.0), BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let foot = 3.0 * arc(-1.5, 1.5) - arc(0.3, 0.8);
+    let (up, down) = (R + 1.0, R - 1.0);
+    let groove_held = slot(-1.5, 1.5, R, down) - slot(0.3, 0.8, R, down) / 3.0;
+    for (what, body, depth, want, sides) in [
+        ("printed", &printed, 1.0, wrapped(20.0, R, up), 0),
+        ("printed", &printed, -1.0, -wrapped(20.0, R, down), 0),
+        ("a groove", &groove, 1.0, wrapped(20.0 - foot, R, up), 8),
+        (
+            "a groove",
+            &groove,
+            -1.0,
+            groove_held - wrapped(20.0, R, down),
+            8,
+        ),
+        (
+            "a hollow boss",
+            &hollow,
+            -1.0,
+            -wrapped(20.0 - foot, R, down),
+            8,
+        ),
+    ] {
+        let (out, clips) = put_round(body, &[badge()], true, depth);
+        let what = format!("{what}, depth {depth}");
+        close(volume(&out) - volume(body), want, 1e-6, &what);
+        assert_eq!(clips.len(), sides, "{what}");
+        assert_eq!(out.lumps().count(), 1, "{what}");
     }
 }
 

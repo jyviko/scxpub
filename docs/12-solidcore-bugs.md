@@ -7041,6 +7041,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: both built, the window open, with a warning naming each face at its sides (scx-plastic `emboss_wrap.rs::a_profile_drawn_round_a_window_leaves_it_open`).
 - Row: none (scx right, PF7632). Seen: pin bce254529d.
 
+### `emboss-wrap-sinks-a-boss-off-its-wall`
+
+**At pin bce254529d a profile sunk by the exact wrap round a boss on a partial cylindrical wall was cut out under the boss too, and the body's own check fails.**
+
+- Input: a rod of radius 10, 20 long, with the block [0.5, 1.5] x [7, 13] x [6, 9] joined to it; a rectangle of 4 x 5 drawn round the boss, sunk by 1 (`emboss_cylinder`).
+- Truth: the text is on the wall, and under the boss there is no wall to sink. The cut stops at the boss's foot and takes 16.134399, the wrapped rectangle less its part under the foot.
+- solidcore (bce254529d): it takes 19, the whole wrapped rectangle, so nothing holds the boss. It says one lump and gives no error; its SMLib check fails (`Bad Loop Nesting`: the boss's foot is left as a loop of the wall, inside the footprint). With a window beside the boss it was refused, "the sunk profile breaks through another face of the body". Raised it was refused both ways, "runs into another part of the body", as in scx.
+- scx: built, the material under the foot left, with a warning naming each side of the boss (scx-plastic `emboss_wrap.rs::a_boss_inside_a_sunk_profile_keeps_the_land_under_it`).
+- Row: none (scx right, PF7632). Seen: pin bce254529d.
+
 ### `emboss-refused-over-a-flat-face-s-opening-or-edge`
 
 **At pin 784a872481 a profile on a flat face that is not whole under it was refused, raised and sunk, where the same case on a cylinder was built.**
