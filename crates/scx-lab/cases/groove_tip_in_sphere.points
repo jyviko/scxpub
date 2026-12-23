@@ -392,6 +392,8 @@ point torus_tilt_chamfer_nurbs
   pin {"area":13828.439763188397,"edges":12,"faces":5,"outcome":"valid","rank":4,"vertices":8,"volume":69058.67958660316}
   expect match
   wrong scx pin
+  twin scx PF6337 shape right=analytic
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx's option F arm (groove_tip::host) takes analytic cylinders and tori only, so the images stay on the blend (PF6337)
 
 point cyl_tip_1_2
   note Rod, slit 5 degrees at zA 6.15, chamfer 1.2 below s* = (10 + zA) tan 5 = 1.412942: the rails meet on x = 0 short of the far side; option F truth (zzME, tests/data/chamfer_wrap) 25082.417393. The pin builds 25102.076770 (about half the cut).
@@ -681,6 +683,8 @@ point torus_tilt_wrap_nurbs
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 69010.53002
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  twin scx PF6337 verdict right=analytic
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx's option F arm (groove_tip::host) takes analytic cylinders and tori only, so the images stay on the blend (PF6337)
 
 point torus_tilt_between
   note Torus, slit turned 15 degrees, half 5, zA 6.15, chamfer 1.412966, at the wrap threshold. Truth: the two walls' chamfered parts' union, 69019.16301 (union_truth.py: two grids and a second integral of the same D59 section, which they do not check). The pin builds 69051.494504, cutting 32.33 less. scx builds it at the truth, owing the torus against each bevel, which its check leaves undecided.
@@ -718,6 +722,8 @@ point torus_tilt_between_nurbs
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 69019.16301
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  twin scx PF6337 verdict right=analytic
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx's option F arm (groove_tip::host) takes analytic cylinders and tori only, so the images stay on the blend (PF6337)
 
 point cyl_chamfer
   note Rod, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 25105.411001. scx removes 0.22817 more (PF6268), the pin also more; target test groove_hosts.rs the_rim_chamfer_on_a_rod_is_option_f, ignored while owed.

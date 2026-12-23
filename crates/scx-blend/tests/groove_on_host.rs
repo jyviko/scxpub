@@ -317,31 +317,18 @@ fn a_turned_slits_bevels_trim_each_other_where_they_meet() {
 }
 
 /// Row `PF7435`: while the check leaves the torus against a bevel that runs round undecided, the
-/// chamfer's own result says so, on each bevel; a slit whose bisector mirrors the torus, where
-/// the check decides the pair, does not.
+/// chamfer's own result owes the pair; a slit whose bisector mirrors the torus, where the check
+/// decides it, owes none, nor does a turned one whose bevels meet.
 #[test]
 fn a_turned_slits_bevel_that_runs_round_is_owed() {
-    for (tilt, owes) in [(15.0, true), (0.0, false)] {
+    let owed = WarningKind::Sampled {
+        owed: Owed::EditPairs,
+    };
+    for (tilt, s, owes) in [(15.0, 1.5, true), (0.0, 1.5, false), (15.0, 1.2, false)] {
         let body = grooved_turned(true, 6.15, 5.0, tilt, Proofs::Sample);
-        let (out, warnings) = chamfer_under(&body, &rims(&body), 1.5, Proofs::Sample).unwrap();
-        let mut owed: Vec<Entity> = warnings
-            .iter()
-            .filter(|w| {
-                w.kind
-                    == WarningKind::Sampled {
-                        owed: Owed::EditPairs,
-                    }
-            })
-            .map(|w| w.entity)
-            .collect();
-        owed.dedup();
-        let bevels: Vec<Entity> = out
-            .faces()
-            .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
-            .map(|f| Entity::Face(f.id()))
-            .collect();
-        let want = if owes { bevels } else { Vec::new() };
-        assert_eq!(owed, want, "{tilt}: {warnings:?}");
+        let (_, warnings) = chamfer_under(&body, &rims(&body), s, Proofs::Sample).unwrap();
+        let said = warnings.iter().any(|w| w.kind == owed);
+        assert_eq!(said, owes, "tilt {tilt} s {s}: {warnings:?}");
     }
 }
 
@@ -470,14 +457,19 @@ fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
                     .find(|x| matches!(x, Surface::Plane(_)))
             };
             let its = wall(&body, m.edge()).unwrap();
-            // (a bevel is cut in two by the other one below the root, and the lower piece meets
-            // no wall: all on one bevel's surface name the same rim)
-            let along = u.faces().filter(|h| h.surface() == g.surface()).any(|h| {
+            // (a bevel is cut in two by the other one below the root, and is one face a link of
+            // its rim: a piece may miss the wall, but not all that name the rim edge)
+            for h in u.faces().filter(|h| h.surface() == g.surface()) {
                 assert_eq!(c.faces.origins(h.id()), Some(from), "{what}");
-                h.uses()
-                    .any(|x| wall(u, x.edge().id()) == Some(its.clone()))
-            });
-            assert!(along, "{what}: {:?}", g.id());
+            }
+            let along = u
+                .faces()
+                .filter(|h| c.faces.origins(h.id()) == Some(from))
+                .flat_map(|h| h.uses().map(|x| x.edge().id()).collect::<Vec<_>>())
+                .filter_map(|e| wall(u, e));
+            let along: Vec<Surface> = along.collect();
+            assert!(!along.is_empty(), "{what}: {:?}", g.id());
+            assert!(along.iter().all(|w| *w == its), "{what}: {:?}", g.id());
             walls.push(its);
         }
         assert!(walls.iter().any(|w| *w != walls[0]), "{what}: both walls");

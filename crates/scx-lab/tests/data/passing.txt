@@ -65,11 +65,8 @@ doubt groove_tip_in_sphere shallow_chamfer_nurbs
 doubt groove_tip_in_sphere torus_chamfer_nurbs
 doubt groove_tip_in_sphere torus_narrow_chamfer_8_nurbs
 doubt groove_tip_in_sphere torus_narrow_chamfer_9_nurbs
-doubt groove_tip_in_sphere torus_tilt_between
 doubt groove_tip_in_sphere torus_tilt_between_nurbs
-doubt groove_tip_in_sphere torus_tilt_chamfer
 doubt groove_tip_in_sphere torus_tilt_chamfer_nurbs
-doubt groove_tip_in_sphere torus_tilt_wrap
 doubt groove_tip_in_sphere torus_tilt_wrap_nurbs
 doubt groove_tip_in_sphere torus_tip_1_2_nurbs
 doubt groove_tip_in_sphere torus_wrap_nurbs
@@ -252,6 +249,8 @@ scx groove_tip_in_sphere chamfer_runs_round
 scx groove_tip_in_sphere torus_chamfer
 scx groove_tip_in_sphere torus_narrow_chamfer_8
 scx groove_tip_in_sphere torus_narrow_chamfer_9
+scx groove_tip_in_sphere torus_tilt20_chamfer
+scx groove_tip_in_sphere torus_tilt_chamfer
 scx groove_tip_in_sphere torus_tip_1_2
 scx groove_tip_in_sphere torus_wrap
 scx hole_rim_over_round chamfer_10_2
@@ -519,6 +518,8 @@ undecided concave_square_loft loft
 undecided concave_square_loft loft_nurbs
 undecided groove_tip_in_sphere chamfer_both_nurbs
 undecided groove_tip_in_sphere chamfer_one_nurbs
+undecided groove_tip_in_sphere torus_tilt_between
+undecided groove_tip_in_sphere torus_tilt_wrap
 undecided ramp_pinched_round r6
 undecided ramp_pinched_round r6_nurbs
 undecided six_edge_vertex all_in
