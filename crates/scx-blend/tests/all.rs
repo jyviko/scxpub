@@ -422,6 +422,7 @@ mod sc_taper_spline_pick;
 mod sc_taper_spline_round;
 mod sc_variable;
 mod sc_vertex_chamfer;
+mod scaled_sweep_record;
 mod screw_blade_cap_arc;
 mod screw_blade_one_edge;
 mod screw_blade_runout;

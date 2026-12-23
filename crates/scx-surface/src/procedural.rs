@@ -1760,6 +1760,30 @@ impl Sweep {
         Some((sweep, *m.place()))
     }
 
+    /// A path sweep over a range of `u` that covers `u`: its path run on past its ends by its
+    /// own definition, as [`extend`](crate::extend) carries a wall on (row PF7718). The same
+    /// sweep where its range covers `u` already, and for a screw sweep, whose range is its
+    /// stations'.
+    ///
+    /// # Errors
+    ///
+    /// `Refused`: [`ProceduralError::NotFinite`] for an end of `u` not finite;
+    /// [`ProceduralError::EndScale`] where the scale does not stay positive so far on;
+    /// [`ProceduralError::Law`] for an upright carry run on along a helix.
+    pub fn run_on(self, u: Extent1d) -> Result<Self, ProceduralError> {
+        let on = match self.path() {
+            Some(m) => m.spanned_to(u)?,
+            None => None,
+        };
+        Ok(match on {
+            Some(m) => Self {
+                motion: Motion::Path(m),
+                ..self
+            },
+            None => self,
+        })
+    }
+
     const fn screw(&self) -> Option<&Screw> {
         match &self.motion {
             Motion::Screw(s) => Some(s),
