@@ -152858,6 +152858,8 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   The first was wrong by millimetres of volume or refused; the second only moved the volume's error (three NIST files). Now the seat turns the axis by the sense, and a rim that runs anticlockwise about the outward normal is left
   as the face's own bound. Test: `a_cap_on_a_spline_sphere_is_the_cap_wherever_the_poles_are` (60 caps in closed form).
 - Decided on enclosures: turns and signed areas over the Bezier pieces of 16 parts of each edge, with the most each is off by (`about::sweep`). An answer inside that bound settles nothing and the face stays as read.
+- Two faces on one sphere look the same way where the surface's sense and the face's flag together say so; the pin compares the flags alone. One sphere: the centres' distance and the radii's difference within the allowance together
+  (`a_cap_beside_a_rim_settles_it_where_it_looks_the_same_way`).
 - Tests: `outside/tests.rs`, the pin's three assembler tests (`a_sphere_face_between_rims_alone_...`, `a_wall_the_right_way_round_...` with its 16 walls, `a_sphere_face_round_a_c_shaped_rim_...`); in `sc_b17_step.rs` the pin's
   `a_ball_with_holes_written_without_a_seam_imports_whole`, `a_revolved_ellipse_cut_flat_...` and `a_domed_peg_...`, and beyond them a hole over the pole, a hole and a cut whose rims pass through it, a hole right through, half a
   ball split through its poles and the ball of `126 pi`. All volumes and areas are closed forms.
@@ -152870,7 +152872,9 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   the hull of their edges and tip) or on the same surface: where every edge is inside the ellipsoid, which is convex, so is the solid, and the face's outward normal is the ellipsoid's own.
 - The second asks no rim which way it runs, so it also covers the single flat cut beside the axis of PF7477, and a round hole down the axis.
 - Both take each edge to be on the faces it bounds, so that is proved first, to the allowance (`build/ellipsoid.rs`): along a Bezier piece a point's squared share of the surface's size is a ratio of two polynomials, between the least and
-  the greatest ratio of their Bernstein coefficients. A rim 1.2e-5 off the ellipsoid or off its cap at an allowance of 1e-5 is refused as before (PF5745's tests).
+  the greatest ratio of their Bernstein coefficients. Every step is an interval rounded outward, and what the edge's NURBS form may be off its curve by comes off the allowance; so do the offset of the
+  conic's centre from the axis and its lean, which the rim's own gap shares it with. A cone's wall radius is proved positive before its square is used (past the tip the square is as good, t2 1236L); a piece
+  that reaches the tip is halved towards it, until what is left is within the allowance of the tip. A rim 1.2e-5 off the ellipsoid or off its cap at an allowance of 1e-5 is refused as before (PF5745's tests).
 - Two of PF5745's tests change an answer, each from a refusal to the closed form. `a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_from_either_arc`, the cap 5e-6 along the axis: each edge is within the allowance of both its faces, and
   only a level circle that no edge is on reached 1.2e-5 from the cap. `a_cut_ellipsoid_is_decided_alike_however_far_along_its_axis_...`, a rim 1.0005e-5 outside along its radius: 7.2e-6 from the ellipsoid, which leans there.
 - Not the pin's rule: `revolution_of` takes the half the ellipse's parameter starts on, and reads these same solids as the piece cut away where the file starts the ellipse on the other side
