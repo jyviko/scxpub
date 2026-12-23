@@ -4066,10 +4066,10 @@ mod tests {
 
     /// A rib is held to the sheets its branch was proved on. One net carries two flat walls,
     /// `x = 3 - 1e-4 z` and, folded back, its mirror image `x = 1e-4 z - 3`: each cuts the
-    /// radius 3 cylinder in `z = y^2 / 6e-4`. On the `+x` wall from `y = 0` to `1e-4` the rib
-    /// through the cut's point halfway holds. That point's mirror image is on both surfaces too,
-    /// its two feet together, and has the same place across the first normal, 6 off in height:
-    /// a rib through it is not held.
+    /// radius 3 cylinder in `y^2 = 6e-4 z - 1e-8 z^2`. On the `+x` wall from `y = 0` to `1e-4`
+    /// the rib through the cut's point halfway holds. That point's mirror image is on both
+    /// surfaces too, its two feet together, and has the same place across the first normal, 6
+    /// off in height: a rib through it is not held.
     #[test]
     fn a_rib_through_a_second_sheet_is_not_held() {
         let (a, lean) = (cylinder(3.0), 1e-4_f64);
