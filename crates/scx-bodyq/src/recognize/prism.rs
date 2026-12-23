@@ -59,7 +59,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_surface::{Recognized, Surface, recognize};
+use scx_surface::{Surface, recognize};
 
 use super::piece::{Piece, loop_area, reverse_loop, same_loop};
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
@@ -492,7 +492,7 @@ impl Run<'_> {
                     .ok_or(Halt::Err(BodyqError::Defect(BodyqDefect::Tolerance)))?;
                 let found = recognize(surface, &over, acc, self.budget, self.stop)
                     .map_err(|e| BodyqError::of_surface(e, id))?
-                    .filter(Recognized::side_reaches_ends);
+                    .filter(|r| r.side_holds(over, || face.uv_enclosure()));
                 match found {
                     Some(r) => {
                         let dev = r.deviation.mm();

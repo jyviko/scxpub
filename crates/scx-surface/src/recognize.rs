@@ -154,6 +154,20 @@ impl Recognized {
     pub fn side_reaches_ends(&self) -> bool {
         self.short.is_none()
     }
+
+    /// Whether the side is proved over the whole of a face read over `over` (the extent asked): no
+    /// strip is left out, or the box it is proved over ([`Recognized::short`]) holds `trim`, an
+    /// enclosure of the face's own region, within `over`. `trim` is asked for only where a strip is
+    /// left out; `None` holds nothing. [`Owed::SingularPiece`] and [`Owed::UnreadSpan`] are not asked
+    /// about.
+    #[must_use]
+    pub fn side_holds(&self, over: Extent2d, trim: impl FnOnce() -> Option<Extent2d>) -> bool {
+        self.short.is_none_or(|b| {
+            trim()
+                .and_then(|t| t.intersect(over))
+                .is_some_and(|t| b.union(t) == b)
+        })
+    }
 }
 
 /// A kind's sizes as a file writes them, including those the kind refuses.

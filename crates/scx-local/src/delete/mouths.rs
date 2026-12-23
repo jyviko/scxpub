@@ -42,9 +42,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_ssi::analytic::{Contact, IntersectionCurve};
-use scx_surface::{
-    Contact as Crossing, CurveSurfaceHit, Recognized, Surface, intersect_curve, recognize,
-};
+use scx_surface::{Contact as Crossing, CurveSurfaceHit, Surface, intersect_curve, recognize};
 
 use super::{
     Bound, Carry, Held, Ins, NewEdge, NewLoop, OpenArc, Plan, Reach, Run, bound_use, box_corners,
@@ -417,7 +415,7 @@ fn cylinder_walls(
         let Some(over) = face.uv_box() else { continue };
         let found = recognize(face.surface(), &over, zone, work.budget, work.stop)
             .map_err(LocalDefect::Surface)?
-            .filter(Recognized::side_reaches_ends);
+            .filter(|r| r.side_holds(over, || face.uv_enclosure()));
         if let Some(found) = found
             && let s @ Surface::Cylinder(_) = found.surface
         {

@@ -1013,9 +1013,9 @@ fn recognised(
     let (Some(over), Some(acc)) = (over, Accuracy::new(Length::from_mm(SHARE * ask.tol))) else {
         return Ok(None);
     };
-    // the ball is put on the net's side of it, so one whose side is missing is not read
-    let found =
-        recognize(s, &over, acc, budget, stop).map(|r| r.filter(Recognized::side_reaches_ends));
+    // the ball is put on the net's side of it, so one whose side is missing on it is not read
+    let found = recognize(s, &over, acc, budget, stop)
+        .map(|r| r.filter(|r| r.side_holds(over, || f.uv_enclosure())));
     match found {
         Ok(Some(Recognized {
             surface: surface @ (Surface::Cylinder(_) | Surface::Torus(_)),

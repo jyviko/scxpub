@@ -1801,7 +1801,7 @@ fn only_read(
         return Ok(false);
     }
     match analytic_reading(was.surface(), res, budget, stop) {
-        Ok(read) => Ok(read.as_ref() == Some(is.surface())),
+        Ok(read) => Ok(read.is_some_and(|r| r.surface == *is.surface())),
         Err(BooleanError::Exhausted { limit }) => Err(Exhausted { limit }.into()),
         Err(BooleanError::Cancelled) => Err(InsertError::Stopped),
         Err(_) => Ok(false),
@@ -1916,7 +1916,7 @@ pub(crate) fn cut_strip(
         // so its faces are found on the end's own surface and no reading is made.
         let read = if cx.promotes() {
             match analytic_reading(&c.by, res, budget, cx.stop) {
-                Ok(r) => r,
+                Ok(r) => r.map(|r| r.surface),
                 Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
                 Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
                 // not read: the strip's faces on the end cannot be told, so it is not kept
