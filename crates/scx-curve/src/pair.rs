@@ -559,7 +559,7 @@ impl Curve {
     /// to bend one way: any number of crossings may lie in it.
     ///
     /// Two curves within `tol` of each other over a length are first looked at in at most
-    /// [`LOOKS`] smaller pieces for crossings of their own, unless they are within `exact`, the
+    /// 256 smaller pieces for crossings of their own, unless they are within `exact`, the
     /// rounding, there; past those pieces they are one stretch.
     ///
     /// # Errors
