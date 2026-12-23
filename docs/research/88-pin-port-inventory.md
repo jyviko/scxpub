@@ -150503,6 +150503,15 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
   position tried. Still refused: 180 degrees, two bites (PF7105), the NURBS twins (PF7107).
 - Two seams apart on one rim (a post under a ball cap turned 1.5 rad): the round is one face, where scx and the pin had two.
   `removal_reach` and `sc_b22_delete` say so; the split ring's removal keeps its cover by a round cut in two.
-- Tests: `rim_across_seam.rs`, `curve_join::tests::two_arcs_of_one_circle_close_its_ring_at_every_angle`, four lab points and the case's
-  own counts.
+- The same join takes a ring round a ball's cap whose circle the ball's seam crosses (row PF7158, report 3a967623, `box_sphere_cap` at
+  R 10.5): 13 faces and 21 edges for 14 and 23, rounded or chamfered, the volume unchanged. The NURBS twins keep two faces there (PF7235).
+- Tests: `rim_across_seam.rs`, `ring_over_ball_seam.rs`, `curve_join::tests::two_arcs_of_one_circle_close_its_ring_at_every_angle`, the
+  points and counts of the lab cases `disc_rim_overflow` and `box_sphere_cap`. A wall split in two by `split_faces` leaves one band too; at
+  round 12 its top rail is a whole ring, with the one vertex where the band's seam ends.
+- Counts lowered in tests that recorded a round cut at a seam: `split_invariance`, `rim_onto_spline_round`, `toilet_rim_chamfer`,
+  `curved_rim`, `sc::b5::rounds`, `insert::seam_stays`, `draft_rounded_rim` (scx-offset), `t_mirrored_ring`, `t_fillets` and its
+  `deviation` (scx-difftest). Their volume checks are as they were.
+- Cost, the lab case run whole with its own checks, Sample, release, one core, G instructions, main then this: round 12 at -30 degrees
+  3.13, 1.83; at 30 degrees 1.88, 1.88; chamfer 12 at -30 17.82, 14.72; round 5 at -30 60.72, 60.65; the refusal at 180 0.37, 0.37. Prove
+  was not measured.
 - sampled: none new. retries: none. splits: none. forgone: an exact line pair on two records is still left where its join moves it.
