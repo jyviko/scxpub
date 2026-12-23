@@ -24,6 +24,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-ring-less-plate-a-hair-in-refused`](#pin-ring-less-plate-a-hair-in-refused): a ring torus sunk a hair into a plate, less the plate, is refused `NotSolid`; the plate less the ring builds.
 - [`groove-two-zones-deep-lost`](#groove-two-zones-deep-lost): a groove twice the resolution deep cut across a block's face is lost: the block comes back whole.
 - [`spline-skin-past-the-resolution-taken`](#spline-skin-past-the-resolution-taken): a notch cut 1.01e-5 under a spline wall takes the skin above it with it, though the skin is thicker than the resolution.
+- [`crossing-inside-the-resolution-lost`](#crossing-inside-the-resolution-lost): a net that ramps down through a flat strip within the resolution, steeper than the pin's own limit of parallel normals, is answered as lying on it, with no crossing.
 - [`rod-sliver-over-top-dropped`](#rod-sliver-over-top-dropped): a rod rising through a block's top at a small slope, ending a hair over it, is dropped from the union: the result is the block.
 - [`ball-on-torus-sliver-subtract-empty`](#ball-on-torus-sliver-subtract-empty): a ball standing a hair out of a torus's tube, less the torus, gives no body, though the ball's protrusion is a sliver thicker than the resolution.
 - [`cone-rod-touch-cut-drops-the-cone`](#cone-rod-touch-cut-drops-the-cone): a cone united with a rod lying on its ruling, cut square to the cone's axis, loses the cone's frustum and keeps only the rod's piece.
@@ -7116,3 +7117,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF6806): every swept point, the corner named (`CornerNotMitred`). Below `d` = 70.71, where the plane misses the line, both mitre and agree.
 - Evidence: scx-make `tests/mitre_reach.rs`, `tests/sc_b16_loft.rs`.
 - Row: PF6806 (scx's own ledge, fixed). Seen: pin 54472e42f5.
+
+### `crossing-inside-the-resolution-lost`
+
+**solidcore answers two nets that cross within the resolution of each other as coincident along their sides, and leaves the crossing out, though their normals part by more than its own limit there.**
+- Input: resolution 1e-6; a flat strip 8 W long and 1 wide, and one net over its side x = 0 that goes once from h over it to h under it across W by a transition of degree 5, flat on either side. W = 64e-6, h = 0.3e-6: steepest slope 0.0176, the pin's limit 0.0141.
+- Truth: a crossing at x = W / 2, across the whole strip, by symmetry.
+- solidcore (pin 0711cd35e3, all fixes on): four `Coincident` sides and no crossing, in both orders. The same for this one ramp at (W, h) = (160, 0.75), (64, 0.45) and (32, 0.15) e-6. Several ramps in a row were not run.
+- scx (PF4990, PF6815): the crossing is found, or the pair refused at a place beside it. Under the limit (W, h) = (320, 0.45) e-6 it answers one region and no crossing, as the pin does.
+- Row: none (scx right). Evidence: scx-ssi `general/tests/region.rs` `a_crossing_beside_an_ordinary_stretch_is_found_or_refused`.

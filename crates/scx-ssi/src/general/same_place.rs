@@ -68,6 +68,10 @@ use super::net::{Net, up};
 use super::rims::Cut;
 use crate::SsiError;
 
+mod crossings;
+
+pub(super) use crossings::{Along, uncovered};
+
 /// The deepest even refinement of the piece: `2^DEPTH` cells a side, past its knots. A cap of
 /// the cost, not a tolerance.
 const DEPTH: usize = 4;
@@ -142,55 +146,31 @@ pub(super) fn paired(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Proof, Cut> {
-    let (Surface::Nurbs(na), Surface::Nurbs(nb)) = (a, b) else {
+    let Some(asked) = Asked::of([a, b], piece, eb, near, within.gap, feet) else {
         return Ok(Proof::Not);
     };
-    let knots_a = [na.knots(ParamAxis::U), na.knots(ParamAxis::V)];
-    let knots_b = [nb.knots(ParamAxis::U), nb.knots(ParamAxis::V)];
-    let dom_b = nb.domain();
-    // `M` keeps to the knots there are: an extent past them, or one that runs over the seam of
-    // a patch closed on itself, has no span there to be read, and a piece whose feet lie there
-    // is squeezed onto the domain's side and not proved.
-    let Some(eb) = &eb.intersect(dom_b) else {
-        return Ok(Proof::Not);
-    };
-    let slack = window(a, piece);
-    let [ku, kv] = knots_a;
     // What stands where no more is proved: a grid whose cells all hold but for the angle proves
     // one place, and the finer ones are asked for the angle alone.
     let mut short = Proof::Not;
     'depth: for depth in 0..=DEPTH {
-        let cuts = [
-            cuts(piece.x_min(), piece.x_max(), depth, ku, slack[0]),
-            cuts(piece.y_min(), piece.y_max(), depth, kv, slack[1]),
-        ];
-        let Some(grid) = Grid::of([a, b], &cuts, near, within.gap, feet, budget, stop)? else {
+        let Some(read) = asked.reading(depth, budget, stop)? else {
             return Ok(short);
         };
-        let Some(steady) = Steady::of(piece, &grid) else {
-            return Ok(short);
-        };
-        let Some(slack) = grid.slack(b) else {
-            return Ok(short);
-        };
-        let active = [
-            active(knots_b[0], eb.x_min(), eb.x_max()),
-            active(knots_b[1], eb.y_min(), eb.y_max()),
-        ];
+        let cuts = &read.cuts;
         let mut sense: Option<bool> = None;
         let mut parallel = true;
         let mut cells = Vec::new();
         for i in 0..cuts[0].len() - 1 {
             for j in 0..cuts[1].len() - 1 {
                 pay(budget, stop)?;
-                let Some(cell) = grid.cell(&cuts, eb, &active, slack, i, j) else {
+                let Some(cell) = asked.cell(&read, i, j) else {
                     return Ok(short);
                 };
                 // A bound over the limit, a map not proved to move forward, normals too spread
                 // for one cone or not proved as near parallel as asked, asks for smaller cells.
                 let slopes = within.turn.is_some();
-                let bound = if steady.holds(&cell) {
-                    gap(a, b, &cell, &knots_b, &dom_b, slopes, budget, stop)?
+                let bound = if read.steady.holds(&cell) {
+                    gap(&asked, &cell, slopes, budget, stop)?
                 } else {
                     None
                 };
@@ -216,11 +196,103 @@ pub(super) fn paired(
             }
         }
         if parallel {
-            return Ok(Proof::Held(Paired { cells, eb: *eb }));
+            return Ok(Proof::Held(Paired {
+                cells,
+                eb: asked.eb,
+            }));
         }
         short = Proof::Turned;
     }
     Ok(short)
+}
+
+/// What a map is asked of: the pair, the piece and what is read of them once.
+struct Asked<'x> {
+    s: [&'x Surface; 2],
+    piece: &'x Extent2d,
+    /// The second patch's extent, inside its knots.
+    eb: Extent2d,
+    knots: [[&'x [f64]; 2]; 2],
+    /// The first patch's [`window`] over the piece.
+    slack: [f64; 2],
+    /// The second patch's knots in `eb` ([`active`]).
+    active: [Vec<f64>; 2],
+    near: Point2,
+    gap: f64,
+    feet: &'x dyn Fn(Point2, Point2) -> Option<Point2>,
+}
+
+/// The grid of the piece at one depth.
+struct Reading {
+    cuts: [Vec<f64>; 2],
+    grid: Grid,
+    steady: Steady,
+    /// The map's window on the second patch ([`Grid::slack`]).
+    slack: [f64; 2],
+}
+
+impl<'x> Asked<'x> {
+    /// `None` where a patch is no net, or none of `eb` is inside the second one's knots.
+    fn of(
+        s: [&'x Surface; 2],
+        piece: &'x Extent2d,
+        eb: &Extent2d,
+        near: Point2,
+        gap: f64,
+        feet: &'x dyn Fn(Point2, Point2) -> Option<Point2>,
+    ) -> Option<Self> {
+        let [Surface::Nurbs(na), Surface::Nurbs(nb)] = s else {
+            return None;
+        };
+        let knots = [na, nb].map(|n| [n.knots(ParamAxis::U), n.knots(ParamAxis::V)]);
+        // `M` keeps to the knots there are: an extent past them, or one that runs over the seam
+        // of a patch closed on itself, has no span there to be read, and a piece whose feet lie
+        // there is squeezed onto the domain's side and not proved.
+        let eb = eb.intersect(nb.domain())?;
+        let [a, _] = s;
+        let [_, [ku, kv]] = knots;
+        Some(Self {
+            s,
+            piece,
+            eb,
+            knots,
+            slack: window(a, piece),
+            active: [
+                active(ku, eb.x_min(), eb.x_max()),
+                active(kv, eb.y_min(), eb.y_max()),
+            ],
+            near,
+            gap,
+            feet,
+        })
+    }
+
+    fn reading(
+        &self,
+        depth: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Reading>, Cut> {
+        let ([ku, kv], [_, b], piece) = (self.knots[0], self.s, self.piece);
+        let cuts = [
+            cuts(piece.x_min(), piece.x_max(), depth, ku, self.slack[0]),
+            cuts(piece.y_min(), piece.y_max(), depth, kv, self.slack[1]),
+        ];
+        let grid = Grid::of(self.s, &cuts, self.near, self.gap, self.feet, budget, stop)?;
+        Ok(grid.and_then(|grid| {
+            Some(Reading {
+                steady: Steady::of(piece, &grid)?,
+                slack: grid.slack(b)?,
+                cuts,
+                grid,
+            })
+        }))
+    }
+
+    fn cell(&self, read: &Reading, i: usize, j: usize) -> Option<Cell> {
+        read.grid
+            .cell(&read.cuts, &self.eb, &self.active, read.slack, i, j)
+    }
 }
 
 /// A map `M` proved one place over a piece ([`paired`]).
@@ -669,83 +741,93 @@ struct Apart {
     slopes: [f64; 2],
 }
 
+impl Apart {
+    fn widen(&mut self, by: &Self) {
+        self.gap = self.gap.max(by.gap);
+        for (m, x) in self.slopes.iter_mut().zip(by.slopes) {
+            *m = m.max(x);
+        }
+    }
+}
+
 /// Bounds over the cell of `A - B o M` (module docs), with its `slopes` where asked for; `None`
-/// where a net cannot be read or a weight is not proved positive. Each pair of `b`'s spans the image meets is charged.
+/// where a net cannot be read or a weight is not proved positive.
 ///
 /// # Errors
 ///
 /// [`Cut::End`] when `budget` runs out or `stop` is set.
-#[allow(clippy::too_many_arguments)] // the pair, the cell, the second's spans and the limits
 fn gap(
-    a: &Surface,
-    b: &Surface,
+    asked: &Asked<'_>,
     cell: &Cell,
-    knots_b: &[&[f64]; 2],
-    dom: &Extent2d,
     slopes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Apart>, Cut> {
+    let mut most = Apart {
+        gap: 0.0,
+        slopes: [0.0; 2],
+    };
+    let read = each_span(asked, cell, slopes, budget, stop, |d| {
+        most.widen(&d.bounds(slopes)?);
+        Some(())
+    })?;
+    Ok(read.map(|()| most))
+}
+
+/// `then` of the difference `A - B o M` over the cell with each of `b`'s spans the image meets,
+/// each charged; `None` where one cannot be read, or `then` gives none.
+///
+/// # Errors
+///
+/// [`Cut::End`] when `budget` runs out or `stop` is set.
+fn each_span(
+    asked: &Asked<'_>,
+    cell: &Cell,
+    slopes: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut then: impl FnMut(Difference) -> Option<()>,
+) -> Result<Option<()>, Cut> {
+    let [a, b] = asked.s;
     let (Some(na), Some(image)) = (Net::of(a, &cell.uv), cell.image()) else {
         return Ok(None);
     };
+    let Surface::Nurbs(n) = b else {
+        return Ok(None);
+    };
+    let (dom, [_, [ku, kv]]) = (n.domain(), asked.knots);
     let spans = |lo: f64, hi: f64, knots: &[f64], dlo: f64, dhi: f64| -> Vec<(f64, f64)> {
-        let mut k: Vec<f64> = knots
-            .iter()
-            .copied()
-            .filter(|&x| x >= dlo && x <= dhi)
-            .collect();
-        k.dedup();
-        k.windows(2)
+        active(knots, dlo, dhi)
+            .windows(2)
             .filter_map(|w| match *w {
                 [x, y] if y > x && y > lo && x < hi => Some((x, y)),
                 _ => None,
             })
             .collect()
     };
-    let su = spans(
-        image.x_min(),
-        image.x_max(),
-        knots_b[0],
-        dom.x_min(),
-        dom.x_max(),
-    );
-    let sv = spans(
-        image.y_min(),
-        image.y_max(),
-        knots_b[1],
-        dom.y_min(),
-        dom.y_max(),
-    );
+    let su = spans(image.x_min(), image.x_max(), ku, dom.x_min(), dom.x_max());
+    let sv = spans(image.y_min(), image.y_max(), kv, dom.y_min(), dom.y_max());
     if su.is_empty() || sv.is_empty() {
         return Ok(None);
     }
-    let over_span = |(u0, u1): (f64, f64), (v0, v1): (f64, f64)| -> Option<Apart> {
+    let over_span = |(u0, u1): (f64, f64), (v0, v1): (f64, f64)| -> Option<Difference> {
         let nb = Net::of(b, &Extent2d::from_bounds(u0, v0, u1, v1)?)?;
         let local = |f: fn(&Point2) -> f64, lo: f64, len: f64| {
             bicubic(cell.net.map(|p| (f(&p) - lo) / len))
         };
         let lu = local(|p| p.x, u0, u1 - u0)?;
         let lv = local(|p| p.y, v0, v1 - v0)?;
-        apart(&na, &nb, &lu, &lv, slopes)
-    };
-    let mut most = Apart {
-        gap: 0.0,
-        slopes: [0.0; 2],
+        difference(&na, &nb, &lu, &lv, slopes)
     };
     for &u in &su {
         for &v in &sv {
             pay(budget, stop)?;
-            let Some(here) = over_span(u, v) else {
+            if over_span(u, v).and_then(&mut then).is_none() {
                 return Ok(None);
-            };
-            most.gap = most.gap.max(here.gap);
-            for (m, x) in most.slopes.iter_mut().zip(here.slopes) {
-                *m = m.max(x);
             }
         }
     }
-    Ok(Some(most))
+    Ok(Some(()))
 }
 
 /// The bicubic with coefficients `c`, each within its own rounding of the exact one.
@@ -765,12 +847,46 @@ fn norm(v: &Poly3<Bounded>) -> f64 {
     up(up(up(up(x * x) + up(y * y)) + up(z * z)).sqrt() * (1.0 + gamma(1)))
 }
 
-/// A bound of `|H_a / W_a - H_b(M) / W_b(M)|` over the square, `M = (lu, lv)`, plus `nb`'s
-/// own distance from its patch; and of its two partials where `slopes` asks for them. Those are
-/// the patches' own, not the nets': the nets' coefficients are then taken with their distance
-/// from the patches' ([`Net::err`]).
+/// `D = A - B o M` over the square, for one span of `B`: `E / (W_a W_b)`.
+struct Difference {
+    e: Poly3<Bounded>,
+    /// `W_a` and `W_b o M`, positive.
+    w: [Bounded; 2],
+    /// The least of their product.
+    low: f64,
+    /// The nets' own distances from their patches.
+    deltas: f64,
+}
+
+impl Difference {
+    /// Bounds of `|D|` and, where `slopes` asks for them, of its two partials.
+    fn bounds(&self, slopes: bool) -> Option<Apart> {
+        let size = up(norm(&self.e) / self.low);
+        // `D_s = (E_s - D W_s) / W`.
+        let slopes = if slopes {
+            let [wa, wb] = &self.w;
+            let w = wa.mul(wb).ok()?;
+            let most = |x: &Bounded| up(x.f.max_abs_coefficient() + x.err);
+            let of =
+                |e: &Poly3<Bounded>, w: &Bounded| up(up(norm(e) + up(size * most(w))) / self.low);
+            [
+                of(&self.e.deriv_u(), &w.deriv_u()),
+                of(&self.e.deriv_v(), &w.deriv_v()),
+            ]
+        } else {
+            [f64::INFINITY; 2]
+        };
+        let gap = up(size + self.deltas);
+        gap.is_finite().then_some(Apart { gap, slopes })
+    }
+}
+
+/// `H_a / W_a - H_b(M) / W_b(M)` over the square, `M = (lu, lv)`. Its partials, where `slopes`
+/// asks for them, are to be the patches' own, not the nets': the nets' coefficients are then
+/// taken with their distance from the patches' ([`Net::err`]). `None` where a weight is not
+/// proved positive.
 // perf: the partials are four derivatives a cell and span pair more, asked along a film only.
-fn apart(na: &Net, nb: &Net, lu: &Bounded, lv: &Bounded, slopes: bool) -> Option<Apart> {
+fn difference(na: &Net, nb: &Net, lu: &Bounded, lv: &Bounded, slopes: bool) -> Option<Difference> {
     let own = |f: &Bernstein2, err: f64| Bounded {
         f: f.clone(),
         err: if slopes { err } else { 0.0 },
@@ -835,24 +951,12 @@ fn apart(na: &Net, nb: &Net, lu: &Bounded, lv: &Bounded, slopes: bool) -> Option
         diff.push(ha.mul(&wb).ok()?.sub(&hb.mul(&wa).ok()?).ok()?);
     }
     let [dx, dy, dz]: [Bounded; 3] = diff.try_into().ok()?;
-    let diff = Poly3::new(dx, dy, dz);
-    let low = la * lb * (1.0 - gamma(4));
-    let deltas = up(na.delta + nb.delta);
-    let size = up(norm(&diff) / low);
-    // `D = E / W`: `D_s = (E_s - D W_s) / W`.
-    let slopes = if slopes {
-        let w = wa.mul(&wb).ok()?;
-        let most = |x: &Bounded| up(x.f.max_abs_coefficient() + x.err);
-        let of = |e: &Poly3<Bounded>, w: &Bounded| up(up(norm(e) + up(size * most(w))) / low);
-        [
-            of(&diff.deriv_u(), &w.deriv_u()),
-            of(&diff.deriv_v(), &w.deriv_v()),
-        ]
-    } else {
-        [f64::INFINITY; 2]
-    };
-    let gap = up(size + deltas);
-    gap.is_finite().then_some(Apart { gap, slopes })
+    Some(Difference {
+        e: Poly3::new(dx, dy, dz),
+        low: la * lb * (1.0 - gamma(4)),
+        w: [wa, wb],
+        deltas: up(na.delta + nb.delta),
+    })
 }
 
 /// `C(n, k)`, exact as a float for the degrees a net has.
@@ -898,35 +1002,11 @@ mod gap_tests {
     fn a_stop_ends_the_product_of_a_cells_spans() {
         let (a, b) = (square(1), square(20));
         let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
-        let cuts = [vec![0.0, 1.0], vec![0.0, 1.0]];
-        let stop = Stop::new();
-        let grid = Grid::of(
-            [&a, &b],
-            &cuts,
-            Point2::new(0.0, 0.0),
-            1e-6,
-            &|p, _| Some(p),
-            &mut Budget::unlimited(),
-            &stop,
-        )
-        .ok()
-        .flatten()
-        .unwrap();
-        let Surface::Nurbs(nb) = &b else {
-            panic!("a net");
-        };
-        let knots = [nb.knots(ParamAxis::U), nb.knots(ParamAxis::V)];
-        let cell = grid
-            .cell(
-                &cuts,
-                &unit,
-                &knots.map(|k| active(k, 0.0, 1.0)),
-                [0.0; 2],
-                0,
-                0,
-            )
-            .unwrap();
-        let run = |budget: &mut Budget| gap(&a, &b, &cell, &knots, &unit, false, budget, &stop);
+        let (origin, feet, stop) = (Point2::new(0.0, 0.0), |p, _| Some(p), Stop::new());
+        let asked = Asked::of([&a, &b], &unit, &unit, origin, 1e-6, &feet).unwrap();
+        let read = asked.reading(0, &mut Budget::unlimited(), &stop);
+        let cell = asked.cell(&read.ok().flatten().unwrap(), 0, 0).unwrap();
+        let run = |budget: &mut Budget| gap(&asked, &cell, false, budget, &stop);
         let mut whole = Budget::unlimited();
         assert!(
             run(&mut whole)

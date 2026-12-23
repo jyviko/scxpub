@@ -33,13 +33,12 @@
 //! the normals are proved parallel within the limit too ([`Within::turn`]). Where a piece is one
 //! place and that is not proved, the crossing it may hold is still owed ([`Open`]), whatever
 //! other sides say of the region: its pairs are searched ([`Region::is_shared`]), and an answer
-//! with no curve through it is refused ([`Region::unmet`]).
+//! is refused at the first crossing the piece may hold that no curve found runs along
+//! ([`Region::unmet`]).
 
 use std::collections::BTreeSet;
 
-use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
-use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::{EFF_ZERO_SQRT, UnitVec3};
 use scx_num::units::Resolution;
@@ -56,7 +55,7 @@ use super::rims::{
     Cut, Kind, Rims, Stretch, are_parallel, is_coincident_at, is_within, normal, ordered,
     parallel_limit,
 };
-use super::same_place::{self, Proof, Within};
+use super::same_place::{self, Along, Proof, Within};
 use crate::SsiError;
 
 /// The most Newton steps to a foot near a known one.
@@ -71,9 +70,6 @@ const READ_AT: [[f64; 2]; 5] = [[0.5, 0.5], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0], 
 /// The fewest steps of a patch's lattice each way, and the steps to a knot span.
 const STEPS: usize = 8;
 const STEPS_PER_SPAN: usize = 2;
-
-/// The even steps along a curve at which [`Region::unmet`] reads it.
-const OPEN_STEPS: u16 = 256;
 
 /// The most halvings of the piece asked beside a stretch ([`beside_stretch`]).
 const HALVINGS: usize = 20;
@@ -101,6 +97,8 @@ struct Open {
     piece: Extent2d,
     /// The middle of the side.
     at: Point3,
+    /// The foot on the other patch of a point of the piece.
+    near: Point2,
 }
 
 /// What stands beside a side that lies along the other patch.
@@ -292,9 +290,13 @@ impl<'s> Region<'s> {
         Ok(false)
     }
 
-    /// A point the patches share, on a side that bounds the region: where a pair known to share
-    /// one is refused when its answer cannot be built.
+    /// Where a pair known to share a region is refused when its answer cannot be built: at a piece
+    /// that may hold a crossing ([`Open`]), which no answer has met then, or, where there is
+    /// none, at a point the patches share on a side that bounds the region.
     pub(super) fn witness(&self) -> Option<Point3> {
+        if let Some(o) = self.open.first() {
+            return Some(o.at);
+        }
         let &[first, _] = self.at.first()?;
         let [a, _] = self.s;
         Some(a.point(first))
@@ -315,28 +317,41 @@ impl<'s> Region<'s> {
         Ok(is_within(point, &self.films, tol, budget, stop)? && self.reaches(uv, budget, stop)?)
     }
 
-    /// The middle of the first side whose piece may hold a crossing ([`Open`]) that none of
-    /// `curves` is: each is given by its line on the two patches and its range, read at even steps for a point
-    /// inside the piece. A step's point is on the curve, so one inside is a curve found there; a
-    /// curve the steps miss leaves the piece unmet, and the pair is refused.
-    pub(super) fn unmet<'c>(
+    /// A place of a crossing that a piece beside a side ([`Open`]) may hold and none of `curves`,
+    /// each given by its lines on the two patches and its range, runs along. Each place the two
+    /// may cross on the piece is asked for by itself ([`same_place::uncovered`]): one curve
+    /// through the piece says nothing of another.
+    ///
+    /// # Errors
+    ///
+    /// [`Cut::End`] when `budget` runs out or `stop` is set.
+    pub(super) fn unmet(
         &self,
-        curves: &(impl Iterator<Item = ([&'c Curve2; 2], Extent1d)> + Clone),
-    ) -> Option<Point3> {
-        let runs_in = |o: &Open, c: &Curve2, over: Extent1d| {
-            let e = &o.piece;
-            (0..=OPEN_STEPS).any(|i| {
-                let p = c.point(over.evaluate(f64::from(i) / f64::from(OPEN_STEPS)));
-                p.x > e.x_min() && p.x < e.x_max() && p.y > e.y_min() && p.y < e.y_max()
-            })
-        };
-        let unmet = |o: &&Open| {
-            !curves.clone().any(|(c, over)| {
-                let [own, _] = ordered(o.on, c);
-                runs_in(o, own, over)
-            })
-        };
-        self.open.iter().find(unmet).map(|o| o.at)
+        curves: &[Along<'_>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Point3>, Cut> {
+        for o in &self.open {
+            let ([this, other], [_, other_e]) = (ordered(o.on, self.s), ordered(o.on, self.e));
+            let feet =
+                |p: Point2, from: Point2| foot(other, other_e, from, this.point(p)).map(|f| f.uv);
+            let own: Vec<_> = curves
+                .iter()
+                .map(|&(lines, over)| (ordered(o.on, lines), over))
+                .collect();
+            let within = Within {
+                gap: self.tol,
+                turn: Some(parallel_limit()),
+            };
+            let pair = [this, other];
+            let at = same_place::uncovered(
+                pair, &o.piece, other_e, o.near, within, &feet, &own, budget, stop,
+            )?;
+            if let Some(at) = at {
+                return Ok(Some(this.point(at)));
+            }
+        }
+        Ok(None)
     }
 
     /// The films that bound the region.
@@ -559,6 +574,7 @@ fn shared_at(
                     on: k,
                     piece,
                     at: this.point(here),
+                    near: there,
                 }));
             }
             Proof::Turned | Proof::Not => false,
@@ -635,11 +651,12 @@ fn film_at(
     };
     let tol = res.approx().mm();
     let one_side = || same_side(this, other, other_e, side, here, there, tol);
-    let open = |piece: Extent2d| {
+    let open = |piece: Extent2d, near: Point2| {
         Beside::Open(Open {
             on: k,
             piece,
             at: this.point(here),
+            near,
         })
     };
     let mut parts = false;
@@ -674,14 +691,15 @@ fn film_at(
             Side::VLow | Side::VHigh => [Point2::new(lo, here.y), Point2::new(hi, here.y)],
         };
         let piece = off_slivers(this, piece, whole, here, zone);
+        let near = feet(piece.min(), start(lo));
         if narrow {
             return Ok(if one_side() {
-                open(piece)
+                open(piece, near.unwrap_or(there))
             } else {
                 Beside::Apart
             });
         }
-        let Some(near) = feet(piece.min(), start(lo)) else {
+        let Some(near) = near else {
             return Ok(Beside::Apart);
         };
         let pair = [this, other];
@@ -692,7 +710,7 @@ fn film_at(
         let m = match same_place::paired(pair, &piece, other_e, near, within, &feet, budget, stop)?
         {
             Proof::Held(m) => m,
-            Proof::Turned if one_side() => return Ok(open(piece)),
+            Proof::Turned if one_side() => return Ok(open(piece, near)),
             Proof::Turned | Proof::Not => return Ok(Beside::Apart),
         };
         // The middle's foot was found by itself: it is the film's only on the sheet proved.
@@ -806,8 +824,10 @@ fn beside_stretch(
     Ok(None)
 }
 
-/// `piece` of `s` drawn in to `s`'s own knots where a bound runs past one by no more than `zone`
-/// (lengths read by the partials at `at`), never past the points `keep`. The proof cuts its cells
+/// `piece` of `s` drawn in to `s`'s own knots where a bound runs past one by about `zone` or less,
+/// never past the points `keep`. It only proposes a piece: the lengths are read by the partials
+/// at `at` alone, which do not bound the width of what is drawn off, so nothing is claimed of
+/// that. The proof cuts its cells
 /// at the knots: over a sliver nanometres wide the rounding of the difference's partials is as
 /// large as the patch's own, and normals that are parallel are not proved so (row PF4990: a ball's
 /// socket whose lattice stood `1.6e-10` of its parameter off its knots). What is drawn off is left

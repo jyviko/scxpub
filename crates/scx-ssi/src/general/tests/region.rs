@@ -5,9 +5,10 @@
 
 use std::sync::Arc;
 
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -1050,6 +1051,117 @@ fn each_of_several_crossings_beside_a_stretch_is_found_or_refused() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// [`owed_on`] of the piece `y` from `3 / 8` to `5 / 8`.
+fn owed(wide: f64, count: u32, lean: f64, curves: &[[[f64; 2]; 2]]) -> Option<Point2> {
+    owed_on([0.375, 0.625], wide, count, lean, curves)
+}
+
+/// The strip's piece beside its side `x = 0`, over `y` and the crossings of [`stairs`], and what no
+/// one of `curves` is there: each a line of points `[x, y]` given by its ends.
+fn owed_on(
+    y: [f64; 2],
+    wide: f64,
+    count: u32,
+    lean: f64,
+    curves: &[[[f64; 2]; 2]],
+) -> Option<Point2> {
+    let far = f64::from(count) * wide;
+    let (a, ae) = strip(far);
+    let (b, be) = stairs(wide, 0.3, count, 8.0 * far + wide, lean);
+    let long = 8.0 * far;
+    let line = |ends: [Point2; 2]| Curve2::Line(Line2::through(ends[0], ends[1]).unwrap());
+    let lines: Vec<[Curve2; 2]> = curves
+        .iter()
+        .map(|ends| {
+            [
+                line(ends.map(|[x, y]| Point2::new(x / long, y))),
+                line(ends.map(|[x, y]| Point2::new(x - lean * (y - 0.5), y))),
+            ]
+        })
+        .collect();
+    let given: Vec<_> = lines
+        .iter()
+        .map(|c| (c.each_ref(), Extent1d::new(0.0, 1.0).unwrap()))
+        .collect();
+    let piece = Extent2d::from_bounds(ae.x_min(), y[0], far / long, y[1]).unwrap();
+    let foot = |p: Point2| Point2::new(p.x * long - lean * (p.y - 0.5), p.y);
+    let within = Within {
+        gap: TOL,
+        turn: Some(parallel_limit()),
+    };
+    let feet = |p: Point2, _: Point2| Some(foot(p));
+    let at = same_place::uncovered(
+        [&a, &b],
+        &piece,
+        &be,
+        foot(piece.mid()),
+        within,
+        &feet,
+        &given,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    at.unwrap_or_else(|_| panic!("unlimited"))
+        .map(|p| Point2::new(p.x * long, p.y))
+}
+
+/// PF6815: each crossing on a piece is a debt of its own, paid by curves that run the whole of it.
+/// One curve through the piece leaves the others owed, half a curve its other half, and a curve
+/// beside a crossing all of it; what is owed is named within the crossing's own steep part.
+#[test]
+fn a_curve_pays_for_its_own_crossing_alone() {
+    let wide = 64.0 * TOL;
+    let across = |n: f64, y: [f64; 2]| y.map(|y| [n * wide, y]);
+    let whole = |n: f64| across(n, [0.0, 1.0]);
+    for count in [1, 2, 3] {
+        let all: Vec<_> = (0..count).map(|n| whole(f64::from(n) + 0.5)).collect();
+        assert_eq!(owed(wide, count, 0.0, &all), None, "{count}");
+        for n in 0..count {
+            let mut some = all.clone();
+            some.remove(n as usize);
+            let at = owed(wide, count, 0.0, &some).unwrap();
+            let middle = (f64::from(n) + 0.5) * wide;
+            assert!((at.x - middle).abs() < 0.25 * wide, "{count} {n}: {at:?}");
+        }
+    }
+    let at = owed(wide, 1, 0.0, &[across(0.5, [0.0, 0.5])]).unwrap();
+    assert!(at.y > 0.5 - 1e-3, "{at:?}");
+    // The two halves of it, met end to end.
+    let halves = [across(0.5, [0.0, 0.47]), across(0.5, [0.47, 1.0])];
+    assert_eq!(owed(wide, 1, 0.0, &halves), None);
+    assert!(owed(wide, 1, 0.0, &[whole(0.9)]).is_some());
+}
+
+/// PF6815: a piece narrower than the resolution (one drawn in beside a stretch's end) may be
+/// crossed too: its arc is shorter than the resolution and still owed.
+#[test]
+fn a_crossing_of_a_piece_under_the_resolution_is_owed() {
+    let wide = 64.0 * TOL;
+    let y = [0.5, 0.5 + 0.5 * TOL];
+    assert!(owed_on(y, wide, 1, 0.0, &[]).is_some());
+    let along = |n: f64| [[n * wide, 0.0], [n * wide, 1.0]];
+    assert!(owed_on(y, wide, 1, 0.0, &[along(0.9)]).is_some());
+    assert_eq!(owed_on(y, wide, 1, 0.0, &[along(0.5)]), None);
+}
+
+/// PF6815: a crossing that slants over the piece and leaves it by its sides is one arc in it. The
+/// curve along it pays, whichever way it slants, and its half does not.
+#[test]
+fn a_crossing_that_leaves_the_piece_by_its_sides_is_one_debt() {
+    let wide = 64.0 * TOL;
+    for lean in [6.0 * wide, -6.0 * wide, 1.3 * wide] {
+        let leaning = |y: [f64; 2]| y.map(|y| [0.5 * wide + lean * (y - 0.5), y]);
+        assert_eq!(
+            owed(wide, 1, lean, &[leaning([0.0, 1.0])]),
+            None,
+            "{lean:e}"
+        );
+        let at = owed(wide, 1, lean, &[leaning([0.0, 0.5])]).unwrap();
+        assert!(at.y > 0.5 - 1e-3, "{lean:e}: {at:?}");
+        assert!(owed(wide, 1, lean, &[]).is_some(), "{lean:e}");
+    }
 }
 
 /// PF4990: a flat square, `0.3` of the resolution off a larger one, has a knot a hair

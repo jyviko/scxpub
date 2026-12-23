@@ -144639,11 +144639,19 @@ A spline wall read twice (a sheet folded, a notch fitted to it) is two nets a fi
   region is held to the same map.
 - **No crossing under a seed or a start either.** The proof beside an ordinary stretch and `Region::reaches` ask for the same angle. Where a
   piece beside a side is one place and its normals are not proved parallel, a crossing may lie in it (`region::Open`). That stays owed even
-  when other sides seed a region: `is_shared` leaves no pair on the piece out of the search, and an answer with no curve through the piece is
-  refused at the side's middle (`Region::unmet`). A stretch with such a piece and no region known is refused there too, not answered as a
-  curve alone. A crossing outside the pieces beside the sides' middles is the walk's (row PF7184).
-  A piece is drawn in to the patch's own knots where it runs past one by no more than the resolution (`off_slivers`): over a sliver
-  nanometres wide rounding hides that the normals are parallel, and a ball's socket was refused for it.
+  when other sides seed a region: `is_shared` leaves no pair on the piece out of the search. A stretch with such a piece and no region known
+  is refused at the side's middle, not answered as a curve alone. A crossing outside the pieces beside the sides' middles is the walk's (row PF7184).
+- **Each crossing of such a piece is a debt of its own** (`Region::unmet`, `same_place::uncovered`). One curve through the piece had paid for
+  all of it, and of three ramps in it the first crossing was lost in Sample. The piece is cut at the first net's knots and into an even grid,
+  to 16 a side. The difference of the paired patches along a normal, by its Bernstein form, tells which cells hold no crossing: those where it
+  keeps clear of zero, by more than a chord of the second patch can lean, and those whose normals are proved parallel. Over a run of the others
+  where the difference is monotone there is one crossing arc or none, by the signs at its ends. The arc is paid only by curves found whose
+  lines run the whole of it, to the resolution, on the pairing's own sheet. One not paid, or a run not told at the finest grid, refuses the
+  pair at that place. An arc shorter than the resolution is
+  paid by a curve that passes within the resolution of it.
+  A piece is drawn in to the patch's own knots where it runs past one by about the resolution or less (`off_slivers`): over a sliver
+  nanometres wide rounding hides that the normals are parallel, and a ball's socket was refused for it. This only proposes a piece: the
+  speed at one point does not bound the width drawn off, and nothing is claimed of that.
 - **A touch on a film** is the film's only where it is proved within the resolution of it (`rims::is_within`, the bracket's upper end) and
   its own pair of parameters is proved on the film's sheet, whether the sides or the search gave it (`Region::is_on_film`). One of another
   sheet that comes back to the same place stays, and so does one not proved. `on_stretch`, which takes a straddling bracket too, only
