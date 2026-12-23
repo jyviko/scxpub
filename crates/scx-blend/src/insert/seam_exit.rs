@@ -19,7 +19,9 @@ use scx_brep::seam::{
 };
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 
 /// Where on a rail a seam leaves the strip.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -399,6 +401,33 @@ impl Insert<'_> {
         Ok((Some(exit), owed))
     }
 
+    /// Whether rail `r` between its parameters `a` and `b` stays within the zone of the piece `s`
+    /// of the seam, proved either way; `None` where neither is.
+    // perf: one gap search, only for a crossing beside an end that stands on the seam
+    fn stays_within(
+        &self,
+        r: &FaceRail,
+        (a, b): (f64, f64),
+        s: &SeamEdge,
+        budget: &mut Budget,
+    ) -> Result<Option<bool>, InsertError> {
+        let Some(over) = Extent1d::new(a.min(b), a.max(b)) else {
+            return Ok(None);
+        };
+        let zone = self.body.resolution().zone().mm();
+        let (seam, its) = (s.piece.curve(), s.piece.interval());
+        let near = Aim::near(zone);
+        match curve_curve_gap(r.curve(), &over, seam, &its, near, budget, self.stop) {
+            Ok(gap) => Ok(gap.exceeds(zone).map(|past| !past)),
+            Err(GapError::Undecided { why, reached }) => match why {
+                Short::Stopped => Err(InsertError::Stopped),
+                Short::Exhausted(e) => Err(e.into()),
+                _ => Ok(reached.exceeds(zone).map(|past| !past)),
+            },
+            Err(_) => Ok(None),
+        }
+    }
+
     /// Reads one rail against one piece `s` of the seam, which starts at `start` going from
     /// the foot: its passages, and its ends that stand on the piece. What the reading owes where it
     /// is not proved (a rail's own gap unproved: [`Owed::RailEnd`]); `None` where undecided.
@@ -496,7 +525,7 @@ impl Insert<'_> {
             let near = ends.iter().position(|p| p.distance(point) <= self.reach);
             // or the rail runs on from here to an end that itself stands within the zone of the
             // seam: what lies between them is narrower than the zone, no face, so the seam ends at
-            // the rail's end. That the whole stretch is so near is read at its two ends only.
+            // the rail's end.
             let along = || {
                 let last = [events.first(), events.last()];
                 (0..2).find(|&k| {
@@ -504,15 +533,21 @@ impl Insert<'_> {
                         && last.get(k).copied().flatten().is_some_and(|l| l.t == e.t)
                 })
             };
-            let at = match near {
-                Some(k) => At::End(k),
-                None => match along() {
-                    Some(k) => {
-                        owed = owes(owed, Some(Owed::RailEnd));
-                        At::End(k)
+            let at = match (near, near.map_or_else(along, |_| None)) {
+                (Some(k), _) => At::End(k),
+                (None, None) => At::Inside(e.t),
+                (None, Some(k)) => {
+                    let end = if k == 0 { over.min() } else { over.max() };
+                    match self.stays_within(r, (end, e.t), s, budget)? {
+                        Some(true) => At::End(k),
+                        Some(false) => At::Inside(e.t),
+                        // its two ends are so near; that all between them is, is not proved
+                        None => {
+                            owed = owes(owed, Some(Owed::RailEnd));
+                            At::End(k)
+                        }
                     }
-                    None => At::Inside(e.t),
-                },
+                }
             };
             passed.push(Passage {
                 point,
