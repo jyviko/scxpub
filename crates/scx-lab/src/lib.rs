@@ -33,6 +33,7 @@ pub mod law;
 pub mod loft;
 pub mod notes;
 pub mod nurbs;
+pub mod own;
 pub mod pin;
 pub mod points;
 pub mod revolved;

@@ -242,6 +242,16 @@ pub fn numbers_json(n: &Numbers) -> Json {
     j
 }
 
+/// What the viewer says of each edge the comparison could not pair, by id.
+fn why_json(m: &crate::apart::Marks) -> Json {
+    Json::Obj(
+        m.why
+            .iter()
+            .map(|(e, lines)| (e.clone(), Json::from(lines.clone())))
+            .collect(),
+    )
+}
+
 /// The comparison as the report carries it: both sides' numbers and how they stand (the
 /// bodies themselves left out), or why there is none.
 #[must_use]
@@ -251,6 +261,8 @@ pub fn comparison_json(side: Result<Option<&Side>, &str>) -> Json {
             .with("standing", s.standing.as_str())
             .with("verdict", s.verdict.clone().map_or(Json::Null, Json::from))
             .with("edges", s.edges.clone().map_or(Json::Null, Json::from))
+            .with("scx_edges_why", why_json(&s.scx_edges))
+            .with("pin_edges_why", why_json(&s.pin_edges))
             .with("check", s.check.clone().map_or(Json::Null, Json::from))
             .with("volume_gap", s.volume_gap.map_or(Json::Null, Json::from))
             .with("scx", numbers_json(&s.scx))

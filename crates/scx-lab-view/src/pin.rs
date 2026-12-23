@@ -15,10 +15,10 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::EdgeId;
 use scx_lab::json::Json;
 use scx_lab::{Mode, Point};
 
+use crate::apart::Marks;
 use crate::scene::Scene;
 
 /// One side's numbers as the comparison gives them.
@@ -106,13 +106,12 @@ pub struct Side {
     pub edges: Option<String>,
     /// |scx volume - pin volume|.
     pub volume_gap: Option<f64>,
-    /// scx's edges the comparison proved have no partner on the pin's body (moved).
-    pub scx_edges: Vec<String>,
-    /// scx's edges the comparison could neither pair nor prove apart (unresolved): kept
-    /// apart from the proved ones, drawn in [`crate::scene::UNRESOLVED`]'s colour.
-    pub scx_unresolved: Vec<String>,
-    /// The pin's edges with no scx partner (extra).
-    pub pin_edges: Vec<String>,
+    /// scx's edges the comparison could not pair, and why ([`Marks`]).
+    pub scx_edges: Marks,
+    /// The pin's edges with no scx partner, and why.
+    pub pin_edges: Marks,
+    /// The allowance edges are paired within (mm).
+    pub reach: Option<f64>,
     /// The pin's body read into scx, drawn by scx's mesher (the solidcore view's
     /// [`PinSource::ScxMesher`](crate::source::PinSource::ScxMesher); its differing edges
     /// marked), or why there is none.
@@ -161,9 +160,9 @@ pub enum Got {
 /// Why a comparison whose pin body came apart has none to draw: the body line never came.
 const BODY_MISSING: &str = "the pin's body did not come before its comparison";
 
-/// The scene of the pin's body in a comparison's JSON (`bodies.pin`), the edges in `differ`
+/// The scene of the pin's body in a comparison's JSON (`bodies.pin`), `differ`'s edges
 /// marked, or why there is none.
-fn pin_scene_of(j: &Json, differ: &[String]) -> Result<Scene, String> {
+fn pin_scene_of(j: &Json, differ: &Marks) -> Result<Scene, String> {
     let pin = j.get("pin");
     match j.get("bodies").and_then(|b| b.get("pin")) {
         Some(Json::Str(record)) => scene_of(record, differ),
@@ -194,8 +193,8 @@ fn body_from(j: &Json) -> Result<PinBody, String> {
     let valid = pin.get("valid").and_then(Json::boolean);
     Ok(PinBody {
         pin: pin_numbers(pin, valid),
-        scene: pin_scene_of(j, &[]),
-        view: crate::source::PinView::of(j, &[]),
+        scene: pin_scene_of(j, &Marks::default()),
+        view: crate::source::PinView::of(j, &Marks::default()),
     })
 }
 
@@ -309,17 +308,6 @@ fn pin_numbers(j: &Json, valid: Option<bool>) -> Numbers {
     }
 }
 
-/// The edge ids (`e12`) a diff list names, `key` the side's (`edge` or `nearest`).
-fn edge_ids(diff: Option<&Json>, list: &str, key: &str) -> Vec<String> {
-    diff.and_then(|d| d.get(list))
-        .map_or(&[][..], Json::items)
-        .iter()
-        .filter_map(|e| e.get(key)?.count())
-        .filter_map(|n| u32::try_from(n).ok())
-        .map(|n| EdgeId::from_raw(n).to_string())
-        .collect()
-}
-
 /// Reads the comparison's JSON line: both sides' numbers, how they stand and the pin's body
 /// (from `bodies.pin`, scx-record's text record of the pin's body read into scx).
 ///
@@ -342,9 +330,8 @@ fn side_from(j: &Json) -> Result<Side, String> {
             .or_else(|| text(d.get("error")).map(|e| format!("error: {e}")))
             .unwrap_or_default()
     });
-    let scx_edges = edge_ids(diff, "moved", "edge");
-    let scx_unresolved = edge_ids(diff, "unresolved", "edge");
-    let pin_edges = edge_ids(diff, "extra", "edge");
+    let scx_edges = Marks::of_scx(diff);
+    let pin_edges = Marks::of_pin(diff);
     let pin_n = pin_numbers(pin, valid_of("pin"));
     let pin_opened = pin
         .get("opened")
@@ -366,7 +353,7 @@ fn side_from(j: &Json) -> Result<Side, String> {
         edges: text(j.get("edges")),
         volume_gap: num(j.get("volume_gap")),
         scx_edges,
-        scx_unresolved,
+        reach: crate::apart::reach(diff),
         view: crate::source::PinView::of(j, &pin_edges),
         pin_edges,
         scene,
@@ -858,7 +845,7 @@ impl Side {
         };
         let marked = |s: &Result<Scene, String>| {
             s.clone().map(|mut s| {
-                mark(&mut s, &self.pin_edges, &[]);
+                mark(&mut s, &self.pin_edges);
                 s
             })
         };
@@ -880,22 +867,23 @@ impl Side {
 
 /// The pin's body from its record, the edges named in `differ` marked. Its mesh is the sampled
 /// one whatever mode scx's side ran under: a drawing only, as the pin's own display mesh is.
-fn scene_of(record: &str, differ: &[String]) -> Result<Scene, String> {
+fn scene_of(record: &str, differ: &Marks) -> Result<Scene, String> {
     let doc = scx_brep::Document::default();
     let body = scx_record::read_text(record, &doc, scx_record::Limits::default())
         .map_err(|e| format!("the pin's record did not read: {e:?}"))?;
     let mut s = Scene::of(&body, scx_num::cert::Proofs::Sample)?;
-    mark(&mut s, differ, &[]);
+    mark(&mut s, differ);
     Ok(s)
 }
 
-/// Marks the scene's edges named in `apart` as proved to have no partner on the other side's
-/// body and those in `unresolved` as neither paired nor proved apart; every other mark is
-/// cleared (no lists: no marks).
-pub fn mark(s: &mut Scene, apart: &[String], unresolved: &[String]) {
+/// Marks the scene's edges as `marks` has them: those proved to have no partner on the other
+/// side's body, those neither paired nor proved apart, and what the details say of each;
+/// every other mark is cleared (no marks: none).
+pub fn mark(s: &mut Scene, marks: &Marks) {
     for e in &mut s.edges {
-        e.differs = apart.contains(&e.id);
-        e.unresolved = !e.differs && unresolved.contains(&e.id);
+        e.differs = marks.apart.contains(&e.id);
+        e.unresolved = !e.differs && marks.unresolved.contains(&e.id);
+        e.why = marks.why.get(&e.id).cloned().unwrap_or_default();
     }
 }
 
@@ -1771,8 +1759,8 @@ mod tests {
         let s = side_of(line).expect("reads");
         assert_eq!(s.standing, "bodies_differ");
         assert_eq!(s.verdict.as_deref(), Some("fails"));
-        assert_eq!(s.scx_edges, ["e3"]);
-        assert_eq!(s.pin_edges, ["e9"]);
+        assert_eq!(s.scx_edges.apart, ["e3"]);
+        assert_eq!(s.pin_edges.apart, ["e9"]);
         assert_eq!(s.pin_opened, Some([6, 13, 8]));
         // no bodies asked: the pin's side says why it has no body to draw
         assert!(s.scene.is_err());
@@ -2500,7 +2488,7 @@ mod tests {
             (v.scx.as_str(), v.pin.as_str()),
             ("2.000000e-20", "1.000000e-20")
         );
-        assert_eq!(s.scx_edges, ["e3"]);
-        assert_eq!(s.scx_unresolved, ["e4"]);
+        assert_eq!(s.scx_edges.apart, ["e3"]);
+        assert_eq!(s.scx_edges.unresolved, ["e4"]);
     }
 }
