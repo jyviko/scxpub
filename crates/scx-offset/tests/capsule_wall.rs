@@ -19,9 +19,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, shell};
 use scx_surface::{Plane, Surface};
 
-/// The ball's axis off the cylinder's, and its seam: straight up, the seam elsewhere, and its
-/// pole beside the rim.
-const BALLS: [(f64, f64); 3] = [(0.0, 0.0), (0.0, 0.6131), (1.2, 0.0)];
+/// The ball's axis off the cylinder's, and its seam: straight up, and the seam elsewhere.
+const BALLS: [(f64, f64); 2] = [(0.0, 0.0), (0.0, 0.6131)];
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();

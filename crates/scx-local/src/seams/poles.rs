@@ -133,9 +133,11 @@ pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<Fa
 }
 
 /// `body` with the faces `flats` gone and the sphere face `dome` run on over them: the whole cap
-/// its other rim bounds, the sphere placed about that rim's axis ([`Cap::place`]), so that
-/// nothing of the old rims, seam or poles is left on it. `None` where an edge of `flats` is not
-/// on `dome`, or what is left of the dome's rims is not one circle.
+/// its other rim bounds, written again from that rim ([`Cap::place`]), so that nothing of the
+/// old rims, seam or poles is left on it. `None` where an edge of `flats` is not on `dome`, what
+/// is left of the dome's rims is not one circle, or the sphere's axis is not that circle's: the
+/// cap would then lie about another axis than `body`'s dome, and a Boolean of the two has no
+/// closed form for one sphere about two axes.
 pub fn cap_run_on(
     body: &Brep,
     dome: FaceId,
@@ -150,7 +152,10 @@ pub fn cap_run_on(
         }
     }
     let cap = Cap::rims(body, body.face(dome)?, flats, zone)?;
-    if cap.poles_clear(body, zone) != Some(true) {
+    let along = cap.sphere.frame().z().as_vec();
+    if cap.poles_clear(body, zone) != Some(true)
+        || !scx_num::tol::are_parallel(cap.axis, along, scx_num::consts::PARALLEL_ANGLE_RAD)
+    {
         return None;
     }
     let mut draft = body.edit();

@@ -7111,5 +7111,5 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a cylinder of radius 5 and height 10 under a half ball, cut off flat at a height between 10 and 15, shelled 1 inward and opened at the dome and the flat.
 - Truth: the wall's inside runs on past the tangent circle until it meets the outside of the body, as it does under the whole dome (124π): the flat for a cut under 13, the ball from there up. With u = min(cut, 13) - 10 the volume is π (106 + 9u - u^3/3): 121.33π for a cut at 12.
 - solidcore (pin 0711cd35e3): 106π for cuts at 11, 12, 12.9, 13 and 13.1, the wall ending at the tangent circle; 124π for a cut at 14. The body gains 18π somewhere between. Its test `a_capsule_open_at_a_split_dome_keeps_the_dome_up_to_the_inner_wall` asserts the first at 12.
-- scx: the closed form at every height, whatever the ball's seam and in how many faces the dome is (row PF7214; Brett, D126, 2026-12-23).
+- scx: the closed form at every height, wherever the ball's seam is and in how many faces the dome is (row PF7214; Brett, D126, 2026-12-23). A ball whose poles are off the wall's axis is not built yet.
 - Evidence: `crates/scx-offset/tests/capsule_wall.rs`.

@@ -8,12 +8,13 @@
 //! meets, as it does under a whole dome, under a flat open alone, and under a cone band with its
 //! flat. That is the body less the cavity of the body with the dome run on over the flat, so the
 //! cavity's source is made from the body with the dome written whole ([`scx_local::cap_run_on`]:
-//! the cap its other rim bounds, about that rim's axis, so neither the flat's rim nor the ball's
-//! old seam and poles are left in the way of the wall's new rim), before the faces of
-//! [`crate::drop`] go. Decided up front from the faces, for a dome that one circle bounds beside
-//! its flats; any other is offset as it is. The route is the same whichever of the two the wall
-//! reaches, so the shell changes smoothly with the height of the cut and not at all with how the
-//! dome is split (`crate::shell::one_dome` joins it first).
+//! the cap its other rim bounds, so neither the flat's rim nor the ball's old seam and poles are
+//! left in the way of the wall's new rim), before the faces of [`crate::drop`] go. Decided up front
+//! from the faces, for a dome that one circle bounds beside its flats and whose ball has its poles
+//! on that circle's axis; any other is offset as it is, and is not built today (`PF7214`). The
+//! route is the same whichever of the two the wall reaches, so the shell changes smoothly with the
+//! height of the cut and not at all with how the dome is split (`crate::shell::one_dome` joins it
+//! first).
 //!
 //! The pin stops the wall at the tangent circle for a cut up to 13.1 of the ball's 15 and runs it
 //! on for one at 14 (its `a_capsule_open_at_a_split_dome_keeps_the_dome_up_to_the_inner_wall`,

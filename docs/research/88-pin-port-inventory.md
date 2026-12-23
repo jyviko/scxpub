@@ -152801,10 +152801,14 @@ pin-shape: none.
 - A cylinder (radius 5, 10 high) under a half ball cut off flat, wall 1, the dome and the flat both open. scx refused every cut up to 13; the pin (#34154)
   ends the wall at the tangent circle up to a cut at 13.1 and runs it on at 14. Brett, D126: it runs up to the outside of the body at every height
   (docs/12 `capsule-cut-flat-wall-stops-short`), as under a whole dome, a flat open alone and a cone band.
-- `scx-offset` `capped.rs`: an open plane whose every edge is on one open ball, the material on the ball's side, is taken from the cavity's source with the
-  faces of `drop.rs` (`Dropped::caps`), so the cavity is that of the dome run on over it. Chosen from the faces before anything is built, one route at every height.
-- Tests, `capsule_wall.rs`, against the closed form: walls 1 and 2, cuts 10.5 to 14.5 with one where the wall's inside meets the ball, three placings of the
-  ball's seam, and the cut dome in two faces, square and leaning.
+- `scx-offset` `capped.rs`: for an open plane whose every edge is on one open ball, the material on the ball's side, the cavity's source is the body with
+  the dome written whole from its other rim (`scx_local::cap_run_on`), so the cavity is that of the dome run on over the flat. Chosen from the faces before
+  anything is built, one route at every height. Deleting the flat instead left the old rim's vertex on the dome's seam, and the wall's new rim could not pass it.
+- Tests, `capsule_wall.rs`, against the closed form: walls 1 and 2, cuts 10.5 to 14.5 with one where the wall's inside meets the ball, two placings of the
+  ball's seam, a leaning cut, and the cut dome in two faces, square and leaning.
+- **Not built:** a ball whose poles are not on the axis of the circle where the wall meets it. The cavity's dome would have another axis than the body's, and
+  one sphere under two axes has no closed form in `scx-ssi` (`analytic/overlap.rs`): the general solver ran for the best part of an hour without an answer.
+  Such a ball takes the older route: tried with its axis 1.2 rad off, a cut at 12 is refused and one at 13.5 fails with an open pcurve loop.
 - A design saved with the pin's 106 pi changes.
 
 sampled: none. retries: none. slow-downs: not measured (one more test of each open plane face).
