@@ -1002,6 +1002,8 @@ fn a_sheet_meeting_a_plane_to_the_third_order_along_its_rim_is_one_tangent_curve
                 panic!("{name}: {t:?}")
             };
             on_truth(&name, b, off);
+            // third order on the rim: under its rounding for some tolerances beside it
+            assert_eq!(t.owed, Some(Owed::BesideTangent), "{name}");
             assert!((length(b) - 10.0).abs() <= 1e-6, "{name}: {}", length(b));
         }
     }
@@ -1143,6 +1145,8 @@ fn a_rim_contact_and_an_interior_contact_are_two_tangent_curves() {
                 }
                 Ok(Answer::Traced(t)) => {
                     assert!(t.touches.is_empty() && t.nodes.is_empty(), "{name}: {t:?}");
+                    // third order on the rim: under its rounding for five tolerances beside it
+                    assert_eq!(t.owed, Some(Owed::BesideTangent), "{name}");
                     t.branches
                         .iter()
                         .map(|b| {

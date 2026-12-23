@@ -408,71 +408,6 @@ pub(super) fn may_meet(
 /// How often [`Heights::close`] halves the generator.
 const CLOSE_HALVINGS: usize = 5;
 
-/// How often [`beside`] halves the generator, and the most pieces it keeps open.
-const BESIDE_HALVINGS: usize = 40;
-const BESIDE_PIECES: usize = 64;
-
-/// A place where `sweep`, along the plane, may be on it over what both extents keep, on a ruling that
-/// none of `curves` runs along within `tol`; `None` where there is none. The generator's heights,
-/// widened by what its rulings climb and lean, are read to twice the precision over it halved: a piece
-/// proved off the plane, or on no ruling the extents keep, holds no meeting, and one whose rulings all
-/// lie within `tol` of a curve's own is that curve's.
-// perf: asked only of tangent curves the general method found; a hundred heights or so each.
-pub(super) fn beside(
-    sweep: &Sweep<'_>,
-    plane: &Plane,
-    pe: &Extent2d,
-    tol: f64,
-    curves: &[&NurbsCurve<3>],
-) -> Option<Point3> {
-    let f = plane.frame();
-    let curve = Curve::Nurbs(Arc::new(sweep.generator.clone()));
-    let at = Heights {
-        sweep,
-        curve: &curve,
-        plane,
-        pe,
-        tol,
-        room: tol,
-        drift: sweep.off,
-        loose: loose(sweep.generator),
-        lean: lean(sweep, *f.z()),
-        climb: climb(sweep, *f.z()),
-        fine: Some(Fine::new(sweep.generator, f.origin(), *f.z())?),
-    };
-    let e = sweep.along.normalized()?;
-    // how far a curve is from the line of a ruling through `q`, by its hull
-    let along = |q: Point3| {
-        let far = |c: &&NurbsCurve<3>| {
-            c.points()
-                .iter()
-                .map(|p| (Point3::new(p[0], p[1], p[2]) - q).cross(*e).length())
-                .fold(0.0, f64::max)
-        };
-        curves.iter().map(far).fold(f64::INFINITY, f64::min)
-    };
-    let stands = |[a, b]: [f64; 2]| {
-        let m = 0.5 * (a + b);
-        along(curve.point(m)) + at.reach(m, [a, b]) <= tol
-    };
-    let mut open = vec![sweep.u];
-    for _ in 0..BESIDE_HALVINGS {
-        open.retain(|&x| at.place(x).side().is_none() && at.cut_at_most(x).is_some() && !stands(x));
-        let [a, b] = *open.first()?;
-        if open.len() > BESIDE_PIECES {
-            return Some(curve.point(0.5 * (a + b)));
-        }
-        open = open
-            .into_iter()
-            .flat_map(|[a, b]| {
-                let m = 0.5 * (a + b);
-                [[a, m], [m, b]]
-            })
-            .collect();
-    }
-    open.first().map(|&[a, b]| curve.point(0.5 * (a + b)))
-}
-
 /// Where the generator meets the plane, and how far from there on it the true place may be.
 #[derive(Clone, Copy, Debug)]
 struct Met {
@@ -1627,6 +1562,7 @@ fn clip_line(
     (a <= b && a.is_finite() && b.is_finite()).then_some([a, b])
 }
 
+pub(in crate::analytic) mod beside;
 pub(in crate::analytic) mod fine;
 #[cfg(test)]
 mod tests;

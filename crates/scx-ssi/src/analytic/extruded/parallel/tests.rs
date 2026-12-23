@@ -1841,3 +1841,93 @@ fn a_wall_whose_weights_change_along_it_has_no_ruling_for_its_section() {
         }
     }
 }
+
+/// Walls off an extrusion by half the tolerance, one and a half and three of it, so to both sides of
+/// where [`super::super::ruled`] still reads them as one: over the plane `y = 1` the near row stands
+/// `s^2` and the far one `s^2 (1 + f / 2)` or `s^2 - f / 2`, `s` the way along from the contact, `f` the
+/// tolerances off. The first touches the plane along `s = 0` and nowhere else, and is answered so with
+/// nothing owed at each. The second crosses it over a stretch of its far part, to `s = sqrt(f / 2)` on
+/// the far row: each place there is answered, or the answer says that it may be missing one, with
+/// the contact in the middle of the wall, on its side and a hair in from it.
+#[test]
+fn a_wall_a_little_off_an_extrusion_loses_no_crossing_beside_its_contact() {
+    let p = plane(Point3::new(0.0, 1.0, 0.0), Vec3::Y, Vec3::Z);
+    let pe = rect(-5.0, -5.0, 5.0, 5.0);
+    let knots =
+        |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap();
+    // `k s^2 - d` over `s` from `a` to `a + 2`, as a Bezier's heights
+    let row = |a: f64, k: f64, d: f64| {
+        let b = a + 2.0;
+        [k * a * a - d, k * a * b - d, k * b * b - d]
+    };
+    for f in [0.5, 1.5, 3.0] {
+        for a in [-1.0, 0.0, -1e-5] {
+            for crossing in [false, true] {
+                let off = 0.5 * f * TOL;
+                let far = if crossing {
+                    row(a, 1.0, off)
+                } else {
+                    row(a, 1.0 + off, 0.0)
+                };
+                let mut points = Vec::new();
+                for (i, near) in row(a, 1.0, 0.0).into_iter().enumerate() {
+                    let x = a + i as f64;
+                    points.push([x, 1.0 + near, 0.0]);
+                    points.push([x, 1.0 + far[i], 1.0]);
+                }
+                let net = scx_nurbs_surface::Net::new(3, 2, points).unwrap();
+                let n =
+                    scx_nurbs_surface::NurbsSurface::new(knots(2), knots(1), net, None).unwrap();
+                let (s, se) = (Surface::Nurbs(Arc::new(n)), rect(0.0, 0.0, 1.0, 1.0));
+                let name = format!("{f} {a} {crossing}");
+                let within = Length::from_mm(TOL);
+                let mut budget = Budget::new(1 << 40);
+                let got = crate::intersect(
+                    &s,
+                    &se,
+                    &p,
+                    &pe,
+                    acc(),
+                    res(),
+                    within,
+                    &mut budget,
+                    &Stop::new(),
+                );
+                let said = match &got {
+                    Ok(crate::Answer::Traced(t)) => format!(
+                        "traced, owed {:?}: {:?}",
+                        t.owed,
+                        t.branches
+                            .iter()
+                            .map(|b| (
+                                b.contact(),
+                                b.curve.points().first().copied(),
+                                b.curve.points().last().copied()
+                            ))
+                            .collect::<Vec<_>>()
+                    ),
+                    other => format!("{other:?}").chars().take(400).collect(),
+                };
+                println!("OFF {name}: {said}");
+                if crossing {
+                    let arm = off.sqrt();
+                    let at: Vec<Point3> = [-arm, arm]
+                        .into_iter()
+                        .filter(|&x| x >= a)
+                        .map(|x| Point3::new(x, 1.0, 1.0))
+                        .collect();
+                    holds_or_says([&s, &p], [&se, &pe], &at);
+                } else {
+                    holds_or_says(
+                        [&s, &p],
+                        [&se, &pe],
+                        &[0.0, 0.5, 1.0].map(|z| Point3::new(0.0, 1.0, z)),
+                    );
+                    if let Ok(crate::Answer::Traced(t)) = &got {
+                        assert_eq!(t.owed, None, "{name}");
+                    }
+                }
+            }
+        }
+    }
+}

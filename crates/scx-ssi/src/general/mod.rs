@@ -106,7 +106,7 @@ use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::Surface;
 
 use crate::analytic::{self, Contact};
 use crate::error::{Refusal, SingularKind, SsiError};
@@ -792,8 +792,7 @@ fn moved(
     let tangent = |b: &Branch| b.contact() == Contact::Tangent;
     if !t.branches.is_empty() && t.coincident.is_empty() && t.branches.iter().all(tangent) {
         let tol = coincident(res, acc[0], acc[1]);
-        let curves: Vec<&NurbsCurve<3>> = t.branches.iter().map(|b| &*b.curve).collect();
-        if analytic::beside_tangents([a, b], [ae, be], tol, &curves).is_some() {
+        if analytic::beside_tangents([a, b], [ae, be], tol, &t.branches).is_some() {
             t.owed = Some(
                 t.owed
                     .map_or(Owed::BesideTangent, |o| o.min(Owed::BesideTangent)),

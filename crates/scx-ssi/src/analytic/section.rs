@@ -8,17 +8,19 @@
 
 use core::f64::consts::TAU;
 
+use scx_curve::Curve2;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::NurbsCurve;
 use scx_surface::{Closed, Cone, Cylinder, Definition, Plane, Sphere, Surface, Torus};
 
 use super::Contact::{Tangent, Transversal};
 use super::clip::{Axes, Clip, Part, Raw, Shape, Side, step_bounds};
+use super::extruded::parallel::beside;
 use super::{Intersection, extruded, nodal, swept};
+use crate::general::Branch;
 
 pub(super) mod hyperboloid;
 pub(super) mod mouth;
@@ -91,20 +93,32 @@ pub(crate) fn may_meet(
     }
 }
 
-/// A place where a net that is an extrusion may meet a plane along its sweep farther than `tol` from
-/// each of the `curves` it was found to touch it along; `None` where there is none, and for any
-/// other pair ([`extruded::beside`]).
+/// A place where a net of degree one along one parameter may meet a plane farther than `tol` from each
+/// of the tangent `curves` it was found to touch it along; `None` where there is none, and for any
+/// other pair ([`beside::beside`]).
 pub(crate) fn beside_tangents(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],
     tol: Length,
-    curves: &[&NurbsCurve<3>],
+    curves: &[Branch],
 ) -> Option<Point3> {
-    match (a, b) {
-        (Surface::Nurbs(n), Surface::Plane(p)) => extruded::beside(n, ae, p, be, tol.mm(), curves),
-        (Surface::Plane(p), Surface::Nurbs(n)) => extruded::beside(n, be, p, ae, tol.mm(), curves),
-        _ => None,
-    }
+    let (first, n, ne, p, pe) = match (a, b) {
+        (Surface::Nurbs(n), Surface::Plane(p)) => (true, n, ae, p, be),
+        (Surface::Plane(p), Surface::Nurbs(n)) => (false, n, be, p, ae),
+        _ => return None,
+    };
+    let found: Vec<beside::Found<'_>> = curves
+        .iter()
+        .map(|c| {
+            let [on_a, on_b] = &c.pcurves;
+            let image: &[[f64; 2]] = match if first { on_a } else { on_b } {
+                Curve2::Nurbs(q) => q.points(),
+                _ => &[],
+            };
+            (&*c.curve, image)
+        })
+        .collect();
+    beside::beside(n, ne, p, pe, tol.mm(), &found)
 }
 
 /// The section of `s` over `se` by `plane` over `pe` within `tol`, its curves oriented by
@@ -150,7 +164,7 @@ pub(super) fn section(
     }
     // perf: an extrusion's net that `ruled` left open is read once more to be told as one.
     if let Surface::Nurbs(n) = s
-        && !extruded::is_along(n, se, plane)
+        && !extruded::is_along(n, se, plane, tol)
         && let Some(answer) = swept::plane(n, se, plane, pe, tol, res.zone().mm(), order)
     {
         return Closed::Solved(answer);

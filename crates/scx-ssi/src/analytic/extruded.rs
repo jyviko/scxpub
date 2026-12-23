@@ -312,33 +312,30 @@ pub(super) fn may_meet(
     pe: &Extent2d,
     tol: f64,
 ) -> Vec<[Point3; 2]> {
-    ruled_by(n, se, |sweep| {
+    ruled_within(n, se, tol, |sweep| {
         parallel::along(sweep, plane).then(|| parallel::may_meet(sweep, plane, pe, tol))
     })
     .unwrap_or_default()
 }
 
-/// A place of the net `n`, read as the extrusion it is ([`ruled`]), that may be on a plane along its
-/// sweep farther than `tol` from each of `curves` ([`parallel::beside`]).
-pub(super) fn beside(
-    n: &NurbsSurface<3>,
-    se: &Extent2d,
-    plane: &Plane,
-    pe: &Extent2d,
-    tol: f64,
-    curves: &[&NurbsCurve<3>],
-) -> Option<Point3> {
-    ruled_by(n, se, |sweep| {
-        parallel::along(sweep, plane)
-            .then(|| parallel::beside(sweep, plane, pe, tol, curves))
-            .flatten()
-    })
-}
-
 /// Whether the net `n` is an extrusion ([`ruled`]) along the plane: what [`ruled`] leaves open there it
 /// does not prove, and no other closed form of the same rulings is asked (PF7402).
-pub(super) fn is_along(n: &NurbsSurface<3>, se: &Extent2d, plane: &Plane) -> bool {
-    ruled_by(n, se, |sweep| Some(parallel::along(sweep, plane))).unwrap_or(false)
+pub(super) fn is_along(n: &NurbsSurface<3>, se: &Extent2d, plane: &Plane, tol: f64) -> bool {
+    ruled_within(n, se, tol, |sweep| Some(parallel::along(sweep, plane))).unwrap_or(false)
+}
+
+/// [`ruled_by`] where the net is within `tol` of the extrusion, as [`ruled`]'s sections need it to be:
+/// farther off, what the extrusion's rulings do says nothing of the net (a sheet whose far row is
+/// lifted 1 mm more than its near one has its own reading 1 mm off).
+fn ruled_within<T>(
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    tol: f64,
+    f: impl FnOnce(&Sweep<'_>) -> Option<T>,
+) -> Option<T> {
+    ruled_by(n, se, |sweep| {
+        (sweep.off <= tol).then(|| f(sweep)).flatten()
+    })
 }
 
 /// `f` of the extrusion the net `n` is over `se` ([`ruled`]), `None` where it is not one.
