@@ -148657,8 +148657,7 @@ right bodies. On #33403 scx differs from the pin: it builds on an operand whose 
   both modes at x 0 and 2000, against an integral taken apart from the kernel.
 - The twins of `corner_1` and `corner_half` (every edge at 1 and 0.5) build only with promotion on, where the nets are read back as the torus
   and the planes. With promotion off they are refused `trace_roll_on`: a cut curve's rail crosses the smooth seam onto an upright's round, where
-  no link of its chain runs on. PF6158's order (the uprights first) does not reach them, nor do PF6656's two passes. Open (PF7282); a test holds the
-  refusal by name.
+  no link of its chain runs on. PF6158's order (the uprights first) does not reach them, nor do PF6656's two passes. Cured by PF7282 (below).
 - No kernel code here.
 ## PF6779 as built (12-22, area-emboss-wide-9): a face beside the wall no longer cuts an embossed letter
 
@@ -151403,3 +151402,18 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   By the numbers alone: `a_rise_under_the_places_rounding_is_recorded_by_a_revolve` and `_by_a_sweep`,
   `a_tip_under_the_places_rounding_is_recorded_by_a_revolve`, `a_side_drawn_square_to_a_bends_axis_records_nothing_in_any_frame`.
 - sampled: none. retries: none. splits: none added. solidcore bugs: the one above.
+
+### PF7282 as built (12-23): every edge of the torus box's NURBS twin
+
+- Cause: `corner::saddle::foretold` let a corner of a concave odd edge into the two passes only between walls proved planes, and with geometry
+  promotion off only between stored ones (PF6194). On nets the corner kept the one pass, whose cut curve's ball ran on onto the round
+  already built on the upright, where no asked edge runs on (`trace_roll_on`). The smallest such request is one upright and the two curves
+  at one of its ends. No net has a sliver span: the shortest is 0.15.
+- Now the odd round's setback is read off its trace, how far its two feet stand off the edge's end tangent at the vertex, with the rails'
+  bound. No side is recognized as a plane, so stored planes and nets are one answer. The floor still has to bend both ways, and such corners
+  are still taken all together or not at all (PF7279).
+- Every edge of the twin, promotion off, Sample: 7545.050630553 at 1 and 7579.967341296 at 0.5, 27 faces, clean (truths 7545.050625303 and
+  7579.967341953; the pin's nets 7545.050633 and 7579.967353). Prove builds both (7545.050626568, 7579.967341482), its check leaving face
+  pairs undecided.
+- Upright and one curve on the nets is refused `blend_corner_solve` (`ThreeTwo`) as before; the pin builds it (7584.672036, 7587.729961).
+- sampled: none new; the traces are the plan's own. retries: none. slow-downs: the net corners now take two blends.
