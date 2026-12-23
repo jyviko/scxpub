@@ -969,6 +969,32 @@ fn a_chamfer_past_an_unpicked_flat_meets_its_unequal_neighbour() {
     }
 }
 
+/// Two circles asked apart whose rounds, of one size or two, stand clear, the wider past an unpicked flat
+/// from 1.79: each cuts its own part of the ball (the pin builds these five, to the same
+/// volumes).
+#[test]
+fn rounds_asked_apart_that_stand_clear_are_each_whole() {
+    let b = capped(13.4, [0.0; 3]);
+    let on = |d: [i32; 3]| -> Vec<EdgeId> {
+        arcs(&b).iter().filter(|a| a.1 == d).map(|a| a.0).collect()
+    };
+    let (x, z) = (on([1, 0, 0]), on([0, 0, 1]));
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (p, q, truth) in [
+            (1.0, 1.0, 7_403.678_741_104),
+            (1.5, 1.0, 7_402.281_676_356),
+            (1.5, 1.5, 7_400.884_611_609),
+            (1.55, 1.5, 7_400.708_151_855),
+            (2.0, 1.0, 7_400.188_212_307),
+        ] {
+            let what = format!("{p} beside {q} {proofs:?}");
+            let got = built(&b, &[round(x.clone(), p), round(z.clone(), q)], proofs)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            holds(&got, truth, WITHIN, &[x.clone(), z.clone()].concat(), &what);
+        }
+    }
+}
+
 /// Two rounds of [`only_the_circles_that_cross_are_joined`], and the ball off centre.
 #[test]
 #[ignore = "PF6453: the Boolean leaves the two rounds' tori unresolved near a line's end"]

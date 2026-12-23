@@ -9810,9 +9810,9 @@ fn overflow_first(
     if !first.contains(&true) || (!first.contains(&false) && carried.is_empty()) {
         return Ok(None);
     }
-    // row PF7338: chamfers of a ball's whole rim circles that run into each other are taken away
-    // together at any sizes ([`crate::crease::rings`]), also where the wider one's foot is over a
-    // flat beside it: cut first, it would leave the other's circle broken where they cross
+    // row PF7338: rounds or chamfers of a ball's rim circles that run into each other are taken
+    // away together at any sizes ([`crate::crease::rings`]), also where the wider one's foot is
+    // over a flat beside it: cut first, it would leave the other's circle broken where they cross
     // perf: PF7338: on a plan about to be split only, one section read an arc of a ball's rims
     if crate::crease::rings_meet(body, plan, asks, budget, cx)? {
         return Ok(None);
