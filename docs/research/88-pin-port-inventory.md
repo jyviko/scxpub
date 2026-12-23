@@ -152900,12 +152900,17 @@ pin-shape: none.
   **Planes as asked:** the space's cap is the plane asked for, and its sides the neighbours' own planes, unless they are the extrusion's own
   to rounding (4 eps); a turn of 8e-6 over the floor kept no tilt before.
   **Webs:** a parallel face less than the zone past the new plane, by the two heights as they are with their rounding enclosed, is landed
-  on. The web that was between is on the body's record (area and bound) and in the report, `FeatureRemoved`. A web of the zone stands.
+  on. The web that was between is on the body's record (area and bound) and in the report, `FeatureRemoved`. A web over the zone stands.
   Its area is bounded by the box, along the landing plane, of the space as it was built, which runs past the asked plane to the landed face:
   walls that lean make the web wider or narrower than the face that moved (39 mm for 14 at `1 : 4` over 50). Its thickness is the
   greatest distance between the two planes over that box, `m.(at - p) / m.n` at its corners, enclosed: a plane parallel to rounding
   (2^-51) and given by a point 2^20 mm off stands 2^-31 farther off over the face than at that point. The landing is chosen by the same
   reading over the way: a plane that is the zone off, or comes to the asked one, somewhere over it is not landed on.
+  Both readings ask that the gap is surely a web, its whole enclosure above nothing and under the zone at every corner. Where leaning
+  walls carry the space to a gap that may be none or a whole zone, the space is made again to the asked plane, with no web
+  recorded here; the first one's work counts. The Boolean then reads that gap by its own bar: it closes one of the zone and a last place or so
+  more, and names it with its own bound. That is right there: the full check's bar is the zone and its rounding (1.00000001066e-5 on a body
+  60 mm wide), and a wall or gap of the zone exactly, left standing, fails it as faces that cross. One clear of that bar stands.
   **Failures and work:** two spaces share no solid where a plane along one of their flat faces parts them to within the zone, by certified
   ranges (the arc closed to a zone); else the Boolean says, and its refusal is the move's. The Booleans and the replacement that only answer
   a question count in the result's work, once, also where the plain move or the offset's join goes on; their warnings are of bodies not

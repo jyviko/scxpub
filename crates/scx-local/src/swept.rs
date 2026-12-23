@@ -30,7 +30,8 @@
 //!
 //! **Landing.** A parallel face less than the zone past the new plane is landed on: the web
 //! between is no wall at the resolution. The two heights are compared as they are, their
-//! rounding enclosed, and the space ends on that face; the web is a
+//! rounding enclosed: only a gap surely above nothing and under the zone over all of the space
+//! is a web, and a space with any other ends where it was asked. The web is a
 //! [`WarningKind::FeatureRemoved`] and on the body's record with its area and thickness.
 //!
 //! **When.** A face not beside a moved one must reach into the slab between the plane and where
@@ -135,6 +136,12 @@ fn gaps(b: Extent3d, on: &Frame, past: &Frame, way: Vec3) -> [Ivl; 4] {
         .map(|(x, y)| (base - Ivl::from(x) * sx - Ivl::from(y) * sy) / up)
 }
 
+/// Whether a gap is surely a web over each corner: above nothing and under the zone. One that
+/// rounding leaves open is no web: the space then ends where it was asked.
+fn is_web(gaps: &[Ivl; 4], zone: f64) -> bool {
+    gaps.iter().all(|g| g.lo > 0.0 && g.hi < zone)
+}
+
 /// The faces that share an edge with `f`.
 fn beside(body: &Brep, f: FaceId) -> BTreeSet<FaceId> {
     body.face(f)
@@ -165,13 +172,13 @@ fn rises(f: Face<'_>, from: &Plane, to: &Plane) -> Option<[f64; 2]> {
 }
 
 /// The area and the thickness, both at most, of the web between the plane `at` and the plane
-/// `past` the space `s` ends on, `way` it goes; `None` where the web is not under the zone over
-/// all of it. The space runs past the plane asked for to that face, so the web lies in it,
+/// `past` the space `s` ends on, `way` it goes; `None` where that is not surely a web over all
+/// of it ([`is_web`]). The space runs past the plane asked for to that face, so the web lies in it,
 /// wherever its sides lean, and in its box along the plane.
 fn web_bound(s: &Brep, at: &Frame, past: &Frame, way: Vec3, zone: f64) -> Option<(f64, f64)> {
     let b = s.bounding_box()?;
     let gaps = gaps(b, at, past, way);
-    if gaps.iter().any(|g| g.lo >= zone) {
+    if !is_web(&gaps, zone) {
         return None;
     }
     let [x, y] = rectangle(b, at).map(|i| Ivl::from(i.hi) - Ivl::from(i.lo));
@@ -284,7 +291,8 @@ fn space(
         Some((Surface::Plane(past), _)) => {
             let way = if far > 0.0 { z } else { -z };
             let Some((area, thick)) = web_bound(&body, q.frame(), past.frame(), way, zone) else {
-                // The walls carry the way to where the web is no web: it ends where it was asked.
+                // The walls carry the way to where the web may be none, or a whole zone: it ends
+                // where it was asked.
                 return space(part, f, to, None, cx);
             };
             let how = if add {
@@ -415,12 +423,14 @@ fn through<K>(
                 // How far the face lies past the new plane, and past the old one, over the way.
                 let left = gaps(way, q.frame(), plane, z * ahead);
                 let gone = gaps(way, p.frame(), plane, z * ahead);
+                // One a zone off to rounding is met: the full check takes such a pair for one that
+                // meets, so it may not stand, and the Boolean closes and names it.
                 if gone.iter().any(|h| h.hi > 0.0) && left.iter().any(|h| h.lo < zone) {
                     met.insert(g.id());
-                    // Landed on only where the web is one all over: a plane that comes to the new
-                    // one, or leaves it by the zone, somewhere over the way is only passed.
+                    // Landed on only where the web is surely one all over: a plane that may come to
+                    // the new one, or leave it by the zone, somewhere over the way is only passed.
                     let most = left.iter().fold(0.0_f64, |a, h| a.max(h.hi));
-                    if left.iter().all(|h| h.hi > 0.0 && h.lo < zone)
+                    if is_web(&left, zone)
                         && g.bounding_box().is_none_or(|b| !b.are_disjoint(&way, zone))
                         && onto.as_ref().is_none_or(|l| l.1 < most)
                     {
@@ -796,3 +806,6 @@ fn touches_itself(made: &Brep, body: &Brep) -> bool {
     };
     !edges(made).is_subset(&edges(body)) || !corners(made).is_subset(&corners(body))
 }
+
+#[cfg(test)]
+mod tests;

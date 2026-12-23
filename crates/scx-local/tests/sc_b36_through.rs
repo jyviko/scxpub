@@ -1022,3 +1022,83 @@ fn a_move_handed_on_reports_what_its_reading_cost() {
     assert_eq!(cx.scratch.unreported(), 0);
     holds(&done.body, 60000.0 - PI * 25.0 * 16.0 - PI * 0.25 * 2.0, 11);
 }
+
+/// The face `f` of `b` put on the plane of height `mid + rise (x - 24)` by the sweep alone.
+fn swept_onto(b: &Brep, f: FaceId, mid: f64, rise: f64) -> scx_brep::op::Done<()> {
+    let to = Frame::new(p3([24.0, 25.0, mid]), v3([-rise, 0.0, 1.0]), v3(X)).unwrap();
+    let to = [(f, Surface::Plane(scx_surface::Plane::new(to)))];
+    with_cx(|cx| scx_local::moved_through::<()>(b, &to, cx))
+        .unwrap()
+        .unwrap()
+}
+
+/// t2 1226C: a pocket's floor moved to just over the underside, the gap a web over the floor
+/// and, where the leaning walls end at x 43.5, a zone and more, or none. The space is not landed
+/// on the underside. The first gap is the zone to 32 roundings and the Boolean closes that: it
+/// says so. Its bound is the area on one side times the zone, which is 6e-8 of itself short of
+/// what is gone where the walls lean: the Boolean's own record, not asked for more here.
+#[test]
+fn a_gap_that_leaning_walls_carry_past_a_web_is_named_only_where_it_closes() {
+    let t = 2.0_f64.powi(-51);
+    let zone = doc().resolution().zone().mm();
+    let at = Frame::new(p3([0.0, 30.0, 0.0]), v3([0.0, -1.0, 0.0]), v3(X)).unwrap();
+    let sides = [[17.0, 50.0], [31.0, 50.0], [26.0, 70.0], [22.0, 70.0]];
+    let b = cut(
+        &block([0.0; 3], [60.0, 50.0, 65.0]),
+        &extruded(polygon(&sides), &at, 10.0),
+    );
+    let floor = level(&b, [24.0, 25.0, 50.0]);
+    // The pocket is 39 wide at the underside and 6.5 at the top.
+    let through = 195_000.0 - 10.0 * 65.0 * 0.5 * (39.0 + 6.5);
+    for (mid, rise, web) in [(zone - 12.0 * t, t, true), (12.0 * t, -t, false)] {
+        let done = swept_onto(&b, floor, mid, rise);
+        holds(&done.body, through, 10);
+        let said: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+        assert_eq!(done.report.warnings.is_empty(), !web, "{mid}");
+        // The walls' width is 39 at the underside, less half the height over it.
+        let gone = if web {
+            390.0 * mid - 2.5 * mid * mid
+        } else {
+            0.0
+        };
+        assert!(
+            said >= gone * (1.0 - 1e-7) && said <= gone * (1.0 + 1e-5),
+            "{said} of {gone}"
+        );
+    }
+}
+
+/// t2 1226C: a boss's top moved to z = 0 under a plate whose underside is a zone off, or a
+/// number beside it. That gap is no proven web, so it is not landed on; left standing it fails
+/// the full check, whose bar has its rounding on top, and the Boolean closes and names it. At 0
+/// the two meet and there is nothing to name. Half a zone is landed on; clear of the zone the
+/// gap stands.
+#[test]
+fn a_gap_of_the_zone_is_closed_and_named_and_none_is_no_web() {
+    let zone = doc().resolution().zone().mm();
+    for (under, stands, warns, gone) in [
+        (zone.next_down(), false, 2, 1),
+        (zone, false, 2, 1),
+        (zone.next_up(), false, 2, 1),
+        (zone + 1e-12, true, 0, 0),
+        (0.0, false, 0, 0),
+        (0.5 * zone, false, 1, 1),
+    ] {
+        let base = block([-30.0, -25.0, -20.0], [30.0, 25.0, -10.0]);
+        let post = block([20.0, -25.0, -10.0], [30.0, 25.0, 5.0]);
+        let plate = block([-30.0, -25.0, under], [30.0, 25.0, 10.0]);
+        let boss = block([-5.0, -5.0, -10.0], [5.0, 5.0, -4.0]);
+        let b = union(&union(&union(&base, &post), &plate), &boss);
+        let top = level(&b, [0.0, 0.0, -4.0]);
+        let done = with_cx(|cx| move_faces(&b, &[top], down(4.0), cx)).unwrap();
+        let gap = if stands { 0.0 } else { under };
+        let want = 35_000.0 + 500.0 * under + 3000.0 * (10.0 - under) + 1000.0 + 100.0 * gap;
+        let v = vol(&done.body);
+        assert!((v - want).abs() < 1e-6, "{under}: {v} against {want}");
+        holds(&done.body, want, b.faces().count() - usize::from(!stands));
+        assert_eq!(done.report.warnings.len(), warns, "{under}");
+        assert_eq!(done.body.removed().len(), gone, "{under}");
+        let said: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+        assert!(said >= 100.0 * gap * (1.0 - 1e-15), "{under}: {said}");
+    }
+}
