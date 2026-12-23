@@ -217,6 +217,7 @@ pub fn revolve_joined(
         frame,
         turn,
         (ArcRuns::AsGiven, Lens::Horn),
+        Notes::Made,
         cx,
     )
 }
@@ -237,7 +238,15 @@ pub fn revolve_arcs_joined(
     turn: Turn,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
-    revolve_joined_lens(region, joins, frame, turn, (ArcRuns::Join, Lens::Horn), cx)
+    revolve_joined_lens(
+        region,
+        joins,
+        frame,
+        turn,
+        (ArcRuns::Join, Lens::Horn),
+        Notes::Made,
+        cx,
+    )
 }
 
 /// How an arc whose circle crosses the axis by less than the zone, and that meets the axis
@@ -254,6 +263,16 @@ pub(crate) enum Lens {
     Exact,
 }
 
+/// Who records what the walls of straight sides leave out or fill (PF7446).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Notes {
+    /// The revolve, by the profile's own numbers.
+    Made,
+    /// The caller: its profile is one it moved and cut, whose numbers carry that rounding
+    /// (`sweep::bent`, which knows the segments as drawn).
+    Caller,
+}
+
 /// [`revolve_joined`], arcs crossing the axis by less than the zone turned as `lens` says.
 pub(crate) fn revolve_joined_lens(
     region: &Region,
@@ -261,6 +280,7 @@ pub(crate) fn revolve_joined_lens(
     frame: &Frame,
     turn: Turn,
     (arcs, lens): (ArcRuns, Lens),
+    notes: Notes,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
     // a pinch (`Region::with_pinches`) is not held here yet: refused by name
@@ -278,6 +298,7 @@ pub(crate) fn revolve_joined_lens(
     )
     .map_err(|e| crate::pieces::error_of_region(e, region))?;
     let mut build = Build::new(&plan, Assembly::new(doc)?, false);
+    build.notes = notes;
     let walls = crate::pieces::walls_of_region(region, build.walls()?);
     let (start, end) = if plan.partial {
         (Some(build.cap(false)?), Some(build.cap(true)?))
@@ -1681,6 +1702,7 @@ struct Build<'p, 'd> {
     sides: Vec<Vec<[ShellId; 2]>>,
     /// Whether the walls are a sheet's.
     sheet: bool,
+    notes: Notes,
 }
 
 impl<'p, 'd> Build<'p, 'd> {
@@ -1693,6 +1715,7 @@ impl<'p, 'd> Build<'p, 'd> {
             meridians: BTreeMap::new(),
             sides: Vec::new(),
             sheet,
+            notes: Notes::Made,
         }
     }
 
@@ -1887,23 +1910,30 @@ impl<'p, 'd> Build<'p, 'd> {
 
     /// Records what a straight piece's wall leaves out or fills (PF7446): laid on the plane at its
     /// middle height ([`flattened`]), or with an end within the resolution of the axis put on it
-    /// ([`onto_axis`]).
+    /// ([`onto_axis`]). By the profile's own numbers alone: a side is square to the axis where its
+    /// ends' heights are one number, an end on it where its distance is 0. Where the frame stands
+    /// decides nothing.
     fn note_left_out(&mut self, p: &Piece) {
         let Shape::Line { given } = p.shape else {
             return;
         };
+        if self.notes == Notes::Caller || p.a.h == p.b.h {
+            return;
+        }
         let turn = self.plan.sweep;
-        let at = |e: Rh| Point3::new(e.r, 0.0, e.h);
-        // the places' sizes: in the half-plane, and the axis's from the origin
-        let size = sizes(&[self.plan.origin, at(p.a), at(p.b)]);
-        let flat = matches!(p.kind, Kind::Plane { .. })
-            .then(|| {
-                let axis = (Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
-                flattened([at(p.a), at(p.b)], axis, turn, size)
-            })
-            .flatten();
-        let tip = onto_axis(given, [p.a.r, p.b.r], p.a.h - p.b.h, turn, size);
-        for r in flat.into_iter().chain(tip) {
+        let [a, b] = [p.a, p.b].map(|e| Point3::new(e.r, 0.0, e.h));
+        if matches!(p.kind, Kind::Plane { .. }) {
+            let axis = (Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+            self.asm
+                .note_removed(flattened([a, b], axis, turn, sizes(&[a, b])));
+        }
+        let e = given
+            .iter()
+            .zip([p.a.r, p.b.r])
+            .filter(|&(_, put)| put == 0.0)
+            .fold(0.0, |m: f64, (&g, _)| m.max(g));
+        let far = given[0].max(given[1]);
+        if let Some(r) = onto_axis(e, far, p.a.h - p.b.h, turn) {
             self.asm.note_removed(r);
         }
     }

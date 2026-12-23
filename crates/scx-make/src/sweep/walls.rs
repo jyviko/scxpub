@@ -112,7 +112,7 @@ use crate::extrude::{
     one_curve_kinds, piece_nurbs, ruled_loop, ruled_net, runs_of, segment_nurbs,
 };
 use crate::face_nurbs::face_surface;
-use crate::flat_side::{flattened, lies_flat, sizes};
+use crate::flat_side::{flattened, level, lies_flat, sizes, square_to};
 use crate::frames::{Corner, FrameError, G1_TANGENTS, Path, Piece, Rotation, Station, Stop};
 use crate::revolve::Wall;
 use crate::screw::arc_nurbs;
@@ -1319,6 +1319,8 @@ impl Plan {
                                 u,
                                 angle,
                             },
+                            drawn: level(joints.iter().take(i).map(|(q, ..)| q), a)
+                                .then_some([x, y]),
                             start: place,
                             tangent: s.tangent.as_vec(),
                             toward,
@@ -1734,12 +1736,13 @@ impl Plan {
                             Segment::Line { start, end },
                             Surface::Plane(_),
                         ) = (run, s, &surface)
+                            && !(square_to([*start, *end], [x, y], axis)
+                                && level(joints.iter().take(p).map(|(q, ..)| q), axis))
                         {
                             let [a, b] = [*start, *end].map(|q| place.point(q));
-                            let size = sizes(&[foot, a, b]);
-                            if let Some(r) = flattened([a, b], (foot, axis), angle, size) {
-                                removed.insert((p, l, i), r);
-                            }
+                            // each piece before turned the section, and rounded it
+                            let size = sizes(&[foot, place.at, a, b]) * (p + 1) as f64;
+                            removed.insert((p, l, i), flattened([a, b], (foot, axis), angle, size));
                         }
                         Some(surface)
                     });

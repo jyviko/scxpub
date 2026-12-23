@@ -23,7 +23,7 @@
 //! no more than the resolution, it is three faces, as on a bend the profile only touches.
 
 use crate::assembly::runs_off_by;
-use crate::flat_side::{flattened, lies_flat, sizes};
+use crate::flat_side::{flattened, lies_flat, sizes, square_to};
 
 use super::{
     AngleAxis, AngleLine2, Arc, Arc2, Arcs, BTreeMap, Build, Curve, Curve2, Defect, EdgeId,
@@ -125,6 +125,9 @@ impl Mitre {
 pub(super) struct Bent {
     pub(super) piece: usize,
     pub(super) run: Run,
+    /// The profile's axes at the path's start, where the turns before the bend are proved to keep
+    /// the axis as it stood to them ([`crate::flat_side::level`]).
+    pub(super) drawn: Option<[Vec3; 2]>,
     pub(super) start: Place,
     pub(super) tangent: Vec3,
     pub(super) toward: (f64, f64),
@@ -383,7 +386,7 @@ impl Bent {
                 }
                 continue;
             }
-            let sectors = self.sectors(&bits, matches!(s, Segment::Circle { .. }), at(i))?;
+            let sectors = self.sectors(&bits, &s, at(i))?;
             for (j, b) in bits.iter_mut().enumerate() {
                 if b.joined.contains(&true) {
                     let wall = sectors.iter().find(|s| s.bits.contains(&j));
@@ -540,11 +543,11 @@ impl Bent {
         Ok(most)
     }
 
-    /// The walls the bits short of the axis turn.
+    /// The walls the bits short of the axis turn, of the segment `given`.
     fn sectors(
         &self,
         bits: &[Bit],
-        whole: bool,
+        given: &Segment,
         at: super::SegmentRef,
     ) -> Result<Vec<Sector>, MakeError> {
         let Run::Arc {
@@ -556,6 +559,7 @@ impl Bent {
         else {
             return Err(MakeError::Defect(Defect::Interval));
         };
+        let whole = matches!(given, Segment::Circle { .. });
         let mut groups: Vec<Vec<usize>> = Vec::new();
         for (j, b) in bits.iter().enumerate() {
             if !b.far {
@@ -632,10 +636,14 @@ impl Bent {
                         at,
                         if flat { self.zone } else { self.pad },
                     )?;
-                    if flat {
-                        let places = ends.map(|q| self.start.point(q));
-                        let size = sizes(&[foot, places[0], places[1]]);
-                        removed = flattened(places, (foot, axis), angle, size);
+                    let square = self
+                        .drawn
+                        .is_some_and(|axes| square_to([given.start(), given.end()], axes, axis));
+                    if flat && !square {
+                        let [a, b] = ends.map(|q| self.start.point(q));
+                        let turns = (self.piece + 1) as f64;
+                        let size = sizes(&[foot, self.start.at, a, b]) * turns;
+                        removed = Some(flattened([a, b], (foot, axis), angle, size));
                     }
                     if let Surface::Cone(c) = &surface {
                         let apex = c.pole().v;
