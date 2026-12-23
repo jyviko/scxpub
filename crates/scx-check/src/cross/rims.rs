@@ -216,6 +216,15 @@ fn less(a: f64, b: f64) -> Ivl {
     Ivl::from(a) - Ivl::from(b)
 }
 
+/// The parameter a share `f` of the way from `from` to `to`: never past `to`, and `to` itself at the
+/// whole way, which the rounded sum can miss by all that a curve does beside a parameter near 0.
+fn station(from: f64, to: f64, f: f64) -> f64 {
+    if f >= 1.0 {
+        return to;
+    }
+    (from + (to - from) * f).clamp(from.min(to), from.max(to))
+}
+
 /// A vector as intervals of no width.
 fn exactly(v: Vec3) -> Vec3<Ivl> {
     Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z))
@@ -470,7 +479,7 @@ impl Rim<'_, '_> {
 
     /// What the edge does from its end `from`, at the shared vertex `q`, to `to` (module doc).
     fn leaving(&mut self, q: &Corner, from: f64, to: f64) -> Result<Way, Halt> {
-        let at = |f: f64| from + (to - from) * f;
+        let at = |f: f64| station(from, to, f);
         let held = q.reach + self.allowed;
         let inside = |f: f64| {
             let (s, t) = (from.min(at(f)), from.max(at(f)));
@@ -497,12 +506,14 @@ impl Rim<'_, '_> {
             let least = step / f64::from(1_u32 << HALVINGS);
             while f < end {
                 let next = if f + step >= end { end } else { f + step };
-                let t = if next >= 1.0 { to } else { at(next) };
-                if self.leaves(q, from, at(f), t)? {
+                let (s, t) = (at(f), at(next));
+                // Shares apart at one parameter have no edge between them. A share that a step does not
+                // change is no step: the way on from it cannot be cut finer, and is not proved.
+                if next > f && (s == t || self.leaves(q, from, s, t)?) {
                     f = next;
                     continue;
                 }
-                let near = self.near(at(f), t, self.against(2.0 * self.allowed))?;
+                let near = self.near(s, t, self.against(2.0 * self.allowed))?;
                 if near.gap.lower() > 2.0 * self.allowed {
                     return Ok(Way::Gone(if next >= 1.0 {
                         Edge::Clear
@@ -549,7 +560,7 @@ impl Rim<'_, '_> {
         let (mut s, mut farthest) = (s, 0.0_f64);
         for _ in 0..STRETCHES {
             let next = from + 2.0 * (s - from);
-            let last = (next - from).abs() >= (to - from).abs();
+            let last = if to > from { next >= to } else { next <= to };
             let next = if last { to } else { next };
             let mut near = self.near(s, next, self.against(2.0 * self.allowed))?;
             if near.gap.lower() > 2.0 * self.allowed {
@@ -1009,14 +1020,14 @@ mod tests {
 
     /// The verdict on `curve`, from the top's corner at its start, or at its end where it runs `back`.
     fn judged(c: f64, curve: &Curve, back: bool) -> Edge {
-        judged_over(c, curve, 0.0, back)
+        judged_over(c, curve, [0.0, 1.0], back)
     }
 
-    /// [`judged`] for a curve over `[by, by + 1]`.
-    fn judged_over(c: f64, curve: &Curve, by: f64, back: bool) -> Edge {
+    /// [`judged`] for a curve over `[lo, hi]`.
+    fn judged_over(c: f64, curve: &Curve, [lo, hi]: [f64; 2], back: bool) -> Edge {
         let (body, top) = boxed_top(c);
         let face = body.face(top).unwrap();
-        let over = Extent1d::new(by, by + 1.0).unwrap();
+        let over = Extent1d::new(lo, hi).unwrap();
         let (mut budget, stop) = (Budget::new(10_000_000), Stop::new());
         let rims = bounds(face).unwrap();
         let corner = body
@@ -1034,7 +1045,7 @@ mod tests {
             edge: body.edges().next().unwrap().id(),
             curve,
             over,
-            bx: boxed(curve.enclose_over(by, by + 1.0)),
+            bx: boxed(curve.enclose_over(lo, hi)),
             uv: None,
         };
         let mut rim = Rim {
@@ -1048,7 +1059,7 @@ mod tests {
             budget: &mut budget,
             stop: &stop,
         };
-        let (from, to) = if back { (by + 1.0, by) } else { (by, by + 1.0) };
+        let (from, to) = if back { (hi, lo) } else { (lo, hi) };
         let got = rim.alone(&corners[0], from, to).unwrap();
         // An open edge costs its searches and no more, however long it runs beside the face.
         assert!(budget.used() < 100_000, "{c}: {}", budget.used());
@@ -1119,7 +1130,7 @@ mod tests {
                 for back in [false, true] {
                     let of = |heights: &[[f64; 3]]| {
                         let curve = shifted(&over_the_top(c, ball, heights, 1, back), by);
-                        judged_over(c, &curve, by, back)
+                        judged_over(c, &curve, [by, by + 1.0], back)
                     };
                     let (there, away) = (of(&returns), of(&leaves));
                     assert!(
@@ -1128,6 +1139,103 @@ mod tests {
                     );
                     assert!(matches!(away, Edge::Clear), "{c} {by} {back}: {away:?}");
                 }
+            }
+        }
+    }
+
+    /// An edge over `[-1, hi]` that stays in the vertex's ball to 0 and does the rest of its way past it:
+    /// out to a tenth over the face, back onto it at three quarters, and to a tenth again. Of the second
+    /// degree and of the first, its knots reflected and its points reversed where it runs `back`.
+    fn late(degree: usize, hi: f64, back: bool) -> (Curve, [f64; 2]) {
+        let (mut knots, mut points) = if degree == 1 {
+            let points = [
+                (0.0, 3.0),
+                (2e-6, 3.000_001),
+                (0.2, 3.1),
+                (0.3, 3.0),
+                (0.4, 3.1),
+            ];
+            (
+                vec![-1.0, -1.0, 0.0, 0.5 * hi, 0.75 * hi, hi, hi],
+                points.to_vec(),
+            )
+        } else {
+            let points = [
+                (0.0, 3.0),
+                (2e-6, 3.000_001),
+                (3e-6, 3.000_002),
+                (0.2, 3.1),
+                (0.3, 3.0),
+                (0.4, 3.0),
+                (0.5, 3.1),
+            ];
+            let inner = [0.0, 0.25 * hi, 0.5 * hi, 0.75 * hi];
+            ([&[-1.0; 3][..], &inner, &[hi; 3]].concat(), points.to_vec())
+        };
+        let mut over = [-1.0, hi];
+        if back {
+            knots.reverse();
+            knots.iter_mut().for_each(|t| *t = -*t);
+            points.reverse();
+            over = [-hi, 1.0];
+        }
+        let points = points.iter().map(|&(x, z)| [x, x, z]).collect();
+        let knots = KnotVector::new(degree, knots).unwrap();
+        let curve = NurbsCurve::new(knots, points, None).unwrap();
+        (Curve::Nurbs(Arc::new(curve)), over)
+    }
+
+    /// Row PF6988: from -1 to 2^-54 is 1 when rounded, and -1 and 1 are 0: an end made again from its
+    /// distance leaves out all the edge does past 0, a second contact with the face among it. No number
+    /// is there to cut the way on at, so it may be left open, and is not cleared. Where the parameter
+    /// has room for it the contact is found.
+    #[test]
+    fn an_edge_is_asked_to_its_own_end_where_its_length_is_rounded() {
+        let short = powi(2.0, -54);
+        assert!(-1.0 + (short - -1.0) == 0.0);
+        for degree in [1, 2] {
+            for back in [false, true] {
+                let of = |hi: f64| {
+                    let (curve, over) = late(degree, hi, back);
+                    judged_over(0.0, &curve, over, back)
+                };
+                let (cramped, roomy) = (of(short), of(1.0));
+                assert!(
+                    matches!(cramped, Edge::Touch(_) | Edge::Open(_)),
+                    "{degree} {back}: {cramped:?}"
+                );
+                assert!(
+                    matches!(roomy, Edge::Touch(_)),
+                    "{degree} {back}: {roomy:?}"
+                );
+            }
+        }
+    }
+
+    /// The stations of an edge keep between its ends, in order, and the last is its end.
+    #[test]
+    fn the_stations_of_an_edge_keep_within_it_and_end_at_its_end() {
+        let small = powi(2.0, -54);
+        for (lo, hi) in [
+            (-1.0, small),
+            (-1.0, -small),
+            (0.1, 0.7),
+            (-0.3, 1e-17),
+            (4096.0, 4096.0_f64.next_up()),
+            (-1e9, 1e-9),
+        ] {
+            for (from, to) in [(lo, hi), (hi, lo)] {
+                let mut last = from;
+                let near_whole = [1.0_f64.next_down().next_down(), 1.0_f64.next_down(), 1.0];
+                let shares = (0..64).map(|i| f64::from(i) / 64.0).chain(near_whole);
+                for f in shares {
+                    let t = station(from, to, f);
+                    assert!(t >= lo && t <= hi, "{from} {to} {f}: {t}");
+                    let on = if to > from { t >= last } else { t <= last };
+                    assert!(on, "{from} {to} {f}: {t} after {last}");
+                    last = t;
+                }
+                assert!(last == to, "{from} {to}: {last}");
             }
         }
     }
