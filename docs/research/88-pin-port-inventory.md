@@ -150082,8 +150082,9 @@ generator stands in another half plane. `same_surface` and the closed forms took
   a block's corner, or was cut there, got a vertex of its own at the same place: `VerticesWithinCoincidence` at distance 0.
 - Now all ends of the kept stretches are settled together (the `junction` module), so the operands' and the edges' order is nothing to the result:
   1. The vertices of the result's faces stay where they are. An end or a cut within coincidence of one, whichever operand it came from, is at the
-     nearest, in the face shell of its region there. Two as near leave it with a vertex of its own. The corners that reach an end by the records as
-     given come first: a corner that takes an end's wider record (3) is then offered only the ends no corner reached, though it may be nearer others.
+     nearest, in the face shell of its region there. An end with two as near, or that may not move there (3), stays off the corners, but may still
+     join other ends (2). The corners that reach an end by the records as given come first: a corner that takes an end's wider record (3) is then
+     offered only the ends no corner reached, though it may be nearer others.
   2. The other ends within coincidence of each other in one region, directly or through others, are one vertex if every two of them are: the one with the
      widest record, of these the one of least coordinates. If not every two are, no place stands for them all: each keeps its own vertex, and the full
      check names the pairs (`VerticesWithinCoincidence`).
@@ -150100,5 +150101,5 @@ generator stands in another half plane. `same_surface` and the closed forms took
 - Left: a wire that ends on the inside of an edge. The pin splits the edge there; scx keeps the edge whole and the wire's end beside it, as before.
 - Tests (`wire_operands`): the corner in every operation and both orders, the report's case, ends on an edge and a face, ends at one place, an end 6e-6 off,
   the bridge; three ends in a row in four spacings, wide records and ends off their vertices, each in every order of operands and edges.
-- sampled: none. retries: none. slow-downs: for operands with wires only, 20,000 to 46,000 instructions a wire (the union of a block and 4,000 wires: 1.7 times
-  main's where they are clear of it, 1.4 times where they go through it), in proportion to the wires.
+- sampled: none. retries: none. slow-downs: for operands with wires only, 9,000 to 22,000 instructions a wire (the union of a block and 4,000 wires: 1.3 times
+  main's where they are clear of it, 1.2 times where they go through it), in proportion to the wires.

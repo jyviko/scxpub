@@ -149,6 +149,13 @@ impl Cells {
         };
         let ([x0, y0, z0], [x1, y1, z1]) = (to(-self.reach), to(self.reach));
         let from = |cell: [f64; 3]| self.at.partition_point(|a| order(&a.0, &cell).is_lt());
+        // Past a whole row or column by its own cells: one held may be infinite, so no cell is
+        // sure to be after it.
+        let past_row = |[x, y]: [f64; 2]| {
+            self.at
+                .partition_point(|([ax, ay, _], _)| ax.total_cmp(&x).then(ay.total_cmp(&y)).is_le())
+        };
+        let past_column = |x: f64| self.at.partition_point(|a| a.0[0].total_cmp(&x).is_le());
         let mut found = Vec::new();
         let mut k = from([x0, y0, z0]);
         while let Some(&([x, y, z], i)) = self.at.get(k) {
@@ -158,11 +165,11 @@ impl Cells {
             k = if y < y0 {
                 from([x, y0, z0])
             } else if y > y1 {
-                from([x, f64::INFINITY, z0])
+                past_column(x)
             } else if z < z0 {
                 from([x, y, z0])
             } else if z > z1 {
-                from([x, y, f64::INFINITY])
+                past_row([x, y])
             } else {
                 found.push(i);
                 k + 1
@@ -380,9 +387,9 @@ fn one_place(nodes: &[(usize, &Node)], zone: f64) -> Option<usize> {
 }
 
 /// The place of each of `nodes` in a result whose faces' vertices are `corners`.
-// perf: with the corners' cells, 20,000 to 46,000 instructions a wire that main, which joined no
-// ends, did not cost (the union of a block and 4,000 wires: 1.7 times main's where they are clear
-// of it, 1.4 times where they go through it), in proportion to the wires.
+// perf: with the corners' cells, 9,000 to 22,000 instructions a wire that main, which joined no
+// ends, did not cost (the union of a block and 4,000 wires: 1.3 times main's where they are clear
+// of it, 1.2 times where they go through it), in proportion to the wires.
 pub(crate) fn settle(nodes: &[Node], corners: &Corners<'_>) -> Settled {
     let zone = corners.zone;
     let (on, takes) = corners.anchored(nodes);
@@ -474,6 +481,40 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// A finite place may be in an infinite cell. One in the same column or row as the places
+    /// near the origin is passed over, and the columns and rows after it are read.
+    #[test]
+    fn a_place_in_an_infinite_cell_is_passed_over() {
+        let (reach, h) = (1e-5, 5e-6);
+        let near = |places: &[[f64; 3]]| {
+            let cells = Cells::of(places.iter().map(|&[x, y, z]| Point3::new(x, y, z)), reach);
+            let mut found = cells.near(Point3::ORIGIN);
+            found.sort_unstable();
+            found
+        };
+        for far in [1e300, 1e304, f64::MAX] {
+            for sign in [1.0, -1.0] {
+                let far = sign * far;
+                for off in [[far, 0.0, 0.0], [0.0, far, 0.0], [0.0, 0.0, far]] {
+                    let o = [0.0; 3];
+                    assert_eq!(near(&[o, o, off]), [0, 1], "{off:?}");
+                }
+                // The far place is in the first column (-h, .) or row (-h, -h, .); the second
+                // of either, on the other side of zero, is in reach too.
+                let y = [[-h, -h, 0.0], [-h, far, 0.0], [h, -h, 0.0], [h, far, 0.0]];
+                assert_eq!(near(&y), [0, 2], "{far}");
+                let z = [
+                    [-h, -h, 0.0],
+                    [-h, -h, far],
+                    [-h, h, 0.0],
+                    [-h, h, far],
+                    [h, h, 0.0],
+                ];
+                assert_eq!(near(&z), [0, 2, 4], "{far}");
             }
         }
     }
