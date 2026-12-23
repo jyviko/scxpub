@@ -1119,7 +1119,7 @@ pub(crate) fn rib_on_net(
 /// # Errors
 ///
 /// [`rib_on_net`]'s, but [`CornerError::NotNet`].
-pub(crate) fn held_on_net(
+fn held_on_net(
     net: &Surface,
     curve: &Curve,
     over: Extent1d,

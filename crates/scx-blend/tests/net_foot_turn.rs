@@ -33,15 +33,18 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
+
+use crate::x::only_turns_left_open;
 
 fn with_cx<T>(proofs: Proofs, promotes: bool, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -210,7 +213,8 @@ fn foot(body: &Brep, x: f64) -> Vec<EdgeId> {
 }
 
 /// The foot of `body` rounded, its post's corner at `x`: the volume and the tori's count,
-/// the full check without a finding, and with nothing undecided where `decided`.
+/// the full check without a finding, and with nothing undecided where `decided`, else nothing
+/// but tori against the walls at their poles.
 fn rounded(
     (body, x): (&Brep, f64),
     r: f64,
@@ -235,11 +239,11 @@ fn rounded(
             .body;
         let found = scx_check::check(&made, cx, Scope::Full).unwrap();
         assert!(found.list.is_empty(), "{what}: {:?}", found.list);
-        assert!(
-            !decided || found.undecided.is_empty(),
-            "{what}: {:?}",
-            found.undecided
-        );
+        if decided {
+            assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+        } else {
+            only_turns_left_open((body, &made), &found, false, &what);
+        }
         made
     });
     let v = volume(
@@ -531,6 +535,155 @@ fn a_foot_on_a_floor_flat_only_about_the_post_rolls_at_all_corners() {
                     (v - want).abs() < 4.0 * r * r * 1e-5,
                     "r {r} {how:?}: {v} for {want}"
                 );
+            }
+        }
+    }
+}
+
+/// A post filling one corner of its slab, its one free upright on the origin, and the floor
+/// about it a net of circles: about the upright from `0.9 r` out, nested off its axis inside,
+/// so that the net is regular at the upright's foot and its hole and seam lie under the post.
+/// The floor is flat from `r - 1e-6` out, where the rounds' rails run and the arc lies. The
+/// circle at `r - 1.7e-6` is a control row, where the floor has the slope `slope`: the end of a dip
+/// `1.7e-6 slope` deep that begins at `r - 5.1e-6`.
+fn shouldered(r: f64, slope: f64) -> (Brep, FaceId) {
+    let body = with_cx(Proofs::Sample, true, |cx| {
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let mm = |s: [f64; 3]| s.map(Length::from_mm);
+        let post = block(&at(0.0, 0.0, -2.0), mm([10.0, 12.0, 22.0]), cx).unwrap();
+        let slab = block(&at(-15.0, -15.0, -5.0), mm([25.0, 27.0, 5.0]), cx).unwrap();
+        boolean(&slab.body, &post.body, BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+    let floor = body
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z.abs() < 1e-9))
+        .unwrap()
+        .id();
+    // the circles by their radius: its knots, and the floor's slope at each from the third
+    let (a, b, end) = (0.15 * r, 0.9 * r, 30.0);
+    let [p, q, m, n] = [1e-6, 1.7e-6, 4.4e-6, 5.1e-6].map(|d| r - d);
+    let radial = [a, a, a, b, n, m, q, q, p, end, end, end];
+    let slopes = [0.0, 0.0, 0.0, -slope, slope, slope, 0.0, 0.0];
+    let mut heights = vec![0.0];
+    for (i, s) in slopes.iter().enumerate() {
+        heights.push(heights[i] + s * 0.5 * (radial[i + 3] - radial[i + 1]));
+    }
+    assert!(heights[8].abs() < 1e-12, "the dip closes: {}", heights[8]);
+    // four quarter arcs, their seam along the post's diagonal, run so that the net faces up: one
+    // that faces down is turned round as it is put in, and the closed form reads rows from 0 only
+    let half = fmath::cos(FRAC_PI_4);
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for k in 0..9 {
+        let odd = k % 2 == 1;
+        let t = FRAC_PI_4 * f64::from(1 - k);
+        for (i, z) in heights.iter().enumerate() {
+            let out = 0.5 * (radial[i + 1] + radial[i + 2]) / if odd { half } else { 1.0 };
+            let off = if i == 0 { 0.2 * r } else { 0.0 };
+            points.push([off + out * fmath::cos(t), off + out * fmath::sin(t), *z]);
+            weights.push(if odd { half } else { 1.0 });
+        }
+    }
+    let round = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let net = NurbsSurface::new(
+        KnotVector::new(2, round).unwrap(),
+        KnotVector::new(2, radial.to_vec()).unwrap(),
+        Net::new(9, 9, points).unwrap(),
+        Some(Net::new(9, 9, weights).unwrap()),
+    )
+    .unwrap();
+    let with = [(floor, Surface::Nurbs(Arc::new(net)))];
+    let made = with_cx(Proofs::Sample, true, |cx| {
+        scx_local::replace_faces(&body, &with, cx).unwrap()
+    });
+    (made.body, floor)
+}
+
+/// The ball touches the floor along the track the blend stores, not one beside it: on a floor
+/// whose circle within the approximation tolerance of the arc is a control row with another
+/// normal, the stored track is the flat one. A short distance between two tracks says nothing
+/// of the turn from one's normal to the other's.
+#[test]
+fn the_arc_stored_on_a_net_floor_is_the_one_the_ball_touches() {
+    for r in [1.5, 3.0] {
+        for slope in [0.0, 0.05] {
+            let (body, floor) = shouldered(r, slope);
+            let edges: Vec<EdgeId> = body
+                .edges()
+                .filter(|e| {
+                    let on = |p: Point3| {
+                        p.z.abs() < 1e-9 && p.x > -1e-9 && p.y > -1e-9 && p.x.min(p.y).abs() < 1e-9
+                    };
+                    on(e.start().point()) && on(e.end().point())
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert_eq!(edges.len(), 2);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("r {r} slope {slope} {proofs:?}");
+                let ask = BlendAsk {
+                    edges: edges.clone(),
+                    size: Size::Radius(Length::from_mm(r)),
+                    section: Section::Circle,
+                };
+                // promotion off: a floor of no slope would be read as its plane
+                let made = with_cx(proofs, false, |cx| {
+                    let made = blend_with(&body, &[ask], &BlendOptions::default(), cx)
+                        .unwrap_or_else(|e| panic!("{what}: {e}"))
+                        .done
+                        .body;
+                    let found = scx_check::check(&made, cx, Scope::Full).unwrap();
+                    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+                    assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+                    made
+                });
+                let on = made.face(floor).unwrap();
+                let mut arcs = 0;
+                for u in on.uses() {
+                    let e = made.edge(u.record().edge).unwrap();
+                    let torus = e
+                        .fins()
+                        .any(|f| matches!(made.face(f.face).unwrap().surface(), Surface::Torus(_)));
+                    let (EdgeShape::Curve { curve, interval }, true) = (e.shape(), torus) else {
+                        continue;
+                    };
+                    arcs += 1;
+                    let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                        panic!("{what}: no pcurve");
+                    };
+                    let bound = u.bound().expect("a distance").acc.length().mm();
+                    let (mut gap, mut turn) = (0.0_f64, 0.0_f64);
+                    for k in 0..=2000 {
+                        let t = interval.evaluate(f64::from(k) / 2000.0);
+                        let uv = pc.point(t);
+                        gap = gap.max((on.surface().point(uv) - curve.point(t)).length());
+                        let n = on.surface().normal(uv, [Approach::Above; 2]).unwrap();
+                        turn = turn.max(Vec3::from(n).cross(Vec3::Z).length());
+                    }
+                    assert!(gap <= bound && bound <= 5e-6, "{what}: {gap}, {bound}");
+                    // the tangent plane leaves the arc's by the tolerance over the arc's length
+                    let most = 5e-6 / (r * FRAC_PI_2);
+                    assert!(
+                        turn <= most,
+                        "{what}: the normal turns by {turn}, over {most}"
+                    );
+                }
+                assert_eq!(arcs, 1, "{what}");
+                let v = volume(
+                    &made,
+                    RelAccuracy::new(1e-11).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .value;
+                // two rounds along the walls, 10 and 12, and one of the four turns
+                let a = (1.0 - FRAC_PI_4) * r * r;
+                let want = 5775.0 + 22.0 * a + FRAC_PI_2 * (r * a - r * r * r / 6.0);
+                assert!((v - want).abs() < 1e-4, "{what}: {v} for {want}");
             }
         }
     }

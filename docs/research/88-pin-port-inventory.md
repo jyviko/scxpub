@@ -150371,9 +150371,15 @@ too.
 **A floor stored as a net** is not read as a plane. The torus touches it along an arc about the upright, and what the
 turn needs is proved of that arc: it lies on the net within the tolerance, with the net's normal along the upright all the
 way (`setback::flat_on::flat_along`, PF6266's proof for any flat curve). So nothing changes with promotion off, and a
-floor flat only about the post passes. The arc's pcurve is fitted (`held_on_net`) and its use on the floor records the
-distance proved, a closed form's too (`Contact::on_face_stands`): a use with no record reads as exact. The proof and the
-wall's normal are paid from the blend's own budget and stop with it (`corner::classify_within`).
+floor flat only about the post passes. The proof is made twice by one function (`arc_on_net`): of the arc read from the
+walls' normals, to choose the route, and of the arc the turn is built with, between the rails' own ends, about the built axis
+and at the built size. The second one's pcurve is the one stored, and its use on the floor records the distance proved
+(`Contact::on_face_stands`): a use with no record reads as exact. An arc not proved then is refused by name
+(`CornerError::ArcOffFloor`). The pcurve is always the fit. A control row's closed form was taken before where one lay within
+the tolerance of the arc, and a small distance between two tracks says nothing of the normal on them: on a floor of circles
+flat from `r - 1e-6` out, with a control row at `r - 1.7e-6` where the slope is 0.05, that row was stored in both modes at r 1.5 and 3, its
+normal 0.05 off the upright where 2e-6 is allowed (`the_arc_stored_on_a_net_floor_is_the_one_the_ball_touches`). No body loses by it, as the route asks the same
+fit first. The proof and the wall's normal are paid from the blend's own budget and stop with it (`corner::classify_within`).
 
 **Two nets along lines.** BL60 still puts them on their planes first where they are planes and promotion is on
 (`corner::turns_on_nets`), and that body's answer stands, refusal or not. Otherwise the corner is built on the nets.
@@ -150394,3 +150400,20 @@ Sample. The check had this gap already: the elliptic and cubic D bosses, asked f
 **Crossed ellipses.** Under `Auto` the reflex corners of two crossed elliptic posts (PF1139's body) are now rolled as
 well: 117117.137 at r 9 and 116217.135 at r 9.99, the closed forms. The tests that hold the mitred body there ask for
 `Mitre` by name.
+The Full check does not call the rolled bodies clean: it leaves pairs of a torus with the wall at its pole and with the round
+beside it undecided (`SsiRefused`, `Unresolved`; row PF7239), and nothing else, which the test holds
+(`x::only_turns_left_open`). The mitred bodies are Full clean.
+
+**An undecided pair away from the pole, traced (PF7239; r 9, joined, Sample).** Three pairs of a round and a torus report a
+region 9.09 across about z 4.5. That is no place on either face: it is the middle of the union of the boxes of the two
+windows asked, taken because the boxes do not overlap. The faces share the section between them, from the pole to the floor. Read at
+17 points of it, both surfaces hold it to 3.6e-10 and their normals agree to 1.2e-7. Read on a 9 x 9 grid of the torus's
+box, the distance to the round falls to nothing only towards that section. The check's bands along the edge decide all of it but the run
+beside the pole, which is dropped, and leave four windows to ask. Three are answered with nothing found. The fourth pairs the round's
+strip below the dropped run (v to -0.101226) with the torus's strip above it (v from 0.4746936). On the section the
+round's v is four times the torus's distance from 0.5, so the two windows end 6.2e-8 of the round's v apart there, under 1e-6
+in space, near z 7.7: they come together at one point of the shared edge alone, corner to corner, where the surfaces touch. The
+intersector does not resolve that corner. On the other five of the eight round and torus pairs the same window is answered with
+nothing found; why these three differ was not traced, rounding is the guess. So it is no crossing of the trims seen here but a gap of the
+check: the corner where a band's cut meets a shared edge is not taken out of the asks, as a shared vertex is (`corner::hole`). The pairs at r 9.99 (z 9.955 and 9.986) and the turned lobe's (z 0.01 and 0.07) were not
+traced.

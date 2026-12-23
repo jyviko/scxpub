@@ -6746,6 +6746,13 @@ pub enum CornerError {
         /// The side face.
         face: FaceId,
     },
+    /// The ball turning about a side edge is not proved to touch the shared face, a net, along
+    /// the arc the turn is built with (row `PF7014`): the net leaves the arc, or its normal
+    /// there leaves the side edge.
+    ArcOffFloor {
+        /// The shared face.
+        face: FaceId,
+    },
     /// A turn ending on the face between its side edges (row `PF1619`) is not that mitre:
     /// the pin's step.
     EndFace(crate::end_face::EndFaceStep),
@@ -6828,6 +6835,9 @@ impl fmt::Display for CornerError {
             ),
             Self::Mixed(c) => write!(f, "the Mixed corner has no closed-form edges: {c}"),
             Self::Patch => write!(f, "the Mixed corner's patch or a pcurve on it is not made"),
+            Self::ArcOffFloor { .. } => {
+                f.write_str("the turning ball is not proved to touch the shared face along its arc")
+            }
             Self::SplitEndOffSupport { .. } => {
                 f.write_str("an end of the chamfer's cut lies off its curved side face")
             }
@@ -9383,7 +9393,9 @@ impl scx_brep::Located for CornerError {
             | Self::Leaves { edge } => edge.loci(),
             Self::Trace(c0) => c0.at().loci(),
             Self::Mixed(c0) => c0.loci(),
-            Self::SplitEndOffSupport { face } | Self::SideCutOffFace { face } => face.loci(),
+            Self::SplitEndOffSupport { face }
+            | Self::SideCutOffFace { face }
+            | Self::ArcOffFloor { face } => face.loci(),
             Self::Faces
             | Self::NoBall
             | Self::AxesApart { .. }

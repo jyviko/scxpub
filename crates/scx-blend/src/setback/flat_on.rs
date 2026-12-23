@@ -69,8 +69,9 @@ pub(crate) fn cut_error(largest: f64, degrees: impl IntoIterator<Item = usize>) 
 /// A flat edge proved on a face ([`flat_on`]).
 #[derive(Debug, Clone)]
 pub(crate) struct FlatOn {
+    /// The edge's pcurve on the face, the one the rest is proved of.
+    pub pcurve: Arc<NurbsCurve<2>>,
     /// The largest distance of its image from the edge at the same parameter, proved.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the tests
     pub off: f64,
     /// The largest angle between the face's normal and [`Self::normal`], proved, radians.
     #[cfg_attr(not(test), allow(dead_code))] // read by the tests
@@ -195,6 +196,7 @@ pub(crate) fn flat_along(
         stop,
     )?;
     Ok(FlatOn {
+        pcurve: fit.pcurve,
         off: fit.bound,
         turn,
         normal,

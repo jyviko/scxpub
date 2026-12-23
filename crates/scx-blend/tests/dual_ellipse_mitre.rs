@@ -42,6 +42,8 @@ use scx_num::vector3d::Vec3;
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
+use crate::x::only_turns_left_open;
+
 /// Ellipse A's semi-axes along x and y (B's are swapped), and the two heights.
 const SEMI_X: f64 = 20.0;
 const SEMI_Y: f64 = 40.0;
@@ -427,7 +429,10 @@ fn crossed_ellipses_roll_their_reflex_corners_under_auto() {
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let b = turned_in(r, true, proofs, false, TurnChoice::Auto);
             let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
-            assert!(report.list.is_empty(), "r {r}, {proofs:?}: {report:?}");
+            let what = format!("r {r}, {proofs:?}");
+            assert!(report.list.is_empty(), "{what}: {report:?}");
+            // no clean body: the check leaves pairs of a torus and a face beside it open
+            only_turns_left_open((&crossed(), &b), &report, true, &what);
             let tori = b
                 .faces()
                 .filter(|f| matches!(f.surface(), scx_surface::Surface::Torus(_)))

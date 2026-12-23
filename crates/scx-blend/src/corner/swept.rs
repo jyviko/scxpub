@@ -56,6 +56,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom};
 use scx_curve::{Curve, Curve2, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
@@ -67,7 +68,7 @@ use super::{
     ends_at, face_at, plane_round, size_of, trim_rail,
 };
 use crate::flat::Halt;
-use crate::setback::flat_on::{self, FlatMiss};
+use crate::setback::flat_on::{self, FlatMiss, FlatOn};
 use crate::{BlendAsk, BlendFace, Corner, Plan};
 
 /// Why a swept turn is not built at a turn of two rounds (the pin's `TurnRefusal`, its
@@ -507,48 +508,61 @@ fn turn(
                 .ok_or(SweptRefusal::NotSquare)?;
             *foot = at + n * out;
         }
-        if !arc_on_net(body, floor, (at, line, radius.mm()), feet, budget, stop)? {
+        let [p, q] = feet;
+        let held = match super::arc(at, line, radius.mm(), p, q) {
+            Ok((curve, over)) => arc_on_net(
+                floor,
+                (&curve, over),
+                (line, radius.mm()),
+                body.resolution(),
+                budget,
+                stop,
+            )?,
+            Err(_) => None,
+        };
+        if held.is_none() {
             return Err(SweptRefusal::NotSquare.into());
         }
     }
     Ok((common, normal, radius))
 }
 
-/// Whether the net `floor` is proved to hold the swept torus's arc, the circle of radius `r`
-/// about the side edge `line` at the vertex `at` between the rails' feet, and to have its
-/// normal along `line` all along it ([`flat_on::flat_along`]): the turning ball touches the
-/// floor there, whatever the net does elsewhere.
+/// The swept torus's arc on the net `floor`, `curve` over `over`, the circle of radius `r` about
+/// the side edge's unit direction `axis` between the rails' feet: its pcurve, proved to hold it
+/// and to have the net's normal along `axis` all along ([`flat_on::flat_along`]), so that the
+/// turning ball touches the floor along that very track, whatever the net does elsewhere.
+/// `None` where that is not proved.
+///
+/// The route is read by it from the walls' normals, and the turn is built with the pcurve it
+/// gives of the arc between the rails' own ends. The pcurve is the fit always, never a control
+/// row's closed form: a row within the tolerance of the arc may have another normal there.
 ///
 /// # Errors
 ///
 /// [`Halt`] where the budget runs out or the call is stopped.
-// perf: the arc's pcurve on a net floor is fitted here at each reading of the corner's route,
-// and again where the turn is built
+// perf: on a net floor the arc is fitted and its normal proved at each reading of the corner's
+// route, and again for the arc that is built
 fn arc_on_net(
-    body: &Brep,
     floor: &Surface,
-    (at, line, r): (Point3, Vec3, f64),
-    [p, q]: [Point3; 2],
+    (curve, over): (&Curve, Extent1d),
+    (axis, r): (Vec3, f64),
+    res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, Halt> {
-    let Ok((curve, over)) = arc(at, line, r, p, q) else {
-        return Ok(false);
-    };
-    let Some(ahead) = (q - p).normalized() else {
-        return Ok(false);
+) -> Result<Option<FlatOn>, Halt> {
+    let Some(ahead) = (curve.point(over.max()) - curve.point(over.min())).normalized() else {
+        return Ok(None);
     };
     // a normal off by a slip moves the ball's foot by the radius times it at least
     let size = r * over.length().max(1.0);
-    let held = flat_on::flat_along(
+    halted(flat_on::flat_along(
         floor,
-        (&curve, over),
-        (line, ahead.as_vec(), size),
-        body.resolution(),
+        (curve, over),
+        (axis, ahead.as_vec(), size),
+        res,
         budget,
         stop,
-    );
-    halted(held).map(|x| x.is_some())
+    ))
 }
 
 /// A flat proof's answer, `None` where it does not hold.
@@ -1128,7 +1142,7 @@ pub(crate) fn swept_turn(
     let (common, side) = {
         let mut read = |x: At| -> Result<(EdgeId, [FaceId; 2]), CornerError> {
             let f = face_at(all, x)?;
-            Ok((f.edge, [f.rails[0].face, f.rails[1].face]))
+            Ok((f.sole(), [f.rails[0].face, f.rails[1].face]))
         };
         let ((ea, fa), (eb, fb)) = (read(a)?, read(b)?);
         let common = fa
@@ -1277,11 +1291,16 @@ pub(crate) fn swept_turn(
     // the arc on the shared face, r about the side edge between the rails' ends there
     let support = body.face(common).ok_or(CornerError::Faces)?.surface();
     let (curve, over) = arc(foot(pa), d, r, pa, pb)?;
-    // a net floor has no closed form of the arc: its pcurve is fitted, or a control row's
-    // within the tolerance of it, and its distance from the arc proved over all of it
+    // on a net floor the ball is proved to touch it along the pcurve kept here, about the
+    // built axis and at the built size, not only along the arc the route was read on
     let (on_face, on_face_stands) = if let Surface::Nurbs(_) = support {
-        let (pc, stands) = crate::turn::held_on_net(support, &curve, over, res, budget, stop)?;
-        (pc, Some(stands))
+        let held = arc_on_net(support, (&curve, over), (d, r), res, budget, stop);
+        let held = held.map_err(|h| match h {
+            Halt::Exhausted(x) => CornerError::Exhausted(x),
+            Halt::Stopped => CornerError::Stopped,
+        })?;
+        let on = held.ok_or(CornerError::ArcOffFloor { face: common })?;
+        (Curve2::Nurbs(on.pcurve), Some(Length::from_mm(on.off)))
     } else {
         let pc = pcurve_of(&curve, support, over, res).map_err(CornerError::Pcurve)?;
         (pc, None)
