@@ -27,6 +27,8 @@
 //! falls in two. The torus's tube keeps the contact reading (`revolved_contact_tol`, #15049):
 //! a line no deeper than the tolerance into it is one touch.
 
+use core::f64::consts::TAU;
+
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -38,7 +40,7 @@ use scx_surface::{Closed, Surface};
 
 use super::Contact::{self, Tangent, Transversal};
 use super::clip::{Axes, Clip, Part, Raw, Shape, step_bounds};
-use super::overlap::{Map1, Span1, apart_angle, rectangles, spans};
+use super::overlap::{Map1, Span1, apart_angle, lifts, rectangles, spans};
 use super::{Intersection, ThinLens};
 
 /// A surface of revolution's form, in its own axes (z times the sense).
@@ -494,8 +496,18 @@ fn overlap(
     let Some(vs) = vs else {
         return Closed::General;
     };
+    let sides = Sides::new(ra, rb, tol, slack - tol);
+    // The gaps in the two coordinates are read apart from each other and from the surfaces'
+    // own distance: nothing is shared only where every two points are proved apart in space.
+    let nothing = || {
+        if sides.all_missed() {
+            Closed::Solved(Intersection::Empty)
+        } else {
+            Closed::General
+        }
+    };
     if vs.is_empty() {
-        return Closed::Solved(Intersection::Empty);
+        return nothing();
     }
     // The angle's reading over `v` pieces `vs` (`Reading`): the bounds the overlap reads
     // over all of `v` ([`apart_angle`], a touch within `tol / rho_max`), or the chords
@@ -516,24 +528,321 @@ fn overlap(
         };
         spans(ra.around, rb.around, around(ra, rb), touch, apart)
     };
-    let pieces = match u_spans(&vs, Reading::Whole) {
-        Some(us) if us.is_empty() => return Closed::Solved(Intersection::Empty),
-        Some(us) => rectangles(a, b, &us, &vs),
+    // The angle and `v` are each read with the whole tolerance, and the surfaces may stand
+    // apart within it besides: a side is told only where all of that together is within it.
+    let read: Vec<(Span1, Span1)> = match u_spans(&vs, Reading::Whole) {
+        Some(us) if us.is_empty() => return nothing(),
+        Some(us) => us
+            .iter()
+            .flat_map(|&u| vs.iter().map(move |&v| (u, v)))
+            .collect(),
         None if !by_pieces => return Closed::General,
         None => match polar(&vs, u_spans) {
             Some(by_v) if by_v.is_empty() => return Closed::Solved(Intersection::Empty),
             Some(by_v) => by_v
-                .iter()
-                .map(|(us, v)| rectangles(a, b, us, core::slice::from_ref(v)))
-                .collect::<Option<Vec<_>>>()
-                .map(|p| p.into_iter().flatten().collect()),
+                .into_iter()
+                .flat_map(|(us, v)| us.into_iter().map(move |u| (u, v)))
+                .collect(),
             None => return Closed::General,
         },
     };
-    match pieces {
-        Some(pieces) => Closed::Solved(Intersection::Coincident(pieces)),
-        None => Closed::General,
+    let mut told = Vec::new();
+    for (u, v) in read {
+        match sides.judge(&u, &v) {
+            Side::Told => match rectangles(a, b, &[u], &[v]) {
+                Some(piece) => told.extend(piece),
+                None => return Closed::General,
+            },
+            Side::Missed => {}
+            Side::Unsure => return Closed::General,
+        }
     }
+    if !told.is_empty() {
+        return Closed::Solved(Intersection::Coincident(told));
+    }
+    nothing()
+}
+
+/// Whether two coincident patches meet at a piece of their overlap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    /// The two paired points are within the tolerance all along it.
+    Told,
+    /// Every two points of the patches there are farther apart than the tolerance.
+    Missed,
+    /// Neither is proved.
+    Unsure,
+}
+
+/// The most parts a side is read in for its greatest distance ([`Sides::told`]).
+const SIDE_PARTS: u32 = 1024;
+
+/// The pieces of no width of two coincident patches on one axis, judged by the distance in
+/// space that the axes' snap, the meridians' difference and the gaps in both coordinates make
+/// together.
+struct Sides<'a> {
+    a: &'a Revolution,
+    b: &'a Revolution,
+    /// The angle's map, and `v`'s.
+    maps: [Map1; 2],
+    tol: f64,
+    /// The bound on the snap of `b`'s axis onto `a`'s.
+    delta: f64,
+    /// The rounding of a distance read here.
+    rounding: f64,
+}
+
+impl<'a> Sides<'a> {
+    fn new(a: &'a Revolution, b: &'a Revolution, tol: f64, delta: f64) -> Self {
+        let line = !matches!(a.form, Form::Sphere { .. } | Form::Torus { .. });
+        let along = Map1 {
+            s: b.axes.z.dot(a.axes.z).signum(),
+            shift: if line {
+                on_axis(&a.axes, b.axes.o).0
+            } else {
+                0.0
+            },
+            turns: matches!(a.form, Form::Torus { .. }),
+        };
+        let size = (b.axes.o - a.axes.o).length() + a.reach + b.reach;
+        Self {
+            a,
+            b,
+            maps: [around(a, b), along],
+            tol,
+            delta,
+            rounding: 64.0 * f64::EPSILON * size,
+        }
+    }
+
+    fn judge(&self, u: &Span1, v: &Span1) -> Side {
+        if (u.width() > 0.0 && v.width() > 0.0) || self.told(u, v) {
+            Side::Told
+        } else if self.missed(u, v) {
+            Side::Missed
+        } else {
+            Side::Unsure
+        }
+    }
+
+    /// Whether the paired points are within the tolerance all along the side.
+    ///
+    /// Paired points run along it at one rate, on two lines or on two circles, so with `t` the
+    /// angle (0 on lines) their difference is `D = C + E cos t + F sin t`, `C` the circles'
+    /// centres' difference, and `D'' = C - D`. Between samples `h` apart it is off its chord
+    /// by at most `h^2 / 8` of the greatest `|D''|`, so with `S` the greatest sampled `|D|` and
+    /// `q = h^2 / 8`, `|D| <= (S + q |C|) / (1 - q)`.
+    fn told(&self, u: &Span1, v: &Span1) -> bool {
+        let limit = self.tol + self.rounding;
+        let mix = |[x, y]: [f64; 2], t: f64| x + (y - x) * t;
+        let apart = self.b.axes.o - self.a.axes.o;
+        let at = |t: f64| {
+            (apart + from_origin(self.b, mix(u.b, t), mix(v.b, t))
+                - from_origin(self.a, mix(u.a, t), mix(v.a, t)))
+            .length()
+        };
+        let (sweep, centres) = if u.width() > 0.0 {
+            let axis = |r: &Revolution, v: f64| r.axes.z * profile(r, v)[1];
+            let c = apart + axis(self.b, v.b[0]) - axis(self.a, v.a[0]);
+            (u.width(), c.length())
+        } else {
+            let centre = |r: &Revolution, u: f64| match r.form {
+                Form::Torus { big, .. } => outward(r, u) * big,
+                _ => Vec3::ZERO,
+            };
+            match self.a.form {
+                Form::Cylinder { .. } | Form::Cone { .. } => (0.0, 0.0),
+                Form::Sphere { .. } | Form::Torus { .. } => {
+                    let c = apart + centre(self.b, u.b[0]) - centre(self.a, u.a[0]);
+                    (v.width(), c.length())
+                }
+            }
+        };
+        let mut most = at(0.0).max(at(1.0));
+        let mut parts = 1_u32;
+        loop {
+            if most.is_nan() || most > limit {
+                return false;
+            }
+            let h = sweep / f64::from(parts);
+            let q = 0.125 * h * h;
+            if q < 0.5 && (most + q * centres) / (1.0 - q) <= limit {
+                return true;
+            }
+            if parts >= SIDE_PARTS {
+                return false;
+            }
+            parts *= 2;
+            for i in (1..parts).step_by(2) {
+                most = most.max(at(f64::from(i) / f64::from(parts)));
+            }
+        }
+    }
+
+    /// Whether every two points of the patches are proved farther apart than the tolerance
+    /// where the pieces `u` and `v` pair them. At distances `r`, `s` from the axis and an angle
+    /// `g` apart round it, two points are apart by the square root of the square of their
+    /// distance in the meridian plane plus `4 r s sin^2(g / 2)`, less what the snap moved.
+    ///
+    /// Suppose two points `x` of the first and `y` of the second are within `limit`. With `b`
+    /// on `a`'s axis they are within `reach = limit + delta`, in the meridian plane too. They
+    /// need not lie on the pieces, but they lie near them, and `r`, `s` and the meridians'
+    /// distance are bounded over all the places they can be:
+    /// - Lines: `x` and `y` are within `reach` in height. At each end of the piece one of the
+    ///   patches stops, so where one point's height is past that end the other's is not: both
+    ///   are within `reach` of the piece in height, whatever the slopes, and on their own
+    ///   patches ([`Self::heights`]).
+    /// - Circles of radii `p` and `q`, centres `off` apart: with the second moved onto the
+    ///   first's centre the points are within `reach + off`, and their angles `d` apart, where
+    ///   `2 sqrt(p q) sin(d / 2) <= reach + off`. An end of the piece lies between them, so
+    ///   `x` is within `2 p sin(d / 2) <= sqrt(p / q) (reach + off)` of it, and no nearer the
+    ///   axis than it by more; `y` likewise with `q / p`.
+    fn missed(&self, u: &Span1, v: &Span1) -> bool {
+        let limit = self.tol * (1.0 + 1e-6) + self.rounding;
+        let reach = limit + self.delta;
+        let round = 2.0 * self.nearest_axis(v, reach) * fmath::sin(0.5 * gap(self.maps[0], u));
+        fmath::hypot(self.in_plane(v, reach), round) - self.delta > limit
+    }
+
+    /// Whether the patches are proved apart at every place their coordinates come together.
+    fn all_missed(&self) -> bool {
+        let [round, along] = self.maps;
+        let vs = lifts(self.a.along, self.b.along, along);
+        lifts(self.a.around, self.b.around, round)
+            .iter()
+            .all(|(_, u)| vs.iter().all(|(_, v)| self.missed(u, v)))
+    }
+
+    /// How far the two circles' centres are apart in the meridian plane (0 but on tori).
+    fn centres(&self) -> f64 {
+        match (self.a.form, self.b.form) {
+            (Form::Torus { big, .. }, Form::Torus { big: c, .. }) => {
+                fmath::hypot(big - c, on_axis(&self.a.axes, self.b.axes.o).0)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// The heights of `r`'s own patch within `reach` of the piece `s` of them.
+    fn heights(r: &Revolution, [p, q]: [f64; 2], reach: f64) -> [f64; 2] {
+        let [lo, hi] = r.along;
+        [
+            (p.min(q) - reach).clamp(lo, hi),
+            (p.max(q) + reach).clamp(lo, hi),
+        ]
+    }
+
+    /// The least distance from the axis of a point of either surface that another of the other
+    /// is within `reach` of across `v` ([`Self::missed`]).
+    fn nearest_axis(&self, v: &Span1, reach: f64) -> f64 {
+        let ends = |r: &Revolution, [p, q]: [f64; 2]| {
+            let (x, y) = (profile(r, p)[0], profile(r, q)[0]);
+            // (a cone's two nappes)
+            if x * y <= 0.0 {
+                0.0
+            } else {
+                x.abs().min(y.abs())
+            }
+        };
+        let least = |r: &Revolution, s: [f64; 2]| match r.form {
+            Form::Torus { big, small } if s[0] != s[1] => (big - small).max(0.0),
+            Form::Sphere { .. } | Form::Torus { .. } => ends(r, s),
+            Form::Cylinder { .. } | Form::Cone { .. } => ends(r, Self::heights(r, s, reach)),
+        };
+        let on_piece = least(self.a, v.a).min(least(self.b, v.b));
+        let radius = |r: &Revolution| match r.form {
+            Form::Sphere { r } | Form::Torus { small: r, .. } => Some(r),
+            Form::Cylinder { .. } | Form::Cone { .. } => None,
+        };
+        match (radius(self.a), radius(self.b)) {
+            (Some(p), Some(q)) => {
+                let most = (p / q).max(q / p).sqrt() * (reach + self.centres());
+                (on_piece - most).max(0.0)
+            }
+            _ => on_piece,
+        }
+    }
+
+    /// A lower bound on the distance in the meridian plane between a point of the first and one
+    /// of the second within `reach` of it, `b` on `a`'s axis, across the gap `v` leaves
+    /// ([`Self::missed`]).
+    fn in_plane(&self, v: &Span1, reach: f64) -> f64 {
+        let along = self.maps[1];
+        let across = gap(along, v);
+        // two circles about centres `off` apart
+        let circles = |r: f64, s: f64, off: f64| {
+            let chord = 2.0 * (r * s).sqrt() * fmath::sin(0.5 * across);
+            (fmath::hypot(r - s, chord) - off).max(0.0)
+        };
+        match (self.a.form, self.b.form) {
+            (Form::Cylinder { r }, Form::Cylinder { r: s }) => fmath::hypot(r - s, across),
+            (Form::Sphere { r }, Form::Sphere { r: s }) => circles(r, s, 0.0),
+            (Form::Torus { small, .. }, Form::Torus { small: s, .. }) => {
+                circles(small, s, self.centres())
+            }
+            _ => {
+                // each one's points off the other's line (affine in the height), the heights
+                // apart by `across`
+                let off = |r: &Revolution, on: [f64; 2], other: &Revolution, m: Map1| {
+                    let k = match other.form {
+                        Form::Cone { k, .. } => k,
+                        _ => 0.0,
+                    };
+                    let [p, q] = Self::heights(r, on, reach)
+                        .map(|x| profile(r, x)[0] - profile(other, m.shift + m.s * x)[0]);
+                    if p * q <= 0.0 {
+                        0.0
+                    } else {
+                        p.abs().min(q.abs()) / fmath::hypot(1.0, k)
+                    }
+                };
+                // (`along` takes the second's heights to the first's)
+                let back = Map1 {
+                    shift: -along.s * along.shift,
+                    ..along
+                };
+                off(self.a, v.a, self.b, back)
+                    .max(off(self.b, v.b, self.a, along))
+                    .max(across)
+            }
+        }
+    }
+}
+
+/// How far the second's value at a piece's start is from the first's there under `m`: 0 along
+/// an overlap but for rounding, the nearest turn's where the coordinate turns.
+fn gap(m: Map1, s: &Span1) -> f64 {
+    if s.width() > 0.0 {
+        return 0.0;
+    }
+    let d = (s.a[0] - (m.shift + m.s * s.b[0])).abs();
+    if m.turns {
+        let d = d.rem_euclid(TAU);
+        d.min(TAU - d)
+    } else {
+        d
+    }
+}
+
+/// The point of `r`'s profile at STEP's `v`: its distance from the axis and its height.
+fn profile(r: &Revolution, v: f64) -> [f64; 2] {
+    match r.form {
+        Form::Cylinder { r } => [r, v],
+        Form::Cone { r, k } => [r + k * v, v],
+        Form::Sphere { r } => [r * fmath::cos(v), r * fmath::sin(v)],
+        Form::Torus { big, small } => [big + small * fmath::cos(v), small * fmath::sin(v)],
+    }
+}
+
+/// The unit direction off `r`'s axis at STEP's `u`.
+fn outward(r: &Revolution, u: f64) -> Vec3 {
+    r.axes.x * fmath::cos(u) + r.axes.y * fmath::sin(u)
+}
+
+/// The point of `r` at STEP's `(u, v)` from its frame's origin.
+fn from_origin(r: &Revolution, u: f64, v: f64) -> Vec3 {
+    let [rho, h] = profile(r, v);
+    outward(r, u) * rho + r.axes.z * h
 }
 
 /// How [`overlap`] reads the angle over a set of `v` pieces.

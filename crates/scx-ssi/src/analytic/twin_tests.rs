@@ -14,6 +14,7 @@ use std::sync::Arc;
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Procedural, Revolution, Surface};
@@ -238,7 +239,7 @@ fn screw_wall_by(o: Point3, d: Vec3, pitch: f64, turn: f64) -> Surface {
 
 /// `p` turned by `phi` about `z` and lifted `6 phi / 2 pi`: the pitch-6 screw.
 fn screwed_by(p: Point3, phi: f64) -> Point3 {
-    let (s, c) = (scx_num::fmath::sin(phi), scx_num::fmath::cos(phi));
+    let (s, c) = (fmath::sin(phi), fmath::cos(phi));
     Point3::new(
         p.x * c - p.y * s,
         p.x * s + p.y * c,
@@ -474,5 +475,449 @@ fn two_extrusions_of_one_circle_are_one_surface() {
             }));
         }
         other => panic!("{other:?}"),
+    }
+}
+
+/// The revolution about `axis` through `o` of one curve bending off it, its points
+/// `(distance from the axis, height)` turned to `start`: no line, so only its net tells two
+/// copies apart.
+fn vase(o: Point3, axis: Vec3, start: Vec3, points: &[(f64, f64)]) -> Surface {
+    let k = axis.normalized().unwrap().as_vec();
+    let e = start.normalized().unwrap().as_vec();
+    let net = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        points
+            .iter()
+            .map(|&(r, h)| (o + e * r + k * h).to_array())
+            .collect(),
+        None,
+    )
+    .unwrap();
+    let r = Revolution::new(
+        &Curve::Nurbs(Arc::new(net)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        o,
+        axis,
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+}
+
+fn one_surface(x: &Closed<Intersection>) -> bool {
+    matches!(
+        x,
+        Closed::Solved(Intersection::Coincident(_) | Intersection::Mixed { .. })
+    )
+}
+
+const VASE: [(f64, f64); 3] = [(4.0, -3.0), (7.0, 0.5), (2.0, 5.0)];
+
+/// PF7134: a revolution turned about its own axis covers itself: the whole turn in two pieces,
+/// cut where the other's seam stands, vertex for vertex one point; the axis reversed and the
+/// generator run backwards too.
+#[test]
+fn a_revolution_turned_about_its_axis_covers_itself() {
+    let (o, z) = (Point3::new(5.0, 1.0, -2.0), Vec3::Z);
+    let a = vase(o, z, Vec3::X, &VASE);
+    let e = ext(1.0, 0.0, 1.0);
+    let (s, c) = (
+        fmath::sin(45f64.to_radians()),
+        fmath::cos(45f64.to_radians()),
+    );
+    let start = Vec3::new(c, s, 0.0);
+    let back: Vec<(f64, f64)> = VASE.iter().rev().copied().collect();
+    let down = VASE.map(|(r, h)| (r, -h));
+    for b in [
+        vase(o, z, start, &VASE),
+        vase(o, z, start, &back),
+        vase(o, -z, start, &down),
+        vase(o + z * 4.0, z, start, &VASE.map(|(r, h)| (r, h - 4.0))),
+    ] {
+        let ps = pieces(ask(&a, &e, &b, &e));
+        assert_eq!(ps.len(), 2, "{ps:?}");
+        one_place(&a, &b, &ps);
+        let area: f64 = ps
+            .iter()
+            .map(|p| (p.on_a[1].x - p.on_a[0].x) * (p.on_a[2].y - p.on_a[1].y))
+            .sum();
+        assert!((area - 1.0).abs() < 1e-12, "{area}");
+    }
+}
+
+/// Parts of one revolution, one turned: the stretch of angle and height they share, a side
+/// where they meet end to end, and no coincidence where they stand apart or are two surfaces.
+#[test]
+fn parts_of_a_turned_revolution_share_what_both_reach() {
+    let a = vase(Point3::ORIGIN, Vec3::Z, Vec3::X, &VASE);
+    let b = vase(Point3::ORIGIN, Vec3::Z, Vec3::Y, &VASE);
+    // the second's quarter turns start a quarter on
+    let ae = Extent2d::from_bounds(0.25, 0.0, 0.75, 0.6).unwrap();
+    let be = Extent2d::from_bounds(0.25, 0.4, 0.75, 1.0).unwrap();
+    let ps = pieces(ask(&a, &ae, &b, &be));
+    assert_eq!(ps.len(), 1, "{ps:?}");
+    one_place(&a, &b, &ps);
+    let (lo, hi) = (ps[0].on_a[0], ps[0].on_a[2]);
+    assert!(
+        (lo.x - 0.5).abs() < 1e-12 && (hi.x - 0.75).abs() < 1e-12,
+        "{ps:?}"
+    );
+    assert!(
+        (lo.y - 0.4).abs() < 1e-12 && (hi.y - 0.6).abs() < 1e-12,
+        "{ps:?}"
+    );
+    // end to end along the generator
+    let above = Extent2d::from_bounds(0.25, 0.6, 0.75, 1.0).unwrap();
+    let ps = pieces(ask(&a, &ae, &b, &above));
+    assert_eq!(ps.len(), 1, "{ps:?}");
+    assert!(ps[0].on_a.iter().all(|q| q.y == 0.6), "{ps:?}");
+    // apart along it
+    let past = Extent2d::from_bounds(0.25, 0.7, 0.75, 1.0).unwrap();
+    assert!(!one_surface(&ask(&a, &ae, &b, &past)));
+    // 45 zones off across the axis: two surfaces
+    let off = vase(Point3::new(4.5e-4, 0.0, 0.0), Vec3::Z, Vec3::Y, &VASE);
+    assert!(!one_surface(&ask(&a, &ae, &off, &be)));
+}
+
+/// The degree-one vase `(1, 0), (2, 1), (2, 2)` about z, starting its turn towards `start`.
+fn cup(start: Vec3) -> Surface {
+    let e = start.normalized().unwrap().as_vec();
+    let net = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap(),
+        [(1.0, 0.0), (2.0, 1.0), (2.0, 2.0)]
+            .map(|(r, h)| (e * r + Vec3::Z * h).to_array())
+            .to_vec(),
+        None,
+    )
+    .unwrap();
+    let r = Revolution::new(
+        &Curve::Nurbs(Arc::new(net)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Point3::ORIGIN,
+        Vec3::Z,
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+}
+
+/// Each piece's `u` on the two surfaces, lowest first.
+fn us(ps: &[Overlap]) -> Vec<([f64; 2], [f64; 2])> {
+    let mut us: Vec<_> = ps
+        .iter()
+        .map(|p| ([p.on_a[0].x, p.on_a[1].x], [p.on_b[0].x, p.on_b[1].x]))
+        .collect();
+    us.sort_by(|p, q| p.0[0].total_cmp(&q.0[0]));
+    us
+}
+
+/// Review 1222yB: every meridian two parts of one turned revolution share is told. The two
+/// halves of a vase meet along both their sides, in either order; a half and the rest of the
+/// vase and a little more overlap by that and still meet along the other side; and a narrow
+/// second overlap, a tenth of a millimetre and less, stands beside a wide one.
+#[test]
+fn every_side_two_parts_of_a_turned_revolution_share_is_told() {
+    let (a, b) = (cup(Vec3::X), cup(Vec3::Y));
+    let part = |lo: f64, hi: f64| Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+    // `b`'s u is a quarter behind `a`'s
+    let (half, rest) = (part(0.0, 0.5), part(0.25, 0.75));
+    for (x, xe, y, ye, want) in [
+        (&a, &half, &b, &rest, [(0.0, 0.75), (0.5, 0.25)]),
+        (&b, &rest, &a, &half, [(0.25, 0.5), (0.75, 0.0)]),
+    ] {
+        let ps = pieces(ask(x, xe, y, ye));
+        one_place(x, y, &ps);
+        let got = us(&ps);
+        assert_eq!(got.len(), 2, "{got:?}");
+        for ((on_x, on_y), (wx, wy)) in got.iter().zip(want) {
+            assert!(on_x.iter().all(|u| (u - wx).abs() < 1e-12), "{got:?}");
+            assert!(on_y.iter().all(|u| (u - wy).abs() < 1e-12), "{got:?}");
+        }
+    }
+    // an overlap at one side, a touch at the other
+    let more = part(0.125, 0.75);
+    for (x, xe, y, ye) in [(&a, &half, &b, &more), (&b, &more, &a, &half)] {
+        let ps = pieces(ask(x, xe, y, ye));
+        one_place(x, y, &ps);
+        let widths: Vec<f64> = us(&ps).iter().map(|(u, _)| u[1] - u[0]).collect();
+        assert_eq!(widths.len(), 2, "{widths:?}");
+        assert!(
+            widths.iter().filter(|w| w.abs() < 1e-12).count() == 1
+                && widths.iter().any(|w| (w - 0.125).abs() < 1e-12),
+            "{widths:?}"
+        );
+    }
+    // overlaps at both sides, one of them narrow: from far wider than the zone to about ten
+    for narrow in [1e-2, 1e-5] {
+        let both = part(0.125, 0.75 + narrow);
+        for (x, xe, y, ye) in [(&a, &half, &b, &both), (&b, &both, &a, &half)] {
+            let ps = pieces(ask(x, xe, y, ye));
+            one_place(x, y, &ps);
+            let mut widths: Vec<f64> = us(&ps).iter().map(|(u, _)| u[1] - u[0]).collect();
+            widths.sort_by(f64::total_cmp);
+            assert_eq!(widths.len(), 2, "{widths:?}");
+            assert!(
+                (widths[0] / narrow - 1.0).abs() < 0.2 && (widths[1] - 0.125).abs() < 1e-12,
+                "{widths:?}"
+            );
+        }
+    }
+}
+
+/// The same of the closed forms' walls: two half cylinders on one axis meet along both rulings.
+#[test]
+fn two_half_cylinders_touch_along_both_rulings() {
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::Cylinder;
+    let wall = |x: Vec3| {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+        Surface::Cylinder(Cylinder::new(f, Length::from_mm(3.0), Sense::Forward).unwrap())
+    };
+    // (a cylinder's u runs over its rim, 2 pi r)
+    let whole = std::f64::consts::TAU * 3.0;
+    let half = Extent2d::from_bounds(0.0, 0.0, whole / 2.0, 4.0).unwrap();
+    let (a, b) = (wall(Vec3::X), wall(-Vec3::X));
+    let ps = pieces(ask(&a, &half, &b, &half));
+    one_place(&a, &b, &ps);
+    assert_eq!(ps.len(), 2, "{ps:?}");
+    let mut at: Vec<f64> = ps.iter().map(|p| a.point(p.on_a[0]).x).collect();
+    at.sort_by(f64::total_cmp);
+    assert!(
+        (at[0] + 3.0).abs() < 1e-9 && (at[1] - 3.0).abs() < 1e-9,
+        "{at:?}"
+    );
+}
+
+/// A closed form's own uv at STEP's.
+fn step(s: &Surface, u: f64, v: f64) -> scx_num::vector2d::Point2 {
+    let p = scx_num::vector2d::Point2::new(u, v);
+    match s {
+        Surface::Cylinder(k) => k.from_step(p),
+        Surface::Cone(k) => k.from_step(p),
+        Surface::Sphere(k) => k.from_step(p),
+        Surface::Torus(k) => k.from_step(p),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Two patches of one closed form's kind, their STEP extents given, asked in both orders: the
+/// answers are one place on both to the tolerance, and as many pieces either way.
+fn both_ways(a: (&Surface, [f64; 4]), b: (&Surface, [f64; 4])) -> usize {
+    let e = |(s, [u0, v0, u1, v1]): (&Surface, [f64; 4])| {
+        let (p, q) = (step(s, u0, v0), step(s, u1, v1));
+        Extent2d::from_bounds(p.x, p.y, q.x, q.y).unwrap()
+    };
+    let count = |(s, x): (&Surface, [f64; 4]), (t, y): (&Surface, [f64; 4])| match ask(
+        s,
+        &e((s, x)),
+        t,
+        &e((t, y)),
+    ) {
+        Closed::Solved(Intersection::Coincident(ps)) => {
+            for p in &ps {
+                for (x, y) in p.on_a.iter().zip(&p.on_b) {
+                    let d = (s.point(*x) - t.point(*y)).length();
+                    assert!(d <= 1e-5 + 1e-13, "{d} at {x:?} {y:?}");
+                }
+            }
+            ps.len()
+        }
+        Closed::Solved(Intersection::Empty) => 0,
+        other => panic!("{other:?}"),
+    };
+    let (n, m) = (count(a, b), count(b, a));
+    assert_eq!(n, m, "the two orders");
+    n
+}
+
+const TURN: f64 = core::f64::consts::TAU;
+const HALF: f64 = core::f64::consts::PI;
+
+/// Review 1222zT: a side is told only where the radii's difference and the gaps in both
+/// coordinates are together within the tolerance.
+#[test]
+fn a_walls_side_is_within_the_tolerance_by_all_its_gaps_together() {
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::Cylinder;
+    let wall = |r: f64| {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        Surface::Cylinder(Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+    };
+    let (a, b) = (wall(3.0), wall(3.000_008));
+    let half = (&a, [0.0, 0.0, HALF, 4.0]);
+    // 8e-6 out and 8e-6 round: 1.13e-5 apart, so the shared quarter alone
+    let far = 8e-6 / 3.0;
+    let past = |g: f64| [HALF / 2.0, 0.0, TURN - g, 4.0];
+    assert_eq!(both_ways(half, (&b, past(far))), 1);
+    // 8e-6 out and 3e-6 round, or 8e-6 round alone: the quarter and the side
+    assert_eq!(both_ways(half, (&b, past(3e-6 / 3.0))), 2);
+    assert_eq!(both_ways(half, (&a, past(far))), 2);
+    // one wall, the parts apart round it, up it, and both at once
+    let part = |g: f64, up: f64| (&a, [HALF + g, 4.0 + up, 1.5 * HALF, 8.0]);
+    assert_eq!(both_ways(half, part(far, 0.0)), 1);
+    assert_eq!(both_ways(half, part(0.0, 8e-6)), 1);
+    assert_eq!(both_ways(half, part(far, 8e-6)), 0);
+}
+
+/// Whether two patches of closed forms, their STEP extents given, are told apart, in both orders.
+fn told_apart(a: (&Surface, [f64; 4]), b: (&Surface, [f64; 4])) -> [bool; 2] {
+    let of = |(s, [u0, v0, u1, v1]): (&Surface, [f64; 4])| {
+        let (p, q) = (step(s, u0, v0), step(s, u1, v1));
+        Extent2d::from_bounds(p.x, p.y, q.x, q.y).unwrap()
+    };
+    let (ea, eb) = (of(a), of(b));
+    [ask(a.0, &ea, b.0, &eb), ask(b.0, &eb, a.0, &ea)]
+        .map(|x| matches!(x, Closed::Solved(Intersection::Empty)))
+}
+
+/// The points of two patches at STEP's uv, apart.
+fn apart(a: (&Surface, [f64; 2]), b: (&Surface, [f64; 2])) -> f64 {
+    let at = |(s, [u, v]): (&Surface, [f64; 2])| s.point(step(s, u, v));
+    (at(a) - at(b)).length()
+}
+
+fn upright_cone(r: f64, k: f64) -> Surface {
+    use scx_num::frame::{Frame, Sense};
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let cone = scx_surface::Cone::new(f, Length::from_mm(r), fmath::atan(k), Sense::Forward);
+    Surface::Cone(cone.unwrap())
+}
+
+fn upright_wall(r: f64) -> Surface {
+    use scx_num::frame::{Frame, Sense};
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let wall = scx_surface::Cylinder::new(f, Length::from_mm(r), Sense::Forward);
+    Surface::Cylinder(wall.unwrap())
+}
+
+/// Review 1225L: a cone and a cylinder over a shared band of heights, their nearest points off
+/// it, down the cone: 9.88e-6 apart, though 1.009e-5 at every shared height.
+#[test]
+fn a_cone_nearer_below_the_shared_heights_is_not_told_apart() {
+    let z = 1e-5;
+    let (a, b) = (upright_cone(3.0 + 0.55 * z, 0.4), upright_wall(3.0));
+    let start = 1.0 + 0.846 * z / 3.0;
+    let h = -0.4 * 0.55 * z / 1.16;
+    let d = apart((&a, [1.0, h]), (&b, [start, 0.0]));
+    assert!((d - 9.881_766e-6).abs() < 1e-11, "{d}");
+    let told = told_apart(
+        (&a, [0.0, -3.0 * z, 1.0, 1.05 * z]),
+        (&b, [start, 0.0, 2.0, 1.05 * z]),
+    );
+    assert_eq!(told, [false; 2]);
+}
+
+/// A cone below a cylinder 9e-6 wider than its end, the angles `g` apart: a little down the
+/// cone, where it is wider, it is `9e-6 / sqrt(1.16)` from the cylinder's end in the meridian
+/// plane, so 9.74e-6 in all where `3 g` is 5e-6 and 1.029e-5 where it is 6e-6.
+#[test]
+fn a_cone_below_a_wider_cylinder_is_apart_only_past_the_tolerance() {
+    let (a, b) = (upright_cone(3.0, -0.4), upright_wall(3.000_009));
+    let h = -0.4 * 9e-6 / 1.16;
+    for (round, d, apart_there) in [(5e-6, 9.738e-6, false), (6e-6, 1.0288e-5, true)] {
+        let start = HALF + round / 3.0;
+        let nearest = apart((&a, [HALF, h]), (&b, [start, 0.0]));
+        assert!((nearest - d).abs() < 1e-9, "{nearest}");
+        let told = told_apart(
+            (&a, [0.0, -2.0, HALF, 0.0]),
+            (&b, [start, 0.0, 1.5 * HALF, 2.0]),
+        );
+        assert_eq!(told, [apart_there; 2], "{round}");
+    }
+}
+
+/// Two steep cones (slope 10), radii 9e-6 apart, so 9e-7 square to the walls: apart by the
+/// angle between them alone, 8e-6 and 1.1e-5 at the least radius.
+#[test]
+fn steep_cones_are_apart_by_the_distance_square_to_them() {
+    let (a, b) = (upright_cone(3.0, 10.0), upright_cone(3.000_009, 10.0));
+    let part = |round: f64| [1.0 + round / 3.0, 0.0, 2.0, 2.0];
+    let first = (&a, [0.0, 0.0, 1.0, 2.0]);
+    assert_eq!(told_apart(first, (&b, part(8e-6))), [false; 2]);
+    assert_eq!(told_apart(first, (&b, part(1.1e-5))), [true; 2]);
+}
+
+/// Two tori, the second 8e-6 lower, their tubes' angles 1.1e-5 of arc apart at the outer
+/// equator: 3e-6 apart in space. Moved 5e-7 the other way they are
+/// past the tolerance.
+#[test]
+fn a_torus_moved_towards_the_gap_round_its_tube_is_not_told_apart() {
+    use scx_num::frame::{Frame, Sense};
+    let mm = Length::from_mm;
+    let torus = |h: f64| {
+        let f = Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap();
+        let t = scx_surface::Torus::new(f, mm(5.0), mm(2.0), Sense::Forward).unwrap();
+        Surface::Torus(t)
+    };
+    let gap = 1.1e-5 / 2.0;
+    let a = torus(0.0);
+    let (below, above) = ([0.0, HALF, 1.0, TURN], [0.0, gap, 1.0, 1.0]);
+    let lower = torus(-8e-6);
+    let d = apart((&a, [0.5, 0.0]), (&lower, [0.5, gap]));
+    assert!((d - 3e-6).abs() < 1e-9, "{d}");
+    assert_eq!(told_apart((&a, below), (&lower, above)), [false; 2]);
+    assert_eq!(told_apart((&a, below), (&torus(5e-7), above)), [true; 2]);
+}
+
+/// The same on a torus, where both coordinates turn: halves meet along both sides round the
+/// axis and round the tube, quarters at four corners, and corners off by both gaps at none.
+#[test]
+fn a_torus_parts_meet_at_every_place_within_the_tolerance() {
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::Torus;
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    let t = Surface::Torus(Torus::new(f, mm(5.0), mm(2.0), Sense::Forward).unwrap());
+    let of = |u: [f64; 2], v: [f64; 2]| (&t, [u[0], v[0], u[1], v[1]]);
+    let (lower, upper) = ([0.0, HALF], [HALF, TURN]);
+    assert_eq!(both_ways(of(lower, lower), of(upper, lower)), 2);
+    assert_eq!(both_ways(of(lower, lower), of(lower, upper)), 2);
+    assert_eq!(both_ways(of(lower, lower), of(upper, upper)), 4);
+    // the corners at tube angles 0 and pi are 7 and 3 off the axis: 8.4e-6 and 3.6e-6 round it,
+    // with 9.5e-6 round the tube 1.27e-5 and 1.016e-5 apart
+    let (gu, gv) = (1.2e-6, 9.5e-6 / 2.0);
+    let short = |g: f64| [HALF + g, TURN - g];
+    assert_eq!(both_ways(of(lower, lower), of(short(gu), short(gv))), 0);
+    assert_eq!(both_ways(of(lower, lower), of(upper, short(gv))), 4);
+}
+
+/// Review 1222zT: a narrow overlap no wide one covers is kept whichever surface comes first,
+/// the axes opposed.
+#[test]
+fn a_narrow_overlap_is_kept_in_both_orders() {
+    let turn = scx_curve::arcs::Arcs::turn(1.0);
+    let part = |to: f64| Extent2d::from_bounds(0.0, 0.0, turn.parameter(to), 1.0).unwrap();
+    let points = [(1.0, 0.0), (2.0, 1.0), (2.0, 2.0)];
+    let cup_about = |axis: Vec3, start: f64| {
+        let e = Vec3::new(fmath::cos(start), fmath::sin(start), 0.0);
+        let net = scx_nurbs::NurbsCurve::new(
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap(),
+            points
+                .map(|(r, h)| (e * r + Vec3::Z * h).to_array())
+                .to_vec(),
+            None,
+        )
+        .unwrap();
+        let r = Revolution::new(
+            &Curve::Nurbs(Arc::new(net)),
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Point3::ORIGIN,
+            axis,
+        )
+        .unwrap();
+        Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+    };
+    // the second's angle b is the first's 4e-6 - b
+    let (a, b) = (cup_about(Vec3::Z, 0.0), cup_about(-Vec3::Z, 4e-6));
+    let (ae, be) = (part(TURN - 4e-6), part(TURN - 1e-5));
+    for (x, xe, y, ye) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
+        let ps = pieces(ask(x, xe, y, ye));
+        one_place(x, y, &ps);
+        let mut widths: Vec<f64> = us(&ps)
+            .iter()
+            .map(|(u, _)| turn.angle(u[1]) - turn.angle(u[0]))
+            .collect();
+        widths.sort_by(f64::total_cmp);
+        assert_eq!(widths.len(), 2, "{widths:?}");
+        assert!((widths[0] - 4e-6).abs() < 1e-12, "{widths:?}");
+        assert!((widths[1] - (TURN - 1.8e-5)).abs() < 1e-12, "{widths:?}");
     }
 }

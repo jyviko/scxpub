@@ -275,17 +275,32 @@ pub(super) struct Span1 {
     pub(super) b: [f64; 2],
 }
 
-/// The pieces where the intervals `a` (the first's) and `b` (the second's) overlap under
-/// `m`: an exact overlap's pieces; else, where they are within `touch` of each other, a
-/// piece of no width at the gap; else none when they are more than `apart` apart, and
-/// `None` (undecided) between.
-pub(super) fn spans(
-    a: [f64; 2],
-    b: [f64; 2],
-    m: Map1,
-    touch: f64,
-    apart: f64,
-) -> Option<Vec<Span1>> {
+/// The rounding of an angle's arithmetic (radians): two angles this near are one.
+const ROUND_OFF_TURN: f64 = 64.0 * f64::EPSILON;
+
+impl Span1 {
+    /// The piece's width on the first.
+    pub(super) fn width(&self) -> f64 {
+        self.a[1] - self.a[0]
+    }
+
+    /// Whether `other` tells nothing this piece does not: its whole interval on the first is
+    /// in this one's, and its whole interval on the second in this one's there, to rounding and
+    /// whole turns on where the coordinate `turns`. The same with the surfaces swapped.
+    pub(super) fn covers(&self, other: &Span1, turns: bool) -> bool {
+        let within = |[p, q]: [f64; 2], [x, y]: [f64; 2]| {
+            let (lo, hi) = (p.min(q) - ROUND_OFF_TURN, p.max(q) + ROUND_OFF_TURN);
+            let on = |off: f64| lo <= x.min(y) + off && x.max(y) + off <= hi;
+            on(0.0) || (turns && (on(TAU) || on(-TAU)))
+        };
+        within(self.a, other.a) && within(self.b, other.b)
+    }
+}
+
+/// Every place the intervals `a` (the first's) and `b` (the second's) come together under `m`,
+/// one a turn, with the gap between them there: an overlap (a gap of 0), or the two ends that
+/// face each other, a piece of no width.
+pub(super) fn lifts(a: [f64; 2], b: [f64; 2], m: Map1) -> Vec<(f64, Span1)> {
     let (c0, c1) = {
         let (x, y) = (m.shift + m.s * b[0], m.shift + m.s * b[1]);
         (x.min(y), x.max(y))
@@ -299,31 +314,56 @@ pub(super) fn spans(
         (0.0, 0.0)
     };
     let at = |x: f64, off: f64| (m.s * (x - off - m.shift)).clamp(b[0], b[1]);
-    let piece = |lo: f64, hi: f64, off: f64| Span1 {
-        a: [lo, hi],
-        b: [at(lo, off), at(hi, off)],
-    };
     let mut out = Vec::new();
-    let mut nearest: Option<(f64, f64, f64)> = None;
     let mut k = k0;
     while k <= k1 {
         let off = k * TAU;
         let (lo, hi) = (a[0].max(c0 + off), a[1].min(c1 + off));
-        if lo < hi {
-            out.push(piece(lo, hi, off));
-        } else if nearest.is_none_or(|(g, _, _)| lo - hi < g) {
-            nearest = Some((lo - hi, 0.5 * (lo + hi), off));
-        }
+        out.push(if lo < hi {
+            let (a, b) = ([lo, hi], [at(lo, off), at(hi, off)]);
+            (0.0, Span1 { a, b })
+        } else {
+            let mid = 0.5 * (lo + hi);
+            let (x, y) = (mid.clamp(a[0], a[1]), at(mid, off));
+            (
+                lo - hi,
+                Span1 {
+                    a: [x; 2],
+                    b: [y; 2],
+                },
+            )
+        });
         k += 1.0;
+    }
+    out
+}
+
+/// The pieces where the intervals `a` (the first's) and `b` (the second's) overlap under
+/// `m`: an exact overlap's pieces, and a piece of no width at every other place they are
+/// within `touch` of each other (two arcs that make up a turn meet at both ends), but for one
+/// another piece [covers](Span1::covers). Where there is neither, none when they are more than
+/// `apart` apart, and `None` (undecided) between.
+pub(super) fn spans(
+    a: [f64; 2],
+    b: [f64; 2],
+    m: Map1,
+    touch: f64,
+    apart: f64,
+) -> Option<Vec<Span1>> {
+    let (wide, mut gaps): (Vec<_>, Vec<_>) = lifts(a, b, m)
+        .into_iter()
+        .partition(|(_, s)| s.width() > 0.0);
+    let mut out: Vec<Span1> = wide.into_iter().map(|(_, s)| s).collect();
+    gaps.sort_by(|p, q| p.0.total_cmp(&q.0));
+    for &(gap, s) in &gaps {
+        if gap <= touch && !out.iter().any(|f| f.covers(&s, m.turns)) {
+            out.push(s);
+        }
     }
     if !out.is_empty() {
         return Some(out);
     }
-    let (gap, mid, off) = nearest?;
-    if gap <= touch {
-        let x = mid.clamp(a[0], a[1]);
-        return Some(vec![piece(x, x, off)]);
-    }
+    let &(gap, _) = gaps.first()?;
     (gap > apart).then(Vec::new)
 }
 

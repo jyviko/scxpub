@@ -150017,3 +150017,40 @@ a query of no width on it is asked the test of a piece on both sides, whichever 
   19.740, 9.99 drawn 7.193 and 7.364, turned 22.779 and 23.220; Prove 9.9 drawn 12.919 and 13.080, turned 30.113 and 30.557; twins at 9.9, Sample, 11.679 and 11.687. The pin (0711cd35e3):
   48.670 at 8 drawn, 156.936 turned; it refuses 9.9 and 9.99 (`NoRoom`, 0.95 to 1.17).
 - Tests: `turned_rim_cut`, `imprint_curves` `an_arc_on_a_wall_cuts_it_wherever_the_seam_lies`, and the unit tests of `imprint_curves/uv.rs` and `trace/sections.rs`.
+
+## PF7134 as built (2026-12-22): a revolution turned about its own axis is the same surface
+
+A spindle (an arc turned 360 degrees about its chord) joined with itself turned about that chord was refused as a
+thin wall. The two are one point set under two records: a procedural revolution starts its turn at its generator, so a turned copy's
+generator stands in another half plane. `same_surface` and the closed forms took two procedural records for one surface only when equal.
+
+- **The decision**: `scx_surface::revolution_twin` (`procedural/turned_twin.rs`). The axis lines agree over the generators' heights, and
+  the generators' control nets pair point for point in their half planes, run either way, the axes either way round. It gives the angle
+  between the seams, the map of `v`, and a bound on the distance between the surfaces at paired uv (the axes' distance at the ends of the
+  heights, the frames' difference over the reach, the control points' greatest distance, the weights' part of the net's width). One surface
+  where that bound is within the tolerance. Nothing is sampled, Prove and Sample alike. Spindles whose tips stand 45 zones apart are two.
+- **The bound is a proof over the whole piece** (review 1222yB): it is read in intervals from what each definition states, so an origin far
+  out widens it instead of rounding a difference away; and the two generators must have one basis, the affine map of their ranges carrying
+  knot onto knot exactly. Knots a few roundings apart were allowed before with a bound that left out the weights' spread and stretches of a
+  few roundings: 0.0025 mm and 0.7 mm were missed. Whatever is not proved goes the general way.
+- **Who asks**: `same_surface`, and the closed-form intersector (`twin::one_turned`), which answers the rectangles of uv both patches
+  reach, each vertex held to the tolerance as it stands. The Boolean needed no change.
+- **Every shared side**: `overlap::spans` told one place of no width where two arcs meet at both ends, and none beside an overlap. It now
+  tells each, for the closed forms' walls (cylinders, cones, spheres, tori) as well.
+- **One allowance for a side** (review 1222zT): the closed forms read the angle and `v` each with the whole tolerance, on surfaces up to the
+  tolerance apart. `coaxial::Sides` now judges each piece of no width by the distance in space all of these make together: told where it is
+  within the tolerance all along the side, left out where every two points there are proved farther, else the pair goes the general way. This
+  holds for a lone touch too, which was told before by each gap alone. A narrow overlap is dropped only where a wide one covers all of it
+  on both surfaces, so the order of the two does not matter.
+- **Apart by every point near a side** (review 1225L): the nearest points of two patches need not lie at the heights both share (a cone of slope
+  0.4 beside a cylinder: 1.009e-5 at every shared height, 9.88e-6 a little below them). The bound is now over all of each patch's own heights within
+  the tolerance and the snap of the piece, each one's points off the other's line; on circles it allows for the centres' distance. Every empty
+  answer of the whole reading of two coincident patches rests on it, a gap in `v` alone too (a torus moved towards a gap round its tube was
+  told apart at 3e-6); what it does not prove goes the general way. A sphere's piecewise reading near its pole (`polar`) keeps its own chords.
+- **Not read**: one circle's arc under different nets, or different arcs of it; two NURBS surfaces of one shape (the case lab's NURBS
+  twins match, but scx's conversion leaves a revolution as it is, so they test nothing more); an extrusion moved along its direction builds, by the general intersector, but its walls stay parted (10 faces, the pin
+  7, on a spline prism lifted half its height).
+- **Known**: a star of four spindles made at 45 degrees, not turned there, is refused where the four touch at one point (PF7136).
+- Tests: scx-make `tests/turned_spindles.rs`, scx-ssi `analytic/twin_tests.rs`, scx-surface `same.rs`; case lab `spindles`, with the new
+  script functions `revolved` and `turned`.
+- sampled: none. retries: none. No pin function was ported.

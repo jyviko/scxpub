@@ -2,7 +2,7 @@ points 1
 pin 0711cd35e3
 
 point one_turned_45
-  note A spindle joined with itself turned 45 degrees about its own axis: the spindle, 309.235462178 (closed form). The two are one surface with seams apart; scx refuses it.
+  note A spindle joined with itself turned 45 degrees about its own axis: the spindle, 309.235462178 (closed form). The two are one surface with seams apart.
   row PF7134
   mode sample
   param bodies one
@@ -15,11 +15,10 @@ point one_turned_45
   param turn 45.0
   param valleys none
   pin {"area":264.61987866836904,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.23546217782126}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":2,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
 
 point one_turned_45_nurbs
-  note NURBS twin of one_turned_45: A spindle joined with itself turned 45 degrees about its own axis: the spindle, 309.235462178 (closed form). The two are one surface with seams apart; scx refuses it.
+  note NURBS twin of one_turned_45: A spindle joined with itself turned 45 degrees about its own axis: the spindle, 309.235462178 (closed form). The two are one surface with seams apart.
   row PF7134
   mode sample
   param bodies one
@@ -32,13 +31,12 @@ point one_turned_45_nurbs
   param turn 45.0
   param valleys none
   pin {"area":264.619878668369,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.2354621778213}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":2,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
   twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point one_turned_90
-  note The same turned 90 degrees: 309.235462178. The two are one surface with seams apart; scx refuses it.
+  note The same turned 90 degrees: 309.235462178. The two are one surface with seams apart.
   row PF7134
   mode sample
   param bodies one
@@ -51,11 +49,10 @@ point one_turned_90
   param turn 90.0
   param valleys none
   pin {"area":264.619878668369,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.2354621778213}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":2,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
 
 point one_turned_90_nurbs
-  note NURBS twin of one_turned_90: The same turned 90 degrees: 309.235462178. The two are one surface with seams apart; scx refuses it.
+  note NURBS twin of one_turned_90: The same turned 90 degrees: 309.235462178. The two are one surface with seams apart.
   row PF7134
   mode sample
   param bodies one
@@ -68,13 +65,12 @@ point one_turned_90_nurbs
   param turn 90.0
   param valleys none
   pin {"area":264.61987866836904,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.23546217782126}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":2,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
   twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point one_common
-  note The common part of a spindle and itself turned 45 degrees: the spindle, 309.235462178. The two are one surface with seams apart; scx refuses it.
+  note The common part of a spindle and itself turned 45 degrees: the spindle, 309.235462178. The two are one surface with seams apart.
   row PF7134
   mode sample
   param bodies one
@@ -87,11 +83,10 @@ point one_common
   param turn 45.0
   param valleys none
   pin {"area":264.61987866836904,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.23546217782126}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":2,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
 
 point one_common_nurbs
-  note NURBS twin of one_common: The common part of a spindle and itself turned 45 degrees: the spindle, 309.235462178. The two are one surface with seams apart; scx refuses it.
+  note NURBS twin of one_common: The common part of a spindle and itself turned 45 degrees: the spindle, 309.235462178. The two are one surface with seams apart.
   row PF7134
   mode sample
   param bodies one
@@ -104,13 +99,12 @@ point one_common_nurbs
   param turn 45.0
   param valleys none
   pin {"area":264.619878668369,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.2354621778213}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":2,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
   twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point one_flipped
-  note Turned 45 degrees and drawn the other way up: the spindle, 309.235462178. The two are one surface with seams apart; scx refuses it.
+  note Turned 45 degrees and drawn the other way up: the spindle, 309.235462178. The two are one surface with seams apart.
   row PF7134
   mode sample
   param bodies one
@@ -123,11 +117,10 @@ point one_flipped
   param turn 45.0
   param valleys none
   pin {"area":264.61987866836904,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.23546217782126}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":3,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
 
 point one_flipped_nurbs
-  note NURBS twin of one_flipped: Turned 45 degrees and drawn the other way up: the spindle, 309.235462178. The two are one surface with seams apart; scx refuses it.
+  note NURBS twin of one_flipped: Turned 45 degrees and drawn the other way up: the spindle, 309.235462178. The two are one surface with seams apart.
   row PF7134
   mode sample
   param bodies one
@@ -140,13 +133,12 @@ point one_flipped_nurbs
   param turn 45.0
   param valleys none
   pin {"area":264.61987866836904,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.23546217782126}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":3,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
   twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point crossed_turned_45
-  note Two crossed spindles joined with a copy turned 45 degrees about one of them: 6 faces, 613.154991056 by quadrature (the case's header). scx refuses the shared spindle.
+  note Two crossed spindles joined with a copy turned 45 degrees about one of them: 6 faces, 613.154991056 by quadrature (the case's header).
   row PF7134
   mode sample
   param bodies crossed
@@ -159,11 +151,10 @@ point crossed_turned_45
   param turn 45.0
   param valleys none
   pin {"area":488.44742360339086,"edges":26,"faces":8,"outcome":"valid","rank":4,"vertices":20,"volume":613.1549910555958}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":4,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
 
 point crossed_turned_45_nurbs
-  note NURBS twin of crossed_turned_45: Two crossed spindles joined with a copy turned 45 degrees about one of them: 6 faces, 613.154991056 by quadrature (the case's header). scx refuses the shared spindle.
+  note NURBS twin of crossed_turned_45: Two crossed spindles joined with a copy turned 45 degrees about one of them: 6 faces, 613.154991056 by quadrature (the case's header).
   row PF7134
   mode sample
   param bodies crossed
@@ -176,13 +167,12 @@ point crossed_turned_45_nurbs
   param turn 45.0
   param valleys none
   pin {"area":488.4474234798242,"edges":26,"faces":8,"outcome":"valid","rank":4,"vertices":20,"volume":613.1549910555958}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":4,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
   twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point stars_two
-  note Two stars of four spindles, 45 degrees apart about the spindle they share: 14 faces, 958.578016785 by quadrature. scx refuses the shared spindle.
+  note Two stars of four spindles, 45 degrees apart about the spindle they share: 14 faces, 958.578016785 by quadrature.
   row PF7134
   mode sample
   param bodies star
@@ -195,11 +185,10 @@ point stars_two
   param turn 45.0
   param valleys none
   pin {"area":715.6933296545687,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.5780167845807}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":8,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
 
 point stars_two_nurbs
-  note NURBS twin of stars_two: Two stars of four spindles, 45 degrees apart about the spindle they share: 14 faces, 958.578016785 by quadrature. scx refuses the shared spindle.
+  note NURBS twin of stars_two: Two stars of four spindles, 45 degrees apart about the spindle they share: 14 faces, 958.578016785 by quadrature.
   row PF7134
   mode sample
   param bodies star
@@ -212,13 +201,12 @@ point stars_two_nurbs
   param turn 45.0
   param valleys none
   pin {"area":715.6933402686403,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.578016784574}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":8,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
   twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point stars_four
-  note Four stars 45 degrees apart about the spindle they share: 26 faces, 1420.839188280 by quadrature. scx refuses the shared spindle.
+  note Four stars 45 degrees apart about the spindle they share: 26 faces, 1420.839188280 by quadrature.
   row PF7134
   mode sample
   param bodies stars
@@ -231,11 +219,10 @@ point stars_four
   param turn 45.0
   param valleys none
   pin {"area":1014.3601778353839,"edges":116,"faces":32,"outcome":"valid","rank":4,"vertices":86,"volume":1420.8391882798342}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":8,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
 
 point stars_four_nurbs
-  note NURBS twin of stars_four: Four stars 45 degrees apart about the spindle they share: 26 faces, 1420.839188280 by quadrature. scx refuses the shared spindle.
+  note NURBS twin of stars_four: Four stars 45 degrees apart about the spindle they share: 26 faces, 1420.839188280 by quadrature.
   row PF7134
   mode sample
   param bodies stars
@@ -248,8 +235,7 @@ point stars_four_nurbs
   param turn 45.0
   param valleys none
   pin {"area":1014.3601815890682,"edges":116,"faces":32,"outcome":"valid","rank":4,"vertices":86,"volume":1420.8391882798255}
-  expect known
-  scx {"area":null,"kind":"refused","name":"thin_wall","node":8,"outcome":"thin_wall","rank":0,"volume":null}
+  expect match
   twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
