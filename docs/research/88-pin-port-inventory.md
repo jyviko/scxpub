@@ -150357,7 +150357,9 @@ corners, all 16; rp 9, 10, 12, 30; r 0.2; Sample), all refused before and all bu
   (`geom_rib_needs_general`, `geom_rib_trace`).
 - Now: a revolution's turn, and a conic generator of a revolution or an extrusion, take the analytic kinds' rule
   (`Arcs::bezier`, shared): an end past a break by the rounding of the range's ends opens no span, and the arc before it runs on to
-  the end. The net covers the whole box. A range a whole turn long keeps its spans, so that its ends still close. A pole at an end
+  the end. The net covers the whole box. Only while the angles both ends' arcs are off the definition by at the same uv
+  (`Arcs::run_on_angle`) are together at most four roundings: the length allowed past a break grows with the parameter, and 2^27 turns
+  from zero it moved a point 2.5e-5 mm at a radius of 1e6 (review 1225P). Past that the quarter arcs stay. A range a whole turn long keeps its spans, so that its ends still close. A pole at an end
   of the generator stays one point of the net. A sweep, a drafted wall, an offset and an in-volume surface have no exact net and
   are not reached.
 - A NURBS surface from outside with such a span of its own is not mended: the round is still refused there.
