@@ -575,8 +575,11 @@ fn a_hole_given_with_a_corner_on_a_vertex_of_the_outline_is_pinched_there() {
 }
 
 /// A chain's Bézier that turns exactly a half turn is held in halves that are pieces of the one
-/// segment given, and a cubic whose two arms cross (a loop, turning more) is refused as crossing,
-/// not taken: the halves meet twice.
+/// segment given. A cubic whose two arms cross (at x = 1/2, t = 0.0303 and 0.9697) is refused, not
+/// taken: its halves meet twice. The refusal is [`PlanarError::Touching`], two curves not proved
+/// apart: a pair with a spline is never proved to cross.
+///
+/// [`PlanarError::Touching`]: scx_planar::PlanarError::Touching
 #[test]
 fn a_chain_holds_a_curve_turning_a_half_turn_in_halves() {
     let res = Resolution::default();
@@ -607,5 +610,5 @@ fn a_chain_holds_a_curve_turning_a_half_turn_in_halves() {
 
     let looped = Segment::cubic(p(0.0, 0.0), p(6.0, 5.0), p(-5.0, 5.0), p(1.0, 0.0));
     let e = scx_planar::Polycurve::new(vec![looped], res).unwrap_err();
-    assert_eq!(e.name(), "Crossing", "{e}");
+    assert_eq!(e.name(), "Touching", "{e}");
 }
