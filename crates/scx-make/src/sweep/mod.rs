@@ -943,6 +943,25 @@ pub struct SectionMotion {
     pub unsure: [f64; 2],
 }
 
+/// A knot of a guide rail where the walls may crease ([`RailGuide::corners_between`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RailKnot {
+    /// The rail, 0 or 1.
+    pub rail: usize,
+    /// The span of it that starts there.
+    knot: usize,
+    /// Its place.
+    pub at: Point3,
+}
+
+impl RailKnot {
+    /// The first and the last of `knots` on the rail `rail`.
+    fn of(knots: &[Self], rail: usize) -> Option<rail::Knots> {
+        let on = || knots.iter().filter(|k| k.rail == rail).map(|k| k.knot);
+        Some((on().min()?, on().max()?))
+    }
+}
+
 /// How near a path lies to one straight line, that through its start along its tangent there
 /// ([`RailGuide::crosses_one_way`]): the most it lies off it, the tangent of the most it leans off
 /// it and its greatest curvature.
@@ -1109,7 +1128,8 @@ impl<'a> RailGuide<'a> {
     /// How the rails move the section on the two sides of the station at `at` (its point and
     /// unit tangent), whose crossings are `here` ([`place`](Self::place)), the path's unit
     /// tangent and curvature vector before it and after it `sides`, each with how far rounding
-    /// may put it off (PF6801).
+    /// may put it off (PF6801); `knots` the rails' knots the station stands for
+    /// ([`corners_between`](Self::corners_between)), the only ones a rail is read to turn at.
     ///
     /// A rail of unit tangent `T` crosses the station's plane at `r`, which moves on at `r' = T
     /// (1 - k . (r - c)) / (T . t)`, `c` the path's point: the plane passes `r` at that speed
@@ -1132,6 +1152,7 @@ impl<'a> RailGuide<'a> {
         at: (Point3, UnitVec3),
         sides: [[(Vec3, f64); 2]; 2],
         here: RailsAt,
+        knots: &[RailKnot],
     ) -> [Option<SectionMotion>; 2] {
         let Ok(Across {
             anchor,
@@ -1146,7 +1167,8 @@ impl<'a> RailGuide<'a> {
             .rails
             .iter()
             .zip(here.0)
-            .map(|(rail, walked)| rail::headings(rail, walked?, at, self.tiny))
+            .enumerate()
+            .map(|(i, (rail, walked))| rail::headings(rail, walked?, at, RailKnot::of(knots, i)))
             .collect();
         let world = at.0.to_vec().length() + anchor.to_vec().length() + d.length();
         let one = |side: usize| -> Option<SectionMotion> {
@@ -1331,13 +1353,55 @@ impl<'a> RailGuide<'a> {
     /// `to` ([`place`](Self::place)), where the walls may crease as at the path's joints
     /// (PF6801): all but those a rail runs across as one curve.
     #[must_use]
-    pub fn corners_between(&self, from: RailsAt, to: RailsAt) -> Vec<Point3> {
+    pub fn corners_between(&self, from: RailsAt, to: RailsAt) -> Vec<RailKnot> {
         self.rails
             .iter()
             .zip(from.0.into_iter().zip(to.0))
-            .filter_map(|(rail, (a, b))| Some(rail::corners_between(rail, a?, b?)))
-            .flatten()
+            .enumerate()
+            .filter_map(|(i, (rail, (a, b)))| Some((i, rail::corners_between(rail, a?, b?))))
+            .flat_map(|(rail, found)| {
+                found
+                    .into_iter()
+                    .map(move |(knot, at)| RailKnot { rail, knot, at })
+            })
             .collect()
+    }
+
+    /// How far the station at `at`, whose crossings are `here`, may carry a point of the
+    /// section from where the rails carry it beside the station, for standing for `knots`
+    /// that are not all at its plane: its anchor, the most that is off, and what a point is off per
+    /// its length from the anchor. `None` where it is not told.
+    ///
+    /// The line across is off by what its two ends are, `e`: sized both ways the section turns and
+    /// grows by `e / |d|` of itself, stretched by at most twice that.
+    #[must_use]
+    pub fn strays(
+        &self,
+        at: (Point3, UnitVec3),
+        here: RailsAt,
+        knots: &[RailKnot],
+    ) -> Option<(Point3, [f64; 2])> {
+        let found = across(self.rails, at, self.tiny, Stop::At(0.0), here).ok()?;
+        let mut off = [0.0; 2];
+        for (i, ((rail, walked), off)) in self.rails.iter().zip(here.0).zip(&mut off).enumerate() {
+            if let Some(knots) = RailKnot::of(knots, i) {
+                *off = rail::strays(rail, walked?, at, knots)?;
+            }
+        }
+        let [a, b] = off;
+        let anchor = if self.rails.iter().count() > 1 {
+            a
+        } else {
+            0.0
+        };
+        let share = match self.fit {
+            RailFit::Scale => 1.0,
+            RailFit::Stretch => 2.0,
+        };
+        let turned = share * (a + b) / found.d.length();
+        turned
+            .is_finite()
+            .then_some((found.anchor, [anchor, turned]))
     }
 }
 

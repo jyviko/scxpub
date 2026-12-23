@@ -305,6 +305,81 @@ fn a_rail_that_turns_by_a_hair_near_the_path_creases_a_wide_bar() {
     }
 }
 
+/// PF6801 (t2 1227J): a rail level at 1 and then at `1 + d`, the step a run as long as it is high,
+/// sizes a square of half width 10: its top steps up by `10 d` over `d`, two edges a turn of 84
+/// degrees each. A zone and a half long the step has a face a side. Within a zone no two sections stand for it: refused at the
+/// step where it moves the walls by more than half the zone, and none where it does not.
+#[test]
+fn a_short_step_of_a_rail_is_never_smoothed_away() {
+    let go = |d: f64, h: f64, back: bool, proofs: Proofs| {
+        let mut at = vec![
+            p3(0.0, 0.0, 1.0),
+            p3(4.0, 0.0, 1.0),
+            p3(4.0 + d, 0.0, 1.0 + d),
+            p3(8.0, 0.0, 1.0 + d),
+        ];
+        if back {
+            at.reverse();
+        }
+        let rail = nurbs(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0], &at);
+        let frame = railed(Rails::One(rail), RailFit::Scale);
+        sweep(&square(h), &leaning(0.0), &straight(8.0), &frame, proofs)
+    };
+    for proofs in BOTH {
+        for back in [false, true] {
+            let what = format!("{back} {proofs:?}");
+            let d = 1.5e-5;
+            let (b, made, _) = go(d, 10.0, back, proofs).unwrap();
+            assert_eq!((b.faces().count(), made.untold), (14, 0), "{what}");
+            full(&b, &what);
+            near(vol(&b), 400.0 * (8.0 + 8.0 * d), 1e-9, &what);
+            let e = go(5e-6, 10.0, back, proofs).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    PathSweepCause::Make(MakeError::Refused(Refusal::Law(LawFault::Rail {
+                        rail: 0,
+                        fault: scx_make::RailFault::Crowded,
+                        ..
+                    })))
+                ),
+                "{what}: {e:?}"
+            );
+            let (b, _, _) = go(5e-6, 0.25, back, proofs).unwrap();
+            assert_eq!(b.faces().count(), 6, "{what}");
+            full(&b, &what);
+        }
+    }
+}
+
+/// A rail of `n` legs beside the path, no two of them in line by a hair: the bar is the one it
+/// is by a straight rail, and its knots cost it no more than their number.
+#[test]
+fn a_rail_of_many_legs_sweeps_as_a_straight_one() {
+    let n = 400;
+    let at: Vec<Point3> = (0..=n)
+        .map(|i| {
+            let z = if i % 2 == 0 { 3.0 } else { 3.0 + 1e-9 };
+            p3(8.0 * f64::from(i) / f64::from(n), 0.0, z)
+        })
+        .collect();
+    let mut knots = vec![0.0];
+    knots.extend((0..=n).map(f64::from));
+    knots.push(f64::from(n));
+    let frame = railed(Rails::One(nurbs(1, knots, &at)), RailFit::Scale);
+    let (b, made, _) = sweep(
+        &square(0.5),
+        &leaning(0.0),
+        &straight(8.0),
+        &frame,
+        Proofs::Prove,
+    )
+    .unwrap();
+    assert_eq!((b.faces().count(), made.untold), (6, 0));
+    full(&b, "many legs");
+    near(vol(&b), 8.0, 1e-8, "many legs");
+}
+
 /// PF6917: a rail that starts a hair before the path's first plane, within the resolution, is
 /// taken to start on it: that section is no exact crossing, so what lies between the stations is
 /// owed, and is not where the rail starts on the plane.

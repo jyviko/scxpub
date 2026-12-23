@@ -187,9 +187,10 @@ use scx_make::loft::{
 };
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
-    PathFrame, Placement, Rail, RailFit, RailGuide, Rails, Refusal, SectionMotion, Shape, Station,
-    Stop, Unsupported, chain_extent_along, chain_reach, corner_turn, halves_chain, is_smooth_joint,
-    placement_at, placement_at_corner, profile_extent_along, profile_reach, sheet_joined,
+    PathFrame, Placement, Rail, RailFit, RailGuide, RailKnot, Rails, Refusal, SectionMotion, Shape,
+    Station, Stop, Unsupported, chain_extent_along, chain_reach, corner_turn, halves_chain,
+    is_smooth_joint, placement_at, placement_at_corner, profile_extent_along, profile_reach,
+    sheet_joined,
 };
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, DecisionSite, Owed};
@@ -349,7 +350,7 @@ pub struct PathSwept {
     pub retried: Option<Owed>,
     /// How many of the cuts across the walls were made where their turn at a joint could not be
     /// told from the angle under which walls run on (module `crease`): cut as a crease is, with
-    /// none shown there.
+    /// none shown there. And the creases left whole for want of sections beside them ([`creases`]).
     pub untold: usize,
     /// What the exact sweep said of its result ([`scx_make::SweepFaces::warnings`]: each
     /// feature it left out as thinner than the resolution, each corner built as its runs'
@@ -2676,15 +2677,13 @@ impl<'a> Walk<'a> {
         meter: &mut Meter<'_>,
     ) -> Result<usize, PathSweepCause> {
         let joints = self.joints();
-        let near_joint = |u: f64| joints.iter().any(|&j| (u - j).abs() * self.total <= zone);
         let mut across = across.to_vec();
         let mut lost = 0;
         // each pass but the last cuts at one joint or more
         loop {
             // each piece between the cuts needs sections enough for the skin's degree across
-            // them on its own, `ROUND_DEGREE + 1`, but one too short to hold them clear of
-            // its joints; round a smooth close with no cut there the last runs on into the
-            // first
+            // them on its own, `ROUND_DEGREE + 1`, but one no longer than the zone; round a smooth
+            // close with no cut there the last runs on into the first
             let round = self.closed && !self.closes_on_corner() && !cut.contains(&0.0);
             let mut ends: Vec<f64> = core::iter::once(0.0)
                 .chain(cut.iter().copied().filter(|&u| u > 0.0))
@@ -2708,12 +2707,22 @@ impl<'a> Walk<'a> {
                         // a joint or a rail's corner the skin runs across there stays
                         let held = |u: f64| joints.contains(&u) || across.iter().any(|k| k.u == u);
                         placed.retain(|&u| !(u > a && u < b) || held(u));
+                        // a zone apart, but in a piece too short for that, longer than the zone
+                        // itself: there an even share of it, or one of its two creases was lost
+                        // (PF6801, t2 1227J)
+                        let long = (b - a) * self.total;
+                        let apart = if long > zone {
+                            zone.min(0.5 * long / ROUND_DEGREE as f64)
+                        } else {
+                            zone
+                        };
+                        // `placed` has the path's joints too
                         let clear = |u: f64, placed: &[f64]| {
-                            placed.iter().all(|&p| (u - p).abs() * self.total > zone)
+                            placed.iter().all(|&p| (u - p).abs() * self.total > apart)
                         };
                         for k in 1..ROUND_DEGREE {
                             let u = a + (b - a) * (k as f64 / ROUND_DEGREE as f64);
-                            if !near_joint(u) && clear(u, &placed) {
+                            if clear(u, &placed) {
                                 placed.push(u);
                             }
                         }
@@ -2967,16 +2976,16 @@ impl<'a> Walk<'a> {
                     .map(|(_, &u)| u),
             );
         }
-        let lay = |at: &[f64], read: &[f64], meter: &mut Meter<'_>| {
+        let lay = |at: &[f64], read: &[f64], knots: Option<Vec<Knot>>, meter: &mut Meter<'_>| {
             meter.spend(at.len())?;
             let carried = (oblique || lawful_tilt, zone, reach);
-            self.lay(plane, laws, at, carried, loops, (read, folds))
+            self.lay(plane, laws, at, carried, loops, (read, folds, knots), meter)
         };
-        let mut laid = lay(&at, &read, meter)?;
+        let mut laid = lay(&at, &read, None, meter)?;
         // the ramps' ends and the rails' knots, each with a station while it is read
         let mut ends: Vec<f64> = Vec::new();
         let bare = at.clone();
-        if !laid.corners.is_empty() || !(plain || laid.ramps.is_empty()) {
+        if !laid.knots.is_empty() || !(plain || laid.ramps.is_empty()) {
             // each knot of a guide rail that is not one curve across it, and where a ramp onto a
             // mitre ends: the sections stop sliding along the path there, a jump along the walls'
             // own velocity but where a law or a rail moves them off the path
@@ -2986,9 +2995,7 @@ impl<'a> Walk<'a> {
                 laid.ramps.clone()
             };
             met.retain(|&u| !near_joint(u));
-            meter.spend(laid.corners.len())?;
-            for &(q, over) in &laid.corners {
-                let u = self.abreast(q, over)?;
+            for u in laid.knots.iter().map(|k| k.u) {
                 if !near_joint(u) && u * self.total > zone && (1.0 - u) * self.total > zone {
                     met.push(u);
                 }
@@ -3005,11 +3012,11 @@ impl<'a> Walk<'a> {
                 at.sort_by(f64::total_cmp);
                 read.extend(&met);
                 read.sort_by(f64::total_cmp);
-                laid = lay(&at, &read, meter)?;
+                laid = lay(&at, &read, Some(laid.knots), meter)?;
                 ends = met;
             }
         }
-        let (creased, untold) = if read.is_empty() {
+        let (creased, mut untold) = if read.is_empty() {
             (Vec::new(), 0)
         } else {
             let outline = Outline::of(loops, open);
@@ -3051,7 +3058,7 @@ impl<'a> Walk<'a> {
             if at != had {
                 // perf: laid again with the stations beside a joint the skin runs across, or
                 // in a piece between two cuts; the cuts stay as read
-                laid = lay(&at, &read, meter)?;
+                laid = lay(&at, &read, Some(laid.knots), meter)?;
                 // read again on the sections the skin is lofted through: the frame and the
                 // rails' crossings are walked through the stations
                 let again = self.creased(&laid, &read, outline.as_ref(), meter)?;
@@ -3080,7 +3087,7 @@ impl<'a> Walk<'a> {
         // line run on into a quarter arc, -1.2e-5 of the volume)
         let round = self.closed && !self.closes_on_corner() && !cut_at_start;
         let mut cut: Vec<f64> = run_cuts;
-        cut.extend(creased);
+        cut.extend(&creased);
         cut.sort_by(f64::total_cmp);
         cut.dedup();
         let mut creases: Vec<Vec<usize>> = runs
@@ -3093,6 +3100,17 @@ impl<'a> Walk<'a> {
                 }
             })
             .collect();
+        // a crease whose piece has too few sections to be cut is left whole, and counted
+        for (run, cuts) in runs.iter().zip(&creases) {
+            let inner = run.get(1..run.len().saturating_sub(1)).unwrap_or_default();
+            let asked = inner.iter().filter(|p| creased.contains(&p.u)).count();
+            let made = cuts
+                .iter()
+                .filter_map(|&k| run.get(k))
+                .filter(|p| creased.contains(&p.u))
+                .count();
+            untold += asked.saturating_sub(made);
+        }
         // a closed path's one run closing on its corner comes back onto its first section, where
         // a skin is not cut: there the run is split at its cuts into runs that meet on them,
         // stitched as at a corner
@@ -3147,7 +3165,8 @@ impl<'a> Walk<'a> {
         at: &[f64],
         (leans, zone, reach): (bool, f64, f64),
         loops: &[&[Segment]],
-        (read, folds): (&[f64], Option<&Extent<'_>>),
+        (read, folds, known): (&[f64], Option<&Extent<'_>>, Option<Vec<Knot>>),
+        meter: &mut Meter<'_>,
     ) -> Result<Laid, PathSweepCause> {
         let (p0, t0v) = self.at(0.0)?;
         let t0 = t0v.normalized().ok_or(PathCause::Interval)?;
@@ -3268,7 +3287,7 @@ impl<'a> Walk<'a> {
         // (the pin's `rail_crossing` walk: each crossing at or after the station before's)
         let mut carried: Vec<Placement> = Vec::new();
         let mut hits = Vec::new();
-        let mut corners = Vec::new();
+        let mut corners: Vec<(RailKnot, usize, (f64, f64))> = Vec::new();
         if let Laws::Railed { guides, .. } = laws {
             carried.reserve(chain.len());
             let mut walk = None;
@@ -3283,13 +3302,14 @@ impl<'a> Walk<'a> {
                 if let (Some((run, _)), Some(before)) =
                     (walk, i.checked_sub(1).and_then(|i| chain.get(i)))
                     && run == k
+                    && known.is_none()
                 {
                     let over = (before.param, c.param);
                     corners.extend(
                         guide
                             .corners_between(from, at)
                             .into_iter()
-                            .map(|q| (q, over)),
+                            .map(|q| (q, k, over)),
                     );
                 }
                 hits.push(at);
@@ -3297,6 +3317,50 @@ impl<'a> Walk<'a> {
                 carried.push(placed);
             }
         }
+        // the rails' knots by their place along the path, and those each station the walls are
+        // read at, a joint or an end stands for: the ones within the resolution it is nearest to
+        let knots = match known {
+            Some(knots) => knots,
+            None => {
+                meter.spend(corners.len())?;
+                let mut knots = Vec::with_capacity(corners.len());
+                for (knot, run, over) in corners {
+                    let u = self.abreast(knot.at, over)?;
+                    knots.push(Knot { u, run, knot });
+                }
+                knots
+            }
+        };
+        let mut fixed: Vec<f64> = read
+            .iter()
+            .chain(&joints)
+            .copied()
+            .chain([0.0, 1.0])
+            .collect();
+        fixed.sort_by(f64::total_cmp);
+        fixed.dedup();
+        let mut held: Vec<(f64, Knot)> = knots
+            .iter()
+            .filter_map(|k| {
+                let next = fixed.partition_point(|&u| u < k.u);
+                let near = [next.checked_sub(1), Some(next)]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|i| fixed.get(i).copied())
+                    .min_by(|a, b| (a - k.u).abs().total_cmp(&(b - k.u).abs()))?;
+                ((near - k.u).abs() * self.total <= zone).then_some((near, *k))
+            })
+            .collect();
+        held.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let stands_for = |u: f64, run: usize| -> Vec<RailKnot> {
+            let from = held.partition_point(|h| h.0 < u);
+            held.iter()
+                .skip(from)
+                .take_while(|h| h.0 == u)
+                .filter(|h| h.1.run == run)
+                .map(|h| h.1.knot)
+                .collect()
+        };
         let mut starts: Vec<Option<Placement>> = vec![None];
         if let Laws::Railed { .. } = laws {
             for (k, &(m, corner, _, whole)) in mitres.iter().enumerate() {
@@ -3371,6 +3435,30 @@ impl<'a> Walk<'a> {
             let c = chain.get(i).ok_or(PathSweepCause::Station)?;
             Ok(Placed::of(&law(i)?, plane, c.param, c.tangent.as_vec()))
         };
+        // one section stands for several knots, or one beside it, only where what the rails do
+        // between moves the outline by less than the share of the zone a wall may be off there
+        if let Laws::Railed { guides, .. } = laws {
+            for (i, c) in chain.iter().enumerate() {
+                let knots = stands_for(c.param, run_of(i));
+                let (Some(knot), Some(&here)) = (knots.first(), hits.get(i)) else {
+                    continue;
+                };
+                let guide = guides.get(run_of(i)).ok_or(PathSweepCause::Station)?;
+                let section = square(i)?;
+                let wide = fmath::hypot(section.x.length(), section.y.length()) * reach;
+                let off = guide
+                    .strays((c.at, c.tangent), here, &knots)
+                    .map_or(f64::INFINITY, |(anchor, [off, share])| {
+                        off + share * (section.origin.distance(anchor) + wide)
+                    });
+                if off > KINK_SHARE * zone {
+                    let (rail, stop) = (knot.rail, Stop::At(c.param));
+                    let fault = scx_make::RailFault::Crowded;
+                    let law = scx_make::LawFault::Rail { rail, stop, fault };
+                    return Err(MakeError::Refused(Refusal::Law(law)).into());
+                }
+            }
+        }
         // how the laws or the rails move the section on the two sides of station `i`
         let motions = |i: usize| -> Result<[Option<SectionMotion>; 2], PathSweepCause> {
             let c = chain.get(i).ok_or(PathSweepCause::Station)?;
@@ -3380,7 +3468,8 @@ impl<'a> Walk<'a> {
                     let guide = guides.get(run_of(i)).ok_or(PathSweepCause::Station)?;
                     let here = *hits.get(i).ok_or(PathSweepCause::Station)?;
                     let sides = sides.map(|(t, b)| [(t, b.along_off), (b.k, b.off)]);
-                    return Ok(guide.motions((c.at, c.tangent), sides, here));
+                    let knots = stands_for(c.param, run_of(i));
+                    return Ok(guide.motions((c.at, c.tangent), sides, here, &knots));
                 }
                 Laws::Shaped(shape) => shape,
             };
@@ -3603,7 +3692,7 @@ impl<'a> Walk<'a> {
             placed,
             middle,
             rates,
-            corners,
+            knots,
         })
     }
 
@@ -3717,10 +3806,18 @@ struct Laid {
     middle: f64,
     /// How the sections asked for move on.
     rates: Vec<Rated>,
-    /// The guide rails' own corners, each with the fractions of the stations it lies between.
-    corners: Vec<(Point3, (f64, f64))>,
+    /// The guide rails' own knots the walls may crease at.
+    knots: Vec<Knot>,
     /// Where the ramps onto the mitres end, by fractions of the path.
     ramps: Vec<f64>,
+}
+
+/// A guide rail's knot: the fraction of the path whose plane passes it, and its run.
+#[derive(Debug, Clone, Copy)]
+struct Knot {
+    u: f64,
+    run: usize,
+    knot: RailKnot,
 }
 
 /// A section [`Walk::lay`] may read the moves of: its place in the runs, its station in the frame
@@ -3983,8 +4080,8 @@ impl Placed {
 /// crease off over the stations beside it: a disc leaning `theta` from square along an S-curve
 /// came out short by about `tan(theta)` times 1.6e-5 of its volume, as the pin's curve sweep
 /// does (`bug:oblique-skin-rounds-joint-crease`). A joint with a piece beside it of fewer
-/// than `ROUND_DEGREE + 1` sections, which the loft cannot cut, is left whole (a segment
-/// shorter than three zones; the stations give every longer one that many).
+/// than `ROUND_DEGREE + 1` sections, which the loft cannot cut, is left whole and counted untold
+/// (the stations give every piece longer than the zone that many).
 ///
 /// Round a path that closes smoothly with no cut at its start (`round`) the piece after the
 /// last cut runs on into the one before the first ([`split_round`]), and only their sections
