@@ -922,7 +922,8 @@ struct Run<T> {
 /// those edges and runs again from the wireframe. A fold left after the mend leans on an edge
 /// segment, which is halved: a long segment of a curved edge leaves the triangle on its chord
 /// nearly flat where its face narrows to a wedge against the next face, and a shorter one sags
-/// less than the wedge is wide. A fold left at the last round is [`TessDefect::Folded`].
+/// less than the wedge is wide. A face `finish` meshes again may ask for a cut as well, and is
+/// meshed on it in another round. A fold left at the last round is [`TessDefect::Folded`].
 /// Unshaped, the first run is on `wire` itself. An error leaves the wireframe in `on`, unshaped
 /// with what was added to it, unless an edge of it was cut or the faces were meshed.
 fn rounds<T>(
@@ -995,24 +996,14 @@ fn rounds<T>(
         };
         // A face meshed before a cusp strip's face in this round may have asked a cut of the
         // strip's unresolved part ([`crate::curved::Points::unresolved`]): it is not made.
-        if !done.points.unresolved.is_empty() {
-            let positions = &done.mesh.positions;
-            let unresolved = &done.points.unresolved;
-            let kept = |c: &Split| match (
-                positions.get(c.ends[0] as usize),
-                positions.get(c.ends[1] as usize),
-            ) {
-                (Some(&p), Some(&q)) => unresolved.binary_search(&side_key(p, q)).is_err(),
-                _ => true,
-            };
-            done.points.splits.retain(kept);
-            done.points.stations.retain(kept);
-        }
+        drop_unresolved(&done.mesh, &mut done.points);
         let asked = !(done.points.splits.is_empty() && done.points.stations.is_empty());
         if !asked || cuts >= CUT_ROUNDS {
             // The mend may mesh faces again in place: every face is meshed in the next round.
             parts.clear();
             let folds = finish(&mut done, budget)?;
+            // Nor is one a face meshed again by `finish` asked.
+            drop_unresolved(&done.mesh, &mut done.points);
             // A face remeshed by finish can ask for a shared cut
             // even when its provisional triangles no longer fold
             // against the other face. Never publish that round.
@@ -1076,6 +1067,22 @@ fn rounds<T>(
         // With nothing put in, another round would ask the same: what is left is named now.
         cuts = if put.any { cuts + 1 } else { CUT_ROUNDS };
     }
+}
+
+/// Takes out of the cuts asked those of a cusp strip's unresolved part
+/// ([`crate::curved::Points::unresolved`]), which none is made of.
+fn drop_unresolved(mesh: &Mesh, points: &mut Points) {
+    let unresolved = &points.unresolved;
+    if unresolved.is_empty() {
+        return;
+    }
+    let at = |i: u32| mesh.positions.get(i as usize).copied();
+    let kept = |c: &Split| match (at(c.ends[0]), at(c.ends[1])) {
+        (Some(p), Some(q)) => unresolved.binary_search(&side_key(p, q)).is_err(),
+        _ => true,
+    };
+    points.splits.retain(kept);
+    points.stations.retain(kept);
 }
 
 /// The wireframe segments named in `splits` and `stations` (both emptied), each cut, read the
