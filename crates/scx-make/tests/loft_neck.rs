@@ -7,7 +7,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use core::f64::consts::SQRT_2;
+use core::f64::consts::{PI, SQRT_2};
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
@@ -16,6 +16,7 @@ use scx_make::MakeError;
 use scx_make::loft::{Crossed, Loft, LoftError, LoftRefusal, Section, loft, loft_uncapped};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -208,4 +209,57 @@ fn a_round_waist_that_runs_through_its_axis_is_refused() {
     let doc = Document::default();
     let found = check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert!(found.is_clean(), "{found:?}");
+}
+
+/// A circle that starts on the other side is matched half a turn round: the scale of the slices
+/// goes from 1 to less than 0 once, through one point, with a solid on either side of it. It is
+/// built, with no vertex at the point yet, and says so (PF7206).
+#[test]
+fn a_circle_turned_half_round_is_built_and_owes_its_neck() {
+    for (r, first, last) in [
+        ([20.0, 15.0, -18.0], 1.0, -1.0),
+        ([20.0, -15.0, -18.0], -1.0, -1.0),
+    ] {
+        let round = |z: f64, r: f64, way: f64| {
+            let at = Point2::new(way * r, 0.0);
+            let c = Segment::circle_seamed_at(Point2::ORIGIN, r, at, Sense::Forward).unwrap();
+            Section::new(level(z), vec![c])
+        };
+        let sections = [
+            circle(0.0, 20.0),
+            round(20.0, 15.0, first),
+            round(40.0, 18.0, last),
+        ];
+        let body = made(&sections).unwrap();
+        // The middle section is at the mean, over the net's five points on a circle and its four
+        // corners off it, of the first step's share.
+        let share = |out: f64| {
+            let step = |k: usize| (out * (r[k + 1] - r[k])).hypot(20.0);
+            step(0) / (step(0) + step(1))
+        };
+        let s = (5.0 * share(1.0) + 4.0 * share(SQRT_2)) / 9.0;
+        let quadratic = |y: [f64; 3]| {
+            let way = (y[1] - y[0]) / s;
+            let c = (y[2] - y[0] - way) / (1.0 - s);
+            [y[0], way - c * s, c]
+        };
+        let (wide, high) = (quadratic(r), quadratic([0.0, 20.0, 40.0]));
+        let of = |t: f64| {
+            let w = wide[0] + t * (wide[1] + t * wide[2]);
+            PI * w * w * (high[1] + 2.0 * t * high[2])
+        };
+        // Of degree 5: exact by three Gauss points.
+        let x = 0.5 * 0.6_f64.sqrt();
+        let truth = (5.0 * of(0.5 - x) + 8.0 * of(0.5) + 5.0 * of(0.5 + x)) / 18.0;
+        let got = volume_of(&body);
+        assert!((got - truth).abs() < 1e-6, "{got} {truth}");
+        let owed = Basis::Sampled {
+            owed: Owed::LoftNeck,
+        };
+        assert!(
+            body.noted().iter().any(|n| *n == owed),
+            "{:?}",
+            body.noted()
+        );
+    }
 }
