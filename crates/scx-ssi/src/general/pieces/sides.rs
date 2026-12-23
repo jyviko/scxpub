@@ -314,11 +314,9 @@ impl Candidates<'_> {
             } else if self.on_rim(side, &line, rims, budget, stop)? {
                 Part::Rim
             } else {
-                // Near a rim a part is cut to the end, so that where the side passes it, it is seen on it.
-                let by_rim = self.extents.get(1 - side.of).is_none_or(|e| {
-                    let by = |p: &Piece| sides_of(&p.uv, e).iter().any(Option::is_some);
-                    near.iter().any(by)
-                });
+                // Within the coincidence of a rim a part is cut to the end, so that where the side passes it, it is
+                // seen on it.
+                let by_rim = !self.off_rims(side.of, &line, &near);
                 match self.slope(side, &line, &near) {
                     Some(slope) if small || !by_rim => slope,
                     _ if small => Part::Open,
@@ -385,6 +383,20 @@ impl Candidates<'_> {
             PiecePair::new(*over, *line)
         };
         self.prove(&pair).is_none() || self.apart_sideways(&pair)
+    }
+
+    /// Whether the part `line` of a side of patch `k` is proved more than the coincidence off the other patch's
+    /// rims, those of the pieces `near` that reach one: the rest are off with their pieces.
+    fn off_rims(&self, k: usize, line: &Piece, near: &[Piece]) -> bool {
+        self.extents.get(1 - k).is_some_and(|e| {
+            near.iter()
+                .flat_map(|p| sides_of(&p.uv, e))
+                .flatten()
+                .all(|rim| {
+                    self.piece(1 - k, rim, None)
+                        .is_some_and(|rim| self.line_apart(k, line, &rim))
+                })
+        })
     }
 
     /// Whether every point of the part `line` is proved within the coincidence of one of `rims`, the other
