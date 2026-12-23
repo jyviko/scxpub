@@ -126,7 +126,8 @@ pub(crate) fn own(
             .filter_map(|j| b.draft.edge(j.edge))
             .flat_map(scx_brep::Edge::ends)
             .collect();
-        let gone = b.draft.take_out_slits(edges.joined.iter().map(|j| j.edge));
+        let joined = edges.joined.iter().map(|j| j.edge);
+        let gone = b.draft.take_out_slits(joined, doc.resolution().zone());
         edges
             .joined
             .retain(|j| gone.binary_search(&j.edge).is_err());

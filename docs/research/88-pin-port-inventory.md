@@ -149547,3 +149547,34 @@ Tests and evidence only; no kernel code.
   `None`. None concludes that the edge is out of plane.
 - Test: scx-planar `a_false_parallel_projection_is_not_a_proof_that_the_curve_leaves_the_plane`.
 - sampled: none. retries: none. slow-downs: none (documentation).
+## PF6930 as built (2026-12-22): a bar's ridge touching a wall beside the wall's end
+
+A cylinder of radius 10, its wall ending at `y = s`; a bar whose square ridge touches the wall at `y = 0` and ends at `y = s`,
+`s^2 / 20` off it. Under `s` = 1.414e-2 the ridge's run past the touch stands under the resolution off the wall.
+
+- The union kept that run as a slit in the wall (one Full `Slit` finding, both modes, up to `s` = 1.355e-2). The run joins the
+  wall's rim to the bar's hole; `Draft::take_out_slits` parts such a loop by its runs' areas in uv, but only off a periodic
+  surface, and a cylinder is one. Now (`scx-brep` `slit.rs`, `closes_in_uv`) it does so there too where the loop and both its
+  runs close in uv without a period's jump and pass no pole: they then lie in one unrolled copy of the surface. A pole
+  counts as passed where the loop has a use of it, and also where uses only end at it: two meridians that meet at a sphere's pole
+  less than half a turn apart show no jump (`at_pole`). An end is at a pole where it lifts within its joint's budget of it, the
+  budget the check joins the two ends by: each use's record, its edge's and its vertex's, none under the zone, so six zones
+  at least. A circle about a pole is held to twice that, its diameter; a net's collapsed side, whose lines need not be round, is
+  held to the distance itself too.
+- From 1.36e-2 to 1.414e-2 all four results were refused `Defect(Trace)`: both of the ridge's slopes cut the wall beside the
+  run, and `Build::doubled` folded one section into it and left the other, a lens no trace closes. Now it reads every section
+  and every unambiguous chain that doubles the run (two chains out of one end are still not read), each against the run's record
+  from before any fold, over both passes and every face the run lies on: the wider record a fold writes widens no other's reach.
+- `a - b` from 1.4143e-2, and `b - a` there, truly meet themselves at the touch: one `VertexNotManifold`, at the touch point,
+  kept (ruled 12-15). Neither has a warning. The pin builds the same shapes and its check passes them.
+- Tests: `scx-boolean` `ridge_beside_rim`, both modes, volume, counts and the Full check, on both sides of each limit and at
+  `x` 2000; `scx-brep` `slit.rs`, a cut to a hole on a cylinder, and five that keep the cut (a period's jump, a cap round
+  a pole with and without the pole's use, a wedge of a cap up to the pole or within its ends' records of it, the same up to a
+  flat cone net's apex, a tube's two rims); `imprint/doubled.rs`, a chain folded
+  at two zones beside a section 1.5 zones off, which stays.
+- Also reached: a wall holed across its seam by a rod, joined to the body below a floor through the hole's middle
+  (`pole_ball_union`, 12 unions: three rod directions on a cylinder and a cone in one order, on a torus in both). Main returned
+  them with `Slit` findings, at the right volumes; they are clean now, and that test asks the Full check. On the torus the wall's
+  outer loop uses each seam edge once each way, a period apart: `out_and_back` read it as a spur and put the hole first. A run is a
+  spur now only where the two uses of each edge lie at one place.
+- sampled: no new site. retries: none.

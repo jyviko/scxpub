@@ -1893,7 +1893,7 @@ fn selected(
     stop.check()?;
     // Before the shells, whose nesting reads a finished copy of the draft: a face's loops
     // passing one vertex are one loop there already.
-    one_loop(&mut m, &mut kept, budget, stop)?;
+    one_loop(&mut m, &mut kept, ops.a.resolution().zone(), budget, stop)?;
     // PF3434: a wafer under the resolution is closed with its lid's neighbour's plane
     // continued ([`wafer`]); a cellular build keeps its walls.
     if !cellular {
@@ -3728,6 +3728,7 @@ const fn loop_sense(k: Kept) -> BooleanError {
 fn one_loop(
     m: &mut Imprint,
     kept: &mut BTreeMap<FaceId, Kept>,
+    zone: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
@@ -3883,7 +3884,7 @@ fn one_loop(
                 // once the other loop is moved by whole periods: the joined face lies on both
                 // sides of it, and it bounds nothing. It is taken out as any slit is
                 // ([`Draft::take_out_slits`]); an end it leaves alone goes with the others.
-                if !m.draft.take_out_slits(shared).is_empty() {
+                if !m.draft.take_out_slits(shared, zone).is_empty() {
                     freed = true;
                 }
             }
@@ -4260,7 +4261,9 @@ fn edges(m: &mut Imprint, free: bool, zone: f64) -> Result<Vec<VertexId>, Boolea
     }
     let mut ends = Vec::new();
     if !twice.is_empty() {
-        let out = m.draft.take_out_slits(twice.iter().map(|&(e, _)| e));
+        let out = m
+            .draft
+            .take_out_slits(twice.iter().map(|&(e, _)| e), Length::from_mm(zone));
         for (e, v) in twice {
             if out.binary_search(&e).is_ok() {
                 ends.extend(v);

@@ -67,7 +67,12 @@ const WRAP_SLACK: f64 = 1e-9;
 
 /// How far an entity may stand from what it stands for.
 pub(super) fn reach(recorded: Option<&Arc<Recorded>>, res: Resolution) -> f64 {
-    let zone = res.zone().mm();
+    reach_over(recorded, res.zone())
+}
+
+/// [`reach`] at the coincidence distance `zone`.
+pub(crate) fn reach_over(recorded: Option<&Arc<Recorded>>, zone: Length) -> f64 {
+    let zone = zone.mm();
     recorded.map_or(zone, |r| r.acc.length().mm().max(zone))
 }
 
