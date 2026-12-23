@@ -451,8 +451,9 @@ impl Slit<'_> {
             Ok(two) => two,
             Err(_) => return Ok(None),
         };
-        let united = booled(&one.body, &other.body, BooleanOp::Union, budget, cx)
+        let mut united = booled(&one.body, &other.body, BooleanOp::Union, budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
+        self.name_root(&united.body, &mut united.changes);
         // what each wall's chamfer said besides, on what its entities became
         let mut said = carried(&one.report.warnings, None, &united.changes);
         said.extend(carried(
@@ -469,6 +470,39 @@ impl Slit<'_> {
             said,
             made_by,
         }))
+    }
+
+    /// Names the groove's root as an origin of what is left of it in the union `body`, before
+    /// `changes`, the union's own, are joined with the walls' histories. Each wall's cut takes the
+    /// root away with the other wall's side, so neither part holds it and the union makes it again
+    /// where the walls meet; two planes meet in one line, so an edge between them is a piece of it.
+    fn name_root(&self, body: &Brep, changes: &mut Changes) {
+        let [t0, t1] = self.tips;
+        let plane = |f: FaceId| self.body.face(f).map(|f| f.surface().clone());
+        let [(w0, _), (w1, _)] = self.walls;
+        let (Some(p0), Some(p1)) = (plane(*w0), plane(*w1)) else {
+            return;
+        };
+        let between = |b: &Brep, e: EdgeId| {
+            let on = faces_of(b, e);
+            let has = |p: &Surface| {
+                on.iter()
+                    .any(|&f| b.face(f).is_some_and(|f| f.surface() == p))
+            };
+            has(&p0) && has(&p1)
+        };
+        let root = self.body.edges().find(|e| {
+            let ends = [e.start().point(), e.end().point()];
+            between(self.body, e.id()) && (ends == [t0, t1] || ends == [t1, t0])
+        });
+        let Some(root) = root.map(|e| Origin::Edge(e.id())) else {
+            return;
+        };
+        for (e, from) in &mut changes.edges.created {
+            if between(body, *e) {
+                *from = scx_brep::Origins::new(from.iter().copied().chain([root]).collect());
+            }
+        }
     }
 }
 
