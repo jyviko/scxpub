@@ -379,11 +379,6 @@ fn a_plane_face_square_to_the_axis_gives_its_lines() {
     let itself = scx_boolean::face_section(&tube, land[0], &own, &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
-    eprintln!(
-        "LAND {} faces {} edges",
-        itself.faces().count(),
-        itself.edges().count()
-    );
     assert_eq!(itself.faces().count(), 1);
     assert!(
         itself.edges().all(|e| e.fins().count() == 1),

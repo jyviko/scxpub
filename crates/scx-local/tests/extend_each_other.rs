@@ -268,12 +268,12 @@ fn strips_meet_on(base: &Brep, base_area: f64) {
     let p = Point3::new(p[0], p[1], p[2]);
     let runs = |x: &Point3, y: &Point3| x.distance(v) < 1e-9 && y.distance(p) < 1e-9;
     assert!(runs(x, y) || runs(y, x), "the joint runs {x:?} to {y:?}");
-    // The certified box stands off the sheet by up to the resolution.
-    let top = with_cx(|cx| scx_bodyq::tight_body_box(o, cx))
+    let top = with_cx(|cx| scx_bodyq::tight_body_boxes(o, cx))
         .unwrap()
+        .inner
         .max();
     for (got, want) in [(top.x, q[0]), (top.y, q[1]), (top.z, q[2])] {
-        assert!((-1e-9..1.01e-6).contains(&(got - want)), "{top:?} vs {q:?}");
+        assert!((got - want).abs() < 1e-9, "{top:?} vs {q:?}");
     }
     let swapped = met(&s, &[picks[1], picks[0]]);
     assert!(rel(total_area(&swapped.body), want) < 1e-6);

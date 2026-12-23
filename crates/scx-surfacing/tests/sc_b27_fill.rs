@@ -186,11 +186,6 @@ fn a_crowned_patch_fills_its_middle_and_keeps_its_edges() {
                 .unwrap(),
         )
     };
-    eprintln!(
-        "CROWN plain {:?} faces {}",
-        plain.hole.fill,
-        plain.hole.faces.len()
-    );
     let base = field(&plain);
     for crown in [0.25, -0.25] {
         let full = patch(&open, &rim, crown);
@@ -202,7 +197,6 @@ fn a_crowned_patch_fills_its_middle_and_keeps_its_edges() {
         let across = s.domain().max() - s.domain().min();
         let size = across.x.hypot(across.y);
         let moved = middle(&s) - middle(&base);
-        eprintln!("CROWN {crown} moved {moved:?} size {size}");
         assert!(
             (moved.length() - crown.abs() * size).abs() < 1e-6 * size,
             "crown {crown}: the middle moved {moved:?}, the box is {size} across"

@@ -124,15 +124,13 @@ fn adds(out: &Brep, body: &Brep, want: f64, what: &str) {
     );
 }
 
-/// The top corner of `b`'s certified box, which stands off the body by up to the resolution.
+/// The greatest x, y and z `b` reaches (the points its certified box was found from).
 fn top_corner(b: &Brep) -> Point3 {
-    with_cx(|cx| scx_bodyq::tight_body_box(b, cx))
+    with_cx(|cx| scx_bodyq::tight_body_boxes(b, cx))
         .unwrap()
+        .inner
         .max()
 }
-
-/// How far the certified box may stand off the body.
-const BOX: f64 = 1.01e-6;
 
 /// The area of the section a chamfer fills between a floor `h` out from the axis of a rod of
 /// radius `big` and a wall on the plane `w` beside the axis, clipped at the rod: its foot
@@ -217,7 +215,7 @@ fn a_concave_chamfer_of_a_pockets_floor_past_its_rim_is_clipped_at_the_top() {
     let section = d * h - h * h / 2.0;
     let turn = TAU * (r * section - (cube(d) - cube(d - h)) / 6.0);
     adds(&out, &body, 2.0 * run * section + turn, "racetrack");
-    assert!(top_corner(&out).z <= 10.0 + BOX, "{:?}", top_corner(&out));
+    assert!(top_corner(&out).z <= 10.0 + 1e-9, "{:?}", top_corner(&out));
 
     let a = 0.8;
     let sides = |b: &Brep| {
@@ -239,7 +237,7 @@ fn a_concave_chamfer_of_a_pockets_floor_past_its_rim_is_clipped_at_the_top() {
         2.0 * run * section + turn,
         "racetrack by sides",
     );
-    assert!(top_corner(&out).z <= 10.0 + BOX, "{:?}", top_corner(&out));
+    assert!(top_corner(&out).z <= 10.0 + 1e-9, "{:?}", top_corner(&out));
 }
 
 /// SolidCraft `blend.rs::a_concave_chamfer_of_a_round_pockets_floor_past_its_rim_fills_the_whole_circle`:
@@ -279,7 +277,7 @@ fn a_concave_chamfer_of_a_round_pockets_floor_past_its_rim_fills_the_whole_circl
     let section = d * h - h * h / 2.0;
     let want = TAU * (r * section - (cube(d) - cube(d - h)) / 6.0);
     adds(&out, &body, want, "round pocket");
-    assert!(top_corner(&out).z <= 10.0 + BOX, "{:?}", top_corner(&out));
+    assert!(top_corner(&out).z <= 10.0 + 1e-9, "{:?}", top_corner(&out));
 }
 
 /// SolidCraft `blend.rs::a_concave_chamfer_of_a_slots_floor_past_its_rim_is_clipped_at_the_cylinder`:
@@ -297,7 +295,7 @@ fn a_concave_chamfer_of_a_slots_floor_past_its_rim_is_clipped_at_the_cylinder() 
     let out = refused_and_filled(&body, &picks, d, 2, "slot");
     let want = 2.0 * length * clipped_section(big, h, w, d, d, false);
     adds(&out, &body, want, "slot");
-    assert!(top_corner(&out).x <= big + BOX, "{:?}", top_corner(&out));
+    assert!(top_corner(&out).x <= big + 1e-9, "{:?}", top_corner(&out));
 }
 
 /// SolidCraft `blend.rs::a_concave_chamfer_of_a_grooves_curved_floor_past_its_rim_builds`:
@@ -323,7 +321,7 @@ fn a_concave_chamfer_of_a_grooves_curved_floor_past_its_rim_builds() {
     let want = 2.0 * length * clipped_section(big, on_floor, w, d, d, true);
     assert!(0.0 < want && want < 2.0 * length * d * d / 2.0, "{want}");
     adds(&out, &body, want, "groove");
-    assert!(top_corner(&out).x <= big + BOX, "{:?}", top_corner(&out));
+    assert!(top_corner(&out).x <= big + 1e-9, "{:?}", top_corner(&out));
 }
 
 /// SolidCraft `blend.rs::a_two_distance_chamfer_of_a_slots_floor_keeps_its_tied_face_past_the_rim_and_flip_swaps_it`,

@@ -240,8 +240,9 @@ fn a_distance_and_angle_chamfer_reaching_past_the_carried_on_slab_is_smlibs() {
 /// on either side of the rod; each floor edge, alone and both together, chamfered 0.1 and
 /// 0.2 fits, and the first distance is along the face named: the chamfer's ends on the rod's
 /// end faces are the first distance along that face and the second along the other. Which
-/// face SolidCraft gives the first distance where the faces tie, and the chamfers past the
-/// rims it carries on, are SolidCraft's.
+/// face SolidCraft gives the first distance where the faces tie is SolidCraft's. Its chamfers
+/// past the rims are `sc_past_rim.rs`'s
+/// `a_two_distance_chamfer_of_a_slots_floor_past_the_rim_keeps_its_named_face`.
 #[test]
 fn a_two_distance_chamfer_of_a_slots_floor_keeps_its_tied_face_past_the_rim_and_flip_swaps_it() {
     let (big, w, h, length) = (10.0_f64, 2.0_f64, 9.5_f64, 20.0);

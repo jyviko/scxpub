@@ -69,7 +69,7 @@ fn a_round_loses_its_corner_and_its_face_comes_from_the_edge() {
 /// SolidCraft `crates/smlib/src/core/blend_tests.rs::the_body_stays_as_it_was`: a 30 x 20 x 10
 /// block whose top front edge is rounded 2 is never changed by it (its faces, edges, vertices
 /// and volume), while the round is there in the result. Under a name of its own: scx-boolean's
-/// tests of split and split_faces have SolidCraft's.
+/// tests of `split` and `split_faces` have SolidCraft's.
 #[test]
 fn a_blended_body_stays_as_it_was() {
     let b = block([0.0; 3], [30.0, 20.0, 10.0]);

@@ -7,15 +7,13 @@ use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_make::loft::{Loft, Section, loft};
-use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 use scx_repair::Fill;
-use scx_surfacing::FeatureError;
-use scx_surfacing::fill::{FillCause, PatchSpec, patch_edges};
+use scx_surfacing::fill::{PatchSpec, patch_edges};
 
 /// A section in the plane `y = y0`, given as (x, z) points: its frame's x along z, its y along
 /// x, so its normal is +y.
@@ -36,8 +34,8 @@ fn xz(x: f64, z: f64) -> Point2 {
 /// No plane holds the rim, so the patch is not a plane, and the patched body is a solid
 /// clean under the Full check (its rim edges on the patch within tolerance, as SolidCraft
 /// holds the peak and the edges to the face). The same with a side of 64 spans whose 31st control
-/// point is raised 1.5, a bump a few spans wide: filled so too, or refused as not supported,
-/// as SolidCraft allows; never a plane.
+/// point is raised 1.5, a bump a few spans wide, filled so too (SolidCraft
+/// allows a refusal there).
 #[test]
 fn a_spline_edge_bulging_out_of_plane_is_never_given_a_flat_face() {
     let bump = Segment::Cubic {
@@ -47,12 +45,8 @@ fn a_spline_edge_bulging_out_of_plane_is_never_given_a_flat_face() {
         end: xz(0.0, 0.0),
     };
     let flat = Segment::line(xz(20.0, 0.0), xz(0.0, 0.0));
-    let one = filled(vec![bump], vec![flat], 0.5625);
-    one.unwrap_or_else(|e| panic!("{e:?}"));
-    if let Err(e) = filled(spans(1.5), spans(0.0), 0.0) {
-        eprintln!("SPANS {e:?}");
-        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:?}");
-    }
+    filled(vec![bump], vec![flat], 0.5625);
+    filled(spans(1.5), spans(0.0), 0.0);
 }
 
 /// The side of 64 cubic spans along y = 0 from x = 20 back to 0, its knots even and its 67
@@ -97,11 +91,7 @@ fn spans(z: f64) -> Vec<Segment> {
 /// The rim whose side on y = 0 is `bulging` and on y = 10 `flat` (each one curve's spans),
 /// filled, `middle` the height of the bulging side at x = 10. A fill is never a plane, and the
 /// filled body is Full-clean.
-fn filled(
-    bulging: Vec<Segment>,
-    flat: Vec<Segment>,
-    middle: f64,
-) -> Result<(), FeatureError<FillCause>> {
+fn filled(bulging: Vec<Segment>, flat: Vec<Segment>, middle: f64) {
     let doc = Document::default();
     let joins: Vec<bool> = (0..bulging.len() + 3)
         .map(|i| i > 2 && i < bulging.len() + 2)
@@ -141,7 +131,8 @@ fn filled(
         &rim,
         &PatchSpec::default(),
         &mut PlainCx::new().cx(&doc),
-    )?;
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
     assert_ne!(
         patched.hole.fill,
         Fill::Plane,
@@ -150,5 +141,4 @@ fn filled(
     let body: &Brep = patched.body.solid().unwrap().body.body();
     let report = scx_check::check(body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert!(report.list.is_empty(), "{report:?}");
-    Ok(())
 }

@@ -1946,7 +1946,7 @@ mod tests {
         for first in [facing(x, z), facing(z, x)] {
             let none = LoftError::Refused(LoftRefusal::Shrinks { span: 0 });
             let n = section_normals(&[first, tilted], |k| match k {
-                0 => Err(none.clone()),
+                0 => Err(none),
                 _ => Ok(Vec3::new(0.0, 0.6, 0.8)),
             });
             assert_eq!(n, Err(none));
