@@ -147754,14 +147754,25 @@ as the analytic body does (PF6346), in Sample and Prove.
 
 - A turn's rounded sines stretch a frame's axes by a rounding or two, and the transform put that into the sizes: a cylinder's radius
   came back a rounding off, in 116 of 400 arbitrary turns of one plate. The pin has no such step: its rigid move copies every size.
-- A similarity whose scale is within 16 roundings of one (`SIMILAR`) now keeps the size, or the uv, as it was: `scale_of` in
-  `scx-surface` `edit.rs` (plane, cylinder, cone, sphere, torus, a screw sweep's pitch) and `kept` in `scx-curve` `conic.rs` (circle,
-  ellipse, parabola, hyperbola). Nets, lines and profiles are mapped point by point and have no size to keep.
-- `scx-brep` `draft/transform.rs` `Rounding` allows 7 S per unit of distance, 6 S before: the linear part's `sqrt(35) S`, and up to
-  `S` more where a size is kept against a scale up to `S` off. An exact scale that near one takes the same allowance; it had none.
-- A real scale inside 16 roundings is lost for sizes, at most 3.6e-15 of the size; the bounds count it.
+- One decision for the whole placement, read from the map alone: `Affine::keeps_sizes` (`scx-num`). A map whose columns are square and
+  of one length to 16 roundings and in the mean within 4 roundings of one is a turn or a mirror, and keeps every size and uv as it was:
+  `scale_of` in `scx-surface` `edit.rs` (plane, cylinder, cone, sphere, torus, a screw sweep's pitch) and `kept` in `scx-curve`
+  `conic.rs` (circle, ellipse, parabola, hyperbola). 200,000 turns are within 2 roundings, of four composed within 4. Nets, lines and
+  profiles are mapped point by point and have no size to keep.
+- A scale written along the axes is a scale however small: `1 + 12 eps` scales a circle's radius with its vertex. (A first version kept
+  sizes against any scale within 16 roundings, judged record by record: a circular wire of `2^33` mm lost its vertex at once.)
+- `scx-brep` `draft/transform.rs` `Rounding` allows a turn 7 S per unit of distance, 6 S before: the linear part's `sqrt(35) S`, and
+  less than `S` more where a size is kept. Every other map's allowance is what it was.
+- A circle's radius also moved under a shift, a quarter turn or a point mirror, whose linear parts are exact: `Circle::transformed` took
+  `|A x| r` for a stored axis `x` a rounding off unit length (a surface's stretch divides by `|x|`). A sphere's rim of 2.3190399114597255
+  came back 2.319039911459726. Such a map keeps every length, so the source's radius is the true one, and it is now kept to the bit.
+- A turn's points still stretch by its rounding, up to 4 roundings a step, and the sizes do not. Nothing in the records of an entity
+  without a recorded accuracy counts that; `finish` measures it, against the zone.
+  One turn 16 times over on a circular wire, 100 turns, zone 1e-5: at a radius of `2^33` mm 20 turns are refused (7 before), at `2^32`
+  4 (1 before), at `2^28` none, nor at 1024 mm with a zone of 1e-11.
 - Tests: `a_turn_keeps_every_size`, `turns_in_a_row_keep_the_sizes` (a hundred turns 2000 mm out, points within the summed allowance),
-  `every_turn_keeps_the_sizes`, and `a_copy_s_mass_from_its_source_s_is_its_own` now takes no refusal.
+  `every_turn_keeps_the_sizes`, `a_turn_keeps_sizes_and_a_scale_does_not`, `a_wire_scaled_by_roundings_again_and_again_finishes`,
+  `a_cylinder_s_wall_and_rims_scale_together`, and `a_copy_s_mass_from_its_source_s_is_its_own` now takes no refusal.
 
 ## PF5723 as built (12-22): a slot's moved floor landing on the face below it
 

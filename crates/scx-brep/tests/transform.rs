@@ -1534,3 +1534,89 @@ fn a_slide_that_moves_part_of_a_contact_owes_its_figure() {
     assert_eq!(m.removed_on(0).unwrap().ends(), ends);
     assert!(!owes(&m));
 }
+
+/// A wire of one circle, `1 + 12 eps` times as large again and again (t2, 1222yD): its start
+/// vertex and its radius scale together, so it finishes each time however large the circle or
+/// fine the zone. A radius kept against such a scale leaves the vertex 2.3e-5 mm behind at once.
+#[test]
+fn a_wire_scaled_by_roundings_again_and_again_finishes() {
+    let o = Point3::ORIGIN;
+    let f = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+    let a = Affine::uniform_scaling(o, 1.0 + 12.0 * f64::EPSILON).unwrap();
+    for (r, zone) in [
+        (8_589_934_592.0, 1e-5),
+        (4_294_967_296.0, 1e-5),
+        (1024.0, 1e-11),
+    ] {
+        let d = Document::with_resolution(Resolution::new(Length::from_mm(zone)).unwrap());
+        let c = scx_curve::Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+        let round = Extent1d::new(0.0, 1.0).unwrap();
+        let mut b = scx_testkit::bodies::made::wire(&Curve::Circle(c), round, &d).unwrap();
+        for i in 1..=16 {
+            let mut e = b.edit();
+            e.transform(&a, &d).unwrap();
+            b = match e.finish(&d) {
+                Ok((b, _)) => b,
+                Err(u) => panic!("r {r}, step {i}: {}", u.cause),
+            };
+        }
+        let radius = b
+            .edges()
+            .find_map(|e| match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } => Some(c.radius().mm()),
+                _ => None,
+            })
+            .unwrap();
+        let start = b.vertices().next().unwrap().point().x;
+        assert!(
+            (radius - start).abs() <= 16.0 * f64::EPSILON * r,
+            "{radius} {start}"
+        );
+        assert!(radius > r * (1.0 + 150.0 * f64::EPSILON), "{radius}");
+    }
+}
+
+/// A cylinder's wall and its rims take one scale, on either side of 16 roundings, and a turn
+/// takes none from either.
+#[test]
+fn a_cylinder_s_wall_and_rims_scale_together() {
+    let o = Point3::ORIGIN;
+    let f = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    let b = scx_testkit::bodies::made::cylinder(&f, mm(3.7), mm(16.0), &doc())
+        .unwrap()
+        .body;
+    let sizes = |b: &Brep| -> Vec<f64> {
+        let walls = b.faces().filter_map(|f| match f.surface() {
+            Surface::Cylinder(c) => Some(c.radius().mm()),
+            _ => None,
+        });
+        let rims = b.edges().filter_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => Some(c.radius().mm()),
+            _ => None,
+        });
+        walls.chain(rims).collect()
+    };
+    assert!(sizes(&b).len() >= 3);
+    for n in [1.0, 4.0, 12.0, 15.0, 16.0, 17.0, 18.0, 1000.0] {
+        let k = 1.0 + n * f64::EPSILON;
+        let a = Affine::uniform_scaling(o, k).unwrap();
+        for r in sizes(&moved(&b, &a).0) {
+            assert!((r - 3.7 * k).abs() <= f64::EPSILON * 3.7, "{n}: {r}");
+        }
+    }
+    for i in 0..100 {
+        let t = f64::from(i);
+        let a = Affine::rotation(o, Vec3::new(1.0, t, 3.0), 0.063 * t + 0.1).unwrap();
+        assert!(
+            sizes(&moved(&b, &a).0).iter().all(|&r| r == 3.7),
+            "turn {i}"
+        );
+    }
+}

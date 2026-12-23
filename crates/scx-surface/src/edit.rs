@@ -135,13 +135,15 @@ fn stretch(image: Vec3, v: Vec3) -> f64 {
     image.length_any_order() / v.length_any_order()
 }
 
-/// The scale of a similarity from the stretches of its axes: 1 to the bit where their mean is
-/// within [`SIMILAR`] of it, as `scx_brep`'s transform takes a map for its bounds. A turn's
-/// rounded sines stretch an axis by a rounding or two, and a radius scaled by that would no
-/// longer be the source's (PF7245).
-pub(crate) fn scale_of(stretches: &[f64]) -> f64 {
-    let k = stretches.iter().sum::<f64>() / stretches.len() as f64;
-    if (k - 1.0).abs() <= SIMILAR { 1.0 } else { k }
+/// The scale of the similarity `a` from the stretches of its axes: their mean, or 1 for a map
+/// that keeps sizes ([`Affine::keeps_sizes`]). A turn's rounded sines stretch an axis by a
+/// rounding or two, and a radius scaled by that would no longer be the source's (PF7245).
+pub(crate) fn scale_of(a: &Affine, stretches: &[f64]) -> f64 {
+    if a.keeps_sizes() {
+        1.0
+    } else {
+        stretches.iter().sum::<f64>() / stretches.len() as f64
+    }
 }
 
 /// The image frame, its sense and scale under a similarity: the frame through
@@ -161,7 +163,7 @@ fn similarity(frame: &Frame, a: &Affine) -> Result<(Frame, Sense, f64)> {
     }
     let [x, y, z] = axes;
     let [u, v, w] = units;
-    let k = scale_of(&[stretch(x, u), stretch(y, v), stretch(z, w)]);
+    let k = scale_of(a, &[stretch(x, u), stretch(y, v), stretch(z, w)]);
     if !k.is_finite() {
         return Err(SurfaceError::MapNotFinite);
     }
@@ -228,7 +230,7 @@ impl Plane {
         };
         let (sx, sy) = (stretch(ax, f.x().as_vec()), stretch(ay, f.y().as_vec()));
         let map = if similar(&[ax, ay]) {
-            let k = scale_of(&[sx, sy]);
+            let k = scale_of(a, &[sx, sy]);
             UvMap::scaling(k, k)
         } else {
             // `x'` is `A x / sx`, so `u'` gains `sx u`.

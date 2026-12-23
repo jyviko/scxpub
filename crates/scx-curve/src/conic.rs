@@ -191,7 +191,7 @@ impl Circle {
         let im = image(&self.frame, r, r * self.sense.sign(), a, true)?;
         let shift = ParamShift::new(im.shift);
         Ok(if im.similar {
-            let radius = Length::from_mm(kept(0.5 * (im.a + im.b), r));
+            let radius = Length::from_mm(kept(a, 0.5 * (im.a + im.b), r));
             (Self::new(im.frame, radius, im.sense)?.into(), shift)
         } else {
             let (a, b) = (Length::from_mm(im.a), Length::from_mm(im.b));
@@ -329,7 +329,10 @@ impl Ellipse {
         let b = self.semi_y.mm() * self.sense.sign();
         let im = image(&self.frame, self.semi_x.mm(), b, a, false)?;
         let (sx, sy) = if im.similar {
-            (kept(im.a, self.semi_x.mm()), kept(im.b, self.semi_y.mm()))
+            (
+                kept(a, im.a, self.semi_x.mm()),
+                kept(a, im.b, self.semi_y.mm()),
+            )
         } else {
             (im.a, im.b)
         };
@@ -649,14 +652,10 @@ fn lift2<T: Trig>(v: Vec2) -> Vec2<T> {
 /// circle stays a circle. Snapping costs at most twice the misfit, relative to the size.
 pub(crate) const SIMILAR: f64 = 16.0 * f64::EPSILON;
 
-/// A size's image `now` under a similarity, or the size `was` itself to the bit where the
-/// two are within [`SIMILAR`] of each other: a turn's rounded sines are no scale (PF7245).
-pub(crate) fn kept(now: f64, was: f64) -> f64 {
-    if (now - was).abs() <= SIMILAR * was {
-        was
-    } else {
-        now
-    }
+/// A size's image `now` under the similarity `m`, or the size `was` itself to the bit where the
+/// map keeps sizes ([`Affine::keeps_sizes`]): a turn's rounded sines are no scale (PF7245).
+pub(crate) fn kept(m: &Affine, now: f64, was: f64) -> f64 {
+    if m.keeps_sizes() { was } else { now }
 }
 
 /// A conic's image under an affine map, placed: `frame.origin + a cos t x + b sin t y'`
@@ -811,8 +810,12 @@ mod tests {
             let a = Affine::rotation(o, axis, 0.063 * t + 0.1).unwrap();
             assert_eq!(sizes(&a), [3.7, 3.7, 1.3, 3.7, 3.7, 1.3], "turn {i}");
         }
-        let grown = sizes(&Affine::uniform_scaling(o, 1.0 + 1e-12).unwrap());
-        assert!(grown[0] > 3.7 && grown[3] > 3.7 && grown[5] > 1.3);
+        for by in [12.0 * f64::EPSILON, 16.0 * f64::EPSILON, 1e-12] {
+            let grown = sizes(&Affine::uniform_scaling(o, 1.0 + by).unwrap());
+            for (now, was) in grown.iter().zip([3.7, 3.7, 1.3, 3.7, 3.7, 1.3]) {
+                assert!((now / was - 1.0 - by).abs() <= 2.0 * f64::EPSILON, "{by:e}");
+            }
+        }
     }
 
     /// A conic as the evaluator sees it: frame, `a`, signed `b`.

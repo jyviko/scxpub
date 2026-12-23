@@ -251,7 +251,7 @@ impl Parabola {
         let lu = u.length();
         focal_ok(Length::from_mm(lu))?;
         let (o, w, focal, shift) = if similar {
-            (origin, v, kept(lu, f), ParamShift::NONE)
+            (origin, v, kept(a, lu, f), ParamShift::NONE)
         } else {
             let mu = -u.dot(v) / (lu * lu);
             let w = v + u * mu;
@@ -335,7 +335,7 @@ impl Hyperbola {
             (u * ch + v * sh, u * sh + v * ch, tau)
         };
         let (lx, ly) = if similar {
-            (kept(x.length(), sa), kept(y.length(), sb.abs()))
+            (kept(a, x.length(), sa), kept(a, y.length(), sb.abs()))
         } else {
             (x.length(), y.length())
         };

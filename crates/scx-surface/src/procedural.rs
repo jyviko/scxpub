@@ -3563,7 +3563,7 @@ impl Procedural {
                 if !similar(&axes) {
                     return Err(SurfaceError::NotSimilar);
                 }
-                let scale = scale_of(&[axes[0].length()]);
+                let scale = scale_of(a, &[axes[0].length()]);
                 let z = a.apply_vec(s.axis().as_vec()) * det.signum();
                 let screw = s
                     .transformed(a.apply(s.origin()), z, scale, det < 0.0, |d| a.apply_vec(d))
