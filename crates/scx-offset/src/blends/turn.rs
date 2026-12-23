@@ -26,7 +26,13 @@ pub(crate) fn prepare_turn(
     let asks: Vec<_> = faces.iter().map(|&id| (id, Length::ZERO)).collect();
     let mut budget = cx.budget();
     let mut carried = cx.metered(&mut budget, |cx| {
-        found(body, &asks, Moves::Turned, Picks::Not, cx)
+        found(
+            body,
+            &asks,
+            Moves::Turned,
+            (Picks::Not, &std::collections::BTreeSet::new()),
+            cx,
+        )
     })?;
     for &id in chamfers {
         if faces.contains(&id) || carried.iter().any(|c| c.face == id) {

@@ -108,6 +108,7 @@ use scx_surface::{
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
+mod across;
 mod cap;
 impl scx_brep::Located for ReplaceRefusal {
     fn loci(&self) -> Vec<scx_brep::Locus> {
@@ -1772,11 +1773,19 @@ fn replace_core(
         draft.finish(cx.doc)
     };
     let (made, changes) = finished.map_err(|u| LocalDefect::Finish(u.cause))?;
+    let warnings = plan
+        .opened_across
+        .iter()
+        .map(|&f| Warning {
+            entity: Entity::Face(f),
+            kind: WarningKind::RoundOpenedAcross,
+        })
+        .collect();
     Ok((
         Done::new(
             made,
             changes,
-            Report::new(Vec::new(), Vec::new(), raised, calls),
+            Report::new(warnings, Vec::new(), raised, calls),
         ),
         faces,
     ))
@@ -2664,6 +2673,8 @@ struct Plan {
     reshape: flip::Reshape,
     /// The step walls ([`step`]).
     steps: Vec<step::Step>,
+    /// The open rounds that go all the way across ([`across`]).
+    opened_across: BTreeSet<FaceId>,
 }
 
 /// How a moved vertex is placed.
@@ -3107,6 +3118,7 @@ impl Work<'_, '_> {
         // Edges between faces of one plane moved apart along it: a wall each ([`step`]),
         // whose ends the step places.
         let steps = self.steps(&changed)?;
+        self.passed_have_steps(&changed, &steps)?;
         let fixed: BTreeSet<VertexId> = steps.iter().flat_map(step::Step::vertices).collect();
         let mut placing: BTreeMap<VertexId, Placing> = BTreeMap::new();
         for &v in &moved {
@@ -3372,6 +3384,7 @@ impl Work<'_, '_> {
             dropped,
             splits,
             reshape,
+            opened_across: self.opened_across(&steps),
             steps,
         })
     }

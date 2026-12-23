@@ -152292,3 +152292,55 @@ sampled: none new. retries: none. splits: none.
   `faces_cross_shared::a_wall_through_a_skewed_patch_s_corner_is_never_cleared`.
 - sampled: none new. retries: none new (the along reading already followed a form's refusal). slow-downs: the clip's extra Newton
   start; an ordinary patch's trace 1305 to 1651 units of work.
+## PF7356 as built (12-23): a shell opened at a round
+
+- Fault: a round asked open beside moved walls was read as a blend that follows them: taken off, and made again on the cavity's walls at `r - t`. The
+  cavity then had a wall where the opening was asked, and the closed shell came back without a word (30 x 16 x 14, an edge rounded 5: 2769.03 at wall 1.5).
+- An open face is never carried (`blends::found`): it stays where it is, and the walls beside it are joined to it.
+- Walls that meet each other before either reaches the round (from `r (1 - cos(a / 2))` for a round of angle `a` between equal walls, `r (1 - 1 / sqrt 2)`
+  for a quarter) end square where the round begins (`replace/across.rs`, `Work::passes_over`): a wall's plane, now `d` from the axis, meets the round's
+  cylinder `acos(d / r)` round from its ruling, and the two have passed each other where these add up to the round between the rulings. True angles, taken
+  from the ruling into the face; the cylinder's `u` runs by rational quarters and gives an arc's length only over whole ones. Thinner walls run on to the
+  round, as in the pin. Taken only where proved: rulings across the whole length of each wall's edge, nothing of the boundary between, both walls ending
+  square or neither, each square end clear of the other wall. An
+  edge covers the stretch between the two heights its use ends at, each checked against the line's own end and the gap found taken off, and only where the line follows the axis and the use runs along it; the pcurve's control hull, which can
+  reach three times as far, only says where the boundary may stand between. Another piece of the round's cylinder, offset about the axis, goes no way. Any other curved wall that moves, or one that faces the round over part of its length, proves nothing.
+- A wall proved passed ends square by its own plane through the edge (`Work::straight`), not by the round's tangent plane there: a corner drawn as a conic
+  1e-6 off the circle of 5 is held as a cylinder whose tangent planes stand 4.8e-7 off the walls, and the two planes were compared over the distance to the
+  wall's frame too, so one wall got its step and the other ran on through it (16 x 14, 30 long, wall 2: 3307.91 for 3162.54, a sound solid). A wall passed
+  and left without a step for any other reason is refused (`Work::passed_have_steps`).
+- The opening jumps there from two strips' gap to the whole round. The result says so: `WarningKind::RoundOpenedAcross` on each face asked open.
+- The pieces of a split round are one face first (`shell::one_opening`, spheres before, cylinders now), so a split decides nothing.
+- `shell` declares every asked face that any route left whole (`declared_openings`), also where the result holds the pieces of a split face as one, asked open
+  or not (one half of a flat, the middle one of nine tiles). The face is whole where no edge of the result on its surface comes inside it, but those along the
+  body's own edges there, and a point inside it is on the result by the trims of its faces there (inside one, or outside them all; on an edge, or within
+  an edge's stated accuracy of it, another point is tried), not by its distance from their edges, which an opening one and a half zones wide has within a
+  zone of every point; where neither is shown, or the edges cannot be told clear of it the opening is named with no cause claimed. A wall
+  on that face's own offset, which nothing else accounts for, is an opening lost: refused (`ShellWhy::OpeningLost`). No wall there: the other walls closed
+  the cavity on the way (a ball cut near its pole, the barrel at walls 11 and 12, a rib as thin as two walls); the body is right, the pin's too, and the face
+  is named, `NotHonoured::ShellSealed`. Where the other half of a flat was to have a wall there too, a point inside the asked face says whether one stands
+  behind it. Where neither is shown (a face on a net, or a wall where a face of the body lies) it is named with no cause claimed,
+  `NotHonoured::ShellNotOpened`.
+- The pin (0711cd35e3, run 12-23): refuses the whole round from wall 1.5 (`EdgeVanishes`), builds it split at 12.5355 as scx does, and split at 11 gives another
+  body at 1.5 and 2 (`bug:round-opening-turns-on-its-split`). At one half of the round, and with the flats beside it open, the same volumes as scx.
+- Open: the round as a net is refused where the walls pass each other, and built where they do not. A corner's ball asked open alone: PF7517, below.
+- Tests: `shell_open_round.rs` (rounds of 30, 60 and 90 degrees at 0.985 and 1.015 of the thickness and at 2, each with six places of the seam; a round cut back
+  over half its length, a far wall with one half open, a round running into a rod of 20: right where the walls reach the round, else refused; a flat in two parts opened at either); a corner on a conic up to 1e-3 off the circle: built 1e-6 off, right or refused farther off; `across.rs` (a middle
+  third against the whole length, its pcurve a line and a cubic whose hull is the whole length); `shell.rs` (each half and each of nine tiles left whole, and opened, the middle tiles 10 and 1.5e-5 wide; a tile left in pieces; a wall that ends at the narrow tile).
+  Sampled: none. Retries: none. Cost: one surface comparison per open face and face of the result, and for an open face with a rim one point placed on the result, up to 18 more where that one is not told; not measured.
+
+## PF7517 as built (12-23): a shell open at a rounded corner's ball alone
+
+- Case: a block 30 x 16 x 14 with the three edges at a corner rounded 5, open at the ball. The pin (0711cd35e3) builds it: 1857.7854, 2641.9173, 3335.8982, 4472.4756,
+  5305.6548 at walls 1, 1.5, 2, 3, 4. scx refused it (`TopologyChanges`); now the same volumes, against the closed form `closed - pi / 6 (r^3 - (r - t)^3)` to 1e-9.
+- The gap. The ball stays and each round moves in about its axis, so along the arc between them they part by the wall. `step::rev_arc` takes such an arc
+  (`Work::open_ball_beside`: a great circle of the ball square to the round's axis, one radius): the rails are the arc and the moved round's circle in its plane, the wall the
+  plane annulus sector between them. The pin's wall there is ruled between the same two arcs (`create_step_wall`).
+- The corners. At each end three edges besides the arc: the next round's arc, and the two rounds' edges with the flat between them (`Work::ball_corner`). The ball keeps the
+  vertex, both those edges go to the new one, and the two walls share the edge between.
+- The opening. The cavity then comes up along the ball's own edges. `shell::direct` wrote its loop as a hole in the ball, a face of no area, and the gate searched that for
+  over a minute and left it undecided. Where a whole edge of the cavity's face is found along the open face's (lines by place, other
+  curves by record), both of them one plain loop, the shell is now the Boolean, chosen before anything is written. Finding none is no proof that the loops are apart. Two caps
+  of one seam stay a band (`band`): the seam they share bounds neither.
+- The ball with its three rounds stays refused, by the pin too.
+- Tests: `a_rounded_corner_opens_at_its_ball_alone` (also under the Full check), `nested_caps_on_one_seam_are_a_band`. Sampled: none. Retries: none.

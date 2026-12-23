@@ -31,6 +31,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
 - [`drafted-notch-split-low-volume`](#drafted-notch-split-low-volume): a drafted extrusion whose notch splits the section in two is too small.
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
+- [`round-opening-turns-on-its-split`](#round-opening-turns-on-its-split): a block shelled open at a rounded edge is refused, or given one of two bodies, by where the round's face is split.
 - [`symmetric-thicken-past-a-bend-loses-the-bend`](#symmetric-thicken-past-a-bend-loses-the-bend): a bent sheet thickened symmetrically, its axis's side past the bend's radius, loses the bend's outer round when the thickness is given along the sheet's normal; given against it, the solid is right.
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
 - [`round-fit-inside-rolling-ball`](#round-fit-inside-rolling-ball): a round between a cylinder and a sphere is fitted up to 3.7e-5 inside the rolling-ball surface, so the body is a little too small.
@@ -573,6 +574,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: 124π for one face, for two, and for a dome split down to its base or through its top.
 - Evidence: `crates/scx-offset/tests/shell_open_smooth.rs`, `a_dome_in_two_faces_opens_as_one_does` and `a_dome_split_down_to_its_base_opens_as_one_does`; research 74 §90.
 - Seen: pin 6fc7c8262c and earlier. Fixed in the pin at #34154 (pin 0711cd35e3): split pieces of one open dome are joined for the shell, 124π for every split it tests (`a_capsule_open_at_a_split_dome_keeps_the_dome_up_to_the_inner_wall`).
+
+### `round-opening-turns-on-its-split`
+
+**A block shelled open at a rounded edge is refused, or given one of two bodies, by where the round's face is split.**
+
+- Input: a 30 × 16 × 14 block, one long top edge rounded 5, shelled inward and open at the round: the round in one face, or split along its length at z = 12.5355 or z = 11.
+- Truth: a split moves no point of the body, so the three open alike. From wall 1.464 (5 (1 - 1/√2)) the two walls' insets meet each other before either reaches the round, and each wall ends square where the round begins: 2498.6549 at 1.5, 3162.5398 at 2 (closed form in the test).
+- solidcore: in one face, refused at walls 1.5, 2, 3 and 4 (`EdgeVanishes`), built at 1 and 1.4. Split at 12.5355, the truth. Split at 11, 2598.3857 at 1.5 and 3307.9108 at 2 (one wall square, the other run on past it), the truth at 3 and 4.
+- scx: the truth for all three.
+- Evidence: `crates/scx-offset/tests/shell_open_round.rs`; the pin run 12-23 through `solidcore_ops::offset::shell`, every fix on.
+- Seen: pin 0711cd35e3.
 
 ### `chord-round-low-volume`
 
