@@ -93,6 +93,11 @@ fn owes(a: Option<Owed>, b: Option<Owed>) -> Option<Owed> {
     }
 }
 
+/// One rail read against one piece of a seam: what it owes, `None` where it is proved.
+struct Reading {
+    owed: Option<Owed>,
+}
+
 /// One end of a rail that stands on the seam.
 struct Standing {
     point: Point3,
@@ -282,7 +287,7 @@ impl Insert<'_> {
                             budget,
                         )?
                         .ok_or_else(|| undecided(f.lead()))?;
-                    owed = owes(owed, read);
+                    owed = owes(owed, read.owed);
                 }
             }
         }
@@ -306,8 +311,7 @@ impl Insert<'_> {
             let piece = here.iter().map(|h| h.piece).max().unwrap_or(0);
             here.retain(|h| h.piece == piece);
             let (a, b) = match here.as_slice() {
-                [a, b] if a.arrives && !b.arrives => (a, b),
-                [b, a] if a.arrives && !b.arrives => (a, b),
+                [a, b] | [b, a] if a.arrives && !b.arrives => (a, b),
                 _ => return Err(undecided(x)),
             };
             if a.side == 0.0 || b.side == 0.0 {
@@ -370,7 +374,7 @@ impl Insert<'_> {
         (piece, s, start): (usize, &SeamEdge, VertexId),
         (standing, passed): (&mut Vec<Standing>, &mut Vec<Passage>),
         budget: &mut Budget,
-    ) -> Result<Option<Option<Owed>>, InsertError> {
+    ) -> Result<Option<Reading>, InsertError> {
         spend(budget, self.stop)?;
         let over = r.over();
         let on_wall = OnWall {
@@ -390,7 +394,7 @@ impl Insert<'_> {
             held: [None; 2],
         };
         let (found, owed) = match s.piece.meets(&on_wall, budget, self.stop) {
-            Ok(Met::Miss) => return Ok(Some(None)),
+            Ok(Met::Miss) => return Ok(Some(Reading { owed: None })),
             Ok(Met::Contacts(c)) => (c, None),
             // taken in either mode, and owed: no proof stands beside it yet
             Ok(Met::Undecided(u)) => {
@@ -399,7 +403,7 @@ impl Insert<'_> {
                 };
                 let owed = Some(u.owed.unwrap_or(Owed::RailEnd));
                 match u.found {
-                    Found::Miss => return Ok(Some(owed)),
+                    Found::Miss => return Ok(Some(Reading { owed })),
                     Found::Contacts(c) => (c, owed),
                 }
             }
@@ -460,6 +464,6 @@ impl Insert<'_> {
                 });
             }
         }
-        Ok(Some(owed))
+        Ok(Some(Reading { owed }))
     }
 }

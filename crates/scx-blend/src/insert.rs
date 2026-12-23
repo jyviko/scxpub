@@ -20052,7 +20052,7 @@ impl Insert<'_> {
                     *unproved = self
                         .exits
                         .unproved_at(*v)
-                        .or(found.unproved.then_some(Owed::RailEnd));
+                        .or_else(|| found.unproved.then_some(Owed::RailEnd));
                 }
                 cuts.extend(feet.iter().filter(|c| c.rail == [chain, i, j] && self.exits.of(c.seam, c.foot).is_none()).map(|c| {
                     let cut = Cut {
