@@ -12,7 +12,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_planar::Segment;
 use scx_surface::Surface;
 
@@ -147,19 +147,39 @@ fn a_leaning_box_s_corners_are_rolled_in_either_form() {
     }
 }
 
+/// The disc's hole on the analytic body, in both modes, against the same truths. The first
+/// pass's cut curve has a knot `3e-13` from the vertex the second pass's spine joins at: its net
+/// had a span that long, an inner pole of four faces, and the check was not clean. The one pass
+/// gave 9601.829151 and 9601.964626 with a clean check.
+#[test]
+fn a_hole_whose_cut_curve_has_a_knot_at_the_corner_is_clean() {
+    let b = holed(most_of_a_disc(), 0.0);
+    for (k, truth) in [(0.5, 9_601.831_491_810), (1.0, 9_601.969_088_218)] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let v = vol(&rounded(&b, false, proofs, [0.5, k]).unwrap());
+            assert!(
+                (v - truth).abs() < 1e-8 * truth,
+                "{k} {proofs:?}: {v} against {truth}"
+            );
+        }
+    }
+}
+
 /// What the traces the choice was read off owe stays on the result, though both passes trace
-/// again: noted on the body under Sample, and nothing under Prove, whose traces are proved.
+/// again: noted on the body where they are sampled, a net's. On the analytic body the odd
+/// rounds are the closed form, whose crossings owe nothing in either mode, so nothing of them
+/// is noted.
 #[test]
 fn a_sampled_choice_is_noted_on_the_body() {
     let b = holed(rect([-16.0, -16.0], [16.0, 16.0]), 0.0);
-    let owes = |proofs| {
-        let out = rounded(&b, false, proofs, [1.0, 1.0]).unwrap();
-        out.noted()
-            .iter()
-            .any(|n| format!("{n:?}").contains("LeaveCross"))
+    let notes = |nets, proofs| {
+        let out = rounded(&b, nets, proofs, [1.0, 1.0]).unwrap();
+        [Owed::SampledTrace, Owed::ExitSamples, Owed::LeaveCross]
+            .map(|owed| out.noted().contains(&Basis::Decided { owed }))
     };
-    assert!(owes(Proofs::Sample));
-    assert!(!owes(Proofs::Prove));
+    assert_eq!(notes(true, Proofs::Sample), [true; 3]);
+    assert!(!notes(false, Proofs::Sample)[2]);
+    assert_eq!(notes(false, Proofs::Prove), [false; 3]);
 }
 
 /// Uprights whose rounds leave no room on a cut curve between them are refused naming the

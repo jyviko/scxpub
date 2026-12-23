@@ -4580,7 +4580,14 @@ pub(crate) fn join_link(
     } else {
         Approach::Below
     };
-    let d_next = joined.jet::<1>(joint, beyond).d[0];
+    // the joint may stand on a knot beside the vertex ([`Spine::joined`])
+    let met = if after {
+        joined.after().last()
+    } else {
+        joined.before().last()
+    };
+    let met = met.map_or(joint, |p| p.joint);
+    let d_next = joined.jet::<1>(met, beyond).d[0];
     // one spine only where it turns at the joint within #16627's first-order angle for the
     // blend's size (the pin's `join_within_xsect_tolerance_deg`, [`crate::join_gap::behind`]):
     // the sections either side of its knot then hold the rails within the intersection

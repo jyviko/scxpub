@@ -20,7 +20,7 @@
 use core::cmp::Ordering;
 use std::sync::Arc;
 
-use scx_curve::Curve;
+use scx_curve::{Curve, INNER_POLE_ZONE};
 use scx_num::domain::ParamDomain;
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
@@ -469,6 +469,11 @@ impl Spine {
     /// spine's speed at the joint from the joined side over `next`'s there. `gap` is how far
     /// the two may stand apart there (the edges' accuracy).
     ///
+    /// Where a knot of either curve stands within the curve check's inner pole zone
+    /// ([`INNER_POLE_ZONE`]) of the joint, the joint is on the knot ([`on_break`], row `PF7282`):
+    /// each is a break of the spine, and the net's span between the two would be one point of a
+    /// rail. The last piece holds where the joint is.
+    ///
     /// # Errors
     ///
     /// [`JoinError`]: a joint not past those joined on that side, a speed that is zero or not
@@ -523,6 +528,7 @@ impl Spine {
         if apart.is_nan() || apart > gap {
             return Err(JoinError::Apart);
         }
+        let (joint, at) = on_break(&self, &next, (joint, at), (s, n), after, gap);
         let piece = Piece {
             curve: next,
             joint,
@@ -659,6 +665,45 @@ impl Spine {
             *d *= f;
         }
         j
+    }
+}
+
+/// Where `spine` and `next` join once the joint, `joint` on the one and `at` on the other, their
+/// speeds there `s` and `n`, is put on a knot of either within [`INNER_POLE_ZONE`] of it, the
+/// nearest first (row `PF7282`: the first pass cuts its intersection curve at a vertex `3e-13`
+/// from the curve's own knot there, and the second pass's spine joins at the vertex). The two
+/// stand within `gap` of each other at the place taken as at the one asked, so either is the
+/// joint as far as the edges say; where they do not, or a joint is there already, it stays.
+///
+/// A joint short of a knot of multiplicity the degree is the caller's to cut the curve at (row
+/// `PF2841`); this holds for a knot the curve runs smoothly through too.
+fn on_break(
+    spine: &Spine,
+    next: &Curve,
+    (joint, at): (f64, f64),
+    (s, n): (f64, f64),
+    after: bool,
+    gap: f64,
+) -> (f64, f64) {
+    let near = |breaks: Vec<f64>, t: f64| -> f64 {
+        breaks
+            .into_iter()
+            .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+            .unwrap_or(t)
+    };
+    let (w, wn) = (INNER_POLE_ZONE / s, INNER_POLE_ZONE / n);
+    let to = near(spine.breaks(joint - w, joint + w), joint);
+    let from = near(Spine::from(next.clone()).breaks(at - wn, at + wn), at);
+    let past = if after {
+        spine.after.last().is_none_or(|p| to > p.joint)
+    } else {
+        spine.before.last().is_none_or(|p| to < p.joint)
+    };
+    let apart = (spine.point(to) - next.point(from)).length();
+    if past && apart <= gap {
+        (to, from)
+    } else {
+        (joint, at)
     }
 }
 
@@ -1139,6 +1184,48 @@ mod tests {
                 assert!((bend - 1.0).abs() < 0.02, "{t}: {bend}");
             }
         }
+    }
+
+    /// Row `PF7282`: a joint a hair from a knot of either curve is on the knot, so the spine has
+    /// one break there, both ways along it; a knot past the inner pole zone keeps its own break,
+    /// and so does one where the two curves stand further apart than the gap.
+    #[test]
+    fn a_joint_beside_a_knot_is_on_it() {
+        // the line along x, as cubics of three spans with double knots, `x` its parameter
+        let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0, 1.0];
+        let kv = scx_nurbs::KnotVector::new(3, knots.to_vec()).unwrap();
+        let pts = (1..9)
+            .map(|i| [knots[i..i + 3].iter().sum::<f64>() / 3.0, 0.0, 0.0])
+            .collect();
+        let curve = Curve::Nurbs(Arc::new(scx_nurbs::NurbsCurve::new(kv, pts, None).unwrap()));
+        let line = |x: f64, y: f64| {
+            Curve::Line(Line::new(Point3::new(x, y, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap())
+        };
+        for after in [false, true] {
+            for (off, y, breaks) in [
+                (3e-13, 0.0, 1),
+                (-3e-13, 0.0, 1),
+                (5e-7, 0.0, 1),
+                (1e-3, 0.0, 2),
+                (5e-7, 1e-12, 2),
+            ] {
+                let off = if after { -off } else { off };
+                let joint = 0.5 - off;
+                let gap = if y > 0.0 { 1e-10 } else { 1e-6 };
+                let s = Spine::from(curve.clone())
+                    .joined(after, joint, line(joint, y), 0.0, after, gap)
+                    .unwrap();
+                let found = s.breaks(0.3, 0.7);
+                assert_eq!(found.len(), breaks, "{after} {off} {y}: {found:?}");
+                let on = if breaks == 1 { 0.5 } else { joint };
+                assert_eq!(s.joints(), [on], "{after} {off} {y}");
+            }
+        }
+        // the piece's own knot beside the place it is read from
+        let s = Spine::from(line(0.0, 0.0))
+            .joined(true, 0.5, curve, 0.5 - 3e-13, true, 1e-6)
+            .unwrap();
+        assert_eq!(s.breaks(0.3, 0.7), [0.5]);
     }
 
     // The limitation left by row PF6270, as it is today: a straight piece run on past a line 1.3e-6
