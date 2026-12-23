@@ -488,7 +488,7 @@ fn stays(geom: &UseGeom, axis: ParamAxis, knot: f64, above: bool) -> bool {
 }
 
 /// `b` clipped to `s`'s own domain where that is bounded; `None` where nothing is left.
-fn clipped(s: &Surface, b: Extent2d) -> Option<Extent2d> {
+pub(crate) fn clipped(s: &Surface, b: Extent2d) -> Option<Extent2d> {
     let dom = s.domain();
     let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
         ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),

@@ -194,7 +194,7 @@ point all_untwisted_nurbs
   expect match
 
 point cap_twisted
-  note The 16 end-cap edges alone (R19c), r 0.2, twist 90: both refuse here; SolidCraft's own pin sweep (another body) rounds them to 1205.432536.
+  note The 16 end-cap edges alone (R19c), r 0.2, twist 90: under Sample scx rounds them to 1205.432543; the pin refuses this body (BlendFailed: no meeting of the round and a side face). SolidCraft's own sweep of the profile is another body, not this input.
   row PF6368
   mode sample
   param L 10.0
@@ -216,10 +216,36 @@ point cap_twisted
   param twist 90.0
   param w 2.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
+  expect ahead
+
+point cap_twisted_prove
+  note cap_twisted under Prove: scx builds it, 1205.432539, and nothing is found wrong with it; the check leaves 72 pairs of faces undecided, a twisted wall or a round on one in each, since a sweep with no closed form has no proved intersection. The pin refuses this body.
+  row PF7260
+  mode prove
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges cap1
+  param hole on
+  param nurbs off
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":1186.8713407675884,"edges":112,"faces":42,"outcome":"invalid","rank":1,"vertices":72,"volume":1205.4325394247994}
 
 point cap_twisted_nurbs
-  note NURBS twin of cap_twisted: The 16 end-cap edges alone (R19c), r 0.2, twist 90: both refuse here; SolidCraft's own pin sweep (another body) rounds them to 1205.432536.
+  note NURBS twin of cap_twisted: The 16 end-cap edges alone (R19c), r 0.2, twist 90: under Sample scx rounds them to 1205.432543; the pin refuses this body (BlendFailed: no meeting of the round and a side face). SolidCraft's own sweep of the profile is another body, not this input.
   mode sample
   param L 10.0
   param ang 90.0
@@ -240,7 +266,33 @@ point cap_twisted_nurbs
   param twist 90.0
   param w 2.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
+  expect ahead
+
+point cap_twisted_prove_nurbs
+  note NURBS twin of cap_twisted_prove: cap_twisted under Prove: scx builds it, 1205.432539, and nothing is found wrong with it; the check leaves 72 pairs of faces undecided, a twisted wall or a round on one in each, since a sweep with no closed form has no proved intersection. The pin refuses this body.
+  row PF7260
+  mode prove
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges cap1
+  param hole on
+  param nurbs on
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":1186.8713407675884,"edges":112,"faces":42,"outcome":"invalid","rank":1,"vertices":72,"volume":1205.4325394247994}
 
 point helix_exact
   note Exact helix rh 20 pitch 40 half a turn, twist 90: V = A x length = 7957.283824. scx takes some 35 s to build it against the pin's 0.6 (PF6372).
@@ -292,8 +344,7 @@ point helix_exact_nurbs
   expect match
 
 point design
-  note The design (user case 19): the 48 edges at r 0.2, twist 90. The pin builds 98 faces; scx refuses the corners of twisted walls and caps.
-  row PF6367
+  note The design (user case 19): the 48 edges at r 0.2, twist 90, 98 faces. V = 1196.454102 by level slices (tests/swept.rs), the ball rolled round each cap corner; the pin fills the concave ones and is 2.1e-3 under.
   mode sample
   param L 10.0
   param ang 90.0
@@ -314,12 +365,10 @@ point design
   param twist 90.0
   param w 2.0
   pin {"area":1079.9670889139315,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1196.4520220985828}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+  expect truth 1196.454102 tol 0.0001 bug flat-cap-corner-filled
 
 point design_nurbs
-  note NURBS twin of design: The design (user case 19): the 48 edges at r 0.2, twist 90. The pin builds 98 faces; scx refuses the corners of twisted walls and caps.
-  row PF6367
+  note NURBS twin of design: The design (user case 19): the 48 edges at r 0.2, twist 90, 98 faces. V = 1196.454102 by level slices (tests/swept.rs), the ball rolled round each cap corner; the pin fills the concave ones and is 2.1e-3 under.
   mode sample
   param L 10.0
   param ang 90.0
@@ -340,12 +389,10 @@ point design_nurbs
   param twist 90.0
   param w 2.0
   pin {"area":1079.967088902172,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1196.4520221187488}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+  expect truth 1196.454102 tol 0.0001 bug flat-cap-corner-filled
 
 point root_vertex
-  note The three edges at a cap's concave root corner (R19a), r 0.2, twist 90: scx refuses, the pin builds.
-  row PF6367
+  note The three edges at a cap's concave root corner (R19a), r 0.2, twist 90: V = 1206.532792 by level slices.
   mode sample
   param L 10.0
   param ang 90.0
@@ -366,12 +413,10 @@ point root_vertex
   param twist 90.0
   param w 2.0
   pin {"area":1197.5309987549551,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.532797455882}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+  expect match
 
 point root_vertex_nurbs
-  note NURBS twin of root_vertex: The three edges at a cap's concave root corner (R19a), r 0.2, twist 90: scx refuses, the pin builds.
-  row PF6367
+  note NURBS twin of root_vertex: The three edges at a cap's concave root corner (R19a), r 0.2, twist 90: V = 1206.532792 by level slices.
   mode sample
   param L 10.0
   param ang 90.0
@@ -392,12 +437,10 @@ point root_vertex_nurbs
   param twist 90.0
   param w 2.0
   pin {"area":1197.5309812103976,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.5327974558086}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+  expect match
 
 point hole_vertex
-  note The three edges at a cap's hole corner (R19b), r 0.2, twist 90: scx refuses, the pin builds.
-  row PF6367
+  note The three edges at a cap's hole corner (R19b), r 0.2, twist 90: V = 1206.787527 by level slices.
   mode sample
   param L 10.0
   param ang 90.0
@@ -418,12 +461,10 @@ point hole_vertex
   param twist 90.0
   param w 2.0
   pin {"area":1199.780532618564,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.7875259253642}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+  expect match
 
 point hole_vertex_nurbs
-  note NURBS twin of hole_vertex: The three edges at a cap's hole corner (R19b), r 0.2, twist 90: scx refuses, the pin builds.
-  row PF6367
+  note NURBS twin of hole_vertex: The three edges at a cap's hole corner (R19b), r 0.2, twist 90: V = 1206.787527 by level slices.
   mode sample
   param L 10.0
   param ang 90.0
@@ -444,8 +485,7 @@ point hole_vertex_nurbs
   param twist 90.0
   param w 2.0
   pin {"area":1199.7805073393376,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.7875259280318}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+  expect match
 
 point lens_on_spline
   note One lens reaching out in the bow's plane (R19d): its sections turn back at the bend, its walls stay clear of each other. V = A L cos(lean) = 538.918367; the sections sweep about 0.2 past the walls, which the body leaves out.
@@ -880,8 +920,7 @@ point arc12_along_nurbs
   expect match
 
 point arc30_root_vertex
-  note The three edges at a root of the end cap: both kernels build them, scx 5686.817786 and the pin 5686.817945. The volume integrated by slices, without a kernel, is 5686.817946: the pin's is right and scx's is 1.6e-4 too small.
-  row PF7124
+  note The three edges at a root of the end cap, 5686.817946 by both kernels and by slices of the solid without a kernel.
   mode sample
   param L 10.0
   param ang 90.0
@@ -902,9 +941,7 @@ point arc30_root_vertex
   param twist 0.0
   param w 2.0
   pin {"area":3881.94050352277,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5686.817945394546}
-  expect known
-  scx {"area":3881.940150416354,"edges":58,"faces":22,"outcome":"warned","rank":3,"vertices":38,"volume":5686.8177857035325}
-  wrong scx
+  expect match
 
 point arc30_root_vertex_nurbs
   note NURBS twin of arc30_root_vertex: The three edges at a root of the end cap: the pin builds the twin too, 5686.817945. Failure: scx refuses the images of faces it rounds.
@@ -930,9 +967,9 @@ point arc30_root_vertex_nurbs
   param w 2.0
   pin {"area":3881.9404855279217,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5686.8179453947305}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":1,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
   twin scx PF7124 verdict right=analytic
-  equivalence required the images are the same faces, so the rounded body is one solid: scx builds one from the analytic faces, itself 1.6e-4 too small (right=analytic is of the verdict alone), and refuses the images
+  equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the analytic faces and refuses the images
 
 point arc10_tips
   note The 4 tips rounded, rp 10: V = 1892.358404 by the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc).
@@ -1725,8 +1762,7 @@ point arc9_all_nurbs
   scx {"area":null,"kind":"unsupported","name":"trace_tangent_end","node":1,"outcome":"trace_tangent_end","rank":0,"volume":null}
 
 point arc30_caps
-  note Rounds on the 32 cap edges of the star round an arc clear of its axis: the pin builds them, scx refuses. Failure: scx refuses.
-  row PF7124
+  note Rounds on the 32 cap edges of the star round an arc clear of its axis: both kernels build them, 5685.4947.
   mode sample
   param L 10.0
   param ang 90.0
@@ -1747,11 +1783,10 @@ point arc30_caps
   param twist 0.0
   param w 2.0
   pin {"area":3870.560380126507,"edges":140,"faces":50,"outcome":"valid","rank":4,"vertices":92,"volume":5685.4947230794805}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":1,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  expect match
 
 point arc30_caps_nurbs
-  note NURBS twin of arc30_caps: Rounds on the 32 cap edges of the star round an arc clear of its axis: both kernels build them from the NURBS walls; scx refuses the analytic ones (PF7124).
+  note NURBS twin of arc30_caps: Rounds on the 32 cap edges of the star round an arc clear of its axis: both kernels build them.
   mode sample
   param L 10.0
   param ang 90.0
@@ -1773,12 +1808,9 @@ point arc30_caps_nurbs
   param w 2.0
   pin {"area":3870.560380152845,"edges":140,"faces":50,"outcome":"valid","rank":4,"vertices":92,"volume":5685.49472307942}
   expect match
-  twin scx PF7124 verdict right=nurbs
-  equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the images, as the pin does from both, and refuses the analytic faces
 
 point arc30_cap1
-  note Rounds on the end cap's 16 edges, the bend clear of the section: the pin builds them, scx refuses. Failure: scx refuses.
-  row PF7124
+  note Rounds on the end cap's 16 edges, the bend clear of the section: both kernels build them, 5686.1550.
   mode sample
   param L 10.0
   param ang 90.0
@@ -1799,11 +1831,10 @@ point arc30_cap1
   param twist 0.0
   param w 2.0
   pin {"area":3877.214623662848,"edges":94,"faces":34,"outcome":"valid","rank":4,"vertices":62,"volume":5686.154964069223}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":1,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  expect match
 
 point arc30_cap1_nurbs
-  note NURBS twin of arc30_cap1: Rounds on the end cap's 16 edges, the bend clear of the section: both kernels build them from the NURBS walls; scx refuses the analytic ones (PF7124).
+  note NURBS twin of arc30_cap1: Rounds on the end cap's 16 edges, the bend clear of the section: both kernels build them.
   mode sample
   param L 10.0
   param ang 90.0
@@ -1825,8 +1856,6 @@ point arc30_cap1_nurbs
   param w 2.0
   pin {"area":3877.214599963386,"edges":94,"faces":34,"outcome":"valid","rank":4,"vertices":62,"volume":5686.154964069163}
   expect match
-  twin scx PF7124 verdict right=nurbs
-  equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the images, as the pin does from both, and refuses the analytic faces
 
 point arc30_hole_vertex
   note The three edges at a hole corner of the end cap: the pin builds them, scx refuses. Failure: scx refuses.

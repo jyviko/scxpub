@@ -581,7 +581,7 @@ enum Unsettled {
     Passed,
     /// No reading holds it: the crossing stays undecided.
     Refused,
-    /// Read below on the edge's nearly iso pcurve as a graph ([`iso::Band`], row `PF5771`),
+    /// Read below on the edge's pcurve as a graph ([`iso::Band`], rows `PF5771`, `PF6367`),
     /// and undecided unless a crossing is read there.
     Graph,
 }
@@ -1093,9 +1093,8 @@ fn leave_read(
             // round's net reaching the top plane short of the End)
             // the gauge is a still angle line, not an exact iso line ([`iso::iso_or_still`])
             let mut still = false;
-            // an iso line to its fit's rounding, read as the graph it is where the band moves
-            // a point on the support by no more than the edge's accuracy (row PF5771); the
-            // crossing is checked below
+            // an iso line to its fit's rounding (row PF5771) or a seam slanted across a
+            // cylinder (row PF6367), read as the graph it is; the crossing is checked below
             let mut band = None;
             if form.is_none()
                 && seams
@@ -1103,8 +1102,8 @@ fn leave_read(
                 && iso::iso_or_still(body, face_id, support.surface(), c, lv.continued()).is_none()
             {
                 match iso::iso_band(body, face_id, support.surface(), c, lv.continued()) {
-                    Some(b) if lv.band_within(&b, c, budget)? => band = Some(b),
-                    _ => continue,
+                    Some(b) => band = Some(b),
+                    None => continue,
                 }
             }
             let gauge = match (&form, seams && joins) {
@@ -1496,12 +1495,12 @@ impl<'l> Leaver<'_, 'l> {
         let swept = match (&form, iso) {
             (None, None) => {
                 let Some(s) = fence::swept(self.surface, c) else {
-                    // a nearly iso pcurve, read below as its graph (row PF5771): the system's
+                    // a pcurve read below as its graph (rows PF5771, PF6367): the system's
                     // double root at a smooth seam, read only in the pass that reads seams and
                     // passed in the other, as an iso line's is
-                    let band =
-                        iso::iso_band(self.body, self.face, self.surface, c, self.continued());
-                    if !matches!(&band, Some(b) if self.band_within(b, c, budget)?) {
+                    if iso::iso_band(self.body, self.face, self.surface, c, self.continued())
+                        .is_none()
+                    {
                         return Ok(Unsettled::Refused);
                     }
                     if seams {
@@ -1594,24 +1593,7 @@ impl<'l> Leaver<'_, 'l> {
                 .is_some_and(|s| core::ptr::eq(s.surface(), self.surface))
     }
 
-    /// Row `PF5771`: whether band `b` of candidate `c`'s pcurve moves a point on the
-    /// support by no more than the edge's accuracy: its width times the support's largest
-    /// rate along its parameter over the box the pcurve lies in, enclosed. Only then does a
-    /// foot inside the band stand within that accuracy of the pcurve's point of the same other
-    /// parameter, so a band wide in space (a slanted curve's, or a rail beside the seam inside
-    /// it) is never read as a crossing (t2 1218zzFY).
-    fn band_within(
-        &self,
-        b: &iso::Band,
-        c: &Candidate<'_>,
-        budget: &mut Budget,
-    ) -> Result<bool, TraceError> {
-        Ok(b.moves(self.surface, budget)?
-            .is_some_and(|moved| moved <= c.accuracy))
-    }
-
-    /// Row `PF5771`: whether the crossing `found` of band `b`'s graph ([`Self::band_within`])
-    /// is one of candidate `c`'s edge: the rail's foot there takes an other parameter inside
+    /// Row `PF5771`: whether the crossing `found` of the graph `b` ([`iso::Band`]) is one of candidate `c`'s edge: the rail's foot there takes an other parameter inside
     /// the band's [`iso::Band::span`] (the proved box's, at the root window's middle), and the
     /// faces continue each other at the edge's point there, a smooth seam with no crease or
     /// cusp ([`crate::chain::smooth_at`]).
@@ -2818,16 +2800,20 @@ mod tests {
 
     /// A cubic pcurve `(u, v)` over `[0, 1]`, `v` its parameter, `u` from its controls.
     pub(super) fn pcurve(u: [f64; 4]) -> Curve2 {
-        let knots =
-            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
-        let pts = vec![
+        pcurve_through([
             [u[0], 0.0],
             [u[1], 1.0 / 3.0],
             [u[2], 2.0 / 3.0],
             [u[3], 1.0],
-        ];
+        ])
+    }
+
+    /// A cubic pcurve over `[0, 1]` with the control points `at`.
+    pub(super) fn pcurve_through(at: [[f64; 2]; 4]) -> Curve2 {
+        let knots =
+            scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
         Curve2::Nurbs(std::sync::Arc::new(
-            scx_nurbs::NurbsCurve::new(knots, pts, None).unwrap(),
+            scx_nurbs::NurbsCurve::new(knots, at.to_vec(), None).unwrap(),
         ))
     }
 
@@ -2912,9 +2898,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(holds(down, roots[2]) && !holds(down, roots[1]), "{down:?}");
-        // the band alone: both ends outside it, opposite sides, as the old read took it
+        // the hull of the pcurve's `u` alone: both ends outside it, opposite sides, as the
+        // old read took it
         let ends = [rail_u(Ivl::from(0.01)), rail_u(Ivl::from(0.99))];
-        assert!(ends[0].hi < band.at.lo && ends[1].lo > band.at.hi);
+        assert!(ends[0].hi < 0.0 && ends[1].lo > w);
     }
 
     /// Row `PF5771` (t2 1218zzFY): a window's outside end widened past the march's bracket
