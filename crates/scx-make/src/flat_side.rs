@@ -168,7 +168,7 @@ mod tests {
         assert!(!square_to([a, b], [x, y], y));
         let far = [
             Point2::new(65536.0, 0.0),
-            Point2::new(1.0, 2.0_f64.powi(-35)),
+            Point2::new(1.0, 1.0 / 34_359_738_368.0),
         ];
         assert!(!square_to(far, [x, y], y * -1.0));
         assert!(square_to([a, Point2::new(1.0, 7.0)], [x, y], x));
@@ -209,7 +209,7 @@ mod tests {
     /// A tip `e` from the axis put on it: the ring between the two sides, exactly.
     #[test]
     fn a_tip_put_on_the_axis_records_what_it_gains() {
-        for (e, far) in [(3e-6, 1.0), (2.0_f64.powi(-27), 402.0)] {
+        for (e, far) in [(3e-6, 1.0), (1.0 / 134_217_728.0, 402.0)] {
             let r = onto_axis(e, far, 3.0, 1.0).unwrap();
             // the frustum's sector less the cone's: h / 6 (e^2 + e R)
             let gained = 3.0 / 6.0 * (e * e + e * far);

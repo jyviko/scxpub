@@ -10182,7 +10182,10 @@ fn plain_and_moved() -> [Frame; 2] {
 /// of 401 and 0.0104 at 65535. Each is recorded, once, with one warning, the same in both frames.
 #[test]
 fn a_rise_under_the_places_rounding_is_recorded_by_a_revolve() {
-    for (far, rise) in [(402.0, 2.0_f64.powi(-27)), (65536.0, 2.0_f64.powi(-35))] {
+    for (far, rise) in [
+        (402.0, 1.0 / 134_217_728.0),
+        (65536.0, 1.0 / 34_359_738_368.0),
+    ] {
         for sign in [1.0, -1.0] {
             let points = [[1.0, 0.0], [far, -sign * rise], [far, 3.0], [2.0, 3.0]];
             let made = plain_and_moved().map(|frame| {
@@ -10213,7 +10216,7 @@ fn a_rise_under_the_places_rounding_is_recorded_by_a_revolve() {
 /// gains `(e^2 + 402 e) / 2`, 1.5e-6 mm3, wherever the frame stands.
 #[test]
 fn a_tip_under_the_places_rounding_is_recorded_by_a_revolve() {
-    let (e, far) = (2.0_f64.powi(-27), 402.0);
+    let (e, far) = (1.0 / 134_217_728.0, 402.0);
     for frame in plain_and_moved() {
         let points = [[e, 0.0], [far, 0.0], [far, 3.0]];
         let made = scx_make::revolve(
@@ -10241,7 +10244,10 @@ fn a_tip_under_the_places_rounding_is_recorded_by_a_revolve() {
 #[test]
 fn a_rise_under_the_places_rounding_is_recorded_by_a_sweep() {
     let (rho, theta) = (2.0, 1.0);
-    for (width, rise) in [(401.0, 2.0_f64.powi(-27)), (65535.0, 2.0_f64.powi(-35))] {
+    for (width, rise) in [
+        (401.0, 1.0 / 134_217_728.0),
+        (65535.0, 1.0 / 34_359_738_368.0),
+    ] {
         for (k, frame) in plain_and_moved().iter().enumerate() {
             for past in [-1.0, 1.0] {
                 let near = rho + past;
@@ -10282,7 +10288,7 @@ fn a_rise_under_the_places_rounding_is_recorded_by_a_sweep() {
 #[test]
 fn a_vertex_short_of_a_lone_bends_axis_put_on_it_records_what_it_gains() {
     for (k, frame) in plain_and_moved().iter().enumerate() {
-        for e in [3e-6, 2.0_f64.powi(-20)] {
+        for e in [3e-6, 1.0 / 1_048_576.0] {
             let points = [
                 [-4.0, 0.0],
                 [3.0, 0.0],
