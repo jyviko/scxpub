@@ -36,6 +36,12 @@
 //! Full. The pin spaces its wires afresh each round by chord length, which moves with every
 //! station and leaves the skin farther off between the rails.
 //!
+//! The rails say nothing of how far apart two sections are that every one of them meets at one
+//! point (no way from the one to the other along any rail). The plain loft's parameters are then
+//! kept for good, stations and all, each at its share of the plain step ([`Ways::new`]'s `None`).
+//! So a wall away from the rails moves, within what the loft leaves free there, at the tolerance
+//! where the first station is asked for, and at no other.
+//!
 //! **Beside a rail's corner.** The skin runs smooth through a wire where a rail turns a corner (a
 //! polyline's, met at a section), and bows off the rail on both sides of it by about the turn times
 //! the wires' step there. A span refined on one side of such a wire is refined on the other

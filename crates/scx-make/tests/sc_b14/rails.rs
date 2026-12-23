@@ -355,22 +355,42 @@ fn sections_of_an_arc_and_a_line_take_rails() {
         .map(|i| f64::from(i) * 0.5)
         .map(|z| p3(0.0, 10.0 + 5.0 * bulge(z), z))
         .collect();
-    let b = railed(&s, core::slice::from_ref(&r), RailFit::Scale).unwrap();
-    clean(&b);
-    let w = worst(&b, &r);
-    // Within the loft's tolerance, 6.185e-3 (1.1e-3 off, on 9 wires).
-    assert!(w < 6.1e-3, "the rail is {w} mm off the loft");
-    let (lo, hi) = bbox(&b);
-    let d = hi - lo;
-    let v = volume(&b);
-    assert!(
-        v > 40.0 * 50.0 * PI && v < d.x * d.y * d.z,
-        "volume {v}, box {d:?}"
-    );
-    assert!(
-        hi.y > 15.0 - 1e-2 && lo.z.abs() < 1e-4 && (hi.z - 40.0).abs() < 1e-4,
-        "{lo:?} {hi:?}"
-    );
+    let pts = section_points(&s);
+    let within = tol(pts.iter().chain(&r));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let doc = Document::default();
+        let set = Settings::new().with_proofs(proofs);
+        let b = loft_rails(
+            &s,
+            &Loft::new(),
+            &[polyline(&r)],
+            RailFit::Scale,
+            within,
+            &mut Cx::new(&doc, &set, &mut Scratch::new(), &Stop::new(), &NoTrace),
+        )
+        .unwrap()
+        .body;
+        clean(&b);
+        let w = worst(&b, &r);
+        let within = within.length().mm();
+        assert!(
+            w <= within,
+            "{proofs:?}: {w} mm off, past the loft's {within}"
+        );
+        // 1.1e-3 off, on 9 wires: held near it, well inside the loft's tolerance of 6.185e-3.
+        assert!(w < 1.3e-3, "{proofs:?}: the rail is {w} mm off the loft");
+        let (lo, hi) = bbox(&b);
+        let d = hi - lo;
+        let v = volume(&b);
+        assert!(
+            v > 40.0 * 50.0 * PI && v < d.x * d.y * d.z,
+            "{proofs:?}: volume {v}, box {d:?}"
+        );
+        assert!(
+            hi.y > 15.0 - 1e-2 && lo.z.abs() < 1e-4 && (hi.z - 40.0).abs() < 1e-4,
+            "{proofs:?}: {lo:?} {hi:?}"
+        );
+    }
 }
 
 /// `loft_rails_tests.rs::sections_of_an_arc_and_a_line_take_four_rails` (#12512): the half

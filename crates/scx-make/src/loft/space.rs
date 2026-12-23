@@ -24,7 +24,8 @@
 //! capped into a solid on request.
 //!
 //! Each section is one curve, all open or all closed (ends within the resolution), its parameter mapped onto `[0, 1]`, given with the plane
-//! it lies in or none. The sections are made compatible and skinned open, at their chord
+//! it lies in or none. The sections are brought to one knot vector, breaks that nearly agree
+//! shared with no section moved ([`unify_columns`]), and skinned open, at their chord
 //! lengths, of degree `min(3, sections - 1)`: the plain loft. A section's normal is its
 //! plane's, or for a section in space the plain loft's direction of travel there (the
 //! central difference of its rows' middles); each is faced as [`section_normals`] faces them.
@@ -85,6 +86,7 @@ use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, direction_at, in_slab, loft_side,
     met_on, one_way, owe_kept, section_normals, slab_between,
 };
+use super::runs::unify_columns;
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
 use crate::Made;
@@ -323,7 +325,15 @@ fn held(
         }
         curves.push(c);
     }
-    let curves = on_shared_knots(curves)?;
+    // The corners of sections drawn alike but scaled (squares at chord-length knots) come out a
+    // rounding apart, and kept as two knots they would cut a wall that wide between them
+    // (PF7529). Shared as the pin shares them before its rails (`unified`): by a curve's
+    // parameter, its spans apart, so no section moves.
+    // perf: only for sections not already on one knot vector: their lengths, and each knot's
+    // removal tried once.
+    let curves = unify_columns(&[curves])?
+        .pop()
+        .ok_or(LoftError::Defect(LoftDefect::Matching))?;
     if ends == SpaceEnds::Capped {
         let last = sections.len() - 1;
         let no_cap = [0, last]
@@ -462,17 +472,17 @@ fn held(
                 slab_between(i, a, &met).map_err(|a| a.refusal(rail))?;
             }
             order.push(met);
-            held.extend(reach.meet(rail, section, hit.foot.distance)?);
+            let foot = if closed {
+                on_seam(c, &hit, res)?
+            } else {
+                hit.foot
+            };
+            held.extend(reach.meet(rail, section, foot.distance)?);
             per.push(Anchor {
                 t: hit.t,
-                // A foot on the seam is read at either end of the curve: at its start.
-                u: if closed && (hit.foot.at < ROUNDED || 1.0 - hit.foot.at < ROUNDED) {
-                    0.0
-                } else {
-                    hit.foot.at
-                },
-                on: hit.foot.point,
-                nudge: hit.foot.point - hit.point,
+                u: foot.at,
+                on: foot.point,
+                nudge: foot.point - hit.point,
             });
         }
         // The meetings run one way along the rail (with a section in space strictly, as
@@ -854,41 +864,28 @@ fn caps(
     Ok([cap(0, dom.y_min(), false)?, cap(last, dom.y_max(), true)?])
 }
 
-/// How far apart two parameters of sections on `[0, 1]` may be and be one, by rounding alone: a
-/// closed section's foot on its seam from `0` or `1`, and one corner's knot in two sections.
+/// How far from `0` or `1` a closed section's foot on its seam comes out, by rounding alone.
 const ROUNDED: f64 = 16.0 * f64::EPSILON;
 
-/// `curves`, on `[0, 1]`, with a knot within [`ROUNDED`] of one of an earlier curve's on it: the
-/// corners of sections drawn alike but scaled (squares at chord-length knots) come out a rounding
-/// apart, and kept as two knots they would cut a wall that wide between them (PF7529).
-fn on_shared_knots(curves: Vec<NurbsCurve<3>>) -> Result<Vec<NurbsCurve<3>>, LoftError> {
-    let mut seen: Vec<f64> = Vec::new();
-    let mut out = Vec::with_capacity(curves.len());
-    for c in curves {
-        let mut knots = c.knots().to_vec();
-        for k in &mut knots {
-            let after = seen.partition_point(|x| x < k);
-            let near = [after.checked_sub(1), Some(after)]
-                .into_iter()
-                .flatten()
-                .filter_map(|i| seen.get(i))
-                .find(|x| (*x - *k).abs() <= ROUNDED);
-            match near {
-                Some(&x) => *k = x,
-                None => seen.insert(after, *k),
-            }
-        }
-        out.push(if knots == c.knots() {
-            c
-        } else {
-            NurbsCurve::new(
-                KnotVector::new(c.degree(), knots)?,
-                c.points().to_vec(),
-                c.weights().map(<[f64]>::to_vec),
-            )?
-        });
+/// Where a rail stands on the closed section `c`, given the `hit` nearest it: the section's start,
+/// for a foot at either end of its parameter that is that point within `res`, and the distance
+/// there from the rail's own point, measured anew. A parameter alone has no size: a side may be
+/// drawn in a few roundings of it, so a foot farther off stays where it was met.
+fn on_seam(c: &NurbsCurve<3>, hit: &Hit, res: f64) -> Result<Foot, LoftError> {
+    let foot = hit.foot;
+    if foot.at >= ROUNDED && 1.0 - foot.at >= ROUNDED {
+        return Ok(foot);
     }
-    Ok(out)
+    let start = point_at(c, 0.0)?;
+    if start.distance(foot.point) > res {
+        return Ok(foot);
+    }
+    Ok(Foot {
+        at: 0.0,
+        point: start,
+        distance: start.distance(hit.point),
+        ..foot
+    })
 }
 
 /// Where a tube's seam goes so that no rail crosses it: `None` where no rail's run meets
@@ -924,7 +921,7 @@ fn clear_seam(anchors: &[Vec<Anchor>], knots: &KnotVector) -> Result<Option<f64>
             }
         }
     }
-    // A run that stands on the seam ([`ROUNDED`]) does not cross it: the rail is held along the
+    // A run that stands on the seam ([`on_seam`]) does not cross it: the rail is held along the
     // seam's edge, as a rail on any other corner is along its wall's (PF7610).
     let crosses = |&(lo, hi): &(f64, f64)| (lo <= 0.0 || hi >= 1.0) && (lo, hi) != (0.0, 0.0);
     if !runs.iter().any(crosses) {
