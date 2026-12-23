@@ -11854,7 +11854,8 @@ fn disputed_refusal(
 /// ([`asks_as_given`]); [`InsertError::Full`] where a saddle
 /// corner's pair keeps no piece or its arc is not found after a first pass that built, which
 /// the corner's own proofs rule out (scx's defect, not a refusal of the input);
-/// [`InsertError::RollRefused`] where a rolled corner's is.
+/// [`InsertError::RollRefused`] where a rolled corner's is; [`InsertError::ViaSetback`] at a
+/// tight corner beside a net ([`corner::saddle::tight_beside_net`]).
 fn saddle_first(
     body: &Brep,
     plan: &Plan,
@@ -11867,6 +11868,8 @@ fn saddle_first(
     // bends the other way (rows PF6218 and PF6158, `corner::saddle::rolled`): each corner decides for itself, from the
     // plan. Where a corner needs the second kind its passes are taken, and a saddle corner
     // apart from it is found again in the pass that holds its rounds
+    // perf: beside nets two passes and a plane proof a net where the fill took one (row PF7566): the
+    // fill was another solid
     let saddle = corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)?;
     let held: Vec<VertexId> = saddle
         .iter()
@@ -11881,6 +11884,15 @@ fn saddle_first(
     let Some(saddle) = rolled.or(saddle) else {
         return Ok(None);
     };
+    // the tight corner is not built beside a net yet (rows PF7566, PF7558), and the setback fill
+    // in its place is another solid than the one asked
+    if let Some(vertex) = corner::saddle::tight_beside_net(body, plan, asks, &saddle) {
+        return Err(InsertError::ViaSetback {
+            vertex,
+            event: CornerEvent::Ball,
+            why: SetbackWhy::UnequalSizes,
+        });
+    }
     let done = saddle_passes(body, plan, asks, opts, &saddle, cx, budget)?;
     // what the choice of the passes rests on, on the body: each pass traced its rounds again
     let mark = cx.scratch.owed_mark();

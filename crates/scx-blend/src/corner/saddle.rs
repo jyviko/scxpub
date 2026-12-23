@@ -43,8 +43,14 @@
 //! the odd round there at any `R`, and only the one pass has a fold. A corner that fails any of
 //! these is not a saddle corner and keeps its route.
 //!
+//! **Nets** (rows `PF7351`, `PF7566`). A wall stored as a net and proved flat over its face is the
+//! plane it is for telling a corner ([`all_flat`]), with geometry promotion on or off: the face
+//! keeps its net and the passes roll along it. The tight corner is not built beside a net yet and is
+//! refused by name ([`tight_beside_net`]), as the setback fill there is another solid.
+//!
 //! Decided from the plan and the body before anything is built. Work: one pass over the plan's
-//! corners, three directions and two lengths each.
+//! corners, three directions and two lengths each; of a net beside a corner that would be taken,
+//! its proof, once.
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop, Stopped};
@@ -880,6 +886,7 @@ pub(crate) fn saddle(
             .iter()
             .any(|c| c.chain().links().iter().any(|l| l.covers(e)))
     };
+    let mut flats: Vec<(FaceId, bool)> = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
     for c in plan.corners() {
         if !matches!(c.kind(), CornerKind::Meet { .. } | CornerKind::Mixed)
@@ -890,7 +897,9 @@ pub(crate) fn saddle(
         }
         let overflow =
             overflowing_odd(body, plan, asks, c.vertex(), c.blended(), tol, budget, stop)?;
-        if let Some(found) = candidate(body, plan, asks, c.vertex(), c.blended(), tol, overflow) {
+        if let Some(found) = candidate(body, plan, asks, c.vertex(), c.blended(), tol, overflow)
+            && all_flat(body, &found.corner, &mut flats, budget, stop)?
+        {
             candidates.push(found);
         }
     }
@@ -1022,7 +1031,7 @@ fn overflowing_odd(
     let mut radius: Option<f64> = None;
     let mut dirs = [Vec3::new(0.0, 0.0, 0.0); 3];
     for (slot, &e) in edges.iter().enumerate() {
-        if !ball_round(plan, asks, e) || !plane_round(body, e) {
+        if !ball_round(plan, asks, e) || !flat_line(body, e) {
             return Ok(None);
         }
         if super::bend_of(plan, e) != Some(Bend::Convex) {
@@ -1112,7 +1121,7 @@ fn candidate(
     let edges = [e0, e1, e2];
     let mut read: Vec<(f64, Vec3, [FaceId; 2], bool)> = Vec::with_capacity(3);
     for &e in &edges {
-        if !ball_round(plan, asks, e) || !plane_round(body, e) {
+        if !ball_round(plan, asks, e) || !flat_line(body, e) {
             return None;
         }
         let r = size_of(plan, asks, e).map(Length::mm)?;
@@ -1214,6 +1223,81 @@ fn candidate(
         overflows,
         below_fold,
     })
+}
+
+/// Whether `e` is a line between two faces, each stored as a plane or a net. A net's flatness
+/// is proved only at a corner that would be taken ([`all_flat`]).
+fn flat_line(body: &Brep, e: EdgeId) -> bool {
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    let line = matches!(
+        edge.shape(),
+        scx_brep::EdgeShape::Curve { curve, .. } if curve.as_line().is_some()
+    );
+    line && edge.fins().count() == 2
+        && edge.fins().all(|f| {
+            body.face(f.face)
+                .is_some_and(|x| matches!(x.surface(), Surface::Plane(_) | Surface::Nurbs(_)))
+        })
+}
+
+/// Whether every face beside `corner`'s rounds is a plane: stored as one, or a net proved
+/// within the body's approximation tolerance of one over its face
+/// ([`crate::flat::proved_plane`], row `PF7351`). The proof only tells which corner this is, the
+/// same with geometry promotion off: the face keeps its net, and both passes roll along the net.
+/// `read` holds the faces answered so far.
+fn all_flat(
+    body: &Brep,
+    corner: &SaddleCorner,
+    read: &mut Vec<(FaceId, bool)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let Some(acc) = Accuracy::new(body.resolution().approx()) else {
+        return Ok(false);
+    };
+    let [a, b] = corner.pair;
+    for e in [corner.odd, a, b] {
+        for f in body.edge(e).into_iter().flat_map(scx_brep::Edge::fins) {
+            let known = read.iter().find(|(g, _)| *g == f.face).map(|x| x.1);
+            let flat = if let Some(flat) = known {
+                flat
+            } else {
+                let flat = match crate::flat::proved_plane(body, f.face, acc, budget, stop) {
+                    Ok(plane) => plane.is_some(),
+                    Err(Halt::Exhausted(x)) => return Err(x.into()),
+                    Err(Halt::Stopped) => return Err(Stopped.into()),
+                };
+                read.push((f.face, flat));
+                flat
+            };
+            if !flat {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The first corner of `saddle` whose odd round is the smaller one of its convexity (the tight
+/// corner, [`crate::tight`]) with a net beside its rounds: the bridge there reads a circle
+/// between stored planes, and the first pass leaves neither (rows `PF7566`, `PF7558`).
+pub(crate) fn tight_beside_net(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    saddle: &Saddle,
+) -> Option<VertexId> {
+    let tight = |c: &&SaddleCorner| {
+        let [a, b] = c.pair;
+        let smaller = size_of(plan, asks, c.odd)
+            .is_some_and(|x| x.mm() < c.radius && !same_radius(x.mm(), c.radius));
+        smaller
+            && super::bend_of(plan, c.odd) == super::bend_of(plan, a)
+            && ![c.odd, a, b].iter().all(|&e| plane_round(body, e))
+    };
+    saddle.corners.iter().find(tight).map(|c| c.vertex)
 }
 
 /// Whether an edge of length `len` runs on past `need` by the room a pass leaves ([`ROOM`]).
