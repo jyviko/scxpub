@@ -10,8 +10,10 @@
 //! two feet.
 //!
 //! **How far.** Nothing about the tube bounds it: the chord between two points of the tube's
-//! disc stays in it. The foot on the sphere does ([`farthest`]): it must stay on the sphere's
-//! part in the groove and inside every flat outer face, where the cone starts.
+//! disc stays in it. The foot on the sphere does ([`farthest`]): it must stay inside every flat
+//! outer face, where the cone starts, and short of the line between the two centres, where the
+//! ball on both feet's normals is as wide as the tube. Past that the trace refuses the ball
+//! ([`crate::TraceError::TooTight`]) before this route is asked.
 
 use super::{Flat, Groove, Meridian, Profile, Section};
 use crate::BlendAsk;
@@ -125,8 +127,8 @@ fn equal(g: &Groove, d: f64, from: Point3) -> Option<Meridian> {
         })
 }
 
-/// The equal chamfer whose foot on the sphere reaches the junction across the groove, or a
-/// flat outer face to within `one`: there the cone would start on that face.
+/// The equal chamfer whose foot on the sphere reaches the line between the centres, or a flat
+/// outer face to within `one`: there the cone would start on that face.
 pub(super) fn farthest<'f>(
     g: &Groove,
     flats: impl Iterator<Item = &'f Flat>,
@@ -136,8 +138,7 @@ pub(super) fn farthest<'f>(
     let (on_ball, _, across) = from_centres(g, from);
     let big = g.ball.1;
     let half = between(on_ball, across);
-    // the junctions mirror each other across the line between the centres
-    let mut most = 2.0 * half.abs();
+    let mut most = half.abs();
     let start = fmath::atan2(on_ball[1], on_ball[0]);
     for f in flats {
         // from the edge to the first point `c R` from the axis on the way, none where the way
@@ -218,11 +219,10 @@ mod tests {
         }
     }
 
-    /// The foot on the sphere reaches the flat faces' planes at 10 only level with the
-    /// sphere's centre, `10 acos(0.9125)` from the edge; with no flat face it runs to the
-    /// junction across the groove, twice that.
+    /// The foot on the sphere reaches the line between the centres, and there the flat faces'
+    /// planes at 10, `10 acos(0.9125)` from the edge; planes at 9.5 at `acos(0.95)` over it.
     #[test]
-    fn the_farthest_chamfer_stops_at_a_flat_face_or_the_junction_across() {
+    fn the_farthest_chamfer_stops_at_a_flat_face_or_between_the_centres() {
         let rho = 219.0 / 24.0;
         let g = groove(0.0, 1.0);
         let from = Point3::new(rho, 0.0, (100.0f64 - rho * rho).sqrt());
@@ -236,11 +236,11 @@ mod tests {
             lead: 0.0,
         };
         let all = farthest(&g, std::iter::empty(), from, 0.0).unwrap();
-        assert!((all - 2.0 * quarter).abs() < 1e-12);
+        assert!((all - quarter).abs() < 1e-12);
         let past = farthest(&g, [flat(10.5)].iter(), from, 1e-5).unwrap();
         assert!((past - all).abs() < 1e-12);
-        let at = farthest(&g, [flat(10.0)].iter(), from, 0.0).unwrap();
-        assert!((at - quarter).abs() < 1e-7);
+        let nearer = farthest(&g, [flat(9.5)].iter(), from, 0.0).unwrap();
+        assert!((nearer - (quarter - 10.0 * fmath::acos(0.95))).abs() < 1e-12);
         // `10 cos(t) = 10 - 1e-5` at `t = sqrt(2e-6)`
         let short = farthest(&g, [flat(10.0)].iter(), from, 1e-5).unwrap();
         assert!((short - (quarter - 10.0 * 2e-6f64.sqrt())).abs() < 1e-7);
