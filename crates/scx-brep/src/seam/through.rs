@@ -17,6 +17,10 @@
 //! same way, the pole (on the axis) stays, and the feature's end is carried to `to` along the
 //! turned meridian, grown or shrunk to `to`'s height.
 //!
+//! A cone's seam is a ruling as a cylinder's is, and a torus's a circle of its tube, from a rim
+//! about the axis to a vertex on a feature (row PF7211: a chamfer or round all the way round a
+//! ball's flat, meeting its neighbours in sharp lines): both turned as a cylinder's.
+//!
 //! A sphere's NURBS twin (row PF6209), a closed B-spline whose seam runs from a pole of its
 //! net, is moved in its parameter instead ([`super::spline`], "Through a vertex"): the seam
 //! becomes the net's `u` iso line through `to`, with the same proofs read in `uv`.
@@ -54,8 +58,8 @@ const HALVINGS: u32 = 16;
 /// double has bits.
 const ZONE_HALVINGS: u32 = 52;
 
-/// Turns cylinder or sphere face `face`'s seam about its axis so that it runs through vertex `to` of
-/// the face's loop (module docs); a closed B-spline face's seam from a pole is moved in `u`
+/// Turns cylinder, cone, torus or sphere face `face`'s seam about its axis so that it runs
+/// through vertex `to` of the face's loop (module docs); a closed B-spline face's seam from a pole is moved in `u`
 /// to `to` alike. Where `join` is set, the two edges the old seam's feature
 /// end split are joined at the vertex it left ([`chain::join_inner`]: only where they run
 /// on, the draft unchanged otherwise); the caller leaves them apart where their crease
@@ -65,10 +69,10 @@ const ZONE_HALVINGS: u32 = 52;
 /// # Errors
 ///
 /// [`SeamError`], the draft unchanged: an absent face or vertex, a pending edge; a face that
-/// is not a cylinder, a sphere or a closed B-spline ([`SeamError::NotClosed`] for a face
+/// is not a cylinder, a cone, a torus, a sphere or a closed B-spline ([`SeamError::NotClosed`] for a face
 /// with no seam); a seam
-/// other than one ruling from a closed rim to a feature, or on a sphere one meridian from a
-/// pole to a feature ([`SeamError::SeamShape`]); `to` not on the
+/// other than one ruling or tube circle from a closed rim to a feature, or on a sphere one
+/// meridian from a pole to a feature ([`SeamError::SeamShape`]); `to` not on the
 /// face's loop, on the axis, or off the turned ruling ([`SeamError::OffRuling`]); an edge
 /// the turned seam would cross, or one ending at `to` not proved clear
 /// ([`SeamError::Crossing`]); the exact writer's refusal ([`SeamError::Pcurves`]).
@@ -120,7 +124,7 @@ fn through(
     }
     let off = || SeamError::OffRuling { face, vertex: to };
     let sphere = match read.surface {
-        Surface::Cylinder(_) => false,
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Torus(_) => false,
         Surface::Sphere(_) => true,
         _ => return Err(SeamError::NotClosed { face }),
     };
@@ -156,7 +160,9 @@ fn through(
     };
     let reach = e.reach.max(zone);
     match curve {
-        Curve::Line(_) if !sphere => {}
+        Curve::Line(_) if matches!(read.surface, Surface::Cylinder(_) | Surface::Cone(_)) => {}
+        // a tube circle: `cut_spread_of` proves below that it stands in a half-plane of the axis
+        Curve::Circle(_) if matches!(read.surface, Surface::Torus(_)) => {}
         Curve::Circle(c) if sphere && meridian(c, &frame, reach) => {}
         _ => return Err(shape_err),
     }

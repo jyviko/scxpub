@@ -68,7 +68,7 @@ use super::{
     BTreeMap, BTreeSet, Bend, BlendAsk, Brep, Budget, CreaseError, Creased, Curve, Cx, EdgeId,
     EdgeShape, ErrorKind, FaceId, Flats, InsertError, Ivl, Length, Overflow, Plan, PlanError,
     Point3, Ready, RollWhy, Round, Section, Sense, Size, Surface, Turned, Vec3, VertexId, Wall,
-    fmath, read, section, take, tools_of, turned_region, unit,
+    fmath, own_seam, read, section, take, tools_of, turned_region, unit,
 };
 
 /// What lies between two arcs of a circle on its plane face.
@@ -223,13 +223,9 @@ pub(crate) fn rings(
         return Ok(None);
     };
     let mut runs = Vec::new();
-    let mut seams = Vec::with_capacity(circles.len());
-    for k in 0..circles.len() {
-        seams.push(seam_at(body, &circles, k, (zone, tol), budget)?);
-    }
-    for ((c, over), seam) in circles.into_iter().zip(reached).zip(seams) {
+    for (c, over) in circles.into_iter().zip(reached) {
         budget.charge(1)?;
-        let Some(of) = runs_of(c, seam) else {
+        let Some(of) = runs_of(c) else {
             return Ok(None);
         };
         runs.extend(of.into_iter().map(|mut run| {
@@ -292,21 +288,20 @@ pub(crate) fn rings(
         Overflow::Touches { vertex, .. } => Some(vertex),
         _ => None,
     };
-    take(body, plan, asks, ready, budget, cx)
-        .map(Some)
-        .map_err(|e| match (&e, touched) {
-            (
-                InsertError::Crease {
-                    cause: CreaseError::Boolean(b),
-                    ..
-                },
-                Some(vertex),
-            ) if b.kind() == ErrorKind::Unsupported => InsertError::Unrolled {
-                overflow: Box::new(overflow),
-                why: RollWhy::TouchUncut { vertex },
+    let made = take(body, plan, asks, ready, budget, cx).map_err(|e| match (&e, touched) {
+        (
+            InsertError::Crease {
+                cause: CreaseError::Boolean(b),
+                ..
             },
-            _ => e,
-        })
+            Some(vertex),
+        ) if b.kind() == ErrorKind::Unsupported => InsertError::Unrolled {
+            overflow: Box::new(overflow),
+            why: RollWhy::TouchUncut { vertex },
+        },
+        _ => e,
+    })?;
+    own_seam::at_corners(made, budget, cx).map(Some)
 }
 
 /// What a circle's round leaves of the straight edge between two of its arcs.
@@ -852,7 +847,7 @@ fn between(u: Vec3, v: Vec3) -> f64 {
 /// from the one side and down to `g - b.foot` from the other: they meet where those pass each
 /// other, and the middle of what both take is the place named; where they stop short of each
 /// other by no more than `band`, it is the middle of the gap, within `band` of both. That holds
-/// whether the feet's circles cross ([`feet_cross`]) or the two rounds cover the ball together
+/// whether the feet's circles cross or the two rounds cover the ball together
 /// and the feet never meet. Only exactly opposed axes have a great circle through them in every
 /// direction, and there `beside`'s is read: short of that, the way to `b` the other way round is
 /// longer by twice what the axes lack of opposition.
@@ -869,27 +864,6 @@ fn run_together(a: &Seen, b: &Seen, band: f64, beside: Vec3) -> Option<Vec3> {
     let toward = square(a.axis + b.axis).or_else(|| square(beside))?;
     let mid = 0.5 * (a.rim.max(g - b.foot) + a.foot.min(g - b.rim));
     Some(a.axis * fmath::cos(mid) + toward * fmath::sin(mid))
-}
-
-/// The two directions in which the feet of the rounds of `a` and `b` cross on the ball, the one
-/// on the side of the axes' cross product first; `None` where they do not cross by more than
-/// `band`: one holds the other, they stand apart, or together they cover the ball
-/// (`|p - q| < g < min(p + q, 2 pi - p - q)` for feet `p`, `q` and axes `g` apart).
-fn feet_cross(a: &Seen, b: &Seen, band: f64) -> Option<[Vec3; 2]> {
-    let (p, q, g) = (a.foot, b.foot, between(a.axis, b.axis));
-    let most = (p + q).min(std::f64::consts::TAU - p - q);
-    if !(g - (p - q).abs() > band && most - g > band) {
-        return None;
-    }
-    // `g` is so more than `band` from 0 and from pi: the axes are neither alike nor opposed
-    let across = unit(a.axis.cross(b.axis))?;
-    let toward = across.cross(a.axis);
-    let (sin, cos) = (fmath::sin(g), fmath::cos(g));
-    let along = (fmath::cos(q) - fmath::cos(p) * cos) / sin;
-    let off = fmath::sin(p);
-    let rise = (off * off - along * along).max(0.0).sqrt();
-    let flat = a.axis * fmath::cos(p) + toward * along;
-    Some([flat + across * rise, flat - across * rise])
 }
 
 /// The [`Overflow::Crosses`] of two whole circles of one ball that stand apart, where their
@@ -1330,129 +1304,11 @@ fn turned_to(r: &Round, turn: Turned, from: f64) -> Round {
     }
 }
 
-/// Where the seam of the round of `circles[at]`, a whole circle, goes: the angle past the arc
-/// read of a corner the chamfer's boundary has anyway; `None` where it has none (row `PF7130`),
-/// and for a round (row `PF7211`).
-///
-/// A round that runs all the way round its flat needs one edge across it, from the rail on the
-/// plane to the other side. Anywhere but at a corner, that edge's end cuts the sharp line the
-/// round meets its neighbour in, or its rail on the ball, into two for nothing.
-///
-/// The corners, by the circles' own geometry about the ball's centre: the points where the feet
-/// on the ball of this round and of another whole circle's cross, outside every third round;
-/// where the ball is gone and three alike rounds meet, the direction as far from all three
-/// axes. The first in the order of the plane faces, on the side of the two axes' cross product
-/// first, so a part moved as a whole has it at the same corner.
-///
-/// # Errors
-///
-/// [`InsertError`] where the budget is spent.
-fn seam_at(
-    body: &Brep,
-    circles: &[Circle1],
-    at: usize,
-    (zone, tol): (f64, f64),
-    budget: &mut Budget,
-) -> Result<Option<f64>, InsertError> {
-    let Some(c) = circles.get(at) else {
-        return Ok(None);
-    };
-    // rounds keep their seam where it was (row PF7211): two tori cross at a small angle at such
-    // a corner, and with the seam there too the Boolean leaves some sizes unsettled that it
-    // builds with the seam elsewhere (R 13.4, round 1.8)
-    if c.round.circle.is_some() {
-        return Ok(None);
-    }
-    let (Some(first), Some(t)) = (c.arcs.first(), c.round.turned) else {
-        return Ok(None);
-    };
-    let Some(Surface::Sphere(s)) = body.face(first.ball).map(scx_brep::Face::surface) else {
-        return Ok(None);
-    };
-    let (o, r) = (s.frame().origin(), s.radius().mm());
-    let band = zone / r;
-    // each whole circle of this ball as seen from its centre, and its lengths: how far its plane
-    // is, its rail's radius on the plane and its foot's on the ball
-    let read = |x: &Circle1| {
-        let own = x.arcs.first()?.ball;
-        let whole = x.arcs.iter().all(|a| a.picked.is_some());
-        let h = (x.round.turned?.centre - o).dot(x.rail.up);
-        (whole && one_ball(body, first.ball, own, tol))
-            .then(|| Some((seen(x, o)?, [h, x.rail.radius, x.rail.foot])))?
-    };
-    let Some((me, own)) = read(c) else {
-        return Ok(None);
-    };
-    let Some(x0) = unit(c.round.start - t.centre) else {
-        return Ok(None);
-    };
-    let y0 = t.axis.cross(x0);
-    let angle = |d: Vec3| fmath::atan2(d.dot(y0), d.dot(x0));
-    let mut others: Vec<(Seen, bool)> = Vec::with_capacity(circles.len());
-    for (k, x) in circles.iter().enumerate() {
-        budget.charge(1)?;
-        if k != at
-            && let Some((x, lengths)) = read(x)
-        {
-            let alike = lengths.iter().zip(own).all(|(a, b)| (a - b).abs() <= tol);
-            others.push((x, alike));
-        }
-    }
-    let all = others.len() as u64;
-    // perf: every other circle is asked about each place, and there is a place or two for each
-    // other circle whose round crosses this one's: the square of the circles beside it
-    for (j, (x, _)) in others.iter().enumerate() {
-        let Some(places) = feet_cross(&me, x, band) else {
-            continue;
-        };
-        for d in places {
-            budget.charge(all)?;
-            let open = others
-                .iter()
-                .enumerate()
-                .all(|(k, (w, _))| k == j || between(d, w.axis) > w.foot + band);
-            if open {
-                return Ok(Some(angle(d)));
-            }
-        }
-    }
-    // only circles alike this one whose rounds meet its can end it at such a corner
-    let beside: Vec<Vec3> = others
-        .iter()
-        .filter(|(x, alike)| *alike && between(me.axis, x.axis) < me.foot + x.foot)
-        .map(|(x, _)| x.axis)
-        .collect();
-    let u = me.axis;
-    for (j, v) in beside.iter().enumerate() {
-        for w in beside.iter().skip(j + 1) {
-            budget.charge(1)?;
-            // as far from all three axes: square to the differences of each two
-            let Some(d) = unit((*v - u).cross(*w - u)) else {
-                continue;
-            };
-            let d = if d.dot(u) < 0.0 { -d } else { d };
-            let near = between(d, u);
-            // the corner is on the round itself, and no other round is nearer
-            if near >= me.foot || near * r <= fmath::atan2(own[1], own[0]) * r + zone {
-                continue;
-            }
-            budget.charge(all)?;
-            let on = others
-                .iter()
-                .all(|(x, _)| between(d, x.axis) >= near - band);
-            if on {
-                return Ok(Some(angle(d)));
-            }
-        }
-    }
-    Ok(None)
-}
-
 /// The runs of picked arcs of a circle, each one round: the whole circle where every arc is
 /// picked, else each stretch between arcs that are not, turned from the one wall's direction
-/// to the other's. `None` where a run ends at no wall. A whole circle's turn starts at `seam`
-/// past the arc read ([`seam_at`]).
-fn runs_of(c: Circle1, seam: Option<f64>) -> Option<Vec<RunOf>> {
+/// to the other's. `None` where a run ends at no wall. A whole circle's turn starts at the
+/// arc read; its seam goes to a corner once the body is made ([`super::own_seam`]).
+fn runs_of(c: Circle1) -> Option<Vec<RunOf>> {
     let n = c.arcs.len();
     let read = c.arcs.get(c.read_at)?;
     let t = c.round.turned?;
@@ -1474,13 +1330,9 @@ fn runs_of(c: Circle1, seam: Option<f64>) -> Option<Vec<RunOf>> {
             ..t
         };
         let arcs = carried(&c.arcs);
-        // with no corner to end on, the turn starts at the arc read, as it stands
-        let round = match seam {
-            Some(from) => turned_to(&c.round, whole, from),
-            None => Round {
-                turned: Some(whole),
-                ..c.round
-            },
+        let round = Round {
+            turned: Some(whole),
+            ..c.round
         };
         let round = Round { arcs, ..round };
         return Some(vec![RunOf { round, walls }]);
@@ -1572,25 +1424,24 @@ mod tests {
         // only: the other way they stop 1.5 zones short
         let near = pi - 0.8 * BAND;
         let just = (0.5 * near + 0.05 * BAND).to_degrees();
-        // the axes' angle, the two feet over rims of 40 and 60, do they run together, do the
-        // feet cross
-        for (g, p, q, meets, crosses) in [
+        // the axes' angle, the two feet over rims of 40 and 60, do they run together
+        for (g, p, q, meets) in [
             // R 10, cut 5 from the centre, chamfer 6: together they cover the ball
-            (175_f64.to_radians(), wide, wide, true, false),
-            (pi - 1e-9, wide, wide, true, false),
-            (pi - 1e-17, wide, wide, true, false),
-            (pi, wide, wide, true, false),
-            (near, just, just, true, false),
+            (175_f64.to_radians(), wide, wide, true),
+            (pi - 1e-9, wide, wide, true),
+            (pi - 1e-17, wide, wide, true),
+            (pi, wide, wide, true),
+            (near, just, just, true),
             // opposed: they meet all round, at one angle
-            (pi, 90.0, 90.0, true, false),
-            (pi, 80.0, 80.0, false, false),
+            (pi, 90.0, 90.0, true),
+            (pi, 80.0, 80.0, false),
             // a true crossing, and one zone more or less than none
-            (2.0, 65.0, 70.0, true, true),
-            (135_f64.to_radians() + 0.5 * BAND, 65.0, 70.0, true, false),
-            (135_f64.to_radians() + 2.0 * BAND, 65.0, 70.0, false, false),
-            (135_f64.to_radians() - 2.0 * BAND, 65.0, 70.0, true, true),
+            (2.0, 65.0, 70.0, true),
+            (135_f64.to_radians() + 0.5 * BAND, 65.0, 70.0, true),
+            (135_f64.to_radians() + 2.0 * BAND, 65.0, 70.0, false),
+            (135_f64.to_radians() - 2.0 * BAND, 65.0, 70.0, true),
             // the one round reaches over the other's altogether
-            (1.8, 170.0, 61.0, false, false),
+            (1.8, 170.0, 61.0, false),
         ] {
             let what = format!("axes {g} apart, feet {p} and {q}");
             let (a, b) = (cap(0.0, 40.0, p), cap(g, 60.0, q));
@@ -1603,14 +1454,6 @@ mod tests {
                     for x in [a, b] {
                         let from = between(d, x.axis);
                         assert!(from > x.rim && from <= x.foot + BAND, "{what}: {from}");
-                    }
-                }
-                let places = feet_cross(&a, &b, BAND);
-                assert_eq!(places.is_some(), crosses, "{what}");
-                for d in places.into_iter().flatten() {
-                    for x in [a, b] {
-                        let off = between(d, x.axis) - x.foot;
-                        assert!(off.abs() < 1e-9, "{what}: off by {off}");
                     }
                 }
             }

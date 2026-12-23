@@ -207,6 +207,7 @@ use crate::{
     PlanError, RollWhy, Size, WallCause, law_at_wedge,
 };
 
+mod own_seam;
 mod rings;
 pub(crate) use rings::{rims_touch, rings};
 
