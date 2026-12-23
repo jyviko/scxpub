@@ -781,9 +781,9 @@ fn a_touch_is_one_short_place_in_a_few_steps() {
 }
 
 /// `y = x³ − e²x` crosses the axis at `−e`, `0` and `e`: the gap bends both ways about the
-/// middle, and all three are still proved. With `e = 0` the gap has no bend at the crossing, so
-/// how many lie there stays open, in a place a few pieces of the tolerance long. In both the two
-/// stay within the tolerance of each other for longer than that.
+/// middle, and all three are still proved, though the two stay within the tolerance of each
+/// other all about them. With `e = 0` the gap has no bend at the crossing and is under the
+/// rounding for `3e-5` either way: a short run or an undecided place, never proved one crossing.
 #[test]
 fn a_gap_that_bends_both_ways_is_not_read_as_one_touch() {
     let axis = segment(p(-1.0, 0.0, 0.0), p(1.0, 0.0, 0.0));
@@ -807,10 +807,18 @@ fn a_gap_that_bends_both_ways_is_not_read_as_one_touch() {
             "{found:?}"
         );
     }
-    for found in read_crossings(&wave(0.0), ext(0.0, 1.0), &axis, ext(0.0, 1.0), 1e-5) {
-        assert!(
-            matches!(found[..], [(_, false, long)] if long < 6e-5),
-            "{found:?}"
-        );
-    }
+    let found = wave(0.0)
+        .pair_crossings(
+            ext(0.0, 1.0),
+            &axis,
+            ext(0.0, 1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            [1e-5, 1e-13],
+            &mut Budget::new(4000),
+            &Stop::new(),
+        )
+        .unwrap();
+    let [z] = found[..] else { panic!("{found:?}") };
+    assert!(z.to.is_some() || !z.proved, "{z:?}");
+    assert!((z.at[0] - 0.5).abs() < 5e-5, "{z:?}");
 }

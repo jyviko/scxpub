@@ -115,7 +115,18 @@ pub(super) fn crossings(
         return Some(out);
     }
     let dx = Ivl::new(-down.unwrap_or(0.0), up.unwrap_or(0.0));
-    out.push(g.place(m, m, dx, false)?);
+    let place = g.place(m, m, dx, false)?;
+    // the bend is known better over the place alone, which holds every crossing: read there,
+    // for as long as that at least halves it
+    let own = place.within.map(|w| [w.min(), w.max()]);
+    let shorter = own
+        .iter()
+        .zip(ranges)
+        .all(|([a, b], [lo, hi])| a < b && 2.0 * (b - a) < hi - lo);
+    if shorter && let Some(found) = crossings(curves, view, own) {
+        return Some(found);
+    }
+    out.push(place);
     Some(out)
 }
 
