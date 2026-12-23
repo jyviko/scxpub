@@ -152796,3 +152796,16 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+
+## PF7279 as built (12-23): a step's concave edge on a wall that bends both ways
+
+- A corner of one concave round between two convex ones, on a floor that bends both ways, went first (PF6158) only when every corner of the plan was such a corner.
+  A step has another kind at `K`'s back end, so its wall end kept the one-pass patch: up to 0.03 mm3 out on a block of 10, clean, solidcore's too
+  (docs/12 `pin-step-edge-on-a-curved-wall-not-rolled`).
+- `corner::saddle::rolled` now asks each group of concave rounds: it goes first unless another corner takes one of its rounds in the one pass or a saddle pass
+  holds one of its ends. A group that cannot go first holds back only its own corners. PF7282's refusal (a rail that leaves elsewhere, no room on a run) is asked
+  of the groups that do go first, no longer of the whole plan.
+- The size of `K` against its neighbours is not asked: with PF7558's patch at the back end the bodies are at the ball's volume from `K` 0.3 to 1.5.
+- A cylinder and a cone do not bend both ways and keep the patch: PF7525.
+- sampled: none new. retries: none. splits: none new.
+- Tests: scx-blend `odd_edge` (five walls, five sizes, both modes); `t_blend_replay`'s sphere, torus and twisted wall values, now the ball's.

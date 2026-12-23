@@ -5431,11 +5431,10 @@ fn a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route() {
     }
 }
 
-/// Row `PF1664` rest: the concave N x N corner on a sphere `T` (`sphere_step`), as the pin
-/// builds it (its probe at 303f928276, through `calc_rail_rail_interpolation_with_solvers`;
-/// `on_curved_t`). It was refused `concave_nxn_faces` (`T` not a plane or a cylinder). The
-/// sphere of radius 12 with `K` 1.0 asserts scx's own volume (row `PF1716`, 1.17e-5 over
-/// the pin: the corner face's interior).
+/// Row `PF7279` (first `PF1664`): the concave N x N corner on a sphere `T` (`sphere_step`):
+/// `K`'s round goes first and the ball of the other rounds rolls round it, at the ball's
+/// volume. The pin's probe (303f928276) builds a patch that is no ball's
+/// (bug:pin-step-edge-on-a-curved-wall-not-rolled).
 #[test]
 fn a_concave_nxn_corner_on_a_sphere_is_the_rolled_ball() {
     use CornerVolume::Ball;
@@ -5539,9 +5538,9 @@ fn turned_step(shape: &str, k: f64, r: f64) -> Result<Brep, String> {
 /// builds it (its probe at 303f928276, through `calc_rail_rail_interpolation_with_solvers`;
 /// `on_curved_t`). A round beside `T` is a net round there (plane `y = 1` x cone, a
 /// hyperbola; plane x torus, a spiric curve; on the torus about `y` the plane `z = 0`
-/// through its axis, a meridian), whose NURBS rail stopped the corner at `Crossing`. `K` 1.0
-/// bodies assert scx's own volume: they sit 1.04e-5 to 1.46e-5 over the pin, the corner
-/// face's interior, as the sphere's (row `PF1716`).
+/// through its axis, a meridian), whose NURBS rail stopped the corner at `Crossing`. The tori
+/// are the rolled ball, at its volume, as the sphere (row `PF7279`); the cone keeps the
+/// one-pass patch, whose own volume `K` 1.0 asserts (row `PF7525`).
 #[test]
 fn a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route() {
     use CornerVolume::{Ball, Own, Pin};
@@ -6256,8 +6255,8 @@ fn a_concave_nxn_corner_on_an_offset_face_matches_the_pins_volume() {
 }
 
 /// Row `PF1664` close-out (blend-rails-6): the concave N x N corner on a twisted sweep `T`
-/// (`twisted_wall(0.1)`) with `K` 1.0 builds; scx's own volume is asserted, because the pin's
-/// 899.349563507793 (probe at ba1011fe0d) fails the pin's own check, 2.1e-5 over.
+/// (`twisted_wall(0.1)`) with `K` 1.0 is the rolled ball, at its volume from outside the kernel
+/// (row `PF7279`). The pin's 899.349563507793 (probe at ba1011fe0d) fails the pin's own check.
 #[test]
 fn a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1() {
     let done = curved_side(
@@ -6275,9 +6274,8 @@ fn a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1() {
 /// probe at ba1011fe0d). scx refused it at the corner's twists (`TwistsIncompatible`,
 /// residual 3.4e-7 against the bar 7.0e-8): a cubic window image of `T` held its `S_uu` to
 /// only 6.6e-6. On the quintic window image the twists agree to 2e-12. The exact fill
-/// builds a clean solid, G1 to every side (5.9e-13 rad; the pin's fill as scx ports it:
-/// 5.9e-3 rad, docs/12 `concave-nxn-fitted-t-fill-seam`). Its own volume is
-/// 898.332144504794, within 1e-5 of the pin's (2.0e-6 over): the fill's interior differs.
+/// builds a clean solid, G1 to every side. Since row `PF7279` `K`'s round goes first and the
+/// volume is the rolled ball's, from outside the kernel, 2.0e-6 of it over the pin's.
 #[test]
 fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
     let done = curved_side(
@@ -6303,11 +6301,8 @@ fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
 /// inversion), then at 1.5 at the corner (`SideLeavesTangentPlane`: the side on `T` crossed
 /// three of the window image's knots and `compose` kept one cut, docs/12
 /// `mx-compose-unsorted-cuts`). Both build solids, G1 at the corner (3.4e-11 / 9.0e-11 rad).
-/// scx's own volumes are asserted (1.5's moved 2.1e-6 when the twisted wall's net went to
-/// its goal, row PF3083). The pin builds 880.391891145404 and 851.851713991602 (44
-/// faces, valid; probe at ba1011fe0d). Split by six boxes about `T`'s corners, both bodies
-/// agree within 7e-11 in every box but the `K` x `T` corner's, which holds the whole gap. That
-/// corner's fill has no unique truth, and the pin's kinks against its neighbour by 4.4e-4 /
+/// The volumes are the rolled ball's, from outside the kernel (row `PF7279`). The pin builds 880.391891145404 and 851.851713991602 (44
+/// faces, valid; probe at ba1011fe0d), and its fill kinks against its neighbour by 4.4e-4 /
 /// 2.7e-4 rad (docs/12 `concave-nxn-fitted-t-fill-seam`).
 #[test]
 fn pf2527_the_pt67h_fill_on_a_twisted_sweep_face_builds() {
