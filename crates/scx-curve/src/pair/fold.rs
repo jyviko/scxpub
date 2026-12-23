@@ -19,7 +19,9 @@
 //!   far as the rounding tells, some `√(ε/c)` long.
 //!
 //! Every sign and bound is enclosed. A crossing is bracketed between two points where `ψ` is
-//! proved of opposite signs.
+//! proved of opposite signs. The point of one curve at the other's `x` is found in a bracket
+//! ([`Graphs::inverse`]) and is off by no more than the gap along `τ` left there, which the
+//! ranges of an answer are widened by.
 
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
@@ -27,7 +29,7 @@ use scx_num::jet::CurveJet;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
-use super::{POLISH_STEPS, PairZero, dot, extents, holds_zero, ivl3, meet, pt, square, sub, vc};
+use super::{PairZero, dot, extents, holds_zero, ivl3, meet, pt, square, sub, vc};
 use crate::Curve;
 
 /// The halvings of a bracket at most: a double has 53 bits, and the bracket starts at no more
@@ -93,21 +95,8 @@ pub(super) fn crossings(
                 out.push(g.between(1.0, m, end)?);
             }
         }
-        if let [a, b] = out[..]
-            && overlap(&a, &b)
-        {
-            // not told apart: one place holding both
-            let hull = |i: usize| -> Option<Extent1d> {
-                let (p, q) = (a.within.get(i)?, b.within.get(i)?);
-                Extent1d::spanning(p.min().min(q.min()), p.max().max(q.max()))
-            };
-            out = vec![PairZero {
-                at: [m.s, m.t],
-                within: [hull(0)?, hull(1)?],
-                proved: false,
-                to: None,
-            }];
-        }
+        // two of them stand on either side of `m`, where `ψ` is below nought: two crossings,
+        // though the ranges they are known within may meet there
         return Some(out);
     }
     // nowhere, or in one place about `m`
@@ -282,32 +271,72 @@ impl<'a> Graphs<'a> {
         })
     }
 
-    /// The second curve's point over the first's at `s`.
+    /// The second curve's point over the first's at `s`, the nearer end where it has none.
     fn at_s(&self, s: f64) -> At {
-        let [lo, hi] = self.ranges[1];
-        let mut t = middle([lo, hi]);
-        for _ in 0..POLISH_STEPS {
-            let next = (t + self.off(s, t) / self.pace(1, t)).clamp(lo, hi);
-            if next == t || next.is_nan() {
-                break;
-            }
-            t = next;
-        }
+        let t = self.inverse(1, &|t| -self.off(s, t));
         At { s, t }
     }
 
-    /// The first curve's point over the second's at `t`.
+    /// The first curve's point over the second's at `t`, the nearer end where it has none.
     fn at_t(&self, t: f64) -> At {
-        let [lo, hi] = self.ranges[0];
-        let mut s = middle([lo, hi]);
-        for _ in 0..POLISH_STEPS {
-            let next = (s - self.off(s, t) / self.pace(0, s)).clamp(lo, hi);
-            if next == s || next.is_nan() {
+        let s = self.inverse(0, &|s| self.off(s, t));
+        At { s, t }
+    }
+
+    /// Where curve `i`, which runs one way along `τ` over its range, is at the `x` that `off` is
+    /// measured from: a bracket of the sign of `off`, closed by Newton's step while that stays
+    /// inside it and at least halves, else halved. So it ends within the rounding of the
+    /// place wherever it starts; Newton's alone may leap from end to end for ever.
+    fn inverse(&self, i: usize, off: &dyn Fn(f64) -> f64) -> f64 {
+        let (Some(&[lo, hi]), Some(run)) = (self.ranges.get(i), self.run.get(i)) else {
+            return f64::NAN;
+        };
+        let way = if run.lo > 0.0 { 1.0 } else { -1.0 };
+        let (mut a, mut b) = (lo, hi);
+        // whether the place is known not to lie past either end
+        let mut inside = [false; 2];
+        let mut last = hi - lo;
+        let mut u = middle([lo, hi]);
+        for _ in 0..2 * HALVINGS {
+            let v = way * off(u);
+            if v == 0.0 {
                 break;
             }
-            s = next;
+            if v < 0.0 {
+                a = u;
+            } else {
+                b = u;
+            }
+            let newton = u - v / (way * self.pace(i, u));
+            let step = (newton - u).abs();
+            if step <= f64::EPSILON * u.abs().max(hi - lo) {
+                break;
+            }
+            let [low, high] = &mut inside;
+            if newton <= lo && a == lo && !*low {
+                if way * off(lo) >= 0.0 {
+                    return lo;
+                }
+                *low = true;
+            }
+            if newton >= hi && b == hi && !*high {
+                if way * off(hi) <= 0.0 {
+                    return hi;
+                }
+                *high = true;
+            }
+            let next = if a < newton && newton < b && step <= 0.5 * last {
+                newton
+            } else {
+                middle([a, b])
+            };
+            if next == a || next == b {
+                break;
+            }
+            last = (next - u).abs();
+            u = next;
         }
-        At { s, t }
+        u
     }
 
     /// `ψ` over the `x` of both points: they are one but for the rounding, and each graph is
@@ -401,10 +430,12 @@ impl<'a> Graphs<'a> {
             let x = meet(x, Ivl::new(lo, hi));
             Some([x.lo, x.hi])
         };
+        let ranges = [over(0, a.s, b.s)?, over(1, a.t, b.t)?];
+        let [_, [t0, t1]] = ranges;
         let at = self.at_s(middle([a.s, b.s]));
         Some(PairZero {
-            at: [at.s, at.t],
-            within: extents([over(0, a.s, b.s)?, over(1, a.t, b.t)?])?,
+            at: [at.s, at.t.max(t0).min(t1)],
+            within: extents(ranges)?,
             proved,
             to: None,
         })

@@ -64,6 +64,26 @@ pub(super) struct Piece {
     to: [f64; 2],
     /// The box it lies in.
     within: [[f64; 2]; 2],
+    /// Whether it is proved to the tolerance asked, not a wider one it was left at.
+    exact: bool,
+}
+
+impl Piece {
+    /// This, proved to the tolerance asked where `exact`.
+    pub(super) const fn left_at(self, exact: bool) -> Self {
+        Self { exact, ..self }
+    }
+
+    /// Whether its running parameter runs over the whole of `z`'s.
+    fn runs_over(&self, z: &PairZero) -> bool {
+        let [[s0, s1], [t0, t1]] = self.within;
+        let [s, t] = z.within;
+        if self.by_s {
+            s0 <= s.min() && s.max() <= s1
+        } else {
+            t0 <= t.min() && t.max() <= t1
+        }
+    }
 }
 
 impl Sys<'_> {
@@ -366,16 +386,27 @@ fn along(
         from: end(u[0]),
         to: end(u[1]),
         within: boxed,
+        exact: true,
     })
 }
 
 /// The pieces joined where they connect, each group one stretch, and the small unproved pairs
-/// `near` holding a stretch's end taken as its ends; the rest of `near` as they are.
-pub(super) fn settle(mut pieces: Vec<Piece>, near: Vec<PairZero>) -> Vec<PairZero> {
+/// `near` holding a stretch's end taken as its ends; the rest of `near` as they are. Where
+/// `long` says which places are too long to be an end, one that reaches past the piece it lies
+/// on is not dropped, and a stretch that takes a long one is not proved.
+pub(super) fn settle(
+    mut pieces: Vec<Piece>,
+    near: Vec<PairZero>,
+    long: Option<&dyn Fn(&PairZero) -> bool>,
+) -> Vec<PairZero> {
     // a small pair on a piece's curve is part of it
     let near: Vec<PairZero> = near
         .into_iter()
-        .filter(|z| !pieces.iter().any(|p| across(p, z)))
+        .filter(|z| {
+            !pieces
+                .iter()
+                .any(|p| across(p, z) && (long.is_none() || p.runs_over(z)))
+        })
         .collect();
     // union-find over the pieces, swept in order of `s` so only pieces whose `s` ranges
     // overlap are compared
@@ -416,6 +447,7 @@ pub(super) fn settle(mut pieces: Vec<Piece>, near: Vec<PairZero>) -> Vec<PairZer
         let r = find(&mut root, i);
         match stretches.iter_mut().find(|(k, _)| *k == r) {
             Some((_, group)) => {
+                group.exact &= p.exact;
                 *group = join(*group, p.from, p.within);
                 *group = join(*group, p.to, p.within);
             }
@@ -432,7 +464,10 @@ pub(super) fn settle(mut pieces: Vec<Piece>, near: Vec<PairZero>) -> Vec<PairZer
             s0 <= x[0] && x[0] <= s1 && t0 <= x[1] && x[1] <= t1
         };
         match stretches.iter_mut().find(|p| holds(p.from) || holds(p.to)) {
-            Some(p) => *p = join(*p, z.at, r),
+            Some(p) => {
+                p.exact &= !long.is_some_and(|long| long(&z));
+                *p = join(*p, z.at, r);
+            }
             None => out.push(z),
         }
     }
@@ -442,7 +477,7 @@ pub(super) fn settle(mut pieces: Vec<Piece>, near: Vec<PairZero>) -> Vec<PairZer
             out.push(PairZero {
                 at: p.from,
                 within,
-                proved: true,
+                proved: p.exact,
                 to: Some(p.to),
             });
         }

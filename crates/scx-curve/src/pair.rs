@@ -485,7 +485,8 @@ pub struct PairZero {
     pub within: [Extent1d; 2],
     /// For one answer, whether exactly one is proved within `within` (`at` then polished to
     /// it); otherwise one is not ruled out there, and each curve's points over its range
-    /// spread less than the tolerance. For a stretch, whether it is proved (see `to`).
+    /// spread less than the tolerance. For a stretch, whether it is proved (see `to`);
+    /// [`Curve::pair_crossings`] says what it proves of one.
     pub proved: bool,
     /// For a stretch of answers, its other end (`at` is its first): a curve of parameters
     /// from `at` to `to`, one curve's parameter running over its range and the other's a
@@ -562,7 +563,16 @@ impl Curve {
     /// other over a length) is searched on down to `exact`, the rounding, the widest pieces
     /// first, for at most 2048 halvings in all: a crossing there is proved once the pieces are
     /// small enough. What is left after them is answered as at `tol`, an unproved place or a
-    /// stretch.
+    /// stretch. Every crossing proved is answered, whatever stretch runs beside it or over it.
+    ///
+    /// A stretch is `proved` where the two are one curve as far as the rounding tells: within
+    /// `exact` of each other all along it, from an end of either (an end of a piece, on a NURBS
+    /// curve) to another. Two pieces of analytic curves one over a length are one until either
+    /// ends, so a run that ends elsewhere is a contact of high order. That one, and one left at
+    /// `tol`, is not `proved`: any number of crossings may lie in it.
+    ///
+    /// Two crossings whose ranges meet are given as one only where the two curves are proved to
+    /// cross no more than once over both; else both are given, and may be one.
     ///
     /// # Errors
     ///
@@ -688,6 +698,8 @@ fn zero_search(
         // whether what stays undecided here is searched on
         let more = folds.is_some() && looks > 0;
         let tol = below.filter(|_| more).unwrap_or(tol);
+        // whether a stretch found here is one to the tolerance asked
+        let exact = folds.is_none() || (more && below.is_some());
         let test = normal_test(sys, ranges, limits, tol);
         // widened as a small pair is, so that a crossing on the pair's edge is inside; what
         // lies in the widening alone is its neighbour's to find
@@ -737,13 +749,13 @@ fn zero_search(
             }
             Normal::Small if isolated => near.push(ranges),
             Normal::Small => match stretch::stretch(sys, ranges, limits, tol) {
-                Stretch::Line(piece) => pieces.push(piece),
+                Stretch::Line(piece) => pieces.push(piece.left_at(exact)),
                 Stretch::Isolated | Stretch::Open => near.push(ranges),
             },
             // the halvings below the tolerance are spent: answered as at the tolerance
             Normal::Split(_) if below.is_some() && !more => {
                 match stretch::stretch(sys, ranges, limits, tol) {
-                    Stretch::Line(piece) if !isolated => pieces.push(piece),
+                    Stretch::Line(piece) if !isolated => pieces.push(piece.left_at(exact)),
                     _ => near.push(ranges),
                 }
             }
@@ -755,7 +767,7 @@ fn zero_search(
                             continue;
                         }
                         Stretch::Line(piece) => {
-                            pieces.push(piece);
+                            pieces.push(piece.left_at(exact));
                             continue;
                         }
                         Stretch::Isolated => true,
@@ -777,24 +789,55 @@ fn zero_search(
             }
         }
     }
-    if folds.is_some() {
-        // a crossing on the edge of two pairs is found from both
-        let mut once: Vec<PairZero> = Vec::with_capacity(proved.len());
-        for z in proved {
-            if !once.iter().any(|o| fold::overlap(o, &z)) {
-                once.push(z);
-            }
-        }
-        proved = once;
+    if folds.is_none() {
+        let mut out = proved;
+        out.extend(stretch::settle(pieces, joined(near), None));
+        return Ok(ordered(out));
     }
-    let mut out = proved;
-    out.extend(stretch::settle(pieces, joined(near)));
+    // a crossing on the edge of two pairs is found from both
+    let mut out: Vec<PairZero> = Vec::with_capacity(proved.len());
+    for z in proved {
+        if !out.iter().any(|o| fold::overlap(o, &z) && sys.once(o, &z)) {
+            out.push(z);
+        }
+    }
+    let spread = |c: &Curve, over: Extent1d| spread(c.point_over(Ivl::new(over.min(), over.max())));
+    let long = |z: &PairZero| {
+        let [s, t] = z.within;
+        spread(this, s) > tol || spread(other, t) > tol
+    };
+    // the ends of the pieces of either curve that are one analytic curve each
+    let ends = [(this, over), (other, other_over)]
+        .into_iter()
+        .zip(&cuts)
+        .map(|((c, over), cuts)| match c {
+            Curve::Nurbs(_) => cuts.clone(),
+            _ => vec![over.min(), over.max()],
+        })
+        .collect::<Vec<_>>();
+    let at_end = |x: [f64; 2]| {
+        sys.curves.iter().zip(x).zip(&ends).any(|((c, u), ends)| {
+            let p = c.point(u);
+            ends.iter().any(|&e| c.point(e).distance(p) <= tol)
+        })
+    };
+    for mut z in stretch::settle(pieces, joined(near), Some(&long)) {
+        if let Some(to) = z.to {
+            z.proved = z.proved && at_end(z.at) && at_end(to);
+        }
+        out.push(z);
+    }
+    Ok(ordered(out))
+}
+
+/// Answers in order of the first parameter, then the second.
+fn ordered(mut out: Vec<PairZero>) -> Vec<PairZero> {
     out.sort_by(|p, q| {
         p.at[0]
             .total_cmp(&q.at[0])
             .then(p.at[1].total_cmp(&q.at[1]))
     });
-    Ok(out)
+    out
 }
 
 /// The range a small pair may be widened within: its piece on a NURBS curve, whose breaks
@@ -874,6 +917,22 @@ impl<'a> Sys<'a> {
         let [e0, e1] =
             diff::equations::<diff::Dual>(self.equations, &diff::derivs2(a), &diff::derivs2(b));
         ([e0.v, e1.v], [[e0.s, e0.t], [e1.s, e1.t]])
+    }
+
+    /// Whether the ranges of `a` and `b` together are proved to hold no more than one answer:
+    /// two there would be parted by a direction a matrix within the Jacobian's rows over them
+    /// takes to nought, and none of those is singular.
+    fn once(&self, a: &PairZero, b: &PairZero) -> bool {
+        let [ja, jb] = [0, 1].map(|i| {
+            let (p, q) = (a.within.get(i)?, b.within.get(i)?);
+            let over = Ivl::new(p.min().min(q.min()), p.max().max(q.max()));
+            Some(self.curves.get(i)?.enclose_derivs_over::<2>(over))
+        });
+        let (Some(ja), Some(jb)) = (ja, jb) else {
+            return false;
+        };
+        let (_, [[j00, j01], [j10, j11]]) = self.equations(&ja, &jb);
+        !holds_zero(j00.mul_ulp(j11).sub_ulp(j01.mul_ulp(j10)))
     }
 }
 

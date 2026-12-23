@@ -844,3 +844,152 @@ fn a_gap_that_bends_both_ways_is_not_read_as_one_touch() {
     assert!(z.to.is_some() || !z.proved, "{z:?}");
     assert!((z.at[0] - 0.5).abs() < 5e-5, "{z:?}");
 }
+
+/// A curve of cubic Bezier pieces one after another, piece `i` over `[i, i + 1]`, from the `y`
+/// of its four control points, their `x` at thirds, so that `x` is the parameter.
+fn cubics(pieces: &[[f64; 4]]) -> Curve {
+    let mut knots = vec![0.0; 4];
+    let mut net = vec![[0.0, pieces[0][0], 0.0]];
+    for (i, y) in pieces.iter().enumerate() {
+        let i = i as f64;
+        for (k, y) in y.iter().enumerate().skip(1) {
+            net.push([i + k as f64 / 3.0, *y, 0.0]);
+        }
+        knots.extend([i + 1.0; 3]);
+    }
+    knots.push(pieces.len() as f64);
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), net, None).unwrap(),
+    ))
+}
+
+/// The crossings of `a` and `b` at a reach of `1e-5`, as the boolean asks for them.
+fn railed(a: &Curve, oa: Extent1d, b: &Curve, ob: Extent1d) -> Vec<PairZero> {
+    a.pair_crossings(
+        oa,
+        b,
+        ob,
+        Vec3::new(0.0, 0.0, 1.0),
+        [2.5e-6, 1e-12],
+        &mut Budget::new(1 << 22),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+/// A spline that weaves about a line within `1.4e-9` mm of it, three crossings to each of 2050
+/// pieces, more than the halvings below the tolerance: what is proved is a crossing, each once,
+/// and every other lies in an answer that is not proved.
+#[test]
+fn a_run_with_more_crossings_than_halvings_is_not_proved_and_keeps_those_found() {
+    const N: usize = 2050;
+    let k = 2.0_f64.powi(-26);
+    let pieces: Vec<[f64; 4]> = (0..N)
+        .map(|i| {
+            // (s - 1/4)(s - 1/2)(s - 3/4) in Bernstein form
+            let c = if i % 2 == 0 { k } else { -k };
+            [-3.0, 13.0 / 3.0, -13.0 / 3.0, 3.0].map(|y| c * y / 32.0)
+        })
+        .collect();
+    let wave = cubics(&pieces);
+    let over = ext(0.0, N as f64);
+    let axis = segment(p(-1.0, 0.0, 0.0), p(N as f64 + 1.0, 0.0, 0.0));
+    let truth: Vec<f64> = (0..N)
+        .flat_map(|i| [0.25, 0.5, 0.75].map(|s| i as f64 + s))
+        .collect();
+    let unit = ext(0.0, 1.0);
+    for (i, found) in [
+        railed(&wave, over, &axis, unit),
+        railed(&axis, unit, &wave, over),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut met = vec![0; truth.len()];
+        let mut left = Vec::new();
+        for z in &found {
+            let w = z.within[i];
+            match z.to {
+                Some(to) => {
+                    assert!(!z.proved, "{z:?}");
+                    left.push([z.at[i].min(to[i]), z.at[i].max(to[i])]);
+                }
+                None if z.proved => {
+                    let near = truth.iter().position(|x| (x - z.at[i]).abs() < 1e-3);
+                    met[near.unwrap_or_else(|| panic!("no crossing: {z:?}"))] += 1;
+                }
+                None => left.push([w.min(), w.max()]),
+            }
+        }
+        assert!(met.iter().any(|n| *n == 1) && met.iter().all(|n| *n <= 1));
+        assert!(!left.is_empty());
+        for (x, n) in truth.iter().zip(&met) {
+            assert!(
+                *n == 1 || left.iter().any(|[a, b]| a - 1e-3 <= *x && *x <= b + 1e-3),
+                "the crossing at {x} is lost"
+            );
+        }
+    }
+}
+
+/// An overlap from an end of one curve to the end of a piece of the other is proved one run, and
+/// the crossing after it is answered beside it.
+#[test]
+fn an_overlap_and_a_crossing_after_it_are_both_answered() {
+    let rail = cubics(&[
+        [0.0; 4],
+        [0.0, 0.0, 0.1, 0.1],
+        // crosses the axis at its middle
+        [0.1, 0.1, -0.1, -0.1],
+    ]);
+    let axis = segment(p(-1.0, 0.0, 0.0), p(4.0, 0.0, 0.0));
+    let (unit, over) = (ext(0.0, 1.0), ext(0.0, 3.0));
+    for (i, found) in [
+        railed(&rail, over, &axis, unit),
+        railed(&axis, unit, &rail, over),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let [run, one] = found[..] else {
+            panic!("{found:?}")
+        };
+        let to = run.to.unwrap_or_else(|| panic!("no run: {run:?}"));
+        assert!(run.proved, "{run:?}");
+        assert!(
+            run.at[i].abs() < 1e-5 && (to[i] - 1.0).abs() < 1e-5,
+            "{run:?}"
+        );
+        assert!(
+            one.to.is_none() && one.proved && (one.at[i] - 2.5).abs() < 1e-9,
+            "{one:?}"
+        );
+    }
+}
+
+/// The spline `(X(t), k (X(t) - 0.2))`, whose `X` runs one way but so unevenly that Newton's
+/// steps for its inverse at 0.2 leap from end to end for ever: its one crossing with the axis is
+/// placed at `x = 0.2`.
+fn uneven(k: f64) -> Curve {
+    let net: Vec<[f64; 3]> = (0..=6)
+        .map(|i| {
+            let x = f64::from(i) / 600.0 + if i >= 2 { 1.0 } else { 0.0 };
+            [x, k * (x - 0.2), 0.0]
+        })
+        .collect();
+    bezier(&net)
+}
+
+#[test]
+fn a_crossing_is_placed_where_it_is_however_uneven_the_curves_run() {
+    let b = uneven(1e-3);
+    let axis = segment(p(-0.1, 0.0, 0.0), p(1.1, 0.0, 0.0));
+    for tol in [1e-5, 1e-13] {
+        for found in read_crossings(&axis, ext(0.0, 1.0), &b, ext(0.0, 1.0), tol) {
+            let [(x, true, long)] = found[..] else {
+                panic!("{tol}: {found:?}")
+            };
+            assert!((x - 0.2).abs() < 1e-10 && long < 1e-10, "{tol}: {found:?}");
+        }
+    }
+}

@@ -3620,20 +3620,60 @@ enum OnRails {
     At(Vec<Contact>),
     /// Not a pair for the rails: the ordinary query answers it.
     Ordinary,
-    /// At `met`, and it may be at `open`, the places a crossing is neither proved nor ruled out,
-    /// each one place for the reach (a wider one is refused, [`rails_undecided`]):
-    /// the ordinary query's answer stands only where it is no other ([`agrees`]).
-    Open {
-        /// The proved crossings.
-        met: Vec<Contact>,
-        /// A point of each open place and how far from it the place reaches, in mm.
-        open: Vec<(Point3, f64)>,
-    },
+    /// Partly known: the ordinary query's answer stands only where it is no other ([`agrees`]).
+    Open(Railed),
+}
+
+/// What an edge's crossings with its rails are known to be where they are not all placed.
+#[derive(Default)]
+struct Railed {
+    /// The proved crossings.
+    met: Vec<Contact>,
+    /// The places left open, each no longer than the reach (a longer one is refused,
+    /// [`rails_undecided`]).
+    open: Vec<Place>,
+    /// Where the edge runs along a rail.
+    runs: Vec<Run>,
+    /// The largest reach of the edge and a rail, in mm.
+    reach: f64,
+    /// Whether a rail is one the search does not take: what the edge does there is the ordinary
+    /// query's alone.
+    unread: bool,
+}
+
+/// A place an edge may cross a rail.
+#[derive(Clone, Copy)]
+struct Place {
+    /// The edge's parameter at a point of it, and the point.
+    t: f64,
+    at: Point3,
+    /// How far from `at` it reaches, in mm.
+    wide: f64,
+    /// Whether one crossing is proved there, though its point is not placed.
+    crossed: bool,
+}
+
+/// A stretch of an edge that stays within the reach of a rail.
+#[derive(Clone, Copy)]
+struct Run {
+    /// The edge's parameters.
+    t: Extent1d,
+    /// Whether the two are one curve there ([`Curve::pair_crossings`]). Where they are only near
+    /// each other any number of crossings may lie in it, and the face itself has to say that the
+    /// edge lies on it.
+    shared: bool,
 }
 
 /// The farthest a point of `c` over `t` is from `p`, bounded, in mm.
 fn farthest(c: &Curve, t: Extent1d, p: Point3) -> f64 {
     let d = c.point_over(Ivl::new(t.min(), t.max())) - p.map(Ivl::from);
+    d.dot(d).sqrt().hi
+}
+
+/// How far apart two points of `c` over `t` can be, bounded, in mm.
+fn length_over(c: &Curve, t: Extent1d) -> f64 {
+    let p = c.point_over(Ivl::new(t.min(), t.max()));
+    let d = p - p;
     d.dot(d).sqrt().hi
 }
 
@@ -3649,7 +3689,8 @@ fn farthest(c: &Curve, t: Extent1d, p: Point3) -> f64 {
 /// span ends at the crossing with no merged point there (`LooseSpan`). A crossing at an end of
 /// either edge is that vertex's, whose own tests answer.
 ///
-/// [`OnRails::Ordinary`] where `e` runs along a rail, and for a curve the search does not take.
+/// Where `e` runs along a rail, or a rail is a curve the search does not take, the ordinary query
+/// answers there, and there alone: the crossings proved elsewhere still have to be in its answer.
 // perf: one search of the two curves' crossings in place of one curve-net intersection.
 fn on_rails(
     ops: Operands<'_>,
@@ -3669,7 +3710,7 @@ fn on_rails(
     else {
         return Ok(OnRails::Ordinary);
     };
-    let (mut met, mut open) = (Vec::new(), Vec::new());
+    let mut out = Railed::default();
     for &Rail {
         edge: rail, view, ..
     } in rails
@@ -3685,6 +3726,7 @@ fn on_rails(
             return Ok(OnRails::Ordinary);
         };
         let reach = ops.coincidence(recorded(ee.accuracy()), recorded(re.accuracy()));
+        out.reach = out.reach.max(reach);
         // Where the two run nearly along each other the crossings are read off the gap between
         // them, each proved however near the next, and a touch is one short place (row `PF7469`:
         // searched for at the rounding, a touch took millions of pieces, some `2 sqrt(2 r tol)`
@@ -3703,14 +3745,13 @@ fn on_rails(
             Err(PropertyError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
             Err(PropertyError::Stopped) => return Err(BooleanError::Cancelled),
             // a curve past what the search takes: no answer of the rails, none against it
-            Err(PropertyError::Breaks | PropertyError::Horizon) => return Ok(OnRails::Ordinary),
+            Err(PropertyError::Breaks | PropertyError::Horizon) => {
+                out.unread = true;
+                continue;
+            }
             // a range, tolerance or view the search refuses is none a sound edge gives
             Err(_) => return Err(rails_undecided(side, e)),
         };
-        // the two run along each other: judged before any end, as a stretch may begin at one
-        if zeros.iter().any(|z| z.to.is_some()) {
-            return Ok(OnRails::Ordinary);
-        }
         // the whole place, not a point of it, at an end of the curve
         let at_end = |c: &Curve, i: &Extent1d, over: Extent1d| {
             [i.min(), i.max()]
@@ -3721,23 +3762,37 @@ fn on_rails(
             let [t, u] = z.at;
             let (p, q) = (ec.point(t), rc.point(u));
             let [over_e, over_r] = z.within;
+            // the two run along each other: judged before any end, as a stretch may begin at one
+            if let Some([to, _]) = z.to {
+                out.runs.push(Run {
+                    t: Extent1d::spanning(t.min(to), t.max(to))
+                        .ok_or_else(|| rails_undecided(side, e))?,
+                    shared: z.proved,
+                });
+                continue;
+            }
             if at_end(ec, ei, over_e) || at_end(rc, ri, over_r) {
                 continue;
+            }
+            // more than one place: crossings farther apart than the reach may lie in it, and the
+            // face, which can stand off its rail, does not say how many; nor, for a proved one,
+            // where it is. Every crossing in it is a point of both curves
+            if length_over(ec, over_e).min(length_over(rc, over_r)) > reach {
+                return Err(rails_undecided(side, e));
             }
             // Both lie on the support, seen one to one along the view, so one crossing seen is
             // one in space: a pair farther apart than the reach is a crossing not placed (a
             // support steep to the view turns the rounding of the view into height), never none.
             if !z.proved || p.distance(q) > reach {
-                let wide = farthest(ec, over_e, p).max(farthest(rc, over_r, p));
-                // more than one place: crossings farther apart than the reach may lie in it,
-                // and the face, which can stand off its rail, does not say how many
-                if !z.proved && wide > reach {
-                    return Err(rails_undecided(side, e));
-                }
-                open.push((p, wide));
+                out.open.push(Place {
+                    t,
+                    at: p,
+                    wide: farthest(ec, over_e, p).max(farthest(rc, over_r, p)),
+                    crossed: z.proved,
+                });
                 continue;
             }
-            met.push(Contact::of(
+            out.met.push(Contact::of(
                 side,
                 Member {
                     on: On::Edge { edge: e, t },
@@ -3752,10 +3807,19 @@ fn on_rails(
             ));
         }
     }
-    Ok(if open.is_empty() {
-        OnRails::At(met)
+    let Railed {
+        met,
+        open,
+        runs,
+        unread,
+        ..
+    } = &out;
+    Ok(if open.is_empty() && runs.is_empty() && !unread {
+        OnRails::At(out.met)
+    } else if met.is_empty() && open.is_empty() && runs.iter().all(|r| r.shared) {
+        OnRails::Ordinary
     } else {
-        OnRails::Open { met, open }
+        OnRails::Open(out)
     })
 }
 
@@ -3769,37 +3833,121 @@ const fn rails_undecided(side: Side, e: EdgeId) -> BooleanError {
     })
 }
 
-/// Whether the ordinary query's `found` is an answer the rails leave open: a contact at each
-/// proved crossing, and any other only in an open place or at an end of the edge.
+/// Whether the ordinary query's `found` and `spans` are an answer the rails leave open:
+///
+/// - each proved crossing has a contact within its reach, crossings farther apart than the reach
+///   a contact each, or lies where the edge is found on the face;
+/// - each stretch only near a rail ([`Run::shared`]) is found on the face, whole;
+/// - a contact is at a crossing, in an open place, on a run or a span, or at an end of the edge;
+/// - and a span is where the edge runs along a rail.
 fn agrees(
     ops: Operands<'_>,
     side: Side,
     e: EdgeId,
     found: &[Contact],
-    met: &[Contact],
-    open: &[(Point3, f64)],
+    spans: &[Span],
+    rails: &Railed,
 ) -> bool {
-    let of = |c: &Contact| match side {
+    let Some(EdgeShape::Curve { curve, interval }) = ops.of(side).edge(e).map(Edge::shape) else {
+        return false;
+    };
+    let mine = |c: &Contact| match side {
         Side::A => c.members[0].point,
         Side::B => c.members[1].point,
     };
+    let t_of = |c: &Contact| {
+        let [a, b] = c.members;
+        match if side == Side::A { a.on } else { b.on } {
+            On::Edge { t, .. } => t,
+            _ => f64::INFINITY,
+        }
+    };
+    // a span may stand a turn from the edge's interval
+    let turns = curve
+        .domain()
+        .period()
+        .map_or([0.0; 3], |turn| [-turn, 0.0, turn]);
+    let on: Vec<[f64; 2]> = {
+        let mut on: Vec<_> = (spans.iter())
+            .flat_map(|s| turns.map(|by| [s.t.min() + by, s.t.max() + by]))
+            .collect();
+        on.sort_by(|[p, _], [q, _]| p.total_cmp(q));
+        on
+    };
+    // whether the edge from `t` to `u` is one place for the reach
+    let short = |t: f64, u: f64| {
+        Extent1d::spanning(t.min(u), t.max(u)).is_some_and(|i| length_over(curve, i) <= rails.reach)
+    };
+    // whether the spans hold the edge from `from` to `to`, but for gaps no longer than the reach
+    let covered = |from: f64, to: f64| {
+        let mut t = from;
+        for &[a, b] in &on {
+            if t < to && b > t && (a <= t || (a < to && short(t, a))) {
+                t = b;
+            }
+        }
+        t >= to || short(t, to)
+    };
+    let on_span = |t: f64| on.iter().any(|&[a, b]| a <= t && t <= b);
+    let on_run = |t: f64| {
+        (rails.runs.iter())
+            .any(|r| r.t.contains_value(t, 0.0) || short(t, r.t.min()) || short(t, r.t.max()))
+    };
     let ends = |p: Point3, reach: f64| {
-        let Some(EdgeShape::Curve { curve, interval }) = ops.of(side).edge(e).map(Edge::shape)
-        else {
-            return false;
-        };
         [interval.min(), interval.max()]
             .into_iter()
             .any(|t| curve.point(t).distance(p) <= reach)
     };
-    met.iter()
-        .all(|m| found.iter().any(|c| of(c).distance(of(m)) <= m.reach))
-        && found.iter().all(|c| {
-            let p = of(c);
-            met.iter().any(|m| of(m).distance(p) <= m.reach)
-                || open.iter().any(|(q, wide)| q.distance(p) <= wide + c.reach)
-                || ends(p, c.reach)
+    let stray = |c: &Contact| {
+        let (p, t) = (mine(c), t_of(c));
+        !(rails.met.iter().any(|m| mine(m).distance(p) <= m.reach)
+            || (rails.open.iter()).any(|o| o.at.distance(p) <= o.wide + c.reach)
+            || ends(p, c.reach)
+            || on_run(t)
+            || on_span(t))
+    };
+    // a span lies along a run
+    let apart = |s: &Span| {
+        !turns.iter().any(|by| {
+            let (a, b) = (s.t.min() + by, s.t.max() + by);
+            (rails.runs.iter()).any(|r| a <= r.t.max() && r.t.min() <= b)
         })
+    };
+    if !rails.unread && (found.iter().any(stray) || spans.iter().any(apart)) {
+        return false;
+    }
+    if !(rails.runs.iter()).all(|r| r.shared || covered(r.t.min(), r.t.max())) {
+        return false;
+    }
+    // the proved crossings: where, how far off each may be, and how near its contact is
+    let crossed = (rails.open.iter())
+        .filter(|o| o.crossed)
+        .map(|o| (o.t, o.at, o.wide, o.wide + rails.reach));
+    let mut due: Vec<_> = (rails.met.iter())
+        .map(|m| (t_of(m), mine(m), 0.0, m.reach))
+        .chain(crossed)
+        .filter(|&(t, ..)| !on_span(t))
+        .collect();
+    due.sort_by(|p, q| p.0.total_cmp(&q.0));
+    let mut free: Vec<(f64, Point3)> = found.iter().map(|c| (t_of(c), mine(c))).collect();
+    free.sort_by(|p, q| p.0.total_cmp(&q.0));
+    // in order along the edge, a contact serves the crossings that are one place for the reach,
+    // each pair of them, and the next takes the first contact left
+    let mut served: Option<(Point3, Vec<(Point3, f64)>)> = None;
+    for (_, p, wide, within) in due {
+        if let Some((hit, group)) = &mut served
+            && hit.distance(p) <= within
+            && (group.iter()).all(|(q, w)| q.distance(p) + w + wide <= rails.reach)
+        {
+            group.push((p, wide));
+            continue;
+        }
+        let Some(k) = free.iter().position(|(_, q)| q.distance(p) <= within) else {
+            return false;
+        };
+        served = Some((free.remove(k).1, vec![(p, wide)]));
+    }
+    true
 }
 
 /// An edge of `side` against a face of the other: along the rails of the stated tangent
@@ -3831,9 +3979,7 @@ fn ef(
         ops, touched, given, readings, sampling, side, e, f, budget, stop,
     )?;
     match railed {
-        OnRails::Open { met, open }
-            if !read.1.is_empty() || !agrees(ops, side, e, &read.0, &met, &open) =>
-        {
+        OnRails::Open(rails) if !agrees(ops, side, e, &read.0, &read.1, &rails) => {
             Err(rails_undecided(side, e))
         }
         _ => Ok(read),
@@ -6020,37 +6166,19 @@ mod on_rails_tests {
         );
     }
 
-    /// Where the plate's edge `y = h` meets the wall of a cylinder of radius 1 standing on it,
-    /// whose foot is the wall's stated rail, through [`ef`], the plate first and then second.
-    fn on_a_foot(h: f64) -> [Result<Vec<f64>, BooleanError>; 2] {
-        let plate = block([-2.0, h - 4.0, 0.0], [4.0, 4.0, 10.0]);
-        let e = edge(&plate.0, [0.0, h, 10.0]);
-        let frame = scx_num::frame::Frame::new(
-            Point3::new(0.0, 0.0, 10.0),
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(1.0, 0.0, 0.0),
-        )
-        .unwrap_or_else(|| unreachable!("a frame"));
-        let mm = Length::from_mm;
-        let boss = made::cylinder(&frame, mm(1.0), mm(3.0), &Document::default())
-            .unwrap_or_else(|x| unreachable!("{x:?}"));
-        let own = boss.faces.wall;
-        let foot = boss
-            .body
-            .edges()
-            .find(|e| match e.shape() {
-                EdgeShape::Curve {
-                    curve: Curve::Circle(c),
-                    ..
-                } => c.point(0.0).z < 11.0,
-                _ => false,
-            })
-            .unwrap_or_else(|| unreachable!("a foot"))
-            .id();
+    /// Where the plate's top edge `e` meets the wall `own` of `boss`, which stands on the plate on
+    /// its foot, the wall's stated rail, through [`ef`], the plate first and then second: the `x`
+    /// of each contact, and the spans.
+    fn on_its_foot(
+        plate: &(Brep, BlockFaces),
+        e: EdgeId,
+        (boss, foot, own): (&Brep, EdgeId, FaceId),
+        budget: u64,
+    ) -> [Result<(Vec<f64>, Vec<Span>), BooleanError>; 2] {
         [Side::A, Side::B].map(|side| {
             let (a, b) = match side {
-                Side::A => (&plate.0, &boss.body),
-                Side::B => (&boss.body, &plate.0),
+                Side::A => (&plate.0, boss),
+                Side::B => (boss, &plate.0),
             };
             let ops = Operands { a, b };
             let rails = Rails::stated(vec![Rail {
@@ -6070,10 +6198,9 @@ mod on_rails_tests {
                 side,
                 e,
                 own,
-                &mut Budget::new(20_000),
+                &mut Budget::new(budget),
                 &Stop::new(),
             )?;
-            assert!(spans.is_empty(), "{spans:?}");
             let mut x: Vec<f64> = found
                 .iter()
                 .map(|c| match side {
@@ -6082,8 +6209,205 @@ mod on_rails_tests {
                 })
                 .collect();
             x.sort_by(f64::total_cmp);
+            Ok((x, spans))
+        })
+    }
+
+    /// [`on_its_foot`] for the plate's edge `y = h` and a cylinder of radius 1.
+    fn on_a_foot(h: f64) -> [Result<Vec<f64>, BooleanError>; 2] {
+        let plate = block([-2.0, h - 4.0, 0.0], [4.0, 4.0, 10.0]);
+        let e = edge(&plate.0, [0.0, h, 10.0]);
+        let frame = scx_num::frame::Frame::new(
+            Point3::new(0.0, 0.0, 10.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap_or_else(|| unreachable!("a frame"));
+        let mm = Length::from_mm;
+        let boss = made::cylinder(&frame, mm(1.0), mm(3.0), &Document::default())
+            .unwrap_or_else(|x| unreachable!("{x:?}"));
+        let foot = boss
+            .body
+            .edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } => c.point(0.0).z < 11.0,
+                _ => false,
+            })
+            .unwrap_or_else(|| unreachable!("a foot"))
+            .id();
+        on_its_foot(&plate, e, (&boss.body, foot, boss.faces.wall), 20_000).map(|met| {
+            let (x, spans) = met?;
+            assert!(spans.is_empty(), "{spans:?}");
             Ok(x)
         })
+    }
+
+    /// [`on_its_foot`] for the plate's edge `y = 0` from `from` to `to` and a block whose front
+    /// wall stands on a spline.
+    fn on_a_spline(
+        [from, to]: [f64; 2],
+        spline: (usize, &[f64]),
+        net: &[[f64; 2]],
+    ) -> [Result<(Vec<f64>, Vec<Span>), BooleanError>; 2] {
+        let plate = block([from, -4.0, 0.0], [to - from, 4.0, 10.0]);
+        let e = edge(&plate.0, [0.5 * (from + to), 0.0, 10.0]);
+        let doc = Document::default();
+        let made = scx_testkit::bodies::spline_block(spline, net, 5.0, [10.0, 13.0], &doc)
+            .unwrap_or_else(|x| unreachable!("{x:?}"));
+        let boss = made
+            .draft
+            .finish(&doc)
+            .unwrap_or_else(|x| unreachable!("{:?}", x.cause))
+            .0;
+        on_its_foot(&plate, e, (&boss, made.foot, made.wall), 1 << 26)
+    }
+
+    /// The knots and control points of cubic Bezier pieces one after another, piece `i` over
+    /// `[i, i + 1]` in `x`, from the `y` of its control points.
+    fn cubics(pieces: &[[f64; 4]]) -> (Vec<f64>, Vec<[f64; 2]>) {
+        let (mut knots, mut net, mut at) = (vec![0.0; 4], Vec::new(), 0.0);
+        for (i, y) in pieces.iter().enumerate() {
+            for (k, y) in [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0].into_iter().zip(y) {
+                if i == 0 || k > 0.0 {
+                    net.push([at + k, *y]);
+                }
+            }
+            at += 1.0;
+            knots.extend([at; 3]);
+        }
+        knots.push(at);
+        (knots, net)
+    }
+
+    /// A wall whose foot runs along the edge for a piece and crosses it two pieces on: the
+    /// overlap does not lose the crossing (t2's review of PF7469).
+    #[test]
+    fn a_crossing_after_an_overlap_with_a_rail_is_met() {
+        let (knots, net) = cubics(&[[0.0; 4], [0.0, 0.0, 0.1, 0.1], [0.1, 0.1, -0.1, -0.1]]);
+        for met in on_a_spline([-1.0, 4.0], (3, &knots), &net) {
+            let (x, spans) = met.unwrap_or_else(|x| unreachable!("{x:?}"));
+            assert_eq!(
+                x.iter().filter(|x| (**x - 2.5).abs() < 1e-6).count(),
+                1,
+                "{x:?} {spans:?}"
+            );
+            assert!(
+                x.iter().all(|x| *x < 1.1 || (x - 2.5).abs() < 1e-6),
+                "{x:?}"
+            );
+            assert!(!spans.is_empty());
+        }
+    }
+
+    /// A foot that weaves about the edge within `1.4e-9` mm, more often than the search has
+    /// halvings: the answer holds the whole of it, or it is refused at the edge; never silently
+    /// nothing.
+    #[test]
+    fn a_rail_woven_about_an_edge_is_covered_or_refused() {
+        const N: u32 = 2050;
+        let c = 2.0_f64.powi(-26) / 32.0;
+        let pieces: Vec<[f64; 4]> = (0..N)
+            .map(|i| {
+                let c = if i % 2 == 0 { c } else { -c };
+                [-3.0, 13.0 / 3.0, -13.0 / 3.0, 3.0].map(|y| c * y)
+            })
+            .collect();
+        let (knots, net) = cubics(&pieces);
+        for met in on_a_spline([-1.0, f64::from(N) + 1.0], (3, &knots), &net) {
+            match met {
+                Ok((x, spans)) => {
+                    let on = |at: f64| {
+                        let t = (at + 1.0) / f64::from(N + 2);
+                        spans.iter().any(|s| s.t.contains_value(t, 1e-9))
+                            || x.iter().any(|x| (x - at).abs() < 1e-3)
+                    };
+                    for i in 0..N {
+                        for s in [0.25, 0.5, 0.75] {
+                            let at = f64::from(i) + s;
+                            assert!(on(at), "the crossing at {at} is lost");
+                        }
+                    }
+                }
+                Err(x) => assert!(
+                    matches!(
+                        x,
+                        BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                            at: Entity::Edge(_),
+                            site: NurbsSite::EdgeSurface,
+                            ..
+                        })
+                    ),
+                    "{x:?}"
+                ),
+            }
+        }
+    }
+
+    /// A foot that crosses the edge once, at 0.2, its `x` running so unevenly that Newton's steps
+    /// for the inverse there leap from end to end: met where it is.
+    #[test]
+    fn a_crossing_of_an_uneven_rail_is_met_where_it_is() {
+        let net: Vec<[f64; 2]> = (0..=6)
+            .map(|i| {
+                let x = f64::from(i) / 600.0 + if i >= 2 { 1.0 } else { 0.0 };
+                [x, 1e-3 * (x - 0.2)]
+            })
+            .collect();
+        let knots = [[0.0; 7], [1.0; 7]].concat();
+        for met in on_a_spline([-0.1, 1.1], (6, &knots), &net) {
+            let (x, spans) = met.unwrap_or_else(|x| unreachable!("{x:?}"));
+            assert!(
+                matches!(x[..], [x] if (x - 0.2).abs() < 1e-9) && spans.is_empty(),
+                "{x:?} {spans:?}"
+            );
+        }
+    }
+
+    /// Two rails, one along the edge and one across it: the run does not lose the crossing,
+    /// whichever rail is read first.
+    #[test]
+    fn a_run_along_one_rail_keeps_the_crossing_of_another() {
+        use scx_testkit::bodies::made::{Region, Segment, Span as Heights, extrude};
+        let plate = block([0.0; 3], [10.0; 3]);
+        let e = edge(&plate.0, [5.0, 0.0, 10.0]);
+        let doc = Document::default();
+        let at = [
+            [2.0, -3.0],
+            [6.0, -3.0],
+            [6.0, 0.0],
+            [9.0, 0.0],
+            [9.0, 3.0],
+            [2.0, 3.0],
+        ]
+        .map(|[x, y]| Point2::new(x, y));
+        let sides = (at.iter().zip(at.iter().cycle().skip(1)))
+            .map(|(p, q)| Segment::line(*p, *q))
+            .collect();
+        let region =
+            Region::new(sides, vec![], doc.resolution()).unwrap_or_else(|x| unreachable!("{x:?}"));
+        let heights = Heights::new(Length::from_mm(10.0), Length::from_mm(13.0));
+        let on = extrude(&region, &scx_num::frame::Frame::WORLD, heights, &doc)
+            .unwrap_or_else(|x| unreachable!("{x:?}"));
+        let along = edge(&on.body, [7.5, 0.0, 10.0]);
+        let across = edge(&on.body, [2.0, 0.0, 10.0]);
+        for rails in [[along, across], [across, along]] {
+            let OnRails::Open(got) = railed(&plate, &on.body, e, on.faces.start, &rails) else {
+                unreachable!("a run and a crossing")
+            };
+            assert!(
+                matches!(got.met[..], [m] if (m.members[0].point.x - 2.0).abs() < 1e-9),
+                "{:?}",
+                got.met
+            );
+            assert!(
+                matches!(got.runs[..], [r] if r.shared && (r.t.min() - 0.6).abs() < 1e-6
+                    && (r.t.max() - 0.9).abs() < 1e-6)
+            );
+            assert!(got.open.is_empty() && !got.unread);
+        }
     }
 
     /// Two crossings of a rail 1.02e-5 mm apart, farther than the reach, are two contacts, each
@@ -6125,19 +6449,104 @@ mod on_rails_tests {
         };
         let hit = |x: f64| {
             let m = Member {
-                on: On::Edge { edge: e, t: x },
+                on: On::Edge {
+                    edge: e,
+                    t: 0.1 * x,
+                },
                 point: Point3::new(x, 0.0, 10.0),
             };
             Contact::of(Side::A, m, m, 1e-5, false)
         };
-        let ok = |found: &[Contact], met: &[Contact], open: &[(Point3, f64)]| {
-            agrees(ops, Side::A, e, found, met, open)
+        let ok = |found: &[Contact], met: &[Contact], open: &[Place]| {
+            let rails = Railed {
+                met: met.to_vec(),
+                open: open.to_vec(),
+                reach: 1e-5,
+                ..Railed::default()
+            };
+            agrees(ops, Side::A, e, found, &[], &rails)
         };
-        let open = [(Point3::new(4.0, 0.0, 10.0), 1e-5)];
+        let place = |crossed| Place {
+            t: 0.4,
+            at: Point3::new(4.0, 0.0, 10.0),
+            wide: 1e-5,
+            crossed,
+        };
+        let open = [place(false)];
         assert!(ok(&[hit(4.0)], &[], &open));
         assert!(ok(&[], &[], &open));
         assert!(ok(&[hit(0.0), hit(4.0), hit(7.0)], &[hit(7.0)], &open));
         assert!(!ok(&[hit(4.0024)], &[], &open), "off the open place");
         assert!(!ok(&[hit(4.0)], &[hit(7.0)], &open), "a proved one missing");
+        assert!(ok(&[hit(4.0)], &[], &[place(true)]));
+        assert!(!ok(&[], &[], &[place(true)]), "a crossing not placed");
+        // two crossings 1.6 reaches apart have a contact each; 0.8 apart one serves both
+        let met = [hit(7.0 - 8e-6), hit(7.0 + 8e-6)];
+        assert!(!ok(&[hit(7.0)], &met, &[]), "one contact for two places");
+        assert!(ok(&[hit(7.0), hit(7.0 + 9e-6)], &met, &[]));
+        assert!(ok(&[hit(7.0)], &[hit(7.0 - 4e-6), hit(7.0 + 4e-6)], &[]));
+    }
+
+    /// Where an edge runs along a rail its other crossings are still asked for, and a run only
+    /// near the rail stands only where the face says the edge lies on it.
+    #[test]
+    fn a_run_along_a_rail_answers_for_itself_alone() {
+        let plate = block([0.0; 3], [10.0; 3]);
+        let e = edge(&plate.0, [5.0, 0.0, 10.0]);
+        let ops = Operands {
+            a: &plate.0,
+            b: &plate.0,
+        };
+        let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap_or_else(|| unreachable!());
+        let hit = |x: f64| {
+            let m = Member {
+                on: On::Edge {
+                    edge: e,
+                    t: 0.1 * x,
+                },
+                point: Point3::new(x, 0.0, 10.0),
+            };
+            Contact::of(Side::A, m, m, 1e-5, false)
+        };
+        let span = |a: f64, b: f64| Span {
+            side: Side::A,
+            edge: e,
+            face: plate.1.top,
+            t: ext(a, b),
+            ranged: false,
+            read: 1e-5,
+            bridged: None,
+        };
+        let ok = |found: &[Contact], spans: &[Span], met: &[Contact], shared: bool| {
+            let rails = Railed {
+                met: met.to_vec(),
+                runs: vec![Run {
+                    t: ext(0.2, 0.5),
+                    shared,
+                }],
+                reach: 1e-5,
+                ..Railed::default()
+            };
+            agrees(ops, Side::A, e, found, spans, &rails)
+        };
+        assert!(ok(&[], &[], &[], true));
+        assert!(!ok(&[], &[], &[], false), "near alone is not on");
+        assert!(ok(&[], &[span(0.1999, 0.5)], &[], false));
+        assert!(ok(&[], &[span(0.2, 0.3), span(0.3, 0.5)], &[], false));
+        assert!(
+            !ok(&[], &[span(0.2, 0.3), span(0.31, 0.5)], &[], false),
+            "a gap between the spans"
+        );
+        for shared in [true, false] {
+            let on = [span(0.2, 0.5)];
+            assert!(!ok(&[], &on, &[hit(7.0)], shared), "a crossing lost");
+            assert!(ok(&[hit(7.0)], &on, &[hit(7.0)], shared));
+            assert!(ok(&[hit(2.0)], &on, &[hit(3.0)], shared), "on the run");
+            assert!(!ok(&[hit(8.0)], &on, &[], shared), "off the rails");
+            assert!(
+                !ok(&[], &[span(0.2, 0.5), span(0.7, 0.8)], &[], shared),
+                "a span off the rails"
+            );
+        }
     }
 }
