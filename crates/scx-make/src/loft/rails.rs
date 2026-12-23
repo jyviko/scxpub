@@ -1915,8 +1915,10 @@ mod tests {
     /// way, even where the loft's direction reverses; a first section along the loft takes its
     /// facing from the next section the loft decides. Where the loft has no direction at the
     /// first section the pin takes the facing from the next section too; scx's direction is the
-    /// plain loft's difference of middles, which refuses where it has none, and that refusal
-    /// stands.
+    /// plain loft's difference of middles, which refuses where it has none. That refusal is
+    /// what this asserts, not that it is right: a shallow dish of four sections along four
+    /// rails, its middles rising as the cube of the way, meets it and the pin builds it
+    /// (PF7396).
     #[test]
     fn section_normals_face_along_the_loft_and_turn_the_short_way() {
         let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
