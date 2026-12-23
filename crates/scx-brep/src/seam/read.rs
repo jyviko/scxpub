@@ -21,10 +21,11 @@
 //! - all of it past the piece's ends and out of their reach: no event;
 //! - within the reach of one point: one place, a **crossing** or, both sides one, a
 //!   **touch**;
-//! - longer: one place only where the pcurve's roots there are one and the stretch is all
-//!   beside the piece's inside. No root, or two apart, or the piece's end beside it: the curve
-//!   may cross once, twice or not at all, or cross the next piece. That is
-//!   [`Met::Undecided`], never an answer;
+//! - longer: a crossing only where it comes from one side and goes to the other, the pcurve's
+//!   roots there are one and the stretch is all beside the piece's inside. The curve then crosses
+//!   somewhere in it. Both sides one, no root, or two apart, or the piece's end beside it: the
+//!   curve may cross once, twice or not at all, or cross the next piece. That is
+//!   [`Met::Undecided`], never an answer. (A pcurve known to be the curve has its touch.);
 //! - with the curve's end in it, or in the end's reach: the **end's own**, unless it has a root
 //!   out of the end's reach. A root out of the reach of an end that is the seam's vertex, reached
 //!   without going farther off the line than that end is recorded, is undecided too;
@@ -175,9 +176,9 @@ pub struct EndOn {
 
 /// Every place a curve meets a [`SeamPiece`]. At least one of the three holds something.
 ///
-/// Each is one place as near as the curve is known: a touch is where the pcurve comes to the line,
-/// or both come within one reach of a point there, and the curve may miss the seam by the
-/// [`OnWall::gap`]. What the curve could do elsewhere on the piece within its gap is never left out:
+/// Each is one place as near as the curve is known. A crossing's curve is on opposite sides at the
+/// ends of [`Event::within`]. A touch's stays within the reach of one point there, and may miss the
+/// seam by the [`OnWall::gap`]. What the curve could do elsewhere on the piece within its gap is never left out:
 /// that is [`Met::Undecided`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Contacts {
@@ -207,8 +208,9 @@ pub enum Met {
 pub struct Undecided {
     /// The point near which it is not decided.
     pub at: Point3,
-    /// What the reading gives if what it was given or sampled unproved is believed: for a caller
-    /// that takes sampled answers, and says so. `None` where it does not decide even then.
+    /// What the pcurve itself does, taken for the curve, and a sampled wall speed taken for the
+    /// wall's: for a caller that takes sampled answers, and says so. `None` where that does not
+    /// decide it either.
     pub unproved: Option<Unproved>,
 }
 
@@ -219,7 +221,7 @@ pub struct Unproved {
     pub found: Found,
     /// What it owes: [`Owed::SeamWallSpeed`] where the wall's speed was sampled, or what the search
     /// for a slanted seam's meetings owes. `None` where that is only the
-    /// [`OnWall::gap`] it was given.
+    /// [`OnWall::gap`] it was given: too loose, sampled or not known. The caller names that.
     pub owed: Option<Owed>,
 }
 
@@ -505,7 +507,10 @@ impl SeamPiece {
                 if (at_end || c.is_finite() && w.is_finite())
                     && spread(&self.curve, a, b) <= self.reach
                 {
-                    if c.is_finite() && !at_end {
+                    let pole = !(c.is_finite()
+                        && w.is_finite()
+                        && self.speed(across, c, w, sampled).off.lo > 0.0);
+                    if c.is_finite() && !(at_end && pole) {
                         loose = loose.max((c - Ivl::from(at)).mag());
                     }
                     continue;
@@ -618,11 +623,16 @@ impl SeamPiece {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Met, Unread> {
+        let gap = rail.gap.value();
+        if !(gap.is_finite() && gap >= 0.0) {
+            let at = rail.curve.point(rail.over.mid());
+            return Ok(Met::Undecided(Undecided { at, unproved: None }));
+        }
         if rail.held == [None; 2] && self.apart(rail) {
             return Ok(Met::Miss);
         }
         let read = match &self.line {
-            Some(line) => self.meets_line(*line, rail, budget, stop),
+            Some(line) => self.meets_line(*line, rail, gap, budget, stop),
             None => self.meets_slanted(rail, budget, stop),
         };
         match read {
@@ -648,9 +658,40 @@ impl SeamPiece {
         &self,
         line: Line,
         rail: &OnWall<'_>,
+        gap: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Met, Halt> {
+        let at = rail.curve.point(rail.over.mid());
+        let proved = matches!(rail.gap, Bound::Proved(_));
+        let answer = |(found, owed): (Found, Option<Owed>), proved: bool, at: Point3| {
+            found.answer(proved && owed.is_none(), owed, at)
+        };
+        match self.read(line, rail, gap, budget, stop) {
+            Ok(read) => Ok(answer(read, proved, at)),
+            // perf: a curve not decided within its gap is read once more, as its pcurve, for
+            // `Undecided::unproved`. That is never given as proved.
+            Err(Halt::Undecided(at)) if gap > 0.0 => {
+                match self.read(line, rail, 0.0, budget, stop) {
+                    Ok(read) => Ok(answer(read, false, at)),
+                    Err(Halt::Undecided(_)) => Err(Halt::Undecided(at)),
+                    Err(other) => Err(other),
+                }
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    /// What `rail` does with a piece on `line`, the curve within `gap` of its pcurve, and what that
+    /// owes.
+    fn read(
+        &self,
+        line: Line,
+        rail: &OnWall<'_>,
+        gap: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Found, Option<Owed>), Halt> {
         let over = rail.over;
         let at = rail.curve.point(over.mid());
         let undecided = Halt::Undecided(at);
@@ -675,6 +716,7 @@ impl SeamPiece {
                 line,
                 at: line.at + turn as f64 * period.unwrap_or(0.0),
                 rail,
+                gap,
                 sampled: &sampled,
             };
             // So many turns off that the seam's line is not told from one its reach away.
@@ -700,9 +742,7 @@ impl SeamPiece {
         met.events.sort_by(|a, b| a.t.total_cmp(&b.t));
         met.along.sort_by(|a, b| a.min().total_cmp(&b.min()));
         let speed = self.line_sampled || sampled.get().is_some();
-        let proved = matches!(rail.gap, Bound::Proved(_)) && !speed;
-        let owed = speed.then_some(Owed::SeamWallSpeed);
-        Ok(met.found().answer(proved, owed, at))
+        Ok((met.found(), speed.then_some(Owed::SeamWallSpeed)))
     }
 
     /// [`SeamPiece::meets`] for a piece that is no line of the chart: clear, or met only where an
@@ -853,10 +893,13 @@ pub fn is_slit(wall: &Surface, loops: &[LoopRecord], edge: EdgeId) -> bool {
 ///
 /// # Errors
 ///
-/// [`SeamError::Undecided`] for one with no pcurve to read.
+/// [`SeamError::Undecided`] for one with no pcurve to read, [`SeamError::Pending`] for one with no
+/// curve yet, [`SeamError::Absent`] for a face or edge the draft does not hold.
 pub fn seam_edges(draft: &Draft, face: FaceId, zone: f64) -> Result<Vec<SeamEdge>, SeamError> {
     let Some(f) = draft.face(face) else {
-        return Ok(Vec::new());
+        return Err(SeamError::Absent {
+            entity: crate::Entity::Face(face),
+        });
     };
     let used: Vec<EdgeId> = f
         .record()
@@ -870,10 +913,12 @@ pub fn seam_edges(draft: &Draft, face: FaceId, zone: f64) -> Result<Vec<SeamEdge
         if out.iter().any(|s| s.edge == edge) || !used.iter().skip(i + 1).any(|&e| e == edge) {
             continue;
         }
-        let Some(shape @ EdgeShape::Curve { .. }) =
-            draft.edge(edge).and_then(super::super::view::Edge::shape)
-        else {
-            continue;
+        let e = draft.edge(edge).ok_or(SeamError::Absent {
+            entity: crate::Entity::Edge(edge),
+        })?;
+        let shape = match e.shape().ok_or(SeamError::Pending { edge })? {
+            shape @ EdgeShape::Curve { .. } => shape,
+            EdgeShape::Collapsed => continue,
         };
         let pcurve = f
             .record()
@@ -1012,7 +1057,7 @@ mod tests {
     }
 
     fn is_undecided(met: &Result<Met, Unread>) -> bool {
-        matches!(met, Ok(Met::Undecided(Undecided { unproved: None, .. })))
+        matches!(met, Ok(Met::Undecided(_)))
     }
 
     /// A curve with these heights and `u`s for its poles, straight between them, whose pcurve is its
@@ -1724,5 +1769,64 @@ mod tests {
         assert!(is_undecided(&got), "{got:?}");
         assert_eq!(proved(at(|t| 0.1 * t)).events.len(), 1);
         assert_eq!(at(|_| 2e-5), Ok(Met::Miss));
+    }
+
+    /// What a pcurve does by itself comes with an answer its gap leaves open, marked, and never as
+    /// proved: two crossings, a touch, a miss.
+    #[test]
+    fn an_undecided_reading_says_what_the_pcurve_does() {
+        let (a, b) = (-2.0, 2.0);
+        for (c, events) in [(-0.25, 2), (0.0, 1), (0.25, 0)] {
+            let r = rail(a, b, bernstein(|t| 1e-6 * (t * t + c), a, b), 0.0);
+            let got = read(&seam(-9.0, 9.0), &r, (a, b), 1e-6, [None; 2]).unwrap();
+            let Met::Undecided(Undecided {
+                unproved: Some(Unproved { found, owed: None }),
+                ..
+            }) = got
+            else {
+                panic!("{c}: {got:?}")
+            };
+            let n = match found {
+                Found::Miss => 0,
+                Found::Contacts(c) => c.events.len(),
+            };
+            assert_eq!(n, events, "{c}");
+        }
+    }
+
+    /// A curve that leaves the seam from its end so slowly that its gap lets it cross again a
+    /// millimetre on is undecided, though its pcurve does not.
+    #[test]
+    fn a_slow_start_from_the_seam_may_cross_again() {
+        let r = rail(0.0, 2.0, bernstein(|t| 1e-6 * t * t, 0.0, 2.0), 0.0);
+        let held = [Some(Stand::Inside(0.0)), None];
+        for held in [held, [None; 2]] {
+            let got = read(&seam(-9.0, 9.0), &r, (0.0, 2.0), 1e-6, held);
+            assert!(is_undecided(&got), "{got:?}");
+        }
+        let r = rail(0.0, 2.0, bernstein(|t| 0.5 * t, 0.0, 2.0), 0.0);
+        let met = proved(read(&seam(-9.0, 9.0), &r, (0.0, 2.0), 1e-6, held));
+        assert!(met.ends[0].is_some_and(|e| e.on && e.side > 0.0));
+        assert!(met.events.is_empty(), "{met:?}");
+    }
+
+    /// A gap that is no length proves nothing.
+    #[test]
+    fn a_gap_that_is_no_length_is_undecided() {
+        let r = rail(-2.0, 2.0, bernstein(|t| 0.1 * t, -2.0, 2.0), 0.0);
+        for gap in [f64::NAN, f64::INFINITY, -1.0] {
+            let got = read(&seam(-9.0, 9.0), &r, (-2.0, 2.0), gap, [None; 2]);
+            assert!(is_undecided(&got), "{gap}: {got:?}");
+        }
+    }
+
+    /// A run along the line that stops short of the piece's end, but within its reach, meets it.
+    #[test]
+    fn a_run_that_stops_just_short_of_the_piece_is_no_miss() {
+        let r = bent(&[(-1.0, 0.0), (0.0, 0.0), (1.0, 0.5)]);
+        let got = read(&seam(0.5 * REACH, 2.0), &r, (-1.0, 1.0), 0.0, [None; 2]);
+        assert!(is_undecided(&got), "{got:?}");
+        let got = read(&seam(20.0 * REACH, 2.0), &r, (-1.0, 1.0), 0.0, [None; 2]);
+        assert_eq!(got, Ok(Met::Miss));
     }
 }

@@ -17,8 +17,8 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 
 use super::{
-    COPIES, CUTS, Contacts, EndOn, Event, FLAT, Halt, Line, OnWall, ROUGH_CUTS, SeamPiece, Stand,
-    Turn, part, part_over, root, rounding, sign, spread,
+    COPIES, CUTS, Contacts, EndOn, Event, FLAT, Halt, Line, OnWall, ROUGH_CUTS, STEPS, SeamPiece,
+    Stand, Turn, part, part_over, root, rounding, sign, spread,
 };
 
 /// How a stretch of the curve stands to the line.
@@ -80,6 +80,8 @@ pub(super) struct Walk<'a> {
     /// The line's value of `c` in this copy.
     pub at: f64,
     pub rail: &'a OnWall<'a>,
+    /// How far the curve may stand from its pcurve: 0 to read the pcurve as the curve.
+    pub gap: f64,
     /// Set once the wall's speed is sampled in this reading.
     pub sampled: &'a OnceLock<()>,
 }
@@ -125,7 +127,7 @@ impl Walk<'_> {
     /// its pcurve's in `c` than this. The wall's speed counts square to the line only, the
     /// least there is; the room past the ratio is for its change over the gap itself.
     fn band(&self, c: Ivl, w: Ivl) -> (f64, bool) {
-        let gap = self.rail.gap.value();
+        let gap = self.gap;
         let known = self.line.loose + self.rounding();
         if gap <= 0.0 {
             return (known, false);
@@ -408,7 +410,7 @@ impl Walk<'_> {
     /// Whether the curve over `[a, b]`, near the line, is proved clear of the piece: past its ends
     /// along the line and out of the reach of both.
     fn clear(&self, a: f64, b: f64) -> bool {
-        let far = self.piece.reach + self.rail.gap.value();
+        let far = self.piece.reach + self.gap;
         self.past(a, b) && {
             let (a, b) = self.wide(a, b);
             let held = self.rail.curve.enclose_over(a, b);
@@ -575,22 +577,24 @@ impl Walk<'_> {
     ) -> Result<(), Halt> {
         let over = self.rail.over;
         let on_piece = |t: f64| self.stand(t).is_some();
+        let edge = |t: f64| n.flats.iter().flatten().any(|&r| r == t);
         for run in &n.flats {
             let shared = self.beside(*run, budget, stop)?;
-            let mut any = false;
+            let mut kept: Vec<[f64; 2]> = Vec::new();
             for [a, b] in shared {
                 // The piece's end alone, at the run's.
                 let point =
                     self.short(a, b) && !self.short(run[0], run[1]) && (a <= run[0] || b >= run[1]);
                 if !point {
                     met.along.extend(Extent1d::new(a, b));
-                    any = true;
+                    kept.push([a, b]);
                 }
             }
             // A run that comes to the piece's end and no farther meets it in a point: the curve's
             // own end, or a place whose sides are not known.
             for t in *run {
-                if !any && on_piece(t) && t > over.min() && t < over.max() {
+                let shares = kept.iter().any(|&[a, b]| self.short(t.clamp(a, b), t));
+                if !shares && on_piece(t) && t > over.min() && t < over.max() {
                     return Err(Halt::Undecided(self.point(t)));
                 }
             }
@@ -608,7 +612,7 @@ impl Walk<'_> {
         }
         tails.push(([from, n.over[1]], [Some(from), None]));
         for ([a, b], runs) in tails {
-            if self.short(a, b) || self.clear(a, b) {
+            if self.clear(a, b) || a == b && edge(a) && on_piece(a) {
                 continue;
             }
             let apart = |h: &&f64| {
@@ -646,6 +650,11 @@ impl Walk<'_> {
             }
         };
         let hits = n.hits.first().copied().zip(n.hits.last().copied());
+        // On one side before and after, the curve need not come to the seam, and may cross it twice,
+        // so far apart: only a pcurve that is the curve tells them from a touch.
+        if before == after && !self.one_place(a, b) && !self.exact() {
+            return Err(undecided);
+        }
         let t = if self.one_place(a, b) {
             hits.map_or(n.low[0], |(p, q)| 0.5 * (p + q))
         } else {
@@ -661,7 +670,7 @@ impl Walk<'_> {
         let stand = self.stand(t).ok_or(undecided)?;
         if let Stand::Inside(s) = stand {
             let apart = (self.piece.curve.point(s) - self.point(t)).length();
-            if apart > self.piece.reach + self.rail.gap.value() {
+            if apart > self.piece.reach + self.gap {
                 return Err(undecided);
             }
         }
@@ -677,6 +686,11 @@ impl Walk<'_> {
     /// Whether a band this wide holds the line's next copy too, as at a pole.
     fn any_turn(&self, band: f64) -> bool {
         !band.is_finite() || self.half().is_some_and(|half| band >= half)
+    }
+
+    /// Whether the pcurve is the curve, and the seam's its line, to a rounding.
+    fn exact(&self) -> bool {
+        self.gap <= 0.0 && self.line.loose <= self.rounding()
     }
 
     /// Half the period of `c`.
@@ -733,7 +747,12 @@ impl Walk<'_> {
                     Some((n, *run.get(k)?))
                 });
             let Some(stand) = stand else {
-                if here && own.is_some_and(|n| !self.clear(n.over[0], n.over[1])) {
+                // Beyond the next copy it is that one's, but not what is farther along.
+                let rest = |n: Near| {
+                    let [a, b] = n.over;
+                    !self.clear(a, b) && (here || !self.one_place(a, b))
+                };
+                if own.is_some_and(rest) {
                     return Err(undecided);
                 }
                 continue;
@@ -828,10 +847,27 @@ impl Walk<'_> {
             if apart.is_some_and(|h| !self.clear(h.min(far), h.max(far))) {
                 return Err(undecided);
             }
+            // Nor does the pcurve's one root say that the curve does not cross again out there.
+            if !self.exact() {
+                let (mut near, mut rest) = (end, far);
+                for _ in 0..STEPS {
+                    let m = 0.5 * (near + rest);
+                    if m == near || m == rest {
+                        break;
+                    }
+                    if self.one_place(near.min(end).min(m), near.max(end).max(m)) {
+                        near = m;
+                    } else {
+                        rest = m;
+                    }
+                }
+                if !self.clear(rest.min(far), rest.max(far)) {
+                    return Err(undecided);
+                }
+            }
         }
         match n.beside.get(1 - k) {
             Some(Beside::Side(s)) => Ok(*s),
-            Some(Beside::End) if self.one_place(a, b) => Ok(sign(self.d(self.rail.over.mid()))),
             _ => Err(undecided),
         }
     }
