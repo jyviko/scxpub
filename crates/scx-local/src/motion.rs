@@ -78,7 +78,7 @@ use std::collections::BTreeSet;
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_boolean::{BooleanError, with_analytics};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, Face, FaceId};
+use scx_brep::{Brep, EdgeId, FaceId};
 use scx_check::{CheckError, Finding, Undecided};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -595,12 +595,13 @@ fn moved_as_given(
         .filter(|w| changed.contains(&w.0))
         .cloned()
         .collect();
-    let clear = match swept(body, &sweeps, by, map.as_ref(), cx)? {
-        Swept::Made(done) => return Ok(*done),
-        Swept::Clear => true,
-        // The whole body moved as one stands to itself as it did.
-        Swept::Unread => rigid && with.len() == body.faces().len(),
-    };
+    // The whole body moved as one stands to itself as it did.
+    let clear = rigid && with.len() == body.faces().len()
+        || match swept(body, &sweeps, by, map.as_ref(), cx)? {
+            Swept::Made(done) => return Ok(*done),
+            Swept::Clear => true,
+            Swept::Unread => false,
+        };
     // What the reading cost is the plain move's to report.
     let read = cx.scratch.take_unreported(since);
     // perf: a turn of all parallel ends can carry each shared wall once.
@@ -617,7 +618,7 @@ fn moved_as_given(
             return if clear || !ask {
                 Ok(done)
             } else {
-                asked(body, &sweeps, done, cx)
+                asked(body, done, cx)
             };
         }
     }
@@ -638,24 +639,19 @@ fn moved_as_given(
     if clear || !ask {
         Ok(done)
     } else {
-        asked(body, &sweeps, done, cx)
+        asked(body, done, cx)
     }
 }
 
-/// `done`, the plain move of `body`'s faces `with`, asked whether a face it changed crosses
-/// another (row PF7238): the replacement looks at no face but those beside the moved ones. Flat
-/// faces that do are moved by the spaces they sweep ([`crate::swept::moved_in_turn`]); any other
-/// crossing refuses. A pair the search does not settle is no crossing and no proof of none: the
+/// `done`, the plain move of `body`, asked whether a face it changed crosses another (row
+/// PF7238): the replacement looks at no face but those beside the moved ones. A crossing refuses,
+/// and starts no other way of making the move: the swept spaces are chosen before it
+/// ([`crate::swept`]). A pair the search does not settle is no crossing and no proof of none: the
 /// body stands, owing [`Owed::EditPairs`].
 ///
 /// perf: the pairs of the changed faces are searched, where the swept space did not say that the
 /// way is clear: curved faces, and flat ones beside one another.
-fn asked(
-    body: &Brep,
-    with: &[(FaceId, Surface)],
-    mut done: Done<Moved>,
-    cx: &mut Cx<'_>,
-) -> Result<Done<Moved>, LocalError> {
+fn asked(body: &Brep, mut done: Done<Moved>, cx: &mut Cx<'_>) -> Result<Done<Moved>, LocalError> {
     let since = scx_check::pairs_since(&done.body, body);
     let pairs: BTreeSet<(FaceId, FaceId)> = since.into_iter().collect();
     let found = match scx_check::faces_cross_of(&done.body, &pairs, cx) {
@@ -684,14 +680,6 @@ fn asked(
             done
         });
     };
-    let flat = with.iter().all(|(f, to)| {
-        matches!(to, Surface::Plane(_))
-            && matches!(body.face(*f).map(Face::surface), Some(Surface::Plane(_)))
-    });
-    if flat && let Some(mut made) = crate::swept::moved_in_turn(body, with, cx)? {
-        made.report.work += done.report.work + found.spent.work;
-        return Ok(made);
-    }
     Err(MoveRefusal::PassesThrough { faces }.into())
 }
 

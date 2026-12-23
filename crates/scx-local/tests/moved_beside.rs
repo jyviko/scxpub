@@ -19,6 +19,8 @@ use scx_check::Scope;
 use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -135,7 +137,7 @@ fn floor_and_wall(b: &Brep) -> [FaceId; 2] {
 }
 
 /// `faces` of `b` moved `by` in either order of the picks is `want`, clean under the full check,
-/// `open` the one of them that is air now.
+/// `open` the one of them that is air now. No way of making it is tried after another.
 #[track_caller]
 fn moves(b: &Brep, faces: &[FaceId], by: Motion, want: &Brep, open: Option<FaceId>) {
     let back: Vec<FaceId> = faces.iter().rev().copied().collect();
@@ -146,6 +148,10 @@ fn moves(b: &Brep, faces: &[FaceId], by: Motion, want: &Brep, open: Option<FaceI
         assert_eq!(done.body.lumps().count(), want.lumps().count());
         let report = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
         assert!(report.is_clean(), "{report:?}");
+        let marked = format!("{:?}", done.report.warnings);
+        for owed in [Owed::ScxRetry, Owed::EditPairs] {
+            assert!(!marked.contains(&format!("{owed:?}")), "{marked}");
+        }
         // Each picked face still leads to one of the result, but a floor that is open now.
         for &f in picks {
             assert_eq!(
@@ -521,4 +527,32 @@ fn moves_whose_spaces_overlap_are_still_built() {
         }
     }
     assert!(lost.is_empty(), "{}", lost.join("\n"));
+}
+
+/// A stop set before a move that sweeps ends it as stopped, and a budget that is spent on the way
+/// as spent: neither is read as a space that is not made.
+#[test]
+fn a_swept_move_that_is_stopped_or_out_of_budget_says_so() {
+    let b = pocketed();
+    let f = floor_and_wall(&b);
+    let through = by([4.0, 0.0, -9.0]);
+    let d = doc();
+    let mut whole = PlainCx::new();
+    let work = move_faces(&b, &f, through, &mut whole.cx(&d))
+        .unwrap()
+        .report
+        .work;
+    assert!(work > 0);
+    for share in 0..8 {
+        let mut some = PlainCx::with_budget(work * share / 8);
+        let got = move_faces(&b, &f, through, &mut some.cx(&d)).map(|x| vol(&x.body));
+        match got {
+            Ok(v) => assert!((v - 56400.0).abs() < 1e-3, "{share}: {v}"),
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{share}: {e:?}"),
+        }
+    }
+    let (mut set, stop) = (PlainCx::new(), Stop::new());
+    stop.set();
+    let got = move_faces(&b, &f, through, &mut set.cx_stopping(&d, &stop)).map(|x| vol(&x.body));
+    assert!(matches!(got, Err(LocalError::Stopped)), "{got:?}");
 }
