@@ -303,6 +303,7 @@ mod probe_cone_cut_round;
 mod probe_cylinder_extent;
 mod probe_knife_decide;
 mod probe_round_rim_normals;
+mod pull_side_net_round;
 mod quadric_ball;
 mod quadric_stand_in;
 mod query;
