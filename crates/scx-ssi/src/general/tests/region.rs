@@ -1331,6 +1331,80 @@ fn a_curve_pays_for_a_bent_crossing_by_following_it() {
     }
 }
 
+/// PF6815: `B` is flat a tenth of the resolution over `z = 0`, but for a tilt no film may have, and
+/// bends down through it past `s = bend` of `(x, y) = (u + v, s - t w(u))`, `s = v / 1000`. The map
+/// takes the piece's side `y = 0` to `s = 0` where `w` is `0`, at the four feet it is drawn
+/// through, and so all along: it lies up to `t` behind the side, and is flat all over. `B` is
+/// steep `5e-3` of the resolution past it, five resolutions of `v` along either of its partials
+/// and yet that near, and crosses `z = 0` inside the piece: it is owed. With the bend three
+/// resolutions off nothing is.
+#[test]
+fn a_bend_a_long_way_off_in_the_parameters_and_near_in_length_is_seen() {
+    let (z, pace) = (TOL, 1e-3);
+    let (top, tilt, fall, t) = (0.1 * z, 0.02, 2.0, 0.2 * z);
+    // `w` is 0 at the feet of the piece `x` from 0 to 1, and 1 at most between.
+    let (roots, most) = ([0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0], 1.0 / 81.0);
+    let w = |u: f64| -roots.iter().map(|r| u - r).product::<f64>() / most;
+    let ([a0, a1], v) = ([-0.05, 1.05], [-6e3 * z, 9e3 * z]);
+    let mut waves = vec![-1.0 / most];
+    for r in roots {
+        let n = waves.len();
+        let at = |k: usize| waves.get(k).copied().unwrap_or(0.0);
+        let next = (0..=n).map(|k| {
+            let up = if k == 0 { 0.0 } else { k as f64 * at(k - 1) };
+            ((n - k) as f64 * at(k) * (a0 - r) + up * (a1 - r)) / n as f64
+        });
+        waves = next.collect();
+    }
+    let piece = Extent2d::from_bounds(0.0, -4.0 * z, 1.0, 0.0).unwrap();
+    for (bend, want) in [(5e-3 * z, true), (3.0 * z, false)] {
+        let height = |s: f64| {
+            if s <= bend {
+                top - tilt * s
+            } else {
+                top - tilt * bend - fall * (s - bend)
+            }
+        };
+        let over = [v[0], bend / pace, v[1]];
+        let points = waves.iter().enumerate().flat_map(|(k, w)| {
+            let u = a0 + (a1 - a0) * k as f64 / 4.0;
+            over.map(|v| [u + v, pace * v - t * w, height(pace * v)])
+        });
+        let b = NurbsSurface::new(
+            KnotVector::new(4, [[a0; 5], [a1; 5]].concat()).unwrap(),
+            KnotVector::new(1, vec![v[0], v[0], over[1], v[1], v[1]]).unwrap(),
+            Net::new(5, 3, points.collect()).unwrap(),
+            None,
+        )
+        .unwrap();
+        let be = Extent2d::from_bounds(a0, v[0], a1, v[1]).unwrap();
+        let pair = [
+            heights(&[-1.0, 2.0], [-1.0, 1.0], |_, _| 0.0),
+            (Surface::Nurbs(Arc::new(b)), be),
+        ];
+        // Where `B` comes to `z = 0`, by the middle of `w`'s first wave.
+        let root = bend + (top - tilt * bend) / fall;
+        let at = pair[1].0.point(Point2::new(0.127, root / pace));
+        assert!(at.z.abs() < 1e-3 * z);
+        assert_eq!(piece.contains_point(Point2::new(at.x, at.y), 0.0), want);
+        let feet = |p: Point2, _: Point2| {
+            let mut q = Point2::new(p.x, 0.0);
+            for _ in 0..8 {
+                let s = p.y + t * w(q.x);
+                let h = height(s);
+                let s = if s <= bend {
+                    (s + tilt * h / (1.0 + tilt * tilt)).min(bend)
+                } else {
+                    (s + fall * h / (1.0 + fall * fall)).max(bend)
+                };
+                q = Point2::new(p.x - s / pace, s / pace);
+            }
+            Some(q)
+        };
+        assert_eq!(owes(&pair, piece, &feet, &[]), want, "{bend:e}");
+    }
+}
+
 /// PF4990: a flat square, `0.3` of the resolution off a larger one, has a knot a hair
 /// (`1.6e-10` of its length) inside the lattice step beside the middle of two of its sides. The
 /// sliver past the knot is too narrow for its normals to be proved against the rounding of
