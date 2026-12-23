@@ -143792,7 +143792,10 @@ Retries: none.
   | turned 20, s 1.5, zA 7.2, half 32.5 | 0.12 (11.68 off) -> 1.52 | 0.10 (refuses) | 0.17 -> 2.19 | 0.45 (refuses) |
 
   Open: turned slits whose bevels run round (PF7435: tilt 15 and 20 build at the truth, owing the torus against each
-  bevel; tilt 5, s 1.5 is refused in the union), Prove at tilt 15, s 1.5 (PF7436).
+  bevel; tilt 5, s 1.5 is refused in the union), Prove on turned slits of half 5 and 10 (PF7436: refused in one
+  wall's own chamfer at tilt 2, 10, 15 and 20 from s 0.3 to 1.5; tilt 5, s 1.2 builds). Main's Prove built four
+  of these, none right: tilt 15, s 0.3 was 0.148 short of the truth 69073.317533, tilt 10, s 1 2.09
+  short, tilt 2, s 0.6 and tilt 15, s 0.9 invalid.
 - Pin route: none to port. The pin's chamfer never wraps and removes 20 to 40 less than F from s 1.2 (docs/12
   `pin-groove-rim-chamfer-short-of-option-f`, re-checked at pin 784a872481: rod s 1.2 25102.076770, torus
   69056.385691). The arm is the one law (option F) built from the blend's own whole-rim chamfers.

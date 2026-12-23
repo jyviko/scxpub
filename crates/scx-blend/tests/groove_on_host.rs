@@ -475,8 +475,11 @@ fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
                 .flat_map(|h| h.uses().map(|x| x.edge().id()).collect::<Vec<_>>())
                 .filter_map(|e| wall(u, e));
             let along: Vec<Surface> = along.collect();
-            assert!(!along.is_empty(), "{what}: {:?}", g.id());
-            assert!(along.iter().all(|w| *w == its), "{what}: {:?}", g.id());
+            assert!(along.contains(&its), "{what}: {:?}", g.id());
+            // untilted the bevels meet on the bisector, at the root's ends; turned they meet
+            // beside it, so one runs past the root's end and takes a corner off the other wall
+            let other = along.iter().any(|w| *w != its);
+            assert_eq!(other, tilt != 0.0, "{what}: {:?}", g.id());
             walls.push(its);
         }
         assert!(walls.iter().any(|w| *w != walls[0]), "{what}: both walls");
