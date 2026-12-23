@@ -47,6 +47,7 @@ mod coincide;
 mod compact;
 mod field;
 mod flat;
+mod form_runs;
 mod implicit;
 mod interior;
 mod lens;
@@ -817,7 +818,9 @@ fn moved(
             a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
         ) {
             Ok(t) => Ok((t, None)),
-            Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
+            // A crossing found and not placed is not asked of the readings below, which may
+            // answer without it, or as a touch (row PF7015).
+            Err(e @ (SsiError::Budget(_) | SsiError::Stopped | SsiError::Refuted { .. })) => Err(e),
             Err(e) if sampled => {
                 // The pin's order: two NURBS patches traced against an implicit form fitted to
                 // one of them (`intersect_bodies` with its forms), then the curves along the
@@ -838,8 +841,24 @@ fn moved(
                 // (PF4718). The sides' reading ([`rim_curves::trace`], which finds such a
                 // region) is asked next, and the form's empty answer stands only where that
                 // reading has none.
-                let fitted =
-                    algebraic::trace([a, b], [ae, be], acc, res, within, tangent, budget, stop)?;
+                // A crossing of the form's that its own patch refutes (row PF7015: a form fitted
+                // to a helicoid, its curve 1.4e-5 off the patch beside a side the faces share)
+                // is placed by the sides' reading alone, and only where that holds every run
+                // the form's trace found (`form_runs`); no other answer stands for it.
+                let (fitted, refuted) = match algebraic::trace(
+                    [a, b],
+                    [ae, be],
+                    acc,
+                    res,
+                    within,
+                    tangent,
+                    budget,
+                    stop,
+                )? {
+                    Some(algebraic::Formed::Whole(t)) => (Some(t), None),
+                    Some(algebraic::Formed::Refuted(r)) => (None, Some(r)),
+                    None => (None, None),
+                };
                 let fitted = match fitted {
                     Some(t)
                         if !(t.branches.is_empty()
@@ -853,7 +872,15 @@ fn moved(
                 if let Some((t, owed)) =
                     rim_curves::trace([a, b], [ae, be], acc, res, kept, budget, stop)?
                 {
+                    if let Some(r) = &refuted
+                        && !form_runs::held_by(r, &t, [a, b], [ae, be], res, within, budget, stop)?
+                    {
+                        return Err(r.error());
+                    }
                     return Ok((t, Some(owed)));
+                }
+                if let Some(r) = refuted {
+                    return Err(r.error());
                 }
                 if let Some(t) = fitted {
                     return Ok((t, Some(Owed::FittedForm)));

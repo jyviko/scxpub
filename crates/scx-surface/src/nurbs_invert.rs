@@ -179,8 +179,17 @@ pub(crate) fn invert_gapped(
         invert::foot(p, uv, Point3::new(s[0], s[1], s[2]))
     };
     let foot = point_at(uv);
-    let inv = invert::invert(Closest::One(foot), Periods::NONE, domain, point_at);
-    Ok((held_in_domain(inv, n, domain, gap, point_at), gap))
+    let inv = held_in_domain(
+        invert::invert(Closest::One(foot), Periods::NONE, domain, point_at),
+        n,
+        domain,
+        gap,
+        point_at,
+    );
+    // A foot held in the domain may be farther than the search's by up to its gap: the gap
+    // stated is the held foot's own (row PF7015).
+    let over = inv.into_foot().distance - foot.distance;
+    Ok((inv, if over > 0.0 { up(gap + up(over)) } else { gap }))
 }
 
 /// `inv`, but a foot outside `domain` whose place clamped into the domain (and the surface's

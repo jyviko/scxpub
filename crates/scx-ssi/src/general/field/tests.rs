@@ -17,7 +17,7 @@ use scx_num::vector2d::Point2;
 use scx_surface::{Cylinder, Plane, Surface};
 
 use scx_curve::INNER_POLE_ZONE;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 
 use super::{
     Chain, Open, Out, Placed, collapse_pole_spans, floor_answered, placed_skipping, runs, runs_from,
@@ -211,6 +211,7 @@ fn along_x(xs: &[f64], err: f64) -> Vec<Placed> {
             past: 0,
             err,
             residual: 0.0,
+            apart: 0.0,
         })
         .collect()
 }
@@ -562,4 +563,208 @@ fn review_floor_reverses() {
         t.verts.iter().take(2).map(|v| v.0).collect(),
     )];
     assert!(!floor_answered(&ns, &[c], &[t], &zones, 1e-5)[0]);
+}
+
+/// Row PF7015: the skewed patch `(x0 + long (u + v), lean long v, 0)` on the unit square, its
+/// partials `lean` apart.
+fn skewed(x0: f64, long: f64, lean: f64) -> Surface {
+    let at = |u: f64, v: f64| [x0 + long * (u + v), lean * long * v, 0.0];
+    let ks = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)];
+    let net = scx_nurbs_surface::Net::new(2, 2, points).unwrap();
+    Surface::Nurbs(Arc::new(
+        scx_nurbs_surface::NurbsSurface::new(ks(), ks(), net, None).unwrap(),
+    ))
+}
+
+/// Row PF7015: a point beside a side of a patch whose partials are nearly along each other is
+/// past that side, though its offset runs across both partials: 1e-4 below the low corner,
+/// below the middle of the low side, and as far above the high one. The points of the patch
+/// itself, its corners and sides among them, are past none.
+#[test]
+fn a_foot_on_a_skewed_patch_s_rim_is_past_the_side_it_leaves() {
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ns = Surface::Plane(Plane::new(Frame::WORLD));
+    let (stop, mut budget) = (Stop::new(), Budget::new(u64::MAX / 4));
+    for lean in [1e-8, 1e-6, 1e-3, 0.5] {
+        let fs = skewed(1000.0, 1.0, lean);
+        let ne = Extent2d::from_bounds(-3000.0, -3000.0, 3000.0, 3000.0).unwrap();
+        let o = out(&ns, &ne, &fs, &whole);
+        for (x, y, side) in [
+            (1000.0, -1e-4, 4),
+            (1000.5, -1e-4, 4),
+            (1001.5, lean + 1e-4, 8),
+        ] {
+            let v = o.place(Point2::new(x, y), 0.0, &mut budget, &stop).unwrap();
+            assert!((v.residual - 1e-4).abs() < 1e-9, "{lean:e}: {v:?}");
+            assert!(!v.inside && v.past & side != 0, "{lean:e}: {v:?}");
+        }
+        for (u, v) in [(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (1.0, 1.0), (0.3, 0.7)] {
+            let p = fs.point(Point2::new(u, v));
+            let v = o
+                .place(Point2::new(p.x, p.y), 0.0, &mut budget, &stop)
+                .unwrap();
+            assert!(v.inside && v.past == 0, "{lean:e} at {u}, {v:?}");
+        }
+    }
+}
+
+/// Row PF7015: a crossing whose last vertex alone lies farther from the field side than the
+/// bound it publishes is refused at that vertex, never answered as a contact: the plane's line
+/// through the patch, run on 1e-4 past the patch's far side. So is one held in a ball about
+/// its proved first node, whose last vertex is within the whole bound, the ball's, and past
+/// the one that holds away from it. A contact's claim on the same line is its distance to the
+/// surfaces, and widens to what it is. The line that stays inside crosses.
+#[test]
+fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ne = Extent2d::from_bounds(-3000.0, -3000.0, 3000.0, 3000.0).unwrap();
+    let (ns, fs) = (
+        Surface::Plane(Plane::new(Frame::WORLD)),
+        skewed(1000.0, 1.0, 0.5),
+    );
+    let o = out(&ns, &ne, &fs, &whole);
+    let (stop, mut budget) = (Stop::new(), Budget::new(u64::MAX / 4));
+    let cross: fn(Length) -> super::CurveBound = super::CurveBound::ToIntersection;
+    let touch: fn(Length) -> super::CurveBound = super::CurveBound::ToSurfaces;
+    // The line leaves the patch at x = 1001.2, whose side runs along (1, 0.5).
+    let gap = 1e-4 / 5.0_f64.sqrt();
+    let cases = [
+        (1001.1, false, cross),
+        (1001.1, true, cross),
+        (1001.2 + 1e-4, false, cross),
+        (1001.2 + 1e-4, true, cross),
+        (1001.2 + 1e-4, false, touch),
+    ];
+    for (x, at_node, claim) in cases {
+        let tag = format!("to {x}, node {at_node}, {:?}", claim(Length::ZERO));
+        let c = Chain {
+            sag: 1e-7,
+            ..chain(5, 0.1, 1000.5, x, Some([Open::Rim; 2]))
+        };
+        let mut vs: Vec<_> = c
+            .verts
+            .iter()
+            .map(|&(uv, err)| o.place(uv, err, &mut budget, &stop).unwrap())
+            .collect();
+        let mut nodes = [None; 2];
+        if at_node {
+            vs[0].err = 0.3;
+            nodes[0] = Some(super::TouchEnd {
+                point: vs[0].p,
+                uv: [vs[0].uv, vs[0].q],
+                err: 1e-3,
+            });
+        }
+        let end = vs[4].p;
+        let ends = [super::End::Rim(crate::general::Rim::A); 2];
+        let got = super::branch(&o, vs, ends, false, &c, claim, nodes);
+        let past = x > 1001.2;
+        match got {
+            Ok(Some(b)) => {
+                let at = b.certificate.curve;
+                if past {
+                    assert_eq!(b.contact(), crate::analytic::Contact::Tangent, "{tag}");
+                    assert!(at == touch(at.to_surfaces()) && at.to_surfaces().mm() >= gap);
+                } else {
+                    assert_eq!(b.contact(), crate::analytic::Contact::Transversal, "{tag}");
+                    let away = b.certificate.away.map(|a| a.within.mm());
+                    assert_eq!(away.is_some(), at_node, "{tag}");
+                    assert!(
+                        away.unwrap_or_else(|| at.to_surfaces().mm()) < 1e-5,
+                        "{tag}"
+                    );
+                }
+            }
+            Err(super::SsiError::Refuted { at, gap: g }) => {
+                assert!(past && claim(Length::ZERO) == cross(Length::ZERO), "{tag}");
+                assert!(
+                    at == end && (g.mm() - gap).abs() < 1e-9,
+                    "{tag}: {at:?} {g:?}"
+                );
+            }
+            other => panic!("{tag}: {other:?}"),
+        }
+    }
+}
+
+/// Row PF7015: a run that stays off the patch, every foot inside it, holds no point of the
+/// intersection (a form's other sheet); one with a chord that may reach the patch is kept.
+#[test]
+fn a_run_off_the_patch_all_the_way_is_no_crossing() {
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ne = Extent2d::from_bounds(-3000.0, -3000.0, 3000.0, 3000.0).unwrap();
+    let fs = skewed(1000.0, 1.0, 0.5);
+    let (stop, mut budget) = (Stop::new(), Budget::new(u64::MAX / 4));
+    // The plane stands `lift` over the patch, then leans down to it along the run.
+    for (lift, lean, off) in [(0.5, 0.0, true), (0.5, 1.0, false), (1e-7, 0.0, false)] {
+        let ns = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(1000.5, 0.1, lift),
+                Vec3::new(lean, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, -lean),
+            )
+            .unwrap(),
+        ));
+        let o = out(&ns, &ne, &fs, &whole);
+        let c = chain(9, 0.0, 0.0, 0.5 * (1.0 + lean * lean).sqrt(), None);
+        let vs: Vec<_> = c
+            .verts
+            .iter()
+            .map(|&(uv, err)| o.place(uv, err, &mut budget, &stop).unwrap())
+            .collect();
+        assert!(vs.iter().all(|v| v.inside), "{lift} {lean}: {vs:?}");
+        assert_eq!(super::off_the_field(&o, &vs, c.sag), off, "{lift} {lean}");
+    }
+}
+
+/// Row PF7015: a run is left out, and a clip's point read as past the rim, by what is proved
+/// of the distance alone. A chord 2e-6 long whose ends' feet were found 1.1e-6 off by searches
+/// that left 2e-7 open (so 9e-7 off at least) may touch the patch at its middle, whatever the
+/// feet say; and a foot 1.1e-6 off a point bounded at 1e-6 does not show the point outside.
+/// What a placed point is proved off is never more than its distance.
+#[test]
+fn a_run_with_poor_feet_is_not_left_out() {
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ne = Extent2d::from_bounds(-3000.0, -3000.0, 3000.0, 3000.0).unwrap();
+    let (ns, fs) = (
+        Surface::Plane(Plane::new(Frame::WORLD)),
+        skewed(0.0, 1.0, 0.5),
+    );
+    let o = out(&ns, &ne, &fs, &whole);
+    let vertex = |x: f64, gap: f64| Placed {
+        residual: 1.1e-6,
+        apart: super::below(1.1e-6 - gap),
+        ..along_x(&[x], 4e-8)[0]
+    };
+    let left_out =
+        |gap: f64| super::off_the_field(&o, &[vertex(0.0, gap), vertex(2e-6, gap)], 1e-8);
+    assert!(!left_out(2e-7));
+    // With the feet's distances proved, the chord's middle is 1e-7 off at least.
+    assert!(left_out(0.0));
+    let beside = |gap: f64| {
+        o.beside(&Placed {
+            err: 1e-6,
+            ..vertex(0.0, gap)
+        })
+    };
+    assert!(!beside(2e-7) && beside(0.0));
+    let (stop, mut budget) = (Stop::new(), Budget::new(u64::MAX / 4));
+    for lift in [0.0, 1e-9, 1.3] {
+        let ns = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(0.5, 0.1, lift),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        let o = out(&ns, &ne, &fs, &whole);
+        let v = o
+            .place(Point2::new(0.0, 0.0), 0.0, &mut budget, &stop)
+            .unwrap();
+        assert!(v.apart <= lift && v.apart >= lift - 1e-10, "{lift}: {v:?}");
+        let near = Point3::new(0.5, 0.1, lift - 1.0);
+        assert!(v.apart_at(near) <= (lift - 1.0).max(0.0), "{lift}");
+    }
 }

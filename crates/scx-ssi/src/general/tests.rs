@@ -708,6 +708,12 @@ fn every_cause_has_a_kind_a_name_and_a_line() {
             "a span through (1, 2, 3) could not be certified",
         ),
         (
+            SsiError::Refuted { at, gap: mm(0.5) },
+            ErrorKind::Unsupported,
+            "ssi_refuted",
+            "a crossing curve at (1, 2, 3) is 0.5 off one of its surfaces, past its bound",
+        ),
+        (
             SsiError::Untraced { at },
             ErrorKind::Unsupported,
             "ssi_untraced",
@@ -850,6 +856,7 @@ mod corner_graze;
 mod curve_kind;
 mod extrusion_corner;
 mod field;
+mod form_runs;
 mod interior;
 mod knot_fork;
 mod knot_line_graze;
@@ -862,6 +869,7 @@ mod pole_limit;
 mod region;
 mod rim_corner;
 mod rim_curves;
+mod rim_foot;
 mod rim_graze;
 mod rim_leave;
 mod rim_point;
