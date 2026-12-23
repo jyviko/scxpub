@@ -13,7 +13,7 @@ use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_surface::blend::Section;
 
-use crate::sc::{block, cut, edge_at, mm, round, sound, union, vol};
+use crate::sc::{block, chamfer, cut, edge_at, mm, round, sound, union, vol};
 
 fn rounded(b: &Brep, e: EdgeId, r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
     let ask = BlendAsk {
@@ -127,4 +127,34 @@ fn a_cavity_out_of_reach_does_not_hide_the_one_taken() {
     let o = round(&b, &[e], 1.0).unwrap();
     sound("two, round 1", &o);
     assert_eq!(regions(&o), [1, 2]);
+}
+
+/// The corner of an L of legs 3 in a 10 cube chamfered 7: the fill, `x, z >= 3`, `x + z <= 13`, ends
+/// on the L's own far edges. A loose cube in it is refused, by its place; one past the diagonal
+/// stays, and the L gains the triangle of `7^2 / 2` along 10.
+#[test]
+fn a_fill_that_ends_on_old_edges_takes_in_no_loose_cube() {
+    let l = cut(
+        &block([0.0; 3], [10.0; 3]),
+        &block([3.0, -1.0, 3.0], [8.0, 12.0, 8.0]),
+    );
+    for (at, inside) in [([5.0, 4.0, 5.0], true), ([8.0, 4.0, 8.0], false)] {
+        let b = union(&l, &block(at, [0.5; 3]));
+        assert_eq!(regions(&b), [2, 0]);
+        let done = chamfer(&b, &[edge_at(&b, [3.0, 5.0, 3.0])], 7.0);
+        if inside {
+            let Err(InsertError::BreaksThrough(why)) = done else {
+                panic!("{:?}", done.map(|o| (vol(&o), regions(&o))))
+            };
+            let p = why.at().to_array();
+            for (p, a) in p.iter().zip(at) {
+                assert!(*p > a - 1e-9 && *p < a + 0.5 + 1e-9, "{:?}", why.at());
+            }
+        } else {
+            let o = done.unwrap();
+            sound("past the diagonal", &o);
+            assert!((vol(&o) - vol(&b) - 245.0).abs() < 1e-9, "{}", vol(&o));
+            assert_eq!(regions(&o), [2, 0]);
+        }
+    }
 }
