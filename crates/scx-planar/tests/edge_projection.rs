@@ -250,6 +250,54 @@ fn parallel_projection_eligibility_follows_the_selected_spline_interval() {
     ));
 }
 
+/// PF7254: a `false` is "not proved", not "out of plane". Each of these curves lies in a plane
+/// parallel to the target within the tolerance and answers `false`: a unit circle run twice
+/// round (it has no form past one turn), and a cubic whose control points stand 1.2e-6 off the
+/// plane while the curve itself keeps within 0.9e-6. `read_in_plane`, which does not ask, reads
+/// the first as the arc of two turns it is.
+#[test]
+fn a_false_parallel_projection_is_not_a_proof_that_the_curve_leaves_the_plane() {
+    let twice = circle(1.0, Sense::Forward);
+    assert!(has_parallel_projection(
+        &twice,
+        ext(0., TAU),
+        &xy(0.0),
+        1e-6
+    ));
+    assert!(!has_parallel_projection(
+        &twice,
+        ext(0., 2. * TAU),
+        &xy(0.0),
+        1e-6
+    ));
+    let read = read_in_plane(&twice, ext(0., 2. * TAU), &xy(0.0), 1e-6).unwrap();
+    assert!(
+        matches!(read[..], [SketchPiece::Seg(Seg2::Arc { radius, sweep, .. })]
+            if (radius - 1.0).abs() <= 1e-12 && (sweep.abs() - 2. * TAU).abs() <= 1e-12),
+        "{read:?}"
+    );
+
+    let off = 1.2e-6;
+    let bowed = nurbs(
+        3,
+        vec![0., 0., 0., 0., 1., 1., 1., 1.],
+        vec![[0., 0., 0.], [1., 1., off], [2., 1., off], [3., 0., 0.]],
+        None,
+    );
+    // its height is `3 off t (1 - t)`, at most three quarters of `off`
+    let Curve::Nurbs(n) = &bowed else {
+        unreachable!()
+    };
+    let top = n.point(0.5, scx_nurbs::Approach::Above).unwrap()[2];
+    assert!((top - 0.75 * off).abs() <= 1e-18 && top < 1e-6, "{top:e}");
+    assert!(!has_parallel_projection(
+        &bowed,
+        ext(0., 1.),
+        &xy(0.0),
+        1e-6
+    ));
+}
+
 #[test]
 fn closed_circle_projects_as_one_circle_and_a_half_as_its_arc() {
     let whole = |c: &Curve, e: Extent1d, turn: f64| {

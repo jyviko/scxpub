@@ -6746,3 +6746,23 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: the edge is proved within 2.9e-13 of both cylinders. The two kernels' edges are proved 2.267e-5 apart, past the 2e-5 the case lab allows, so the lab marks both; since PF7153 it says how far each stands off its own faces.
 - Evidence: scx-lab-pin `tests/side_by_side.rs` `the_edge_between_two_rounds_is_off_on_solidcores_side`.
 - Row: none (scx right). Seen: pins 6fc7c8262c and 0711cd35e3 (the same body).
+### `pin-open-conic-corner-from-tangents`
+
+**The pin's NURBS twin of a nearly straight hyperbola or parabola arc has its middle control point off, because it is found by intersecting the arc's two end tangents.**
+- Input (`Hyperbola::make_nurb`, `Parabola::make_nurb`, kernel `curve/hyperbola.rs`, `curve/parabola.rs`): arcs whose end tangents are nearly parallel, in a frame off the world's axes.
+- Truth (closed form): the corner is `(a cosh m, b sinh m) / cosh h` for the parameters `m - h..m + h`, and the parabola's is `F (t0 t1, t0 + t1)`.
+- Pin (6fc7c8262c, run), the corner's error in mm:
+
+| arc | chord | at the origin | 1e6 away |
+|---|---|---|---|
+| hyperbola a 2, b 1.5, t 6 +- 0.2 | 200 | 5.7e-9 | 3.2e-6 |
+| hyperbola a 2, b 1.5, t 6 +- 0.0002 | 0.2 | 1.0e-5 | 2.2e-3 |
+| hyperbola a 0.001, b 5, t 6 +- 0.2 | 410 | 8.6e-6 | 0.14 |
+| hyperbola a 0.01, b 0.01, t 10.2 +- 0.35 | 140 | 2.5e-5 | 0.059 |
+| parabola F 2.5, t 0.3 +- 2e-6 | 2.1e-5 | 8.8e-11 | 4.2e-5, past the arc's end |
+
+- On a body's edge: the frustum of radius `200 - z`, `z` 0 to 100, cut by the plane `y = d`, and `BSplineSurface::create_ruled_surface` from the cut's edge to a line. The sheet's edge at its halfway parameter is off along the edge by 9.8e-8 mm at d 0.1, 2.7e-6 at 0.01 and 9.8e-5 at 0.002; its points stay on the conic.
+- The twin still runs nearly along the arc; its point at a parameter is what is off. The pin's own STEP reader builds the same splines from the closed forms (`hyperbola_spline`, `parabola_spline`, `solidcore-step/src/topology/swept.rs`).
+- scx (PF7103): `Hyperbola::corner`, `Parabola::corner` are the closed forms, right to rounding at any distance. Before, scx intersected the tangents by their dot products, which squares the loss: up to 116 mm off at the origin.
+- Evidence: scx-curve `tests/nurbs_form.rs` `an_open_conic_s_form_is_the_conic_over_the_whole_arc`.
+- Row: none (scx right). Seen: pin 6fc7c8262c.
