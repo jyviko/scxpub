@@ -148984,8 +148984,13 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   before this row none of the twelve was chamfered; six are now, at the closed form to the fit. Six are refused as before,
   by the edge's own reading (`chain::read`), which takes the partials' cross product for the normal wherever it is not exactly
   zero and at such a pole reads the rounding: `trace_knife_edge` or `trace_tangent_end`. Not part of this row.
+- Both compare slopes in distance: `Slopes` takes the station's direction, which is the spine's derivative at any speed, as a unit
+  vector, the part `p` of the chord `e` in the plane as the axis, and the run to the first node as `tau |e|^2 / |p|`. With the
+  derivative's own length in it the same sharp pole was refused at speed 1 and read as level at 1e9 (t2, 1222zH). A direction of no
+  length, or a chord square to the plane to rounding, is refused.
 - Each span of the side is worked out as it is read, charged by the net's size, the stop polled; so is each halving.
-- tests: `a_section_starts_at_and_beside_a_pole_as_everywhere` (ball and its nets, 0 to 0.5 from the pole, closed form),
+- tests: `a_sharp_pole_is_refused_at_any_speed_of_the_spine`, `slopes_are_told_in_distance_in_the_stations_plane`,
+  `a_section_starts_at_and_beside_a_pole_as_everywhere` (ball and its nets, 0 to 0.5 from the pole, closed form),
   `a_start_the_net_stands_still_at_is_read_by_its_limit_normal`, `a_dip_before_the_first_node_is_read_by_the_starts_slope`,
   `a_rim_through_a_poles_net_is_chamfered_at_its_sections_volume` (own faces and twin, Sample and Prove, promotion on and
   off, closed form), `a_section_from_a_sharp_pole_is_refused` (as it was, with a repeated row, stretched by 2^27, and shallow),

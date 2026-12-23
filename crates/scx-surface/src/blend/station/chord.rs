@@ -265,8 +265,10 @@ impl Leg<'_> {
             let normal = Vec3::from_array(normal.normal);
             // the start then moves the section by at most `tol` over its run to the first node
             let [(first, _), ..] = GAUSS8;
-            let run = first * e.length();
-            let slopes = Slopes::new(normal, (d, e));
+            let Some(slopes) = Slopes::new(normal, (d, e)) else {
+                return Ok(None);
+            };
+            let run = first * slopes.reach;
             let across = match side {
                 Boundary::UMin | Boundary::UMax => at.x,
                 Boundary::VMin | Boundary::VMax => at.y,
@@ -332,29 +334,45 @@ impl Leg<'_> {
 /// The slopes a section has in the plane square to `d` by the normals of its surface, told against
 /// that of one normal `n`.
 ///
-/// In that plane, by `e`, the way the section runs, and `f = d x e`, a normal `N` gives the slope
-/// `-(N . e) / (N . f)`. It is within `lean` of `n`'s where two forms linear in `N` have one sign, and
+/// In that plane, by the unit vectors `e`, the way the section runs, and `f = d x e`, a normal `N`
+/// gives the slope `-(N . e) / (N . f)`, a distance over a distance whatever the length of `d`, the
+/// spine's speed. It is within `lean` of `n`'s where two forms linear in `N` have one sign, and
 /// their sum, the divisor times `2 lean`, keeps `N . f` and `N` off zero.
 struct Slopes {
     n: Vec3,
     e: Vec3,
     f: Vec3,
+    /// How far along `e` the section runs for the whole of [`walk_section`]'s `tau`.
+    reach: f64,
     slope: f64,
     /// The normals may all point the other way: one sign, the first value's.
     sign: Option<f64>,
 }
 
 impl Slopes {
-    fn new(n: Vec3, (d, e): (Vec3, Vec3)) -> Self {
+    /// Of the section [`walk_section`] reads along `e` in the plane square to `d`, both of any
+    /// length. With `p` the part of `e` in the plane, a point `x` along `p` and `y` square to it is at
+    /// `tau |e|^2 = x |p|`. `None` where `d` has no direction or `p` is no more than its rounding.
+    fn new(n: Vec3, (d, along): (Vec3, Vec3)) -> Option<Self> {
+        let (_, d) = d.length_and_unit()?;
+        let d = d.as_vec();
+        let (whole, _) = along.length_and_unit()?;
+        let p = along - d * along.dot(d);
+        // twice: what is left along `d` by the first is a rounding of `along`, not of `p`
+        let (part, e) = (p - d * p.dot(d)).length_and_unit()?;
+        let e = e.as_vec();
         let f = d.cross(e);
-        let e = e - d * e.dot(d);
-        Self {
+        let reach = whole * (whole / part);
+        // the unit of `d`, the product with it and the difference round by 6 epsilon of `along`
+        let read = part > 8.0 * f64::EPSILON * whole && reach.is_finite();
+        read.then(|| Self {
             n,
             e,
             f,
+            reach,
             slope: -n.dot(e) / n.dot(f),
             sign: None,
-        }
+        })
     }
 
     /// Whether every one of `normals` gives the slope of `n` to `lean`.
@@ -389,7 +407,7 @@ impl Slopes {
     /// a point, where the surface keeps within `slab` of the plane of normal `n` through it: a
     /// surface the plane of the section grazes says little of where it runs.
     fn off(&self, slab: f64) -> f64 {
-        slab * self.f.length() / self.n.dot(self.f).abs()
+        slab / self.n.dot(self.f).abs()
     }
 }
 
@@ -920,11 +938,13 @@ mod tests {
 
     /// The sharp sheet raised to `z = 10`, its pole one point exactly and with one of its points a
     /// unit in the last place off, either way: the strip beside a rounded pole tells its planes
-    /// apart as the limits at an exact one do. Nearly flat, both read it level.
+    /// apart as the limits at an exact one do. Nearly flat, both read it level. At `K = 0.004` its
+    /// section dips by 1.27e-4 at `v = a / 4`, before the first node, and a strip fits beside the
+    /// pole. The spine's speed is no part of it: each is read the same at any (t2, 1222zH).
     #[test]
     fn a_sharp_pole_is_refused_beside_it_too() {
         for ulps in [0.0, 1.0, -1.0] {
-            for (k, read) in [(36.0, false), (1e-9, true)] {
+            for (k, read) in [(36.0, false), (0.004, false), (1e-9, true)] {
                 let sheet = sharp_as(k, |net| {
                     for p in &mut *net {
                         p[2] += 10.0;
@@ -941,16 +961,65 @@ mod tests {
                     from: Vec3::new(0.0, 0.0, 10.0),
                     uv: Point2::new(0.75, 0.5),
                 };
-                let (d, e) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.5, 0.0));
-                let (mut free, last) = (Budget::unlimited(), Point2::new(0.75, 0.02));
-                let slope = leg.leaving(d, e, last, 1e-6, &mut free, &Stop::new());
-                let slope = slope.unwrap();
-                assert_eq!(slope.is_some(), read, "{k} {ulps}: {slope:?}");
-                if let Some(slope) = slope {
-                    assert!((slope - e).length() < 1e-6, "{k} {ulps}: {slope:?}");
+                let (e, last) = (Vec3::new(0.0, 1.5, 0.0), Point2::new(0.75, 0.02));
+                for speed in SPEEDS {
+                    let (d, mut free) = (Vec3::new(speed, 0.0, 0.0), Budget::unlimited());
+                    let slope = leg.leaving(d, e, last, 1e-6, &mut free, &Stop::new());
+                    let slope = slope.unwrap();
+                    assert_eq!(slope.is_some(), read, "{k} {ulps} {speed}: {slope:?}");
+                    if let Some(slope) = slope {
+                        assert!((slope - e).length() < 1e-6, "{k} {ulps} {speed}: {slope:?}");
+                    }
                 }
             }
         }
+    }
+
+    /// Lengths a station's direction may have, the speed of its spine's parameter.
+    const SPEEDS: [f64; 5] = [1e-9, 1e-3, 1.0, 1e4, 1e9];
+
+    /// [`sharp`] from its pole at the origin: at `K = 36` its normals tell slopes up to 240 apart and
+    /// the section dips to -1.140 before the first node, at any speed of the spine (t2, 1222zH: at 1e9
+    /// it was read as level). Nearly flat it is read, at any speed too.
+    #[test]
+    fn a_sharp_pole_is_refused_at_any_speed_of_the_spine() {
+        let [(first, _), ..] = GAUSS8;
+        for (k, read) in [(36.0, false), (1e-9, true)] {
+            let sheet = sharp(k);
+            let leg = Leg {
+                off: false,
+                surface: &sheet,
+                from: Vec3::ZERO,
+                uv: Point2::new(0.75, 1.0),
+            };
+            let (e, last) = (Vec3::new(0.0, 3.0, 0.0), Point2::new(0.75, first));
+            for speed in SPEEDS {
+                let (d, mut free) = (Vec3::new(speed, 0.0, 0.0), Budget::unlimited());
+                let slope = leg.leaving(d, e, last, 1e-6, &mut free, &Stop::new());
+                let slope = slope.unwrap();
+                assert_eq!(slope.is_some(), read, "{k} {speed}: {slope:?}");
+            }
+        }
+    }
+
+    /// The axes slopes are told by are unit ones in the plane and the run is a distance in it: along
+    /// `(3, 4, 0)` in the plane `x = 0` the section is at `y = tau 25 / 4`. A normal `(0, 3, 5)`
+    /// slopes by `-3 / 5`. No direction, and an `e` square to the plane to rounding, are refused.
+    #[test]
+    fn slopes_are_told_in_distance_in_the_stations_plane() {
+        let n = Vec3::new(0.0, 3.0, 5.0);
+        let along = Vec3::new(3.0, 4.0, 0.0);
+        for speed in SPEEDS {
+            let slopes = Slopes::new(n, (Vec3::new(speed, 0.0, 0.0), along)).unwrap();
+            assert_eq!(slopes.e, Vec3::new(0.0, 1.0, 0.0), "{speed}");
+            assert_eq!(slopes.f, Vec3::new(0.0, 0.0, 1.0), "{speed}");
+            assert!((slopes.reach - 6.25).abs() < 1e-14, "{speed}");
+            assert!((slopes.slope + 0.6).abs() < 1e-15, "{speed}");
+        }
+        assert!(Slopes::new(n, (Vec3::ZERO, along)).is_none());
+        let d = Vec3::new(1.0, 1.0, 1.0);
+        assert!(Slopes::new(n, (d, d * 0.7)).is_none());
+        assert!(Slopes::new(n, (d, Vec3::ZERO)).is_none());
     }
 
     /// Half a ball of 10 as an import may give it: one stored product of its pole's row a unit in the
