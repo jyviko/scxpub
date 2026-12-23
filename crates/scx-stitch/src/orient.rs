@@ -24,7 +24,7 @@
 //!    [`Owed::VolumeSign`] (PF3500) reads the side as the pin's stitch does, by its ray
 //!    fire ([`scx_bodyq::outside_of_shell`]): no thin test, recorded `Basis::Decided` on
 //!    each unit's least face.
-//! 4. **Nesting.** A unit whose box holds another's may hold it: a point of the inner
+//! 4. **Nesting.** A unit whose box holds every vertex of another may hold it: a point of the inner
 //!    unit is classified ([`classify_point`]) against a body of the outer unit alone, made
 //!    solid on its outward side. Each unit's parent is its deepest container. Units at
 //!    even depth bound solids; at odd depth, cavities (a void region, its outer side a
@@ -57,7 +57,8 @@ use scx_mass::{MassError, MassUnsupported, Sign, solid_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Owed};
 use scx_num::extent3d::Extent3d;
-use scx_num::vector3d::{Axis, Vec3};
+use scx_num::units::Resolution;
+use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
 use crate::error::{
@@ -290,7 +291,8 @@ impl Build<'_> {
         if units.len() < 2 {
             return Ok(plan);
         }
-        // Candidate pairs: one unit's box inside another's.
+        // Candidate pairs: the boxes meet. A box is only an enclosure, so one that reaches past
+        // another's does not put its unit outside; a vertex past the other's does.
         let mut boxes = Vec::with_capacity(units.len());
         for u in units {
             let mut bx: Option<Extent3d> = None;
@@ -309,10 +311,10 @@ impl Build<'_> {
             let (Some(bi), Some(bj)) = (boxes.get(i), boxes.get(j)) else {
                 return Err(lost());
             };
-            if inside(bj, bi) {
+            if !past(body, units.get(j).ok_or_else(lost)?, bi, doc.resolution())? {
                 holds.entry(i).or_default().push(j);
             }
-            if inside(bi, bj) {
+            if !past(body, units.get(i).ok_or_else(lost)?, bj, doc.resolution())? {
                 holds.entry(j).or_default().push(i);
             }
         }
@@ -706,11 +708,22 @@ fn unit_alone(
     Ok((alone, region))
 }
 
-/// `a` within `b` on every axis.
-fn inside(a: &Extent3d, b: &Extent3d) -> bool {
-    Axis::ALL
-        .iter()
-        .all(|&x| a.min_at(x) >= b.min_at(x) && a.max_at(x) <= b.max_at(x))
+/// Whether a vertex of `u` lies past `outer`, the box of another unit, by more than it may
+/// stand from its faces: `u` is then outside that unit, whose faces do not cross its own.
+fn past(body: &Brep, u: &Unit, outer: &Extent3d, res: Resolution) -> Result<bool, StitchError> {
+    for &(f, _) in &u.faces {
+        let face = body.face(f).ok_or_else(lost)?;
+        for use_ in face.record().loops.iter().flat_map(|l| &l.uses) {
+            for v in body.edge(use_.edge).ok_or_else(lost)?.ends() {
+                let v = body.vertex(v).ok_or_else(lost)?;
+                if outer.min_distance_to_point(v.point()) > scx_brep::need::reach(v.accuracy(), res)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn not_solid(operand: Operand, at: Entity, why: SolidFault) -> StitchError {

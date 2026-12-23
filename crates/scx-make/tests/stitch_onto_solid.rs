@@ -533,6 +533,33 @@ fn a_cylinder_whose_box_reaches_past_the_space_is_not_buried() {
     }
 }
 
+/// The same cylinder as a sheet in six sheets that close to a cube, no solid among them: its box
+/// reaches past the cube's, and it is a cavity all the same, 1000 less pi.
+#[test]
+fn a_cylinder_sheet_whose_box_reaches_past_the_cube_is_a_cavity() {
+    let at = At::all()[0];
+    let mut six = at.hood([0.0; 3], [10.0; 3]);
+    six.push(at.rect([0.0; 3], ([1.0, 0.0, 0.0], 10.0), ([0.0, 1.0, 0.0], 10.0)));
+    for g in [3.0, 0.2, 0.01, 0.0005] {
+        let f = at.frame([1.0 + g, 5.0, 5.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0]);
+        let one = Length::from_mm(1.0);
+        let solid = scx_make::cylinder(&f, one, one, &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body;
+        let within = solid.regions().find(|r| r.is_solid()).unwrap().id();
+        let mut d = solid.edit();
+        d.region_mut(within).unwrap().solid = false;
+        let sheet = d.finish(&doc()).unwrap().0;
+        let mut sheets = refs(&sheet, &six);
+        for _ in 0..2 {
+            sheets.reverse();
+            let b = sewn(&sheets, Want::Solid).unwrap().done.body;
+            is_solid(&b, 1000.0 - core::f64::consts::PI, [9, 15, 10]);
+            assert_eq!(solids(&b), 1);
+        }
+    }
+}
+
 /// Six sheets that close on their own beside the cube and its cap have no open edge, and no
 /// material on either side: no part of a solid, so refused by a face of theirs. Otherwise the
 /// cap's space fills and they are left the sheet they are. In the space, they are buried.

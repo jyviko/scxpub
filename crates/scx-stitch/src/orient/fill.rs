@@ -21,7 +21,7 @@
 //!
 //! The signs settle one connected set of faces. Between sets, a closed space is made material
 //! only where every other set, one with a space of its own to fill among them, is proved
-//! outside it: by boxes that do not meet, or by a vertex of the set classified against the
+//! outside it: by boxes that do not meet, a vertex past the space's box, or one classified against the
 //! space (the sets' faces do not cross, so one point stands for the set). A set inside is
 //! [`NestingPending::Buried`]; an answer that cannot be proved is refused by its own name.
 //!
@@ -42,7 +42,7 @@ use scx_num::budget::Budget;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 
-use super::{Plan, Unit, finish_defect, lost, not_solid, unit_alone};
+use super::{Plan, Unit, finish_defect, lost, not_solid, past, unit_alone};
 use crate::error::{NestingPending, SolidFault, StitchError, StitchUnsupported, too_large};
 use crate::report::Left;
 use crate::single::find;
@@ -399,8 +399,8 @@ impl Build<'_> {
     /// Refuses where another connected set of faces lies in a space of `closed`: made
     /// material, the space would bury it. The other sets are the free bodies and sheets, and
     /// the sets with a space of their own in `closed`. Every set whose box meets the space's is
-    /// classified: a box is only an enclosure, so one that reaches past the space's does not
-    /// put its set outside.
+    /// classified, but one with a vertex past the space's box: a box is only an enclosure, so
+    /// one that reaches past the space's does not put its set outside.
     fn nothing_held(
         &self,
         body: &Brep,
@@ -433,6 +433,7 @@ impl Build<'_> {
         if sets.len() < 2 {
             return Ok(());
         }
+        let res = cx.doc.resolution();
         let others = sets.len();
         let (roots, mut units): (Vec<usize>, Vec<Unit>) = sets.into_iter().unzip();
         let mut own = Vec::with_capacity(closed.len());
@@ -458,7 +459,9 @@ impl Build<'_> {
             let mut alone = None;
             for j in tree.overlapping(outer, 0.0) {
                 budget.charge(1)?;
-                if roots.get(j) == Some(&own) {
+                if roots.get(j) == Some(&own)
+                    || past(body, units.get(j).ok_or_else(lost)?, outer, res)?
+                {
                     continue;
                 }
                 cx.stop.check()?;
