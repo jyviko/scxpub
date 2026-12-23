@@ -686,21 +686,23 @@ fn two_half_cylinders_touch_along_both_rulings() {
     );
 }
 
+/// A closed form's own uv at STEP's.
+fn step(s: &Surface, u: f64, v: f64) -> scx_num::vector2d::Point2 {
+    let p = scx_num::vector2d::Point2::new(u, v);
+    match s {
+        Surface::Cylinder(k) => k.from_step(p),
+        Surface::Cone(k) => k.from_step(p),
+        Surface::Sphere(k) => k.from_step(p),
+        Surface::Torus(k) => k.from_step(p),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// Two patches of one closed form's kind, their STEP extents given, asked in both orders: the
 /// answers are one place on both to the tolerance, and as many pieces either way.
 fn both_ways(a: (&Surface, [f64; 4]), b: (&Surface, [f64; 4])) -> usize {
     let e = |(s, [u0, v0, u1, v1]): (&Surface, [f64; 4])| {
-        let at = |u, v| {
-            let p = scx_num::vector2d::Point2::new(u, v);
-            match s {
-                Surface::Cylinder(k) => k.from_step(p),
-                Surface::Cone(k) => k.from_step(p),
-                Surface::Sphere(k) => k.from_step(p),
-                Surface::Torus(k) => k.from_step(p),
-                other => panic!("{other:?}"),
-            }
-        };
-        let (p, q) = (at(u0, v0), at(u1, v1));
+        let (p, q) = (step(s, u0, v0), step(s, u1, v1));
         Extent2d::from_bounds(p.x, p.y, q.x, q.y).unwrap()
     };
     let count = |(s, x): (&Surface, [f64; 4]), (t, y): (&Surface, [f64; 4])| match ask(
@@ -753,6 +755,106 @@ fn a_walls_side_is_within_the_tolerance_by_all_its_gaps_together() {
     assert_eq!(both_ways(half, part(far, 0.0)), 1);
     assert_eq!(both_ways(half, part(0.0, 8e-6)), 1);
     assert_eq!(both_ways(half, part(far, 8e-6)), 0);
+}
+
+/// Whether two patches of closed forms, their STEP extents given, are told apart, in both orders.
+fn told_apart(a: (&Surface, [f64; 4]), b: (&Surface, [f64; 4])) -> [bool; 2] {
+    let of = |(s, [u0, v0, u1, v1]): (&Surface, [f64; 4])| {
+        let (p, q) = (step(s, u0, v0), step(s, u1, v1));
+        Extent2d::from_bounds(p.x, p.y, q.x, q.y).unwrap()
+    };
+    let (ea, eb) = (of(a), of(b));
+    [ask(a.0, &ea, b.0, &eb), ask(b.0, &eb, a.0, &ea)]
+        .map(|x| matches!(x, Closed::Solved(Intersection::Empty)))
+}
+
+/// The points of two patches at STEP's uv, apart.
+fn apart(a: (&Surface, [f64; 2]), b: (&Surface, [f64; 2])) -> f64 {
+    let at = |(s, [u, v]): (&Surface, [f64; 2])| s.point(step(s, u, v));
+    (at(a) - at(b)).length()
+}
+
+fn upright_cone(r: f64, k: f64) -> Surface {
+    use scx_num::frame::{Frame, Sense};
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let cone = scx_surface::Cone::new(f, Length::from_mm(r), fmath::atan(k), Sense::Forward);
+    Surface::Cone(cone.unwrap())
+}
+
+fn upright_wall(r: f64) -> Surface {
+    use scx_num::frame::{Frame, Sense};
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let wall = scx_surface::Cylinder::new(f, Length::from_mm(r), Sense::Forward);
+    Surface::Cylinder(wall.unwrap())
+}
+
+/// Review 1225L: a cone and a cylinder over a shared band of heights, their nearest points off
+/// it, down the cone: 9.88e-6 apart, though 1.009e-5 at every shared height.
+#[test]
+fn a_cone_nearer_below_the_shared_heights_is_not_told_apart() {
+    let z = 1e-5;
+    let (a, b) = (upright_cone(3.0 + 0.55 * z, 0.4), upright_wall(3.0));
+    let start = 1.0 + 0.846 * z / 3.0;
+    let h = -0.4 * 0.55 * z / 1.16;
+    let d = apart((&a, [1.0, h]), (&b, [start, 0.0]));
+    assert!((d - 9.881_766e-6).abs() < 1e-11, "{d}");
+    let told = told_apart(
+        (&a, [0.0, -3.0 * z, 1.0, 1.05 * z]),
+        (&b, [start, 0.0, 2.0, 1.05 * z]),
+    );
+    assert_eq!(told, [false; 2]);
+}
+
+/// A cone below a cylinder 9e-6 wider than its end, the angles `g` apart: a little down the
+/// cone, where it is wider, it is `9e-6 / sqrt(1.16)` from the cylinder's end in the meridian
+/// plane, so 9.74e-6 in all where `3 g` is 5e-6 and 1.029e-5 where it is 6e-6.
+#[test]
+fn a_cone_below_a_wider_cylinder_is_apart_only_past_the_tolerance() {
+    let (a, b) = (upright_cone(3.0, -0.4), upright_wall(3.000_009));
+    let h = -0.4 * 9e-6 / 1.16;
+    for (round, d, apart_there) in [(5e-6, 9.738e-6, false), (6e-6, 1.0288e-5, true)] {
+        let start = HALF + round / 3.0;
+        let nearest = apart((&a, [HALF, h]), (&b, [start, 0.0]));
+        assert!((nearest - d).abs() < 1e-9, "{nearest}");
+        let told = told_apart(
+            (&a, [0.0, -2.0, HALF, 0.0]),
+            (&b, [start, 0.0, 1.5 * HALF, 2.0]),
+        );
+        assert_eq!(told, [apart_there; 2], "{round}");
+    }
+}
+
+/// Two steep cones (slope 10), radii 9e-6 apart, so 9e-7 square to the walls: apart by the
+/// angle between them alone, 8e-6 and 1.1e-5 at the least radius.
+#[test]
+fn steep_cones_are_apart_by_the_distance_square_to_them() {
+    let (a, b) = (upright_cone(3.0, 10.0), upright_cone(3.000_009, 10.0));
+    let part = |round: f64| [1.0 + round / 3.0, 0.0, 2.0, 2.0];
+    let first = (&a, [0.0, 0.0, 1.0, 2.0]);
+    assert_eq!(told_apart(first, (&b, part(8e-6))), [false; 2]);
+    assert_eq!(told_apart(first, (&b, part(1.1e-5))), [true; 2]);
+}
+
+/// Two tori, the second 8e-6 lower, their tubes' angles 1.1e-5 of arc apart at the outer
+/// equator: 3e-6 apart in space. Moved 5e-7 the other way they are
+/// past the tolerance.
+#[test]
+fn a_torus_moved_towards_the_gap_round_its_tube_is_not_told_apart() {
+    use scx_num::frame::{Frame, Sense};
+    let mm = Length::from_mm;
+    let torus = |h: f64| {
+        let f = Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap();
+        let t = scx_surface::Torus::new(f, mm(5.0), mm(2.0), Sense::Forward).unwrap();
+        Surface::Torus(t)
+    };
+    let gap = 1.1e-5 / 2.0;
+    let a = torus(0.0);
+    let (below, above) = ([0.0, HALF, 1.0, TURN], [0.0, gap, 1.0, 1.0]);
+    let lower = torus(-8e-6);
+    let d = apart((&a, [0.5, 0.0]), (&lower, [0.5, gap]));
+    assert!((d - 3e-6).abs() < 1e-9, "{d}");
+    assert_eq!(told_apart((&a, below), (&lower, above)), [false; 2]);
+    assert_eq!(told_apart((&a, below), (&torus(5e-7), above)), [true; 2]);
 }
 
 /// The same on a torus, where both coordinates turn: halves meet along both sides round the
