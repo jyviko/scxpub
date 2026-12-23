@@ -11,7 +11,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, MadeFace, Size, blend};
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -83,12 +83,7 @@ fn all_nets(body: &Brep) -> Brep {
     twin
 }
 
-/// The top edge along `y` at `x = 0`.
-fn edge(body: &Brep) -> EdgeId {
-    edge_at(body, Vec3::ZERO)
-}
-
-/// [`edge`] on the block moved by `by`.
+/// The top edge along `y` at `x = 0`, on the block moved by `by`.
 fn edge_at(body: &Brep, by: Vec3) -> EdgeId {
     let found: Vec<EdgeId> = body
         .edges()
@@ -145,7 +140,7 @@ fn rounds_at(body: &Brep, by: Vec3, r: f64, faces: usize, want: f64) {
         };
         let built = within(proofs, |cx| blend(body, &[ask], cx))
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        let rounds: Vec<FaceId> = built.made.iter().map(|m| m.face()).collect();
+        let rounds: Vec<FaceId> = built.made.iter().map(MadeFace::face).collect();
         let got = built.done.body;
         rails_hold(&got, &rounds, by, r, proofs, &name);
         let report = within(proofs, |cx| scx_check::check(&got, cx, Scope::Full)).unwrap();
