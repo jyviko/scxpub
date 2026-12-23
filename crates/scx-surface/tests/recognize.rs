@@ -383,13 +383,14 @@ fn a_torus_of_equal_radii_is_its_horn_torus() {
 
 /// The horn torus where the net runs through its pole, tilted: a strip, the whole tube, the
 /// whole torus; each is one torus of equal radii, facing as the net does.
+/// (The whole tubes start at 0.1, so that [`check`] does not read a normal at the pole.)
 #[test]
 fn a_horn_torus_is_recognised_through_its_pole() {
     let t = Torus::horn(tilted(), mm(2.5), Sense::Forward).unwrap();
     for over in [
         ext((0.1, 0.3), (0.3, 0.5)),
-        ext((0.1, 0.3), (0.0, 1.0)),
-        ext((0.0, 1.0), (0.0, 1.0)),
+        ext((0.1, 0.3), (0.1, 1.1)),
+        ext((0.0, 1.0), (0.1, 1.1)),
     ] {
         let (n, over_n) = nurbs(t.to_nurbs(&over).unwrap());
         let r = rec(&n, &over_n, 1e-6).unwrap_or_else(|| panic!("{over:?}: None"));

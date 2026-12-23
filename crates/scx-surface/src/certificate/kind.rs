@@ -438,7 +438,8 @@ fn distance(local: &Local, p: Vec3) -> (f64, f64) {
 /// without halving (a corner past the accuracy), since it could change neither verdict
 /// there. The radial factor fails where the piece's least `r + k z` is a rounding above
 /// zero (a form whose row lies on the apex, the fitted apex a rounding past it: PF1842),
-/// and halving never lifts it, while the ball shrinks with the piece toward the apex.
+/// and halving never lifts it, while the ball shrinks with the piece toward the apex. A horn
+/// torus the same at its pole, the frame's origin, where its two tubes meet.
 fn piece_bound(
     local: &Local,
     net: &[Hb],
@@ -446,14 +447,19 @@ fn piece_bound(
     acc: f64,
 ) -> Result<Verdict, SurfaceError> {
     let verdict = bound(local, net, degrees, acc)?;
-    if let Local::Cone { r, k } = *local
+    let apex = match *local {
+        Local::Cone { r, k } => Some(-r / k),
+        Local::Torus { big, small } if big == small => Some(0.0),
+        _ => None,
+    };
+    if let Some(apex) = apex
         && let Verdict::Bounded {
             bound: radial,
             halve: true,
             ..
         } = verdict
     {
-        let ball = apex_ball(net, degrees, r, k, acc);
+        let ball = apex_ball(net, degrees, apex, acc);
         if let Verdict::Bounded { bound: Some(b), .. } = ball
             && radial.is_none_or(|a| b < a)
         {
@@ -538,7 +544,7 @@ fn bound(
             let s_min = (r + (k * zl).min(k * zh)) * (1.0 - 4.0 * EPS)
                 - 4.0 * EPS * (k * zl).abs().max((k * zh).abs());
             if !(s_min > 0.0) {
-                return Ok(apex_ball(net, degrees, r, k, acc));
+                return Ok(apex_ball(net, degrees, -r / k, acc));
             }
             let (q, w2) = residual(local, &f)?;
             let c = 1.0 / (1.0 + k * k).sqrt();
@@ -551,11 +557,25 @@ fn bound(
         }
         Local::Torus { big, small } => {
             let (n, w4) = residual(local, &f)?;
-            let dm = (small.min(big - small) / 8.0).min(2.0 * acc);
+            // A horn torus has no ring between its tubes to keep the reach within: it reads
+            // `rho` from the control points alone, and a piece at its pole has none.
+            let room = if big > small {
+                small.min(big - small)
+            } else {
+                small
+            };
+            let dm = (room / 8.0).min(2.0 * acc);
             // `d_t'^2 >= (rho + R)^2`, with `rho` at least `R - r - delta` and at least the
             // piece's least reach from the axis along its control points' mean direction.
             let far = (2.0 * big - small - dm).max(radial_floor(net) + big);
             let lead = (2.0 * small - dm) * (far * far - small * small);
+            if !(lead > 0.0) {
+                return Ok(Verdict::Bounded {
+                    bound: None,
+                    halve: true,
+                    split: Split::Both,
+                });
+            }
             (
                 max_ratio(&n, &w4).map(|b| up(b / (lead * (1.0 - 8.0 * EPS)))),
                 1.0,
@@ -581,14 +601,14 @@ fn bound(
     })
 }
 
-/// The bound of a cone piece that reaches its apex, where the radial factor fails: the
-/// apex is on the cone, so a point's distance from it is at most its distance from the
-/// apex, and the piece (positive weights) is inside its control points' hull, so at most
-/// the largest of theirs, each widened by its rounding ([`corner_slack`]). The piece is
-/// halved only along the direction in which the control points' distances from the apex
-/// vary most: along the other (round the apex) halving leaves the bound where it is.
-fn apex_ball(net: &[Hb], (du, dv): (usize, usize), r: f64, k: f64, acc: f64) -> Verdict {
-    let apex = -r / k;
+/// The bound of a cone piece that reaches its apex, at height `apex` on the axis (or a horn
+/// torus's its pole), where the radial factor fails: the apex is on the surface, so a point's
+/// distance from the surface is at most its distance from the apex, and the piece (positive
+/// weights) is inside its control points' hull, so at most the largest of theirs, each widened
+/// by its rounding ([`corner_slack`]). The piece is halved only along the direction in which
+/// the control points' distances from the apex vary most: along the other (round the apex)
+/// halving leaves the bound where it is.
+fn apex_ball(net: &[Hb], (du, dv): (usize, usize), apex: f64, acc: f64) -> Verdict {
     let apex_slack = 4.0 * EPS * apex.abs();
     let reach = |idx: usize| {
         net.get(idx).map_or(f64::INFINITY, |hb| {
