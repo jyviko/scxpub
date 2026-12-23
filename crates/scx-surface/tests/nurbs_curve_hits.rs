@@ -23,7 +23,7 @@
     clippy::panic
 )]
 
-use core::f64::consts::FRAC_1_SQRT_2;
+use core::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::sync::Arc;
 
 use scx_curve::{Curve, Line};
@@ -38,8 +38,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{
-    Contact, CurveSurfaceHit, Cylinder, Plane, Sphere, Surface, SurfaceError, intersect_curve,
-    intersect_curve_ranged,
+    Cone, Contact, CurveSurfaceHit, Cylinder, Plane, Sphere, Surface, SurfaceError,
+    intersect_curve, intersect_curve_ranged,
 };
 
 const TOL: f64 = 1e-6;
@@ -405,7 +405,7 @@ fn a_circle_lying_in_a_rational_plane_patch_is_answered_by_the_stretch_inside_it
     )
     .unwrap();
     let c = Curve::Circle(scx_curve::Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap());
-    let ce = Extent1d::new(0.0, 2.0 * core::f64::consts::PI).unwrap();
+    let ce = Extent1d::new(0.0, 2.0 * PI).unwrap();
     let run = |s: &Surface| {
         intersect_curve_ranged(
             &c,
@@ -845,6 +845,35 @@ fn a_factor_of_all_weights_changes_no_hit() {
         assert!(
             matches!(refused, Err(SurfaceError::Undecided { .. })),
             "{refused:?}"
+        );
+    }
+}
+
+/// PF7427 with PF7175. A curve down a cone towards its apex, on the cone at both ends and 1.05 of the
+/// tolerance off it at its middle, meets it at its two ends. Its equation has one turn between, a third
+/// of the way down, where the curve is 0.93 of the tolerance off: by that alone it would stay near. That
+/// it leaves is read of the curve's own coordinates, at any factor of its weights.
+#[test]
+fn a_factor_of_all_weights_hides_no_way_off_a_cone() {
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let f = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+    let cone: Surface = Cone::new(f, Length::from_mm(0.0), 0.25 * PI, Sense::Forward)
+        .unwrap()
+        .into();
+    let se = bounds(&cone, 20.0);
+    // `s` along the generator from the apex, `n` off it.
+    let pole = |s: f64, n: f64| [FRAC_1_SQRT_2 * (s + n), 0.0, FRAC_1_SQRT_2 * (s - n)];
+    let poles = vec![pole(10.01, 0.0), pole(5.01, 2.1 * TOL), pole(0.01, 0.0)];
+    for w in [1.0, 1e-250, 1e-155, 1e-80, 1e80, 1e155, 1e250] {
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let c = nurbs(2, knots, poles.clone(), Some(vec![w; 3]));
+        let found: Vec<f64> = points(&hits(&c, &cone, &se).unwrap())
+            .iter()
+            .map(|p| p.0)
+            .collect();
+        assert!(
+            found.len() == 2 && found[0].abs() < 1e-6 && (found[1] - 1.0).abs() < 1e-6,
+            "{w:e}: {found:?}"
         );
     }
 }
