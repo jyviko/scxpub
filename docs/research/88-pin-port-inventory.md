@@ -153404,8 +153404,10 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   are nets by definition, not fits that state an estimate.
 - pin-shape: none. Pin route: the march runs on supports carried past their domains (`offset_surface::extend_toward`) and the overhang is cut
   off by `trim_at_creases`. Not ported, as for PF7084.
-- sampled: the extent of the columns and of the carried nets (64 stations): they size, and no bound rests on them. A net sized too small does
-  not divide its box, and the blend is refused.
+- sampled: the extent of the columns and of the carried nets (64 stations), and which faces are passed. A net sized too small does
+  not divide its box, and the blend is refused. A contact found past a face proves the pass. The highest found is no proved greatest height:
+  where it is level with the face the refusal (`RollWhy::Level`) says that level and past are not told apart, and a narrower peak between two
+  stations that is not seen gets no column (`a_narrow_peak_between_stations_is_met_or_left_unproved`), which leaves the plan's own refusal.
   retries: none.
 - Tests: scx-blend `crossed_bores_lean` (nets, all three rounds and the chamfer in both modes, seam at 0 and 45, a dented
   wall that is no cylinder, a net that stops short of its trim: within the resolution it builds, past it no body closes); scx-brep

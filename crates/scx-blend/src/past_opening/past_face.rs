@@ -18,8 +18,8 @@
 //!   crease trim take it ([`crate::overflow`], [`crate::outline`], [`crate::crease`]);
 //! - a contact of the blend, its own rail's (a chamfer's as a round's), stands past a flat
 //!   face beside a wall by more than its certified bound and the part's tolerance
-//!   ([`highest`]), and no end of the edge is on that face. A contact within them of the
-//!   face is refused, naming the face ([`RollWhy::Level`]);
+//!   ([`highest`]), and no end of the edge is on that face. Where the highest contact found is
+//!   within them of the face the blend is refused, naming the face ([`RollWhy::Level`]);
 //! - no edge of the part but those between the face and the walls comes into the column's box
 //!   ([`clear`], by enclosures), the columns stand apart ([`Pass::apart`]), and no fill has
 //!   material in common with the part;
@@ -50,7 +50,14 @@
 //! the filled part they are what they are on any part with room. Once it applies, a step
 //! that gives nothing is the blend's refusal.
 //!
-//! **Sampled for size only.** The stations along the edge choose the column's extent, widened
+//! **Sampled: which faces are passed, and how wide.** A contact found past a face proves that the
+//! blend passes it, by the contact's own bound. The highest contact found is no greatest one:
+//! a peak narrower than two stations may stand unseen ([`stand`]). So a contact level with a face
+//! is refused because level and past are not told apart there, not because none is higher, and
+//! a face no contact is found past gets no column. That builds nothing by itself: with no column
+//! the plan's own overflow is the refusal, and with one the new plan still has to hold.
+//!
+//! The stations also choose the column's extent, widened
 //! past them by half the blend's size. The blend on the filled part is planned afresh with its
 //! own certified leaves. A column's sides and top are no part of the answer: where the blend
 //! comes on one of them, or beside it, no body is given ([`super::untouched`]), so a column too
@@ -406,8 +413,7 @@ fn joined(found: Vec<Pass>, past: f64) -> Vec<Pass> {
 }
 
 /// Where the blend along `e`, a link of the chain `chain` of ask `index`, passes flat faces beside the edge's walls that no end of the
-/// edge is on, and the first face its contacts come level with, neither shown past it nor
-/// short of it; `None` where a wall is not a cylinder or cone.
+/// edge is on, and the first face the highest contact found is level with ([`Stand::Level`]); `None` where a wall is not a cylinder or cone.
 fn passes_along(
     body: &Brep,
     e: EdgeId,
@@ -464,31 +470,28 @@ fn passes_along(
             return Ok(None);
         };
         let height = |p: Point3| (p - origin).dot(n);
-        let Some(top) = highest(&stations, step, height, &mut read)? else {
-            continue;
-        };
-        // strictly past the face, whatever the contact's own error
-        if height(top.0) <= top.1 + least {
-            // a face that itself spans more than the tolerance along n says nothing of level
-            if sag <= least && height(top.0) >= -(top.1 + least + sag) {
+        let top = match stand(&stations, step, height, sag, least, &mut read)? {
+            Stand::Past(top) => top,
+            Stand::Level => {
                 even = even.or(Some(face));
+                continue;
             }
-            continue;
-        }
+            Stand::Unseen => continue,
+        };
         // the contacts past the face, and the next either side of them
         let above: Vec<bool> = stations
             .iter()
             .map(|s| s.feet.iter().any(|&p| height(p) > -sag))
             .collect();
         let is = |k: Option<usize>| k.and_then(|k| above.get(k)).copied() == Some(true);
-        let q = super::seen(&frame, top.0);
+        let q = super::seen(&frame, top);
         let mut pass = Pass {
             face,
             frame,
             sag,
             lo: [q.x, q.y],
             hi: [q.x, q.y],
-            top: (top.0, height(top.0)),
+            top: (top, height(top)),
             edge: e,
             walls: [a, b],
             on,
@@ -508,9 +511,46 @@ fn passes_along(
     Ok(Some((out, even)))
 }
 
-/// The contact standing highest by `height`, with its bound: the highest of `stations`,
+/// How the contacts found along an edge stand to a face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stand {
+    /// This one is past it, whatever its own error: proved.
+    Past(Point3),
+    /// The highest found is within its bound and the tolerance of the face: level and past are not
+    /// told apart. It is no claim that none stands higher.
+    Level,
+    /// None was found past it or level with it. One may still be, between two stations.
+    Unseen,
+}
+
+/// The [`Stand`] of the contacts [`highest`] finds to a face that spans `sag` along its normal,
+/// `height` over its highest, `least` the part's tolerance.
+fn stand(
+    stations: &[Contacts],
+    step: f64,
+    height: impl Fn(Point3) -> f64,
+    sag: f64,
+    least: f64,
+    read: &mut impl FnMut(&[f64]) -> Result<Vec<Contacts>, InsertError>,
+) -> Result<Stand, InsertError> {
+    let Some((top, bound)) = highest(stations, step, &height, read)? else {
+        return Ok(Stand::Unseen);
+    };
+    let h = height(top);
+    Ok(if h > bound + least {
+        Stand::Past(top)
+    } else if sag <= least && h >= -(bound + least + sag) {
+        // a face that itself spans more than the tolerance along its normal says nothing of level
+        Stand::Level
+    } else {
+        Stand::Unseen
+    })
+}
+
+/// The highest contact found by `height`, with its bound: the highest of `stations`,
 /// `step` apart, sought on between its neighbours by golden sections, so that a rail that
-/// passes a face between two stations is met.
+/// passes a face between two stations is met there. A peak between two other stations is not
+/// looked for, so this is no bound of the greatest height.
 fn highest(
     stations: &[Contacts],
     step: f64,
@@ -941,6 +981,40 @@ mod tests {
         scx_make::block(&frame, size, &mut scx_brep::op::PlainCx::new().cx(&doc))
             .unwrap()
             .body
+    }
+
+    /// A narrow peak past a face, 0.2 of a step wide and 0.5 high. Beside the highest station it
+    /// is met. Between two others it is not seen: the answer is level or unseen by the highest
+    /// contact found, and never past the face by it. A contact at the peak's top would prove it.
+    #[test]
+    fn a_narrow_peak_between_stations_is_met_or_left_unproved() {
+        let least = 1e-6;
+        let contacts = |peak: f64, floor: f64| {
+            move |t: f64| {
+                let hill = floor - 1e-3 * (t - 8.0) * (t - 8.0);
+                let z = hill.max(0.5 * (1.0 - (t - peak).abs() / 0.1));
+                Contacts {
+                    t,
+                    feet: [Point3::new(t, 0.0, z), Point3::new(t, 0.0, -1.0)],
+                    bound: 1e-9,
+                }
+            }
+        };
+        let ask = |peak: f64, floor: f64| {
+            let at = contacts(peak, floor);
+            let stations: Vec<Contacts> = (1..16).map(|i| at(f64::from(i))).collect();
+            let mut read = |ts: &[f64]| Ok(ts.iter().map(|&t| at(t)).collect());
+            stand(&stations, 1.0, |p| p.z, 0.0, least, &mut read).unwrap()
+        };
+        // the sections' first look is 0.236 of a step to either side of the station
+        assert!(matches!(ask(8.236, -0.5 * least), Stand::Past(p) if p.z > 0.4));
+        for (floor, seen) in [(-0.5 * least, Stand::Level), (-0.1, Stand::Unseen)] {
+            assert_eq!(ask(3.5, floor), seen, "{floor}");
+        }
+        let there = [contacts(3.5, -0.1)(3.5)];
+        let mut none = |_: &[f64]| Ok(Vec::new());
+        let past = stand(&there, 1.0, |p| p.z, 0.0, least, &mut none).unwrap();
+        assert_eq!(past, Stand::Past(Point3::new(3.5, 0.0, 0.5)));
     }
 
     /// Two columns on one face over unlike walls are not joined, and stand apart only with
