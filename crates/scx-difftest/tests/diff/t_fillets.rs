@@ -4007,8 +4007,8 @@ fn a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bo
 
 /// Row PF6951: a slot's five edges with the bore under it rounded 1, where a strip of the bore's
 /// face 0.5 wide is all there is between the slot and the bore's end wall (#22150, its call 7):
-/// too large under Sample (Prove does not decide the strip's foot), and the size the refusal
-/// names builds a solid with no Full-check finding.
+/// too large in both modes, as the pin refuses it, and the size the refusal names under Sample
+/// builds a solid with no Full-check finding.
 #[test]
 fn the_size_named_beside_the_bore_s_strip_builds() {
     let dir = bt_corpus();

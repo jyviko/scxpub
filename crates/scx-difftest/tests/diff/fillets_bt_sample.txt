@@ -5,5 +5,4 @@
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8 built sampled pin=built owed=PinRetry
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 built sampled pin=refused owed=PinRetry
 20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#8 built sampled pin=built owed=SideFaceTurn
-22150-fillet-slot-rim-in-bore-beside-a-0-5-strip-r1#7 refused - pin=refused blend_too_large
 22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1#5 built truth pin=built -

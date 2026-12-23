@@ -151625,7 +151625,8 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   supported (`RollWhy::WallFoot`); never cut under it unread.
 - A foot not decided is refused before the roll, which would refuse such a rail at its end cap (`RollWhy::Cap`). Both name the size the same
   way, from the faces' fit (`cap_refused_as_too_large`): 27668 chamfer-tube-window-past-the-wall-3-2 `#5` stays refused as too large at
-  2.99 under Prove, as before.
+  2.99 under Prove, as before. Where the faces name no size the refusal stays `WallFoot`. slow-downs: that search, on a refusal under Prove
+  that main gave with no size; not measured.
 - Geometry promotion disabled: main refused these as not supported (`Unrolled`); now into the material under Sample, `WallFoot` under
   Prove. A disc's rim beside a boss, its net twin: the same, promotion on or off (main: not supported).
 - The pin: as made its blend ends on the wall's foot (its cliff form, the rule difference D69: 15 for the chamfer,
@@ -151634,7 +151635,7 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - A round refused as into the material names the size at which two asked edges' bands meet between their walls, where the faces name none.
 - An arm's round of 1 beside a cylinder of 41.9 standing 0.1 inside its side was refused as not supported; it now builds, stopped on the
   wall: 9.771918708, the band outside the wall (`wall_carried_down`).
-- 22150 slot rim `#7` goes from not supported to too large under Sample, the pin's refusal; the size it names builds
+- 22150 slot rim `#7` goes from not supported to too large in both modes, the pin's refusal; the size it names builds
   (`the_size_named_beside_the_bore_s_strip_builds`).
 - Under Prove the 21937 slot chamfer `#2`, refused before (`NotLine`) and by the pin, is refused a step earlier, at a foot beside a band
   nothing here bounds (`WallFoot`); under Sample as before. No body main builds is lost in the corpora.
