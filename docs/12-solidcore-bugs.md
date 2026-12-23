@@ -544,10 +544,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - Input: a cylinder of radius 5 and height 10 under a half ball, the dome split into a band and a cap at z = 12. It is shelled 1 inward and opened at both dome faces.
 - Truth: 124π (the solid's 250π + 250π/3, less its cavity). It is also the answer when the dome is one face.
-- solidcore: 106π, about 15% too little. Its own test `a_capsule_whose_open_dome_is_two_faces_still_shells_with_its_rim_bridged` asserts this number. #25032 fixed only the one-face dome.
+- solidcore: 106π, about 15% too little (its own test then, `a_capsule_whose_open_dome_is_two_faces_still_shells_with_its_rim_bridged`, asserted this number). #25032 fixed only the one-face dome.
 - scx: 124π for one face, for two, and for a dome split down to its base or through its top.
 - Evidence: `crates/scx-offset/tests/shell_open_smooth.rs`, `a_dome_in_two_faces_opens_as_one_does` and `a_dome_split_down_to_its_base_opens_as_one_does`; research 74 §90.
-- Seen: current pin.
+- Seen: pin 6fc7c8262c and earlier. Fixed in the pin at #34154 (pin 0711cd35e3): split pieces of one open dome are joined for the shell, 124π for every split it tests (`a_capsule_open_at_a_split_dome_keeps_the_dome_up_to_the_inner_wall`).
 
 ### `chord-round-low-volume`
 

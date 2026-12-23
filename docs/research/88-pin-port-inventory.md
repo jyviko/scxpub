@@ -150613,3 +150613,20 @@ under Prove and on the NURBS twin) and cut 10 at 1.5 (`trace_station`). Tried an
 both of its edge's own faces further along, started again there. It built cut 15 up to 1.5, and broke four `notch` tests and
 one of `chain_beside_a_window`: there the neighbour's start is the right one, and a rail started on the edge's own faces
 leaves over an edge the run-out does not take (`Unrolled`).
+## PF7214 as built (2026-12-23): the offset, shell and draft changes of repin c28
+
+Tests: `scx-offset` `sc_repin_c28_offset` and `ball_strip`, `scx-surface` `an_inset_past_both_principal_radii_folds`. Only #34118 needed kernel code.
+
+- #33190 (inset past both principal radii), #35912 (a cavity 2e-5 high in a cylinder), #35270 (a corner and a ledge drawn in the profile, drafted) and
+  #36806 (a plate's top beside two close bosses; the two rounds come back under new ids, and `Changes::kept` leads each to its own successor) are right on the pin's own cases.
+- #36928: the end of a prism bounded by five arcs that meet at about 1 degree moves at all eleven heights. The same prism made by rounding a pentagon's
+  uprights 6.3 is refused by the blend (`TooLarge`, 6.2294 fits): row PF7355.
+- #34154: a capsule open at a dome split across, twice, on both sides of the crossing, aslant or into halves, and one with the pole beside its rim, gives the
+  whole dome's 124 pi. The other splits and the block open at its round are row PF7356.
+- #34118: what a ball leaves of a corner of planes is eliminated once the corner's inset ridge is in the inset ball (`strip/ball.rs`, the pin's
+  `spherical_strip_rails`): the ball-trimmed block shelled closed past its corners (from 3.95) was refused and builds. Proved in rounded intervals; the far
+  face of the same ball between the same planes stays. Only for material on the ball's own side: what the ball leaves on the other side of it at the corner has
+  the same planes, arcs and convex edges, and its ball grows. Only for edges stored as circles, whose middle parameter halves the arc; a spline's need not. Each half is measured to be at most half a turn: at angles near 2^53 the middle is rounded, and such an arc is not read. A
+  stop or a spent budget in the edges' proof is passed on.
+
+sampled: none. retries: none.
