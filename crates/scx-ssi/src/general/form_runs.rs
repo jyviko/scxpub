@@ -7,7 +7,9 @@
 //! vertex: a run is placed by a returned crossing that passes every vertex no farther off than
 //! that, in the run's order. The curve may go on past the run's ends, where the form's zero set
 //! left the patch and the crossing did not; it may not stop short of them. No two runs are
-//! placed by one stretch of a curve. The form's other curves and its touches are read the same
+//! placed by one stretch of a curve: two may share the joint where one ends and the next starts,
+//! a stretch that stays within the zone all along, not one whose ends alone are that near (a
+//! curve that comes back beside its own start). The form's other curves and its touches are read the same
 //! way, by what they claim.
 //!
 //! Where the surfaces cross at a small angle a vertex off the patch does not say where the
@@ -289,8 +291,9 @@ fn place(
 }
 
 /// Places a run on one branch of `answer`, a crossing where the run `crosses`: every point
-/// `held` of it on the branch, in order along it (a loop on a loop), and on no stretch that is
-/// `taken`. The stretch is then taken.
+/// `held` of it on the branch, in order along it (a loop on a loop), and sharing no more with a
+/// stretch that is `taken` than a joint: what they have in common is proved within `zone` of one
+/// point, all of it. The stretch is then taken.
 #[allow(clippy::too_many_arguments)]
 fn placed(
     held: &[Held],
@@ -356,7 +359,7 @@ fn placed(
         let free = taken.iter().all(|&(j, s, t)| {
             j != k || {
                 let (l, h) = (s.max(from), t.min(to));
-                h <= l || apart(l, h) <= zone
+                h <= l || curve.stays_within(l, h, curve.point(l), zone)
             }
         });
         if ordered && free {

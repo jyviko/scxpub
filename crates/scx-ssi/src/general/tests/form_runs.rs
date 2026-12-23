@@ -222,3 +222,59 @@ fn a_run_where_the_surfaces_cross_shallowly_is_not_placed() {
     assert!(is(&steep, part(), &answer(&steep, &flat, &whole())));
     assert!(!is(&steep, part(), &none()));
 }
+
+/// An open curve once round a circle of radius 1, its ends half a zone apart, is one stretch: two
+/// runs that each go all the way round it are not both on it, though what they share starts and
+/// ends at one place (review of PF7015: they were). One run is, and so are two that share only
+/// their joint, whichever way each runs.
+#[test]
+fn a_curve_back_beside_its_start_does_not_place_two_runs() {
+    let zone = Resolution::default().zone().mm();
+    // z = 2 (x - 1/4): the uv says how steeply the two cross and how far the vertex is off.
+    let (slope, flat) = (patch(2, &[-0.5, -0.5, 1.5, 1.5]), patch(2, &[0.0; 4]));
+    let mut one = answer(&slope, &flat, &whole());
+    assert_eq!(one.branches.len(), 1);
+    let turn = TAU - 0.5 * zone;
+    let round: Vec<[f64; 3]> = (0..=32)
+        .map(|i| {
+            let a = turn * f64::from(i) / 32.0;
+            [scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.0]
+        })
+        .collect();
+    let ends = Point3::from(round[0]).distance(Point3::from(round[32]));
+    assert!(0.4 * zone < ends && ends < 0.6 * zone, "{ends}");
+    let knots = [0.0]
+        .into_iter()
+        .chain((0..=32).map(f64::from))
+        .chain([32.0])
+        .collect();
+    let knots = KnotVector::new(1, knots).unwrap();
+    one.branches[0].curve =
+        Arc::new(scx_nurbs::NurbsCurve::new(knots, round.clone(), None).unwrap());
+    let uv = Point2::new(0.25 + 0.7e-5, 0.5);
+    // the vertices at eighths of the turn from `a` to `b`
+    let part = |a: usize, b: usize, back: bool| {
+        let mut points: Vec<_> = (a..=b)
+            .map(|k| ([uv, uv], Point3::from(round[4 * k])))
+            .collect();
+        if back {
+            points.reverse();
+        }
+        FormRun {
+            points,
+            closed: false,
+            cut: true,
+        }
+    };
+    let is = |runs: Vec<FormRun>| held(&slope, &flat, runs, Traced::default(), &one);
+    for back in [false, true] {
+        assert!(is(vec![part(0, 8, back)]), "{back}");
+        for other in [false, true] {
+            let say = format!("{back} {other}");
+            assert!(!is(vec![part(0, 8, back), part(0, 8, other)]), "{say}");
+            assert!(!is(vec![part(0, 5, back), part(4, 8, other)]), "{say}");
+            assert!(is(vec![part(0, 4, back), part(4, 8, other)]), "{say}");
+            assert!(is(vec![part(4, 8, back), part(0, 4, other)]), "{say}");
+        }
+    }
+}

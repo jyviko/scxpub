@@ -151635,7 +151635,8 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   intersection. A form's trace goes on past a refuted crossing and hands up every such run with the rest of its answer
   (`Formed::Refuted`). The dispatch (`general::moved`) then asks the reading along the sides, the next step as before, and takes its
   answer only where `form_runs::held_by` finds every run in it: every vertex on one returned crossing,
-  within its gap over the sine of the angle there (30 degrees at least), in order, no stretch taken twice;
+  within its gap over the sine of the angle there (30 degrees at least), in order, no stretch taken twice (what two runs share
+  is proved to stay within the zone of one point, all of it: a curve back beside its own start is one stretch, not a joint);
   the form's other curves and touches likewise. A chain the trace could not cut is not refuted: its steep vertices are placed
   the same way, and a point of the intersection Newton finds from a shallow one is to be on the answer. Else the refusal
   stands. No later step (the tangent pass, the interior starts) is asked.
@@ -151643,7 +151644,7 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - `Out::clip` starts each foot's search from the last inside point's. Without it one foot 2e-7 from a rim took 1.3 million pieces.
 - Left: the bound is checked at vertices, not between them; `held_by` matches a run at its vertices too. At a lean of 1e-8 on a
   patch 1000 mm long the foot search does not end in 2 million pieces (PF7296).
-- Tests: `rim_foot`, `form_runs` (three), `field::tests::{a_run_with_poor_feet_is_not_left_out,
+- Tests: `rim_foot`, `form_runs` (four), `field::tests::{a_run_with_poor_feet_is_not_left_out,
   a_foot_on_a_skewed_patch_s_rim_is_past_the_side_it_leaves,
   a_crossing_with_one_end_off_the_patch_is_refused_there, a_run_off_the_patch_all_the_way_is_no_crossing}`,
   `faces_cross_shared::a_wall_through_a_skewed_patch_s_corner_is_never_cleared`.
