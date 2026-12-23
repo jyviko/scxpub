@@ -149417,7 +149417,9 @@ chords cross a hundredth or two from an end, and a cut there (the pin's `untangl
   edge parallel within the zone. `false` is only the want of that proof: a unit circle over two turns has no form and answers `false` on its own plane, and
   so does a curve inside the zone whose control points are not. Both are now documented one-sided; no answer changed. The pin's is the same test.
 - Kept a `bool`, not a third answer: no caller does anything else with "not proved" than with "out of plane".
-- Who acts on `false`: in scx only `edge_form`, under `read_in_plane` and its neighbours, which answers `None`, "not read". SolidCraft's two uses are the same:
+- Who acts on `false`: in scx only `edge_form`, under `edge_segment` and `edge_segments`, which answer `None`, "not read". Their three callers then refuse:
+  the planar Boolean's faces and the solid sweep's as an unsupported edge, the drafted loft as `DraftNotExact` (its reason is worded "not a line or arc",
+  which is also what it says of an edge not proved parallel). `read_in_plane` does not ask: it reads that circle as its arc of two turns. SolidCraft's two uses:
   `planar_edges` then reads the edge as a boundary of its cylinder, which is proved by itself, or leaves it unread; `end_tangent_circle_projection` answers
   `None`. None concludes that the edge is out of plane.
 - Test: scx-planar `a_false_parallel_projection_is_not_a_proof_that_the_curve_leaves_the_plane`.
