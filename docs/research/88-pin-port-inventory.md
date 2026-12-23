@@ -150392,3 +150392,83 @@ sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured
 - Tests: scx-surface `a_held_chamfers_feet_jet_is_the_slope_of_its_feet` (a cone and the plane through its axis; the series there is 3.4e-3 off); scx-blend `a_use_past_its_recorded_bound_passes_the_fits_by` (t2 1225V: the refusal of a bound read
   short, asked at the dispatch); four lab points under Prove, held to the truth.
 - sampled: no new site; a slope, whose rail's gap is measured after it (certified under Prove). retries: none.
+
+## PF5712 and PF7213 as built (12-23, area-pull-side-1): a face's facts against a pull
+
+## PF5712 and PF7213 as built (12-23, area-pull-side-1 to -3): a face's facts against a pull
+
+## PF5712 and PF7213 as built (12-23, area-pull-side-1 to -4): a face's facts against a pull
+
+## PF5712 and PF7213 as built (12-23, area-pull-side-1 to -5): a face's facts against a pull
+
+Port of the pin's `query/pull_side.rs` and, for #36095, of `NetNormals::past`. The kernel gives
+the geometry of each face; the names (how it lies, its kind) and the thresholds are the
+caller's.
+
+- **Normals.** `Surface::normal_angle_over` meets each piece of a cylinder, cone, sphere or
+  torus with the closed-form range of its normals (`normal_range.rs`: `n . d` is linear in one
+  wave of `u`, so its ends are waves of `v`), rounded outward. Its other callers (scx-check
+  `cross`, scx-make `sweep_selected`, scx-prismatic `hole` and `extrude_to_next`, scx-boolean
+  `seam_strip`) get a tighter interval of the same normals; no test's result changed.
+- **Catches** (`Catch`). An overhang is searched by cells of the face over cells of the
+  possible floors, with a box filter before any pair is read; the answer is a witness, a proof
+  that nothing is under the face, or `Undecided` after 4096 pairs for one floor. The ruling of
+  a boss that faces the plane is read over its whole length. The pin looks at one ray and one
+  station (docs/12 `pull-side-catch-read-at-one-place`). A plane or an outside cylinder at a
+  slant and every other surface is `NotRead`, where the pin says `Free`.
+- **Tangent faces, one plane, full rounds**: the pin's closed forms and tolerances.
+- **`normals_past`**: whether a face's normals turn past an angle anywhere. A net's piece by
+  the Bernstein coefficients of `N . d` against `cos(angle) |N| |d|`, any other by its normals'
+  range. The pin holds `Nowhere` over the parameter box, scx over the trimmed face; a whole
+  sphere across the angle is `Somewhere` (the pin proves neither).
+
+Instructions of one call on a block of 506 faces (50 pockets from each side), release, one
+thread: 19.8 M, pin 6fc7c8262c 1577 M; about 1.4 ms against 155 ms. All faces free on both.
+Finding the tangent pairs reads every two faces once in closed form, as the pin does.
+
+What `Free` and `Nowhere` rest on (12-23, area-pull-side-3, after a review found a false one of
+each):
+
+- A net's piece is cut at its true middle, which need not be a float, with the parameter ends
+  kept as intervals: the trim is asked about the box outside the piece and a witness lies
+  strictly inside it. A piece with no float inside stays open and the answer is `Unknown`. The
+  polynomials of a span are taken when it is read, charged and not off the trim.
+- The two directions across the pull are square to it to rounding, and a floor's ranges are
+  widened by what is left times the height between the faces. Heights are the faces' own ranges,
+  never those of a plane's point. Regions are read from `uv_enclosure`, not `uv_extent`.
+- A pair of cells is dropped when proved apart, off a trim or not between the planes. One that
+  overlaps by the body's coincidence or less is kept as a strip; `Free` needs the strips of a
+  face, over all its floors, to hold no square wider than the coincidence together.
+- A witness is met along the pull on both planes, with a square of the coincidence about it on
+  both trims (a curved floor: its point inside the trim).
+- The ruling of a boss is read at every turn that comes within the face, and `Free` needs the
+  strip about each proved off the face but for lengths within coincidence. The turns are counted
+  only where the error of a turn is under a quarter of one, so that no two can be one float, and
+  up to 4096 of them; all the strips of a face share one cap of 4096 cells. Past either the answer
+  is `Undecided`. A turn on the list is a candidate: `FacesBack` needs the place read, moved to
+  the face's end, within the coincidence of the true ruling with the turn's error counted.
+- That distance is the straight way between the two (`ruling_gap`, an interval), as a cylinder's
+  `u` runs at 0.9003 to 1.055 mm for one, by where on its quarter the ruling is. The fastest
+  gives a quick yes only. The turns are looked for over the most `u` a coincidence can span
+  (`FARTHEST`), so a wall 9.8e-6 mm beside its ruling faces back in every frame of its cylinder,
+  and one 1.1e-5 beside it in none; in between, where the interval holds the coincidence, the
+  strip decides or it is `Undecided`.
+- A length compared with the coincidence (heights apart, a strip, strips joined) is an upper bound
+  of the difference of its ends, exact where the difference is a float. The square about a witness
+  is rounded outward.
+- A face's normals (`face_normal_angle`, `normals_past`) are read over `uv_enclosure`, and over
+  `uv_box` where it has none. A circle's image on a cylinder is no line in `u`, and its enclosure
+  passes the face's end by up to 0.016 rad: a half round square to the pull at its ends read as
+  leaning back. The range is tighter for the other callers too (scx-prismatic `hole` and
+  `extrude_to_next`).
+- By definition, not proof: a surface within 1e-6 of along the pull is a wall and no floor (the
+  pin's `SQUARE`), and a floor within coincidence of the parting plane or of the face is on it.
+
+On the 134 bodies (894 faces) of SolidCraft's own Parting Draft tests, against solidcore: no
+catch, plane group or full round differs, none is `Undecided`, and no normal range is wider. 47
+faces are `NotRead` where solidcore says `Free`. Eleven tangencies of a torus are missing on
+three opened designs, where a rim's round comes in as its net; one scx makes is a torus.
+
+- sampled: none. retries: none. slow-downs: none.
+- Tests: scx-surface `normal_angle_tests`, `normal_past_tests`; scx-bodyq `pull_side_tests`;
+  scx-boolean `tests/pull_side.rs`; scx-make `tests/normals_past_loft.rs`.

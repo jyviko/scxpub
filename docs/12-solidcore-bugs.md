@@ -6837,3 +6837,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0711cd35e3, read, not run): refused as breaking through, on purpose (`void_solids` gives up on all cavities; its test `a_round_into_a_void_beside_a_hollow_holding_a_ball_keeps_the_ball`). Without the loose ball it builds.
 - scx: builds, two solids and one closed cavity left. A round reaching a cavity that itself holds a loose body is refused, as in solidcore.
 - Evidence: `crates/scx-blend/tests/past_voids.rs`.
+### `pull-side-catch-read-at-one-place`
+
+**solidcore's `pull_side` calls a face free that catches, where the catch is not at the one place it looks.**
+- An overhang is looked for along one ray, so a ceiling only partly over material can be missed. Input: the block 40 x 30 x 20 about the origin, pulled along x from x = 0, less a slot x 3 to 7, z -5 to 5 through y, less x -1 to 4 of the same slot for y below 13.
+  Truth: the ceiling at x = 7 lies over the floor at x = 3 for y 13 to 15. solidcore: `Free` (`Overhang` before the second cut).
+- An outside cylinder across the pull is asked for its ruling against the pull at one station. Input: the rod of radius 4 and length 20 about (10, 0), axis z, pulled along x, cut back to x = 7 but for its last 3 mm. Truth: the ruling x = 6 is on the face there. solidcore: `Free` (`FacesBack` uncut).
+- scx (PF5712): the first is `Overhang` and the second `FacesBack`, each with a point: scx-boolean `tests/pull_side.rs` `a_ceiling_only_partly_over_a_floor_is_an_overhang`, `a_rod_faces_back_where_its_lowest_ruling_is_on_the_face`.
+- The first is stated in its documentation as a limit. Row: none (scx right). Seen: pin 6fc7c8262c, run on both bodies.
