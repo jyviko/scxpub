@@ -347,7 +347,7 @@ pub(crate) fn ring(
     // instructions:u (about 10 s) against main's refusal at 19.7e9 and the pin's 1.13 s; the
     // net alone about 6 s (blend-roll14, SD row asked)
     let nets = crate::geom::NetPlan {
-        turned: &[run.edge()],
+        turned: &[run.lead()],
         proofs: cx.settings.proofs,
     };
     let (faces, _) = crate::geom::chain_faces(
