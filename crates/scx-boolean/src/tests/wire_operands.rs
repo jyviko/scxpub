@@ -7,9 +7,11 @@
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeGeom, EdgeShape, RegionId, ShellRecord, VertexRecord};
-use scx_curve::{Curve, Line};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_testkit::bodies::made::wire;
 
 use super::{cuboid, pt, unit};
@@ -416,9 +418,9 @@ fn intervals(body: &Brep) -> Vec<(f64, f64)> {
 }
 
 fn circle_of(radius: f64) -> Curve {
-    let r = scx_num::units::Length::from_mm(radius);
-    let sense = scx_num::frame::Sense::Forward;
-    Curve::Circle(scx_curve::Circle::new(scx_num::frame::Frame::WORLD, r, sense).unwrap())
+    let r = Length::from_mm(radius);
+    let sense = Sense::Forward;
+    Curve::Circle(Circle::new(Frame::WORLD, r, sense).unwrap())
 }
 
 /// What the full check finds wrong with `body`.
@@ -457,7 +459,6 @@ fn turned_away(a: &Brep, b: &Brep, op: BooleanOp, n: u32, doc: Document) -> bool
 #[test]
 fn a_wire_cut_where_it_passes_twice_is_refused() {
     use core::f64::consts::{FRAC_PI_6, PI, SQRT_2, TAU};
-    use scx_num::units::Length;
 
     let doc = Document::default();
     let (p, q) = (scx_num::fmath::asin(0.25), FRAC_PI_6);
@@ -465,10 +466,10 @@ fn a_wire_cut_where_it_passes_twice_is_refused() {
     let circle = circle_of(2.0);
     let ellipse = Curve::Ellipse(
         scx_curve::Ellipse::new(
-            scx_num::frame::Frame::WORLD,
+            Frame::WORLD,
             Length::from_mm(2.0),
             Length::from_mm(1.0),
-            scx_num::frame::Sense::Forward,
+            Sense::Forward,
         )
         .unwrap(),
     );
@@ -615,5 +616,280 @@ fn a_far_wire_cut_on_its_first_turn_alone_is_not_refused() {
                     .all(|(g, w)| (g.0 - w.0).abs() < 5e-5 && (g.1 - w.1).abs() < 5e-5),
             "{got:?} against {want:?}"
         );
+    }
+}
+
+/// `body` passes the full check, but for the vertices at `at` where that many wires hang off its
+/// faces: the check lists each as not manifold, as it does for a wire's own body (PF1294), the
+/// faces and each wire a piece.
+fn clean(name: &str, body: &Brep, at: &[([f64; 3], usize)], doc: Document) {
+    let r = scx_check::check(
+        body,
+        &mut scx_brep::op::PlainCx::new().cx(&doc),
+        scx_check::Scope::Full,
+    )
+    .unwrap();
+    assert!(r.undecided.is_empty(), "{name}: {r:?}");
+    let got: Vec<_> = r
+        .list
+        .iter()
+        .map(|f| match f {
+            scx_check::Finding::VertexNotManifold { vertex, pieces } => {
+                (body.vertex(*vertex).unwrap().point(), *pieces)
+            }
+            other => panic!("{name}: {other:?}"),
+        })
+        .collect();
+    let want: Vec<_> = at.iter().map(|&(p, wires)| (pt(p), 1 + wires)).collect();
+    assert_eq!(got, want, "{name}");
+}
+
+fn segment(a: [f64; 3], b: [f64; 3], doc: Document) -> Brep {
+    let (a, d) = (pt(a), pt(b) - pt(a));
+    // a unit direction, so that the parameter is the length
+    let l = Line::new(a, d * (1.0 / d.length())).unwrap();
+    wire(
+        &Curve::Line(l),
+        Extent1d::new(0.0, d.length()).unwrap(),
+        &doc,
+    )
+    .unwrap()
+}
+
+/// The arc of radius `r` round `c` over `[t0, t1]`, from the direction `x` towards `y`.
+fn arc(c: [f64; 3], x: [f64; 3], y: [f64; 3], r: f64, t: [f64; 2], doc: Document) -> Brep {
+    let v = |a: [f64; 3]| scx_num::vector3d::Vec3::new(a[0], a[1], a[2]);
+    let frame = Frame::new(pt(c), v(x).cross(v(y)), v(x)).unwrap();
+    let c = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+    wire(&Curve::Circle(c), Extent1d::new(t[0], t[1]).unwrap(), &doc).unwrap()
+}
+
+/// Wires against the corner of the unit block at the origin: (name, wire, the lengths a union
+/// keeps outside, the lengths inside that a subtraction from the block keeps). The lengths are
+/// the closed forms; `true` where the kept stretches end at the corner.
+type AtCorner = (&'static str, Brep, Vec<f64>, Vec<f64>);
+
+fn at_the_corner(doc: Document) -> Vec<AtCorner> {
+    let (o, q) = ([0.0; 3], std::f64::consts::FRAC_PI_2);
+    let (r2, r3) = (2.0_f64.sqrt(), 3.0_f64.sqrt());
+    // Towards the corner along (1, 1, 1) at angle 0, its centre 2 away square to that: it
+    // leaves the block's corner outwards for angles below 0 and goes in for those above.
+    let through = arc(
+        [r2, -r2, 0.0],
+        [-1.0, 1.0, 0.0],
+        [1.0, 1.0, 1.0],
+        2.0,
+        [-0.5, 0.2],
+        doc,
+    );
+    vec![
+        (
+            "along an axis to it",
+            segment([-1.0, 0.0, 0.0], o, doc),
+            vec![1.0],
+            vec![],
+        ),
+        (
+            "from it",
+            segment(o, [-1.0, 0.0, 0.0], doc),
+            vec![1.0],
+            vec![],
+        ),
+        ("askew to it", segment([-1.0; 3], o, doc), vec![r3], vec![]),
+        (
+            "inside to it",
+            segment([0.5; 3], o, doc),
+            vec![],
+            vec![0.5 * r3],
+        ),
+        (
+            "through it into the block",
+            segment([-1.0; 3], [0.5; 3], doc),
+            vec![r3],
+            vec![0.5 * r3],
+        ),
+        (
+            "past it",
+            segment([1.0, -1.0, 0.0], [-1.0, 1.0, 0.0], doc),
+            vec![r2, r2],
+            vec![],
+        ),
+        (
+            "an arc to it",
+            arc(
+                [-1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, -1.0, 0.0],
+                1.0,
+                [0.0, q],
+                doc,
+            ),
+            vec![q],
+            vec![],
+        ),
+        (
+            "an arc past it",
+            arc(
+                [-1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, -1.0, 0.0],
+                1.0,
+                [-q, q],
+                doc,
+            ),
+            vec![q, q],
+            vec![],
+        ),
+        ("an arc through it", through, vec![1.0], vec![0.4]),
+    ]
+}
+
+/// PF7354: a wire that ends at a vertex of the other operand, or is cut there, shares that
+/// vertex in the result, in the face shell of its region: every operation, both orders.
+#[test]
+fn a_wire_at_a_vertex_of_the_other_operand_shares_it() {
+    let doc = Document::default();
+    let a = unit(doc);
+    for (name, w, out, inside) in at_the_corner(doc) {
+        // without the block there is no corner to part the wire at
+        let whole: Vec<f64> = match out[..] {
+            [] => vec![],
+            _ => vec![out.iter().sum()],
+        };
+        let want = |l: &[f64], solid: bool| l.iter().map(|&l| (l, solid)).collect::<Vec<_>>();
+        for (op, block_first, kept, solid) in [
+            (BooleanOp::Union, true, &out, false),
+            (BooleanOp::Union, false, &out, false),
+            (BooleanOp::Subtract, true, &inside, true),
+            (BooleanOp::Subtract, false, &whole, false),
+            (BooleanOp::Intersect, true, &inside, false),
+            (BooleanOp::Intersect, false, &inside, false),
+        ] {
+            let (first, second) = if block_first { (&a, &w) } else { (&w, &a) };
+            let name = format!("{name}: {op:?}, block first {block_first}");
+            let r = run(first, second, op, doc);
+            let mut got = wires(&r);
+            // an arc's lengths are its angles times its radius
+            if name.starts_with("an arc through") {
+                for g in &mut got {
+                    g.0 *= 2.0;
+                }
+            }
+            close(&got, &want(kept, solid));
+            let block = op == BooleanOp::Union || (op == BooleanOp::Subtract && block_first);
+            assert_eq!(r.faces().len(), if block { 6 } else { 0 }, "{name}");
+            let hung = if block { kept.len() } else { 0 };
+            let at = [([0.0; 3], hung)];
+            clean(&name, &r, if hung == 0 { &[] } else { &at }, doc);
+            // no vertex of the block is doubled, and each stretch adds its far end alone
+            if block {
+                assert_eq!(r.vertices().len(), 8 + kept.len(), "{name}");
+                assert_eq!(attached(&r).len(), kept.len(), "{name}");
+            }
+        }
+    }
+}
+
+/// The report's own case (PF7354).
+#[test]
+fn a_wire_to_the_corner_of_an_offset_block_shares_it() {
+    let doc = Document::default();
+    let a = cuboid([0.0, 0.75, 0.75], [1.0, 2.0, 2.0], doc);
+    let r = run(&a, &wire_body(-1.0, 0.0, doc), BooleanOp::Union, doc);
+    clean("the report's", &r, &[([0.0, 0.75, 0.75], 1)], doc);
+    assert_eq!(r.vertices().len(), 9);
+    close(&attached(&r), &[(1.0, false)]);
+}
+
+/// Wires whose end is on an edge or a face, not at a vertex, end there at a vertex of their own.
+#[test]
+fn a_wire_on_an_edge_or_a_face_keeps_its_own_end() {
+    let doc = Document::default();
+    let a = unit(doc);
+    for (name, from, to) in [
+        ("edge", [0.5, -1.0, -1.0], [0.5, 0.0, 0.0]),
+        ("face", [0.5, 0.5, -1.0], [0.5, 0.5, 0.0]),
+    ] {
+        let w = segment(from, to, doc);
+        for (x, y) in [(&a, &w), (&w, &a)] {
+            let r = run(x, y, BooleanOp::Union, doc);
+            clean(name, &r, &[], doc);
+            assert_eq!((r.vertices().len(), wires(&r).len()), (10, 1), "{name}");
+        }
+    }
+}
+
+/// The ends of wires that are at one place are one vertex: two edges of one path, the wires of
+/// two operands end to end, and a closed wire's start and end.
+#[test]
+fn wire_ends_at_one_place_are_one_vertex() {
+    let doc = Document::default();
+    let far = cuboid([5.0; 3], [6.0; 3], doc);
+    let (p, q, r) = ([0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]);
+    let (first, second) = (segment(p, q, doc), segment(q, r, doc));
+    let path = run(&first, &second, BooleanOp::Union, doc);
+    clean("end to end", &path, &[], doc);
+    assert_eq!((path.vertices().len(), path.shells().len()), (3, 1));
+    let with_block = run(&far, &path, BooleanOp::Union, doc);
+    clean("a path of two edges", &with_block, &[], doc);
+    assert_eq!(with_block.vertices().len(), 8 + 3);
+    let ring = arc(
+        p,
+        q,
+        [0.0, 1.0, 0.0],
+        1.0,
+        [0.0, std::f64::consts::TAU],
+        doc,
+    );
+    let ring = run(&far, &ring, BooleanOp::Union, doc);
+    clean("a closed wire", &ring, &[], doc);
+    assert_eq!(ring.vertices().len(), 8 + 1);
+}
+
+fn vertex_points(body: &Brep) -> Vec<scx_num::vector3d::Point3> {
+    body.vertices().map(scx_brep::Vertex::point).collect()
+}
+
+/// An end a few microns off the corner, within the resolution, is at it.
+#[test]
+fn a_wire_ending_within_coincidence_of_a_vertex_shares_it() {
+    let doc = Document::default();
+    let a = unit(doc);
+    for off in [-6e-6, 6e-6] {
+        let w = segment([-1.0, 0.0, 0.0], [off, 0.0, 0.0], doc);
+        let r = run(&a, &w, BooleanOp::Union, doc);
+        clean(
+            &format!("{off:e}: {:?}", vertex_points(&r)),
+            &r,
+            &[([0.0; 3], 1)],
+            doc,
+        );
+        assert_eq!(r.vertices().len(), 9, "{off:e}");
+        assert_eq!(attached(&r).len(), 1, "{off:e}");
+    }
+}
+
+/// A wire from a corner of one block to a corner of another makes the outside shells of the two
+/// one, as the pin does (three shells, 16 vertices, 25 edges).
+#[test]
+fn a_wire_between_the_corners_of_two_blocks_joins_their_shells() {
+    let doc = Document::default();
+    let (a, b) = (unit(doc), cuboid([3.0, 0.0, 0.0], [4.0, 1.0, 1.0], doc));
+    let two = run(&a, &b, BooleanOp::Union, doc);
+    assert_eq!(two.shells().len(), 4);
+    let w = segment([1.0, 0.0, 0.0], [3.0, 0.0, 0.0], doc);
+    for (x, y) in [(&two, &w), (&w, &two)] {
+        let r = run(x, y, BooleanOp::Union, doc);
+        clean(
+            "a bridge",
+            &r,
+            &[([1.0, 0.0, 0.0], 1), ([3.0, 0.0, 0.0], 1)],
+            doc,
+        );
+        assert_eq!(
+            (r.vertices().len(), r.edges().len(), r.shells().len()),
+            (16, 25, 3)
+        );
+        close(&attached(&r), &[(2.0, false)]);
     }
 }

@@ -150073,3 +150073,23 @@ generator stands in another half plane. `same_surface` and the closed forms took
   run. Whether scx's check should ask the same is row PF7350.
 - Tests (`wire_operands`): refused in every operation and both orders; just under and over a turn; uncut wires; far parameters.
 - sampled: none. retries: none. slow-downs: none for a wire of one turn or less; a longer one costs one more reading of a turn.
+
+## PF7354 as built (12-23): a wire at a vertex of the other operand shares it
+
+- Before: `wires::write` looked for the result's vertex only for a wire end attached to a face of its own body. A wire of the other operand that ended at
+  a block's corner, or was cut there, got a vertex of its own at the same place: `VerticesWithinCoincidence` at distance 0.
+- Now every kept stretch's end, whichever operand it came from and whether it is an end or a cut, is the result's vertex within coincidence of it
+  (`kept_vertex`), and goes into the face shell of its region there. A wire that passes a kept corner is two edges at it; where the operation drops the
+  corner it stays one edge. Of two cuts within coincidence the one at a vertex counts (`at_corners`).
+- Ends of kept stretches within coincidence of each other in one region are one vertex: the edges of one path, the wires of two operands end to end, and
+  the start and end of a closed wire. Each had a vertex of its own before.
+- A wire between corners in two face shells of one region makes them one shell, by `intersect`'s `merge_shells`. `BooleanUnsupported::WireInFaceShell` had
+  no other case and is gone.
+- The full check lists the shared vertex as `VertexNotManifold`, the faces and each wire a piece, as it does for a body given with such a wire (PF1294).
+- The pin, run (kernel `api_brep::boolean`, a wire from `create_wire_edge_from_curve`, all fixes on): lines and arcs that end at, start at, pass and go
+  through a corner of the unit block, all three operations, both orders. Its wires and block vertices are the same in each; valid by its Level 2 check.
+  A bridge between two blocks: 16 vertices, 25 edges, 3 shells in both.
+- Left: a wire that ends on the inside of an edge. The pin splits the edge there; scx keeps the edge whole and the wire's end beside it, as before.
+- Tests (`wire_operands`): the corner in every operation and both orders, the report's case, ends on an edge and a face, ends at one place, an end 6e-6 off,
+  the bridge.
+- sampled: none. retries: none. slow-downs: one scan of the result's vertices per cut and per kept end, for operands with wires only; not measured.
