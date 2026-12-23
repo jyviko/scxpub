@@ -150297,3 +150297,52 @@ Round a corner the end caps are sheets of their own, stitched on: `sheet_joined`
 Tests: `path_sweep::a_circle_swept_into_ellipses_keeps_one_wall`, `joined_path::a_run_round_a_corner_is_one_rim_of_each_end_cap`, `sheet_joined::a_join_after_a_split_segment_joins_the_segments_asked_for`; changed: `sweep_skin::a_stretching_rail_makes_a_circle_an_ellipse`, the ellipse sections of `loft_rails` (their halves are now given as joined, one wall as the pin's).
 
 sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured.
+
+
+
+## PF7263 as built (12-23): a wire that would be cut where it passes twice is refused
+
+- Before: a wire over `[0, 3 pi]` round a circle of radius 2, through a block, was cut at 0.2527 and 0.5236 and not a turn on, in every Boolean and
+  both orders, with no warning. The intersector answers an edge a turn long or more for the one turn from its start.
+- Now `WireTurns` (`wire_turns`, unsupported) where the other operand crosses the wire, or bounds a part of it, at a place the wire passes more than
+  once. `wires::cut_again` decides it before any cut: the curve is read on one turn from its base parameter, each stretch classed against the other
+  operand, and a change of class (or a stretch along the boundary) refused where the wire's range holds it twice. Parameters too large to tell the
+  turns apart (`2 eps |t|` past a quarter turn) are refused where the curve is crossed at all.
+- A corner the result keeps cuts a wire that passes it (PF7354) even where the wire has void on both sides. So the kept stretches are asked too
+  (`wires::passed_again`): refused where they pass such a corner more than once. A face the wire touches, or a corner the operation drops, cuts nothing.
+- Built as before: a wire nothing cuts, of any length; and a wire cut only at places it passes once. `breaks` takes two places half a turn or more apart
+  as two, however near their points.
+- Not chosen: cutting each pass gives the right places, but the passes in common with the block are two edges on one arc, which the full check calls
+  `EdgesWithinCoincidence`. Keeping one of them would give cut and uncut wires two rules.
+- The pin's body check asks an edge's interval to lie inside its curve's natural interval (`assert_valid/edge.rs` test 2): one turn at most. Read, not
+  run. Whether scx's check should ask the same is row PF7350.
+- Tests (`wire_operands`): refused in every operation and both orders; just under and over a turn; uncut wires; far parameters.
+- sampled: none. retries: none. slow-downs: none for a wire of one turn or less; a longer one costs one more reading of a turn.
+
+## PF7354 as built (12-23): a wire at a vertex of the other operand shares it
+
+- Before: `wires::write` looked for the result's vertex only for a wire end attached to a face of its own body. A wire of the other operand that ended at
+  a block's corner, or was cut there, got a vertex of its own at the same place: `VerticesWithinCoincidence` at distance 0.
+- Now all ends of the kept stretches are settled together (the `junction` module), so the operands' and the edges' order is nothing to the result:
+  1. The vertices of the result's faces stay where they are. An end or a cut within coincidence of one, whichever operand it came from, is at the
+     nearest, in the face shell of its region there. An end with two as near, or that may not move there (3), stays off the corners, but may still
+     join other ends (2). The corners that reach an end by the records as given come first: a corner that takes an end's wider record (3) is then
+     offered only the ends no corner reached, though it may be nearer others.
+  2. The other ends within coincidence of each other in one region, directly or through others, are one vertex if every two of them are: the one with the
+     widest record, of these the one of least coordinates. If not every two are, no place stands for them all: each keeps its own vertex, and the full
+     check names the pairs (`VerticesWithinCoincidence`).
+  3. An end moves only where its curve's own point is as near the vertex as the body check allows with the two records. No record is widened past
+     what an operand gave: a corner reached only by an end's wide record takes that record, unless another vertex of the faces is within it.
+- A wire that passes a kept corner is two edges at it; where the operation drops the corner it stays one edge. Of two cuts within coincidence the one at a
+  vertex counts (`at_corners`).
+- A wire between corners in two face shells of one region makes them one shell, by `intersect`'s `merge_shells`. `BooleanUnsupported::WireInFaceShell` had
+  no other case and is gone.
+- The full check lists the shared vertex as `VertexNotManifold`, the faces and each wire a piece, as it does for a body given with such a wire (PF1294).
+- The pin, run (kernel `api_brep::boolean`, a wire from `create_wire_edge_from_curve`, all fixes on): lines and arcs that end at, start at, pass and go
+  through a corner of the unit block, all three operations, both orders. Its wires and block vertices are the same in each; valid by its Level 2 check.
+  A bridge between two blocks: 16 vertices, 25 edges, 3 shells in both.
+- Left: a wire that ends on the inside of an edge. The pin splits the edge there; scx keeps the edge whole and the wire's end beside it, as before.
+- Tests (`wire_operands`): the corner in every operation and both orders, the report's case, ends on an edge and a face, ends at one place, an end 6e-6 off,
+  the bridge; three ends in a row in four spacings, wide records and ends off their vertices, each in every order of operands and edges.
+- sampled: none. retries: none. slow-downs: for operands with wires only, 9,000 to 22,000 instructions a wire (the union of a block and 4,000 wires: 1.3 times
+  main's where they are clear of it, 1.2 times where they go through it), in proportion to the wires.
