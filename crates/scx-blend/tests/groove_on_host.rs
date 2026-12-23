@@ -427,11 +427,14 @@ fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
                     .find(|x| matches!(x, Surface::Plane(_)))
             };
             let its = wall(&body, m.edge()).unwrap();
-            let edges: Vec<EdgeId> = g.uses().map(|x| x.edge().id()).collect();
-            assert!(
-                edges.iter().any(|&e| wall(u, e) == Some(its.clone())),
-                "{what}"
-            );
+            // (a bevel is cut in two by the other one below the root, and the lower piece meets
+            // no wall: all on one bevel's surface name the same rim)
+            let along = u.faces().filter(|h| h.surface() == g.surface()).any(|h| {
+                assert_eq!(c.faces.origins(h.id()), Some(from), "{what}");
+                h.uses()
+                    .any(|x| wall(u, x.edge().id()) == Some(its.clone()))
+            });
+            assert!(along, "{what}: {:?}", g.id());
             walls.push(its);
         }
         assert!(walls.iter().any(|w| *w != walls[0]), "{what}: both walls");
