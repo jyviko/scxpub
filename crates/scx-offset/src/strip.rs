@@ -69,6 +69,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::closes::Meridian;
+use crate::error::OffsetError;
 use crate::extinct::{Halfspace, one_sided, plane_of};
 
 mod ball;
@@ -86,11 +87,16 @@ fn gamma_64() -> f64 {
 /// The faces of `asks` that are plane strips or sectors of a band eliminated by their inward
 /// offset (module docs), and the cylinders beside the sectors that go with them
 /// ([`Eliminated::WithItsCylinder`]).
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], from a ball's strip
+/// ([`ball::eliminated`]).
 pub(crate) fn eliminated(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &Cx<'_>,
-) -> (BTreeSet<FaceId>, BTreeSet<FaceId>) {
+) -> Result<(BTreeSet<FaceId>, BTreeSet<FaceId>), OffsetError> {
     let mut budget = cx.budget();
     // the pin's `b.tolerance()`, its zone
     let tol = body.resolution().zone().mm();
@@ -108,7 +114,7 @@ pub(crate) fn eliminated(
                 cylinders.insert(c);
             }
             None => {
-                if ball::eliminated(body, f, -along.mm(), tol, &asked, (&mut budget, cx.stop)) {
+                if ball::eliminated(body, f, -along.mm(), tol, &asked, (&mut budget, cx.stop))? {
                     faces.insert(f);
                 } else if let Some(beside) = band(body, f, -along.mm(), tol, &asked) {
                     bands.push((f, beside));
@@ -123,7 +129,7 @@ pub(crate) fn eliminated(
             faces.insert(f);
         }
     }
-    (faces, cylinders)
+    Ok((faces, cylinders))
 }
 
 /// The two neighbours of face `p` where it is a whole band of revolution (every edge but its

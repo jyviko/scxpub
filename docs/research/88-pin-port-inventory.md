@@ -150487,8 +150487,6 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
 - Knots a rounding apart (one net carried to another range) are still read as one with no search.
 - sampled: none. retries: none. splits: none.
 
-## PF7214 slice 1 as built (2026-12-23): the offset, shell and draft changes of repin c28 that scx already meets
-
 ## PF7214 as built (2026-12-23): the offset, shell and draft changes of repin c28
 
 Tests: `scx-offset` `sc_repin_c28_offset` and `ball_strip`, `scx-surface` `an_inset_past_both_principal_radii_folds`. Only #34118 needed kernel code.
@@ -150501,6 +150499,8 @@ Tests: `scx-offset` `sc_repin_c28_offset` and `ball_strip`, `scx-surface` `an_in
   whole dome's 124 pi. The other splits and the block open at its round are row PF7356.
 - #34118: what a ball leaves of a corner of planes is eliminated once the corner's inset ridge is in the inset ball (`strip/ball.rs`, the pin's
   `spherical_strip_rails`): the ball-trimmed block shelled closed past its corners (from 3.95) was refused and builds. Proved in rounded intervals; the far
-  face of the same ball between the same planes stays.
+  face of the same ball between the same planes stays. Only for material on the ball's own side: what the ball leaves on the other side of it at the corner has
+  the same planes, arcs and convex edges, and its ball grows. Only for edges stored as circles, whose middle parameter halves the arc; a spline's need not. A
+  stop or a spent budget in the edges' proof is passed on.
 
 sampled: none. retries: none.

@@ -294,14 +294,15 @@ impl Dropped {
 ///
 /// # Errors
 ///
-/// Those of [`collapsing`].
+/// Those of [`collapsing`]; [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from a
+/// strip's proof.
 pub(crate) fn dropped(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Dropped, OffsetError> {
     let mut faces = collapsing(body, asks, cx)?;
-    let (strips, with_cylinder) = crate::strip::eliminated(body, asks, cx);
+    let (strips, with_cylinder) = crate::strip::eliminated(body, asks, cx)?;
     // A sector goes with its cylinder only where that cylinder is dropped too.
     let first = if with_cylinder.iter().any(|f| faces.contains(f)) {
         strips.clone()

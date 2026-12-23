@@ -12,6 +12,9 @@
 //! Decided up front in rounded intervals, about the ball's centre. All of these are proved, or
 //! the face is offset as any other:
 //!
+//! - the material lies on the ball's own side of the face, so the inward offset shrinks the ball
+//!   (what a ball cut out of a block leaves at a corner has the same edges, all convex too, and
+//!   its ball grows);
 //! - every edge of the face is convex along its whole length ([`convex_along`]), so the face lies
 //!   on the material side of all four planes;
 //! - before the move both ends of the ridge stand outside the ball by more than the tolerance;
@@ -20,17 +23,20 @@
 //! - the face is the piece of the sphere that faces the ridge, not the large one the same four
 //!   planes leave on its far side: its cap arcs lie in the polar caps of the ridge's ends, and its
 //!   rails on the ridge's side of their circles. The arcs are read at their ends and middle, as
-//!   the pin reads them. Each side read is at most half the circle, so an arc with those three
-//!   points in it lies in it whole: a part out of it would be over half the circle between two
-//!   of them, and the arc more than its circle.
+//!   the pin reads them, and only where the edge is stored as a circle, whose parameter is its
+//!   angle: the middle halves the arc. Each side read is at most half the circle, so an arc with
+//!   those three points in it lies in it whole: a part out of it would be over half the circle
+//!   between two of them, and the arc more than its circle. Of a spline the middle parameter may
+//!   lie anywhere on the arc, so a face with such an edge is offset as any other.
 //!
 //! A rail may be split in several edges at vertices of two edges (the ball's seam); an end may
 //! not.
 
 use std::collections::BTreeSet;
 
-use scx_bodyq::{ConvexAlong, convex_along};
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId};
+use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
+use scx_curve::Curve;
 use scx_local::TANGENT_ANGLE;
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
@@ -38,6 +44,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::neighbour;
+use crate::error::OffsetError;
 use crate::extinct::{Halfspace, one_sided, plane_of};
 
 type Box3 = [Ivl; 3];
@@ -176,20 +183,37 @@ fn runs(body: &Brep, p: FaceId, moved: &BTreeSet<FaceId>) -> Option<[Run; 4]> {
     <[Run; 4]>::try_from(runs).ok()
 }
 
-/// An edge's middle and its two ends.
-fn three(edge: Edge<'_>) -> Option<[Point3; 3]> {
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+/// The middle and the two ends of an arc of a circle, at most the whole of it; `None` for an edge
+/// of any other shape, whose middle parameter need not halve it (module docs).
+fn three(shape: &EdgeShape) -> Option<[Point3; 3]> {
+    let EdgeShape::Curve {
+        curve: curve @ Curve::Circle(_),
+        interval,
+    } = shape
+    else {
         return None;
     };
-    Some([
-        curve.point(interval.mid()),
-        edge.start().point(),
-        edge.end().point(),
-    ])
+    (interval.length() <= core::f64::consts::TAU)
+        .then(|| [interval.mid(), interval.min(), interval.max()].map(|t| curve.point(t)))
+}
+
+/// Whether the material beside the sphere's face `p` lies on the side of the ball's centre: the
+/// sphere's natural normal points away from it, so the offset by `d` into the material makes the
+/// radius `R - d` (`crate::faces` takes its sign from the same side).
+fn holds_the_ball(body: &Brep, p: FaceId) -> bool {
+    one_sided(body, p)
+        && body
+            .face(p)
+            .is_some_and(|f| f.shell(FaceSide::Back).region().is_solid())
 }
 
 /// Whether face `p` is a ball's strip whose inset by `d` is proved empty between its rails
 /// (module docs). `moved` are the faces the offset moves.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], from the proof of an edge's
+/// convexity.
 pub(super) fn eliminated(
     body: &Brep,
     p: FaceId,
@@ -197,24 +221,40 @@ pub(super) fn eliminated(
     tol: f64,
     moved: &BTreeSet<FaceId>,
     (budget, stop): (&mut Budget, &Stop),
-) -> bool {
-    closed(body, p, d, tol, moved, (budget, stop)).unwrap_or(false)
+) -> Result<bool, OffsetError> {
+    if !holds_the_ball(body, p) {
+        return Ok(false);
+    }
+    // Cheap first: the ridge's certificate, then the edges' convexity.
+    let Some(edges) = ridge_closes(body, p, d, tol, moved) else {
+        return Ok(false);
+    };
+    for e in edges {
+        match convex_along(body, e, TANGENT_ANGLE, budget, stop) {
+            Ok(ConvexAlong::Convex) => {}
+            Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+            Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+            Ok(_) | Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
-/// [`eliminated`], `None` where the face is no such strip.
-fn closed(
+/// The edges of face `p` where it is the piece of a sphere that faces the ridge of two of its
+/// four planes, and that ridge passes into the sphere made smaller by `d` (module docs, all but
+/// the material's side and the edges' convexity); `None` for any other face.
+fn ridge_closes(
     body: &Brep,
     p: FaceId,
     d: f64,
     tol: f64,
     moved: &BTreeSet<FaceId>,
-    (budget, stop): (&mut Budget, &Stop),
-) -> Option<bool> {
+) -> Option<Vec<EdgeId>> {
     let Surface::Sphere(ball) = body.face(p)?.surface() else {
         return None;
     };
     let (centre, radius) = (ball.frame().origin(), ball.radius().mm());
-    if radius - d <= tol || !one_sided(body, p) {
+    if radius - d <= tol {
         return None;
     }
     let runs = runs(body, p, moved)?;
@@ -222,7 +262,6 @@ fn closed(
     // the pin's least determinant of three normals it divides by
     let least = parallel * 1e-3;
     let from_centre = |q: Point3| sub(of(q.x, q.y, q.z), of(centre.x, centre.y, centre.z));
-    // Cheap first: the ridge's certificate, then the edges' convexity.
     let grown = (Ivl::from(radius) + Ivl::from(tol)).square();
     let shrunk = (Ivl::from(radius) - Ivl::from(d) + Ivl::from(tol)).square();
     let own = Ivl::from(radius).square();
@@ -262,7 +301,7 @@ fn closed(
                 return false;
             }
             let inside = |h: Halfspace, q: Point3| h.outward.dot(q - h.origin) < -tol;
-            let points = |id: EdgeId| body.edge(id).and_then(three);
+            let points = |id: EdgeId| body.edge(id).and_then(|e| three(e.shape()));
             // the caps' arcs, in the polar caps of the ridge's ends
             let caps = [cap_c, cap_d].into_iter().zip(before).all(|(id, ridge)| {
                 points(id).is_some_and(|q| {
@@ -285,23 +324,109 @@ fn closed(
             };
             caps && rail(ra, a.out, b.out, rb.plane) && rail(rb, b.out, a.out, ra.plane)
         });
-    // An edge the budget leaves undecided keeps the face: the offset's own budget says so.
-    Some(
-        found
-            && runs.iter().flat_map(|r| &r.edges).all(|&e| {
-                matches!(
-                    convex_along(body, e, TANGENT_ANGLE, budget, stop),
-                    Ok(ConvexAlong::Convex)
-                )
-            }),
-    )
+    found.then(|| runs.into_iter().flat_map(|r| r.edges).collect())
 }
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use std::sync::Arc;
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, PlainCx};
+    use scx_curve::Circle;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Frame;
+    use scx_num::frame::Sense;
+    use scx_num::units::Length;
 
     use super::*;
+
+    /// The ball r 35.75 about the origin and the block of a quarter of it, x to 30, y to 20 and
+    /// 12.5 to either side in z, under `op`: the block's part in the ball, or what the ball
+    /// leaves at the block's corner. With the body, its one face on the ball and all its faces.
+    fn at_the_corner(op: BooleanOp, cx: &mut Cx<'_>) -> (Brep, FaceId, BTreeSet<FaceId>) {
+        let mm = Length::from_mm;
+        let corner = Frame::new(Point3::new(0.0, 0.0, -12.5), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&corner, [30.0, 20.0, 25.0].map(mm), cx)
+            .unwrap()
+            .body;
+        let ball = scx_make::sphere(&Frame::WORLD, mm(35.75), cx).unwrap().body;
+        let made = boolean(&block, &ball, op, cx).unwrap().body;
+        let round: Vec<FaceId> = made
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        let &[round] = round.as_slice() else {
+            panic!("faces on the ball: {round:?}");
+        };
+        let all = made.faces().map(scx_brep::Face::id).collect();
+        (made, round, all)
+    }
+
+    /// The strip a ball leaves of the corner goes at 4; the wall it leaves on the other side of
+    /// it does not. That wall has the same four planes, the same arcs and convex edges, and the
+    /// same ridge, which an inset by 4 takes from 38.16 to 31.69 off the centre; but its ball
+    /// grows, to 39.75, and the whole piece is gone.
+    #[test]
+    fn a_wall_outside_the_ball_is_no_strip_of_it() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mut goes = |op| {
+            let (body, round, all) = at_the_corner(op, cx);
+            let tol = body.resolution().zone().mm();
+            let edges = ridge_closes(&body, round, 4.0, tol, &all).unwrap();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            assert!(edges.iter().all(|&e| matches!(
+                convex_along(&body, e, TANGENT_ANGLE, &mut budget, &stop),
+                Ok(ConvexAlong::Convex)
+            )));
+            eliminated(&body, round, 4.0, tol, &all, (&mut budget, &stop)).unwrap()
+        };
+        assert!(goes(BooleanOp::Intersect));
+        assert!(!goes(BooleanOp::Subtract));
+    }
+
+    /// A stop or a spent budget in the edges' proof is the offset's, not a face kept.
+    #[test]
+    fn a_stop_and_a_spent_budget_are_passed_on() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let (body, round, all) = at_the_corner(BooleanOp::Intersect, &mut plain.cx(&doc));
+        let tol = body.resolution().zone().mm();
+        let asked = |mut budget: Budget, stop: &Stop| {
+            eliminated(&body, round, 4.0, tol, &all, (&mut budget, stop))
+        };
+        let stop = Stop::new();
+        stop.set();
+        let stopped = asked(Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)), "{stopped:?}");
+        let spent = asked(Budget::new(0), &Stop::new());
+        assert!(matches!(spent, Err(OffsetError::Exhausted)), "{spent:?}");
+    }
+
+    /// Only a circle's middle parameter halves its arc: 300 degrees of one as a spline are not
+    /// read.
+    #[test]
+    fn only_an_arc_stored_as_a_circle_is_read() {
+        let circle =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let over = |to: f64| Extent1d::new(0.0, to).unwrap();
+        let interval = over(300f64.to_radians());
+        let edge = |curve, interval| EdgeShape::Curve { curve, interval };
+        let [mid, ..] = three(&edge(circle.clone(), interval)).unwrap();
+        let half = 150f64.to_radians();
+        let want = Point3::new(scx_num::fmath::cos(half), scx_num::fmath::sin(half), 0.0);
+        assert!((mid - want).length() < 1e-15);
+        let spline = Curve::Nurbs(Arc::new(circle.nurbs_over(interval).unwrap()));
+        assert!(three(&edge(spline, interval)).is_none());
+        assert!(three(&edge(circle.clone(), over(7.0))).is_none());
+        assert!(three(&EdgeShape::Collapsed).is_none());
+    }
 
     /// The pin's `spherical_strip_retains_when_large_coordinates_straddle_tolerance`: a corner
     /// half the tolerance outside the smaller ball is held within it about the origin, and not
