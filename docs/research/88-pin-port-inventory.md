@@ -151636,7 +151636,9 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   (`Formed::Refuted`). The dispatch (`general::moved`) then asks the reading along the sides, the next step as before, and takes its
   answer only where `form_runs::held_by` finds every run in it: every vertex on one returned crossing,
   within its gap over the sine of the angle there (30 degrees at least), in order, no stretch taken twice (what two runs share
-  is proved to stay within the zone of one point, all of it: a curve back beside its own start is one stretch, not a joint);
+  is proved to stay within the zone of one point, all of it: a curve back beside its own start is one stretch, not a joint),
+  a vertex behind the farthest one before it no farther than the two vertices' bounds, all along the branch between (t2, 1234A), and
+  the branch taken from the first to the last place of any vertex;
   the form's other curves and touches likewise. A chain the trace could not cut is not refuted: its steep vertices are placed
   the same way, and a point of the intersection Newton finds from a shallow one is to be on the answer. Else the refusal
   stands. No later step (the tangent pass, the interior starts) is asked.

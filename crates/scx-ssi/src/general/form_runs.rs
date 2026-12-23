@@ -293,7 +293,8 @@ fn place(
 /// Places a run on one branch of `answer`, a crossing where the run `crosses`: every point
 /// `held` of it on the branch, in order along it (a loop on a loop), and sharing no more with a
 /// stretch that is `taken` than a joint: what they have in common is proved within `zone` of one
-/// point, all of it. The stretch is then taken.
+/// point, all of it. All of the branch from the first to the last place of any of its points is
+/// then taken.
 #[allow(clippy::too_many_arguments)]
 fn placed(
     held: &[Held],
@@ -325,10 +326,8 @@ fn placed(
         let (Some(&start), Some(&end)) = (ts.first(), ts.last()) else {
             continue;
         };
-        // In order: a step back is no more than the points' own bounds allow.
-        let slack = |h: &Held| 2.0 * (h.1 + bound);
-        let forward = |s: f64, t: f64| if end >= start { t >= s } else { t <= s };
         if closed {
+            let slack = |h: &Held| 2.0 * (h.1 + bound);
             // Once round: one step alone passes the curve's own join.
             let steps: Vec<f64> = ts
                 .windows(2)
@@ -348,14 +347,22 @@ fn placed(
             taken.push((k, lo, hi));
             return Ok(true);
         }
-        let ordered = ts
-            .windows(2)
-            .zip(held.windows(2))
-            .all(|(t, h)| match (t, h) {
-                ([s, t], [_, h]) => forward(*s, *t) || apart(*s, *t) <= slack(h),
-                _ => false,
-            });
-        let (from, to) = (start.min(end), start.max(end));
+        // In order: a point stands back from the farthest one before it by no more than their two
+        // places are off the points, over all of the branch between, not in its chord alone (a
+        // branch that comes back beside itself) nor from the point before it alone (many small
+        // steps back).
+        let forward = |s: f64, t: f64| if end >= start { t >= s } else { t <= s };
+        let mut far = (start, 0.0);
+        let ordered = ts.iter().zip(held).all(|(&t, h)| {
+            if forward(far.0, t) {
+                far = (t, h.1);
+                return true;
+            }
+            curve.stays_within(t, far.0, curve.point(t), far.1 + h.1 + 2.0 * bound)
+        });
+        let (from, to) = ts
+            .iter()
+            .fold((start, start), |(l, h), &t| (l.min(t), h.max(t)));
         let free = taken.iter().all(|&(j, s, t)| {
             j != k || {
                 let (l, h) = (s.max(from), t.min(to));

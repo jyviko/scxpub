@@ -277,4 +277,34 @@ fn a_curve_back_beside_its_start_does_not_place_two_runs() {
             assert!(is(vec![part(4, 8, back), part(0, 4, other)]), "{say}");
         }
     }
+    // A run steps back by no more than its vertices' bounds from the farthest place it reached,
+    // along the branch: not all the way round to beside its start, a chord of 2.5e-5 (review of
+    // PF7015: the branch was then taken there alone, and free for another run), nor by many
+    // small steps. One such step it may take.
+    let on = |i: usize, x: f64| {
+        let (p, q) = (Point3::from(round[i]), Point3::from(round[i + 1]));
+        ([uv, uv], p + (q - p) * x)
+    };
+    let then = |b: usize, more: &[_], back: bool| {
+        let mut r = part(0, b, false);
+        r.points.extend_from_slice(more);
+        if back {
+            r.points.reverse();
+        }
+        r
+    };
+    let small: Vec<_> = (1..=10)
+        .map(|k| on(7, 1.0 - 1.2e-4 * f64::from(k)))
+        .collect();
+    let start = [on(0, 1e-4)];
+    for back in [false, true] {
+        assert!(!is(vec![then(8, &start, back)]), "{back}");
+        for other in [false, true] {
+            let mid = || part(2, 6, other);
+            assert!(!is(vec![then(8, &start, back), mid()]), "{back} {other}");
+            assert!(!is(vec![mid(), then(8, &start, back)]), "{back} {other}");
+        }
+        assert!(is(vec![then(2, &small[..1], back)]), "{back}");
+        assert!(!is(vec![then(2, &small, back)]), "{back}");
+    }
 }
