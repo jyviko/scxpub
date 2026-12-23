@@ -149506,6 +149506,11 @@ generator stands in another half plane. `same_surface` and the closed forms took
   reach, each vertex held to the tolerance as it stands. The Boolean needed no change.
 - **Every shared side**: `overlap::spans` told one place of no width where two arcs meet at both ends, and none beside an overlap. It now
   tells each, for the closed forms' walls (cylinders, cones, spheres, tori) as well.
+- **One allowance for a side** (review 1222zT): the closed forms read the angle and `v` each with the whole tolerance, on surfaces up to the
+  tolerance apart. `coaxial::Sides` now judges each piece of no width by the distance in space all of these make together: told where it is
+  within the tolerance all along the side, left out where every two points there are proved farther, else the pair goes the general way. This
+  holds for a lone touch too, which was told before by each gap alone. A narrow overlap is dropped only where a wide one covers all of it
+  on both surfaces, so the order of the two does not matter.
 - **Not read**: one circle's arc under different nets, or different arcs of it; two NURBS surfaces of one shape (the case lab's NURBS
   twins match, but scx's conversion leaves a revolution as it is, so they test nothing more); an extrusion moved along its direction builds, by the general intersector, but its walls stay parted (10 faces, the pin
   7, on a spline prism lifted half its height).

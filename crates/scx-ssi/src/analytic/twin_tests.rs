@@ -685,3 +685,137 @@ fn two_half_cylinders_touch_along_both_rulings() {
         "{at:?}"
     );
 }
+
+/// Two patches of one closed form's kind, their STEP extents given, asked in both orders: the
+/// answers are one place on both to the tolerance, and as many pieces either way.
+fn both_ways(a: (&Surface, [f64; 4]), b: (&Surface, [f64; 4])) -> usize {
+    let e = |(s, [u0, v0, u1, v1]): (&Surface, [f64; 4])| {
+        let at = |u, v| {
+            let p = scx_num::vector2d::Point2::new(u, v);
+            match s {
+                Surface::Cylinder(k) => k.from_step(p),
+                Surface::Cone(k) => k.from_step(p),
+                Surface::Sphere(k) => k.from_step(p),
+                Surface::Torus(k) => k.from_step(p),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (p, q) = (at(u0, v0), at(u1, v1));
+        Extent2d::from_bounds(p.x, p.y, q.x, q.y).unwrap()
+    };
+    let count = |(s, x): (&Surface, [f64; 4]), (t, y): (&Surface, [f64; 4])| match ask(
+        s,
+        &e((s, x)),
+        t,
+        &e((t, y)),
+    ) {
+        Closed::Solved(Intersection::Coincident(ps)) => {
+            for p in &ps {
+                for (x, y) in p.on_a.iter().zip(&p.on_b) {
+                    let d = (s.point(*x) - t.point(*y)).length();
+                    assert!(d <= 1e-5 + 1e-13, "{d} at {x:?} {y:?}");
+                }
+            }
+            ps.len()
+        }
+        Closed::Solved(Intersection::Empty) => 0,
+        other => panic!("{other:?}"),
+    };
+    let (n, m) = (count(a, b), count(b, a));
+    assert_eq!(n, m, "the two orders");
+    n
+}
+
+const TURN: f64 = core::f64::consts::TAU;
+const HALF: f64 = core::f64::consts::PI;
+
+/// Review 1222zT: a side is told only where the radii's difference and the gaps in both
+/// coordinates are together within the tolerance.
+#[test]
+fn a_walls_side_is_within_the_tolerance_by_all_its_gaps_together() {
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::Cylinder;
+    let wall = |r: f64| {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        Surface::Cylinder(Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+    };
+    let (a, b) = (wall(3.0), wall(3.000_008));
+    let half = (&a, [0.0, 0.0, HALF, 4.0]);
+    // 8e-6 out and 8e-6 round: 1.13e-5 apart, so the shared quarter alone
+    let far = 8e-6 / 3.0;
+    let past = |g: f64| [HALF / 2.0, 0.0, TURN - g, 4.0];
+    assert_eq!(both_ways(half, (&b, past(far))), 1);
+    // 8e-6 out and 3e-6 round, or 8e-6 round alone: the quarter and the side
+    assert_eq!(both_ways(half, (&b, past(3e-6 / 3.0))), 2);
+    assert_eq!(both_ways(half, (&a, past(far))), 2);
+    // one wall, the parts apart round it, up it, and both at once
+    let part = |g: f64, up: f64| (&a, [HALF + g, 4.0 + up, 1.5 * HALF, 8.0]);
+    assert_eq!(both_ways(half, part(far, 0.0)), 1);
+    assert_eq!(both_ways(half, part(0.0, 8e-6)), 1);
+    assert_eq!(both_ways(half, part(far, 8e-6)), 0);
+}
+
+/// The same on a torus, where both coordinates turn: halves meet along both sides round the
+/// axis and round the tube, quarters at four corners, and corners off by both gaps at none.
+#[test]
+fn a_torus_parts_meet_at_every_place_within_the_tolerance() {
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::Torus;
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    let t = Surface::Torus(Torus::new(f, mm(5.0), mm(2.0), Sense::Forward).unwrap());
+    let of = |u: [f64; 2], v: [f64; 2]| (&t, [u[0], v[0], u[1], v[1]]);
+    let (lower, upper) = ([0.0, HALF], [HALF, TURN]);
+    assert_eq!(both_ways(of(lower, lower), of(upper, lower)), 2);
+    assert_eq!(both_ways(of(lower, lower), of(lower, upper)), 2);
+    assert_eq!(both_ways(of(lower, lower), of(upper, upper)), 4);
+    // the corners at tube angles 0 and pi are 7 and 3 off the axis: 8.4e-6 and 3.6e-6 round it,
+    // with 9.5e-6 round the tube 1.27e-5 and 1.016e-5 apart
+    let (gu, gv) = (1.2e-6, 9.5e-6 / 2.0);
+    let short = |g: f64| [HALF + g, TURN - g];
+    assert_eq!(both_ways(of(lower, lower), of(short(gu), short(gv))), 0);
+    assert_eq!(both_ways(of(lower, lower), of(upper, short(gv))), 4);
+}
+
+/// Review 1222zT: a narrow overlap no wide one covers is kept whichever surface comes first,
+/// the axes opposed.
+#[test]
+fn a_narrow_overlap_is_kept_in_both_orders() {
+    let turn = scx_curve::arcs::Arcs::turn(1.0);
+    let part = |to: f64| Extent2d::from_bounds(0.0, 0.0, turn.parameter(to), 1.0).unwrap();
+    let points = [(1.0, 0.0), (2.0, 1.0), (2.0, 2.0)];
+    let cup_about = |axis: Vec3, start: f64| {
+        let e = Vec3::new(fmath::cos(start), fmath::sin(start), 0.0);
+        let net = scx_nurbs::NurbsCurve::new(
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap(),
+            points
+                .map(|(r, h)| (e * r + Vec3::Z * h).to_array())
+                .to_vec(),
+            None,
+        )
+        .unwrap();
+        let r = Revolution::new(
+            &Curve::Nurbs(Arc::new(net)),
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Point3::ORIGIN,
+            axis,
+        )
+        .unwrap();
+        Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+    };
+    // the second's angle b is the first's 4e-6 - b
+    let (a, b) = (cup_about(Vec3::Z, 0.0), cup_about(-Vec3::Z, 4e-6));
+    let (ae, be) = (part(TURN - 4e-6), part(TURN - 1e-5));
+    for (x, xe, y, ye) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
+        let ps = pieces(ask(x, xe, y, ye));
+        one_place(x, y, &ps);
+        let mut widths: Vec<f64> = us(&ps)
+            .iter()
+            .map(|(u, _)| turn.angle(u[1]) - turn.angle(u[0]))
+            .collect();
+        widths.sort_by(f64::total_cmp);
+        assert_eq!(widths.len(), 2, "{widths:?}");
+        assert!((widths[0] - 4e-6).abs() < 1e-12, "{widths:?}");
+        assert!((widths[1] - (TURN - 1.8e-5)).abs() < 1e-12, "{widths:?}");
+    }
+}

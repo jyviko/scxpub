@@ -274,10 +274,10 @@ pub(super) fn one_turned(
     let touch = left / t.reach;
     let mut around = spans(angles(ae), angles(be), map, touch, f64::INFINITY)?;
     // Copies an exact part of a turn apart overlap by a rounding beside their true pieces: a
-    // piece no wider than the tolerance is the end of a wide one that holds its place.
-    let wide = |s: &Span1| s.a[1] - s.a[0] > touch;
+    // piece no wider than the tolerance goes where a wide one covers all of it on both.
+    let wide = |s: &Span1| s.width() > touch;
     let full: Vec<Span1> = around.iter().copied().filter(wide).collect();
-    around.retain(|s| wide(s) || !full.iter().any(|f| f.holds(s.a[0], true, touch)));
+    around.retain(|s| wide(s) || !full.iter().any(|f| f.covers(s, true)));
     if rows[0] >= rows[1] {
         // the ends meet along a row: a place no wider than the tolerance on it is a corner only
         around = full;
