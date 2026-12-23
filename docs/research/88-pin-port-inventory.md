@@ -151308,3 +151308,25 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   `a_chamfers_record_is_the_stored_lift_and_not_the_distance_to_its_plane`, `a_strip_wider_than_the_zone_is_kept_however_near_the_bevel_is`,
   `an_arc_is_read_as_far_as_the_rail_it_ends_on`, `a_strip_with_no_proved_lift_is_refused_before_anything_is_cut`; `rail_rests_on_edge`
   `a_strip_not_told_from_the_zone_keeps_its_width`.
+
+## PF7364 as built (12-23): what is reported of a station is a distance, whatever the spine's speed
+
+- The station's plane is square to the spine's derivative `D`, and its row in the solver's system, `(F - c) . D`, is a distance times
+  `|D|`. A chamfer held from the edge has rows of its own, `(r^2 - h^2) / 2` with `r = |F - c|` and `h` the straight distance the held
+  length leaves: the distance `r - h` times the mean of the two, which is `h` at the station meant. scx-blend holds
+  `FeetNear::residual` to a share of the tolerance, so on main a good station was refused on a fast spine and a miss accepted on a slow one.
+- Now `left` (scx-surface `blend/station.rs`) gives each row as a distance, and that is the residual of the sampled feet and of a proved
+  station. Newton's steps, both its stops and its pivots are main's. A direction of zero or not finite length gives no residual and no station.
+- The square has another root. `h = d - L + r` with `L` the section's length may be negative though `d` is not, and feet with `r = -h` solve
+  the system with `L = d + 2 r`. Main's solver took them, sampled and proved:
+  on the wall `z = 4 y (1 - y)` held 0.3246, 72 to 87 of 300 starts a speed, each foot 2 too far along. That is the solver alone; no body is
+  known to be wrong by it. They are refused where the feet are read, before a proof is made.
+- The refusal's `residual` is for reading: from a proof the bound on the system's own entries, in their units, as on main; from a
+  sampled caller the estimated distance.
+- Tried and left out: the stop watching the distance too, and the system solved with `D` over a power of two. They moved where Newton stops at
+  ordinary speeds; three tests turned: two bodies, and the last digits of a stall.
+- Left: at extreme speeds a good start can still be lost to the pivot rule or the stop, and the proof's inverse has the same rule: at 1e-12 and
+  slower, or 1e12 and faster, a station is refused as not proved.
+- tests: `a_station_is_told_from_a_miss_whatever_the_spines_speed`, `a_held_chamfer_is_told_from_a_miss_whatever_the_spines_speed`,
+  `a_held_foot_at_the_other_root_of_its_square_is_no_station`, `what_is_left_of_a_station_is_a_distance`.
+- sampled: none new. retries: none.
