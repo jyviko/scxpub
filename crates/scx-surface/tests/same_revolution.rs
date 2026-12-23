@@ -307,7 +307,8 @@ fn knots_a_little_apart_in_a_short_stretch_are_two_surfaces() {
 /// all four are 0.5 of the range to a rounding; and the second net run backwards.
 #[test]
 fn stretches_lost_to_the_range_of_the_knots_are_two_surfaces() {
-    let t = 2.0_f64.powi(58);
+    // 2^58
+    let t = 288_230_376_151_711_744.0;
     let a = bulged([-t, t], [0.0, 4.0, 5.0, 9.0], 4.5, 29.0);
     let b = bulged([-t, t], [0.0, 1.0, 8.0, 9.0], 4.5, 25.625);
     never_one(&a, &b, true);
