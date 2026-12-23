@@ -619,28 +619,31 @@ fn same_in_sample(b: &Brep, f: &Findings) {
 }
 
 /// Row PF6988: the void's edge from the shared corner in the skin, or half the allowance under it at
-/// its far end, its two faces bowed: they touch the skin along it, and the face opposite the corner at
-/// its far end, as they do flat. The strips cut beside the shared vertex lost the edge on a face whose
+/// its far end, either of its two faces bowed, or both: they touch the skin along it, and the face
+/// opposite the corner at its far end, as they do flat. The strips cut beside the shared vertex lost the edge on a face whose
 /// domain it runs along.
 #[test]
 fn a_bowed_void_edge_on_the_skin_from_a_shared_corner_touches_it() {
     for h in [1e-6, 0.05, -0.05] {
         for drop in [0.0, 5e-6] {
-            let (b, top, inner) = void_from_a_corner(drop, [false; 2]);
-            let bent = bowed(&b, &inner[..2], h);
-            let f = found(&bent, Scope::Full);
-            same_in_sample(&bent, &f);
-            let got = touches(&f);
-            let pairs: BTreeSet<_> = got.iter().map(|&(a, c, _)| (a, c)).collect();
-            let want = [inner[0], inner[1], inner[3]].map(|x| (top.min(x), top.max(x)));
-            assert_eq!(pairs, BTreeSet::from(want), "{h} {drop} {f:?}");
-            assert!(f.undecided.is_empty(), "{h} {drop} {:?}", f.undecided);
-            for (_, _, w) in got {
-                assert!(
-                    (w.x - w.y).abs() < 1e-5 && (w.z - 3.0).abs() < 1e-5,
-                    "{w:?}"
-                );
-                assert!(w.x > 1e-5 && w.x < 2.0 + 1e-5, "{w:?}");
+            for bow in [0..1, 1..2, 0..2] {
+                let (b, top, inner) = void_from_a_corner(drop, [false; 2]);
+                let what = format!("{h} {drop} {bow:?}");
+                let bent = bowed(&b, &inner[bow], h);
+                let f = found(&bent, Scope::Full);
+                same_in_sample(&bent, &f);
+                let got = touches(&f);
+                let pairs: BTreeSet<_> = got.iter().map(|&(a, c, _)| (a, c)).collect();
+                let want = [inner[0], inner[1], inner[3]].map(|x| (top.min(x), top.max(x)));
+                assert_eq!(pairs, BTreeSet::from(want), "{what} {f:?}");
+                assert!(f.undecided.is_empty(), "{what} {:?}", f.undecided);
+                for (_, _, w) in got {
+                    assert!(
+                        (w.x - w.y).abs() < 1e-5 && (w.z - 3.0).abs() < 1e-5,
+                        "{w:?}"
+                    );
+                    assert!(w.x > 1e-5 && w.x < 2.0 + 1e-5, "{w:?}");
+                }
             }
         }
     }

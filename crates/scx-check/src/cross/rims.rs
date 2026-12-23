@@ -53,7 +53,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Aim, Bracket, GapError, Short, point_curve_gap};
+use scx_surface::{Aim, Bracket, GapError, Short, Surface, point_curve_gap};
 
 use super::corner::near_part;
 use super::{Bound, Corner, Halt, Why, box_far, box_lower, boxed, boxes_lower};
@@ -211,19 +211,101 @@ fn read(curve: &Curve, t: f64) -> (Point3, f64) {
     (p, box_far(p, &boxed(curve.point_over(Ivl::from(t)))))
 }
 
-/// A piece of an edge: every point of it is `mid` and `along` times a parameter in `half`, but for `off`.
+/// What is between two parameters, or two coordinates, `a` less `b`: rounded outward.
+fn less(a: f64, b: f64) -> Ivl {
+    Ivl::from(a) - Ivl::from(b)
+}
+
+/// A vector as intervals of no width.
+fn exactly(v: Vec3) -> Vec3<Ivl> {
+    Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z))
+}
+
+/// A piece of an edge: every point of it is `mid` and `along` times a parameter in `way`, but for `off`.
 struct Piece {
     mid: Point3,
     off: f64,
     /// The edge's derivative over it, away from the shared vertex.
     along: Vec3<Ivl>,
-    half: Ivl,
+    /// How far its parameters are from `mid`'s, away from the shared vertex: `mid` is at the rounded
+    /// middle, so not as far to one end as to the other, and on two neighbouring numbers at one of them.
+    way: Ivl,
     /// Its end nearer the shared vertex, and what that is off by.
     start: (Point3, f64),
     /// A box of its points.
     bx: [Ivl; 3],
     /// No point of it is farther than this from `mid`.
     reach: f64,
+}
+
+impl Piece {
+    /// The piece of `curve` from `s` to `t`, `s` the nearer the shared vertex.
+    fn of(curve: &Curve, s: f64, t: f64) -> Self {
+        let sign = Ivl::from(if t > s { 1.0 } else { -1.0 });
+        let bx = boxed(curve.enclose_over(s.min(t), s.max(t)));
+        let m = 0.5 * (s + t);
+        let (mid, off) = read(curve, m);
+        Self {
+            mid,
+            off,
+            along: curve.enclose_jet_over(s.min(t), s.max(t)).d[0] * sign,
+            way: (less(s, m) * sign).hull(less(t, m) * sign),
+            start: read(curve, s),
+            bx,
+            reach: box_far(mid, &bx),
+        }
+    }
+
+    /// Holds every point of the piece along the unit vector `e`, by its derivative.
+    fn range_along(&self, e: Vec3<Ivl>) -> Ivl {
+        let near = Ivl::new(-self.off, self.off);
+        let [x, y, z] = [self.mid.x, self.mid.y, self.mid.z].map(|c| near + Ivl::from(c));
+        Vec3::new(x, y, z).dot(e) + self.along.dot(e) * self.way
+    }
+}
+
+/// Whether the piece of [`Rim::over_the_face`] is on one side of `surface` over `uv` and its derivative
+/// has a part to that side along every normal there. What is not enclosed is not told.
+fn goes_away(surface: &Surface, piece: &Piece, uv: Extent2d) -> bool {
+    // Its height only grows, so it is least where the piece starts.
+    let (start, off) = piece.start;
+    let along = piece.along;
+    let Some(normal) = surface.normal_direction_over(uv) else {
+        return false;
+    };
+    let Some(up) = Vec3::new(normal.x.mid(), normal.y.mid(), normal.z.mid()).normalized() else {
+        return false;
+    };
+    let up = up.as_vec();
+    let Some(slope) = surface.along_form(uv).and_then(|f| f.along(up)) else {
+        return false;
+    };
+    // The surface's point at the middle, enclosed: one near the origin can be left of parts far from it.
+    let at = uv.mid();
+    let Some(foot) = Extent2d::from_point(at).and_then(|at| surface.box_over(at)) else {
+        return false;
+    };
+    // The surface's heights over that point, by its slopes.
+    let from = |lo: f64, hi: f64, at: f64| Ivl::new(lo, hi) - Ivl::from(at);
+    let face = slope.du * from(uv.x_min(), uv.x_max(), at.x)
+        + slope.dv * from(uv.y_min(), uv.y_max(), at.y);
+    let axis = exactly(up);
+    let rises = axis.dot(along);
+    // Which side of the surface is up has to be the same along every normal.
+    if normal.dot(axis).lo <= 0.0 {
+        return false;
+    }
+    let near = Ivl::new(-off, off);
+    let over = |c: f64, lo: f64, hi: f64| near + Ivl::from(c) - Ivl::new(lo, hi);
+    let edge = Vec3::new(
+        over(start.x, foot.x_min(), foot.x_max()),
+        over(start.y, foot.y_min(), foot.y_max()),
+        over(start.z, foot.z_min(), foot.z_max()),
+    )
+    .dot(axis);
+    let part = normal.dot(along);
+    part.lo > 0.0 && rises.lo > 0.0 && edge.lo > face.hi
+        || part.hi < 0.0 && rises.hi < 0.0 && edge.hi < face.lo
 }
 
 /// What an edge does from a shared vertex to where it was asked.
@@ -506,18 +588,8 @@ impl Rim<'_, '_> {
         self.budget.charge(1).map_err(|_| Halt::Exhausted)?;
         let curve = self.bd.curve;
         let sign = Ivl::from(if t > from { 1.0 } else { -1.0 });
-        let bx = boxed(curve.enclose_over(s.min(t), s.max(t)));
-        let along = curve.enclose_jet_over(s.min(t), s.max(t)).d[0] * sign;
-        let (mid, off) = read(curve, 0.5 * (s + t));
-        let piece = Piece {
-            mid,
-            off,
-            along,
-            half: Ivl::new(-0.5, 0.5) * (Ivl::from(t) - Ivl::from(s)),
-            start: read(curve, s),
-            bx,
-            reach: box_far(mid, &bx),
-        };
+        let piece = Piece::of(curve, s, t);
+        let (along, bx) = (piece.along, piece.bx);
         let far = 2.0 * self.allowed;
         if !self.over_the_face(&piece)? {
             return Ok(false);
@@ -525,7 +597,8 @@ impl Rim<'_, '_> {
         // The other face's edges.
         let way = curve.enclose_jet_over(from.min(t), from.max(t)).d[0] * sign;
         let start = read(curve, from);
-        let [least, most] = [s, t].map(|x| (x - from).abs());
+        // Rounded outward, and with the sign of the way.
+        let [least, most] = [(less(s, from) * sign).lo, (less(t, from) * sign).hi];
         let mut close = Vec::new();
         for rim in self.rims {
             if boxes_lower(&rim.bx, &bx) <= far
@@ -572,7 +645,7 @@ impl Rim<'_, '_> {
                 break;
             }
         }
-        if self.goes_away(piece, uv) {
+        if goes_away(surface, piece, uv) {
             return Ok(true);
         }
         // perf: PF6988: a few dozen ranges, only on a piece the box above does not prove: where the edge
@@ -585,7 +658,7 @@ impl Rim<'_, '_> {
                 break;
             }
             uv = cut;
-            if self.goes_away(piece, uv) {
+            if goes_away(surface, piece, uv) {
                 return Ok(true);
             }
         }
@@ -655,13 +728,6 @@ impl Rim<'_, '_> {
     /// direction square to the normals' middle they are apart by no more than `2 a` times how far the
     /// normals lean that way: quarters of the box whose range there is farther are cut off.
     fn under(&self, piece: &Piece, uv: Extent2d) -> Option<Extent2d> {
-        let Piece {
-            mid,
-            off,
-            along,
-            half,
-            ..
-        } = *piece;
         let surface = self.other.surface();
         let Some(normal) = surface.normal_direction_over(uv) else {
             return Some(uv);
@@ -670,19 +736,19 @@ impl Rim<'_, '_> {
         let Some([e, g]) = middle.normalized().and_then(scx_curve::plane_axes) else {
             return Some(uv);
         };
-        let axis = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
-        let long = normal.dot(axis(middle * (1.0 / middle.length()))).lo;
+        let long = normal.dot(exactly(middle * (1.0 / middle.length()))).lo;
         if long <= 0.0 {
             return Some(uv);
         }
         let far = 2.0 * self.allowed * (1.0 + ROUND);
         let windows = [e, g].map(|e| {
-            let lean = far * normal.dot(axis(e)).mag() / long;
-            let pad = lean * (1.0 + ROUND) + off + ROUND * mid.to_vec().length();
-            let at = axis(mid.to_vec()).dot(axis(e)) + along.dot(axis(e)) * half;
+            let axis = exactly(e);
+            let lean = far * normal.dot(axis).mag() / long;
+            let pad = lean * (1.0 + ROUND) + ROUND * piece.mid.to_vec().length();
+            let at = piece.range_along(axis);
             // The box holds it too, and does not grow with the speed the piece is run through at.
             let [x, y, z] = piece.bx;
-            let held = Vec3::new(x, y, z).dot(axis(e));
+            let held = Vec3::new(x, y, z).dot(axis);
             let at = Ivl::new(at.lo.max(held.lo), at.hi.min(held.hi));
             (e, at + Ivl::new(-pad, pad))
         });
@@ -720,43 +786,6 @@ impl Rim<'_, '_> {
             }
         }
         Some(uv)
-    }
-
-    /// Whether the piece of [`Self::over_the_face`] is on one side of the surface over `uv` and its
-    /// derivative has a part to that side along every normal there.
-    fn goes_away(&self, piece: &Piece, uv: Extent2d) -> bool {
-        // Its height only grows, so it is least where the piece starts.
-        let (start, off) = piece.start;
-        let along = piece.along;
-        let surface = self.other.surface();
-        let Some(normal) = surface.normal_direction_over(uv) else {
-            return false;
-        };
-        let Some(up) = Vec3::new(normal.x.mid(), normal.y.mid(), normal.z.mid()).normalized()
-        else {
-            return false;
-        };
-        let up = up.as_vec();
-        let Some(slope) = surface.along_form(uv).and_then(|f| f.along(up)) else {
-            return false;
-        };
-        let at = uv.mid();
-        let foot = surface.point(at);
-        let round = off + ROUND * (start.to_vec().length() + foot.to_vec().length());
-        // The surface's heights over its point at the middle, by its slopes.
-        let from = |lo: f64, hi: f64, at: f64| Ivl::new(lo, hi) - Ivl::from(at);
-        let face = slope.du * from(uv.x_min(), uv.x_max(), at.x)
-            + slope.dv * from(uv.y_min(), uv.y_max(), at.y);
-        let axis = Vec3::new(Ivl::from(up.x), Ivl::from(up.y), Ivl::from(up.z));
-        let rises = axis.dot(along);
-        // Which side of the surface is up has to be the same along every normal.
-        if normal.dot(axis).lo <= 0.0 {
-            return false;
-        }
-        let edge = Ivl::from((start - foot).dot(up)) + Ivl::new(-round, round);
-        let part = normal.dot(along);
-        part.lo > 0.0 && rises.lo > 0.0 && edge.lo > face.hi
-            || part.hi < 0.0 && rises.hi < 0.0 && edge.hi < face.lo
     }
 
     /// Whether the edge, from `start` at the shared vertex `q` with its derivatives in `way`, `least`
@@ -834,10 +863,13 @@ mod tests {
     use std::sync::Arc;
 
     use scx_brep::{Document, FaceId};
+    use scx_num::eft::{two_prod, two_sum};
     use scx_num::fmath::powi;
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
-    use scx_surface::Surface;
+    use scx_surface::Plane;
     use scx_testkit::bodies::{Kind, generate};
 
     use super::super::bounds;
@@ -868,7 +900,7 @@ mod tests {
         let mut points = Vec::new();
         for i in 0..3 {
             for j in 0..3 {
-                let uv = scx_num::vector2d::Point2::new(at(i, lo.x, hi.x), at(j, lo.y, hi.y));
+                let uv = Point2::new(at(i, lo.x, hi.x), at(j, lo.y, hi.y));
                 let p = face.surface().point(uv);
                 points.push([p.x, p.y, p.z + if i == 1 && j == 1 { c } else { 0.0 }]);
             }
@@ -963,11 +995,28 @@ mod tests {
         judged(c, &over_the_top(c, long, heights, cut, back), back)
     }
 
+    /// `curve`, a spline over `[0, 1]`, over `[by, by + 1]`.
+    fn shifted(curve: &Curve, by: f64) -> Curve {
+        let Curve::Nurbs(n) = curve else {
+            panic!("a spline")
+        };
+        let knots = n.knots().iter().map(|&t| by + t).collect();
+        let knots = KnotVector::new(4, knots).unwrap();
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(knots, n.points().to_vec(), None).unwrap(),
+        ))
+    }
+
     /// The verdict on `curve`, from the top's corner at its start, or at its end where it runs `back`.
     fn judged(c: f64, curve: &Curve, back: bool) -> Edge {
+        judged_over(c, curve, 0.0, back)
+    }
+
+    /// [`judged`] for a curve over `[by, by + 1]`.
+    fn judged_over(c: f64, curve: &Curve, by: f64, back: bool) -> Edge {
         let (body, top) = boxed_top(c);
         let face = body.face(top).unwrap();
-        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let over = Extent1d::new(by, by + 1.0).unwrap();
         let (mut budget, stop) = (Budget::new(10_000_000), Stop::new());
         let rims = bounds(face).unwrap();
         let corner = body
@@ -985,7 +1034,7 @@ mod tests {
             edge: body.edges().next().unwrap().id(),
             curve,
             over,
-            bx: boxed(curve.enclose_over(0.0, 1.0)),
+            bx: boxed(curve.enclose_over(by, by + 1.0)),
             uv: None,
         };
         let mut rim = Rim {
@@ -999,7 +1048,7 @@ mod tests {
             budget: &mut budget,
             stop: &stop,
         };
-        let (from, to) = if back { (1.0, 0.0) } else { (0.0, 1.0) };
+        let (from, to) = if back { (by + 1.0, by) } else { (by, by + 1.0) };
         let got = rim.alone(&corners[0], from, to).unwrap();
         // An open edge costs its searches and no more, however long it runs beside the face.
         assert!(budget.used() < 100_000, "{c}: {}", budget.used());
@@ -1050,6 +1099,100 @@ mod tests {
                 assert!(matches!(away, Edge::Clear), "{what}: {away:?}");
             }
         }
+    }
+
+    /// The same two edges with their knots from 4096 and from -1000: nothing hangs on where a curve's
+    /// parameter starts, though it is rounded more coarsely there.
+    #[test]
+    fn an_edge_leaves_or_comes_back_wherever_its_parameter_starts() {
+        let returns = [
+            [0.0, 0.0, 1.0],
+            [0.55, 0.55, 1.0],
+            [0.65, 4.0, 0.0],
+            [0.8, 0.75, 0.0],
+            [1.0, 3.0, 0.0],
+        ];
+        let leaves = [[0.0, 0.0, 1.0], [0.55, 0.55, 1.0], [1.0, 4.0, 8.0]];
+        let ball = 32.0 * 1.1e-5 / 2.0_f64.sqrt();
+        for c in [0.0, 0.4, -0.4] {
+            for by in [4096.0, -1000.0] {
+                for back in [false, true] {
+                    let of = |heights: &[[f64; 3]]| {
+                        let curve = shifted(&over_the_top(c, ball, heights, 1, back), by);
+                        judged_over(c, &curve, by, back)
+                    };
+                    let (there, away) = (of(&returns), of(&leaves));
+                    assert!(
+                        matches!(there, Edge::Touch(_)),
+                        "{c} {by} {back}: {there:?}"
+                    );
+                    assert!(matches!(away, Edge::Clear), "{c} {by} {back}: {away:?}");
+                }
+            }
+        }
+    }
+
+    /// A piece between neighbouring numbers has its rounded middle at one of its ends: read by its
+    /// derivative it still holds both, whichever end that is and whichever way it is run.
+    #[test]
+    fn a_piece_holds_both_its_ends_where_its_middle_is_rounded() {
+        let axis = exactly(Vec3::X);
+        let mut at_end = [0, 0];
+        for from in [1.0_f64, 1.0_f64.next_up(), 4096.0, -3.0, 1e9 + 1.0] {
+            for steps in 1..=3 {
+                let to = (0..steps).fold(from, |t, _| t.next_up());
+                let knots = KnotVector::new(1, vec![from, from, to, to]).unwrap();
+                let ends = vec![[0.0; 3], [1.0, 0.0, 0.0]];
+                let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, ends, None).unwrap()));
+                for (s, t) in [(from, to), (to, from)] {
+                    let piece = Piece::of(&curve, s, t);
+                    let held = piece.range_along(axis);
+                    assert!(held.lo <= 0.0 && held.hi >= 1.0, "{s} {t}: {held:?}");
+                    assert!(held.lo >= -0.01 && held.hi <= 1.01, "{s} {t}: {held:?}");
+                    at_end[0] += usize::from(steps == 1 && piece.mid.x == 0.0);
+                    at_end[1] += usize::from(steps == 1 && piece.mid.x == 1.0);
+                }
+            }
+        }
+        assert!(at_end.iter().all(|&n| n > 0), "{at_end:?}");
+    }
+
+    /// A plane whose origin is 1e9 away has points beside the world's, left of parts that cancel: the
+    /// one computed is up to 1e-7 off, on either side. An edge that starts between the computed point
+    /// and the plane, and goes away from the first, goes through the plane: no proof that it leaves. One
+    /// that starts 1e-5 away does.
+    #[test]
+    fn an_edge_within_the_rounding_of_a_surface_point_is_not_told_to_leave_it() {
+        let (n, x) = (Vec3::new(-0.8, 0.0, 0.6), Vec3::new(0.6, 0.0, 0.8));
+        let frame = Frame::new(Point3::ORIGIN + x * -1e9, n, x).unwrap();
+        let (o, x, n) = (frame.origin(), frame.x().as_vec(), frame.z().as_vec());
+        let plane = Surface::Plane(Plane::new(frame));
+        let mut asked = [0, 0];
+        for k in 0..200 {
+            let u = 1e9 + f64::from(k);
+            let foot = plane.point(Point2::new(u, 0.0));
+            // The plane's own point less the computed one, by exact products and sums.
+            let off = |o: f64, x: f64, foot: f64| {
+                let (p, low) = two_prod(u, x);
+                let (sum, rest) = two_sum(o, p);
+                (sum - foot) + rest + low
+            };
+            let off = Vec3::new(off(o.x, x.x, foot.x), 0.0, off(o.z, x.z, foot.z));
+            let high = off.dot(n);
+            if high.abs() < 2e-8 {
+                continue;
+            }
+            let way = n * high.signum();
+            let uv = Extent2d::from_bounds(u - 1e-6, -1e-6, u + 1e-6, 1e-6).unwrap();
+            let leaves = |start: Point3| {
+                let line = Curve::Line(scx_curve::Line::new(start, way).unwrap());
+                goes_away(&plane, &Piece::of(&line, 0.0, 1.0), uv)
+            };
+            assert!(!leaves(foot + n * (0.5 * high)), "{u}: {high}");
+            assert!(leaves(foot + way * 1e-5), "{u}: {high}");
+            asked[usize::from(high > 0.0)] += 1;
+        }
+        assert!(asked.iter().all(|&n| n > 0), "{asked:?}");
     }
 
     /// Row PF6988: the last three tenths of the edge run through in 1e-10 of its parameter. What the
