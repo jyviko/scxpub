@@ -5664,7 +5664,8 @@ mod tests {
                 assert!(!moved || away > 1.0, "{away} off at {outer}, moved too far");
             }
         }
-        let far = answer(1.1 * tol, 0.0, (0.25, 0.5));
+        // on the patch at its far side alone, at least 1.1 tolerances over it on the stretch
+        let far = answer(2.2 * tol, -2.2 * tol, (0.25, 0.5));
         assert!(matches!(far, Err(Halt::Undecided(_))), "{far:?}");
     }
 

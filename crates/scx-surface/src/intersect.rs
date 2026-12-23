@@ -143,8 +143,8 @@ pub enum CurveSurfaceHit {
     /// the curve leaves and re-enters `se`). The whole extent when no part leaves `se`;
     /// on a closed curve a piece across the turn's start runs past `ce.min() + 2 pi`
     /// (63 §4.14). On a NURBS surface each end the certified search gives is proved no
-    /// more than a 64th of the tolerance past it from the surface, else the call is
-    /// undecided; an end read from samples (`Owed::CoincidentRange`) has no such bound.
+    /// more than a 64th of the tolerance past it from the surface, moved in to where it is, and
+    /// the call is undecided where no place of the overlap is; an end read from samples (`Owed::CoincidentRange`) has no such bound.
     Overlap {
         /// The curve parameters.
         t: Extent1d,

@@ -152820,7 +152820,12 @@ space); scx keeps its certified search and now reads the same distance.
   partials over the whole box. Read the old way, the same line was undecided on the side that slows down.
 - `Search::monotone`: a stretch's ends are placed by `delta`, each moved in until `delta` there is proved within a 64th past the limit.
   Before an overlap is given, an end no `delta` holds (another kind of piece's, a crease's, or one the enclosures left open) is measured:
-  a point of the face proved that near it, by the enclosures or in exact arithmetic, else the call is undecided (`Search::end_near`).
+  a point of the face proved that near it, by the enclosures or in exact arithmetic (`Search::near_from`). One that is not is moved in to the
+  first place of the run that is, and back out by halving to within a 64th of `tol` along the curve (`Search::end_placed`), never past a
+  crossing in the run. The call is undecided only where no place of the run is proved near. The kinds of end this moves: a turning piece
+  whose feet cross a side is one stretch to its far end, 604 `tol` off the face on a cusp swept onto a cylinder, 1.4 to 17 `tol` on two turned
+  spindles and a turned block, and a curve along a closed net's side over its seam was read on past the face, 5.5 mm off it
+  (`booleans/1140`, `sweeps/1140`). Main took all of these for overlaps; leaving them undecided refused bodies main and the pin build.
 - On a side's line (`Search::beside_extent`): feet wholly within the coincidence of a side's line are on the side, inside it or past it.
   Before, feet a rounding inside read `Inside`. A line tangent to a patch's bottom arc at its corner then read as a touch on one
   patch and as an overlap on its mirror image, by the last bit of the nets' points (`z = -8.9e-16` and `3.6e-15`), and eight
