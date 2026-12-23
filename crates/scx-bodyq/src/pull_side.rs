@@ -45,6 +45,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::{Cylinder, NormalPast, Plane, Surface, SurfaceError, Trim};
 
 use crate::comb::Running;
@@ -70,6 +71,11 @@ const PAIRS: usize = 4096;
 /// The most millimetres a point of a cylinder moves for one of `u`: an arc's middle runs at
 /// `8 tan(PI / 8) / PI`, under 1.055, times its mean speed.
 const FASTEST: f64 = 1.06;
+
+/// The most `u` between two points of a cylinder, a turn's wrap aside, for a millimetre
+/// straight from one to the other: the way round is at most `PI / 2` of it, and slowest at a
+/// quarter's ends, at `8 tan(PI / 8) cos(PI / 8)^2 / PI`, over 0.9003, times the mean speed.
+const FARTHEST: f64 = 1.75;
 
 /// A pull, and the plane square to it that it starts from.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -590,7 +596,8 @@ fn faces_back(
     // `u` is a length: a ruling within coincidence of the face's end is on it
     let near = coincidence(body, f.accuracy());
     let ruling = c.arcs().of_direction(-x, -y);
-    let ends = near / FASTEST;
+    // every turn with a point of the face within coincidence of the ruling, and more
+    let ends = near * FARTHEST;
     let Some((slack, lifts)) = lifts(ruling, [lo - ends, hi + ends], turn) else {
         return Ok(Catch::Undecided);
     };
@@ -600,8 +607,13 @@ fn faces_back(
     for lift in lifts {
         stop.check()?;
         budget.charge(1)?;
+        // the straight way decides: `u` runs slower at an arc's ends than at its middle, and
+        // which of them the ruling is at is the cylinder's frame's doing
+        if ruling_gap(c, pull.p, lift.clamp(lo, hi), slack).lo > near {
+            continue;
+        }
         let u = lift.clamp(reach.min().x, reach.max().x);
-        if is_on_ruling(u, lift, slack, near) {
+        if is_on_ruling(u, lift, slack, near) || ruling_gap(c, pull.p, u, slack).hi <= near {
             let pieces = iso_pieces(body, f.id(), Running::V, u, budget, stop)?;
             let widest = pieces
                 .iter()
@@ -628,8 +640,25 @@ fn faces_back(
     })
 }
 
+/// The distance from the points of `c` at `u` to its ruling whose normal is against `p`, for an
+/// error of `u` within `slack`; whole turns of `u` do not count.
+fn ruling_gap(c: &Cylinder, p: Vec3, u: f64, slack: f64) -> Ivl {
+    let a = c.arcs();
+    let (cu, su) = a.cos_sin(Ivl::from(u), a.piece(u, Approach::Above));
+    let (x, y) = (
+        dot(c.frame().x().as_vec(), p),
+        dot(c.frame().y().as_vec(), p),
+    );
+    let long = (x.square() + y.square()).sqrt();
+    // the ruling is at `-(x, y) / long`
+    let chord = ((cu + x / long).square() + (su + y / long).square()).sqrt();
+    let off = FASTEST * slack * (1.0 + gamma(4));
+    Ivl::from(c.radius().mm()) * chord + Ivl::new(-off, off)
+}
+
 /// Whether the points at `u` are proved within `near` of the true ruling, which lies within
-/// `slack` of `lift`.
+/// `slack` of `lift`, by the fastest a point moves with `u`: enough, and never needed
+/// ([`ruling_gap`]).
 fn is_on_ruling(u: f64, lift: f64, slack: f64, near: f64) -> bool {
     FASTEST * ((u - lift).abs() + slack) * (1.0 + gamma(4)) <= near
 }

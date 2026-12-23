@@ -6,12 +6,13 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Surface, Torus};
 
 use super::{
-    Floors, Given, PAIRS, Strips, dot, grouped, is_on_ruling, length_above, lifts, longest,
-    one_plane, square_to, tangent,
+    FARTHEST, Floors, Given, PAIRS, Strips, dot, grouped, is_on_ruling, length_above, lifts,
+    longest, one_plane, ruling_gap, square_to, tangent,
 };
 
 const Z: [f64; 3] = [0.0, 0.0, 1.0];
@@ -299,4 +300,45 @@ fn the_directions_across_are_square_to_the_pull() {
         let x = square_to(v, p);
         assert!(dot(x, p).mag() < 1e-15 && (x.length() - 1.0).abs() < 1e-15);
     }
+}
+
+/// The straight way from a place on a cylinder of radius 4 to the ruling against the pull holds
+/// the chord of the angle between them, wherever on its quarter the frame puts the ruling and
+/// at a turn far off; and no place within a chord is farther in `u` than the turns are looked
+/// for. 9.8e-6 past a quarter's end is 8.8231e-6 mm, though 1.06 mm for one of `u` is over 1e-5.
+#[test]
+fn a_ruling_s_gap_is_the_straight_way_in_every_frame() {
+    let r = 4.0;
+    let c = Cylinder::new(frame([0.0; 3], Z), mm(r), Sense::Forward).unwrap();
+    let turn = c.arcs().length();
+    let toward = |u: f64| {
+        let q = c.point(Point2::new(u, 0.0));
+        Vec3::new(-q.x / r, -q.y / r, 0.0)
+    };
+    for lift in [0.0, 0.03, 0.125, 0.2, 0.25, 0.7].map(|part| part * turn) {
+        let p = toward(lift);
+        for off in [1e-6, 9.8e-6, 1e-2, 1.0, 0.49 * turn] {
+            for u in [lift + off, lift - off] {
+                let gap = ruling_gap(&c, p, u, 0.0);
+                let angle = c.arcs().angle(u) - c.arcs().angle(lift);
+                let chord = 2.0 * r * (0.5 * angle).sin().abs();
+                assert!(
+                    gap.lo - 1e-14 <= chord && chord <= gap.hi + 1e-14,
+                    "{lift} {off}"
+                );
+                assert!(gap.hi - gap.lo < 1e-13, "{lift} {off}: {gap:?}");
+                assert!(off <= FARTHEST * gap.lo, "{lift} {off}: {gap:?}");
+            }
+        }
+    }
+    let near = 1e-5;
+    let end = ruling_gap(&c, toward(0.0), 9.8e-6, 0.0);
+    assert!((end.mid() - 8.823_104e-6).abs() < 1e-12, "{end:?}");
+    assert!(!is_on_ruling(9.8e-6, 0.0, 0.0, near) && end.hi <= near);
+    let (far, slack) = (turn * two_to(20), 1e-6);
+    let there = ruling_gap(&c, toward(0.0), far + 9.8e-6, slack);
+    assert!(
+        there.lo < end.lo - slack && end.hi + slack < there.hi,
+        "{there:?}"
+    );
 }
