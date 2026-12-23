@@ -370,6 +370,10 @@ fn the_convex_crossings_holes_on_the_nurbs_twin_are_the_planes() {
     assert_eq!(halves, 80, "40 springs, two halves each");
 }
 
+/// The corner patches of the outside rounds at `r = 1` the check proves to fold (row `PF7557`), on
+/// planes and on the twin.
+const OUTSIDE_FOLDED: [u32; 8] = [113, 137, 155, 167, 182, 197, 215, 227];
+
 /// Rows `PF6266`, `PF6111`: the inside or the outside edges of the join's NURBS twin rounded,
 /// promotion on and off, are the join's own rounded: a solid as sound, of as many faces and the
 /// same volume, to the resolution over the body's area.
@@ -397,21 +401,21 @@ fn twin_as_analytic(off: f64, r: f64, convex: bool, proofs: Proofs, promote: boo
         report.list,
         report.undecided.len()
     );
-    // The outside rounds are not sound, on planes as on the twin: the patches of their corners, 0.7
-    // by 1.4 across, turn back over themselves on 12 to 21 per cent of their parameters, and the
-    // check proves a fold in eight of the sixteen (row PF7027). Nothing else may be found, and on
-    // both the same.
-    let folds = |r: &scx_check::Findings| -> Vec<_> {
+    // The outside rounds are not sound, on planes as on the twin (row PF7557): the patches of their
+    // corners, 0.7 by 1.4 across, turn back over themselves on 12 to 21 per cent of their
+    // parameters, and the check proves a fold in these eight of the sixteen. Nothing else is found.
+    let folded: &[u32] = if convex { &OUTSIDE_FOLDED } else { &[] };
+    let folds = |r: &scx_check::Findings| -> Vec<u32> {
         let fold = |f: &scx_check::Finding| match f {
-            scx_check::Finding::FaceFolds { face, .. } if convex => *face,
+            scx_check::Finding::FaceFolds { face, .. } => face.raw(),
             f => panic!("{label}: {f:?}"),
         };
         r.list.iter().map(fold).collect()
     };
-    let folded = folds(&report);
-    if !folded.is_empty() {
+    assert_eq!(folds(&report), folded, "{label}, twin");
+    if convex {
         let planes = crate::sc::with_cx(|cx| scx_check::check(&want, cx, Scope::Full).unwrap());
-        assert_eq!(folded, folds(&planes), "{label}");
+        assert_eq!(folds(&planes), folded, "{label}, planes");
     }
     assert!(report.class == scx_check::Class::Solid, "{label}");
     assert_eq!(got.faces().count(), want.faces().count(), "{label}: faces");

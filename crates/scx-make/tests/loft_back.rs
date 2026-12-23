@@ -617,7 +617,10 @@ fn a_loft_whose_wall_is_drawn_to_a_point_twice_is_not_called_clean() {
     near(vol(&b), 174.43143140125875);
     let (mut plain, doc) = (PlainCx::new(), Document::default());
     let f = check(&b, &mut plain.cx(&doc), Scope::Full).unwrap();
-    assert!(!(f.list.is_empty() && f.undecided.is_empty()));
+    assert!(
+        !(f.list.is_empty() && f.undecided.is_empty()),
+        "clean, though its wall crosses itself at v = 0.6274 and v = 0.9197"
+    );
 }
 
 /// solidcore returns this one inside out, with the volume -16.710409351422445. Made the right way

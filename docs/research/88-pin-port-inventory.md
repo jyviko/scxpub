@@ -151324,7 +151324,7 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   far the partials jump there. Height 4 over a half wave of 6 is clear in 6,508 units; height 16 over the same, sound too, ends undecided.
 - A turn outside the trims, as the tip of a wall that narrows past its end, is cut off by a halving across it.
 - Bodies that read clean and do not now: the outside rounds of two joined turned cubes, r = 1 (eight of sixteen corner patches proved to
-  fold, on planes as on the NURBS twin; by the nets the patches face inwards on 12 to 21% of their parameters); a loft whose wall is drawn
+  fold, on planes as on the NURBS twin, row PF7557; by the nets the patches face inwards on 12 to 21% of their parameters); a loft whose wall is drawn
   to a point twice (`HOLLOW_B`, the pin's volume; undecided). Of PF7188's 17 lofts one is a fold and 16 are undecided, by their walls' nets.
 - The Full check of every stored body (7,452): none has a fold or an undecided one.
 - Census: the two searches on every stored body (4,875 files, 7,452 bodies): 7,822 curved and 523 planar NURBS faces, none a fold, none undecided.
