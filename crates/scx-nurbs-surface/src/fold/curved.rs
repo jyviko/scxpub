@@ -996,8 +996,8 @@ fn bend(a: Vec3, b: Vec3, step: f64, other: f64) -> f64 {
 
 impl Made {
     /// The place, in shares of the cell, where the normal turns over between two sides of it in
-    /// a bend close enough for a fold.
-    fn cell_turn(&self, zone: f64) -> Option<[f64; 2]> {
+    /// a bend close enough for a fold, and the parameter it turns along.
+    fn cell_turn(&self, zone: f64) -> Option<([f64; 2], ParamAxis)> {
         let slope = Slope::new(&self.cell);
         let (a, b) = (ASIDE, 1.0 - ASIDE);
         let ends = [[[a, 0.5], [b, 0.5]], [[0.5, a], [0.5, b]]];
@@ -1008,6 +1008,7 @@ impl Made {
                 continue;
             }
             let (mut lo, mut hi) = (ASIDE, 1.0 - ASIDE);
+            let by = [ParamAxis::U, ParamAxis::V][axis];
             let place = |x: f64| if axis == 0 { [x, 0.5] } else { [0.5, x] };
             let of = |x: f64| slope.at(place(x)[0], place(x)[1]);
             for _ in 0..TURN_HALVINGS {
@@ -1022,10 +1023,10 @@ impl Made {
                 // seen to bend step by step
                 if a.dot(b) > 0.0 {
                     let [l, _] = across(l, axis);
-                    return (bend(a, b, step, l) < 0.125 * zone).then(|| place(m));
+                    return (bend(a, b, step, l) < 0.125 * zone).then(|| (place(m), by));
                 }
             }
-            return Some(place(lo));
+            return Some((place(lo), by));
         }
         None
     }
@@ -1449,32 +1450,41 @@ impl Search<'_> {
         self.laid(&round, &own, &near, pieces, side, budget)
     }
 
-    /// Whether the sheet folds about the one place of `cell` where the normal turns over between
-    /// the middles of two sides of it, if it does so in a bend closer than two sides of a sheet
-    /// may lie over each other in. It finds a fold in few pieces and settles nothing else.
+    /// The turn of the cell `key` ([`Made::cell_turn`]), and whether it is proved outside the trims.
+    fn turn(
+        &mut self,
+        key: Key,
+        side: &mut dyn FnMut(Extent2d) -> TrimSide,
+        budget: &mut Budget,
+    ) -> Result<Option<([f64; 2], ParamAxis, bool)>> {
+        let Some(c) = self.cell(key, budget)? else {
+            return Ok(None);
+        };
+        charge(budget, 16)?;
+        Ok(c.cell_turn(self.zone).map(|(at, axis)| {
+            let [low, high] = [-1e-3, 1e-3].map(|by| c.cell.parameters(at[0] + by, at[1] + by));
+            let out = Extent2d::from_bounds(low.x, low.y, high.x, high.y)
+                .is_some_and(|b| side(b) == TrimSide::Outside);
+            (at, axis, out)
+        }))
+    }
+
+    /// Whether the sheet folds about the one place `at` of the cell `key` where the normal turns over
+    /// between the middles of two sides of it, in a bend closer than two sides of a sheet may lie
+    /// over each other in. It finds a fold in few pieces and settles nothing else.
     // perf: a look ahead, and so a place asked twice: the cells of a turn that is no fold are asked
     // by the search again in their order. At most [`PROBES`] places of a surface, charged as the
     // rest; without it five of the nine folds of the tests are not reached within [`MOST_WORK`].
     fn probed(
         &mut self,
         key: Key,
+        at: [f64; 2],
         side: &mut dyn FnMut(Extent2d) -> TrimSide,
         budget: &mut Budget,
     ) -> Result<Option<[Point2; 2]>> {
         let Some(c) = self.cell(key, budget)? else {
             return Ok(None);
         };
-        charge(budget, 16)?;
-        let Some(at) = c.cell_turn(self.zone) else {
-            return Ok(None);
-        };
-        // nor where the turn is outside the trims: the parts of the cell inside them are asked later
-        let [low, high] = [-1e-3, 1e-3].map(|by| c.cell.parameters(at[0] + by, at[1] + by));
-        if Extent2d::from_bounds(low.x, low.y, high.x, high.y)
-            .is_some_and(|b| side(b) == TrimSide::Outside)
-        {
-            return Ok(None);
-        }
         let turn = c.cell.image(at[0], at[1], Point3::ORIGIN).0;
         // not again where one was looked at
         if self.probed.iter().any(|p| (*p - turn).length() < self.zone) {
@@ -1719,15 +1729,27 @@ impl Search<'_> {
                 }
                 continue;
             }
-            if self.probed.len() < PROBES
-                && round
-                    .first()
-                    .is_some_and(|c| c.1.bearing().is_some_and(|b| b.radius < 0.25 * self.zone))
-                && let Some(at) = self.probed(key, side, budget)?
-            {
-                return Ok(CurvedFold::Folds(at));
+            let mut axis = halving(&round, n, self.zone);
+            for (k, c) in &round {
+                if c.bearing().is_none_or(|b| b.radius >= 0.25 * self.zone) {
+                    continue;
+                }
+                let Some((at, across, out)) = self.turn(*k, side, budget)? else {
+                    continue;
+                };
+                // a turn outside the trims, as the tip of a wall that narrows past its end, is cut
+                // off, from the cells beside its own too, as they are judged with it
+                if out {
+                    axis = across;
+                    break;
+                }
+                if *k == key
+                    && self.probed.len() < PROBES
+                    && let Some(at) = self.probed(key, at, side, budget)?
+                {
+                    return Ok(CurvedFold::Folds(at));
+                }
             }
-            let axis = halving(&round, n, self.zone);
             let [lu, lv] = key.0;
             if lu + lv > 2 * DEEPEST {
                 unsettled = true;
@@ -2095,6 +2117,28 @@ mod tests {
         // at once: with that coefficient left in, it is cut down to the zone (15,000 units)
         let mut few = Budget::new(1_000);
         let got = still.curved_fold(ZONE, &mut |_| TrimSide::Inside, &Stop::new(), &mut few);
+        assert_eq!(got.unwrap(), CurvedFold::NotFound);
+    }
+
+    /// A wall that narrows to a point past its end is clear at once: the tip is outside the trims.
+    #[test]
+    fn a_wall_s_tip_outside_the_trims_is_cut_off() {
+        // the cone over the arc (cos, sin), about, drawn to the origin at v = 0 and turned over beyond
+        let ring = [[2.0, -1.0], [2.0, 0.0], [2.0, 1.0]];
+        let at = |r: [f64; 2], v: f64| [r[0] * v, r[1] * v, 3.0 * v];
+        let bow = |r: [f64; 2]| [r[0] - 0.5 * r[1] * r[1], r[1]];
+        let cone = quadratic(ring.map(|r| [-1.0, 0.5, 2.0].map(|v| at(bow(r), v))));
+        let mut few = Budget::new(5_000);
+        let mut side = |b: Extent2d| {
+            if b.y_min() >= 0.4 {
+                TrimSide::Inside
+            } else if b.y_max() <= 0.4 {
+                TrimSide::Outside
+            } else {
+                TrimSide::Near
+            }
+        };
+        let got = cone.curved_fold(ZONE, &mut side, &Stop::new(), &mut few);
         assert_eq!(got.unwrap(), CurvedFold::NotFound);
     }
 
