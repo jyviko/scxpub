@@ -1781,15 +1781,13 @@ fn a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in() {
         assert!(bound >= 0.999e3 * apart && bound < 1e-8, "{turn}: {bound}");
         // a chain whose last arc alone stands off its face, by more than the first two's record
         let off = stands_off(1e-6);
-        let two = |second: f64| {
-            [
-                (0.0, 2.0, 0.0),
-                (2.0 + apart, 4.0, 0.0),
-                (4.0 + apart - turn, second - turn, 0.0),
-                (second - turn, TAU - turn, 0.0),
-            ]
-        };
-        let (mut d, _, es) = rim_at(origin, 1e3, &two(5.0), None);
+        let four = [
+            (0.0, 3.5, 0.0),
+            (3.5 + apart, 4.0, 0.0),
+            (4.0 + apart - turn, 5.0 - turn, 0.0),
+            (5.0 - turn, TAU - turn, 0.0),
+        ];
+        let (mut d, _, es) = rim_at(origin, 1e3, &four, None);
         let f = d.faces().next().unwrap().id();
         d.edit_face(f, |r| {
             for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
@@ -1799,7 +1797,8 @@ fn a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in() {
             }
         })
         .unwrap();
-        d.join_edges(&BTreeSet::from([es[3]])).unwrap();
+        let healed = d.join_edges(&BTreeSet::from([es[3]])).unwrap();
+        assert_eq!(healed.edges.len(), 2, "{turn}");
         let bound = d.edge(es[0]).unwrap().accuracy().unwrap().acc.length().mm();
         assert!(bound >= 1e-6 + 0.999e3 * apart, "{turn}: {bound}");
     }

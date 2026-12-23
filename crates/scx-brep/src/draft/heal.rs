@@ -1917,7 +1917,7 @@ impl Draft {
         let acc = of((k.acc.length().mm().max(off) + moved) * up)?;
         let basis = match k.basis {
             // a certificate stands for the sum where the move, and what the uses say, have one
-            Basis::Certified(c) if certified.is_some() => unproved.unwrap_or({
+            Basis::Certified(c) if certified.is_some() => unproved.unwrap_or_else(|| {
                 Basis::Certified(Cert {
                     bound: acc.length(),
                     ..c
