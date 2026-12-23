@@ -153968,3 +153968,20 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
   | the hinged loft test, 18 lofts and their checks (test build) | 312.58 | 312.57 (545.39 in the first form) | 1.00 |
 - Tried and not taken: going round only past the end the shared edge leaves at, and only to the net's next knot or half way to it. Same answers, 1% cheaper at best (65.70 and 34.97 on the first two bodies).
 - sampled: none. retries: none. slow-downs: the two bodies above that were undecided, 1.10 and 1.16 times (`// perf:` in `cross.rs`).
+
+## PF7702 as built (2026-12-24, area-seam-crossing-1): two extrusions along one line meet where their profiles cross
+
+- The case: two ovals of one sketch raised untapered and joined. SolidCraft makes each one wall closed over its seam, the seam at the outline's
+  start, which is a crossing of the two: both walls have their seam on the line they cross along. The general method refused the pair ("neither
+  proved apart nor loop-free") at that line's end; with the seams elsewhere, or a wall a piece, it built.
+- The pin: `SurfOfExtrusion::intersect_with_surf_of_extrusion` (`sm_IntersectGenerators`): parallel extrusions meet along the rulings through
+  their generators' intersections. Ported as `analytic::swept::pair`, the part of `swept` that said "Not built: two extrusions along one sweep"
+  (TG157). The seam has no part in it: a crossing is a point of two plane curves wherever a wall ends.
+- Proved, not sampled: hulls apart; one crossing where every difference of one piece's control points crosses every one of the other's one way
+  (total positivity of the basis); one touch where the enclosed `h''` has one sign. Within `HALVINGS` or `None`, to the general method as before:
+  profiles that run together, that cross within the tangent angle, or that touch at a corner.
+- A closed wall's net is periodic: its window may run over the seam, and a crossing found from both ends is one.
+- The check asks the same (`analytic::one_sweep`): where two such walls touch, its trace of what the strips leave was undecided.
+- Truths: `swept/pair/tests.rs` (the ellipses' crossing at `y = 1` and touch at `y = 15` in closed form, seams on it and 1e-9 to 0.3 off it,
+  both orders, whole closed walls); `scx-make/tests/walls_on_one_sweep.rs` (the union's volume by the ellipses' segments).
+- retries: none. sampled: none. pin-shape: none.

@@ -1,0 +1,314 @@
+// Written for solidcorex. Apache-2.0.
+//! Truth for two extrusions along one line: ellipses' crossings in closed form.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::PI;
+
+use scx_curve::Curve;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
+
+use super::super::super::{Contact, Intersection};
+use super::pair;
+
+const TOL: f64 = 1e-5;
+
+/// The points `p` with weights `w` over `[0, 1]` along `u`, raised from `z[0]` to `z[1]`.
+fn wall(p: &[[f64; 2]], w: Option<&[f64]>, z: [f64; 2]) -> NurbsSurface<3> {
+    let n = p.len();
+    let ends = |k: usize| {
+        let mut v = vec![0.0; k];
+        v.extend(vec![1.0; k]);
+        KnotVector::new(k - 1, v).unwrap()
+    };
+    let net: Vec<[f64; 3]> = p.iter().flat_map(|q| z.map(|z| [q[0], q[1], z])).collect();
+    let ws = w.map(|w| Net::new(n, 2, w.iter().flat_map(|&w| [w, w]).collect()).unwrap());
+    NurbsSurface::new(ends(n), ends(2), Net::new(n, 2, net).unwrap(), ws).unwrap()
+}
+
+/// The arc of the ellipse about `(0, y)` of semi-axes `s` from the angle `t0` to `t1`.
+fn arc(y: f64, s: [f64; 2], [t0, t1]: [f64; 2], z: [f64; 2]) -> NurbsSurface<3> {
+    let w = fmath::cos(0.5 * (t1 - t0));
+    let at = |t: f64, w: f64| [s[0] * fmath::cos(t) / w, y + s[1] * fmath::sin(t) / w];
+    let p = [at(t0, 1.0), at(0.5 * (t0 + t1), w), at(t1, 1.0)];
+    wall(&p, Some(&[1.0, w, 1.0]), z)
+}
+
+fn whole() -> Extent2d {
+    Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap()
+}
+
+fn met(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> Option<Vec<[[f64; 3]; 2]>> {
+    Some(contacts(a, b)?.into_iter().map(|(l, _)| l).collect())
+}
+
+fn contacts(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> Option<Vec<([[f64; 3]; 2], Contact)>> {
+    let curves = match pair(a, &whole(), b, &whole(), TOL, TOL)? {
+        Intersection::Empty => return Some(Vec::new()),
+        Intersection::Pieces { curves, points } if points.is_empty() => curves,
+        other => panic!("{other:?}"),
+    };
+    let ends = |c: &super::IntersectionCurve| {
+        assert!(matches!(c.curve, Curve::Line(_)));
+        let ends = [c.span.min(), c.span.max()].map(|t| c.curve.point(t).to_array());
+        (ends, c.contact)
+    };
+    Some(curves.iter().map(ends).collect())
+}
+
+const TALL: [f64; 2] = [10.0, 15.0];
+const WIDE: [f64; 2] = [20.0, 7.5];
+
+/// The ellipses `x^2/100 + y^2/225 = 1` and `x^2/400 + (y - 15/2)^2/(225/4) = 1` cross where
+/// `1 - y^2/225 = 4 - 16 (y - 15/2)^2/225`, `y^2 - 16 y + 15 = 0`: at `y = 1`; the other root
+/// is `15`, where they touch.
+const Y: f64 = 1.0;
+
+fn x() -> f64 {
+    10.0 * (1.0 - Y * Y / 225.0).sqrt()
+}
+
+/// The angle of the crossing on each ellipse.
+fn angles() -> [f64; 2] {
+    [
+        fmath::atan2(Y / TALL[1], x() / TALL[0]),
+        fmath::atan2((Y - 7.5) / WIDE[1], x() / WIDE[0]),
+    ]
+}
+
+fn is_the_crossing(line: [[f64; 3]; 2], z: [f64; 2]) {
+    for p in line {
+        assert!(
+            (p[0] - x()).abs() < 1e-12 && (p[1] - Y).abs() < 1e-12,
+            "{p:?}"
+        );
+    }
+    let (lo, hi) = (line[0][2].min(line[1][2]), line[0][2].max(line[1][2]));
+    assert!(
+        (lo - z[0]).abs() < 1e-12 && (hi - z[1]).abs() < 1e-12,
+        "{line:?}"
+    );
+}
+
+/// The crossing on the seams of both walls, of one, of neither, and with a seam a little off
+/// it either way: the same ruling, over the heights both have, once per pair that reaches it
+/// and along the cross product of the normals, in either order.
+#[test]
+fn the_crossing_is_met_wherever_the_seams_stand() {
+    let [ta, tb] = angles();
+    let (za, zb) = ([0.0, 10.0], [-3.0, 20.0]);
+    let off = [0.0, 0.3, 1e-2, 1e-4, 1e-6, 1e-9];
+    for da in off {
+        for db in off {
+            for (sa, sb) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                let (ca, cb) = (ta + sa * da, tb + sb * db);
+                let mut count = 0;
+                for ra in [[ca - 0.8, ca], [ca, ca + 0.8]] {
+                    for rb in [[cb - 0.6, cb], [cb, cb + 0.6]] {
+                        let (a, b) = (arc(0.0, TALL, ra, za), arc(7.5, WIDE, rb, zb));
+                        let (m, n) = (met(&a, &b).unwrap(), met(&b, &a).unwrap());
+                        assert_eq!(m.len(), n.len());
+                        let inside = |r: [f64; 2], t: f64| r[0] <= t && t <= r[1];
+                        if inside(ra, ta) && inside(rb, tb) {
+                            assert_eq!(m.len(), 1, "{da} {db} {sa} {sb}");
+                        }
+                        for (p, q) in m.iter().zip(&n) {
+                            count += 1;
+                            // a wall that ends short within the tolerance meets at its end
+                            let near =
+                                |p: [f64; 3]| fmath::hypot(p[0] - x(), p[1] - Y) <= 1.1 * TOL;
+                            assert!(near(p[0]) && near(p[1]), "{p:?}");
+                            if inside(ra, ta) && inside(rb, tb) {
+                                is_the_crossing(*p, [0.0, 10.0]);
+                                is_the_crossing(*q, [0.0, 10.0]);
+                            }
+                            // swapped, the line runs the other way
+                            assert!((p[1][2] - p[0][2]) * (q[1][2] - q[0][2]) < 0.0);
+                        }
+                    }
+                }
+                assert!((1..=4).contains(&count), "{count}");
+            }
+        }
+    }
+}
+
+/// The upper right of both: a crossing at `y = 1` and a touch at `y = 15`, on an end of both
+/// walls or, turned a little, inside either. With the wide ellipse 1 lower they cross twice,
+/// at the roots of `15 y^2 - 208 y + 1 = 0`.
+#[test]
+fn a_crossing_and_a_touch_and_two_crossings() {
+    let z = [0.0, 1.0];
+    let half = 0.5 * PI;
+    for (da, db) in [(0.0, 0.0), (0.1, 0.0), (0.0, 0.1), (0.1, 0.2), (1e-9, 1e-3)] {
+        let a = arc(0.0, TALL, [0.0, half + da], z);
+        let b = arc(7.5, WIDE, [-0.4 * PI, half + db], z);
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let mut got = contacts(a, b).unwrap();
+            got.sort_by(|x, y| x.0[0][1].total_cmp(&y.0[0][1]));
+            let [(cross, first), (touch, second)] = got.as_slice() else {
+                panic!("{da} {db}: {got:?}");
+            };
+            assert_eq!((*first, *second), (Contact::Transversal, Contact::Tangent));
+            is_the_crossing(*cross, z);
+            // the touch is an extremum: placed to the root of the rounding
+            for p in touch {
+                assert!(p[0].abs() < 1e-7 && (p[1] - 15.0).abs() < 1e-12, "{p:?}");
+            }
+        }
+    }
+    let walls = (
+        arc(0.0, TALL, [0.0, half], z),
+        arc(6.5, WIDE, [-0.4 * PI, half], z),
+    );
+    let mut ys: Vec<f64> = met(&walls.0, &walls.1)
+        .unwrap()
+        .iter()
+        .map(|l| l[0][1])
+        .collect();
+    ys.sort_by(f64::total_cmp);
+    let root = (208.0_f64 * 208.0 - 60.0).sqrt();
+    let want = [1.0 / 15.0 / ((208.0 + root) / 30.0), (208.0 + root) / 30.0];
+    assert_eq!(ys.len(), 2, "{ys:?}");
+    for (y, w) in ys.iter().zip(want) {
+        assert!((y - w).abs() < 1e-11, "{y} for {w}");
+    }
+}
+
+/// Two parabolas back to back, `y = x^2` and `y = -x^2 - gap`, parted by less than the tolerance
+/// touch, by more do not meet; overlapping by 1e-3 they cross, at `x = +- sqrt(1e-3 / 2)`, at 5
+/// degrees; an arc on its own curve runs along it, which falls through.
+#[test]
+fn a_touch_is_what_parts_within_the_tolerance() {
+    let z = [0.0, 1.0];
+    let cup = |s: f64, c: f64, [l, r]: [f64; 2]| {
+        let at = |x: f64| [x, s * x * x + c];
+        wall(&[at(l), [0.5 * (l + r), s * l * r + c], at(r)], None, z)
+    };
+    let up = cup(1.0, 0.0, [-1.0, 2.0]);
+    let touch = contacts(&up, &cup(-1.0, -0.9 * TOL, [-1.5, 0.7])).unwrap();
+    assert_eq!(touch.len(), 1, "{touch:?}");
+    assert!(touch[0].1 == Contact::Tangent && touch[0].0[0][0].abs() < 1e-9);
+    assert_eq!(met(&up, &cup(-1.0, -1.1 * TOL, [-1.5, 0.7])), Some(vec![]));
+    let twice = contacts(&up, &cup(-1.0, 1e-3, [-1.5, 0.7])).unwrap();
+    assert_eq!(twice.len(), 2, "{twice:?}");
+    for (l, c) in twice {
+        assert_eq!(c, Contact::Transversal);
+        assert!((l[0][0].abs() - 5e-4_f64.sqrt()).abs() < 1e-12, "{l:?}");
+    }
+    assert!(met(&up, &cup(1.0, 0.0, [-0.5, 1.0])).is_none());
+}
+
+/// Profiles apart, heights apart, sweeps apart; and a corner that touches a line from one side,
+/// which is no crossing.
+#[test]
+fn what_does_not_cross() {
+    let z = [0.0, 1.0];
+    let line = wall(&[[-1.0, 0.0], [1.0, 0.0]], None, z);
+    let above = wall(&[[-1.0, 1e-3], [1.0, 1e-3]], None, z);
+    assert_eq!(met(&line, &above), Some(vec![]));
+    let cross = |z| wall(&[[0.2, -1.0], [0.3, 1.0]], None, z);
+    assert_eq!(met(&line, &cross([2.0, 3.0])), Some(vec![]));
+    assert_eq!(met(&line, &cross([0.5, 3.0])).unwrap().len(), 1);
+    let net = vec![
+        [-1.0, 1.0, 0.0],
+        [-1.0, 1.0, 1.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 1.0, 0.0],
+        [1.0, 1.0, 1.0],
+    ];
+    let vee = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, net).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert!(met(&line, &vee).is_none());
+}
+
+/// The two whole ellipses, each one wall closed over its seam, with the seams on the right-hand
+/// crossing, on the touch or elsewhere, and their windows starting at the seam or running over
+/// it: the two crossings and the touch, each once.
+#[test]
+fn closed_walls_meet_over_their_seams() {
+    let ring = |y: f64, s: [f64; 2], t: f64| -> NurbsSurface<3> {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let at = |t: f64, w: f64| [s[0] * fmath::cos(t) / w, y + s[1] * fmath::sin(t) / w];
+        let turn = |i: i32| t + 0.25 * PI * f64::from(i % 8);
+        let mut net = Vec::new();
+        let mut ws = Vec::new();
+        for i in 0..9 {
+            let w = if i % 2 == 0 { 1.0 } else { w };
+            let p = at(turn(i), w);
+            for z in [0.0, 1.0] {
+                net.push([p[0], p[1], z]);
+                ws.push(w);
+            }
+        }
+        let u = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        NurbsSurface::new(
+            KnotVector::new(2, u).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(9, 2, net).unwrap(),
+            Some(Net::new(9, 2, ws).unwrap()),
+        )
+        .unwrap()
+        .with_period(scx_nurbs_surface::ParamAxis::U)
+        .unwrap()
+    };
+    let [ta, tb] = angles();
+    let over = |s: f64| Extent2d::from_bounds(s, 0.0, s + 4.0, 1.0).unwrap();
+    for (sa, sb) in [(ta, tb), (ta, 0.3), (0.5 * PI, 0.5 * PI), (0.1, 0.2)] {
+        let (a, b) = (ring(0.0, TALL, sa), ring(7.5, WIDE, sb));
+        for (wa, wb) in [(0.0, 0.0), (1.3, 0.0), (-0.7, 2.5), (4.0, 1.0)] {
+            let Some(Intersection::Pieces { curves, points }) =
+                pair(&a, &over(wa), &b, &over(wb), TOL, TOL)
+            else {
+                panic!("{sa} {sb} {wa} {wb}");
+            };
+            assert!(points.is_empty());
+            let mut got: Vec<_> = curves
+                .iter()
+                .map(|c| (c.curve.point(c.span.min()), c.contact))
+                .collect();
+            got.sort_by(|p, q| p.0.x.total_cmp(&q.0.x));
+            let want = [
+                (-x(), Y, Contact::Transversal),
+                (0.0, 15.0, Contact::Tangent),
+                (x(), Y, Contact::Transversal),
+            ];
+            assert_eq!(got.len(), 3, "{sa} {sb} {wa} {wb}: {got:?}");
+            for ((p, c), (x, y, k)) in got.iter().zip(want) {
+                assert_eq!(*c, k);
+                assert!((p.x - x).abs() < 1e-7 && (p.y - y).abs() < 1e-11, "{p:?}");
+            }
+        }
+    }
+}
+
+/// Two walls of one ellipse end to end meet along the ruling they share alone, tangent, though
+/// their curvatures agree there.
+#[test]
+fn two_walls_of_one_curve_meet_at_their_joint() {
+    let z = [0.0, 1.0];
+    for t in [0.0, 0.7, 0.5 * PI] {
+        let (a, b) = (
+            arc(0.0, TALL, [t - 1.0, t], z),
+            arc(0.0, TALL, [t, t + 0.6], z),
+        );
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let got = contacts(a, b).unwrap();
+            let [(line, contact)] = got.as_slice() else {
+                panic!("{t}: {got:?}");
+            };
+            assert_eq!(*contact, Contact::Tangent);
+            let p = line[0];
+            let near = [10.0 * fmath::cos(t), 15.0 * fmath::sin(t)];
+            assert!(fmath::hypot(p[0] - near[0], p[1] - near[1]) < TOL, "{p:?}");
+        }
+    }
+}

@@ -25,8 +25,9 @@
 //! tolerance and the rounding of copies at the body's size, PF1179), the reach every
 //! operation intersects these faces to; a procedural face is asked too, so a pair the
 //! closed forms decide from the definitions (a spindle part against a cylinder, PF1563) is
-//! decided as the builder decides it. A pair with a NURBS face, or one the
-//! closed forms answer [`Closed::General`] for, goes to `scx_ssi::general::intersect` over
+//! decided as the builder decides it. Two NURBS faces that are extrusions along one line are
+//! asked as the builder asks them (`scx_ssi::analytic::one_sweep`, row PF7702). Any other pair
+//! with a NURBS face, or one the closed forms answer [`Closed::General`] for, goes to `scx_ssi::general::intersect` over
 //! the same boxes at the same tolerance (task `CF4`), asking each branch's certificate for
 //! [`WITHIN`]` allowed`. Its refusals are [`Undecided::SsiRefused`] with the cause, its
 //! budget [`Why::Exhausted`]; an empty answer is its proof that the faces do not meet.
@@ -2446,7 +2447,13 @@ fn pair<'n, 'b: 'n>(
             eb,
         )))
     } else {
-        None
+        // Two nets that are extrusions along one line (row PF7702), as the builder's
+        // intersector reads them: where their profiles touch, the trace of what the strips
+        // leave ends on a contact it cannot tell from a crossing.
+        // perf: one net's rows compared a pair of nets, the second's where the first is an
+        // extrusion, in place of the pair's trace where both are.
+        let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
+        analytic::one_sweep(a.surface(), &ea, b.surface(), &eb, reach, res)
     };
     // The traced answer, and how far the bands' dropped tube end runs reach from each of
     // [`corners_in`] (0 where none, and where nothing is traced).

@@ -209,11 +209,10 @@ fn point(q: Asked, sketch: &str, walls: &str) -> Point {
     p
 }
 
-/// Every solid of the case that builds has the integral's volume: each oval alone at each lean
+/// Every solid of the case with A 10 high builds, with the integral's volume: each oval alone at each lean
 /// and place, cut by the other or not, and the joins.
 #[test]
-fn what_builds_has_the_volume_of_its_section() {
-    let mut built = 0;
+fn each_solid_has_the_volume_of_its_section() {
     for (draft, walls) in [(0.0, "each"), (0.0, "one"), (5.0, "each"), (-5.0, "each")] {
         for (lower, of, sketch) in [
             (0.0, [true, false], "one"),
@@ -234,17 +233,13 @@ fn what_builds_has_the_volume_of_its_section() {
             let Some(m) = report.modes.first() else {
                 panic!("no mode");
             };
-            // a refusal is the points' to record (`two_ovals.points`)
             let Some((got, _)) = m.volume else {
-                assert_eq!(of, [true, true], "{m:?}");
-                continue;
+                panic!("{draft} {walls} {lower} {of:?} {sketch}: {m:?}");
             };
-            built += 1;
             let want = volume(q);
             // a wall's net is within a tenth of the resolution (1e-5 mm) of it, an area of at
             // most 2,500 mm^2
             assert!((got - want).abs() <= 2.5e-3, "{got} for {want}: {m:?}");
         }
     }
-    assert!(built >= 16, "{built}");
 }
