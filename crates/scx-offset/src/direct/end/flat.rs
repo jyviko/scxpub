@@ -98,16 +98,21 @@ pub(super) fn event(
             return None;
         }
         left = left.max(h - d);
-        // A chord within the resolution of the rim closes on itself in the
-        // local edit. The section reads the requested plane at either
-        // side of it, so this choice moves no geometry.
+        // Beside the rim, on either side, the local edit reads a chord and
+        // a wall edge as one and its loop crosses itself. The section
+        // reads the plane asked for there, so the choice moves no geometry.
+        // Half the resolution: a whole one off the rim the local edit holds,
+        // and an edge the section joins would lie at the full allowance.
         change |= if d > 0. {
-            ends.contains(&cap) && h - d <= near
+            ends.contains(&cap) && h - d <= 0.5 * zone
         } else {
-            !ends.contains(&cap) && h - d >= -near
+            !ends.contains(&cap) && h - d >= -0.5 * zone
         };
     }
-    if !change {
+    // Gone at both ends within the resolution is an event wherever the
+    // chord that goes last still stands.
+    let gone = d > 0. && left <= near;
+    if !change && !gone {
         return None;
     }
     // Other flats must miss the entire swept segment. A point cut
@@ -130,7 +135,7 @@ pub(super) fn event(
     }
     Some(if d < 0. {
         Event::Extend
-    } else if left <= near {
+    } else if gone {
         // Permit roundoff in the cap support comparison. A segment above
         // it is material the result adds: its record says so.
         Event::Gone((left > round.min(zone * 1e-6)).then(|| {

@@ -22,16 +22,19 @@ fn bar(s: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
 }
 
 // Integrate a circular segment along the bar. The fixed Y flat
-// removes the same segment at every station.
+// removes the same segment at every station. The angle and the
+// half chord are read from 11 - t: from t / 11 and 121 - t t they
+// lose 1e-7 of the volume where a chord is about to close.
 fn volume(s: f64, d: f64) -> f64 {
     let segment = |x: f64| {
         let t = x.min(11.);
-        121. * scx_num::fmath::acos(t / 11.) - t * (121. - t * t).sqrt()
+        let h = ((11. - t) * (11. + t)).sqrt();
+        121. * scx_num::fmath::atan2(h, t) - t * h
     };
     let primitive = |x: f64| {
         let t = x.min(11.);
-        let h = (121. - t * t).sqrt();
-        121. * (t * scx_num::fmath::acos(t / 11.) - h) + h * h * h / 3.
+        let h = ((11. - t) * (11. + t)).sqrt();
+        121. * (t * scx_num::fmath::atan2(h, t) - h) + h * h * h / 3.
     };
     let c = (1. - s * s).sqrt();
     let x = 10.5 + d;
@@ -182,21 +185,30 @@ fn a_flat_within_the_resolution_of_tangency_is_gone_and_said() {
 }
 
 /// PF7648. A chord is lost at the first end, and found again, one resolution and less to either
-/// side of the rim: the plane asked for cuts the bar at each.
+/// side of the rim: the plane asked for cuts the bar at each. A whole resolution short of the
+/// rim, where a sectioned edge would lie at the checker's allowance, the way out is the local
+/// edit's.
 #[test]
 fn a_chord_passes_the_rim_within_the_resolution_either_way() {
     in_both(|cx| {
-        for s in [-0.04, 0.04] {
+        for s in [-0.04, -0.01, 0.01, 0.04] {
             let (b, id) = bar(s, cx);
             let first = 11. * f64::sqrt(1. - s * s) - 10.5 - 8.5 * f64::abs(s);
             let out = direct::move_faces(&b, &[id], Motion::Offset(mm(0.5)), cx).unwrap();
             let there = out.changes.faces.kept(id)[0];
-            for e in [-2e-5, -1e-5, -5e-6, -1e-9, 0., 1e-9, 5e-6, 1e-5, 2e-5] {
+            for e in [
+                -2e-5, -1e-5, -9e-6, -5e-6, -1e-6, -1e-9, 0., 1e-9, 1e-6, 5e-6, 1e-5, 2e-5,
+            ] {
                 let d = first + e;
                 for (from, face, by) in [(&b, id, d), (&out.body, there, d - 0.5)] {
+                    if (e + 1e-5).abs() < 1e-12 && by < 0. {
+                        continue;
+                    }
                     let made = direct::move_faces(from, &[face], Motion::Offset(mm(by)), cx)
                         .unwrap_or_else(|x| panic!("{s} {e} {by}: {x:?}"));
-                    assert!((valid(&made.body, cx) - volume(s, d)).abs() < 1e-8);
+                    // To the accuracy `valid` reads the volume with.
+                    let want = volume(s, d);
+                    assert!((valid(&made.body, cx) - want).abs() < 1e-10 * want);
                     assert_eq!(made.changes.faces.kept(face).len(), 1);
                 }
             }
