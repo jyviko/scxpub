@@ -6424,13 +6424,18 @@ mod node_tests {
 
     /// The graph `z = a x^2 + b x y + c y^2` over `[-1, 1]^2`, exactly.
     fn graph(a: f64, b: f64, c: f64) -> Surface {
+        raised(a, b, c, 0.0)
+    }
+
+    /// [`graph`], `up` higher.
+    fn raised(a: f64, b: f64, c: f64, up: f64) -> Surface {
         let kv = || KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
         // the blossoms of x and x^2 at the ends' and the middle's knots
         let (one, two) = ([-1.0, 0.0, 1.0], [1.0, -1.0, 1.0]);
         let mut points = Vec::new();
         for i in 0..3 {
             for j in 0..3 {
-                let z = a * two[i] + b * one[i] * one[j] + c * two[j];
+                let z = up + a * two[i] + b * one[i] * one[j] + c * two[j];
                 points.push([one[i], one[j], z]);
             }
         }
@@ -6547,6 +6552,28 @@ mod node_tests {
         ] {
             for (d, q) in arms {
                 assert_eq!(q.is_some(), d.y > 0.0, "{d:?}");
+            }
+        }
+    }
+
+    /// Two bowls that differ by `x y / 500`, 10 up, one cut off at `y = 0`: their rounding hides how
+    /// they cross to some 1e-5 from the node, and the arm to `y < 0` is a coincidence past the edge by
+    /// then. It is shown out from there on: no arm, not undecided.
+    #[test]
+    fn an_arm_straight_out_of_two_that_bend_alike_is_no_arm() {
+        let (bowl, near) = (
+            raised(0.25, 0.0, 0.25, 10.0),
+            raised(0.25, 0.002, 0.25, 10.0),
+        );
+        let (cut, whole) = (above(0.0), above(-1.0));
+        for arms in [
+            stations([&bowl, &near], [&cut, &whole], AT),
+            stations([&near, &bowl], [&whole, &cut], AT),
+        ] {
+            for (d, q) in arms {
+                if d.y.abs() > 0.5 {
+                    assert_eq!(q.unwrap().is_some(), d.y > 0.0, "{d:?}");
+                }
             }
         }
     }

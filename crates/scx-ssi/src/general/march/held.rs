@@ -157,8 +157,59 @@ impl March<'_, '_> {
             }
             x *= 0.5;
         }
-        held.stuck = true;
+        held.left = self.leaves_node(np, err, d, at, vel, far)?;
+        held.stuck = !held.left;
         Ok(held)
+    }
+
+    /// Whether the arc from the node at `at` is outside an extent from what stands for the node on,
+    /// and gets past its edge by more than the coincidence: it has no part within them. Read over
+    /// the same graph as an arc that is held ([`Self::cone`]), which where the surfaces bend
+    /// nearly alike is shown only from some way past the node on, for an arc square to the edge
+    /// further than the coincidence.
+    ///
+    /// perf: as [`Self::held_about`], for each doubling of the resolution to the first graph shown.
+    fn leaves_node(
+        &mut self,
+        np: Point3,
+        err: f64,
+        d: Vec3,
+        at: &[Point2; 2],
+        vel: &[Vec2; 2],
+        far: f64,
+    ) -> Result<bool, SsiError> {
+        let mut x = 2.0 * self.res;
+        while x <= far {
+            self.budget.charge(1)?;
+            self.stop.check()?;
+            if let Some(cone) = self.cone(np, d, at, x)
+                && cone.stands_from() <= 2.0 * self.res.max(err)
+            {
+                if !self.outside(&cone.after) {
+                    return Ok(false);
+                }
+                if let Some(st) = self.arc_point(np, d, ahead(at, vel, x), x)
+                    && let Some(root) = self.root(np, d, x, st)
+                    && self.in_cone(&cone, &root.st, &root.at, x)
+                    && self.past_coincidence(&root)
+                {
+                    return Ok(true);
+                }
+            }
+            x *= 2.0;
+        }
+        Ok(false)
+    }
+
+    /// Whether all of the boxes `on` is past one edge of an extent. A seam is no edge.
+    fn outside(&self, on: &Boxes) -> bool {
+        on.iter().enumerate().any(|(k, b)| {
+            let sd = self.side(k);
+            b.iter().enumerate().any(|(axis, i)| {
+                !sd.seam.get(axis).copied().unwrap_or(false)
+                    && (i.hi < sd.lo(axis) || i.lo > sd.hi(axis))
+            })
+        })
     }
 
     /// Whether every point in the boxes `on` is within the coincidence of the node at `at`, which

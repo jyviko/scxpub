@@ -37,18 +37,22 @@ pub(super) struct Cone {
     from: f64,
     /// To here.
     to: f64,
+    /// How far from the node the part that is not shown to be a graph goes.
+    node: f64,
     /// Where it is, as a share of the distance along `d`.
     w: f64,
     /// The boxes the heights are read over.
     over: Boxes,
     /// Where the cone's part the arm is in lies on each surface.
     pub(super) on: Boxes,
+    /// The same without the part that stands for the node ([`Self::stands_from`]).
+    pub(super) after: Boxes,
 }
 
 impl Cone {
     /// How far from the node the part that is not shown to be a graph goes.
-    pub(super) fn stands_from(&self) -> f64 {
-        up(self.from + self.c.iter().fold(0.0, |m: f64, c| m.max(c.mag())))
+    pub(super) const fn stands_from(&self) -> f64 {
+        self.node
     }
 
     /// Whether the crossing in the uv boxes `at`, on the section `x` along `d` from the node, is
@@ -160,6 +164,9 @@ impl March<'_, '_> {
         let r = [Ivl::new(-rho, up(x + rho)), Ivl::new(-y, y)];
         let [ua, ub] = *at;
         let on = [a.back(ua, r, a.over), b.back(ub, r, b.over)];
+        let node = up(from + c.iter().fold(0.0, |m: f64, c| m.max(c.mag())));
+        let r = [Ivl::new(node.min(x), x), r[1]];
+        let after = [a.back(ua, r, a.over), b.back(ub, r, b.over)];
         Some(Cone {
             np,
             e: axes[1],
@@ -169,6 +176,8 @@ impl March<'_, '_> {
             w,
             over: [a.over, b.over],
             on,
+            after,
+            node,
         })
     }
 
