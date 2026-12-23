@@ -3253,7 +3253,7 @@ mod tests {
         // a strip on the plane square to y, 1.5e-5 inside the wall there
         let r = 128.0;
         let wall = Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
-        let foot = Point3::ORIGIN + y * (r * (1.0 - 0.5_f64.powi(23)));
+        let foot = Point3::ORIGIN + y * (r * (1.0 - f64::from(f32::EPSILON)));
         let plane = Plane::new(Frame::new(foot, y, Vec3::Z).unwrap());
         let edge = Curve::Line(Line::new(foot, Vec3::Z).unwrap());
         let bound = flat_off_wall(&plane, &wall, &[(&edge, 0.0), (&edge, 1.0)]).unwrap();
