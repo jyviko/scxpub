@@ -65,6 +65,9 @@ fn holds(tag: &str, b: &Brep, want: f64) {
     assert!((v - want).abs() <= 1e-9 * want, "{tag}: {v} against {want}");
 }
 
+/// Name, body, the floor's middle, how far and how many degrees it moves, the volume if it closes.
+type Case<'a> = (&'a str, Brep, Point3, f64, f64, Option<f64>);
+
 #[test]
 fn a_floor_turned_past_a_hollow_never_leaves_the_hollow_as_the_part() {
     let ball = |x: f64, y: f64, z: f64, r: f64| {
@@ -94,7 +97,7 @@ fn a_floor_turned_past_a_hollow_never_leaves_the_hollow_as_the_part() {
     let m2 = Point3::new(20.055, 18.345, 6.41);
     let sphere = 4.0 / 3.0 * PI * 0.45 * 0.45 * 0.45;
     let solid = 60_000.0 - 13.86 * 11.39 * 16.64;
-    let cases: Vec<(&str, Brep, Point3, f64, f64, Option<f64>)> = vec![
+    let cases: Vec<Case<'_>> = vec![
         ("bored", bored1.clone(), m1, -5.95, 8.64, None),
         (
             "bored hollow",
@@ -193,7 +196,7 @@ fn a_large_rounded_block_hollows_at_and_near_the_origin() {
     for o in [0.0, 10.0, 1000.0] {
         let b = cube([o; 3], [60_000.0, 40_000.0, 25_000.0]);
         let ask = BlendAsk {
-            edges: b.edges().map(|e| e.id()).collect(),
+            edges: b.edges().map(scx_brep::Edge::id).collect(),
             size: Size::Radius(mm(5000.0)),
             section: Section::Circle,
         };
