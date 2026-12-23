@@ -1406,6 +1406,176 @@ fn a_revolved_ellipse_cut_flat_and_written_without_a_seam_imports_whole() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// A block being written, its corners by three bits (x, y, z; 0 the lower), each placed by
+/// `at`, a turn.
+struct Block<F> {
+    ends: [[f64; 2]; 3],
+    at: F,
+    corners: Vec<usize>,
+    edges: BTreeMap<(usize, usize), usize>,
+}
+
+/// The block's sides: each one's corners anticlockwise from outside, and its outward normal.
+const SIDES: [([usize; 4], V); 6] = [
+    ([0, 4, 6, 2], [-1.0, 0.0, 0.0]),
+    ([1, 3, 7, 5], [1.0, 0.0, 0.0]),
+    ([0, 1, 5, 4], [0.0, -1.0, 0.0]),
+    ([2, 6, 7, 3], [0.0, 1.0, 0.0]),
+    ([0, 2, 3, 1], [0.0, 0.0, -1.0]),
+    ([4, 5, 7, 6], [0.0, 0.0, 1.0]),
+];
+
+impl<F: Fn(V) -> V> Block<F> {
+    fn new(w: &mut E, ends: [[f64; 2]; 3], at: F) -> Self {
+        let mut block = Self {
+            ends,
+            at,
+            corners: Vec::new(),
+            edges: BTreeMap::new(),
+        };
+        block.corners = (0..8).map(|k| w.vertex(block.corner(k))).collect();
+        block
+    }
+
+    fn corner(&self, k: usize) -> V {
+        (self.at)(core::array::from_fn(|i| self.ends[i][k >> i & 1]))
+    }
+
+    /// The uses of the edges round side `k` of [`SIDES`], anticlockwise from outside.
+    fn ring(&mut self, w: &mut E, k: usize) -> Vec<(usize, bool)> {
+        let ring = SIDES[k].0;
+        (0..4)
+            .map(|i| {
+                let (p, q) = (ring[i], ring[(i + 1) % 4]);
+                let (lo, hi) = (p.min(q), p.max(q));
+                let (a, b) = (self.corner(lo), self.corner(hi));
+                let (va, vb) = (self.corners[lo], self.corners[hi]);
+                let e = *self
+                    .edges
+                    .entry((lo, hi))
+                    .or_insert_with(|| w.line_edge((va, a), (vb, b)));
+                (e, p == lo)
+            })
+            .collect()
+    }
+
+    /// Side `k` of [`SIDES`], whole.
+    fn side(&mut self, w: &mut E, k: usize) -> usize {
+        let l = self.ring(w, k);
+        let (ring, n) = SIDES[k];
+        let (a, b) = (self.corner(ring[0]), self.corner(ring[1]));
+        let a = w.axis(a, (self.at)(n), unit(core::array::from_fn(|i| b[i] - a[i])));
+        let plane = w.add(format!("PLANE('',#{a})"));
+        let l = w.bound(&l, true, true);
+        w.face(&[l], plane, true)
+    }
+}
+
+/// A sphere of radius 5 about `c` as a rational spline patch, exact and with no pole:
+/// `(2 u, 2 v, up (1 - u^2 - v^2)) 5 / (1 + u^2 + v^2)` for `u` and `v` within `m`, `up` one or
+/// minus one, in eight spans each way whose joints are double knots; each point placed by `at`.
+/// Its normal, `S_u x S_v`, points to the sphere's centre where `inward`.
+fn sphere_patch(w: &mut E, c: V, up: f64, m: f64, inward: bool, at: impl Fn(V) -> V) -> usize {
+    const SPANS: usize = 8;
+    // The control values of `u` and `u^2`.
+    let cut = |i: usize| -m + 2.0 * m * i as f64 / SPANS as f64;
+    let (mut line, mut square) = (Vec::new(), Vec::new());
+    for i in 0..SPANS {
+        let (a, b) = (cut(i), cut(i + 1));
+        line.extend([a, 0.5 * (a + b)]);
+        square.extend([a * a, a * b]);
+    }
+    line.push(m);
+    square.push(m * m);
+    let n = line.len();
+    let (mut rows, mut weights) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        let (mut row, mut own) = (Vec::new(), Vec::new());
+        for j in 0..n {
+            // `S_u x S_v` points along `up` at the middle, out, where `up` is one.
+            let (u, v) = if (up > 0.0) == inward { (j, i) } else { (i, j) };
+            let k = 1.0 + square[u] + square[v];
+            let p = at([
+                c[0] + 10.0 * line[u] / k,
+                c[1] + 10.0 * line[v] / k,
+                c[2] + up * 5.0 * (1.0 - square[u] - square[v]) / k,
+            ]);
+            row.push(format!("#{}", w.pt(p)));
+            own.push(format!("{k:?}"));
+        }
+        rows.push(format!("({})", row.join(",")));
+        weights.push(format!("({})", own.join(",")));
+    }
+    let times: Vec<&str> = (0..=SPANS)
+        .map(|i| if i % SPANS == 0 { "3" } else { "2" })
+        .collect();
+    let knots: Vec<String> = (0..=SPANS)
+        .map(|i| format!("{:?}", i as f64 / SPANS as f64))
+        .collect();
+    let (times, knots) = (times.join(","), knots.join(","));
+    w.add(format!(
+        "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.)\
+         B_SPLINE_SURFACE_WITH_KNOTS(({times}),({times}),({knots}),({knots}),.UNSPECIFIED.)\
+         GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))\
+         REPRESENTATION_ITEM('')SURFACE())",
+        rows.join(","),
+        weights.join(",")
+    ))
+}
+
+/// A block with a round dimple in its top, or a dome on it, of a sphere of radius 5 written as a
+/// spline patch and read as the sphere, whose poles and seam are then where the reader puts
+/// them: the block is turned so that a pole is at the cap's middle, inside its rim, on it,
+/// outside it, and a quarter turn off. Where the patch's normal points in, the sphere read is a
+/// hollow one, its poles changed over: its face is the cap all the same, and not the rest of the
+/// sphere round it, which main made of the caps deeper than half the ball. The block is
+/// `20 x 20 x 10`, a cap of depth d is `pi d^2 (15 - d) / 3`.
+#[test]
+fn a_cap_on_a_spline_sphere_is_the_cap_wherever_the_poles_are() {
+    let mut failed = Vec::new();
+    for (dome, depth, inward) in [false, true].into_iter().flat_map(|dome| {
+        [2.0_f64, 5.0, 8.0]
+            .into_iter()
+            .flat_map(move |d| [(dome, d, true), (dome, d, false)])
+    }) {
+        // Half the angle the cap is seen at from the sphere's centre.
+        let half = fmath::atan2((depth * (10.0 - depth)).sqrt(), 5.0 - depth);
+        for turn in [0.0, 0.5 * half, half, 0.5 * (half + PI), 0.5 * PI] {
+            let (sin, cos) = fmath::sin_cos(turn);
+            let at = |p: V| [cos * p[0] + sin * p[2], p[1], cos * p[2] - sin * p[0]];
+            let up = if dome { 1.0 } else { -1.0 };
+            let mut w = E::default();
+            let ends = [[-10.0, 10.0], [-10.0, 10.0], [-10.0, 0.0]];
+            let mut block = Block::new(&mut w, ends, at);
+            let mut faces: Vec<usize> = (0..5).map(|k| block.side(&mut w, k)).collect();
+            let a = w.axis([0.0; 3], at([0.0, 0.0, 1.0]), at([1.0, 0.0, 0.0]));
+            let r = (depth * (10.0 - depth)).sqrt();
+            let circle = w.add(format!("CIRCLE('',#{a},{r:?})"));
+            let v = w.vertex(at([r, 0.0, 0.0]));
+            let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{circle},.T.)"));
+            let plane = w.add(format!("PLANE('',#{a})"));
+            let l = block.ring(&mut w, 5);
+            let (outer, hole) = (
+                w.bound(&l, true, true),
+                w.bound(&[(rim, false)], false, true),
+            );
+            faces.push(w.face(&[outer, hole], plane, true));
+            let m = 1.15 * fmath::tan(0.5 * half);
+            let sphere = sphere_patch(&mut w, [0.0, 0.0, up * (depth - 5.0)], up, m, inward, at);
+            let cap = w.bound(&[(rim, true)], true, true);
+            faces.push(w.face(&[cap], sphere, dome != inward));
+            let volume = 4000.0 + up * PI * depth * depth * (15.0 - depth) / 3.0;
+            let what = format!("dome {dome}, depth {depth}, inward {inward}, turned {turn}");
+            match whole_solid(&w.solid(&faces, 1e-7)) {
+                Ok(b) if b.faces().len() == 7 && rel(vol(&b), volume) < 1e-6 => {}
+                Ok(b) => failed.push(format!("{what}: volume {} of {volume}", vol(&b))),
+                Err(e) => failed.push(format!("{what}: {e}")),
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 /// The ball of radius 5 squashed to 3/5 along z, its ellipse turned whole about z, written in
 /// `w`: the half its faces are on is for them to say. The ellipse's parameter starts at x = 5,
 /// or at x = -5 where `far`: one curve, run one way, so one surface.
@@ -1568,7 +1738,7 @@ fn a_squashed_ball_cut_by_a_leaning_plane_imports_whole() {
 fn a_bowl_with_a_flat_floor_is_never_read_as_the_ball() {
     let mut w = E::default();
     let ball = squashed_ball(&mut w, false);
-    let mut rim = |w: &mut E, x: f64| {
+    let rim = |w: &mut E, x: f64| {
         let a = w.axis([x, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         let e = w.add(format!("ELLIPSE('',#{a},4.,2.4)"));
         let v = w.vertex([x, 4.0, 0.0]);
@@ -1576,41 +1746,9 @@ fn a_bowl_with_a_flat_floor_is_never_read_as_the_ball() {
         (e, w.add(format!("PLANE('',#{a})")))
     };
     let ((mouth, top), (foot, floor)) = (rim(&mut w, 3.0), rim(&mut w, -3.0));
-    // The block's corners: x at -10 and 3, y and z at 10 either way.
-    let corner = |k: usize| {
-        let s = |bit: usize| if k & bit == 0 { -10.0 } else { 10.0 };
-        [if k & 1 == 0 { -10.0 } else { 3.0 }, s(2), s(4)]
-    };
-    let vs: Vec<usize> = (0..8).map(|k| w.vertex(corner(k))).collect();
-    let mut edges = BTreeMap::new();
-    let mut side = |w: &mut E, ring: [usize; 4]| -> Vec<(usize, bool)> {
-        (0..4)
-            .map(|i| {
-                let (p, q) = (ring[i], ring[(i + 1) % 4]);
-                let (lo, hi) = (p.min(q), p.max(q));
-                let e = *edges
-                    .entry((lo, hi))
-                    .or_insert_with(|| w.line_edge((vs[lo], corner(lo)), (vs[hi], corner(hi))));
-                (e, p == lo)
-            })
-            .collect()
-    };
-    let mut faces = Vec::new();
-    // Each side's corners anticlockwise from outside, and its normal; the top last.
-    for (ring, n, x) in [
-        ([0, 4, 6, 2], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-        ([0, 1, 5, 4], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
-        ([2, 6, 7, 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
-        ([0, 2, 3, 1], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
-        ([4, 5, 7, 6], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
-    ] {
-        let l = side(&mut w, ring);
-        let a = w.axis(corner(ring[0]), n, x);
-        let plane = w.add(format!("PLANE('',#{a})"));
-        let l = w.bound(&l, true, true);
-        faces.push(w.face(&[l], plane, true));
-    }
-    let l = side(&mut w, [1, 3, 7, 5]);
+    let mut block = Block::new(&mut w, [[-10.0, 3.0], [-10.0, 10.0], [-10.0, 10.0]], |p| p);
+    let mut faces: Vec<usize> = [0, 2, 3, 4, 5].map(|k| block.side(&mut w, k)).into();
+    let l = block.ring(&mut w, 1);
     let (outer, hole) = (
         w.bound(&l, true, true),
         w.bound(&[(mouth, false)], false, true),

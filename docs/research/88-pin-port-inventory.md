@@ -152853,6 +152853,10 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
 - A revolution closed at both poles (a squashed ball) cut flat beside its axis gets its seam on the first quarter line clear of the cuts. The half of the revolved conic such a face lies on is named first
   (PF7600 and PF7601 below).
 - Where the face beside a lone rim is right itself and runs the rim the same way as the sphere's face, the rim is what is wrong: it is turned and noted (`Note::TurnedFace`), so a domed peg keeps its dome.
+- The poles of a hollow sphere are changed over (its polar axis is its frame's z turned by its sense), which the seating before this did not allow for. A spline patch whose normal points to the sphere's centre is read as such a
+  sphere. On one, a cap past half the sphere (a deep dimple, a dome of more than half a ball) was made the rest of the sphere, and a small patch was seated though its rim bounded it already, which gave it a seam it does not need.
+  The first was wrong by millimetres of volume or refused; the second only moved the volume's error (three NIST files). Now the seat turns the axis by the sense, and a rim that runs anticlockwise about the outward normal is left
+  as the face's own bound. Test: `a_cap_on_a_spline_sphere_is_the_cap_wherever_the_poles_are` (60 caps in closed form).
 - Decided on enclosures: turns and signed areas over the Bezier pieces of 16 parts of each edge, with the most each is off by (`about::sweep`). An answer inside that bound settles nothing and the face stays as read.
 - Tests: `outside/tests.rs`, the pin's three assembler tests (`a_sphere_face_between_rims_alone_...`, `a_wall_the_right_way_round_...` with its 16 walls, `a_sphere_face_round_a_c_shaped_rim_...`); in `sc_b17_step.rs` the pin's
   `a_ball_with_holes_written_without_a_seam_imports_whole`, `a_revolved_ellipse_cut_flat_...` and `a_domed_peg_...`, and beyond them a hole over the pole, a hole and a cut whose rims pass through it, a hole right through, half a
