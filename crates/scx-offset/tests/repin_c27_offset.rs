@@ -585,7 +585,10 @@ fn a_heptagon_top_wider_than_the_resolution_does_not_end_in_a_point() {
 /// never a roof. A rectangle of 1.8 by 0.9 is a ridge, both ends kept (6 vertices and 5 faces).
 /// Squares of 0.99 and 1.01 are a point and a top. A triangle on a base of 0.9 with its tip 0.90
 /// to 0.95 above it is a point, though its tip is further than 1 from both base corners. A
-/// triangle 0.71 wide is a point where its planes meet, and a top of five corners three places. The
+/// triangle 0.71 wide is a point where its planes meet, and a top of five corners three places. Two tops of
+/// four corners are ridges only at their planes' own meeting points, a middle of corners being too
+/// far from one or too near the ridge's other end; and one whose sides meet a third of the
+/// resolution under a slightly taller prism's top is a ridge there from every start. The
 /// section at `z` is the floor's less its perimeter times `z`, more `4 k z^2` (`k`, 1 for four
 /// sides; for a triangle of perimeter `l` and area `a`, `l^2 / 16 a`; in all, a quarter of the
 /// tangents of half the turns).
@@ -627,8 +630,37 @@ fn a_tiny_top_is_a_point_or_a_ridge_only_within_the_resolution() {
         [-0.0621, -0.1225],
         [1.2815, -0.0229],
     ]);
+    let (four, k4) = of(&[
+        [1.6229, 0.5748],
+        [-2.1366, 0.4404],
+        [-2.6690, -0.1146],
+        [2.6099, -0.1875],
+    ]);
+    let (close, kq) = of(&[
+        [1.1946, 0.3589],
+        [-0.9828, 0.4660],
+        [-1.3745, 0.2003],
+        [0.7223, -0.5499],
+    ]);
+    let (under, ku) = of(&[
+        [-2.1121, 0.6279],
+        [-2.4978, 0.0264],
+        [-2.3520, -0.3965],
+        [2.4733, -0.1664],
+    ]);
+    // the prism of the top `under` is taller than its section at 20 by this
+    let taller = |what: &str| {
+        if what == "just under" {
+            0.8284 * unit
+        } else {
+            0.0
+        }
+    };
     let mut found = Vec::new();
     for (what, top, k, roof) in [
+        ("four corners", four, k4, Some((5, 6))),
+        ("planes meet nearer", close, kq, Some((5, 6))),
+        ("just under", under, ku, Some((5, 6))),
         ("triangle 0.71 wide", narrow, kn, Some((4, 4))),
         ("five corners", five, kf, Some((6, 8))),
         ("triangle", triangle, 0.75 * 3f64.sqrt(), None),
@@ -668,9 +700,10 @@ fn a_tiny_top_is_a_point_or_a_ridge_only_within_the_resolution() {
                     (d[0] * d[0] + d[1] * d[1]).sqrt()
                 })
                 .sum::<f64>();
-            let want = 20.0 * area - 200.0 * length + 4.0 * k * 8000.0 / 3.0;
+            let z = 20.0 + taller(what);
+            let want = z * area - 0.5 * z * z * length + 4.0 * k * z * z * z / 3.0;
             let foot = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-            let b = extrude_in(&foot, polygon(&ring), Vec::new(), 0.0, 20.0);
+            let b = extrude_in(&foot, polygon(&ring), Vec::new(), 0.0, z);
             let sides: Vec<[f64; 3]> = (0..n)
                 .map(|i| {
                     let (p, q) = (ring[i], next(i));
