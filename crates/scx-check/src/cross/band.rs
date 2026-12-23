@@ -1960,7 +1960,6 @@ fn band_of(
             let [sa, sb] = stretches;
             [strip(&sides[0], ta, sa), strip(&sides[1], tb, sb)]
         };
-        let levels_of = |g: &Graded| g.map(|g| g.map_or(0, |(_, m, _)| m));
         // A graded cut whose full-width tubes fail is proved once more with narrow tubes
         // (`tube` module doc, "Narrow tubes"), a proof search over a stated sizing: the graded
         // pieces near the end grow as they leave it, and a full-width box runs into another
@@ -2029,7 +2028,7 @@ fn band_of(
                 .then_some(finer)
         };
         let mut band = (tubes, stretches);
-        if levels_of(&graded) != [0; 2] {
+        if graded.iter().flatten().any(|&(_, m, _)| m > 0) {
             // A crease's graded proof is optional (module doc, "Runs the corner covers"): both
             // widths are charged together to what is left of the edge's share, capped by the
             // pair's remaining budget ([`Finer::prove`]), and the band the counts proved is kept
