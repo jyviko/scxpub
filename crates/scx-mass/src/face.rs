@@ -52,7 +52,7 @@ use crate::breaks::{
     Dir, Extent, SHORT, base_v, cell_lines, crossing_samples, crossings, curve_breaks, excursions,
     surface_breaks,
 };
-use crate::closure::{self, Strip};
+use crate::closure::{self, EdgeRail, FaceRail, Strip};
 use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::integrand::Set;
 use crate::kronrod::{self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Rule, Tol};
@@ -587,8 +587,54 @@ impl Local {
     }
 }
 
+/// How a face is read about its reference, decided from where it lies before it is integrated:
+/// one reading for every attempt.
+struct Near {
+    /// The face's net moved, for its integral and its closure.
+    net: Option<Local>,
+    /// An analytic surface moved, for its closure, and how far the move rounded its points.
+    surface: Option<(Surface, Vec3)>,
+    /// Whether the closure moves its edges' curves.
+    edges: bool,
+}
+
+impl Near {
+    /// Everything read in the world.
+    const WORLD: Self = Self {
+        net: None,
+        surface: None,
+        edges: false,
+    };
+
+    /// The reading of a face of longest side `size` on `surface`: its closure is read about
+    /// `reference` where that lies more than [`LOCAL_REACH`] sizes out.
+    fn of(surface: &Surface, set: Set, reference: Point3, size: f64) -> Self {
+        let shift = reference - Point3::new(0.0, 0.0, 0.0);
+        let far = set != Set::Area && max_abs(shift) > LOCAL_REACH * size;
+        Self {
+            net: Local::of(surface, reference),
+            surface: far
+                .then(|| closure::surface_about(surface, shift))
+                .flatten(),
+            edges: far,
+        }
+    }
+
+    /// The surface as the closure reads it, `shift` the face's reference.
+    fn rail<'a>(&'a self, surface: &'a Surface, shift: Vec3) -> FaceRail<'a> {
+        let still = Vec3::new(0.0, 0.0, 0.0);
+        let read = match (&self.net, &self.surface) {
+            // exact, both ([`Local::of`] checks them)
+            (Some(l), _) => Some((&l.net, shift - l.c, still)),
+            (None, Some((s, off))) => Some((s, still, *off)),
+            (None, None) => None,
+        };
+        FaceRail::of(surface, shift, read)
+    }
+}
+
 /// The exact error `(x + d) - y` of `y = fl(x + d)` (Knuth's two-sum).
-fn two_sum_error(x: f64, d: f64, y: f64) -> f64 {
+pub(crate) fn two_sum_error(x: f64, d: f64, y: f64) -> f64 {
     let dd = y - x;
     let xx = y - dd;
     (x - xx) + (d - dd)
@@ -1286,7 +1332,7 @@ fn max_abs(v: Vec3) -> f64 {
     v.x.abs().max(v.y.abs()).max(v.z.abs())
 }
 
-fn abs3(v: Vec3) -> Vec3 {
+pub(crate) fn abs3(v: Vec3) -> Vec3 {
     Vec3::new(v.x.abs(), v.y.abs(), v.z.abs())
 }
 
@@ -1693,7 +1739,7 @@ pub(crate) fn integrate(
             set,
             accuracy / 10.0,
             0.0,
-            None,
+            &Near::WORLD,
             InnerError::Carried,
             meter,
         );
@@ -1702,25 +1748,24 @@ pub(crate) fn integrate(
     let far = pcurve_far(face);
     // A net face far out is evaluated about its own origin, where its terms round at its
     // size; then only what that frame still cannot give is the coordinates'.
-    let local = Local::of(face.surface(), reference(b.mid(), size));
-    let noise = match &local {
+    let near = &Near::of(face.surface(), set, reference(b.mid(), size), size);
+    let noise = match &near.net {
         Some(l) => l.reachable(far, min, max, size),
         None => reachable_on(face.surface(), far, min, max, size),
     };
-    let local = local.as_ref();
     let held = accuracy / 10.0;
     let (first, held, reported) = if noise <= held {
         meter.allow(Some(ANY_FIRST_WORK));
-        let first = attempt(face, set, held, 0.0, local, InnerError::Carried, meter);
+        let first = attempt(face, set, held, 0.0, near, InnerError::Carried, meter);
         meter.allow(None);
         (first, held, 0.0)
     } else {
         meter.allow(Some(FIRST_WORK));
-        let first = attempt(face, set, held, 0.0, local, InnerError::Carried, meter);
+        let first = attempt(face, set, held, 0.0, near, InnerError::Carried, meter);
         meter.allow(None);
         let first = match first {
             Err(MassError::Defect(MassDefect::StepControl { .. })) => {
-                attempt(face, set, noise, noise, local, InnerError::Carried, meter).map(retried)
+                attempt(face, set, noise, noise, near, InnerError::Carried, meter).map(retried)
             }
             done => done,
         };
@@ -1728,7 +1773,7 @@ pub(crate) fn integrate(
     };
     match first {
         Err(MassError::Defect(MassDefect::StepControl { .. })) => {
-            attempt(face, set, held, reported, local, InnerError::Noise, meter).map(retried)
+            attempt(face, set, held, reported, near, InnerError::Noise, meter).map(retried)
         }
         done => done,
     }
@@ -1757,18 +1802,80 @@ enum InnerError {
     Noise,
 }
 
+/// Adds the fan at `corner` to the face's `value`, and to its `error` the fan's own and the
+/// closure's model of a corner. The ends are read as the strips beside it read them: the
+/// surface on `rail`, each edge's curve about the reference `shift` and moved there where
+/// `edges` says. So the fan and a strip bound one exact point, each within what it states.
+fn close_corner(
+    set: Set,
+    Corner { from, to }: &Corner<'_>,
+    rail: &FaceRail<'_>,
+    (shift, edges): (Vec3, bool),
+    size: f64,
+    value: &mut [f64],
+    error: &mut [f64],
+) -> Result<(), Fail> {
+    let (_, leave) = from.params();
+    let (enter, _) = to.params();
+    let on_face = |q: Point2, p: &Piece<'_>| rail.point(q, point_rounding(q, p.build()));
+    let on_edge = |p: &Piece<'_>, t: f64| p.strip.map(|s| EdgeRail::of(&s, shift, edges).point(t));
+    let q_end = on_face(from.end(), from)?;
+    let q_start = on_face(to.start(), to)?;
+    let e_end = on_edge(from, leave).unwrap_or(q_end);
+    let e_start = on_edge(to, enter).unwrap_or(q_start);
+    let Some(vertex) = from
+        .strip
+        .map(|s| s.end)
+        .or_else(|| to.strip.map(|s| s.start))
+    else {
+        return Ok(());
+    };
+    let vertex = closure::vertex_about(vertex, shift);
+    let tol = from
+        .strip
+        .iter()
+        .chain(&to.strip)
+        .fold(0.0_f64, |m, s| m.max(s.tol));
+    let tol = [
+        (q_end, e_end),
+        (q_start, e_start),
+        (e_end, vertex),
+        (e_start, vertex),
+    ]
+    .iter()
+    .fold(tol, |m, (a, b)| m.max((a.0 - b.0).length()));
+    let polygon = [q_end, e_end, vertex, e_start, q_start];
+    let (points, off) = (polygon.map(|p| p.0), polygon.map(|p| p.1));
+    let n = set.len();
+    let mut fan = [0.0; MAX_COMPONENTS];
+    closure::fan(set, &points, &mut fan);
+    closure::fan_rounding(set, &points, &off, error);
+    for ((v, e), f) in value.iter_mut().zip(error.iter_mut()).zip(&fan).take(n) {
+        *v += f;
+        *e += gamma(1) * v.abs();
+    }
+    closure::model_error(
+        set,
+        4.0 / 3.0 * std::f64::consts::PI * tol * tol * tol,
+        size,
+        error,
+    );
+    Ok(())
+}
+
 /// One attempt of [`integrate`]: each piece held to `held`, `reported` times the scale added
-/// to the error, the surface evaluated about `local`'s origin where there is one, the inner
-/// integrals' error read by the outer rule as `inner_error` says.
+/// to the error, the surface evaluated about `near`'s net where there is one and the closure as
+/// it says, the inner integrals' error read by the outer rule as `inner_error` says.
 fn attempt(
     face: Face<'_>,
     set: Set,
     held: f64,
     reported: f64,
-    local: Option<&Local>,
+    near: &Near,
     inner_error: InnerError,
     meter: &mut Meter<'_>,
 ) -> Result<FaceIntegral, MassError> {
+    let local = near.net.as_ref();
     let id: FaceId = face.id();
     let at = Entity::from(id);
     let bbox = face
@@ -1914,12 +2021,11 @@ fn attempt(
     let mut bands = Bands::new(base, &inner.v_breaks);
     let n = set.len();
     let total = if total > 0.0 { total } else { 1.0 };
-    // The strips' rails, moved to the reference where the face lies far out.
     let shift = reference - Point3::new(0.0, 0.0, 0.0);
-    let far = shift.x.abs().max(shift.y.abs()).max(shift.z.abs()) > LOCAL_REACH * size;
-    let about = (far && set != Set::Area && pieces.iter().any(|p| p.strip.is_some()))
-        .then(|| closure::surface_about(surface, shift))
-        .flatten();
+    // Far out the closure is read about the reference (a net as the face reads it), so a strip
+    // is the gap and not the coordinates' rounding (PF7347).
+    let rail = (set != Set::Area && pieces.iter().any(|p| p.strip.is_some()))
+        .then(|| near.rail(surface, shift));
     for (p, (_, len)) in pieces.iter().zip(&sampled) {
         let mut ends = vec![p.lo, p.hi];
         ends.extend(p.breaks());
@@ -2108,25 +2214,12 @@ fn attempt(
             .map_err(|f| fail(at, f))?;
         }
         p.pass(&mut bands, (band, 0), p.hi);
-        if let Some(strip) = p.strip.filter(|_| set != Set::Area) {
+        if let (Some(strip), Some(rail)) = (p.strip, &rail) {
             let sign = match p.path {
                 Path::Curve { sign, .. } => sign,
                 Path::Segment { .. } => 1.0,
             };
-            // Far out, each rail is read about the reference (a net as the face reads it), so a
-            // strip is the gap and not the coordinates' rounding (PF7347).
-            let still = Vec3::new(0.0, 0.0, 0.0);
-            let (rail, face_reference) = match (local, &about) {
-                (Some(l), _) => (&l.net, shift - l.c),
-                (None, Some(s)) => (s, still),
-                (None, None) => (surface, shift),
-            };
-            let strip_terms = Terms::of(surface);
-            let edge = far
-                .then(|| closure::edge_about(strip.edge, shift))
-                .flatten();
-            let edge_reference = if edge.is_some() { still } else { shift };
-            let near = edge.as_ref().map_or(strip, |edge| Strip { edge, ..strip });
+            let edge = EdgeRail::of(&strip, shift, near.edges);
             let mut ends = ends.clone();
             if let Curve::Nurbs(c) = strip.edge {
                 ends.extend(c.knots().iter().copied().filter(|&k| p.lo < k && k < p.hi));
@@ -2157,15 +2250,12 @@ fn attempt(
                     error.get_mut(..n).unwrap_or_default(),
                     meter,
                     |t, out, _| {
-                        let rounding = out.rounds.then_some((strip_terms, out.rounding));
+                        let rounding = out.rounds.then_some(out.rounding);
                         let at = p.at(t);
                         let w = closure::strip_at(
                             set,
-                            rail,
-                            &near,
+                            (rail, &edge),
                             sign,
-                            shift,
-                            [face_reference, edge_reference],
                             at,
                             t,
                             out.value,
@@ -2278,49 +2368,19 @@ fn attempt(
             *e += f * (hi - lo) * band.off;
         }
     }
-    for Corner { from, to } in corners {
-        if set == Set::Area {
-            break;
+    if let Some(rail) = &rail {
+        for corner in &corners {
+            close_corner(
+                set,
+                corner,
+                rail,
+                (shift, near.edges),
+                size,
+                &mut value,
+                &mut error,
+            )
+            .map_err(|f| fail(at, f))?;
         }
-        let (_, leave) = from.params();
-        let (enter, _) = to.params();
-        let q_end = surface.point(from.end());
-        let q_start = surface.point(to.start());
-        let e_end = from.strip.map_or(q_end, |s| s.edge.point(leave));
-        let e_start = to.strip.map_or(q_start, |s| s.edge.point(enter));
-        let Some(vertex) = from
-            .strip
-            .map(|s| s.end)
-            .or_else(|| to.strip.map(|s| s.start))
-        else {
-            continue;
-        };
-        let tol = from
-            .strip
-            .iter()
-            .chain(&to.strip)
-            .fold(0.0_f64, |m, s| m.max(s.tol));
-        let tol = [
-            (q_end, e_end),
-            (q_start, e_start),
-            (e_end, vertex),
-            (e_start, vertex),
-        ]
-        .iter()
-        .fold(tol, |m, (a, b)| m.max((*a - *b).length()));
-        let polygon = [q_end, e_end, vertex, e_start, q_start].map(|p| p - reference);
-        let mut fan = [0.0; MAX_COMPONENTS];
-        closure::fan(set, &polygon, &mut fan);
-        for ((v, e), f) in value.iter_mut().zip(error.iter_mut()).zip(&fan).take(n) {
-            *v += f;
-            *e += gamma(1) * v.abs();
-        }
-        closure::model_error(
-            set,
-            4.0 / 3.0 * std::f64::consts::PI * tol * tol * tol,
-            size,
-            &mut error,
-        );
     }
     if reported > 0.0 {
         for (e, s) in error.iter_mut().zip(&scale).take(n) {
@@ -2334,6 +2394,9 @@ fn attempt(
         owed: None,
     })
 }
+
+#[cfg(test)]
+mod closure_tests;
 
 #[cfg(test)]
 mod tests {

@@ -150553,7 +150553,13 @@ SolidCraft's small wrap on a rod, made face by face, changed the rod's volume by
 - `scx-mass` `closure::{surface_about, edge_about}`: for a face more than 1024 times its size from the origin (`LOCAL_REACH`, as the nets' local frame), the analytic surface and the
   edge's curve are moved to the face's reference before the strip is read; a net's strip is read on the net moved already. Nearer faces read as before, to the bit.
 - After: 3.2e-12 at 1e6, 3.5e-11 at 1e7 (`scx-step/tests/wrap_refeed.rs`), as before the gaps were recorded.
-- The error stated is as before, for rails read in the world: the corner fans still read their points there and state no rounding of their own. Cost: one move of the surface a face and of the curve a use, only far out; not measured.
+- The strips' error stated is as before, for rails read in the world. The corner fans had stated none, and read their five points in the world. They now read them as the strips beside
+  them do (`face::close_corner`, on `closure::{FaceRail, EdgeRail}`), and state what they round, near or far (`closure::fan_rounding`): each point's own error (the surface's or the curve's
+  evaluation, the pcurve's point, the move, the subtraction of the reference), carried through each triangle's area vector as `|a| B + |b| A + A B` and through the lever, for every component.
+  At x = 2^30 a corner 2^-24 by 1e-5 read as no triangle at all: 2.98e-13 lost, 4.2e-15 stated.
+- Which reading a face takes is decided once, before its integral (`face::Near`). Only the frames' origins and the control points move, each by one subtraction whose rounding is counted;
+  axes and sizes keep their bits. A line's point now rounds at its origin's size where that is the larger.
+- Cost: one move of the surface a face, of the curve a use and two more a corner, only far out, and the fan's error at every closed corner; not measured.
 - sampled: none. retries: none. splits: none.
 
 
