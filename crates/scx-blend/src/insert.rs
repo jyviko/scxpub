@@ -4215,13 +4215,35 @@ fn blend_lawful(
 ) -> Result<Blended, InsertError> {
     // a law of several pieces is blended on its edge cut at its breaks (row PT200)
     let Some(cut) = crate::law_split::cut(body, asks, cx)? else {
+        return blend_narrowing(body, asks, opts, cx);
+    };
+    let made = blend_narrowing(&cut.body, &cut.asks, opts, cx)?;
+    Ok(back_on(cut, made))
+}
+
+/// [`blend_uncut`] with each chamfer that narrows into a tangent end on its edge cut where it
+/// starts to (row PF1992, [`crate::narrow_split`]): the crease its rails turn there is an edge
+/// between two of its faces.
+fn blend_narrowing(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let Some(cut) = crate::narrow_split::cut(body, asks, cx)? else {
         return blend_uncut(body, asks, opts, cx);
     };
+    let made = blend_uncut(&cut.body, &cut.asks, opts, cx)?;
+    Ok(back_on(cut, made))
+}
+
+/// `blended`, made on `cut`'s body, told on the body that was cut.
+fn back_on(cut: crate::law_split::Cut, blended: Blended) -> Blended {
     let Blended {
         done,
         mut made,
         fills,
-    } = blend_uncut(&cut.body, &cut.asks, opts, cx)?;
+    } = blended;
     for m in &mut made {
         if let Some(&e) = cut.back.get(&m.edge) {
             m.edge = e;
@@ -4229,11 +4251,7 @@ fn blend_lawful(
     }
     let changes = cut.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, done.report.work);
-    Ok(Blended::new(
-        Done::new(done.body, changes, report),
-        made,
-        fills,
-    ))
+    Blended::new(Done::new(done.body, changes, report), made, fills)
 }
 
 /// [`blend_with`] on a body whose asked laws are each one piece on its edge: in two turns

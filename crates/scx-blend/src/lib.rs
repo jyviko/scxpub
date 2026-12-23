@@ -137,6 +137,7 @@ mod made_merge;
 mod meridian;
 mod mixed;
 mod narrow_end;
+mod narrow_split;
 mod narrowing;
 mod off_judge;
 mod on_edge;

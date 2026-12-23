@@ -1,0 +1,162 @@
+// Written for solidcorex. Apache-2.0.
+//! A chamfer of held distances that narrows into an end where its walls turn tangent (ruling
+//! D75, row `PF5703`), blended on its edge cut where it starts to narrow (row `PF1992`).
+//!
+//! Up to there its feet stand at their distances, past it at the ends of the widest chord clear
+//! of the walls: the rails turn a corner between the two, by about `d / R` on a bar of radius
+//! `R`, and so does the face between them. That is a crease of the chamfer itself, no seam of a
+//! support, so it is an edge between two of its faces, as a law's corner is
+//! ([`crate::law_split`]); left inside one face it was a kink in both of that face's rails.
+//!
+//! Where it starts is the trace's own reading of the edge alone
+//! ([`scx_surface::blend::Blend::narrows_from`]), sampled as the chamfer is. An edge that does
+//! not trace alone is not cut: the blend answers as it would have.
+
+use std::collections::BTreeMap;
+
+use scx_brep::op::Cx;
+use scx_brep::{Brep, SplitError};
+use scx_num::vector3d::Point3;
+use scx_surface::blend::Piece;
+
+use crate::chain::Chain;
+use crate::error::TraceError;
+use crate::law_split::Cut;
+use crate::{BlendAsk, Chamfer, InsertError, Size};
+
+/// `asks` on `body` with each chamfered edge cut where its chamfer starts to narrow into a
+/// tangent end; `None` where none does.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`]; [`InsertError::Full`] and
+/// [`InsertError::Finish`] for the draft.
+// perf: PF1992: on a chamfer of distances only, a read of each edge's two ends; an edge with a
+// tangent end is traced alone once more
+pub(crate) fn cut(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Cut>, InsertError> {
+    let mut at = Vec::new();
+    for (i, ask) in asks.iter().enumerate() {
+        let most = match ask.size {
+            Size::Chamfer(Chamfer::Equal(d)) => d,
+            Size::Chamfer(Chamfer::Distances { first, second, .. }) => first.max(second),
+            _ => continue,
+        };
+        for (n, &e) in ask.edges.iter().enumerate() {
+            if let Some(t) = starts(body, ask, e, most.mm(), cx)? {
+                at.push((i, n, e, t));
+            }
+        }
+    }
+    if at.is_empty() {
+        return Ok(None);
+    }
+    let mut draft = body.clone().into_draft();
+    let mut out = asks.to_vec();
+    let mut back = BTreeMap::new();
+    // from the last edge back, so that a place in an ask's list stays that edge's
+    for (i, n, e, mut breaks) in at.into_iter().rev() {
+        // from the top of the parameter down: `e` keeps the bottom each time
+        breaks.sort_by(|a, b| b.total_cmp(a));
+        for t in breaks {
+            let new = match draft.split_edge(e, t) {
+                Ok((_, new)) => new,
+                Err(SplitError::Full(_)) => return Err(InsertError::Full),
+                // no point of the edge to cut it at: the chamfer keeps its crease in one face
+                Err(_) => continue,
+            };
+            back.insert(new, e);
+            if let Some(ask) = out.get_mut(i) {
+                ask.edges.insert(n + 1, new);
+            }
+        }
+    }
+    if back.is_empty() {
+        return Ok(None);
+    }
+    let (body, changes) = draft
+        .finish(cx.doc)
+        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+    Ok(Some(Cut {
+        body,
+        changes,
+        asks: out,
+        back,
+    }))
+}
+
+/// Where on edge `e`, inside it, `ask`'s chamfer starts to narrow into an end; `None` where it
+/// has no tangent end or narrows nowhere.
+fn starts(
+    body: &Brep,
+    ask: &BlendAsk,
+    e: scx_brep::EdgeId,
+    size: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Vec<f64>>, InsertError> {
+    let Ok((curve, [ta, tb])) = crate::chain::curve_of(body, e) else {
+        return Ok(None);
+    };
+    let tolerance = body.resolution().approx();
+    let mut budget = cx.budget();
+    let stopped = |cause: TraceError| match cause {
+        TraceError::Exhausted(x) => Some(InsertError::Exhausted(x)),
+        TraceError::Stopped => Some(InsertError::Stopped),
+        _ => None,
+    };
+    let mut tangent = false;
+    for t in [ta, tb] {
+        match crate::trace::tangent_end(body, e, t, tolerance.mm() / size, &mut budget, cx.stop) {
+            Ok(is) => tangent |= is,
+            Err(cause) => {
+                return match stopped(cause) {
+                    Some(x) => Err(x),
+                    None => Ok(None),
+                };
+            }
+        }
+    }
+    if !tangent {
+        return Ok(None);
+    }
+    let traced = Chain::new(body, &[e]).and_then(|chain| {
+        crate::trace::trace(
+            body,
+            &chain,
+            &ask.size,
+            ask.section,
+            tolerance,
+            &mut budget,
+            cx.stop,
+        )
+    });
+    let traced = match traced {
+        Ok(traced) => traced,
+        Err(cause) => {
+            return match stopped(cause) {
+                Some(x) => Err(x),
+                None => Ok(None),
+            };
+        }
+    };
+    let on = |t: f64| -> Point3 { curve.point(t) };
+    let clear = |t: f64| {
+        let zone = body.resolution().zone().mm();
+        (on(t) - on(ta)).length() > zone && (on(t) - on(tb)).length() > zone
+    };
+    let breaks: Vec<f64> = traced
+        .runs()
+        .iter()
+        .flat_map(|r| {
+            let spine = r.blend().spine();
+            let own = |p: &&Piece| p.at == p.joint && p.scale == 1.0 && p.curve == *spine.own();
+            let pieces = spine.before().iter().chain(spine.after());
+            pieces.filter(own).map(|p| p.joint)
+        })
+        .filter(|&t| t > ta.min(tb) && t < ta.max(tb) && clear(t))
+        .collect();
+    Ok((!breaks.is_empty()).then_some(breaks))
+}
