@@ -56,6 +56,7 @@ use scx_brep::{
 };
 use scx_make::{MakeError, Span, block, extrude};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -255,6 +256,13 @@ pub(super) fn option_f(
         }
         let bevel: Vec<FaceId> = made.iter().skip(before).map(|m| m.face).collect();
         closures.extend(closure(&done.body, &bevel, &host, *side, t0));
+    }
+    // a bevel that runs round a host the bisector does not mirror: the full check leaves the host
+    // against it undecided (row PF7435), so the body says that nothing has ruled a crossing out
+    if !closures.is_empty() && !mirrors(&host, t0, n, zone) {
+        for m in &made {
+            cx.scratch.owe(Owed::EditPairs, Some(Entity::Face(m.face)));
+        }
     }
     let changes = own(done.changes, &made);
     let mut out = done.body;
@@ -532,6 +540,17 @@ impl Wall {
             || (n.dot(axis).abs() <= SAME_AXIS
                 && (t.frame().origin() - self.frame.origin()).dot(n).abs() <= zone)
     }
+}
+
+/// Whether the plane through `at` with normal `n` takes the torus `host` onto itself: it holds
+/// the ring's centre, and its normal is along the axis or square to it.
+fn mirrors(host: &Surface, at: Point3, n: Vec3, zone: f64) -> bool {
+    let Surface::Torus(t) = host else {
+        return false;
+    };
+    let axis = Vec3::from(t.frame().z());
+    (t.frame().origin() - at).dot(n).abs() <= zone
+        && (n.cross(axis).length() <= SAME_AXIS || n.dot(axis).abs() <= SAME_AXIS)
 }
 
 /// The direction square to the torus or cylinder `host` at its point nearest `p`; `None` for

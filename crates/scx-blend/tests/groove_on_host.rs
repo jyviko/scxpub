@@ -27,7 +27,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity, Origin};
 use scx_num::budget::Stop;
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -316,12 +316,41 @@ fn a_turned_slits_bevels_trim_each_other_where_they_meet() {
     }
 }
 
-/// The turned slits at and past the wrap. The volumes come out within 2.6e-4 of the truth, but the
+/// Row `PF7435`: while the check leaves the torus against a bevel that runs round undecided, the
+/// chamfer's own result says so, on each bevel; a slit whose bisector mirrors the torus, where
+/// the check decides the pair, does not.
+#[test]
+fn a_turned_slits_bevel_that_runs_round_is_owed() {
+    for (tilt, owes) in [(15.0, true), (0.0, false)] {
+        let body = grooved_turned(true, 6.15, 5.0, tilt, Proofs::Sample);
+        let (out, warnings) = chamfer_under(&body, &rims(&body), 1.5, Proofs::Sample).unwrap();
+        let mut owed: Vec<Entity> = warnings
+            .iter()
+            .filter(|w| {
+                w.kind
+                    == WarningKind::Sampled {
+                        owed: Owed::EditPairs,
+                    }
+            })
+            .map(|w| w.entity)
+            .collect();
+        owed.dedup();
+        let bevels: Vec<Entity> = out
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+            .map(|f| Entity::Face(f.id()))
+            .collect();
+        let want = if owes { bevels } else { Vec::new() };
+        assert_eq!(owed, want, "{tilt}: {warnings:?}");
+    }
+}
+
+/// Row `PF7435`: the turned slits at and past the wrap. The volumes come out within 2.6e-4 of the truth, but the
 /// torus against a bevel whose rail closes is not decided: by the full check at 15 and 20 degrees,
 /// and at 5 by the union itself or the check, whichever slab the walls were cut by. Untilted
 /// ([`a_slit_torus_past_the_closing_size_is_decided_under_sample`]) the same pair is decided.
 #[test]
-#[ignore = "PF7095: the torus against a turned slit's closing bevel is left undecided"]
+#[ignore = "PF7435: the torus against a turned slit's closing bevel is left undecided"]
 fn a_turned_slits_bevels_that_run_round_are_decided() {
     for (tilt, s, want) in [
         (15.0, 1.412_966, 69_019.163_01),
@@ -336,7 +365,7 @@ fn a_turned_slits_bevels_that_run_round_are_decided() {
 /// [`a_turned_slits_bevels_trim_each_other_where_they_meet`]'s slit at 15 degrees, past the wrap,
 /// cut and chamfered under Prove.
 #[test]
-#[ignore = "PF7095: Prove refuses one wall's own rim, its station's series is not enclosed"]
+#[ignore = "PF7436: Prove refuses one wall's own rim, its station's series is not enclosed"]
 fn a_turned_slit_is_chamfered_under_prove() {
     turned_at_union(15.0, (6.15, 5.0), 1.5, Proofs::Prove, 69_010.530_02);
 }
