@@ -281,6 +281,38 @@ fn a_run_round_a_corner_of_a_free_form_path_sweeps_one_wall_each_side() {
     clean(&joined, scx_check::Class::Solid);
 }
 
+/// The end caps of that sweep: each has two rims, one over the arch's three spans and one down
+/// the straight side, meeting at the arch's two ends, 12 apart. So too with the profile drawn
+/// from its second span on, where the joined run goes over the loop's start.
+#[test]
+fn a_run_round_a_corner_is_one_rim_of_each_end_cap() {
+    let segs = arch_region().outer().segments().to_vec();
+    let mut wrapped = segs.clone();
+    wrapped.rotate_left(1);
+    let wrapped = Region::new(wrapped, Vec::new(), Document::default().resolution()).unwrap();
+    for (region, joins) in [
+        (arch_region(), arch_joins()),
+        (wrapped, vec![vec![true, true, false, false]]),
+    ] {
+        let (body, _) = solid(&region, &joins, &path(Some(20.0)), &plain()).unwrap();
+        assert_eq!(body.faces().len(), 6);
+        near(
+            measures(&body).0,
+            arch_area() * (LENGTH + 40.0),
+            1e-6,
+            "volume",
+        );
+        clean(&body, scx_check::Class::Solid);
+        // a wall has four sides
+        let caps: Vec<_> = body.faces().filter(|f| f.uses().count() == 2).collect();
+        assert_eq!(caps.len(), 2);
+        for u in caps.iter().flat_map(|cap| cap.uses()) {
+            let apart = u.start().point().distance(u.end().point());
+            near(apart, 12.0, 1e-9, "between a rim's ends");
+        }
+    }
+}
+
 /// Lines the joins join that carry on in one straight line sweep as the one line they are
 /// (PF2632): a square whose side down `x = -4` is drawn in two, one wall fewer, volume
 /// `A L`; unasked, the two lines keep two walls.

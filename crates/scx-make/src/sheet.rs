@@ -55,7 +55,9 @@ pub fn sheet(
 /// [`sheet`] with the runs of each region's loops that are one curve as one edge each:
 /// `joins[r][l][i]` where segment `i` of loop `l` (outer, then holes) of region `r`, as given,
 /// goes on the curve of the one before it. The edge is the run's one B-spline ([`run_form`]),
-/// the curve a wall skinned over the run ends on. A missing entry joins nothing.
+/// the curve a wall skinned over the run ends on. A missing entry joins nothing. In a loop with
+/// a join asked for, a segment the region holds as several pieces is one edge too, where they run
+/// on smoothly ([`scx_planar::one_wall_over_cut`]).
 ///
 /// # Errors
 ///
@@ -82,8 +84,10 @@ pub fn sheet_joined(
             let segments = l.segments();
             let n = segments.len();
             let asked = joins.get(r).and_then(|of| of.get(k)?.as_deref());
-            if let Some(asked) = asked {
-                let joined = joins_in_loop(asked, turned, n);
+            if let Some(asked) = asked.filter(|j| j.contains(&true)) {
+                // asked for by the segments given, of which the loop may hold one as pieces
+                let asked = crate::pieces::joins_of_loop(l, asked);
+                let joined = joins_in_loop(&asked, turned, n);
                 loops.push(joined_rims(
                     &mut asm,
                     &place,

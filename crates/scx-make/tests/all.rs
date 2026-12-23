@@ -204,6 +204,7 @@ mod seam_strip_19680;
 mod seam_turn;
 mod section_nurbs;
 mod sew;
+mod sheet_joined;
 mod sheet_side;
 mod slot_ends_on_spline_wall;
 mod spire;
