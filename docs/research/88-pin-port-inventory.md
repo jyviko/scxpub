@@ -152446,6 +152446,8 @@ sampled: none new. retries: none. splits: none.
   | the same, subtract | 96.8 M, 179.0 M | 93.8 M, 159.7 M | not measured |
   | block and rod, block and ball | | within 0.1 % | |
 
+  The exact comparison of an end, added after these, is 0.1 M of the grazing drill's (0.1 %) and is not reached by the disc's.
+
 - Not covered: a straight edge leaving a corner beside a curved face, whose crossing is still read as its end; and a corner whose
   walls, or the face, are nets that read as no plane, cylinder or torus, where nothing is proved and the answer is as before.
 - sampled: none new. retries: none. slow-downs: the disc at `2e-5` up to 1.28 times, the wedge and the grazing
