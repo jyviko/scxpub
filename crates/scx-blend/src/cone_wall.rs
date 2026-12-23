@@ -20,7 +20,10 @@
 //!   pcurve exact ([`scx_surface::pcurve_of`]: a line on the plane, a conic through the cone's chart),
 //!   the rail's the trace's own on its support;
 //! - the two caps on those planes, each between the edge's end point, the rib and the rails'
-//!   ends, bounded by the planes' sections of the supports (a line, a conic).
+//!   ends, bounded by the planes' sections of the supports (a line, a conic). An end face that
+//!   is no plane (a net) leaves the cap square to the edge past it ([`past_end`], row
+//!   `PF6026`), and the Boolean cuts the round at the face: only where the body is proved to
+//!   have nothing in `W` past the end ([`nothing_past`]).
 //!
 //! `W` then lies between the end faces' planes as written, and is taken from the body (row
 //! SD8: the caps once stood square to the edge past its ends and `W` was cut by the slab
@@ -31,25 +34,34 @@
 //! trace would run past it), the band ends at the fold, so the march past that end stops
 //! `MARCH_TO` of the way to it.
 //!
-//! Nothing is sampled: the round is the net the insert certifies, the strips and caps exact.
+//! The strips and caps are exact. The round is the insert's net, certified, or sampled where
+//! the caller samples: its rails then record what they owe, as the insert's do.
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::cert::{Basis, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Closed, Plane, Surface};
 
-use crate::crease_trim::{Creased, end_plane};
+use crate::carry_on::{stopped, stops};
+use crate::crease_trim::{Creased, Cut, end_plane};
+use crate::geom::Off;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, closed_region};
-use crate::{BlendAsk, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan, PlanError, Rib};
+use crate::{
+    Bend, BlendAsk, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan, PlanError, Rib,
+};
 
 /// Where centres fold back past an end, how far the march runs on past that end, as a share
 /// of the way to the fold (the trace ends short of the fold, where the band ends).
@@ -58,7 +70,7 @@ const MARCH_TO: f64 = 0.75;
 /// The body less the round of `plan`'s one edge on a plane and a cone wall (the module docs),
 /// whose centres fold back at the edge parameter `fold` where given; `None` where the round
 /// is not built here (the crease's refusal then stands): more than one edge, a fold on the
-/// edge, an end face that is not a plane, no trace across both end faces' planes, or a piece
+/// edge, an end past which `W` is not proved to meet nothing ([`nothing_past`]), no trace across both end faces' planes, or a piece
 /// that does not build (a Boolean stage that does not read the region yet among them). Nothing is tried
 /// again: each `None` is the one answer.
 ///
@@ -156,21 +168,50 @@ pub(crate) fn cone_wall(
     }
     // the caps on the edge's end faces' planes, at its ends (row SD8), each normal along
     // the edge: the start's toward the edge, the end's away from it
-    let stations = [ts, te];
     let mut chain_faces: Vec<FaceId> = fins.clone();
     chain_faces.extend(run.faces());
     let keep = curve.point(0.5 * (ts + te));
-    let (Some(p0), Some(p1)) = (
-        end_plane(body, v0, &chain_faces, keep),
-        end_plane(body, v1, &chain_faces, keep),
-    ) else {
+    // at an end face that is not a plane, square to the edge past it ([`past_end`])
+    let mut caps = Vec::with_capacity(2);
+    let mut run_on = Vec::new();
+    for (v, t, way) in [(v0, ts, -1.0), (v1, te, 1.0)] {
+        let cap = match end_plane(body, v, &chain_faces, keep) {
+            Some(c) => Some((t, c)),
+            None if planned.bend() == Bend::Convex
+                && crate::crease_trim::end_face(body, v, &chain_faces).is_some() =>
+            {
+                let feet = run
+                    .blend()
+                    .supports()
+                    .each_ref()
+                    .map(|s| s.surface().point(s.rail().point(t)));
+                run_on.push((t, way));
+                past_end(
+                    &spine,
+                    &End {
+                        t,
+                        way,
+                        feet,
+                        within: [lo, hi],
+                    },
+                )
+            }
+            None => None,
+        };
+        let Some(cap) = cap else {
+            return Ok(None);
+        };
+        caps.push(cap);
+    }
+    let &[(t0, p0), (t1, p1)] = caps.as_slice() else {
         return Ok(None);
     };
+    let stations = [t0, t1];
     // each cap's plane and each rail's crossing of it
     let mut frames = Vec::with_capacity(2);
     // per station, each rail's crossing
     let mut crossings: Vec<f64> = Vec::with_capacity(4);
-    for (t, dir) in [(ts, p0.normal), (te, -p1.normal)] {
+    for (t, dir) in [(t0, p0.normal), (t1, -p1.normal)] {
         let at = spine.point(t);
         // the reference axis least along the plane's normal, chosen up front
         let up = if dir.z.abs() < dir.x.abs().max(dir.y.abs()) {
@@ -223,10 +264,6 @@ pub(crate) fn cone_wall(
         Err(GeomError::Stopped) => return Err(InsertError::Stopped),
         Err(_) => return Ok(None),
     };
-    // a net whose bounds are only sampled is not taken here
-    if face.sampled().is_some() {
-        return Ok(None);
-    }
     let (FaceEnd::Capped { rib: rib0, .. }, FaceEnd::Capped { rib: rib1, .. }) =
         (&face.ends()[0], &face.ends()[1])
     else {
@@ -246,6 +283,22 @@ pub(crate) fn cone_wall(
         continued.push(c);
     }
     let supports = continued;
+    // each rail's distance from its support as `W` writes it: the continuation rounds a net's
+    // points anew, so the bound the trace gave is not of this surface
+    let sampling = face.sampled().is_some() && !matches!(cx.settings.proofs, Proofs::Prove);
+    let mut off = [None; 2];
+    for ((o, s), r) in off.iter_mut().zip(&supports).zip(face.rails()) {
+        *o = r.bound;
+        let (Surface::Nurbs(_), Some(b)) = (s, r.bound) else {
+            continue;
+        };
+        *o = match crate::geom::rail_gap(s, r, sampling, tol, budget, cx.stop) {
+            Ok(g) => Some(b.max(g)),
+            Err(Off::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(Off::Stopped) => return Err(InsertError::Stopped),
+            Err(Off::Gap(_)) => return Ok(None),
+        };
+    }
     let Some(along) = along_edge(&spine, stations) else {
         return Ok(None);
     };
@@ -257,6 +310,8 @@ pub(crate) fn cone_wall(
         supports: &supports,
         round: face.surface(),
         rails: face.rails(),
+        off,
+        sampled: face.sampled(),
         ribs: [rib0, rib1],
         mid: 0.5 * (ts + te),
         res: cx.doc.resolution(),
@@ -272,7 +327,33 @@ pub(crate) fn cone_wall(
     let Some(written) = write(&pieces, sections, &on_nets) else {
         return Ok(None);
     };
-    let Written { body: w, round } = written;
+    let Written {
+        body: w,
+        round,
+        caps: capped,
+    } = written;
+    // past an end face that is no plane `W` runs on: what it meets there is proved first
+    let [r0, r1] = face.rails();
+    for (t, way) in run_on {
+        let (Some(out), Some(held)) = (spine.tangent_dir(t, Approach::Above), w.bounding_box())
+        else {
+            return Ok(None);
+        };
+        let cap = if way < 0.0 { t0 } else { t1 };
+        // a point of `W` between the end and the cap: beside the edge, short of the round
+        let m = 0.5 * (t + cap);
+        let e = spine.point(m);
+        let chord = r0.curve().point(m) + (r1.curve().point(m) - r0.curve().point(m)) * 0.5;
+        let inside = e + (chord - e) * 0.2;
+        let end = (spine.point(t), out.as_vec() * way);
+        let capped = if way < 0.0 { capped[0] } else { capped[1] };
+        if !cap_past(&w, capped, end, budget, cx)? {
+            return Ok(None);
+        }
+        if !nothing_past(body, &held, end, inside, budget, cx)? {
+            return Ok(None);
+        }
+    }
     budget.charge(1)?;
     cx.stop.check()?;
     // perf: the op is 1.7-2.7x the pin's on the cone-wall rounds and chamfers (5.2x at turn
@@ -302,6 +383,192 @@ pub(crate) fn cone_wall(
     Ok(Some((done.body, changes, made, Vec::new())))
 }
 
+/// An end of the edge whose cap [`past_end`] places.
+struct End {
+    /// The edge's parameter there, and which way it leaves the edge.
+    t: f64,
+    way: f64,
+    /// The ball's feet there.
+    feet: [Point3; 2],
+    /// Where the band runs from and to.
+    within: [f64; 2],
+}
+
+/// The cap of `W` past an end face that is no plane (row `PF6026`): square to the edge, a
+/// quarter of the section past the end (a choice, checked by [`cap_past`]), so the Boolean cuts
+/// the round at the end face itself, as the pin cuts its sheet by the end face's surface
+/// (`bound_open_fillet_ends`). The station and the cut, its normal towards the edge; `None`
+/// where the band ends short of it. The cap alone proves nothing of what `W` meets past the
+/// end: [`cap_past`] and [`nothing_past`] do, once `W` is written.
+fn past_end(spine: &Curve, end: &End) -> Option<(f64, Cut)> {
+    let at = spine.point(end.t);
+    let [a, b] = end.feet;
+    let size = (a - at).length().max((b - at).length());
+    let [run] = spine.jet::<1>(end.t, Approach::Above).d;
+    let t = end.t + end.way * 0.25 * size / run.length();
+    if !(end.within[0] < t && t < end.within[1]) {
+        return None;
+    }
+    let normal = spine.tangent_dir(t, Approach::Above)?.as_vec() * -end.way;
+    let at = spine.point(t);
+    Some((t, Cut { at, normal }))
+}
+
+/// How far along `out` the space past an edge's end at `at` begins: more than the zone past it,
+/// and past the rounding of products as large as `size`.
+fn past(at: Point3, out: Vec3, zone: f64, size: f64) -> f64 {
+    at.to_vec().dot(out) + zone + 16.0 * f64::EPSILON * (at.to_vec().length() + size)
+}
+
+/// How many pieces [`least_along`] encloses a curve in.
+const CAP_PIECES: u32 = 64;
+
+/// A lower bound on how far along `out` the curve `c` goes over `o`.
+fn least_along(c: &Curve, o: Extent1d, out: Vec3) -> f64 {
+    let at = |k: u32| {
+        if k == CAP_PIECES {
+            o.max()
+        } else {
+            o.min() + o.length() * f64::from(k) / f64::from(CAP_PIECES)
+        }
+    };
+    (0..CAP_PIECES)
+        .map(|k| {
+            let e = c.enclose_over(at(k), at(k + 1));
+            (e.x * Ivl::from(out.x) + e.y * Ivl::from(out.y) + e.z * Ivl::from(out.z)).lo
+        })
+        // a piece with no reading leaves the whole with none
+        .fold(f64::INFINITY, |m, x| {
+            if m.is_nan() || x.is_nan() {
+                f64::NAN
+            } else {
+                m.min(x)
+            }
+        })
+}
+
+/// Whether the whole cap `cap` of `W` is proved more than the zone past the edge's end `at`
+/// along `out`, the way the edge leaves the body there: in the part [`nothing_past`] proves
+/// empty, so nothing of the cap is left on the body. An edge that turns past its end can bring
+/// a cap square to it back before the end.
+///
+/// The cap is plane, so it goes least far along `out` on its boundary: each edge is enclosed,
+/// less what the edge, its use and its vertices record.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn cap_past(
+    w: &Brep,
+    cap: FaceId,
+    (at, out): (Point3, Vec3),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(f) = w.face(cap) else {
+        return Ok(false);
+    };
+    let Some(held) = w.bounding_box() else {
+        return Ok(false);
+    };
+    let end = past(at, out, w.resolution().zone().mm(), held.size().length());
+    for u in f.uses() {
+        budget.charge(1)?;
+        cx.stop.check()?;
+        let Some(e) = w.edge(u.record().edge) else {
+            return Ok(false);
+        };
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Ok(false);
+        };
+        let ends = e
+            .ends()
+            .into_iter()
+            .filter_map(|v| w.vertex(v)?.accuracy().map(|r| r.acc.length().mm()))
+            .fold(0.0, f64::max);
+        let slack = e.accuracy().map_or(0.0, |r| r.acc.length().mm())
+            + u.bound().map_or(0.0, |r| r.acc.length().mm())
+            + ends;
+        if !scx_num::certified::above(least_along(curve, *interval, out) - slack, end) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The most parts [`nothing_past`] halves one face into.
+const PARTS: usize = 1024;
+
+/// Whether it is proved that `body` has no material in the part of the box `within` more than
+/// the zone past `at` along `out` (an edge's end, and the way the edge leaves the body there):
+/// no face of the body, the end face and the supports among them, comes into that part, so it
+/// is all material or all empty, and `inside`, a point of it, is outside the body.
+///
+/// Each face's uv box is halved until each part is enclosed before the end or clear of the
+/// box; a part that stays in it is no proof, also where the face's trim leaves it out.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn nothing_past(
+    body: &Brep,
+    within: &Extent3d,
+    (at, out): (Point3, Vec3),
+    inside: Point3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let zone = body.resolution().zone().mm();
+    if !((inside - at).dot(out) > zone && within.min_distance_to_point(inside) <= 0.0) {
+        return Ok(false);
+    }
+    // the end along `out`, less the rounding of the products
+    let end = at.to_vec().dot(out) + zone;
+    let end = end - 16.0 * f64::EPSILON * (at.to_vec().length() + within.size().length());
+    for f in body.faces() {
+        let (s, Some(whole)) = (f.surface(), f.uv_box()) else {
+            return Ok(false);
+        };
+        let mut open = vec![whole];
+        let mut seen = 0_usize;
+        while let Some(b) = open.pop() {
+            budget.charge(1)?;
+            cx.stop.check()?;
+            seen += 1;
+            if seen > PARTS {
+                return Ok(false);
+            }
+            if s.range_along(out, b).is_some_and(|r| r.hi <= end)
+                || s.box_over(b)
+                    .is_some_and(|x| x.min_distance_squared(within) > 0.0)
+            {
+                continue;
+            }
+            let (lo, hi) = (b.min(), b.max());
+            let m = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+            let across = |a: Point2, b: Point2| s.point(a).distance(s.point(b));
+            let along_u = across(Point2::new(lo.x, m.y), Point2::new(hi.x, m.y))
+                >= across(Point2::new(m.x, lo.y), Point2::new(m.x, hi.y));
+            let halves = if along_u {
+                [[lo.x, lo.y, m.x, hi.y], [m.x, lo.y, hi.x, hi.y]]
+            } else {
+                [[lo.x, lo.y, hi.x, m.y], [lo.x, m.y, hi.x, hi.y]]
+            };
+            for [x0, y0, x1, y1] in halves {
+                let Some(h) = Extent2d::from_bounds(x0, y0, x1, y1) else {
+                    return Ok(false);
+                };
+                open.push(h);
+            }
+        }
+    }
+    match scx_bodyq::classify_point(body, inside, budget, cx.stop) {
+        Ok(scx_bodyq::PointClass::In(r)) => Ok(body.region(r).is_some_and(|r| !r.is_solid())),
+        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
+        Ok(_) | Err(_) => Ok(false),
+    }
+}
+
 /// What `W` is written from ([`write`]).
 struct Pieces<'a> {
     spine: &'a Curve,
@@ -315,6 +582,10 @@ struct Pieces<'a> {
     supports: &'a [Surface],
     round: &'a Surface,
     rails: &'a [FaceRail; 2],
+    /// How far each rail stands off its support in `supports`, at most.
+    off: [Option<f64>; 2],
+    /// What the rails' bounds owe where the round's net is sampled ([`BlendFace::sampled`]).
+    sampled: Option<Basis>,
     ribs: [&'a Rib; 2],
     /// A spine parameter inside the edge.
     mid: f64,
@@ -328,6 +599,8 @@ struct Written {
     body: Brep,
     /// The round's face.
     round: FaceId,
+    /// The caps' faces, at the start and the end.
+    caps: [FaceId; 2],
 }
 
 /// `W` written by the region writer ([`closed_region`], the module docs); `None` where a
@@ -416,11 +689,18 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written>
         let &(e, forward) = ribs.get(k)?;
         Some(use_of(e, forward == from_rail0, on, None))
     };
-    let rail_bound = |r: &FaceRail| crate::insert::use_bound(r.bound).ok();
+    let rail_bound = |off: Option<f64>| {
+        match p.sampled {
+            Some(b) => crate::insert::sampled_bound(off, b),
+            None => crate::insert::use_bound(off),
+        }
+        .ok()
+    };
     let mut faces = Vec::with_capacity(5);
     // the strips: along the edge, out to the rail at the end, back along the rail, in at the
     // start
-    for (j, (s, r, e)) in [(sa, r0, er0), (sb, r1, er1)].into_iter().enumerate() {
+    let sides = [(sa, r0, er0), (sb, r1, er1)];
+    for (j, ((s, r, e), off)) in sides.into_iter().zip(p.off).enumerate() {
         faces.push(RegionFace {
             surface: s.clone(),
             uses: vec![
@@ -431,7 +711,7 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written>
                     None,
                 ),
                 sec(j, 1, true, true)?,
-                use_of(e, false, Some(r.on_support().clone()), rail_bound(r)?),
+                use_of(e, false, Some(r.on_support().clone()), rail_bound(off)?),
                 sec(j, 0, false, true)?,
             ],
         });
@@ -466,9 +746,11 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written>
     let inside = m + (chord_mid - m) * 0.2;
     let got = closed_region(&vertices, edges, faces, inside, *p.doc);
     let (body, ids) = got.ok()?;
+    let id = |k: usize| ids.get(round_at + k).copied();
     Some(Written {
         body,
-        round: *ids.get(round_at)?,
+        round: id(0)?,
+        caps: [id(1)?, id(2)?],
     })
 }
 
@@ -753,6 +1035,47 @@ mod tests {
         Surface::Nurbs(std::sync::Arc::new(
             NurbsSurface::new(knots(), knots(), net, None).unwrap(),
         ))
+    }
+
+    /// Row `PF6026`: the space past an edge's end at `y = 10`, a box from `y = 9` to 13, holds
+    /// nothing of a block that ends there, and something of one 1 longer; the point read is
+    /// outside both.
+    #[test]
+    fn a_body_that_reaches_past_the_end_is_not_proved_clear_of_it() {
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        let doc = scx_brep::Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let within =
+            Extent3d::from_corners(Point3::new(0.0, 9.0, 0.0), Point3::new(5.0, 13.0, 5.0))
+                .unwrap();
+        for (long, clear) in [(10.0, true), (11.0, false)] {
+            let size = [10.0, long, 10.0].map(scx_num::units::Length::from_mm);
+            let body = scx_testkit::bodies::made::block(&Frame::WORLD, size, &doc)
+                .unwrap()
+                .body;
+            let end = (Point3::new(0.0, 10.0, 5.0), Vec3::Y);
+            let inside = Point3::new(1.0, 12.0, 1.0);
+            let got = nothing_past(&body, &within, end, inside, &mut Budget::unlimited(), &cx);
+            assert_eq!(got.unwrap(), clear, "{long} long");
+        }
+    }
+
+    /// Row `PF6026`: past an end where the edge leaves along x and then turns, `(t, t^2 / 4)`,
+    /// the plane square to it at `t = 1` comes back to `x = -0.375` at `y = 3`, though its point
+    /// on the edge stands 1 ahead; one square to a straight edge stays 1 ahead.
+    #[test]
+    fn a_cap_past_a_turning_edge_can_come_back_before_the_end() {
+        let least = |to: Point3| {
+            let foot = Point3::new(1.0, if to.x < 0.0 { 0.25 } else { 0.0 }, 0.0);
+            let side = Curve::Line(Line::through(foot, to).unwrap());
+            least_along(&side, Extent1d::new(0.0, 1.0).unwrap(), Vec3::X)
+        };
+        let end = past(Point3::ORIGIN, Vec3::X, 1e-8, 10.0);
+        let back = least(Point3::new(-0.375, 3.0, 0.0));
+        assert!((back + 0.375).abs() < 1e-9 && back < end, "{back}");
+        assert!(least(Point3::new(1.0, 3.0, 0.0)) > end);
     }
 
     /// PF1489: the inversions that place a section's ends on a curved support are metered by

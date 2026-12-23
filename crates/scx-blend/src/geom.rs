@@ -11251,7 +11251,7 @@ struct Projected {
 
 /// Why [`projected`] gives no pcurve.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Off {
+pub(crate) enum Off {
     /// The gap is not proved within the reach: the certified lower bound reached, where
     /// the search gave one (`None` where the projection itself refused).
     Gap(Option<f64>),
@@ -11378,6 +11378,37 @@ fn enclosed(
         }) => Err(Off::Stopped),
         Err(_) => Err(Off::Gap(None)),
     }
+}
+
+/// How far rail `r` stands off `surface`, its support as another writes it (continued to hold
+/// the rail, its control points rounded anew: row PF6026), read as the rail's own bound is: at
+/// stations with the pin's gain where the net is `sampled` under Sample, else enclosed.
+///
+/// # Errors
+///
+/// [`Off::Gap`] where the gap is not enclosed; a spent budget or a stop.
+// perf: one gap search per rail on a net a cone-wall region continues
+pub(crate) fn rail_gap(
+    surface: &Surface,
+    r: &FaceRail,
+    sampled: bool,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, Off> {
+    let reach = r.bound.unwrap_or(0.0) + tol;
+    if sampled && let Some(gap) = sampled_gap(surface, &r.on_support, &r.curve, r.over, reach) {
+        return Ok(TOL_GAP_GAIN * gap);
+    }
+    enclosed(
+        surface,
+        &r.on_support,
+        &r.curve,
+        r.over,
+        reach,
+        budget,
+        stop,
+    )
 }
 
 /// [`projected`] for a corner's rib: the pcurve of `curve`'s projection onto `surface` and

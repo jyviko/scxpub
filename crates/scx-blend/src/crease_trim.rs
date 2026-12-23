@@ -1123,19 +1123,8 @@ pub(crate) fn end_face_plane(
     chain_faces: &[FaceId],
     keep: Point3,
 ) -> Option<(FaceId, Cut)> {
-    let vx = body.vertex(v)?;
-    let mut ends: Vec<FaceId> = Vec::new();
-    for e in vx.edges() {
-        for f in e.fins() {
-            if !chain_faces.contains(&f.face) && !ends.contains(&f.face) {
-                ends.push(f.face);
-            }
-        }
-    }
-    let [end] = ends.as_slice() else {
-        return None;
-    };
-    let face = body.face(*end)?;
+    let end = end_face(body, v, chain_faces)?;
+    let face = body.face(end)?;
     let Surface::Plane(p) = face.surface() else {
         return None;
     };
@@ -1145,7 +1134,24 @@ pub(crate) fn end_face_plane(
     if (keep - at).dot(normal) < 0.0 {
         normal *= -1.0;
     }
-    Some((*end, Cut { at, normal }))
+    Some((end, Cut { at, normal }))
+}
+
+/// The one face at `v` that is not among `chain_faces`; `None` where there is not one.
+pub(crate) fn end_face(body: &Brep, v: VertexId, chain_faces: &[FaceId]) -> Option<FaceId> {
+    let vx = body.vertex(v)?;
+    let mut ends: Vec<FaceId> = Vec::new();
+    for e in vx.edges() {
+        for f in e.fins() {
+            if !chain_faces.contains(&f.face) && !ends.contains(&f.face) {
+                ends.push(f.face);
+            }
+        }
+    }
+    match *ends.as_slice() {
+        [end] => Some(end),
+        _ => None,
+    }
 }
 
 /// The slab kept by both cuts about the points `all`: a hexahedron whose four sides run

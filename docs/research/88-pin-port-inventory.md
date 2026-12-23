@@ -149306,3 +149306,29 @@ Prove and Defer keep the certified net; Sample takes the pin's sampled fit on th
   of topology (29.869446, 30.312363), and the refusals between; Prove and Defer to 1e-9 mm³ of the derived
   volume, unmarked and the same body; Sample within 1.055e-5 mm³, an estimate for regressions (the fit's
   tolerance over the round's area) and not a bound.
+
+## PF6026 as built (12-23, area-lab-net-end-1): a round as wide as its wall ends on net end faces
+
+- Case: the case lab's `hole_rim_over_round` `rounded_nurbs`: a 50 x 50 x 10 block's top edge rounded 10, a hole through, every face its
+  NURBS image and geometry promotion off. scx refused `blend_unrolled`; the pin builds 23154.281738.
+- Cause: a round that uses up its wall is built by `cone_wall` as a region `W` taken from the body. `W` was capped on the end
+  faces' stored planes only, so a net end face left no cap.
+- The pin: `bound_open_fillet_ends` runs the round's sheet on past its ends and `trim_at_creases` cuts it by the end faces' surfaces,
+  whatever their kind.
+- Now: an end face that is no stored plane gets a cap square to the edge, a quarter of the section past the end, so `W` runs through the
+  end face and the Boolean cuts the round there, on the net itself. No net is read as a plane.
+- What `W` meets past the end is proved first (`nothing_past`): every face of the body is split in uv until each piece lies before the end
+  or clear of `W`'s box, and a point of `W` past the end is classified outside the body. Where it is not proved the refusal stands.
+- The cap itself is proved to stand past the end too (`cap_past`): its edges are enclosed along the way the edge leaves the body, less their
+  records. An edge that turns past its end can bring a square cap back over the body.
+- So the end face may be a net or any other face that is no plane, square to the edge or leaning in over it. Where the body comes more than
+  the zone past the end inside `W`'s box, `cone_wall` gives none. That does not say the round is refused: a block whose end is bowed out (a
+  cylinder of radius 50, as nets) never comes to `cone_wall` and is built by another route, at its true volume 23887.662247.
+- Each rail's record is of the support as `W` writes it (`geom::rail_gap`): the continuation rounds a net's points anew.
+- A round whose net is sampled (the Sample mode's) is taken too: its rails record what they owe, as the insert's do. Before, `cone_wall`
+  turned it away.
+- Mapping: `bound_open_fillet_ends`, `trim_at_creases` -> `scx_blend::cone_wall` (partial: convex edges, one end face, nothing of the body past the end).
+- Tests: scx-blend `net_end_overflow.rs`: radius 10 and 12 on the block, radius 10 across the hole, against the closed form, both proof
+  modes, clean under a Full check; the same away from the origin, the rails' records read on the returned body; an end bowed out, at its
+  true volume; in `cone_wall`, a square cap that comes back and a body that reaches past the end. Lab point `rounded_nurbs` now matches.
+- sampled: none new (the insert's own tags on the rails). retries: none.
