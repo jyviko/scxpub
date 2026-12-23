@@ -152152,8 +152152,8 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
 - **A tilted bore now builds** (`tilted_bore.rs`, leaning 3e-5, 7.5e-6 wider): it was refused as thinner than the resolution (PF2740), because the
   walls were read as crossing in nodes and the floor's rim ran along the hole's wall about one. The branches pass 1.7 apart, and the
   crescent is 3e-5 thick at the floor. Held to the closed form's volume, with 1.05e-5 built and 9.5e-6 refused beside it.
-- **Left undecided by the Full check under Prove:** `FacesCross` twice on the unions at leans 4.5e-3 and 4.5e-4 with radii 1e-3 apart, traced
-  pairs, as before this row; `near_axes.rs` names the pairs and the faces' parts.
+- **The Full check under Prove** leaves no `FacesCross` undecided on any pair of `near_axes.rs`. Two unions with radii 1e-3 apart, traced pairs, had two each
+  until main's changes to the check of 12-23 (PF7012 and PF7236; which of them, not looked for).
 - **Cost:** booleans/1649 0.024 G (Sample), 0.023 G (Prove), as before; the pin 0.188 G.
 - **Pin:** no function ported; it refuses more of these (docs/12 `rods-on-nearly-one-axis-refused`).
 - A wider form, for any two crossing cylinders, is on branch `area-near-axis-1`: it changed curves in ordinary parts and was not finished.
