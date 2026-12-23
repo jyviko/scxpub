@@ -89,6 +89,10 @@ pub fn tangent_all_along(
     Ok(answer(&proof))
 }
 
+/// A curve's image on a face's surface, at the curve's own parameter, and the sense in which
+/// the face's loop runs along it: the face lies left of the loop.
+pub type Image<'a> = (&'a Curve2, Sense);
+
 /// Whether two faces not yet joined in one body meet within `max_angle` (radians, in
 /// `[0, pi)`) all along `curve` over `interval`, a curve lying on both their surfaces:
 /// [`tangent_all_along`] for an edge they will share once sewn (the pin's
@@ -120,7 +124,7 @@ pub fn tangent_between(
     curve: &Curve,
     interval: Extent1d,
     faces: [(&Surface, FaceId, bool); 2],
-    pcurves: [Option<(&Curve2, Sense)>; 2],
+    pcurves: [Option<Image<'_>>; 2],
     max_angle: f64,
     budget: &mut Budget,
     stop: &Stop,

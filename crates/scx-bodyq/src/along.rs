@@ -46,6 +46,7 @@ use scx_surface::Surface;
 
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::net_use::{NetUse, Reading};
+use crate::tangent::Image;
 
 /// The Taylor models' coefficient count: degree 5 in a piece's parameter.
 pub(crate) const N: usize = 6;
@@ -629,14 +630,14 @@ impl<'a> Faces<'a> {
     /// pcurve along a knot line is read on; `turn` says only how the two normals compare. A
     /// surface with neither a field nor a net and a pcurve is `Unsupported`.
     pub(crate) fn between_read(
-        [(sa, fa, pa), (sb, fb, pb)]: [(&'a Surface, FaceId, Option<(&'a Curve2, Sense)>); 2],
+        [(sa, fa, pa), (sb, fb, pb)]: [(&'a Surface, FaceId, Option<Image<'a>>); 2],
         interval: Extent1d,
         turn: f64,
     ) -> Result<Self, BodyqError> {
         if Field::of(sa).is_some() && Field::of(sb).is_some() {
             return Self::between([(sa, fa), (sb, fb)], turn);
         }
-        let side = |s: &'a Surface, f: FaceId, p: Option<(&'a Curve2, Sense)>, k: f64| {
+        let side = |s: &'a Surface, f: FaceId, p: Option<Image<'a>>, k: f64| {
             if let Some((mut field, sense)) = Field::of(s) {
                 field.sign = sense * k;
                 return Ok(Side::Field(field));
