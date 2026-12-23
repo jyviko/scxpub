@@ -108,7 +108,7 @@ pub(super) fn option_f(
     };
     // each wall a plane, its normal into its material, the other wall's rim on its outer
     // side (the root is concave)
-    let mut axes = [Vec3::ZERO; 2];
+    let mut planes = [(Point3::ORIGIN, Vec3::ZERO); 2];
     for (k, (w, other)) in [(*w0, m1), (*w1, m0)].into_iter().enumerate() {
         let Some(Surface::Plane(p)) = body.face(w).map(|f| f.surface().clone()) else {
             return Ok(None);
@@ -119,11 +119,11 @@ pub(super) fn option_f(
         if (other - p.frame().origin()).dot(-out) >= -zone {
             return Ok(None);
         }
-        if let Some(a) = axes.get_mut(k) {
-            *a = -out;
+        if let Some(a) = planes.get_mut(k) {
+            *a = (p.frame().origin(), -out);
         }
     }
-    let [a0, a1] = axes;
+    let [(_, a0), (_, a1)] = planes;
     // the bisector through the root, its normal towards wall 0's side
     let Some(n) = (a0 - a1)
         .normalized()
@@ -263,7 +263,7 @@ pub(super) fn option_f(
     }
     // a bevel that runs round a host the bisector does not mirror: the full check leaves the host
     // against it undecided (row PF7435), so the body says that nothing has ruled a crossing out
-    if !closures.is_empty() && !mirrors(&host, t0, n, zone) {
+    if !closures.is_empty() && !mirrors(&host, planes) {
         for m in &made {
             cx.scratch.owe(Owed::EditPairs, Some(Entity::Face(m.face)));
         }
@@ -579,15 +579,25 @@ impl Wall {
     }
 }
 
-/// Whether the plane through `at` with normal `n` takes the torus `host` onto itself: it holds
-/// the ring's centre, and its normal is along the axis or square to it.
-fn mirrors(host: &Surface, at: Point3, n: Vec3, zone: f64) -> bool {
+/// Whether the bisector of the two `walls`, each a point of its plane and its normal, takes the
+/// torus `host` onto itself: it holds the ring's centre, and its normal is along the axis or
+/// square to it.
+///
+/// Read on the planes as they are stored and to rounding alone, no zone and no angle allowed: a
+/// slit beside the mirror by less than the zone is one that nothing here shows decided.
+fn mirrors(host: &Surface, [(o0, a0), (o1, a1)]: [(Point3, Vec3); 2]) -> bool {
+    // room for the rounding of a few products and sums of the terms they are a share of
+    const ROUNDING: f64 = 32.0 * f64::EPSILON;
     let Surface::Torus(t) = host else {
         return false;
     };
-    let axis = Vec3::from(t.frame().z());
-    (t.frame().origin() - at).dot(n).abs() <= zone
-        && (n.cross(axis).length() <= SAME_AXIS || n.dot(axis).abs() <= SAME_AXIS)
+    let (centre, axis) = (t.frame().origin(), Vec3::from(t.frame().z()));
+    let n = a0 - a1;
+    // the bisector is where both walls are as far: `(p - o0) . a0 = (p - o1) . a1`
+    let off = (centre - o0).dot(a0) - (centre - o1).dot(a1);
+    let terms = [centre, o0, o1].map(|p| (p - Point3::ORIGIN).length());
+    off.abs() <= ROUNDING * terms.iter().sum::<f64>()
+        && (n.cross(axis).length() <= ROUNDING || n.dot(axis).abs() <= ROUNDING)
 }
 
 /// The direction square to the torus or cylinder `host` at its point nearest `p`; `None` for
@@ -1090,5 +1100,45 @@ mod tests {
             "{stations:?}"
         );
         assert!(slit.holds(&host, &stations, s, zone));
+    }
+
+    /// The pair is owed unless the walls' bisector mirrors the ring to rounding: in any frame, and
+    /// not where it stands beside the axis by less than the zone or turns by less than an angle
+    /// taken as none elsewhere.
+    #[test]
+    fn a_bisector_beside_the_rings_mirror_is_none() {
+        let lean = 5.0_f64.to_radians();
+        let turned = Frame::new(
+            Point3::new(311.7, -42.3, 95.1),
+            Vec3::new(0.3, -0.7, 0.6),
+            Vec3::new(0.9, 0.2, 0.1),
+        )
+        .unwrap();
+        let level = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        for f in [level, turned] {
+            let [x, y, z] = [f.x(), f.y(), f.z()].map(Vec3::from);
+            let host = with_cx(|cx| {
+                let ring = Frame::new(f.origin() - y * 35.0, z, -y).unwrap();
+                let mm = Length::from_mm;
+                scx_make::torus(&ring, mm(35.0), mm(10.0), cx).unwrap().body
+            });
+            let host = surface(&host);
+            // the slit `beside` the mirror along x, turned `by` about the ring's axis
+            let slit = |beside: f64, by: f64| {
+                let (sn, c) = scx_num::fmath::sin_cos(lean);
+                let (st, ct) = scx_num::fmath::sin_cos(by);
+                [-1.0, 1.0].map(|side| {
+                    let across = (x * ct + y * st) * (side * c);
+                    let root = f.origin() + z * 6.15 + x * beside;
+                    // a point of the wall off the root
+                    let along = (x * ct + y * st) * (side * sn) + z * c;
+                    (root + along * 7.3, across - z * sn)
+                })
+            };
+            assert!(mirrors(&host, slit(0.0, 0.0)), "{f:?}");
+            assert!(!mirrors(&host, slit(1e-9, 0.0)), "{f:?}: beside");
+            // about the tube's middle, so the bisector turns off the ring's centre too
+            assert!(!mirrors(&host, slit(0.0, 1e-10)), "{f:?}: turned");
+        }
     }
 }
