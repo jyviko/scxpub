@@ -38,7 +38,7 @@
 //! the wall goes back through the heights it came by, and may cross itself there. A loft to a
 //! point whose skin is proved to ([`sinks`]) has no last section to leave by a chord. It is at
 //! the heights instead, however far out they reach: there no two rows are at one height. Placed
-//! so it may still thin to nothing on the way, where its slices turn over, and is then refused
+//! so it may still thin to nothing on the way, to a segment or a point, and is then refused
 //! ([`LoftRefusal::Pinched`]). Where neither that nor that its slices are clear of themselves
 //! ([`apart`]) is proved, the loft is built and owes [`Owed::HeightSlices`]. A skin that is not
 //! proved to cross itself stays at the chord lengths, as the pin's always does

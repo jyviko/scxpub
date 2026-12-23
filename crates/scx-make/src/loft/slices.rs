@@ -2,20 +2,21 @@
 //! What the closed slices of a loft's skin across its sections do between them (row PF6872):
 //! the rows `S(., v)`, each through as many control points as a section, `P_j(v)`.
 //!
-//! - **Pinched.** A slice within the zone of a line, between the ends, is a place where the
-//!   loft has no thickness ([`pinched`]). Between level sections the slice is a point where it is
-//!   scaled through 0: it comes out turned half round, runs the way it did, and the wall faces
-//!   out on both sides of a neck that is one point ([`Pinch::turned_over`] is `false`). Where it is
-//!   scaled through 0 one way alone it is a line, which the closed curve runs over there and back,
-//!   so the wall passes through itself along it. The slice comes out as its mirror image and the
-//!   wall faces in on one side: beyond, or, where a turned section brings the slices past upright
-//!   first, just before.
+//! - **Pinched.** A slice within the zone of a line, between the ends and clear of both, is a
+//!   place where the loft has no thickness ([`pinched`]). Where the slice is longer than that it is
+//!   a segment, which the closed curve runs along there and back: two parts of the wall meet all
+//!   along it ([`Pinch::along`]), whichever way round the slices beside it run. Between level
+//!   sections it is a point instead where it is scaled through 0 both ways: a neck, with the wall
+//!   facing out on both sides.
 //! - **Sinks into itself.** Between level sections every slice is level. Where the height turns
 //!   back, a slice before the turn and one after it are two closed curves at one height; where
-//!   one of them is both inside and outside the other, the wall crosses itself ([`sinks`]).
-//! - **Apart.** Slices whose heights only rise share no point with one another, and one whose
-//!   points turn one way, once, about a point inside it does not cross itself ([`apart`]). Then
-//!   the wall is embedded. With `c` the mean of the control points and `G_j = P_j - c`, a piece
+//!   one of them is both inside and outside the other, and all of it at that height, the wall
+//!   crosses itself ([`sinks`]).
+//! - **Apart.** Where every slice is level, and each higher than the one before from the first to
+//!   the last, no two share a point, and one whose points turn one way, once, about a point inside
+//!   it does not cross itself ([`apart`]). Then the wall is embedded. Slices that lean are not
+//!   read, however little: two of them can meet beside each other though each line across them
+//!   rises. With `c` the mean of the control points and `G_j = P_j - c`, a piece
 //!   of the slice turns as `C x C' = sum over i < k of (N_i N_k' - N_k N_i') G_i x G_k`, whose
 //!   first factor is not negative for the basis functions, rational of positive weights or not:
 //!   so `G_i x G_k > 0` for every two control points of a piece is enough. On a loft to a
@@ -66,29 +67,21 @@ fn lines(skin: &NurbsSurface<3>) -> Option<Vec<NurbsCurve<3>>> {
 pub(super) struct Pinch {
     /// Where across the sections it is, in the skin's parameter.
     pub(super) at: f64,
-    /// Whether the slices either side of it are proved to run round opposite ways, so that the
-    /// loft is inside out on one side of it.
-    pub(super) turned_over: bool,
+    /// Whether the slice is proved longer than a point, a segment along which the wall meets
+    /// itself.
+    pub(super) along: bool,
 }
 
 /// Where between the ends of `skin` across its sections a whole slice is proved within `zone` of
-/// a line, farther than that from the points of both ends.
+/// a line, with a gap wider than that between it and all of either end.
 // perf: the control lines read at `PARTS` places a span; the halving only where the slices
-// turn over (PF6872).
+// change sides (PF6872).
 pub(super) fn pinched(skin: &NurbsSurface<3>, zone: f64) -> Option<Pinch> {
     let lines = lines(skin)?;
     let dom = skin.domain();
     let ring = |v: f64| -> Option<Vec<Point3>> {
         let at = |c: &NurbsCurve<3>| c.point(v, Approach::Above).ok().map(Point3::from_array);
         lines.iter().map(at).collect()
-    };
-    let area = |ring: &[Point3]| {
-        let from = ring.first().copied().unwrap_or(Point3::ORIGIN);
-        ring.windows(2)
-            .fold(Vec3::new(0.0, 0.0, 0.0), |s, w| match w {
-                &[p, q] => s + (p - from).cross(q - from),
-                _ => s,
-            })
     };
     // The slice has turned over, about a point or a line, from the one to the other.
     let turned = |a: &[Point3], b: &[Point3]| {
@@ -117,7 +110,7 @@ pub(super) fn pinched(skin: &NurbsSurface<3>, zone: f64) -> Option<Pinch> {
     for v in places {
         let here = ring(v)?;
         if turned(&before, &here) {
-            let (start, mut to) = (from, v);
+            let mut to = v;
             loop {
                 let mid = f64::midpoint(from, to);
                 if mid <= from || mid >= to {
@@ -130,17 +123,11 @@ pub(super) fn pinched(skin: &NurbsSurface<3>, zone: f64) -> Option<Pinch> {
                 }
             }
             let slice = at(from);
-            let clear = [dom.y_min(), dom.y_max()].into_iter().all(|end| {
-                let (Some(&p), end) = (slice.first(), at(end)) else {
-                    return false;
-                };
-                end.iter().all(|&q| length(less(p, q)).lo > zone)
-            });
-            if clear && thin(&slice, zone) {
-                let turned_over = dot(area_over(&at(start)), area_over(&at(v))).hi < 0.0;
+            let ends = [dom.y_min(), dom.y_max()];
+            if thin(&slice, zone) && ends.into_iter().all(|end| gap(&slice, &at(end), zone)) {
                 return Some(Pinch {
                     at: from,
-                    turned_over,
+                    along: long(skin, from, zone),
                 });
             }
         }
@@ -150,16 +137,64 @@ pub(super) fn pinched(skin: &NurbsSurface<3>, zone: f64) -> Option<Pinch> {
 }
 
 /// Twice the area vector of the closed polygon `ring`.
-fn area_over(ring: &[[Ivl; 3]]) -> [Ivl; 3] {
-    let zero = [Ivl::from(0.0); 3];
-    let from = ring.first().copied().unwrap_or(zero);
-    ring.windows(2).fold(zero, |[x, y, z], w| match w {
-        &[p, q] => {
-            let [a, b, c] = cross(less(p, from), less(q, from));
-            [x + a, y + b, z + c]
-        }
-        _ => [x, y, z],
-    })
+fn area(ring: &[Point3]) -> Vec3 {
+    let from = ring.first().copied().unwrap_or(Point3::ORIGIN);
+    ring.windows(2)
+        .fold(Vec3::new(0.0, 0.0, 0.0), |s, w| match w {
+            &[p, q] => s + (p - from).cross(q - from),
+            _ => s,
+        })
+}
+
+/// Whether a plane is proved to keep all of `a` farther than `zone` from all of `b`, each in the
+/// hull of its points: one square to the way from the middle of the one to that of the other, or to
+/// as much of that way as is square to the length of `a`, or one along the closed polygon `b`.
+fn gap(a: &[[Ivl; 3]], b: &[[Ivl; 3]], zone: f64) -> bool {
+    let mid = |ring: &[[Ivl; 3]]| -> Vec<Point3> {
+        ring.iter()
+            .map(|p| Point3::from_array(p.map(Ivl::mid)))
+            .collect()
+    };
+    let (p, q) = (mid(a), mid(b));
+    let apart = mean(&p) - mean(&q);
+    let first = p.first().copied().unwrap_or(Point3::ORIGIN);
+    let aside = p
+        .iter()
+        .map(|&r| r - first)
+        .max_by(|r, s| r.length_squared().total_cmp(&s.length_squared()))
+        .and_then(Vec3::normalized)
+        .map_or(apart, |long| {
+            let long = Vec3::from(long);
+            apart - long * apart.dot(long)
+        });
+    [apart, aside, area(&q)]
+        .into_iter()
+        .filter_map(Vec3::normalized)
+        .any(|way| {
+            let way = Vec3::from(way).to_array().map(Ivl::from);
+            let span = |ring: &[[Ivl; 3]]| {
+                ring.iter()
+                    .map(|&p| dot(p, way))
+                    .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], h| {
+                        [lo.min(h.lo), hi.max(h.hi)]
+                    })
+            };
+            let ([a0, a1], [b0, b1]) = (span(a), span(b));
+            // Twice, as the way is a unit vector but for rounding.
+            (a0 - b1).max(b0 - a1) > 2.0 * zone
+        })
+}
+
+/// Whether two points of the slice of `skin` at `v` are proved farther apart than two parts of a
+/// curve within `zone` of a line can be across it, with as much again to spare.
+fn long(skin: &NurbsSurface<3>, v: f64, zone: f64) -> bool {
+    let at = |u: f64| skin.point_over([u, v].map(Ivl::from), [Approach::Above; 2]);
+    let first = at(skin.domain().x_min());
+    let mut ends = skin.knots(ParamAxis::U).to_vec();
+    ends.dedup();
+    ends.windows(2)
+        .flat_map(|w| parts(w, 2))
+        .any(|u| length(less(at(u), first)).lo > 4.0 * zone)
 }
 
 /// Whether all of `points` are proved within `zone` of one line.
@@ -217,16 +252,22 @@ pub(super) fn sinks(s: &NurbsSurface<3>, on: (Point3, Vec3), zone: f64) -> bool 
 }
 
 /// Whether the second of the slices of `s` at `v` is proved inside the first at one of the places
-/// `us` and outside it at another, both within `zone` of the first's plane of normal `n` and
-/// farther than that from it.
+/// `us` and outside it at another, farther than `zone` from it at both, and all of it within `zone`
+/// of the first's plane of normal `n`: on its way from the one to the other it then crosses the
+/// first at that height.
 fn cross_at(s: &NurbsSurface<3>, v: [f64; 2], n: Vec3, us: &[f64], zone: f64) -> bool {
     let [first, second] = v;
     let Ok(slice) = s.iso(ParamAxis::V, first) else {
         return false;
     };
-    let Some(plane) = CapPlane::new(&slice, n) else {
+    let (Some(plane), Ok(other)) = (CapPlane::new(&slice, n), s.iso(ParamAxis::V, second)) else {
         return false;
     };
+    // Half the zone for its control points, whose rounding the other half has room for.
+    let level = |&p: &[f64; 3]| plane.holds(p.map(Ivl::from), 0.5 * zone).is_some();
+    if !other.points().iter().all(level) {
+        return false;
+    }
     let mut seen = [false; 2];
     for &u in us {
         let p = s.point_over([u, second].map(Ivl::from), [Approach::Above; 2]);
@@ -293,7 +334,15 @@ fn embedded(s: &NurbsSurface<3>, n: Vec3) -> Option<bool> {
         .filter(|(_, w)| w.first() < w.last())
         .filter_map(|(i, _)| Some(i.checked_sub(degree)?..=i))
         .collect();
-    let spans = nets.first()?.len();
+    // One way up from the first slice to the last, and the last a point only where its stored
+    // control points are one.
+    let first = nets.first()?;
+    let spans = first.len();
+    let (start, end) = (*first.first()?.first()?, *first.last()?.last()?);
+    let up = n * (Vec3::from(end) - Vec3::from(start)).dot(n).signum();
+    let mut tips = s.points().rows().map(|line| line.last());
+    let tip = tips.next()?;
+    let point = tips.all(|p| p == tip);
     let mut way = 0.0;
     for k in 0..spans {
         let net: Vec<Across> = nets
@@ -322,9 +371,9 @@ fn embedded(s: &NurbsSurface<3>, n: Vec3) -> Option<bool> {
         }
         let part = Part {
             heights: net,
-            about: point_factored(about, k + 1 == spans, slack),
+            about: point_factored(about, k + 1 == spans && point),
         };
-        if !part.apart(&pieces, [n, n * way], slack, HALVED) {
+        if !part.apart(&pieces, [up, n * way], slack, HALVED) {
             return Some(false);
         }
     }
@@ -352,11 +401,10 @@ fn about_mean(net: &[Across]) -> Option<Vec<Across>> {
     Some(net.iter().map(less).collect())
 }
 
-/// `net` over `1 - v` where it is the `last` span and ends on a point: the lines' last
-/// coefficients are then 0, and the rest keep the factor in Bernstein form.
-fn point_factored(net: Vec<Across>, last: bool, slack: f64) -> Vec<Across> {
-    let ends = |c: &Across| c.last().is_some_and(|&p| Vec3::from(p).length() <= slack);
-    if !last || !net.iter().all(ends) {
+/// `net` over `1 - v` where it ends on one `point`: the lines' last coefficients are then 0, and
+/// the rest keep the factor in Bernstein form.
+fn point_factored(net: Vec<Across>, point: bool) -> Vec<Across> {
+    if !point {
         return net;
     }
     net.into_iter()
@@ -379,8 +427,9 @@ struct Part {
 }
 
 impl Part {
-    /// Whether the slices are proved apart and clear of themselves over the stretch, about the
-    /// middle turning the way of the second of `n`.
+    /// Whether the slices are proved apart and clear of themselves over the stretch: each higher
+    /// along the first of `n` than the one before, and turning about the middle the way of the
+    /// second.
     fn apart(
         &self,
         pieces: &[core::ops::RangeInclusive<usize>],
@@ -409,15 +458,26 @@ impl Part {
             .all(|(heights, about)| Self { heights, about }.apart(pieces, n, slack, left))
     }
 
-    /// Whether every line only rises along `n`, or every line only falls.
+    /// Whether every slice is level but for rounding, and higher along `n` than the one before: each
+    /// coefficient of the lines' heights is one height, the next of them above it.
     fn rises(&self, n: Vec3, slack: f64) -> bool {
-        [1.0, -1.0].into_iter().any(|side| {
-            self.heights.iter().all(|c| {
-                c.windows(2).all(|w| match w {
-                    &[a, b] => side * (Vec3::from(b) - Vec3::from(a)).dot(n) > slack,
+        let across = self.heights.first().map_or(0, Vec::len);
+        let spans: Option<Vec<[f64; 2]>> = (0..across)
+            .map(|i| {
+                let mut span = [f64::INFINITY, f64::NEG_INFINITY];
+                for c in &self.heights {
+                    let h = Vec3::from(*c.get(i)?).dot(n);
+                    span = [span[0].min(h), span[1].max(h)];
+                }
+                Some(span)
+            })
+            .collect();
+        spans.is_some_and(|spans| {
+            spans.iter().all(|[lo, hi]| hi - lo <= slack)
+                && spans.windows(2).all(|w| match w {
+                    &[[_, hi], [lo, _]] => lo - hi > slack,
                     _ => true,
                 })
-            })
         })
     }
 
@@ -517,7 +577,7 @@ mod tests {
     /// both ways across or one way alone.
     #[test]
     fn a_slice_that_is_a_point_or_a_line_before_the_end_is_a_pinch() {
-        for (rows, turned_over) in [
+        for (rows, along) in [
             (
                 [
                     [1.0, 1.0, 0.0, 0.0],
@@ -540,9 +600,87 @@ mod tests {
                 assert!(!apart(&s, UP));
                 let pinch = pinched(&s, ZONE).unwrap();
                 assert!((pinch.at - 125.0 / 141.0).abs() < 1.0e-9, "{pinch:?}");
-                assert_eq!(pinch.turned_over, turned_over, "{pinch:?}");
+                assert_eq!(pinch.along, along, "{pinch:?}");
             }
         }
+    }
+
+    /// Every line across these slices rises, and two slices still meet: at `y = 0`, the side of `x = 1`
+    /// at `v = 399 / 800` is where that of `x = -1` is at `v = 401 / 800`. The slices lean by 5e-7.
+    #[test]
+    fn slices_that_lean_are_not_proved_apart() {
+        let (d, h) = (1.0e-6, 0.000_199_998_75);
+        let closed: Vec<_> = SQUARE.iter().chain(SQUARE.first()).collect();
+        let net = |d: f64| -> Vec<_> {
+            closed
+                .iter()
+                .flat_map(|&&[x, y]| {
+                    [
+                        [x, y, 0.0],
+                        [200.0 + x / 2.0, y / 2.0, h / 2.0 + d * x / 2.0],
+                        [400.0, 0.0, h],
+                    ]
+                })
+                .collect()
+        };
+        let surface = |points| {
+            let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+            let across = KnotVector::new(2, [[0.0; 3], [1.0; 3]].concat()).unwrap();
+            NurbsSurface::new(along, across, Net::new(5, 3, points).unwrap(), None).unwrap()
+        };
+        let s = surface(net(d));
+        // The middles of the sides `x = -1` and `x = 1`.
+        let [a, b] = [[1.5, 399.0 / 800.0], [3.5, 401.0 / 800.0]]
+            .map(|at| s.point_over(at.map(Ivl::from), [Approach::Above; 2]));
+        assert!(length(less(a, b)).hi < 1.0e-9, "{a:?} {b:?}");
+        assert!(!apart(&s, UP));
+        assert!(apart(&surface(net(0.0)), UP));
+    }
+
+    /// Heights 0, 2, 1 on two linear spans: each span goes one way, and the second comes back over
+    /// the first.
+    #[test]
+    fn slices_that_turn_back_at_a_knot_are_not_proved_apart() {
+        let surface = |heights: [f64; 3]| {
+            let closed: Vec<_> = SQUARE.iter().chain(SQUARE.first()).collect();
+            let points = closed
+                .iter()
+                .flat_map(|&&[x, y]| heights.map(|z| [x, y, z]))
+                .collect();
+            let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+            let across = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+            NurbsSurface::new(along, across, Net::new(5, 3, points).unwrap(), None).unwrap()
+        };
+        assert!(!apart(&surface([0.0, 2.0, 1.0]), UP));
+        assert!(apart(&surface([0.0, 1.0, 2.0]), UP));
+        assert!(apart(&surface([2.0, 1.0, 0.0]), UP));
+    }
+
+    /// The gap is to all of an end, not to its corners: a short slice over the middle of a long side
+    /// is far from every corner and on the end.
+    #[test]
+    fn a_slice_on_the_inside_of_an_end_is_not_clear_of_it() {
+        let ivl = |points: &[[f64; 3]]| -> Vec<[Ivl; 3]> {
+            points.iter().map(|p| p.map(Ivl::from)).collect()
+        };
+        let end = ivl(&[
+            [-9.0, -9.0, 0.0],
+            [9.0, -9.0, 0.0],
+            [9.0, 9.0, 0.0],
+            [-9.0, 9.0, 0.0],
+            [-9.0, -9.0, 0.0],
+        ]);
+        let slice = |y: f64, z: f64| ivl(&[[-1.0, y, z], [1.0, y, z], [-1.0, y, z]]);
+        assert!(!gap(&slice(-9.0, 0.0), &end, ZONE));
+        assert!(!gap(&slice(0.0, 0.0), &end, ZONE));
+        // One end of the slice on the end, the other off it.
+        let leaning = ivl(&[[0.0, 0.0, 3.0], [0.0, 0.0, 0.0], [0.0, 0.0, 3.0]]);
+        assert!(!gap(&leaning, &end, ZONE));
+        assert!(gap(&slice(0.0, 1.0), &end, ZONE));
+        // A point beside the slice, nearer one end of it than the slice is long.
+        let point = |z: f64| ivl(&[[0.9, 0.0, z]; 3]);
+        assert!(gap(&slice(0.0, 1.0), &point(1.1), ZONE));
+        assert!(!gap(&slice(0.0, 1.0), &point(1.0), ZONE));
     }
 
     /// Level slices of a square, up to 2.25 at `v = 3 / 4` and back to 2. Moved sideways the slice

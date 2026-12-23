@@ -1086,7 +1086,7 @@ place leaves that table in the change that does.
 
 ### `HeightSlices`
 
-- Proof owed: that each slice between the sections is free of itself, for sections of any shape.
+- Proof owed: that the slices between the sections share no point with one another, and that each is free of itself, for sections of any shape.
 - Pin method: none (no pin twin)
 - Sites: 1: `scx-make/src/loft/slab.rs (skinned)`
 - Cases: none

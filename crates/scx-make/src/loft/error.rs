@@ -451,9 +451,8 @@ pub enum LoftRefusal {
     /// face's own section (PF6872).
     BackThroughEnd,
     /// A solid loft thins to nothing between its ends: a whole slice across it is within the zone
-    /// of a line, along which its wall would pass through itself and be inside out on one side; or,
-    /// of a loft to a point that only its sections' heights can place, within the zone of a point
-    /// (PF6872).
+    /// of a line, along which its wall would meet itself; or, of a loft to a point that only its
+    /// sections' heights can place, within the zone of a point (PF6872).
     Pinched {
         /// Where across the sections, in the skin's parameter.
         at: f64,

@@ -878,7 +878,7 @@ fn a_loft_to_a_point_that_would_sink_into_itself_is_placed_by_height() {
 /// The slices of a loft to a point placed by height that thin to nothing on the way (PF6872): with a
 /// second section `k = 0.01` times the first and the point at `h = 12` its scale is
 /// `(1 - v)(1 - 141 v / 125)`, so the loft is one point at `v = 125 / 141`, a neck the writer has no
-/// vertex for. Narrowed one way alone it is a line there, and inside out past it.
+/// vertex for. Narrowed one way alone it is a segment there, along which the wall meets itself.
 #[test]
 fn a_loft_to_a_point_that_thins_to_nothing_on_the_way_is_refused() {
     use scx_make::loft::{LoftError, LoftRefusal};
@@ -903,18 +903,50 @@ fn a_loft_to_a_point_that_thins_to_nothing_on_the_way_is_refused() {
             other => panic!("{name}: {other:?}"),
         }
     }
-    // The second circle turned 30 degrees, the point overhead: one slice is a segment 2.2 mm long,
-    // which the wall passes through itself along, inside out just before it.
-    let sections = [
-        level(0.0, circle([0.0; 2], 10.0)),
-        grid_section(true, [0.0, 0.0, 10.0], 30.0, 0.3),
-    ];
-    let over = scx_num::vector3d::Point3::new(0.0, 0.0, 30.0);
-    match with_cx(|cx| loft_to_point(&sections, over, LoftEnd::Free, cx)) {
-        Err(scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::Pinched { at }))) => {
-            assert!((at - 0.780172).abs() < 1e-6, "turned: {at}");
+    // The same at the chord lengths, the point overhead or a little to the side.
+    for (a, b, x, want) in [
+        (0.1, 5.0, 5.0, 0.676200),
+        (10.0, 0.05, 5.0, 0.535697),
+        (0.1, 5.0, 0.0, 0.750295),
+        (10.0, 0.05, 0.0, 0.533649),
+    ] {
+        let sections = [level(0.0, rect(10.0, 5.0)), level(10.0, rect(a, b))];
+        let to = scx_num::vector3d::Point3::new(x, 0.0, 12.0);
+        match with_cx(|cx| loft_to_point(&sections, to, LoftEnd::Free, cx)) {
+            Err(scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::Pinched { at }))) => {
+                assert!((at - want).abs() < 1e-6, "{a} {b} {x}: {at}");
+            }
+            other => panic!("{a} {b} {x}: {other:?}"),
         }
-        other => panic!("turned: {other:?}"),
+    }
+    // The second circle turned 30 degrees: one slice is a segment 2.2 to 4.4 mm long, which the wall
+    // passes through itself along. Beside it the winding number about points within the loft is
+    // -1 with free ends, and 2 with a square start.
+    let square = LoftEnd::Square {
+        weight: 1.0,
+        order: 1,
+    };
+    for (end, x, h, want) in [
+        (LoftEnd::Free, 0.0, 30.0, 0.780172),
+        (LoftEnd::Free, 5.0, 30.0, 0.761198),
+        (LoftEnd::Free, 40.0, 30.0, 0.374494),
+        (LoftEnd::Free, 40.0, 12.0, 0.415071),
+        (square, 0.0, 30.0, 0.510726),
+        (square, 5.0, 30.0, 0.501880),
+        (square, 40.0, 30.0, 0.282793),
+        (square, 40.0, 12.0, 0.309381),
+    ] {
+        let sections = [
+            level(0.0, circle([0.0; 2], 10.0)),
+            grid_section(true, [0.0, 0.0, 10.0], 30.0, 0.3),
+        ];
+        let to = scx_num::vector3d::Point3::new(x, 0.0, h);
+        match with_cx(|cx| loft_to_point(&sections, to, end, cx)) {
+            Err(scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::Pinched { at }))) => {
+                assert!((at - want).abs() < 1e-6, "{end:?} {x} {h}: {at}");
+            }
+            other => panic!("{end:?} {x} {h}: {other:?}"),
+        }
     }
     // With the point overhead the skin at the chord lengths has such a neck, one point with the wall
     // facing out on both sides: built, as the pin builds it.

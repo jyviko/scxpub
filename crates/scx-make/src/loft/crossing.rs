@@ -12,10 +12,10 @@
 //!   rail the angle goes through 0, not through a half turn: beside the rail the one wall is
 //!   above the other before that place and below it after, so between the two they cross
 //!   ([`LoftRefusal::WallsCross`]).
-//! - **Turned over.** A whole slice across the loft is within the zone of a line, off both ends,
-//!   and the slices past it run the other way round, so the loft is inside out there
-//!   ([`LoftRefusal::Pinched`], [`super::slices`]). A neck of one point, with the wall facing out on
-//!   both sides, is a solid that touches itself, and is built.
+//! - **Shrunk to a segment.** A whole slice across the loft is within the zone of a line, clear of
+//!   both ends and longer than a point. The closed curve runs along it there and back, so two parts
+//!   of the wall meet all along it ([`LoftRefusal::Pinched`], [`super::slices`]). A neck of one point
+//!   is a solid that touches itself there, and is built.
 //!
 //! The pin builds such bodies, and its own check calls most of them valid
 //! (`bug:loft-walls-cross-between-sections`).
@@ -54,7 +54,7 @@ const HALVED: u32 = 4;
 const NEARER: usize = 12;
 
 /// Refuses the solid loft `plan` whose skin is proved to cross an end face
-/// ([`LoftRefusal::BackThroughEnd`]), to turn over where it thins to nothing ([`LoftRefusal::Pinched`]),
+/// ([`LoftRefusal::BackThroughEnd`]), to shrink to a segment between them ([`LoftRefusal::Pinched`]),
 /// or to have neighbouring walls that cross at the rail they share
 /// ([`LoftRefusal::WallsCross`]); the [module](self) has the rules.
 // perf: the heights of the skin's inner control points over each end plane, and three curves
@@ -81,7 +81,7 @@ pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<(), LoftEr
         }
     }
     stop.check().map_err(LoftError::Stopped)?;
-    if let Some(pinch) = pinched(skin, zone).filter(|p| p.turned_over) {
+    if let Some(pinch) = pinched(skin, zone).filter(|p| p.along) {
         return Err(LoftError::Refused(LoftRefusal::Pinched { at: pinch.at }));
     }
     match swapped(skin, &plan.cuts(skin).us, zone) {
