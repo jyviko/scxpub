@@ -1198,7 +1198,7 @@ fn between_pairs(
         let whole = line.between(of(&from, i), of(&to, i), way.backwards);
         let theirs = other.between(of(&from, 1 - i), of(&to, 1 - i), of(&ways, 1 - i).backwards);
         let skip = of(&before, i).map_or(0, |k| k + 1);
-        let stop = of(&next, i).unwrap_or(of(&ordered, i).len());
+        let stop = of(&next, i).unwrap_or_else(|| of(&ordered, i).len());
         for &c in of(&ordered, i).iter().take(stop).skip(skip) {
             let share = line.between(of(&from, i), &c, way.backwards) / whole;
             let q = shared(

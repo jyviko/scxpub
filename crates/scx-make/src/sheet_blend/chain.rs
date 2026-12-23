@@ -66,11 +66,19 @@ impl ChainPoint {
 
 /// How far a face's frame at a corner is turned from its edge's own: the angle of the leave
 /// direction, and the bend and change of bend within the tangent plane.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Turn {
     angle: f64,
     bend: f64,
     change: f64,
+}
+
+impl Turn {
+    const NONE: Self = Self {
+        angle: 0.0,
+        bend: 0.0,
+        change: 0.0,
+    };
 }
 
 /// How a blend leaves a chain's corner.
@@ -504,7 +512,7 @@ impl<'b> ChainLine<'b> {
     /// The frame at `s` with its direction and bend turned from the edge's own by `turn`.
     fn frame(&self, s: &Station, turn: Turn) -> Result<SectionFrame, SheetBlendError> {
         let seat = self.seat(s)?;
-        if turn == Turn::default() {
+        if turn == Turn::NONE {
             return frame_at(seat.surface, seat.uv, s.p, seat.own);
         }
         let (sin, cos) = fmath::sin_cos(turn.angle);
@@ -533,7 +541,7 @@ impl<'b> ChainLine<'b> {
     ///
     /// As [`section_frames`](crate::section_frames).
     pub fn frame_of(&self, at: &ChainPoint) -> Result<SectionFrame, SheetBlendError> {
-        self.frame(&at.station(), Turn::default())
+        self.frame(&at.station(), Turn::NONE)
     }
 
     /// How a blend leaves the corner `at` (one of [`ChainLine::corners`]): along the line the
@@ -648,7 +656,7 @@ impl<'b> ChainLine<'b> {
         }
         let length = self.between(from, to, backwards);
         // along the chain a run starts on the edge after its first corner
-        let [first, last] = corners.map(|c| c.map_or([Turn::default(); 2], |c| c.turns));
+        let [first, last] = corners.map(|c| c.map_or([Turn::NONE; 2], |c| c.turns));
         let ([_, start], [stop, _]) = if backwards {
             ([first[1], first[0]], [last[1], last[0]])
         } else {
