@@ -191,6 +191,7 @@ mod tests {
 
     use scx_curve::Curve;
     use scx_num::extent1d::Extent1d;
+    use scx_num::vector2d::Point2;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use crate::{Procedural, Revolution};
@@ -417,5 +418,166 @@ mod tests {
             &spindle(o + Vec3::X * (0.5 * zone), z, turned, false),
             RES
         ));
+    }
+
+    /// The revolution about the line through `at` along z of the curve through these control
+    /// points `(distance, height above at)`, starting its turn towards `start`.
+    fn turned_net(
+        at: Point3,
+        start: Vec3,
+        degree: usize,
+        knots: &[f64],
+        points: &[(f64, f64)],
+        weights: Option<&[f64]>,
+    ) -> Revolution {
+        let net = NurbsCurve::new(
+            KnotVector::new(degree, knots.to_vec()).expect("knots"),
+            points
+                .iter()
+                .map(|&(r, h)| (at + start * r + Vec3::Z * h).to_array())
+                .collect(),
+            weights.map(<[f64]>::to_vec),
+        )
+        .expect("net");
+        let range = net.domain();
+        Revolution::new(&Curve::Nurbs(Arc::new(net)), range, at, Vec3::Z).expect("revolution")
+    }
+
+    fn proc(r: &Revolution) -> Procedural {
+        Procedural::new(r.clone()).expect("procedural")
+    }
+
+    const TOL: f64 = 1e-5;
+    const CUP: [(f64, f64); 3] = [(1.0, 0.0), (2.0, 1.0), (2.0, 2.0)];
+
+    /// Review 1222yB: two walls four zones apart along an axis whose origin is so far off that
+    /// a height from it is rounded by more than that are not said to be one.
+    #[test]
+    fn far_from_the_origin_a_rounded_height_is_no_agreement() {
+        let far = Point3::new(0.0, 0.0, 1e12);
+        let wall = |up: f64| {
+            let net = NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).expect("knots"),
+                CUP.iter().map(|&(r, h)| [r, 0.0, h + up]).collect(),
+                None,
+            )
+            .expect("net");
+            let range = net.domain();
+            Revolution::new(&Curve::Nurbs(Arc::new(net)), range, far, Vec3::Z).expect("revolution")
+        };
+        let (a, b) = (wall(0.0), wall(4e-5));
+        let mid = Point2::new(0.0, 0.5);
+        assert!((proc(&a).point(mid) - proc(&b).point(mid)).length() > 3.9 * TOL);
+        assert_eq!(revolution_twin(&a, &b, TOL), None);
+        assert_eq!(revolution_twin(&b, &a, TOL), None);
+    }
+
+    /// Review 1222yB: a knot four roundings off moves a point by its share of the span times
+    /// the spread of the weights: 0.0025 mm here at a weight of 1e12. Two bases are one only
+    /// where their knots are.
+    #[test]
+    fn knots_a_rounding_apart_are_two_bases() {
+        let e = f64::EPSILON;
+        let at = |knot: f64, w: f64| {
+            turned_net(
+                Point3::ORIGIN,
+                Vec3::X,
+                1,
+                &[0.0, 0.0, knot, 1.0, 1.0],
+                &CUP,
+                Some(&[w, 1.0, 1.0]),
+            )
+        };
+        let (a, b) = (at(0.5, 1e12), at(0.5 + 4.0 * e, 1e12));
+        let mid = Point2::new(0.0, 0.5);
+        assert!((proc(&a).point(mid) - proc(&b).point(mid)).length() > 200.0 * TOL);
+        assert_eq!(revolution_twin(&a, &b, TOL), None);
+        assert_eq!(revolution_twin(&b, &a, TOL), None);
+        // the same knots, whatever the weights: one surface
+        for w in [1.0, 1e12] {
+            let c = turned_net(
+                Point3::ORIGIN,
+                Vec3::Y,
+                1,
+                &[0.0, 0.0, 0.5, 1.0, 1.0],
+                &CUP,
+                Some(&[w, 1.0, 1.0]),
+            );
+            let t = revolution_twin(&at(0.5, w), &c, TOL).expect("one surface");
+            assert!(t.gap < 1e-12, "{}", t.gap);
+        }
+    }
+
+    /// Review 1222yB: a stretch between knots four roundings long is a stretch: two nets whose
+    /// middle legs run it in four and in two are 0.7 mm apart half way.
+    #[test]
+    fn a_stretch_of_a_few_roundings_is_a_stretch() {
+        let e = f64::EPSILON;
+        let at = |over: f64| {
+            turned_net(
+                Point3::ORIGIN,
+                Vec3::X,
+                1,
+                &[0.0, 0.0, 0.5, 0.5 + over, 1.0, 1.0],
+                &[(1.0, 0.0), (1.0, 1.0), (2.0, 2.0), (2.0, 3.0)],
+                None,
+            )
+        };
+        let (a, b) = (at(4.0 * e), at(2.0 * e));
+        let mid = Point2::new(0.0, 0.5 + 2.0 * e);
+        assert!((proc(&a).point(mid) - proc(&b).point(mid)).length() > 0.7);
+        assert_eq!(revolution_twin(&a, &b, TOL), None);
+        assert_eq!(revolution_twin(&b, &a, TOL), None);
+    }
+
+    /// The bound holds the distance measured at paired uv, over ranges mapped onto each other
+    /// and read backwards, with the knots inside carried exactly; and one knot's multiplicity
+    /// or place changed is another basis.
+    #[test]
+    fn the_bound_holds_the_distance_at_paired_places() {
+        let points = [(3.0, -2.0), (4.0, 0.0), (2.5, 1.0), (3.5, 2.0), (1.0, 4.0)];
+        let weights = [1.0, 0.5, 3.0, 2.0, 1.0];
+        let knots = [0.0, 0.0, 0.0, 0.25, 0.75, 1.0, 1.0, 1.0];
+        let at = Point3::new(40.0, -25.0, 60.0);
+        let a = turned_net(at, Vec3::X, 2, &knots, &points, Some(&weights));
+        let back = |x: &[(f64, f64)]| x.iter().rev().copied().collect::<Vec<_>>();
+        let back_w: Vec<f64> = weights.iter().rev().copied().collect();
+        let wide = knots.map(|k| 3.0 + 4.0 * k);
+        let near: Vec<_> = points.iter().map(|&(r, h)| (r + 3e-6, h)).collect();
+        for b in [
+            turned_net(at, Vec3::Y, 2, &knots, &points, Some(&weights)),
+            turned_net(at, Vec3::Y, 2, &wide, &points, Some(&weights)),
+            turned_net(at, -Vec3::X, 2, &wide, &back(&points), Some(&back_w)),
+            turned_net(at, Vec3::Y, 2, &knots, &near, Some(&weights)),
+        ] {
+            let t = revolution_twin(&a, &b, TOL).expect("one surface");
+            assert!(t.gap <= TOL);
+            let (p, q) = (proc(&a), proc(&b));
+            // both start their turn at u = 0 and turn one way: a quarter or half apart
+            let apart = t.shift / core::f64::consts::TAU;
+            for i in 0..=40 {
+                let v = f64::from(i) / 40.0;
+                let x = p.point(Point2::new(apart.rem_euclid(1.0), v));
+                let y = q.point(Point2::new(0.0, t.v_on_b(v)));
+                let d = (x - y).length();
+                assert!(d <= t.gap + 1e-12, "{v}: {d} over {}", t.gap);
+            }
+        }
+        for other in [
+            [
+                0.0,
+                0.0,
+                0.0,
+                0.25,
+                0.75 + 2.0 * f64::EPSILON,
+                1.0,
+                1.0,
+                1.0,
+            ],
+            [0.0, 0.0, 0.0, 0.25, 0.25, 1.0, 1.0, 1.0],
+        ] {
+            let b = turned_net(at, Vec3::Y, 2, &other, &points, Some(&weights));
+            assert_eq!(revolution_twin(&a, &b, TOL), None);
+        }
     }
 }

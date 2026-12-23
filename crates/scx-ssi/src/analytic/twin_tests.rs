@@ -577,3 +577,110 @@ fn parts_of_a_turned_revolution_share_what_both_reach() {
     let off = vase(Point3::new(4.5e-4, 0.0, 0.0), Vec3::Z, Vec3::Y, &VASE);
     assert!(!one_surface(&ask(&a, &ae, &off, &be)));
 }
+
+/// The degree-one vase `(1, 0), (2, 1), (2, 2)` about z, starting its turn towards `start`.
+fn cup(start: Vec3) -> Surface {
+    let e = start.normalized().unwrap().as_vec();
+    let net = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap(),
+        [(1.0, 0.0), (2.0, 1.0), (2.0, 2.0)]
+            .map(|(r, h)| (e * r + Vec3::Z * h).to_array())
+            .to_vec(),
+        None,
+    )
+    .unwrap();
+    let r = Revolution::new(
+        &Curve::Nurbs(Arc::new(net)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Point3::ORIGIN,
+        Vec3::Z,
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+}
+
+/// Each piece's `u` on the two surfaces, lowest first.
+fn us(ps: &[Overlap]) -> Vec<([f64; 2], [f64; 2])> {
+    let mut us: Vec<_> = ps
+        .iter()
+        .map(|p| ([p.on_a[0].x, p.on_a[1].x], [p.on_b[0].x, p.on_b[1].x]))
+        .collect();
+    us.sort_by(|p, q| p.0[0].total_cmp(&q.0[0]));
+    us
+}
+
+/// Review 1222yB: every meridian two parts of one turned revolution share is told. The two
+/// halves of a vase meet along both their sides, in either order; a half and the rest of the
+/// vase and a little more overlap by that and still meet along the other side; and a narrow
+/// second overlap, a tenth of a millimetre and less, stands beside a wide one.
+#[test]
+fn every_side_two_parts_of_a_turned_revolution_share_is_told() {
+    let (a, b) = (cup(Vec3::X), cup(Vec3::Y));
+    let part = |lo: f64, hi: f64| Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+    // `b`'s u is a quarter behind `a`'s
+    let (half, rest) = (part(0.0, 0.5), part(0.25, 0.75));
+    for (x, xe, y, ye, want) in [
+        (&a, &half, &b, &rest, [(0.0, 0.75), (0.5, 0.25)]),
+        (&b, &rest, &a, &half, [(0.25, 0.5), (0.75, 0.0)]),
+    ] {
+        let ps = pieces(ask(x, xe, y, ye));
+        one_place(x, y, &ps);
+        let got = us(&ps);
+        assert_eq!(got.len(), 2, "{got:?}");
+        for ((on_x, on_y), (wx, wy)) in got.iter().zip(want) {
+            assert!(on_x.iter().all(|u| (u - wx).abs() < 1e-12), "{got:?}");
+            assert!(on_y.iter().all(|u| (u - wy).abs() < 1e-12), "{got:?}");
+        }
+    }
+    // an overlap at one side, a touch at the other
+    let more = part(0.125, 0.75);
+    for (x, xe, y, ye) in [(&a, &half, &b, &more), (&b, &more, &a, &half)] {
+        let ps = pieces(ask(x, xe, y, ye));
+        one_place(x, y, &ps);
+        let widths: Vec<f64> = us(&ps).iter().map(|(u, _)| u[1] - u[0]).collect();
+        assert_eq!(widths.len(), 2, "{widths:?}");
+        assert!(
+            widths.iter().filter(|w| w.abs() < 1e-12).count() == 1
+                && widths.iter().any(|w| (w - 0.125).abs() < 1e-12),
+            "{widths:?}"
+        );
+    }
+    // overlaps at both sides, one of them narrow: from far wider than the zone to about ten
+    for narrow in [1e-2, 1e-5] {
+        let both = part(0.125, 0.75 + narrow);
+        for (x, xe, y, ye) in [(&a, &half, &b, &both), (&b, &both, &a, &half)] {
+            let ps = pieces(ask(x, xe, y, ye));
+            one_place(x, y, &ps);
+            let mut widths: Vec<f64> = us(&ps).iter().map(|(u, _)| u[1] - u[0]).collect();
+            widths.sort_by(f64::total_cmp);
+            assert_eq!(widths.len(), 2, "{widths:?}");
+            assert!(
+                (widths[0] / narrow - 1.0).abs() < 0.2 && (widths[1] - 0.125).abs() < 1e-12,
+                "{widths:?}"
+            );
+        }
+    }
+}
+
+/// The same of the closed forms' walls: two half cylinders on one axis meet along both rulings.
+#[test]
+fn two_half_cylinders_touch_along_both_rulings() {
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::Cylinder;
+    let wall = |x: Vec3| {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+        Surface::Cylinder(Cylinder::new(f, Length::from_mm(3.0), Sense::Forward).unwrap())
+    };
+    let whole = 1.0;
+    let half = Extent2d::from_bounds(0.0, 0.0, whole / 2.0, 4.0).unwrap();
+    let (a, b) = (wall(Vec3::X), wall(-Vec3::X));
+    let ps = pieces(ask(&a, &half, &b, &half));
+    one_place(&a, &b, &ps);
+    assert_eq!(ps.len(), 2, "{ps:?}");
+    let mut at: Vec<f64> = ps.iter().map(|p| a.point(p.on_a[0]).x).collect();
+    at.sort_by(f64::total_cmp);
+    assert!(
+        (at[0] + 3.0).abs() < 1e-9 && (at[1] - 3.0).abs() < 1e-9,
+        "{at:?}"
+    );
+}
