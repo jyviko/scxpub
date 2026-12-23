@@ -2487,7 +2487,7 @@ impl<R: Rules> Cell<'_, R> {
             }
         }
         let mut local = if roots.isolated {
-            inner
+            inner.clone()
         } else {
             match (inner.first(), inner.last()) {
                 (Some(&p), Some(&q)) if q - p <= 2.0 * w => {
@@ -2561,6 +2561,83 @@ impl<R: Rules> Cell<'_, R> {
                 local.push(x);
             }
         }
+        // The segment as [`EdgeLine`] reads it, made only where a proof is asked.
+        let edge_line = || {
+            // The segment's length in `g`'s unit square over its length in the cell's.
+            #[allow(clippy::cast_precision_loss)]
+            let line_at = line as f64 / SCALE;
+            let per_cell = (gb - ga) / (fb - fa);
+            EdgeLine {
+                g,
+                horizontal,
+                at: c,
+                along: [ga, gb],
+                e: &e,
+                reach: self.reach_across(horizontal, line_at, [fa, fb]) * per_cell,
+                w,
+            }
+        };
+        // Several roots within one end's window, of which one at most is kept above, or one
+        // moved to the end: the curve between two of them, or between one and the end, leaves the edge inside the window, as far as the field's rate
+        // along the edge takes it, whatever their distance (PF7363, review 1237B: roots 2^-19
+        // apart, their section 24 tolerances deep). Dropped only where it is proved within the
+        // coincidence, else every crossing of the window is kept where it lies.
+        let mut proved = true;
+        for (k, &grid) in ends.iter().enumerate() {
+            let in_window = |x: f64| if k == 0 { x < w } else { x > 1.0 - w };
+            let mut places: Vec<f64> = roots.places.clone();
+            if k == 1 {
+                places.reverse();
+            }
+            let count = places.iter().take_while(|x| in_window(**x)).count();
+            let end = if k == 0 { 0.0 } else { 1.0 };
+            // One root there is a crossing kept where it lies, or moved to the end.
+            let moved = || places.first() != Some(&end) && local.contains(&end);
+            if count == 0 || (count == 1 && !moved()) {
+                continue;
+            }
+            let next = places.get(count).copied().unwrap_or(1.0 - end);
+            places.truncate(count);
+            let odd = local.iter().filter(|x| in_window(**x)).count() % 2 == 1;
+            match edge_line().window([end, next], &places, grid, odd) {
+                Window::Dropped => {}
+                Window::Unproved => proved = false,
+                Window::Crossed(mut at) => {
+                    local.retain(|x| !in_window(*x));
+                    if k == 0 {
+                        at.append(&mut local);
+                        local = at;
+                    } else {
+                        at.reverse();
+                        local.append(&mut at);
+                    }
+                }
+            }
+        }
+        // So with the roots taken as one place inside the segment, where some are undecided.
+        if let (false, Some(&p), Some(&q)) = (roots.isolated, inner.first(), inner.last())
+            && p < q
+        {
+            let before = roots.places.iter().rev().find(|x| **x < p);
+            let after = roots.places.iter().find(|x| **x > q);
+            let from = before.copied().unwrap_or(0.0);
+            let next = after.copied().unwrap_or(1.0);
+            let line = edge_line();
+            let within = |x: &f64| (p..=q).contains(x);
+            let odd = local.iter().any(within);
+            match line
+                .sign(from, p)
+                .map(|s| line.window([p, next], &inner, s, odd))
+            {
+                Some(Window::Dropped) => {}
+                None | Some(Window::Unproved) => proved = false,
+                Some(Window::Crossed(at)) => {
+                    let k = local.iter().take_while(|x| **x < p).count();
+                    local.retain(|x| !within(x));
+                    local.splice(k..k, at);
+                }
+            }
+        }
         // Roots at both ends, and as many kept as the ends' signs ask for: a root dropped at
         // each end is a crossing lost at each where the field between has the other sign
         // (PF7363: a rail zero at both its knots and under the other surface between them, its
@@ -2598,29 +2675,16 @@ impl<R: Rules> Cell<'_, R> {
         // here: an edge with neither is read as the field is, of one sign up to the grid point,
         // and the squares about that point read its sign alike. A field under its error all
         // over (two surfaces that touch along the rim) drops none, and no split would sign it.
-        let mut proved = true;
         let dropped = |k: usize, c: Option<&f64>| {
             near_end.get(k) == Some(&true) || c.is_some_and(|&c| ends.get(k) != Some(&(c >= 0.0)))
         };
         let (from, to) = (dropped(0, e.first()), dropped(1, e.last()));
         if (from && to) || (!roots.isolated && (from || to)) {
-            // The segment's length in `g`'s unit square over its length in the cell's.
-            #[allow(clippy::cast_precision_loss)]
-            let line_at = line as f64 / SCALE;
-            let per_cell = (gb - ga) / (fb - fa);
-            let edge = EdgeLine {
-                g,
-                horizontal,
-                at: c,
-                along: [ga, gb],
-                e: &e,
-                reach: self.reach_across(horizontal, line_at, [fa, fb]) * per_cell,
-                w,
-            };
+            let edge = edge_line();
             // Up to a kept root's own window, past which its sign is the end's.
             let first = local.first().map_or(1.0, |x| x - w);
             let last = local.last().map_or(0.0, |x| x + w);
-            proved = edge.crossed_once()
+            proved &= edge.crossed_once()
                 || (!from || edge.keeps_sign(ends[0], [w, first.min(1.0 - w)]))
                     && (!to || edge.keeps_sign(ends[1], [last.max(w), 1.0 - w]));
         }
@@ -2652,6 +2716,17 @@ impl<R: Rules> Cell<'_, R> {
             .and_then(|uv| scx_surface::no_width::partial_bounds(&self.net, &uv))
             .map_or(wide, |(j, _)| over(j.get(k)).clamp(wide, 4.0 * wide))
     }
+}
+
+/// What [`EdgeLine::window`] makes of the roots within one end's window of a segment.
+#[derive(Debug, PartialEq)]
+enum Window {
+    /// The curve between those not kept is within the coincidence of the line.
+    Dropped,
+    /// Neither that nor their crossings are proved.
+    Unproved,
+    /// Every crossing there, from the end inward, where it lies.
+    Crossed(Vec<f64>),
 }
 
 /// A segment of a grid line whose roots at its ends are to be dropped ([`Cell::crossings`]).
@@ -2694,6 +2769,79 @@ impl EdgeLine<'_> {
         c.iter().all(|&x| x > err) || c.iter().all(|&x| x < -err)
     }
 
+    /// The field's error on the line: its own, and the rounding at the size of the field's
+    /// values there, by de Casteljau on the coefficients' magnitudes across the line, not at
+    /// the size of its values across the square.
+    fn error(&self) -> f64 {
+        let (du, dv) = self.g.f.degrees();
+        let rounding = gamma(12 * (du + dv) + 6);
+        let on = |c: Vec<f64>| {
+            let c: Vec<f64> = c.into_iter().map(f64::abs).collect();
+            eval1(&c, self.at)
+        };
+        let size = if self.horizontal {
+            (0..=du).map(|i| on(row(&self.g.f, i))).fold(0.0, f64::max)
+        } else {
+            (0..=dv)
+                .map(|j| on(column(&self.g.f, j)))
+                .fold(0.0, f64::max)
+        };
+        up(self.g.err + rounding * size)
+    }
+
+    /// The field's sign midway between `a` and `b` on the segment, where it is past
+    /// [`Self::error`].
+    fn sign(&self, a: f64, b: f64) -> Option<bool> {
+        let x = eval1(self.e, 0.5 * (a + b));
+        (x.abs() > self.error()).then_some(x > 0.0)
+    }
+
+    /// What the roots `places` within the window of the segment's `end` come to, from the end
+    /// inward, `next` the root after them (or the other end), `grid` the sign the end's grid
+    /// point has, and `odd` whether an odd number of them is kept as crossings.
+    ///
+    /// Between two of them the field has one sign, read midway past [`Self::error`]; the
+    /// crossings are where it changes, from the grid point's sign on. A stretch whose sign is
+    /// not that of the segment past the window holds the curve that is lost with its roots: it
+    /// is dropped where [`Self::keeps_sign`] proves it within the coincidence of the line. So
+    /// does the stretch between the end and a single root moved to it: the curve that leaves
+    /// by the root comes back across the line through the end.
+    fn window(&self, [end, next]: [f64; 2], places: &[f64], grid: bool, odd: bool) -> Window {
+        let past = grid != odd;
+        let (mut crossed, mut now) = (Vec::new(), grid);
+        let (mut sure, mut within) = (true, true);
+        let mut from = end;
+        for &x in places {
+            if x != from {
+                let read = self.sign(from, x);
+                sure &= read.is_some();
+                if read != Some(past) {
+                    within &= self.keeps_sign(past, [from.min(x), from.max(x)]);
+                }
+                if let Some(s) = read.filter(|s| *s != now) {
+                    crossed.push(from);
+                    now = s;
+                }
+            }
+            from = x;
+        }
+        match self.sign(from, next) {
+            Some(s) if s != now => {
+                crossed.push(from);
+                now = s;
+            }
+            Some(_) => {}
+            None => sure = false,
+        }
+        if within {
+            Window::Dropped
+        } else if sure && now == past {
+            Window::Crossed(crossed)
+        } else {
+            Window::Unproved
+        }
+    }
+
     /// The most pieces [`Self::keeps_sign`] reads: past them the stretch is not proved.
     const PIECES: usize = 64;
 
@@ -2704,9 +2852,7 @@ impl EdgeLine<'_> {
     /// at least `m` all over the strip of that width beside it, so it is back at zero within
     /// `d / m`. An empty stretch hides none.
     ///
-    /// The error is the field's own and the rounding at the size of the field's values on the
-    /// line, by de Casteljau on the coefficients' magnitudes there, not at the size of its
-    /// values across the square: on a side of the square, exact but for the restriction.
+    /// The error is [`Self::error`]: on a side of the square, exact but for the restriction.
     fn keeps_sign(&self, positive: bool, [a, b]: [f64; 2]) -> bool {
         if a >= b {
             return true;
@@ -2723,11 +2869,7 @@ impl EdgeLine<'_> {
                 (0..=dv).map(|j| column(&g.f, j)).collect()
             }
         };
-        let size = across(self.g)
-            .into_iter()
-            .map(|c| eval1(&abs(c), self.at))
-            .fold(0.0_f64, f64::max);
-        let err = up(self.g.err + rounding * size);
+        let err = self.error();
         // The rate off the line over the strip: its least and greatest coefficients along it.
         let rate = if self.horizontal {
             self.g.deriv_v()
@@ -3126,7 +3268,14 @@ impl<R: Rules> Cell<'_, R> {
                     seen.entry(c.key).or_insert((0, *c)).0 += 1;
                 }
             }
+            // What a segment of the group's edges taken unproved may hide (row PF7363) lies in
+            // the group's squares or in the graph squares that take the segment with them: the
+            // group's chords state the box of both, so every point of a piece lost there is
+            // within the bound of each of them.
+            let beside = self.beside(&members, nodes, read, memo);
+            let with_beside = |b: Extent3d| beside.map_or(b, |x| b.union(x));
             let mut ring_uv = None;
+            let mut reached = bbox;
             let blind = seen.is_empty();
             let group: Vec<&Square> = members
                 .iter()
@@ -3207,9 +3356,11 @@ impl<R: Rules> Cell<'_, R> {
                         split.extend(ks);
                         continue;
                     }
-                    // The curves lost are within the group's box: only one within the
-                    // tolerance is dropped.
-                    Ring::Empty if blind && rimmed && !wide => continue,
+                    // The curves lost are within that box: only one within the tolerance is
+                    // dropped, no rounding floor added to it.
+                    Ring::Empty if blind && rimmed && diagonal(&with_beside(bbox)) <= self.tol => {
+                        continue;
+                    }
                     Ring::Empty | Ring::Refused if blind => return Ok(Err(bbox)),
                     // No ring to read: the proved node's own read stands.
                     Ring::Empty | Ring::Refused => {}
@@ -3245,9 +3396,13 @@ impl<R: Rules> Cell<'_, R> {
                                 return Ok(Err(grown));
                             }
                         }
+                        reached = grown;
                         taken.extend(ring);
                     }
                 }
+            }
+            if beside.is_some() {
+                err = err.max(diagonal(&with_beside(reached)));
             }
             let outer: Vec<Crossing> = seen
                 .values()
@@ -3328,6 +3483,45 @@ impl<R: Rules> Cell<'_, R> {
             joins,
             ..NodeRead::default()
         }))
+    }
+
+    /// The box of the graph squares that share with the node squares `members` a segment not
+    /// proved to hide no curve ([`Memo::unproved`]), or `None` where there is none. Such a
+    /// square takes the segment only where its own box is within the tolerance.
+    fn beside(
+        &self,
+        members: &[usize],
+        nodes: &[(Square, Extent3d)],
+        read: &GraphRead<'_>,
+        memo: &Memo,
+    ) -> Option<Extent3d> {
+        let on = |[s0, s1, t0, t1]: [u64; 4], key: &(bool, u64, u64, u64)| {
+            let &(horizontal, line, a, b) = key;
+            if horizontal {
+                (line == t0 || line == t1) && s0 <= a && b <= s1
+            } else {
+                (line == s0 || line == s1) && t0 <= a && b <= t1
+            }
+        };
+        let shared: Vec<_> = memo
+            .unproved
+            .iter()
+            .filter(|key| {
+                members
+                    .iter()
+                    .filter_map(|&k| nodes.get(k))
+                    .any(|(q, _)| on(q.grid(), key))
+            })
+            .collect();
+        if shared.is_empty() {
+            return None;
+        }
+        read.squares
+            .iter()
+            .zip(read.boxes)
+            .filter(|((q, _), _)| shared.iter().any(|key| on(q.grid(), key)))
+            .filter_map(|(_, b)| *b)
+            .reduce(Extent3d::union)
     }
 
     /// The crossings of a node square's four edges, or `None` where one is not decided.

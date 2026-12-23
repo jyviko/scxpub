@@ -1475,3 +1475,202 @@ fn an_edge_hides_no_curve_where_monotone_or_within_the_coincidence() {
     assert_eq!(read(dip, 1e-6), (false, true));
     assert_eq!(read(dip, 1e-8), (false, false));
 }
+
+/// Two roots within one end's window of an edge, a curve between them 13 to 1500 tolerances
+/// deep (row PF7363, review 1237B): `v = C (u - a) (b - u)`, `b` 2^-19, a fifth of the
+/// tolerance, and `a` the corner or a quarter of it. The two were dropped as one place, and no
+/// section answered. In each reading, and at either end of the edge, the one chain is
+/// answered, from root to root and to the top between them.
+#[test]
+fn two_roots_in_one_ends_window_keep_the_curve_between_them() {
+    let b = 1.0 / f64::from(1_u32 << 19);
+    for a in [0.0, 0.25 * b] {
+        for power in [28, 34] {
+            let c = 2.0_f64.powi(power);
+            let along = [
+                c * a * b,
+                c * (a * b - 0.5 * (a + b)),
+                c * (1.0 - a) * (1.0 - b),
+            ];
+            let top = 0.25 * c * (b - a) * (b - a);
+            for far in [false, true] {
+                let mut rows: Vec<Vec<f64>> = along.iter().map(|&x| vec![x, x + 1.0]).collect();
+                if far {
+                    rows.reverse();
+                }
+                for (name, how, f) in readings(&rows, 0.0) {
+                    let name = format!("{a:e} 2^{power} far {far} {name}");
+                    let chains = unit_chains(f, how).unwrap_or_else(|at| panic!("{name}: {at:?}"));
+                    assert_eq!(chains.len(), 1, "{name}: {chains:?}");
+                    let chain: Vec<[f64; 2]> = chains[0]
+                        .iter()
+                        .map(|&[u, v]| [if far { 1.0 - u } else { u }, v])
+                        .collect();
+                    let ends = [chain[0], chain[chain.len() - 1]];
+                    for (end, x) in [
+                        (ends[0][0].min(ends[1][0]), a),
+                        (ends[0][0].max(ends[1][0]), b),
+                    ] {
+                        assert!((end - x).abs() < 1e-9, "{name}: {ends:?}");
+                    }
+                    for &[u, v] in &chain {
+                        // The curve's place along the edge at that height, on either side.
+                        let half = 0.5 * (b - a) * (1.0 - (v / top).min(1.0)).max(0.0).sqrt();
+                        let off = ((u - 0.5 * (a + b)).abs() - half).abs();
+                        assert!(off < 1e-9 || (v - top).abs() < 1e-6, "{name}: {u} {v}");
+                    }
+                    let high = chain.iter().map(|p| p[1]).fold(0.0, f64::max);
+                    assert!(top - high <= 1e-5, "{name}: {high} of {top}");
+                }
+            }
+        }
+    }
+}
+
+/// A square of level `level` at grid column and row `i` and `j` (in squares of that level),
+/// its field `g`.
+fn square_of(level: u32, i: u64, j: u64, g: Bounded) -> Square {
+    let side = 1_u64 << (MAX_LEVEL - level);
+    Square {
+        i: i * side,
+        j: j * side,
+        level,
+        g,
+        wk: None,
+        hess: None,
+        in_loop: false,
+        local: false,
+    }
+}
+
+/// What [`Cell::node_arcs`] makes of the node squares `nodes` beside the graph squares
+/// `graph` in a cell of field `g` over `uv`, its sides on the rim where `rim`: each
+/// chord vertex and the bound it states, or `None` where the group is refused.
+fn node_verts(
+    g: Bounded,
+    uv: Extent2d,
+    rim: bool,
+    nodes: &[Square],
+    graph: &[Square],
+) -> Option<Vec<(Point2, f64)>> {
+    let surface = flat_square();
+    let (net, j, d2) = cell_bounds(&surface, &uv).unwrap();
+    let plain = Plain::<false> {
+        floor: 1e-9,
+        surface: &surface,
+    };
+    let cell = Cell {
+        id: 0,
+        uv,
+        tol: 1e-5,
+        bar: 1e-5,
+        g,
+        j,
+        d2,
+        net,
+        rim: [rim; 4],
+        rules: &plain,
+    };
+    let boxed = |q: &Square| surface.box_over(cell.square_uv(q).unwrap()).unwrap();
+    let nodes: Vec<(Square, Extent3d)> = nodes.iter().map(|q| (q.clone(), boxed(q))).collect();
+    let squares: Vec<(Square, bool)> = graph.iter().map(|q| (q.clone(), true)).collect();
+    let boxes: Vec<Option<Extent3d>> = graph.iter().map(|q| Some(boxed(q))).collect();
+    let cuts = Cell::<Plain<'_, false>>::cuts(nodes.iter().map(|n| &n.0).chain(graph));
+    let mut memo = Memo::default();
+    memo.set_nodes(&nodes);
+    // The graph squares take the group's edges and read no arc of their own.
+    for q in graph {
+        let arcs = cell.square_arcs(q, true, true, &mut memo, &cuts).unwrap();
+        assert!(arcs.is_empty());
+    }
+    let spans = vec![0..0; graph.len()];
+    let read = GraphRead {
+        squares: &squares,
+        boxes: &boxes,
+        arcs: &spans,
+    };
+    let (mut arcs, mut ports) = (Vec::new(), BTreeMap::new());
+    let got = cell
+        .node_arcs(
+            &nodes,
+            &read,
+            &mut memo,
+            &cuts,
+            &mut arcs,
+            &mut ports,
+            &mut Budget::new(1000),
+            &Stop::new(),
+        )
+        .unwrap();
+    match got {
+        Ok(found) => {
+            assert!(found.split.is_empty() && found.failed.is_empty() && found.joins.is_empty());
+            Some(arcs.iter().flat_map(|a| a.verts.clone()).collect())
+        }
+        Err(_) => None,
+    }
+}
+
+/// A piece lost at a node square's edge (row PF7363, review 1237B): the section
+/// `v = 1/2 + 1.96 u' (1 - u')`, `u' = 2 u`, leaves the node square under it by their shared
+/// edge and comes back, the edge not read. It lies in the square above, up to a tolerance past
+/// the node's box: every vertex the node answers states a bound that holds it whole, which the
+/// node box's diagonal is not.
+#[test]
+fn a_piece_lost_beside_a_node_is_within_the_bound_of_its_chords() {
+    let at = |u: f64, v: f64| v - 0.5 - 1.96 * u * (1.0 - u);
+    // Quadratic along `u`, linear along `v`, over `[0, 1] x [v0, v1]` with `u` run to `wide`.
+    let over = |wide: f64, v0: f64, v1: f64| {
+        let row = |v: f64| {
+            let (a, m, b) = (at(0.0, v), at(0.5 * wide, v), at(wide, v));
+            [a, 2.0 * m - 0.5 * (a + b), b]
+        };
+        let (lo, hi) = (row(v0), row(v1));
+        let f = Bernstein2::new(2, 1, (0..3).flat_map(|k| [lo[k], hi[k]]).collect()).unwrap();
+        Bounded { f, err: 0.15 }
+    };
+    // Squares of 1e-6 by 8e-6.
+    let uv = Extent2d::from_bounds(0.0, 0.0, 2e-6, 1.6e-5).unwrap();
+    let node = square_of(1, 0, 0, over(1.0, 0.0, 0.5));
+    let above = square_of(1, 0, 1, over(1.0, 0.5, 1.0));
+    let verts = node_verts(over(2.0, 0.0, 1.0), uv, false, &[node], &[above]).unwrap();
+    assert!(!verts.is_empty());
+    let node_box = 1e-6_f64.hypot(8e-6);
+    let mut past = false;
+    for k in 0..=64 {
+        let u = f64::from(k) / 64.0;
+        let lost = [1e-6 * u, 1.6e-5 * (0.5 + 1.96 * u * (1.0 - u))];
+        for (p, err) in &verts {
+            let off = (p.x - lost[0]).hypot(p.y - lost[1]);
+            assert!(
+                off <= *err,
+                "{lost:?} is {off} from {p:?}, which states {err}"
+            );
+            past |= off > node_box;
+        }
+    }
+    assert!(past);
+}
+
+/// A section in and out by the rim of the extent, the rim edge not read (row PF7363, review
+/// 1237B): dropped only where the group's box is within the tolerance, not within it and two
+/// rounding floors. The field is a saddle whose floor is a fifth of its box.
+#[test]
+fn a_group_reading_no_crossing_on_the_rim_is_dropped_only_within_the_tolerance() {
+    let rows = [0.0, -0.1, 0.0].map(|x| [x, x + 0.5, x + 0.5]);
+    let g = Bounded {
+        f: Bernstein2::new(2, 2, rows.concat()).unwrap(),
+        err: 0.02,
+    };
+    for (size, dropped) in [(0.9e-5, true), (1.2e-5, false)] {
+        let side = size / 2.0_f64.sqrt();
+        let uv = Extent2d::from_bounds(0.0, 0.0, side, side).unwrap();
+        let node = square_of(0, 0, 0, g.clone());
+        let floor = node
+            .floor_span(&flat_square().box_over(uv).unwrap(), [side, side])
+            .unwrap();
+        assert!(1.2e-5 < 1e-5 + 2.0 * floor, "{floor}");
+        let got = node_verts(g.clone(), uv, true, &[node], &[]);
+        assert_eq!(got.map(|v| v.len()), dropped.then_some(0), "{size}");
+    }
+}
