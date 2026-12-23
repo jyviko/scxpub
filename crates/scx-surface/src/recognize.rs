@@ -133,12 +133,27 @@ pub struct Recognized {
     /// the extent it was recognised over, to [`Recognized::surface`].
     pub deviation: Length,
     /// What the proof of the surface's side left unread ([`Owed::SingularPiece`],
-    /// [`Owed::UnreadSpan`]): empty unless a stated exception of [`agree`] applied. Each
-    /// is a piece or span of the extent whose sign against the given normals is not proved.
+    /// [`Owed::UnreadSpan`], [`Owed::RoundedPole`]): empty unless a stated exception of [`agree`]
+    /// applied. Each is a piece, span or strip of the extent whose sign against the given normals is
+    /// not proved.
     pub owed: Vec<Owed>,
-    /// Whether the side is not proved within a rounding of an end the given surface is drawn to a
-    /// point at by rounding alone ([`NormalSide::rounded_pole`]).
-    pub rounded_pole: bool,
+    /// The box [`Recognized::surface`]'s side is proved over, in the given surface's own parameters,
+    /// where that is not the whole extent: it stops short of an end the given surface is drawn to a
+    /// point at by rounding alone ([`NormalSide::short`]), by a strip whose image is no longer across
+    /// than the accuracy asked for (rows `PF6775`, `PF6664`). Then [`Owed::RoundedPole`] is owed. The
+    /// deviation holds on the strip too. Where no strip is that small nothing is recognised.
+    pub short: Option<Extent2d>,
+}
+
+impl Recognized {
+    /// Whether no strip is left out of what the side is proved over ([`Recognized::short`]): what a
+    /// caller asks that takes [`Recognized::surface`]'s side for the whole face, besides the kind and
+    /// the distance: where one is left out, it keeps the given surface, or shows that its face is clear of
+    /// the strip.
+    #[must_use]
+    pub fn side_reaches_ends(&self) -> bool {
+        self.short.is_none()
+    }
 }
 
 /// A kind's sizes as a file writes them, including those the kind refuses.
@@ -189,7 +204,7 @@ pub fn recognize_written(
         surface,
         deviation: Length::ZERO,
         owed: Vec::new(),
-        rounded_pole: false,
+        short: None,
     };
     match *written {
         Written::Cone {
@@ -217,7 +232,7 @@ pub fn recognize_written(
                     surface: Surface::Sphere(sphere),
                     deviation: major,
                     owed: Vec::new(),
-                    rounded_pole: false,
+                    short: None,
                 });
             }
             Torus::new(frame, major, minor, sense).map(|t| exact(Surface::Torus(t)))
@@ -323,18 +338,26 @@ pub fn recognize_kinds(
     let acc = accuracy.length().mm();
     let found = match &restricted {
         Surface::Cone(c) => Some(cone(c, over, acc)),
-        Surface::Nurbs(n) => match level(n) {
-            Some(l) => {
+        Surface::Nurbs(n) => {
+            if let Some((l, pace)) = level(n) {
                 let whole = Surface::Nurbs(l.clone());
-                nurbs([&whole, &whole], &l, over, acc, kinds, budget, stop)?
+                nurbs([&whole, &whole], &l, over, acc, kinds, budget, stop)?.and_then(|r| {
+                    // the same points at other parameters: the box is taken back to the caller's
+                    let short = match r.short {
+                        Some(b) => Some(own_box(&whole, pace, &b, acc)?),
+                        None => None,
+                    };
+                    Some(Recognized { short, ..r })
+                })
+            } else {
+                nurbs([&restricted, surface], n, over, acc, kinds, budget, stop)?
             }
-            None => nurbs([&restricted, surface], n, over, acc, kinds, budget, stop)?,
-        },
+        }
         _ => Some(Recognized {
             surface: restricted,
             deviation: Length::ZERO,
             owed: Vec::new(),
-            rounded_pole: false,
+            short: None,
         }),
     };
     Ok(found.filter(|r| kinds.holds_surface(&r.surface)))
@@ -380,7 +403,7 @@ pub fn candidates(
     let Surface::Nurbs(n) = &restricted else {
         return Ok(Vec::new());
     };
-    let levelled = level(n).map(Surface::Nurbs);
+    let levelled = level(n).map(|(l, _)| Surface::Nurbs(l));
     let restricted = levelled.unwrap_or(restricted);
     let Surface::Nurbs(n) = &restricted else {
         return Ok(Vec::new());
@@ -434,8 +457,8 @@ pub fn candidates(
 /// ([`crate::balance`], row `PF1835`): the same surface on the same knots and domain, its pace
 /// along that direction no longer crushed toward one end, so the samples spread over it and
 /// the certificate reads a level weight form. `None` where nothing changes: a polynomial or
-/// periodic surface, level weights, or a scaling that would not be exact.
-fn level(n: &NurbsSurface<3>) -> Option<Arc<NurbsSurface<3>>> {
+/// periodic surface, level weights, or a scaling that would not be exact. With the change of pace.
+fn level(n: &NurbsSurface<3>) -> Option<(Arc<NurbsSurface<3>>, Balance)> {
     let weights = n.weights()?;
     if n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some() {
         return None;
@@ -460,7 +483,79 @@ fn level(n: &NurbsSurface<3>) -> Option<Arc<NurbsSurface<3>>> {
         Some(w),
     )
     .ok()
-    .map(Arc::new)
+    .map(|l| (Arc::new(l), b))
+}
+
+/// The box of the surface `level` was levelled from by `pace` that `short`, a box of `level` a side is
+/// proved over, holds the points of: each end `short` is drawn in at is taken back rounded inward, so
+/// the side is proved over all of the box. The strips it leaves out then hold a little more than those
+/// `short` does, and their images, read on `level`, are enclosed again: `None` where one is longer
+/// across than `acc`, or where nothing is left of the box (row `PF6664`).
+fn own_box(level: &Surface, pace: Balance, short: &Extent2d, acc: f64) -> Option<Extent2d> {
+    let Surface::Nurbs(n) = level else {
+        return None;
+    };
+    let d = n.domain();
+    let (lo, hi, a, b) = (d.min(), d.max(), short.min(), short.max());
+    let back = |axis, t: f64, lo: f64, hi: f64| pace.back(axis, t, [lo, hi]);
+    let x0 = if a.x > lo.x {
+        back(ParamAxis::U, a.x, lo.x, hi.x)?.hi
+    } else {
+        a.x
+    };
+    let y0 = if a.y > lo.y {
+        back(ParamAxis::V, a.y, lo.y, hi.y)?.hi
+    } else {
+        a.y
+    };
+    let x1 = if b.x < hi.x {
+        back(ParamAxis::U, b.x, lo.x, hi.x)?.lo
+    } else {
+        b.x
+    };
+    let y1 = if b.y < hi.y {
+        back(ParamAxis::V, b.y, lo.y, hi.y)?.lo
+    } else {
+        b.y
+    };
+    if !(lo.x <= x0 && x0 < x1 && x1 <= hi.x && lo.y <= y0 && y0 < y1 && y1 <= hi.y) {
+        return None;
+    }
+    let to = |axis, s: f64, lo: f64, hi: f64| pace.level(axis, s, [lo, hi]);
+    let small = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        Extent2d::from_bounds(x0, y0, x1, y1)
+            .and_then(|e| agree::image_across(level, e))
+            .is_some_and(|w| w <= acc)
+    };
+    let held = (x0 <= lo.x
+        || small(
+            lo.x,
+            lo.y,
+            to(ParamAxis::U, x0, lo.x, hi.x)?.hi.min(hi.x),
+            hi.y,
+        ))
+        && (x1 >= hi.x
+            || small(
+                to(ParamAxis::U, x1, lo.x, hi.x)?.lo.max(lo.x),
+                lo.y,
+                hi.x,
+                hi.y,
+            ))
+        && (y0 <= lo.y
+            || small(
+                lo.x,
+                lo.y,
+                hi.x,
+                to(ParamAxis::V, y0, lo.y, hi.y)?.hi.min(hi.y),
+            ))
+        && (y1 >= hi.y
+            || small(
+                lo.x,
+                to(ParamAxis::V, y1, lo.y, hi.y)?.lo.max(lo.y),
+                hi.x,
+                hi.y,
+            ));
+    held.then(|| Extent2d::from_bounds(x0, y0, x1, y1))?
 }
 
 /// The normalisation of `n`'s control box: its centre and diagonal; `None` for a box of no
@@ -502,7 +597,7 @@ fn cone(c: &Cone, over: &Extent2d, acc: f64) -> Recognized {
                 surface: Surface::Plane(Plane::new(frame)),
                 deviation: Length::from_mm(plane_dev),
                 owed: Vec::new(),
-                rounded_pole: false,
+                short: None,
             };
         }
     }
@@ -519,14 +614,14 @@ fn cone(c: &Cone, over: &Extent2d, acc: f64) -> Recognized {
             surface: Surface::Cylinder(cyl),
             deviation: Length::from_mm(cyl_dev),
             owed: Vec::new(),
-            rounded_pole: false,
+            short: None,
         };
     }
     Recognized {
         surface: Surface::Cone(*c),
         deviation: Length::ZERO,
         owed: Vec::new(),
-        rounded_pole: false,
+        short: None,
     }
 }
 
@@ -656,6 +751,7 @@ pub fn recognize_revolution(
         &local,
         surface,
         over,
+        acc,
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -664,7 +760,7 @@ pub fn recognize_revolution(
         surface,
         deviation: Length::from_mm(deviation),
         owed: side.owed,
-        rounded_pole: side.rounded_pole,
+        short: side.short,
     })
 }
 
@@ -775,6 +871,7 @@ fn nurbs(
                     &built.placed.local,
                     given,
                     over,
+                    acc,
                     budget,
                     stop,
                 )?
@@ -785,7 +882,7 @@ fn nurbs(
                     surface,
                     deviation: Length::from_mm(deviation),
                     owed: side.owed,
-                    rounded_pole: side.rounded_pole,
+                    short: side.short,
                 }));
             }
             if refined {
@@ -1454,8 +1551,10 @@ fn build(kind: Kind, t: &[f64], norm: Norm, seat: Option<Seat>) -> Option<Built>
 /// ([`NormalSide::owed`]), or `None` where they are not proved to take one side: proved over
 /// the whole extent as [`recognize`] proves its result's side (rows `PF2065`, `PF2537`), so a
 /// caller holding a surface and a form of it reads the side from this, not from one point.
-/// `None` too for an `exact` that is not a plane, sphere, cylinder, cone or torus. Leaf
-/// query: one unit of `budget` per piece, `stop` polled.
+/// `None` too for an `exact` that is not a plane, sphere, cylinder, cone or torus. Beside an end
+/// that is one point by rounding alone the side is proved short of it, off a strip whose image is no
+/// longer across than `within` ([`NormalSide::short`]); at a `within` of zero it is `None`
+/// there. Leaf query: one unit of `budget` per piece, `stop` polled.
 ///
 /// # Errors
 ///
@@ -1465,6 +1564,7 @@ pub fn normals_oppose(
     exact: &Surface,
     given: &Surface,
     over: &Extent2d,
+    within: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<NormalSide>, SurfaceError> {
@@ -1472,10 +1572,10 @@ pub fn normals_oppose(
         return Ok(None);
     };
     Ok(
-        agree::opposed(given, over, forward, budget, stop)?.map(|side| NormalSide {
+        agree::opposed(given, over, forward, within.mm(), budget, stop)?.map(|side| NormalSide {
             opposed: side.opposed != turned,
             owed: side.owed,
-            rounded_pole: side.rounded_pole,
+            short: side.short,
         }),
     )
 }
@@ -1655,7 +1755,7 @@ pub(crate) fn left_over(
 /// rounding away may turn where the surface's tangent is nearly nothing (row `PF6347`). Every piece
 /// is proved: a box that reaches a point where the kind has no normal ([`Owed::SingularPiece`], a
 /// cone's apex), a span too thin to read ([`Owed::UnreadSpan`]) or a point the surface is drawn to by
-/// rounding alone ([`NormalSide::rounded_pole`]) is refused; a plan claims a box clear of them
+/// rounding alone ([`NormalSide::short`]) is refused; a plan claims a box clear of them
 /// ([`clear_of_poles`]).
 ///
 /// # Errors
@@ -1672,8 +1772,8 @@ pub(crate) fn on_side(
         return Err(StandInError::NoStandIn);
     };
     for w in on_own_copy(own, over) {
-        match normals_oppose(exact, surface, &w, budget, stop)? {
-            Some(side) if !side.opposed && side.owed.is_empty() && !side.rounded_pole => {}
+        match normals_oppose(exact, surface, &w, Length::ZERO, budget, stop)? {
+            Some(side) if !side.opposed && side.owed.is_empty() && side.short.is_none() => {}
             _ => return Err(StandInError::Side),
         }
     }
@@ -1710,7 +1810,7 @@ pub(crate) fn on_quadric(
     for w in on_own_copy(own, over) {
         let cut = cut_to(own, &w)?;
         let left = less(accuracy, cut.moved).ok_or_else(|| off.clone())?;
-        let n = level(&cut.net).unwrap_or(cut.net);
+        let n = level(&cut.net).map_or(cut.net, |(l, _)| l);
         let Proof::Proved { bound } = on_analytic(&n, &kind, left, budget, stop)? else {
             return Err(off);
         };
@@ -1774,7 +1874,7 @@ pub(crate) fn offset_on_quadric(
         };
         // a levelled weight is its own times a power of two, and its row's error with it
         let (n, error) = match level(&cut.net) {
-            Some(l) => {
+            Some((l, _)) => {
                 let most = l.weights().zip(cut.net.weights()).map_or(1.0, |(l, w)| {
                     l.points()
                         .iter()
@@ -1817,19 +1917,21 @@ pub(crate) fn offset_on_quadric(
 }
 
 /// `built`'s surface (with what the proof left unread), reversed where the given surface's
-/// normals oppose its own over the whole of `over`; `None` where they are not proved to take one side ([`agree`]).
+/// normals oppose its own over the whole of `over`, short of an end that is a point by rounding alone by a
+/// strip no longer across than `within`, mm; `None` where they are not proved to take one side ([`agree`]).
 fn oriented(
     built: Surface,
     local: &Local,
     given: &Surface,
     over: &Extent2d,
+    within: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Surface, NormalSide)>, SurfaceError> {
     let Some(forward) = agree::Forward::of(&built, local) else {
         return Ok(None);
     };
-    let Some(side) = agree::opposed(given, over, forward, budget, stop)? else {
+    let Some(side) = agree::opposed(given, over, forward, within, budget, stop)? else {
         return Ok(None);
     };
     if !side.opposed {

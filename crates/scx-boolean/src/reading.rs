@@ -1004,7 +1004,8 @@ fn read(
     // never pays a cone's certificate (SD13: a whole NURBS torus cut by a plane is the closed
     // form's section, not a general march).
     let found = match view.recognized_kinds(acc, RecognizeKinds::AllButCone, budget, stop) {
-        Ok(Some(r)) if r.deviation <= acc.length() => r,
+        // the surface takes the net's side ([`Reading`]): one whose side is missing is not read
+        Ok(Some(r)) if r.deviation <= acc.length() && r.side_reaches_ends() => r,
         Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),
         Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
         Ok(_) | Err(_) => return Ok(None),

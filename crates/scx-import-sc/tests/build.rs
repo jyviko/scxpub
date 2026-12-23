@@ -30,6 +30,7 @@ use scx_import_sc::record::{
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{cos, sin, tan};
@@ -679,6 +680,152 @@ fn a_sphere_face_a_hair_off_its_forms_pole_takes_its_side() {
     let (s, kept) = surface(&face, 1e-6).unwrap();
     assert!(matches!(kept, Kept::Exact { .. }), "{kept:?}");
     assert!(matches!(s, scx_surface::Surface::Sphere(_)), "{s:?}");
+}
+
+/// Rows `PF6775`, `PF6664`: a form turned over beside a light line by less than the allowance. Its first
+/// line runs `2^-30` mm backwards round the wall and is a point for its small weight, or `2^-52` mm with
+/// no weight. The wall is its cylinder, and the sign it has no
+/// proof of is owed where the face reaches the line, whichever way the form runs; a face that stops
+/// clear of the strip owes nothing. It was exact with nothing owed in both.
+#[test]
+fn a_form_turned_over_at_a_light_line_owes_its_side_there() {
+    let light = 1.0 / (1_u64 << 28) as f64;
+    let first = |bits: u32| -1.0 / (1_u64 << bits) as f64;
+    let forms = [(light, first(30)), (1.0, first(52))];
+    let ways = forms.iter().flat_map(|&f| [(f, false), (f, true)]);
+    for ((light, first), backwards) in ways {
+        let mut face = face_of(Surface::Cylinder {
+            frame: Frame {
+                origin: [0.0; 3],
+                x_axis: [1., 0., 0.],
+                y_axis: [0., 1., 0.],
+            },
+            radius: 100.0,
+        });
+        let row = |end: f64| -> Vec<[f64; 4]> {
+            (0..7)
+                .map(|j| {
+                    let w = if j < 5 { light } else { 1.0 };
+                    let run = if j == 0 { first } else { 1.0 / 64.0 };
+                    [100.0 * w, end * run * w, 10.0 * f64::from(j) * w, w]
+                })
+                .collect()
+        };
+        let ends = if backwards { [1.0, 0.0] } else { [0.0, 1.0] };
+        face.nurbs = Some(Surface::RationalSpline {
+            u_knots: vec![0., 0., 1., 1.],
+            v_knots: vec![0., 0., 0., 0., 0., 0., 1., 2., 2., 2., 2., 2., 2.],
+            homogeneous: ends.map(row).to_vec(),
+        });
+        for (from, owes) in [(0.0, vec![Owed::RoundedPole]), (0.5, vec![])] {
+            face.domain = [[0., 1.], [from, 2.]];
+            let (s, kept) = surface(&face, 1e-5).unwrap();
+            let scx_surface::Surface::Cylinder(c) = &s else {
+                panic!("{s:?}")
+            };
+            let reversed = c.sense() == scx_num::frame::Sense::Reversed;
+            assert_eq!(reversed, backwards, "{first} from {from}");
+            assert_eq!(kept, Kept::Exact { owed: owes }, "{first} from {from}");
+        }
+    }
+}
+
+/// Row `PF6664`: a ball whose form's poles are points to rounding, off the origin on a turned frame, is
+/// its sphere, exact by its record's own word. The sign the form has no proof of at such a pole is owed
+/// where the face runs to it, and by a face clear of its poles nothing is.
+#[test]
+fn a_ball_whose_poles_were_rounded_owes_its_side_there() {
+    let x = [0.6, 0.0, -0.8];
+    let y = [0.48, 0.8, 0.36];
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let origin = [2000.0, 0.3, -1.7];
+    let mut rounded = 0;
+    for r in [0.7, 4.1, 33.3] {
+        let at = Point3::new(origin[0], origin[1], origin[2]);
+        let fr = scx_num::frame::Frame::new(at, v(x).cross(v(y)), v(x)).unwrap();
+        let sense = scx_num::frame::Sense::Forward;
+        let ball = scx_surface::Sphere::new(fr, Length::from_mm(r), sense).unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let n = scx_surface::Surface::Sphere(ball).to_nurbs(&over).unwrap();
+        let d = n.domain();
+        let ends = [d.y_min(), d.y_max()];
+        let by_rounding = ends.iter().any(|&v| !n.one_point_exactly(ParamAxis::U, v));
+        rounded += usize::from(by_rounding);
+        let (w, p) = (n.weights().unwrap(), n.weighted_points().unwrap());
+        let homogeneous: Vec<Vec<[f64; 4]>> = p
+            .rows()
+            .zip(w.rows())
+            .map(|(ps, ws)| {
+                let h = |(q, &w): (&[f64; 3], &f64)| [q[0], q[1], q[2], w];
+                ps.iter().zip(ws).map(h).collect()
+            })
+            .collect();
+        let mut face = face_of(Surface::Sphere {
+            frame: Frame {
+                origin,
+                x_axis: x,
+                y_axis: y,
+            },
+            radius: r,
+        });
+        face.nurbs = Some(Surface::RationalSpline {
+            u_knots: n.knots(ParamAxis::U).to_vec(),
+            v_knots: n.knots(ParamAxis::V).to_vec(),
+            homogeneous,
+        });
+        let clear = 0.01 * d.y_length();
+        for (off, owes) in [(0.0, by_rounding), (clear, false)] {
+            face.domain = [[d.x_min(), d.x_max()], [d.y_min() + off, d.y_max() - off]];
+            let (s, kept) = surface(&face, 1e-5).unwrap();
+            assert!(matches!(s, scx_surface::Surface::Sphere(_)), "{s:?}");
+            let owed = if owes {
+                vec![Owed::RoundedPole]
+            } else {
+                vec![]
+            };
+            assert_eq!(kept, Kept::Exact { owed }, "radius {r}, {off} off");
+        }
+    }
+    assert!(rounded > 0, "no pole here is one by rounding alone");
+}
+
+/// Row `PF6775`: a strip of a cylinder's wall whose form crosses over itself. Its first line runs
+/// `2^-12` mm backwards round the wall, 24 times the allowance, and the next `2^-6` forwards, and that
+/// line's small weight makes it one point to rounding: the wall was built with one side over
+/// all of it, exact and with nothing owed. The axis at the origin and at `x` 2000.
+#[test]
+fn a_form_crossing_over_itself_at_a_light_line_is_refused() {
+    let light = 1.0 / (1_u64 << 28) as f64;
+    for x0 in [0.0, 2000.0] {
+        let mut face = face_of(Surface::Cylinder {
+            frame: Frame {
+                origin: [x0, 0.0, 0.0],
+                x_axis: [1., 0., 0.],
+                y_axis: [0., 1., 0.],
+            },
+            radius: 100.0,
+        });
+        let row = |end: f64| -> Vec<[f64; 4]> {
+            (0..7)
+                .map(|j| {
+                    let w = if j < 5 { light } else { 1.0 };
+                    let run = if j == 0 { -1.0 / 4096.0 } else { 1.0 / 64.0 };
+                    [(x0 + 100.0) * w, end * run * w, 10.0 * f64::from(j) * w, w]
+                })
+                .collect()
+        };
+        face.nurbs = Some(Surface::RationalSpline {
+            u_knots: vec![0., 0., 1., 1.],
+            v_knots: vec![0., 0., 0., 0., 0., 0., 1., 2., 2., 2., 2., 2., 2.],
+            homogeneous: vec![row(0.0), row(1.0)],
+        });
+        face.domain = [[0., 1.], [0., 2.]];
+        assert_eq!(
+            surface(&face, 1e-5).unwrap_err().cause,
+            BuildCause::FormSide,
+            "x {x0}"
+        );
+    }
 }
 
 #[test]
