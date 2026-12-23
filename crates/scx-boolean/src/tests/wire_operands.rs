@@ -844,6 +844,13 @@ fn wire_ends_at_one_place_are_one_vertex() {
     let ring = run(&far, &ring, BooleanOp::Union, doc);
     clean("a closed wire", &ring, &[], doc);
     assert_eq!(ring.vertices().len(), 8 + 1);
+    // Far out, where a step of z is longer than the resolution; the common end is exact.
+    let up = |p: [f64; 3]| [p[0], p[1], scx_num::fmath::powi(2.0, 36)];
+    let (first, second) = (segment(up(p), up(q), doc), segment(up(q), up(r), doc));
+    for (a, b) in [(&first, &second), (&second, &first)] {
+        let path = run(a, b, BooleanOp::Union, doc);
+        assert_eq!((path.vertices().len(), path.shells().len()), (3, 1));
+    }
 }
 
 fn vertex_points(body: &Brep) -> Vec<scx_num::vector3d::Point3> {
@@ -1134,6 +1141,75 @@ fn a_wide_wire_end_at_a_corner_gives_it_its_record() {
     }
 }
 
+/// The vertices of the faces that an end is within coincidence of as given have it before one that
+/// takes another end's wider record, though that brings a nearer one within reach (the
+/// coordinator's ruling on PF7354). Corners `A` at 0 and `B` at 5 zones along x, `B` known to 4: an
+/// end at 2 is reached by `B` alone, and stays there when `A` takes the 3 of an end 3 zones off it
+/// and is nearer. In every order of the operands, the wires and the blocks.
+#[test]
+fn a_corner_that_reaches_an_end_as_given_keeps_it() {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+
+    let doc = Document::default();
+    let z = doc.resolution().zone().mm();
+    let b = [5.0 * z, 0.0, 0.0];
+    let left = cuboid([-1.0, 0.0, 0.0], [0.0, 1.0, 1.0], doc);
+    let right = cuboid(b, [1.0, 1.0, 1.0], doc);
+    let (near, wide) = ([2.0 * z, 0.0, 0.0], [0.0, -3.0 * z, 0.0]);
+    let (down, out) = ([2.0 * z, 0.0, -1.0], [0.0, -1.0, 0.0]);
+    let given: [Given; 2] = [
+        exact(near, down),
+        ([wide, out], [(wide, Some(3.0 * z)), (out, None)]),
+    ];
+    let mut all = Vec::new();
+    for (x, y) in [(&left, &right), (&right, &left)] {
+        let two = run(x, y, BooleanOp::Union, doc);
+        let v = two.vertices().find(|v| v.point() == pt(b)).unwrap().id();
+        let mut draft = two.edit();
+        draft.vertex_mut(v).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(4.0 * z)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let two = draft.finish(&doc).unwrap().0;
+        for given in [given, [given[1], given[0]]] {
+            let w = wires_of(&given, doc);
+            for (p, q) in [(&two, &w), (&w, &two)] {
+                let r = run(p, q, BooleanOp::Union, doc);
+                // the wire's vertex nearest the two corners
+                let of = |end: [f64; 3]| {
+                    let e = r
+                        .edges()
+                        .filter(|e| e.is_wire())
+                        .find(|e| {
+                            e.geometry()
+                                .ends
+                                .iter()
+                                .any(|&v| r.vertex(v).unwrap().point().distance(pt(end)) < z)
+                        })
+                        .unwrap();
+                    let at = e.geometry().ends.map(|v| r.vertex(v).unwrap().point());
+                    if at[0].distance(pt(end)) < z {
+                        at[1]
+                    } else {
+                        at[0]
+                    }
+                };
+                assert_eq!((of(down), of(out)), (pt(b), pt([0.0; 3])));
+                all.push(pieces(&r, doc));
+            }
+        }
+    }
+    let got = all.remove(0);
+    assert_eq!(got.vertices.len(), 16 + 2, "{got:?}");
+    assert!(got.vertices.contains(&([0.0; 3], 3.0 * z)), "{got:?}");
+    assert!(got.vertices.contains(&(b, 4.0 * z)), "{got:?}");
+    assert_eq!((got.not_manifold, got.close), (2, 0), "{got:?}");
+    for other in all {
+        assert_eq!(got, other);
+    }
+}
+
 /// PF7263 with PF7354: a wire that passes a corner the result keeps more than once, with void on
 /// both sides each time, would be cut there on each pass, so it is refused, in both unions. The
 /// circle of radius 2 meets the block at that corner alone, at `pi / 4`. Also where the wire starts
@@ -1176,6 +1252,13 @@ fn a_wire_past_a_kept_corner_twice_is_refused() {
         assert!((got[0].1 - (FRAC_PI_4 + TAU)).abs() < 1e-9, "{got:?}");
         assert!(got[0].1 == got[1].0, "{got:?}");
     }
+    // far out, where a step of z is longer than the resolution
+    let far = scx_num::fmath::powi(2.0, 36);
+    let block = cuboid([SQRT_2, SQRT_2, far], [3.0, 3.0, far + 1.0], doc);
+    let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let w = arc([0.0, 0.0, far], x, y, 2.0, [0.0, 3.0 * PI], doc);
+    assert!(turned_away(&w, &block, BooleanOp::Union, 0, doc));
+    assert!(turned_away(&block, &w, BooleanOp::Union, 1, doc));
     let face = cuboid([-1.0, 2.0, -1.0], [1.0, 3.0, 1.0], doc);
     let w = long(0.0, 3.0 * PI);
     assert_eq!(

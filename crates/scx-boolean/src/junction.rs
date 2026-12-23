@@ -8,6 +8,9 @@
 //! 1. Ends that are one vertex of their operand, or one cut of its edge, are one [`Node`].
 //! 2. The vertices of the result's faces are anchors and stay where they are. A node within
 //!    coincidence of one is at it, the nearest of several. Two as near leave it unresolved.
+//!    Coincidence is of the records as given: an anchor that takes a node's wider record (below)
+//!    is then offered only the nodes that no anchor reached as given. So where a node goes never
+//!    hangs on what another did to an anchor's record, though that may bring one nearer it.
 //! 3. The nodes left that are within coincidence of each other, directly or by way of others, in
 //!    one region, are one vertex if every two of them are within coincidence: the one with the
 //!    widest record, of these the one of least coordinates. If not, no place stands for them all,
@@ -96,7 +99,7 @@ struct Cells {
     at: Vec<([f64; 3], usize)>,
 }
 
-/// The order of two cells.
+/// The order of two cells, or of two places.
 fn order(a: &[f64; 3], b: &[f64; 3]) -> Ordering {
     let [ax, ay, az] = a;
     let [bx, by, bz] = b;
@@ -121,8 +124,7 @@ impl Cells {
         cells
     }
 
-    /// The cell of a coordinate. A cell is wider than twice the reach, so what is within reach
-    /// of a coordinate is in the cells of the two ends of that range.
+    /// The cell of a coordinate.
     fn cell(&self, x: f64) -> f64 {
         // the sum makes a zero of either sign one cell
         (x / (2.5 * self.reach)).floor() + 0.0
@@ -130,23 +132,43 @@ impl Cells {
 
     /// The numbers of the places that may be within the reach of `p`: all that are, and others in
     /// the cells beside it.
-    fn near(&self, p: Point3) -> impl Iterator<Item = usize> {
-        let ends = |x: f64| {
-            let lo = self.cell((x - self.reach).next_down());
-            let hi = self.cell((x + self.reach).next_up());
-            [Some(lo), (hi > lo).then_some(hi)].into_iter().flatten()
-        };
-        ends(p.x)
-            .flat_map(move |x| ends(p.y).map(move |y| (x, y)))
-            .flat_map(move |(x, y)| ends(p.z).map(move |z| [x, y, z]))
-            .flat_map(|cell| {
-                let from = self.at.partition_point(|a| order(&a.0, &cell).is_lt());
-                self.at
-                    .iter()
-                    .skip(from)
-                    .take_while(move |a| order(&a.0, &cell).is_eq())
-                    .map(|a| a.1)
+    ///
+    /// The cells are read from the first one held in the range on, passing over what is held
+    /// outside it. Mostly the range is two cells a side, but far from the origin, where the steps
+    /// of a coordinate are longer than the reach, it is any number of them, nearly all empty.
+    fn near(&self, p: Point3) -> Vec<usize> {
+        let to = |by: f64| {
+            [p.x, p.y, p.z].map(|x| {
+                let end = x + by;
+                self.cell(if by < 0.0 {
+                    end.next_down()
+                } else {
+                    end.next_up()
+                })
             })
+        };
+        let ([x0, y0, z0], [x1, y1, z1]) = (to(-self.reach), to(self.reach));
+        let from = |cell: [f64; 3]| self.at.partition_point(|a| order(&a.0, &cell).is_lt());
+        let mut found = Vec::new();
+        let mut k = from([x0, y0, z0]);
+        while let Some(&([x, y, z], i)) = self.at.get(k) {
+            if x > x1 {
+                break;
+            }
+            k = if y < y0 {
+                from([x, y0, z0])
+            } else if y > y1 {
+                from([x, f64::INFINITY, z0])
+            } else if z < z0 {
+                from([x, y, z0])
+            } else if z > z1 {
+                from([x, y, f64::INFINITY])
+            } else {
+                found.push(i);
+                k + 1
+            };
+        }
+        found
     }
 }
 
@@ -189,6 +211,7 @@ impl<'b> Corners<'b> {
     pub(crate) fn any(&self, p: Point3) -> bool {
         self.cells
             .near(p)
+            .into_iter()
             .filter_map(|i| self.at.get(i))
             .any(|&(_, q, acc)| q.distance(p) <= self.zone.max(acc))
     }
@@ -229,6 +252,7 @@ impl<'b> Corners<'b> {
         let alone = || {
             self.cells
                 .near(q)
+                .into_iter()
                 .filter(|&j| j != i)
                 .filter_map(|j| self.at.get(j))
                 .all(|o| o.1.distance(q) > own)
@@ -242,38 +266,50 @@ impl<'b> Corners<'b> {
         loop {
             let mut on: Vec<Option<usize>> = vec![None; nodes.len()];
             let mut takes: BTreeMap<usize, usize> = BTreeMap::new();
-            let mut wider: BTreeMap<usize, f64> = BTreeMap::new();
-            // An anchor with a wider record may reach more nodes: each round reads the records
-            // of the one before, so the nodes' order is nothing to it. Records only grow.
-            loop {
-                let mut grown = wider.clone();
-                for (k, n) in nodes.iter().enumerate() {
-                    let Some(slot) = on.get_mut(k).filter(|s| s.is_none()) else {
-                        continue;
-                    };
-                    if n.ends.is_empty() || apart.contains(&k) {
+            // By the records as given; a node's own reach is read here too, so no anchor is made
+            // wider after this.
+            let as_given = BTreeMap::new();
+            let mut unreached: Vec<usize> = Vec::new();
+            for (k, n) in nodes.iter().enumerate() {
+                if n.ends.is_empty() || apart.contains(&k) {
+                    continue;
+                }
+                let i = match self.nearest(n, &as_given) {
+                    Nearest::One(i) => i,
+                    Nearest::Tied => continue,
+                    Nearest::None => {
+                        unreached.push(k);
                         continue;
                     }
-                    let Nearest::One(i) = self.nearest(n, &wider) else {
-                        continue;
-                    };
-                    let acc = wider
-                        .get(&i)
-                        .copied()
-                        .unwrap_or_else(|| self.at.get(i).map_or(0.0, |a| a.2));
-                    let Some(own) = self.takes(n, i, acc) else {
-                        continue;
-                    };
+                };
+                let acc = self.at.get(i).map_or(0.0, |a| a.2);
+                let Some(own) = self.takes(n, i, acc) else {
+                    continue;
+                };
+                if let Some(slot) = on.get_mut(k) {
                     *slot = Some(i);
-                    if own && grown.get(&i).is_none_or(|&g| g < n.acc()) {
-                        grown.insert(i, n.acc());
-                        takes.insert(i, k);
+                }
+                let first = |had: &usize| nodes.get(*had).is_none_or(|h| stands(n, h).is_lt());
+                if own && takes.get(&i).is_none_or(first) {
+                    takes.insert(i, k);
+                }
+            }
+            // The anchors made wider take what none reached.
+            let wider: BTreeMap<usize, f64> = takes
+                .iter()
+                .filter_map(|(&i, &k)| Some((i, nodes.get(k)?.acc())))
+                .collect();
+            if !wider.is_empty() {
+                for k in unreached {
+                    if let Some(n) = nodes.get(k)
+                        && let Nearest::One(i) = self.nearest(n, &wider)
+                        && let Some(&acc) = wider.get(&i)
+                        && self.takes(n, i, acc).is_some()
+                        && let Some(slot) = on.get_mut(k)
+                    {
+                        *slot = Some(i);
                     }
                 }
-                if grown == wider {
-                    break;
-                }
-                wider = grown;
             }
             // A stretch with both ends at one anchor closes there, or keeps both its own.
             let mut ends: BTreeMap<(usize, usize), Vec<(usize, Point3)>> = BTreeMap::new();
@@ -300,18 +336,27 @@ impl<'b> Corners<'b> {
     }
 }
 
+/// Which of two nodes stands for both, the lesser: the one of the wider record, of these the one of
+/// least coordinates. Only nodes of one place and one record are equal.
+fn stands(a: &Node, b: &Node) -> Ordering {
+    let (p, q) = (a.rec.point, b.rec.point);
+    b.acc()
+        .total_cmp(&a.acc())
+        .then_with(|| order(&[p.x, p.y, p.z], &[q.x, q.y, q.z]))
+        .then_with(|| {
+            // one width on two bases: any order that is the records' own
+            if a.rec.accuracy == b.rec.accuracy {
+                Ordering::Equal
+            } else {
+                format!("{:?}", a.rec.accuracy).cmp(&format!("{:?}", b.rec.accuracy))
+            }
+        })
+}
+
 /// Whether every two of `nodes` are within coincidence, and each fits at the place of the one that
 /// stands for them, which is given.
 fn one_place(nodes: &[(usize, &Node)], zone: f64) -> Option<usize> {
-    let key = |n: &Node| (n.rec.point.x, n.rec.point.y, n.rec.point.z);
-    let &(rep, at) = nodes.iter().min_by(|(_, a), (_, b)| {
-        let ((ax, ay, az), (bx, by, bz)) = (key(a), key(b));
-        b.acc()
-            .total_cmp(&a.acc())
-            .then(ax.total_cmp(&bx))
-            .then(ay.total_cmp(&by))
-            .then(az.total_cmp(&bz))
-    })?;
+    let &(rep, at) = nodes.iter().min_by(|(_, a), (_, b)| stands(a, b))?;
     let reach = zone.max(at.acc());
     let mut ends: BTreeMap<usize, (usize, Point3)> = BTreeMap::new();
     for (k, &(i, n)) in nodes.iter().enumerate() {
@@ -373,7 +418,7 @@ pub(crate) fn settle(nodes: &[Node], corners: &Corners<'_>) -> Settled {
                 continue;
             }
             group.push((k, n));
-            look.extend(cells.near(n.rec.point).filter(|&j| {
+            look.extend(cells.near(n.rec.point).into_iter().filter(|&j| {
                 free.get(j).is_some_and(|(_, m)| {
                     let near = zone.max(n.acc()).max(m.acc());
                     m.region == n.region
@@ -393,4 +438,43 @@ pub(crate) fn settle(nodes: &[Node], corners: &Corners<'_>) -> Settled {
         }
     }
     Settled { places, wider }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every place within the reach is found, near the origin and where a step of a coordinate is
+    /// longer than the reach: from 2^36 the range of a place there is more than two cells.
+    #[test]
+    fn a_place_is_found_in_its_own_cell_however_far_out() {
+        let reach = 1e-5;
+        for far in [0.0, 1.0, scx_num::fmath::powi(2.0, 36), 1e15, 1e300] {
+            for sign in [1.0, -1.0] {
+                for axis in 0..3 {
+                    let at = |t: f64| {
+                        let mut p = [0.0; 3];
+                        p[axis] = sign * far + t;
+                        Point3::new(p[0], p[1], p[2])
+                    };
+                    let places = [at(0.0), at(0.0), at(reach), at(-reach), at(1.0), at(-1.0)];
+                    let cells = Cells::of(places.into_iter(), reach);
+                    let mut found = cells.near(places[0]);
+                    found.sort_unstable();
+                    for (i, q) in places.iter().enumerate() {
+                        if q.distance(places[0]) <= reach {
+                            assert!(found.contains(&i), "{far} {sign} {axis}: {i}, {found:?}");
+                        }
+                    }
+                    // a place 1 mm off is not looked at while its steps are finer than that
+                    if far < 1e10 {
+                        assert!(
+                            !found.contains(&4) && !found.contains(&5),
+                            "{far}: {found:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -150082,7 +150082,8 @@ generator stands in another half plane. `same_surface` and the closed forms took
   a block's corner, or was cut there, got a vertex of its own at the same place: `VerticesWithinCoincidence` at distance 0.
 - Now all ends of the kept stretches are settled together (the `junction` module), so the operands' and the edges' order is nothing to the result:
   1. The vertices of the result's faces stay where they are. An end or a cut within coincidence of one, whichever operand it came from, is at the
-     nearest, in the face shell of its region there. Two as near leave it with a vertex of its own.
+     nearest, in the face shell of its region there. Two as near leave it with a vertex of its own. The corners that reach an end by the records as
+     given come first: a corner that takes an end's wider record (3) is then offered only the ends no corner reached, though it may be nearer others.
   2. The other ends within coincidence of each other in one region, directly or through others, are one vertex if every two of them are: the one with the
      widest record, of these the one of least coordinates. If not every two are, no place stands for them all: each keeps its own vertex, and the full
      check names the pairs (`VerticesWithinCoincidence`).
