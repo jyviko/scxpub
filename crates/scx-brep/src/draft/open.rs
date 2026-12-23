@@ -53,6 +53,15 @@ impl core::fmt::Display for OpenError {
 
 impl core::error::Error for OpenError {}
 
+impl crate::Located for OpenError {
+    fn loci(&self) -> Vec<crate::Locus> {
+        match self {
+            Self::Full(_) => Vec::new(),
+            Self::Absent(c0) => c0.loci(),
+        }
+    }
+}
+
 fn absent(entity: impl Into<Entity>) -> OpenError {
     OpenError::Absent(Absent {
         entity: entity.into(),
