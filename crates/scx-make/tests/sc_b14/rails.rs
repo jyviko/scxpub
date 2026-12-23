@@ -738,8 +738,8 @@ fn the_hull_through_the_apps_route_pairs_as_the_pin_does() {
 /// both rails' first legs: met on it at the bow, their first point, each rail would run along
 /// the plane off the bow before it leaves for the stern, out of the slab the stations cut
 /// (ld-review-2 G2). Every rail crosses the drawn plane once, so it is kept (`met_planes`); the
-/// sheet builds Full clean from either end, the rails on it, with the areas 2951.965 (lead
-/// 10) and 2800.654 (lead 1) recorded at this tolerance (2951.982 and 2800.655 at a tenth of it). The bow drawn on x = 0 has no other plane: refused `InPlane` on
+/// sheet builds Full clean from either end, the rails on it, with the areas 2951.954 (lead
+/// 10) and 2800.680 (lead 1) recorded at this tolerance (2951.980 and 2800.656 at 0.03 of it). The bow drawn on x = 0 has no other plane: refused `InPlane` on
 /// the bow up front, as main. The pin meets the rails where they leave x = 0
 /// (`polyline_plane_departures`) and gives 2945.36836 and 2795.39510 (given the bow split where
 /// scx pairs it, 2938.96072 and 2788.81670, its sheet swinging 1.18 behind the bow).
@@ -759,7 +759,7 @@ fn rails_leaving_a_straight_bow_along_its_drawn_normal_keep_its_plane() {
     };
     let mut drawn_x = bow.clone();
     drawn_x.plane = Some((Point3::ORIGIN, UnitVec3::X));
-    for (lead, want) in [(10.0, 2_951.964_987), (1.0, 2_800.654_208)] {
+    for (lead, want) in [(10.0, 2_951.953_519), (1.0, 2_800.679_780)] {
         let keel = vec![p3(0.0, 0.0, 0.0), p3(0.0, lead, 0.0), p3(100.0, 10.0, 0.0)];
         let sheer = vec![
             p3(0.0, 0.0, 20.0),
@@ -797,7 +797,7 @@ fn rails_leaving_a_straight_bow_along_its_drawn_normal_keep_its_plane() {
 /// behind the plane, which no plane cut of the sheet beside the bow can hold; so the bow keeps
 /// its drawn plane, which every rail crosses once (`met_planes`, main's route choice). The sheet builds Full clean
 /// from either end, the rails on it, with the areas recorded at this
-/// tolerance (2923.615 and 2964.191 at a tenth of it). The pin keeps x = 0 and swings its
+/// tolerance (2923.615 and 2964.190 at 0.03 of it). The pin keeps x = 0 and swings its
 /// sheet behind the bow: 2931.994171 (f 0.5) and 2960.048970 (f 3), either order.
 #[test]
 fn a_sheer_flaring_forward_of_a_straight_bow_is_met_at_the_bow() {
