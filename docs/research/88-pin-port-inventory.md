@@ -151325,5 +151325,9 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
 - Census: the two searches on every stored body (4,875 files, 7,452 bodies): 7,822 curved and 523 planar NURBS faces, none a fold, none undecided.
 - Found: nine of the ten folds of the tests' family. `bent`, c 0.5, s 1.6 ends undecided at the limit, and so do three sound sheets of
   that family (lean 5e-3 s 2, 0.02 s 2 and 3) whose two sides lie within half a zone of each other beside the turn.
+- Cost, instructions, release, one core, Sample, the search off and on. The replayed SolidCraft calls: 1,739,674 M and 1,740,884 M (+0.07%), 263 faces
+  asked, all clear, the same outcomes. The Full check alone: a pipe wall of 10,179 points 3,877 and 4,085 M (+5%), of 972 points 115 and 135 M
+  (+17%), of 1,296 points 159 and 185 M (+16%); a box top raised by 0.02 that leans as it turns back 7 and 137 M, the dearest for its size;
+  a fold 1e-4 deep 8 and 24 M. The planar search costs what it did (s = 1.51: 292 M).
 - pin-shape: none. sampled: none (a search that ends with none is said to be no proof). retries: none; a turn seen in a tight bend is looked
   at at once and again in its order (`Search::probed`, `// perf:`), 32 places a surface at most.
