@@ -149697,6 +149697,13 @@ Tests and evidence only; no kernel code.
   `a_dip_within_the_coincidence_leaves_the_crossing_beside_it`, `a_depth_past_the_tools_own_end_is_refused_as_unproved` (these for two that
   held the old refusal), `a_dip_is_read_from_the_face_not_from_its_nets_hidden_return`. Lab: the five points now expect the refusal by name.
 - A point past the reach is read from the same sheet, so the foot on the whole net, which may be the part outside the face, does not decide it.
+- A point past the reach is a witness only with two proofs (review 1234C): its height on the side asked of, enclosed along one direction from
+  that sheet, and `Against::clear`: no point of the faces beside the cut, or of those over joins near it, is within the reach of it, their uv
+  boxes halved until each is farther or off the face. The height alone is not enough: a sheet that rises beside the foot by 1.05 coincidences
+  within half of one comes within 0.75 of a point 1.1 over it. A point that fails goes unused and the search goes on; none left is unproved.
+  The elementary surfaces' witnesses take the same second proof, which matters for a tool of several faces.
+- The first box's place on the tool needs evidence that it is on the face: the foot shown inside, or, near the boundary, the image of an edge of
+  the face within the reach (`place_on`). A foot whose side is not told is none.
 - Cost, instructions of a whole lab run in G, release, main then this, Sample (Prove): `flat_touch_nurbs` 0.425, 0.430 (0.425, 0.430);
   `flat_touch_split_nurbs` 0.425, 0.430 (0.424, 0.430); `flat_dip_9e6_nurbs` 0.443, 0.535 (0.440, 0.534); `round_dip_9e6_nurbs` 0.400, 0.402
   (1.223, 1.225); a dip of 3e-5, which cuts, 0.399, 0.399. The first build took 2.096 for the first: a certified foot for each box, and a

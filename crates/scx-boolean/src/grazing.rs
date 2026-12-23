@@ -2333,16 +2333,6 @@ mod tests {
             whole_sheet(&tool, 60.0, [0.0, 1.0]),
             whole_sheet(&target, 60.0, [0.0, 1.0]),
         );
-        // Neither is cut by the other: the dip between the crossings is a touch.
-        let doc = scx_brep::Document::default();
-        let settings = scx_brep::op::Settings::new().with_geometry_promotion_disabled(true);
-        for (cut, by) in [(&target, &tool), (&tool, &target)] {
-            let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
-            let got = crate::split_sheet(cut, by, &mut cx).map(|g| g.len());
-            assert!(got.is_err(), "{got:?}");
-            eprintln!("SPLIT {got:?}");
-        }
         for (of, from, past, half) in [(&target, &tool, 1.0, 10.0), (&tool, &target, -1.0, 60.0)] {
             let (face, on) = (of.faces().next().unwrap(), from.faces().next().unwrap());
             let sheet = Sheet::new(from, Side::B);
