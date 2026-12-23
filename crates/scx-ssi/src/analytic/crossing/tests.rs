@@ -465,3 +465,66 @@ fn a_node_states_how_far_its_curves_stand_from_the_branches() {
         }
     }
 }
+
+/// A node's curves are the section's own ellipses however near one of them is to a circle or to
+/// two lines, which a plane's section by itself is read as (`section::cylinder`): each stands
+/// within what it states of both walls and of the section all along, not only by the node. The circle
+/// stood 3.2e-8 off its own wall at 0.016 rad, where radii `1e-16` apart state 3.5e-9 and equal ones
+/// nothing; the lines 9.5e-6 off the section at 1.9e-5 rad.
+#[test]
+fn a_nodes_curves_are_the_sections_own_ellipses() {
+    // Radius, half length, lean: the first is nearly square to one plane, the last two nearly along the
+    // other.
+    for (r, h, lean) in [
+        (0.001, 1.0, 0.016),
+        (0.01, 1.0, 1e-3),
+        (0.001, 1.0, 1.9e-5),
+        (3.0, 1.0, 1.9e-5),
+    ] {
+        for way in [lean, -lean] {
+            for dr in [0.0, 1e-16] {
+                let a = Rod::new(Point3::ORIGIN, 0.0, 0.0, r, h);
+                let b = Rod::new(Point3::ORIGIN, way, 0.0, r + dr, h);
+                let tag = format!("r {r} lean {way} dr {dr:e}");
+                for (p, q) in [(a, b), (b, a)] {
+                    let answer = solve(&p, &q);
+                    let Some(Intersection::Pieces { curves, points }) = answer.as_solved() else {
+                        panic!("{tag}: {answer:?}")
+                    };
+                    // The long ellipse is cut by the ends into two strands, or ends inside them.
+                    let long = r / fmath::sin(0.5 * lean) > h;
+                    let pieces = if long { 6 } else { 4 };
+                    assert_eq!((curves.len(), points.len()), (pieces, 2), "{tag}");
+                    assert_eq!(curves.iter().all(|c| c.near > Length::ZERO), b.r > a.r);
+                    for c in curves {
+                        assert!(matches!(c.curve, Curve::Ellipse(_)), "{tag}: {:?}", c.curve);
+                        let (t0, t1) = (c.span.min(), c.span.max());
+                        for i in 0..=400 {
+                            let t = t0 + (t1 - t0) * f64::from(i) / 400.0;
+                            let x = c.curve.point(t);
+                            let ((fa, na), (fb, nb)) = (p.off(x), q.off(x));
+                            let rounding = 64.0 * f64::EPSILON * (p.h + q.h);
+                            let wall = fa.abs().max(fb.abs());
+                            assert!(
+                                wall <= c.near.mm() + rounding,
+                                "{tag} at {t}: {wall:e} off a wall, past {:?}",
+                                c.near
+                            );
+                            // By the node the walls are all but tangent and the steps to the
+                            // section are not to be read.
+                            let sine = na.cross(nb).length();
+                            if sine > 0.1 * lean {
+                                let off = from_section(&p, &q, x);
+                                assert!(
+                                    off <= c.near.mm() + rounding / sine,
+                                    "{tag} at {t}: {off:e} off the section, past {:?}",
+                                    c.near
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
