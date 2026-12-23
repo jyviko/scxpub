@@ -977,6 +977,36 @@ fn a_chamfer_past_the_rim_is_cut_by_the_sides() {
     }
 }
 
+/// The same with geometry promotion disabled, in both proof modes; and on the part with every
+/// face a NURBS one, up to the size that leaves no wall at the corners: past it the sides must be
+/// read as flat along the axis, so the chamfer is refused.
+#[test]
+fn a_chamfer_past_the_rim_without_promotion() {
+    let b = body();
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    let edges = upper(&b, true);
+    let ask = |b: &Brep, d: f64, proofs| {
+        let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+        let how = EdgeOverflow::default();
+        sized_as_stored(b, &edges, (size, Section::Chord), how, proofs, true)
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (d, added) in CHAMFERS {
+            let got = ask(&b, d, proofs).unwrap_or_else(|e| panic!("{d} {proofs:?}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - volume(&b);
+            assert!((v - added).abs() < 5e-6, "{d} {proofs:?}: adds {v}");
+        }
+        for (d, added) in [(1.1, 36.613_155), (1.85, 97.129_321)] {
+            let got = ask(&twin, d, proofs).unwrap_or_else(|e| panic!("{d} {proofs:?}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - volume(&twin);
+            assert!((v - added).abs() < 1e-4, "twin {d} {proofs:?}: adds {v}");
+        }
+        assert!(ask(&twin, 2.1, proofs).is_err());
+    }
+}
+
 /// Either side of the two sizes at which the band runs out, at the middles and at the corners:
 /// the volumes on one line through the limit's.
 #[test]
@@ -1476,6 +1506,19 @@ fn as_stored(
     proofs: Proofs,
     stored: bool,
 ) -> Result<Brep, InsertError> {
+    let ask = (Size::Radius(mm(r)), Section::Circle);
+    sized_as_stored(b, edges, ask, edge_overflow, proofs, stored)
+}
+
+/// `edges` blended, geometry promoted or (`stored`) not.
+fn sized_as_stored(
+    b: &Brep,
+    edges: &[EdgeId],
+    (size, section): (Size, Section),
+    edge_overflow: EdgeOverflow,
+    proofs: Proofs,
+    stored: bool,
+) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let settings = Settings::new()
         .with_proofs(proofs)
@@ -1484,8 +1527,8 @@ fn as_stored(
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let ask = BlendAsk {
         edges: edges.to_vec(),
-        size: Size::Radius(mm(r)),
-        section: Section::Circle,
+        size,
+        section,
     };
     let opts = BlendOptions {
         edge_overflow,
