@@ -153389,3 +153389,32 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
 
   solidcore's blend alone on the same nets (instructions:u, release, one core, up to its first volume read, less the same run without the
   blend): 8.50G for 5.5 rounded 1 and 8.64G for 5.9 rounded 0.5. So Sample costs 1.2 and 1.4 times solidcore's.
+
+## PF7660 as built (2026-12-23, area-round-touch-1): a plane on a curvature-continuous round's contact line
+
+- The case: a plate 40 by 30 by 10 with one spline side, that side's top edge rounded, and a profile standing on the top plane. The tool's
+  bottom plane and the round share the round's contact line, where tangent and curvature agree. With a circular round it built. With a
+  curvature-continuous one every union, subtraction and intersection was refused: `a span through ... could not be certified`, or on the s
+  shaped side `a region of size 2.0 ... is neither proved apart nor loop-free`. A block that seemed to stay clear of the s plate's round does
+  cross its contact line, which dips to y 10 at x 27: the same touch, no second cause.
+- The rule that proves such a pair clear was here already (`tangent_along::stands_clear`, PF2714: a net on one side of the plane of its rim
+  meets it only along the rim, which stage 2 tests against the plane face) with two limits. It read only a stored net, and a blend's face is
+  procedural; and it tried only a crossing and a circular section's tangency. Now stage 4 hands it the net the pair is read through
+  (`NetRead`, with its gap), and it tries contacts up to order 5, the least first. A curvature-continuous round has four control rows in the
+  plane (contact of order 3), all others on one side: the sign is proved from the rows, before any search.
+- Against another net held flat, the other face's distance past the plane is bounded on both sides, so the band's height can prove it too.
+- pin-shape: other than the pin. The pin finds the line by a sampled tangent-curve pass (`tangent_curves.rs` `find_tangent_curves`) and merges
+  the runs beside edges (`edge_along_face.rs` `merge_runs_beside_edges`). Here the existing proof is extended; nothing is traced.
+- Volumes, against an integral made outside the kernel, joined with a prism 10 high over the flat top: the arch side 21467.0581, 20957.7591,
+  20423.5450 at radius 1, 2, 3; the s side 15394.0879, 14762.6951, 14105.7676.
+- Still refused, on main as well:
+  - The flat top extruded down through the plate, whose wall crosses the round along their shared rim: at radius 2 on the arch, and at 2 and 3
+    on the s side. On the s side at 2 the circular round is refused too. On the arch at radius 1 it builds now.
+  - The s plate with every face a net: `NURBS geometry is not intersected yet (edge on surface)`, with a circular round too.
+  - Under Prove the round itself, along a spline wall (the blend's `Net`, cause `Joint` at 0). The tests make it under Sample.
+- The Full check finds nothing on any of these bodies. A block across the contact line leaves pairs undecided (`SsiRefused`, `Procedural`, which
+  circular rounds leave too; on the arch also `RadialOrder`, `Tangent`, and at radius 1 `FacesCross`, `Precision`).
+- sampled: none. retries: none.
+- slow-downs: the arch cut downwards at radius 2 is refused after 62 s, where main refused it after 0.1 s: the touch no longer stops it, and
+  the search of the wall against the round does. Main spends 56 s so on the s plate's circular round.
+- Tests: `tangent_along` `a_smooth_rounds_net_stands_clear_of_a_flat_face_on_its_rail`; `scx-blend` `plate_extended_up`.

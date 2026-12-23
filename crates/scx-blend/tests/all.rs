@@ -280,6 +280,7 @@ mod pinched_floor;
 mod pinched_wall;
 mod plan;
 mod plan_reads;
+mod plate_extended_up;
 mod plate_round_into_wall;
 mod pocket_corner;
 mod pocket_floor_corner_nets;

@@ -7174,9 +7174,18 @@ fn pairs<'o>(
             // on the plane's far side meets it only along that rim, which stage 2's
             // edge-face tests answer (PF2714, `tangent_along::stands_clear`): nothing to
             // trace. A loft's wall leaving a cylinder's end rim is such a pair.
-            if crate::tangent_along::stands_clear(sa, &ua, sb, ub, reach).is_some()
-                || crate::tangent_along::stands_clear(sb, &ub, sa, ua, reach).is_some()
-            {
+            // A procedural face, a round's, is read through its net (PF7660).
+            let clear = |(own, uv): (&Surface, &Extent2d),
+                         read: &(Cow<'_, Surface>, f64),
+                         (other, other_uv): (&Surface, Extent2d)| {
+                let stated = rests_on_estimate(own, proofs);
+                crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1), stated)
+                    .and_then(|net| {
+                        crate::tangent_along::stands_clear(&net, other, other_uv, reach)
+                    })
+                    .is_some()
+            };
+            if clear((sa, &ua), &ta, (sb, ub)) || clear((sb, &ub), &tb, (sa, ua)) {
                 continue;
             }
             let answer = readings.intersect(
