@@ -151274,6 +151274,7 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
 
 
 
+
 ## PF7133 as built (12-23, area-lab-chamfer-runon-1): a chamfer goes on down past its edge's foot as a round does
 
 - The part is PF6353's: a 20 mm cube, its top front edge rounded 9, a 10 x 10 column at the front corner from z 10 to 30, the
@@ -152185,7 +152186,9 @@ plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe 
   touch drawn before such a move may come out on either side; past it the sweep is kept and the corner named. Not told, and so kept and named: a free-form section curve
   within its bound (some 1e-14 of its size) of the plane, and an end's plane within 1e-6 of holding the piece.
   The cutter's hull still rules a piece out first, in world coordinates, but only where it is clear by more than their rounding (`clear_of`): its face lies on the mitre plane, and
-  some ten million mm out that rounding lost 2.5e-10 past the plane on 266 of 40,000 random planes (none to a million mm). Its hulls end square to the path, so what a section leans is charged there too (`Section::lean`). A section leaning on its path within the frames' 1e-8 is asked at both ends of an arc, and at a line's free end, as it stands: squared to the path it lost 1.6e-7 at a bend's free start (t2,
+  some ten million mm out that rounding lost 2.5e-10 past the plane on 266 of 40,000 random planes (none to a million mm). Its hulls end square to the path, so what a section leans is charged there too (`Section::lean`). A run past a cut corner is
+  framed square to its first tangent, so its section is not the drawn one carried there: each piece is asked with the drawn section and with the section squared at every corner its run may start at
+  (`Route::sections`; which corners are cut is settled later), and before an open path's first corner with the drawn one alone (t2, 1233B: a later run's rim stood 5.7e-8 past the plane where the carried one stopped short). A section leaning on its path within the frames' 1e-8 is asked at both ends of an arc, and at a line's free end, as it stands: squared to the path it lost 1.6e-7 at a bend's free start (t2,
   1230P). Between an arc's ends, and for a point passing the normal just inside one, it is allowed what the lean can add (`leaning`).
   On this path the touch is `d` = `50 sqrt 2` = 70.710678: mitred there (1,321,977.315), every swept point from the least past it (1,323,433.5). With the rounded first bend the
   plane leans by 2.3e-5 rad and the threshold is 70.712315; the slow test asks 70.7 and 70.73. It was the zone at first (`50 sqrt 2` + 2e-5): with exact arcs the
