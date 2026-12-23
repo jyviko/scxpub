@@ -150502,7 +150502,8 @@ The pin's own tests of the seven changes, as geometry checks: `scx-offset/tests/
   gap did not close. The chain that rides on other dropped rounds is now deleted first (`drop::riding`).
 - **#33076, a top drafted to about the resolution.** The roof route took an event over the top only within the zone of its apex in 3D. A
   front that is one point or one ridge at the contact tolerance, rounding included, now ends on the top, however far over it the planes meet,
-  if each corner joined lies within that tolerance of the place it is given (a regular heptagon's need not). The route is now chosen from
+  if each corner joined lies within that tolerance of the place it is given (a regular heptagon's need not) and that place within the
+  approximation tolerance of the drafted planes. The route is now chosen from
   the drafted planes before the replacement is built; it used to be asked after the replacement's refusal.
 - **#36366 at 3.5 mm.** The seat passes the well and meets the underside. The band check read the cone's offset by the face's old radii and
   gave up past the old rim's apex (2 sqrt 2 mm), so the well's wall was not taken out first. It reads the closed form now, as the join does.
