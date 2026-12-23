@@ -1825,7 +1825,10 @@ fn root_near(
             return Ok(value_finite(&v).then_some((v.f, v.columns, 0)));
         };
         let [(short1, g1), (short2, g2)] = match held_lengths(blend, t, c, d, uvs(x)) {
-            Ok(held) => held,
+            Ok(held) => {
+                no_section = None;
+                held
+            }
             Err(k) => {
                 no_section = Some(k);
                 return Ok(None);
