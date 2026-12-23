@@ -536,8 +536,7 @@ point hx_11_chamfer_8_1
   expect truth 21619.443628 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_11_chamfer_8_1_nurbs
-  note NURBS twin of hx_11_chamfer_8_1: hx 11, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59). scx refuses blend_too_large where it builds the analytic form at its truth 21619.443628; the pin builds 21704.103853.
-  row PF7096
+  note NURBS twin of hx_11_chamfer_8_1: hx 11, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59). Truth: D59 sections in the rim's normal planes, two integrators (rim_tangent_chamfer.rs, tests/data/rim_chamfer), agreeing to 3e-6. The pin's setback law gives 21704.103853.
   mode sample
   param R 10.0
   param d 8.1
@@ -545,11 +544,7 @@ point hx_11_chamfer_8_1_nurbs
   param nurbs on
   param second chamfer
   pin {"area":6764.516019797632,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062148}
-  pin_wrong chamfer-held-at-feet-short-on-a-round truth 21619.443628
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
-  twin scx PF7096 verdict right=analytic
-  equivalence required the chamfer exists at its D59 truth 21619.443628 on either input: the NURBS images are the same faces, so a refusal of them is no answer
+  expect truth 21619.443628 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_13_chamfer_8_1
   note hx 13, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's foot rolls on over the seam onto the round (D59). Truth: D59 sections in the rim's normal planes, two integrators (rim_tangent_chamfer.rs, tests/data/rim_chamfer), agreeing to 3e-6. The pin's setback law gives 21718.128506.

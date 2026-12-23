@@ -70,7 +70,6 @@ doubt groove_tip_in_sphere torus_tilt_wrap
 doubt groove_tip_in_sphere torus_tilt_wrap_nurbs
 doubt groove_tip_in_sphere torus_tip_1_2_nurbs
 doubt groove_tip_in_sphere torus_wrap_nurbs
-doubt hole_rim_over_round hx_11_chamfer_8_1_nurbs
 doubt post_cross_cut_seam chamfer_1
 doubt post_cross_cut_seam chamfer_1_nurbs
 doubt post_cross_cut_seam chamfer_1_seam_180
@@ -251,6 +250,7 @@ scx hole_rim_over_round chamfer_9_8_nurbs
 scx hole_rim_over_round chamfer_9_9
 scx hole_rim_over_round chamfer_9_9_nurbs
 scx hole_rim_over_round hx_11_chamfer_8_1
+scx hole_rim_over_round hx_11_chamfer_8_1_nurbs
 scx hole_rim_over_round hx_12_chamfer_4
 scx hole_rim_over_round hx_12_chamfer_4_nurbs
 scx hole_rim_over_round hx_12_chamfer_8_1
