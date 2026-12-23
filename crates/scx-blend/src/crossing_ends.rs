@@ -13,7 +13,10 @@
 //! side of its plane, and the part it leaves is the part's intersection with those
 //! half-spaces. Intersections commute, so the edges chamfered in passes, no two edges
 //! of one pass meeting this way, build the same solid as the joint chamfer would: each End
-//! of the second pass is the single-edge End on the first pass's chamfer.
+//! of the second pass is the single-edge End on the first pass's chamfer. Where a band
+//! reaches past `e`'s far end the first pass takes `e` off whole and the second pick's edge
+//! ends on another face; the passes are then each built on the part as asked and the solids
+//! intersected (row `PF7628`).
 //!
 //! **Where the bands meet.** Along `e`, from `V_i` towards `V_j` (length `L`), the band of
 //! `E_i` on `A` reaches `d_i / sin(theta_i)`, `theta_i` the angle between `E_i` and `e` at
@@ -188,8 +191,12 @@ fn meeting_end(
     Some((t, inward, pick.size / sine))
 }
 
+/// How far the bands of a meeting reach along the edge between them.
 enum Meeting {
+    /// Each band ends on the edge: what it leaves of the edge still bounds the other's End.
     OnEdge,
+    /// This pick's band reaches past the edge's far end by more than the body's resolution,
+    /// so a pass that cuts it first takes the edge off whole.
     Past(EdgeId),
 }
 
@@ -235,8 +242,12 @@ fn meeting(body: &Brep, picks: &[Pick], c: &Candidate, roundoff: f64) -> Option<
     })
 }
 
+/// The passes of [`passes`], and how they are built.
 pub(crate) struct Passes {
+    /// Each pass's asks.
     pub(crate) turns: Vec<Vec<BlendAsk>>,
+    /// A pick whose band reaches past the far end of the edge of one of its meetings: the
+    /// passes are then built apart and intersected, not one on what another left.
     pub(crate) past: Option<EdgeId>,
 }
 

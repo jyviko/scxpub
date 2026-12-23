@@ -859,6 +859,15 @@ pub enum InsertError {
         /// The step's failure.
         cause: Box<OverOpeningWhy>,
     },
+    /// The intersection of the passes of chamfers that reach past each other's edge
+    /// ([`intersect_turns`], row `PF7628`) did not finish: the ask's answer, no other
+    /// construction is tried.
+    CrossingPasses {
+        /// The edge whose band reaches past the edge between the two.
+        edge: EdgeId,
+        /// The Boolean's failure.
+        cause: Box<BooleanError>,
+    },
     /// A step of a chamfer or round carried on past its edge's ends ([`crate::carry_on`],
     /// rows `PF1205` and `PF4912`) failed with a defect: the blend's answer, never the route
     /// not taken.
@@ -1254,6 +1263,7 @@ impl InsertError {
             Self::Swallowed { cause, .. } => cause.kind(),
             Self::OverOpening { cause, .. } => cause.kind(),
             Self::RunOutDefect { cause, .. } => cause.kind(),
+            Self::CrossingPasses { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
             Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.kind(),
             Self::BandCrossings { cause, .. } => cause.kind(),
@@ -1333,6 +1343,7 @@ impl InsertError {
             Self::Swallowed { .. } => "blend_swallowed",
             Self::OverOpening { .. } => "blend_over_opening",
             Self::RunOutDefect { .. } => "blend_run_out_defect",
+            Self::CrossingPasses { .. } => "blend_crossing_passes",
             Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
             Self::Mitre { .. } => "blend_mitre",
@@ -1421,6 +1432,7 @@ impl InsertError {
             Self::EndFaces { .. } => Some("BL14h"),
             Self::Swallowed { .. } => Some("PF2798"),
             Self::OverOpening { .. } => Some("PF6211"),
+            Self::CrossingPasses { .. } => Some("PF7628"),
             Self::CornerSolve {
                 cause:
                     CornerError::SectionMitre {
@@ -1582,6 +1594,11 @@ impl fmt::Display for InsertError {
             Self::RunOutDefect { cause, .. } => write!(
                 f,
                 "carrying the blend on past its edge's ends failed: {cause}"
+            ),
+            Self::CrossingPasses { cause, .. } => write!(
+                f,
+                "chamfers that reach past each other's edge are built apart and intersected; \
+                 the intersection did not finish: {cause}"
             ),
             Self::OverOpening { cause, .. } => write!(
                 f,
@@ -4983,9 +5000,10 @@ fn turned_over_in_turns(
     in_turns(body, asks, &turns, budget.used(), false, opts, cx)
 }
 
-// Carry the faces and history of a tool built on the original stock
-// into a cut of an intermediate body. The tool may be the whole pass
-// or just its removed region.
+/// What `cut`, a Boolean of an intermediate body with a tool built from `alone`, a blend of
+/// `at`, did, named on `at`: its changes, and `alone`'s made faces and fills where the cut
+/// left them. `via` gives what an entity of the tool is of `alone` (operand 1): itself where
+/// the tool is `alone`'s whole body, its source where the tool is the region it takes away.
 fn project_cut(
     at: &Brep,
     alone: &Blended,
@@ -5069,6 +5087,10 @@ fn project_cut(
 /// planes keeps a half-space near the corner, and intersections commute. The changes and
 /// each [`MadeFace`] are as [`turned_over_in_turns`] gives them.
 ///
+/// Where a band reaches past the far end of the edge between two picks the turns are each
+/// built on `body` and intersected ([`intersect_turns`], row `PF7628`), else one on what the
+/// one before left ([`in_turns`]), the same solid for less work.
+///
 /// `None` where no two asked edges meet that way or a setback is asked (the chamfers are
 /// then built together). The turns are decided from the geometry before anything is built,
 /// so a refused turn is the answer, as the pin's `crossing_end_passes` returns it; it is
@@ -5100,10 +5122,20 @@ fn crossing_ends_in_turns(
     in_turns(body, asks, &turns.turns, budget.used(), false, opts, cx)
 }
 
-// Past the other end of the connector the first cut can change the
-// next rail's end face. Cutting the shortened edge can leave a false
-// cap, or refuse a valid chamfer. Build each pass on the original
-// supports and intersect the solids, once per additional pass.
+/// `turns` of `asks`, two or more, each built on `body` itself and the solids intersected:
+/// the passes of [`crossing_ends_in_turns`] where a band reaches past the far end of the edge
+/// between two picks (`edge` is the pick whose band does). There the first pass takes that
+/// edge off whole, so the next chamfer's edge ends on another face than it was asked with;
+/// built on what is left it can close with a false cap, a solid too large, or be refused.
+/// Each chamfer keeps its half-space of `body` near the corner, so the intersection is the
+/// joint chamfer. The changes and each [`MadeFace`] are as [`in_turns`] gives them.
+///
+/// # Errors
+///
+/// A turn's refusal, [`InsertError::CrossingPasses`] where an intersection does not finish,
+/// a spent budget or a stop.
+// perf: PF7628, one Boolean of whole bodies per turn after the first, which cutting the
+// passes one after another does not need
 fn intersect_turns(
     body: &Brep,
     asks: &[BlendAsk],
@@ -5116,7 +5148,12 @@ fn intersect_turns(
     let mut built: Option<Blended> = None;
     let mut chains = 0;
     for turn in turns {
-        let mut pass = cx.metered(budget, |cx| blend_seams(body, turn, opts, cx))?;
+        let edges: Vec<EdgeId> = turn.iter().flat_map(|a| a.edges.clone()).collect();
+        let own = BlendOptions {
+            edge_turns: turn_rules(&edges, None, opts),
+            ..opts.clone()
+        };
+        let mut pass = cx.metered(budget, |cx| blend_seams(body, turn, &own, cx))?;
         let mut next = chains;
         for m in &mut pass.made {
             m.chain += chains;
@@ -5139,9 +5176,9 @@ fn intersect_turns(
                 ErrorKind::Exhausted => InsertError::Exhausted(Exhausted {
                     limit: budget.limit(),
                 }),
-                _ => InsertError::RunOutDefect {
+                _ => InsertError::CrossingPasses {
                     edge,
-                    cause: Box::new(e.into()),
+                    cause: Box::new(e),
                 },
             })?;
         let tool = scx_brep::Operand::from_raw(1);
@@ -30185,9 +30222,10 @@ impl scx_brep::Located for InsertError {
             | Self::OneCurve { face }
             | Self::Loop { face }
             | Self::LoopSense { face } => face.loci(),
-            Self::Side { edge } | Self::RunOutDefect { edge, .. } | Self::TooSmall { edge, .. } => {
-                edge.loci()
-            }
+            Self::Side { edge }
+            | Self::RunOutDefect { edge, .. }
+            | Self::CrossingPasses { edge, .. }
+            | Self::TooSmall { edge, .. } => edge.loci(),
             Self::RimRemoval { face, cause } | Self::FlatCorner { face, cause } => {
                 [face.loci(), cause.loci()].concat()
             }
@@ -30225,6 +30263,7 @@ impl InsertError {
             | Self::Swallowed { edge, .. }
             | Self::Side { edge }
             | Self::RunOutDefect { edge, .. }
+            | Self::CrossingPasses { edge, .. }
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::OverOpening { wall, .. } => wall.loci(),
             Self::Crease { .. }
