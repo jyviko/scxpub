@@ -4539,12 +4539,13 @@ mod tests {
     /// The sheet on `net` inside the polygon `at` of its parameters (counter-clockwise), its edges
     /// straight. The image of the edge from corner `bowed.0` strays from its chord by `bowed.1` at
     /// the middle, and `bounds` are the records of that use and of that edge. The images are
-    /// quadratics, or with no edge bowed lines.
+    /// quadratics, or with no edge bowed lines; the last edge's is `closing` where that is given.
     fn straight_edged(
         net: Surface,
         at: &[Point2],
         bowed: Option<(usize, Vec2)>,
         bounds: [Option<f64>; 2],
+        closing: Option<&Curve2>,
     ) -> Brep {
         use scx_brep::{
             Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
@@ -4582,7 +4583,9 @@ mod tests {
                 [vs[a], vs[b]],
             );
             let mut of = [None; 2];
-            let image = if let Some((at, by)) = bowed {
+            let image = if let Some(c) = closing.filter(|_| b == 0) {
+                c.clone()
+            } else if let Some((at, by)) = bowed {
                 let mut mid = p + (q - p) * 0.5;
                 if a == at {
                     mid += by * 2.0;
@@ -4626,7 +4629,7 @@ mod tests {
         let net = patch(1, 1, |i, j| [0.5, [-1.0, 1.0][i], [0.0, 2.0][j]]);
         let at = [(-0.5, 0.25), (top, 0.25), (top, 1.0), (-0.5, 1.0)]
             .map(|(y, z)| Point2::new(0.5 * (y + 1.0), 0.5 * z));
-        straight_edged(net, &at, Some((1, Vec2::new(0.5 * bow, 0.0))), bounds)
+        straight_edged(net, &at, Some((1, Vec2::new(0.5 * bow, 0.0))), bounds, None)
     }
 
     /// Row `PF6955`: a net's trim is its uses' images, not its edges' curves. The net `x = 0.5`
@@ -4713,8 +4716,16 @@ mod tests {
     /// by lines or by quadratics.
     fn first_corner(s: &Surface, outer: &[Point2], lines: bool) -> Option<Vec3> {
         let bowed = (!lines).then_some((0, Vec2::new(0.0, 0.0)));
-        let body = straight_edged(s.clone(), outer, bowed, [None; 2]);
-        let at = s.point(outer[0]);
+        corner_normal(
+            s,
+            outer[0],
+            &straight_edged(s.clone(), outer, bowed, [None; 2], None),
+        )
+    }
+
+    /// The normal of the net `s` of `body`'s one face at its corner at `at`.
+    fn corner_normal(s: &Surface, at: Point2, body: &Brep) -> Option<Vec3> {
+        let at = s.point(at);
         let v = body
             .vertices()
             .find(|v| v.point().distance(at) < 1e-9)
@@ -4775,6 +4786,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Row `PF6955` (t2 1227E): the roof level to `u = k` and up from there, and the face right of
+    /// the crease whose last side is a rational trim of points all on it. With `k` the double 0.1
+    /// the trim is stored short of the crease, on the level side: no one normal. With 0.125 it is
+    /// on the crease, and the normal is the slope's.
+    #[test]
+    fn a_rational_side_stored_off_the_crease_its_points_are_on_gives_no_normal() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let read = |k: f64| {
+            let u = KnotVector::new(1, vec![0.0, 0.0, k, 0.6, 0.6]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let at = |x: f64| [0.0, 1.0].map(|y| [x, y, (x - k).max(0.0)]);
+            let net = Net::new(3, 2, [0.0, k, 0.6].into_iter().flat_map(at).collect()).unwrap();
+            let s = Surface::from(NurbsSurface::new(u, v, net, None).unwrap());
+            let outer = [[k, 0.0], [0.6, 0.0], [k, 1.0]].map(|[x, y]| Point2::new(x, y));
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[k, 1.0], [k, 0.2], [k, 0.0]];
+            let side = NurbsCurve::new(knots, points, Some(vec![4.0, 2.5, 1.0])).unwrap();
+            let side = Curve2::Nurbs(std::sync::Arc::new(side));
+            let body = straight_edged(s.clone(), &outer, None, [None; 2], Some(&side));
+            corner_normal(&s, outer[0], &body)
+        };
+        assert_eq!(read(0.1), None);
+        let slope = Vec3::new(-1.0, 0.0, 1.0) * 0.5_f64.sqrt();
+        assert!(read(0.125).is_some_and(|n| (n - slope).length() < 1e-12));
     }
 
     /// Row `PF6955`: a net's normal at a corner of a face on both sides of a crease of the net is

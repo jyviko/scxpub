@@ -73,6 +73,7 @@ use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed, Proofs, Recorded};
 use scx_num::error::ErrorKind;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -1913,7 +1914,9 @@ struct Away {
 impl Away {
     /// How `curve` leaves the end of `over`, its `last` or its first. A side is known by the sign
     /// of the direction, however small, or where that may vanish by the whole image: its control
-    /// points, or its direction all along, never crossing the line.
+    /// points, or its direction all along, never crossing the line. A rational curve's side is
+    /// known only where its stored points say the same ([`stored_away`]), and its direction is
+    /// enclosed by both.
     fn of(curve: &Curve2, over: Extent1d, last: bool) -> Self {
         let turned = |d: Vec2<Ivl>| if last { Vec2::new(-d.x, -d.y) } else { d };
         let (t, side) = if last {
@@ -1955,9 +1958,25 @@ impl Away {
                 None
             }
         };
-        Self {
+        let read = Self {
             way,
             side: [side(way.x, whole[0]), side(way.y, whole[1])],
+        };
+        let Curve2::Nurbs(n) = curve else {
+            return read;
+        };
+        let Some((q, w)) = n.weighted_points().zip(n.weights()) else {
+            return read;
+        };
+        let stored = stored_away(n, q, w, t, last, curve.point(t));
+        let (x, y) = (stored.way, read.way);
+        let both = |i: usize| match (read.side.get(i), stored.side.get(i)) {
+            (Some(a), Some(b)) if a == b => *a,
+            _ => None,
+        };
+        Self {
+            way: Vec2::new(x.x.hull(y.x), x.y.hull(y.y)),
+            side: [both(0), both(1)],
         }
     }
 
@@ -1986,6 +2005,82 @@ impl Away {
             }
         }
         at
+    }
+}
+
+/// How the rational curve `n` leaves its point at `t`, its `last` or its first, by the stored
+/// homogeneous points `q` and weights `w` it is evaluated from. Its points `q / w` do not tell:
+/// they are rounded, and a curve whose points are all on a line can leave it. A side is known by
+/// the sign of the direction, taken from the stored numbers, or where that may vanish by
+/// `sum N_i (q_i - at w_i)`, each term's sign exact: over the piece next to the end, or where all of
+/// that is on the line, over the whole curve.
+fn stored_away(
+    n: &scx_nurbs::NurbsCurve<2>,
+    q: &[[f64; 2]],
+    w: &[f64],
+    t: f64,
+    last: bool,
+    at: Point2,
+) -> Away {
+    let side = if last {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let unknown = Away {
+        way: Vec2::new(Ivl::whole(), Ivl::whole()),
+        side: [None; 2],
+    };
+    let k = n.knot_vector();
+    let Ok(span) = k.span(t, side) else {
+        return unknown;
+    };
+    if !w.iter().all(|&w| w > 0.0) {
+        return unknown;
+    }
+    let homogeneous = q.iter().zip(w).map(|([x, y], &w)| [*x, *y, w]).collect();
+    let Ok(h) = scx_nurbs::NurbsCurve::<3>::new(k.clone(), homogeneous, None) else {
+        return unknown;
+    };
+    let ([x, y, over], [[dx, dy, dw]]) = h.jet_over::<Ivl, 1>(Ivl::from(t), side);
+    let by = |x: Ivl, dx: Ivl| {
+        let d = (dx * over - x * dw) / (over * over);
+        if last { -d } else { d }
+    };
+    let way = Vec2::new(by(x, dx), by(y, dy));
+    // the one side all of these are on
+    let one = |signs: &[i32]| {
+        let (up, down) = (signs.iter().any(|&s| s > 0), signs.iter().any(|&s| s < 0));
+        match (up, down) {
+            (true, false) => Some(Ordering::Greater),
+            (false, true) => Some(Ordering::Less),
+            (false, false) => Some(Ordering::Equal),
+            (true, true) => None,
+        }
+    };
+    let on = |d: Ivl, at: f64, of: fn(&[f64; 2]) -> f64| {
+        if d.lo > 0.0 {
+            return Some(Ordering::Greater);
+        }
+        if d.hi < 0.0 {
+            return Some(Ordering::Less);
+        }
+        let signs: Vec<i32> = q
+            .iter()
+            .zip(w)
+            .map(|(q, &w)| {
+                let line = Expansion::of(at).mul(&Expansion::of(w));
+                Expansion::of(of(q)).sub(&line).sign()
+            })
+            .collect();
+        match one(signs.get(span - k.degree()..=span)?) {
+            Some(Ordering::Equal) => one(&signs),
+            side => side,
+        }
+    };
+    Away {
+        way,
+        side: [on(way.x, at.x, |p| p[0]), on(way.y, at.y, |p| p[1])],
     }
 }
 
@@ -10281,5 +10376,62 @@ mod leaving {
         let (low, high) = (from(&line([2.0, 1.0])), from(&line([1.0, 2.0])));
         assert_eq!(quarters(&low, &high).unwrap(), [one]);
         assert_eq!(quarters(&high, &low).unwrap().len(), 4);
+    }
+
+    /// Row `PF6955` (t2 1227E): a rational trim is where its stored homogeneous points put it. Its
+    /// points `(k, 1)`, `(k, 0.2)`, `(k, 0)` are on the line `k`; with weights 4, 2.5 and 1 and `k`
+    /// the double 0.1 the middle one is stored `2^-56` short of `2.5 k`, so the trim runs beside
+    /// the line, and both quarters are entered. With 0.125 every product is exact. The other sets
+    /// have the end itself stored off the line, and points past the line or short of it.
+    #[test]
+    fn a_rational_trim_is_on_the_side_its_stored_points_are() {
+        use Approach::{Above, Below};
+        let (one, two) = ([Above, Above], [Below, Above]);
+        let over = |from: f64| Extent1d::new(from, 1.0).unwrap();
+        let trim = |us: [f64; 3], w: [f64; 3]| {
+            let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = us.iter().zip([1.0, 0.2, 0.0]).map(|(&u, v)| [u, v]);
+            let points = points.collect();
+            Curve2::Nurbs(Arc::new(
+                scx_nurbs::NurbsCurve::new(k, points, Some(w.to_vec())).unwrap(),
+            ))
+        };
+        let along = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let along = Away::of(&along, over(0.0), false);
+        let w = [4.0, 2.5, 1.0];
+        assert_eq!(2.5 * 0.1, 0.25);
+        let short = trim([0.1; 3], w);
+        assert!(short.point(0.75).x < 0.1);
+        let next = 0.1_f64.next_up();
+        assert!(2.5 * next > 0.25);
+        for (what, curve, entered) in [
+            ("stored short", short, vec![one, two]),
+            ("exact", trim([0.125; 3], w), vec![one]),
+            // `5 * 0.6` is stored 3, so the end is past 0.6 and the rest on it
+            (
+                "its end off",
+                trim([0.6; 3], [1.0, 1.0, 5.0]),
+                vec![one, two],
+            ),
+            ("a step past", trim([0.1, next, 0.1], w), vec![one]),
+            ("well past", trim([0.3, 0.2, 0.1], w), vec![one]),
+            ("well short", trim([0.0, 0.05, 0.1], w), vec![one, two]),
+        ] {
+            // all of the trim, and its last three quarters
+            for from in [0.0, 0.25] {
+                let back = Away::of(&curve, over(from), true);
+                assert_eq!(quarters(&along, &back).unwrap(), entered, "{what}, {from}");
+            }
+        }
+        // cut in its middle: along the line, or straight across it, towards either end
+        let first = Extent1d::new(0.0, 0.5).unwrap();
+        let side =
+            |us: [f64; 3], over: Extent1d, last: bool| Away::of(&trim(us, w), over, last).side[0];
+        assert_eq!(side([0.125; 3], first, true), Some(Ordering::Equal));
+        assert_eq!(side([0.3, 0.2, 0.1], first, true), Some(Ordering::Greater));
+        assert_eq!(
+            side([0.3, 0.2, 0.1], over(0.5), false),
+            Some(Ordering::Less)
+        );
     }
 }
