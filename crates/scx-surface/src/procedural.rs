@@ -95,6 +95,7 @@ use crate::invert::{self, Closest, Inversion, Periods};
 
 pub(crate) mod base;
 mod blend;
+
 mod draft;
 pub(crate) mod dual;
 mod fold;
@@ -107,6 +108,7 @@ mod same_revolution;
 mod screw;
 mod screwed;
 mod series;
+mod smoothness;
 mod turned_twin;
 
 use base::{Depth, Top};
@@ -133,6 +135,7 @@ pub use screwed::{
     ScrewedOffset, Separator, as_screw, continued_along_profile, controls_in_meridian,
     meridian_rail, net_screw, offset_screwed, screw_line,
 };
+pub use smoothness::Smoothness;
 pub use turned_twin::{RevolutionTwin, revolution_twin};
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over

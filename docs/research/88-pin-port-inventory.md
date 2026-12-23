@@ -150047,7 +150047,8 @@ a query of no width on it is asked the test of a piece on both sides, whichever 
   over the foot of a followed point, which can leave the face: there the old answer could be backwards.
   `recognize/agree.rs` reads the pieces of the asked box. No wrong body was found through any of them.
 - sampled: none. retries: none. slow-downs: one shape enclosure for each piece of the base in a box past the
-  proved one, where there was none; not measured.
+  proved one, where there was none: 211,500 instructions a call there against 4,200 inside the checked box, on a
+  parabola of one piece. The offsets of a blend round two rims never reach it.
 ## PF7147, PF7148 (rim-turned-1) as built (12-23): a rim chamfer through its wall's foot turns with its body
 - Case: a block 50 x 50 x 10, its top edge at x = 0 rounded 10, a through hole of 5 at (10, 25), the hole's rim chamfered 9.7 to 9.9999. Built as drawn, refused on some turned bodies (`imprint_curves`, `pcurve_loop_winds`).
 - Cause: the chamfer's foot is cut into the wall in pieces, one of which starts on the wall's seam. A rounding of that start put its image in one period or the next, and its other end was met only with the wall's edges of the
@@ -150608,3 +150609,26 @@ Release, wall time, one run each, on two machines, so the ratios are rough:
   `enclosures_do_not_grow_with_the_distance_from_the_origin`.
 - sampled: none. retries: none. slow-downs: a subtraction for each coordinate of a box's control points, not
   measured by itself.
+
+
+## PF7538 as built (12-23): a rail across a knot where its base is only once differentiable
+
+An offset is one derivative less smooth than its base. Where a net is only once differentiable at a knot its normal
+turns at another rate on either side, so a rail across the knot turns a corner or changes speed at once. The rail's
+fit is certified by the chord bound, which reads the second derivative on either side and nothing of the jump: over a
+piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be too small by that.
+
+- `Procedural::smoothness`: the lines across which a definition is not known to be twice differentiable, and how often it
+  is, from the knots' multiplicities alone, through in-volume, nested and flipped offsets and the generators' knots.
+- `CurveFn::joined`: every piece of the certificate asks its source what it is known to be inside. The rail answers from
+  the piece's own uv enclosure, so no crossing is missed by rounding, for any pcurve either way.
+- `vector_bound_lipschitz`: a piece with a corner in it is bounded by its ends and `h / 4` times the width of its
+  slopes, which holds any number of jumps of any size. Where the offset itself may jump (a crease of the base) the piece
+  is bounded by its direct enclosure alone.
+- A straight pcurve is also cut close on each side of the crossing. That is for speed only: the bound asks each piece.
+- The gap read from a finished body (`pcurve_edge_gap`) reads an offset through its net, cut at the net's knots, and is
+  not affected.
+- Tests: `a_rail_s_bound_holds_across_a_jump_of_the_base_s_curvature` (the offset worked out by hand),
+  `an_offset_is_one_derivative_less_smooth_than_its_base`, `a_corner_is_held_by_its_slopes_width`.
+- sampled: none. retries: none. slow-downs: a rail across such a knot takes the fits its true distance asks for; a rail
+  that crosses none reads its base's knots once. No pin function was ported (the pin samples the rail's distance).
