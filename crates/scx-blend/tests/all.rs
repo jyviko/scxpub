@@ -221,6 +221,7 @@ mod narrowing_top_chain;
 mod near_straight;
 mod neck_under_round;
 mod neighbour;
+mod net_bend_chamfer;
 mod nose_ledge;
 mod notch;
 mod notch_across_seam;
