@@ -7031,6 +7031,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: `NotFitting`, naming the profile, both ways (scx-plastic `emboss.rs::a_profile_in_an_opening_misses`).
 - Row: none (scx right, PF6541). Seen: pin 784a872481 only; not run on a later pin.
 
+### `emboss-wrap-covers-a-window-in-the-wall`
+
+**At pin bce254529d a profile wrapped exactly on a partial cylindrical wall, drawn round a whole window of it, was raised across the window; sunk, it was refused.**
+
+- Input: a rod of radius 10, 20 long, with a pocket 2 wide, 3 high and 5 deep cut into its wall; a rectangle of 4 x 5 drawn round the pocket, by 1 (`emboss_cylinder`).
+- Truth (Brett, D105): the window stays open. Raised adds 14.689452, the wrapped rectangle less its part over the window's outline; sunk takes 12.988835, the material under the rectangle.
+- solidcore (bce254529d): raised it added 21, the whole wrapped rectangle, with material over the window, and its own SMLib check fails on the body (`Bad Loop Nesting`: the window's loop is left in the wall's face inside the footprint). Sunk it was refused, "the sunk profile breaks through another face of the body". The same for two windows, a tube's, a bore's and a slanted one. With the window in a hole of the profile's own the volume is right, 8.4 and 7.6, and the same check fails.
+- scx: both built, the window open, with a warning naming each face at its sides (scx-plastic `emboss_wrap.rs::a_profile_drawn_round_a_window_leaves_it_open`).
+- Row: none (scx right, PF7632). Seen: pin bce254529d.
+
 ### `emboss-refused-over-a-flat-face-s-opening-or-edge`
 
 **At pin 784a872481 a profile on a flat face that is not whole under it was refused, raised and sunk, where the same case on a cylinder was built.**

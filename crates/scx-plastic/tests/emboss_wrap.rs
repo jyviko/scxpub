@@ -18,12 +18,13 @@
     clippy::disallowed_methods
 )]
 
+use std::collections::BTreeSet;
 use std::f64::consts::{PI, TAU};
 
-use scx_bodyq::BodyqError;
+use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -663,6 +664,182 @@ fn a_window_is_seen_on_whichever_turn_its_outline_starts() {
         );
         let out = put(-1.5, -0.5).unwrap();
         close(volume(&out) - v0, wrapped(2.0, R, R + 1.0), 1e-6, "beside");
+    }
+}
+
+/// `body` with `regions` put on its wall at `+y` by `depth`, clean under the full check; and the profiles a
+/// warning says were cut off, each with the face that did it and where.
+fn put_round(
+    body: &Brep,
+    regions: &[Region],
+    outward: bool,
+    depth: f64,
+) -> (Brep, Vec<(usize, FaceId, Point3)>) {
+    let e = CylinderEmboss {
+        regions,
+        plane: sketch(outward),
+        at: None,
+        depth,
+    };
+    let out = with_cx(|cx| emboss_cylinder(body, &e, cx)).unwrap();
+    let made = out.body.body().clone();
+    let found = with_cx(|cx| scx_check::check(&made, cx, scx_check::Scope::Full)).unwrap();
+    assert!(found.is_clean(), "depth {depth}: {found:?}");
+    let clips = out.report.warnings.iter().filter_map(|w| match w.kind {
+        WarningKind::ProfileClipped { profile, at } => {
+            let Entity::Face(by) = w.entity else {
+                panic!("{w:?}");
+            };
+            let [x, y, z] = at.map(scx_brep::op::Mm::mm);
+            Some((profile, by, Point3::new(x, y, z)))
+        }
+        _ => None,
+    });
+    (made, clips.collect())
+}
+
+/// The area under the circle of radius `r` over the strip `|x| < 1` and over the line `y = 0`, halved:
+/// the integral of `r' asin(1 / r')` over the radii `r'` up to `r`.
+fn strip(r: f64) -> f64 {
+    0.5 * (r * r * (1.0 / r).asin() + (r * r - 1.0).sqrt())
+}
+
+/// A profile drawn round a whole window of a partial wall leaves the window open, raised and sunk alike
+/// (Brett, D105). The window is 2 wide and 3 high. Raised, the sides of the opening stand square to the wall,
+/// so it adds the badge's wrapped volume less that over the window's outline; sunk, it takes the material
+/// under the badge, and what the window held of it was not there. A warning names each of the four faces at
+/// the window's sides.
+#[test]
+fn a_profile_drawn_round_a_window_leaves_it_open() {
+    let tube = |from: &Brep, r: f64| {
+        let bore = cylinder(
+            &frame([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            Length::from_mm(r),
+            Length::from_mm(22.0),
+            &doc(),
+        )
+        .unwrap()
+        .body;
+        with_cx(|cx| boolean(from, &bore, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let window = |b: &Brep, y: f64| cut_box(b, [-1.0, y, 6.0], [1.0, 25.0, 9.0]);
+    let slanted = {
+        // its ends on the planes z = 6 + 0.3 x and z = 9 + 0.3 x: ellipse arcs on the wall
+        let c = [[8.7, -1.0], [9.3, 1.0], [6.3, 1.0], [5.7, -1.0]];
+        let tool = scx_make::extrude(
+            &polygon(&c),
+            &frame([0.0, 5.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(20.0)),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        with_cx(|cx| boolean(&short_rod(R), &tool, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    for (what, body, outward) in [
+        ("a pocket", window(&short_rod(R), 5.0), true),
+        ("a tube's", window(&tube(&short_rod(R), 6.0), 0.0), true),
+        ("a slanted one", slanted, true),
+        ("a bore's", window(&tube(&short_rod(20.0), R), 5.0), false),
+    ] {
+        let v0 = volume(&body);
+        for depth in [1.0, -1.0] {
+            let rr = if outward { R + depth } else { R - depth };
+            for turn in [0.0, 1.0] {
+                let profile = turned([-2.0, 5.0], [2.0, 10.0], turn);
+                let (out, clips) = put_round(&body, &[profile], outward, depth);
+                let over = if depth > 0.0 {
+                    wrapped(3.0 * 2.0 * R * 0.1_f64.asin(), R, rr)
+                } else {
+                    3.0 * 2.0 * (strip(R) - strip(rr)).abs()
+                };
+                let what = format!("{what}, depth {depth}, turn {turn}");
+                close(
+                    volume(&out) - v0,
+                    depth.signum() * (wrapped(20.0, R, rr) - over),
+                    1e-6,
+                    &what,
+                );
+                for y in [R, 0.5 * (R + rr), rr] {
+                    let at = Point3::new(0.0, y, 7.5);
+                    let of = classify_point(&out, at, &mut Budget::unlimited(), &Stop::new());
+                    let open = PointClass::In(out.outside().id());
+                    assert_eq!(of.unwrap(), open, "{what}: {at:?}");
+                }
+                let by: BTreeSet<FaceId> = clips.iter().map(|c| c.1).collect();
+                assert_eq!((clips.len(), by.len()), (4, 4), "{what}");
+                for (profile, _, at) in clips {
+                    assert_eq!(profile, 1);
+                    let off = (at.x * at.x + at.y * at.y).sqrt() - R;
+                    assert!(off.abs() < 1e-6, "{what}: {at:?}");
+                    assert!(at.x.abs() < 1.0 + 1e-6, "{what}: {at:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Two windows in one profile both stay open, the one beside it is left alone, and a profile with a hole of
+/// its own round a window is not cut off by it.
+#[test]
+fn each_window_a_profile_is_drawn_round_stays_open() {
+    let pocket = |b: &Brep, x: f64| cut_box(b, [x, 5.0, 6.0], [x + 1.0, 12.0, 9.0]);
+    let body = [-2.5, 0.0, 4.0]
+        .iter()
+        .fold(short_rod(R), |b, x| pocket(&b, *x));
+    let v0 = volume(&body);
+    // the sketch's x runs towards -x: the pockets' outlines from 0 to 1 and from -2.5 to -1.5
+    let arc = |a: f64, b: f64| R * ((b / R).asin() - (a / R).asin());
+    let (first, second) = (3.0 * arc(0.0, 1.0), 3.0 * arc(1.5, 2.5));
+    let wide = polygon(&[[-3.0, 5.0], [3.5, 5.0], [3.5, 10.0], [-3.0, 10.0]]);
+    let (out, clips) = put_round(&body, std::slice::from_ref(&wide), true, 1.0);
+    let want = wrapped(32.5 - first - second, R, R + 1.0);
+    close(volume(&out) - v0, want, 1e-6, "two windows");
+    assert_eq!(clips.len(), 8);
+    let hole = polygon(&[[-1.4, 5.5], [0.4, 5.5], [0.4, 9.5], [-1.4, 9.5]]);
+    let hole = hole.outer().segments().iter().rev().map(Segment::reversed);
+    let ring = Region::new(
+        wide.outer().segments().to_vec(),
+        vec![hole.collect()],
+        doc().resolution(),
+    )
+    .unwrap();
+    let (out, clips) = put_round(&body, &[ring], true, 1.0);
+    let want = wrapped(32.5 - 1.8 * 4.0 - second, R, R + 1.0);
+    close(volume(&out) - v0, want, 1e-6, "one in the ring's hole");
+    assert_eq!(clips.len(), 4);
+}
+
+/// Sunk deeper than a pocket in the wall, a profile drawn round the pocket would break into its floor: that
+/// is refused as before, and so is one that breaks into a tube's bore beside a window. Raised, both are built.
+#[test]
+fn sunk_round_a_window_a_profile_breaks_out_of_nothing_but_the_window() {
+    let shallow = cut_box(&short_rod(R), [-1.0, 9.5, 6.0], [1.0, 12.0, 9.0]);
+    let bore = cylinder(
+        &frame([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(9.5),
+        Length::from_mm(22.0),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let thin = with_cx(|cx| boolean(&short_rod(R), &bore, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let thin = cut_box(&thin, [-1.0, 0.0, 6.0], [1.0, 12.0, 9.0]);
+    let over = wrapped(20.0 - 6.0 * R * 0.1_f64.asin(), R, R + 1.0);
+    for body in [shallow, thin] {
+        assert_eq!(
+            wrap(&body, &[badge()], sketch(true), -1.0).unwrap_err(),
+            EmbossCause::Meets { raised: false }
+        );
+        let v0 = volume(&body);
+        let (out, _) = put_round(&body, &[badge()], true, 1.0);
+        close(volume(&out) - v0, over, 1e-6, "raised");
     }
 }
 

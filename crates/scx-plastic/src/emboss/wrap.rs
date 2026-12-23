@@ -28,14 +28,16 @@
 //! | `on_wall`, `seg_box`, `clear_within`, `profile_interval_overlaps` | private `Laid` and `reach` (a segment's exact extent along a direction) |
 //! | `crossings`, `bernstein_roots`, `derivative_bounds`, `across_bounds`, `polynomial_bounds`, `fit_spans`, `param_rate`, `newell`, `split_single`, `segs_meet` | not needed: the bend's fits (FE5b) replace the pin's fitted edges, and the extrude takes a loop of one circle |
 //! | `validate_profiles` | the profile's own checks are `Region::new`'s; profiles that overlap are joined by the Boolean, not refused (decision 3) |
+//! | a profile drawn round a window of a partial wall: refused sunk, built over the window raised | the window stays open (Brett, D105): raised, the profile is cut from the slab over the wall (`slab`, as [`emboss`](super::emboss) cuts it) |
 //! | `emboss/{chain, flat, strip}`: the developable strip across a plane tangent to a partial outside wall | not ported: a profile past the wall's side is [`EmbossCause::CrossesEdge`] (Open: the piecewise map) |
 
 use core::f64::consts::{PI, TAU};
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, closest_to_point};
 use scx_boolean::{BooleanOp, NoItems, boolean};
-use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape, FaceId, FaceSide};
+use scx_brep::op::{Cx, Mm, Report, Warning, WarningKind};
+use scx_brep::{Brep, Carry, EdgeShape, Entity, FaceId, FaceSide, carry};
 use scx_check::Contacts;
 use scx_deform::{DeformError, deform};
 use scx_num::error::ErrorKind;
@@ -48,7 +50,8 @@ use scx_planar::{Region, Segment};
 use scx_surface::{Bend, Surface, VolumeMap};
 
 use super::{
-    EmbossCause, EmbossError, MAX_COORD, Miss, Missed, axial_bounds, fail, finite, wall_angles,
+    EmbossCause, EmbossError, MAX_COORD, Miss, Missed, axial_bounds, fail, finite, rims, slab,
+    wall_angles,
 };
 
 mod outline;
@@ -546,6 +549,25 @@ struct Placed {
     laid: Laid,
     /// The profiles' arc length span, for centring the bend.
     span: (f64, f64),
+    /// For each profile, the faces at the sides of the wall's windows it is drawn round, each with a point of
+    /// the window's rim on it.
+    windows: Vec<BTreeMap<FaceId, Point3>>,
+}
+
+/// The faces across the edges of `face`'s loops `of`, each with a point of an edge it shares with it.
+fn beside(body: &Brep, face: FaceId, of: &[usize]) -> BTreeMap<FaceId, Point3> {
+    let mut out = BTreeMap::new();
+    let loops = body.face(face).into_iter().flat_map(scx_brep::Face::loops);
+    for (_, l) in loops.enumerate().filter(|(i, _)| of.contains(i)) {
+        for e in l.uses().map(scx_brep::Use::edge) {
+            for by in e.fins().map(|f| f.face).filter(|&f| f != face) {
+                if let Some(at) = rims::middle(e) {
+                    out.entry(by).or_insert(at);
+                }
+            }
+        }
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -594,6 +616,7 @@ fn place(
     let (xlo, xhi) = (w.angles.0 * w.r + tol, w.angles.1 * w.r - tol);
     let mut span = (f64::INFINITY, f64::NEG_INFINITY);
     let mut off = Vec::new();
+    let mut windows = Vec::new();
     // The turn of a partial wall the profiles are on: one bend takes them all.
     let mut turn = None;
     for (i, reg) in e.regions.iter().enumerate() {
@@ -610,9 +633,11 @@ fn place(
         }
         // Or of every edge of a partial wall's boundary (a cut's as well).
         match read.and_then(|r| r.get(i)) {
-            None => {}
-            Some(Lies::On(k)) if *turn.get_or_insert(*k) == *k => {}
-            Some(Lies::On(_)) => return no(EmbossCause::OtherTurn { profile }),
+            None => windows.push(BTreeMap::new()),
+            Some(Lies::On { turn: k, round }) if *turn.get_or_insert(*k) == *k => {
+                windows.push(beside(body, w.face, round));
+            }
+            Some(Lies::On { .. }) => return no(EmbossCause::OtherTurn { profile }),
             Some(Lies::Crosses) => return no(EmbossCause::CrossesEdge { profile }),
             Some(Lies::Unknown) => return no(EmbossCause::Unsettled { profile, at: None }),
             Some(Lies::Off) => off.push(off_wall(body, &w, &laid, profile, reg, cx)?),
@@ -630,6 +655,7 @@ fn place(
         rr,
         laid,
         span,
+        windows,
     })
 }
 
@@ -718,6 +744,10 @@ fn bent_prism(
 /// The profiles wrapped round the cylindrical wall the sketch plane touches, raised or sunk
 /// by `depth` with an exact radial depth, joined to or cut from `body` in one Boolean.
 ///
+/// A window of a partial wall that a profile is drawn round stays open (Brett, D105), and each face at its
+/// sides is named by a [`WarningKind::ProfileClipped`]. Raised, the opening goes on through the added height
+/// square to the wall. Sunk, the window's own sides go on down to the floor.
+///
 /// # Errors
 ///
 /// [`FeatureError::Op`](crate::FeatureError::Op) with an [`EmbossCause`]: the parameters
@@ -747,9 +777,35 @@ pub fn emboss_cylinder(
     let p = place(body, e, w, bounds, whole, read.as_deref(), tol, cx)?;
     let raised = e.depth > 0.0;
     let exact = (w.r, p.rr);
+    // Past both ends of the slab, so that a profile cut from it crosses them and lies on neither.
+    let (inner, outer) = (w.r.min(p.rr), w.r.max(p.rr));
+    let past = 0.5 * e.depth.abs().min(inner);
+    // The wall raised as a whole, its windows open; made for the first profile drawn round one.
+    let mut over = None;
+    let mut warnings = Vec::new();
     let mut tool: Option<Brep> = None;
-    for reg in e.regions {
-        let piece = bent_prism(&p, reg, exact, cx)?;
+    for (i, (reg, windows)) in e.regions.iter().zip(&p.windows).enumerate() {
+        for (&by, at) in windows {
+            warnings.push(Warning {
+                entity: Entity::Face(by),
+                kind: WarningKind::ProfileClipped {
+                    profile: i + 1,
+                    at: [at.x, at.y, at.z].map(Mm::new),
+                },
+            });
+        }
+        let piece = if raised && !windows.is_empty() {
+            let through = bent_prism(&p, reg, (inner - past, outer + past), cx)?;
+            let slab = match &over {
+                Some(slab) => slab,
+                None => over.insert(slab::slab(body, &[w.face], None, e.depth, cx)?),
+            };
+            boolean(&through, &slab.body, BooleanOp::Intersect, cx)
+                .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?
+                .body
+        } else {
+            bent_prism(&p, reg, exact, cx)?
+        };
         tool = Some(match tool {
             None => piece,
             Some(t) => {
@@ -761,8 +817,10 @@ pub fn emboss_cylinder(
     }
     let tool = tool.ok_or_else(|| fail(Stage::Params, EmbossCause::Params))?;
     // On a partial wall the rest of the body is anything: raised material must not run into
-    // it, sunk material must not break out of it. Touching along the wall is neither.
-    if !p.whole && meets(body, &tool, raised, cx)? {
+    // it, sunk material must not break out of it but into a window. Touching along the wall is neither.
+    let open = p.windows.iter().flat_map(BTreeMap::keys);
+    let open: BTreeSet<FaceId> = open.copied().chain([w.face]).collect();
+    if !p.whole && meets(body, &tool, raised, &open, cx)? {
         return Err(fail(Stage::Boolean, EmbossCause::Meets { raised }));
     }
     let op = if raised {
@@ -777,19 +835,60 @@ pub fn emboss_cylinder(
     }
     // the reading of where the tool meets the body is the result's too (row PF3476)
     done.settle(cx.scratch, mark);
+    done.report
+        .extend(Report::new(warnings, Vec::new(), Vec::new(), 0));
     exit_since(Feature::Emboss, body, done, cx, Contacts::Refused)
 }
 
-/// Whether the raised `tool` shares volume with `body`, or the sunk one has volume outside
-/// it.
-fn meets(body: &Brep, tool: &Brep, raised: bool, cx: &mut Cx<'_>) -> Result<bool, EmbossError> {
+/// Whether every face that a face comes from may bound what a sunk profile holds outside the body.
+struct Open;
+
+impl Carry<bool> for Open {
+    fn split(&self, from: &bool) -> Option<bool> {
+        Some(*from)
+    }
+
+    fn merge(&self, values: &[&bool]) -> Option<bool> {
+        Some(values.iter().all(|v| **v))
+    }
+
+    fn coincident(&self, onto: Option<&bool>, from: &bool) -> Option<bool> {
+        Some(*from && onto.copied().unwrap_or(true))
+    }
+
+    fn offset(&self, from: &bool) -> Option<bool> {
+        Some(*from)
+    }
+}
+
+/// Whether the raised `tool` shares volume with `body`, or the sunk one has volume outside it that a face of
+/// `body` bounds other than those of `open`: the wall itself, and the sides of the windows the profiles are
+/// drawn round.
+fn meets(
+    body: &Brep,
+    tool: &Brep,
+    raised: bool,
+    open: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<bool, EmbossError> {
     let (a, b, op) = if raised {
         (body, tool, BooleanOp::Intersect)
     } else {
         (tool, body, BooleanOp::Subtract)
     };
     let out = boolean(a, b, op, cx).map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
-    Ok(out.body.regions().any(scx_brep::Region::is_solid))
+    let some = out.body.regions().any(scx_brep::Region::is_solid);
+    if raised || !some {
+        return Ok(some);
+    }
+    let own: BTreeMap<FaceId, bool> = tool.faces().map(|f| (f.id(), true)).collect();
+    let of_body = body.faces().map(|f| (f.id(), open.contains(&f.id())));
+    // The edited body, the tool, is the first operand.
+    let from = carry(&out.changes.faces, &own, &[&own, &of_body.collect()], &Open);
+    Ok(out
+        .body
+        .faces()
+        .any(|f| from.get(&f.id()).copied() != Some(true)))
 }
 
 /// Whether the sketch qualifies a cylindrical wall for [`emboss_cylinder`], without building

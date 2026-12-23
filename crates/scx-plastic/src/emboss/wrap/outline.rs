@@ -285,10 +285,15 @@ fn on_one_turn(loops: &mut [WallLoop], turn: f64) {
 }
 
 /// How a profile lies to a wall's face.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Lies {
-    /// On the face, clear of all its edges by the tolerance, once moved back this many whole turns.
-    On(f64),
+    /// On the face, clear of all its edges by the tolerance.
+    On {
+        /// The whole turns it is moved back by to be there.
+        turn: f64,
+        /// The loops of the face inside it, by their place among the face's: windows it is drawn round.
+        round: Vec<usize>,
+    },
     /// It comes within the tolerance of an edge of the face, or the face lies inside it.
     Crosses,
     /// Clear of the face by the tolerance, on every turn.
@@ -327,7 +332,7 @@ pub(super) fn lies(loops: &[WallLoop], region: &Region, laid: &Laid, tol: f64, r
         let there = laid.moved(-k * turn);
         match on_turn(loops, region, &there, tol) {
             // No two turns of the face overlap, so a profile inside one is clear of the rest.
-            Some(Lies::On(_)) => return Lies::On(k),
+            Some(Lies::On { round, .. }) => return Lies::On { turn: k, round },
             Some(Lies::Crosses) => return Lies::Crosses,
             Some(_) => {}
             None => known = false,
@@ -345,7 +350,8 @@ fn turns(region: (f64, f64), face: (f64, f64), tol: f64, turn: f64) -> (f64, f64
     )
 }
 
-/// [`lies`] on the one turn `laid` lays the region on, [`Lies::On`] with no turn; `None` where it is not known.
+/// [`lies`] on the one turn `laid` lays the region on, [`Lies::On`] with a turn of nought; `None` where it is
+/// not known.
 fn on_turn(loops: &[WallLoop], region: &Region, laid: &Laid, tol: f64) -> Option<Lies> {
     let mut clear = true;
     for s in segments(region) {
@@ -358,21 +364,27 @@ fn on_turn(loops: &[WallLoop], region: &Region, laid: &Laid, tol: f64) -> Option
     if !clear {
         return None;
     }
-    // Clear of every edge, it is on the face or off it as a whole.
+    // Clear of every edge, its boundary is on the face or off it as a whole, and each loop of the face is
+    // inside it or outside it as a whole.
     let first = region.outer().segments().first()?;
-    if on_face(loops, laid.point(first.start())) {
-        return Some(Lies::On(0.0));
-    }
-    // It is off the face unless a loop of the face lies inside it.
-    let mut inside = Some(Lies::Off);
-    for e in loops.iter().filter_map(|l| l.edges.first()) {
-        match region.classify(laid.back(e.start())) {
+    let on = on_face(loops, laid.point(first.start()));
+    let mut round = Vec::new();
+    let mut known = true;
+    for (i, l) in loops.iter().enumerate() {
+        match region.classify(laid.back(l.edges.first()?.start())) {
             Ok(Place::Outside) => {}
-            Ok(Place::Inside) => return Some(Lies::Crosses),
-            _ => inside = None,
+            Ok(Place::Inside) => round.push(i),
+            _ => known = false,
         }
     }
-    inside
+    if on {
+        known.then_some(Lies::On { turn: 0.0, round })
+    } else if round.is_empty() {
+        known.then_some(Lies::Off)
+    } else {
+        // It is drawn round the face, or some of it.
+        Some(Lies::Crosses)
+    }
 }
 
 /// The outline's box: its arc length and height extents.
@@ -528,12 +540,48 @@ mod tests {
         let on = polygon(&BADGE);
         for k in [-1000.0, -7.0, -2.0, 0.0, 1.0, 3.0, 10.0, 12345.0] {
             let at = |x: f64| lies(&face(), &on, &laid(k * TAU * R + x), TOL, R);
-            assert_eq!(at(0.0), Lies::On(k));
-            assert_eq!(at(5.99), Lies::On(k));
+            let on = Lies::On {
+                turn: k,
+                round: Vec::new(),
+            };
+            assert_eq!(at(0.0), on);
+            assert_eq!(at(5.99), on);
             assert_eq!(at(6.0), Lies::Crosses);
             assert_eq!(at(9.0), Lies::Crosses);
             assert_eq!(at(10.01), Lies::Off);
             assert_eq!(at(0.5 * TAU * R), Lies::Off);
+        }
+    }
+
+    /// The windows a profile is drawn round are named, on whichever turn: not one beside it, nor one in a hole
+    /// of its own.
+    #[test]
+    fn the_windows_inside_a_profile_are_named() {
+        let window = |x: f64| {
+            let c = [(x, 6.0), (x + 1.0, 6.0), (x + 1.0, 9.0), (x, 9.0)];
+            let c = c.map(|(x, y)| Vec2::new(x, y));
+            let edges = (0..4)
+                .map(|i| WallEdge::Line(c[i], c[(i + 1) % 4]))
+                .collect();
+            WallLoop { edges }
+        };
+        let mut loops = face();
+        loops.extend([-1.5, 5.0, 0.5].map(window));
+        let ring = {
+            let hole = polygon(&[(0.3, 5.5), (1.7, 5.5), (1.7, 9.5), (0.3, 9.5)]);
+            let hole = hole.outer().segments().iter().rev().map(Segment::reversed);
+            Region::new(
+                polygon(&BADGE).outer().segments().to_vec(),
+                vec![hole.collect()],
+                Document::default().resolution(),
+            )
+            .unwrap()
+        };
+        for turn in [0.0, 1.0, -7.0] {
+            for (region, round) in [(polygon(&BADGE), vec![1, 3]), (ring.clone(), vec![1])] {
+                let got = lies(&loops, &region, &laid(turn * TAU * R), TOL, R);
+                assert_eq!(got, Lies::On { turn, round });
+            }
         }
     }
 
