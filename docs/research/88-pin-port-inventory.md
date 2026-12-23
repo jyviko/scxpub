@@ -151635,7 +151635,8 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   square to the edge is straight, and the edge and the rail, enclosed over their whole lengths, stand the distance asked apart within the
   tolerance. The rail is enclosed along the wall's normal too, from its own curve: its recorded allowance is the whole tolerance and says
   nothing of where it stands. Anything else is refused. On a wall of radius 20 the offsets took 46 mm3 too little (rows `PF5465`, `PF7463`).
-- The other two ways into `cone_wall` (a cone wall, a curved edge a rail left) are not held to it: they keep main's answers.
+- A lone edge that comes into `cone_wall` by a cone wall, or by its own curve that a rail left, is not held to it: it keeps the answer it
+  had. More than one edge is held, whichever way it comes.
 - `continued_net` grows each parameter by its own size. By the larger of the two, an arc 0.2 long beside a 60 mm edge was run on by 60, where
   its weights vanish.
 - Mapping: `bound_open_fillet_ends`, `trim_at_creases` -> `scx_blend::cone_wall` (partial: regions proved apart, one Boolean each).

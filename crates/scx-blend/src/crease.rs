@@ -693,7 +693,11 @@ pub(crate) fn crease_stopped(
                 ..
             },
         ) => {
-            return crate::cone_wall::cone_wall(body, plan, asks, None, true, budget, cx)?.ok_or(e);
+            // a chamfer beside a net is held to its distances (row PF6003); one on a cone wall
+            // came this way before it, and keeps the pin's fixed offsets
+            let held = !matches!(&e, InsertError::Unrolled { why: RollWhy::TracedWall { face }, .. }
+                if body.face(*face).is_some_and(|f| matches!(f.surface(), Surface::Cone(_))));
+            return crate::cone_wall::cone_wall(body, plan, asks, None, held, budget, cx)?.ok_or(e);
         }
         Err(e) => return Err(e),
     };

@@ -441,8 +441,10 @@ fn an_edge_chamfered_by_an_angle_beside_a_net_rim_keeps_its_angle_in_either_orde
         .fins()
         .map(|f| f.face)
         .find(|f| {
-            let b = body.face(*f).unwrap().bounding_box().unwrap();
-            b.max().z < 1e-6
+            let Surface::Nurbs(n) = body.face(*f).unwrap().surface() else {
+                panic!("a net");
+            };
+            n.points().points().iter().all(|q| q[2].abs() < 1e-9)
         })
         .unwrap();
     let near = BlendAsk {

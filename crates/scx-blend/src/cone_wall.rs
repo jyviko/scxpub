@@ -90,8 +90,9 @@ struct Tool {
 /// answer.
 ///
 /// `held`: every chamfer must be proved to keep the distances asked ([`keeps_distances`]), an edge
-/// beside no net too. Asked by the entry that takes net walls (row `PF6003`); the entries a cone
-/// wall or a curved edge come by keep the pin's fixed offsets, as before it.
+/// beside no net too. Asked where a net wall brought the request here, and wherever it has more than
+/// one edge (row `PF6003`). A lone edge that a cone wall or its own curve brought here keeps the
+/// pin's fixed offsets, as before that row.
 ///
 /// **More than one edge** (row `PF6003`, two rims of a slit chamfered at once): every region is
 /// made on `body` as it stands, so they are taken only where no two come within the zone of
@@ -113,6 +114,7 @@ pub(crate) fn cone_wall(
 ) -> Result<Option<Creased>, InsertError> {
     let chains = plan.chains();
     let alone = chains.len() == 1;
+    let held = held || !alone;
     // several edges: no fold (whose it is is not said), and each region taken away
     if !alone && (fold.is_some() || chains.iter().any(|c| c.bend() != Bend::Convex)) {
         return Ok(None);
