@@ -1838,7 +1838,9 @@ fn cap_holds(
 /// round is cut by the plane square to its edge before its rail reaches the seam: the rail
 /// stays on its face to the End, whichever face the march past the End crosses onto. The pin's
 /// End drops its trace past the cap (`make_end_at_smooth_vertex`). At any other end the end
-/// faces cut the round, which can be past that plane, and the crossing is the rail's own. Not
+/// faces cut the round, which can be past that plane, and the crossing is the rail's own. Nor
+/// is this asked of a crossing onto a round the same blend's first pass made ([`plan_beside`]):
+/// the ball rolls on round it. Not
 /// where the cap is held off that plane by a leaning crease and the crossing is not past it
 /// too, or the hold is not read ([`crate::corner::held_out`]).
 #[allow(clippy::too_many_arguments)]
@@ -2859,7 +2861,7 @@ pub fn plan(
         false,
         TracePast::No,
         None,
-        &[],
+        [&[], &[]],
         Proofs::Prove,
     )
     .0
@@ -2889,7 +2891,7 @@ pub fn plan_under(
         false,
         TracePast::No,
         None,
-        &[],
+        [&[], &[]],
         proofs,
     )
     .0
@@ -2921,7 +2923,41 @@ pub(crate) fn plan_after(
         false,
         TracePast::No,
         None,
-        earlier,
+        [earlier, &[]],
+        proofs,
+    )
+    .0
+}
+
+/// [`plan_under`] for the second pass of a blend whose concave rounds went first: `laid` are
+/// the faces the first pass made. A round may still end at a smooth vertex into one of their
+/// edges, which the pass reads to run on along it, but a rail that crosses onto one of them has
+/// rolled onto another round of the same blend: no End's cap cuts that crossing off
+/// ([`past_the_cap`], row `PF7176`).
+///
+/// # Errors
+///
+/// As [`plan`].
+pub(crate) fn plan_beside(
+    body: &Brep,
+    asks: &[BlendAsk],
+    laid: &[FaceId],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+    proofs: Proofs,
+) -> Result<Plan, PlanError> {
+    plan_ends(
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        RunOut::No,
+        false,
+        TracePast::No,
+        None,
+        [&[], laid],
         proofs,
     )
     .0
@@ -2948,7 +2984,7 @@ pub(crate) fn plan_past(
         false,
         TracePast::Off,
         None,
-        &[],
+        [&[], &[]],
         proofs,
     )
     .0
@@ -2975,7 +3011,7 @@ pub(crate) fn plan_walls(
         false,
         TracePast::Beside(base),
         None,
-        &[],
+        [&[], &[]],
         proofs,
     )
     .0
@@ -3005,7 +3041,7 @@ pub(crate) fn plan_continuing(
         false,
         TracePast::Faces(faces, to),
         None,
-        &[],
+        [&[], &[]],
         proofs,
     )
     .0
@@ -3080,7 +3116,7 @@ pub fn plan_across_seams(
         true,
         TracePast::No,
         None,
-        &[],
+        [&[], &[]],
         Proofs::Prove,
     )
     .0
@@ -3108,7 +3144,7 @@ pub(crate) fn plan_across_seams_after(
         true,
         TracePast::No,
         Some(before),
-        &[],
+        [&[], &[]],
         proofs,
     )
     .0
@@ -3144,7 +3180,7 @@ pub(crate) fn plan_run_out(
         before.on_neighbours(),
         TracePast::No,
         Some(before),
-        &[],
+        [&[], &[]],
         proofs,
     )
     .0
@@ -3161,12 +3197,22 @@ fn plan_ends(
     neighbours: bool,
     past: TracePast,
     before: Option<&Plan>,
-    earlier: &[FaceId],
+    [earlier, laid]: [&[FaceId]; 2],
     proofs: Proofs,
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
     let plan = plan_body(
-        body, asks, tolerance, budget, stop, run_out, neighbours, past, before, earlier, proofs,
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        run_out,
+        neighbours,
+        past,
+        before,
+        [earlier, laid],
+        proofs,
         &mut tried,
     );
     (plan, tried)
@@ -3185,7 +3231,7 @@ fn plan_body(
     neighbours: bool,
     past: TracePast,
     before: Option<&Plan>,
-    earlier: &[FaceId],
+    [earlier, laid]: [&[FaceId]; 2],
     proofs: Proofs,
     tried: &mut bool,
 ) -> Result<Plan, PlanError> {
@@ -3926,6 +3972,7 @@ fn plan_body(
                     let mut kept = Vec::with_capacity(ls.len());
                     for l in ls {
                         let past = l.smooth()
+                            && !laid.contains(&l.onto())
                             && match ev.get(l.end()) {
                                 Some(&v) => past_the_cap(
                                     body,

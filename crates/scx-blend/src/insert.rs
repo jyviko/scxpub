@@ -12080,9 +12080,26 @@ fn passes(
             continue;
         }
         let mut part = part;
-        let mut p =
-            crate::plan::plan_under(&at, &part, tolerance, budget, cx.stop, cx.settings.proofs)
-                .map_err(InsertError::Plan)?;
+        // the faces the pass before made, other rounds of this same blend
+        let laid: Vec<FaceId> = passes
+            .iter()
+            .flat_map(
+                |(_, made, fills): &(Changes, Vec<MadeFace>, Vec<MadeFill>)| {
+                    let filled = fills.iter().flat_map(|f| f.faces.iter().copied());
+                    made.iter().map(MadeFace::face).chain(filled)
+                },
+            )
+            .collect();
+        let mut p = crate::plan::plan_beside(
+            &at,
+            &part,
+            &laid,
+            tolerance,
+            budget,
+            cx.stop,
+            cx.settings.proofs,
+        )
+        .map_err(InsertError::Plan)?;
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
         let found = wraps(body, &p, &part);
         if !found.is_empty() {
@@ -12109,8 +12126,16 @@ fn passes(
                 }
                 bridged.push((arc, asked));
             }
-            p = crate::plan::plan_under(&at, &part, tolerance, budget, cx.stop, cx.settings.proofs)
-                .map_err(InsertError::Plan)?;
+            p = crate::plan::plan_beside(
+                &at,
+                &part,
+                &laid,
+                tolerance,
+                budget,
+                cx.stop,
+                cx.settings.proofs,
+            )
+            .map_err(InsertError::Plan)?;
         }
         // row PF2005: a 3x2 corner of the asked plan whose two rounds this split puts in
         // different passes: built by the second pass on the first pass's round where
