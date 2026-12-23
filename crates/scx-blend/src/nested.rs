@@ -31,7 +31,7 @@
 //! skins joined and their boxes read; where one is met by the changed box, each blended skin is
 //! copied once as a body and one point of each skin met is classified against it.
 //! Instructions of one round, before and after, Sample: a plain box 3.02M and 3.02M; 64 cavities
-//! out of reach 10.85M and 11.39M; one near cavity missed 2.89M and 3.22M, eight 4.76M and 5.57M.
+//! out of reach 10.86M and 15.37M; one near cavity missed 2.89M and 3.24M, eight 4.76M and 5.58M.
 
 use std::collections::BTreeSet;
 
@@ -420,7 +420,7 @@ fn placed_among(done: &Blended, within: Option<Extent3d>, cx: &Cx<'_>) -> Result
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
@@ -539,11 +539,33 @@ mod tests {
             assert!(within.is_some());
             let [some, every] = [within, None].map(|w| with(|cx| placed_among(&done, w, cx)));
             assert_eq!([some.is_ok(), every.is_ok()], [kept; 2], "{at:?}");
-            // the far one is left out at no cost; asked, it has one
-            if at[0] > 40.0 {
-                assert_eq!(some.unwrap(), 0);
-                assert!(every.unwrap() > 0);
-            }
+            // the far one is left out
+            let body = &done.done.body;
+            let met = skins(body)
+                .iter()
+                .filter(|s| meets(body, s, within.unwrap()))
+                .count();
+            assert_eq!(met, if at[0] > 40.0 { 1 } else { 2 }, "{at:?}");
         }
+    }
+
+    /// A skin every point of which lies on the other has no side certified, and is told as strayed
+    /// whichever side is recorded: undecided never passes.
+    #[test]
+    fn a_skin_with_no_point_certified_is_not_passed() {
+        let b = block([0.0; 3], [10.0; 3]);
+        let all = skins(&b);
+        let [skin] = &all[..] else { panic!("one skin") };
+        let solid = b.regions().find(|r| r.is_solid()).unwrap().id();
+        for on in [solid, RegionId::OUTSIDE] {
+            let at = with(|cx| stray(&b, skin, (&b, on), &mut cx.budget(), cx)).unwrap();
+            assert!(at.is_some(), "{on:?}");
+        }
+        // off it, a point says which
+        let inner = block([4.0; 3], [1.0; 3]);
+        let one = skins(&inner);
+        let side = |on| with(|cx| stray(&inner, &one[0], (&b, on), &mut cx.budget(), cx)).unwrap();
+        assert!(side(solid).is_none());
+        assert!(side(RegionId::OUTSIDE).is_some());
     }
 }

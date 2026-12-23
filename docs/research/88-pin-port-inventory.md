@@ -150069,8 +150069,9 @@ generator stands in another half plane. `same_surface` and the closed forms took
   leaves it so.
 - Its work is in the operation's report.
 - Review 1223T asked for this check. It is no operation checking its own result: it decides a refusal that the room check cannot see.
-- Tests: `swallowed_shells.rs`; `nested::tests`: far corners named by no record, a missing box, the same answers with nothing left out. sampled: none. retries: none. slow-downs: on a body of more than one piece, joining them and reading their
+- Tests: `swallowed_shells.rs`; `nested::tests`: far corners named by no record, a missing box, a piece with no point certified, the same answers with nothing
+  left out. sampled: none. retries: none. slow-downs: on a body of more than one piece, joining them and reading their
   boxes, and a point classified for each piece met (`// perf:`).
 - Cost, instructions of the round alone in M, main then this (Prove; Sample), and the pin's: plain box R7 3.88, 3.91; 3.02, 3.02; pin 32.4.
-  One cavity missed R5 4.05, 4.38; 2.89, 3.22; pin 124.4. Eight missed R5 7.89, 8.69; 4.76, 5.57; pin 353.6. 64 cavities out of reach R1
-  29.53, 30.09; 10.85, 11.39; pin 3459.1.
+  One cavity missed R5 4.06, 4.40; 2.89, 3.24; pin 124.4. Eight missed R5 7.89, 8.70; 4.76, 5.58; pin 353.6. 64 cavities out of reach R1
+  29.56, 34.07; 10.86, 15.37; pin 3459.1: the whole boxes of a box's faces hold every cavity in it, so each is asked.
