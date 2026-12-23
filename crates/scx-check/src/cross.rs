@@ -54,7 +54,12 @@
 //! so the asks met the near-coincident walls at the vertex and refused there. Cut wide,
 //! each wall's strip along its corner edge holds every point that close to its boundary
 //! (the proof above), and what is left of the two is apart by about twice the strip.
-//! Chosen from the topology before anything is asked. Other pairs and sides cut every strip
+//! Chosen from the topology before anything is asked. So too a side along a shared edge whose
+//! recorded distance from a face is more than the narrow strip (row `PF1992`): a traced
+//! chamfer's rail stands up to its fit's accuracy off the wall, so there the two faces cross
+//! where their common edge weaves about it, in and out of a narrow strip, and the search met
+//! that crossing touching its own box and refused. Every point of such a strip is within the
+//! allowance of the edge, as above. Other pairs and sides cut every strip
 //! narrow, since a wider cut only moves the search's cell edges there. A side
 //! a collapsed edge's point or a seam comes within the wide strip of is cut **narrow**,
 //! [`RIM`]` allowed / 3`, and kept whole where one comes within that. The exception is a
@@ -2330,8 +2335,22 @@ fn pair<'n, 'b: 'n>(
         } else {
             Vec::new()
         };
+        // So are the sides along a shared edge that is known to its faces no nearer than the
+        // narrow strips are wide (module doc, "Rim strips"; row PF1992).
+        let loose: Vec<EdgeId> = (shared.iter().copied())
+            .filter(|&e| {
+                let known = |f: Face<'_>| {
+                    f.uses().filter(|u| u.edge().id() == e).any(|u| {
+                        crate::gaps::stated(u.bound(), 0.0)
+                            .max(crate::gaps::stated(u.edge().accuracy(), 0.0))
+                            > narrow[0].min(narrow[1])
+                    })
+                };
+                known(a) || known(b)
+            })
+            .collect();
         let corner_wide = on_net.map(|acc| (allowed - acc).max(0.0));
-        let [at_a, at_b] = corner_wide.map(|w| (w, at_corners.as_slice()));
+        let [at_a, at_b] = corner_wide.map(|w| (w, at_corners.as_slice(), loose.as_slice()));
         // A rim strip can rule out a crossing, but it contains precisely
         // the edge and corner witnesses needed for shell contact.
         // At an existing point joint, keep the corner strips chosen
@@ -3877,7 +3896,7 @@ fn inner(
     axes: Option<&band::AxisSpeeds>,
     narrow: f64,
     wide: f64,
-    corner: (f64, &[VertexId]),
+    corner: (f64, &[VertexId], &[EdgeId]),
 ) -> Option<Extent2d> {
     let Some(axes) = axes else {
         return Some(uv);
@@ -3898,14 +3917,14 @@ fn inner(
     let (hn, hw) = (width(narrow), width(wide.max(narrow)));
     let spans = [uv.x_interval(), uv.y_interval()];
     // Each side's wide width: `wide`, or the corner's along a curve edge ending at one of its
-    // vertices whose pcurve lies wholly in that strip.
+    // vertices, or one of its edges, whose pcurve lies wholly in that strip.
     let mut hw = hw.map(|w| [w; 2]);
-    let (corner_w, at_corners) = corner;
-    if !at_corners.is_empty() {
+    let (corner_w, at_corners, along_edges) = corner;
+    if !(at_corners.is_empty() && along_edges.is_empty()) {
         let hc = width(corner_w.max(wide).max(narrow));
         for u in face.uses() {
             let e = u.edge();
-            if !e.ends().iter().any(|v| at_corners.contains(v)) {
+            if !along_edges.contains(&e.id()) && !e.ends().iter().any(|v| at_corners.contains(v)) {
                 continue;
             }
             let (EdgeShape::Curve { .. }, UseGeom::Pcurve { curve, interval }) =
@@ -7629,7 +7648,7 @@ mod tests {
             axes.as_ref(),
             1e-9,
             1e-9,
-            (0.0, &[]),
+            (0.0, &[], &[]),
         );
         assert!(cut.is_some_and(|e| face.surface().to_nurbs(&e).is_ok()));
         assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));
