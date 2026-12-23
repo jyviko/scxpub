@@ -358,6 +358,15 @@ impl<'a> Along<'a> {
             .collect()
     }
 
+    /// Whether any of it that no one of the runs `held` holds is within `far` of `p` along the
+    /// generator.
+    pub(crate) fn open_near(&self, p: Point3, held: &[[f64; 2]], reach: f64, far: f64) -> bool {
+        let at = place_along(self.line, p).0;
+        uncovered(self.run, held, reach)
+            .iter()
+            .any(|&[lo, hi]| at >= lo - far && at <= hi + far)
+    }
+
     /// Its point at the place `at` along the generator.
     fn point(&self, at: f64) -> Point3 {
         self.curve.point(self.param(at))
@@ -617,7 +626,7 @@ mod tests {
         assert_eq!(uncovered([0.0, 1.0], &held, 1e-5), [gap]);
         assert_eq!(piece.left(&held, 1e-5), None);
         assert_eq!(piece.left(&[[-1.0, 2.0]], 1e-5), Some(Vec::new()));
-        assert_eq!(piece.left(&[], 1e-5).map(|v| v.len()), Some(1));
+        assert!(piece.left(&[], 1e-5).is_some_and(|v| v.len() == 1));
     }
 
     /// PF6944: what no edge in contact runs beside is left, and all of it: with none, with

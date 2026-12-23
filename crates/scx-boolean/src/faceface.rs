@@ -7898,6 +7898,7 @@ fn sides_across(
     stop: &Stop,
 ) -> Result<Vec<Point3>, BooleanError> {
     let [oa, ob] = *of;
+    let most = piece.widest(lean, reach);
     let mut leaves = Vec::new();
     let mut next = 0;
     while let Some(&i) = ends.get(next) {
@@ -7908,6 +7909,11 @@ fn sides_across(
         let Some(p) = merged(points, i) else {
             continue;
         };
+        // perf: a side runs no farther along than `most`, and where it leaves the section counts
+        // for `2 gap` more: one with nothing left open so near shows nothing.
+        if !piece.open_near(p.at, runs, reach, most + 2.0 * gap) {
+            continue;
+        }
         for (own, other) in [(oa, ob), (ob, oa)] {
             for (edge, curve, from, to) in sides_at(own, p) {
                 let Some((far, cross)) = piece.reached_by((curve, from, to), gap) else {
@@ -7922,7 +7928,6 @@ fn sides_across(
                     continue;
                 };
                 let run = run_of(line, curve, t);
-                let most = piece.widest(lean, reach);
                 if !piece.beside(curve, t, reach) || run[1] - run[0] > most {
                     continue;
                 }
@@ -7964,7 +7969,7 @@ fn boundary<'a>(ops: Operands<'_>, o: Of<'a>) -> Vec<(EdgeId, &'a Curve, Extent1
     o.face
         .loops()
         .flat_map(scx_brep::Loop::uses)
-        .map(|u| u.edge())
+        .map(Use::edge)
         .filter(|e| !seams_only(ops, o, &[(e.id(), 0.0)]))
         .filter_map(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => Some((e.id(), curve, *interval)),

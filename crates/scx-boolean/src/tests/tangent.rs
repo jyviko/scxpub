@@ -2622,7 +2622,7 @@ fn a_leaning_side_shows_no_more_than_the_other_face_holds_of_it() {
         let over = cuboid([-20.0, -20.0, top], [20.0, 20.0, 20.0], doc);
         let low = super::whole::op(&part, &over, SUBTRACT, doc).unwrap().body;
         right_or_not_manifold(&low, &short, &tag, doc);
-        for (a, b) in [(&low, &short), (&short, &low)] {
+        for (a, b, cone_side) in [(&low, &short, Side::A), (&short, &low, Side::B)] {
             let ops = Operands { a, b };
             let mut found =
                 crate::boolean::interfere(ops, &mut Budget::unlimited(), &Stop::new()).unwrap();
@@ -2630,8 +2630,6 @@ fn a_leaning_side_shows_no_more_than_the_other_face_holds_of_it() {
             let left = left_of(ops, &found, (ids, &line), curves.clone());
             assert!(left.is_empty(), "{tag}: {left:?}");
             // The corner on the leaning side and the cone's end is no longer on the cone's.
-            let k = usize::from(std::ptr::eq(b, &low));
-            let cone_side = [Side::A, Side::B][k];
             let mut gone = 0;
             for p in &mut found.points {
                 let edge = |o: &On| matches!(o, On::Edge { .. } | On::Vertex(_));
