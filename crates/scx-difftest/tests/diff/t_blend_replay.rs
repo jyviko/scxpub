@@ -4815,6 +4815,9 @@ enum CornerVolume {
     /// pin's faces there are the same tori (within 2.1e-15, row `PF2308`'s probe), so the gap
     /// to the pin is the curved-`T` corner's.
     Own { scx: f64, pin: f64 },
+    /// Row `PF7279`: the volume the rolled ball leaves, from outside the kernel (scx-blend's
+    /// `odd_edge`), within `1e-7` of it (`3e-5` under Sample); the pin's `pin` recorded only, its patch no ball's.
+    Ball { truth: f64, pin: f64 },
 }
 
 /// Row `PF1664`: a concave N x N corner on a curved `T` as the pin builds it: `done` is a
@@ -4851,6 +4854,18 @@ fn on_curved_t_near(
             (v - scx).abs() <= 1e-6,
             "{at}: {v} against scx's own {scx} (the pin's {pin})"
         ),
+        CornerVolume::Ball { truth, pin } => {
+            // a deferred round's fit under Sample moves the body by its tolerance over the strip
+            let within = if crate::proofs::proofs().defers() {
+                3e-5
+            } else {
+                1e-7
+            };
+            assert!(
+                (v - truth).abs() <= within,
+                "{at}: {v} against the ball's {truth} (the pin's {pin})"
+            );
+        }
     }
     // the edges on T within `within`: the side within 1e-9, a rail within the accuracy of
     // a net round's traced rail
@@ -5422,22 +5437,50 @@ fn a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route() {
 /// sphere of radius 12 with `K` 1.0 asserts scx's own volume (row `PF1716`, 1.17e-5 over
 /// the pin: the corner face's interior).
 #[test]
-fn a_concave_nxn_corner_on_a_sphere_takes_the_pins_route() {
-    use CornerVolume::{Own, Pin};
+fn a_concave_nxn_corner_on_a_sphere_is_the_rolled_ball() {
+    use CornerVolume::Ball;
     // (radius of the sphere, K, the volume)
     for (rr, k, want) in [
-        (20.0, 0.3, Pin(861.735_168_886_786)),
-        (20.0, 1.0, Pin(862.733_400_428_521)),
-        (12.0, 0.3, Pin(838.787_142_237_680)),
+        (
+            20.0,
+            0.3,
+            Ball {
+                truth: 861.737_598_538,
+                pin: 861.735_168_886_786,
+            },
+        ),
+        (
+            20.0,
+            1.0,
+            Ball {
+                truth: 862.708_377_970,
+                pin: 862.733_400_428_521,
+            },
+        ),
+        (
+            12.0,
+            0.3,
+            Ball {
+                truth: 838.790_038_470,
+                pin: 838.787_142_237_680,
+            },
+        ),
         (
             12.0,
             1.0,
-            Own {
-                scx: 839.790_428_754,
+            Ball {
+                truth: 839.757_767_235,
                 pin: 839.779_235_853_533,
             },
         ),
-        (8.0, 0.3, Pin(805.255_789_652_348)),
+        (
+            8.0,
+            0.3,
+            Ball {
+                truth: 805.259_304_480,
+                pin: 805.255_789_652_348,
+            },
+        ),
     ] {
         let done = sphere_step(rr, k, 0.5).unwrap_or_else(|e| panic!("{rr} {k}: {e}"));
         let off = |p: Point3| ((p - Point3::new(5.0 - rr, 0.0, 0.0)).length() - rr).abs();
@@ -5501,29 +5544,40 @@ fn turned_step(shape: &str, k: f64, r: f64) -> Result<Brep, String> {
 /// face's interior, as the sphere's (row `PF1716`).
 #[test]
 fn a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route() {
-    use CornerVolume::{Own, Pin};
+    use CornerVolume::{Ball, Own, Pin};
     let (c0, rr, s) = (5.0 - 12.0 - 8.0, 20.0, 0.25);
     type Off = fn(Point3, f64, f64, f64) -> f64;
     let cone: Off = |p, _, rr, s| ((p.x - (5.0 - rr)).hypot(p.y) - (rr - s * p.z)).abs();
     let torusz: Off = |p, c0, _, _| (((p.x - c0).hypot(p.y) - 12.0).hypot(p.z + 1.0) - 8.0).abs();
     let torusy: Off = |p, c0, _, _| (((p.x - c0).hypot(p.z) - 12.0).hypot(p.y) - 8.0).abs();
     let own = |scx, pin| Own { scx, pin };
+    let ball = |truth, pin| Ball { truth, pin };
     // (T, K, the volume, T's distance)
     for (shape, k, want, off) in [
         ("cone", 0.3, Pin(890.709_315_361_820), cone),
         ("cone", 1.0, own(891.705_563_226, 891.694_916_309_750), cone),
-        ("torusz", 0.3, Pin(834.924_045_816_211), torusz),
+        (
+            "torusz",
+            0.3,
+            ball(834.927_144_740, 834.924_045_816_211),
+            torusz,
+        ),
         (
             "torusz",
             1.0,
-            own(835.914_813_905, 835.901_203_587_074),
+            ball(835.881_109_503, 835.901_203_587_074),
             torusz,
         ),
-        ("torusy", 0.3, Pin(835.907_853_177_272), torusy),
+        (
+            "torusy",
+            0.3,
+            ball(835.910_864_443, 835.907_853_177_272),
+            torusy,
+        ),
         (
             "torusy",
             1.0,
-            own(836.906_255_006, 836.893_554_950_153),
+            ball(836.872_686_041, 836.893_554_950_153),
             torusy,
         ),
     ] {
@@ -6213,7 +6267,7 @@ fn a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1() {
         0.5,
     )
     .unwrap_or_else(|e| panic!("sweep 1.0: {e}"));
-    clean_solid_near(&done, "sweep 1.0", 899.330_444_751_867, 1e-9);
+    clean_solid_near(&done, "sweep 1.0", 899.296_316_285, 1e-9);
     no_trim_findings(&done, "sweep 1.0");
 }
 
@@ -6233,7 +6287,7 @@ fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
         0.5,
     )
     .unwrap_or_else(|e| panic!("sweep 0.3: {e}"));
-    clean_solid_near(&done, "sweep 0.3", 898.332_144_504_794, 1e-9);
+    clean_solid_near(&done, "sweep 0.3", 898.332_177_987, 1e-9);
     no_trim_findings(&done, "sweep 0.3");
     let near = |p: Point3| p.x > 2.0 && (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
     let worst = corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
@@ -6259,7 +6313,7 @@ fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
 fn pf2527_the_pt67h_fill_on_a_twisted_sweep_face_builds() {
     let blk = bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]);
     let side = twisted_wall(0.1);
-    for (r, scx) in [(1.0, 880.408_893_623_753), (1.5, 851.633_089_058_940)] {
+    for (r, scx) in [(1.0, 880.472_933_195), (1.5, 851.851_669_073)] {
         let done =
             curved_side(&blk, &side, r, r).unwrap_or_else(|e| panic!("PT67h sweep {r}: {e}"));
         clean_solid_near(&done, &format!("PT67h sweep {r}"), scx, 1e-9);
