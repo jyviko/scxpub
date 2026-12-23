@@ -211,28 +211,29 @@ pub(super) fn two_point_mitre(
         // the rib's pcurves stand off it where the nets part (their fits apart near X by more
         // than the trace's gap, row PF4598), most toward the ends, which stand halfway between
         // the nets' points: the certified gap's upper end, to a hundredth of the zone, both of
-        // the rib's uses record (as the pin's edge tolerance takes it)
+        // the rib's uses record (as the pin's edge tolerance takes it). Two nets of a law, or
+        // of unlike radii, have no one ball to end the rib on (`rail_x` none) and part there
+        // the same (row PF6661)
+        // perf: one certified gap search on each net, a mitre
         let mut ends_gap = 0.0_f64;
-        if rail_x.is_some() {
-            let curve = Curve::Nurbs(Arc::clone(&t.curve));
-            let aim = Aim::Width(0.01 * res.zone().mm());
-            for (s, pc) in n.s.into_iter().zip(&t.pcurves) {
-                let pc = Curve2::Nurbs(Arc::clone(pc));
-                let b = match pcurve_edge_gap(s, &pc, &curve, &over, aim, budget, stop) {
-                    Ok(b) => b,
-                    Err(GapError::Undecided {
-                        why: Short::Exhausted(e),
-                        ..
-                    }) => return Err(CornerError::Exhausted(e)),
-                    Err(GapError::Undecided {
-                        why: Short::Stopped,
-                        ..
-                    }) => return Err(CornerError::Stopped),
-                    Err(GapError::Undecided { reached, .. }) => reached,
-                    Err(_) => return Err(CornerError::Shape),
-                };
-                ends_gap = ends_gap.max(b.upper());
-            }
+        let curve = Curve::Nurbs(Arc::clone(&t.curve));
+        let aim = Aim::Width(0.01 * res.zone().mm());
+        for (s, pc) in n.s.into_iter().zip(&t.pcurves) {
+            let pc = Curve2::Nurbs(Arc::clone(pc));
+            let b = match pcurve_edge_gap(s, &pc, &curve, &over, aim, budget, stop) {
+                Ok(b) => b,
+                Err(GapError::Undecided {
+                    why: Short::Exhausted(e),
+                    ..
+                }) => return Err(CornerError::Exhausted(e)),
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(CornerError::Stopped),
+                Err(GapError::Undecided { reached, .. }) => reached,
+                Err(_) => return Err(CornerError::Shape),
+            };
+            ends_gap = ends_gap.max(b.upper());
         }
         let acc = Accuracy::new(Length::from_mm(t.gap.max(ends_gap).max(f64::EPSILON)))
             .ok_or(CornerError::Shape)?;

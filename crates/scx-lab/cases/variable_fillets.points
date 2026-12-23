@@ -3017,7 +3017,7 @@ point angle_concave_120_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
 point loop_in_whole_smooth
-  note As loop_in_whole_linear, smooth. Clean and pin comparison only.
+  note As loop_in_whole_linear, smooth. Truth 78508.542162 by an integral with no kernel, tests/variable_fillets.rs.
   mode sample
   param angle 90.0
   param chain_end cut
@@ -3038,10 +3038,10 @@ point loop_in_whole_smooth
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point loop_in_whole_smooth_nurbs
-  note NURBS twin of loop_in_whole_smooth: As loop_in_whole_linear, smooth. Clean and pin comparison only.
+  note NURBS twin of loop_in_whole_smooth: As loop_in_whole_linear, smooth. Truth 78508.542162 by an integral with no kernel, tests/variable_fillets.rs.
   mode sample
   param angle 90.0
   param chain_end cut
@@ -3062,10 +3062,10 @@ point loop_in_whole_smooth_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point loop_out_whole_smooth
-  note As loop_out_whole_linear, smooth. Clean and pin comparison only.
+  note As loop_out_whole_linear, smooth. Truth 100593.377806 by an integral with no kernel, tests/variable_fillets.rs.
   mode sample
   param angle 90.0
   param chain_end cut
@@ -3086,10 +3086,10 @@ point loop_out_whole_smooth
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point loop_out_whole_smooth_nurbs
-  note NURBS twin of loop_out_whole_smooth: As loop_out_whole_linear, smooth. Clean and pin comparison only.
+  note NURBS twin of loop_out_whole_smooth: As loop_out_whole_linear, smooth. Truth 100593.377806 by an integral with no kernel, tests/variable_fillets.rs.
   mode sample
   param angle 90.0
   param chain_end cut
@@ -3110,7 +3110,7 @@ point loop_out_whole_smooth_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point loop_in_whole_four_to_six
   note Case 40's R40e as SolidCraft asks it now (its decision 103): one law 4 -> 6 once round the pocket floor's 200 mm loop, anticlockwise from (25, 25), so 6 meets 4 at the start only. Truth 78439.5634 to 2e-4, SolidCraft's integral with no kernel (rolling ball, the higher round at each floor point); 78439.563369 by a second one, tests/variable_fillets.rs.
@@ -3158,9 +3158,7 @@ point loop_in_whole_four_to_six_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6661 verdict right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
+  expect ahead
 
 point loop_in_whole_linear
   note Case 40 as SolidCraft asks it now (its decision 103): one law 4 -> 6 -> 4 once round the pocket floor's loop, linear, 6 at the far corner. Truth 78436.5919, SolidCraft's integral with no kernel; 78436.591805 by a second one, tests/variable_fillets.rs.
@@ -3208,9 +3206,7 @@ point loop_in_whole_linear_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6661 verdict right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
+  expect ahead
 
 point loop_out_whole_four_to_six
   note The box's top loop, one law 4 -> 6 once round its 320 mm. Truth 100708.018840 by an integral with no kernel, tests/variable_fillets.rs.
@@ -3258,9 +3254,7 @@ point loop_out_whole_four_to_six_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6661 verdict right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
+  expect ahead
 
 point loop_out_whole_linear
   note The box's top loop, one law 4 -> 6 -> 4 once round it, linear. Truth 100711.053310 by an integral with no kernel, tests/variable_fillets.rs.
@@ -3308,6 +3302,4 @@ point loop_out_whole_linear_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
-  expect match
-  twin scx PF6661 verdict right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
+  expect ahead
