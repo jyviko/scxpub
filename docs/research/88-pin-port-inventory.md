@@ -152825,10 +152825,13 @@ pin-shape: none.
   miss grew with every halving (6e-4 to 0.2 mm) and four joints of a fitted helix were cut in Prove. The rule before, a fixed eighth
   of the nearest spacing with doubling ones, was sampled on a spline with its knots at the stations; the skin's are averaged,
   and a bar whose rails turn by 0.499 degrees stood 3.8e-5 mm off.
-- slow-downs: laid again where a station is added (`// perf:`). Sweep alone, instructions, Sample, before / after / pin: the
-  S-curve's square twisted 90 degrees 0.620 / 0.622 / 1.404 G; a disc leaning 70 by a rail 0.114 / 0.165 / 1.960 G; a rail with
-  a corner 0.039 / 0.083 / 0.217 G; 36 short bends, a disc leaning 30, 3.26 / 3.51 / 1.29 G. PF6916's stadium of 16 walls for 4:
-  1.727 / 2.594 / 0.763 G.
+- slow-downs: laid again where a station is added (`// perf:`). Sweep alone, instructions, Sample, main / this / pin: the
+  S-curve's square twisted 90 degrees 0.650 / 0.653 / 1.404 G; a square leaning 65 kept upright 0.547 / 0.670 / 0.533 G; a disc
+  leaning 70 by a rail 0.133 / 0.191 / 1.957 G; a square by a rail past a joint 0.154 / 0.211 / 0.560 G; a rail with a corner
+  0.040 / 0.084 / 0.219 G; the stadium twisted by a turn 1.540 / 1.683 / 3.466 G. Over twice the pin: 36 short bends, a disc
+  leaning 30, 3.267 / 3.958 / 1.295 G (798 stations for 429, to hold the joints; PF7343). As main and over twice the pin: the
+  S-curve's plain square 1.207 / 1.209 / 0.317 G, the 36 bends' square twisted 90 degrees 3.077 / 3.104 / 1.317 G, the plain
+  stadium 2.600 / 2.606 / 0.763 G.
 
 ## PF6917 as built (12-22): a leaning sweep that folds is refused
 
