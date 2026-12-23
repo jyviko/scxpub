@@ -905,7 +905,16 @@ mod tests {
             plane_of(face)
                 .and_then(|_| segments(&b, &on, &line_of, face))
                 .and_then(|(s, r)| {
-                    faults(&s, &r, &on.0, b.vertices().len(), reach, &Stop::new()).unwrap()
+                    faults(
+                        &s,
+                        &r,
+                        &on.0,
+                        b.vertices().len(),
+                        reach,
+                        Place::Crossing,
+                        &Stop::new(),
+                    )
+                    .unwrap()
                 })
                 .is_some_and(|cuts| !cuts.is_empty())
         });
@@ -982,9 +991,15 @@ mod tests {
                 if seen > before {
                     for _ in 0..2 {
                         let n = b.vertices().len();
-                        let cuts =
-                            faults(&s, &rings, &on.0, n, reach.on(face), &Stop::new()).unwrap();
-                        assert_eq!(cuts.is_none(), cross);
+                        for place in [Place::Crossing, Place::Middle] {
+                            let reach = reach.on(face);
+                            let cuts =
+                                faults(&s, &rings, &on.0, n, reach, place, &Stop::new()).unwrap();
+                            assert_eq!(cuts.is_none(), cross);
+                            // A chord that crosses again is halved.
+                            let halved = cuts.is_some_and(|c| c.iter().all(|c| c.at == 0.5));
+                            assert_eq!(halved, !cross && place == Place::Middle);
+                        }
                         s.reverse();
                     }
                 }
