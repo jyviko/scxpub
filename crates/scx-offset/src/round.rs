@@ -87,10 +87,14 @@ pub(crate) fn round(
         return Err(OffsetError::Unsupported(OffsetUnsupported::Apex { face }));
     }
     // A convex polyhedron grown is written piece by piece, whatever its corners.
-    if let Some(plan) = crate::convex_round::convex(body, asks) {
-        return crate::convex_round::grown(body, &plan, cx);
+    let read = crate::convex_round::convex(body, asks, cx.stop)?;
+    if let Some(plan) = read.plan {
+        let mut made = crate::convex_round::grown(body, &plan, cx)?;
+        made.report.work += read.work;
+        return Ok(made);
     }
-    let ext = extend(body, asks, cx)?;
+    let mut ext = extend(body, asks, cx)?;
+    ext.report.work += read.work;
     let tubes = gaps(body, asks, cx)?;
     tubes_regular(body, &tubes, cx)?;
     let tubes: Vec<(EdgeId, f64)> = tubes.iter().map(|&(e, r, _)| (e, r)).collect();

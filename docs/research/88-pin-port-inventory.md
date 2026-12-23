@@ -150495,11 +150495,15 @@ The pin's own tests of the seven changes, as geometry checks: `scx-offset/tests/
 - **#33153, a rounded offset where four edges meet.** scx rolled the ball on the extended join. The moved planes of a corner of four or
   more faces in general do not meet in one point, so that join has a short edge the body has not. A convex polyhedron grown by one distance
   is now written piece by piece (`convex_round`): moved planes, a cylinder for each edge, a ball patch for each corner. The body chooses the
-  route before anything is built. **Remaining:** such a corner on a body that is not convex is still refused.
+  route before anything is built, and only where it is proved convex: one closed shell with a sphere's Euler count, each corner's faces one
+  cycle, the material turning by less than a half across every edge, and corners near enough their planes that each arc lies on its
+  cylinder. A sign not certain is no proof. **Remaining:** such a corner on a body that is not convex is still refused.
 - **#35793, a shell whose rounds all collapse.** The rounds of a top over rounded uprights were deleted together with the uprights, and the
   gap did not close. The chain that rides on other dropped rounds is now deleted first (`drop::riding`).
 - **#33076, a top drafted to about the resolution.** The roof route took an event over the top only within the zone of its apex in 3D. A
-  front that is one point or one ridge at the contact tolerance, rounding included, now ends on the top, however far over it the planes meet.
+  front that is one point or one ridge at the contact tolerance, rounding included, now ends on the top, however far over it the planes meet,
+  if each corner joined lies within that tolerance of the place it is given (a regular heptagon's need not). The route is now chosen from
+  the drafted planes before the replacement is built; it used to be asked after the replacement's refusal.
 - **#36366 at 3.5 mm.** The seat passes the well and meets the underside. The band check read the cone's offset by the face's old radii and
   gave up past the old rim's apex (2 sqrt 2 mm), so the well's wall was not taken out first. It reads the closed form now, as the join does.
 - **#36335.** A screw flank whose offset is not proved regular counts as a thin feature. PF6865 changed only the budget of that proof.

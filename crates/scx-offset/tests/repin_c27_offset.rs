@@ -7,12 +7,12 @@
 
 use core::f64::consts::{PI, SQRT_2};
 
-use scx_brep::Brep;
+use scx_brep::{Brep, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::Turn;
 use scx_num::fmath::{acos, asin, cos, sin};
 use scx_num::vector3d::{Point3, UnitVec3};
-use scx_offset::{Join, draft_faces, offset_sheet};
+use scx_offset::{Join, OffsetError, OffsetFacesError, draft_faces, offset_faces, offset_sheet};
 use scx_planar::{Region, Segment, Sense};
 use scx_surface::Plane;
 
@@ -62,6 +62,17 @@ fn none_wrong(found: Vec<(String, Option<String>)>) {
     assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// The polyhedron of `points` and `rings`, each counter-clockwise from outside.
+fn solid(points: &[[f64; 3]], rings: &[Vec<usize>]) -> Brep {
+    let points: Vec<Point3> = points
+        .iter()
+        .map(|p| Point3::new(p[0], p[1], p[2]))
+        .collect();
+    with_cx(|cx| scx_make::polyhedron(&points, rings, cx))
+        .unwrap()
+        .body
+}
+
 /// The pin's #33153 (`a_rounded_offset_rounds_corners_where_four_edges_meet`): everything within
 /// 1 of a convex polyhedron is `V + S + sum of L theta / 2 + 4 pi / 3` (Steiner), `theta` the
 /// angle between the normals of an edge's two faces; one plane a face, one cylinder an edge, one
@@ -77,15 +88,6 @@ fn none_wrong(found: Vec<(String, Option<String>)>) {
 #[test]
 fn a_rounded_offset_rounds_corners_where_four_edges_meet() {
     let ball = 4.0 * PI / 3.0;
-    let solid = |points: &[[f64; 3]], rings: &[Vec<usize>]| {
-        let points: Vec<Point3> = points
-            .iter()
-            .map(|p| Point3::new(p[0], p[1], p[2]))
-            .collect();
-        with_cx(|cx| scx_make::polyhedron(&points, rings, cx))
-            .unwrap()
-            .body
-    };
     let pyramid = solid(
         &[
             [-4.0, -4.0, 0.0],
@@ -189,6 +191,100 @@ fn a_rounded_offset_rounds_corners_where_four_edges_meet() {
     );
 }
 
+/// A plate `[-1, 10]² x [-2, 0]` with a block `[0, 10]² x [0, 2]` on it, their sides at 10 flush.
+/// Each of the block's two inner edges with the plate has the plate's top on one side out to -1
+/// and, by the L's other arm, on the other out to 10. Grown by `d` with round joins it is the
+/// two boxes `[0, 10]² x [-2, 2]` and the plate grown, whose sections at a height differ by:
+/// - `21 + 4 d` beside the plate (2 high);
+/// - in all `21 d + pi d²` below it, the two rounded undersides' difference;
+/// - over it at `z = d sin u`, with `r = d cos u`,
+///   `21 + 24 r - 20 d + 3 pi r² / 4 - pi d² / 4 - r z - d² asin(r / d)`: in all
+///   `21 d + (6 pi - 20) d² + (pi / 4 - 4 / 3) d³`.
+#[test]
+fn a_block_on_a_wider_plate_is_not_grown_as_convex() {
+    let points = [
+        [-1.0, -1.0, -2.0],
+        [10.0, -1.0, -2.0],
+        [10.0, 10.0, -2.0],
+        [-1.0, 10.0, -2.0],
+        [-1.0, -1.0, 0.0],
+        [10.0, -1.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [-1.0, 10.0, 0.0],
+        [0.0, 0.0, 2.0],
+        [10.0, 0.0, 2.0],
+        [10.0, 10.0, 2.0],
+        [0.0, 10.0, 2.0],
+    ];
+    // The outer faces, the two risers, and the plate's top last.
+    let mut rings = vec![
+        vec![3, 2, 1, 0],
+        vec![10, 11, 12, 13],
+        vec![0, 1, 5, 4],
+        vec![3, 0, 4, 9],
+        vec![1, 2, 12, 11, 6, 5],
+        vec![2, 3, 9, 8, 13, 12],
+        vec![7, 6, 11, 10],
+        vec![8, 7, 10, 13],
+        vec![4, 5, 6, 7, 8, 9],
+    ];
+    let mut found = Vec::new();
+    for order in ["top last", "top first"] {
+        let b = solid(&points, &rings);
+        assert_eq!(counts(&b), [9, 21, 14]);
+        assert!(rel(vol(&b), 442.0) < 1e-12);
+        for d in [0.05_f64, 0.25] {
+            let block = 400.0 + 360.0 * d + 24.0 * PI * d * d + 4.0 / 3.0 * PI * d.powi(3);
+            let beside = 2.0 * (21.0 + 4.0 * d) + 21.0 * d + PI * d * d;
+            let over = 21.0 * d + (6.0 * PI - 20.0) * d * d + (PI / 4.0 - 4.0 / 3.0) * d.powi(3);
+            let grown = with_cx(|cx| offset_sheet(&b, mm(d), Join::Round, cx));
+            let w = wrong(grown.map(|g| g.body), block + beside + over, 1e-9, None);
+            found.push((format!("{order}, by {d}"), w));
+        }
+        rings.reverse();
+    }
+    none_wrong(found);
+}
+
+/// Six asks of a cube's six faces with one face twice, or one the cube has not, are refused by
+/// name, not grown as if every face were asked.
+#[test]
+fn a_cube_asked_with_a_face_twice_or_a_strange_one_is_refused() {
+    let b = block([0.0; 3], [10.0; 3]);
+    let faces: Vec<FaceId> = b.faces().map(|f| f.id()).collect();
+    let grown = |faces: &[FaceId]| {
+        let asks: Vec<_> = faces.iter().map(|&f| (f, mm(1.0))).collect();
+        with_cx(|cx| offset_faces(&b, &asks, Join::Round, cx)).map(|d| d.body)
+    };
+    let want = 1000.0 + 600.0 + 30.0 * PI + 4.0 / 3.0 * PI;
+    assert_eq!(wrong(grown(&faces), want, 1e-9, Some(26)), None);
+    let mut twice = faces.clone();
+    twice[5] = faces[0];
+    assert!(matches!(
+        grown(&twice),
+        Err(OffsetError::Faces(OffsetFacesError::Repeated { face })) if face == faces[0]
+    ));
+    assert!(matches!(
+        grown(&[faces[0]; 6]),
+        Err(OffsetError::Faces(OffsetFacesError::Repeated { face })) if face == faces[0]
+    ));
+    // a face of a body made by cutting the cube, which the cube has not
+    let cut = cut(&b, &block([4.0, 4.0, 4.0], [2.0, 2.0, 20.0]));
+    let stale = cut
+        .faces()
+        .map(|f| f.id())
+        .find(|&f| b.face(f).is_none())
+        .unwrap();
+    let mut other = faces;
+    other[5] = stale;
+    assert!(matches!(
+        grown(&other),
+        Err(OffsetError::Faces(OffsetFacesError::NoFace { face })) if face == stale
+    ));
+}
+
 /// The pin's #35224 (`a_shell_slot_floor_just_past_an_exact_round_builds_in_every_face_order`;
 /// scx has no face order to set): a 60 x 40 x 12 plate, its bottom front edge a quarter cylinder
 /// of radius 3.5, a 15 x 8 slot from the front down to 5.5, opened at the top. For walls just past
@@ -268,12 +364,7 @@ fn a_block_with_both_rounds_thinner_than_the_wall_shells() {
 }
 
 /// The faces of `b` at `picks` drafted in by `angle` about the plane `z = at[2]`.
-fn drafted(
-    b: &Brep,
-    picks: &[[f64; 3]],
-    at: [f64; 3],
-    angle: f64,
-) -> Result<Brep, scx_offset::OffsetError> {
+fn drafted(b: &Brep, picks: &[[f64; 3]], at: [f64; 3], angle: f64) -> Result<Brep, OffsetError> {
     let faces = faces_at(b, picks);
     let neutral = Plane::new(frame(at, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
     with_cx(|cx| draft_faces(b, &faces, &neutral, UnitVec3::Z, angle, cx)).map(|d| d.body)
@@ -445,6 +536,41 @@ fn four_sides_drafted_until_the_top_is_a_hair_wide() {
         }
     }
     none_wrong(found);
+}
+
+/// A regular heptagon's prism, 20 high, its sides drafted in by `atan 0.5` until the top's sides
+/// are 0.9 of the resolution. Each corner of the top is within the resolution of the next, but
+/// all are 1.04 of it from the middle (`0.45 / sin(pi / 7)`): the top is not one point, and the
+/// roof may not end in one there. No drafted body of eight faces and no unsound one.
+#[test]
+fn a_heptagon_top_wider_than_the_resolution_does_not_end_in_a_point() {
+    let half = PI / 7.0;
+    let made = |side: f64| {
+        let r = (10.0 + 0.5 * side / (sin(half) / cos(half))) / cos(half);
+        let ring: Vec<[f64; 2]> = (0..7)
+            .map(|k| 2.0 * half * f64::from(k))
+            .map(|a| [r * cos(a), r * sin(a)])
+            .collect();
+        let foot = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let b = extrude_in(&foot, polygon(&ring), Vec::new(), 0.0, 20.0);
+        let apothem = r * cos(half);
+        let sides: Vec<[f64; 3]> = (0..7)
+            .map(|k| half * f64::from(2 * k + 1))
+            .map(|a| [apothem * cos(a), apothem * sin(a), 10.0])
+            .collect();
+        // the sections' areas run as the square of the apothem: 7 tan(pi / 7) of it
+        let (a, z) = (r * cos(half), 20.0);
+        let want = 7.0 * (sin(half) / cos(half)) * (a * a * z - 0.5 * a * z * z + z * z * z / 12.0);
+        (drafted(&b, &sides, [0.0; 3], 0.5_f64.atan()), want)
+    };
+    // 0.45 / sin(pi / 7) of the side 0.9 is 1.037 resolutions, of 0.8 it is 0.922.
+    let (closed, want) = made(0.8e-5);
+    assert_eq!(wrong(closed, want, 1e-9, Some(8)), None);
+    let (open, want) = made(0.9e-5);
+    match open {
+        Err(OffsetError::Local(_)) => {}
+        other => assert_eq!(wrong(other, want, 1e-9, Some(9)), None),
+    }
 }
 
 /// The pin's #36366 (`a_countersinks_seat_moves_past_its_apex_after_booleans`): a block
