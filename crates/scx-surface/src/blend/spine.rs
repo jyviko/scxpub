@@ -1194,7 +1194,7 @@ mod tests {
     fn a_short_first_span_does_not_bend_a_piece_made_tangent() {
         let ends = [0.0, 3e-3, 0.4, 0.8, 1.0];
         let at = |t: f64| {
-            let (sn, c) = scx_num::fmath::sin_cos(t);
+            let (sn, c) = fmath::sin_cos(t);
             (Point3::new(sn, 1.0 - c, 0.0), Vec3::new(c, sn, 0.0))
         };
         let (mut knots, mut pts) = (vec![0.0; 4], vec![at(0.0).0]);
@@ -1294,9 +1294,13 @@ mod tests {
         let mut knots = vec![-1.0, -1.0, -1.0, -h, 0.0, 0.0, 0.0];
         if !after {
             pts.reverse();
-            pts.iter_mut().flatten().for_each(|x| *x = -*x);
+            for x in pts.iter_mut().flatten() {
+                *x = -*x;
+            }
             knots.reverse();
-            knots.iter_mut().for_each(|k| *k = -*k);
+            for k in &mut knots {
+                *k = -*k;
+            }
         }
         let kv = scx_nurbs::KnotVector::new(2, knots).unwrap();
         Spine::from(Curve::Nurbs(Arc::new(
@@ -1412,7 +1416,7 @@ mod tests {
             let n = scx_nurbs::NurbsCurve::new(kv.clone(), p, Some(w)).unwrap();
             Curve::Nurbs(Arc::new(n))
         };
-        let (sn, c) = scx_num::fmath::sin_cos(1e-5);
+        let (sn, c) = fmath::sin_cos(1e-5);
         for after in [true, false] {
             // travelling towards the piece past the top, away from it past the bottom
             let along = Vec3::new(c, sn, 0.0) * if after { 1.0 } else { -1.0 };
