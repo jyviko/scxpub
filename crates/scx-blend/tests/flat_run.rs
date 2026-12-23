@@ -57,7 +57,7 @@ fn prism(profile: &[[f64; 2]], h: f64) -> Brep {
 
 /// `body` with every face on its net.
 fn on_nets(body: &Brep) -> Brep {
-    let all: Vec<FaceId> = body.faces().map(|f| f.id()).collect();
+    let all: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
     scx_bodyq::nurbs_twin_of(body, &all).unwrap().body
 }
 

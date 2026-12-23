@@ -57,13 +57,13 @@ fn moved(h: f64, nets: bool, proofs: Proofs) -> Brep {
         .unwrap()
         .body;
     if nets {
-        let all: Vec<FaceId> = b.faces().map(|f| f.id()).collect();
+        let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
         b = scx_bodyq::nurbs_twin_of(&b, &all).unwrap().body;
     }
     let edges: Vec<EdgeId> = b
         .edges()
         .filter(|e| (e.start().point().z - e.end().point().z).abs() > 0.5 * h)
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect();
     assert_eq!(edges.len(), 5);
     let asks = [BlendAsk {
