@@ -69,9 +69,10 @@
 //!   ([`crate::law`], PF6354); and `setback: d` (without a law) sets every corner where
 //!   three or more of the edges meet `d` back along each of them, the corner then filled
 //!   (each kernel's own default when not given);
-//! - `expect(shape, #{check: "clean", faces, edges, vertices, rails, reduced})`, `show(shape)`,
+//! - `expect(shape, #{check: "clean", faces, edges, vertices, rails, smooth, reduced})`, `show(shape)`,
 //!   `rails` a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis,
-//!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `reduced` why the shape is held to
+//!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `smooth` a free corner's tangency gate
+//!   `#{ near: [x, y, z], within: mm, angle: degrees }` ([`crate::case::SmoothNear`]), `reduced` why the shape is held to
 //!   less than the case's full gate (words the report shows);
 //! - `law_most(radius, law, smooth)`, the largest radius of a round's law, inside its spans too;
 //! - `sweep(name, #{param: [values]})`, `steps(lo, hi, n)`, `gate(#{param: value})`;
@@ -94,7 +95,7 @@ use scx_num::fmath;
 
 use crate::case::{
     Bend, BlendKind, Case, Edges, Expect, FaceName, NURBS, Node, Op, Overflow, Param, Pick, Place,
-    Point, Range, Sweep, Value,
+    Point, Range, SmoothNear, Sweep, Value,
 };
 use crate::law::{Law, Piece, Rails};
 
@@ -339,6 +340,12 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                 };
                 e.rails = Some(rails_of(&r)?);
             }
+            "smooth" => {
+                let Some(r) = v.read_lock::<Map>() else {
+                    return fail("expect smooth: not a map of near, within and angle".to_string());
+                };
+                e.smooth = Some(smooth_of(&r)?);
+            }
             "reduced" => {
                 e.reduced = Some(
                     v.clone()
@@ -360,6 +367,36 @@ fn point3(d: &Dynamic, what: &str) -> Fallible<[f64; 3]> {
         return fail(format!("{what}: not a point"));
     };
     vec3(&a, what)
+}
+
+/// A tangency gate ([`SmoothNear`]): `#{ near: [x, y, z], within: mm, angle: degrees }`.
+fn smooth_of(m: &Map) -> Fallible<SmoothNear> {
+    let (mut near, mut within, mut angle) = (None, None, None);
+    for (k, v) in m {
+        let above_0 = || -> Fallible<f64> {
+            num(v, &format!("expect smooth {k}")).and_then(|x| {
+                if x.is_finite() && x > 0.0 {
+                    Ok(x)
+                } else {
+                    fail(format!("expect smooth {k}: not a number above 0"))
+                }
+            })
+        };
+        match k.as_str() {
+            "near" => near = Some(point3(v, "expect smooth near")?),
+            "within" => within = Some(above_0()?),
+            "angle" => angle = Some(above_0()?),
+            other => return fail(format!("expect smooth: no key {other}")),
+        }
+    }
+    let (Some(near), Some(within), Some(angle)) = (near, within, angle) else {
+        return fail("expect smooth: near, within and angle are all needed".to_string());
+    };
+    Ok(SmoothNear {
+        near,
+        within,
+        angle,
+    })
 }
 
 /// A rails gate ([`crate::law`]): `#{ path: [..], angle: degrees, tol: mm }`, each piece of

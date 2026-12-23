@@ -45,8 +45,7 @@
 //! - **a measured failure**: scx refuses what can be built, its body fails the check, or its
 //!   volume is off one derived from the construction (the note gives both figures);
 //! - **an open truth question**: scx builds a valid body and nothing derived says it is wrong. The
-//!   right volume is not derived yet, or the shape is free and has no one volume (a six-sided
-//!   corner patch, D104). A difference from the pin is not a failure by itself.
+//!   right volume is not derived yet. A difference from the pin is not a failure by itself.
 //!
 //! A note written or changed says "failure" (or "fails") or "open question" in so many words.
 //!
@@ -70,6 +69,16 @@
 //! T of V; the pin's distance from V is reported and never fails the point, and the pin
 //! reaching V is reported as the time to review the docs/12 entry (one volume does not
 //! retire an entry that names other cases).
+//!
+//! A `free` point (PF7097) is for a corner whose shape is free, so that no one volume is right
+//! (a six-sided corner patch, D104), and whose tangency is not. `expect free tol T`, T an
+//! allowance (mm^3). The case's script states the tangency (`expect(out, #{ smooth: .. })`,
+//! [`crate::case::SmoothNear`]). The point holds while scx's body is valid, that gate was run
+//! on it and held (a script without the gate fails the point), and its volume is within T of
+//! the pin's. T is a coarse comparison, not a truth: it neither certifies the rest of the body
+//! nor says which kernel is right, and errors can cancel in it. The point says nothing of the
+//! pin's corner, so it is counted neither ahead of the pin nor a failure. The note says where
+//! T comes from.
 //!
 //! A `refused` point (PF6665) is for where nothing is to be built and the pin builds something:
 //! `expect refused KIND NAME at NODE bug SLUG`, KIND and NAME the kernel's error that says so (a
@@ -122,6 +131,9 @@ pub struct Answer {
     pub area: Option<f64>,
     /// The shown body's faces, edges and vertices.
     pub counts: Option<[usize; 3]>,
+    /// The script states a tangency gate for the shown shape ([`crate::case::SmoothNear`]) and
+    /// it held (PF7097): what a `free` point rests on. The pin's side judges none.
+    pub smooth: bool,
 }
 
 impl Answer {
@@ -138,6 +150,7 @@ impl Answer {
             volume: m.volume.map(|v| v.0),
             area: m.area.map(|a| a.0),
             counts: m.counts,
+            smooth: m.smooth == Some(true),
         }
     }
 
@@ -163,6 +176,9 @@ impl Answer {
         }
         if let Some([f, e, v]) = self.counts {
             j = j.with("faces", f).with("edges", e).with("vertices", v);
+        }
+        if self.smooth {
+            j = j.with("smooth", true);
         }
         j
     }
@@ -213,6 +229,7 @@ impl Answer {
             volume: num("volume")?,
             area: num("area")?,
             counts,
+            smooth: matches!(j.get("smooth"), Some(Json::Bool(true))),
         })
     }
 }
@@ -313,6 +330,8 @@ pub enum Expect {
     /// pin's miss is reported, never failed; the pin reaching the truth is reported too, so
     /// the docs/12 entry is due for review.
     Truth(Truth),
+    /// A corner whose shape is free ([`Free`]): scx builds a valid body, its corner tangent.
+    Free(Free),
     /// Nothing is to be built: scx refuses, by the name that says why, where the pin builds a
     /// body (a docs/12 entry, PF6665).
     Refused(Refused),
@@ -327,6 +346,7 @@ impl Expect {
             Self::Ahead => "ahead",
             Self::Known(_) => "known",
             Self::Truth(_) => "truth",
+            Self::Free(_) => "free",
             Self::Refused(_) => "refused",
         }
     }
@@ -336,9 +356,66 @@ impl Expect {
     pub fn line(&self) -> String {
         match self {
             Self::Truth(t) => format!("truth {}", t.words()),
+            Self::Free(f) => format!("free {}", f.words()),
             Self::Refused(r) => format!("refused {}", r.words()),
             _ => self.word().to_string(),
         }
+    }
+}
+
+/// A free corner a point expects of scx (PF7097, the module's docs). In the file:
+/// `expect free tol T`, written by hand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Free {
+    /// How far scx's volume may be from the pin's (mm^3).
+    pub tol: f64,
+}
+
+impl Free {
+    /// Its words after `expect free `.
+    #[must_use]
+    pub fn words(&self) -> String {
+        format!("tol {}", self.tol)
+    }
+
+    /// The words after `expect free `: `tol T`, T above 0.
+    fn parse(rest: &str) -> Option<Self> {
+        let w: Vec<&str> = rest.split_whitespace().collect();
+        let ["tol", tol] = w.as_slice() else {
+            return None;
+        };
+        tol.parse::<f64>()
+            .ok()
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .map(|tol| Self { tol })
+    }
+
+    /// Whether scx's body holds beside the pin's: valid, its script's tangency gate run on it
+    /// and held, and its volume within the allowance of the pin's.
+    #[must_use]
+    pub fn holds(&self, scx: &Answer, pin: &Answer) -> bool {
+        scx.valid()
+            && scx.smooth
+            && matches!((scx.volume, pin.volume), (Some(a), Some(b)) if (a - b).abs() <= self.tol)
+    }
+
+    /// The comparison in one line.
+    #[must_use]
+    pub fn report(&self, scx: &Answer, pin: &Answer) -> String {
+        let apart = match (scx.volume, pin.volume) {
+            (Some(a), Some(b)) => format!("{:+.6} mm^3 from the pin's", a - b),
+            _ => "a volume missing".to_string(),
+        };
+        format!(
+            "free corner: scx {}, {}, {apart} (allowed {})",
+            describe(scx),
+            if scx.smooth {
+                "tangent"
+            } else {
+                "no tangency gate held on it"
+            },
+            self.tol
+        )
     }
 }
 
@@ -846,6 +923,16 @@ impl Draft {
                     )
                 })?)
             }
+            (Some(w), None) if w.starts_with("free ") => Expect::Free(
+                Free::parse(&w["free ".len()..])
+                    .filter(|_| pin.valid())
+                    .ok_or_else(|| {
+                        at(
+                            "`expect free tol T`: T the allowance from the pin's volume \
+                        (above 0; the pin's body valid)",
+                        )
+                    })?,
+            ),
             (Some(w), None) if w.starts_with("refused ") => {
                 Expect::Refused(Refused::parse(&w["refused ".len()..]).ok_or_else(|| {
                     at(
@@ -860,7 +947,7 @@ impl Draft {
             }
             (Some(w), _) => {
                 return Err(at(&format!(
-                    "expect {w}: match, ahead, known or truth V tol T bug SLUG, or refused KIND NAME at NODE bug SLUG"
+                    "expect {w}: match, ahead, known, truth V tol T bug SLUG, free tol T or refused KIND NAME at NODE bug SLUG"
                 )));
             }
             (None, _) => return Err(at("no expect line")),
@@ -879,8 +966,9 @@ impl Draft {
             ));
         }
         let valid = |k: &Kernel| match (k, &expect) {
-            // the truth judges scx's body, and at a refusal there is none to judge
-            (_, Expect::Refused(_)) | (Kernel::Scx, Expect::Truth(_)) => false,
+            // the truth, or a free corner's gate, judges scx's body, and at a refusal there is none
+            // to judge
+            (_, Expect::Refused(_)) | (Kernel::Scx, Expect::Truth(_) | Expect::Free(_)) => false,
             (Kernel::Scx, Expect::Known(a)) => a.valid(),
             // scx's own answer is not recorded here
             (Kernel::Scx, Expect::Ahead | Expect::Match) => true,
@@ -1652,6 +1740,13 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
                 Status::Regressed(format!("scx left the truth: {}", t.report(answer, &p.pin)))
             }
         }
+        Expect::Free(f) => {
+            if f.holds(answer, &p.pin) {
+                Status::Holds
+            } else {
+                Status::Regressed(f.report(answer, &p.pin))
+            }
+        }
         Expect::Refused(r) => {
             if r.holds(answer) {
                 Status::Holds
@@ -1745,6 +1840,15 @@ pub fn passing(p: &TestPoint) -> Passing {
         // the truth is a volume: it settles no evidence against a body's shape
         Expect::Truth(t) if t.reaches(&p.pin) => (scx(true), pin),
         Expect::Truth(_) => (scx(true), Standing::Fails),
+        // the point says nothing of the pin's corner (PF7097): two bodies that differ, unless a
+        // judgement of its own names one wrong
+        Expect::Free(_) => {
+            let scx = scx(true);
+            if scx == pin {
+                return Passing::Undecided;
+            }
+            (scx, pin)
+        }
         Expect::Ahead => (scx(true), pin),
         Expect::Known(a) => {
             let scx = scx(a.valid());
@@ -1802,7 +1906,7 @@ pub fn missed(p: &TestPoint) -> Option<Missed> {
         Expect::Known(a) if lab_refusal(a).is_some() => return None,
         Expect::Known(a) => a.valid(),
         // scx's answer is a valid body: the pin's, or its own
-        Expect::Match | Expect::Truth(_) | Expect::Ahead => true,
+        Expect::Match | Expect::Truth(_) | Expect::Free(_) | Expect::Ahead => true,
     };
     if standing(p, Kernel::Scx, scx) != Standing::Fails {
         return None;
@@ -1873,6 +1977,7 @@ pub fn set_pin(p: &mut TestPoint, answer: Answer) -> bool {
 pub fn remark(p: &TestPoint, answer: &Answer) -> Option<String> {
     match &p.expect {
         Expect::Truth(t) => Some(t.report(answer, &p.pin)),
+        Expect::Free(f) => Some(f.report(answer, &p.pin)),
         Expect::Refused(r) => Some(r.report(answer, &p.pin)),
         _ => None,
     }
@@ -2118,7 +2223,7 @@ pub fn new_point(
 #[cfg(test)]
 mod tests {
     use super::{
-        Agreement, Answer, Checked, Expect, PinWrong, PointFile, Status, TestPoint, Truth,
+        Agreement, Answer, Checked, Expect, Free, PinWrong, PointFile, Status, TestPoint, Truth,
         TruthRight, adopt, judge, remark, report_line,
     };
     use crate::case::{Point, Value};
@@ -2132,6 +2237,7 @@ mod tests {
             volume: Some(volume),
             area: Some(100.0),
             counts: Some([6, 12, 8]),
+            smooth: false,
         }
     }
 
@@ -2143,6 +2249,7 @@ mod tests {
             volume: None,
             area: None,
             counts: None,
+            smooth: false,
         }
     }
 
@@ -2585,7 +2692,7 @@ mod tests {
             let t = text.replace(line, bad);
             assert!(
                 PointFile::parse(&t).is_err_and(|e| e.contains("expect truth V tol T bug SLUG")
-                    || e.contains("match, ahead, known or truth")),
+                    || e.contains("match, ahead, known, truth V")),
                 "{what} read"
             );
         }
@@ -2733,6 +2840,55 @@ mod tests {
         );
         // repaired, but not to the pin's body: judged by hand
         assert_eq!(adopted(clean(10.0), invalid, &clean(11.0)), None);
+    }
+
+    #[test]
+    fn a_free_corner_holds_on_a_valid_body_near_the_pins_and_no_other() {
+        let free = Free { tol: 2.0 };
+        let smooth = |volume| Answer {
+            smooth: true,
+            ..clean(volume)
+        };
+        let p = point(clean(3827.5), Expect::Free(free));
+        let file = PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![p.clone()],
+        };
+        let text = file.to_text();
+        assert_eq!(PointFile::parse(&text).as_ref(), Ok(&file), "{text}");
+        for bad in [
+            "expect free tol 0",
+            "expect free tol 2 bug a-slug",
+            "expect free tol inf",
+            "expect free",
+        ] {
+            let t = text.replace("expect free tol 2", bad);
+            assert!(t != text && PointFile::parse(&t).is_err(), "{bad}");
+        }
+        assert_eq!(judge(&p, &smooth(3827.0)), Status::Holds);
+        assert_eq!(
+            Answer::from_json(&smooth(3827.0).json()),
+            Ok(smooth(3827.0))
+        );
+        assert!(remark(&p, &smooth(3827.0)).is_some_and(|w| w.contains("-0.500000")));
+        // the corner creased: the script's own expectation unmet
+        let creased = Answer {
+            rank: 2,
+            outcome: "differs".to_string(),
+            ..clean(3827.0)
+        };
+        let mut unmeasured = smooth(3827.0);
+        unmeasured.volume = None;
+        // the last: the script's gate deleted, everything else as it was
+        for bad in [
+            creased,
+            unmeasured,
+            smooth(3820.0),
+            refused(3, "x"),
+            clean(3827.0),
+        ] {
+            assert!(matches!(judge(&p, &bad), Status::Regressed(_)), "{bad:?}");
+        }
     }
 
     #[test]

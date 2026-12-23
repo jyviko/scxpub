@@ -87,7 +87,17 @@ if edges != "none" {
     let convex  = [between(tpx, tpy), between(xpz, xpy), between(ypz, ypx)];
     let js = if edges == "concave" { concave } else if edges == "convex" { convex } else { concave + convex };
     let out = if blend == "round" { round(body, js, r) } else { chamfer(body, js, r) };
-    expect(out, #{ check: "clean" });
+    if blend == "round" && edges == "all" {
+        // The six rounds are closed by one patch whose shape is free but not its tangency (D104):
+        // each of the six is held on its own, its radius, both rails and its run into the patch,
+        // and so is every edge with a point near the vertex, within scx's G1 angle. The patch and
+        // its joins come within 1.5 r of the vertex; an edge left sharp there would too. The base,
+        // h below, is no part of the corner.
+        let reach = if 1.5 * r < 0.9 * h { 1.5 * r } else { 0.9 * h };
+        expect(out, #{ check: "clean", smooth: #{ near: [5.0, 5.0, h], within: reach, angle: 0.5 } });
+    } else {
+        expect(out, #{ check: "clean" });
+    }
     show(out);
 }
 

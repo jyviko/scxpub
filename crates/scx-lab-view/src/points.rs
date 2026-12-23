@@ -108,6 +108,9 @@ pub fn status_text(p: &TestPoint) -> String {
             t.volume,
             t.standing(&p.pin)
         ),
+        Expect::Free(_) => {
+            "a corner of free shape, held to its tangency, not to the pin's corner".to_string()
+        }
         Expect::Refused(r) => format!("nothing to build ({}): the pin's miss (docs/12)", r.name),
     }
 }
