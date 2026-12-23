@@ -16900,29 +16900,54 @@ const SEAM_RIB: Option<usize> = Some(usize::MAX);
 /// `side_edge_pieces`): the two ends' walks take the same pieces ([`crate::Crest`]'s
 /// `pieces`), from one end's vertex to the other's. Each such end's vertex, `e_k`, and the
 /// other end's vertex.
+///
+/// Two chains' ends face each other so too where they end on one section ([`one_section`], row
+/// `PF7422`): a bore across an edge splits it, both its spans are picked, and the two rounds,
+/// each run on to the bore's farthest point, meet there as one round's halves would.
 fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<(VertexId, EdgeId, VertexId)> {
-    let ends: Vec<(usize, VertexId, &crate::Crest)> = all
+    let ends: Vec<(usize, VertexId, &crate::Crest, CrestSection<'_>)> = all
         .iter()
         .enumerate()
         .flat_map(|(c, got)| {
             got.iter()
-                .flat_map(BlendFace::ends)
-                .map(move |end| (c, end))
+                .flat_map(|face| face.ends().iter().map(move |end| (face.ball, end)))
+                .map(move |(ball, end)| (c, ball, end))
         })
-        .filter_map(|(c, end)| match end {
-            FaceEnd::Crest { vertex, crest, .. } => Some((c, *vertex, crest.as_ref())),
+        .filter_map(|(c, ball, end)| match end {
+            FaceEnd::Crest {
+                vertex,
+                crest,
+                ribs,
+                ..
+            } => Some((c, *vertex, crest.as_ref(), (ball, &ribs[1]))),
             _ => None,
         })
         .collect();
     ends.iter()
-        .filter_map(|&(c, v, x)| {
+        .filter_map(|&(c, v, x, s)| {
             ends.iter()
-                .any(|&(d, w, y)| {
-                    d == c && w == x.far && y.far == v && w != v && met_key(y) == met_key(x)
+                .any(|&(d, w, y, r)| {
+                    w == x.far
+                        && y.far == v
+                        && w != v
+                        && met_key(y) == met_key(x)
+                        && (d == c || one_section(s, r, x.reach.max(y.reach)))
                 })
                 .then_some((v, x.edge, x.far))
         })
         .collect()
+}
+
+/// A crest end's section: the ball's radius where its face is a round, and the section's rib.
+type CrestSection<'a> = (Option<f64>, &'a Rib);
+
+/// Whether two crest ends of different chains end on one section: rounds of one radius, or
+/// flats, whose sections run between the same two points, within `reach`.
+fn one_section((r, a): CrestSection<'_>, (s, b): CrestSection<'_>, reach: f64) -> bool {
+    let ends = |x: &Rib| [x.over.min(), x.over.max()].map(|t| x.curve.point(t));
+    let ([a0, a1], [b0, b1]) = (ends(a), ends(b));
+    let near = |p: Point3, q: Point3| (p - q).length() <= reach;
+    r == s && ((near(a0, b0) && near(a1, b1)) || (near(a0, b1) && near(a1, b0)))
 }
 
 /// The side edge two facing crest ends share, named the same from both ends

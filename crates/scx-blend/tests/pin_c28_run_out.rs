@@ -1,0 +1,302 @@
+// Written for solidcorex. Apache-2.0.
+//! A round stops at the end of the span picked: the spans past a bore, a rib or a notch stay
+//! sharp (row `PF7217`, solidcore's #34776). Its tests in `blend.rs` and `blend_room.rs`; those of
+//! its planner's own readings (`limits`, `has_stops`, a carrier bent past its trim) have no
+//! counterpart here and are held by what the blend leaves.
+//!
+//! One answer differs from solidcore's on purpose. Where a bore reaches less far past the foot
+//! than the round does, the ordinary round runs on to the bore's farthest point and is capped
+//! there (`docs/04`, 2026-12-03, row `LP1-NG4`), so what it takes grows evenly with its size;
+//! solidcore fills to the bore's wall up to the size the bore closes, and past it stops flat at
+//! the pick's end, y = 17.62. The span past the bore is sharp in both. One rule for both kinds of
+//! end is row `PF7443`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::InsertError;
+use scx_brep::Brep;
+use scx_num::fmath;
+
+use crate::sc::{
+    Where, block, classify, cut, edge_at, frame, mm, round, sound, union, vol, with_cx,
+};
+
+/// Every case of a test that went wrong, said together.
+#[derive(Default)]
+struct Wrong(Vec<String>);
+
+impl Wrong {
+    fn say(&mut self, what: String) {
+        self.0.push(what);
+    }
+
+    /// `r` built and sound; what it is.
+    fn built(&mut self, what: &str, r: Result<Brep, InsertError>) -> Option<Brep> {
+        match r {
+            Err(e) => {
+                self.say(format!("{what}: refused: {e:.300}"));
+                None
+            }
+            Ok(o) => {
+                sound(what, &o);
+                Some(o)
+            }
+        }
+    }
+
+    /// Each point of `at` in `b` is where it should be.
+    fn hold(&mut self, what: &str, b: &Brep, at: &[([f64; 3], Where)]) {
+        for &(p, want) in at {
+            let got = classify(b, p);
+            if got != want {
+                self.say(format!("{what}: {p:?} is {got:?}, not {want:?}"));
+            }
+        }
+    }
+
+    fn close(&mut self, what: &str, got: f64, want: f64, by: f64) {
+        if (got - want).abs() > by {
+            self.say(format!("{what}: took {got}, not {want}"));
+        }
+    }
+
+    fn done(self) {
+        assert!(self.0.is_empty(), "{:#?}", self.0);
+    }
+}
+
+use Where::{Inside, Outside};
+
+fn round_at(b: &Brep, at: &[[f64; 3]], r: f64) -> Result<Brep, InsertError> {
+    let edges: Vec<_> = at.iter().map(|&p| edge_at(b, p)).collect();
+    round(b, &edges, r)
+}
+
+/// A bore of radius 3 along (1/2, 0, -cos 30) that meets the plane z = `z` in an ellipse about
+/// (`x`, `y`), of half axes `3 / cos 30` along x and 3 along y.
+fn bore(x: f64, y: f64, z: f64) -> Brep {
+    let (s, c) = (0.5, 0.75_f64.sqrt());
+    let base = [x - (36.0 - z) * s / c, y, 36.0];
+    let f = frame(base, [s, 0.0, -c], [-c, 0.0, -s]);
+    with_cx(|cx| scx_make::cylinder(&f, mm(3.0), mm(75.0), cx).unwrap().body)
+}
+
+/// How far the ellipse's centre is behind the foot it reaches 1.35 past.
+fn behind() -> f64 {
+    3.0 / 0.75_f64.sqrt() - 1.35
+}
+
+/// A shelf at z = 12 that meets a wall at x = 25, its foot along y from 0 to 40; a rib across the
+/// foot from y = 7 to 11 if `rib`; and at each of `ports` a bore whose ellipse on the shelf
+/// reaches 1.35 past the foot, between the two round sizes asked below.
+fn bored_step(rib: bool, ports: &[f64]) -> Brep {
+    let mut b = cut(
+        &block([0.0; 3], [60.0, 40.0, 30.0]),
+        &block([25.0, -1.0, 12.0], [36.0, 42.0, 19.0]),
+    );
+    if rib {
+        b = union(&b, &block([24.0, 7.0, 11.0], [23.0, 4.0, 10.0]));
+    }
+    for &y in ports {
+        b = cut(&b, &bore(25.0 - behind(), y, 12.0));
+    }
+    b
+}
+
+/// What a bore of [`bored_step`] keeps of a round `r` run up to its middle, y = `y` of the bore:
+/// the round's section, `z` up to `r (1 - cos t)` at `r (1 - sin t)` past the foot, times how far
+/// the bore's wall stands back from its middle there, `sqrt(9 - d^2)` at `d` across its axis (0
+/// past the bore), by Simpson's rule on 20000 steps, its inner integral exact.
+fn kept_by_bore(r: f64) -> f64 {
+    let inner = |d: f64| {
+        let d = d.min(3.0);
+        0.5 * (d * (9.0 - d * d).sqrt() + 9.0 * fmath::asin(d / 3.0))
+    };
+    let f = |t: f64| {
+        let (x, z) = (r * (1.0 - fmath::sin(t)), r * (1.0 - fmath::cos(t)));
+        let d = (x + behind()) * 0.75_f64.sqrt();
+        2.0 * (inner(d + 0.5 * z) - inner(d)) * r * fmath::cos(t)
+    };
+    let n = 20_000;
+    let h = 0.5 * PI / f64::from(n);
+    let weight = |i: i32| match i {
+        i if i == 0 || i == n => 1.0,
+        i if i % 2 == 1 => 4.0,
+        _ => 2.0,
+    };
+    let sum: f64 = (0..=n).map(|i| weight(i) * f(h * f64::from(i))).sum();
+    sum * h / 3.0
+}
+
+/// What a round `r` along `length` of the foot adds, `bores` of its ends run up to a bore's
+/// middle.
+fn filled(r: f64, length: f64, bores: f64) -> f64 {
+    (1.0 - 0.25 * PI) * r * r * length - bores * kept_by_bore(r)
+}
+
+/// A point 0.2 off both faces of the foot: air beside a sharp corner, material under a round.
+fn by_foot(y: f64) -> [f64; 3] {
+    [25.2, y, 12.2]
+}
+
+fn foot(y: f64) -> [f64; 3] {
+    [25.0, y, 12.0]
+}
+
+/// The pin's `a_round_run_out_leaves_the_unpicked_spans_of_its_line_sharp`. The round runs on
+/// past the foot's end (y = 17.62) to the bore's wall, 17.86 on the line probed, at every size:
+/// the bore closes 1.3499 whole, and a wider one is capped at the bore's middle (module docs).
+#[test]
+fn a_round_leaves_the_unpicked_spans_of_its_line_sharp() {
+    let mut wrong = Wrong::default();
+    for (rib, pick, want) in [
+        (true, 34.0, [Outside, Outside, Inside]),
+        (false, 6.0, [Inside, Inside, Outside]),
+    ] {
+        for r in [1.3499, 1.36, 1.5] {
+            let what = format!("rib {rib} r {r}");
+            let b = bored_step(rib, &[20.0]);
+            if let Some(o) = wrong.built(&what, round_at(&b, &[foot(pick)], r)) {
+                let at = [3.0, 15.0, 34.0].map(by_foot);
+                wrong.hold(
+                    &what,
+                    &o,
+                    &[(at[0], want[0]), (at[1], want[1]), (at[2], want[2])],
+                );
+                wrong.close(&what, vol(&o) - vol(&b), filled(r, 20.0, 1.0), 1e-8);
+                if !rib {
+                    wrong.hold(&what, &o, &[(by_foot(17.75), Inside)]);
+                }
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// The pin's `a_round_picked_either_side_of_a_bore_builds_alike_in_either_order`: the two rounds
+/// meet across the bore where they are wider than it reaches.
+#[test]
+fn a_round_picked_either_side_of_a_bore_builds_alike_in_either_order() {
+    let mut wrong = Wrong::default();
+    let b = bored_step(false, &[20.0]);
+    for r in [1.3499, 1.36, 1.5] {
+        for picks in [[6.0, 34.0], [34.0, 6.0]] {
+            let what = format!("r {r} {picks:?}");
+            if let Some(o) = wrong.built(&what, round_at(&b, &picks.map(foot), r)) {
+                wrong.hold(&what, &o, &[3.0, 15.0, 34.0].map(|y| (by_foot(y), Inside)));
+                wrong.close(&what, vol(&o) - vol(&b), filled(r, 40.0, 2.0), 1e-8);
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// The pin's `a_round_between_two_bores_stops_at_both_picked_ends`: the middle span's round runs
+/// up to each bore and no farther; both outside spans picked leave the middle sharp.
+#[test]
+fn a_round_between_two_bores_stops_at_both_picked_ends() {
+    let mut wrong = Wrong::default();
+    let b = bored_step(false, &[12.0, 28.0]);
+    if let Some(o) = wrong.built("middle", round_at(&b, &[foot(20.0)], 1.5)) {
+        wrong.hold(
+            "middle",
+            &o,
+            &[
+                (by_foot(5.0), Outside),
+                (by_foot(20.0), Inside),
+                (by_foot(35.0), Outside),
+            ],
+        );
+        wrong.close("middle", vol(&o) - vol(&b), filled(1.5, 16.0, 2.0), 1e-8);
+    }
+    if let Some(o) = wrong.built("ends", round_at(&b, &[foot(5.0), foot(35.0)], 1.5)) {
+        wrong.hold("ends", &o, &[(by_foot(20.0), Outside)]);
+        wrong.close("ends", vol(&o) - vol(&b), filled(1.5, 24.0, 2.0), 1e-8);
+    }
+    wrong.done();
+}
+
+/// The pin's `a_loose_chip_does_not_stop_a_through_selection` and
+/// `a_through_fill_does_not_weld_a_loose_solid`: the picks end at y = 17.624 and 22.376, the
+/// bore's wall is at 17.862 and 22.138 on the line probed. A chip loose in the bore, on the foot's
+/// line, changes nothing; with an arm from 17.7 it is in the fill's way and each round ends with
+/// its pick; an arm from 18.5 is not.
+#[test]
+fn a_loose_chip_in_the_bore_is_not_welded() {
+    let mut wrong = Wrong::default();
+    let whole = bored_step(false, &[20.0]);
+    let chip = block([25.0, 19.5, 12.0], [0.1, 1.0, 0.1]);
+    let armed = |from: f64| {
+        union(
+            &block([25.0, 19.5, 12.0], [0.3, 1.0, 0.3]),
+            &block([25.15, from, 12.15], [0.1, 20.0 - from, 0.1]),
+        )
+    };
+    for (what, loose, solids, past) in [
+        ("bare", None, 1, Inside),
+        ("chip", Some(chip), 2, Inside),
+        ("arm from 17.7", Some(armed(17.7)), 2, Outside),
+        ("arm from 18.5", Some(armed(18.5)), 2, Inside),
+    ] {
+        let b = loose.map_or_else(|| whole.clone(), |l| union(&whole, &l));
+        for picks in [[6.0, 34.0], [34.0, 6.0]] {
+            let what = format!("{what} {picks:?}");
+            if let Some(o) = wrong.built(&what, round_at(&b, &picks.map(foot), 1.5)) {
+                let n = o.regions().filter(|r| r.is_solid()).count();
+                if n != solids {
+                    wrong.say(format!("{what}: {n} solids"));
+                }
+                wrong.hold(
+                    &what,
+                    &o,
+                    &[6.0, 17.5, 22.5, 34.0].map(|y| (by_foot(y), Inside)),
+                );
+                wrong.hold(&what, &o, &[17.65, 22.35].map(|y| (by_foot(y), past)));
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// The pin's `a_stopped_round_reports_each_piece_of_its_end`, by where the round ends: a unit bore
+/// 0.3 off the wall cuts the foot at `stop`.
+#[test]
+fn a_round_stops_square_at_a_bore_in_the_wall_or_the_shelf() {
+    let mut wrong = Wrong::default();
+    let stop = 20.0 - 0.91_f64.sqrt();
+    for (x, split) in [(24.7, false), (25.3, false), (24.7, true)] {
+        let what = format!("bore at {x}, split {split}");
+        let hole = |p: [f64; 2], r: f64| {
+            let f = frame([p[0], p[1], -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(32.0), cx).unwrap().body)
+        };
+        let mut b = cut(&bored_step(false, &[]), &hole([x, 20.0], 1.0));
+        if split {
+            b = cut(&b, &hole([25.75, stop], 0.15));
+        }
+        let ends: &[(f64, f64)] = if split {
+            &[(25.32, 12.25), (26.1, 12.025)]
+        } else {
+            &[(25.8, 12.06)]
+        };
+        if let Some(o) = wrong.built(&what, round_at(&b, &[foot(6.0)], 1.5)) {
+            for &(u, z) in ends {
+                wrong.hold(
+                    &what,
+                    &o,
+                    &[
+                        ([u, stop - 0.001, z], Inside),
+                        ([u, stop + 0.001, z], Outside),
+                    ],
+                );
+            }
+        }
+    }
+    wrong.done();
+}
