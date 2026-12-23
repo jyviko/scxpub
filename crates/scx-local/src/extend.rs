@@ -573,7 +573,7 @@ fn grow_sheet(
     let calls = x.work.calls;
     if whole {
         // perf: nothing for a face still on an analytic surface; else the enclosures that prove
-        // its surface one to one, and the intersector only where two parts of it come near.
+        // its surface one to one or apart, and a crossing searched for where parts come near.
         own_face::runs_back(sheet, &made, &grew, proofs, cx)?;
     }
     for o in core::mem::take(&mut x.owed) {

@@ -484,3 +484,122 @@ fn a_reach_to_be_cut_back_is_not_asked_whether_it_runs_back() {
     let want = 20.0 * (length(HOOK) + 10.0);
     assert!(rel(total_area(&out.body), want) < 1e-9);
 }
+
+/// A net of three points along u, `xy` of them (0, 0), (1, 1), (2, 0), by two along v, row `j` at
+/// `z[j]` with weights `w[j]`, cut at z = 0, the part below kept.
+fn cut_net(z: [[f64; 3]; 2], w: [[f64; 3]; 2]) -> Brep {
+    let xy = [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]];
+    let each = |i: usize| [0, 1].map(|j: usize| ([xy[i][0], xy[i][1], z[j][i]], w[j][i]));
+    let (points, weights) = (0..3).flat_map(each).unzip();
+    let s = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, points).unwrap(),
+        Some(Net::new(3, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let b = nurbs_sheet(s, None, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    cut_by(&b, &plane([0.0; 3], [0.0, 0.0, 1.0]), [0.0, 0.0, -5.0])
+}
+
+/// Control points that are vertical lines apart are not a wall where the two rows' weights differ
+/// (t2, 1232Y): with `b = 2 u (1 - u)` the surface is `(2 u + v b, b (1 + v), 10 (2 v - 1) (1 + b)) /
+/// (1 + v b)`, whose lines along v lean by as much as `v b` moves them, and which bends across the
+/// edge at z = 0. It is not its own flat run-off there.
+#[test]
+fn a_net_whose_rows_weigh_apart_is_not_straight_across() {
+    let b = cut_net(
+        [[-10.0, -20.0, -10.0], [10.0; 3]],
+        [[1.0; 3], [1.0, 2.0, 1.0]],
+    );
+    no_run_off(&b, [1.0, 0.75 / 1.25, 0.0], 5.0);
+}
+
+/// The wall of a rational arch, its rows' weights the same or in one ratio, cut at z = 0 and run
+/// off 5: the wall itself, 15 high. The arch is `(2 u + b, 2 b) / (1 + b)`, `b = 2 u (1 - u)`.
+#[test]
+fn a_rational_wall_runs_off_flat_on_itself() {
+    let arch = |u: f64| {
+        let b = 2.0 * u * (1.0 - u);
+        [(2.0 * u + b) / (1.0 + b), 2.0 * b / (1.0 + b)]
+    };
+    // chords, and their error of order two taken off
+    let chords = |n: u32| -> f64 {
+        let at = |k: u32| arch(f64::from(k) / f64::from(n));
+        (0..n)
+            .map(|k| {
+                let ([a, b], [c, d]) = (at(k), at(k + 1));
+                scx_num::fmath::hypot(c - a, d - b)
+            })
+            .sum()
+    };
+    let long = (4.0 * chords(4096) - chords(2048)) / 3.0;
+    for k in [1.0, 3.0] {
+        let b = cut_net([[-10.0; 3], [10.0; 3]], [[1.0, 2.0, 1.0], [k, 2.0 * k, k]]);
+        let [x, y] = arch(0.5);
+        let e = edge_through(&b, [x, y, 0.0]);
+        // the trim's own route is measured, and says so in both modes
+        let done = grown(&b, &[e], 5.0, Continuation::Ruled, Proofs::Prove).unwrap();
+        let not_run_back = |w: &scx_brep::op::Warning| {
+            !matches!(
+                w.kind,
+                WarningKind::Sampled {
+                    owed: Owed::RunsBack
+                }
+            )
+        };
+        assert!(done.report.warnings.iter().all(not_run_back));
+        let out = done.body;
+        assert!(
+            rel(total_area(&out), 15.0 * long) < 1e-8,
+            "{} {long}",
+            total_area(&out)
+        );
+        assert_eq!(out.faces().count(), 1);
+    }
+}
+
+/// The hook's flat run-off goes down x = 4 and meets the hook at one height, found here by halving.
+/// A thousandth short of it the sheet is clear, a thousandth past it is refused; ending on it, the
+/// two are one place within the resolution at an edge, and neither is proved: Prove refuses by name and Sample owes.
+#[test]
+fn a_hook_run_back_to_its_own_face_is_decided_by_where_it_stops() {
+    let at = |t: f64, k: usize| {
+        let s = 1.0 - t;
+        s * s * s * HOOK[0][k]
+            + 3.0 * s * s * t * HOOK[1][k]
+            + 3.0 * s * t * t * HOOK[2][k]
+            + t * t * t * HOOK[3][k]
+    };
+    let (mut lo, mut hi) = (0.0, 0.2);
+    for _ in 0..60 {
+        let m = 0.5 * (lo + hi);
+        if at(m, 0) < 4.0 { lo = m } else { hi = m }
+    }
+    let reach = 6.0 - at(lo, 1);
+    assert!((5.5..5.7).contains(&reach), "{reach}");
+    let b = hook(1.0);
+    let end = [4.0, 6.0, 10.0];
+    built(&b, end, reach - 1e-3, Continuation::Ruled);
+    runs_back(&b, end, reach + 1e-3, Continuation::Ruled);
+    let e = edge_through(&b, end);
+    let err = grown(&b, &[e], reach, Continuation::Ruled, Proofs::Prove).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::RunBackUndecided(_)))
+        ),
+        "{err:?}"
+    );
+    let done = grown(&b, &[e], reach, Continuation::Ruled, Proofs::Sample).unwrap();
+    let said = &done.report.warnings;
+    assert!(
+        matches!(
+            said.as_slice(),
+            [w] if matches!(w.kind, WarningKind::Sampled { owed: Owed::RunsBack })
+        ),
+        "{said:?}"
+    );
+}
