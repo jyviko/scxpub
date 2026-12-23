@@ -236,6 +236,13 @@ fn meeting(body: &Brep, picks: &[Pick], c: &Candidate, roundoff: f64) -> Option<
     ])
 }
 
+/// How much of `q`'s edge the band of `p` takes from their shared corner `v`, on the face both
+/// lie on; `None` where they share no face or its corner at `v` is not convex.
+fn shared_corner(body: &Brep, p: &Pick, q: &Pick, v: VertexId, roundoff: f64) -> Option<f64> {
+    let face = p.faces.into_iter().find(|f| q.faces.contains(f))?;
+    meeting_end(body, p, v, q.edge, face, roundoff).map(|(_, _, reach)| reach)
+}
+
 /// The passes of [`passes`], and how they are built.
 pub(crate) struct Passes {
     /// Each pass's asks.
@@ -321,14 +328,6 @@ pub(crate) fn passes(
     if meetings.is_empty() {
         return Ok(None);
     }
-    let near = body.resolution().approx().mm();
-    let covered = picks.iter().enumerate().find_map(|(k, p)| {
-        let [a, b] = p.ends.map(|v| body.vertex(v).map(scx_brep::Vertex::point));
-        let took: f64 = met.iter().filter(|m| m.0 == k).map(|m| m.2).sum();
-        (took >= (b? - a?).length() - near).then_some(p.edge)
-    });
-    let edge_of = |&(k, v, _): &(usize, VertexId, f64)| Some((picks.get(k)?.edge, v));
-    let meets = met.iter().filter_map(edge_of).collect();
     // the pairs of picks that share a vertex, and the picks that run straight on there into
     // another pick (two edges in line: a side split in two)
     let mut adjacent: Vec<[usize; 2]> = Vec::new();
@@ -484,6 +483,38 @@ pub(crate) fn passes(
     if turns.iter().any(Vec::is_empty) {
         return Ok(None);
     }
+    // two picks that share a corner but not a pass meet there too: the later is cut on the
+    // earlier's chamfer, which takes the later's edge as far as its band reaches along it
+    // (row PF7768)
+    for &[i, j] in &adjacent {
+        let (Some(&a), Some(&z)) = (pass_index.get(i), pass_index.get(j)) else {
+            continue;
+        };
+        if a == z {
+            continue;
+        }
+        let (first, then) = if a < z { (i, j) } else { (j, i) };
+        let (Some(p), Some(q)) = (picks.get(first), picks.get(then)) else {
+            continue;
+        };
+        for &v in p.ends.iter().filter(|v| q.ends.contains(v)) {
+            let took = shared_corner(body, p, q, v, roundoff).unwrap_or(0.0);
+            for (k, took) in [(first, 0.0), (then, took)] {
+                match met.iter_mut().find(|(x, w, _)| (*x, *w) == (k, v)) {
+                    Some((_, _, most)) => *most = most.max(took),
+                    None => met.push((k, v, took)),
+                }
+            }
+        }
+    }
+    let near = body.resolution().approx().mm();
+    let covered = picks.iter().enumerate().find_map(|(k, p)| {
+        let [a, b] = p.ends.map(|v| body.vertex(v).map(scx_brep::Vertex::point));
+        let took: f64 = met.iter().filter(|m| m.0 == k).map(|m| m.2).sum();
+        (took >= (b? - a?).length() - near).then_some(p.edge)
+    });
+    let edge_of = |&(k, v, _): &(usize, VertexId, f64)| Some((picks.get(k)?.edge, v));
+    let meets = met.iter().filter_map(edge_of).collect();
     Ok(Some(Passes {
         turns,
         meets,
