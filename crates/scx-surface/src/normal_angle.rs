@@ -36,6 +36,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::error::SurfaceError;
+use crate::normal_lean::leans_within;
 use crate::normal_range::round_normal_range;
 use crate::surface::Surface;
 
@@ -231,6 +232,85 @@ impl Surface {
             }
         }
         Ok(way)
+    }
+
+    /// Whether every normal ([`Surface::normal`]'s sense) over `uv`, but on the pieces `outside`
+    /// proves hold none of the points asked about, is proved within `angle` (radians) of
+    /// `direction`, however small `angle` is ([`Surface::normal_angle_over`] cuts no cone
+    /// narrower than [`FINE_ANGLE`]). The first piece not proved so at
+    /// the last split ends the search.
+    ///
+    /// A net's pieces are read by [`leans_within`], whose part square to `direction` is made of
+    /// the partials' own components along it, each an enclosed difference of control points,
+    /// and not of a cancellation between products over the piece. So a flat net's normals read
+    /// to its points' rounding whichever way it lies and however it is parametrized (row
+    /// `PF6826`), and a net too fine for its distance from the origin is not proved.
+    ///
+    /// `false` where it is not proved: as [`Surface::normal_side_over`]'s `None`, or a piece
+    /// split [`ANGLE_SPLITS`] times whose cone still reaches past `angle`.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::Exhausted`] when `budget` (one unit per piece) runs out,
+    /// [`SurfaceError::Stopped`] when `stop` is set.
+    pub fn normal_within(
+        &self,
+        uv: Extent2d,
+        direction: Vec3,
+        angle: f64,
+        outside: &mut dyn FnMut(Extent2d) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SurfaceError> {
+        let Some(d) = scaled(direction) else {
+            return Ok(false);
+        };
+        let (lo, hi) = (uv.min(), uv.max());
+        if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
+            return Ok(false);
+        }
+        let own = match self {
+            Self::Nurbs(n) => Some(&**n),
+            Self::Procedural(p) => p.exact_net(),
+            _ => None,
+        };
+        // the same net a power of two larger or smaller where its products could overflow
+        let rescaled = own.and_then(rescale);
+        let own = match &rescaled {
+            Some(Self::Nurbs(n)) => Some(&**n),
+            _ => own,
+        };
+        let split_v = !matches!(self, Self::Plane(_) | Self::Cylinder(_) | Self::Cone(_));
+        let mut stack: Vec<(Extent2d, usize)> = Vec::new();
+        for x in cuts(lo.x, hi.x, own.map(|n| n.knots(ParamAxis::U))) {
+            for y in cuts(lo.y, hi.y, own.map(|n| n.knots(ParamAxis::V))) {
+                if let Some(r) = Extent2d::from_bounds(x[0], y[0], x[1], y[1]) {
+                    stack.push((r, 0));
+                }
+            }
+        }
+        while let Some((r, depth)) = stack.pop() {
+            stop.check().map_err(|_| SurfaceError::Stopped)?;
+            budget.charge(1).map_err(SurfaceError::Exhausted)?;
+            if outside(r) {
+                continue;
+            }
+            let proved = match own {
+                Some(n) => leans_within(n, r, d, angle),
+                None => self.piece_cone(r).is_some_and(|(a, h)| {
+                    let theta = fmath::atan2(a.cross(d).length(), a.dot(d));
+                    theta * (1.0 + gamma(8)) + gamma(8) + h <= angle
+                }),
+            };
+            if proved {
+                continue;
+            }
+            if depth >= ANGLE_SPLITS {
+                return Ok(false);
+            }
+            stack.extend(splits(r, split_v).into_iter().map(|q| (q, depth + 1)));
+        }
+        Ok(true)
     }
 
     /// Whether the normal `S_u x S_v` is proved nonzero at every point of the surface over
