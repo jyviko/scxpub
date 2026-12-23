@@ -84,6 +84,7 @@
 //! cylinders, the boss the one whose rail stays: a leaning boss on a rod, row PF6104), and
 //! every overflow a rail leaving its face ([`Overflow::Leaves`]). Anything else is left to [`crate::crease`].
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
@@ -627,7 +628,8 @@ pub(crate) fn ring(
         }
     }
     if let Some(basis) = face.sampled {
-        mark_ends(&mut draft, round, basis);
+        let rails = face.rails.iter().filter_map(|r| r.bound);
+        mark_ends(&mut draft, round, rails.fold(0.0, f64::max), basis);
     }
     let Ok((done, changes)) = draft.finish(&doc) else {
         return Err(unrolled(RollWhy::NotExact));
@@ -650,21 +652,38 @@ pub(crate) fn ring(
 
 /// Records on every vertex of the round's loop that its place rests on the samples `basis`
 /// names: each is where a rail, a rib or a crease of the sampled round ends or crosses an
-/// edge. (The vertex a far cut puts on the seam of rail 1's support is not on the loop: it is
+/// edge. The figure is at least `rails`, the larger of the two rails' sampled distances, and the
+/// largest a crease there carries on the round: a smaller one already recorded is how closely
+/// two of the curves meet (rail 1 with its support's seam), not how well their place is known.
+/// (The vertex a far cut puts on the seam of rail 1's support is not on the loop: it is
 /// the seam's crossing with the plane, which reads neither the trace nor the net.)
-fn mark_ends(draft: &mut Draft, round: FaceId, basis: Basis) {
-    let mut ends: Vec<VertexId> = draft
+fn mark_ends(draft: &mut Draft, round: FaceId, rails: f64, basis: Basis) {
+    let mut ends: BTreeMap<VertexId, f64> = BTreeMap::new();
+    for u in draft
         .face(round)
         .into_iter()
         .flat_map(|f| &f.record().loops)
         .flat_map(|l| &l.uses)
-        .filter_map(|u| draft.edge(u.edge))
-        .flat_map(scx_brep::Edge::ends)
-        .collect();
-    ends.sort_unstable();
-    ends.dedup();
-    for v in ends {
-        crate::insert::mark_vertex(draft, v, 0.0, basis);
+    {
+        let gap = u.bound.as_ref().map_or(0.0, |r| r.acc.length().mm());
+        for v in draft
+            .edge(u.edge)
+            .into_iter()
+            .flat_map(scx_brep::Edge::ends)
+        {
+            let most = ends.entry(v).or_insert(rails);
+            *most = most.max(gap);
+        }
+    }
+    for (v, gap) in ends {
+        crate::insert::mark_vertex(draft, v, gap, basis);
+        let least = scx_num::units::Accuracy::new(scx_num::units::Length::from_mm(gap));
+        if let (Some(acc), Some(rec)) = (least, draft.vertex_mut(v))
+            && let Some(r) = rec.accuracy.as_deref().copied()
+            && r.acc.length().mm() < gap
+        {
+            rec.accuracy = Some(Arc::new(Recorded { acc, ..r }));
+        }
     }
 }
 

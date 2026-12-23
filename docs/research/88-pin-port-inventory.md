@@ -153410,7 +153410,11 @@ scored. The belt, whose rims are tangent to the other face, goes from 218 to 337
   builds under Sample and stays refused by name under Prove (`Rail`, a knot line).
 - **Cost** (instructions:u, release, the whole case with its volume and Full check, one core, three
   runs each within 0.2 %). Prove at the origin 95.7 G -> 112.2 G (17 % dearer, declared at
-  `join_link`), at x 2000 128.5 G -> 116.8 G; Sample 100.2 G and 97.3 G, both as before. An
+  `join_link`), at x 2000 128.5 G -> 116.8 G; Sample 100.2 G and 97.3 G, both as before.
+  (measured again on the form as built: the same to 1 %). The 17 % is the march of the whole
+  rim: a group's links are each marched, then the group (`joined_run`), and at the origin that
+  second march used to stop beside the knot, which left 9 faces. Now it runs to its end: 13791 certified knots for 9455,
+  while the Full check, on 5 faces, costs 5 G less. An
   ordinary rim of three links (the case lab's `hole_rim_over_round`, chamfer 8) is as before, 15.3 G
   and 14.4 G, and so is one closed edge (`two_cylinders`, lean 35), 84.2 G and 21.5 G.
 - **Tests.** `trace::tests::a_links_piece_is_its_edges_curve_with_no_knot_an_inner_pole_from_its_end`,
@@ -154864,3 +154868,32 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
 - sampled: none. retries: none. slow-downs: one distance per kept piece of an edge between two points; the rest only for one so short. Not measured.
 - Tests: scx-boolean `tests/piece_at_curved_end.rs` and `faceface::one_strip_tests`, `src/tests/short_cut.rs` (wide vertices: its two cuts are lost if the widest
   record is lent), scx-make `tests/cut_across_a_neck.rs`.
+
+
+
+## PF7140 as built (2026-12-23): the crease ring's round is traced by samples under Sample
+
+- **Before.** `crease_ring` (a round at a boss's foot whose rail runs off the other face) traced the
+  round whole round its edge certified in every mode, and under Sample sampled its net alone
+  (PF3782). At the case lab's `two_cylinders` (rb 0.49, lean 29, round 0.11) that trace was most of the round.
+- **Now.** Under Sample the trace takes the `SampledTrace` fork every plan's trace takes. Asking the plan
+  for it changed nothing at first: `ChainSamples` keeps a trace run past its faces certified, for
+  rounds that run out past an open end. A closed edge has none, so `plan::plan_whole_round`
+  (`closed::Rims::whole_round`), which only the ring calls, opens the fork for it. `plan_continuing`, `cone_wall`
+  and `plan_beside` keep the certified trace. Prove and Defer are unchanged.
+- **The record.** The mark is `Decided { SampledTrace }` (`TurnNet` where the fork keeps the certified
+  trace) on the rails' uses, the ribs, the creases and their uses on the round, and every vertex of
+  the round's loop, which carried none before. A vertex's figure is at least the
+  larger of the two rails' estimates and the largest a crease there carries.
+- **Cost** (instructions:u, release, one core, setup taken off; `two_cylinders` as above): 2.29 G -> 0.53 G under
+  Sample; Prove 13.4 G. The pin refuses the round (`TooLarge`).
+- **Census.** 335 points of `two_cylinders` (rb 0.25 to 0.75, five sizes, 15 leans at the edges of the
+  topologies), certified trace against sampled, both under Sample: 292 build and 43 are refused, the
+  same in both; 181 take the ring, every one sampled. Same cuts, same loops, all Full clean, volumes within 2.5e-7 mm^3.
+- **Where an end moves most.** Where the rail on the boss grazes the rod's end plane, its crossing
+  slides along the plane by the rail's error over the sine of their angle. In closed form (a ball rolling on
+  two cylinders about axes that meet) the crossing at rb 0.75, lean 33.85, round 0.06 is 2.5e-5 off with
+  the sampled trace, 1.4e-8 with the certified one, 9e-12 under Prove; at a sine of 0.098 that is 2.5e-6 across
+  the rail, within its estimate of 3.5e-6.
+- **Tests.** `lean_boss_round_past_rod_end` (marks in all modes, vertices too;
+  `a_rail_grazing_the_disc_s_plane_crosses_it_where_the_ball_does`), `loft_boss_foot_round`.
