@@ -13994,13 +13994,19 @@ impl<'a> Tracer<'a> {
             edge: self.edge,
             cause,
         };
+        // at the end of a held chamfer's edge its rails may turn, where it starts to narrow into
+        // the next edge's tangent end, and past it this edge's faces may have no section of the
+        // asked length: the span ends there by its own side's rate (row PF1992)
+        let ends = self.blend.held_along() && self.edge_t.contains(&t1);
         let knot = if self.knots_by_newton() {
             // the knot as the pin's sampled trace solves it, Newton's feet with no proof
             // (row PF3872); a station is proved from the same seed only where an exit reads one
-            let knot = self
-                .blend
-                .rail_knot_sampled_from(t1, seed, side)
-                .map_err(station)?;
+            let knot = if ends {
+                self.blend.rail_knot_sampled_from_at_end(t1, seed, side)
+            } else {
+                self.blend.rail_knot_sampled_from(t1, seed, side)
+            }
+            .map_err(station)?;
             budget.charge(1)?;
             match knot {
                 // a foot past its support's own domain (row PF4119): the station is proved
@@ -14014,14 +14020,22 @@ impl<'a> Tracer<'a> {
                 Ok(k) if !self.blend.feet_in_domains(&k.near()) => {
                     let st = self.blend.station_from(t1, seed).map_err(station)?;
                     budget.charge(1)?;
-                    self.rail_knot(&st, side)
+                    if ends {
+                        self.end_knot(&st, side)
+                    } else {
+                        self.rail_knot(&st, side)
+                    }
                 }
                 knot => knot,
             }
         } else if self.sampled() {
             let st = self.blend.station_from(t1, seed).map_err(station)?;
             budget.charge(1)?;
-            self.rail_knot(&st, side)
+            if ends {
+                self.end_knot(&st, side)
+            } else {
+                self.rail_knot(&st, side)
+            }
         } else {
             // the knot's box test at the point is the station's own proof (row SD3)
             let (_, knot) = self

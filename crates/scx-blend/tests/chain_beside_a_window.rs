@@ -545,10 +545,10 @@ fn the_chain_s_sheet_keeps_its_pieces_inside_the_part() {
         scx_bodyq::classify_point(&b, p, &mut Budget::unlimited(), &Stop::new()).unwrap()
     };
     let solid = |c: &scx_bodyq::PointClass| matches!(c, scx_bodyq::PointClass::In(r) if *r != scx_brep::RegionId::OUTSIDE);
-    // the run past the chain's ends leaves the part: some piece of the sheet is outside it
+    // the run past the chain's ends leaves the part: some corner of the sheet is outside it
     let lamina = sheet.body();
-    assert!(lamina.faces().any(|f| {
-        let c = class(f.inner_point().unwrap());
+    assert!(lamina.vertices().any(|v| {
+        let c = class(v.point());
         matches!(c, scx_bodyq::PointClass::In(r) if r == scx_brep::RegionId::OUTSIDE)
     }));
     // what is kept is a lamina, every face of it inside the part: the piece run past the

@@ -2484,7 +2484,7 @@ impl Blend {
     ///
     /// [`RailError::NoBox`] where a neighbouring station is not solved.
     pub fn rail_knot_sampled(&self, s: &Station, side: Approach) -> Result<RailKnot, RailError> {
-        self.knot_sampled(KnotAt::Proved(*s), side)
+        self.knot_sampled(KnotAt::Proved(*s), side, false)
     }
 
     /// [`Blend::rail_knot`] at the end `s` of a run's piece, which lies on `side` of it: a held
@@ -2516,15 +2516,7 @@ impl Blend {
         s: &Station,
         side: Approach,
     ) -> Result<RailKnot, RailError> {
-        let (t, x) = (s.t(), station_x(s));
-        let none = || RailError::NoBox { t: [t, t] };
-        let near = |u: f64| {
-            station::feet_from(self, u, x)
-                .map(|f| feet_x(&f))
-                .map_err(|_| none())
-        };
-        let dx = self.side_dx(t, x, side, near)?.ok_or_else(none)?;
-        self.knot_with(KnotAt::Proved(*s), side, x, dx)
+        self.knot_sampled(KnotAt::Proved(*s), side, true)
     }
 
     /// [`Blend::rail_knot_sampled`] at the feet Newton finds at `t` from `seed`
@@ -2543,7 +2535,23 @@ impl Blend {
         side: Approach,
     ) -> Result<Result<RailKnot, RailError>, StationError> {
         let near = self.feet_from(t, seed)?;
-        Ok(self.knot_sampled(KnotAt::Sampled { near, seed }, side))
+        Ok(self.knot_sampled(KnotAt::Sampled { near, seed }, side, false))
+    }
+
+    /// [`Blend::rail_knot_sampled_from`] at the end of a run's piece, which lies on `side` of
+    /// `t`, the derivative read on that side alone ([`Blend::rail_knot_sampled_at_end`]).
+    ///
+    /// # Errors
+    ///
+    /// As those.
+    pub fn rail_knot_sampled_from_at_end(
+        &self,
+        t: f64,
+        seed: [Point2; 2],
+        side: Approach,
+    ) -> Result<Result<RailKnot, RailError>, StationError> {
+        let near = self.feet_from(t, seed)?;
+        Ok(self.knot_sampled(KnotAt::Sampled { near, seed }, side, true))
     }
 
     /// Whether each foot of `near` lies in its support's own parameter domain. Past it a
@@ -2644,8 +2652,10 @@ impl Blend {
     /// sampled span across the knot met the tolerance and the march crept to a stall).
     /// The difference is then one-sided, of the second order (`(4 x1 - 3 x0 - x2) / 2d`,
     /// mirrored below), on the piece `t` lies on, and at the knot itself on `side`'s, as the
-    /// certified knot reads its derivative from that side ([`Blend::sampled_dx`]).
-    fn knot_sampled(&self, at: KnotAt, side: Approach) -> Result<RailKnot, RailError> {
+    /// certified knot reads its derivative from that side ([`Blend::sampled_dx`]). At the end
+    /// of a run's piece (`ends`) it is one-sided whatever the spine does there
+    /// ([`Blend::rail_knot_sampled_at_end`]).
+    fn knot_sampled(&self, at: KnotAt, side: Approach, ends: bool) -> Result<RailKnot, RailError> {
         let near = match &at {
             KnotAt::Proved(s) => s.near(),
             KnotAt::Sampled { near, .. } => *near,
@@ -2658,9 +2668,12 @@ impl Blend {
                 .map(|st| feet_x(&st))
                 .map_err(|_| RailError::NoBox { t: [t, t] })
         };
-        let dx = self
-            .sampled_dx(t, x, side, near)?
-            .ok_or(RailError::NoBox { t: [t, t] })?;
+        let dx = if ends {
+            self.side_dx(t, x, side, near)?
+        } else {
+            self.sampled_dx(t, x, side, near)?
+        }
+        .ok_or(RailError::NoBox { t: [t, t] })?;
         self.knot_with(at, side, x, dx)
     }
 

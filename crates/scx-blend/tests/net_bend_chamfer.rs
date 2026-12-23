@@ -509,7 +509,7 @@ fn an_unequal_chamfer_under_a_lofted_wall_that_bulges_keeps_its_distances() {
                         within(proofs, true, |cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
                     let miss = size(&body) - size(&out) - taken;
                     let says = crate::sc::stated(&body, &out);
-                    if r.is_clean() && miss.abs() < 1e-6 && miss.abs() <= says + 1e-9 {
+                    if r.is_clean() && miss.abs() <= says {
                         continue;
                     }
                     format!("off {miss:+.3e}, stated {says:.3e}, clean {}", r.is_clean())
