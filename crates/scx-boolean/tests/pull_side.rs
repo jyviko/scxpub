@@ -8,7 +8,7 @@
 use core::f64::consts::FRAC_PI_2;
 
 use scx_bodyq::{BodyqError, BodyqRefusal, Catch, NormalsPast, Pull, PullFacts};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
@@ -374,4 +374,135 @@ fn normals_past_an_angle_on_a_holed_block() {
         ask(&absent, Z, angle),
         Err(BodyqError::Refused(BodyqRefusal::NoEntity { .. }))
     ));
+}
+
+/// The overhang found, its two points checked: on the faces' planes, one straight over the
+/// other, both at or over the plane the pull starts from.
+fn overhang(b: &Brep, p: &Pull, ceiling: FaceId) -> (Point3, Point3) {
+    let found = of(&facts(b, p), ceiling).catch;
+    let Catch::Overhang { at, floor, under } = found else {
+        panic!("{found:?}")
+    };
+    let d = p.direction * (1.0 / p.direction.length());
+    for (id, q) in [(ceiling, at), (floor, under)] {
+        let Surface::Plane(s) = b.face(id).unwrap().surface() else {
+            panic!("{id:?} is no plane")
+        };
+        let off = q - s.frame().origin();
+        assert!(off.dot(s.frame().z().as_vec()).abs() < 1e-9, "{q:?}");
+    }
+    let size = at.to_vec().length().max(1.0);
+    assert!(
+        (at - under).cross(d).length() < 1e-12 * size,
+        "{at:?} {under:?}"
+    );
+    assert!((under - p.origin).dot(d) > 0.0 && (at - under).dot(d) > 0.0);
+    (at, under)
+}
+
+/// Two unit blocks, the second 1000 up and 0.0001 clear of the first to a side: straight up
+/// nothing is under it, and a pull turned by 5e-7, still square to its underside within 1e-6,
+/// carries the first block's top 0.0005 to that side, 0.0004 under it. To either side, to both,
+/// and with either block first, so that either wall may line the ranges up.
+#[test]
+fn a_pull_turned_a_little_carries_a_far_floor_under() {
+    let low = block([0.0; 3], [1.0; 3]);
+    let t = 5e-7;
+    for (x, y) in [(1.0, 1.0), (1.0, 0.0), (0.0, 1.0)] {
+        let high = block([1.0001 * x, 1.0001 * y, 1000.0], [1.0; 3]);
+        for b in [
+            run(&low, &high, BooleanOp::Union),
+            run(&high, &low, BooleanOp::Union),
+        ] {
+            let ids = planes_at(&b, Z, 1000.0);
+            let [under] = ids[..] else { panic!("{ids:?}") };
+            assert_eq!(of(&facts(&b, &pull(Z)), under).catch, Catch::Free);
+            let (at, floor) = overhang(&b, &pull(Vec3::new(t * x, t * y, 1.0)), under);
+            for (on, at, floor) in [(x, at.x, floor.x), (y, at.y, floor.y)] {
+                if on > 0.0 {
+                    assert!((1.0001..1.0005).contains(&at), "{at}");
+                    assert!((0.9996..1.0).contains(&floor), "{floor}");
+                }
+            }
+            let away = pull(Vec3::new(-t * x, -t * y, 1.0));
+            assert_eq!(of(&facts(&b, &away), under).catch, Catch::Free);
+        }
+    }
+}
+
+/// A block cut from the far end of one a kilometre long, so that its underside's own point is
+/// far from it: the pull turned by 5e-7 has that point under the parting plane and the face
+/// above it, over another block's top.
+#[test]
+fn a_ceiling_is_read_at_its_own_height() {
+    let far = 1e6;
+    let long = block([-10.0, 0.0, -0.2], [far + 11.0, 1.0, 5.0]);
+    let end = block([far, -1.0, -1.0], [3.0, 3.0, 10.0]);
+    let high = run(&long, &end, BooleanOp::Intersect);
+    let low = block([far, 0.0, -5.0], [1.0, 1.0, 4.6]);
+    let b = run(&high, &low, BooleanOp::Union);
+    let ids = planes_at(&b, Z, -0.2);
+    let [under] = ids[..] else { panic!("{ids:?}") };
+    let (at, floor) = overhang(&b, &pull(Vec3::new(5e-7, 0.0, 1.0)), under);
+    assert!((at.z + 0.2).abs() < 1e-9 && (floor.z + 0.4).abs() < 1e-9);
+}
+
+/// A block that begins just where the top of another under it ends, or a hair to either side:
+/// touching along a line, or overlapping by less than the body's coincidence, is free; an
+/// overlap past it is an overhang however the search cuts the faces, or not decided.
+#[test]
+fn a_face_beside_a_floor_is_free_and_over_a_strip_of_it_is_not() {
+    let low = block([0.0; 3], [1.0, 1.0, 1.0]);
+    let zone = low.resolution().zone().mm();
+    let at = |over: f64| {
+        let high = block([1.0 - over, 0.0, 5.0], [1.0; 3]);
+        catch_at(&run(&low, &high, BooleanOp::Union), &pull(Z), 5.0)
+    };
+    for over in [-0.5, 0.0, 0.3 * zone] {
+        assert_eq!(at(over), Catch::Free, "{over}");
+    }
+    for over in [1.6 * zone, 4.0 * zone, 1e-3] {
+        assert!(matches!(at(over), Catch::Overhang { .. }), "{over}");
+    }
+}
+
+/// The pin's two controls beside the plain slot end: a round kept in two pieces, each meeting
+/// one side of the slot, is a full round over both; a quarter round is none for a face elsewhere
+/// that lies in the plane of the missing side.
+#[test]
+fn a_split_round_is_full_and_an_unrelated_plane_makes_none() {
+    let plate = block([-20.0, -15.0, 0.0], [40.0, 30.0, 5.0]);
+    let slot = [
+        block([-6.0, -3.0, -1.0], [12.0, 6.0, 7.0]),
+        cylinder([-6.0, 0.0, -1.0], Z, 3.0, 7.0),
+        cylinder([6.0, 0.0, -1.0], Z, 3.0, 7.0),
+    ];
+    let b = slot.iter().fold(plate, |b, tool| less(&b, tool));
+    let rounds = |b: &Brep| {
+        let f = facts(b, &pull(Z));
+        let round =
+            |f: &PullFacts| matches!(b.face(f.face).unwrap().surface(), Surface::Cylinder(_));
+        f.into_iter().filter(round).collect::<Vec<_>>()
+    };
+    let side = block([-21.0, 0.0, -1.0], [42.0, 16.0, 7.0]);
+    let doc = Document::default();
+    let split = imprint(&b, &side, Imprint::Edges, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let ends = rounds(&split);
+    assert_eq!(ends.len(), 4, "{ends:?}");
+    for e in &ends {
+        assert!(e.full_round, "{e:?}");
+        let met = e.tangent.iter().filter(|t| t.shares_edge);
+        assert_eq!(met.count(), 1, "one side each: {e:?}");
+    }
+    let half = less(&b, &side);
+    let with = run(&half, &block([30.0, 3.0, 0.0], [5.0; 3]), BooleanOp::Union);
+    let far = planes_at(&with, Vec3::Y, 3.0);
+    let ends = rounds(&with);
+    assert_eq!((far.len(), ends.len()), (1, 2), "{ends:?}");
+    for e in &ends {
+        let far = e.tangent.iter().find(|t| t.face == far[0]).unwrap();
+        assert!(!far.shares_edge && !e.full_round, "{e:?}");
+    }
 }

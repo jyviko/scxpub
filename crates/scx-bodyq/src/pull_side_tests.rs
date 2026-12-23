@@ -8,7 +8,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Surface, Torus};
 
-use super::{grouped, one_plane, tangent};
+use super::{Strips, dot, grouped, lifts, longest, one_plane, square_to, tangent};
 
 const Z: [f64; 3] = [0.0, 0.0, 1.0];
 
@@ -158,4 +158,50 @@ fn a_group_of_planes_is_within_the_tolerance_of_its_first() {
     );
     assert_eq!(groups(&[up(0.75), up(0.0), up(1.5)]), [Some(0); 3]);
     assert_eq!(groups(&[None, up(0.0), None]), [None, Some(1), None]);
+}
+
+/// Strips no wider than the coincidence are contact; two of 0.8 side by side, the halves of one
+/// floor 1.6 wide cut at a split, are not, one way across the pull or the other. A strip along
+/// each way crosses in no wide square.
+#[test]
+fn strips_side_by_side_are_no_contact() {
+    let long = [0.0, 50.0];
+    for turned in [false, true] {
+        let way = |s: [f64; 2]| if turned { [long, s] } else { [s, long] };
+        let mut halves = Strips::default();
+        assert!(halves.takes(way([3.0, 3.8]), 1.0));
+        assert!(halves.are_narrow(1.0));
+        assert!(halves.takes(way([3.8, 4.6]), 1.0));
+        assert!(!halves.are_narrow(1.0));
+        let mut apart = Strips::default();
+        assert!(apart.takes(way([3.0, 3.8]), 1.0) && apart.takes(way([3.9, 4.6]), 1.0));
+        assert!(apart.takes([[0.0, 0.5], [0.0, 0.5]], 1.0) && apart.are_narrow(1.0));
+        assert!(!apart.takes([long, long], 1.0));
+    }
+    let mut cross = Strips::default();
+    assert!(cross.takes([[0.0, 1.0], long], 1.0) && cross.takes([long, [0.0, 1.0]], 1.0));
+    assert!(cross.are_narrow(1.0));
+    assert!(longest(&mut []) <= 0.0);
+}
+
+/// Every turn of a ruling that comes within the range is given, the ends included.
+#[test]
+fn a_ruling_is_looked_for_at_every_turn() {
+    let of = |u: f64, range: [f64; 2]| lifts(u, range, 10.0).collect::<Vec<_>>();
+    assert_eq!(of(3.0, [0.0, 10.0]), [3.0]);
+    assert_eq!(of(0.0, [0.0, 10.0]), [0.0, 10.0]);
+    assert_eq!(of(3.0, [-28.0, -4.0]), [-27.0, -17.0, -7.0]);
+    assert_eq!(of(3.0, [4.0, 12.0]), [0.0; 0]);
+}
+
+/// The directions across a pull are square to it to rounding, from a wall's normal a little off
+/// square.
+#[test]
+fn the_directions_across_are_square_to_the_pull() {
+    let p = Vec3::new(5e-7, 5e-7, 1.0);
+    let p = p * (1.0 / p.length());
+    for v in [Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 1.0)] {
+        let x = square_to(v, p);
+        assert!(dot(x, p).mag() < 1e-15 && (x.length() - 1.0).abs() < 1e-15);
+    }
 }

@@ -13,9 +13,11 @@
 //! its normals' proved range ([`Surface::normal_angle_over`]'s), as wide as they are on a round
 //! kind.
 //!
-//! A piece past the angle whose middle the caller places inside the trim is the answer. One
-//! whose middle it does not, and one neither within nor past, is split; a piece proved off the
-//! trim is dropped. The pin offers a piece's points until its tries run out and holds `Nowhere`
+//! A piece past the angle with a float strictly inside it that the caller places inside the trim
+//! is the answer. One without, and one neither within nor past, is split; a piece proved off the
+//! trim is dropped. A piece is split at its true middle, where its polynomials are, and that need
+//! not be a float: a piece's ends are intervals ([`Cell`]), the trim is asked about the box
+//! outside them and a witness lies between them, so no strip of the parameters is left out. The pin offers a piece's points until its tries run out and holds `Nowhere`
 //! over the whole box; here it holds over the trim.
 
 use std::collections::VecDeque;
@@ -23,14 +25,16 @@ use std::collections::VecDeque;
 use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Half, Poly3};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::{above, gamma};
+use scx_num::eft::two_sum;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::error::SurfaceError;
-use crate::normal_angle::{cuts, rescale, scaled, splits};
+use crate::normal_angle::{cuts, rescale, scaled};
 use crate::procedural::Definition;
 use crate::surface::Surface;
 
@@ -76,6 +80,7 @@ type Normal = Bounded3;
 /// The angle asked about: the scaled direction, the bounds of the angle's cosine and of the
 /// direction's length.
 struct Ask {
+    angle: f64,
     d: Vec3,
     cos: [f64; 2],
     len: [f64; 2],
@@ -104,6 +109,7 @@ impl Surface {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<NormalPast, SurfaceError> {
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
         let Some(d) = scaled(direction) else {
             return Ok(NormalPast::Unknown);
         };
@@ -114,6 +120,7 @@ impl Surface {
         }
         let (c, len) = (fmath::cos(angle), d.length());
         let ask = Ask {
+            angle,
             d,
             cos: [c - gamma(4), c + gamma(4)],
             len: [len * (1.0 - gamma(4)), len * (1.0 + gamma(4))],
@@ -141,43 +148,73 @@ impl Surface {
             Some(s @ Self::Nurbs(n)) => (s, Some(&**n)),
             _ => (self, net),
         };
+        let spans = [
+            cuts(lo.x, hi.x, net.map(|n| n.knots(ParamAxis::U))),
+            cuts(lo.y, hi.y, net.map(|n| n.knots(ParamAxis::V))),
+        ];
+        let mut form = |r: &Extent2d| net.and_then(|n| normal_on(n, r, extra));
+        surface.past_on(&spans, &ask, &mut form, trim, budget, stop)
+    }
+
+    /// [`Surface::normal_past_over`] over the boxes of `spans`, each inside one span of a net;
+    /// `form` gives the normal's polynomials over one, where it has any. It is asked for a box
+    /// only once the box is read, charged and not off the trim.
+    fn past_on(
+        &self,
+        spans: &[Vec<[f64; 2]>; 2],
+        ask: &Ask,
+        form: &mut dyn FnMut(&Extent2d) -> Option<Normal>,
+        trim: &mut dyn Trim,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<NormalPast, SurfaceError> {
         let split_v = !matches!(self, Self::Plane(_) | Self::Cylinder(_) | Self::Cone(_));
-        let mut todo: VecDeque<(Extent2d, usize, Option<Normal>)> = VecDeque::new();
-        for x in cuts(lo.x, hi.x, net.map(|n| n.knots(ParamAxis::U))) {
-            for y in cuts(lo.y, hi.y, net.map(|n| n.knots(ParamAxis::V))) {
-                if let Some(r) = Extent2d::from_bounds(x[0], y[0], x[1], y[1]) {
-                    todo.push_back((r, 0, net.and_then(|n| normal_on(n, &r, extra))));
-                }
-            }
-        }
-        if todo.is_empty() {
-            return Ok(NormalPast::Unknown);
-        }
+        let [us, vs] = spans;
+        let mut whole = us
+            .iter()
+            .flat_map(|x| vs.iter().map(move |y| Cell::of(*x, *y)));
+        let mut todo: VecDeque<(Cell, usize, Option<Normal>)> = VecDeque::new();
         let mut read = 0;
         let mut open = false;
-        while let Some((r, depth, normal)) = todo.pop_front() {
+        loop {
+            // every span's box comes before any part of one: widest first
+            let (cell, depth, given) = match whole.next() {
+                Some(c) => (c, 0, None),
+                None => match todo.pop_front() {
+                    Some(piece) => piece,
+                    None => break,
+                },
+            };
             stop.check().map_err(|_| SurfaceError::Stopped)?;
             budget.charge(1).map_err(SurfaceError::Exhausted)?;
             read += 1;
             if read > PAST_PIECES {
                 return Ok(NormalPast::Unknown);
             }
+            let Some(r) = cell.outer() else {
+                open = true;
+                continue;
+            };
             if trim.is_off(r) {
                 continue;
             }
+            let normal = if depth == 0 { form(&r) } else { given };
             let side = match &normal {
                 Some(n) => ask.net_side(n).unwrap_or(Side::Open),
-                None => match surface.piece_range(r, d) {
-                    Some((_, up, _)) if up <= angle => Side::Within,
-                    Some((down, _, _)) if down > angle => Side::Past,
+                None => match self.piece_range(r, ask.d) {
+                    Some((_, up, _)) if up <= ask.angle => Side::Within,
+                    Some((down, _, _)) if down > ask.angle => Side::Past,
                     _ => Side::Open,
                 },
             };
             if side == Side::Within {
                 continue;
             }
-            if side == Side::Past && trim.is_inside(r.mid()) {
-                return Ok(NormalPast::Somewhere(r.mid()));
+            if side == Side::Past
+                && let Some(at) = cell.inner_point()
+                && trim.is_inside(at)
+            {
+                return Ok(NormalPast::Somewhere(at));
             }
             // a plane's one normal is no better known on a part of it
             let settled = side == Side::Open && matches!(self, Self::Plane(_));
@@ -185,18 +222,11 @@ impl Surface {
                 open = true;
                 continue;
             }
-            match normal {
-                Some(n) => {
-                    todo.extend(quarters(r).filter_map(|(q, u, v)| {
-                        Some((q?, depth + 1, Some(n.map(|c| c.quarter(u, v)))))
-                    }));
-                }
-                // the trim depends on both parameters, whatever the normal does
-                None => todo.extend(
-                    splits(r, split_v || side == Side::Past)
-                        .into_iter()
-                        .map(|q| (q, depth + 1, None)),
-                ),
+            // the trim depends on both parameters, whatever the normal does
+            let both = normal.is_some() || split_v || side == Side::Past;
+            for (part, u, v) in cell.parts(both) {
+                let normal = normal.as_ref().map(|n| n.map(|c| c.quarter(u, v)));
+                todo.push_back((part, depth + 1, normal));
             }
         }
         Ok(if open {
@@ -207,24 +237,67 @@ impl Surface {
     }
 }
 
-/// The quarters of `r` and the halves of the unit square each is.
-fn quarters(r: Extent2d) -> impl Iterator<Item = (Option<Extent2d>, Half, Half)> {
-    let (lo, hi, m) = (r.min(), r.max(), r.mid());
-    let of = |h: Half, a: f64, m: f64, b: f64| match h {
-        Half::Lower => (a, m),
-        Half::Upper => (m, b),
+/// A box of the parameters cut down by true halves: each end an interval that holds it, a point
+/// while the halves are floats.
+#[derive(Clone, Copy)]
+struct Cell {
+    u: [Ivl; 2],
+    v: [Ivl; 2],
+}
+
+impl Cell {
+    fn of(u: [f64; 2], v: [f64; 2]) -> Self {
+        Self {
+            u: u.map(Ivl::from),
+            v: v.map(Ivl::from),
+        }
+    }
+
+    /// The least box of floats known to hold it; `None` where an end is not finite.
+    fn outer(&self) -> Option<Extent2d> {
+        let ([a, b], [c, d]) = (self.u, self.v);
+        Extent2d::from_bounds(a.lo, c.lo, b.hi, d.hi)
+    }
+
+    /// A float proved strictly inside it, near its middle.
+    fn inner_point(&self) -> Option<Point2> {
+        let between = |[a, b]: [Ivl; 2]| {
+            let m = 0.5 * a.hi + 0.5 * b.lo;
+            (a.hi < m && m < b.lo).then_some(m)
+        };
+        Some(Point2::new(between(self.u)?, between(self.v)?))
+    }
+
+    /// Its quarters, or its halves across `u`, with the halves of the unit square each is (the
+    /// lower in `v` where that is not split).
+    fn parts(self, both: bool) -> impl Iterator<Item = (Self, Half, Half)> {
+        let halves = |[a, b]: [Ivl; 2]| {
+            let m = Ivl::new(half_sum(a.lo, b.lo)[0], half_sum(a.hi, b.hi)[1]);
+            [(Half::Lower, [a, m]), (Half::Upper, [m, b])]
+        };
+        let vs = if both {
+            halves(self.v).to_vec()
+        } else {
+            vec![(Half::Lower, self.v)]
+        };
+        let us = halves(self.u);
+        vs.into_iter()
+            .flat_map(move |(q, v)| us.map(|(p, u)| (Self { u, v }, p, q)))
+    }
+}
+
+/// Bounds of `(a + b) / 2`, equal where it is a float.
+fn half_sum(a: f64, b: f64) -> [f64; 2] {
+    let (s, e) = two_sum(a, b);
+    let h = 0.5 * s;
+    // the sum's error, and the halving's below the normal range
+    let lo = if e < 0.0 || h + h > s {
+        h.next_down()
+    } else {
+        h
     };
-    [
-        (Half::Lower, Half::Lower),
-        (Half::Upper, Half::Lower),
-        (Half::Lower, Half::Upper),
-        (Half::Upper, Half::Upper),
-    ]
-    .into_iter()
-    .map(move |(u, v)| {
-        let ((a, b), (c, d)) = (of(u, lo.x, m.x, hi.x), of(v, lo.y, m.y, hi.y));
-        (Extent2d::from_bounds(a, c, b, d), u, v)
-    })
+    let hi = if e > 0.0 || h + h < s { h.next_up() } else { h };
+    [lo, hi]
 }
 
 /// The normal's polynomials over `r`, inside one span of `n`, whose control data is within a

@@ -7,6 +7,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -16,7 +17,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 
-use super::{NormalPast, Trim};
+use super::{Ask, Cell, NormalPast, Trim, half_sum};
 use crate::{Cylinder, Sphere, Surface, SurfaceError};
 
 /// `0.01` degrees.
@@ -239,4 +240,126 @@ fn the_round_kinds_answer_by_their_own_ranges() {
     assert!(matches!(stopped, Err(SurfaceError::Stopped)));
     let spent = ask(&mut Budget::new(0), &Stop::new());
     assert!(matches!(spent, Err(SurfaceError::Exhausted(_))));
+}
+
+/// The strip `z = t^2` over `u` in `[1, 1 + 3e]`, three floats' spacing wide, asked up to
+/// `1 + 2e`: past 0.86 radians for `t` in `(0.5813, 2/3)`, where the middle of the span is no
+/// float. No float there is strictly inside the trim, so the answer is `Unknown`, never
+/// `Nowhere`; over the whole of it, and with the parameters turned, too. At an angle its normals
+/// do not reach it is `Nowhere`.
+#[test]
+fn a_span_with_no_float_at_its_middle_loses_no_strip() {
+    let e = f64::EPSILON;
+    let span = |d: usize, a: f64, b: f64| {
+        KnotVector::new(d, [vec![a; d + 1], vec![b; d + 1]].concat()).unwrap()
+    };
+    let rows = [[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]];
+    let points = rows.map(|[x, z]| [[x, 0.0, z], [x, 1.0, z]]).concat();
+    let narrow = NurbsSurface::new(
+        span(2, 1.0, 1.0 + 3.0 * e),
+        span(1, 0.0, 1.0),
+        Net::new(3, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let s = Surface::Nurbs(Arc::new(narrow));
+    let whole = uv(1.0, 0.0, 1.0 + 3.0 * e, 1.0);
+    let face = uv(1.0, 0.0, 1.0 + 2.0 * e, 1.0);
+    let ask = |face, angle| past(&s, whole, face, Vec3::Z, angle);
+    assert_eq!(ask(face, 0.86), NormalPast::Unknown);
+    assert_ne!(ask(whole, 0.86), NormalPast::Nowhere);
+    // `atan(2)`, the steepest of the span, is 1.1072
+    assert_eq!(ask(whole, 1.11), NormalPast::Nowhere);
+
+    let turned: Vec<_> = [0.0, 1.0]
+        .iter()
+        .flat_map(|&y| rows.map(|[x, z]| [x, y, z]))
+        .collect();
+    let turned = NurbsSurface::new(
+        span(1, 0.0, 1.0),
+        span(2, 1.0, 1.0 + 3.0 * e),
+        Net::new(2, 3, turned).unwrap(),
+        None,
+    )
+    .unwrap();
+    let s = Surface::Nurbs(Arc::new(turned));
+    let (whole, face) = (
+        uv(0.0, 1.0, 1.0, 1.0 + 3.0 * e),
+        uv(0.0, 1.0, 1.0, 1.0 + 2.0 * e),
+    );
+    // `S_u x S_v` looks down here
+    assert_eq!(past(&s, whole, face, -Vec3::Z, 0.86), NormalPast::Unknown);
+}
+
+/// The halves of a cell cover it, whatever its middle, and a point it gives lies strictly
+/// inside.
+#[test]
+fn the_parts_of_a_cell_cover_it() {
+    let e = f64::EPSILON;
+    for (a, b) in [
+        (0.0, 1.0),
+        (1.0, 1.0 + e),
+        (1.0, 1.0 + 3.0 * e),
+        (-1.0, e / 4.0),
+    ] {
+        let cell = Cell::of([a, b], [a, b]);
+        let parts: Vec<_> = cell.parts(true).map(|(c, _, _)| c).collect();
+        assert_eq!(parts.len(), 4);
+        let (first, last) = (parts[0].outer().unwrap(), parts[3].outer().unwrap());
+        assert!(first.min().x == a && last.max().y == b);
+        assert!(first.max().x >= last.min().x && first.max().y >= last.min().y);
+        for p in parts.iter().chain([&cell]).filter_map(Cell::inner_point) {
+            assert!(a < p.x && p.x < b, "{p:?} in {a} {b}");
+        }
+        let exact = 0.5 * (a + b) - a == b - 0.5 * (a + b) && b - a > 4.0 * e;
+        if exact && a == 0.0 {
+            assert_eq!(first.max(), last.min());
+        }
+    }
+    assert_eq!(half_sum(1.0, 1.0 + e), [1.0, 1.0 + e]);
+    assert_eq!(half_sum(1.0, 3.0), [2.0, 2.0]);
+}
+
+/// A net of many spans takes the normal's polynomials of a span only as it reads it: none for a
+/// set stop or an empty budget, none for a span off the trim, and at most one for each unit
+/// charged.
+#[test]
+fn a_net_of_many_spans_is_read_as_it_is_charged() {
+    let count = 200_usize;
+    #[allow(clippy::cast_precision_loss)]
+    let breaks: Vec<[f64; 2]> = (0..count).map(|i| [i as f64, (i + 1) as f64]).collect();
+    let spans = [breaks.clone(), breaks];
+    let s = net(&[
+        vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+    ]);
+    let ask = Ask {
+        angle: 1.0,
+        d: Vec3::Z,
+        cos: [fmath::cos(1.0) - gamma(4), fmath::cos(1.0) + gamma(4)],
+        len: [1.0 - gamma(4), 1.0 + gamma(4)],
+    };
+    let run = |face: Extent2d, budget: &mut Budget, stop: &Stop| {
+        let mut made = 0;
+        let mut form = |_: &Extent2d| {
+            made += 1;
+            None
+        };
+        let mut trim = Within { face, offered: 0 };
+        let out = s.past_on(&spans, &ask, &mut form, &mut trim, budget, stop);
+        (out, made)
+    };
+    let all = uv(0.0, 0.0, 200.0, 200.0);
+    let stop = Stop::new();
+    stop.set();
+    let (out, made) = run(all, &mut Budget::unlimited(), &stop);
+    assert!(matches!(out, Err(SurfaceError::Stopped)) && made == 0);
+    let (out, made) = run(all, &mut Budget::new(0), &Stop::new());
+    assert!(matches!(out, Err(SurfaceError::Exhausted(_))) && made == 0);
+    let (out, made) = run(all, &mut Budget::new(7), &Stop::new());
+    assert!(matches!(out, Err(SurfaceError::Exhausted(_))) && made == 7);
+    // one span in from the corner: four spans are not off it
+    let (out, made) = run(uv(0.0, 0.0, 1.5, 1.5), &mut Budget::new(5000), &Stop::new());
+    assert!(matches!(out, Ok(NormalPast::Nowhere) | Err(_)), "{out:?}");
+    assert_eq!(made, 4);
 }

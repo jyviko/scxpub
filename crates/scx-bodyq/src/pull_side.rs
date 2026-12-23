@@ -22,10 +22,15 @@
 //!   looking up along the pull, above the parting plane and under a piece of the plane. The
 //!   pin sends one ray and misses a face only partly over material. Here cells of the face are
 //!   paired with cells of the possible floors, widest first. A pair is dropped when proved
-//!   apart across the pull, off either trim, or not between the two planes; the middle of a
-//!   floor's cell that lies on the floor and under the face is the witness. Every pair dropped
-//!   is the proof that nothing is under the face, to the body's coincidence. A search that ends
-//!   at neither within [`PAIRS`] is [`Catch::Undecided`].
+//!   apart across the pull, off either trim, or not between the two planes. The cells' ranges
+//!   across the pull are widened by how far the pull itself may carry a point across them
+//!   between the two faces. A pair that overlaps by no more than the body's coincidence is put
+//!   aside as a strip: strips of one face, over all its floors, that together hold no square
+//!   wider than that are contact along lines and no floor ([`Strips::are_narrow`]), and wider
+//!   ones leave the face undecided, as narrow pieces side by side can be one wide floor. The
+//!   witness is a point of the floor with the face straight above it along the pull, both read
+//!   on the faces' own planes and trims, and a square of the coincidence about it on them. A
+//!   search that ends at neither within [`PAIRS`] is [`Catch::Undecided`].
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use std::collections::{BTreeSet, VecDeque};
@@ -74,7 +79,10 @@ pub struct Pull {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Catch {
-    /// None of the catches below, proved.
+    /// None of the catches below, proved to the body's coincidence: a floor no higher than that
+    /// above the parting plane or no lower than that under the face, or seen under it only in
+    /// strips no wider, does not count, and a surface within 1e-6 of along the pull is a wall
+    /// and no floor.
     Free,
     /// A plane square to the pull that faces back at the parting plane with material between
     /// the two.
@@ -564,7 +572,8 @@ fn faces_back(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Catch, BodyqError> {
-    let Some(uv) = f.uv_extent() else {
+    // the ruling is looked for over all that may hold the face, and read on what it reaches
+    let (Some(uv), Some(reach)) = (f.uv_enclosure(), f.uv_extent()) else {
         return Ok(Catch::Undecided);
     };
     let (lo, hi) = (uv.min().x, uv.max().x);
@@ -572,23 +581,98 @@ fn faces_back(
     let turn = c.arcs().length();
     // `u` is a length: a ruling within coincidence of the face's end is on it
     let near = coincidence(body, f.accuracy());
-    let u = c.arcs().of_direction(-x, -y);
-    let u = u + ((lo - near - u) / turn).ceil() * turn;
-    if u > hi + near {
-        return Ok(Catch::Free);
+    let ruling = c.arcs().of_direction(-x, -y);
+    let mut undecided = false;
+    for lift in lifts(ruling, [lo - near, hi + near], turn) {
+        stop.check()?;
+        let u = lift.clamp(reach.min().x, reach.max().x);
+        let pieces = iso_pieces(body, f.id(), Running::V, u, budget, stop)?;
+        let widest = pieces
+            .iter()
+            .map(|p| p.span)
+            .max_by(|a, b| a.length().total_cmp(&b.length()));
+        if let Some(span) = widest
+            && span.length() > near
+        {
+            return Ok(Catch::FacesBack {
+                at: c.point(Point2::new(u, span.mid())),
+            });
+        }
+        // no piece found is no proof: the strip the ruling lies in, for its rounding, is off
+        // the face but for lengths within coincidence
+        let slack = gamma(32) * (u.abs() + turn);
+        let strip = [lift.min(u) - slack, lift.max(u) + slack];
+        undecided |= !is_strip_off(f, strip, [uv.min().y, uv.max().y], near, budget, stop)?;
     }
-    let u = u.clamp(lo, hi);
-    let pieces = iso_pieces(body, f.id(), Running::V, u, budget, stop)?;
-    let widest = pieces
-        .iter()
-        .map(|p| p.span)
-        .max_by(|a, b| a.length().total_cmp(&b.length()));
-    Ok(match widest {
-        Some(span) if span.length() > near => Catch::FacesBack {
-            at: c.point(Point2::new(u, span.mid())),
-        },
-        _ => Catch::Free,
+    Ok(if undecided {
+        Catch::Undecided
+    } else {
+        Catch::Free
     })
+}
+
+/// `u` plus every whole number of turns that brings it within `[lo, hi]`, ascending; one past an
+/// end by the rounding of the count may be among them.
+fn lifts(u: f64, [lo, hi]: [f64; 2], turn: f64) -> impl Iterator<Item = f64> {
+    let first = ((lo - u) / turn).ceil() - 1.0;
+    let slack = gamma(8) * (u.abs() + lo.abs() + hi.abs() + turn);
+    core::iter::successors(Some(first), |k| Some(k + 1.0))
+        .map(move |k| u + k * turn)
+        .skip_while(move |x| *x < lo - slack)
+        .take_while(move |x| *x <= hi + slack)
+}
+
+/// Whether the strip `u` of the parameters of `f` over `v` is proved off the face but for
+/// stretches of `v` no longer than `near` once those that touch are joined.
+fn is_strip_off(
+    f: Face<'_>,
+    u: [f64; 2],
+    v: [f64; 2],
+    near: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let mut sides = f.cell_sides();
+    let mut left = Vec::new();
+    let mut todo = VecDeque::from([v]);
+    let mut read = 0;
+    while let Some([a, b]) = todo.pop_front() {
+        stop.check()?;
+        budget.charge(1)?;
+        read += 1;
+        let Some(cell) = Extent2d::from_bounds(u[0], a, u[1], b) else {
+            return Ok(false);
+        };
+        if read > PAIRS {
+            return Ok(false);
+        }
+        match sides.side_of(cell) {
+            Some(UvSide::Outside) => {}
+            Some(UvSide::Inside) => return Ok(false),
+            _ if b - a <= 0.25 * near => left.push([a, b]),
+            _ => {
+                let m = 0.5 * a + 0.5 * b;
+                todo.extend([[a, m], [m, b]]);
+            }
+        }
+    }
+    Ok(longest(&mut left) <= near)
+}
+
+/// The length of the longest interval the union of `parts` holds; zero for none.
+fn longest(parts: &mut [[f64; 2]]) -> f64 {
+    parts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut most = 0.0_f64;
+    let mut run: Option<[f64; 2]> = None;
+    for &mut [a, b] in parts {
+        let joined = match run {
+            Some([lo, hi]) if a <= hi => [lo, hi.max(b)],
+            _ => [a, b],
+        };
+        most = most.max(joined[1] - joined[0]);
+        run = Some(joined);
+    }
+    most
 }
 
 /// Ranges across the pull (two square directions) and along it.
@@ -597,103 +681,194 @@ type Ranges = [Ivl; 3];
 /// A face that may look up along the pull somewhere above the parting plane.
 struct Floor<'a> {
     face: Face<'a>,
+    /// Holds the face's region.
     uv: Option<Extent2d>,
     ranges: Ranges,
 }
 
 /// The possible floors of a body for a pull.
 struct Floors<'a> {
-    /// Two directions square to the pull and the pull.
+    /// Two directions square to the pull, to rounding, and the pull.
     axes: [Vec3; 3],
+    /// The most each of the first two changes along the pull, for one of height.
+    drift: [f64; 2],
+    /// The parting plane's height along the pull.
+    base: Ivl,
     floors: Vec<Floor<'a>>,
 }
 
-/// Two boxed ranges overlap by more than `tol`.
-fn meet(a: Ivl, b: Ivl, tol: f64) -> bool {
-    a.hi.min(b.hi) - a.lo.max(b.lo) > tol
+/// The overlap of two ranges; `None` where they are proved apart.
+fn overlap(a: Ivl, b: Ivl) -> Option<[f64; 2]> {
+    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
+    (lo <= hi).then_some([lo, hi])
 }
 
-/// Whether a floor's ranges reach under a face's by more than `near` every way.
-fn may_meet(face: &Ranges, floor: &Ranges, near: f64) -> bool {
-    meet(face[0], floor[0], near)
-        && meet(face[1], floor[1], near)
-        && floor[2].lo < face[2].hi - near
+/// Where cells of a face and of its floors overlap by no more than coincidence one way across
+/// the pull: the narrow ranges, by that way.
+#[derive(Default)]
+struct Strips([Vec<[f64; 2]>; 2]);
+
+impl Strips {
+    /// Whether the overlap `at` is no wider than `near` one way; it is then kept.
+    fn takes(&mut self, at: [[f64; 2]; 2], near: f64) -> bool {
+        for (kept, [lo, hi]) in self.0.iter_mut().zip(at) {
+            if hi - lo <= near {
+                kept.push([lo, hi]);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether no square wider than `near` fits in the strips together. Each lies in a band
+    /// across `x` or one across `y`; with the bands that touch joined and none wider than
+    /// `near`, a wider square has an `x` in none of the first and a `y` in none of the second,
+    /// and that point of it is in no strip.
+    fn are_narrow(&mut self, near: f64) -> bool {
+        self.0.iter_mut().all(|parts| longest(parts) <= near)
+    }
 }
 
 /// What is known of a pair of cells.
 enum Pair {
-    /// Nothing of the floor's cell is under the face's.
+    /// Nothing of the floor's cell is under the face's, but for a strip kept.
     Apart,
     /// A point of the floor, and the face's point over it.
     Found(Point3, Point3),
-    /// Neither yet.
-    Open,
+    /// Neither yet; whether the face's cell is the wider.
+    Open(bool),
+}
+
+/// A face that looks back at the parting plane, on its plane.
+struct Ceiling<'a> {
+    face: Face<'a>,
+    plane: &'a Plane,
+    /// The face's ranges.
+    ranges: Ranges,
+    /// The body's coincidence at it.
+    near: f64,
+}
+
+/// The unit direction square to `p` nearest to `v`'s; `v` is not along `p`.
+fn square_to(v: Vec3, p: Vec3) -> Vec3 {
+    let x = v - p * v.dot(p);
+    let x = x * (1.0 / x.length());
+    // once more, for what the first left when `v` is near `p`
+    let x = x - p * x.dot(p);
+    x * (1.0 / x.length())
+}
+
+fn dot(a: Vec3, b: Vec3) -> Ivl {
+    let part = |x: f64, y: f64| Ivl::from(x) * Ivl::from(y);
+    part(a.x, b.x) + part(a.y, b.y) + part(a.z, b.z)
+}
+
+/// The point of plane `s` straight along `p` from `from`, with its parameters. Read from the
+/// plane itself, whose own point may be far from the face: a plane square to the pull within
+/// [`SQUARE`] is there at another height.
+fn on_plane_along(s: &Plane, from: Point3, p: Vec3) -> Option<(Point2, Point3)> {
+    let (o, n) = plane_of(s);
+    let t = (o - from).dot(n) / n.dot(p);
+    let off = (from + p * t) - o;
+    let frame = s.frame();
+    let uv = Point2::new(off.dot(frame.x().as_vec()), off.dot(frame.y().as_vec()));
+    (uv.x.is_finite() && uv.y.is_finite()).then(|| (uv, s.point(uv)))
+}
+
+/// Whether the square of side `side` about `uv` is proved inside `f`.
+fn holds_square(f: Face<'_>, uv: Point2, side: f64) -> bool {
+    let h = 0.5 * side;
+    Extent2d::from_bounds(uv.x - h, uv.y - h, uv.x + h, uv.y + h)
+        .is_some_and(|c| f.side_of_cell(c) == Some(UvSide::Inside))
 }
 
 impl<'a> Floors<'a> {
     fn of(body: &Brep, faces: &[Face<'a>], normals: &[Option<[f64; 2]>], pull: &Given) -> Self {
+        let p = pull.p;
         // a wall's normal, when the body has one, lines the ranges up with its sides
         let wall = faces.iter().find_map(|f| match f.surface() {
-            Surface::Plane(s) => Some(s.frame().z().as_vec()).filter(|n| across(*n, pull.p)),
+            Surface::Plane(s) => Some(s.frame().z().as_vec()).filter(|n| across(*n, p)),
             _ => None,
         });
         let x = wall.unwrap_or_else(|| {
-            let q = pull.p;
-            let least = q.x.abs().min(q.y.abs()).min(q.z.abs());
-            if q.x.abs() <= least {
-                q.cross(Vec3::X)
-            } else if q.y.abs() <= least {
-                q.cross(Vec3::Y)
+            let least = p.x.abs().min(p.y.abs()).min(p.z.abs());
+            if p.x.abs() <= least {
+                Vec3::X
+            } else if p.y.abs() <= least {
+                Vec3::Y
             } else {
-                q.cross(Vec3::Z)
+                Vec3::Z
             }
         });
-        let x = x * (1.0 / x.length());
-        let axes = [x, pull.p.cross(x), pull.p];
-        let above = pull.origin.to_vec().dot(pull.p) + pull.on_plane;
-        let floors = faces
-            .iter()
-            .zip(normals)
-            // a sheet's face bounds no material
-            .filter(|(f, _)| outward(**f).is_some())
-            // a face with every normal square to the pull or back from it is no floor
-            .filter(|(_, n)| n.is_none_or(|[lo, _]| lo < FRAC_PI_2 - SQUARE))
-            .map(|(f, _)| {
-                let bx = f.bounding_box().or_else(|| body.bounding_box());
-                let boxed = |d| bx.map_or_else(Ivl::whole, |bx| box_along(bx, d));
-                Floor {
-                    face: *f,
-                    uv: f.uv_extent(),
-                    ranges: axes.map(boxed),
-                }
-            })
-            .filter(|f| f.ranges[2].hi > above)
-            .collect();
-        Self { axes, floors }
+        let x = square_to(x, p);
+        let axes = [x, square_to(p.cross(x), p), p];
+        // a step `t` along `p` rises by `t p . p` and goes across by `t` times these
+        let drift = [axes[0], axes[1]].map(|a| dot(a, p).mag() * (1.0 + gamma(16)));
+        let base = dot(pull.origin.to_vec(), p);
+        let mut out = Self {
+            axes,
+            drift,
+            base,
+            floors: Vec::new(),
+        };
+        for (f, n) in faces.iter().zip(normals) {
+            // a sheet's face bounds no material; one with every normal square to the pull or
+            // back from it is no floor
+            if outward(*f).is_none() || n.is_some_and(|[lo, _]| lo >= FRAC_PI_2 - SQUARE) {
+                continue;
+            }
+            let uv = f.uv_enclosure();
+            let ranges = out.of_face(body, *f, uv);
+            out.floors.push(Floor {
+                face: *f,
+                uv,
+                ranges,
+            });
+        }
+        out
+    }
+
+    /// The ranges of the whole of `f`, whose region `uv` holds.
+    fn of_face(&self, body: &Brep, f: Face<'_>, uv: Option<Extent2d>) -> Ranges {
+        let bx = f.surface_box().or_else(|| body.bounding_box());
+        let boxed = bx.map_or([Ivl::whole(); 3], |bx| self.axes.map(|d| box_along(bx, d)));
+        uv.map_or(boxed, |uv| self.cell(f, uv, &boxed))
     }
 
     /// Whether plane `s` of face `f`, which faces back along the pull, is over a floor.
-    fn under(
+    fn under<'b>(
         &self,
         body: &Brep,
-        f: Face<'_>,
-        s: &Plane,
+        f: Face<'b>,
+        s: &'b Plane,
         pull: &Given,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Catch, BodyqError> {
-        let level = pull.height(s.frame().origin());
-        if level <= pull.on_plane {
-            return Ok(Catch::Free);
-        }
-        let Some(uv) = f.uv_extent() else {
+        let near = coincidence(body, f.accuracy());
+        let Some(uv) = f.uv_enclosure() else {
             return Ok(Catch::Undecided);
         };
-        let near = coincidence(body, f.accuracy());
-        let mine = self.cell(f, uv, None);
+        let ceiling = Ceiling {
+            face: f,
+            plane: s,
+            ranges: self.of_face(body, f, Some(uv)),
+            near,
+        };
+        // the face's own heights: its plane's point may be far from it
+        if ceiling.ranges[2].hi <= self.start(pull, near) {
+            return Ok(Catch::Free);
+        }
+        let mut strips = Strips::default();
         let mut undecided = false;
         for floor in &self.floors {
-            if floor.face.id() == f.id() || !may_meet(&mine, &floor.ranges, near) {
+            if floor.face.id() == f.id() {
+                continue;
+            }
+            let Some(at) = self.meet(&ceiling.ranges, &floor.ranges, pull, near) else {
+                continue;
+            };
+            if strips.takes(at, near) {
                 continue;
             }
             let Some(their) = floor.uv else {
@@ -710,7 +885,7 @@ impl<'a> Floors<'a> {
                     undecided = true;
                     break;
                 }
-                match self.pair((f, s, a), (floor, b), pull, near, budget, stop)? {
+                match self.pair((&ceiling, a), (floor, b), pull, &mut strips, budget, stop)? {
                     Pair::Apart => {}
                     Pair::Found(under, at) => {
                         return Ok(Catch::Overhang {
@@ -719,33 +894,58 @@ impl<'a> Floors<'a> {
                             under,
                         });
                     }
-                    Pair::Open => {
-                        // the wider of the two cells is quartered
-                        let size = |r: &Ranges| (r[0].hi - r[0].lo).max(r[1].hi - r[1].lo);
-                        let wide = size(&self.cell(f, a, None));
-                        let theirs = size(&self.cell(floor.face, b, Some(&floor.ranges)));
-                        if wide > theirs {
-                            todo.extend(quarters(a).map(|a| (a, b)));
-                        } else {
-                            todo.extend(quarters(b).map(|b| (a, b)));
-                        }
-                    }
+                    // the wider of the two cells is quartered
+                    Pair::Open(true) => todo.extend(quarters(a).map(|a| (a, b))),
+                    Pair::Open(false) => todo.extend(quarters(b).map(|b| (a, b))),
                 }
             }
         }
-        Ok(if undecided {
+        Ok(if undecided || !strips.are_narrow(near) {
             Catch::Undecided
         } else {
             Catch::Free
         })
     }
 
-    /// The ranges of `f`'s surface over `uv`, met with `whole`, the face's own.
-    fn cell(&self, f: Face<'_>, uv: Extent2d, whole: Option<&Ranges>) -> Ranges {
+    /// The height at or below which a point is proved on the parting plane, to coincidence.
+    fn start(&self, pull: &Given, near: f64) -> f64 {
+        (self.base + Ivl::from(pull.on_plane.max(near))).lo
+    }
+
+    /// The overlap across the pull of a face's ranges and of a floor's as the pull carries them
+    /// to it; `None` where nothing of the floor is under the face above the parting plane, but
+    /// for coincidence.
+    fn meet(
+        &self,
+        face: &Ranges,
+        floor: &Ranges,
+        pull: &Given,
+        near: f64,
+    ) -> Option<[[f64; 2]; 2]> {
+        if floor[2].lo >= face[2].hi - near || floor[2].hi <= self.start(pull, near) {
+            return None;
+        }
+        // the floor's part that counts is between the parting plane and the face
+        let start = floor[2].lo.max(self.base.lo);
+        let rise = (Ivl::from(face[2].hi) - Ivl::from(start)).mag();
+        let [x, y] = self.drift.map(|d| {
+            let by = d * rise * (1.0 + gamma(4));
+            // an unbounded rise is no bound
+            let by = if by.is_nan() { f64::INFINITY } else { by };
+            Ivl::new(-by, by)
+        });
+        Some([
+            overlap(face[0], floor[0] + x)?,
+            overlap(face[1], floor[1] + y)?,
+        ])
+    }
+
+    /// The ranges of `f`'s surface over `uv`, met with `whole`, which holds the face's own.
+    fn cell(&self, f: Face<'_>, uv: Extent2d, whole: &Ranges) -> Ranges {
         let mut out = self
             .axes
             .map(|d| f.surface().range_along(d, uv).unwrap_or_else(Ivl::whole));
-        for (r, w) in out.iter_mut().zip(whole.into_iter().flatten()) {
+        for (r, w) in out.iter_mut().zip(whole) {
             if w.lo <= r.hi && r.lo <= w.hi {
                 *r = Ivl::new(r.lo.max(w.lo), r.hi.min(w.hi));
             }
@@ -753,49 +953,35 @@ impl<'a> Floors<'a> {
         out
     }
 
-    /// The cell `a` of face `f` on plane `s` against the cell `b` of `floor`.
+    /// The cell `a` of `over` against the cell `b` of `floor`.
     fn pair(
         &self,
-        (f, s, a): (Face<'_>, &Plane, Extent2d),
+        (over, a): (&Ceiling<'_>, Extent2d),
         (floor, b): (&Floor<'_>, Extent2d),
         pull: &Given,
-        near: f64,
+        strips: &mut Strips,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Pair, BodyqError> {
-        let g = floor.face;
-        let theirs = self.cell(g, b, Some(&floor.ranges));
-        let base = pull.origin.to_vec().dot(pull.p) + pull.on_plane;
-        if !may_meet(&self.cell(f, a, None), &theirs, near)
-            || theirs[2].hi <= base
-            || f.side_of_cell(a) == Some(UvSide::Outside)
-            || g.side_of_cell(b) == Some(UvSide::Outside)
-        {
-            return Ok(Pair::Apart);
-        }
-        let Some(out) = outward(g) else {
+        let (f, g, near) = (over.face, floor.face, over.near);
+        let mine = self.cell(f, a, &over.ranges);
+        let theirs = self.cell(g, b, &floor.ranges);
+        let Some(at) = self.meet(&mine, &theirs, pull, near) else {
             return Ok(Pair::Apart);
         };
-        let q = b.mid();
-        if g.contains_uv(q) == Some(UvSide::Inside)
-            && let Some(n) = g.surface().normal(q, ABOVE)
-            && n.dot(pull.p) * out > SQUARE
+        if f.side_of_cell(a) == Some(UvSide::Outside)
+            || g.side_of_cell(b) == Some(UvSide::Outside)
+            || strips.takes(at, near)
         {
-            let p = g.surface().point(q);
-            let frame = s.frame();
-            let rise = (frame.origin() - p).dot(pull.p);
-            let at = p + pull.p * rise;
-            let off = at - frame.origin();
-            let uv = Point2::new(off.dot(frame.x().as_vec()), off.dot(frame.y().as_vec()));
-            if rise > near
-                && pull.height(p) > pull.on_plane
-                && f.contains_uv(uv) == Some(UvSide::Inside)
-            {
-                return Ok(Pair::Found(p, at));
-            }
+            return Ok(Pair::Apart);
+        }
+        if let Some((under, at)) = self.witness(over, g, b, at, pull) {
+            return Ok(Pair::Found(under, at));
         }
         // a curved floor's cell may look back from the pull all over
-        if !matches!(g.surface(), Surface::Plane(_)) {
+        if let Some(out) = outward(g)
+            && !matches!(g.surface(), Surface::Plane(_))
+        {
             let looks = g
                 .surface()
                 .normal_angle_over(b, pull.p * out, &mut |_| false, budget, stop)
@@ -804,7 +990,44 @@ impl<'a> Floors<'a> {
                 return Ok(Pair::Apart);
             }
         }
-        Ok(Pair::Open)
+        let size = |r: &Ranges| (r[0].hi - r[0].lo).max(r[1].hi - r[1].lo);
+        Ok(Pair::Open(size(&mine) > size(&theirs)))
+    }
+
+    /// A point of floor `g` that looks up along the pull, above the parting plane, and the point
+    /// of the face straight over it, a square of the coincidence about each on its face: for a
+    /// plane under the middle of the overlap `at`, else at the middle of the cell `b`.
+    fn witness(
+        &self,
+        over: &Ceiling<'_>,
+        g: Face<'_>,
+        b: Extent2d,
+        at: [[f64; 2]; 2],
+        pull: &Given,
+    ) -> Option<(Point3, Point3)> {
+        let (p, near) = (pull.p, over.near);
+        let out = outward(g)?;
+        let (uv, under) = match g.surface() {
+            Surface::Plane(s) => {
+                let [x, y] = at.map(|[lo, hi]| 0.5 * lo + 0.5 * hi);
+                // from the face's height, where the overlap was read
+                let level = over.ranges[2].hi;
+                let from = self.axes[0] * x + self.axes[1] * y + p * level;
+                on_plane_along(s, Point3::ORIGIN + from, p)?
+            }
+            s => (b.mid(), s.point(b.mid())),
+        };
+        let n = g.surface().normal(uv, ABOVE)?;
+        if n.dot(p) * out <= SQUARE {
+            return None;
+        }
+        let on_floor = match g.surface() {
+            Surface::Plane(_) => holds_square(g, uv, near),
+            _ => g.contains_uv(uv) == Some(UvSide::Inside),
+        };
+        let (st, above) = on_plane_along(over.plane, under, p)?;
+        let clear = (above - under).dot(p) > near && pull.height(under) > pull.on_plane.max(near);
+        (clear && on_floor && holds_square(over.face, st, near)).then_some((under, above))
     }
 }
 
