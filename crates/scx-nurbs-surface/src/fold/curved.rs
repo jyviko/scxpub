@@ -98,6 +98,9 @@ const MOST_WORK: u64 = 100_000;
 
 /// The looks at each span the limit leaves out: at itself and the parts of three halvings. A sweep's
 /// net has a span or more for each stretch of its path, longer than wide: a long one is no harder.
+// perf: a long sweep costs what its spans do, about 11,500 instructions a unit: 2,421 M for the skin of
+// 1,320 spans (210,200 units), and 6,000 M at most, its limit. Five such, built and checked, went from
+// 12,990 to 21,524 M.
 const LOOKS: usize = 15;
 
 /// The most pieces one slab's search examines past those it is given, and at the last asking: an

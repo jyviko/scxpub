@@ -151334,6 +151334,9 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   asked, all clear, the same outcomes. The Full check alone: a pipe wall of 10,179 points 3,877 and 4,085 M (+5%), of 972 points 115 and 135 M
   (+17%), of 1,296 points 159 and 185 M (+16%); a box top raised by 0.02 that leans as it turns back 7 and 137 M, the dearest for its size;
   a fold 1e-4 deep 8 and 24 M. The planar search costs what it did (s = 1.51: 292 M).
+- Long nets: the skin of 1,320 spans takes 2,421 M, about 6,000 M at its limit, where it cost nothing. `near_fold_oblique_skins_are_decided`, five
+  such sweeps built and checked, 12,990 and 21,524 M (+66%); `an_oblique_skin_within_thousandths_of_the_fold_limit_is_built` 262,374 and
+  268,086 M (+2.2%).
 - Why that top is dear: beside its turn the two sheets lie close and lean apart, and one cell is settled only once it is as small as the
   turn is tight. 569 cells are judged, 344 of them in the last four of 17 halvings, along the turn (raised by 0.005: 2,111 cells, 468 M; by
   1e-4, a fold: found by the look at the turn after 16). No cheap early exit is seen: before those cells the sound top and the fold
