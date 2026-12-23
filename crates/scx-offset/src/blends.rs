@@ -1740,6 +1740,9 @@ fn rebuild<K>(
         // it does (row PF3892, `EdgeOverflow::RollPast`)
         let opts = scx_blend::BlendOptions {
             edge_overflow: scx_blend::EdgeOverflow::RollPast,
+            // a round moved into a cavity is refused, as the pin's: only a blend asked for
+            // opens one (row PF7217)
+            voids: scx_blend::Voids::Keep,
             edge_turns: carried_mitres(body, &moved, &rounds, bridges),
             ..scx_blend::BlendOptions::default()
         };

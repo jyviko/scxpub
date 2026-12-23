@@ -141,6 +141,8 @@ pub(crate) fn round(
         turn: TurnChoice::Mitre,
         // the tubes roll past a face's far edge, as the pin's session does (row PF3892)
         edge_overflow: scx_blend::EdgeOverflow::RollPast,
+        // a tube that reaches a cavity is refused, below; only a blend asked for opens one
+        voids: scx_blend::Voids::Keep,
         ..BlendOptions::default()
     };
     let blended =

@@ -31,7 +31,9 @@
 )]
 use core::f64::consts::PI;
 
-use scx_blend::{Chamfer, InsertError, KeepError, Size};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, InsertError, KeepError, Size, Voids, WallFoot, blend_with,
+};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::vector3d::Vec3;
 use scx_surface::blend::Section;
@@ -1154,7 +1156,9 @@ fn a_chamfer_not_cut_under_a_wall_names_the_size_short_of_it() {
 
 /// Row `PF4948`: a chamfer cut under a wall 1.5 in from its edge, beside another edge that cannot
 /// take the size: the rim of a rod of radius 1.8, or an edge with a closed bore just inside it.
-/// Asked in either order the refusal is at that other edge, and never names the wall's 1.49.
+/// Asked in either order the refusal is at that other edge, and never names the wall's 1.49. The
+/// bore is refused where cavities are kept; by default the chamfer opens it (row `PF7217`), and
+/// takes the bore's part before its face less.
 #[test]
 fn a_chamfer_cut_under_a_wall_takes_no_blame_for_another_edge() {
     let base = union(
@@ -1177,13 +1181,32 @@ fn a_chamfer_cut_under_a_wall_takes_no_blame_for_another_edge() {
         let alone = chamfer_cut_under(b, &[under], d).unwrap();
         assert!((vol(b) - vol(&alone) - 50.0 * d * d).abs() < 1e-7);
         for picks in [[under, other], [other, under]] {
-            let why = chamfer_cut_under(b, &picks, d).map(drop).unwrap_err();
+            let ask = BlendAsk {
+                edges: picks.to_vec(),
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            };
+            let opts = BlendOptions {
+                wall_foot: WallFoot::CutUnder,
+                voids: Voids::Keep,
+                ..BlendOptions::default()
+            };
+            let why = with_cx(|cx| blend_with(b, &[ask], &opts, cx).map(drop)).unwrap_err();
             assert!(!matches!(why, InsertError::TooLarge { .. }), "{why:?}");
             let said = format!("{why:?}");
             assert!(said.contains(&format!("{other:?}")), "{said}");
             assert!(!said.contains(&format!("{under:?}")), "{said}");
         }
     }
+    let picks = [[30.0, 0.0, 10.0], [30.0, 30.0, 10.0]].map(|p| edge_at(&bored, p));
+    let open = chamfer_cut_under(&bored, &picks, d).unwrap();
+    sound("the bore opened", &open);
+    // the bore's axis is 1.2 in from both faces, this far before the chamfer's
+    let (r, before): (f64, f64) = (0.8, (d - 2.4) / 2.0_f64.sqrt());
+    let past = r * r * scx_num::fmath::acos(before / r) - before * (r * r - before * before).sqrt();
+    let want = 100.0 * d * d - 20.0 * (PI * r * r - past);
+    let took = vol(&bored) - vol(&open);
+    assert!((took - want).abs() < 1e-6, "{took} vs {want}");
 }
 
 /// Row `PF6714`: a wall 3 long and 10 deep, square or its near side leaning, stands on the edge of a

@@ -3912,6 +3912,18 @@ fn blend_asked(
     // before anything reads it (row `PF1211`)
     let straight = crate::still_line::straightened(body, asks, *cx.doc)?;
     let body = straight.as_ref().unwrap_or(body);
+    // a closed cavity in reach of the blend, filled for it and cut again (row `PF7217`, the
+    // pin's `blend_past_voids`), decided before anything is built
+    if opts.voids == crate::Voids::Open
+        && let Some(reached) = crate::past_voids::ahead(body, asks, cx)?
+    {
+        return crate::past_voids::blend_past(
+            body,
+            &reached,
+            |on, cx| blend_asked(on, asks, opts, pass, cx),
+            cx,
+        );
+    }
     crate::law_split::zero_ends(body, asks)?;
     // a radius law on a closed edge that ends at another radius than it starts at, refused
     // before the edges are prepared (the pin's `refuse_law_ends_apart`)

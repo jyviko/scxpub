@@ -321,6 +321,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`form-box-shell-loop-gap`](#form-box-shell-loop-gap): a closed form box of six bicubic patches shelled 0.125 in is refused in solidcore (a loop gap not bridged), though the wall is far under the least radius; scx builds it.
 - [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
+- [`blend-into-a-cavity-refused-for-another-with-material`](#blend-into-a-cavity-refused-for-another-with-material): a blend that would open a cavity is refused where some other cavity holds a loose body.
 - [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
 - [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
@@ -850,7 +851,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: the body of `blend-end-wall-by-order-round-the-vertex` with a closed hollow, the box from (9.9, -7.8, 28.5) to (10.1, -7.6, 28.7), inside the corner the chamfer cuts. The wall the chamfer ends on, x = 10, runs through the middle of the hollow. The edge is chamfered by 1.5.
 - Truth: the chamfer opens the hollow's half beyond x = 10. It takes 6.366884973415 (a prism between two planes) less that half's 0.004 off 32611.192: 32604.829115026585.
 - solidcore: 32604.825115026582. The hollow's own faces are unchanged and stand partly outside the solid. The same at 3.
-- scx: refuses (`geom_end_plane`).
+- scx: opens the hollow (row PF7217); asked to keep hollows, refuses (`geom_end_plane`).
 - Evidence: `crates/scx-blend/tests/cap_on_end_face.rs`; research 88, "PF922 as built".
 - Seen: current pin.
 
@@ -6812,3 +6813,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF7103): `Hyperbola::corner`, `Parabola::corner` are the closed forms, right to rounding at any distance. Before, scx intersected the tangents by their dot products, which squares the loss: up to 116 mm off at the origin.
 - Evidence: scx-curve `tests/nurbs_form.rs` `an_open_conic_s_form_is_the_conic_over_the_whole_arc`.
 - Row: none (scx right). Seen: pin 6fc7c8262c.
+
+### `blend-into-a-cavity-refused-for-another-with-material`
+
+**A round that reaches a closed cavity opens it, except where any other cavity of the part, however far away, holds a loose body: then it is refused.**
+
+- Input: the box 40 x 30 x 20, its upright edges rounded 5, less a ball of radius 1.9 behind the corner arc at (0, 0) and less a hollow of radius 4 at (20, 15, 10) that holds a loose ball of radius 2. The corner's top arc is rounded 2.
+- Truth: the round takes what it takes with no cavities, less its share of the first ball; the hollow and its loose ball are millimetres away.
+- solidcore (pin 0711cd35e3, read, not run): refused as breaking through, on purpose (`void_solids` gives up on all cavities; its test `a_round_into_a_void_beside_a_hollow_holding_a_ball_keeps_the_ball`). Without the loose ball it builds.
+- scx: builds, two solids and one closed cavity left. A round reaching a cavity that itself holds a loose body is refused, as in solidcore.
+- Evidence: `crates/scx-blend/tests/past_voids.rs`.

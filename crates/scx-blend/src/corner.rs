@@ -575,6 +575,9 @@ pub struct BlendOptions {
     /// it rolls on (row `PF5612`, Brett D69 12-18): one setting for rounds and chamfers of
     /// every section, one value per blend call.
     pub wall_foot: WallFoot,
+    /// What a blend does where its band reaches a closed cavity inside the part (row
+    /// `PF7217`): opens the cavity into its face (the default) or is refused.
+    pub voids: crate::Voids,
 }
 
 /// What a convex blend does where its band, from the edge to its contact or setback line on a

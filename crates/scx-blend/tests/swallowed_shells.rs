@@ -1,12 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! A cavity or a loose solid that a round takes, or fills over, whole (row `PF7378`): it meets no
 //! wall of it, and its shell was left standing on the wrong side of the round. Refused by its
-//! place, with the size at which the round first reaches it.
+//! place, with the size at which the round first reaches it. An empty cavity is refused only where
+//! it is asked to be kept (row `PF7217`; opened: `past_voids.rs`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use core::f64::consts::FRAC_PI_4;
 
-use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, Voids, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
@@ -15,7 +16,7 @@ use scx_surface::blend::Section;
 
 use crate::sc::{block, chamfer, cut, edge_at, mm, round, sound, union, vol};
 
-fn rounded(b: &Brep, e: EdgeId, r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
+fn rounded(b: &Brep, e: EdgeId, r: f64, voids: Voids, proofs: Proofs) -> Result<Brep, InsertError> {
     let ask = BlendAsk {
         edges: vec![e],
         size: Size::Radius(mm(r)),
@@ -25,7 +26,11 @@ fn rounded(b: &Brep, e: EdgeId, r: f64, proofs: Proofs) -> Result<Brep, InsertEr
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    blend(b, &[ask], &mut cx).map(|d| d.done.body)
+    let opts = BlendOptions {
+        voids,
+        ..BlendOptions::default()
+    };
+    blend_with(b, &[ask], &opts, &mut cx).map(|d| d.done.body)
 }
 
 /// The solid regions and the closed cavities.
@@ -67,11 +72,15 @@ fn nicked(loose: bool) -> (Brep, EdgeId) {
 #[test]
 fn a_round_that_takes_a_cavity_whole_is_refused() {
     let opens = 0.4 * (2.0 + 2.0_f64.sqrt());
-    for loose in [false, true] {
+    for (loose, voids) in [
+        (false, Voids::Keep),
+        (true, Voids::Keep),
+        (true, Voids::Open),
+    ] {
         let (b, e) = nicked(loose);
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            let what = format!("loose {loose} {proofs:?}");
-            refused_at(&what, rounded(&b, e, 7.0, proofs), opens);
+            let what = format!("loose {loose} {voids:?} {proofs:?}");
+            refused_at(&what, rounded(&b, e, 7.0, voids, proofs), opens);
         }
     }
 }
@@ -83,10 +92,12 @@ fn a_round_that_misses_the_cavity_leaves_it_with_what_it_holds() {
     let plain = 1000.0 - (1.0 - FRAC_PI_4) * 10.0;
     for (loose, held, want) in [(false, 0.32, [1, 1]), (true, 0.28, [2, 1])] {
         let (b, e) = nicked(loose);
-        let o = round(&b, &[e], 1.0).unwrap();
-        sound("round 1", &o);
-        assert!((vol(&o) - (plain - held)).abs() < 1e-9, "{}", vol(&o));
-        assert_eq!(regions(&o), want);
+        for voids in [Voids::Keep, Voids::Open] {
+            let o = rounded(&b, e, 1.0, voids, Proofs::Prove).unwrap();
+            sound("round 1", &o);
+            assert!((vol(&o) - (plain - held)).abs() < 1e-9, "{}", vol(&o));
+            assert_eq!(regions(&o), want, "{voids:?}");
+        }
     }
 }
 
@@ -116,14 +127,18 @@ fn a_fill_that_takes_in_a_loose_block_is_refused() {
 }
 
 /// A cavity below the blended edge, and off all the round changes, keeps its place beside one it
-/// takes: the refusal is still the near one's.
+/// takes: kept, the refusal is still the near one's; opened, the near one goes and it stays.
 #[test]
 fn a_cavity_out_of_reach_does_not_hide_the_one_taken() {
     let (b, _) = nicked(false);
     let b = cut(&b, &block([2.0; 3], [1.0; 3]));
     let e = edge_at(&b, [10.0, 5.0, 10.0]);
     let opens = 0.4 * (2.0 + 2.0_f64.sqrt());
-    refused_at("two", round(&b, &[e], 7.0), opens);
+    let run = |voids| rounded(&b, e, 7.0, voids, Proofs::Prove);
+    refused_at("two", run(Voids::Keep), opens);
+    let o = run(Voids::Open).unwrap();
+    sound("two, round 7", &o);
+    assert_eq!(regions(&o), [1, 1]);
     let o = round(&b, &[e], 1.0).unwrap();
     sound("two, round 1", &o);
     assert_eq!(regions(&o), [1, 2]);
