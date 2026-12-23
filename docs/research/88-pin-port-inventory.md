@@ -151610,3 +151610,42 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Left refused by name, with main's body wrong: the quarter disc under Prove (a rail step not enclosed, `Rail`), and at uprights from 1.2 up to
   the limit (`NoCrossing` on the short piece left under Sample, `Rail` under Prove); the pin refuses those from 1.2 too.
 - sampled: none new; the traces are the plan's own. retries: none. slow-downs: the net corners now take two blends.
+
+
+## PF7015 as built (12-23, area-lab-rim-foot-3): a foot beside a skewed patch's rim, and a crossing its own surface refutes
+
+- Cause: the field path traces a planar net's plane, or a fitted form, which runs on past the patch. `field::past_end` drops a point
+  whose offset from its foot runs out along a side's outward partial. The nearest point's offset is square to the side, so where the
+  two partials are nearly one direction that part is the sine of their angle, lost in rounding.
+- On main, of 432 walls standing on patches 1 or 1000 mm long and leaning 1e-8 to 0.5, 146 were answered in a small budget; 12 of
+  their 108 branches ran 1e-6 to 3.6e-4 off the patch under claims of 4e-7 to 1e-6 to the intersection. Now 153 are answered with 115
+  branches, none false, every one a crossing, the same in either order; none ends in the new refusal.
+- `past_end` also reads the offset square to the side, in the tangent plane. `Out::clip` also takes a point for outside where it is
+  farther from a NURBS field side, beside one of its sides, than its bound (`Out::beside`: at a corner the foot may be a rounding off
+  both sides).
+- `field::branch` compares every vertex's foot distance with the bound it publishes (outside a node's ball, the bound away from it).
+  A crossing with a vertex farther than that is refused there: `SsiError::Refuted { at, gap }` (`ssi_refuted`). It says nothing of a
+  contact, and is never answered as one. A contact's own claim, its distance to the surfaces, is widened. A near foot proves nothing.
+- `Placed` carries two distances: `residual`, the foot's (what a claim of nearness reads), and `apart`, a proved lower bound (the
+  foot's less the gap `Surface::invert_gapped` certified, rounded down; 0 where unknown or once the point has moved). `Out::beside`
+  and `field::off_the_field` read `apart` alone: a poor foot withholds a claim and never shows a point absent.
+- `field::off_the_field`: a crossing run proved off the patch at every chord is left out, being another sheet of a fitted form (three
+  recorded blends, 1.3 mm off).
+- `algebraic::form_traced` no longer turns a crossing whose pcurve bound is the wider into a contact: that refutes no distance to the
+  intersection. A form's trace goes on past a refuted crossing and hands up every such run with the rest of its answer
+  (`Formed::Refuted`). The dispatch (`general::moved`) then asks the reading along the sides, the next step as before, and takes its
+  answer only where `form_runs::held_by` finds every run in it: every vertex on one returned crossing,
+  within its gap over the sine of the angle there (30 degrees at least), in order, no stretch taken twice;
+  the form's other curves and touches likewise. A chain the trace could not cut is not refuted: its steep vertices are placed
+  the same way, and a point of the intersection Newton finds from a shallow one is to be on the answer. Else the refusal
+  stands. No later step (the tangent pass, the interior starts) is asked.
+- A run short enough to be a touch is one only where its middle's foot is within the coincidence, as every other touch.
+- `Out::clip` starts each foot's search from the last inside point's. Without it one foot 2e-7 from a rim took 1.3 million pieces.
+- Left: the bound is checked at vertices, not between them; `held_by` matches a run at its vertices too. At a lean of 1e-8 on a
+  patch 1000 mm long the foot search does not end in 2 million pieces (PF7296).
+- Tests: `rim_foot`, `form_runs` (three), `field::tests::{a_run_with_poor_feet_is_not_left_out,
+  a_foot_on_a_skewed_patch_s_rim_is_past_the_side_it_leaves,
+  a_crossing_with_one_end_off_the_patch_is_refused_there, a_run_off_the_patch_all_the_way_is_no_crossing}`,
+  `faces_cross_shared::a_wall_through_a_skewed_patch_s_corner_is_never_cleared`.
+- sampled: none new. retries: none new (the along reading already followed a form's refusal). slow-downs: the clip's extra Newton
+  start; an ordinary patch's trace 1305 to 1651 units of work.
