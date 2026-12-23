@@ -151684,6 +151684,6 @@ sampled: none new. retries: none. splits: none.
   and off: all build with no findings. The nets are within 2.4e-6 mm3 of the truth under Prove and 1.7e-5 under Sample, every pcurve within 3.9e-6 mm of its edge.
 - Faces: the analytic body has 27. Under Sample the nets have 27, and 28 past 45 degrees from 1e-4 on and on the 13 by 10 box: a strip of the junction round beside the
   seam's corner is not joined to it (PF7118). Under Prove a like strip stands at each of the four corners, three of them away from the seam (31 faces, 29 on the 13 by 10 box, 26 at 1e-6).
-- Prove leaves one to six pairs undecided on a body, along the junction rounds' rails (PF6275).
+- Nothing is undecided, but one pair under Prove at 1e-6: the upright's round against the junction's round at the seam's corner (`Unresolved`).
 - Test: `a_net_s_seam_beside_a_box_corner_inside_the_setback_is_crossed_by_the_round`. Lab: `edges_all_seam_short_link_nurbs` and
   `edges_all_seam_in_setback_wd_nurbs`, refused before, are held to the truth.
