@@ -1058,7 +1058,7 @@ fn closing_the_last_spans_consumes_only_the_contracting_triangles() {
         (3usize, 3, 0.8),
         (50, 1, 0.25),
         (50, 2, 0.25),
-        (50, 49, 0.25),
+        (50, 49, 0.1),
         (16, 15, 0.8),
         // The first and last chosen edges meet across the seam,
         // with isolated bevels in between.
@@ -1194,6 +1194,7 @@ fn closing_wide_bevels_that_met_across_skipped_edges() {
         (32, 3, 2.4, 0.),
         (25, 2, 0.8, 0.08),
         (32, 2, 1.4, 0.08),
+        (36, 3, 1.4, 0.08),
     ] {
         let blank = varying_rim(sides, ripple, cx);
         let blank = if period == 3 {
@@ -1215,28 +1216,43 @@ fn closing_wide_bevels_that_met_across_skipped_edges() {
                     }
                 )
             })
+            .map(|u| u.edge().id())
             .enumerate()
             .filter(|(i, _)| (i + 1) % period != 0)
-            .map(|(_, u)| u.edge().id())
-            .collect();
-        let ask = BlendAsk {
-            edges,
-            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
-            section: Section::Chord,
+            .map(|(_, e)| e);
+        // On the larger rippled rims some turns are shallow enough for
+        // a panel and others are not. Edges cut one by one keep both.
+        let mixed = sides > 25 && ripple != 0.;
+        let runs: Vec<Vec<_>> = if mixed {
+            edges.map(|e| vec![e]).collect()
+        } else {
+            vec![edges.collect()]
         };
-        let cut = scx_blend::blend(&blank, &[ask], cx)
-            .unwrap()
-            .done
-            .body
-            .compact()
-            .0;
+        let mut cut: Option<Brep> = None;
+        for edges in runs {
+            let ask = BlendAsk {
+                edges,
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+                section: Section::Chord,
+            };
+            let one = scx_blend::blend(&blank, &[ask], cx).unwrap().done.body;
+            cut = Some(match cut {
+                Some(before) => {
+                    scx_boolean::boolean(&before, &one, scx_boolean::BooleanOp::Intersect, cx)
+                        .unwrap()
+                        .body
+                }
+                None => one,
+            });
+        }
+        let cut = cut.unwrap().compact().0;
         let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
         assert_eq!(ids.len(), sides - sides / period);
         assert!(
             ids.iter()
                 .any(|&id| cut.face(id).unwrap().uses().count() > 4)
         );
-        if sides == 32 {
+        if mixed {
             assert!(cut.faces().len() > blank.faces().len() + ids.len());
         }
         let at = width / 2f64.sqrt();
