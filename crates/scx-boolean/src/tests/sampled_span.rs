@@ -718,3 +718,48 @@ fn a_touch_keeps_no_debt_past_what_is_stated() {
     assert!(hold([0.0, 2e-5], 2e-5 + ABOVE).is_some());
     assert_eq!(hold([-f64::MAX, f64::MAX], f64::INFINITY), None);
 }
+
+/// PF6984 (t2): a move into the branch's frame that rounds. The squares run from `x = near` to
+/// `2001 - near` and the branch lies at 1000 to 1001; `0.1 - 1000` rounds by up to `2.3e-13`, and
+/// nothing rounds for `near = 0`. The upper one is bowed, `2e-5` over the branch's middle and
+/// `1e-5` at its ends, so its readings state a sag past the `2e-5` stated, waived only where the
+/// clamp surely moved that image no farther.
+/// - The clamp moves the lower image alone: the upper is where it was. Kept.
+/// - It moves the upper one too, by rounding: equal readings, kept where they are exact and
+///   refused where they may hide a growth.
+#[test]
+fn a_debt_read_with_rounding_stays_only_where_its_image_did_not_move() {
+    let hold = |near: f64, upper: f64| {
+        let long = 2001.0 - 2.0 * near;
+        let bow = 4e-5 * long * long / 4.0;
+        let row = |y: f64, z: [f64; 3]| {
+            let xs = [near, 1000.5, 2001.0 - near];
+            (0..3).map(|i| [xs[i], y, z[i]]).collect::<Vec<_>>()
+        };
+        let sheet = |z: [f64; 3]| unit_patch(&[row(0.0, z), row(1.0, z)]);
+        let low = sheet([0.0; 3]);
+        let high = sheet([2e-5 - bow, 2e-5 + bow, 2e-5 - bow]);
+        let xs = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0].map(|x| 1000.0 + x);
+        let image = |y: f64| {
+            let y = [0.0, y, y, 0.0];
+            let at = core::array::from_fn(|i| [(xs[i] - near) / long, y[i]]);
+            Curve2::Nurbs(Arc::new(cubic(at)))
+        };
+        let on = [1e-6, 2e-5 + ABOVE];
+        let guide = cubic(xs.map(|x| [x, 0.0, 0.0]));
+        held_as_traced(
+            &guide,
+            &[image(-1e-30), image(upper)],
+            on,
+            [&low, &high],
+            ZONE,
+        )
+        .map(|(_, read)| read)
+    };
+    for near in [0.0, 0.1] {
+        let read = hold(near, 0.0).unwrap();
+        assert!((2.02e-5..2.04e-5).contains(&read), "{near}: {read}");
+    }
+    assert!(hold(0.0, -1e-30).is_some());
+    assert_eq!(hold(0.1, -1e-30), None);
+}

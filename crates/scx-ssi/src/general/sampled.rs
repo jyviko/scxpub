@@ -1728,15 +1728,15 @@ fn into_domains([u, v]: [f64; 2], surface: &Surface) -> [f64; 2] {
 /// and the two images' distance from each other, at the span's [`SPAN_POINTS`] with the sag
 /// between them ([`record`]). An image may stand off by the larger of `zone` and what was
 /// stated of it, the two apart by the larger of `zone` and what was stated of both. The sag is
-/// waived for a debt past the zone that was stated and is there: every point read stands within
-/// what was stated, one of them past the zone before the clamp, and none farther off than it
-/// did. The curve's own distance from the intersection is not asked here.
+/// waived for a debt past the zone that was stated and is there ([`Channel::judged`]). The
+/// curve's own distance from the intersection is not asked here.
 ///
 /// All are read in a frame at the branch ([`Local::about`]), where a coordinate the clamp does
-/// not touch adds no rounding. What the move into it may have rounded ([`Local::surface`],
-/// [`Local::curve_in`]) is added to each reading, and nothing is allowed for rounding, so a
-/// branch far from the origin is judged as one beside it, and an excess that cannot be told
-/// from rounding is refused; so is a branch with a surface that has no such move.
+/// not touch adds no rounding. Each reading is known to what the move into it may have rounded
+/// ([`Local::surface`], [`Local::curve_in`]), and every comparison is made at the worst of that;
+/// nothing is allowed for rounding, so a branch far from the origin is judged as one beside it,
+/// and an excess that cannot be told from rounding is refused; so is a branch with a surface
+/// that has no such move.
 ///
 /// The number is the largest reading, 0 where nothing moved: read by samples, not proved, as
 /// the sampled arm's record is. `None`, for the caller to refuse the branch, where an image
@@ -1796,9 +1796,13 @@ pub fn held_as_traced(
     for w in breaks.windows(2) {
         let &[a, b] = w else { continue };
         let mut moved = false;
-        // each image's distance from the curve, then the images' from each other, as held and as
-        // traced
-        let mut read = [[[0.0_f64; SPAN_POINTS]; 2]; 3];
+        // each image's distance from the curve, then the images' from each other
+        let mut read = slack.map(|slack| Channel {
+            now: [0.0; SPAN_POINTS],
+            before: [0.0; SPAN_POINTS],
+            same: [true; SPAN_POINTS],
+            slack,
+        });
         for i in 0..SPAN_POINTS {
             // usize to f64: a point's index, exact
             #[allow(clippy::cast_precision_loss)]
@@ -1813,35 +1817,91 @@ pub fn held_as_traced(
             };
             let ((uv, at), (was_uv, was_at)) = (gaps(&held), gaps(pcurves));
             moved |= uv != was_uv;
-            for ([now, before], (d, was)) in read.iter_mut().zip(at.into_iter().zip(was_at)) {
+            let [ka, kb] = [uv[0] == was_uv[0], uv[1] == was_uv[1]];
+            let readings = at.into_iter().zip(was_at).zip([ka, kb, ka && kb]);
+            for (c, ((d, was), same)) in read.iter_mut().zip(readings) {
                 if !(d.is_finite() && was.is_finite()) {
                     return None;
                 }
-                if let (Some(n), Some(o)) = (now.get_mut(i), before.get_mut(i)) {
-                    (*n, *o) = (d, was);
+                if let (Some(n), Some(o), Some(k)) =
+                    (c.now.get_mut(i), c.before.get_mut(i), c.same.get_mut(i))
+                {
+                    (*n, *o, *k) = (d, was, same);
                 }
             }
         }
         if !moved {
             continue;
         }
-        for (([now, before], stated), slack) in read.iter().zip(stated).zip(slack) {
-            // added only where there is any: an exact move leaves the reading's bits
-            let with = |d: f64| if slack > 0.0 { round_up(d + slack) } else { d };
-            let d = with(record(now));
-            // A debt past the zone that is stated and is there.
-            let debt = before.iter().any(|&o| o > zone)
-                && now
-                    .iter()
-                    .zip(before)
-                    .all(|(d, o)| d <= o && with(*d) <= stated);
-            if d > zone.max(stated) && !debt {
-                return None;
-            }
-            most = most.max(d);
+        for (channel, stated) in read.iter().zip(stated) {
+            most = most.max(channel.judged(stated, zone)?);
         }
     }
     Some((held, most))
+}
+
+/// One distance read along a span [`held_as_traced`] holds to the domain, at its
+/// [`SPAN_POINTS`].
+#[derive(Clone, Copy, Debug)]
+struct Channel {
+    /// The readings of the images as held.
+    now: [f64; SPAN_POINTS],
+    /// The readings of the images as traced.
+    before: [f64; SPAN_POINTS],
+    /// Where both read the same points of the surfaces, so the two distances are one number
+    /// whatever `slack` is.
+    same: [bool; SPAN_POINTS],
+    /// How far at most a reading stands from the distance it reads, either way; 0 where the
+    /// move into the frame was exact.
+    slack: f64,
+}
+
+impl Channel {
+    /// What the held images are recorded within ([`record_within`]), or `None` where that is
+    /// past both `zone` and `stated` and is no debt of the branch as traced.
+    ///
+    /// It is one, and its sag is waived, where the distances at the points read are certainly
+    /// so: each held one within `stated` and no larger than the traced one there, and one of
+    /// the traced past `zone`. Each comparison is of the least the traced distance can be with
+    /// the most the held one can, except where the two are the same distance.
+    fn judged(&self, stated: f64, zone: f64) -> Option<f64> {
+        // an exact reading is its own bound, so a tie stays one
+        let (most, least) = if self.slack > 0.0 {
+            let most = |d: f64| round_up(d + self.slack);
+            (
+                self.now.map(most),
+                self.before.map(|d| (d - self.slack).next_down()),
+            )
+        } else {
+            (self.now, self.before)
+        };
+        let d = record_within(&self.now, self.slack);
+        let debt = least.iter().any(|&o| o > zone)
+            && (most.iter().zip(&least).zip(&self.same))
+                .all(|((&d, &o), &same)| d <= stated && (same || d <= o));
+        (d <= zone.max(stated) || debt).then_some(d)
+    }
+}
+
+/// [`record`] of readings `col` that each stand within `slack` of the distance they read: the
+/// largest that rule gives for any such distances, rounded up. A second difference of them is
+/// off by up to `4 slack`. [`record`] itself, to the bit, where `slack` is 0. Of the points
+/// read only, as [`record`] is.
+fn record_within(col: &[f64], slack: f64) -> f64 {
+    if slack <= 0.0 {
+        return record(col);
+    }
+    let most = col.iter().fold(0.0_f64, |m, &x| m.max(x));
+    let bend = col.windows(3).fold(0.0_f64, |m, w| match *w {
+        [a, b, c] => {
+            let ends = a + c;
+            let over = round_up(round_up(ends) - 2.0 * b);
+            m.max(over).max(round_up(2.0 * b - ends.next_down()))
+        }
+        _ => m,
+    });
+    let sag = round_up(round_up(bend + 4.0 * slack) / 8.0);
+    round_up(round_up(most + slack) + sag)
 }
 
 /// Whether the surfaces touch at `uv` (their normals parallel, [`SAMPLED_PARALLEL`], as
@@ -2184,6 +2244,83 @@ mod tests {
         // on the crossing: nothing to record
         let r = read(&|_| 0.0);
         assert!(r.bound.1 <= slack && r.dist <= slack);
+    }
+
+    /// Row PF6984 (t2): a record of readings that each stand within `e` of their distance covers
+    /// the record of any such distances. Three equal readings `a` of `a - e, a + e, a - e` read
+    /// no sag, and the distances themselves are recorded within `a + 1.5 e`.
+    #[test]
+    fn a_record_of_uncertain_readings_covers_their_second_differences() {
+        // exact in binary: every number below is a small multiple of `e`
+        let (a, e) = (1.0 / 65536.0, 1.0 / 1_048_576.0);
+        let worst = record(&[a - e, a + e, a - e]);
+        assert_eq!(worst, a + 1.5 * e);
+        for sign in [1.0, -1.0] {
+            let true_at = |i: usize| a + sign * if i.is_multiple_of(2) { -e } else { e };
+            let col: [f64; SPAN_POINTS] = std::array::from_fn(true_at);
+            assert!(record_within(&[a; SPAN_POINTS], e) >= record(&col));
+        }
+        let told = record_within(&[a; 3], e);
+        assert!((worst..worst + 1e-18).contains(&told), "{told} {worst}");
+        // no uncertainty: the reading's bits
+        let col = [0.1 * a, 0.7 * a, 0.3 * a, 0.9 * a];
+        assert_eq!(record_within(&col, 0.0), record(&col));
+    }
+
+    /// Row PF6984 (t2): the sag of a debt past the zone is waived only where the debt is
+    /// certain at the readings' uncertainty `e`: a traced distance past the zone, every held one
+    /// within what was stated, none larger than the traced one there.
+    #[test]
+    fn a_debt_is_waived_its_sag_only_where_it_is_certain() {
+        let zone = 1.0 / 65536.0;
+        let e = zone / 64.0;
+        // one point stands `rise` over the rest, so there is a sag past what is stated
+        let bent = |base: f64, rise: f64| {
+            let mut col = [base; SPAN_POINTS];
+            col[3] += rise;
+            col
+        };
+        let ask = |now, before, same: bool, slack: f64, stated: f64| {
+            let same = [same; SPAN_POINTS];
+            Channel {
+                now,
+                before,
+                same,
+                slack,
+            }
+            .judged(stated, zone)
+        };
+        let peak = 1.5 * zone;
+        let col = bent(peak - 8.0 * e, 8.0 * e);
+        // exact readings: a tie is a tie, and what was stated may be the peak itself
+        assert_eq!(ask(col, col, false, 0.0, peak), Some(record(&col)));
+        // a last place more than it was, or than was stated, is not
+        let grown = col.map(f64::next_up);
+        assert_eq!(ask(grown, col, false, 0.0, 1.01 * peak), None);
+        assert_eq!(ask(col, col, false, 0.0, peak.next_down()), None);
+
+        // uncertain by `e`: equal readings may hide a growth of `2 e`
+        let stated = peak + e + e / 1024.0;
+        assert!(record_within(&col, e) > stated);
+        assert_eq!(ask(col, col, false, e, stated), None);
+        // and do not where the clamp did not move that image: they are one distance
+        assert_eq!(ask(col, col, true, e, stated), Some(record_within(&col, e)));
+        // nor where every held reading is more than `2 e` under the traced one
+        let above = |by: f64| col.map(|d| d + by);
+        assert_eq!(ask(col, above(2.0 * e), false, e, stated), None);
+        assert!(ask(col, above(2.0 * e + e / 1024.0), false, e, stated).is_some());
+        // within what was stated at the most it can be, the same distance or not
+        assert_eq!(ask(col, col, true, e, peak + e), None);
+        assert_eq!(ask(col, above(4.0 * e), false, e, peak + e), None);
+
+        // a traced reading less than `e` past the zone need not have been outside it
+        let near = |past: f64| bent(zone + past - 8.0 * e, 8.0 * e);
+        let stated = zone + 1.5 * e;
+        assert!(record_within(&near(e / 2.0), e) > stated);
+        assert_eq!(ask(near(e / 2.0), near(e / 2.0), true, e, stated), None);
+        let (past, stated) = (e + e / 1024.0, zone + 2.0 * e + e / 256.0);
+        assert!(record_within(&near(past), e) > stated);
+        assert!(ask(near(past), near(past), true, e, stated).is_some());
     }
 
     /// Row PF3905: an inner sample with no normal (a cone's apex, as the cabin's crossing node
