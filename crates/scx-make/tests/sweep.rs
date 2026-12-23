@@ -10277,6 +10277,45 @@ fn a_rise_under_the_places_rounding_is_recorded_by_a_sweep() {
     }
 }
 
+/// Row `PF7446`: a section past a lone bend's axis by 1 has a vertex `e` short of it too, which the cut
+/// and the revolve put on it: the side from there gains `theta h (e^2 + e R) / 6`, recorded.
+#[test]
+fn a_vertex_short_of_a_lone_bends_axis_put_on_it_records_what_it_gains() {
+    for (k, frame) in plain_and_moved().iter().enumerate() {
+        for e in [3e-6, 2.0_f64.powi(-20)] {
+            let points = [
+                [-4.0, 0.0],
+                [3.0, 0.0],
+                [3.0, 1.0],
+                [2.0 - e, 2.0],
+                [-4.0, 4.0],
+            ];
+            let what = format!("frame {k} short by {e:e}");
+            let made = lone_in(frame, &[polygon(&points)], 2.0, 1.0)
+                .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert_warned_per_record(&made.body, &made.faces.warnings, &what);
+            let gained = 2.0 / 6.0 * (e * e + 6.0 * e);
+            let bound: f64 = made.body.removed().iter().map(|r| r.bound).sum();
+            assert!(
+                gained <= bound,
+                "{what}: {gained:e} {:?}",
+                made.body.removed()
+            );
+            if k == 0 {
+                assert!(
+                    bound <= 13.0 * gained,
+                    "{what}: {gained:e} {:?}",
+                    made.body.removed()
+                );
+                let [_, near, far] = about_line(&points, 2.0);
+                let mass = measure_to(&made.body, 1e-13).unwrap();
+                let off = (mass.volume - near - far).abs();
+                assert!(off <= mass.removed + mass.error.volume, "{what}: {off:e}");
+            }
+        }
+    }
+}
+
 /// Row `PF7446`: a side drawn square to a bend's axis turns its own plane, and nothing is recorded or
 /// warned, in a skew frame far off too, where every place is rounded.
 #[test]

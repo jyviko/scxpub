@@ -899,18 +899,23 @@ impl<'r> Drawn<'r> {
                     let line = (Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0));
                     out.push(flattened([own(start), own(end)], line, angle, size));
                 }
+                // the drawn ends within the resolution of the axis on this piece's side of it: the
+                // piece ends there, wherever the cut or the revolve then put it
+                let side = if start.x + end.x < 0.0 { -1.0 } else { 1.0 };
+                let near: Vec<(f64, bool)> = (ends.clone().flatten().map(|d| self.past(d)))
+                    .filter(|&(off, _)| off * side >= -rounding && off.abs() <= zone + rounding)
+                    .collect();
                 let e = [start, end]
                     .into_iter()
                     .filter(|q| q.x.abs() <= zone)
                     .map(|q| {
-                        // the drawn end it is, if it is one
-                        let drawn = (ends.clone().flatten().map(|d| self.past(d)))
-                            .find(|(off, _)| (off - q.x).abs() <= rounding);
-                        match drawn {
-                            Some((_, true)) => 0.0,
-                            Some((off, false)) => off.abs().max(q.x.abs()) + rounding,
-                            None if q.x.abs() <= rounding => 0.0,
-                            None => q.x.abs() + rounding,
+                        let drawn = near.iter().filter(|&&(_, on)| !on);
+                        let most = drawn.fold(0.0, |m: f64, (off, _)| m.max(off.abs() + rounding));
+                        // with none, the segment's own point on the axis, to rounding
+                        if near.is_empty() && q.x.abs() > rounding {
+                            q.x.abs() + rounding
+                        } else {
+                            most
                         }
                     })
                     .fold(0.0, f64::max);
