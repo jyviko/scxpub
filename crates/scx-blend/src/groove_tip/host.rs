@@ -4,33 +4,35 @@
 //! is not a sphere, so no cone section turned about a wall's normal is its rim's chamfer.
 //!
 //! The law is the sphere's ([`super`]): each rim's chamfer is its D59 section run on along the
-//! whole rim its wall cuts in the host, and each wall's chamfer is kept on its own side of the
-//! walls' bisector. Here the whole-rim chamfer is the blend's own: with `H_w` the half-space
-//! wall `w` faces (the groove's air and the other wall's side), `T_w = P \ H_w` is the host cut
-//! by wall `w` alone, whose rim on the wall is one closed loop, and `C_w` the equal chamfer of
-//! that loop (held at every station, row `PF6269`). On wall `w`'s side `K_w` of the bisector
-//! the part is `T_w` there (the other wall's cut lies wholly on the other side), so option F
-//! is the part less, on each side, what its wall's whole-rim chamfer takes off there:
+//! whole rim its wall cuts in the host, and the two bevels trim each other where they meet.
+//! Here the whole-rim chamfer is the blend's own: with `H_w` the half-space wall `w` faces (the
+//! groove's air and the other wall's side), `T_w = P \ H_w` is the host cut by wall `w` alone,
+//! whose rim on the wall is one closed loop, and `C_w` the equal chamfer of that loop (held at
+//! every station, row `PF6269`). The groove is `H_a ∩ H_b`, so the part is `T_a ∪ T_b`, and
+//! chamfered it is `C_a ∪ C_b`: material goes only where neither wall's chamfered part holds
+//! it. So the part loses what each wall's chamfer takes off outside the other's part:
 //!
-//! `F = P \ ((T_a \ C_a) ∩ K_a) \ ((T_b \ C_b) ∩ K_b)`.
+//! `F = P \ ((T_a \ C_a) \ C_b) \ ((T_b \ C_b) \ C_a)`.
+//!
+//! No mirror plane is asked (row `PF7095`): where the walls' bisector takes the host onto
+//! itself the bevels meet on it, and this is the sphere's trim; on a torus's slit turned off
+//! its symmetry they meet beside it, and a trim on the bisector would leave a step (t2 zzQK).
 //!
 //! Only the loop through the groove's rim is chamfered, so where a wall's plane also cuts the
 //! host elsewhere (a torus's far side) that cut is no part of the removal. Past `s*` each
 //! chamfer runs on round the host and closes on itself (row `PF6109`), as the sphere's does;
-//! below it the two meet on the bisector. Which happened is read from the part as cut: a
+//! below it the two meet. Which happened is read from the part as cut: a
 //! bevel's rail on the host that closes on itself is warned there
 //! ([`scx_brep::op::WarningKind::ChamferRanRound`], [`closure`]), as the sphere's is.
 //!
 //! Where it applies: the groove's topology ([`super::groove`]), its host face an analytic
 //! torus (the dispatch in [`super::chamfer_closing_groove`]; a cylinder is read here too, for
 //! when a rod's whole-rim chamfer holds its setbacks, row `PF1992`), its walls analytic
-//! planes meeting in a concave root, and mirror geometry (the bisector takes the host onto
-//! itself, where the two chamfers meet on it: the truth's equal-q trim, t2 zzQK; a tilted
-//! torus groove is the blend's). Every other face of the part is the blend's business inside
-//! `C_w` (a rod's end discs).
+//! planes meeting in a concave root. Every other face of the part is the blend's business
+//! inside `C_w` (a rod's end discs).
 //!
-//! Cost: two blocks per wall and the bisector, two equal chamfers of a closed rim, eight
-//! Booleans, on one allowance.
+//! Cost: a block a wall, two equal chamfers of a closed rim, eight Booleans, on one
+//! allowance.
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, Warning, settle};
@@ -108,14 +110,11 @@ pub(super) fn option_f(
     let Some(reach) = body.bounding_box().map(|b| b.max_distance_to_point(t0)) else {
         return Ok(None);
     };
-    if !mirrors(&host, n, t0, reach, zone) {
-        return Ok(None);
-    }
     // from here the plan applies: where it does not build, that is the answer
     let tip = g.tips[0];
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let mut removals = Vec::with_capacity(2);
+    let mut rings = Vec::with_capacity(2);
     let mut made_by = Vec::with_capacity(2);
     for ((axis, side), (_, rim)) in [(a0, n), (a1, -n)].into_iter().zip(&g.walls) {
         let Some(&first) = rim.first() else {
@@ -154,11 +153,6 @@ pub(super) fn option_f(
         )
         .map_err(|e| refused(e, tip, cx))?
         .body;
-        let keep = half_space(t0, side, reach, &mut budget, cx).map_err(|e| refused(e, tip, cx))?;
-        let kept = booled(&ring, &keep, BooleanOp::Intersect, &mut budget, cx)
-            .map_err(|e| refused(e, tip, cx))?
-            .body;
-        removals.push(kept);
         let surfaces: Vec<(Surface, crate::MadeBlend)> = chamfered
             .made
             .iter()
@@ -168,10 +162,20 @@ pub(super) fn option_f(
             })
             .collect();
         made_by.push((side, rim, surfaces));
+        rings.push((ring, chamfered.done.body));
     }
-    let [r0, r1] = removals.as_slice() else {
+    let [(ring0, whole0), (ring1, whole1)] = rings.as_slice() else {
         return Ok(None);
     };
+    // each wall's ring where the other wall's chamfered part does not hold it: the two bevels
+    // trim each other on their own intersection
+    let mut exposed = |ring: &Brep, other: &Brep| {
+        booled(ring, other, BooleanOp::Subtract, &mut budget, cx).map(|d| d.body)
+    };
+    let r0 = exposed(ring0, whole1);
+    let r1 = exposed(ring1, whole0);
+    let r0 = &r0.map_err(|e| refused(e, tip, cx))?;
+    let r1 = &r1.map_err(|e| refused(e, tip, cx))?;
     let first =
         booled(body, r0, BooleanOp::Subtract, &mut budget, cx).map_err(|e| refused(e, tip, cx))?;
     let second = booled(&first.body, r1, BooleanOp::Subtract, &mut budget, cx)
@@ -230,33 +234,6 @@ pub(super) fn option_f(
         made,
         Vec::new(),
     )))
-}
-
-/// Whether the plane through `at` square to `n` takes `host` onto itself to within `zone`, over
-/// a torus's whole surface or the part of a cylinder within `reach` of `at`.
-///
-/// The image has its centre `o` moved by `2 |(o - at) . n|`, and its axis `z` turned to
-/// `z - 2 (z . n) n`: from `z` by a chord of `2 |z . n|`, from `-z` (the same axis) by
-/// `2 |z x n|`. The turn that takes the one axis to the other moves a point `l` from the centre
-/// by at most the chord times `l`, and the surface has no other freedom, so the sum is how far
-/// any point of the image can stand from the host. A cylinder's centre is any point of its
-/// axis: the foot of `at` is taken.
-fn mirrors(host: &Surface, n: Vec3, at: Point3, reach: f64, zone: f64) -> bool {
-    let (centre, z, far) = match host {
-        Surface::Cylinder(c) => {
-            let (o, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
-            let foot = o + z * (at - o).dot(z);
-            (foot, z, reach + (foot - at).length())
-        }
-        Surface::Torus(t) => (
-            t.frame().origin(),
-            Vec3::from(t.frame().z()),
-            t.major().mm() + t.minor().mm(),
-        ),
-        _ => return false,
-    };
-    let turn = z.dot(n).abs().min(z.cross(n).length());
-    2.0 * ((centre - at).dot(n).abs() + turn * far) <= zone
 }
 
 /// The half-space on the `n` side of the plane through `at` square to `n`, as a block
@@ -389,79 +366,8 @@ mod tests {
 
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
-    use scx_num::fmath;
-    use scx_num::frame::Sense;
-    use scx_surface::{Cylinder, Torus};
 
     use super::*;
-
-    /// Option F trims the two chamfers on the walls' bisector, which holds only where that
-    /// plane mirrors the host: off it the two bevels cross the plane in different curves and
-    /// the trim leaves a step. So a slit turned about z on the case lab's torus (tube 10 about z
-    /// through (0, -35, 0)) or on its rod along x is the blend's, at 15 and 20 degrees as at a
-    /// hundredth; only the untilted slit is option F's.
-    #[test]
-    fn a_tilted_slit_is_not_option_f() {
-        let mm = Length::from_mm;
-        let ring = Frame::new(Point3::new(0.0, -35.0, 0.0), Vec3::Z, Vec3::X).unwrap();
-        let rod = Frame::new(Point3::new(-40.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
-        let torus = Surface::Torus(Torus::new(ring, mm(35.0), mm(10.0), Sense::Forward).unwrap());
-        let cylinder = Surface::Cylinder(Cylinder::new(rod, mm(10.0), Sense::Forward).unwrap());
-        for (tilt, option_f) in [(0.0_f64, true), (0.01, false), (15.0, false), (20.0, false)] {
-            let (sn, c) = fmath::sin_cos(tilt.to_radians());
-            // the bisector's normal, x turned about z; the root's tip on y turned the same
-            let (n, tip) = (Vec3::new(c, sn, 0.0), Point3::new(-6.0 * sn, 6.0 * c, 8.0));
-            for host in [&torus, &cylinder] {
-                let got = mirrors(host, n, tip, 90.0, 1e-5);
-                assert_eq!(got, option_f, "{tilt} {host:?}");
-            }
-        }
-    }
-
-    /// The bisector mirrors the host only as far as no point of its image leaves the host by
-    /// more than the zone: turned 1e-5 rad off the torus's axis or off a plane through it, or off
-    /// square to the rod or its axis, the far points leave it by tens of zones (35 sin(2e-5) =
-    /// 7e-4 on the torus's major circle), though the cosine between the two directions is 1 to
-    /// 5e-11. A plane beside the centre moves the image by twice its offset.
-    #[test]
-    fn a_bisector_turned_or_beside_the_centre_is_no_mirror() {
-        let mm = Length::from_mm;
-        let (sn, c) = fmath::sin_cos(1e-5);
-        let at = Point3::new(3.0, -2.0, 1.0);
-        let on = |z: Vec3, x: Vec3| Frame::new(at, z, x).unwrap();
-        let torus = Torus::new(on(Vec3::Z, Vec3::X), mm(35.0), mm(10.0), Sense::Forward);
-        let rod = Cylinder::new(on(Vec3::Z, Vec3::X), mm(10.0), Sense::Forward);
-        let hosts = [
-            Surface::Torus(torus.unwrap()),
-            Surface::Cylinder(rod.unwrap()),
-        ];
-        for host in &hosts {
-            for (n, turned) in [
-                (Vec3::Z, Vec3::new(sn, 0.0, c)),
-                (Vec3::X, Vec3::new(c, 0.0, sn)),
-            ] {
-                assert!(mirrors(host, n, at, 60.0, 1e-5), "{n:?} {host:?}");
-                assert!(
-                    !mirrors(host, turned, at, 60.0, 1e-5),
-                    "{turned:?} {host:?}"
-                );
-            }
-            for (off, ok) in [(4e-6, true), (6e-6, false)] {
-                let beside = at + Vec3::X * off;
-                assert_eq!(
-                    mirrors(host, Vec3::X, beside, 60.0, 1e-5),
-                    ok,
-                    "{off} {host:?}"
-                );
-            }
-        }
-        // along the axis a rod is its own image at any offset, a torus is not
-        let along = at + Vec3::Z * 6e-6;
-        let got = hosts
-            .each_ref()
-            .map(|h| mirrors(h, Vec3::Z, along, 60.0, 1e-5));
-        assert_eq!(got, [false, true]);
-    }
 
     /// The torus's lower half: its flat face is a ring whose two loops, the circles of radius
     /// 45 and 25, have nested boxes, so a point of the inner circle lies in the outer one's box

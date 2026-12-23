@@ -4,9 +4,9 @@
 //! PF6268, PF6270, PF6109; the case lab's `groove_tip_in_sphere` with `host cylinder` and
 //! `host torus`): the two walls' rims close in a tip at each end of the root, where the groove
 //! is narrower than the chamfer. Option F (ruling D95): each wall's chamfer is its rim's whole
-//! chamfer on the host cut by that wall alone, kept on its own side of the walls' bisector
-//! (`groove_tip::host`). Below `s*` the two meet on the bisector; past it (1.5 here) each
-//! runs on round the host and closes on itself.
+//! chamfer on the host cut by that wall alone, the two trimmed on each other
+//! (`groove_tip::host`). Below `s*` the two meet; past it (1.5 here) each runs on round the
+//! host and closes on itself.
 //!
 //! Truth: the D59 sections swept along each whole rim and trimmed on the mirror plane, by the
 //! normal-plane sweep of the case lab's `tests/data/chamfer_wrap/wrap_truth.py` (t2 checked
@@ -44,6 +44,16 @@ fn grooved(torus: bool, z_a: f64, half: f64, proofs: Proofs) -> Brep {
 
 /// [`grooved`] built `x0` along x from there.
 fn grooved_at(x0: f64, torus: bool, z_a: f64, half: f64, proofs: Proofs) -> Brep {
+    turned_at(x0, torus, (z_a, half), 0.0, proofs)
+}
+
+/// [`grooved`] with the groove turned `tilt` degrees about z.
+fn grooved_turned(torus: bool, z_a: f64, half: f64, tilt: f64, proofs: Proofs) -> Brep {
+    turned_at(0.0, torus, (z_a, half), tilt, proofs)
+}
+
+/// [`grooved_turned`] built `x0` along x from there.
+fn turned_at(x0: f64, torus: bool, (z_a, half): (f64, f64), tilt: f64, proofs: Proofs) -> Brep {
     let host = with_cx(|cx| {
         if torus {
             let f = frame([x0, -35.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]);
@@ -54,7 +64,11 @@ fn grooved_at(x0: f64, torus: bool, z_a: f64, half: f64, proofs: Proofs) -> Brep
         }
     });
     let (sn, c) = fmath::sin_cos(half.to_radians());
+    let (st, ct) = fmath::sin_cos(tilt.to_radians());
+    let turn = |v: [f64; 3]| [ct * v[0] - st * v[1], st * v[0] + ct * v[1], v[2]];
     let wall = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
+        let [mut o, z, x] = [o, z, x].map(turn);
+        o[0] += x0;
         with_cx(|cx| {
             scx_make::block(&frame(o, z, x), [mm(40.0), mm(30.0), mm(40.0)], cx)
                 .unwrap()
@@ -62,11 +76,11 @@ fn grooved_at(x0: f64, torus: bool, z_a: f64, half: f64, proofs: Proofs) -> Brep
         })
     };
     let wa = wall(
-        [x0 - 40.0 * c, -15.0, z_a + 40.0 * sn],
+        [-40.0 * c, -15.0, z_a + 40.0 * sn],
         [sn, 0.0, c],
         [c, 0.0, -sn],
     );
-    let wb = wall([x0, -15.0, z_a], [-sn, 0.0, c], [c, 0.0, sn]);
+    let wb = wall([0.0, -15.0, z_a], [-sn, 0.0, c], [c, 0.0, sn]);
     let wedge = boolean_under(&wa, &wb, BooleanOp::Intersect, proofs);
     boolean_under(&host, &wedge, BooleanOp::Subtract, proofs)
 }
@@ -270,6 +284,51 @@ fn the_torus_slits_run_round_is_warned_where_each_rail_closes() {
             }
         }
     }
+}
+
+/// Row `PF7095`: the slit turned about the ring's axis, so the walls' bisector does not mirror
+/// the torus and the two bevels meet beside it. At 15 degrees it was refused (`blend_mitre`) at
+/// 1.412966 and 1.5; at zA 8, half 45, s 0.3 the blend's own mitre removed 0.243 too much.
+/// Both sides of the wrap threshold near 1.4129.
+///
+/// Truth: the two chamfered parts' union, the case lab's `tests/data/chamfer_wrap/union_truth.py`
+/// (two grids within 3e-5 of each other; at 15 degrees, 1.412966 and 1.5, a second integral, the
+/// section sweep, within 1.1e-3), and `exposed.py` for zA 8 and 7.2. Both take the D59 section
+/// as the law: they check the integrals and the trim, not the section. The pin builds
+/// 69051.494504, 69049.519527 and 69058.679587 at 15 degrees.
+#[test]
+fn a_turned_slits_bevels_trim_each_other_where_they_meet() {
+    for (tilt, z_a, half, s, want) in [
+        (15.0, 8.0, 45.0, 0.3, 69_058.922_89),
+        (20.0, 7.2, 32.5, 1.5, 69_011.654_594),
+        (10.0, 7.0, 10.0, 1.0, 69_054.910_468),
+        (5.0, 6.15, 5.0, 1.2, 69_036.953_06),
+        (15.0, 6.15, 5.0, 1.2, 69_036.888_42),
+        (20.0, 6.15, 5.0, 1.2, 69_036.979_95),
+        (15.0, 6.15, 5.0, 1.412_966, 69_019.163_01),
+        (5.0, 6.15, 5.0, 1.5, 69_010.202),
+        (15.0, 6.15, 5.0, 1.5, 69_010.530_02),
+        (20.0, 6.15, 5.0, 1.5, 69_011.377_49),
+    ] {
+        turned_at_union(tilt, (z_a, half), s, Proofs::Sample, want);
+    }
+}
+
+/// [`a_turned_slits_bevels_trim_each_other_where_they_meet`]'s slit at 15 degrees, past the wrap,
+/// cut and chamfered under Prove.
+#[test]
+fn a_turned_slit_is_chamfered_under_prove() {
+    turned_at_union(15.0, (6.15, 5.0), 1.5, Proofs::Prove, 69_010.530_02);
+}
+
+/// The slit turned `tilt` degrees, cut and both rims chamfered `s` under `proofs`: sound, and
+/// at the two chamfered parts' union, `want`.
+fn turned_at_union(tilt: f64, (z_a, half): (f64, f64), s: f64, proofs: Proofs, want: f64) {
+    let what = format!("turned {tilt}, zA {z_a} half {half} s {s} {proofs:?}");
+    let body = grooved_turned(true, z_a, half, tilt, proofs);
+    let rim = rims(&body);
+    let (out, _) = chamfer_under(&body, &rim, s, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+    at_option_f(&what, &out, half, s, want);
 }
 
 /// Under Prove a wall's whole-rim chamfer was refused at s 0.3 and 1.2 (a rib ends at no rail's end)

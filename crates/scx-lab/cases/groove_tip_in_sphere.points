@@ -361,8 +361,8 @@ point torus_groove_only_nurbs
   expect match
 
 point torus_tilt_chamfer
-  note Torus, the slit turned 15 degrees about z, rims chamfered 0.3: truth 69058.922889 (tests/data/chamfer_wrap/exposed.py: the two bevels trimmed on their own intersection, the bisector being no mirror plane). scx (69058.679573) and the pin (69058.679587) both remove 0.243 too much.
-  row PF1992
+  note Torus, slit turned 15 degrees, rims chamfered 0.3. Truth 69058.922889 (exposed.py; union_truth.py 69058.922895): the D59 bevels trimmed on each other, the bisector being no mirror plane. The pin (69058.679587) removes 0.243 too much, as scx did until PF7095.
+  row PF7095
   mode sample
   param blend chamfer
   param cut groove
@@ -647,7 +647,7 @@ point torus_wrap_nurbs
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx's option F arm (groove_tip::host) takes analytic cylinders and tori only, so the images stay on the blend (PF6337)
 
 point torus_tilt_wrap
-  note Torus, slit turned 15 degrees, 5 degrees, zA 6.15, chamfer 1.5, truth open off the mirror plane (t2 zzQK; the equal-q sweep's 69010.52072 is exploratory). The pin builds 69049.519527
+  note Torus, slit turned 15 degrees, half 5, zA 6.15, chamfer 1.5, past the wrap. Truth: the two walls' chamfered parts' union, 69010.53002 (union_truth.py: two grids and a second integral of the same D59 section, which they do not check). The pin builds 69049.519527, cutting 38.99 less.
   row PF7095
   mode sample
   param blend chamfer
@@ -683,7 +683,7 @@ point torus_tilt_wrap_nurbs
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point torus_tilt_between
-  note Torus, slit turned 15 degrees, chamfer 1.412966, near the rail-to-trim-plane thresholds 1.412959 and 1.412973 (exploratory: they assume the equal-q trim); truth open off the mirror plane (t2 zzQK; the equal-q sweep's 69019.15467 is exploratory). The pin builds 69051.494504 mm³.
+  note Torus, slit turned 15 degrees, half 5, zA 6.15, chamfer 1.412966, at the wrap threshold. Truth: the two walls' chamfered parts' union, 69019.16301 (union_truth.py: two grids and a second integral of the same D59 section, which they do not check). The pin builds 69051.494504, cutting 32.33 less.
   row PF7095
   mode sample
   param blend chamfer
