@@ -504,7 +504,8 @@ fn two_closed_rims_pair_corner_to_corner_whichever_way_they_run() {
             assert_eq!(f.stations, 5);
             assert_eq!(f.ends, [[FaceEnd::Corner; 2]; 2]);
             assert_eq!([f.edges[0].len(), f.edges[1].len()], [1, 1]);
-            assert_eq!(f.edges[0][0], ra[(k + 1) % 4]);
+            // with no pick the first face starts where the first chain does
+            assert_eq!(f.edges[0][0], ra[k]);
             // every station of the first rim meets its partner 20 along x and 5 down: no twist
             for w in [0.0, 0.1, 0.35, 0.5, 0.8] {
                 let (q0, q1) = (at(&f.blend, 0.0, w), at(&f.blend, 1.0, w));
