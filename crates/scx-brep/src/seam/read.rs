@@ -226,7 +226,9 @@ pub struct Contacts {
 #[derive(Debug, Clone, PartialEq)]
 #[must_use]
 pub enum Met {
-    /// Proved to meet it nowhere.
+    /// Proved to meet it nowhere: the curve does not cross this boundary of the face's chart on the
+    /// sheet of the wall about it. It says nothing of how far apart the two curves are in space, where
+    /// a wall comes back near itself at another place of its chart: who needs that checks it.
     Miss,
     /// It meets it at these places and no others: proved.
     Contacts(Contacts),
@@ -353,7 +355,7 @@ struct Line {
     /// The other coordinate at the piece's start and end.
     span: [f64; 2],
     /// How far off `at` the piece's pcurves come, in `c`, both uses', a whole number of periods
-    /// taken off the second: 0 or a rounding for a line of the chart held exactly.
+    /// taken off the second, with all that taking them off leaves in doubt.
     loose: f64,
     /// How far apart along the line the two uses' ends stand, in `w`.
     ends_loose: f64,
@@ -374,19 +376,21 @@ impl Line {
         if self.across != other.across || self.sign.to_bits() != other.sign.to_bits() {
             return None;
         }
-        let less = |d: f64, period: Option<f64>| period.map_or(0.0, |p| (d / p).round() * p);
-        let d = other.at - self.at;
-        let off = (d - less(d, periods[0])).abs();
-        // An exact lift is off by the rounding of its own value only, that every reading counts.
-        let off = if off <= rounding(other.at) { 0.0 } else { off };
-        let [a, b] = [0, 1].map(|i| {
+        let turns = |d: f64, period: Option<f64>| period.map_or(0.0, |p| (d / p).round());
+        let apart = |x: f64, y: f64| Ivl::from(y).sub_ulp(Ivl::from(x));
+        let d = apart(self.at, other.at);
+        let off = turned_back(d, turns(d.mid(), periods[0]), periods[0]).mag();
+        let d = [0, 1].map(|i| {
             let of = |l: &Self| if i == 0 { l.span[0] } else { l.span[1] };
-            of(other) - of(&self)
+            let (x, y) = (of(&self), of(other));
+            // The two are points of their pcurves, each known to its rounding.
+            (apart(x, y), rounding(x) + rounding(y))
         });
-        let lift = less(0.5 * (a + b), periods[1]);
+        let lift = turns(0.5 * (d[0].0.mid() + d[1].0.mid()), periods[1]);
+        let end = |(d, by): (Ivl, f64)| turned_back(d, lift, periods[1]).mag() + by;
         Some(Self {
-            loose: self.loose.max(off + other.loose),
-            ends_loose: (a - lift).abs().max((b - lift).abs()),
+            loose: self.loose.max((off + other.loose).next_up()),
+            ends_loose: end(d[0]).max(end(d[1])).next_up(),
             ..self
         })
     }
@@ -398,7 +402,7 @@ impl Line {
 pub struct SeamPiece {
     wall: Surface,
     curve: Curve,
-    /// The first use's pcurve.
+    /// The pcurve of the use fewer periods off, whichever is given first.
     pcurve: Curve2,
     interval: Extent1d,
     reach: f64,
@@ -406,7 +410,7 @@ pub struct SeamPiece {
     gap: Bound,
     /// The most either is recorded to stand off.
     most: f64,
-    /// A proved bound for the first pcurve, measured once a curve comes near ([`SeamPiece::own_gap`]).
+    /// A proved bound for `pcurve`, measured once a curve comes near ([`SeamPiece::own_gap`]).
     own: OnceLock<Option<f64>>,
     /// `None` where the piece is no line of the chart (a face cut open along a slanted edge):
     /// only a curve clear of it, or that meets it at ends they share, is then read.
@@ -432,6 +436,17 @@ const fn sign(x: f64) -> f64 {
 /// The rounding of a pcurve's coordinate of size `x`, and of a difference of two.
 const fn rounding(x: f64) -> f64 {
     64.0 * f64::EPSILON * (1.0 + x.abs())
+}
+
+/// `x` less `turns` whole periods, outward: a period of `2 pi` is no double, so each is known to one
+/// double on both sides.
+fn turned_back(x: Ivl, turns: f64, period: Option<f64>) -> Ivl {
+    match period {
+        Some(p) if turns != 0.0 => {
+            x.sub_ulp(Ivl::from(turns).mul_ulp(Ivl::new(p.next_down(), p.next_up())))
+        }
+        _ => x,
+    }
 }
 
 /// The diagonal of the box `curve` keeps in over `[a, b]`.
@@ -513,28 +528,35 @@ impl SeamPiece {
             line_sampled: false,
         };
         let sampled = OnceLock::new();
-        out.line = out.read_line(one.pcurve, &sampled).and_then(|line| {
-            if one.pcurve == two.pcurve {
-                return Some(line);
-            }
-            let other = out.read_line(two.pcurve, &sampled)?;
-            let periods = [line.across, 1 - line.across].map(|k| out.domain(k).period());
-            let both = line.with(&other, periods)?;
-            // Farther apart than the reach they are two lines.
-            let [a, b] = both.ends();
-            let c = Ivl::new(both.at - both.loose, both.at + both.loose);
-            let w = Ivl::new(a, b);
-            let near = |k: usize, by: f64, c: Ivl, w: Ivl| {
-                by <= 0.0 || by * out.speed(k, c, w, &sampled).whole <= out.reach
-            };
-            (near(line.across, both.loose, c, w) && near(1 - line.across, both.ends_loose, w, c))
+        let mut line = out.read_line(one.pcurve, &sampled);
+        if one.pcurve != two.pcurve {
+            let other = out.read_line(two.pcurve, &sampled);
+            line = line.zip(other).and_then(|(mut line, mut other)| {
+                if other.at.abs() < line.at.abs() {
+                    (line, other) = (other, line);
+                    out.pcurve = two.pcurve.clone();
+                }
+                let periods = [line.across, 1 - line.across].map(|k| out.domain(k).period());
+                let both = line.with(&other, periods)?;
+                // Farther apart than the reach they are two lines. So little apart as `FLAT`, no speed
+                // need be read: the line is that much wider in either case.
+                let [a, b] = both.ends();
+                let c = Ivl::new(both.at - both.loose, both.at + both.loose);
+                let w = Ivl::new(a, b);
+                let near = |k: usize, by: f64, c: Ivl, w: Ivl| {
+                    by <= reach * FLAT || by * out.speed(k, c, w, &sampled).whole <= reach
+                };
+                (near(line.across, both.loose, c, w)
+                    && near(1 - line.across, both.ends_loose, w, c))
                 .then_some(both)
-        });
+            });
+        }
+        out.line = line;
         out.line_sampled = sampled.get().is_some();
         out
     }
 
-    /// A proved bound on how far the curve stands from its first pcurve, all along; `None` where the
+    /// A proved bound on how far the curve stands from [`SeamPiece::pcurve`], all along; `None` where the
     /// search proves none. Measured once.
     // perf: one search of the seam's own gap, only where a curve comes within the recorded one of it,
     // or that is not proved.
@@ -815,7 +837,8 @@ impl SeamPiece {
     fn apart(&self, rail: &OnWall<'_>) -> bool {
         let of = |c: &Curve, over: Extent1d| c.enclose_over(over.min(), over.max());
         let (p, q) = (of(rail.curve, rail.over), of(&self.curve, self.interval));
-        let far = self.reach + rail.gap.value() + self.most;
+        let ivl = |x: f64| Ivl::from(x);
+        let far = (ivl(self.reach) + ivl(rail.gap.value()) + ivl(self.most)).hi;
         [p.x - q.x, p.y - q.y, p.z - q.z]
             .iter()
             .any(|d| d.is_finite() && d.mig() > far)
@@ -887,10 +910,20 @@ impl SeamPiece {
         let mut met = Contacts::NONE;
         for turn in first..=last {
             Halt::charge(budget, stop)?;
+            let turn = turn as f64;
+            let at = line.at + turn * period.unwrap_or(0.0);
+            // What the turns leave in doubt of the copy's place widens its line. Near 0 it can be far
+            // more than the place's own rounding.
+            let slack = turned_back(Ivl::from(line.at), -turn, period)
+                .sub_ulp(Ivl::from(at))
+                .mag();
             let walk = Walk {
                 piece: self,
-                line,
-                at: line.at + turn as f64 * period.unwrap_or(0.0),
+                line: Line {
+                    loose: (line.loose + slack).next_up(),
+                    ..line
+                },
+                at,
                 rail,
                 gap,
                 own,
@@ -901,7 +934,7 @@ impl SeamPiece {
             let ivl = |x: f64| Ivl::from(x);
             let w = part(rail.pcurve.point(over.mid()), 1 - line.across);
             let speed = self.speed(line.across, ivl(walk.at), ivl(w), &sampled);
-            if !(rounding(walk.at) * speed.whole <= self.reach) {
+            if !((rounding(walk.at) + slack) * speed.whole <= self.reach) {
                 return Err(undecided);
             }
             walk.read(&mut met, budget, stop)?;
@@ -1307,6 +1340,23 @@ mod tests {
         ] {
             let met = beside_a_loose_seam(uses);
             assert!(is_undecided(&met), "{uses:?} {met:?}");
+        }
+        // A lift of many turns, either way: what is left of it is in doubt by more than the rounding
+        // where the curve is, and keeps the offset.
+        for turns in [1e8, 6e7, 1e6, 1.0] {
+            for turns in [turns, -turns] {
+                let far = (turns * TAU + 5e-6, 2e-7);
+                for uses in [[first, far], [far, first]] {
+                    let met = beside_a_loose_seam(uses);
+                    assert!(is_undecided(&met), "{uses:?} {met:?}");
+                }
+            }
+        }
+        // Both so far off: whatever is said of it, no miss.
+        for turns in [1e8, -1e8] {
+            let far = (turns * TAU + 5e-6, 2e-7);
+            let met = beside_a_loose_seam([far, far]);
+            assert!(!matches!(met, Ok(Met::Miss)), "{far:?}");
         }
         // Both where the seam is: the crossing.
         let there = (5e-6, 2e-11);
@@ -2195,6 +2245,80 @@ mod tests {
             [None; 2],
         ));
         assert!(met.events.is_empty() && met.along.is_empty(), "{met:?}");
+    }
+
+    /// A closed wall that comes back near itself: its seam is on one side of a slab 5e-6 thick, and a
+    /// curve on the other, half a turn off. They are nearer in space than their gaps, and the curve
+    /// crosses over the seam, but it does not cross the chart's boundary: a miss. A curve across the
+    /// seam's own side, a turn on, crosses it.
+    #[test]
+    fn a_curve_on_a_wall_s_other_lip_misses_the_seam() {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        const THICK: f64 = 5e-6;
+        let section = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, THICK],
+            [-1.0, THICK],
+            [-1.0, 0.0],
+            [0.0, 0.0],
+        ];
+        let net = section
+            .iter()
+            .flat_map(|&[x, y]| [-3.0, 3.0].map(|z| [x, y, z]))
+            .collect();
+        let us = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+        let vs = KnotVector::new(1, vec![-3.0, -3.0, 3.0, 3.0]).unwrap();
+        let wall = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(us, vs, Net::new(6, 2, net).unwrap(), None)
+                .unwrap()
+                .with_periods(),
+        ));
+        assert_eq!(wall.domain().u.period(), Some(5.0));
+        let line = |p: [f64; 3], d: [f64; 3], q: Point2, e: Vec2| -> (Curve, Curve2) {
+            let k = || KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+            let three = [-1.0, 1.0]
+                .map(|t| [0, 1, 2].map(|i| p[i] + t * d[i]))
+                .to_vec();
+            let two = [-1.0, 1.0].map(|t| [q.x + t * e.x, q.y + t * e.y]).to_vec();
+            (
+                Curve::Nurbs(Arc::new(NurbsCurve::new(k(), three, None).unwrap())),
+                Curve2::Nurbs(Arc::new(NurbsCurve::new(k(), two, None).unwrap())),
+            )
+        };
+        let up = Vec2::new(0.0, 1.0);
+        let (c, one) = line([0.0; 3], [0.0, 0.0, 1.0], Point2::new(0.0, 0.0), up);
+        let (_, two) = line([0.0; 3], [0.0, 0.0, 1.0], Point2::new(5.0, 0.0), up);
+        let uses = [&one, &two].map(|pcurve| SeamUse {
+            pcurve,
+            gap: Bound::Proved(THICK),
+        });
+        let piece = SeamPiece::new(&wall, &c, uses, over(-1.0, 1.0), REACH);
+        let slant = Vec2::new(-0.05, 1.0);
+        let r = line(
+            [0.0, THICK, 0.0],
+            [0.1, 0.0, 1.0],
+            Point2::new(2.5, 0.0),
+            slant,
+        );
+        for gap in [1e-12, THICK] {
+            let met = read(&piece, &r, (-0.5, 0.5), gap, [None; 2]).unwrap();
+            assert_eq!(met, Met::Miss, "{gap}");
+        }
+        let exact = uses.map(|u| SeamUse {
+            gap: Bound::Proved(0.0),
+            ..u
+        });
+        let piece = SeamPiece::new(&wall, &c, exact, over(-1.0, 1.0), REACH);
+        // `u` from 4.86 to 5.04.
+        let r = line(
+            [-0.05, 0.0, 0.0],
+            [0.1, 0.0, 1.0],
+            Point2::new(4.95, 0.0),
+            Vec2::new(0.1, 1.0),
+        );
+        let met = proved(read(&piece, &r, (-0.9, 0.9), 1e-12, [None; 2]));
+        assert_eq!(met.events.len(), 1, "{met:?}");
     }
 
     /// A seam whose own pcurve leaves its line by half the reach: a curve between the two may cross

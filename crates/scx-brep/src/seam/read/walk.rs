@@ -18,7 +18,7 @@ use scx_nurbs::Approach;
 
 use super::{
     COPIES, CUTS, Contacts, EndOn, Event, FLAT, Halt, Line, OnWall, ROUGH_CUTS, STEPS, SeamPiece,
-    Stand, Turn, part, part_over, root, rounding, sign, spread,
+    Stand, Turn, part, part_over, root, rounding, sign, spread, turned_back,
 };
 
 /// Parts a stretch is measured in.
@@ -507,7 +507,10 @@ impl Walk<'_> {
         let k = 1 - self.line.across;
         let w = part_over(self.over(a, b), k);
         let [s, e] = self.line.ends();
-        let (s, e) = (s - self.line.ends_loose, e + self.line.ends_loose);
+        let (s, e) = (
+            (s - self.line.ends_loose).next_down(),
+            (e + self.line.ends_loose).next_up(),
+        );
         match self.piece.domain(k).period() {
             None => w.hi < s || w.lo > e,
             Some(p) => {
@@ -516,7 +519,7 @@ impl Walk<'_> {
                 }
                 let k = ((s - w.lo) / p).floor();
                 // The copy that ends before the piece starts, and the next, past its end.
-                w.hi + k * p < s && w.lo + (k + 1.0) * p > e
+                turned_back(w, -k, Some(p)).hi < s && turned_back(w, -(k + 1.0), Some(p)).lo > e
             }
         }
     }
@@ -529,7 +532,11 @@ impl Walk<'_> {
         if !self.past(a, b) {
             return false;
         }
-        let far = self.piece.reach + self.gap + self.own;
+        // The least the boxes are apart, against the most that is allowed.
+        let ivl = |x: f64| Ivl::from(x);
+        let far = (ivl(self.piece.reach) + ivl(self.gap) + ivl(self.own))
+            .square()
+            .hi;
         let iv = self.piece.interval;
         let mut left = vec![(self.wide(a, b), (iv.min(), iv.max()))];
         for _ in 0..PARTED {
@@ -538,8 +545,8 @@ impl Walk<'_> {
             };
             let p = self.rail.curve.enclose_over(a, b);
             let q = self.piece.curve.enclose_over(s, e);
-            let off = [p.x - q.x, p.y - q.y, p.z - q.z].map(Ivl::mig);
-            if off.iter().map(|x| x * x).sum::<f64>() > far * far {
+            let d = [p.x - q.x, p.y - q.y, p.z - q.z].map(Ivl::square);
+            if (d[0] + d[1] + d[2]).lo > far {
                 continue;
             }
             let (m, n) = (0.5 * (a + b), 0.5 * (s + e));
@@ -560,14 +567,12 @@ impl Walk<'_> {
         let k = 1 - self.line.across;
         let w = part_over(self.over(a, b), k);
         let [s, e] = self.line.ends();
-        let turn = self
-            .piece
-            .domain(k)
-            .period()
-            .map_or(0.0, |p| ((w.mid() - 0.5 * (s + e)) / p).round() * p);
+        let period = self.piece.domain(k).period();
+        let turns = period.map_or(0.0, |p| ((w.mid() - 0.5 * (s + e)) / p).round());
+        let here = turned_back(w, turns, period);
         let p = self.over(a, b);
         let more = self.line.ends_loose + self.band([a, b], part_over(p, self.line.across), w).w;
-        s + more < w.lo - turn && w.hi - turn < e - more
+        (s + more).next_up() < here.lo && here.hi < (e - more).next_down()
     }
 
     /// The stretches of `[a, b]`, on the line, that are beside the piece: `w` between both its
