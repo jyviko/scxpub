@@ -14,6 +14,7 @@ mod bo29_operands;
 mod bore_tangent_inside;
 mod bore_wall;
 mod boss_over_edge;
+mod bowed_side;
 mod bowed_tip;
 mod boxes_a_hair_apart;
 mod carried_sides;

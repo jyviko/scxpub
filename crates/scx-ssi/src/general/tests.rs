@@ -854,6 +854,7 @@ mod algebraic;
 mod apart;
 mod band_astride;
 mod beside_rim;
+mod bowed_side;
 mod corner_graze;
 mod curve_kind;
 mod extrusion_corner;
