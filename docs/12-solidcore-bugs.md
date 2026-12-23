@@ -259,6 +259,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`band-cut-foreign-sections`](#band-cut-foreign-sections): the check that a blend would cut the part in pieces refuses a chamfer from ball sections far off its edge, on its faces' extensions.
 - [`pin-torus-box-corner-small-upright-refused`](#pin-torus-box-corner-small-upright-refused): every edge of a torus cut by a box rounded at once is refused where the upright edges' radius is smaller than the curves', though the ball fits.
 - [`near-contact-distance-too-far`](#near-contact-distance-too-far): the least distance of two splines or two cones that touch or nearly touch is read up to 1.4e-3 too far, and marked exact.
+- [`round-to-a-creased-posts-foot-refused`](#round-to-a-creased-posts-foot-refused): a rim round whose foot ends within 3e-5 of its post's end is refused where the post's net is creased inward by 5e-8, and built creased outward.
 - [`vertex-box-band`](#vertex-box-band): a point is taken to be on a vertex when it is within the tolerance along each axis, so up to √3 times the tolerance away.
 
 **Low-level numbers**
@@ -7214,3 +7215,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (row PF7372): builds the hole opened into the round at every place, Full clean. Until then it built the first 0.0636 mm3 short at most places and refused at the others.
 - Evidence: crates/scx-blend/tests/consumed.rs `a_mouth_touching_a_rim_round_s_contact_opens_at_every_turn`, `a_mouth_touching_a_straight_round_s_contact_opens_at_every_turn`.
 - Row: none for the refusal (scx right). Seen: pin 6fc7c8262c.
+
+
+
+
+### `round-to-a-creased-posts-foot-refused`
+
+**solidcore refuses a rim round that takes nearly all of the wall below it where the wall's net is creased by 5e-8 at its cut, one way and not the other, and at a small lean refuses it on the plain cylinder too.**
+- Input: a flange of radius 6 up to z 1, on it a post of radius 5 and `h` high, then a cone leaning in by `theta` over 2; the rim between post and cone rounded by 1, `h` = tan(theta / 2) + `gap`. The post as its net over one turn, the first row after the cut moved out or in by 5e-8 of its leg.
+- Truth: the closed form, `pi (36 + 25 gap + ...)` (`rounded` in the test): 267.1636649496 at 0.1 rad and `gap` 1e-5. The crease moves it by under 2e-5.
+- solidcore (pin 6fc7c8262c, run): at 0.1 and 1 rad the plain post and the outward crease build; the inward one is `NotSolidBecause(Invalid)` from `gap` 0 to 3e-5 and builds at 1e-4. At 0.01 rad the plain post is refused too from 5e-6 to 1e-4 (fillet status 1001).
+- scx (PF7192): builds each of these from `gap` 5e-6 up, to within 3e-5 of the closed form, no finding at check.
+- Evidence: scx-blend `tests/narrow_wall_strip.rs`; research 88, "PF7192 as built".
+- Row: none for the pin (scx right). Seen: pin 6fc7c8262c.

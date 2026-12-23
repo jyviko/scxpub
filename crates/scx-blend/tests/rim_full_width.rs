@@ -33,11 +33,12 @@ use scx_check::{Class, Contacts, Scope};
 use scx_make::cylinder;
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, Section, SmoothOrder};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -244,4 +245,106 @@ fn a_tube_outer_rim_rounded_by_its_wall_far_out() {
     sound(&there);
     assert_eq!(there.faces().len(), 4);
     assert_eq!(there.vertices().count(), here.vertices().count());
+}
+
+/// `body` with its one rim of radius `r` at the top cut into `n` arcs, the first starting at the
+/// rim's own vertex.
+fn in_arcs(body: &Brep, r: f64, n: u32) -> Brep {
+    let at = rim(body, r, 20.0);
+    let &[e] = at.as_slice() else {
+        panic!("{at:?}")
+    };
+    let EdgeShape::Curve { interval, .. } = body.edge(e).unwrap().shape() else {
+        panic!("no curve")
+    };
+    let mut draft = body.edit();
+    // from the far end, so the edge keeps the arc from its start
+    for k in (1..n).rev() {
+        let t = interval.min() + interval.length() * f64::from(k) / f64::from(n);
+        draft.split_edge(e, t).unwrap();
+    }
+    let done = draft.finish(&Document::with_resolution(body.resolution()));
+    let out = done.map_err(|u| u.cause).unwrap().0;
+    assert_eq!(rim(&out, r, 20.0).len(), n as usize);
+    out
+}
+
+/// The tube's rim of radius `r` rounded short of its wall's width by `gap`, under `proofs`, and the
+/// faces, edges on the other rim and definite findings of the full check.
+fn short_of_the_wall(
+    body: &Brep,
+    r: f64,
+    gap: f64,
+    section: Section,
+    proofs: Proofs,
+) -> (Brep, [usize; 3]) {
+    let doc = Document::with_resolution(body.resolution());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: rim(body, r, 20.0),
+        size: Size::Radius(mm(1.0 - gap)),
+        section,
+    };
+    let b = blend(body, &[ask], &mut cx)
+        .unwrap_or_else(|x| panic!("{r} {gap:e} {section:?} {proofs:?}: {x}"))
+        .done
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(&b, &mut cx, Scope::Full).unwrap();
+    let counts = [
+        b.faces().count(),
+        rim(&b, 19.0 - r, 20.0).len(),
+        found.list.len(),
+    ];
+    (b, counts)
+}
+
+/// Row `PF7192`: a rim rounded short of its wall by a gap over the resolution (1e-5) and under the
+/// reach two edges are one within. A G2 round's net ends at its rail, so the ring of the top that is
+/// left stays, whether the wall's other rim is one circle or arcs; a circle's torus runs on past its
+/// rail and takes the ring. Under the resolution a whole ring goes for both. (One in arcs beside a
+/// G2 round, whose rail is a net's row and no circle, is left there with its vertices 6e-6 apart:
+/// not this row's.) Nothing is found; whether two rims 1.5e-5 apart cross the check may leave open.
+///
+/// The round of the outer rim takes off `2 pi a (10 - c)` and of the inner `2 pi a (9 + c)`, `a = (1 -
+/// pi / 4) s^2` the section's area for either section and `c` its centroid's distance from the wall
+/// it is on, so the two together `38 pi a`.
+#[test]
+fn a_ring_stays_where_its_far_rim_would_be_off_the_round() {
+    let g2 = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let plain = tube();
+    for (gap, section, in_how_many, stands) in [
+        (6e-6, g2, 1..=1, false),
+        (1.5e-5, g2, 1..=3, true),
+        (1.5e-5, Section::Circle, 1..=3, false),
+    ] {
+        for arcs in in_how_many {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let mut off = 0.0;
+                for r in [10.0, 9.0] {
+                    let what = format!("{r} {gap:e} {section:?} in {arcs}, {proofs:?}");
+                    let body = in_arcs(&plain, 19.0 - r, arcs);
+                    let (b, counts) = short_of_the_wall(&body, r, gap, section, proofs);
+                    let want = [4 + usize::from(stands), arcs as usize, 0];
+                    assert_eq!(counts, want, "{what}");
+                    off += 380.0 * PI - vol(&b);
+                }
+                let s = 1.0 - gap;
+                let want = 38.0 * PI * (1.0 - PI / 4.0) * s * s;
+                // a net is within 1e-6 of its round, over the two rounds' 187 mm2 (`19 pi` by the
+                // quarter's `pi / 2`, twice)
+                assert!(
+                    (off - want).abs() < 1.9e-4,
+                    "{gap:e} {arcs}: {:e}",
+                    off - want
+                );
+            }
+        }
+    }
 }
