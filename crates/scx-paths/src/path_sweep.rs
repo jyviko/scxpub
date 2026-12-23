@@ -113,8 +113,8 @@
 //!   path this route, with at least a rail's control points less one stations. A rail that only stretches the profile across
 //!   (`RailFit::Stretch`) makes its sections affine images of it, not similar ones: each
 //!   section is the profile carried into a frame on it by that map, its arcs ellipse arcs, and
-//!   a whole circle is cut in halves at its seam and the opposite point in every section, so
-//!   the loft pairs the halves. Along a path with corners the rails are cut at each one (the
+//!   a whole circle is held as two halves from its seam in every section, joined into the one
+//!   curve they are: one closed wall, as the pin's (PF7366). Along a path with corners the rails are cut at each one (the
 //!   pin's `run_rails`): a degree 1 rail's control point on the corner's mitre plane, where
 //!   the rail turns as the path does about the same axis, ends one run's rail and starts the
 //!   next's. Each run's section starts as the run before's arriving one turned through the
@@ -189,7 +189,7 @@ use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
     PathFrame, Placement, Rail, RailFit, RailGuide, Rails, Refusal, Shape, Station, Stop,
     Unsupported, chain_extent_along, chain_reach, corner_turn, halves_chain, is_smooth_joint,
-    placement_at, placement_at_corner, profile_extent_along, profile_reach, sheet,
+    placement_at, placement_at_corner, profile_extent_along, profile_reach, sheet_joined,
 };
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, DecisionSite, Owed};
@@ -764,7 +764,7 @@ fn swept(
     // controlled sweep reads no joins); a region's asked straight runs merged into one line
     // first (PF2632), a chain's not (the pin's sheet sweep joins free-form pieces only).
     let merged;
-    let (profile, kept) = match profile {
+    let (profile, mut kept) = match profile {
         _ if frame.controlled() || !(profile.is_split() || joins.iter().flatten().any(|&j| j)) => {
             (profile, Vec::new())
         }
@@ -942,8 +942,8 @@ fn swept(
             Laws::Railed { guides, points }
         }
     };
-    // a circle stretched across is an ellipse, which a section holds as two halves: every
-    // section's circle is cut there, so the loft pairs them. A profile tilted under an end
+    // a circle stretched across is an ellipse, which a section holds as two halves, one curve
+    // by their joins. A profile tilted under an end
     // scale is stretched too: the scale sizes only the part square to the start tangent
     // (`scx_make::sweep::law`, PF5849), so its sections are the profile's affine images, in
     // any orientation and however little it leans past square (PF5873,
@@ -964,11 +964,15 @@ fn swept(
     };
     let profile = match profile {
         Carried::Region(region) if stretch => {
-            halved_region = halves(region, res)?;
+            // the halves are one curve of every section: one closed wall, its seam at the
+            // circle's, as the pin skins the full arc (PF7366)
+            (halved_region, kept) = scx_make::halves(region, res).map_err(PathSweepCause::Cap)?;
             Carried::Region(&halved_region)
         }
         Carried::Chain(chain) if stretch => {
-            halved_chain = halves_chain(chain, res).map_err(PathSweepCause::Cap)?;
+            let joins;
+            (halved_chain, joins) = halves_chain(chain, res).map_err(PathSweepCause::Cap)?;
+            kept = vec![joins];
             Carried::Chain(&halved_chain)
         }
         _ => profile,
@@ -1202,7 +1206,7 @@ fn stitched(
         ];
         for end in ends {
             let end = end.ok_or(PathSweepCause::Station)?;
-            sheets.push(cap(region, end, cx)?);
+            sheets.push(cap(region, kept, end, cx)?);
         }
     }
     let refs: Vec<&Brep> = sheets.iter().collect();
@@ -1268,8 +1272,13 @@ fn sheets(
 }
 
 /// The planar face closing an open cornered path's end: the region carried onto its (square)
-/// section ([`Placed::local`]).
-fn cap(region: &Region, end: &Placed, cx: &mut Cx<'_>) -> Result<Brep, PathSweepCause> {
+/// section ([`Placed::local`]), a run of `kept` one edge as it is one of the wall's.
+fn cap(
+    region: &Region,
+    kept: &[Option<Vec<bool>>],
+    end: &Placed,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, PathSweepCause> {
     let (f, map) = end.local()?;
     let holes = region
         .holes()
@@ -1282,7 +1291,7 @@ fn cap(region: &Region, end: &Placed, cx: &mut Cx<'_>) -> Result<Brep, PathSweep
         cx.doc.resolution(),
     )
     .map_err(PathSweepCause::Cap)?;
-    Ok(sheet(&[placed], &f, cx)?.body)
+    Ok(sheet_joined(&[placed], &[kept.to_vec()], &f, cx)?.body)
 }
 
 /// `segments` carried by `map` (`scx_make::mapped`, the one rule the exact sweep's skin
@@ -1293,11 +1302,6 @@ fn mapped(segments: &[Segment], map: &Affine) -> Result<Vec<Segment>, PathSweepC
         MapFault::Frame => PathSweepCause::Station,
         MapFault::Curve(c) => PathSweepCause::Make(c.into()),
     })
-}
-
-/// `region` with each whole circle as its two halves from its seam (`scx_make::halves`).
-fn halves(region: &Region, res: Resolution) -> Result<Region, PathSweepCause> {
-    scx_make::halves(region, res).map_err(PathSweepCause::Cap)
 }
 
 /// What places the profile at a free-form path's stations: the shape laws, or guide rails

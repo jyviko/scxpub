@@ -150278,3 +150278,22 @@ for 7783.013723) and passed the Full check. An L-shaped boss alone did too: 1.53
 - Cost, instructions of the round alone in M (Prove; Sample), and the pin's: one cavity opened, R7, 7.27; 7.43; pin 343.4. One missed, R5,
   5.95; 5.07 (kept out of the way before: 4.40; 3.24); pin 124.4. Eight opened, R7, 50.86; 57.74; pin 1139.6. Eight missed, R5, 34.45; 33.62
   (before 8.70; 5.58); pin 353.6.
+
+
+
+
+### PF7366 as built (12-23): a circle a sweep turns into an ellipse keeps one closed wall
+
+**Before.** A segment holds no whole ellipse, so a section held a stretched circle as two halves, and each half made a wall: two faces where the pin has one. Reached by a rail with `RailFit::Stretch` and by a profile leaning off square under an end scale, in `scx_make::sweep`'s skin and in `scx_paths::sweep_point_path`, solid and open.
+
+**Now.** The sections are still paired by the halves, and the halves are joined into the one curve they are (`half_joins`, `scx_make::halves`, `halves_chain`): `Section::with_joins` for a solid's loft, one B-spline joined once in the profile's plane (`run_form`) for a sheet's. The first half goes on nothing, so the wall's seam stays at the circle's start. The second goes on the first only where the two run on smoothly (`one_wall_over_cut`), as a crease is an edge. `SweepFaces` names the wall `Wall::Face`, not `Wall::Split`.
+
+Round a corner the end caps are sheets of their own, stitched on: `sheet_joined` makes a joined run one rim edge, the curve the wall ends on (`cap`). Free-form runs joined there (PF2618) had their cap rims in pieces too and now have one a run. Its joins are by the segments as given: where the region holds a segment as several pieces they are counted out to the pieces (`joins_of_loop`, as `joins_of_region`).
+
+**Pin 6fc7c8262c:** a disc 3 faces and 3 edges, a ring 4 and 6, an open circle 1 and 3, by a Stretch rail along a line or a straight span and leaning 30 degrees under an end scale of 2. The pin skins the full arc as one curve.
+
+**Not in this slice (PF7381):** a closed smooth profile drawn in several pieces (an ellipse of four conics, a circle of two arcs) is one wall in the pin's skinned sweeps and a wall a piece here; and joins asked for with a rail, a twist or an end scale are not read.
+
+Tests: `path_sweep::a_circle_swept_into_ellipses_keeps_one_wall`, `joined_path::a_run_round_a_corner_is_one_rim_of_each_end_cap`, `sheet_joined::a_join_after_a_split_segment_joins_the_segments_asked_for`; changed: `sweep_skin::a_stretching_rail_makes_a_circle_an_ellipse`, the ellipse sections of `loft_rails` (their halves are now given as joined, one wall as the pin's).
+
+sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured.

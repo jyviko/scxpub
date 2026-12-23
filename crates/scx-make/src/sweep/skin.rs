@@ -9,9 +9,10 @@
 //!   [`super::placements`]: the laws or the rails, the path's frames in closed form (a
 //!   helix's too). The section is the profile's image under the placement, a similarity for
 //!   shape laws and [`RailFit::Scale`](super::RailFit::Scale), an affine map for
-//!   [`RailFit::Stretch`](super::RailFit::Stretch) (each profile circle then cut in halves at
-//!   its seam and the opposite point, [`halves`], so every section's ellipse pairs with the
-//!   next).
+//!   [`RailFit::Stretch`](super::RailFit::Stretch) (each profile circle then held as
+//!   two halves from its seam, [`halves`], as a segment holds no whole ellipse; the halves are
+//!   one curve of every section, so they make one closed wall with its seam at the circle's,
+//!   as the pin skins the full arc as one curve, PF7366).
 //! - **The walls** of each loop are [`loft`](crate::loft::loft)'s skin through its sections,
 //!   whose certificate bounds the skin's distance from each section; a hole's tube is cut from
 //!   the outer one's by one Boolean each. Nothing bounds the skin's distance from the law
@@ -46,7 +47,8 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{PlanarError, Polycurve, Region, Segment};
+use scx_nurbs::NurbsCurve;
+use scx_planar::{PlanarError, Polycurve, Region, Segment, one_wall_over_cut};
 
 use super::walls::Profile;
 use super::{Placement, SweepFaces};
@@ -253,37 +255,63 @@ fn split_circles(segments: &[Segment]) -> (Vec<Segment>, Vec<usize>) {
     (out, from)
 }
 
+/// Which segments of a loop go on the curve of the one before; `None` where none does.
+pub type LoopJoins = Option<Vec<bool>>;
+
+/// Which of the pieces [`split_circles`] made of a loop's segments, `from` the segment each
+/// comes from, go on the piece before: a circle's second half on its first, where the two run
+/// on smoothly ([`one_wall_over_cut`]; a crease is an edge). The first half goes on nothing: the
+/// wall's seam stays at the circle's. `None` where nothing was cut.
+fn half_joins(pieces: &[Segment], from: &[usize]) -> LoopJoins {
+    let mut joins = vec![false; pieces.len()];
+    let pairs = pieces.windows(2).zip(from.windows(2));
+    for (joined, pair) in joins.iter_mut().skip(1).zip(pairs) {
+        *joined = matches!(pair, ([a, b], [i, j]) if i == j && one_wall_over_cut(a, b));
+    }
+    joins.contains(&true).then_some(joins)
+}
+
 /// `region` with each whole circle as its two halves from its seam: an affine image of it
-/// (a stretch across) is then an ellipse in two arcs, which every section pairs alike.
+/// (a stretch across) is then an ellipse in two arcs, which every section pairs alike. With
+/// it the joins of its loops, outer then holes, by which the halves make one wall
+/// ([`Section::with_joins`]).
 ///
 /// # Errors
 ///
 /// The region's own refusal of the cut loops ([`Region::new`]).
-pub fn halves(region: &Region, res: Resolution) -> Result<Region, PlanarError> {
-    let split = |segments: &[Segment]| split_circles(segments).0;
-    Region::new(
-        split(region.outer().segments()),
-        region.holes().iter().map(|h| split(h.segments())).collect(),
-        res,
-    )
+pub fn halves(region: &Region, res: Resolution) -> Result<(Region, Vec<LoopJoins>), PlanarError> {
+    let mut joins = Vec::with_capacity(1 + region.holes().len());
+    let mut split = |segments: &[Segment]| {
+        let (pieces, from) = split_circles(segments);
+        joins.push(half_joins(&pieces, &from));
+        pieces
+    };
+    let outer = split(region.outer().segments());
+    let holes = region.holes().iter().map(|h| split(h.segments())).collect();
+    Ok((Region::new(outer, holes, res)?, joins))
 }
 
-/// [`halves`] for the chain `chain`: each whole circle as its two halves from its seam.
+/// [`halves`] for the chain `chain`: each whole circle as its two halves from its seam, and the
+/// chain's joins.
 ///
 /// # Errors
 ///
 /// The chain's refusal of the split segments.
-pub fn halves_chain(chain: &Polycurve, res: Resolution) -> Result<Polycurve, PlanarError> {
-    Polycurve::new(split_circles(chain.segments()).0, res)
+pub fn halves_chain(
+    chain: &Polycurve,
+    res: Resolution,
+) -> Result<(Polycurve, LoopJoins), PlanarError> {
+    let (pieces, from) = split_circles(chain.segments());
+    let joins = half_joins(&pieces, &from);
+    Ok((Polycurve::new(pieces, res)?, joins))
 }
 
 /// The profile `profile`, drawn in `plane`'s `x, y` plane, placed by each of `placed` (the
-/// stations in order along the path) and skinned (module docs). `stretch` cuts each circle
-/// in halves first, for sections that are affine images of the profile.
+/// stations in order along the path) and skinned (module docs). `stretch` holds each
+/// circle as two halves, for sections that are affine images of the profile.
 ///
 /// The walls are given as one entry for the whole path (`walls[0][loop][segment]`, each
-/// running its length); a circle cut in halves has [`Wall::Split`], `before` the half from
-/// its seam.
+/// running its length), a circle's one closed face with its seam at the circle's.
 ///
 /// # Errors
 ///
@@ -332,15 +360,34 @@ fn chain_sheet(
         (stored.to_vec(), (0..n).collect())
     };
     let at = |i: usize| given(id, turned, n, from.get(i).copied().unwrap_or(i));
+    // a circle's two halves are one curve of every section, from its seam round to it: joined
+    // once in the profile's plane, so every section's form has the same knots
+    let halved = match half_joins(&segments, &from) {
+        Some(_) => Some(run_form(&segments, cx.doc.resolution().zone().mm())?),
+        None => None,
+    };
     let mut sections = Vec::with_capacity(frames.len());
     for (f, map) in frames {
+        let (o, fx, fy) = (f.origin(), f.x().as_vec(), f.y().as_vec());
+        let lift = |q: Point2| (o + fx * q.x + fy * q.y).to_array();
+        if let Some(form) = &halved {
+            let carried = |&[x, y, z]: &[f64; 3]| {
+                let q = map.apply(Point3::new(x, y, z));
+                lift(Point2::new(q.x, q.y))
+            };
+            let points = form.points().iter().map(carried).collect();
+            let weights = form.weights().map(<[f64]>::to_vec);
+            let form = NurbsCurve::new(form.knot_vector().clone(), points, weights)
+                .map_err(CurveError::Nurbs)?;
+            let domain = form.domain();
+            sections.push(vec![PatchSide::new(Curve::Nurbs(Arc::new(form)), domain)]);
+            continue;
+        }
         let on = mapped(&segments, map).map_err(|e| match e {
             MapFault::Segment(i) => MakeError::Unsupported(Unsupported::Segment(at(i))),
             MapFault::Frame => MakeError::Defect(Defect::PlaneFrame),
             MapFault::Curve(c) => c.into(),
         })?;
-        let (o, fx, fy) = (f.origin(), f.x().as_vec(), f.y().as_vec());
-        let lift = |q: Point2| (o + fx * q.x + fy * q.y).to_array();
         let mut sides = Vec::with_capacity(on.len());
         for (i, seg) in on.iter().enumerate() {
             // a whole circle (unsplit under a similarity, PF2674) is its own closed section:
@@ -442,6 +489,8 @@ fn tubes(
             turned,
             &from,
         );
+        // a whole circle is a loop of its own, so a loop has joins asked for or halves
+        let runs = runs.or_else(|| half_joins(&segments, &from));
         let mut sections = Vec::with_capacity(frames.len());
         for (f, map) in frames {
             let on = mapped(&segments, map).map_err(|e| match e {
@@ -475,10 +524,13 @@ fn tubes(
             }
             for k in on {
                 let s = *from.get(*k).ok_or(MakeError::Defect(Defect::Interval))?;
-                walls
+                let wall = walls
                     .get_mut(s)
-                    .ok_or(MakeError::Defect(Defect::Interval))?
-                    .push(*face);
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
+                // a circle's two halves are one wall
+                if !wall.contains(face) {
+                    wall.push(*face);
+                }
             }
         }
         match body.take() {
@@ -590,7 +642,7 @@ pub fn chain_skin_runs(chain: &Polycurve, joins: &[bool]) -> Option<Vec<bool>> {
 ///
 /// [`Unsupported::Segment`] for a whole circle (a loop of its own, never a run's piece),
 /// numbered in `run`; [`MakeError::Loft`] for pieces that do not meet.
-pub fn run_form(run: &[Segment], zone: f64) -> Result<scx_nurbs::NurbsCurve<3>, MakeError> {
+pub fn run_form(run: &[Segment], zone: f64) -> Result<NurbsCurve<3>, MakeError> {
     let lift = |p: Point2| [p.x, p.y, 0.0];
     let pieces = run
         .iter()
@@ -604,8 +656,8 @@ pub fn run_form(run: &[Segment], zone: f64) -> Result<scx_nurbs::NurbsCurve<3>, 
 /// each one's stored segment, a circle cut in halves twice) go on the curve of the one before,
 /// from `given` (as given to [`Region::new`]) in the stored order of the loop's `stored`
 /// segments, kept where the pin's rule keeps them ([`one_curve_kinds`]: free-form segments of
-/// one degree, `sweep_whole_sides`); `None` where no run is left. A circle's halves never
-/// join (a circle is no free-form segment).
+/// one degree, `sweep_whole_sides`); `None` where no run is left. A circle's halves are not
+/// asked for: they join by themselves ([`half_joins`]).
 fn section_joins(
     stored: &[Segment],
     given: &[bool],

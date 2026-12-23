@@ -40,11 +40,15 @@ pub fn joins_of_region<'a>(region: &Region, joins: &'a [Vec<bool>]) -> Cow<'a, [
         return Cow::Borrowed(joins);
     }
     let of = |(k, (l, _, _)): (usize, (&scx_planar::Loop, _, _))| {
-        let asked = joins.get(k).map_or(&[][..], Vec::as_slice);
-        l.sources()
-            .built_joins(asked, |i| over_cut(l.segments(), i))
+        joins_of_loop(l, joins.get(k).map_or(&[][..], Vec::as_slice))
     };
     Cow::Owned(loops_of(region).enumerate().map(of).collect())
+}
+
+/// [`joins_of_region`] for one loop.
+pub fn joins_of_loop(l: &scx_planar::Loop, joins: &[bool]) -> Vec<bool> {
+    l.sources()
+        .built_joins(joins, |i| over_cut(l.segments(), i))
 }
 
 /// [`joins_of_region`] for a chain.
