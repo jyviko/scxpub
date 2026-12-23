@@ -110,7 +110,7 @@ type Landing = (Surface, f64);
 /// What [`read_through`] makes of a move.
 pub(crate) enum Swept<K> {
     /// The body with the swept spaces added and cut: a face was passed or landed on.
-    Made(Done<K>),
+    Made(Box<Done<K>>),
     /// No face not beside the moved ones is passed: the replacement is the move.
     Clear,
     /// Not read: moved faces beside one another, a face or side that is not taken.
@@ -370,7 +370,7 @@ pub fn moved_through<K>(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<K>>, LocalError> {
     Ok(match read_through(body, with, Apart::Counted, cx)? {
-        Swept::Made(done) => Some(done),
+        Swept::Made(done) => Some(*done),
         Swept::Clear | Swept::Unread => None,
     })
 }
@@ -681,7 +681,7 @@ fn through<K>(
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Clear);
     }
-    sound(body, made, with, &spaces, cx).map(Swept::Made)
+    sound(body, made, with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
 }
 
 /// `body` with `spaces` added and cut in `order`; `None` where there is none.

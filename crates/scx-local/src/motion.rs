@@ -596,7 +596,7 @@ fn moved_as_given(
         .cloned()
         .collect();
     let clear = match swept(body, &sweeps, by, map.as_ref(), cx)? {
-        Swept::Made(done) => return Ok(done),
+        Swept::Made(done) => return Ok(*done),
         Swept::Clear => true,
         Swept::Unread => false,
     };

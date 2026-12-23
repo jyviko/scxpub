@@ -155580,3 +155580,25 @@ is cut and another not.
 Measured (instructions:u, release, this step alone, a plate 100 x 100 x 20 whose hole grows from 3 to 3.3, or to 3.9 to cut a hollow): 49 holes
 and no hollow 2.2k beside a replacement of 5.7M; a hollow in the far corner 0.18M and one 0.3 clear of the wall 0.28M beside 0.96M; a
 hollow the wall cuts 200M, one hole or 49, nearly all of it the Boolean of the ball and the wall. That move gave a crossing body before.
+
+## PF7238 as built (12-23), first part: a moved face that crosses another is swept in turn, or refused by name
+
+`scx_local::move_faces` gave a wrong body with no error where the swept space of PF7149 was not made: moved faces beside one another, and
+curved ones. A pocket's floor and wall moved together through the underside gave 55680 for 56400.
+
+- `moved_through` now says whether the way is clear or was not read (`swept::Swept`). Where it was not read, the plain move is asked whether a
+  face it changed crosses another (`motion::asked`, the pairs of `scx_check::pairs_since`, proved in both modes).
+- No crossing: the plain move is the answer. A pair left undecided, or the search's budget spent: it stands and owes `Owed::EditPairs`.
+- A crossing, every moved face flat: each face sweeps its space on the body the faces before it moved in (`swept::moved_in_turn`), and the
+  spaces count as PF7149's do. Of two beside one another, one adding and one cutting, the adding one goes first at a concave edge and the
+  cutting one at a convex edge, so their spaces lie beside each other.
+- Any other crossing: `MoveRefusal::PassesThrough`, with the two faces. A hole's wall grown past a bore across it is one.
+- A face that slides in its own plane sweeps nothing, so a whole pocket moved down is its floor's move.
+- `move_faces_unread` is the same without that question, for callers that read crossings themselves: `scx-offset`'s direct edit, which opens
+  or names them, and the two places in `scx-blend` that carry a boss.
+- Not a retry: the plain body is what the crossing is read on, and no failed construction is tried again another way.
+
+Tests: scx-local `tests/moved_beside.rs`, against bodies made of plain solids, both orders of the picks, Full clean.
+Open: `scx_offset::direct::move_faces` still refuses flat faces beside one another that pass a third (`TopologyChanges`); curved walls through a
+bore are refused, not built; a changed shell that leaves the hollow it lies in is not asked. Sampled: none. Retries: none.
+Slow-down: a move of curved faces, or of flat ones beside one another, pays the search of its changed pairs. Not measured yet.
