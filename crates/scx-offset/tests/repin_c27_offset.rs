@@ -11,7 +11,7 @@ use scx_brep::{Brep, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::LocalError;
 use scx_make::Turn;
-use scx_num::fmath::{acos, asin, cos, sin};
+use scx_num::fmath::{acos, asin, atan, cos, sin};
 use scx_num::vector3d::{Point3, UnitVec3};
 use scx_offset::{Join, OffsetError, OffsetFacesError, draft_faces, offset_faces, offset_sheet};
 use scx_planar::{Region, Segment, Sense};
@@ -237,9 +237,9 @@ fn a_block_on_a_wider_plate_is_not_grown_as_convex() {
         assert_eq!(counts(&b), [9, 21, 14]);
         assert!(rel(vol(&b), 442.0) < 1e-12);
         for d in [0.05_f64, 0.25] {
-            let block = 400.0 + 360.0 * d + 24.0 * PI * d * d + 4.0 / 3.0 * PI * d.powi(3);
+            let block = 400.0 + 360.0 * d + 24.0 * PI * d * d + 4.0 / 3.0 * PI * d * d * d;
             let beside = 2.0 * (21.0 + 4.0 * d) + 21.0 * d + PI * d * d;
-            let over = 21.0 * d + (6.0 * PI - 20.0) * d * d + (PI / 4.0 - 4.0 / 3.0) * d.powi(3);
+            let over = 21.0 * d + (6.0 * PI - 20.0) * d * d + (PI / 4.0 - 4.0 / 3.0) * d * d * d;
             let grown = with_cx(|cx| offset_sheet(&b, mm(d), Join::Round, cx));
             let w = wrong(grown.map(|g| g.body), block + beside + over, 1e-9, None);
             found.push((format!("{order}, by {d}"), w));
@@ -254,7 +254,7 @@ fn a_block_on_a_wider_plate_is_not_grown_as_convex() {
 #[test]
 fn a_cube_asked_with_a_face_twice_or_a_strange_one_is_refused() {
     let b = block([0.0; 3], [10.0; 3]);
-    let faces: Vec<FaceId> = b.faces().map(|f| f.id()).collect();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
     let grown = |faces: &[FaceId]| {
         let asks: Vec<_> = faces.iter().map(|&f| (f, mm(1.0))).collect();
         with_cx(|cx| offset_faces(&b, &asks, Join::Round, cx)).map(|d| d.body)
@@ -275,7 +275,7 @@ fn a_cube_asked_with_a_face_twice_or_a_strange_one_is_refused() {
     let cut = cut(&b, &block([4.0, 4.0, 4.0], [2.0, 2.0, 20.0]));
     let stale = cut
         .faces()
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .find(|&f| b.face(f).is_none())
         .unwrap();
     let mut other = faces;
@@ -562,7 +562,7 @@ fn a_heptagon_top_wider_than_the_resolution_does_not_end_in_a_point() {
         // the sections' areas run as the square of the apothem: 7 tan(pi / 7) of it
         let (a, z) = (r * cos(half), 20.0);
         let want = 7.0 * (sin(half) / cos(half)) * (a * a * z - 0.5 * a * z * z + z * z * z / 12.0);
-        (drafted(&b, &sides, [0.0; 3], 0.5_f64.atan()), want)
+        (drafted(&b, &sides, [0.0; 3], atan(0.5)), want)
     };
     let (closed, want) = made(0.5e-5);
     assert_eq!(wrong(closed, want, 1e-9, Some(8)), None);
