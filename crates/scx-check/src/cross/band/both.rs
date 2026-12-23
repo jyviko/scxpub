@@ -87,6 +87,11 @@ const READINGS: u32 = 15;
 /// cells, so an eighth of [`MAX_PAIRS`] (a choice of method).
 const MAX_STRETCHES: f64 = 512.0;
 
+/// How many times the lengths read at its middle a cell's box is before [`halving`] ranks the cell
+/// by those lengths (a choice of method). A flat even cell's box is never over their sum; one that
+/// bends a little is, by little, and there the box is the better rank.
+const SLACK: f64 = 2.0;
+
 /// One shared edge as both faces read it.
 struct Joint<'a> {
     curve: &'a Curve,
@@ -268,7 +273,7 @@ fn settled(
         if sizes.iter().all(|&l| l < allowed) {
             return Ok(false);
         }
-        let Some((second, axis)) = halving(mids, cells, sizes) else {
+        let Some((second, axis)) = halving(surfaces, mids, cells, sizes) else {
             return Ok(false);
         };
         let Some(halves) = halved(if second { cb } else { ca }, axis) else {
@@ -346,10 +351,16 @@ fn parted(sides: &mut [Side<'_>; 2], m: Vec3, cells: [Extent2d; 2], reach: f64) 
 /// ruled strip after repeated cuts across it. Ranking by that box alone can
 /// keep splitting the thinner strip while the other cell stays wide.
 ///
-/// Cap the rank by the sum of the two lengths estimated at the middle. This
-/// is only a choice of subdivision. Both halves are still searched and only
+/// Where the box is over [`SLACK`] times the sum of the two lengths estimated at the middle, the
+/// rank is that sum. This is only a choice of subdivision. Both halves are still searched and only
 /// the original bounds enter the separation and stopping tests.
+///
+/// The partials at one point say nothing of a net that runs slowly just there. So where they
+/// alone pass over the cell with the larger box, that cell is measured too, from its middle to the
+/// middles of its sides, and is halved after all where that is over the other's rank: else the
+/// other is cut down to a length the first only seems to have, and the pairs of cells run out.
 fn halving(
+    surfaces: [&Surface; 2],
     mids: [Option<[Vec3; 2]>; 2],
     cells: [Extent2d; 2],
     sizes: [f64; 2],
@@ -362,20 +373,35 @@ fn halving(
         let (u, v) = (su.length() * span.x, sv.length() * span.y);
         let axis = if u >= v { ParamAxis::U } else { ParamAxis::V };
         let estimate = u + v;
-        let rank = if estimate > 0.0 {
-            size.min(estimate)
+        let rank = if estimate > 0.0 && size > SLACK * estimate {
+            estimate
         } else {
             size
         };
         (rank, Some(axis))
     };
-    let (a, left) = rank(mids[0], cells[0], sizes[0]);
-    let (b, right) = rank(mids[1], cells[1], sizes[1]);
-    if a < b {
-        Some((true, right?))
-    } else {
-        Some((false, left?))
-    }
+    let [size_a, size_b] = sizes;
+    let (a, left) = rank(mids[0], cells[0], size_a);
+    let (b, right) = rank(mids[1], cells[1], size_b);
+    let [sa, sb] = surfaces;
+    let [ca, cb] = cells;
+    let second = match (size_a < size_b, a < b) {
+        (true, false) => half_length(sb, cb) > a,
+        (false, true) => half_length(sa, ca) <= b,
+        (_, capped) => capped,
+    };
+    Some((second, if second { right? } else { left? }))
+}
+
+/// The furthest the middles of `cell`'s sides lie from its own middle on `s`: no more than the
+/// image's true extent.
+fn half_length(s: &Surface, cell: Extent2d) -> f64 {
+    let (lo, hi, m) = (cell.min(), cell.max(), cell.mid());
+    let mid = s.point(m);
+    [(lo.x, m.y), (hi.x, m.y), (m.x, lo.y), (m.x, hi.y)]
+        .map(|(u, v)| (s.point(Point2::new(u, v)) - mid).length())
+        .into_iter()
+        .fold(0.0, f64::max)
 }
 
 /// A stretch of a shared edge that brackets a cell ([`stretch`]).
@@ -713,7 +739,7 @@ mod tests {
                 let sizes = pair.map(|(s, c)| s.box_over(c).unwrap().size().length());
                 let cells = pair.map(|(_, c)| c);
                 assert_eq!(
-                    halving(mids, cells, sizes),
+                    halving(pair.map(|(s, _)| s), mids, cells, sizes),
                     Some((order[1] == wider, ParamAxis::V))
                 );
             }
@@ -897,6 +923,48 @@ mod tests {
                     assert_eq!(held, past < ALLOWED, "{far} from {from} to {to}");
                 }
             }
+        }
+    }
+
+    /// Both nets' charts run slowly along the edge at its middle, the sheet's across it too: there
+    /// its partials come to a fiftieth of its size. Ranked by them alone the wall was cut until
+    /// the pairs of cells ran out; the sheet is measured, and the joint proved. With the wall
+    /// taken down through the sheet it still is not.
+    #[test]
+    fn a_net_that_runs_slowly_at_its_middle_is_halved_and_the_joint_proved() {
+        let slow = [0.0, 0.99, 0.01, 1.0];
+        let even = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
+        let rows = |across: [f64; 4], point: &dyn Fn(f64, f64) -> [f64; 3]| -> Vec<Row> {
+            across
+                .iter()
+                .map(|&y| slow.iter().map(|&x| point(x, y)).collect())
+                .collect()
+        };
+        let arch = |x: f64| x * (1.0 - x);
+        let sheet = rows(slow, &|x, y| [10.0 * x, -4.0 * y, arch(x)]);
+        // At `y` 1 a quarter of the way down the sheet, `far` over it.
+        let wall = |far: f64| {
+            rows(even, &|x, y| {
+                [10.0 * x, -y, arch(x) + 6.0 * y * (1.0 - y) + far * y]
+            })
+        };
+        let [clear, through] = [1.0, -1.0].map(|far| Pair::on([&sheet, &wall(far)], false));
+        let (proved, units) = clear.proved();
+        assert!(
+            proved && units.iter().all(|&n| n < MAX_PAIRS as u64),
+            "{units:?}"
+        );
+        assert!(!through.proved().0);
+        // The one choice: the sheet's box is the larger, its partials at the middle the smaller.
+        let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let [s, w] = clear.nets.each_ref();
+        for (pair, second) in [([s, w], false), ([w, s], true)] {
+            let mids = pair.map(|n| partials(n, unit.mid()));
+            let sizes = pair.map(|n| n.box_over(unit).unwrap().size().length());
+            let sum = mids.map(|m| m.unwrap().map(Vec3::length).iter().sum::<f64>());
+            assert_eq!([sizes[0] < sizes[1], sum[0] < sum[1]], [second, !second]);
+            let got = halving(pair, mids, [unit; 2], sizes).unwrap();
+            assert_eq!(got.0, second);
         }
     }
 
