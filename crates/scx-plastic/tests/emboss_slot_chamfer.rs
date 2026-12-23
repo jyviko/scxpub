@@ -32,7 +32,7 @@
 
 use std::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendError, Chamfer, PlanError, Size, TraceError, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Scope, check};
@@ -136,7 +136,7 @@ fn floor_edges(b: &Brep) -> Vec<scx_brep::EdgeId> {
         .collect()
 }
 
-fn chamfered(d: f64) -> Result<Brep, BlendError> {
+fn chamfered(d: f64) -> Result<Brep, InsertError> {
     let pocket = pocket();
     let edges = floor_edges(&pocket);
     assert_eq!(edges.len(), 4);
@@ -157,7 +157,7 @@ fn a_chamfer_as_deep_as_the_wrapped_slot_is_refused_where_it_reaches_the_rim() {
     assert!(
         matches!(
             got,
-            Err(BlendError::Plan(PlanError::Trace {
+            Err(InsertError::Plan(PlanError::Trace {
                 cause: TraceError::RollOn { .. },
                 ..
             }))
