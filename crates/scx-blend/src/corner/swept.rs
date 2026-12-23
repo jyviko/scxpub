@@ -764,8 +764,9 @@ fn mitred_past(
 /// the pole. A net round's ball at its section is the same horn ball ([`net_section`]), its
 /// end section fitted to within the approximation tolerance. So no crossing of the swept
 /// turn's rails or face lies farther out; the squared distances are compared in outward
-/// rounded intervals. `false` where the side edge is not a line (no swept turn there) or the
-/// comparison does not decide.
+/// rounded intervals. `false` where the comparison does not decide, or the side edge is not
+/// stored as a line: a NURBS line's origin is carried back to parameter 0 and rounded there
+/// ([`Curve::as_line`]), off the edge by an amount no term here holds.
 pub(crate) fn out_of_reach(
     body: &Brep,
     corner: &Corner,
@@ -773,14 +774,22 @@ pub(crate) fn out_of_reach(
     point: Point3,
     bound: f64,
 ) -> bool {
-    use scx_num::interval::Ivl;
     let &[side] = corner.others() else {
         return false;
     };
-    let Some(line) = body.edge(side).and_then(|x| match x.shape() {
-        EdgeShape::Curve { curve, .. } => curve.as_line(),
-        EdgeShape::Collapsed => None,
-    }) else {
+    let within = body.resolution().approx();
+    body.edge(side)
+        .is_some_and(|e| past_reach(e.shape(), radius, within, point, bound))
+}
+
+/// [`out_of_reach`] of the side edge `side`, `within` the body's approximation tolerance.
+fn past_reach(side: &EdgeShape, radius: Length, within: Length, point: Point3, bound: f64) -> bool {
+    use scx_num::interval::Ivl;
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        ..
+    } = side
+    else {
         return false;
     };
     let (o, d) = (line.origin(), line.direction());
@@ -790,8 +799,7 @@ pub(crate) fn out_of_reach(
     let [dx, dy, dz] = d;
     let cross = [wy * dz - wz * dy, wz * dx - wx * dz, wx * dy - wy * dx];
     let sq = |v: [Ivl; 3]| v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-    let reach =
-        Ivl::from(radius.mm()) + Ivl::from(bound) + Ivl::from(body.resolution().approx().mm());
+    let reach = Ivl::from(radius.mm()) + Ivl::from(bound) + Ivl::from(within.mm());
     // |w x d|^2 > reach^2 |d|^2: the point's distance from the line is past the reach
     (sq(cross) - reach * reach * sq(d)).is_positive()
 }
@@ -1340,5 +1348,54 @@ impl scx_brep::Located for SweptRefusal {
             | Self::NotSquare
             | Self::NearStraight { .. } => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::{EdgeShape, past_reach};
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::units::{Length, Resolution};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use std::sync::Arc;
+
+    /// A point 4.999999401 from the side edge, within a round's 5, far from the origin. The
+    /// line read off the edge's NURBS form with its knots from 1 is 0.3 off along x, 0.4 along
+    /// y, rounded on x, and puts the point past the reach: a NURBS side edge proves nothing,
+    /// whichever its knots. A stored line does, on both sides of the reach.
+    #[test]
+    fn only_a_stored_side_line_proves_a_point_out_of_reach() {
+        let p = Point3::new(1_099_511_627_776.0, 0.0, 0.0);
+        let along = Vec3::new(30.0, 40.0, 0.0);
+        let near = p + Vec3::new(4.0, -2.999_999, -0.000_1);
+        let far = p + Vec3::new(8.0, -6.0, 0.0);
+        let past = |curve: Curve, over: [f64; 2], point| {
+            let interval = Extent1d::new(over[0], over[1]).unwrap();
+            let side = EdgeShape::Curve { curve, interval };
+            let within = Resolution::default().approx();
+            past_reach(&side, Length::from_mm(5.0), within, point, 0.0)
+        };
+        let q = p + along;
+        for from in [0.0, 1.0] {
+            let over = [from, from + 100.0];
+            let knots = KnotVector::new(1, vec![over[0], over[0], over[1], over[1]]).unwrap();
+            let ends = vec![[p.x, p.y, p.z], [q.x, q.y, q.z]];
+            let net = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, ends, None).unwrap()));
+            let read = Curve::Line(net.as_line().unwrap());
+            assert_eq!(
+                past(read, over, near),
+                from > 0.0,
+                "the line read from {from}"
+            );
+            for point in [near, far] {
+                assert!(!past(net.clone(), over, point), "knots from {from}");
+            }
+        }
+        let line = Curve::Line(Line::new(p, along).unwrap());
+        assert!(!past(line.clone(), [0.0, 1.0], near));
+        assert!(past(line, [0.0, 1.0], far));
     }
 }
