@@ -461,7 +461,7 @@ pub(super) fn plan(
     };
     // Only the edges cut, and those that meet at a vertex cut, placed the cuts.
     for (e, d) in core::mem::take(&mut reading.debts) {
-        let ends = draft.edge(e).map(|x| x.ends());
+        let ends = draft.edge(e).map(crate::view::Edge::ends);
         let placed = across
             .pieces
             .iter()
