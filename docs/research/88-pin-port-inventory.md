@@ -155521,10 +155521,12 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - `Removed::bound` promises the most volume a removed film held. For a coincident or lying pair (`crate::removed::films`, its dents too) it was the
   area on one face times the zone. A pocket 39 mm wide at a plate's underside, its walls leaning in, holds `390 m - 2.5 m^2` in the web `m` thick under
   its floor; the record read the floor, 0.0038999995 for 0.00389999975 mm3. Thicker than the zone by one unit in the last place it was short too.
-- Now (`footprint.rs`): what the faces share, grown by how far the walls beside them can move aside across the thickness
-  (`A + L drift + pi drift^2`), times the most the planes stand apart over it with the reading's rounding, at least the zone, rounded up. The walls'
-  lean is closed for planes, cylinders, cones and balls, and for a rod beside a parallel rod; any other wall adds the area it shows the plane within the film, by cells of its box.
-  `Removed::area` is what it was, the area on one face.
+- Now (`footprint.rs`): a line along the film's normal ends on both faces, over what they share, or on a wall inside the film. So the film lies
+  over the shared area and the walls' shadows, what each wall shows the face within the film: `shared x the most the faces part there + the sum of
+  the shadows x the film's height`, at least the zone, rounded up. A shadow is closed for planes, cylinders, cones and balls over a plane (lean times
+  level lines, at most `pi` times the box's diagonal; a rod along the plane: both its sides over its whole trimmed length), and for a rod beside
+  a parallel rod; any other wall adds the area it shows the plane within the film, by cells of its box. Walls count from the shared region outward,
+  through every wall with a shadow, over all faces of both operands. `Removed::area` is what it was, the area on one face.
 - On a cylinder or a ball the same, with the area's growth off the surface. On any other surface (cone, torus, net) only the thickness is
   bounded, not the footprint.
 - Not changed: the other records of `build.rs` (parted copies, mouths, welds, lost and pinched pairs, strips, slivers, lumps) and of
@@ -155534,12 +155536,13 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   Three helpers that asked for area times zone exactly now ask for at least that: `thin_at_the_zone.rs` (a pair is read at the zone and its rounding,
   1.4e-9 of it more; a capsule's balls lie in the film too, 7 times the rod's own), `line_join.rs` (areas compared between two orders, as the walls
   beside a film go with the order), `removed_features.rs` (a film's own tilt).
-- sampled: none. retries: none. slow-downs: a box test and a closed form per wall beside a film left out; 256 boxes and normals for a wall that is a
-  net or a torus near it (`// perf:`).
-
-A rod's height over the film's plane, and its distance from a rod it lies beside, are read over the wall's own trim: the
-frame's origin may lie anywhere along the axis. Two walls that meet at an angle `t` move their corner by `drift / sin(t / 2)`;
-each such corner adds two strips as wide as the drift and as long as the corner's reach.
+- sampled: none. retries: none. slow-downs: a box test and a closed form per wall beside a film left out, 256 boxes and normals for a wall that is a
+  net or a torus near it, and where a wall near it leans a box test per face of both operands (`// perf:`). Not measured.
+- Replaced (t2 1234X): a first rule widened the shared area by the walls' drift along its rim and charged each corner by a reach. It missed a rod that
+  comes into the film over new lengths as the height changes, and a curved corner's path, longer than its box and in two branches. Both are tests in
+  `footprint/tests.rs`, against counted volumes. The new bound is looser where a wall is much longer than the film beside it. No body depends on it: only the record,
+  the mass report and warnings read it.
+- Not in the bound: past its trim, a wall read by cells (a net, a torus, a wall crossing a rod) that closes a gap.
 
 ## PF7269 as built (12-23): a hollow or a loose lump a moved face passes whole
 
