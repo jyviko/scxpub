@@ -79,7 +79,8 @@ use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
-use scx_num::units::Length;
+use scx_num::tol::coincidence_reach_3d;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Region;
@@ -172,6 +173,30 @@ fn gaps(b: Extent3d, on: &Frame, past: &Frame, way: Vec3) -> [Ivl; 4] {
 /// rounding leaves open is no web: the space then ends where it was asked.
 fn is_web(gaps: &[Ivl; 4], zone: f64) -> bool {
     gaps.iter().all(|g| g.lo > 0.0 && g.hi < zone)
+}
+
+/// The farthest apart the faces `f` and `g` may stand and still be one place to the Boolean and
+/// to the full check (PF7544): their coincidence reach, which is the zone and the rounding of
+/// coordinates up to `size`. A gap within it may not stand, so the Boolean is asked and closes it;
+/// one past it is a wall. The Boolean reads its reach at its operands' largest coordinate, and
+/// walls that lean may carry the faces a little past the boxes `size` is read from, so it is taken
+/// twice as large: where the Boolean then finds two places, the replacement is made.
+fn one_place(body: &Brep, f: FaceId, g: FaceId, size: f64) -> f64 {
+    let acc = |f| {
+        body.face(f)
+            .and_then(Face::rim_accuracy)
+            .unwrap_or(Accuracy::ZERO)
+    };
+    coincidence_reach_3d(body.resolution(), acc(f), acc(g), 2.0 * size).mm()
+}
+
+/// The largest coordinate any of `boxes` reaches.
+fn largest_coordinate(boxes: impl IntoIterator<Item = Extent3d>) -> f64 {
+    boxes
+        .into_iter()
+        .flat_map(|b| [b.min(), b.max()])
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0_f64, |m, x| m.max(x.abs()))
 }
 
 /// The faces that share an edge with `f`.
@@ -440,6 +465,7 @@ fn in_turn<K>(
     let mut rooms: Vec<Extent3d> = Vec::with_capacity(with.len());
     let mut passed = BTreeSet::new();
     let mut so_far: Option<Brep> = None;
+    let mut size = largest_coordinate(body.bounding_box());
     for (i, (f, to)) in with.iter().enumerate() {
         let on = so_far.as_ref().unwrap_or(body);
         let Some(mut s) = space(on, *f, to, None, cx)? else {
@@ -448,6 +474,7 @@ fn in_turn<K>(
         let Some(room) = s.body.bounding_box() else {
             return Ok(Swept::Unread);
         };
+        size = size.max(largest_coordinate([room]));
         // A step wall of a face moved before is no face of the body.
         s.lies.retain(|_, g| body.face(*g).is_some());
         let next = beside(on, *f);
@@ -457,13 +484,16 @@ fn in_turn<K>(
                     let g = g.id();
                     !moved.contains(&g) && !next.contains(&g) && !loose.contains(&g)
                 })
-                .filter(|g| g.bounding_box().is_none_or(|b| comes_in(b, room, zone)))
+                .filter(|g| {
+                    let on = one_place(body, *f, g.id(), size);
+                    g.bounding_box().is_none_or(|b| comes_in(b, room, zone, on))
+                })
                 .map(Face::id),
         );
         for ((g, _), other) in with.iter().zip(&rooms) {
             if !next.contains(g)
-                && !other.are_disjoint(&room, zone)
-                && passes(body, with, *f, *g) == Some(true)
+                && !other.are_disjoint(&room, one_place(body, *f, *g, size))
+                && passes(body, with, *f, *g, size) == Some(true)
             {
                 passed.extend([*f, *g]);
             }
@@ -504,9 +534,9 @@ fn in_turn<K>(
     sound(body, made, with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
 }
 
-/// Whether the box `b` of a face comes into the box `room` past the zone, or lies on it where
-/// it is flat.
-fn comes_in(b: Extent3d, room: Extent3d, zone: f64) -> bool {
+/// Whether the box `b` of a face comes into the box `room` past the zone, or lies on it, within
+/// `on`, where it is flat.
+fn comes_in(b: Extent3d, room: Extent3d, zone: f64, on: f64) -> bool {
     let (l, h, lo, hi) = (b.min(), b.max(), room.min(), room.max());
     [
         (l.x, h.x, lo.x, hi.x),
@@ -514,7 +544,7 @@ fn comes_in(b: Extent3d, room: Extent3d, zone: f64) -> bool {
         (l.z, h.z, lo.z, hi.z),
     ]
     .iter()
-    .all(|&(l, h, lo, hi)| h.min(hi) - l.max(lo) > if h - l <= zone { -zone } else { zone })
+    .all(|&(l, h, lo, hi)| h.min(hi) - l.max(lo) > if h - l <= zone { -on } else { zone })
 }
 
 /// The least angle between two moved faces for their edge to be a corner.
@@ -581,6 +611,7 @@ fn through<K>(
     let mut near: Vec<BTreeSet<FaceId>> = Vec::with_capacity(with.len());
     let mut land: Vec<Option<Landing>> = Vec::with_capacity(with.len());
     let mut ways: BTreeMap<FaceId, Extent3d> = BTreeMap::new();
+    let mut size = largest_coordinate(body.bounding_box());
     let loose = match apart {
         Apart::Counted => BTreeSet::new(),
         Apart::Left => crate::engulfed::loose(body, &moved),
@@ -618,6 +649,7 @@ fn through<K>(
             return Ok(Swept::Unread);
         };
         ways.insert(*f, way);
+        size = size.max(largest_coordinate([way]));
         let parallel = same_way(z, n) || same_way(z, -n);
         let ahead = if hi > -lo { 1.0 } else { -1.0 };
         let mut onto: Option<Landing> = None;
@@ -645,7 +677,11 @@ fn through<K>(
                 let gone = gaps(way, p.frame(), plane, z * ahead);
                 // One a zone off to rounding is met: the full check takes such a pair for one that
                 // meets, so it may not stand, and the Boolean closes and names it.
-                if gone.iter().any(|h| h.hi > 0.0) && left.iter().any(|h| h.lo < zone) {
+                if gone.iter().any(|h| h.hi > 0.0)
+                    && left
+                        .iter()
+                        .any(|h| h.lo <= one_place(body, *f, g.id(), size))
+                {
                     met.insert(g.id());
                     // Landed on only where the web is surely one all over: a plane that may come to
                     // the new one, or leave it by the zone, somewhere over the way is only passed.
@@ -670,7 +706,7 @@ fn through<K>(
     let mut open: Vec<(usize, usize)> = Vec::new();
     for (i, (near, (f, _))) in near.iter_mut().zip(with).enumerate() {
         for (j, (g, _)) in with.iter().enumerate().filter(|&(j, _)| j != i) {
-            match passes(body, with, *f, *g) {
+            match passes(body, with, *f, *g, size) {
                 Some(true) => {
                     near.insert(*g);
                 }
@@ -697,7 +733,7 @@ fn through<K>(
             ways.get(g)
                 .copied()
                 .or_else(|| body.face(*g).and_then(Face::bounding_box))
-                .is_none_or(|b| !b.are_disjoint(&room, zone))
+                .is_none_or(|b| !b.are_disjoint(&room, one_place(body, *f, *g, size)))
         }));
         spaces.push(s);
     }
@@ -935,8 +971,14 @@ fn read(a: &Brep, b: &Brep, op: BooleanOp, cx: &mut Cx<'_>) -> Result<Brep, Loca
 /// Whether the moved plane face `f` passes the moved plane of `g`, or comes onto it: `g`'s plane
 /// is not on one side of `f`'s over the whole of `f`, both before and after. Two that lie in one
 /// plane and stay in one are two floors, and do not. `None` where `g`'s plane has no one height
-/// over `f`.
-fn passes(body: &Brep, with: &[(FaceId, Surface)], f: FaceId, g: FaceId) -> Option<bool> {
+/// over `f`. `size`: as [`one_place`]'s.
+fn passes(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    f: FaceId,
+    g: FaceId,
+    size: f64,
+) -> Option<bool> {
     let of = |f: FaceId| {
         let Some(Surface::Plane(was)) = body.face(f).map(Face::surface) else {
             return None;
@@ -952,6 +994,7 @@ fn passes(body: &Brep, with: &[(FaceId, Surface)], f: FaceId, g: FaceId) -> Opti
     // The heights of `g`'s plane over `f`'s, before and after, one pair for each corner.
     // Heights over a plane are linear, so the corners of `f`'s box speak for all of it.
     let own = body.face(f)?.bounding_box()?;
+    let apart = one_place(body, f, g, size);
     let over: Vec<[Ivl; 2]> = if [f1, g0, g1]
         .iter()
         .all(|x| same_way(x.z().as_vec(), z) || same_way(x.z().as_vec(), -z))
@@ -978,8 +1021,8 @@ fn passes(body: &Brep, with: &[(FaceId, Surface)], f: FaceId, g: FaceId) -> Opti
     let all = |keep: &dyn Fn(&[Ivl; 2]) -> bool| over.iter().all(keep);
     let level = |h: Ivl| h.lo > -zone && h.hi < zone;
     Some(
-        !(all(&|[was, is]| was.lo > 0.0 && is.lo >= zone)
-            || all(&|[was, is]| was.hi < 0.0 && is.hi <= -zone)
+        !(all(&|[was, is]| was.lo > 0.0 && is.lo > apart)
+            || all(&|[was, is]| was.hi < 0.0 && is.hi < -apart)
             || all(&|&[was, is]| level(was) && level(is))),
     )
 }
