@@ -27,7 +27,8 @@
 //!    enclosed distance shows. The proof covers the pieces, not samples of them. Past a net
 //!    the distance is read from the net itself ([`Beside`], row PF6666): the feet of a whole
 //!    box are enclosed on it and their distance taken along its normals there. A point seen
-//!    deeper makes it a crossing.
+//!    deeper makes it a crossing, where the tool is proved to have no point within the
+//!    coincidence of it ([`Against::clear`]).
 //!
 //! A tool's open edge lying in the target has no other side and stays a cut (PF5167). What is
 //! none of these is [`BooleanUnsupported::TouchDepth`], at the cut.
@@ -75,6 +76,10 @@ const FOOT_STEPS: usize = 8;
 /// The most uv boxes of a net tried for one part's feet, each grown by what the last was short:
 /// what the last one is still short of widens the reading.
 const COVER_TRIES: usize = 4;
+
+/// The most uv boxes one point's distance from the tool is read in ([`clear`]), of [`BOXES`]: a
+/// point not told by then is no witness, and the search goes on to the next.
+const NEAR_BOXES: usize = 256;
 
 /// The even steps a walk is read again at, where its doubled ones passed over a cut.
 const ACROSS: u32 = 24;
@@ -775,12 +780,143 @@ fn halves(b: Extent2d, along_u: bool) -> Option<[Extent2d; 2]> {
     }
 }
 
+/// The sheet a face is held against, and how far past it is too far.
+struct Against<'a> {
+    from: &'a Sheet<'a>,
+    /// Its faces beside the cut.
+    by: &'a BTreeSet<FaceId>,
+    /// The sign the distances past the surface have.
+    past: f64,
+    reach: f64,
+    band: &'a Extent3d,
+}
+
+impl Against<'_> {
+    /// Whether every distance of `h` is within the reach on the side asked of.
+    fn holds(&self, h: Ivl) -> bool {
+        if self.past > 0.0 {
+            h.hi <= self.reach
+        } else {
+            h.lo >= -self.reach
+        }
+    }
+
+    /// Whether every distance of `h` is past the reach on that side.
+    fn beyond(&self, h: Ivl) -> bool {
+        if self.past > 0.0 {
+            h.lo > self.reach
+        } else {
+            h.hi < -self.reach
+        }
+    }
+
+    /// Whether the sheet is proved to have no point within the reach of `p`, which stands `h`
+    /// from one of its faces along one line. That line's own reading says nothing of the sheet
+    /// beside it, which may rise to `p` there. Read are the faces beside the cut and those over
+    /// joins within twice `h` of `p`, as a walk's step takes them ([`Sheet::widen`]).
+    /// `seen` counts the boxes read.
+    fn clear(
+        &self,
+        p: Point3,
+        h: f64,
+        seen: &mut usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
+        let mut patch = Patch(self.by.clone());
+        while self
+            .from
+            .widen(&mut patch, p, 2.0 * h.abs(), budget, stop)?
+        {}
+        let last = *seen + NEAR_BOXES;
+        for &f in &patch.0 {
+            let face = self.from.face(f)?;
+            if !clear_of(face, p, self.reach, (seen, last), budget, stop)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Whether `face` is proved to have no point within `reach` of `p`: its uv box halved until each
+/// part is off the face or farther than that, by its box or along the line to `p` from the
+/// part's middle or from the nearest middle yet. Not where a middle that is not off the face is
+/// within the reach, nor where `seen` comes to `last`.
+fn clear_of(
+    face: Face<'_>,
+    p: Point3,
+    reach: f64,
+    (seen, last): (&mut usize, usize),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some(whole) = face.uv_box() else {
+        return Ok(false);
+    };
+    let s = face.surface();
+    let mut open = vec![whole];
+    let mut nearest = (f64::INFINITY, Vec3::new(0.0, 0.0, 0.0));
+    while let Some(b) = open.pop() {
+        stop.check()?;
+        budget.charge(1)?;
+        *seen += 1;
+        if *seen > last {
+            return Ok(false);
+        }
+        if s.box_over(b)
+            .is_some_and(|x| x.min_distance_to_point(p) > reach)
+        {
+            continue;
+        }
+        let mid = b.mid();
+        let to = p - s.point(mid);
+        let far = to.length();
+        if far < nearest.0 {
+            nearest = (far, to);
+        }
+        // Every point of the part is at least as far from `p` as along any one direction.
+        let past = |to: Vec3| {
+            let Some(d) = unit(to) else { return false };
+            let own = dot(d, Point3::ORIGIN + d).sqrt();
+            s.range_along(d, b)
+                .is_some_and(|r| ((dot(d, p) - r) / own).lo > reach)
+        };
+        if past(to) || past(nearest.1) || face.side_of_cell(b) == Some(UvSide::Outside) {
+            continue;
+        }
+        if far <= reach && face.contains_uv(mid) != Some(UvSide::Outside) {
+            return Ok(false);
+        }
+        let along_u = longer_in_u(s, b);
+        let Some(mut parts) = halves(b, along_u).or_else(|| halves(b, !along_u)) else {
+            return Ok(false);
+        };
+        // The nearer half first.
+        parts.sort_by(|x, y| {
+            let far = |b: &Extent2d| s.point(b.mid()).distance(p);
+            far(y).total_cmp(&far(x))
+        });
+        open.extend(parts);
+    }
+    Ok(true)
+}
+
+/// Whether `s` over `b` is no shorter across its middle along `u` than along `v`.
+fn longer_in_u(s: &Surface, b: Extent2d) -> bool {
+    let (lo, hi, mid) = (b.min(), b.max(), b.mid());
+    let across = |a: Point2, b: Point2| s.point(a).distance(s.point(b));
+    across(Point2::new(lo.x, mid.y), Point2::new(hi.x, mid.y))
+        >= across(Point2::new(mid.x, lo.y), Point2::new(mid.x, hi.y))
+}
+
 /// What is proved of how far faces go past a surface.
 #[derive(Clone, Copy, PartialEq)]
 enum Bound {
     /// Nowhere past the reach.
     Holds,
-    /// This point is past it, read from this uv of a net's sheet at the cut.
+    /// This point is past it, and the sheet has no point within the reach of it
+    /// ([`Against::clear`]); read from this uv of a net's sheet at the cut.
     Past(Point3, Option<Point2>),
     /// Neither.
     Unproved,
@@ -816,16 +952,14 @@ fn off_face(
     Ok(true)
 }
 
-/// Whether no point of `face` within `band` stands past `reach` from `t` on the side its
-/// [`heights`] have the sign `past`: its uv box halved until each part's do, a part past the
-/// reach is seen at a point of the face, or the part is off the face or the band. A part is
-/// halved the way its heights vary more.
+/// Whether no point of `face` within the band stands past the reach from `t`, the surface of one
+/// of `than`'s faces, on the side its [`heights`] have the sign asked of: its uv box halved until
+/// each part's do, a part past the reach is seen at a point of the face, or the part is off the
+/// face or the band. A part is halved the way its heights vary more.
 fn bound(
     face: Face<'_>,
     t: &Surface,
-    past: f64,
-    reach: f64,
-    band: &Extent3d,
+    than: &Against<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Bound, BooleanError> {
@@ -842,16 +976,9 @@ fn bound(
         if seen > BOXES {
             return Ok(Bound::Unproved);
         }
-        let holds = |h: Ivl| {
-            if past > 0.0 {
-                h.hi <= reach
-            } else {
-                h.lo >= -reach
-            }
-        };
-        if heights(t, s, b).is_some_and(holds)
+        if heights(t, s, b).is_some_and(|h| than.holds(h))
             || s.box_over(b)
-                .is_some_and(|x| x.min_distance_squared(band) > 0.0)
+                .is_some_and(|x| x.min_distance_squared(than.band) > 0.0)
         {
             continue;
         }
@@ -859,18 +986,14 @@ fn bound(
         let (mx, my) = (0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
         let over =
             |x0, y0, x1, y1| Extent2d::from_bounds(x0, y0, x1, y1).and_then(|e| heights(t, s, e));
-        let beyond = |h: Ivl| {
-            if past > 0.0 {
-                h.lo > reach
-            } else {
-                h.hi < -reach
-            }
-        };
         let mid = Point2::new(mx, my);
-        if over(mx, my, mx, my).is_some_and(beyond) && face.contains_uv(mid) == Some(UvSide::Inside)
+        if let Some(h) = over(mx, my, mx, my).filter(|&h| than.beyond(h))
+            && face.contains_uv(mid) == Some(UvSide::Inside)
         {
             let p = s.point(mid);
-            if band.min_distance_to_point(p) <= 0.0 {
+            if than.band.min_distance_to_point(p) <= 0.0
+                && than.clear(p, h.mag(), &mut seen, budget, stop)?
+            {
                 return Ok(Bound::Past(p, None));
             }
         }
@@ -908,8 +1031,7 @@ fn bound(
 fn bound_beside(
     face: Face<'_>,
     t: &Surface,
-    (past, reach): (f64, f64),
-    band: &Extent3d,
+    than: &Against<'_>,
     cut: impl FnOnce(&mut Budget) -> Result<Option<[Point2; 2]>, BooleanError>,
     budget: &mut Budget,
     stop: &Stop,
@@ -937,7 +1059,7 @@ fn bound_beside(
             return Ok(Bound::Unproved);
         }
         if s.box_over(b)
-            .is_some_and(|x| x.min_distance_squared(band) > 0.0)
+            .is_some_and(|x| x.min_distance_squared(than.band) > 0.0)
         {
             continue;
         }
@@ -962,24 +1084,18 @@ fn bound_beside(
         let (lo, hi, mid) = (b.min(), b.max(), b.mid());
         let p = s.point(mid);
         let inside = || {
-            face.contains_uv(mid) == Some(UvSide::Inside) && band.min_distance_to_point(p) <= 0.0
+            face.contains_uv(mid) == Some(UvSide::Inside)
+                && than.band.min_distance_to_point(p) <= 0.0
         };
         // The latest part read is the likeliest to be of this one's size.
         let beside = near.last().and_then(|on| Beside::new(t, p, on.mid()));
         if let Some(x) = &beside {
             let form = s.along_form(b);
-            let holds = |r: &Read| {
-                if past > 0.0 {
-                    r.heights.hi <= reach
-                } else {
-                    r.heights.lo >= -reach
-                }
-            };
             if let Some(got) = near
                 .iter()
                 .rev()
                 .find_map(|&on| x.heights(form.as_ref()?, Some(on)))
-                .filter(holds)
+                .filter(|r| than.holds(r.heights))
             {
                 read.push([b, got.on]);
                 let (now, still) = apart.into_iter().partition(|a| !a.are_disjoint(&b, 0.0));
@@ -987,20 +1103,23 @@ fn bound_beside(
                 open.extend::<Vec<_>>(now);
                 continue;
             }
-            // A point past the reach, read as the parts are; or past `t`'s own end by more than
-            // it, where no part holding the point is ever proved.
-            if x.height.is_some_and(|h| h * past.signum() > reach)
+            // A point past the reach, read as the parts are, the sheet nowhere near it beside
+            // that line either; or past `t`'s own end by more than the reach, where no part
+            // holding the point is ever proved.
+            if x.height
+                .is_some_and(|h| h * than.past.signum() > than.reach)
                 && inside()
                 && let Some(point) = Extent2d::from_point(mid).and_then(|m| s.along_form(m))
                 && let Some(got) = near
                     .iter()
                     .rev()
                     .find_map(|&on| x.heights(&point, Some(on)))
-                && got.heights.mig() > reach
+                && than.beyond(got.heights)
+                && than.clear(p, got.heights.mag(), &mut seen, budget, stop)?
             {
                 return Ok(Bound::Past(p, Some(x.foot)));
             }
-            if x.height.is_none() && x.aside > reach && inside() {
+            if x.height.is_none() && x.aside > than.reach && inside() {
                 return Ok(Bound::Unproved);
             }
         } else if inside() {
@@ -1020,11 +1139,7 @@ fn bound_beside(
             width(lo.x, mid.y, hi.x, mid.y),
             width(mid.x, lo.y, mid.x, hi.y),
         ) {
-            (None, None) => {
-                let across = |a: Point2, b: Point2| s.point(a).distance(s.point(b));
-                across(Point2::new(lo.x, mid.y), Point2::new(hi.x, mid.y))
-                    >= across(Point2::new(mid.x, lo.y), Point2::new(mid.x, hi.y))
-            }
+            (None, None) => longer_in_u(s, b),
             (u, v) => u.unwrap_or(f64::INFINITY) >= v.unwrap_or(f64::INFINITY),
         };
         let Some(parts) = halves(b, along_u).or_else(|| halves(b, !along_u)) else {
@@ -1363,7 +1478,7 @@ struct Met<'a, 'b> {
 impl Met<'_, '_> {
     /// A place where the target's face and the tool's are cut by each other, by its uv on each:
     /// on `l` where it is of both, else on the first cut that is; `None` without one, or where the
-    /// place is not within the reach of both, its foot on the tool inside the tool's face.
+    /// place is not shown to be on the tool's face within the reach ([`place_on`]).
     fn meets(
         &self,
         l: &Line<'_>,
@@ -1391,13 +1506,41 @@ impl Met<'_, '_> {
             return Ok(None);
         };
         let on = curve.point(t);
-        let of = face_foot(self.tool.face(by)?, self.tool.side, p, budget, stop)?;
-        let near = self.on.sheet.face(face)?.surface().point(on).distance(p) <= self.reach;
-        Ok(
-            (near && of.side != Some(UvSide::Outside) && of.distance <= self.reach)
-                .then_some([on, of.uv]),
-        )
+        if self.on.sheet.face(face)?.surface().point(on).distance(p) > self.reach {
+            return Ok(None);
+        }
+        let (by, side) = (self.tool.face(by)?, self.tool.side);
+        Ok(place_on(by, side, p, self.reach, budget, stop)?.map(|of| [on, of]))
     }
+}
+
+/// The uv of a place of `face` within `reach` of `p`: its foot where that is shown inside, else,
+/// as for a cut along a join, a place of the face's own boundary, by the edge's image on it.
+/// `None` where neither is shown: a foot too near the boundary to tell is no such place.
+fn place_on(
+    face: Face<'_>,
+    side: Side,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point2>, BooleanError> {
+    let foot = face_foot(face, side, p, budget, stop)?;
+    if foot.side == Some(UvSide::Inside) && foot.distance <= reach {
+        return Ok(Some(foot.uv));
+    }
+    for u in face.uses() {
+        let UseGeom::Pcurve { curve, .. } = u.geom() else {
+            continue;
+        };
+        if let Some(f) = edge_foot(u.edge(), side, p, reach, budget, stop)? {
+            let uv = curve.point(f.t);
+            if face.surface().point(uv).distance(p) <= reach {
+                return Ok(Some(uv));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The point `t` of the way along `edge`, its direction there, and that to its left on `f`.
@@ -1784,7 +1927,13 @@ fn within(
         let Some(out) = outward(t) else {
             return Ok(Bound::Unproved);
         };
-        let past = -side * out * from.turn(g);
+        let than = Against {
+            from,
+            by,
+            past: -side * out * from.turn(g),
+            reach,
+            band,
+        };
         for &f in faces {
             let (face, on) = (of.face(f)?, t.surface());
             let got = if matches!(on, Surface::Nurbs(_) | Surface::Procedural(_)) {
@@ -1794,9 +1943,9 @@ fn within(
                         Side::B => met.meets(l, [f, g], budget, stop)?,
                     })
                 };
-                bound_beside(face, on, (past, reach), band, cut, budget, stop)?
+                bound_beside(face, on, &than, cut, budget, stop)?
             } else {
-                bound(face, on, past, reach, band, budget, stop)?
+                bound(face, on, &than, budget, stop)?
             };
             if got != Bound::Holds {
                 return Ok(got);
@@ -2118,5 +2267,213 @@ mod tests {
             }
         }
         assert!(Square::new([d[0], d[0]], Vec3::Z).is_none());
+    }
+
+    /// A sheet of one face, the whole of a net.
+    fn whole_sheet(net: &scx_nurbs_surface::NurbsSurface<3>, x: f64, y: [f64; 2]) -> Brep {
+        let face = Extent2d::from_bounds(-x, y[0], x, y[1]).unwrap();
+        scx_brep::iso_face::iso_sheet(
+            &Surface::Nurbs(std::sync::Arc::new(net.clone())),
+            net,
+            scx_brep::iso_face::box_loops(&face).unwrap(),
+            true,
+            &mut Budget::unlimited(),
+            scx_brep::Document::default(),
+        )
+        .unwrap()
+        .0
+    }
+
+    /// Two graphs that rise by 1.05 of the reach in half of one, the second 0.75 of it before the
+    /// first and 0.05 higher between their crossings at x = -10 and 10 (row PF6666, review 1234C):
+    /// where the first is still low the second stands 1.1 off it along the normal, yet each
+    /// point of either is within 0.752 of the other. No point is past the reach, whichever is
+    /// asked of the other and from whichever crossing.
+    #[test]
+    fn a_height_over_a_sheet_that_rises_beside_it_is_no_depth() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let reach = 1e-5;
+        let sheet = |shift: f64, bump: f64| {
+            let spans = [-60.0, 0.125 - shift, 0.625 - shift, 60.0];
+            let mut knots = vec![-60.0];
+            knots.extend(spans.iter().flat_map(|&u| [u; 3]));
+            knots.push(60.0);
+            let mut points = Vec::new();
+            for (i, pair) in spans.windows(2).enumerate() {
+                let (a, b) = (pair[0], pair[1]);
+                // x^2 in the span's Bernstein form
+                let squares = [
+                    a * a,
+                    (a * a + 2.0 * a * b) / 3.0,
+                    (b * b + 2.0 * a * b) / 3.0,
+                    b * b,
+                ];
+                for (k, x2) in squares.into_iter().enumerate().skip(usize::from(i > 0)) {
+                    let x = a + (b - a) * f64::from(u32::try_from(k).unwrap()) / 3.0;
+                    let z = if i == 2 || i == 1 && k >= 2 {
+                        1.05
+                    } else {
+                        0.0
+                    };
+                    let z = z + bump * (1.0 - x2 / 100.0);
+                    points.extend([-1.0, 1.0].map(|y| [reach * x, y, reach * z]));
+                }
+            }
+            NurbsSurface::new(
+                KnotVector::new(3, knots).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(10, 2, points).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        let (tool, target) = (sheet(0.0, 0.0), sheet(0.75, 0.05));
+        let (tool, target) = (
+            whole_sheet(&tool, 60.0, [0.0, 1.0]),
+            whole_sheet(&target, 60.0, [0.0, 1.0]),
+        );
+        for (of, from, past, half) in [(&target, &tool, 1.0, 10.0), (&tool, &target, -1.0, 60.0)] {
+            let (face, on) = (of.faces().next().unwrap(), from.faces().next().unwrap());
+            let sheet = Sheet::new(from, Side::B);
+            let by = BTreeSet::from([on.id()]);
+            // The dip alone: the target comes away on the other side past the crossings.
+            let band = Extent3d::from_corners(
+                Point3::new(-reach * half, -2.0, -1.0),
+                Point3::new(reach * half, 2.0, 1.0),
+            )
+            .unwrap();
+            let than = Against {
+                from: &sheet,
+                by: &by,
+                past,
+                reach,
+                band: &band,
+            };
+            // The witness it was: 1.1 off along the normal.
+            let p = face.surface().point(Point2::new(0.0, 0.5));
+            let x = Beside::new(on.surface(), p, Point2::new(-10.0, 0.5)).unwrap();
+            let up = x.height.unwrap() * past;
+            assert!(up > 1.09 * reach, "{up:e}");
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            assert!(!than.clear(p, up, &mut 0, &mut budget, &stop).unwrap());
+            for start in [-10.0, 10.0] {
+                let at = Point2::new(start, 0.5);
+                let cut = |_: &mut Budget| Ok(Some([at, at]));
+                let got = bound_beside(face, on.surface(), &than, cut, &mut budget, &stop);
+                assert!(
+                    !matches!(got.unwrap(), Bound::Past(..)),
+                    "past {past}, from {start}"
+                );
+            }
+        }
+    }
+
+    /// Flat strips over y in +-1 along the polyline `xz`, joined, their normals up from +x.
+    fn strips(xz: &[[f64; 2]]) -> Brep {
+        use scx_brep::{Draft, EdgeGeom, FaceRecord, RegionId, ShellRecord, VertexRecord};
+        let doc = scx_brep::Document::default();
+        let mut draft = Draft::new();
+        let out = draft
+            .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+            .unwrap();
+        let at: Vec<_> = xz
+            .iter()
+            .map(|&[x, z]| {
+                [-1.0, 1.0].map(|y| {
+                    let p = Point3::new(x, y, z);
+                    (p, draft.add_vertex(VertexRecord::new(p)).unwrap())
+                })
+            })
+            .collect();
+        let mut line = |(p, a): (Point3, _), (q, b): (Point3, _)| {
+            let shape = EdgeShape::Curve {
+                curve: Curve::Line(scx_curve::Line::new(p, q - p).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            draft.add_edge(EdgeGeom::new(shape, [a, b])).unwrap()
+        };
+        let joins: Vec<_> = at.iter().map(|&[p, q]| line(p, q)).collect();
+        let sides: Vec<_> = at
+            .windows(2)
+            .map(|w| [0, 1].map(|k| line(w[0][k], w[1][k])))
+            .collect();
+        for (i, [near, far]) in sides.into_iter().enumerate() {
+            let (p, q) = (at[i][0].0, at[i + 1][0].0);
+            let along = unit(q - p).unwrap();
+            let f = Frame::new(p, along.cross(Vec3::Y), along).unwrap();
+            let surface = Surface::Plane(Plane::new(f));
+            let uses = vec![
+                (near, Sense::Forward),
+                (joins[i + 1], Sense::Forward),
+                (far, Sense::Reversed),
+                (joins[i], Sense::Reversed),
+            ];
+            let loops = draft.exact_loops(&surface, &[uses], &doc).unwrap();
+            draft
+                .add_face(FaceRecord::new(surface, [out, out], loops))
+                .unwrap();
+        }
+        draft.finish(&doc).unwrap().0
+    }
+
+    /// The faces of a sheet folded up beside a point count with the one the point stands over,
+    /// where the join is near; a point over the fold from farther off is clear of all three.
+    #[test]
+    fn a_point_is_clear_of_the_faces_past_a_join_too() {
+        // In units of the reach: flat, up to 1.05 between x = 0.2 and 0.6, and flat on.
+        let body = strips(&[[-60.0, 0.0], [0.2, 0.0], [0.6, 1.05], [60.0, 1.05]]);
+        let sheet = Sheet::new(&body, Side::B);
+        let low = body
+            .faces()
+            .find(|f| f.bounding_box().unwrap().max().z < 0.5)
+            .unwrap();
+        let by = BTreeSet::from([low.id()]);
+        let band = body.bounding_box().unwrap();
+        let than = Against {
+            from: &sheet,
+            by: &by,
+            past: 1.0,
+            reach: 1.0,
+            band: &band,
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        for (x, z, clear) in [
+            // 1.1 over the low face and its edge, 0.6 from the top of the rise.
+            (0.0, 1.1, false),
+            // sqrt(1.6^2 + 0.05^2) from it.
+            (-1.0, 1.1, true),
+            (-1.0, 0.9, false),
+            (0.6, 2.04, false),
+            (0.6, 2.06, true),
+        ] {
+            let p = Point3::new(x, 0.0, z);
+            let got = than.clear(p, z, &mut 0, &mut budget, &stop).unwrap();
+            assert_eq!(got, clear, "{x} {z}");
+        }
+    }
+
+    /// A cut's place on a face is its foot where that is inside, and the edge's own image where it
+    /// lies on the boundary, where no foot is told inside from outside; past the reach, none.
+    #[test]
+    fn a_place_near_a_faces_boundary_is_read_from_its_edge() {
+        let body = strips(&[[0.0, 0.0], [4.0, 0.0]]);
+        let face = body.faces().next().unwrap();
+        let reach = 1e-5;
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        for (x, on) in [
+            (1.0, Some(1.0)),
+            (0.0, Some(0.0)),
+            (-5e-6, Some(0.0)),
+            (-2e-5, None),
+        ] {
+            let p = Point3::new(x, 0.3, 0.0);
+            let got = place_on(face, Side::B, p, reach, &mut budget, &stop).unwrap();
+            let got = got.map(|uv| face.surface().point(uv));
+            assert_eq!(got.is_some(), on.is_some(), "{x}");
+            if let (Some(q), Some(on)) = (got, on) {
+                assert!(q.distance(Point3::new(on, 0.3, 0.0)) < 1e-12, "{x}: {q:?}");
+            }
+        }
     }
 }
