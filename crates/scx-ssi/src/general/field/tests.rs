@@ -44,6 +44,7 @@ fn out<'a>(ns: &'a Surface, ne: &'a Extent2d, fs: &'a Surface, fe: &'a Extent2d)
     Out {
         ns,
         fs,
+        feet: fs,
         ne,
         fe,
         // a plane field side has no sector

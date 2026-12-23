@@ -2139,6 +2139,9 @@ enum Cut {
 struct Out<'a> {
     ns: &'a Surface,
     fs: &'a Surface,
+    /// The surface a point's foot on the field side is sought on: `fs`, or its part over `fe`
+    /// alone ([`feet_on`]). The same parameters either way.
+    feet: &'a Surface,
     ne: &'a Extent2d,
     fe: &'a Extent2d,
     /// The field side's sector over `fe` ([`Surface::sector`]), read once per trace.
@@ -2156,6 +2159,33 @@ struct Out<'a> {
     /// Whether a foot past the field side's extent was read inside by the pin's margin
     /// ([`trace_margin`], the sampled arm only): the answer owes `Owed::TraceMargin`.
     margined: std::sync::OnceLock<()>,
+}
+
+/// The part of a NURBS field side `fs` over its extent `fe` alone, where the rest of the net may
+/// come back to it (row PF7639): the foot of a point is the nearest place of the whole net, and
+/// a net that crosses itself, asked against itself over two extents, has every point of the
+/// crossing on both, so the foot was found in the other extent and the crossing read as past
+/// this one. `None` where the whole net will do: any other kind, an extent that is the net's
+/// domain, and a net proved planar over all of it ([`Implicit::planar`]: its normals within a
+/// cone and not wound round), which has one place at a point. Chosen from the net before the
+/// trace, never after a foot.
+/// perf: a net asked over part of its domain is read for its plane once a trace, and one not
+/// planar is cut once.
+///
+/// # Errors
+///
+/// [`SsiError::Unresolved`] at the extent's middle where the net is not cut there.
+fn feet_on(fs: &Surface, fe: &Extent2d) -> Result<Option<Surface>, SsiError> {
+    let Surface::Nurbs(n) = fs else {
+        return Ok(None);
+    };
+    let whole = n.domain();
+    if whole.is_contained_by(fe, 0.0) || Implicit::planar(fs, &whole).is_some() {
+        return Ok(None);
+    }
+    fs.to_nurbs(fe)
+        .map(|n| Some(Surface::Nurbs(Arc::new(n))))
+        .map_err(|_| unresolved_at(fs.point(fe.mid()), 0.0))
 }
 
 /// The margin of `at` inside `e`, as the pin's `PatchSide::margin` measures it: the least
@@ -2192,13 +2222,13 @@ impl Out<'_> {
         let p = self.ns.point(uv);
         let refused = |_| unresolved_at(p, 0.0);
         let (inv, gap) = match self
-            .fs
+            .feet
             .invert_gapped(p, near, Some(self.fe), budget, stop)
             .map_err(refused)?
         {
             Some((inv, gap)) => (inv, Some(gap)),
             None => (
-                self.fs
+                self.feet
                     .invert(p, near, Some(self.fe), budget, stop)
                     .map_err(refused)?,
                 None,
@@ -2234,7 +2264,7 @@ impl Out<'_> {
         let foot = inv.into_foot();
         let q = clamp_to(foot.at, self.fe);
         let past = if found {
-            past_end(self.fs, p, foot.at, foot.point)
+            past_end(self.feet, p, foot.at, foot.point)
         } else {
             rim_sides(q, self.fe)
         };
@@ -6399,9 +6429,11 @@ pub(super) fn traced(
             joined: Vec::new(),
         }
     };
+    let part = feet_on(fs, fe)?;
     let out = Out {
         ns,
         fs,
+        feet: part.as_ref().unwrap_or(fs),
         ne,
         fe,
         sector: sector.as_ref(),

@@ -865,6 +865,7 @@ mod knot_line_graze;
 mod knot_saddle;
 mod leave_found;
 mod node_join;
+mod own_crossing;
 mod plane;
 mod pole_floor;
 mod pole_limit;
