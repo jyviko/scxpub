@@ -4,6 +4,8 @@
 # PF6885: booleans/17167-cylinder-touching-a-spheres-seam#8
 # PF6886: crashes/2992-join-disk-and-36-twisted-loft-blades#111
 # PF7007: ladder/06-threads/018-external-m10-both-hands#6
+# differs PF4788: pt/pin_tests/pt-e3278b7c7aa5cf53#0
+# differs PF7786: booleans/17439-cylinder-cavity-along-x-touching-the-floor#8 booleans/17439-cylinder-cavity-touching-a-wall-along-a-line#8 booleans/17439-cylinder-cavity-touching-two-walls-along-lines#8 booleans/3665-join-extrude-column-on-floor-and-curved-walls#6 ladder/02-booleans/018-hole-tangent-to-side-face#6 ladder/05-holes-and-taps/010-hole-tangent-to-end-face#6 pt/pin_tests/pt-151cc6945ca4e0b2#0 pt/pin_tests/pt-29f5d3d7b945ada1#0 pt/pin_tests/pt-349009423d041cca#0 pt/pin_tests/pt-7ee2f7520715f428#0 pt/pin_tests/pt-9705ec53cfeb94ca#0 pt/pin_tests/pt-b27c3f1fa1925788#0 pt/pin_tests/pt-d47e0671e1b91fe1#0 pt/pin_tests/pt-e8d94a282b86bd83#0
 booleans/1107-join-hollow-hub-with-nine-blades#30 held
 booleans/114-extrude-join-on-curved-body-coincident-wall#6 held faces 3->4 edges 5->6
 booleans/1140-hollow-lofted-tube-cut-in-half-and-joined#6 held faces 36->38 edges 88->90
@@ -151,6 +153,12 @@ fillets/20450-two-chamfers-that-exactly-use-up-the-face-between-them#32 held
 fillets/20450-two-chamfers-that-exactly-use-up-the-face-between-them#8 held
 fillets/22797-chamfer-notched-top-loop-4-by-2#4 held
 fillets/22797-chamfer-notched-top-loop-equal-4#4 held
+fillets/27668-chamfer-tube-window-past-slivers-2-9#2 held
+fillets/27668-chamfer-tube-window-past-slivers-2-9#4 held
+fillets/27668-chamfer-tube-window-past-the-wall-3-2#2 held
+fillets/27668-chamfer-tube-window-past-the-wall-3-2#4 held
+fillets/27668-chamfer-window-past-filled-corners-2-8#2 held
+fillets/27668-round-window-past-filled-corners-r2-8#2 held
 fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#21 held
 fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#9 held
 fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-4#21 held
@@ -335,7 +343,7 @@ pt/pin_tests/pt-0b7dba2ffc32624b#0 held faces 7->12 edges 15->25
 pt/pin_tests/pt-0bae4c807643652d#0 held faces 3->4 edges 3->5
 pt/pin_tests/pt-0bcf0a15187c3a9a#0 held
 pt/pin_tests/pt-0be4b950de732c8d#0 held
-pt/pin_tests/pt-0bfa76c7b0a36887#0 invalid 2 undecided, first SsiRefused { a: FaceId(4), b: FaceId(7), cause: Unresolved { at: Point3 { x: 0.9749999999999999, y: -0.00238037109049416, z: 4.440892098500626e-16 }, size: Length(1e-5) } }
+pt/pin_tests/pt-0bfa76c7b0a36887#0 held faces 7->8 edges 18->19
 pt/pin_tests/pt-0bff7ece2299c9b6#0 held
 pt/pin_tests/pt-0c2de02b43ef5e46#0 held
 pt/pin_tests/pt-0c6e2b81d711a9ce#0 held faces 7->8 edges 16->17
@@ -387,7 +395,7 @@ pt/pin_tests/pt-143459334f208eb0#0 invalid 5 undecided, first SsiRefused { a: Fa
 pt/pin_tests/pt-146e84e9feed2320#0 held faces 8->9 edges 17->19
 pt/pin_tests/pt-14b42e92314c3a8b#0 held faces 6->7 edges 12->15
 pt/pin_tests/pt-14e444c6ed5fa106#0 held
-pt/pin_tests/pt-14e6292a62421ffb#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(7), cause: Unresolved { at: Point3 { x: 4.440892098500626e-16, y: 0.9749999999999999, z: -0.00238037109049416 }, size: Length(1e-5) } }
+pt/pin_tests/pt-14e6292a62421ffb#0 invalid 2 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 2.40252305641825e-5 }, allowed: Length(1.0000000008659795e-5), why: AtAllowance }
 pt/pin_tests/pt-151cc6945ca4e0b2#0 differs area 1681.6702270159697 vs 1681.8116554530848 (differ 1.414e-1, band 9.709e-3) faces 8->9 edges 22->21
 pt/pin_tests/pt-153665bfbc29ab5c#0 held
 pt/pin_tests/pt-153d562d83404034#0 held faces 5->8 edges 9->14
@@ -427,14 +435,14 @@ pt/pin_tests/pt-1ceec5725393abda#0 held
 pt/pin_tests/pt-1d19b3c76ec5a7f1#0 held
 pt/pin_tests/pt-1d2ca1b55555e0d8#0 held faces 7->10 edges 13->18
 pt/pin_tests/pt-1d3d77da5f21a0bf#0 held
-pt/pin_tests/pt-1d5c98dfc9120c72#0 invalid 1 findings, first TrimShape { face: FaceId(11), edge: EdgeId(21), fault: Sharp, at: 18.85373808176521, value: 2.0392316769285523e-5, tol: 9.003377889872319e-5, basis: Sampled { owed: TrimShape...
+pt/pin_tests/pt-1d5c98dfc9120c72#0 invalid 1 findings, first TrimShape { face: FaceId(11), edge: EdgeId(21), fault: Sharp, at: 18.85373808176521, value: 2.0392314181657908e-5, tol: 9.159089624902601e-5, basis: Sampled { owed: TrimShape...
 pt/pin_tests/pt-1d96224bca87dccd#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(7), cause: Unresolved { at: Point3 { x: 0.5000000000000003, y: 0.5000000000000003, z: -0.5000000000000002 }, size: Length(1.000000000000...
 pt/pin_tests/pt-1e6e109873ae3bc1#0 refuses thin_wall
 pt/pin_tests/pt-1ed93053b70052ac#0 held
 pt/pin_tests/pt-1f33f13ab9289903#0 refuses nurbs
 pt/pin_tests/pt-2010ce0f7edea53b#0 held faces 5->8 edges 9->16
 pt/pin_tests/pt-203bbcede0f78be9#0 held
-pt/pin_tests/pt-20427c365a4a24cd#0 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 2.4026497959714638e-5 }, allowed: Length(1.0000000008659793e-5), why: AtAllowance }
+pt/pin_tests/pt-20427c365a4a24cd#0 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 2.4026497959714638e-5 }, allowed: Length(1.0000000008659795e-5), why: AtAllowance }
 pt/pin_tests/pt-20611a133063cc0e#0 held
 pt/pin_tests/pt-2062c8e2e1599b7e#0 held
 pt/pin_tests/pt-2072325fb2559d63#0 held
@@ -497,7 +505,7 @@ pt/pin_tests/pt-29e76b60efa92e91#0 refuses thin_wall
 pt/pin_tests/pt-29f5d3d7b945ada1#0 differs area 1763.4818645652872 vs 1763.6233108861695 (differ 1.414e-1, band 1.644e-2) edges 32->29
 pt/pin_tests/pt-2a3be8345e6c1a62#0 held
 pt/pin_tests/pt-2a42d26084c6861d#0 held
-pt/pin_tests/pt-2a4ea4cb40aa7fd4#0 invalid 2 findings, first TrimShape { face: FaceId(7), edge: EdgeId(16), fault: Sharp, at: 3.063087935579828, value: 4.525385115183264e-5, tol: 9.003163459121233e-5, basis: Sampled { owed: TrimShape }...
+pt/pin_tests/pt-2a4ea4cb40aa7fd4#0 invalid 2 undecided, first FacesCross { a: FaceId(0), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 0.0024494542406692885 }, allowed: Length(1.0000000008659795e-5), why: AtAllowance }
 pt/pin_tests/pt-2a57b55694c8e347#0 held
 pt/pin_tests/pt-2a8889564fc05277#0 held faces 8->11 edges 18->23
 pt/pin_tests/pt-2a9a06906f363ff6#0 held faces 6->8 edges 5->11
@@ -507,7 +515,7 @@ pt/pin_tests/pt-2b4e9d8f748f8347#0 held
 pt/pin_tests/pt-2b8856c319a6a5fd#0 held faces 8->10 edges 18->24
 pt/pin_tests/pt-2c102de4c099dd6a#0 held
 pt/pin_tests/pt-2c50ad28dd991daa#0 held
-pt/pin_tests/pt-2c65584b1821def8#0 invalid 2 undecided, first SsiRefused { a: FaceId(4), b: FaceId(7), cause: Unresolved { at: Point3 { x: 10.0, y: -0.012207031248358646, z: 1.4210854715202004e-14 }, size: Length(1e-5) } }
+pt/pin_tests/pt-2c65584b1821def8#0 held faces 7->8 edges 18->19
 pt/pin_tests/pt-2c7602c77d33c523#0 held faces 9->11 edges 20->23
 pt/pin_tests/pt-2c89160d3027d54c#0 held
 pt/pin_tests/pt-2cf9e7703e9d9d22#0 held
@@ -535,7 +543,7 @@ pt/pin_tests/pt-30169344dfd3297f#0 held faces 4->7 edges 6->13
 pt/pin_tests/pt-30372f5b25527d9e#0 held
 pt/pin_tests/pt-308198321ebc9f48#0 held
 pt/pin_tests/pt-30f319d7c1b6ea29#0 held faces 7->10 edges 13->18
-pt/pin_tests/pt-3120b7cfb391f75f#0 invalid 1 findings, first TrimShape { face: FaceId(9), edge: EdgeId(17), fault: Sharp, at: 18.853985977158565, value: 5.999934322150897e-5, tol: 9.00678880806069e-5, basis: Sampled { owed: TrimShape }...
+pt/pin_tests/pt-3120b7cfb391f75f#0 invalid 1 findings, first TrimShape { face: FaceId(9), edge: EdgeId(17), fault: Sharp, at: 18.853985977158565, value: 5.999934831677163e-5, tol: 9.012750768483269e-5, basis: Sampled { owed: TrimShape ...
 pt/pin_tests/pt-31242ea64ff0495b#0 refuses thinner_than_resolution
 pt/pin_tests/pt-3136e9ab1ef34724#0 held
 pt/pin_tests/pt-31545de5e5b6b445#0 held
@@ -631,7 +639,7 @@ pt/pin_tests/pt-41d9b09b463f52dc#0 held
 pt/pin_tests/pt-41dfc7e6504aedac#0 held faces 9->11 edges 21->24
 pt/pin_tests/pt-41f339fa2f4ada55#0 held
 pt/pin_tests/pt-4203570c17a04fa7#0 held faces 5->6 edges 9->12
-pt/pin_tests/pt-424483f62a0fbfac#0 invalid 2 findings, first TrimShape { face: FaceId(9), edge: EdgeId(16), fault: Sharp, at: 3.0630176150429387, value: 4.5253851131306305e-5, tol: 9.003163459121255e-5, basis: Sampled { owed: TrimShape...
+pt/pin_tests/pt-424483f62a0fbfac#0 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(9), depth: Bracket { lower: 0.0, upper: 0.0024494609647093277 }, allowed: Length(1.0000000008659795e-5), why: AtAllowance }
 pt/pin_tests/pt-42d60ee54720dd7d#0 held
 pt/pin_tests/pt-42f722c2322dd941#0 held
 pt/pin_tests/pt-4317de3bbd26f5d1#0 held
@@ -714,7 +722,7 @@ pt/pin_tests/pt-50992ca66bd026ab#0 held faces 5->6 edges 9->12
 pt/pin_tests/pt-51027f9177444eeb#0 held
 pt/pin_tests/pt-511d9b21a96d1f12#0 held edges 17->19
 pt/pin_tests/pt-5125ebc040715b84#0 held
-pt/pin_tests/pt-513ff3c361626f9d#0 invalid 2 findings, first TrimShape { face: FaceId(10), edge: EdgeId(15), fault: Sharp, at: 19.392855666551164, value: 3.510178938069706e-5, tol: 9.003328625917133e-5, basis: Sampled { owed: TrimShape...
+pt/pin_tests/pt-513ff3c361626f9d#0 invalid 2 findings, first TrimShape { face: FaceId(10), edge: EdgeId(15), fault: Sharp, at: 19.392855666551164, value: 3.510179932766884e-5, tol: 9.073821004055896e-5, basis: Sampled { owed: TrimShape...
 pt/pin_tests/pt-51449c63dba872b6#0 held
 pt/pin_tests/pt-51dd554c928984eb#0 held
 pt/pin_tests/pt-51ea265f1037db80#0 held
@@ -825,7 +833,7 @@ pt/pin_tests/pt-66bfb2f943aa6f1d#0 held
 pt/pin_tests/pt-66ed4096b232634b#0 held
 pt/pin_tests/pt-670b4cd96d030d79#0 held faces 4->7 edges 6->13
 pt/pin_tests/pt-674b500389e42ba8#0 held (base not Full-clean)
-pt/pin_tests/pt-676fe6d7a87175e7#0 invalid 1 findings, first TrimShape { face: FaceId(8), edge: EdgeId(15), fault: Sharp, at: 1.5315615686337738, value: 4.524706896314398e-5, tol: 9.003163572222611e-5, basis: Sampled { owed: TrimShape ...
+pt/pin_tests/pt-676fe6d7a87175e7#0 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(8), depth: Bracket { lower: 0.0, upper: 0.002449519449298974 }, allowed: Length(1.0000000008659795e-5), why: AtAllowance }
 pt/pin_tests/pt-67b6f1393cecd91c#0 refuses ssi_pair
 pt/pin_tests/pt-67c5e008edf3b08a#0 held faces 16->17 edges 39->40
 pt/pin_tests/pt-67e37e088ae79012#0 held
@@ -846,7 +854,7 @@ pt/pin_tests/pt-6a51543d5835311a#0 held
 pt/pin_tests/pt-6a67b3bd18c095e3#0 held
 pt/pin_tests/pt-6aade59da9c14e8d#0 held
 pt/pin_tests/pt-6acf7c1b5f79abed#0 held
-pt/pin_tests/pt-6b930b8f049e2a5a#0 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 0.0024495186124004805 }, allowed: Length(1.0000000008659793e-5), why: AtAllowance }
+pt/pin_tests/pt-6b930b8f049e2a5a#0 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 0.0024495186124004805 }, allowed: Length(1.0000000008659795e-5), why: AtAllowance }
 pt/pin_tests/pt-6bd30140c3b77d58#0 refuses thin_wall
 pt/pin_tests/pt-6c0eabf174902569#0 held
 pt/pin_tests/pt-6c290c44f1f2ed28#0 refuses ssi_pair
@@ -890,7 +898,7 @@ pt/pin_tests/pt-72ee6812823e6165#0 held
 pt/pin_tests/pt-7301e01a001edfe1#0 held
 pt/pin_tests/pt-73263f04031ef552#0 held
 pt/pin_tests/pt-732aa926a83ff308#0 held faces 5->8 edges 9->14
-pt/pin_tests/pt-732d32dfe126fca6#0 refuses nurbs
+pt/pin_tests/pt-732d32dfe126fca6#0 held faces 135->156 edges 310->332
 pt/pin_tests/pt-73a4485375b9e27f#0 held
 pt/pin_tests/pt-73d3c22eb5adeed7#0 held
 pt/pin_tests/pt-7431c4d5b1c61353#0 held
@@ -901,7 +909,7 @@ pt/pin_tests/pt-747ac8f0ff8c034e#0 refuses classify_seeds
 pt/pin_tests/pt-7483136edd845f31#0 held
 pt/pin_tests/pt-749b00962aee34b7#0 held faces 5->8 edges 9->16
 pt/pin_tests/pt-74a8a5f0064fb0d6#0 held
-pt/pin_tests/pt-74d9b6271cda33d6#0 invalid 2 findings, first TrimShape { face: FaceId(10), edge: EdgeId(15), fault: Sharp, at: 19.392855666551178, value: 3.5101800417084976e-5, tol: 9.00332862592071e-5, basis: Sampled { owed: TrimShape...
+pt/pin_tests/pt-74d9b6271cda33d6#0 invalid 2 findings, first TrimShape { face: FaceId(10), edge: EdgeId(15), fault: Sharp, at: 19.392855666551178, value: 3.5101779081800634e-5, tol: 9.073821003205488e-5, basis: Sampled { owed: TrimShap...
 pt/pin_tests/pt-750bd8afae609d31#0 held faces 7->8 edges 16->17
 pt/pin_tests/pt-756cc19b53a30901#0 held
 pt/pin_tests/pt-759a60fb68eeb74e#0 held
@@ -940,11 +948,11 @@ pt/pin_tests/pt-7cbef21ba864649d#0 held
 pt/pin_tests/pt-7d12099ad488645b#0 held
 pt/pin_tests/pt-7d1c7c85f948a3cb#0 held
 pt/pin_tests/pt-7d249a0c2ba89727#0 held
-pt/pin_tests/pt-7d9afce1c7f17e43#0 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 0.0001814428047461489 }, allowed: Length(1.0000000008659793e-5), why: AtAllowance }
+pt/pin_tests/pt-7d9afce1c7f17e43#0 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 0.0001814428047461489 }, allowed: Length(1.0000000008659795e-5), why: AtAllowance }
 pt/pin_tests/pt-7da2e3b6da9a3903#0 held
 pt/pin_tests/pt-7e0920e2031c20d1#0 held
 pt/pin_tests/pt-7e2704e799fd55dc#0 held
-pt/pin_tests/pt-7e346b1012dfdf7b#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(8), cause: Unresolved { at: Point3 { x: 4.440892098500626e-16, y: 0.9749999999999999, z: -0.00238037109049416 }, size: Length(1e-5) } }
+pt/pin_tests/pt-7e346b1012dfdf7b#0 held edges 18->17
 pt/pin_tests/pt-7ee2f7520715f428#0 differs area 1763.4818645652872 vs 1763.6233108861695 (differ 1.414e-1, band 1.644e-2) edges 32->29
 pt/pin_tests/pt-7f09bbd28a9b1843#0 held
 pt/pin_tests/pt-7f21f43d25e173a7#0 held edges 17->18
@@ -986,7 +994,7 @@ pt/pin_tests/pt-861845abb1eaf611#0 refuses thin_wall
 pt/pin_tests/pt-863c85974e344202#0 held
 pt/pin_tests/pt-8643ac52318a597b#0 held faces 10->12 edges 23->26
 pt/pin_tests/pt-866fa3ca006f32e4#0 held
-pt/pin_tests/pt-86a4eb1bfe21152e#0 invalid 1 findings, first TrimShape { face: FaceId(7), edge: EdgeId(15), fault: Sharp, at: 1.531561568633801, value: 4.524706711600758e-5, tol: 9.003163572222678e-5, basis: Sampled { owed: TrimShape }...
+pt/pin_tests/pt-86a4eb1bfe21152e#0 invalid 1 undecided, first FacesCross { a: FaceId(0), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 0.002449521187304154 }, allowed: Length(1.0000000008659795e-5), why: AtAllowance }
 pt/pin_tests/pt-87457b20fc64d210#0 held
 pt/pin_tests/pt-877d4a29c6630400#0 invalid 2 undecided, first FacesTangent { a: FaceId(7), b: FaceId(31), edge: EdgeId(21) }
 pt/pin_tests/pt-87965fd486da1ed9#0 held
@@ -1003,11 +1011,11 @@ pt/pin_tests/pt-8967e6b257962cb3#0 held
 pt/pin_tests/pt-8971350efdf15f59#0 held
 pt/pin_tests/pt-89772c823247c1c7#0 refuses imprint_loops
 pt/pin_tests/pt-897d6cebcede402e#0 held
-pt/pin_tests/pt-89ad5776c7df31cd#0 invalid 1 findings, first TrimShape { face: FaceId(11), edge: EdgeId(22), fault: Sharp, at: 18.853738081760568, value: 2.0392324506902897e-5, tol: 9.003377889858568e-5, basis: Sampled { owed: TrimShap...
+pt/pin_tests/pt-89ad5776c7df31cd#0 invalid 1 findings, first TrimShape { face: FaceId(11), edge: EdgeId(22), fault: Sharp, at: 0.002085948550716504, value: 2.0392325025854864e-5, tol: 9.159089590362582e-5, basis: Sampled { owed: TrimSh...
 pt/pin_tests/pt-89f62df798db3517#0 held
 pt/pin_tests/pt-89ffa13150f5d805#0 held
 pt/pin_tests/pt-8a34bda14975eabc#0 held faces 6->8 edges 5->11
-pt/pin_tests/pt-8a6683ab1d1e8c46#0 invalid 1 findings, first TrimShape { face: FaceId(9), edge: EdgeId(17), fault: Sharp, at: 0.0017982277111863385, value: 5.999941517977454e-5, tol: 9.00678881024156e-5, basis: Sampled { owed: TrimShap...
+pt/pin_tests/pt-8a6683ab1d1e8c46#0 invalid 1 findings, first TrimShape { face: FaceId(9), edge: EdgeId(17), fault: Sharp, at: 0.0017982277111863385, value: 5.9999410742413944e-5, tol: 9.012750767936532e-5, basis: Sampled { owed: TrimSh...
 pt/pin_tests/pt-8a8e99865271be76#0 held
 pt/pin_tests/pt-8ad21f89a991f4f1#0 held
 pt/pin_tests/pt-8b314a8c7c1bc861#0 held
@@ -1044,7 +1052,7 @@ pt/pin_tests/pt-90804bb88312131e#0 held faces 119->138 edges 276->295
 pt/pin_tests/pt-910632ebc94245e3#0 held
 pt/pin_tests/pt-914276a9f58bb1ce#0 held
 pt/pin_tests/pt-9193c969c4775c32#0 held
-pt/pin_tests/pt-919600cd38cc1894#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(7), cause: Unresolved { at: Point3 { x: 4.440892098500626e-16, y: 0.9749999999999999, z: -0.00238037109049416 }, size: Length(1e-5) } }
+pt/pin_tests/pt-919600cd38cc1894#0 held faces 7->8 edges 18->19
 pt/pin_tests/pt-91b664189f3ca420#0 held
 pt/pin_tests/pt-91e0c067edfb655b#0 invalid 6 undecided, first SsiRefused { a: FaceId(7), b: FaceId(52), cause: Unresolved { at: Point3 { x: 5.885805409229743, y: -6.950037205006849, z: 15.695672838858838 }, size: Length(1.5724241954626...
 pt/pin_tests/pt-91e8ffe47da86b34#0 held faces 8->11 edges 18->23
@@ -1077,13 +1085,13 @@ pt/pin_tests/pt-97d5709dc377483c#0 held
 pt/pin_tests/pt-97f04b4ed3cc70a3#0 held
 pt/pin_tests/pt-981eb3f188bd4164#0 refuses classify_seeds
 pt/pin_tests/pt-9878ebe6937d5206#0 held
-pt/pin_tests/pt-988c22395f3d5a44#0 held (base not Full-clean)
+pt/pin_tests/pt-988c22395f3d5a44#0 held
 pt/pin_tests/pt-98d96549cc80b8ee#0 held
 pt/pin_tests/pt-98ee258892b3d9bd#0 held
-pt/pin_tests/pt-990b7438a9633b61#0 refuses nurbs
+pt/pin_tests/pt-990b7438a9633b61#0 held faces 135->156 edges 310->332
 pt/pin_tests/pt-993cadf0d3c694ad#0 held
 pt/pin_tests/pt-996b61ddee0f381f#0 held
-pt/pin_tests/pt-996ff385b5f12e74#0 invalid 1 findings, first TrimShape { face: FaceId(11), edge: EdgeId(22), fault: Sharp, at: 18.853738081761776, value: 2.0392322282647584e-5, tol: 9.003377889866468e-5, basis: Sampled { owed: TrimShap...
+pt/pin_tests/pt-996ff385b5f12e74#0 invalid 1 findings, first TrimShape { face: FaceId(11), edge: EdgeId(22), fault: Sharp, at: 18.853738081761776, value: 2.039232244320334e-5, tol: 9.159089597102339e-5, basis: Sampled { owed: TrimShape...
 pt/pin_tests/pt-99a7eb04bd583cac#0 held (base not Full-clean)
 pt/pin_tests/pt-99fdae11754353e7#0 held (base not Full-clean)
 pt/pin_tests/pt-9a00898debaa632b#0 held faces 7->8 edges 15->17
@@ -1103,7 +1111,7 @@ pt/pin_tests/pt-9bba04bd4af984e2#0 held
 pt/pin_tests/pt-9bc520bd9461e4f9#0 held
 pt/pin_tests/pt-9be6492697b74636#0 held
 pt/pin_tests/pt-9c19f36768014df7#0 refuses no_exact_pcurve
-pt/pin_tests/pt-9c6bb0aa41abffca#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(7), cause: Unresolved { at: Point3 { x: 4.440892098500626e-16, y: 0.9749999999999999, z: -0.00238037109049416 }, size: Length(1e-5) } }
+pt/pin_tests/pt-9c6bb0aa41abffca#0 invalid 2 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 0.0001814436451597948 }, allowed: Length(1.0000000008659796e-5), why: AtAllowance }
 pt/pin_tests/pt-9c781f476238a8b9#0 refuses nurbs
 pt/pin_tests/pt-9d01e74971ebe036#0 held
 pt/pin_tests/pt-9d1c9402bb3264a6#0 refuses nurbs
@@ -1133,7 +1141,7 @@ pt/pin_tests/pt-a10b352919478884#0 held
 pt/pin_tests/pt-a11307adc69eab8b#0 held
 pt/pin_tests/pt-a14aaab9f55ccbd1#0 held
 pt/pin_tests/pt-a180afb0848f2c88#0 held
-pt/pin_tests/pt-a252ae3575285c51#0 invalid 2 findings, first TrimShape { face: FaceId(11), edge: EdgeId(16), fault: Sharp, at: 18.31475158501388, value: 3.510180078516676e-5, tol: 9.00332862592057e-5, basis: Sampled { owed: TrimShape }...
+pt/pin_tests/pt-a252ae3575285c51#0 invalid 2 findings, first TrimShape { face: FaceId(11), edge: EdgeId(16), fault: Sharp, at: 18.31475158501388, value: 3.5101787268352785e-5, tol: 9.073821002215437e-5, basis: Sampled { owed: TrimShape...
 pt/pin_tests/pt-a271dba70b287c91#0 held faces 7->8 edges 15->17
 pt/pin_tests/pt-a2867610365297f6#0 held
 pt/pin_tests/pt-a2a43595b5f82450#0 held
@@ -1233,7 +1241,7 @@ pt/pin_tests/pt-b6d7175b956c5565#0 held
 pt/pin_tests/pt-b6da55ade376838c#0 held faces 8->11 edges 17->22
 pt/pin_tests/pt-b72849619e2de10e#0 held
 pt/pin_tests/pt-b76ffd76d82cfb27#0 held
-pt/pin_tests/pt-b77c32eb2ba02d4e#0 invalid 1 findings, first TrimShape { face: FaceId(9), edge: EdgeId(18), fault: Sharp, at: 0.0017982277111867498, value: 5.9999391777385645e-5, tol: 9.00678881013494e-5, basis: Sampled { owed: TrimSha...
+pt/pin_tests/pt-b77c32eb2ba02d4e#0 invalid 1 findings, first TrimShape { face: FaceId(9), edge: EdgeId(18), fault: Sharp, at: 0.0017982277111867498, value: 5.999940851265355e-5, tol: 9.012750767685956e-5, basis: Sampled { owed: TrimSha...
 pt/pin_tests/pt-b786bad083503a33#0 invalid 2 undecided, first FacesTangent { a: FaceId(0), b: FaceId(28), edge: EdgeId(1) }
 pt/pin_tests/pt-b7cf5964a390a343#0 held
 pt/pin_tests/pt-b8136cf9b180fcda#0 held
@@ -1338,7 +1346,7 @@ pt/pin_tests/pt-c952d8fb07e79a52#0 held
 pt/pin_tests/pt-c9920cac5571df2a#0 held
 pt/pin_tests/pt-c9962bb757d94995#0 held faces 6->8 edges 12->14
 pt/pin_tests/pt-c9d48927b7dc29af#0 held faces 5->6 edges 6->8
-pt/pin_tests/pt-c9e62e4b55c42b0e#0 invalid 1 findings, first TrimShape { face: FaceId(11), edge: EdgeId(21), fault: Sharp, at: 18.853738081743735, value: 2.0392336945070895e-5, tol: 9.003377889833301e-5, basis: Sampled { owed: TrimShap...
+pt/pin_tests/pt-c9e62e4b55c42b0e#0 invalid 1 findings, first TrimShape { face: FaceId(11), edge: EdgeId(21), fault: Sharp, at: 0.0020859485507146417, value: 2.039233618545943e-5, tol: 9.159089520742434e-5, basis: Sampled { owed: TrimSh...
 pt/pin_tests/pt-c9fcd970b58c5427#0 refuses thin_wall
 pt/pin_tests/pt-ca038e819d912966#0 held faces 11->13 edges 24->28
 pt/pin_tests/pt-ca58ec0fcbd863ac#0 held
@@ -1389,7 +1397,7 @@ pt/pin_tests/pt-d5163c36da9c9aae#0 held
 pt/pin_tests/pt-d540c6190a44777b#0 held
 pt/pin_tests/pt-d59e2222c41fafea#0 invalid 1 findings, first VertexNotManifold { vertex: VertexId(2), pieces: 2 }
 pt/pin_tests/pt-d5fbb561739ab696#0 held
-pt/pin_tests/pt-d60cc5d5ab2d6404#0 invalid 1 undecided, first FacesCross { a: FaceId(0), b: FaceId(5), depth: Bracket { lower: 5.720581533908002e-21, upper: 1.0000074803257336e-5 }, allowed: Length(1.0000000008624424e-5), why: Precisio...
+pt/pin_tests/pt-d60cc5d5ab2d6404#0 invalid 1 undecided, first FacesCross { a: FaceId(0), b: FaceId(5), depth: Bracket { lower: 5.7204763244746055e-21, upper: 1.000007480333788e-5 }, allowed: Length(1.0000000008624424e-5), why: Precisio...
 pt/pin_tests/pt-d6ba979ee35a2554#0 held
 pt/pin_tests/pt-d702e5423e90adb1#0 held faces 8->9 edges 18->21
 pt/pin_tests/pt-d719f2649c82256c#0 held
@@ -1418,7 +1426,7 @@ pt/pin_tests/pt-dbeb2c029c09e1e6#0 held
 pt/pin_tests/pt-dc102e433564da72#0 held unmeasured check: 2 findings (Some(VertexNotManifold { vertex: VertexId(89), pieces: 2 })), 0 undecided (None) faces 106->110 edges 330->336 (base not Full-clean)
 pt/pin_tests/pt-dc580a4f5cb5f649#0 held
 pt/pin_tests/pt-dcce1c5441cf84cb#0 held
-pt/pin_tests/pt-dccf84657d16e222#0 invalid 2 findings, first TrimShape { face: FaceId(11), edge: EdgeId(16), fault: Sharp, at: 18.31475158501395, value: 3.510180386350078e-5, tol: 9.003328625919465e-5, basis: Sampled { owed: TrimShape ...
+pt/pin_tests/pt-dccf84657d16e222#0 invalid 2 findings, first TrimShape { face: FaceId(11), edge: EdgeId(16), fault: Sharp, at: 18.31475158501395, value: 3.510180314448109e-5, tol: 9.073821003479522e-5, basis: Sampled { owed: TrimShape ...
 pt/pin_tests/pt-dcdacc0f892577cc#0 held
 pt/pin_tests/pt-dcf6592bfdc5b8a0#0 refuses no_exact_pcurve
 pt/pin_tests/pt-dd05ac2af7f178ea#0 held
@@ -1491,14 +1499,14 @@ pt/pin_tests/pt-ea240e3a2a2f6281#0 refuses thin_wall
 pt/pin_tests/pt-ea6118922acbef2a#0 held
 pt/pin_tests/pt-eacc15ca7047625c#0 held
 pt/pin_tests/pt-eb1d4c3435b605ce#0 refuses nurbs
-pt/pin_tests/pt-eb1ea75a93a96746#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(8), cause: Unresolved { at: Point3 { x: 4.440892098500626e-16, y: 0.9749999999999999, z: -0.00238037109049416 }, size: Length(1e-5) } }
+pt/pin_tests/pt-eb1ea75a93a96746#0 held edges 18->17
 pt/pin_tests/pt-eb4c68203c668ec0#0 held
 pt/pin_tests/pt-eba92988be37a439#0 held
 pt/pin_tests/pt-ebc5453a103db11d#0 held
 pt/pin_tests/pt-ec1971377d60d06b#0 held
 pt/pin_tests/pt-eca2dd45083c77ad#0 held
 pt/pin_tests/pt-ecccf0db219e6e9b#0 invalid 1 undecided, first SsiRefused { a: FaceId(4), b: FaceId(9), cause: Unresolved { at: Point3 { x: -0.48750000000000027, y: 0.48750000000000027, z: -0.48750000000000016 }, size: Length(0.97500000...
-pt/pin_tests/pt-ecf33cd2271a5893#0 refuses nurbs
+pt/pin_tests/pt-ecf33cd2271a5893#0 refuses ssi_pair
 pt/pin_tests/pt-ed1745e81937fe7c#0 refuses nurbs
 pt/pin_tests/pt-ed1f2584f956b9fd#0 refuses ssi_pair
 pt/pin_tests/pt-ed38d451fa1b0aac#0 held
@@ -1551,7 +1559,7 @@ pt/pin_tests/pt-f72df968a2ccf409#0 held
 pt/pin_tests/pt-f7466f70c9844378#0 held
 pt/pin_tests/pt-f7942bb61a697baa#0 held
 pt/pin_tests/pt-f7b7d6f396227f95#0 held
-pt/pin_tests/pt-f8440a694d9408f9#0 invalid 2 findings, first TrimShape { face: FaceId(7), edge: EdgeId(16), fault: Sharp, at: 3.0630176150429387, value: 4.5253851131306305e-5, tol: 9.003163459121255e-5, basis: Sampled { owed: TrimShape...
+pt/pin_tests/pt-f8440a694d9408f9#0 invalid 2 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 0.0024494542406680443 }, allowed: Length(1.0000000008659795e-5), why: AtAllowance }
 pt/pin_tests/pt-f87863dc14b489f2#0 held
 pt/pin_tests/pt-f8c218578ce4bd2a#0 held
 pt/pin_tests/pt-f8d20ac433779756#0 refuses nurbs
@@ -1564,7 +1572,7 @@ pt/pin_tests/pt-f9431d95da0b94fe#0 held
 pt/pin_tests/pt-f985d5b828f48344#0 held
 pt/pin_tests/pt-f9dd8278bf7c726e#0 held
 pt/pin_tests/pt-fa2b0c5a152ef55f#0 held
-pt/pin_tests/pt-fa401199e2a07f04#0 invalid 1 findings, first TrimShape { face: FaceId(9), edge: EdgeId(18), fault: Sharp, at: 0.001798227711186651, value: 5.9999413840989404e-5, tol: 9.006788810145787e-5, basis: Sampled { owed: TrimSha...
+pt/pin_tests/pt-fa401199e2a07f04#0 invalid 1 findings, first TrimShape { face: FaceId(9), edge: EdgeId(18), fault: Sharp, at: 0.001798227711186651, value: 5.9999401853234634e-5, tol: 9.012750767829768e-5, basis: Sampled { owed: TrimSha...
 pt/pin_tests/pt-fa434d49db96f46d#0 refuses no_exact_pcurve
 pt/pin_tests/pt-fa8591741137dd18#0 held
 pt/pin_tests/pt-fab58d27e3514f15#0 held faces 5->6 edges 9->12

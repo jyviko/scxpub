@@ -14,19 +14,21 @@
 //! - `differs <what>`: built and valid, but the volume or area is off the base's;
 //! - `invalid <finding>`: the twin's result fails the Full check or the contract where the
 //!   base's passes; `invalid and differs <what>; <finding>` where its size, measured all the
-//!   same, is off the base's too;
+//!   same, is off the base's too; `invalid unmeasured <why>` where one of the two sizes cannot be
+//!   read, so nothing is known of the twin's;
 //! - `refuses <cause>`: the twin's call refuses (or fails, or panics) where the base builds;
 //! - `unmade <cause>`: no twin of an input could be made.
 //!
 //! Calls the base run does not build are not lines: nothing to compare. The test fails when
 //! a call lands at a lower rank than its count line records (`held` 4, `differs` 2,
 //! `invalid` 1, `refuses` and `unmade` 0); a call with no line yet is taken as `held`, so a new
-//! failure fails. A twin of the wrong size where its line records none is a silent wrong body, so
-//! it fails too, though it ranks above a refusal, unless a `# differs PFnnnn: key...` line of the
-//! count file names its row ([`wrong_sizes`]). It fails too when a recorded call gives no line at
+//! failure fails. A twin measured at the wrong size is a silent wrong body, so it fails whatever its
+//! line records, a wrong size too, unless a `# differs PFnnnn: key...` line of the count file names
+//! its row ([`wrong_sizes`]); the names and the recorded wrong sizes are the same calls. It fails too when a recorded call gives no line at
 //! all, because its input is gone, its body does not open or its base run no longer builds, unless
 //! `form_twin_retired.txt` names it with a reason ([`gate`]).
-//! `SCX_BLESS_FORM_TWIN=1` rewrites the files (a whole pass only, never on a merge gate). Each pass
+//! `SCX_BLESS_FORM_TWIN=1` rewrites the files (a whole pass only, never on a merge gate), and is
+//! refused the same wrong sizes ([`rewritten`]). Each pass
 //! reruns every built call twice over (base and twin), so CI runs them in an opt-in job of
 //! their own (`form-twin`, on branches with `form-twin` in the name), each in parts
 //! (`SCX_FORM_TWIN_SHARD=i/n`). A call past [`CALL_LIMIT`] of wall time is stopped and lands
@@ -176,7 +178,7 @@ pub fn judge(
 /// How the line of an invalid twin of the wrong size begins.
 const INVALID_AND_OFF: &str = "invalid and differs";
 
-/// Whether an outcome says that the twin's size is off the base's.
+/// Whether an outcome says that the twin's size was measured and is off the base's.
 fn is_off(text: &str) -> bool {
     text.starts_with("differs ") || text.starts_with(INVALID_AND_OFF)
 }
@@ -241,7 +243,7 @@ fn judge_under(
         },
         // base not Full-clean, so its measure refused too: the counts are all there is
         Err(e) if base_full.is_err() => Ok(line(4, format!("held unmeasured {e}{note}"))),
-        Err(e) => Ok(line(2, format!("differs unmeasured {e}{note}"))),
+        Err(e) => Ok(line(1, format!("invalid unmeasured {e}{note}"))),
     }
 }
 
@@ -572,17 +574,60 @@ fn worse(rows: &Rows, old: &BTreeMap<&str, &str>) -> Vec<String> {
     out
 }
 
-/// The twins of the wrong size ([`is_off`]) whose line records none, and that no row in `named`
-/// is for: rank alone would let them pass as no worse than a refusal or an undecided pair.
+/// The twins measured at the wrong size ([`is_off`]) that no row in `named` is for. The recorded
+/// line, given in the message, excuses none of them: not a lower rank, which `differs` passes as an
+/// improvement, nor an earlier wrong size, nor its absence. Only a name does.
 fn wrong_sizes(rows: &Rows, old: &BTreeMap<&str, &str>, named: &BTreeSet<&str>) -> Vec<String> {
     rows.iter()
-        .filter_map(|(k, l)| Some((k.as_str(), l.as_ref().ok()?, *old.get(k.as_str())?)))
-        .filter(|(k, l, o)| {
-            // a lower rank is [`worse`]'s already
-            is_off(&l.text) && !is_off(o) && Some(l.rank) >= rank_of(o) && !named.contains(k)
+        .filter_map(|(k, l)| Some((k.as_str(), l.as_ref().ok()?)))
+        .filter(|(k, l)| is_off(&l.text) && !named.contains(k))
+        .map(|(k, l)| {
+            let o = old.get(k).copied().unwrap_or("no line");
+            format!("{k}: {o} -> {} (a wrong size with no row)", l.text)
         })
-        .map(|(k, l, o)| format!("{k}: {o} -> {} (a wrong size with no row)", l.text))
         .collect()
+}
+
+/// The count file `recorded` rewritten from `rows`, a whole pass: its `#` lines, then every call's
+/// line, a retired call's as it was.
+///
+/// # Errors
+///
+/// What stands against it: the calls `missing` from the run, or its [`wrong_sizes`]. A line written
+/// for one of those would be the next run's record of it.
+fn rewritten(
+    rows: &Rows,
+    recorded: &str,
+    missing: &[String],
+    retired: &BTreeSet<&str>,
+) -> Result<String, String> {
+    if !missing.is_empty() {
+        return Err(format!(
+            "recorded calls would be dropped; retire them first:\n{}",
+            missing.join("\n")
+        ));
+    }
+    let old = recorded_lines(recorded)?;
+    let wrong = wrong_sizes(rows, &old, &named_wrong_sizes(recorded)?);
+    if !wrong.is_empty() {
+        return Err(format!(
+            "twins of the wrong size; name their rows first:\n{}",
+            wrong.join("\n")
+        ));
+    }
+    let kept = retired
+        .iter()
+        .filter_map(|k| Some((*k, old.get(k).copied()?)));
+    let all: BTreeMap<&str, &str> = rows
+        .iter()
+        .filter_map(|(k, l)| Some((k.as_str(), l.as_ref().ok()?.text.as_str())))
+        .chain(kept)
+        .collect();
+    let notes = recorded.lines().filter(|l| l.starts_with('#'));
+    Ok(notes
+        .map(|l| format!("{l}\n"))
+        .chain(all.iter().map(|(k, t)| format!("{k} {t}\n")))
+        .collect())
 }
 
 /// The gate (module docs): `rows`, the run of `share`, against the count file `recorded` (its
@@ -620,38 +665,21 @@ pub fn gate<T>(name: &str, share: &Share<T>, rows: &Rows, recorded: &str, file: 
     let old = recorded_lines(recorded).unwrap();
     let retired = retired_keys(RETIRED, name).unwrap();
     let missing = missing(share, rows, &old, &retired);
-    let wrong = wrong_sizes(rows, &old, &named_wrong_sizes(recorded).unwrap());
     if std::env::var_os(BLESS).is_some() {
-        assert!(
-            missing.is_empty(),
-            "recorded calls would be dropped; retire them first:\n{}",
-            missing.join("\n")
-        );
         assert!(
             shard().1 == 1 && std::env::var_os(KEYS).is_none(),
             "bless a whole pass, not a shard or chosen keys"
         );
-        assert!(
-            wrong.is_empty(),
-            "twins of the wrong size; name their rows first:\n{}",
-            wrong.join("\n")
-        );
-        let kept = retired.iter().map(|k| (*k, old[*k]));
-        let all: BTreeMap<&str, &str> = lines
-            .iter()
-            .map(|(k, l)| (*k, l.text.as_str()))
-            .chain(kept)
-            .collect();
-        let notes = recorded.lines().filter(|l| l.starts_with('#'));
-        let text: Vec<String> = notes
-            .map(|l| format!("{l}\n"))
-            .chain(all.iter().map(|(k, t)| format!("{k} {t}\n")))
-            .collect();
-        std::fs::write(file, text.concat()).unwrap();
+        let text = rewritten(rows, recorded, &missing, &retired).unwrap();
+        std::fs::write(file, text).unwrap();
         return report;
     }
     let mut worse = worse(rows, &old);
-    worse.extend(wrong);
+    worse.extend(wrong_sizes(
+        rows,
+        &old,
+        &named_wrong_sizes(recorded).unwrap(),
+    ));
     assert!(
         worse.is_empty() && missing.is_empty(),
         "{report}\nworse than {file}:\n{}\nmissing from this run of it:\n{}",
@@ -758,37 +786,88 @@ fn a_lower_line_or_a_new_failure_is_worse() {
     );
 }
 
-/// A refused or invalid twin that comes back at a wrong size fails, though it ranks higher; not
-/// where a row is named for it, nor where the wrong size is recorded.
+/// The outcomes a count file may hold for a call, `None` for no line yet: each rank, measured or not.
+#[cfg(test)]
+const RECORDS: [Option<&str>; 9] = [
+    None,
+    Some("held"),
+    Some("held unmeasured x"),
+    Some("differs x"),
+    Some("invalid x"),
+    Some("invalid unmeasured x"),
+    Some("invalid and differs x; y"),
+    Some("refuses x"),
+    Some("stopped x"),
+];
+
+/// A twin measured at the wrong size fails the pass and is never written into the count file,
+/// whatever was recorded of it, unless its row is named; one that was not measured is no wrong
+/// size, and leaves no leave for one.
 #[test]
-fn a_new_wrong_size_needs_its_row() {
-    let text = "# PF1: a\n# differs PF22: c d\na refuses x\nb invalid x\nc refuses x\n\
-                e differs x\nf refuses x\ng held\nh invalid x\ni invalid and differs x\n";
+fn a_wrong_size_needs_its_row_whatever_was_recorded() {
+    let none = BTreeSet::new();
+    for was in RECORDS {
+        let line = was.map_or_else(String::new, |o| format!("a {o}\n"));
+        let named = format!("# differs PF22: a\n{line}");
+        let old = recorded_lines(&line).unwrap();
+        for now in ["differs z", "invalid and differs z; y"] {
+            let rows = rows_of(&[("a", now)]);
+            let said = format!(
+                "a: {} -> {now} (a wrong size with no row)",
+                was.unwrap_or("no line")
+            );
+            assert_eq!(wrong_sizes(&rows, &old, &none), [said.as_str()]);
+            let refused = rewritten(&rows, &line, &[], &none).unwrap_err();
+            assert!(refused.ends_with(&said), "{was:?} -> {now}: {refused}");
+            let leave = named_wrong_sizes(&named).unwrap();
+            assert_eq!(wrong_sizes(&rows, &old, &leave), [""; 0]);
+            assert_eq!(
+                rewritten(&rows, &named, &[], &none).unwrap(),
+                format!("# differs PF22: a\na {now}\n")
+            );
+        }
+        for now in ["held", "invalid y", "invalid unmeasured y", "refuses y"] {
+            let rows = rows_of(&[("a", now)]);
+            assert_eq!(wrong_sizes(&rows, &old, &none), [""; 0]);
+            assert_eq!(
+                rewritten(&rows, &line, &[], &none).unwrap(),
+                format!("a {now}\n")
+            );
+        }
+    }
+}
+
+/// A name is for its own call alone, and lifts no recorded line: a held call that comes back at a
+/// wrong size is lower with a name too. A malformed name is refused.
+#[test]
+fn a_named_row_is_for_its_own_call() {
+    let text = "# PF1: a\n# differs PF22: c d\na refuses x\nc held\n";
     let old = recorded_lines(text).unwrap();
     let named = named_wrong_sizes(text).unwrap();
     assert_eq!(named, BTreeSet::from(["c", "d"]));
-    let rows = rows_of(&[
-        ("a", "differs y"),
-        ("b", "differs y"),
-        ("c", "differs y"),
-        ("e", "differs y"),
-        ("f", "invalid y"),
-        ("g", "differs y"),
-        ("h", "invalid and differs y; z"),
-        ("i", "invalid and differs y; z"),
-    ]);
+    let rows = rows_of(&[("a", "differs y"), ("c", "differs y")]);
     assert_eq!(
         wrong_sizes(&rows, &old, &named),
-        [
-            "a: refuses x -> differs y (a wrong size with no row)",
-            "b: invalid x -> differs y (a wrong size with no row)",
-            "h: invalid x -> invalid and differs y; z (a wrong size with no row)"
-        ]
+        ["a: refuses x -> differs y (a wrong size with no row)"]
     );
-    assert_eq!(worse(&rows, &old), ["g: held -> differs y"]);
+    assert_eq!(worse(&rows, &old), ["c: held -> differs y"]);
     for bad in ["# differs PF: a\n", "# differs PF2:\n", "# differs a: b\n"] {
         assert!(named_wrong_sizes(bad).is_err(), "{bad:?}");
+        assert!(rewritten(&rows, bad, &[], &BTreeSet::new()).is_err());
     }
+}
+
+/// A rewrite drops no recorded call, and keeps a retired one's line.
+#[test]
+fn a_rewrite_keeps_every_recorded_call() {
+    let text = "# a note\na held\nb refuses x\n";
+    let rows = rows_of(&[("a", "held"), ("b", "-")]);
+    let gone = ["b: gone".to_owned()];
+    assert!(rewritten(&rows, text, &gone, &BTreeSet::new()).is_err());
+    assert_eq!(
+        rewritten(&rows, text, &[], &BTreeSet::from(["b"])).unwrap(),
+        text
+    );
 }
 
 /// Every input is in exactly one shard, and two inputs may not share a key.
@@ -822,7 +901,8 @@ fn a_merge_gate_neither_chooses_keys_nor_blesses() {
     assert!(gate_ref_allows("refs/heads/ci/probe-x", true, false).is_ok());
 }
 
-/// The files in the tree read, and a malformed line stops the pass instead of guarding nothing.
+/// The files in the tree read, each wrong size they record has its row and no other call has one
+/// (a name left on a call that is right again would excuse its next wrong size), and a malformed line stops the pass instead of guarding nothing.
 #[test]
 fn the_count_and_retired_files_read() {
     for (name, text) in [
@@ -830,9 +910,16 @@ fn the_count_and_retired_files_read() {
         ("booleans", include_str!("form_twin_booleans_count.txt")),
     ] {
         let old = recorded_lines(text).unwrap();
-        for k in named_wrong_sizes(text).unwrap() {
-            assert!(old.contains_key(k), "{k}: named, but has no count line");
-        }
+        let off: BTreeSet<&str> = old
+            .iter()
+            .filter(|(_, o)| is_off(o))
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(
+            named_wrong_sizes(text).unwrap(),
+            off,
+            "{name}: the calls named for a wrong size are those recorded at one"
+        );
         for k in retired_keys(RETIRED, name).unwrap() {
             assert!(old.contains_key(k), "{k}: retired, but has no count line");
         }

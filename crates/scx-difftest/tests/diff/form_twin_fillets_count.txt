@@ -1,13 +1,20 @@
-# PF6877: pt/pt-a324a057b28c50aa#0
-# PF6880: pt/pt-79376c5043f77c86#0 pt/pt-cf2e34037f42d8b6#0
+# PF6880: pt/pt-cf2e34037f42d8b6#0
 # PF6882: bt/20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#10 bt/20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#13 every-chamfer-pocket-rim-5-5-past-the-floor#3
 # PF6883: pt/pt-62d2bfdbe5ba0d1b#0 pt/pt-68829d71fe5d5c98#0 pt/pt-e2e8f591029a1450#0
 # PF6885: pt/pt-2af34bba22f79e4c#0 pt/pt-8aca77cefa96a4b6#0 pt/pt-da065d23e5b038c4#0
 # PF6897: pt/pt-3101f418dbf52297#0
 # PF7006: pt/pt-1cb7cda72d4af867#0 pt/pt-89577b2d9fea4f7f#0 pt/pt-98ed21e074eb3200#0
 # PF7313: pt/pt-12643e9c2fce47b2#0 (held until PF6562; faces 1 and 2 undecided, the body is right)
+# PF7781: pt/pt-2c58aabc3a03bb86#0 pt/pt-2d619fe3a9a5b5b1#0 pt/pt-4fb114c9a10ba060#0 pt/pt-5c23c79e0e38e0be#0 pt/pt-d3a6d89a7f2474f8#0 (built at a wrong area until 12-23)
+# differs PF6008: 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 cov-fillet-section-chamfer-pipe-on-plate-2#3 pt/pt-2a9feb56ac5daa17#0 pt/pt-4952074070b19a50#0 pt/pt-7185e676043b4b4c#0 pt/pt-ac68784778b51b6f#0 pt/pt-fb315feef96198d4#0
+# differs PF6876: 32020-chamfer-ball-pocket-ends-meet-at-side-x-plus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-minus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-plus#4 32020-chamfer-ball-pocket-ends-meet-beside-seam#4
+# differs PF6877: pt/pt-a324a057b28c50aa#0
 # differs PF7566: pt/pt-0f9096fb11969558#0 pt/pt-186afd8434ea1115#0 pt/pt-2536d6fc01bf04c7#0 pt/pt-3f6b12ca506f4361#0 pt/pt-40523afb4e5ef95d#0 pt/pt-44a9ac321149d726#0 pt/pt-5d15dafa28871b8e#0 pt/pt-5dc59f2019e81603#0 pt/pt-5dfe25dc6faa0d9b#0 pt/pt-616cfdd339c208c2#0 pt/pt-63c9730d5caefe57#0 pt/pt-6431e16cd9777ac8#0 pt/pt-7ff65977fa58480f#0 pt/pt-9ecde5ae981c34e9#0 pt/pt-a49c343304c7d40f#0 pt/pt-aac9a175300f2db0#0 pt/pt-b77293b139cc8232#0 pt/pt-bff6e1ecb2035e58#0 pt/pt-c2e712175365dd8c#0 pt/pt-c5bbed1128c661ca#0 pt/pt-c785bce9b2e1b811#0 pt/pt-cb52cc8dd37b5b7d#0 pt/pt-d3d552efd42424e6#0
+# differs PF7576: 18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 18823-chamfer-slot-wall-edge-running-on-into-a-round#3
 # differs PF7720: pt/pt-0a4b738d70c42f4a#0 pt/pt-a0512a39dbdc302e#0 pt/pt-db652d229c288211#0 pt/pt-e6c65d5958312ddd#0
+# differs PF7782: 12342-round-wall-edge-r5-past-the-wall-refused#0 pt/pt-20c3ed08a5ab6016#0 pt/pt-3a2e79b72b2b67d1#0 pt/pt-8ea88a463935eb56#0 pt/pt-c963274792443a41#0 pt/pt-d3a1be8c33422976#0 pt/pt-efc53f20c289ac76#0
+# differs PF7783: 4055-chamfer-bar-edge-over-joined-pin#3
+# differs PF7785: chamfer-slot-back-wall-across-a-rounded-groove-0-4#25
 1008-fillet-tray-floor-and-three-of-four-corners#3 held
 1080-chamfer-beside-openings-fits#3 held
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5#3 held
@@ -31,22 +38,22 @@
 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 differs volume 11931.109252930619 vs 11930.921286183657 (differ 1.880e-1, band 6.343e-2)
 11991-round-cylinder-edge-ending-on-a-round-tangent-line#0 held
 12034-round-loft-square-to-circle-circular-rim#0 held
-12060-chamfer-circular-shoulder-between-tangent-walls#0 refuses blend_face_closes_to_point
-12060-chamfer-closed-shoulder-at-tangent-seam#0 refuses blend_face_closes_to_point
-12060-round-circular-shoulder-between-tangent-walls#0 refuses blend_face_closes_to_point
-12060-round-closed-shoulder-at-tangent-seam#0 refuses blend_face_closes_to_point
+12060-chamfer-circular-shoulder-between-tangent-walls#0 held
+12060-chamfer-closed-shoulder-at-tangent-seam#0 held
+12060-round-circular-shoulder-between-tangent-walls#0 held
+12060-round-closed-shoulder-at-tangent-seam#0 held
 1207-fillet-bar-top-edge-after-boss-arc-round#3 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(3), cause: Untraced { at: Point3 { x: 13.228756560969655, y: 14.999999995020072, z: 11.999999997417014 } } }
 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(3), cause: Untraced { at: Point3 { x: 13.228756560969654, y: 14.999999995020076, z: 11.999999997417014 } } }
 1207-fillet-bar-top-edge-and-boss-arc-together#3 refuses blend_corner_solve
 1207-fillet-box-end-edge-into-unblended-round#3 held
 1207-fillet-box-end-edge-into-unblended-round-partial-chain#3 held
-1207-fillet-concave-arc-at-boss#3 held faces 9->8 edges 20->18
+1207-fillet-concave-arc-at-boss#3 held
 1207-fillet-straight-edge-ending-on-boss#3 held
 1213-round-end-circle-of-bent-tube#3 held
 12342-round-wall-and-ledge-edges-r2-5#0 held
 12342-round-wall-and-ledge-edges-r5-refused#0 refuses BL16: blend_unrolled Corner
 12342-round-wall-edge-r5-past-the-wall-refused#0 differs volume 9313.048040380356 vs 9296.076593955504 (differ 1.697e1, band 1.022e-1) edges 20->21
-1262-fillet-boss-bottom-arc#3 held faces 11->10 edges 26->24
+1262-fillet-boss-bottom-arc#3 held
 14283-chamfer-tangent-bore-edges#3 refuses trace_stalled (along the edge the march stalls at t = 87.09430718339652: its step has shrunk to 0.00000003231143992379152 and the leg takes too many spans)
 14755-round-between-cone-and-plane-chamfers#0 held
 1488-fillet-slab-end-after-nudged-loft-join#3 held
@@ -66,8 +73,8 @@
 16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125#3 held
 16019-fillet-1-on-the-top-rim-of-a-cylinder-r50#3 held
 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 refuses BL7n: geom_rib_trace
-16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 held faces 11->10 edges 26->24
-16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 held faces 8->7 edges 17->15
+16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 held
+16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 held
 16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 refuses BL16: blend_overflow
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 refuses blend_finish
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#4 held
@@ -90,13 +97,13 @@
 18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 differs volume 4961.540725540698 vs 4961.779633404491 (differ 2.389e-1, band 3.627e-2) edges 72->70
 18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 differs volume 4961.453334863827 vs 4961.748769710946 (differ 2.954e-1, band 3.627e-2) edges 72->70
 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 differs volume 4961.569335271955 vs 4961.864770119075 (differ 2.954e-1, band 3.624e-2) edges 57->55
-190-fillet-disc-rim-past-its-2mm-wall#3 refuses BL16: blend_unrolled NotPlane
+190-fillet-disc-rim-past-its-2mm-wall#3 refuses BL16: blend_unrolled RunsOff
 190-fillet-rim-as-tall-as-wall#3 held
 193-paste-copies-the-fillets#3 held
 193-paste-copies-the-fillets#7 held
 1986-chamfer-arc-edge-of-joined-sectors#3 held
 199-fillet-uses-up-end-face#3 held
-20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 refuses BL7n: geom_rib_needs_general
+20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12 held
 20450-two-chamfers-that-exactly-use-up-the-face-between-them#36 held
 20531-round-cone-end-meets-start-plane-of-10-degree-ring#3 held
 20531-round-cone-end-meets-start-plane-of-30-degree-ring#3 held
@@ -116,31 +123,31 @@
 23831-round-boss-meets-vertical-pocket-wall#7 held
 23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#5 held
 23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#8 refuses NotPlanar
-23835-boss-round-touches-floor-round-at-its-rail-middle#7 refuses NotPlanar
-23835-cylinder-boss-round-touches-floor-round#7 refuses NotPlanar
+23835-boss-round-touches-floor-round-at-its-rail-middle#7 held
+23835-cylinder-boss-round-touches-floor-round#7 held
 23835-two-boss-rounds-touch-at-a-seam#9 held
 24060-chamfer-slot-rim-running-into-post-foot#5 held edges 25->27
 24294-round-corners-of-closed-over-pocket#5 held
 24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5 refuses BL16: blend_unrolled NotPlane
-24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards#5 refuses BL7n: geom_rib_trace
+24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards#5 invalid 1 undecided, first SsiRefused { a: FaceId(5), b: FaceId(6), cause: Unresolved { at: Point3 { x: 15.263335792977173, y: -12.924031123080766, z: 1.000004804246847 }, size: Length(9.2430116180874...
 24512-round-end-misses-tangency-by-1e-4-rad#5 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Procedural { operand: 1 } }
 24691-chamfer-distance-angle-slot-rim-running-into-post-foot#5 held edges 25->27
 24691-chamfer-two-distances-slot-rim-running-into-post-foot#5 held edges 25->27
 2498-fillet-tiny-end-edges-rounded-rectangle#3 held
-25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 held unmeasured check: 0 findings (None), 3 undecided (Some(RadialOrder { edge: EdgeId(3), at: Ivl { lo: 0.0, hi: 1.634720013976324 }, why: Enclosure })) (kept 1 faces) (base not Full-clean)
+25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 held unmeasured check: 0 findings (None), 1 undecided (Some(RadialOrder { edge: EdgeId(5), at: Ivl { lo: 0.23999999999999994, hi: 0.24499999999999994 }, why: Enclosure })) (kept 1 faces) (base not Ful...
 25836-round-tangent-chain-after-a-round-across-a-split-face#1 held (base not Full-clean)
 2672-chamfer-one-pick-large-plate#3 held
 2708-fillet-curvature-continuous-angled-ends#3 held
 2719-chamfer-as-wide-as-corner-round#3 refuses trace_station (along the edge: the station at t = 0.7853981633974483 is not proved (no Newton root))
 2752-fillet-rim-of-flat-cut-on-sphere#3 refuses trace_rail (along the edge: the rails over t in [4.71238898038469, 4.71238898038469]: a NURBS support's knot line is crossed)
 2797-chamfer-two-distances-circular-rim#3 held
-28037-fillet-ledge-tangent-ends#5 refuses BL7n: geom_rib_needs_general
-28037-fillet-ledge-tangent-ends-r2-5#5 refuses BL7n: geom_rib_trace
+28037-fillet-ledge-tangent-ends#5 held
+28037-fillet-ledge-tangent-ends-r2-5#5 held
 2811-fillet-rib-roots#3 held
 2852-fillet-outer-round-concentric-with-inner#3 held
 2893-chamfer-two-distances-across-the-whole-top-is-a-cone#3 refuses trace_station (along the edge: the station at t = 3.141592653589793 is not proved (no Newton root))
 2893-chamfer-two-distances-elliptical-rim#3 refuses blend_finish
-2893-chamfer-two-distances-past-the-bottom#3 refuses BL16: blend_unrolled NotPlane
+2893-chamfer-two-distances-past-the-bottom#3 refuses BL16: blend_unrolled RunsOff
 2903-edited-rim-chamfer#0 held
 2903-edited-rim-round#0 held
 2903-original-rim-chamfer#0 held
@@ -155,11 +162,11 @@
 29970-cone-rim-bore-d24-3999-top-only#6 invalid 2 undecided, first SsiRefused { a: FaceId(4), b: FaceId(6), cause: Procedural { operand: 1 } }
 29970-cone-rim-bore-d24-4-foot-then-top#6 held
 29970-cone-rim-bore-d24-4-top-then-foot#8 held
-29970-cone-rim-bore-d24-4001-top-only#6 refuses BL16: blend_unrolled NotPlane
+29970-cone-rim-bore-d24-4001-top-only#6 refuses BL16: blend_unrolled RunsOff
 29970-cone-rim-bore-d24-41-foot-then-top#6 held
-29970-cone-rim-bore-d24-41-foot-then-top#8 refuses BL16: blend_unrolled NotPlane
-29970-cone-rim-bore-d24-41-top-only#6 refuses BL16: blend_unrolled NotPlane
-29970-cone-rim-bore-d24-41-top-then-foot#6 refuses BL16: blend_unrolled NotPlane
+29970-cone-rim-bore-d24-41-foot-then-top#8 refuses BL16: blend_unrolled RunsOff
+29970-cone-rim-bore-d24-41-top-only#6 refuses BL16: blend_unrolled RunsOff
+29970-cone-rim-bore-d24-41-top-then-foot#6 refuses BL16: blend_unrolled RunsOff
 29970-cone-rim-bore-d24-41-top-then-foot#8 held
 31207-fillet-closed-tangent-chain-pinching-at-a-revolve-boss#2 held faces 64->65 edges 138->139
 31367-fillet-closed-tangent-chain-pinching-at-a-three-edge-vertex#2 held (base not Full-clean)
@@ -170,14 +177,14 @@
 31466-fillet-round-traced-from-where-a-torus-and-a-cone-touch#2 refuses trace_station (along the edge: the station at t = 28.145005752994663 is not proved (residual 0.0000000000006821210263296964))
 31466-fillet-small-round-traced-from-where-a-torus-and-a-cone-touch#2 refuses trace_station (along the edge: the station at t = 28.14500843740813 is not proved (residual 0.0000000000006288303211476888))
 318-fillet-plate-top-outline-as-tall-as-wall#3 held
-32020-chamfer-ball-pocket-ends-meet-at-side-x-plus#4 differs volume 10388.132431554772 vs 10463.858401643209 (differ 7.573e1, band 6.518e-2) edges 23->24
-32020-chamfer-ball-pocket-ends-meet-at-side-y-minus#4 differs volume 68733.53502727645 vs 69323.13265601877 (differ 5.896e2, band 2.415e-1) faces 9->8 edges 23->21
-32020-chamfer-ball-pocket-ends-meet-at-side-y-plus#4 differs volume 10422.752332575068 vs 10478.957507656838 (differ 5.621e1, band 6.524e-2) faces 10->8 edges 26->22
-32020-chamfer-ball-pocket-ends-meet-beside-seam#4 differs volume 10388.132431502458 vs 10463.858401643189 (differ 7.573e1, band 6.518e-2) faces 9->8 edges 24->22
+32020-chamfer-ball-pocket-ends-meet-at-side-x-plus#4 differs volume 10388.13243149693 vs 10463.858401643209 (differ 7.573e1, band 6.518e-2) faces 8->9 edges 21->24
+32020-chamfer-ball-pocket-ends-meet-at-side-y-minus#4 differs volume 68733.5350271409 vs 69323.13265601877 (differ 5.896e2, band 2.415e-1)
+32020-chamfer-ball-pocket-ends-meet-at-side-y-plus#4 differs volume 10422.7523325716 vs 10478.957507656838 (differ 5.621e1, band 6.524e-2) edges 21->22
+32020-chamfer-ball-pocket-ends-meet-beside-seam#4 differs volume 10388.13243149693 vs 10463.858401643189 (differ 7.573e1, band 6.518e-2) edges 21->22
 324-fillet-over-hole-cut-by-overlong-cylinder#3 held
 324-fillet-over-hole-overlap#3 held
 3276-chamfer-edge-of-1mm-protrusion-on-joined-l#3 held
-3314-round-running-on-into-an-earlier-round#5 invalid 1 findings, first EdgesOverlap { face: FaceId(5), a: EdgeId(10), b: EdgeId(24), ends: [Point3 { x: 40.00000000000001, y: 0.0, z: 0.0 }, Point3 { x: 60.00000000000001, y: 0.0, z: 0.0 }], length...
+3314-round-running-on-into-an-earlier-round#5 held
 334-fillet-top-outline-after-concave-rounds#3 held
 3369-fillet-edge-ends-on-tangent-seam#3 held
 3655-chamfer-edge-order-box#3 held
@@ -186,54 +193,54 @@
 3779-chamfer-all-spline-spans#3 held
 3779-fillet-all-spline-spans#3 held
 3868-chamfer-concave-edge-adds-material#3 held
-4055-chamfer-bar-edge-over-joined-pin#3 differs volume 35583.962403711346 vs 35581.857894892404 (differ 2.105e0, band 1.787e-1) faces 9->10 edges 21->22
+4055-chamfer-bar-edge-over-joined-pin#3 differs volume 35583.962403711346 vs 35581.8578948924 (differ 2.105e0, band 1.787e-1) faces 9->10 edges 21->22
 4101-chamfer-tapered-plug-corners#3 held
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 held
 4143-fillet-notch-rim-on-bspline-ramp#3 invalid 1 findings, first SurfaceFlaw { face: FaceId(13), flaw: Folds, basis: Sampled { owed: SurfaceHealth } }
-4174-fillet-cylinder-base-arc-ending-at-block-edge#3 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(9), cause: Unresolved { at: Point3 { x: -10.499495108684652, y: 0.10296826131744785, z: 6.999994993899813 }, size: Length(6.932258695968...
+4174-fillet-cylinder-base-arc-ending-at-block-edge#3 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(9), cause: Unresolved { at: Point3 { x: -10.499495108684652, y: 0.10296826131744785, z: 6.999994993899813 }, size: Length(6.932258692415...
 4265-chamfers-meeting-on-a-face-as-tall-as-both#3 held
 4332-two-distance-chamfer-of-spline-rim#3 held
 4365-fillet-top-outline-chain-ending-at-boss#3 invalid 1 findings, first Slit { face: FaceId(11), edge: EdgeId(29), offset: [Ivl { lo: 62.831853071795834, hi: 62.83185307179589 }, Ivl { lo: -3.552713678800502e-15, hi: 3.552713678800502e-15 }] }
-4369-fillet-boss-base-arc-running-out-at-outer-wall#3 held faces 15->14 edges 38->36
+4369-fillet-boss-base-arc-running-out-at-outer-wall#3 held
 4702-chamfer-slot-wall-edge-on-outer-cylinder#3 held
-477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3 invalid 1 undecided, first SsiRefused { a: FaceId(3), b: FaceId(9), cause: Unresolved { at: Point3 { x: 19.993749999999892, y: 0.0, z: 19.99000999999995 }, size: Length(1e-5) } }
+477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3 invalid 1 undecided, first SsiRefused { a: FaceId(3), b: FaceId(9), cause: Unresolved { at: Point3 { x: 19.9937499999999, y: 0.0, z: 19.990009999999952 }, size: Length(1e-5) } }
 4782-fillet-bar-edge-wider-than-both-faces#3 held
 4782-fillet-end-top-edge-half-the-wall#3 held
 4782-fillet-full-round-two-end-verticals#3 held
-4782-fillet-two-end-verticals-past-a-full-round#3 refuses blend_too_large
+4782-fillet-two-end-verticals-past-a-full-round#3 held
 4782-fillet-two-end-verticals-past-a-full-round-reduce-fit#3 held
 485-fillet-d-prism-top-outline-arc-and-flat#3 held
 4859-chamfer-inside-corner-of-thin-wall-ring#3 held
 4989-chamfer-top-edge-of-drafted-face#3 held
-5129-fillet-concave-edge-where-cylinder-meets-block#3 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(9), cause: Unresolved { at: Point3 { x: 20.888880737544376, y: 2.049535168618883, z: 9.999992684103244 }, size: Length(9.79816852364479e...
+5129-fillet-concave-edge-where-cylinder-meets-block#3 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(9), cause: Unresolved { at: Point3 { x: 20.88888073754437, y: 2.049535168618883, z: 9.9374945130774 }, size: Length(9.798168559171927e-6...
 5157-chamfer-bottom-loop-of-box-with-rounded-corners#3 held
-5158-fillet-adjacent-plate-edges-as-thick-as-plate#3 refuses NotPlanar
+5158-fillet-adjacent-plate-edges-as-thick-as-plate#3 held
 5158-fillet-round-just-past-a-10mm-face#3 held
 5181-two-distance-chamfer-runs-past-tapered-sides#3 held
 5236-fillet-cylinder-end-with-its-own-radius#3 refuses trace_station (along the edge: the station at t = 3.141592653589793 is not proved (no Newton root))
 5300-fillet-tube-rim-as-wide-as-its-wall#3 held
 556-fillet-edge-ending-on-curved-boss#3 held
-5747-round-plate-top-and-cove-round-a-standing-cylinder#5 refuses NotPlanar
+5747-round-plate-top-and-cove-round-a-standing-cylinder#5 held
 5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3 held
 5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3 held
 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges#3 held
 7053-fillet-boss-foot-touching-its-plate-rim#1 refuses blend_face_closes_to_point
 7770-hole-rim-chamfer-meets-disc-rim-chamfer#5 held
-7770-hole-rim-chamfer-meets-disc-rim-chamfer#8 refuses BL16: blend_unrolled NotPlane
+7770-hole-rim-chamfer-meets-disc-rim-chamfer#8 refuses BL16: blend_unrolled RunsOff
 814-chamfer-hex-hole-corners#3 held
 851-chamfer-arc-and-top-front-2#3 held
 851-chamfer-arc-top-edge-9-5#3 refuses BL16: blend_unrolled NotPlane
 851-chamfer-knife-edge-tip-2-box-less-cylinder#3 held
 851-chamfer-knife-edge-tip-2-sketched#3 held
 851-chamfer-knife-edge-tip-5#3 held
-851-fillet-arc-and-upright#3 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(6), depth: Bracket { lower: 0.0, upper: 4.5674870869652525e-5 }, allowed: Length(1.0000000221589978e-5), why: AtAllowance }
+851-fillet-arc-and-upright#3 held
 851-fillet-arc-then-top-front#3 refuses trace_station (along the edge: the station at t = 0.5 is not proved (no Newton root))
 851-fillet-arc-top-edge-9-5#3 refuses BL16: blend_unrolled NotPlane
 851-fillet-arc-top-edge-full-wall-height#3 refuses BL16: blend_unrolled NotPlane
 851-fillet-knife-edge-tip-r2#3 held
 851-fillet-three-edges-at-knife-edge-arc-corner#3 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 3.645022627795819e-5 }, allowed: Length(1.00000002212252e-5), why: AtAllowance }
-851-fillet-top-front-and-arc#3 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 4.5675085817629274e-5 }, allowed: Length(1.0000000221589985e-5), why: AtAllowance }
-851-fillet-top-front-and-front-left-upright#3 refuses NotPlanar
+851-fillet-top-front-and-arc#3 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: 4.567508581616863e-5 }, allowed: Length(1.0000000221589985e-5), why: AtAllowance }
+851-fillet-top-front-and-front-left-upright#3 held
 851-fillet-top-front-and-upright#3 held
 851-fillet-top-front-then-front-left-upright#3 refuses trace_station (along the edge: the station at t = 0.7853981633974483 is not proved (no Newton root))
 851-fillet-top-front-then-upright#3 refuses trace_station (along the edge: the station at t = 1.5702286371663545 is not proved (no Newton root))
@@ -244,8 +251,8 @@
 bt/10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3#3 held
 bt/10843-fillet-plate-thinner-than-round-top-loop-r1-3#3 refuses BL16: blend_unrolled NotPlane
 bt/11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1#3 held
-bt/11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1#6 refuses UnequalSizes
-bt/12254-fillet-two-collinear-edges-meeting-at-a-six-edge-corner-r1#9 refuses Crowded
+bt/11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1#6 refuses blend_setback_fill
+bt/12254-fillet-two-collinear-edges-meeting-at-a-six-edge-corner-r1#9 held
 bt/12254-fillet-two-collinear-edges-one-after-another-r1#12 held
 bt/12254-fillet-two-collinear-edges-one-after-another-r1#9 held
 bt/12316-chamfer-post-upright-after-top-edge-d0-8#5 held
@@ -304,9 +311,9 @@ bt/17991-fillet-head-bottom-round-then-neck-underside-round-r8#8 held
 bt/17991-fillet-neck-underside-round-then-head-bottom-round-r8#5 held
 bt/17991-fillet-neck-underside-round-then-head-bottom-round-r8#8 refuses blend_crease
 bt/18376-fillet-top-edge-of-a-spline-outline-after-a-notch-at-its-start-r1#5 refuses geom_run_out
-bt/18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-25-r0-47#9 held edges 21->22
-bt/18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-62-r0-47#9 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(8), cause: Unresolved { at: Point3 { x: 0.47685573061081554, y: -45.53013341146323, z: -0.8968352334257985 }, size: Length(9.77236304322...
-bt/18653-fillet-two-top-edges-meeting-at-a-concave-crease-sketched-tilt-62-r0-47#6 held edges 21->22
+bt/18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-25-r0-47#9 held
+bt/18653-fillet-two-top-edges-meeting-at-a-concave-crease-planar-tilt-62-r0-47#9 held
+bt/18653-fillet-two-top-edges-meeting-at-a-concave-crease-sketched-tilt-62-r0-47#6 held
 bt/19949-fillet-stem-foot-over-narrow-corner-rounds-r8#5 held
 bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#5 held
 bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8 refuses trace_station (along the edge: the station at t = 0.08503505705593914 is not proved (residual 0.46259475274100403))
@@ -341,9 +348,9 @@ bt/20515-chamfer-plate-end-four-edges-at-half-thickness-d5#39 held
 bt/20515-chamfer-plate-end-four-edges-at-half-thickness-d5#42 held
 bt/20515-chamfer-plate-end-four-edges-at-half-thickness-d5#6 held
 bt/20515-chamfer-plate-end-four-edges-at-half-thickness-d5#9 held
-bt/20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge#3 refuses blend_too_large
+bt/20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge#3 held
 bt/20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge#6 held
-bt/20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge#9 refuses blend_too_large
+bt/20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge#9 held
 bt/20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5#10 held
 bt/20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5#13 held
 bt/20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5#16 held
@@ -366,16 +373,16 @@ bt/20516-fillet-boss-foot-tangent-to-a-block-end-r1#5 refuses blend_face_closes_
 bt/20516-fillet-corner-of-a-plate-with-r-equal-to-its-thickness-r1-5#3 refuses BL16: blend_unrolled Corner
 bt/20516-fillet-edge-beside-a-boss-foot-round-r2#5 held
 bt/20516-fillet-inner-corners-of-a-flat-between-two-round-ends-r0-65#3 held
-bt/20516-fillet-lip-of-a-slit-ring-r2-5#7 refuses BL16: blend_unrolled TracedWall
+bt/20516-fillet-lip-of-a-slit-ring-r2-5#7 held
 bt/20516-fillet-rib-end-edges-after-the-rib-sides-r0-5#5 held
 bt/20516-fillet-slanted-edge-of-a-block-flush-with-the-plate-edge-r1#5 held
 bt/20516-fillet-slot-floor-under-a-rim-round-r2-5#10 held
 bt/20516-fillet-slot-floor-under-a-rim-round-r2-5#7 held faces 13->15 edges 32->36
 bt/20516-fillet-top-edges-of-a-cylinder-with-a-flat-at-y-6-r2#5 refuses blend_mitre
-bt/20980-fillet-capped-tube-foot-on-both-faces-r1#10 stopped after 300 s (wall limit)
-bt/20980-fillet-capped-tube-foot-on-front-face-r1#10 invalid 4 undecided, first FacesCross { a: FaceId(5), b: FaceId(8), depth: Bracket { lower: 0.0, upper: inf }, allowed: Length(1.0000000355271406e-5), why: Ceiling }
+bt/20980-fillet-capped-tube-foot-on-both-faces-r1#10 refuses BL16: blend_unrolled Crowded
+bt/20980-fillet-capped-tube-foot-on-front-face-r1#10 invalid 3 undecided, first FacesCross { a: FaceId(5), b: FaceId(11), depth: Bracket { lower: 0.0, upper: inf }, allowed: Length(1.0000000355271406e-5), why: Ceiling }
 bt/20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#3 held
-bt/20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#8 held
+bt/20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2#8 held faces 7->8 edges 17->20
 bt/20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#3 held
 bt/20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r4#8 refuses blend_corner_solve
 bt/21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1#5 held
@@ -383,12 +390,12 @@ bt/21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r1-5#5 held
 bt/21178-fillet-g2-round-of-a-notch-edge-in-a-cylinder-r2-5#5 held
 bt/21345-fillet-roof-slopes-with-a-0-016-strip-between-them-r2#5 held
 bt/21939-fillet-socket-rim-beside-a-channel-0-55-mm-out-r0-2#7 refuses trace_tangent_end (the edge's faces meet tangentially at its end t = 4.71238898038469: the march cannot reach it)
-bt/21939-fillet-socket-rim-beside-a-channel-half-a-mm-out-r0-2#7 held faces 11->12 edges 27->30
+bt/21939-fillet-socket-rim-beside-a-channel-half-a-mm-out-r0-2#7 held faces 9->12 edges 21->30
 bt/22694-fillet-rim-of-a-cone-and-a-cylinder-on-one-axis-r1#5 held
 bt/22694-fillet-rim-of-an-oblique-cone-and-a-cylinder-leaning-2-deg-r1#5 held (kept 1 faces)
 bt/23551-fillet-plate-twelve-edges-at-half-thickness-r3#3 refuses blend_corner_solve
-bt/24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1#7 refuses NotPlanar
-bt/24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1#7 refuses NotPlanar
+bt/24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1#7 held
+bt/24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1#7 invalid 1 findings, first LoopsCross { face: FaceId(10), a: EdgeId(31), b: EdgeId(37), witness: Point3 { x: -19.0, y: -0.018966515466734495, z: 3.0 }, depth: Bracket { lower: 2.6666811227997143e-5, up...
 bt/24318-fillet-step-and-round-chain-on-a-leaning-side-r2#6 held
 bt/24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9 refuses blend_rails_cross
 bt/24642-shell-of-a-stadium-base-with-only-the-rim-round-r2#9 held faces 10->12 edges 23->27
@@ -431,7 +438,7 @@ cov-fillet-exact-cylinders-touching-at-a-point-r1#3 refuses BL16: blend_unrolled
 cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 held faces 4->5 edges 6->8
 cov-fillet-exact-oblique-plane-cylinder-rim-r2#3 held
 cov-fillet-exact-sphere-coaxial-cone-r3#3 held
-cov-fillet-exact-sphere-plane-rim-r2#3 held
+cov-fillet-exact-sphere-plane-rim-r2#3 held faces 3->4 edges 5->8
 cov-fillet-g2-mixed-corner#0 refuses blend_unbounded
 cov-fillet-pocket-floor-round-corners-r3-chain-r1#3 held
 cov-fillet-section-chamfer-box-edge-3#3 held
@@ -444,10 +451,10 @@ cov-fillet-section-round-pipe-on-plate-r2#3 held
 cov-fillet-tee-pipe-r8-into-pipe-r20-r3#3 held (kept 1 faces)
 cov-fillet-turn-mitre-boss-base-r1#12 held
 cov-fillet-turn-mitre-pocket-floor-corners-r1#12 held
-cov-fillet-turn-swept-boss-base-r1#12 refuses PT8b: blend_turn_refused
+cov-fillet-turn-swept-boss-base-r1#12 held
 cov-fillet-variable-box-edge-1-to-5-on-its-cone#3 held
 cov-junction-boss-tilt-00-root-round#3 held
-cov-junction-boss-tilt-40-root-round#3 invalid 1 undecided, first FacesCross { a: FaceId(8), b: FaceId(9), depth: Bracket { lower: 0.0, upper: inf }, allowed: Length(1.0000000106581447e-5), why: Ceiling }
+cov-junction-boss-tilt-40-root-round#3 held
 cov-junction-tee-equal-round#3 held
 cov-junction-tee-oblique-round#3 held (kept 1 faces)
 cov-junction-tee-oblique-unequal-round#3 held (kept 1 faces)
@@ -473,12 +480,12 @@ cov-junction-wedge-150-chamfer#3 held
 cov-junction-wedge-150-round#3 held
 every-block-cylinder-crease-block-top-edge-r2-curvature#3 held
 every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 held
-every-block-cylinder-crease-concave-arc-r2#3 invalid 1 undecided, first SsiRefused { a: FaceId(5), b: FaceId(7), cause: Untraced { at: Point3 { x: 8.661557639108901, y: -4.9977414162121185, z: 16.999997445334188 } } }
+every-block-cylinder-crease-concave-arc-r2#3 invalid 1 undecided, first SsiRefused { a: FaceId(5), b: FaceId(7), cause: Untraced { at: Point3 { x: 8.661740630589954, y: -4.99742426128792, z: 16.999997445334465 } } }
 every-block-cylinder-crease-cylinder-top-rim-r2#3 held
-every-block-cylinder-crease-top-edge-after-arc-round-r1#3 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Untraced { at: Point3 { x: 8.660426935338624, y: -4.999700520797352, z: 16.999999998358767 } } }
+every-block-cylinder-crease-top-edge-after-arc-round-r1#3 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Untraced { at: Point3 { x: 8.660426935338876, y: -4.999700520796918, z: 16.999999998358764 } } }
 every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3 held
-every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3 refuses BL7n: geom_rib_needs_general
-every-block-cylinder-tangent-concave-arc-r2-partial-chain#3 refuses BL7n: geom_rib_needs_general
+every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3 held
+every-block-cylinder-tangent-concave-arc-r2-partial-chain#3 held
 every-boss-root-round-r10-as-tall-as-boss#3 held
 every-boss-root-round-r2#3 held
 every-boss-top-rim-r2#3 held
@@ -502,7 +509,7 @@ every-hole-top-rim-chamfer-9-9-fits#3 held
 every-hole-top-rim-r1#3 held
 every-hole-top-rim-r1-curvature#3 held
 every-hole-top-rim-r10-as-deep-as-plate#3 held
-every-hole-top-rim-r12-past-plate-bottom#3 refuses BL16: blend_unrolled NotPlane
+every-hole-top-rim-r12-past-plate-bottom#3 refuses BL16: blend_unrolled RunsOff
 every-l-bracket-both-bends-r3-r8-concentric#3 held
 every-l-bracket-front-inner-outline-after-bend-round-r1#3 held
 every-l-bracket-inside-bend-r3#3 held
@@ -515,7 +522,7 @@ every-pocket-rim-edges-r2#3 held
 every-pocket-rim-edges-r5-as-deep-as-pocket#3 held
 pt/pt-002fe2a6810988e2#0 held
 pt/pt-0056cfff6f7efc83#0 held
-pt/pt-00898e766f7c904d#0 refuses BL16: blend_unrolled Cap
+pt/pt-00898e766f7c904d#0 held
 pt/pt-00927897da02a1ad#0 refuses trace_too_tight (the face curves tighter than the offset 5 off it at the edge; no size shown to build is named: the geometry limits the radius to 1.9999999999999902 mm, and a smaller size may ...
 pt/pt-009540615f8725b1#0 refuses blend_corner_solve
 pt/pt-00d896bac967b809#0 held
@@ -530,13 +537,13 @@ pt/pt-0205497aba73ea27#0 refuses BL16: blend_unrolled Blocked
 pt/pt-0306bd48717f6a96#0 held
 pt/pt-032bc36c6ca43750#0 held
 pt/pt-034fcdcae814542d#0 refuses blend_face_closes_to_point
-pt/pt-03563bbd57602ba1#0 refuses NotPlanar
+pt/pt-03563bbd57602ba1#0 held
 pt/pt-03ec2c986f311da4#0 held
 pt/pt-03f7d800b1b08368#0 held
 pt/pt-040d818b6c1bd371#0 refuses blend_bands_cross
-pt/pt-041988bef113cbb2#0 refuses BL16: blend_unrolled Cap
+pt/pt-041988bef113cbb2#0 held
 pt/pt-04920f54ab5e0910#0 held
-pt/pt-049e68b9d4bfd594#0 refuses BL16: blend_unrolled Cap
+pt/pt-049e68b9d4bfd594#0 held
 pt/pt-04a84a31d1c7d123#0 held
 pt/pt-04bcbd76f0bda4a1#0 held
 pt/pt-053405f2beab25e3#0 held
@@ -564,17 +571,17 @@ pt/pt-08816c407045d0c7#0 refuses blend_mitre
 pt/pt-088ce3ee5229fc10#0 held faces 8->9 edges 13->15
 pt/pt-08a61de7793f8314#0 held
 pt/pt-0949faaf6094a54a#0 invalid 1 undecided, first SsiRefused { a: FaceId(4), b: FaceId(9), cause: Unresolved { at: Point3 { x: 0.1914864822433861, y: -3.503872786763879, z: 5.554633500595528 }, size: Length(9.33890369836376...
-pt/pt-09a10bfa466b8a11#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 2.8311830973271235, y: 39.4244846726007, z: 7.495246376071828 } } }
+pt/pt-09a10bfa466b8a11#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.2548887397977011, y: 39.120510001342424, z: 5.710109155865918 } } }
 pt/pt-0a47b0fe90ebc80a#0 held
-pt/pt-0a4b738d70c42f4a#0 invalid 1 undecided, first FacesTangent { a: FaceId(7), b: FaceId(9), edge: EdgeId(25) }
+pt/pt-0a4b738d70c42f4a#0 invalid and differs area 31512.054032843043 vs 31514.440265733003 (differ 2.386e0, band 6.319e-2); 1 undecided, first FacesTangent { a: FaceId(7), b: FaceId(9), edge: EdgeId(25) }
 pt/pt-0a64402ebff9f704#0 refuses blend_bands_cross
 pt/pt-0a6afe12178e3479#0 held
 pt/pt-0abc0b9862b90221#0 refuses BL10: blend_corner End(AtSmooth { edge: EdgeId(5) })
-pt/pt-0ace57bfa9e3ad77#0 refuses BL16: blend_unrolled Cap
+pt/pt-0ace57bfa9e3ad77#0 held
 pt/pt-0aeb74f74dfba8f9#0 held
 pt/pt-0b3b457907d52464#0 held (base not Full-clean)
 pt/pt-0b675b724e5f5991#0 held
-pt/pt-0b73782872dee89d#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 2.8297141526857277, y: 39.44180183489209, z: 7.495163222631523 } } }
+pt/pt-0b73782872dee89d#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.25196423380192545, y: 39.133354170608, z: 5.703453126504538 } } }
 pt/pt-0be696273f84bb1e#0 held
 pt/pt-0c23a0cede180273#0 held
 pt/pt-0c4c8254a4d8528e#0 held
@@ -584,24 +591,24 @@ pt/pt-0c825c6207254804#0 refuses blend_bands_cross
 pt/pt-0cb4ac5ef41555eb#0 held
 pt/pt-0d6e9b2e426d55bf#0 refuses blend_bands_cross
 pt/pt-0d81242a292ca5ea#0 held
-pt/pt-0d9833f4ec508487#0 refuses blend_crease
+pt/pt-0d9833f4ec508487#0 refuses BL16: blend_unrolled Cap
 pt/pt-0de850a5863d4d42#0 held
 pt/pt-0e03cd694865b1aa#0 held
 pt/pt-0e482cf0ed648cad#0 held
 pt/pt-0ee5e1dbae048f75#0 held
 pt/pt-0f62e6b09128aa7a#0 held
-pt/pt-0f9096fb11969558#0 refuses UnequalSizes
+pt/pt-0f9096fb11969558#0 differs volume 12208.66346609238 vs 12207.764653581746 (differ 8.988e-1, band 7.589e-2) faces 10->15 edges 22->36
 pt/pt-0fab798d33a4a131#0 held
-pt/pt-10898b492b94b063#0 refuses BL7n: geom_rib_needs_general
+pt/pt-10898b492b94b063#0 refuses BL7n: geom_rib_trace
 pt/pt-10ab0efe0539999f#0 held
 pt/pt-112e14470e7f5c97#0 held
-pt/pt-1154e814f9962406#0 refuses BL7n: geom_rib_trace
+pt/pt-1154e814f9962406#0 held
 pt/pt-1173c7a786554e1e#0 held
 pt/pt-11785038634bd32e#0 held
 pt/pt-118fabf9923343f5#0 held
 pt/pt-11f84741e96e9833#0 held
 pt/pt-1255b3989e47b372#0 refuses trace_station (along the edge: the station at t = 0.5 is not proved (no Newton root))
-pt/pt-12643e9c2fce47b2#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(2), cause: Unresolved { at: Point3 { x: 1829.1807691903632, y: -434.6539043511176, z: 22.222222222222186 }, size: Length(55.228002809139...
+pt/pt-12643e9c2fce47b2#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(2), cause: Unresolved { at: Point3 { x: 1848.27869741747, y: 344.38292042894, z: 22.222222222222182 }, size: Length(53.549805031443896) ...
 pt/pt-12775fb0b0c20595#0 held
 pt/pt-127d6db721637f81#0 refuses blend_touching_faces
 pt/pt-128cdf59638d50aa#0 held
@@ -614,13 +621,13 @@ pt/pt-13494bec1c2e4148#0 held
 pt/pt-139808ebc2b5c4e6#0 held
 pt/pt-13d2f6e682a7698b#0 held
 pt/pt-13e40f2bfbb1bf1f#0 held
-pt/pt-13e58fe4ccea878d#0 refuses BL7n: geom_rib_needs_general
+pt/pt-13e58fe4ccea878d#0 refuses BL7n: geom_rib_trace
 pt/pt-142d8057cca9d1f2#0 refuses blend_mitre
 pt/pt-14326f7703628d53#0 held
 pt/pt-149636afa7a9ed14#0 invalid 2 undecided, first SsiRefused { a: FaceId(2), b: FaceId(14), cause: Untraced { at: Point3 { x: 15.959478811514469, y: -7.179487172829319, z: -6.999999997669526 } } }
 pt/pt-149856315da7b33d#0 held
-pt/pt-14c7066313c679aa#0 differs volume 53702.992521388536 vs 53703.67532698229 (differ 6.828e-1, band 1.982e-1) edges 25->27
-pt/pt-14fbd37e81025621#0 differs area 23172.906362720478 vs 23172.838857256793 (differ 6.751e-2, band 5.897e-2)
+pt/pt-14c7066313c679aa#0 held
+pt/pt-14fbd37e81025621#0 held
 pt/pt-1510f1766c15e496#0 held
 pt/pt-157531b852e6ad41#0 held
 pt/pt-159ab54d6a4163d4#0 refuses BL16: blend_unrolled Cap
@@ -632,7 +639,7 @@ pt/pt-168d685eae33d233#0 held
 pt/pt-169c37f7797b1dd2#0 held
 pt/pt-169e002462f1ddad#0 held
 pt/pt-16c92d1ce8cebce8#0 held
-pt/pt-1706c53358de6b42#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(9), cause: Unresolved { at: Point3 { x: 6.128510443490544, y: 1.6418561997592978, z: 8.032489817938846 }, size: Length(8.370023662607196...
+pt/pt-1706c53358de6b42#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(9), cause: Unresolved { at: Point3 { x: 6.128510443490544, y: 1.6418561997592978, z: 8.032489817938846 }, size: Length(8.370023660830839...
 pt/pt-170b608fb9b0e3ca#0 held
 pt/pt-176d3e4eb73287d3#0 refuses blend_corner_solve
 pt/pt-176f9287135dd55c#0 refuses BL10: blend_corner End(RunsOut)
@@ -641,7 +648,7 @@ pt/pt-17bcbb7051cbec3b#0 held edges 17->18
 pt/pt-185ec7a957d04997#0 held
 pt/pt-1861792e7cb7b44d#0 held
 pt/pt-1865661a6d9d2b29#0 held
-pt/pt-186afd8434ea1115#0 refuses UnequalSizes
+pt/pt-186afd8434ea1115#0 differs volume 59644.28846499059 vs 59643.67223831553 (differ 6.162e-1, band 3.132e-1) faces 10->15 edges 22->36
 pt/pt-18aaead66f101f28#0 held
 pt/pt-192e3671e4fd579c#0 refuses geom_run_out
 pt/pt-1936fb12fb1b6358#0 refuses blend_mixed_of_four_edges
@@ -655,18 +662,18 @@ pt/pt-1a20df0c6a86e178#0 held
 pt/pt-1a4cdf497a25dbf8#0 held
 pt/pt-1a755482f479a8e3#0 held
 pt/pt-1a88dbdf64d99548#0 held
-pt/pt-1ab8a1d1486458a1#0 held
+pt/pt-1ab8a1d1486458a1#0 held faces 7->8 edges 15->17
 pt/pt-1b098ec27f5a781a#0 held
 pt/pt-1b1f1c4f025c70a5#0 refuses BL16: blend_unrolled Blocked
-pt/pt-1b90013fb93cfe0b#0 refuses BL16: blend_unrolled Concave
+pt/pt-1b90013fb93cfe0b#0 held faces 7->9 edges 18->22
 pt/pt-1ba9ff24bce585d9#0 held
-pt/pt-1bc2145fecf95bd2#0 refuses NotPlanar
+pt/pt-1bc2145fecf95bd2#0 held
 pt/pt-1bf9e54a4bcbce5a#0 held
 pt/pt-1c1f703d52b87888#0 held
 pt/pt-1c20faec92382d7e#0 held
 pt/pt-1c6a909fba6a3838#0 held
 pt/pt-1c8cb892b4fa9920#0 held
-pt/pt-1cb7cda72d4af867#0 invalid 1 undecided, first SsiRefused { a: FaceId(29), b: FaceId(38), cause: Stalled { at: Point3 { x: 49.79085901261365, y: 6.899759605636417, z: 10.000000002787441 }, step: Length(8.946233007002556e...
+pt/pt-1cb7cda72d4af867#0 invalid 1 undecided, first SsiRefused { a: FaceId(29), b: FaceId(38), cause: Stalled { at: Point3 { x: 49.79085901261365, y: 6.899759605636414, z: 10.000000002787441 }, step: Length(8.946233007002546e...
 pt/pt-1cd8e27ccba1bb62#0 held
 pt/pt-1d18a7c556d2e775#0 held
 pt/pt-1d1c15b89d4feb70#0 held
@@ -681,9 +688,9 @@ pt/pt-1f070b4fd92de762#0 refuses BL9: blend_corner Turn
 pt/pt-1f3b22f3aa428906#0 held
 pt/pt-1f741604ffe442b6#0 held
 pt/pt-1ff954bd9b921384#0 refuses blend_corner_solve
-pt/pt-2082b2eef86b6f19#0 refuses NotPlanar
+pt/pt-2082b2eef86b6f19#0 refuses blend_setback_fill
 pt/pt-2096840558d3f02c#0 held
-pt/pt-209cce5b4d0b15fa#0 refuses NotPlanar
+pt/pt-209cce5b4d0b15fa#0 held
 pt/pt-20c3ed08a5ab6016#0 differs volume 9342.357103653609 vs 9337.675944093538 (differ 4.681e0, band 1.023e-1) edges 20->21
 pt/pt-20fdc4013fa6e3f6#0 refuses trace_rail (along the edge: the rails over t in [0.00000000007989456079133712, 0.00000000007989456079133712]: a NURBS support's knot line is crossed)
 pt/pt-2141667b4f503c30#0 held
@@ -692,16 +699,16 @@ pt/pt-2266daf482f8f1c7#0 refuses BL10: blend_corner End(RunsOut)
 pt/pt-226f8f0dc38e566e#0 held
 pt/pt-22be7daa7e2b9ea5#0 held
 pt/pt-22ebfd456322adb5#0 held
-pt/pt-230b5544787b2cc4#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Untraced { at: Point3 { x: -0.1386490528089716, y: 1.9863471050126662, z: 8.017639704174318 } } }
+pt/pt-230b5544787b2cc4#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Untraced { at: Point3 { x: -0.033265346849414214, y: 1.9907296263778846, z: 8.017984917836298 } } }
 pt/pt-2393895814193d8a#0 held
-pt/pt-23a1ca5ff02b3527#0 refuses blend_too_large
+pt/pt-23a1ca5ff02b3527#0 held
 pt/pt-23a60f4c08bc1bf2#0 held
-pt/pt-23f420415a132867#0 refuses NotPlanar
+pt/pt-23f420415a132867#0 held
 pt/pt-241702ce2f290763#0 held
 pt/pt-249930971299dd62#0 refuses blend_loop
 pt/pt-250896232e390993#0 refuses blend_loop
 pt/pt-25205966e87eb5c8#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Unresolved { at: Point3 { x: 0.09278546914646646, y: -0.22941238494458255, z: 0.9430725392828003 }, size: Length(9.9361798012...
-pt/pt-2536d6fc01bf04c7#0 refuses UnequalSizes
+pt/pt-2536d6fc01bf04c7#0 differs volume 27639.981123768455 vs 27639.122981419878 (differ 8.581e-1, band 1.531e-1) faces 10->15 edges 22->36
 pt/pt-257f4a4f88faa674#0 held
 pt/pt-258ae7be7cdb13bd#0 refuses trace_too_tight (the face curves tighter than the offset 5 off it at the edge; no size shown to build is named: the geometry limits the radius to 1.9999999999999791 mm, and a smaller size may ...
 pt/pt-258d210377461fd4#0 refuses trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
@@ -709,13 +716,13 @@ pt/pt-25f139608e07b2a6#0 held
 pt/pt-25fd54d23b1ce12b#0 held
 pt/pt-26019ce1cadabcff#0 held
 pt/pt-2603b159dcfd0e57#0 held
-pt/pt-262d5bd6a7b61b1c#0 differs volume 121541.0607427123 vs 121541.69173584068 (differ 6.310e-1, band 4.632e-1)
+pt/pt-262d5bd6a7b61b1c#0 held
 pt/pt-266bd62e502bb922#0 held
 pt/pt-267cf50e40c53666#0 held
 pt/pt-26ee1622dc272422#0 refuses BL16: blend_unrolled Cap
-pt/pt-26f68e43ac5ed316#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9474657589944566, y: 0.22941093418237757, z: 0.01744301654174228 } } }
+pt/pt-26f68e43ac5ed316#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9474657589944544, y: 0.22941093418237743, z: 0.017443016541872483 } } }
 pt/pt-273d782601099a86#0 held
-pt/pt-279bbc6fd03917da#0 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(11), cause: Unresolved { at: Point3 { x: -36.00000000000118, y: -89.99999667261, z: 9.999974729987247 }, size: Length(5.054002550686221e...
+pt/pt-279bbc6fd03917da#0 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(11), cause: Unresolved { at: Point3 { x: -36.00000000000116, y: -89.99999667261002, z: 9.999974729987247 }, size: Length(5.0540025506862...
 pt/pt-27a2c0d4b7dd15a1#0 refuses blend_loop
 pt/pt-27df67a7ad206b58#0 held (kept 1 faces)
 pt/pt-27e0da6e3b34640f#0 held (base not Full-clean)
@@ -725,7 +732,7 @@ pt/pt-2858c1a450fa4a54#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b
 pt/pt-286bfea7af786d9e#0 invalid 3 findings, first TrimShape { face: FaceId(1), edge: EdgeId(19), fault: Sharp, at: 1.9669887920058167e-10, value: 1.1715818357488361e-5, tol: 0.00011156750158743001, basis: Sampled { owed: Tri...
 pt/pt-288277af16c81abe#0 held
 pt/pt-289f62629c6f9f3d#0 held
-pt/pt-28be259880478e43#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 2.8332381952098595, y: 39.50826740095053, z: 7.4953614974594664 } } }
+pt/pt-28be259880478e43#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.24104731566178475, y: 39.18225896614999, z: 5.678210543825742 } } }
 pt/pt-28d7fea383ad275a#0 refuses trace_tangent_end (the edge's faces meet tangentially at its end t = 1.5707963267948966: the march cannot reach it)
 pt/pt-28e81c534be411a3#0 held
 pt/pt-290cff69bf7d7222#0 refuses blend_corner_solve
@@ -734,7 +741,7 @@ pt/pt-2940cfe1a638c452#0 held
 pt/pt-29569a99dd232214#0 refuses blend_loop
 pt/pt-2985691aec7773d5#0 held
 pt/pt-29d2d702fc2526f6#0 held
-pt/pt-2a1a0576cb9af340#0 refuses trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
+pt/pt-2a1a0576cb9af340#0 held
 pt/pt-2a20d377ab1d1251#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-2a25c71a3c220fb4#0 refuses blend_loop
 pt/pt-2a34a28ecae620c8#0 held
@@ -752,10 +759,10 @@ pt/pt-2b5fbe06e6f8da78#0 held
 pt/pt-2b72cca215cbd1ef#0 held
 pt/pt-2b7ce7c31cf7462c#0 refuses BL16: blend_unrolled Interacts
 pt/pt-2ba5b69ddfeb725f#0 held
-pt/pt-2bd1d470eb839545#0 refuses NotPlanar
-pt/pt-2c10495009889db6#0 held
+pt/pt-2bd1d470eb839545#0 held
+pt/pt-2c10495009889db6#0 held faces 6->8 edges 15->20
 pt/pt-2c52c2afec08ebb1#0 refuses geom_rail_at_seam
-pt/pt-2c58aabc3a03bb86#0 differs area 9538.98760264707 vs 9538.950888808593 (differ 3.671e-2, band 2.054e-2)
+pt/pt-2c58aabc3a03bb86#0 refuses geom_end_plane
 pt/pt-2c6324af02f676a4#0 held
 pt/pt-2c67ca2e1cd04406#0 refuses BL47b: trace_roll_on (the rail along the edge crosses the boundary edge and rolls on onto the face: the roll-on piece is not built)
 pt/pt-2ca9edb5577c50ff#0 held
@@ -763,18 +770,18 @@ pt/pt-2cbf1fd638fbb8a0#0 refuses BL16: blend_unrolled Interacts
 pt/pt-2cc702612cd34d52#0 held
 pt/pt-2d0dc89ba840a626#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-2d5e2dc08a5e49cd#0 refuses blend_corner_solve
-pt/pt-2d619fe3a9a5b5b1#0 differs area 9538.961065839532 vs 9538.920455854992 (differ 4.061e-2, band 2.054e-2)
+pt/pt-2d619fe3a9a5b5b1#0 refuses geom_end_plane
 pt/pt-2d818dfa62fcdbd4#0 held
-pt/pt-2d9ea6601801ad99#0 refuses BL16: blend_unrolled TracedWall
+pt/pt-2d9ea6601801ad99#0 held
 pt/pt-2daf0464440856c8#0 held
 pt/pt-2dc945ea24e29321#0 held
 pt/pt-2ddb4eb0fed3d474#0 held
 pt/pt-2e0a8ce29d22b290#0 held
-pt/pt-2e2e14391b4b4ca1#0 refuses BL7n: geom_rib_needs_general
+pt/pt-2e2e14391b4b4ca1#0 held
 pt/pt-2e2e5a888e0f5107#0 held
 pt/pt-2e2fc0087a3b1643#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Unresolved { at: Point3 { x: -2.6661655544495146e-6, y: 2.9999999999659117, z: 8.00000811223072 }, size: Length(9.56707722732...
 pt/pt-2e6bb49fea1ce4f4#0 held
-pt/pt-2ea1a2541003176c#0 refuses NotPlanar
+pt/pt-2ea1a2541003176c#0 held
 pt/pt-2eb640ec145f5167#0 held
 pt/pt-2eba9d01cf6b7adf#0 held
 pt/pt-2f108578205d9a6a#0 held
@@ -786,7 +793,7 @@ pt/pt-305e5827d43a9395#0 refuses geom_run_out
 pt/pt-307b0bb0ff1d2656#0 held
 pt/pt-30ba3ad7ff4c98d7#0 held
 pt/pt-30cfa249b56129e0#0 held
-pt/pt-30d5920bc039d939#0 refuses BL7n: geom_rib_needs_general
+pt/pt-30d5920bc039d939#0 held faces 8->9 edges 18->20
 pt/pt-3101f418dbf52297#0 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(7), depth: Bracket { lower: 0.0, upper: inf }, allowed: Length(1.0000004550481656e-5), why: Ceiling }
 pt/pt-3152b64c7f2546ee#0 held
 pt/pt-31c4c20a57b3abbd#0 refuses BL10: blend_corner End(RunsOut)
@@ -803,13 +810,13 @@ pt/pt-34cddf181f10efca#0 held
 pt/pt-34e1163148df3b25#0 held
 pt/pt-34e2a9cc8df66839#0 held
 pt/pt-34f85ebf7300f804#0 refuses blend_too_large
-pt/pt-35356bef4eeebbbf#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 2.8307911368096432, y: 39.44069392838732, z: 7.495224258818929 } } }
-pt/pt-354d79c4f680b5a8#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9475888220836779, y: 0.2294107129783738, z: 0.008434989583911359 } } }
+pt/pt-35356bef4eeebbbf#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.252161148804553, y: 39.132517060776706, z: 5.703902673748923 } } }
+pt/pt-354d79c4f680b5a8#0 held
 pt/pt-35517a2c9554170f#0 held
 pt/pt-35eff6149841572e#0 held
-pt/pt-3618768d518d6554#0 held (base not Full-clean)
+pt/pt-3618768d518d6554#0 held
 pt/pt-3632034755c83a4d#0 invalid 1 undecided, first SsiRefused { a: FaceId(4), b: FaceId(9), cause: Unresolved { at: Point3 { x: 0.08820538782729287, y: -3.358946621319263, z: 5.222116428214223 }, size: Length(8.3454900536850...
-pt/pt-365ff61b7489c770#0 refuses NotPlanar
+pt/pt-365ff61b7489c770#0 held
 pt/pt-3666512deb1755ed#0 refuses blend_corner_solve
 pt/pt-36733fcc1a656eb6#0 refuses geom_rail_at_seam
 pt/pt-369cab2532ba7d3e#0 refuses blend_flatten
@@ -821,7 +828,7 @@ pt/pt-385e99545d2d1227#0 refuses blend_flatten
 pt/pt-38ac98e366272d35#0 held
 pt/pt-38af5f8c6332d1c5#0 held
 pt/pt-38afc04e4d0cd199#0 held
-pt/pt-390d2b9d8eb655cf#0 refuses blend_too_large
+pt/pt-390d2b9d8eb655cf#0 held
 pt/pt-39e6406c8cf16ce4#0 held
 pt/pt-39f6195cfb975686#0 held
 pt/pt-3a0bcbca492aeffe#0 held
@@ -840,7 +847,7 @@ pt/pt-3b1cace50ff3cac2#0 held
 pt/pt-3b55f1bc13b899e2#0 held
 pt/pt-3b8a208cd6c2fad9#0 held
 pt/pt-3bcdafb31ec710fa#0 refuses BL9: blend_corner Turn
-pt/pt-3c8b6fa7f36328e9#0 refuses blend_too_large
+pt/pt-3c8b6fa7f36328e9#0 held
 pt/pt-3ca66576a5d37606#0 refuses blend_corner_solve
 pt/pt-3cb09821bbcb09c2#0 held
 pt/pt-3ccb98b2a68f321a#0 held
@@ -861,17 +868,17 @@ pt/pt-3f20ab7d1f2cd5f2#0 held
 pt/pt-3f24594dc642fa92#0 refuses blend_flatten
 pt/pt-3f3e82417774e404#0 held
 pt/pt-3f5757ff8ed5628c#0 refuses blend_rail_at_seam
-pt/pt-3f6b12ca506f4361#0 refuses UnequalSizes
+pt/pt-3f6b12ca506f4361#0 differs volume 27644.458028063516 vs 27644.167281597405 (differ 2.907e-1, band 1.531e-1) faces 10->15 edges 22->36
 pt/pt-3f6fcad816656bba#0 refuses blend_rail_at_seam
 pt/pt-3f9d27bfddf0a07f#0 refuses blend_loop
 pt/pt-3fc887db3a05c0d8#0 held
 pt/pt-3fda36a3bf0ff26c#0 invalid 1 undecided, first SsiRefused { a: FaceId(2), b: FaceId(5), cause: Uncertified { at: Point3 { x: -8.881784197001252e-16, y: -7.987717806935656e-12, z: 15.000000000024613 } } }
 pt/pt-3fe3baa15d05cda6#0 held
-pt/pt-3fee1d9965a08eb6#0 held
+pt/pt-3fee1d9965a08eb6#0 held faces 9->11 edges 21->27
 pt/pt-4023d521f63c40a6#0 held
-pt/pt-40523afb4e5ef95d#0 refuses UnequalSizes
+pt/pt-40523afb4e5ef95d#0 differs volume 15913.720912862387 vs 15912.702153941516 (differ 1.019e0, band 9.427e-2) faces 10->15 edges 22->36
 pt/pt-408cb3ed5b253fc7#0 held
-pt/pt-40c4342d76dd6e58#0 refuses BL16: blend_unrolled Cap
+pt/pt-40c4342d76dd6e58#0 held
 pt/pt-40e36962d87ede9a#0 held
 pt/pt-40e643dea83c2858#0 held
 pt/pt-415a6655398033fa#0 refuses trace_station (along the edge: the station at t = 0.5 is not proved (no Newton root))
@@ -890,8 +897,8 @@ pt/pt-442b79669ab71109#0 refuses geom_passes_over_end_face fits 1.9900000
 pt/pt-444d74fbdab22231#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-4459b1ddc7769fa3#0 held
 pt/pt-447006a48c821d60#0 held
-pt/pt-44a9ac321149d726#0 refuses UnequalSizes
-pt/pt-44efacdd27bfd195#0 invalid 2 undecided, first SsiRefused { a: FaceId(1), b: FaceId(7), cause: Unresolved { at: Point3 { x: 9.442985222946863, y: 3.2909011045599623, z: 54.89280777077664 }, size: Length(9.292659171933337...
+pt/pt-44a9ac321149d726#0 differs volume 9163.917216147622 vs 9161.424882649677 (differ 2.492e0, band 6.048e-2) faces 10->15 edges 22->36
+pt/pt-44efacdd27bfd195#0 invalid 2 undecided, first SsiRefused { a: FaceId(1), b: FaceId(7), cause: Unresolved { at: Point3 { x: 9.442985222946865, y: 3.2909011045599623, z: 54.892807770776486 }, size: Length(9.29265917193333...
 pt/pt-45445d632c949c75#0 held (kept 1 faces) (base not Full-clean)
 pt/pt-454d5501bec4b46c#0 held
 pt/pt-45c97695e8e55788#0 refuses blend_touching_faces
@@ -918,40 +925,40 @@ pt/pt-49bd2706a6e2fc49#0 refuses BL16: blend_unrolled Cap
 pt/pt-4aa063a2d45a544c#0 refuses blend_corner_solve
 pt/pt-4aec5641da24237d#0 held
 pt/pt-4af211a43be26642#0 held
-pt/pt-4affd1a303eb4e5b#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9475625153682348, y: -0.22941097568717392, z: 0.010994713210050433 } } }
+pt/pt-4affd1a303eb4e5b#0 held
 pt/pt-4b61f3313a005706#0 held
 pt/pt-4b8b030be66d393d#0 held (kept 1 faces) (base not Full-clean)
 pt/pt-4c10d4637db8c89f#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-4c2b9fe6eb0fbcaa#0 refuses geom_crossing
-pt/pt-4c2d3f22df3a2406#0 refuses BL7n: geom_rib_needs_general
+pt/pt-4c2d3f22df3a2406#0 held faces 8->9 edges 18->20
 pt/pt-4c6e7cb493b5a5cd#0 refuses BL9: blend_corner Turn
 pt/pt-4c768c186182fd42#0 held
-pt/pt-4cb609e636c2ab7c#0 refuses NotPlanar
+pt/pt-4cb609e636c2ab7c#0 held
 pt/pt-4cc93aa75cb34c3e#0 refuses blend_loop
 pt/pt-4d1a0f10f49402bb#0 held
 pt/pt-4d593ea59fed52b9#0 held
-pt/pt-4da26420675d2fbe#0 refuses BL16: blend_unrolled Interacts
+pt/pt-4da26420675d2fbe#0 refuses blend_flatten
 pt/pt-4e35579697103d7d#0 refuses blend_flatten
-pt/pt-4e3929d48c60642d#0 refuses BL16: blend_unrolled Cap
+pt/pt-4e3929d48c60642d#0 held
 pt/pt-4e6b9de44954a1f4#0 held
-pt/pt-4e7148cb4c515479#0 refuses UnequalSizes
+pt/pt-4e7148cb4c515479#0 refuses blend_setback_fill
 pt/pt-4e7f2e33a51ed597#0 refuses blend_flatten
 pt/pt-4e908596ef53e954#0 refuses blend_mitre
-pt/pt-4eaf4f6509d0f016#0 refuses UnequalSizes
+pt/pt-4eaf4f6509d0f016#0 held
 pt/pt-4ec5cdcad28f2d4d#0 held
 pt/pt-4ee544f3d2fb662c#0 held
 pt/pt-4f1eaf9535cc671b#0 held
 pt/pt-4f40478b61f3ce9a#0 held
 pt/pt-4f770267ded9e4ca#0 invalid 3 findings, first TrimShape { face: FaceId(1), edge: EdgeId(22), fault: Sharp, at: 2.269602724851387e-10, value: 2.3431672780072077e-5, tol: 0.00011156750158743001, basis: Sampled { owed: Trim...
 pt/pt-4fa1cddab12f78d7#0 held
-pt/pt-4fb114c9a10ba060#0 differs area 9538.98760264707 vs 9538.950888808593 (differ 3.671e-2, band 2.054e-2)
-pt/pt-4fbe772f0be0d5ca#0 refuses UnequalSizes
+pt/pt-4fb114c9a10ba060#0 refuses geom_end_plane
+pt/pt-4fbe772f0be0d5ca#0 held
 pt/pt-4fc06ad3ae4bab05#0 held
 pt/pt-4fe04cef8586c651#0 held
 pt/pt-50106fe6720de91a#0 held
-pt/pt-503e5099bde2e3e6#0 held
+pt/pt-503e5099bde2e3e6#0 held faces 6->7 edges 14->16
 pt/pt-504b9da5e06d39d4#0 invalid 8 undecided, first SsiRefused { a: FaceId(0), b: FaceId(9), cause: Procedural { operand: 1 } }
-pt/pt-5071afdfedbdfbbf#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9474657589944558, y: -0.22941093418237699, z: 0.017443016541799916 } } }
+pt/pt-5071afdfedbdfbbf#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9474657589944557, y: -0.2294109341823773, z: 0.017443016541797238 } } }
 pt/pt-50744c125cca2ce4#0 refuses blend_loop
 pt/pt-50873b3ecae05d17#0 held
 pt/pt-5087e6ead3150ba9#0 stopped after 300 s (wall limit)
@@ -962,13 +969,13 @@ pt/pt-50d8d732569ec47f#0 held
 pt/pt-50ddeb6c9720905f#0 refuses trace_station (along the edge: the station at t = 0.5235987755971929 is not proved (no Newton root))
 pt/pt-51030db325ff29be#0 held
 pt/pt-514127052d1e7f52#0 held
-pt/pt-514c96deaaf56af3#0 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(11), cause: Unresolved { at: Point3 { x: -36.00000000000115, y: -89.9999967333441, z: 9.999974729987247 }, size: Length(5.05400255086385...
+pt/pt-514c96deaaf56af3#0 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(11), cause: Unresolved { at: Point3 { x: -36.00000000000111, y: -89.9999967333442, z: 9.999974729987247 }, size: Length(5.05400255086385...
 pt/pt-517744d3ec031894#0 held
 pt/pt-517d5d3d22b3292f#0 held
 pt/pt-5238a5ea4d6255f6#0 held
 pt/pt-523b8a86bcd114ce#0 held
 pt/pt-52616139208163b6#0 held
-pt/pt-52942b8decc258f8#0 held
+pt/pt-52942b8decc258f8#0 held faces 9->10 edges 20->22
 pt/pt-52e3d8b163a89463#0 held
 pt/pt-52f987ca40c29c53#0 refuses BL10: blend_corner End(RunsOut)
 pt/pt-53069cfcdc91f1c9#0 held
@@ -976,10 +983,10 @@ pt/pt-530c9e6df9a9ebb5#0 refuses blend_mitre
 pt/pt-5328f2c67b58f667#0 refuses BL10: blend_corner End(RunsOut)
 pt/pt-533bcb95a680e92f#0 held
 pt/pt-535c0ebe3b8b3b72#0 held
-pt/pt-539e0b48be4fdfa8#0 refuses blend_too_large
+pt/pt-539e0b48be4fdfa8#0 held
 pt/pt-53a29d5f8e6bbec4#0 held
 pt/pt-542b44bb31ef216b#0 held
-pt/pt-546daa1ef1720eaf#0 refuses UnequalSizes
+pt/pt-546daa1ef1720eaf#0 refuses blend_setback_fill
 pt/pt-54b3a37d5d68b18f#0 held
 pt/pt-54dbe2031b6db238#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-55272136a996f563#0 held
@@ -997,10 +1004,10 @@ pt/pt-56c71368fb3c506f#0 held (kept 2 faces)
 pt/pt-56ea2db211a5b4de#0 held
 pt/pt-56eb6830a41015b6#0 held
 pt/pt-56f2867156202afb#0 held
-pt/pt-573cba3139902167#0 invalid 2 undecided, first SsiRefused { a: FaceId(4), b: FaceId(10), cause: Unresolved { at: Point3 { x: 0.0, y: -0.0228043844022513, z: -1.238987513945284 }, size: Length(7.525193535664471e-6) } }
+pt/pt-573cba3139902167#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: 0.48750000000000004, y: 0.4875000000000005, z: -0.48750000000000016 }, size: Length(0.9750000000...
 pt/pt-574db8d8cf2dcb4c#0 held
 pt/pt-575e240b560a955f#0 refuses blend_bands_cross
-pt/pt-576f3d5a6ae5140e#0 refuses NotPlanar
+pt/pt-576f3d5a6ae5140e#0 held
 pt/pt-57dded4cb4c24d7f#0 held
 pt/pt-58063fb06ab1a8d4#0 held
 pt/pt-580e872f8f129860#0 held
@@ -1018,9 +1025,9 @@ pt/pt-59cd3936a63a6c29#0 held
 pt/pt-59cd4faa413f226a#0 held
 pt/pt-59fe43873425ae85#0 held (kept 1 faces) (base not Full-clean)
 pt/pt-5a03d5e29701a273#0 refuses BL16: blend_unrolled NotPlane
-pt/pt-5a090cbe1c6fe961#0 refuses NotPlanar
+pt/pt-5a090cbe1c6fe961#0 held
 pt/pt-5a135cbbb139caee#0 held
-pt/pt-5a147049bc70831d#0 refuses BL7n: geom_rib_needs_general
+pt/pt-5a147049bc70831d#0 held faces 8->9 edges 18->20
 pt/pt-5a2209f528e43166#0 refuses blend_bands_cross
 pt/pt-5a3a89d675b1baba#0 held
 pt/pt-5a5cbcbba9bb4480#0 refuses blend_corner_solve
@@ -1041,10 +1048,10 @@ pt/pt-5bbe7bd622e6d005#0 held
 pt/pt-5bdfce33b0ed979e#0 refuses blend_bands_cross
 pt/pt-5bf60261670c9017#0 held
 pt/pt-5bf8224e3eebe182#0 refuses blend_touching_faces
-pt/pt-5c23c79e0e38e0be#0 differs area 9539.015231187574 vs 9538.982337100979 (differ 3.289e-2, band 2.054e-2)
+pt/pt-5c23c79e0e38e0be#0 refuses geom_end_plane
 pt/pt-5c2e9b456c19da4a#0 refuses geom_past_side_edge fits 2.0000000
 pt/pt-5c445c630aa558ef#0 held
-pt/pt-5c4e6634c0067ac6#0 refuses BL9: blend_corner Turn
+pt/pt-5c4e6634c0067ac6#0 held
 pt/pt-5c5e843545bae167#0 held
 pt/pt-5c902cfcea5cee64#0 refuses blend_corner_solve
 pt/pt-5c9536f3042d385e#0 held
@@ -1052,14 +1059,14 @@ pt/pt-5ca24ff7c4c05a5f#0 held
 pt/pt-5cba2cbe32c758ab#0 held (base not Full-clean)
 pt/pt-5cc4002800e6d56e#0 held
 pt/pt-5cf91e8f136cce51#0 held
-pt/pt-5d15dafa28871b8e#0 refuses UnequalSizes
+pt/pt-5d15dafa28871b8e#0 differs volume 9168.680537594853 vs 9166.177742936894 (differ 2.503e0, band 6.063e-2) faces 10->15 edges 22->36
 pt/pt-5d578ac950ea2747#0 held
 pt/pt-5d635b76f3c4aa15#0 refuses blend_loop
 pt/pt-5d83d6a35986c1fb#0 held
-pt/pt-5dc59f2019e81603#0 refuses UnequalSizes
+pt/pt-5dc59f2019e81603#0 differs volume 6557.756521097685 vs 6551.475327309916 (differ 6.281e0, band 4.746e-2) faces 10->15 edges 22->36
 pt/pt-5dd9286d12aa2c90#0 held (base not Full-clean)
 pt/pt-5df98a5412a299e9#0 held
-pt/pt-5dfe25dc6faa0d9b#0 refuses UnequalSizes
+pt/pt-5dfe25dc6faa0d9b#0 differs volume 6549.178324293377 vs 6542.192364235448 (differ 6.986e0, band 4.720e-2) faces 10->15 edges 22->36
 pt/pt-5e071a97f085fdbe#0 held
 pt/pt-5e11902568b56bd2#0 refuses geom_run_out
 pt/pt-5e8d429cd5b58b56#0 held
@@ -1077,18 +1084,18 @@ pt/pt-60ae5efff77a905f#0 held
 pt/pt-60e59e62929925c0#0 held
 pt/pt-6107b9a958c3b2e3#0 held
 pt/pt-6169495220704200#0 stopped after 300 s (wall limit)
-pt/pt-616cfdd339c208c2#0 refuses UnequalSizes
+pt/pt-616cfdd339c208c2#0 differs volume 10750.247379552433 vs 10746.456996578068 (differ 3.790e0, band 7.022e-2) faces 21->31 edges 48->76
 pt/pt-617f4aa9f1fa0318#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(14), cause: Untraced { at: Point3 { x: 15.959478811483415, y: 7.17948717289835, z: 6.999999997669526 } } }
 pt/pt-6185030b1ea6f814#0 held
 pt/pt-61af3868f5ca19b3#0 held
-pt/pt-61b12d7dcaefad31#0 refuses NotPlanar
+pt/pt-61b12d7dcaefad31#0 held
 pt/pt-61d0ea7276ba3ae2#0 refuses BL16: blend_unrolled TracedWall
-pt/pt-61d4239c39f5249f#0 held (base not Full-clean)
-pt/pt-620256307a265789#0 refuses NotPlanar
+pt/pt-61d4239c39f5249f#0 held
+pt/pt-620256307a265789#0 held
 pt/pt-6227cfdfb5e62631#0 refuses blend_mitre
 pt/pt-6248965c2ff5a7c4#0 held
 pt/pt-626207d036cc74a0#0 held
-pt/pt-629037fc819560e5#0 invalid 1 undecided, first SsiRefused { a: FaceId(33), b: FaceId(38), cause: Unresolved { at: Point3 { x: 46.36574775589416, y: 18.923372005068472, z: 9.999999996666666 }, size: Length(9.2367087489719...
+pt/pt-629037fc819560e5#0 invalid 1 undecided, first SsiRefused { a: FaceId(33), b: FaceId(38), cause: Unresolved { at: Point3 { x: 46.36574775589416, y: 18.923372005068472, z: 9.999999996666666 }, size: Length(9.2367087347611...
 pt/pt-62c67dde22cea517#0 held
 pt/pt-62d2bfdbe5ba0d1b#0 refuses geom_run_out
 pt/pt-62d2d7a475f36bfc#0 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(2), depth: Bracket { lower: 0.0, upper: inf }, allowed: Length(4.123105642670705e-5), why: Ceiling }
@@ -1099,11 +1106,11 @@ pt/pt-6386c742fdf3d780#0 held
 pt/pt-63936ff742666b68#0 held
 pt/pt-63b3a26ffac56e55#0 refuses trace_rail (along the edge: the rails over t in [0.0000000002219430178344949, 0.0000000002219430178344949]: a NURBS support's knot line is crossed)
 pt/pt-63c65455e70ebc7e#0 held
-pt/pt-63c9730d5caefe57#0 refuses UnequalSizes
+pt/pt-63c9730d5caefe57#0 differs volume 15931.596586424832 vs 15931.059215327798 (differ 5.374e-1, band 9.454e-2) faces 10->15 edges 22->36
 pt/pt-63e1ba784c0bce65#0 invalid 8 undecided, first SsiRefused { a: FaceId(0), b: FaceId(3), cause: Procedural { operand: 1 } }
 pt/pt-6400d41748114592#0 held
 pt/pt-641ebe9be4ffa493#0 held (base not Full-clean)
-pt/pt-6431e16cd9777ac8#0 refuses UnequalSizes
+pt/pt-6431e16cd9777ac8#0 differs volume 39253.16176811402 vs 39253.46602283005 (differ 3.043e-1, band 2.076e-1) faces 15->20 edges 34->48
 pt/pt-64fce2926517c4a2#0 invalid 2 findings, first CurveShape { edge: EdgeId(21), test: InnerPoles, at: -2.4209101878038796e-9 }
 pt/pt-650647f8ed16b745#0 held
 pt/pt-6583785d37c8f657#0 refuses geom_rail_at_seam
@@ -1119,7 +1126,7 @@ pt/pt-66d7685b28cb15de#0 held
 pt/pt-66e5015f87adf87a#0 refuses blend_mitre
 pt/pt-6764373fd24a18a8#0 refuses NotPlanar
 pt/pt-676f3d9c3b46ca90#0 refuses blend_bands_cross
-pt/pt-677d67ae02e55d77#0 refuses NotPlanar
+pt/pt-677d67ae02e55d77#0 held
 pt/pt-67d07a1d031156d0#0 held edges 43->44
 pt/pt-6805987e58fbc052#0 held
 pt/pt-6817b529887f1b07#0 refuses blend_bands_cross
@@ -1137,7 +1144,7 @@ pt/pt-69b99134eb233220#0 refuses BL9: blend_corner Turn
 pt/pt-69ec5159ceb151fb#0 held
 pt/pt-6a317619342491f3#0 refuses BL9: blend_corner Turn
 pt/pt-6a66dd49329cd077#0 held (base not Full-clean)
-pt/pt-6a74df5ea3a6c1d2#0 refuses blend_flatten
+pt/pt-6a74df5ea3a6c1d2#0 held
 pt/pt-6a975f5e9cc424d1#0 refuses trace_tangent_end (the edge's faces meet tangentially at its end t = 0: the march cannot reach it)
 pt/pt-6ae3bc1827e4d1c0#0 held
 pt/pt-6b1dfd2b12379fe9#0 refuses geom_crossing
@@ -1164,18 +1171,18 @@ pt/pt-6e46063a6bb6c956#0 held
 pt/pt-6e5d258e1af3042c#0 held
 pt/pt-6e645a755b397327#0 refuses blend_trim
 pt/pt-6e894bd5d3e80804#0 held
-pt/pt-6eadeba5b1b97d2e#0 refuses NotPlanar
-pt/pt-6eb3790b567a81c0#0 refuses BL16: blend_unrolled Cap
+pt/pt-6eadeba5b1b97d2e#0 held
+pt/pt-6eb3790b567a81c0#0 held
 pt/pt-6ebe435e97b773c2#0 held
 pt/pt-6ed697ea8d9a9db5#0 held
 pt/pt-6ee083166c54fc4d#0 refuses geom_rail_at_seam
-pt/pt-6eeedf509ed76187#0 refuses blend_too_large
+pt/pt-6eeedf509ed76187#0 held
 pt/pt-6f067a24a67b4b10#0 held
 pt/pt-6f3a7fc59b261c24#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Unresolved { at: Point3 { x: 4.906275979127733, y: -0.9635642254848401, z: 30.00000000000001 }, size: Length(8.85499117231347...
 pt/pt-6f3fe1d3a10d5f8d#0 held
 pt/pt-6f41a7f98046a6a4#0 held
 pt/pt-6f5a40b330ca5844#0 refuses blend_loop
-pt/pt-6f6f8d5e26d11475#0 refuses NotPlanar
+pt/pt-6f6f8d5e26d11475#0 held
 pt/pt-6fa18c9b2add6a92#0 refuses BL9: blend_corner Turn
 pt/pt-6fd579d93a285d7c#0 held
 pt/pt-7017cb24a62ef322#0 held
@@ -1199,7 +1206,7 @@ pt/pt-72f4a0f131c50663#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b
 pt/pt-7301881fac075a05#0 held
 pt/pt-730ff9a6bd641e81#0 held
 pt/pt-738080f8247eccaf#0 refuses blend_finish
-pt/pt-73cb381eb5fc6490#0 refuses NotPlanar
+pt/pt-73cb381eb5fc6490#0 held
 pt/pt-7407d83beabd8334#0 held
 pt/pt-7438911b37def134#0 refuses blend_loop
 pt/pt-74603f5d28a16da3#0 held
@@ -1207,9 +1214,9 @@ pt/pt-747b9a6030ae77ca#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-74a9006e8fb38ef0#0 held
 pt/pt-751ef05897c6ed66#0 refuses blend_past_face
 pt/pt-7534e0574680aa00#0 held
-pt/pt-75602f57bfe6e222#0 refuses UnequalSizes
+pt/pt-75602f57bfe6e222#0 held
 pt/pt-7565510307eab748#0 held
-pt/pt-756bfd018a1137e1#0 refuses PT8b: blend_turn_refused
+pt/pt-756bfd018a1137e1#0 held
 pt/pt-75a7b6ef9aba2eaf#0 held
 pt/pt-75ea6b53e39feb0e#0 refuses blend_corner_solve
 pt/pt-76188fe05cddd72e#0 held
@@ -1217,10 +1224,10 @@ pt/pt-762719846daf0ff6#0 held
 pt/pt-763e21b0c0304173#0 held
 pt/pt-763edf2ffb44b053#0 refuses blend_touching_faces
 pt/pt-76489bd2d7a463aa#0 held
-pt/pt-7661543e6f9b9a1d#0 refuses AskedSetback
+pt/pt-7661543e6f9b9a1d#0 held
 pt/pt-7674e898faf30519#0 held
 pt/pt-768fd3e6b8618e8f#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Procedural { operand: 1 } }
-pt/pt-7694910de625da60#0 refuses NotPlanar
+pt/pt-7694910de625da60#0 held
 pt/pt-76a032191bd711f8#0 held
 pt/pt-76ca02c0c383a5e8#0 invalid 8 undecided, first SsiRefused { a: FaceId(0), b: FaceId(9), cause: Procedural { operand: 1 } }
 pt/pt-76ea88e024c55d81#0 invalid 1 undecided, first SsiRefused { a: FaceId(2), b: FaceId(9), cause: Unresolved { at: Point3 { x: -10.99796502535663, y: 0.19835425512920607, z: 14.998688462315357 }, size: Length(8.161084631530...
@@ -1228,20 +1235,20 @@ pt/pt-76ee048fe4d4fff7#0 held
 pt/pt-773ae02451e85cb1#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-773ff88d5b70cd20#0 held
 pt/pt-77e15b8691ab2072#0 refuses blend_corner_solve
-pt/pt-78249444abec960d#0 refuses blend_too_large
+pt/pt-78249444abec960d#0 held
 pt/pt-784441d41b74354e#0 held
 pt/pt-78923ae1080828cc#0 refuses blend_bands_cross
-pt/pt-78afc52a6ea9eac8#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: 8.337160106562244, y: -1.530805873590804e-16, z: 2.4999999999886966 }, size: Length(7.7410910641...
+pt/pt-78afc52a6ea9eac8#0 held (kept 1 faces)
 pt/pt-78b8130d114ce65f#0 held
 pt/pt-78fb8a0683da2c69#0 held
 pt/pt-7915cad4ed69a82a#0 held
 pt/pt-79177717d218128a#0 refuses blend_bands_cross
 pt/pt-792b7b473cf7dd58#0 refuses geom_crossing
-pt/pt-79376c5043f77c86#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(9), cause: Unresolved { at: Point3 { x: 4.350295679689076, y: -1.799647488324776, z: 8.092249001529995 }, size: Length(7.557378761013922...
+pt/pt-79376c5043f77c86#0 held
 pt/pt-7985d5007c939fb5#0 refuses blend_corner_solve
 pt/pt-79c0cfdfb72c3780#0 refuses blend_mitre
 pt/pt-79ebeddae8fe7f97#0 held
-pt/pt-7a7ecfddd19c3981#0 refuses NotPlanar
+pt/pt-7a7ecfddd19c3981#0 held
 pt/pt-7a9230e0d17e7155#0 held (base not Full-clean)
 pt/pt-7b089da3a8c02c23#0 refuses BL16: blend_unrolled Cap
 pt/pt-7b340dfe67cba6a9#0 held
@@ -1259,8 +1266,8 @@ pt/pt-7e2d935a7b06ace0#0 refuses blend_rail_at_seam
 pt/pt-7e3bde424bfffe00#0 refuses BL16: blend_unrolled Cap
 pt/pt-7e4a6214141e5476#0 refuses blend_rail_at_seam
 pt/pt-7f6da52e3f7130f6#0 held
-pt/pt-7f6f21eec9eda4eb#0 refuses BL7n: geom_rib_needs_general
-pt/pt-7ff65977fa58480f#0 refuses UnequalSizes
+pt/pt-7f6f21eec9eda4eb#0 refuses BL7n: geom_rib_trace
+pt/pt-7ff65977fa58480f#0 differs volume 59643.8193155675 vs 59642.675290525236 (differ 1.144e0, band 3.131e-1) faces 10->15 edges 22->36
 pt/pt-8017e134989c69e0#0 held
 pt/pt-801bcddb6871a063#0 refuses blend_loop
 pt/pt-8054e292a6e03be8#0 held
@@ -1272,7 +1279,7 @@ pt/pt-808ce1a218b74503#0 refuses BL16: blend_unrolled Interacts
 pt/pt-80a01e8f41c71bc2#0 held
 pt/pt-80a5bf76d8bb5c96#0 held
 pt/pt-80ab8fcef7a7b08e#0 refuses BL10: blend_corner End(RunsOut)
-pt/pt-80f525fef1eb1554#0 stopped after 300 s (wall limit)
+pt/pt-80f525fef1eb1554#0 refuses BL16: blend_unrolled Crowded
 pt/pt-815278871ce4c3fa#0 held
 pt/pt-81533387a46c2231#0 held
 pt/pt-8154d7cd16cb1e87#0 refuses blend_corner_solve
@@ -1282,12 +1289,12 @@ pt/pt-81e08161a74944d1#0 held
 pt/pt-81e094b4426e3dfc#0 refuses BL47b: trace_roll_on (the rail along the edge crosses the boundary edge and rolls on onto the face: the roll-on piece is not built)
 pt/pt-81e0ae7116742346#0 held
 pt/pt-81f77094615cf493#0 refuses BL16: blend_unrolled Blocked
-pt/pt-82032e7c8a420833#0 refuses blend_too_large
+pt/pt-82032e7c8a420833#0 held
 pt/pt-82106af597943e80#0 held
 pt/pt-8224bd7f0bb786d7#0 refuses NotPlanar
 pt/pt-8240fffb78e61aea#0 held
 pt/pt-82474dd4f34612df#0 held
-pt/pt-82b7a72c786c6008#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 2.8305926991654515, y: 39.425295685050116, z: 7.495213041909315 } } }
+pt/pt-82b7a72c786c6008#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.25474508206898233, y: 39.12112037160948, z: 5.709783218421981 } } }
 pt/pt-82c5492e70ba02ed#0 refuses geom_rail_at_seam
 pt/pt-82d5714f18ce06f7#0 held
 pt/pt-82e56dad576566b5#0 held
@@ -1298,13 +1305,13 @@ pt/pt-83b7dcc7c80f138b#0 refuses blend_touching_faces
 pt/pt-83f7516efdd178b8#0 held
 pt/pt-840a631d0929d7bc#0 held faces 28->27 edges 75->73
 pt/pt-840d7e7b5e0b7ac9#0 refuses BL16: blend_unrolled Cap
-pt/pt-845c0b4b9f857c13#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: 22.318894931027785, y: -10.00270850760043, z: 6.903346079542666 }, size: Length(9.13485014208959...
+pt/pt-845c0b4b9f857c13#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: 22.318894931027785, y: -10.002708507600431, z: 6.903346079542658 }, size: Length(9.1348501403132...
 pt/pt-847df3b97ce1c8f6#0 held
 pt/pt-8484fedb1156e126#0 held
 pt/pt-8491b74f7d0772c6#0 held
 pt/pt-84ad90f7abc4e3f2#0 held
 pt/pt-8537e889f374c63e#0 refuses trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
-pt/pt-855f83490a295752#0 refuses NotPlanar
+pt/pt-855f83490a295752#0 held
 pt/pt-859a93d35e74df8c#0 stopped after 300 s (wall limit)
 pt/pt-859b0d344583a26c#0 invalid 2 findings, first CurveShape { edge: EdgeId(19), test: InnerPoles, at: 0.0 }
 pt/pt-85a8833620ee9b83#0 refuses Crowded
@@ -1321,7 +1328,7 @@ pt/pt-86bf41bb3c2578d7#0 held (base not Full-clean)
 pt/pt-8705bdca900d8045#0 refuses blend_mitre
 pt/pt-870ba2c0a923e3ef#0 held
 pt/pt-8724d5406df070d5#0 held
-pt/pt-877f051f11dac03a#0 held
+pt/pt-877f051f11dac03a#0 held faces 6->7 edges 14->16
 pt/pt-87aa1f94b8841a60#0 invalid 1 undecided, first SsiRefused { a: FaceId(2), b: FaceId(9), cause: Stalled { at: Point3 { x: 35.35332187193002, y: -42.13244155512326, z: 14.001680005196622 }, step: Length(9.16713462999684e-6...
 pt/pt-881121e785df7fb7#0 held
 pt/pt-881cc27c62e69473#0 refuses BL16: blend_unrolled Rollover
@@ -1329,37 +1336,37 @@ pt/pt-88593053d7927aec#0 refuses blend_loop
 pt/pt-88a10d773d5febc5#0 refuses BL10: blend_corner End(AtSmooth { edge: EdgeId(9) })
 pt/pt-892e7565262982d0#0 held
 pt/pt-893970ef12d60e5d#0 held
-pt/pt-89577b2d9fea4f7f#0 invalid 1 undecided, first SsiRefused { a: FaceId(29), b: FaceId(38), cause: Stalled { at: Point3 { x: 49.87050792227752, y: 6.949970743258275, z: 10.000000004665779 }, step: Length(8.946255154791754e...
+pt/pt-89577b2d9fea4f7f#0 invalid 1 undecided, first SsiRefused { a: FaceId(29), b: FaceId(38), cause: Stalled { at: Point3 { x: 49.870507922277525, y: 6.949970743258277, z: 10.000000004665779 }, step: Length(8.946255154791754...
 pt/pt-899cc6b30c6958c3#0 refuses blend_bands_cross
 pt/pt-8a472ca8f0e47972#0 refuses geom_rail_at_seam
 pt/pt-8a52d2540b797b78#0 held
-pt/pt-8aafe5fa1bce0479#0 refuses trace_stalled (along the edge the march stalls at t = 0.000000601312017797697: its step has shrunk to 0.000244140625 and the leg takes too many spans)
+pt/pt-8aafe5fa1bce0479#0 refuses trace_stalled (along the edge the march stalls at t = 0.0000005991205911969662: its step has shrunk to 0.000244140625 and the leg takes too many spans)
 pt/pt-8ab36a242c443e65#0 held
-pt/pt-8aca77cefa96a4b6#0 refuses blend_loop
+pt/pt-8aca77cefa96a4b6#0 refuses BL47b: trace_roll_on (the rail along the edge crosses the boundary edge and rolls on onto the face: the roll-on piece is not built)
 pt/pt-8acd4f75f7519fe7#0 held
 pt/pt-8b48a432e594b060#0 held
 pt/pt-8b67c23c30d21e10#0 refuses geom_past_side_edge fits 2.0000000
 pt/pt-8bad8f9ec073381c#0 held
 pt/pt-8bdc9c8cc45379dc#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(8), cause: Unresolved { at: Point3 { x: -3.530576251063077, y: 11.991039627002824, z: 20.999985119613257 }, size: Length(8.3414501013123...
 pt/pt-8bf500d6f18466e7#0 held (kept 1 faces)
-pt/pt-8c2a5c742f6370f4#0 held
+pt/pt-8c2a5c742f6370f4#0 held faces 10->11 edges 19->22
 pt/pt-8c31fd5aa11e3ac8#0 refuses blend_bands_cross
 pt/pt-8cace4039a399a26#0 refuses blend_rail_at_seam
 pt/pt-8d024e2f5657e09f#0 held
 pt/pt-8d2b4ab9148ffae9#0 held
 pt/pt-8d47ecfd8f612c0f#0 held
 pt/pt-8d4cd735be913f3f#0 refuses blend_mitre
-pt/pt-8d7ecf58cf5a4970#0 refuses UnequalSizes
+pt/pt-8d7ecf58cf5a4970#0 held
 pt/pt-8d93a82a4c1a99ea#0 held
 pt/pt-8da7d52ba470a619#0 refuses blend_corner_solve
-pt/pt-8dd1bd0e2ffe74cf#0 refuses UnequalSizes
+pt/pt-8dd1bd0e2ffe74cf#0 held
 pt/pt-8dea50fa422995ed#0 held
 pt/pt-8e59ee54fac3b9e7#0 held (kept 1 faces)
 pt/pt-8ea88a463935eb56#0 differs volume 9313.048040380356 vs 9296.076593955504 (differ 1.697e1, band 1.022e-1) edges 20->21
 pt/pt-8f24dc090a761bd9#0 refuses blend_loop
 pt/pt-8f256fb219f83d7b#0 held
 pt/pt-8f2f050f3e8e9374#0 held
-pt/pt-8f33d61fc1440651#0 refuses BL16: blend_unrolled Cap
+pt/pt-8f33d61fc1440651#0 held
 pt/pt-8f83d9845da99970#0 held
 pt/pt-8f8c2221dd08b5bd#0 held
 pt/pt-8fa6da56ba114d52#0 refuses blend_bands_cross
@@ -1383,12 +1390,12 @@ pt/pt-934c89221ac0d3a9#0 held
 pt/pt-935cc54abb8b0857#0 held
 pt/pt-93bc1bbe5cfcc755#0 held (kept 1 faces)
 pt/pt-93c8cb20ea20bcd1#0 held
-pt/pt-93fc87e4bfd7c7e7#0 refuses NotPlanar
+pt/pt-93fc87e4bfd7c7e7#0 held
 pt/pt-940c46a7b9dee13d#0 refuses blend_corner_solve
 pt/pt-943d237ce58ecd78#0 refuses blend_unbounded
 pt/pt-947b016076118752#0 held
 pt/pt-949c866614dea371#0 held
-pt/pt-94a3c297748deeab#0 refuses AskedSetback
+pt/pt-94a3c297748deeab#0 held
 pt/pt-9506eea6664f3545#0 held
 pt/pt-95094130e2621cb7#0 held
 pt/pt-951f3153815e7322#0 refuses BL16: blend_unrolled Interacts
@@ -1399,8 +1406,8 @@ pt/pt-95c1c2c665e90472#0 held
 pt/pt-95c44e381e02787f#0 held
 pt/pt-95c4e41afa53975e#0 held
 pt/pt-96959755c0bcc796#0 held
-pt/pt-96afe3570d1df85a#0 refuses NotPlanar
-pt/pt-9703be845462e192#0 refuses BL16: blend_unrolled NotPlane
+pt/pt-96afe3570d1df85a#0 held
+pt/pt-9703be845462e192#0 held
 pt/pt-97156f8c1b6acdad#0 held faces 34->32 edges 80->74
 pt/pt-9752f3a620243100#0 held
 pt/pt-9775dcf28d11c85e#0 held
@@ -1410,9 +1417,9 @@ pt/pt-981d87a812290e83#0 refuses blend_touching_faces
 pt/pt-98715e74ebf49d84#0 held
 pt/pt-987fbb7c70165e70#0 held
 pt/pt-988b67e9b154dad3#0 held
-pt/pt-9895fe01cbfe9cc7#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 2.839709046204341, y: 39.428825380000646, z: 7.495714741114095 } } }
-pt/pt-989cc74863d02ce3#0 refuses NotPlanar
-pt/pt-98ed21e074eb3200#0 invalid 1 undecided, first SsiRefused { a: FaceId(3), b: FaceId(8), cause: Stalled { at: Point3 { x: 26.90300436536641, y: 32.5349110107882, z: -3.419591697577385 }, step: Length(8.269163469673902e-6)...
+pt/pt-9895fe01cbfe9cc7#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.25419024644413124, y: 39.123568415915784, z: 5.70852339541996 } } }
+pt/pt-989cc74863d02ce3#0 held
+pt/pt-98ed21e074eb3200#0 invalid 1 undecided, first SsiRefused { a: FaceId(3), b: FaceId(8), cause: Stalled { at: Point3 { x: 26.903004365366414, y: 32.5349110107882, z: -3.419591697577384 }, step: Length(8.269163469673717e-6...
 pt/pt-9913d300f2f98cb4#0 held
 pt/pt-99421a5bd6657148#0 held
 pt/pt-9972ef444af579b4#0 refuses blend_rails_cross
@@ -1431,7 +1438,7 @@ pt/pt-9af060349cdd4060#0 refuses blend_past_face
 pt/pt-9b027ff9299ab97a#0 held
 pt/pt-9b4caa5fb0e24b50#0 held
 pt/pt-9b5ad5380f90a4ea#0 held
-pt/pt-9b8d1898bded91f4#0 refuses NotPlanar
+pt/pt-9b8d1898bded91f4#0 held
 pt/pt-9b96e43c68fecccb#0 held
 pt/pt-9b9a088fbe6ccf53#0 held
 pt/pt-9ba6cacf4ba3013b#0 held
@@ -1440,7 +1447,7 @@ pt/pt-9bcb72880d3a2e28#0 refuses BL10: blend_corner End(RunsOut)
 pt/pt-9c0a755104bfe4b3#0 held
 pt/pt-9c1142f78790bdde#0 refuses BL9: blend_corner Meet { bend: Some(Convex) }
 pt/pt-9c4050fffb0588f5#0 held
-pt/pt-9c48775abe9ce096#0 invalid 16 undecided, first SsiRefused { a: FaceId(0), b: FaceId(20), cause: Unresolved { at: Point3 { x: 2.9962499999999777, y: 30.0, z: 2.9900100000001113 }, size: Length(1e-5) } }
+pt/pt-9c48775abe9ce096#0 invalid 16 undecided, first SsiRefused { a: FaceId(0), b: FaceId(20), cause: Unresolved { at: Point3 { x: 2.9900100000001144, y: 30.0, z: 2.9962499999999834 }, size: Length(1e-5) } }
 pt/pt-9c4be826f09409c5#0 invalid 2 findings, first CurveShape { edge: EdgeId(22), test: InnerPoles, at: 0.0 }
 pt/pt-9c8a0f4f0ce582e4#0 held
 pt/pt-9cb0a3fffd5de0f7#0 held
@@ -1449,7 +1456,7 @@ pt/pt-9d00ba2e730446a7#0 held
 pt/pt-9d0db2a86821ef7b#0 held
 pt/pt-9d36668170b6ede1#0 held
 pt/pt-9d4e3029c221f788#0 held
-pt/pt-9d920092990e9513#0 refuses blend_too_large
+pt/pt-9d920092990e9513#0 held
 pt/pt-9d9a641594ecb015#0 held
 pt/pt-9dd061b87d278400#0 held
 pt/pt-9e26e4d20f3078a1#0 invalid 2 undecided, first SsiRefused { a: FaceId(2), b: FaceId(7), cause: Unresolved { at: Point3 { x: 0.48750000000000004, y: 0.4875000000000005, z: -0.48750000000000016 }, size: Length(0.9750000000...
@@ -1457,7 +1464,7 @@ pt/pt-9e4f424c58ab9c8a#0 held
 pt/pt-9e54db673bf625b7#0 held
 pt/pt-9e77ae63d633f203#0 refuses BL47b: trace_roll_on (the rail along the edge crosses the boundary edge and rolls on onto the face: the roll-on piece is not built)
 pt/pt-9e9970ee4ada622e#0 refuses BL7n: geom_rib_needs_general
-pt/pt-9ecde5ae981c34e9#0 refuses UnequalSizes
+pt/pt-9ecde5ae981c34e9#0 differs volume 27644.082282097977 vs 27643.78244997859 (differ 2.998e-1, band 1.531e-1) faces 10->15 edges 22->36
 pt/pt-9ef9bb24a6efd491#0 held
 pt/pt-9f34c9452d25e060#0 refuses trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
 pt/pt-9f4e07c9a620eef7#0 held
@@ -1466,7 +1473,7 @@ pt/pt-9f60eca667dc6717#0 refuses BL16: blend_unrolled Cap
 pt/pt-9f8201170a93152f#0 held
 pt/pt-9f87a724eced165e#0 held
 pt/pt-a02defbcc61e60d8#0 refuses BL16: blend_unrolled Blocked
-pt/pt-a0512a39dbdc302e#0 invalid 1 undecided, first FacesTangent { a: FaceId(6), b: FaceId(9), edge: EdgeId(25) }
+pt/pt-a0512a39dbdc302e#0 invalid and differs area 31512.054032843043 vs 31514.440265733003 (differ 2.386e0, band 6.319e-2); 1 undecided, first FacesTangent { a: FaceId(6), b: FaceId(9), edge: EdgeId(25) }
 pt/pt-a0537c98ef42b37e#0 held (base not Full-clean)
 pt/pt-a07a0ddc624c7b7e#0 held
 pt/pt-a07ead2037adf6f7#0 held
@@ -1476,7 +1483,7 @@ pt/pt-a1304a74e0e898f3#0 held
 pt/pt-a152e73350ae78e6#0 held
 pt/pt-a158b60a85ec6e65#0 held
 pt/pt-a1a43a84f1cf0deb#0 held
-pt/pt-a1a663040842d6dc#0 refuses BL16: blend_unrolled TracedWall
+pt/pt-a1a663040842d6dc#0 refuses blend_too_large
 pt/pt-a1d9222c27dfe2c9#0 refuses blend_bands_cross
 pt/pt-a2188aec469f024a#0 held
 pt/pt-a227749b8829d358#0 held
@@ -1494,7 +1501,7 @@ pt/pt-a324a057b28c50aa#0 differs volume 3836.8939315439475 vs 3837.7845370547557
 pt/pt-a341683de2f5d2c6#0 held
 pt/pt-a34eb621bfabe719#0 held
 pt/pt-a37019661c648cfa#0 held
-pt/pt-a3c4a19f5471b367#0 refuses UnequalSizes
+pt/pt-a3c4a19f5471b367#0 refuses blend_setback_fill
 pt/pt-a3ca5c9db72efdf6#0 held
 pt/pt-a4019bc1b50160b4#0 held
 pt/pt-a41d5b055c5e23b7#0 refuses trace_rail (along the edge: the rails over t in [0.0000000000368669861547704, 0.0000000000368669861547704]: a NURBS support's knot line is crossed)
@@ -1502,12 +1509,12 @@ pt/pt-a4225732fc124464#0 invalid 2 undecided, first SsiRefused { a: FaceId(10), 
 pt/pt-a424ae5842aa9378#0 held (base not Full-clean)
 pt/pt-a438e355a1ba8db8#0 held
 pt/pt-a459539d72a53224#0 held
-pt/pt-a49c343304c7d40f#0 refuses UnequalSizes
-pt/pt-a4bdac4f5baaaffd#0 refuses blend_too_large
+pt/pt-a49c343304c7d40f#0 differs volume 15930.099288630974 vs 15929.79503391612 (differ 3.043e-1, band 9.449e-2) faces 10->15 edges 22->36
+pt/pt-a4bdac4f5baaaffd#0 held
 pt/pt-a500ac5957bc41c8#0 held
 pt/pt-a51cae6371a54391#0 refuses geom_rail_at_seam
 pt/pt-a587528e95ca7367#0 held
-pt/pt-a608410121af490f#0 refuses BL16: blend_unrolled NotPlane
+pt/pt-a608410121af490f#0 held
 pt/pt-a63a0bc1ff892791#0 held
 pt/pt-a6495d2fb896a3df#0 held
 pt/pt-a6cf68eeb2551758#0 held
@@ -1518,10 +1525,10 @@ pt/pt-a76e96254dcb5c2b#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-a77edbe57408fb6e#0 held
 pt/pt-a7e0d0b26bbe9e04#0 held
 pt/pt-a7fdbd608fdfce27#0 refuses blend_mitre
-pt/pt-a8149a29ed226a70#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: 22.318894931027792, y: -10.002708507597733, z: 6.903346079542658 }, size: Length(9.1348501314314...
+pt/pt-a8149a29ed226a70#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Unresolved { at: Point3 { x: 22.318894931027785, y: -10.002708507597733, z: 6.9033460795426596 }, size: Length(9.134850131431...
 pt/pt-a82aa24bebaaca8a#0 refuses blend_loop
 pt/pt-a8574ebb2c45238e#0 invalid 2 undecided, first SsiRefused { a: FaceId(4), b: FaceId(7), cause: Unresolved { at: Point3 { x: 0.4875000000000002, y: -0.4875000000000002, z: -0.48750000000000016 }, size: Length(0.9750000000...
-pt/pt-a87b8ccd831fc813#0 refuses NotPlanar
+pt/pt-a87b8ccd831fc813#0 held faces 15->17 edges 33->37
 pt/pt-a9066e2166363ce9#0 held
 pt/pt-a91031347a8f7a57#0 refuses blend_bands_cross
 pt/pt-a9235e873b5a76c5#0 held
@@ -1530,26 +1537,26 @@ pt/pt-a9456de27a4f966c#0 held
 pt/pt-a94b1f089a0250a5#0 held
 pt/pt-a94e7589418b3965#0 held
 pt/pt-a95835fd563f2c25#0 held
-pt/pt-aa2d2735d8eaf4ee#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 2.8333747768890163, y: 39.43362629772439, z: 7.495369098295343 } } }
+pt/pt-aa2d2735d8eaf4ee#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.25335500865744864, y: 39.12723868292718, z: 5.706623922990431 } } }
 pt/pt-aa3a7ea59b691fcc#0 held
 pt/pt-aa8042faa906f732#0 held
-pt/pt-aa90e47d52ca1a2a#0 refuses NotPlanar
+pt/pt-aa90e47d52ca1a2a#0 held
 pt/pt-aa93a83b26358649#0 held
-pt/pt-aac9a175300f2db0#0 refuses UnequalSizes
+pt/pt-aac9a175300f2db0#0 differs volume 12205.967559710301 vs 12205.000428152887 (differ 9.671e-1, band 7.581e-2) faces 10->15 edges 22->36
 pt/pt-ab10f2c187e98a2c#0 refuses blend_past_face
 pt/pt-ab71f1360a99a6cb#0 held
-pt/pt-ab8fa786d4d19d7a#0 invalid 1 undecided, first SsiRefused { a: FaceId(33), b: FaceId(38), cause: Unresolved { at: Point3 { x: 46.420593957765504, y: 18.923129544837323, z: 9.999999996666666 }, size: Length(7.485264454487...
+pt/pt-ab8fa786d4d19d7a#0 invalid 1 undecided, first SsiRefused { a: FaceId(33), b: FaceId(38), cause: Unresolved { at: Point3 { x: 46.420593957765504, y: 18.923129544837323, z: 9.999999996666666 }, size: Length(7.485264461593...
 pt/pt-aba2dfb55b01aa7d#0 held
-pt/pt-abaacbf88cfdf933#0 refuses BL7n: geom_rib_trace
-pt/pt-abb563dc6bad65cc#0 refuses NotPlanar
+pt/pt-abaacbf88cfdf933#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(4), cause: Unresolved { at: Point3 { x: 100.00000000000001, y: 28.000000000000004, z: -0.4374999994107478 }, size: Length(1e-5) } }
+pt/pt-abb563dc6bad65cc#0 held
 pt/pt-abb80b15db43f1bc#0 held
-pt/pt-abc93e84846dbbf3#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 2.8307911345694254, y: 39.44069392833072, z: 7.495224258692373 } } }
+pt/pt-abc93e84846dbbf3#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.2521611457798421, y: 39.13251705971808, z: 5.703902666845193 } } }
 pt/pt-ac0c19bd6a6d2aad#0 held
 pt/pt-ac4a0329e31fb96d#0 held
 pt/pt-ac68784778b51b6f#0 differs volume 22873.77037187597 vs 22877.9104169405 (differ 4.140e0, band 1.457e-1)
 pt/pt-ac885b11cc1550cc#0 held
 pt/pt-ac94a03d1d037f6b#0 refuses BL16: blend_unrolled Corner
-pt/pt-ad48aeefa4d4bbea#0 refuses NotPlanar
+pt/pt-ad48aeefa4d4bbea#0 held
 pt/pt-ad9da5cf23e47e21#0 held
 pt/pt-ada47aa355502601#0 refuses blend_mitre
 pt/pt-ae4bfc9b91e2d579#0 held
@@ -1558,7 +1565,7 @@ pt/pt-aec88a536b1f0980#0 held
 pt/pt-af0e34452d1f8730#0 held
 pt/pt-af7acf2c9e8ea045#0 refuses BL16: blend_unrolled Blocked
 pt/pt-af8d1a74904a100b#0 held
-pt/pt-af906a0ca32384b8#0 refuses NotPlanar
+pt/pt-af906a0ca32384b8#0 held
 pt/pt-afadb62df1a6422b#0 held
 pt/pt-afbaf4c9f66c7d11#0 held
 pt/pt-afc83a69b1cc450e#0 held
@@ -1579,16 +1586,16 @@ pt/pt-b1dc627f77eb35d1#0 refuses geom_past_side_edge fits 2.0000000
 pt/pt-b1fb511519270cf2#0 refuses blend_loop
 pt/pt-b2100c786e88590e#0 held
 pt/pt-b23959b3007bea29#0 refuses BL9: blend_corner Turn
-pt/pt-b23ea562cfef912c#0 refuses NotPlanar
+pt/pt-b23ea562cfef912c#0 held
 pt/pt-b25d1a0c0b835fb2#0 held
-pt/pt-b2963f0bea2fb932#0 held
+pt/pt-b2963f0bea2fb932#0 held (base not Full-clean)
 pt/pt-b2a5b4d0b87ca970#0 refuses BL9: blend_corner Turn
 pt/pt-b2e9d1f0221197ec#0 held
 pt/pt-b2fbd972c4325b4a#0 held
 pt/pt-b3117d1b1a75917f#0 held
 pt/pt-b33e2a96ee902df2#0 held
 pt/pt-b35beecd3c55ed55#0 held
-pt/pt-b394e2870cfd9f29#0 refuses BL7n: geom_rib_needs_general
+pt/pt-b394e2870cfd9f29#0 held faces 8->9 edges 18->20
 pt/pt-b406494f48a74168#0 held
 pt/pt-b407e343ca9b8224#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Unresolved { at: Point3 { x: -3.3275525083864315e-6, y: 2.999999999956035, z: 8.00000917830258 }, size: Length(9.682960921271...
 pt/pt-b44e3fefbcc9e805#0 held
@@ -1598,7 +1605,7 @@ pt/pt-b4a8530f0cc871e3#0 refuses BL9: blend_corner Turn
 pt/pt-b4ad25238911013a#0 held
 pt/pt-b4b16a1efbd0bfc3#0 held
 pt/pt-b4f409cf76cdbb08#0 refuses geom_run_out
-pt/pt-b527babfa5f81020#0 invalid 2 undecided, first FacesCross { a: FaceId(2), b: FaceId(4), depth: Bracket { lower: 0.0, upper: inf }, allowed: Length(1.0000000106581476e-5), why: Ceiling }
+pt/pt-b527babfa5f81020#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(4), cause: Unresolved { at: Point3 { x: 5.0, y: 0.0, z: 14.508368822130919 }, size: Length(9.036333265747511e-6) } }
 pt/pt-b529ebe2e0d058e4#0 held
 pt/pt-b53f05909eae8110#0 refuses blend_loop
 pt/pt-b54071a15ab651ab#0 held
@@ -1608,24 +1615,24 @@ pt/pt-b5c6f94dde00953f#0 held (base not Full-clean)
 pt/pt-b5ef2f984f5c1137#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-b5f4b261899e9165#0 held
 pt/pt-b603116ecb5f2b3e#0 held
-pt/pt-b6360cc1008a2868#0 refuses NotPlanar
-pt/pt-b64dbae2ea148c72#0 refuses NotPlanar
+pt/pt-b6360cc1008a2868#0 refuses blend_setback_fill
+pt/pt-b64dbae2ea148c72#0 held
 pt/pt-b64f1088c62516f3#0 held
 pt/pt-b66d1ca16293d90b#0 refuses trace_station (along the edge: the station at t = 2.573995514778714 is not proved (residual 2.7093139465495777))
 pt/pt-b68232f59e7fce5d#0 held
 pt/pt-b6dbe384fadc2b72#0 held
-pt/pt-b6f3c8c384eb5a87#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.14718861993863158, y: 39.66802444213073, z: 5.428152589713756 } } }
+pt/pt-b6f3c8c384eb5a87#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.14718891207441714, y: 39.66802464473996, z: 5.428153487634914 } } }
 pt/pt-b709bf2f421e8bf0#0 held
-pt/pt-b7591e77c1de2f90#0 refuses NotPlanar
+pt/pt-b7591e77c1de2f90#0 held
 pt/pt-b761e6b2a1b50843#0 held
-pt/pt-b77293b139cc8232#0 refuses UnequalSizes
+pt/pt-b77293b139cc8232#0 differs volume 10861.040033279698 vs 10853.74981815069 (differ 7.290e0, band 7.173e-2) faces 21->31 edges 48->76
 pt/pt-b7840156657301bd#0 held
 pt/pt-b7da6e164bf8172e#0 held
 pt/pt-b7f17cf524f4aa49#0 refuses BL45f: trace_at_seam (the closed edge's rail must cross the face's own seam, which a rail on a NURBS support does not run across)
 pt/pt-b81895ed076d42bb#0 held
-pt/pt-b8454cf8d65fc3db#0 held
+pt/pt-b8454cf8d65fc3db#0 held faces 7->8 edges 15->17
 pt/pt-b8695729c1b64a57#0 held
-pt/pt-b8735a454fba8fe9#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(8), cause: Untraced { at: Point3 { x: 0.22941072261124637, y: 0.9474138075392129, z: 0.02006981933563004 } } }
+pt/pt-b8735a454fba8fe9#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(8), cause: Untraced { at: Point3 { x: 0.22941072261124468, y: 0.9474138075368652, z: 0.020069819446471723 } } }
 pt/pt-b89950ac7cfe5cc9#0 held
 pt/pt-b8add0ca4853bfa7#0 held
 pt/pt-b930454d4213a763#0 held
@@ -1638,27 +1645,27 @@ pt/pt-b9df8dea3c80baf3#0 refuses blend_corner_solve
 pt/pt-ba0b65a9c4a05b1b#0 invalid 1 undecided, first SsiRefused { a: FaceId(3), b: FaceId(6), cause: Procedural { operand: 1 } }
 pt/pt-ba2e4e28d3d8076a#0 held
 pt/pt-ba5aa11538c8ccf0#0 held
-pt/pt-ba686bef68c30606#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9728438461011033, y: -0.23076843994470575, z: 0.017910283197881002 } } }
+pt/pt-ba686bef68c30606#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9728438461011042, y: -0.2307684399447058, z: 0.017910283197837377 } } }
 pt/pt-ba89b862164af82f#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-bab5ba7e466b1415#0 refuses geom_past_side_edge fits 2.0000000
 pt/pt-bac5d6e398b3ce20#0 refuses blend_loop
 pt/pt-bac8e6ead49a6121#0 held
 pt/pt-badcaf29a00188c4#0 refuses blend_mitre
 pt/pt-bb22e7451faf2132#0 held
-pt/pt-bb259223c077cc13#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9474657589944542, y: -0.22941093418237724, z: 0.017443016541879647 } } }
+pt/pt-bb259223c077cc13#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9474657589944551, y: -0.22941093418237735, z: 0.01744301654182903 } } }
 pt/pt-bb2d761deeb08922#0 held
-pt/pt-bb740b7d2ccb6979#0 held
+pt/pt-bb740b7d2ccb6979#0 held faces 6->7 edges 14->16
 pt/pt-bb810ffd56c38960#0 held
 pt/pt-bbaead607e2269fa#0 refuses BL10: blend_corner End(RunsOut)
 pt/pt-bccbeea2e74863aa#0 held
-pt/pt-bcd193ad744c9381#0 refuses NotPlanar
+pt/pt-bcd193ad744c9381#0 held
 pt/pt-bd000aa1c767db13#0 refuses blend_bands_cross
-pt/pt-bd0da9f55677d1b6#0 refuses blend_too_large
+pt/pt-bd0da9f55677d1b6#0 held
 pt/pt-bd13874c68a9a696#0 refuses trace_rail (along the edge: the rails over t in [0.00000000004531372627950194, 0.00000000004531372627950194]: a NURBS support's knot line is crossed)
 pt/pt-bd29962e70db1ba1#0 held
 pt/pt-bd34913b6505b311#0 refuses BL7n: geom_rib_needs_general
 pt/pt-bd505c9071b39809#0 held
-pt/pt-bd5110dd43e75cc2#0 refuses NotPlanar
+pt/pt-bd5110dd43e75cc2#0 held
 pt/pt-bda0ef1ec4af12ce#0 held
 pt/pt-bdc4b7ffdec91ad1#0 held
 pt/pt-bdec87d3af5017f4#0 held
@@ -1668,7 +1675,7 @@ pt/pt-bee036778dfb5c51#0 held
 pt/pt-bf1ccae7f3105dc5#0 held
 pt/pt-bf221de080bcbdd0#0 refuses blend_loop
 pt/pt-bf895c10384a6910#0 refuses blend_mitre
-pt/pt-bff6e1ecb2035e58#0 refuses UnequalSizes
+pt/pt-bff6e1ecb2035e58#0 differs volume 10844.661657511107 vs 10836.65693818592 (differ 8.005e0, band 7.151e-2) faces 21->31 edges 48->76
 pt/pt-c002da4272df07ed#0 held
 pt/pt-c059b475c0e49685#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(8), cause: Procedural { operand: 1 } }
 pt/pt-c08db418cedf272e#0 held
@@ -1681,14 +1688,14 @@ pt/pt-c1deae3fb4973111#0 held
 pt/pt-c21ff2129db87dd2#0 held
 pt/pt-c244bcd72e2105d1#0 refuses NotPlanar
 pt/pt-c24b6e4e6c03f2d6#0 held
-pt/pt-c279d2446506f02f#0 refuses BL16: blend_unrolled Cap
+pt/pt-c279d2446506f02f#0 held
 pt/pt-c2cf0262be20a82e#0 held
-pt/pt-c2e712175365dd8c#0 refuses UnequalSizes
+pt/pt-c2e712175365dd8c#0 differs volume 9111.625386127755 vs 9107.074486034942 (differ 4.551e0, band 5.977e-2) faces 10->15 edges 22->36
 pt/pt-c30576cb08a6517b#0 refuses trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
-pt/pt-c319487178737e87#0 refuses BL7n: geom_rib_trace
+pt/pt-c319487178737e87#0 held
 pt/pt-c39a7a3898ae6bd5#0 refuses geom_past_side_edge fits 2.0000000
 pt/pt-c3abb0247f71e13d#0 refuses blend_bands_cross
-pt/pt-c3b33a00610429ae#0 refuses UnequalSizes
+pt/pt-c3b33a00610429ae#0 held
 pt/pt-c3b777803ff423a7#0 held
 pt/pt-c4344db353273337#0 invalid 3 undecided, first SsiRefused { a: FaceId(5), b: FaceId(10), cause: Procedural { operand: 0 } }
 pt/pt-c45ef9e263027033#0 held
@@ -1698,9 +1705,9 @@ pt/pt-c4b89f145a2842d4#0 refuses BL16: blend_unrolled Corner
 pt/pt-c4d6556196b56cad#0 held
 pt/pt-c54583aa0387168a#0 held
 pt/pt-c5a26794e356e226#0 refuses BL16: blend_unrolled Rollover
-pt/pt-c5a6cd8db079015a#0 held
-pt/pt-c5bbed1128c661ca#0 refuses UnequalSizes
-pt/pt-c5f674e03bde3778#0 refuses BL16: blend_unrolled NotPlane
+pt/pt-c5a6cd8db079015a#0 held faces 7->8 edges 15->17
+pt/pt-c5bbed1128c661ca#0 differs volume 39272.973773268255 vs 39273.99253218058 (differ 1.019e0, band 2.074e-1) faces 15->20 edges 34->48
+pt/pt-c5f674e03bde3778#0 held
 pt/pt-c5fc4cca13ea5f84#0 held
 pt/pt-c64c95fde26d3666#0 held
 pt/pt-c6f42624d71a60fb#0 held
@@ -1708,14 +1715,14 @@ pt/pt-c6f8883763eb7373#0 held
 pt/pt-c716dcd61cbb66cb#0 held (kept 1 faces)
 pt/pt-c733b4cbbd481001#0 held
 pt/pt-c74a6bf134757d2c#0 refuses blend_mitre
-pt/pt-c785bce9b2e1b811#0 refuses UnequalSizes
+pt/pt-c785bce9b2e1b811#0 differs volume 6454.764046334705 vs 6451.992422709993 (differ 2.772e0, band 4.591e-2) faces 10->15 edges 22->36
 pt/pt-c78a8344d1176513#0 refuses geom_run_out
 pt/pt-c78d6e255043e10d#0 refuses blend_bands_cross
 pt/pt-c7b91a37dba51b1f#0 refuses blend_touching_faces
 pt/pt-c7cfdc933da8c55a#0 held
 pt/pt-c7f587c8da3a92a1#0 held
 pt/pt-c84890146a16fc28#0 held
-pt/pt-c8573b9d899b85a8#0 refuses UnequalSizes
+pt/pt-c8573b9d899b85a8#0 held
 pt/pt-c85faa39f168d07f#0 held
 pt/pt-c8cc2c6dcd552538#0 held
 pt/pt-c8db41ba7a233935#0 held
@@ -1728,28 +1735,28 @@ pt/pt-c963c78f00cba679#0 held
 pt/pt-c979ed39f5585afa#0 refuses blend_bands_cross
 pt/pt-c9a25d9669541fed#0 held
 pt/pt-c9c94538b4d7ba91#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Procedural { operand: 1 } }
-pt/pt-c9cbaf3224433027#0 refuses NotPlanar
+pt/pt-c9cbaf3224433027#0 held
 pt/pt-c9e9f690e6dfb9cd#0 held
 pt/pt-ca0b7f0239432661#0 refuses geom_past_side_edge fits 3.0000000
-pt/pt-ca38a2c0144620a3#0 refuses BL7n: geom_rib_needs_general
+pt/pt-ca38a2c0144620a3#0 held faces 8->9 edges 18->20
 pt/pt-ca4b7dd43b1cbc27#0 refuses BL16: blend_unrolled Blocked
 pt/pt-ca9ad4a87bffbd11#0 held
 pt/pt-caa37509f0dfe9e0#0 held
 pt/pt-cabe2b7d441d15f8#0 held
-pt/pt-cae1d9b024e8a619#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.972843846101106, y: 0.2307684399447061, z: 0.017910283197737794 } } }
+pt/pt-cae1d9b024e8a619#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.972843846101106, y: 0.23076843994470636, z: 0.017910283197736538 } } }
 pt/pt-cae2bede86a327e9#0 held
 pt/pt-caf7afd35c7aa2e8#0 refuses blend_bands_cross
-pt/pt-cb0ae3e71d87648a#0 invalid 3 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Singular { at: Point3 { x: -0.8386857801311454, y: -0.29131161532917516, z: -0.4029500030742126 }, kind: DegenerateForm } }
+pt/pt-cb0ae3e71d87648a#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Singular { at: Point3 { x: -0.8386857801311449, y: -0.2913116153291749, z: -0.4029500030742137 }, kind: DegenerateForm } }
 pt/pt-cb32e0cddcb81288#0 held
-pt/pt-cb52cc8dd37b5b7d#0 refuses UnequalSizes
+pt/pt-cb52cc8dd37b5b7d#0 differs volume 59644.33149941255 vs 59642.92983568234 (differ 1.402e0, band 3.132e-1) faces 10->15 edges 22->36
 pt/pt-cb9c50de1419d143#0 held
 pt/pt-cba5a1f8d10e227f#0 held
 pt/pt-cbbcafbd2e9380ed#0 held
 pt/pt-cbe191d8f6c3c8ef#0 held
-pt/pt-ccf81da09620ba8c#0 invalid 2 undecided, first SsiRefused { a: FaceId(1), b: FaceId(7), cause: Unresolved { at: Point3 { x: 9.928834520484775, y: 1.190900947001843, z: 54.902412915218434 }, size: Length(9.745011706474571...
+pt/pt-ccf81da09620ba8c#0 invalid 2 undecided, first SsiRefused { a: FaceId(1), b: FaceId(7), cause: Unresolved { at: Point3 { x: 9.928834520484777, y: 1.1909009470018432, z: 54.89631418169817 }, size: Length(9.745011705808437...
 pt/pt-cd071703ebd99f15#0 refuses geom_crossing
 pt/pt-cd452e102fe7260c#0 refuses blend_bands_cross
-pt/pt-cd513b8a984db868#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.16731624835660563, y: 39.546635385843686, z: 5.48787790904317 } } }
+pt/pt-cd513b8a984db868#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.16731624835756065, y: 39.54663538584403, z: 5.487877909045908 } } }
 pt/pt-cd531aaa56ba42dc#0 held
 pt/pt-cde26c13863d290b#0 held
 pt/pt-ce16c25c151dcbb2#0 held
@@ -1763,17 +1770,17 @@ pt/pt-ceca70cc14310bd5#0 invalid 2 undecided, first SsiRefused { a: FaceId(2), b
 pt/pt-ced17184575dec60#0 held
 pt/pt-ceeceac0e51bdb66#0 refuses blend_bands_cross
 pt/pt-cf22f1d1e0285d7d#0 held faces 8->9 edges 13->15
-pt/pt-cf2e34037f42d8b6#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(9), cause: Unresolved { at: Point3 { x: 4.015121635775331, y: -1.662530730689861, z: 8.046576437357215 }, size: Length(8.031160641408519...
+pt/pt-cf2e34037f42d8b6#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(9), cause: Unresolved { at: Point3 { x: 4.015121635775331, y: -1.662530730689861, z: 8.046576437357215 }, size: Length(8.031160639632162...
 pt/pt-cf40112f4980d717#0 refuses blend_bands_cross
 pt/pt-cf4c586a424c6c69#0 held (kept 2 faces)
 pt/pt-cf738cf7be887bc0#0 held
 pt/pt-cf8687df426c9289#0 refuses BL16: blend_unrolled TracedWall
-pt/pt-cfb9c07afbaf53af#0 refuses NotPlanar
+pt/pt-cfb9c07afbaf53af#0 held
 pt/pt-d00449d9290113b0#0 held
-pt/pt-d0832451a16aa550#0 refuses NotPlanar
+pt/pt-d0832451a16aa550#0 held
 pt/pt-d09793dc91925ffa#0 held
 pt/pt-d0c484a103b90942#0 refuses geom_past_side_edge fits 2.0000000
-pt/pt-d0cda3c22e875c24#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(7), cause: Unresolved { at: Point3 { x: 9.95859269759345, y: 0.9090827708041798, z: 54.89271814856704 }, size: Length(9.92934112697963e-...
+pt/pt-d0cda3c22e875c24#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(7), cause: Unresolved { at: Point3 { x: 9.95859269759345, y: 0.9090827708041795, z: 54.99999274983137 }, size: Length(9.929341125203273e...
 pt/pt-d0e0c87458044017#0 held
 pt/pt-d0e1b7ce2716bd81#0 refuses trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
 pt/pt-d11edbbf1ddcf7c1#0 refuses blend_loop
@@ -1790,15 +1797,15 @@ pt/pt-d2b2604bcc07dba2#0 held
 pt/pt-d2c8784184fdaed1#0 held (base not Full-clean)
 pt/pt-d2cef5ea897953b2#0 held
 pt/pt-d3245f0460c846b5#0 held
-pt/pt-d35549516be9439c#0 refuses UnequalSizes
+pt/pt-d35549516be9439c#0 held
 pt/pt-d35a8916bd957438#0 refuses geom_past_side_edge fits 2.0000000
 pt/pt-d396c53f7d92b163#0 held
 pt/pt-d3a1be8c33422976#0 differs volume 9313.048040380356 vs 9296.076593955504 (differ 1.697e1, band 1.022e-1) edges 20->21
-pt/pt-d3a6d89a7f2474f8#0 differs area 9538.934287740378 vs 9538.889515234994 (differ 4.477e-2, band 2.054e-2)
+pt/pt-d3a6d89a7f2474f8#0 refuses geom_end_plane
 pt/pt-d3b3d23462c1f8bf#0 held
 pt/pt-d3c1470cc92e2006#0 refuses blend_bands_cross
-pt/pt-d3d552efd42424e6#0 refuses UnequalSizes
-pt/pt-d4054754e9ea163a#0 refuses blend_too_large
+pt/pt-d3d552efd42424e6#0 differs volume 12176.431358378826 vs 12173.434612447361 (differ 2.997e0, band 7.540e-2) faces 10->15 edges 22->36
+pt/pt-d4054754e9ea163a#0 held
 pt/pt-d41b6662e219d8e2#0 held
 pt/pt-d43f7e3b2bd65d58#0 held
 pt/pt-d4472afa06841416#0 refuses blend_mitre
@@ -1821,7 +1828,7 @@ pt/pt-d8519af106e4f42a#0 refuses NotPlanar
 pt/pt-d853243122275145#0 held
 pt/pt-d87d10212735939a#0 refuses BL47b: trace_roll_on (the rail along the edge crosses the boundary edge and rolls on onto the face: the roll-on piece is not built)
 pt/pt-d88191b2839ef5f6#0 held
-pt/pt-d88753dbbf7caffe#0 refuses BL16: blend_unrolled Cap
+pt/pt-d88753dbbf7caffe#0 held
 pt/pt-d88e0117a474d491#0 held
 pt/pt-d8daa340e55448a7#0 held
 pt/pt-d8e5a94180013d9e#0 held
@@ -1835,30 +1842,30 @@ pt/pt-da588ecde74236e9#0 held (base not Full-clean)
 pt/pt-da6d45e1e2ad2863#0 held
 pt/pt-da999b44b9727544#0 refuses trace_rail (along the edge: the rails over t in [0.00000000004641417711375864, 0.000000000046436851417412005]: a NURBS support's knot line is crossed)
 pt/pt-dac8e16cfc442338#0 refuses NotPlanar
-pt/pt-daec788bc5e06180#0 refuses NotPlanar
+pt/pt-daec788bc5e06180#0 held
 pt/pt-daf8c40a600b7af0#0 held
 pt/pt-db056f451b9d90a0#0 held
 pt/pt-db1ec493e0482b5c#0 held
 pt/pt-db25d1d7d478ee3d#0 held
 pt/pt-db462a795e612b94#0 held
 pt/pt-db47e1c653b1a124#0 held
-pt/pt-db652d229c288211#0 invalid 1 undecided, first FacesTangent { a: FaceId(7), b: FaceId(9), edge: EdgeId(25) }
+pt/pt-db652d229c288211#0 invalid and differs area 31517.881618340423 vs 31518.14675524375 (differ 2.651e-1, band 6.319e-2); 1 undecided, first FacesTangent { a: FaceId(7), b: FaceId(9), edge: EdgeId(25) }
 pt/pt-db6d35cf6a029e7f#0 held
 pt/pt-db7a80b7a5230a07#0 held
 pt/pt-dba5ec92a9d85b16#0 held
 pt/pt-dbbcbf50eb9b986d#0 refuses geom_rail_at_seam
 pt/pt-dbf76a4ab1529fb0#0 held
-pt/pt-dc456489be4d7775#0 held
+pt/pt-dc456489be4d7775#0 held faces 6->7 edges 14->16
 pt/pt-dc4fbf6d8e5269d0#0 refuses blend_mitre
 pt/pt-dca6b38b12b15b21#0 held
 pt/pt-dcff7ea6699a5757#0 held
 pt/pt-dd664f6edc73deac#0 refuses blend_corner_solve
 pt/pt-dd86a8aef79ebcde#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(4), cause: Unresolved { at: Point3 { x: 5.0, y: 0.0, z: 14.440515438797167 }, size: Length(7.722068290410571e-6) } }
 pt/pt-dd9a4aa8d2e12e49#0 held
-pt/pt-dda09923c6723a7a#0 refuses BL7n: geom_rib_trace
+pt/pt-dda09923c6723a7a#0 held
 pt/pt-ddb247074bc5cbb3#0 held
 pt/pt-de7138cf5c6e22dd#0 held
-pt/pt-dea848bc5ab19e34#0 refuses BL16: blend_unrolled Concave
+pt/pt-dea848bc5ab19e34#0 held
 pt/pt-dec9f075fd166dbd#0 held
 pt/pt-ded741b979b07c15#0 refuses trace_station (along the edge: the station at t = -0.0000000750586436632568 is not proved (residual 0.000000000001252912009256975))
 pt/pt-deebe8fe20c8e1a8#0 held
@@ -1872,11 +1879,11 @@ pt/pt-dffb54cb73344feb#0 refuses geom_rail_at_seam
 pt/pt-e010a8b3bcc3226f#0 held
 pt/pt-e036767140b19322#0 held
 pt/pt-e095f0c01a1147be#0 held edges 17->18
-pt/pt-e0bcbdd14827bf3b#0 refuses BL16: blend_unrolled Cap
+pt/pt-e0bcbdd14827bf3b#0 held
 pt/pt-e0ffa4b14a2c26ba#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-e130c16c31c93eac#0 invalid 2 findings, first CurveShape { edge: EdgeId(19), test: InnerPoles, at: 0.0 }
 pt/pt-e15921a07c7efb80#0 held
-pt/pt-e180e8398c069174#0 refuses NotPlanar
+pt/pt-e180e8398c069174#0 held
 pt/pt-e18c3f0d9f55233a#0 held
 pt/pt-e24d1e00339c1a86#0 refuses BL10: blend_corner End(RunsOut)
 pt/pt-e2620cd77c5156b6#0 held
@@ -1885,31 +1892,31 @@ pt/pt-e2b83619975b030f#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b
 pt/pt-e2e8f591029a1450#0 refuses geom_run_out
 pt/pt-e317db274b087dcd#0 held
 pt/pt-e31c7f38aa885970#0 refuses blend_corner_solve
-pt/pt-e33d1e5516393173#0 refuses BL16: blend_unrolled TracedWall
+pt/pt-e33d1e5516393173#0 refuses blend_too_large
 pt/pt-e36e63c354477408#0 held
-pt/pt-e384466ab08f4ae5#0 invalid 4 undecided, first FacesCross { a: FaceId(5), b: FaceId(8), depth: Bracket { lower: 0.0, upper: inf }, allowed: Length(1.0000000355271406e-5), why: Ceiling }
+pt/pt-e384466ab08f4ae5#0 invalid 3 undecided, first FacesCross { a: FaceId(5), b: FaceId(11), depth: Bracket { lower: 0.0, upper: inf }, allowed: Length(1.0000000355271406e-5), why: Ceiling }
 pt/pt-e38c67c35421a03d#0 invalid 1 undecided, first SsiRefused { a: FaceId(0), b: FaceId(6), cause: Unresolved { at: Point3 { x: 4.440892098500626e-16, y: 0.9749999999999999, z: -0.00238037109049416 }, size: Length(1e-5) } }
 pt/pt-e39e75338d14ada6#0 held
 pt/pt-e3f42bb04672a074#0 held
-pt/pt-e48fd58fa63048d5#0 held
+pt/pt-e48fd58fa63048d5#0 held faces 7->8 edges 15->17
 pt/pt-e4aa5820749e2daf#0 held
-pt/pt-e50ed6a7d935c2a4#0 refuses BL16: blend_unrolled Cap
+pt/pt-e50ed6a7d935c2a4#0 held
 pt/pt-e5748284c62679f6#0 refuses blend_touching_faces
 pt/pt-e5926edb5af6563e#0 refuses blend_bands_cross
 pt/pt-e5ef562dccd715f8#0 refuses blend_mitre
 pt/pt-e6611f647c6d8b60#0 held
 pt/pt-e6aecb6f71ea0ee4#0 held
-pt/pt-e6c65d5958312ddd#0 invalid 1 undecided, first FacesTangent { a: FaceId(6), b: FaceId(9), edge: EdgeId(25) }
+pt/pt-e6c65d5958312ddd#0 invalid and differs area 31517.881618340423 vs 31518.14675524375 (differ 2.651e-1, band 6.319e-2); 1 undecided, first FacesTangent { a: FaceId(6), b: FaceId(9), edge: EdgeId(25) }
 pt/pt-e6d3b45356ee28ba#0 held
 pt/pt-e712dbdf9d690663#0 held
 pt/pt-e72a7297fa0dfa7c#0 held
 pt/pt-e742f62b01bf846f#0 held
-pt/pt-e7434a22e1449f2a#0 refuses BL7n: geom_rib_needs_general
+pt/pt-e7434a22e1449f2a#0 held faces 8->9 edges 18->20
 pt/pt-e7cde9e07cdf601a#0 held
 pt/pt-e7f444e1483379cd#0 refuses blend_bands_cross
 pt/pt-e7fb80bd9d2e1151#0 refuses geom_rail_at_seam
 pt/pt-e8033e6d7fabf58f#0 refuses blend_mitre
-pt/pt-e80367ff40f5f541#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(14), cause: Unresolved { at: Point3 { x: -36.000000000001016, y: -89.99999696542605, z: 9.999974729987247 }, size: Length(5.054002550863...
+pt/pt-e80367ff40f5f541#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(14), cause: Unresolved { at: Point3 { x: -36.000000000001, y: -89.99999696542605, z: 9.999974729987247 }, size: Length(5.054002550863856...
 pt/pt-e8131ad4ad9e2c40#0 held
 pt/pt-e82a7dd212b1c8cb#0 held edges 40->41
 pt/pt-e85cbbb93eb427e8#0 held
@@ -1931,7 +1938,7 @@ pt/pt-ebc9c42f652e75ea#0 held edges 17->18
 pt/pt-ebcb52383aa62097#0 held
 pt/pt-ebeda392433a688d#0 held
 pt/pt-ec4228645a388ca2#0 refuses geom_rail_at_seam
-pt/pt-ec4d5a984d7b5a87#0 refuses BL7n: geom_rib_needs_general
+pt/pt-ec4d5a984d7b5a87#0 refuses BL7n: geom_rib_trace
 pt/pt-ecd92cbf6113ea77#0 held edges 17->18
 pt/pt-ecf559e960a48e5a#0 refuses blend_flatten
 pt/pt-ed048b77e8dcedf4#0 refuses geom_passes_over_end_face fits 1.9900000
@@ -1946,14 +1953,14 @@ pt/pt-eeb8284a1a3ca2a4#0 held
 pt/pt-eebe2ccdcdcd5d41#0 invalid 1 undecided, first SsiRefused { a: FaceId(2), b: FaceId(9), cause: Stalled { at: Point3 { x: 35.35332291331102, y: -42.13244069582438, z: 14.000199811096167 }, step: Length(0.3818506078505814)...
 pt/pt-eec089c2effd4467#0 refuses geom_overflows_side_edge fits 10.6821689
 pt/pt-ef50bad07ce12336#0 held
-pt/pt-ef53113253814d29#0 refuses UnequalSizes
-pt/pt-ef5735fdabb279fd#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.19099864724405252, y: 39.42601147754159, z: 5.553333470566306 } } }
+pt/pt-ef53113253814d29#0 held
+pt/pt-ef5735fdabb279fd#0 invalid 3 undecided, first SsiRefused { a: FaceId(10), b: FaceId(14), cause: Untraced { at: Point3 { x: 0.19099864056208005, y: 39.426011474117885, z: 5.553333452747001 } } }
 pt/pt-ef5761275950c05b#0 held
 pt/pt-ef637ca4bf8ae96f#0 held
 pt/pt-ef814c7e3b31a3a6#0 invalid 1 undecided, first SsiRefused { a: FaceId(2), b: FaceId(5), cause: Uncertified { at: Point3 { x: -8.881784197001252e-16, y: -7.987717806935656e-12, z: 15.000000000024613 } } }
 pt/pt-efc53f20c289ac76#0 differs volume 9342.35710365361 vs 9337.675944093538 (differ 4.681e0, band 1.023e-1) edges 20->21
 pt/pt-efc70e80ff9c83bd#0 held
-pt/pt-eff403e18fd8ec7e#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Stalled { at: Point3 { x: -5.408327391397648, y: -18.00000258627302, z: 29.999999999999154 }, step: Length(0.1161599730053630...
+pt/pt-eff403e18fd8ec7e#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Stalled { at: Point3 { x: -5.4083274412726094, y: -18.000002856013566, z: 29.999999999998973 }, step: Length(0.11615997018990...
 pt/pt-f03b04ed83d10a2c#0 held
 pt/pt-f076e2e1f490eed2#0 held
 pt/pt-f0b1254f7f877ee5#0 held
@@ -1962,23 +1969,23 @@ pt/pt-f0c7ba63059bef60#0 held
 pt/pt-f0d46fa69560493a#0 refuses blend_corner_solve
 pt/pt-f0d7840937bfc16a#0 refuses trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
 pt/pt-f0f162cf99903b99#0 held
-pt/pt-f12700c99d62509f#0 refuses NotPlanar
-pt/pt-f133b54a0b47cd47#0 refuses NotPlanar
+pt/pt-f12700c99d62509f#0 held
+pt/pt-f133b54a0b47cd47#0 held
 pt/pt-f14efb1e30da4aa8#0 held
 pt/pt-f18e351d32e1deb0#0 refuses blend_mitre
 pt/pt-f1c24ab49fa6a5dc#0 held
-pt/pt-f1d1ffad3618e794#0 refuses NotPlanar
+pt/pt-f1d1ffad3618e794#0 held
 pt/pt-f1e48f0fd6aca375#0 refuses blend_mitre
 pt/pt-f26bf938e56ab84f#0 held
 pt/pt-f27c7e8d48cac667#0 held
 pt/pt-f293319f3a2cdfdf#0 refuses blend_bands_cross
-pt/pt-f2a79ff26f5e50ce#0 held
+pt/pt-f2a79ff26f5e50ce#0 held faces 6->8 edges 15->20
 pt/pt-f2fe1a9f2f2048e4#0 held
 pt/pt-f30a6a6a518ff66a#0 invalid 1 undecided, first SsiRefused { a: FaceId(1), b: FaceId(8), cause: Unresolved { at: Point3 { x: -2.7863487435271952e-6, y: 2.9999999999648037, z: 8.017328701189363 }, size: Length(9.5670748461...
 pt/pt-f325261f33add3b2#0 held
 pt/pt-f34f65c0d0a881c3#0 held
-pt/pt-f374fecb03ec0307#0 refuses NotPlanar
-pt/pt-f38950df50bcefe4#0 refuses blend_too_large
+pt/pt-f374fecb03ec0307#0 held
+pt/pt-f38950df50bcefe4#0 held
 pt/pt-f3add123c88749ed#0 refuses geom_rail_at_seam
 pt/pt-f3d913601ada4a64#0 refuses BL47b: trace_roll_on (the rail along the edge crosses the boundary edge and rolls on onto the face: the roll-on piece is not built)
 pt/pt-f3e98520707d64ab#0 held
@@ -1989,7 +1996,7 @@ pt/pt-f4de676070187fd9#0 held
 pt/pt-f500a730aef5d502#0 refuses BL16: blend_unrolled Cap
 pt/pt-f50deb251c14f6bd#0 held
 pt/pt-f5335424409e41dc#0 refuses blend_loop
-pt/pt-f5616abb6b1c82ab#0 refuses NotPlanar
+pt/pt-f5616abb6b1c82ab#0 held
 pt/pt-f564818187891cea#0 held
 pt/pt-f56c1e50b31c8e69#0 held
 pt/pt-f5875a43fc1bb65f#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(1), cause: Untraced { at: Point3 { x: 27.370996534006885, y: 30.419970354340947, z: -5.089261022303574 } } }
@@ -2003,7 +2010,7 @@ pt/pt-f68378c00a98c04b#0 refuses blend_mitre
 pt/pt-f690553f4cc010e0#0 held
 pt/pt-f6c3cd7af0db5c24#0 refuses blend_bands_cross
 pt/pt-f6c5a632e45f3158#0 held
-pt/pt-f6c99f7cb9f51d6c#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(12), cause: Unresolved { at: Point3 { x: 21.49999332601144, y: 29.88686097925551, z: 26.70000602240813 }, size: Length(7.372858242149505...
+pt/pt-f6c99f7cb9f51d6c#0 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(12), cause: Unresolved { at: Point3 { x: 21.499993326011392, y: 29.88686097925552, z: 26.700006022408132 }, size: Length(7.3728582421495...
 pt/pt-f7525bc135bfb660#0 held
 pt/pt-f78d9e81e8e8a9a4#0 held
 pt/pt-f791e71d5962fabd#0 held
@@ -2023,61 +2030,61 @@ pt/pt-f923549fa4f1deb5#0 held
 pt/pt-f9283def51dae79c#0 refuses blend_too_large
 pt/pt-f96a41ba0dcbe827#0 held
 pt/pt-f97f9930c79e40c7#0 held
-pt/pt-f9b838308fe737e3#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9475473459318443, y: -0.22941085912088782, z: 0.012234579710225655 } } }
+pt/pt-f9b838308fe737e3#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.947547345931862, y: -0.2294108591208881, z: 0.012234579708846494 } } }
 pt/pt-fa150b055d2f8f6c#0 held
 pt/pt-fa15d73e8ea495a1#0 refuses blend_flatten
 pt/pt-fa71fab448f56976#0 held
 pt/pt-fa7e64d56d8ad219#0 refuses trace_tangent_end (the edge's faces meet tangentially at its end t = 3.141592653589793: the march cannot reach it)
 pt/pt-fa80fb2376806981#0 held
-pt/pt-fae405a11be93b4d#0 refuses BL7n: geom_rib_trace
+pt/pt-fae405a11be93b4d#0 held
 pt/pt-fb0c08dfb7f2cbe1#0 held
 pt/pt-fb315feef96198d4#0 differs volume 2353399329.9235682 vs 2350669476.110281 (differ 2.730e6, band 3.785e2)
-pt/pt-fb69463afbda2034#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(9), cause: Unresolved { at: Point3 { x: 6.84973744942887, y: 1.834302576296465, z: 8.064560130326107 }, size: Length(7.818588474428623e-...
+pt/pt-fb69463afbda2034#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(9), cause: Unresolved { at: Point3 { x: 6.84973744942887, y: 1.834302576296465, z: 8.064560130326107 }, size: Length(7.818588475316801e-...
 pt/pt-fb729a08c124caea#0 held
 pt/pt-fb7b23a2da336575#0 refuses blend_face_closes_to_point
 pt/pt-fb8155277699ed74#0 refuses trace_too_tight (the face curves tighter than the offset 4 off it at the edge; no size shown to build is named: the geometry limits the radius to 1.9999999999999871 mm, and a smaller size may ...
-pt/pt-fbb3186662528427#0 refuses NotPlanar
+pt/pt-fbb3186662528427#0 held
 pt/pt-fbe69ad345642ae9#0 held
 pt/pt-fc075b4537b7638f#0 refuses BL16: blend_unrolled Rollover
 pt/pt-fca03ffc632315ef#0 refuses blend_bands_cross
 pt/pt-fccaa1e5cde5d083#0 held
-pt/pt-fcf223979cc14935#0 refuses BL7n: geom_rib_needs_general
+pt/pt-fcf223979cc14935#0 held
 pt/pt-fd2497babe86ddd9#0 held
 pt/pt-fd6889a1ff13b696#0 held
-pt/pt-fe75c75a87a434fb#0 stopped after 300 s (wall limit)
+pt/pt-fe75c75a87a434fb#0 refuses BL16: blend_unrolled Crowded
 pt/pt-fea3ce97ea3277b3#0 refuses NotPlanar
 pt/pt-ff47ac5e5b812018#0 refuses geom_past_side_edge fits 2.0000000
 pt/pt-ff6861cba4bf9dc6#0 refuses blend_corner_solve
 pt/pt-ff9c6a2c31332c53#0 held (base not Full-clean)
 pt/pt-ffdf1a1e0a906311#0 held
 report-chamfer-inside-corner-ending-on-coves#13 held
-report-chamfer-slanted-side-front-upright-corner#17 differs area 6772.28240115122 vs 6772.215080737709 (differ 6.732e-2, band 1.875e-2)
+report-chamfer-slanted-side-front-upright-corner#17 held
 report-chamfer-slanted-side-front-upright-corner#5 held
 report-chamfer-slanted-side-into-upright-corner#17 refuses blend_finish
 report-chamfer-slanted-side-into-upright-corner#5 held
 report-chamfer-wider-than-a-round-the-edge-ends-on#5 held
-report-drafted-peg-front-and-concave-rounds-together-r2#5 refuses trace_stalled (along the edge the march stalls at t = 0.000000601312017797697: its step has shrunk to 0.000244140625 and the leg takes too many spans)
+report-drafted-peg-front-and-concave-rounds-together-r2#5 refuses trace_stalled (along the edge the march stalls at t = 0.0000005991205911969662: its step has shrunk to 0.000244140625 and the leg takes too many spans)
 report-drafted-peg-front-round-r2#3 refuses BL7n: geom_rib_trace
 report-fillet-bar-top-edge-running-tangent-into-cylinder#3 held
 report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 refuses blend_rails_cross
 report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 refuses blend_rails_cross
 report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5 refuses blend_rails_cross
-report-fillet-concave-arc-bar-top-into-cylinder#3 refuses BL7n: geom_rib_trace
-report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 invalid 2 findings, first TrimShape { face: FaceId(3), edge: EdgeId(17), fault: Sharp, at: 6.381472326263061, value: 8.468283630486084e-5, tol: 9.53192431309157e-5, basis: Sampled { owed: TrimShape } ...
+report-fillet-concave-arc-bar-top-into-cylinder#3 held
+report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 held (kept 1 faces)
 report-fillet-corner-after-round-running-into-cylinder#3 refuses trace_station (along the edge: the station at t = 0.7853981633974483 is not proved (no Newton root))
 report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 refuses trace_station (along the edge: the station at t = 0.7853981633974483 is not proved (no Newton root))
-report-fillet-edge-tangent-at-one-end-into-cylinder#3 refuses BL7n: geom_rib_trace
+report-fillet-edge-tangent-at-one-end-into-cylinder#3 held
 report-peg-concave-chamfer-d2#3 held
 report-peg-concave-round-r3-then-front-round-r1-5#3 invalid 1 undecided, first SsiRefused { a: FaceId(4), b: FaceId(9), cause: Unresolved { at: Point3 { x: 39.999975723384374, y: 7.366570328558814e-11, z: 12.999977392689065 }, size: Length(4.8553231266...
 report-peg-concave-round-then-front-round-r2#3 held (base not Full-clean)
 report-peg-front-and-concave-chamfers-together-d2#3 invalid 1 undecided, first SsiRefused { a: FaceId(5), b: FaceId(8), cause: Unresolved { at: Point3 { x: 33.44255175175658, y: 3.417438219578007, z: 11.999999998075548 }, size: Length(9.830475944383466...
 report-peg-front-and-concave-rounds-together-r2#5 refuses blend_rails_cross
-report-peg-front-and-concave-rounds-together-r5#5 refuses BL7n: geom_rib_trace
-report-peg-front-chamfer-d1-then-concave-chamfer-d2#3 invalid 1 undecided, first SsiRefused { a: FaceId(3), b: FaceId(5), cause: Unresolved { at: Point3 { x: 40.00000000000001, y: -7.105427357601002e-15, z: 8.437500000000004 }, size: Length(4e-5) } }
+report-peg-front-and-concave-rounds-together-r5#5 refuses blend_corner_solve
+report-peg-front-chamfer-d1-then-concave-chamfer-d2#3 invalid 1 undecided, first SsiRefused { a: FaceId(3), b: FaceId(5), cause: Unresolved { at: Point3 { x: 40.0, y: -7.105427357601002e-15, z: 8.718750000000002 }, size: Length(4e-5) } }
 report-peg-front-chamfer-d2#3 held
 report-peg-front-curvature-round-r2#3 invalid 2 undecided, first SsiRefused { a: FaceId(2), b: FaceId(5), cause: Unresolved { at: Point3 { x: 40.00000000000001, y: -5.329070518200751e-15, z: 7.499999999991504 }, size: Length(1e-5) } }
-report-peg-front-round-r1-5-then-concave-round-r3#3 refuses BL7n: geom_rib_trace
-report-peg-front-round-then-concave-round-r2#3 refuses BL7n: geom_rib_trace
+report-peg-front-round-r1-5-then-concave-round-r3#3 invalid 1 undecided, first SsiRefused { a: FaceId(6), b: FaceId(9), cause: Untraced { at: Point3 { x: 39.182181500785475, y: 0.010147845631585807, z: 8.674185456976478 } } }
+report-peg-front-round-then-concave-round-r2#3 held
 report-peg-step-front-and-concave-rounds-together-r2#5 refuses blend_rails_cross
 report-peg-step-front-round-r2#3 held
 report-round-branch-tube-under-flange-ledge#20 held faces 8->13 edges 25->31 (base not Full-clean)
@@ -2088,5 +2095,6 @@ rim-round-chamfer-edge-capped-at-cone-r1#0 refuses geom_run_out
 rim-round-chamfer-edge-into-cone-edge-r1#0 refuses blend_corner_solve
 rim-round-cone-end-runs-out-into-chamfer-r1#0 held faces 17->19 edges 43->47
 round-slot-back-wall-across-a-rounded-groove-r0-9#13 held
-round-slot-back-wall-across-a-rounded-groove-r0-9#25 invalid 1 undecided, first SsiRefused { a: FaceId(4), b: FaceId(16), cause: Untraced { at: Point3 { x: 1.3063876250452635, y: -6.952888137885104, z: 12.763391554689084 } } }
+round-slot-back-wall-across-a-rounded-groove-r0-9#25 invalid 1 undecided, first SsiRefused { a: FaceId(4), b: FaceId(16), cause: Untraced { at: Point3 { x: 1.306389552673347, y: -6.952887940081119, z: 12.763393071196472 } } }
 s3267-round-notched-top-loop-auto-turn#2 held
+t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1 held (base not Full-clean)

@@ -152423,18 +152423,26 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   here; the limit is 16, a limit on work: past it the face is not certified, as before.
 - **What still fails:** a face whose one arc does turn back at the joint, and one whose narrow ring is no wider than the zone.
 - tests: `a_wide_ring_run_to_a_narrow_one_is_proved_unfolded_at_its_joints`.
+- slow-downs: a product per piece where one product was halved; a joint decided whole costs what it did.
+- sampled: none. retries: none. pin-shape: none.
 
-## PF6851 as built (12-23): every recorded form-twin call answers for itself
+## PF6851 as built (12-24): every recorded form-twin call answers for itself, and a wrong size needs its row
 
 - The pass runs only on branches with `form-twin` in the name, so its count files (last blessed 12-16) were compared with nothing
   that was merged. It is run once with each repin cycle (every 8 hours), not on merge gates, for its cost.
-- Both count files are written anew from whole passes of 3781 calls in ten parts. Of the calls recorded on 12-16, 32 stand lower
-  (named by row at the head of each file; PF6877 to PF6880, PF6882 to PF6886, PF6897, PF7006, PF7007) and 478 higher; 18 more are new and not held. A call that an earlier
-  record of the day had better keeps that line (PF7012). One more is recorded lower since: `pt-12643e9c2fce47b2#0` (PF7313).
-- A line of a count file that starts with `#` names a row; a new bless keeps it. `# differs PFnnnn: key...` is read: a twin that
-  was refused or invalid and comes back at a wrong size ranks higher and is still a silent wrong body, so it fails unless such a
-  line names its row. An invalid twin says when its size is off as well, and needs its row too. 55 twins on 12-23 were of that
-  kind: 32 of PF7379, 23 of PF7566.
+- **A twin measured at the wrong size fails unless a `# differs PFnnnn: key...` line of the count file names its row**, whatever is
+  recorded of the call: a refusal or an undecided pair, which `differs` outranks; an earlier wrong size; or no line. An invalid twin
+  says when its size is off as well, and needs its row too. A twin that cannot be measured lands `invalid unmeasured`, not `differs`, and
+  gives no leave for a later measured miss.
+- **The rewrite is refused the same calls** (`rewritten`). It used to return before the comparison, so a wrong size could be written
+  down unseen and be its own excuse from then on.
+- The calls named and the calls recorded at a wrong size are the same calls: a unit test on the files, run by every branch, so a call
+  that is right again loses its name.
+- Both count files are written from a whole pass of 3789 calls on the landing tree. A recorded call that lands lower keeps its line, so
+  the pass is red on it until its row is done: the 63 Booleans of PF7719, `pt-8d024e2f5657e09f#0` (PF7563), and the two of PF7781 (`pt-0306bd48717f6a96#0`, `pt-d88191b2839ef5f6#0`). Not recorded, so
+  red too: `20176-..-r1-998#8` (PF7567). Lines that landed higher are raised.
+- 74 calls are named: 59 fillets (PF6008, PF6876, PF6877, PF7566, PF7576, PF7720, PF7782, PF7783, PF7785) and 15 Booleans (PF4788, PF7786). The twins of
+  PF7379 are held and have no name. Five that built at a wrong area now refuse (PF7781) and are recorded so.
 - The pass compared only the calls that gave a line, so one whose input was gone or whose base run no longer built left without a
   word. Now every shard checks that each recorded key is an input of the pass, and answers for the recorded calls among the inputs
   it was given, before any is skipped. A call may give no line only when `form_twin_retired.txt` names it with its row and reason; it
@@ -152444,12 +152452,11 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   (docs/12 `chamfer-wedge-at-link-middle`, second input).
 - tests: `a_recorded_call_without_an_input_fails`, `a_recorded_call_that_gives_no_line_fails_in_its_shard`,
   `a_retired_call_may_give_no_line_and_does_not_come_back_unseen`, `a_lower_line_or_a_new_failure_is_worse`,
-  `the_shards_cover_every_input_once`, `a_new_wrong_size_needs_its_row`, `a_merge_gate_neither_chooses_keys_nor_blesses`, `the_count_and_retired_files_read`.
+  `the_shards_cover_every_input_once`, `a_wrong_size_needs_its_row_whatever_was_recorded`,
+  `a_named_row_is_for_its_own_call`, `a_rewrite_keeps_every_recorded_call`, `a_merge_gate_neither_chooses_keys_nor_blesses`, `the_count_and_retired_files_read`.
 - Not guarded: face and edge counts of a held call, a change of cause within one rank, and improvements, which the
   pass accepts without writing them down.
 - sampled: none. retries: none. slow-downs: none; the pass keeps its ten runners, on branches that ask for it.
-- slow-downs: a product per piece where one product was halved; a joint decided whole costs what it did.
-- sampled: none. retries: none. pin-shape: none.
 
 
 ## PF7023 as built (2026-12-22): a curved edge leaving a corner beside a face is cut where it crosses the face
