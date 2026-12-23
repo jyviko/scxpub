@@ -149445,3 +149445,9 @@ Tests and evidence only; no kernel code.
 - #33443: the pocket's uprights under its rim round build at 1, 2 and 2.5. That test holds the sign and the range of what is added beside the columns, not a
   truth. Its convex control takes 8 sqrt 2 - 32/3 = 0.647042 past the upright's column, the closed form of three equal quarter cylinders meeting.
 - Tests: scx-blend `sphere_corner_volume`. sampled: none added. retries: none. slow-downs: none.
+
+## PF7118 as built, slice 2a (2026-12-23): links are compared by all their edges
+
+- Two links, runs or blend faces are the same when their whole ordered span is, up to reversal (`same`), and exclude each other when any edge is common (`meets`). A blend face's history names every edge it is over. Each link still holds one edge, so no result changes.
+- Before a link may hold several edges: the readers that take a direction or an end from one edge (`wedge::measured`, `plan::beyond_the_end`, `insert::is_piece`, `after_chained`), closed runs' starting edge, and `sole()` in release builds.
+- sampled: none. retries: none.

@@ -78,7 +78,7 @@ pub(crate) fn measured(
         let k = along
             .links()
             .iter()
-            .position(|l| link.covers(l.lead()))
+            .position(|l| link.pieces().same(l.pieces()))
             .ok_or_else(|| TraceError::NoEdge { edge: link.lead() })?;
         own.push(
             value

@@ -370,7 +370,7 @@ fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<
         let (Some(ia), Some(ib)) = (items.get(a), items.get(b)) else {
             continue;
         };
-        if a == b || ia.run.covers(ib.run.lead()) {
+        if a == b || ia.run.pieces().meets(ib.run.pieces()) {
             continue;
         }
         // perf: SD310: a group across a seam's vertex is traced on as one run, which costs
