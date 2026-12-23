@@ -150250,3 +150250,31 @@ for 7783.013723) and passed the Full check. An L-shaped boss alone did too: 1.53
   That range is a choice; two trims already in order are refused past it too, which were read before.
 - The other readers were read for the same loop: IGES steps a turn on from angles of `atan2`, twice at most; DXF reduces modulo 360.
 - sampled: none. retries: none. slow-downs: none.
+
+## PF7217 as built, first slice (2026-12-23): a blend that reaches a closed cavity opens into it (#34856)
+
+- Case (solidcraft#34666): a round or chamfer deeper than the wall over a closed cavity was refused as `BreaksThrough`. A cavity lying wholly
+  in what the round takes was worse: no face crossed, and its shell was left standing outside the body.
+- Result: `blend(B0) \ V`, with `B0` the body with the cavity `V` filled: the part as drawn. The pin's set (`blend/past_voids.rs`).
+- Route (`scx-blend` `past_voids.rs`): decided before the blend, where the pin blends, is refused and goes again. A cavity within reach of an
+  asked edge is taken: size over the cosine of half the angle between the faces' outward normals, read at the edge's middle, box against
+  box. It only picks the route: taken and not touched, the cavity comes back whole; passed over and met, the refusal stands as before.
+- The filling is no Boolean: the cavity's shells are dropped, and the tool is the same faces with their space made solid, on the body's ids.
+  So each wall the cut gives back names the wall it was.
+- `BlendOptions::voids`: `Open` (default), or `Keep`, the pin's `with_voids_kept`, for designs saved with a smaller or tapered blend.
+- A cavity that holds loose material is left in the body blended: a blend reaching it is refused, one reaching another cavity builds. The pin
+  refuses both.
+- Tests: `past_voids.rs`: the pin's box with rounds of 5 and 7 and chamfers of 3 and 6, balls behind a rounded box's rim and corner, a cavity
+  taken whole, a loose ball beside, a loose block inside, `Keep`, Sample, a stop. Closed forms and Simpson's rule; Full clean.
+- Only a blend asked for opens a cavity, as in the pin: the offset's tubes, a reblend after moved faces and the later round put back after a
+  deletion ask for `Keep`.
+- Changed on purpose: `cap_on_end_face.rs`'s two hollows under a blend's end open, to the volume docs/12 already gave
+  (`blend-end-through-a-hollow-crosses-itself`); `sc/b5/pocket.rs`'s cavity test goes, as the pin removed its own; `pin_c16_blends.rs` asks for
+  `Keep`; the recorded call `blend_with-98de6cd4ba0f` (a refusal at 7) is on the skip list until it is captured again.
+  `hollow_roof.rs` (PF5554's rounds over a hollow) and a chamfer over a bore in `wall_foot_setting.rs` hold both: opened, to closed forms,
+  and refused with the same fit under `Keep`. A hollow run out to the outside is refused under either.
+- PF7378 asks the finished blend for the place of every closed shell, the cavities cut again included.
+- slow-downs: one Boolean per cavity within reach, also where the blend misses it (`// perf:`). sampled: none. retries: none.
+- Cost, instructions of the round alone in M (Prove; Sample), and the pin's: one cavity opened, R7, 7.27; 7.43; pin 343.4. One missed, R5,
+  5.95; 5.07 (kept out of the way before: 4.40; 3.24); pin 124.4. Eight opened, R7, 50.86; 57.74; pin 1139.6. Eight missed, R5, 34.45; 33.62
+  (before 8.70; 5.58); pin 353.6.

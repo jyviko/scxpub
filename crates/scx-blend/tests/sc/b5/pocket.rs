@@ -2,13 +2,13 @@
 //! SolidCraft's #1080 tests (`crates/kernel-solidcore/src/issue_1080_tests.rs` at 3ca17ff6e4):
 //! blends that would run past the faces beside their edge. A convex blend running over a face's
 //! far edge into a pocket is built as if its faces went on, what it removes cut from the body;
-//! blends that cross each other, or break through a wall into a cavity, are refused as too
-//! large, naming the size that fits. Every volume is a closed form (each test's docs).
+//! blends that cross each other are refused as too large, naming the size that fits. One that
+//! breaks through a wall into a cavity opens it: `tests/past_voids.rs`. Every volume is a closed
+//! form (each test's docs).
 
-use core::f64::consts::{FRAC_PI_4, SQRT_2};
+use core::f64::consts::FRAC_PI_4;
 use scx_num::fmath;
 
-use scx_blend::InsertError;
 use scx_brep::Brep;
 
 use super::{blend, block, chamfer, cut, edges_at, faces, fillet, full_clean, p3, sides_ask, vol};
@@ -156,31 +156,4 @@ fn chamfers_meeting_at_a_corner_still_build() {
     full_clean(&f, "rounds");
     let want = 8000.0 - 4.0 * (1.0 - FRAC_PI_4) * 25.0 * 10.0 - 4.0 * (125.0 - 250.0 / 3.0);
     close_abs(vol(&f), want, 1e-6 * want, "rounds");
-}
-
-/// `issue_1080_tests.rs::a_round_through_the_wall_into_a_cavity_is_refused_and_a_smaller_one_builds`.
-/// The 40 × 20 × 20 block's cavity (x 30 to 38, y 2 to 18, z 10 to 18) has its corner edge 2 mm
-/// in from both faces of the top edge at x = 40: in the section the round's centre is at
-/// (40 − r, 20 − r), and its arc reaches the corner (38, 18) where (r − 2)² · 2 = r²,
-/// r = 4 + 2√2 ≈ 6.83. R7 is refused as too large, naming a size below that; R5 builds,
-/// removing (1 − π/4) r² of section along the 20 mm edge.
-#[test]
-fn a_round_through_the_wall_into_a_cavity_is_refused_and_a_smaller_one_builds() {
-    let b = block([0.0, 0.0, 0.0], [40.0, 20.0, 20.0]);
-    let hollow = cut_box(&b, [30.0, 2.0, 10.0], [38.0, 18.0, 18.0]);
-    let edge = [p3(EDGE[0], EDGE[1], EDGE[2])];
-    let r = fillet(&hollow, &edge, 7.0);
-    let fits = match &r {
-        Err(InsertError::BreaksThrough(_)) => None,
-        Err(InsertError::TooLarge { fits, .. }) => Some(*fits),
-        other => panic!("{:?}", other.as_ref().map(faces)),
-    };
-    if let Some(fits) = fits {
-        assert!(fits < 4.0 + 2.0 * SQRT_2 && fits > 0.0, "fits {fits}");
-    }
-    let r = 5.0;
-    let f = fillet(&hollow, &edge, r).unwrap();
-    full_clean(&f, "R5");
-    let want = 16000.0 - 8.0 * 16.0 * 8.0 - (1.0 - FRAC_PI_4) * r * r * 20.0;
-    close_abs(vol(&f), want, 1e-6 * want, "R5");
 }
