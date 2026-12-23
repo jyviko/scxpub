@@ -28,6 +28,11 @@
 //! span of two vectors `a` of `S_u` and `b` of `S_v`. So `(a x b) . (q' - q)` is nought, and it is
 //! `h (a x b) . n + d (a x b) . t`, more than nought. A slope down is the same with the signs turned.
 //!
+//! Where the other patch bends away from the side at a rim of both, tangent to it there, `N . T` is nought on the rim, and a part a little
+//! more than `Z` from it has the rim in its rectangle: no part there is on a strict slope, however small.
+//! It is on one read from its nearer end alone where `h` outweighs what `N . T` may lack: with `d` at most the part's
+//! length `D` in its parameter, the sum above is at least `h (N . n) + D min(N . T)`, less the rounding of the two points times `|N|`.
+//!
 //! Anything else is undecided: a stretch that lies on the other patch's inside, whether or not it
 //! leaves it further on; one that touches that inside at a point, or pierces it; one that stays within `Z`
 //! from rim to rim. No use is made of a patch that may go on from the side: there may be none.
@@ -38,12 +43,12 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, UnitVec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::arc_length::point_rounding;
 use scx_nurbs_surface::ParamAxis;
 
-use super::{Candidates, Piece, PiecePair, sides_of};
+use super::{Candidates, Piece, PiecePair, exact, sides_of};
 use crate::error::SsiError;
 
 /// The most pairs looked at for one side of a patch: a limit of effort, not of proof.
@@ -214,6 +219,8 @@ struct Foot {
     /// How far the point is from it along the normal, signed, and aside.
     height: f64,
     aside: f64,
+    /// The unit normal there.
+    normal: Vec3,
 }
 
 impl Candidates<'_> {
@@ -484,8 +491,11 @@ impl Candidates<'_> {
         let normal = jet.su.cross(jet.sv);
         let way = normal.dot(if side.along_v { own.sv } else { own.su });
         let known = way.lo.is_finite() && way.hi.is_finite() && normal.dot(normal).lo > 0.0;
-        if !known || (way.lo <= 0.0 && way.hi >= 0.0) {
+        if !known {
             return None;
+        }
+        if way.lo <= 0.0 && way.hi >= 0.0 {
+            return outweighs(side, line, ends, &feet, normal, way);
         }
         let grows = way.lo > 0.0;
         let [from, to] = [(0, grows), (1, !grows)].map(|(k, above)| {
@@ -517,6 +527,7 @@ impl Candidates<'_> {
                 at: uv,
                 height,
                 aside: (to - n * height).length(),
+                normal: n,
             };
             if best.as_ref().is_some_and(|b| b.aside <= now.aside) {
                 break;
@@ -551,6 +562,45 @@ impl Candidates<'_> {
         }
         best
     }
+}
+
+/// The part `line` as a slope read from its nearer end alone, where its height over the other patch there outweighs what
+/// `way`, the slope over the whole part, may lack (module docs).
+fn outweighs(
+    side: &Side<'_>,
+    line: &Piece,
+    ends: [Point3; 2],
+    feet: &[Option<Foot>; 2],
+    normal: Vec3<Ivl>,
+    way: Ivl,
+) -> Option<Part> {
+    let [Some(first), Some(last)] = feet else {
+        return None;
+    };
+    let from = first.height.abs() <= last.height.abs();
+    let (p, foot) = if from {
+        (ends[0], first)
+    } else {
+        (ends[1], last)
+    };
+    let above = foot.height > 0.0;
+    // The slope as read from that end, to the side of the patch the part is on there.
+    let away = if from == above { way } else { -way };
+    let (lo, hi) = (line.uv.min(), line.uv.max());
+    let long = if side.along_v {
+        Ivl::from(hi.y) - Ivl::from(lo.y)
+    } else {
+        Ivl::from(hi.x) - Ivl::from(lo.x)
+    };
+    let slack = 2.0 * rounding(p);
+    let height = Ivl::from(foot.height.abs()) * Ivl::from(normal.dot(exact(foot.normal)).lo);
+    let lack = Ivl::from(long.hi) * Ivl::from(away.lo.min(0.0));
+    let least = height + lack - Ivl::from(slack) * Ivl::from(normal.norm().hi);
+    (foot.aside <= slack && least.lo > 0.0).then_some(Part::Slope {
+        grows: from == above,
+        from,
+        to: !from,
+    })
 }
 
 /// How far an evaluated point near `p` may be from the exact one.
