@@ -177,7 +177,8 @@ fn a_prism_s_uprights_rounded_past_its_inner_circle_meet_with_no_flat_left() {
 }
 
 /// Some uprights left sharp: the rounds asked still stand each alone (pin: 626.881658562 and
-/// 646.374175167 on the pentagon, 1190.196922009 and 1211.964879200 on the hexagon).
+/// 646.374175167 on the pentagon, 1190.196922009, 1211.964879200 and
+/// 1233.732836391 on the hexagon, 1337.593750430 and 1352.876096895 on the octagon at 12).
 #[test]
 fn some_of_a_prism_s_uprights_rounded_past_its_inner_circle_stand_alone() {
     for (n, big, r, m) in [
@@ -186,6 +187,13 @@ fn some_of_a_prism_s_uprights_rounded_past_its_inner_circle_stand_alone() {
         (6, 10.0, 9.0, 5),
         (6, 10.0, 9.0, 4),
         (8, 10.0, 9.3, 6),
+        // the first two or more were one corner here once, the others beside it
+        (6, 10.0, 9.0, 3),
+        (8, 10.0, 9.3, 4),
+        (8, 10.0, 12.0, 5),
+        (8, 10.0, 12.0, 4),
+        (12, 10.0, 12.0, 8),
+        (12, 10.0, 12.0, 7),
     ] {
         let pts = corners(n, big);
         let b = prism(&pts, 5.0);

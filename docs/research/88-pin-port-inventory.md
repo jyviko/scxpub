@@ -150624,7 +150624,11 @@ leaves over an edge the run-out does not take (`Unrolled`).
   alone, `A ∩ B` (`flat_corner::each_alone`): `crossing_bands` lets the first go first and carries all the others (PF3326's carry), so a run that
   closes on itself needs no order. `past_ties` names no size for such a meeting. Decided from closed forms before anything is built.
 - Kept: a pair between parallel faces (rule B), a square's four uprights and a triangle's (refused, naming the inner circle, as the pin), and one
-  corner where main built one (three of an octagon's uprights at 9.3).
+  corner over several flats where main built one. There the pin lets each round stand alone: an octagon's three at 9.3 (1379.655060967 here,
+  1386.301756710 on the pin), a 12-gon's three and four at 9.7 and three at 12 (1436.993028592 here, 1486.784985570 on the pin).
+- Changed: six bodies main built with some of the picks as one corner and the others beside it, so that like picks were cut unlike. A hexagon's
+  three at 9 was 1216.420716989 and is 1233.732836391; an octagon's four at 9.3, five and four at 12; a 12-gon's eight and seven at 12. Each is
+  now the closed form of rounds that stand alone, and the pin's volume to 1e-9 mm3.
 - **PF7484.** A 20 mm cube, an upright cut back 0.2, the cut's two uprights and the three top edges rounded 1: refused `Unrolled`, reduced to
   7999.224 for 7987.291294. `flat_corner::find` declined a flat whose end edge was asked. It is taken now where that edge, and the end face's
   edges either side of it, are asked at the rounds' radius (`end_rolls`). The rounds there only take more away, so the sliver stays inside
