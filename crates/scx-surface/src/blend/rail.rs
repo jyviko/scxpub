@@ -2556,9 +2556,25 @@ impl Blend {
     /// first, then support 1's, each `u` then `v`, each cutting what the one before left.
     #[must_use]
     pub fn clip_to_extension(&self, k: &RailKnot, h: f64, which: [bool; 2]) -> ExtensionClip {
+        self.clip_to_extension_or(k, h, which, [None; 2])
+    }
+
+    /// [`Blend::clip_to_extension`] with the domains `wider` in place of the extended ones
+    /// where given (row PF1992: a flat patch carried on to where the trace expects its rail to
+    /// cross another blend's, `scx_blend`'s `trace::room`).
+    #[must_use]
+    pub fn clip_to_extension_or(
+        &self,
+        k: &RailKnot,
+        h: f64,
+        which: [bool; 2],
+        wider: [Option<[[f64; 2]; 2]>; 2],
+    ) -> ExtensionClip {
         let at = k.near().uv.map(|p| [p.x, p.y]);
         let ahead = k.ahead(h).map(|q| [q.x, q.y]);
-        clip_to_domains(self.trace_domains(), at, ahead, h, which)
+        let [d0, d1] = self.trace_domains();
+        let [w0, w1] = wider;
+        clip_to_domains([w0.unwrap_or(d0), w1.unwrap_or(d1)], at, ahead, h, which)
     }
 
     /// [`Blend::clip_to_extension`] against the given domains, both rails clipped: the run on

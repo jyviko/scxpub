@@ -13495,6 +13495,22 @@ fn once_routed(
             _ => {}
         }
     }
+    // a rail that crosses the seam it ran along from its end (rows PF1992, PF7394)
+    if let Some((face, vertex)) = crate::seam_left::crossed(body, &all, res.zone().mm()) {
+        return Err(InsertError::CornerSolve {
+            vertex,
+            at: corner_point(body, vertex),
+            cause: CornerError::LeavesSeam { face },
+        });
+    }
+    // two turns that pass each other round a closed face leave no strip to trim (row PF1992)
+    if let Some((face, vertex)) = crate::turns_passed::passed(body, &all, reach) {
+        return Err(InsertError::CornerSolve {
+            vertex,
+            at: corner_point(body, vertex),
+            cause: CornerError::TurnsPassed { face },
+        });
+    }
     // a net face trimmed a hair past its net's joint: the joint held as its end (row PF4480)
     crate::turn::hold_end_joints(plan, &mut all, res, budget, cx.stop)
         .map_err(|_| InsertError::Stopped)?;

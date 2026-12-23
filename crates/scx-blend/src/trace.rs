@@ -4423,6 +4423,10 @@ struct Tracer<'a> {
     /// PF1992, [`room`]): each step is cut where a foot's prediction leaves its domain, and
     /// the march ends where a foot stands on that boundary. `None` elsewhere.
     grown: Option<room::Domains>,
+    /// At the run's start and end, per support, the domain a flat B-spline support is carried
+    /// on over to the crossing the trace is sized for there (row PF1992,
+    /// [`room::flat_past`]), in place of the pin's half domain; `None` keeps the pin's.
+    flat_past: [[Option<[[f64; 2]; 2]>; 2]; 2],
     /// The planned end of a run on past a net's open end (row PF1992, [`room::EndCut`]): the
     /// march ends at its first knot whose section lies wholly past the end faces' planes
     /// (scx's own design, [`room::EndCut`]: the pin plans such an end only with one transfer).
@@ -5997,6 +6001,7 @@ fn run<R: Reach>(
         exit_past_end: None,
         proofs: rims.proofs(),
         grown: None,
+        flat_past: [[None; 2]; 2],
         planned: None,
     };
 
@@ -6038,6 +6043,16 @@ fn run<R: Reach>(
                 budget,
                 stop,
             )?;
+        }
+    }
+    // row PF1992: a flat B-spline support is carried on as far as the trace is sized for the
+    // crossing, as the plane it lies on is
+    for (slot, crossing) in tracer.flat_past.iter_mut().zip(to_crossing) {
+        if crossing > 0.0 {
+            let by = search_reach(reach, crossing);
+            for (d, s) in slot.iter_mut().zip(tracer.blend.whole_supports()) {
+                *d = room::flat_past(s.surface(), by, stop).map_err(|_| TraceError::Stopped)?;
+            }
         }
     }
     // row PF1992: feet held at their distances meet a side edge that leaves the end at a
@@ -11783,7 +11798,14 @@ impl<'a> Tracer<'a> {
                 match self.closing(&cur, dir, None, budget, stop)? {
                     Closing::Closed(_, c) if self.short(c.from(), c.to()) => break,
                     Closing::Closed(t_end, c)
-                        if self.closing_on_faces(&c, open, CELL_DEPTH, Some(&own), budget)? =>
+                        if self.closing_on_faces(
+                            &c,
+                            open,
+                            CELL_DEPTH,
+                            Some(&own),
+                            budget,
+                            stop,
+                        )? =>
                     {
                         leg.reached = t_end;
                         leg.close = Some(c);
@@ -11956,7 +11978,7 @@ impl<'a> Tracer<'a> {
                 if b.exits == leg.exits
                     && !self.short(b.close.from(), to)
                     && !after_short(b.spans)
-                    && self.closing_on_faces(&b.close, open, BACK_DEPTH, None, budget)? =>
+                    && self.closing_on_faces(&b.close, open, BACK_DEPTH, None, budget, stop)? =>
             {
                 Some((b.t_end, b.close, b.spans, b.joints))
             }
@@ -12021,7 +12043,7 @@ impl<'a> Tracer<'a> {
             };
             return Ok(match self.closing(&knot, dir, None, budget, stop)? {
                 Closing::Closed(t_end, c)
-                    if self.closing_on_faces(&c, open, BACK_DEPTH, None, budget)? =>
+                    if self.closing_on_faces(&c, open, BACK_DEPTH, None, budget, stop)? =>
                 {
                     Some((t_end, c, n, leg.joints.len()))
                 }
@@ -12082,7 +12104,7 @@ impl<'a> Tracer<'a> {
             return Ok(Closing::Unproved);
         };
         if let Some(open) = on_faces
-            && !self.closing_on_faces(&c, open, CELL_DEPTH, None, budget)?
+            && !self.closing_on_faces(&c, open, CELL_DEPTH, None, budget, stop)?
         {
             return Ok(Closing::OffFace(t_end, c));
         }
@@ -12175,6 +12197,7 @@ impl<'a> Tracer<'a> {
         off: u32,
         own: Option<&Own<'_>>,
         budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<bool, TraceError> {
         let to = c.to();
         for (j, s) in self.blend.supports().iter().enumerate() {
@@ -12202,14 +12225,16 @@ impl<'a> Tracer<'a> {
                     return Ok(false);
                 };
                 let side = self.cell_side(j, cell)?;
-                if side != UvSide::Inside
-                    && let Some(own) = own
-                    && own.holds(
-                        &[s0, 0.5 * (s0 + s1), s1].map(|u| s.surface().point(lerp(u))),
-                        budget,
-                    )?
-                {
-                    continue;
+                if side != UvSide::Inside {
+                    let on = [s0, 0.5 * (s0 + s1), s1].map(|u| s.surface().point(lerp(u)));
+                    if let Some(own) = own
+                        && own.holds(&on, budget)?
+                    {
+                        continue;
+                    }
+                    if self.on_seam(j, &on, stop, budget)? {
+                        continue;
+                    }
                 }
                 match side {
                     UvSide::Inside => {}
@@ -12228,6 +12253,37 @@ impl<'a> Tracer<'a> {
             }
         }
         Ok(true)
+    }
+
+    /// Whether every one of `points` lies on face `j`'s own parameter seam at a vanishing end,
+    /// within the seam's accuracy ([`Own::holds`]). The seam is no boundary of the face, which
+    /// lies on both its sides, so a rail that runs along it has not left the face; the region's
+    /// test cannot tell, as it reads the seam as a piece of the boundary (row `PF1992`: a
+    /// chamfer held into the point where two equal cylinders touch runs along both walls'
+    /// rulings there, and one of them is the wall's seam).
+    fn on_seam(
+        &self,
+        j: usize,
+        points: &[Point3],
+        stop: &Stop,
+        budget: &mut Budget,
+    ) -> Result<bool, TraceError> {
+        let face = self.face(j)?.id();
+        for (_, v) in self.vanish.iter().flatten() {
+            // the seam goes on through a vertex inside the face's height: two edges there
+            let seams = self
+                .body
+                .vertex(*v)
+                .into_iter()
+                .flat_map(scx_brep::Vertex::edges);
+            for seam in seams.filter(|x| x.fins().count() == 2 && x.fins().all(|f| f.face == face))
+            {
+                if Own::new(self.body, seam.id(), stop)?.holds(points, budget)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Row PF4468: where the trace the caller samples ([`Tracer::knots_by_newton`]) runs
@@ -12304,7 +12360,7 @@ impl<'a> Tracer<'a> {
                 if self.short(c.from(), c.to()) {
                     return Ok(None);
                 }
-                if self.closing_on_faces(&c, open, CELL_DEPTH, Some(&own), budget)? {
+                if self.closing_on_faces(&c, open, CELL_DEPTH, Some(&own), budget, stop)? {
                     return Ok(Some((k, c)));
                 }
             }
@@ -12607,13 +12663,17 @@ impl<'a> Tracer<'a> {
                 // row PF1992: the run on past a net's open end, both feet held in their
                 // supports' grown domains (`StepSolve`'s clip on the pin's trace domains)
                 Some(grown) => here.blend.clip_within(&cur, asked, grown),
-                None => here.blend.clip_to_extension(
+                None => here.blend.clip_to_extension_or(
                     &cur,
                     asked,
                     [0, 1].map(|j| {
                         !here.past.get(j).copied().unwrap_or(true)
                             && !open.get(j).copied().unwrap_or(true)
                     }),
+                    {
+                        let [start, end] = here.flat_past;
+                        if dir < 0.0 { start } else { end }
+                    },
                 ),
             };
             let bound = clip.limit.map(|l| (cur.t() + clip.h, l));
@@ -15022,6 +15082,7 @@ mod tests {
                 exit_past_end: None,
                 proofs: Proofs::Sample,
                 grown: None,
+                flat_past: [[None; 2]; 2],
                 planned: None,
                 far_edge: [None; 2],
                 free_end: false,
@@ -16188,6 +16249,7 @@ mod tests {
             exit_past_end: None,
             proofs: Proofs::Prove,
             grown: None,
+            flat_past: [[None; 2]; 2],
             planned: None,
             far_edge: [None; 2],
             free_end: false,
@@ -17599,6 +17661,7 @@ mod tests {
             exit_past_end: None,
             proofs: Proofs::Prove,
             grown: None,
+            flat_past: [[None; 2]; 2],
             planned: None,
             far_edge: [None; 2],
             free_end: false,

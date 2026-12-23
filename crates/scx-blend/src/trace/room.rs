@@ -28,13 +28,16 @@
 //! ([`Room::caps`]), never a reach.
 
 use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
+use scx_num::budget::{Stop, Stopped};
 use scx_num::domain::ParamDomain;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::math::EFF_ZERO_SQRT;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
+use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, Regularity};
 use scx_surface::Surface;
 use scx_surface::blend::{Blend, RailSpan};
 
@@ -372,6 +375,105 @@ pub(crate) fn grown(
     })
 }
 
+/// The domain a flat B-spline support `s` is carried on over so that a trace may run `past`
+/// (3D) beyond it: its own, grown at each side by that much of its size there or by the pin's
+/// half, whichever is more. `None`, the pin's half domain kept, where `s` is no B-spline, or
+/// is not proved both flat and regular over all of that domain (row PF1992).
+///
+/// A plane's trace has no such bound, so a flat patch in its place is held to one only by how
+/// it is written: a wall patch as high as the wall stopped a rail that the wall's plane carries
+/// to its crossing with the next blend's rail. The surface traced stays the patch, its end
+/// pieces' polynomials continued, which is what the proof reads ([`scx_nurbs_surface`]'s
+/// `extended_within`): every control point of the continuation in one plane, to what moving a
+/// net leaves of one ([`FLAT`]) and the continuation's own bound, every weight positive (the
+/// continuation refuses any other), and its normal vanishing nowhere, as a flat patch's
+/// parameters may still fold or run out past its sides. A curved patch keeps the pin's bound:
+/// its continuation is no surface the face names.
+///
+/// # Errors
+///
+/// [`Stopped`] once `stop` is set.
+pub(crate) fn flat_past(
+    s: &Surface,
+    past: f64,
+    stop: &Stop,
+) -> Result<Option<[[f64; 2]; 2]>, Stopped> {
+    let Surface::Nurbs(n) = s else {
+        return Ok(None);
+    };
+    if flat_off(n).is_none_or(|(off, size)| off > FLAT * size) {
+        return Ok(None);
+    }
+    let d = n.domain();
+    let m = d.mid();
+    let length = |p: Point2, q: Point2| (s.point(p) - s.point(q)).length();
+    let along = [
+        length(Point2::new(d.min().x, m.y), Point2::new(d.max().x, m.y)),
+        length(Point2::new(m.x, d.min().y), Point2::new(m.x, d.max().y)),
+    ];
+    if !along.iter().all(|&l| l > EFF_ZERO_SQRT) {
+        return Ok(None);
+    }
+    let [du, dv] = along;
+    let size = d.max() - d.min();
+    let by = [(size.x, du), (size.y, dv)].map(|(w, l)| w * SURFACE_EXTENSION.max(past / l));
+    let [bu, bv] = by;
+    let Some(to) = Extent2d::from_bounds(
+        d.min().x - bu,
+        d.min().y - bv,
+        d.max().x + bu,
+        d.max().y + bv,
+    ) else {
+        return Ok(None);
+    };
+    let Ok((net, Some(within))) = n.extended_within(to) else {
+        return Ok(None);
+    };
+    if flat_off(&net).is_none_or(|(off, size)| off > FLAT * size + within) {
+        return Ok(None);
+    }
+    match net.certify_regular(stop) {
+        Ok(Regularity::Regular) => Ok(Some([[to.min().x, to.max().x], [to.min().y, to.max().y]])),
+        Err(NurbsSurfaceError::Stopped(s)) => Err(s),
+        Ok(Regularity::NotCertified) | Err(_) => Ok(None),
+    }
+}
+
+/// How far, relative to the size of its coordinates, a net that is flat may read off its
+/// plane: what turning and moving it leaves of a flat one, a few of the last bits, with room.
+/// On coordinates up to 10 mm that is 1e-12 mm, up to 1 m 1e-10 mm. It only admits the patch to
+/// the wider clip: no plane takes its place, every station and bound is read on the patch
+/// itself, so what it stands off the plane is in the answer already, and added to the trace's
+/// bound it would be counted twice.
+const FLAT: f64 = 1e-13;
+
+/// How far `n`'s control points lie at most off the plane through three of them (the first,
+/// the farthest from it, and the farthest from their line), and the largest of their
+/// coordinates and spread. `None` where they lie on one line.
+fn flat_off(n: &NurbsSurface<3>) -> Option<(f64, f64)> {
+    let points = n.points().points();
+    let at = |p: &[f64; 3]| Vec3::from(*p);
+    let a = at(points.first()?);
+    let farthest = |of: &dyn Fn(Vec3) -> f64| {
+        points
+            .iter()
+            .map(|p| at(p) - a)
+            .max_by(|p, q| of(*p).total_cmp(&of(*q)))
+    };
+    let b = farthest(&|p| p.length())?;
+    let normal = b.cross(farthest(&|p| b.cross(p).length())?);
+    let len = normal.length();
+    if !(len > EFF_ZERO_SQRT * b.length() * b.length()) {
+        return None;
+    }
+    let off = |p: &[f64; 3]| ((at(p) - a).dot(normal) / len).abs();
+    let size = points
+        .iter()
+        .flatten()
+        .fold(b.length(), |m, x| m.max(x.abs()));
+    Some((points.iter().map(off).fold(0.0, f64::max), size))
+}
+
 fn grown_one(
     body: &Brep,
     e: EdgeId,
@@ -659,6 +761,41 @@ mod tests {
             assert!(!cut.past(Point3::new(0.0, 0.0, -4.5), Point3::new(2.0, 0.0, -4.5)));
         }
         assert!(EndCut::new(&[], Point3::new(0.0, 0.0, 0.0)).is_none());
+    }
+
+    /// Row PF1992: a flat patch is carried on over the whole reach asked, twice its height, and
+    /// one asked for less than the pin's half keeps the half. A patch bent off its plane is not;
+    /// nor is a flat one whose sides, 4 apart at its foot and 2 at its top 2 above, meet 2
+    /// further up, inside the reach: its parameters turn over there. The same patch asked for a
+    /// reach short of that is.
+    #[test]
+    fn a_flat_patch_alone_is_carried_on_and_only_while_its_parameters_stay_regular() {
+        let patch = |top: f64, lift: f64| {
+            let k = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = vec![
+                [-2.0, 0.0, 0.0],
+                [-top, 0.0, 2.0],
+                [2.0, 0.0, 0.0],
+                [top, lift, 2.0],
+            ];
+            let net = scx_nurbs_surface::Net::new(2, 2, points).unwrap();
+            Surface::Nurbs(std::sync::Arc::new(
+                NurbsSurface::new(k.clone(), k, net, None).unwrap(),
+            ))
+        };
+        let stop = Stop::default();
+        let over = |s: &Surface, past| flat_past(s, past, &stop).unwrap();
+        assert_eq!(
+            over(&patch(2.0, 0.0), 4.0),
+            Some([[-1.0, 2.0], [-2.0, 3.0]])
+        );
+        assert_eq!(
+            over(&patch(2.0, 0.0), 0.5),
+            Some([[-0.5, 1.5], [-0.5, 1.5]])
+        );
+        assert_eq!(over(&patch(2.0, 1e-6), 4.0), None);
+        assert_eq!(over(&patch(1.0, 0.0), 4.0), None);
+        assert!(over(&patch(1.0, 0.0), 0.5).is_some());
     }
 
     /// The pin's along-edge reach (`oblique_end_reach`): a prism's top edge from (0, 0) to

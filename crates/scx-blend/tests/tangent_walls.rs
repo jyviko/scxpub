@@ -63,7 +63,7 @@
 )]
 
 use crate::sc::b3::{chamfer_ask, cylinder, round_ask, sides_ask, vol};
-use scx_blend::{BlendAsk, BlendOptions, InsertError, SetbackWhy};
+use scx_blend::{BlendAsk, BlendOptions, CornerError, InsertError, SetbackWhy};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -262,12 +262,17 @@ fn two_equal_chamfers_into_a_tangent_end_are_refused_as_meeting_along_a_wall() {
 
 /// One branch chamfered alone has no other chamfer to run into: it is not refused by that name
 /// (row `PF7293`), and it adds what the held distance adds on that branch ([`HELD`]).
+///
+/// One rail runs along a wall's own seam from the tangent point and leaves it further on. In
+/// three of the sixteen its fit swings past the seam there first, by over twice what the edges
+/// are read to, and the chamfer is refused by that name (row `PF7394`).
 #[test]
 fn one_chamfer_alone_into_a_tangent_end_builds() {
     let mut failed = Vec::new();
+    let mut leaves = Vec::new();
     for (lean, d, held) in HELD {
         let body = joint(lean);
-        for (branch, want) in branches(&body).into_iter().zip(held) {
+        for (which, (branch, want)) in branches(&body).into_iter().zip(held).enumerate() {
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let what = format!("lean {lean} d {d} branch {branch:?} {proofs:?}");
                 let ask = chamfer_ask(branch.clone(), d);
@@ -297,12 +302,24 @@ fn one_chamfer_alone_into_a_tangent_end_builds() {
                             failed.push(format!("{what}: notes {:?}", out.noted()));
                         }
                     }
+                    Err(InsertError::CornerSolve {
+                        cause: CornerError::LeavesSeam { .. },
+                        ..
+                    }) => leaves.push((lean, d, which, proofs)),
                     Err(e) => failed.push(format!("{what}: {e:?}")),
                 }
             }
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+    assert_eq!(
+        leaves,
+        [
+            (60.0, 0.05, 0, Proofs::Sample),
+            (60.0, 0.05, 0, Proofs::Prove),
+            (90.0, 0.1, 1, Proofs::Prove),
+        ]
+    );
 }
 
 /// The point at the middle of `e`'s interval.

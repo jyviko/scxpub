@@ -257,6 +257,7 @@ fn march_joined(
         exit_past_end: first.exit_past_end,
         proofs: first.proofs,
         grown: None,
+        flat_past: [[None; 2]; 2],
         planned: None,
         far_edge: [None; 2],
         free_end: false,

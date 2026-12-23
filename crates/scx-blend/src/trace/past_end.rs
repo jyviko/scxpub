@@ -117,6 +117,7 @@ fn march_past(
         exit_past_end: run.exit_past_end,
         proofs: run.proofs,
         grown: Some(room.grown),
+        flat_past: [[None; 2]; 2],
         planned,
         far_edge: [None; 2],
         free_end: false,

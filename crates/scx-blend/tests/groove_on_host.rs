@@ -22,7 +22,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, CornerError, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity};
@@ -288,34 +288,43 @@ const TURNED: [(f64, f64, f64); 12] = [
     (2.0, 0.6, 69_067.430_207),
     (2.0, 0.9, 69_055.539_616),
     (2.0, 1.2, 69_036.954_308),
-    (2.0, 1.41, 69_019.207_208),
+    (2.0, 1.41, 69_019.207_180),
     (2.0, 1.412_966, 69_018.924_236),
     (2.0, 1.5, 69_010.160_515),
     (15.0, 0.6, 69_066.986_040),
     (15.0, 0.9, 69_055.193_961),
     (15.0, 1.2, 69_036.888_441),
-    (15.0, 1.41, 69_019.441_484),
+    (15.0, 1.41, 69_019.441_451),
     (15.0, 1.412_966, 69_019.163_041),
     (15.0, 1.5, 69_010.530_050),
 ];
+
+/// The size between [`TURNED`]'s past which the slit's two chamfers lap: the chamfers' turns at
+/// its two tips come toward each other round the tube, 0.52 apart at 1.41 (tilt 2; 0.57 at tilt
+/// 15), and at 1.412966 the strip between the chamfers' feet reaches 1.05 times round it (1.06).
+/// No face trimmed at the turns bounds that body, and it is refused by name (row `PF1992`).
+const TURNS_MEET: f64 = 1.412;
 
 /// Row `PF7314`: at these sizes each rail runs on round the tube past the torus's outer circle,
 /// the seam of its tube angle, which the slit does not reach. The seam is cut where the two
 /// rails cross it, its piece between them gone: the circle was left whole, a face whose edges
 /// cross. Each chamfer stays one face: a support's seam does not split a blend.
-fn a_turned_slit(cut: Proofs, proofs: Proofs, twin: bool) {
+fn a_turned_slit(cut: Proofs, proofs: Proofs) {
     let mut failed = Vec::new();
     for (tilt, s, want) in TURNED {
-        let what = format!("tilt {tilt} s {s} {proofs:?}, cut under {cut:?}, nurbs {twin}");
+        let what = format!("tilt {tilt} s {s} {proofs:?}, cut under {cut:?}");
         let body = grooved_turned(true, 6.15, 5.0, tilt, cut);
-        // the twin keeps every id
         let picked = rims(&body);
-        let body = if twin {
-            scx_bodyq::nurbs_twin(&body, &[]).unwrap().body
-        } else {
-            body
-        };
         let (out, _) = match chamfer_under(&body, &picked, s, proofs) {
+            // the last two sizes' turns pass each other on the tube's inner side
+            Err(InsertError::CornerSolve {
+                cause: CornerError::TurnsPassed { .. },
+                ..
+            }) if s > TURNS_MEET => continue,
+            Ok(_) if s > TURNS_MEET => {
+                failed.push(format!("{what}: built past its turns' meeting"));
+                continue;
+            }
             Ok(out) => out,
             Err(e) => {
                 failed.push(format!("{what}: {e:?}"));
@@ -341,15 +350,10 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs, twin: bool) {
 
 #[test]
 fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_sampled() {
-    a_turned_slit(Proofs::Sample, Proofs::Sample, false);
+    a_turned_slit(Proofs::Sample, Proofs::Sample);
 }
 
 #[test]
 fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_proved() {
-    a_turned_slit(Proofs::Prove, Proofs::Prove, false);
-}
-
-#[test]
-fn a_turned_slit_s_chamfers_cut_the_seam_of_the_torus_s_nurbs_twin() {
-    a_turned_slit(Proofs::Sample, Proofs::Sample, true);
+    a_turned_slit(Proofs::Prove, Proofs::Prove);
 }

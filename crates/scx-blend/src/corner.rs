@@ -6693,6 +6693,21 @@ pub enum CornerError {
         /// The side face.
         face: FaceId,
     },
+    /// Two chamfers turned into each other at both ends, whose turns' crossings on a closed
+    /// face lie past each other round it, or are too near to tell (row `PF1992`,
+    /// `turns_passed`): the strip they cut from it laps itself.
+    TurnsPassed {
+        /// The closed face.
+        face: FaceId,
+    },
+    /// A rail that runs along its closed face's own seam from a vanishing end swings past the
+    /// seam where it leaves it, by more than the two edges are read to (row `PF7394`,
+    /// `seam_left`): the seam's piece is not ended there, and the face's boundary would cross
+    /// itself.
+    LeavesSeam {
+        /// The closed face.
+        face: FaceId,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The stop was set.
@@ -6770,6 +6785,13 @@ impl fmt::Display for CornerError {
             Self::SideCutOffFace { .. } => {
                 f.write_str("the side-face turn's cut starts off the side face (row PF1631)")
             }
+            Self::TurnsPassed { .. } => f.write_str(
+                "the turns at the two ends of the chamfers pass each other round their closed \
+                 face (row PF1992)",
+            ),
+            Self::LeavesSeam { .. } => f.write_str(
+                "a rail crosses its closed face's own seam where it leaves it (row PF7394)",
+            ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
             Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
@@ -9313,7 +9335,10 @@ impl scx_brep::Located for CornerError {
             | Self::Leaves { edge } => edge.loci(),
             Self::Trace(c0) => c0.at().loci(),
             Self::Mixed(c0) => c0.loci(),
-            Self::SplitEndOffSupport { face } | Self::SideCutOffFace { face } => face.loci(),
+            Self::SplitEndOffSupport { face }
+            | Self::SideCutOffFace { face }
+            | Self::TurnsPassed { face }
+            | Self::LeavesSeam { face } => face.loci(),
             Self::Faces
             | Self::NoBall
             | Self::AxesApart { .. }
