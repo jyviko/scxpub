@@ -2805,8 +2805,7 @@ fn pieces(
             Some(w) => w.get(k.checked_sub(n.degree())?..=k)?,
             None => &[],
         };
-        // with ordinary weights the curve read from its stored numerators, as a point is, and
-        // from its points and weights, as one with derivatives is, are a rounding apart
+        // past these a product of a weight and a point is no longer a rounding from exact
         if !own.iter().all(|w| ordinary(*w)) {
             return None;
         }
@@ -2869,10 +2868,13 @@ fn middles(n: &NurbsCurve<3>, span: usize) -> Option<(Vec<[f64; 3]>, Vec<f64>)> 
 /// How far at most the one Bezier piece `made` is from `n` on `n`'s knot span `span`, share for
 /// share, `made` run backwards unless `forward` and its weights times `scale` those of `n` there.
 ///
-/// Both are read from what they are evaluated from, their stored numerators and weights. With
-/// `N`, `w` the numerator and weight of `n` about a point, `N'`, `w'` those of `made` and
-/// `p' = N' / w'`, the difference is `((N - N') - p' (w - w')) / w`: each difference is in the
-/// hull of its rows', `p'` in that of its rows' quotients, and `w` is over the least of its rows.
+/// `n` is the curve its points are read from, its stored numerators over its weights. `made` is
+/// read in two ways, and the answer is of both: a point from its stored numerators `H'`, and one
+/// with derivatives, as the net's series take it, from its weights and points `w' P'`, of which
+/// `H'` is the rounded product. With `N`, `w` the numerator and weight of `n` about a point,
+/// `N'`, `w'` those of `made`, `N'` over both, and `p' = N' / w'`, the difference is
+/// `((N - N') - p' (w - w')) / w`: each difference is in the hull of its rows', `p'` in that of
+/// its rows' quotients, and `w` is over the least of its rows.
 /// `None` for a weight not proved positive, or where a row is not finite.
 fn strays(
     n: &NurbsCurve<3>,
@@ -2901,10 +2903,12 @@ fn strays(
         if !(w.is_positive() && theirs.is_positive()) {
             return None;
         }
+        let points = stored.iter().zip(made.points().get(i)?);
         let (mut from, mut apart) = ([0.0; 3], [0.0; 3]);
         let pairs = from.iter_mut().zip(&mut apart);
-        for (((f, d), (x, o)), r) in pairs.zip(stored.iter().zip(&about)).zip(&row) {
-            let x = Ivl::from(*x) - own * Ivl::from(*o);
+        for (((f, d), ((x, p), o)), r) in pairs.zip(points.zip(&about)).zip(&row) {
+            let o = Ivl::from(*o);
+            let x = (Ivl::from(*x) - own * o).hull(own * (Ivl::from(*p) - o));
             *f = (x / own).mag();
             *d = (*r - x * scale).mag();
         }
@@ -3783,6 +3787,54 @@ mod tests {
             let curve = Curve::Nurbs(Arc::new(line(0.001, Some(weights))));
             let got = pieces(&curve, over, (0.0, 1.0, true), out);
             assert_eq!(got.is_some(), builds, "{weights:?}");
+        }
+    }
+
+    /// A piece of unequal weights has two readings where a product of a weight and a point is
+    /// not exact: a point alone from the rounded products, one with derivatives from the weights
+    /// and points. The bound holds both, with the run and against it, and is no less than the
+    /// products' own roundings over the weights. Far from the origin, where those are largest
+    /// beside the piece: the points are 0.1 apart at 1e6.
+    #[test]
+    fn a_pieces_two_readings_are_both_in_its_bound() {
+        let at = |x: f64, y: f64| [1e6 + x, y - 1e6, 4.3];
+        let points = vec![at(0.1, 0.1), at(0.2, 0.3), at(0.1, 0.4)];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let n = NurbsCurve::new(knots, points, Some(vec![1.1, 0.7, 1.3])).unwrap();
+        let curve = Curve::Nurbs(Arc::new(n));
+        let (over, out) = (Extent1d::new(0.0, 1.0).unwrap(), Vec3::X.map(Ivl::from));
+        for forward in [true, false] {
+            let (spans, _, cut) = pieces(&curve, over, (0.0, 1.0, forward), out).unwrap();
+            let [RimSpan { curve: made, .. }] = spans.as_slice() else {
+                panic!("{} spans", spans.len());
+            };
+            let Curve::Nurbs(net) = made else {
+                panic!("{made:?}");
+            };
+            // how far each control point's two readings are apart
+            let weighted = net.weighted_points().unwrap().iter();
+            let rows = weighted.zip(net.points()).zip(net.weights().unwrap());
+            let mut rounded = 0.0_f64;
+            for ((h, p), &w) in rows {
+                for (h, p) in h.iter().zip(p) {
+                    let (product, rest) = scx_num::eft::two_prod(*p, w);
+                    assert_eq!(product.to_bits(), h.to_bits());
+                    rounded = rounded.max(rest.abs() / w);
+                }
+            }
+            assert!(rounded > 1e-11, "{rounded:e}");
+            assert!(cut >= rounded && cut < 1e-8, "{cut:e} under {rounded:e}");
+            let own = 256.0 * f64::EPSILON * 1.5e6;
+            for k in 0..=16 {
+                let t = f64::from(k) / 16.0;
+                let u = if forward { t } else { 1.0 - t };
+                let want = curve.point(t);
+                let jet = made.jet::<1>(u, scx_nurbs::Approach::Above).point;
+                for got in [made.point(u), jet] {
+                    let off = (got - want).length();
+                    assert!(off <= cut + own, "{t} {forward}: {off:e} over {cut:e}");
+                }
+            }
         }
     }
 
