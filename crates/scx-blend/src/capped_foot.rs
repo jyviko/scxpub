@@ -657,6 +657,7 @@ fn fill(
         .flat_map(|c| c.blended().iter().copied())
         .collect();
     let nets = crate::geom::NetPlan {
+        stations: &[],
         turned: &turned,
         proofs,
     };

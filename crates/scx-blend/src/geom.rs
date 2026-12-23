@@ -1975,6 +1975,7 @@ pub fn faces_under(
     stop: &Stop,
 ) -> Result<Vec<BlendFace>, GeomError> {
     let nets = NetPlan {
+        stations: &[],
         turned: &[],
         proofs,
     };
@@ -2123,7 +2124,15 @@ pub(crate) struct NetPlan<'a> {
     /// intersector's). Under [`Proofs::Sample`] they are the pin's sampled fit, the solve
     /// deciding on them as the pin's does ([`NetBy::Turn`], the
     /// [`DecisionSite::TurnNet`](scx_num::cert::DecisionSite::TurnNet) fork, row PF3747).
+    /// The same holds of the run whose net a crease ring crosses with the faces beside it
+    /// (`crease_ring`, row PF3782): how many arcs cross, and between which rails, picks the
+    /// round's topology.
     pub(crate) turned: &'a [EdgeId],
+    /// Spine parameters where the net of each run in `turned` is the exact section
+    /// ([`Run::stations`]), beside those its ends ask for: the caller meets the net there
+    /// with a face it is near tangent to, where the net's distance from the round, small as it
+    /// is, moves the meeting far (`crease_ring`, row PF3782). One outside the run is not read.
+    pub(crate) stations: &'a [f64],
     /// The caller's proofs, for every other run.
     pub(crate) proofs: Proofs,
 }
@@ -2132,6 +2141,7 @@ impl NetPlan<'_> {
     /// Every net proved and fitted to the allowance: for callers that read the faces'
     /// bounds to decide.
     pub(crate) const PROVED: NetPlan<'static> = NetPlan {
+        stations: &[],
         turned: &[],
         proofs: Proofs::Prove,
     };
@@ -2203,6 +2213,13 @@ pub(crate) fn chain_faces(
         for t in cap_stations(run, &r, tol) {
             if !stations.contains(&t) {
                 stations.push(t);
+            }
+        }
+        if net == NetBy::Turn {
+            for &t in nets.stations {
+                if !stations.contains(&t) {
+                    stations.push(t);
+                }
             }
         }
         let mut contacts = Vec::new();
@@ -4181,7 +4198,8 @@ enum NetBy {
     /// fit (research 80 `SE1j`).
     Fit,
     /// The run is at any other turn mitre, whose solve reads its net as a surface
-    /// (`corner::mitre`, rows PF2539, PF3747): the certified net, or under
+    /// (`corner::mitre`, rows PF2539, PF3747), or a crease ring's, whose loops are chosen by
+    /// the net's crossings (`crease_ring`, row PF3782): the certified net, or under
     /// [`Proofs::Sample`] the pin's sampled fit, through the
     /// [`DecisionSite::TurnNet`](scx_num::cert::DecisionSite::TurnNet) fork
     /// ([`Ctx::closing_net`]).
@@ -10320,7 +10338,8 @@ impl Ctx<'_> {
             Some(_) => self
                 .blend
                 .to_nurbs_sampled(open, joints, stations, tol, fit, budget, stop)?,
-            // a turn mitre's solve decides on this net (rows PF2539, PF3747): certified, or
+            // a turn mitre's solve (rows PF2539, PF3747) or a crease ring's choice of loops
+            // (row PF3782) decides on this net: certified, or
             // under Proofs::Sample the pin's sampled fit, the decisions then the pin's
             None if self.net == NetBy::Turn => {
                 let ask = NetAsk {
@@ -10361,7 +10380,7 @@ impl Ctx<'_> {
         // Decided, the basis its site's mark records
         let basis = match owed {
             Some(owed) => Some(owed.site().map_or(Basis::Sampled { owed }, Site::basis)),
-            // the sampled arm's net decided the mitre, unless it is the exact net (a revolved
+            // the sampled arm's net decided the mitre or the ring, unless it is the exact net (a revolved
             // or walled round), which both arms build alike (`Blend::to_nurbs_deferred`)
             None => net.deferred().map(|(_, basis)| decided.unwrap_or(basis)),
         };
@@ -14227,6 +14246,7 @@ mod tests {
         let (turn, other) = (EdgeId::from_raw(2), EdgeId::from_raw(3));
         for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
             let nets = NetPlan {
+                stations: &[],
                 turned: &[turn],
                 proofs,
             };

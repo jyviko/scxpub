@@ -12,8 +12,8 @@
 //!
 //! **Here**, the same route written straight into the body's topology (no Boolean, the
 //! 12-06 crease-W ruling): the round is the run's face as the insert builds a closed run's
-//! ([`crate::geom::faces`] on the plan traced past both faces), its certified net whole round
-//! the edge. The creases are its certified crossings (`scx_ssi::general::intersect`, the net
+//! ([`crate::geom::chain_faces`] on the plan traced past both faces), its net whole round the
+//! edge by the `TurnNet` fork, as this route decides on it. The creases are its certified crossings (`scx_ssi::general::intersect`, the net
 //! read as the round's sheet) with each face beside rail 0's support across an edge rail 0
 //! crosses; each crease's ends lie on rail 0 and on that edge. A planar face is cut on past
 //! its own box, over all the sheet covers: the crease beside a rod's end disc runs outside
@@ -46,15 +46,33 @@
 //!   with a [`Dip`], the rib only to the dip's meeting on it, the dip's second piece, rail 1
 //!   between the dip's ends, its first piece and the rib back.
 //!
-//! **Certified**: the net's bound, the rails on it, the creases by their certificates (each
-//! edge records its distance from the intersection, each pcurve its residual, the round's
-//! widened by the net's gap from the round). No sampled section.
+//! **Certified** under [`Proofs::Prove`] and [`Proofs::Defer`]: the net's bound, the rails on it, the creases by
+//! their certificates (each edge records its distance from the crossing of the net with the
+//! face, not from the exact round's crossing; each pcurve its residual, the round's widened by
+//! the net's gap from the round). No sampled section. Defer proves too: the crossings of the
+//! net choose the loops (which faces are cut, one arc, a seam pair, a [`Dip`], a [`Far`] cut or
+//! a refusal), and a net refined later cannot repair a loop already chosen.
+//!
+//! **Decided** under [`Proofs::Sample`] (row PF3782): the net is the pin's sampled fit
+//! (`sampled_span_error`) on the same certified trace, through the
+//! [`DecisionSite::TurnNet`](scx_num::cert::DecisionSite::TurnNet) fork
+//! ([`crate::geom::NetPlan`]), and those choices rest on it. The rails' uses, the creases'
+//! edges and their uses on the round take the face's basis
+//! ([`Basis::Decided`], [`BlendFace::sampled`]), each with its own number as above: the
+//! branch's distance on the edge, the residual and the net's (sampled) gap on the round's use.
+//! The use on the cut face keeps its certified residual, which reads the crease and that face
+//! alone. The operation is noted decided ([`Cx::rest_pending`]). An exact net (revolved or
+//! walled) is the same in every mode and unmarked.
+//!
+//! **Exact where the creases end**: in every mode the net is the round's exact section at each
+//! place a rail crosses an edge of its face ([`rail_crossings`]), where a crease runs nearly along
+//! the edge and the net's distance from the round would move its end far along it.
 //!
 //! **Checked, not assumed**: the draft's finish checks the faces it touched; the result must
 //! have the body's count of solids.
 //!
 //! **Taken** (decided from the plan before anything is built): one concave chain of one link,
-//! a closed edge, a traced run with a certified net (no sampled trace), a circular round of
+//! a closed edge, a run traced again certified (no sampled trace), a circular round of
 //! one radius, one support a cylinder and the other not a plane square to its axis (or both
 //! cylinders, the boss the one whose rail stays: a leaning boss on a rod, row PF6104), and
 //! every overflow a rail leaving its face ([`Overflow::Leaves`]). Anything else is left to [`crate::crease`].
@@ -193,6 +211,18 @@ fn taken(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Taken> {
     })
 }
 
+/// A rail's record on its uses: its bound certified, or, on a net fitted by samples, its
+/// sampled distance with the face's basis ([`BlendFace::sampled`]).
+fn rail_record(
+    face: &BlendFace,
+    rail: &FaceRail,
+) -> Result<Option<Arc<Recorded>>, crate::insert::Uncertified> {
+    match face.sampled {
+        Some(basis) => crate::insert::sampled_bound(rail.bound, basis),
+        None => crate::insert::use_bound(rail.bound),
+    }
+}
+
 /// The round's face whole round the edge as a one-face sheet: rail 0 and rail 1 each closed
 /// on its start, and the section at the edge's vertex as its seam (used twice). Its uses'
 /// pcurves are the net's own (the rails' and ribs' `on_blend`).
@@ -214,7 +244,7 @@ fn round_sheet(
     let vertices = vec![*ends.first()?, *ends.get(1)?];
     let mut edges: Vec<RegionEdge> = Vec::with_capacity(3);
     for (j, r) in rails.iter().enumerate() {
-        let bound = crate::insert::use_bound(r.bound).ok()?;
+        let bound = rail_record(face, r).ok()?;
         edges.push(RegionEdge {
             curve: r.curve.clone(),
             over: r.over,
@@ -251,6 +281,148 @@ fn round_sheet(
         ],
     };
     open_face(&vertices, edges, round, doc).ok()
+}
+
+/// The spine parameters where a rail of `run` meets a boundary edge of its face, other than
+/// the run's own edge and a seam, in order: every one, where it leaves the face and where it
+/// comes back (the plan's leaves stop at the first each way). They are where the net is asked
+/// for its exact section, and decide nothing. Each rail is searched as the cubic in space with
+/// the traced spans' ends and tangents, and each crossing found is then solved on the ball's own
+/// stations ([`on_the_edge`]): a net's knot line a few `1e-9` beside the corner where its crease
+/// ends is a second crossing there that the intersector cannot tell from the first. A stretch
+/// run along an edge gives its two ends. None on a closed-form run, whose net is exact.
+///
+/// # Errors
+///
+/// Those of [`Curve::meetings`], an edge or a rail that has no curve passed over.
+fn rail_crossings(
+    body: &Brep,
+    run: &crate::Run,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, scx_curve::CurveError> {
+    let mut out = Vec::new();
+    for (j, (support, face)) in run.blend().supports().iter().zip(run.faces()).enumerate() {
+        let Some(rail) = rail_curve(run, j, support.surface()) else {
+            continue;
+        };
+        let (Some(first), Some(last)) = (run.spans().first(), run.spans().last()) else {
+            continue;
+        };
+        let Some(over) = Extent1d::new(first.t()[0], last.t()[1]) else {
+            continue;
+        };
+        let edges = crate::leave::candidates_of(body, None, face).unwrap_or_default();
+        for c in edges.iter().filter(|c| !run.covers(c.edge)) {
+            let [a, b] = c.interval;
+            let Some(edge_over) = Extent1d::new(a, b) else {
+                continue;
+            };
+            let reach = tol + run.bound() + c.accuracy;
+            let met = rail.meetings(over, c.curve, edge_over, reach, budget, stop)?;
+            for m in met.meets {
+                match m {
+                    scx_curve::Meeting::Point { t: [t, _], .. } => {
+                        out.push(on_the_edge(run, j, c.curve, edge_over, t, budget, stop)?);
+                    }
+                    scx_curve::Meeting::Overlap { over: [r, _], .. } => {
+                        out.extend([r.min(), r.max()]);
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    Ok(out)
+}
+
+/// The spine parameter by `t` where rail `j`'s foot, at the ball's exact station, is on `edge`:
+/// Newton along the rail on the foot's distance from the edge's tangent line at its nearest
+/// point, until it stops shrinking. `t` as it is where a station or a foot is not found, or the
+/// rail runs along the edge there.
+fn on_the_edge(
+    run: &crate::Run,
+    j: usize,
+    edge: &Curve,
+    over: Extent1d,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, scx_curve::CurveError> {
+    let foot = |t: f64| {
+        let at = run
+            .blend()
+            .station_from(t, crate::leave::seed(run.spans(), t));
+        at.ok().and_then(|s| s.feet().get(j).copied())
+    };
+    let (mut best, mut least, mut at) = (t, f64::INFINITY, t);
+    for _ in 0..CROSSING_SOLVES {
+        budget.charge(1)?;
+        // the rail's speed by a central difference: it only steers the step
+        let h = 1e-6 * (1.0 + at.abs());
+        let (Some(p), Some(a), Some(b)) = (foot(at), foot(at - h), foot(at + h)) else {
+            break;
+        };
+        let near = match edge.invert_within(p, Some(&over), budget, stop) {
+            Ok(scx_curve::Inversion::Inside(f)) => f.at,
+            Err(e @ (scx_curve::CurveError::Exhausted(_) | scx_curve::CurveError::Stopped)) => {
+                return Err(e);
+            }
+            Ok(_) | Err(_) => break,
+        };
+        let off = p - edge.point(near);
+        let gap = off.length();
+        if gap.partial_cmp(&least) != Some(core::cmp::Ordering::Less) {
+            break;
+        }
+        (best, least) = (at, gap);
+        let along = edge.jet::<1>(near, scx_nurbs::Approach::Above).d[0];
+        let speed = (b - a) * (0.5 / h);
+        let across = speed - along * (speed.dot(along) / along.dot(along));
+        let rate = across.dot(across);
+        if rate.partial_cmp(&(1e-6 * speed.dot(speed))) != Some(core::cmp::Ordering::Greater) {
+            break;
+        }
+        at -= off.dot(across) / rate;
+    }
+    Ok(best)
+}
+
+/// The most steps [`on_the_edge`] takes: each squares the error of a start within the approximation
+/// tolerance, so three reach the rounding.
+const CROSSING_SOLVES: usize = 8;
+
+/// Rail `j` of `run` on its support's `surface` in space, over the spine's parameter: the cubic
+/// with the ends and the tangents of each traced span.
+fn rail_curve(run: &crate::Run, j: usize, surface: &Surface) -> Option<Curve> {
+    let (mut knots, mut points) = (Vec::new(), Vec::new());
+    for span in run.spans() {
+        let [a, b] = span.t();
+        let [p0, p1, p2, p3] = *span.controls().get(j)?;
+        let at = |uv, leg: scx_num::vector2d::Vec2, side| {
+            let jet = surface.jet::<1>(uv, [side; 2]);
+            let zero = Vec3::new(0.0, 0.0, 0.0);
+            let part = |i, k| jet.get(i, k).unwrap_or(zero);
+            let (su, sv) = (part(1, 0), part(0, 1));
+            (Point3::ORIGIN + jet.point(), su * leg.x + sv * leg.y)
+        };
+        // a Bezier leg is a third of the span's derivative, in uv as in space
+        let (q0, d0) = at(p0, p1 - p0, scx_nurbs::Approach::Above);
+        let (q3, d3) = at(p3, p3 - p2, scx_nurbs::Approach::Below);
+        if knots.is_empty() {
+            knots.extend([a; 4]);
+            points.push(q0.to_array());
+        }
+        knots.extend([b; 3]);
+        points.extend([q0 + d0, q3 - d3, q3].map(Point3::to_array));
+    }
+    knots.extend(knots.last().copied());
+    let knots = scx_nurbs::KnotVector::new(3, knots).ok()?;
+    scx_nurbs::NurbsCurve::new(knots, points, None)
+        .ok()
+        .map(|c| Curve::Nurbs(Arc::new(c)))
 }
 
 /// The round of a closed concave chain at a cylinder boss's foot, its rail leaving the other
@@ -300,8 +472,7 @@ pub(crate) fn ring(
         doc.resolution().approx(),
         budget,
         cx.stop,
-        // the route is certified whole (module docs): its round is traced so under any
-        // proofs, as its net is built
+        // the round is traced certified under any proofs; its net is forked below
         Proofs::Prove,
     )
     .map_err(InsertError::Plan)?;
@@ -314,17 +485,35 @@ pub(crate) fn ring(
     };
     let blend = run.blend();
     // the round's face whole round the edge, as the insert builds a closed run's face: its
-    // certified net, the rails with their pcurves on both supports, and the section at the
-    // edge's vertex where it closes
-    // perf: the certified net is most of the op: #17016's round costs 212.6e9 instructions:u
-    // (about 10 s) against main's refusal at 19.7e9 and the pin's 1.13 s; the net alone about
-    // 6 s (blend-roll14, SD row asked)
-    let faces = crate::geom::faces(
+    // net, the rails with their pcurves on both supports, and the section at the edge's
+    // vertex where it closes. The creases decide on the net itself, so it goes through the
+    // `TurnNet` fork (`Ctx::closing_net`): certified under Prove and Defer, the pin's sampled
+    // fit under Sample (row PF3782)
+    // perf: under Prove and Defer the certified net is most of the op: #17016's round costs 212.6e9
+    // instructions:u (about 10 s) against main's refusal at 19.7e9 and the pin's 1.13 s; the
+    // net alone about 6 s (blend-roll14, SD row asked)
+    // Each crease ends where rail 0 crosses a sharp edge, and runs along that edge there (the
+    // round touches rail 0's support, which the edge bounds). A net off the round by its
+    // allowance meets the face beside the edge there far off along it: #17016's sampled net,
+    // within 5e-6 mm, by 2e-3 mm, past what the crease's ends are held to. So the net is the
+    // exact section at each crossing, as at the point two mitred rounds share
+    // (`Run::stations`, row PF2811), in every mode
+    // perf: one search of each rail against each edge of its face, and up to a span more in the
+    // net for each crossing
+    let crossings = rail_crossings(body, run, tol, budget, cx.stop)
+        .map_err(|e| curve_miss(e, || unrolled(RollWhy::NotExact)))?;
+    let nets = crate::geom::NetPlan {
+        stations: &crossings,
+        turned: &[run.lead()],
+        proofs: cx.settings.proofs,
+    };
+    let (faces, _) = crate::geom::chain_faces(
         body,
         &past,
         0,
         doc.resolution().approx(),
         NetFit::Exact,
+        nets,
         budget,
         cx.stop,
     )
@@ -336,9 +525,16 @@ pub(crate) fn ring(
     let [face] = faces.as_slice() else {
         return Err(unrolled(RollWhy::Chain));
     };
-    if face.sampled.is_some() {
-        return Err(unrolled(RollWhy::NotExact));
-    }
+    // the fork's sampled arm: noted before the creases are read from the net, so a memo filled
+    // meanwhile is kept decided, and placed on the round once it is written
+    let decided = match face.sampled {
+        None => None,
+        Some(basis) => match basis.decided() {
+            Some(owed) if owed == Owed::TurnNet => Some(cx.rest_pending(owed)),
+            // a net whose own proof did not close is not this route's
+            _ => return Err(unrolled(RollWhy::NotExact)),
+        },
+    };
     let (
         FaceEnd::Join {
             vertex: v0,
@@ -424,6 +620,9 @@ pub(crate) fn ring(
     };
     if crate::crease::solids(&done) != crate::crease::solids(body) {
         return Err(unrolled(RollWhy::Blocked { face: round }));
+    }
+    if let Some(pending) = &decided {
+        cx.place(pending, scx_brep::Entity::Face(round));
     }
     let made = vec![crate::MadeFace {
         face: round,
@@ -657,7 +856,7 @@ fn write(
     knots.extend(cuts.iter().map(|c| (c.0, c.1)));
     knots.push(last);
     let rail_bound = |r: &FaceRail| {
-        crate::insert::use_bound(r.bound).map_err(|_| InsertError::Unbounded { edge, face: r.face })
+        rail_record(face, r).map_err(|_| InsertError::Unbounded { edge, face: r.face })
     };
     let bound0 = rail_bound(r0)?;
     // the kept pieces: every other span, from the rib's vertex
@@ -2155,30 +2354,40 @@ fn creases(
             return Err(not_exact());
         };
         let tol = res.approx().mm();
-        // the records, as the Boolean's imprint keeps a traced branch's (its certificate's
-        // distance on the edge, each residual on its use), the round's widened by the gap
-        // between the net it was traced on and the round
+        // the records, as the Boolean's imprint keeps a traced branch's: on the edge its
+        // certificate's distance from the net's crossing with the face (no bound to the exact
+        // round's crossing, which the net's gap moves by more the flatter the two cross); on
+        // each use its residual, the round's widened by the gap between the net and the round.
+        // Where samples chose the net (Decided) they chose this branch too: the edge and its
+        // use on the round take the face's basis. The cut face's residual reads neither
         let piece = |branch: &scx_ssi::general::Branch| -> Option<Piece> {
             let cert = &branch.certificate;
             let stated = cert.curve.cert(Reads::NONE);
             let accuracy = scx_num::units::Accuracy::new(stated.bound).map(|acc| {
                 Arc::new(Recorded {
                     acc,
-                    basis: Basis::Certified(stated),
+                    basis: face.sampled.unwrap_or(Basis::Certified(stated)),
                 })
             });
-            let residual = |k: usize, widen: f64| {
-                let w = match cert.on_surface.get(k) {
-                    Some(scx_ssi::general::OnSurface::Within(w)) => w.mm(),
-                    _ => 0.0,
-                } + widen;
+            let within = |k: usize| match cert.on_surface.get(k) {
+                Some(scx_ssi::general::OnSurface::Within(w)) => w.mm(),
+                _ => 0.0,
+            };
+            let residual = |w: f64| {
                 if w <= tol {
                     Ok(None)
                 } else {
                     crate::insert::certified(w * (1.0 + f64::EPSILON)).map(Some)
                 }
             };
-            let (Ok(on_round), Ok(on_face)) = (residual(0, gap), residual(1, 0.0)) else {
+            let round = within(0) + gap;
+            let on_round = match face.sampled {
+                Some(basis) => {
+                    crate::insert::sampled_bound(Some(round * (1.0 + f64::EPSILON)), basis)
+                }
+                None => residual(round),
+            };
+            let (Ok(on_round), Ok(on_face)) = (on_round, residual(within(1))) else {
                 return None;
             };
             Some(Piece {
@@ -2573,6 +2782,96 @@ mod tests {
 
     use super::*;
     use crate::Size;
+
+    /// Row `PF3782`: a rail that crosses its face's edges more than once each way. The round of
+    /// 1 at the foot of the radius 6 boss on the six-section loft (#17016) leaves the loft's
+    /// top across two edges and comes back across both; the plan stops at the first crossing
+    /// each way. Every crossing is given once, the ball's foot there on its edge to 1e-12 mm (the
+    /// rounding of coordinates of 35 mm, 4e-15, with room for the station's solve).
+    #[test]
+    fn every_place_a_rail_crosses_an_edge_is_found() {
+        let doc = Document::default();
+        let stop = Stop::new();
+        // #17016's loft with its boss (`tests/loft_boss_foot_round.rs`)
+        let body = scx_record::read_text(
+            include_str!("../tests/data/six_section_loft_boss.txt"),
+            &doc,
+            scx_record::Limits::default(),
+        )
+        .unwrap();
+        // the foot: the closed edge between the boss (a cylinder) and the loft's top
+        let at = Point3::new(6.0, 0.0, 33.0);
+        let foot = body
+            .edges()
+            .filter(|e| e.ends()[0] == e.ends()[1])
+            .min_by(|a, b| {
+                let far = |e: &scx_brep::Edge<'_>| (e.start().point() - at).length();
+                far(a).total_cmp(&far(b))
+            })
+            .unwrap()
+            .id();
+        let asks = [BlendAsk {
+            edges: vec![foot],
+            size: Size::Radius(Length::from_mm(1.0)),
+            section: Section::Circle,
+        }];
+        let approx = doc.resolution().approx();
+        let mut budget = Budget::unlimited();
+        let plan = crate::plan::plan(&body, &asks, approx, &mut budget, &stop).unwrap();
+        let t = taken(&body, &plan, &asks).unwrap();
+        let past = crate::plan::plan_continuing(
+            &body,
+            &asks,
+            t.faces,
+            [None, None],
+            approx,
+            &mut budget,
+            &stop,
+            Proofs::Prove,
+        )
+        .unwrap();
+        let [run] = past.chains()[0].trace().unwrap().runs() else {
+            panic!("one run");
+        };
+        let tol = approx.mm();
+        let got = rail_crossings(&body, run, tol, &mut budget, &stop).unwrap();
+        // two out and two back
+        assert_eq!(got.len(), 4, "{got:?}");
+        let top = crate::leave::candidates_of(&body, None, t.faces[0]).unwrap();
+        let mut crossed = Vec::new();
+        for &at in &got {
+            let seed = crate::leave::seed(run.spans(), at);
+            let foot = run.blend().station_from(at, seed).unwrap().feet()[0];
+            let on = top.iter().filter(|c| c.edge != run.lead()).find(|c| {
+                let over = Extent1d::new(c.interval[0], c.interval[1]).unwrap();
+                match c.curve.invert_within(foot, Some(&over), &mut budget, &stop) {
+                    Ok(scx_curve::Inversion::Inside(f)) => {
+                        (c.curve.point(f.at) - foot).length() <= 1e-12
+                    }
+                    _ => false,
+                }
+            });
+            crossed.push(
+                on.unwrap_or_else(|| panic!("{at}: {foot:?} on no edge"))
+                    .edge,
+            );
+        }
+        // each of the two edges is crossed out and back
+        crossed.sort();
+        assert!(
+            crossed[0] == crossed[1] && crossed[2] == crossed[3],
+            "{crossed:?}"
+        );
+        assert_ne!(crossed[1], crossed[2]);
+        // and the plan's own leaves, the first each way, are among them
+        for o in plan.overflows() {
+            let Overflow::Leaves { leave, .. } = o else {
+                panic!("{o:?}");
+            };
+            let [a, b] = leave.t();
+            assert!(got.iter().any(|t| (a..=b).contains(t)), "{a} {b} {got:?}");
+        }
+    }
 
     /// Row `PF6104`'s case: cylinder `a` (radius 1, length 6, along `x`) united with `b`
     /// (radius 0.49) leaning `lean` degrees from `x` towards `z`, and the ask of a round of 0.1
