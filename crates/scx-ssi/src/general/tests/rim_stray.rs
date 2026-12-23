@@ -266,6 +266,35 @@ fn a_rail_that_leaves_the_plane_just_past_a_knot_leaves_one_curve() {
     }
 }
 
+/// The rail lies over the plane by up to `6.1e-6`, crosses it `5e-6` before its knot at 1 and
+/// follows it to `3e-10` from there on. The arc from the crossing to the knot is shorter than
+/// the resolution and is the start of the run after it: one curve, and no touch in its middle
+/// (the reported groove's bevel, where the Boolean refused two).
+#[test]
+fn a_rail_that_meets_the_plane_just_before_a_knot_leaves_one_curve_and_no_touch() {
+    // h = -s (t - e) (1.2 - t) over the first span, t back from the knot
+    let (s, e) = (1.7e-5, 5e-6);
+    let b = [-1.2 * e, 0.6 - 0.7 * e, 0.2 * (1.0 - e)].map(|x| -s * x);
+    let before = [
+        b[2],
+        0.5 * (b[1] + b[2]),
+        (b[0] + 4.0 * b[1] + b[2]) / 6.0,
+        0.5 * (b[0] + b[1]),
+        b[0],
+    ];
+    let along = [b[0], 3e-10, -3e-10, 3e-10, 0.0];
+    for first in [false, true] {
+        let rows = feet(&[before, along], first);
+        assert_eq!(rows.len(), 1, "{first}: {rows:?}");
+        let (start, end) = (rows[0][0], rows[0][512]);
+        // it may start as early as the rail is within a span's bar of the plane
+        let bar = SPAN * SLOPE / (1.2 * s);
+        assert!(start[0] <= 1.0 && start[0] >= 1.0 - 1.1 * bar, "{start:?}");
+        assert!((end[0] - 2.0).abs() < 1e-9, "{end:?}");
+        assert!(rows[0].iter().all(|p| p[1].abs() < SPAN), "{first}");
+    }
+}
+
 /// The rail of the last test, but over the plane by up to `6e-6` after the knot, 16 of a
 /// span's bars out, before it crosses the plane half a unit on: two curves, the run along the
 /// rail and the crossing, and nothing between them.
@@ -283,5 +312,64 @@ fn a_rail_that_leaves_the_plane_before_it_crosses_it_leaves_two_curves() {
         assert!(t >= 0.0 && s * t * t * (0.5 - t) / SLOPE <= SPAN, "{t}");
         assert!((rows[1][0][0] - 1.5).abs() < 1e-6, "{:?}", rows[1][0]);
         assert!((rows[1][512][0] - 2.0).abs() < 1e-9, "{:?}", rows[1][512]);
+    }
+}
+
+/// A rail under the plane that touches it inside a span, to second order, at a point the grid
+/// has (a half) and at one it has not (three tenths): the section is the graph on both sides
+/// of the touch, whole, however it is cut there.
+#[test]
+fn a_rail_that_touches_the_plane_between_its_knots_loses_none_of_the_graph() {
+    for at in [0.5_f64, 0.3] {
+        // h = s (t - at)^2, 6e-6 at most
+        let s = 4.0 * DIP / (4.0 * at.max(1.0 - at) * at.max(1.0 - at));
+        let b = [at * at, -at * (1.0 - at), (1.0 - at) * (1.0 - at)].map(|x| s * x);
+        whole(b, &|t| s * (t - at) * (t - at));
+    }
+}
+
+/// A rail on the plane at a knot, under it after, and over it past three fifths: the edge
+/// is zero at one end only and crossed once. The section is the graph from the knot to the
+/// crossing. The same rail turned over: the graph from the crossing to the span's end.
+#[test]
+fn a_rail_on_the_plane_at_one_knot_keeps_the_graph_to_its_crossing() {
+    let (s, at) = (6e-5, 0.6);
+    // h = s t (at - t)
+    let b = [0.0, 0.5 * at, at - 1.0].map(|x| s * x);
+    whole(b, &|t| s * t * (at - t));
+    whole(b.map(|x| -x), &|t| -s * t * (at - t));
+}
+
+/// Checks the section of a one-span bevel whose rail dips by the quadratic of Bernstein
+/// coefficients `b`, which is `h`: every point on the graph `y = h / 0.3`, and the graph
+/// covered wherever it lies off the rail by more than a span's bar.
+fn whole(b: [f64; 3], h: &dyn Fn(f64) -> f64) {
+    let row = [
+        b[0],
+        0.5 * (b[0] + b[1]),
+        (b[0] + 4.0 * b[1] + b[2]) / 6.0,
+        0.5 * (b[1] + b[2]),
+        b[2],
+    ];
+    for first in [false, true] {
+        let rows = feet(&[row], first);
+        for &[x, y] in rows.iter().flatten() {
+            assert!(
+                (y - (h(x) / SLOPE).max(0.0)).abs() < SPAN,
+                "{x} {y} {}",
+                h(x)
+            );
+        }
+        for k in 0..=1000_u32 {
+            let x = f64::from(k) / 1000.0;
+            let covered = rows
+                .iter()
+                .any(|r| r[0][0] <= x + 1e-9 && r[512][0] >= x - 1e-9);
+            assert!(
+                covered || h(x) / SLOPE < SPAN,
+                "{first} lost at {x}: {}",
+                h(x)
+            );
+        }
     }
 }

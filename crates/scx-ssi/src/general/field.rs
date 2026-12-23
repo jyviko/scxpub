@@ -5797,7 +5797,11 @@ fn close_rim_gaps(
                     && f.to_bits() == fixed.to_bits()
                     && if up_the_side { a == from } else { b == from }
             });
-            if abuts {
+            // Or as an arc that starts here: the run is that arc's, whatever ends further on,
+            // and a span over the arc would leave it as a second curve on the run, or, where
+            // it is shorter than the resolution, as a touch in the middle of it.
+            let here = side_point(edge, fixed, from);
+            if abuts || ends.iter().any(|&p| same_place(p, here)) {
                 continue;
             }
             let next = ends
@@ -5968,14 +5972,16 @@ fn leave_rim(ns: &Surface, chains: &mut [Chain], run_ends: &[Point2], near: &[Ne
     }
 }
 
+/// Whether two ends on the rim, in the net side's uv, are one place: equal to a few ulps.
+fn same_place(a: Point2, b: Point2) -> bool {
+    (a.x - b.x).abs() + (a.y - b.y).abs() <= 1e-12 * (1.0 + a.x.abs() + a.y.abs())
+}
+
 /// Joins each rim run's loose end to the traced chain whose end on the rim lies at the
 /// same place (the curve leaves the rim into the extent there), then adds the runs to
 /// `chains`. An end no chain continues stays [`Open::Loose`], refused by [`runs`] unless
 /// it lies outside the field side's extent or [`leave_rim`] proves it on the rim.
 fn join_rim_runs(chains: &mut Vec<Chain>, runs: Vec<Chain>) {
-    let near = |a: Point2, b: Point2| {
-        (a.x - b.x).abs() + (a.y - b.y).abs() <= 1e-12 * (1.0 + a.x.abs() + a.y.abs())
-    };
     for mut run in runs {
         for end in 0..2 {
             let Some(ends) = run.ends else { break };
@@ -5990,15 +5996,15 @@ fn join_rim_runs(chains: &mut Vec<Chain>, runs: Vec<Chain>) {
             let Some(&(p, _)) = at else { continue };
             let found = chains.iter().position(|c| {
                 c.ends.is_some_and(|e| {
-                    (e[0] == Open::Rim && c.verts.first().is_some_and(|v| near(v.0, p)))
-                        || (e[1] == Open::Rim && c.verts.last().is_some_and(|v| near(v.0, p)))
+                    (e[0] == Open::Rim && c.verts.first().is_some_and(|v| same_place(v.0, p)))
+                        || (e[1] == Open::Rim && c.verts.last().is_some_and(|v| same_place(v.0, p)))
                 })
             });
             let Some(k) = found else { continue };
             let mut c = chains.remove(k);
             let Some(ce) = c.ends else { continue };
             // Orient the traced chain to end at `p`.
-            if !c.verts.last().is_some_and(|v| near(v.0, p)) {
+            if !c.verts.last().is_some_and(|v| same_place(v.0, p)) {
                 c.verts.reverse();
                 c.ends = Some([ce[1], ce[0]]);
             }
