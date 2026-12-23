@@ -151308,3 +151308,15 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   `a_chamfers_record_is_the_stored_lift_and_not_the_distance_to_its_plane`, `a_strip_wider_than_the_zone_is_kept_however_near_the_bevel_is`,
   `an_arc_is_read_as_far_as_the_rail_it_ends_on`, `a_strip_with_no_proved_lift_is_refused_before_anything_is_cut`; `rail_rests_on_edge`
   `a_strip_not_told_from_the_zone_keeps_its_width`.
+
+## PF7606 as built (12-23, area-window-raise-2): a face's box and reach are read from its edges only within a proved gap
+
+- `rim_box` and `face_reach` (scx-bodyq `contact.rs`) take a face's extent from its edges, grown by how far its trims may stand off them. They
+  grew by `Face::accuracy` and the edges' records, so a mark that states no distance read as 0 and an estimate as a bound. Both now grow by
+  `trims_gap`, the largest `proved_gap` of the face's uses (PF6170), and are `None` where a use has none: the cells keep their own bounds.
+- Test: a disc trimmed at 20 + 5.5e-7 with the circle of radius 20 stored, its uses carrying a mark, an estimate and a proof. With the mark, the
+  old box and reach ended at 20 and left the trim out.
+- No public answer was seen to change: `faces_contact` of that disc and a wall at 22 gives 2 on the old code with all three records, because the
+  search sets a rim's cells aside for the stored edges, which it takes for the boundary with no gap.
+- sampled: none new. retries: none. slow-downs: a plane face, and a cylinder, cone or sphere, with an estimate or a mark on its rim loses the
+  tighter bound and may take more cells (not measured).
