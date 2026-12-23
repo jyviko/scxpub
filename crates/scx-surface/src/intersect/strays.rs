@@ -22,9 +22,9 @@
 //! allowed, or whose cell has no middle, is [`SurfaceError::Undecided`] at that cell: never taken
 //! as near.
 //!
-//! What is proved is a distance of no more than `tol` and the rounding of the coordinates
-//! ([`Strip::over`], about `1e-13` of their size): a curve that runs at `tol` from the surface
-//! to the last bit is near at its events, and is near between them.
+//! What is proved is a distance of no more than `tol` itself: every error is in the polynomials'
+//! own bounds, and none is added to `tol`. So a curve that runs at `tol` from the surface to
+//! within the rounding of its coordinates is undecided too.
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
@@ -48,6 +48,29 @@ const MAX_CELLS: u32 = 4096;
 pub(super) struct Strip {
     pub(super) forms: [Bounded; 4],
     pub(super) map: Map,
+    /// Whether the piece is already proved within `tol` of the surface.
+    pub(super) near: bool,
+}
+
+/// How far a curve can go: what bounds its distance between two events by theirs.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Pace {
+    /// No less than the curve's speed anywhere.
+    pub(super) speed: f64,
+    /// No less than the rounding of an event's distance.
+    pub(super) rounding: f64,
+}
+
+impl Pace {
+    /// A bound of the curve's distance, between `a` and `b` at `to`, from a surface whose
+    /// distance changes no faster than the place does: no place between them is off by more than
+    /// half the way and the mean of the two ends' distances.
+    fn farthest(self, a: &Event, b: &Event, to: f64) -> f64 {
+        // `to` may be a whole turn on from `b.t`, rounded once.
+        let long = (to - a.t) + 4.0 * f64::EPSILON * (a.t.abs() + to.abs());
+        let ends = a.distance + b.distance;
+        up((0.5 * (ends + self.speed * long) + self.rounding) * (1.0 + 16.0 * f64::EPSILON))
+    }
 }
 
 /// Adds a far event wherever `c` leaves `tol` between two neighbouring near events (`events`
@@ -55,10 +78,10 @@ pub(super) struct Strip {
 /// beside it at which `|F|` is largest, not least, no longer stands for a touch: the curve
 /// comes back from the far place past it.
 ///
-/// `strips` gives the curve's pieces, asked once and only where a stretch needs them; `speed` is
-/// no less than the curve's speed anywhere (infinite where not known).
+/// `strips` gives the curve's pieces in order, asked once and only where a stretch needs them;
+/// `pace` is `None` where the curve's speed is not known.
 ///
-/// perf: nothing on a plane, cylinder or sphere. A stretch too short to leave `tol` at `speed`
+/// perf: nothing on a plane, cylinder or sphere. A stretch too short to leave `tol` at `pace`
 /// (an end beside its root) is read from its ends alone, which proves the same.
 /// A curve that lies on the surface pays for its proof: a line on a cone 3.3 times the call
 /// (6.3 k to 20.7 k instructions), an arc 3.1 times, a circle on a torus 4.3 times (23 k to 99 k).
@@ -73,7 +96,7 @@ pub(super) fn part_strays(
     target: &Target,
     events: &mut Vec<Event>,
     period: Option<f64>,
-    speed: f64,
+    pace: Option<Pace>,
     strips: impl FnOnce() -> Result<Vec<Strip>, SurfaceError>,
     tol: f64,
     budget: &mut Budget,
@@ -104,12 +127,9 @@ pub(super) fn part_strays(
         if !(a.near && b.near && a.t < to) {
             continue;
         }
-        // The distance from a cone or torus changes no faster than the place does, so none
-        // between them is more than half the way and the mean of the two ends' off. (The other
-        // two are read by their gradient, to first order: no such bound.)
-        let farthest = 0.5 * (a.distance + b.distance + speed * (to - a.t));
+        // (The other two are read by their gradient, to first order: no such bound.)
         let measured = matches!(target.shape, Shape::Cone { .. } | Shape::Torus { .. });
-        if measured && farthest * (1.0 + 16.0 * f64::EPSILON) <= tol {
+        if measured && pace.is_some_and(|p| p.farthest(&a, &b, to) <= tol) {
             continue;
         }
         if let Some(ask) = ask.take() {
@@ -176,6 +196,9 @@ fn stray(
         });
     };
     for (strip, turns, over) in parts {
+        if strip.near {
+            continue;
+        }
         let map = strip.map;
         let units = strip.units();
         let mut cells = vec![over];
@@ -205,7 +228,7 @@ fn stray(
     Ok(None)
 }
 
-/// The parts of `strips` that cover `[a, b]`, in order: each with what to add to its `t` (whole
+/// The parts of `strips` (in order along the curve) that cover `[a, b]`, in order: each with what to add to its `t` (whole
 /// half turns, on a conic) and its part of `[0, 1]`, a little over so that no rounding of the
 /// parameter leaves a gap; `None` where they do not reach from end to end.
 fn cover<'a>(strips: &'a [Strip], [a, b]: [f64; 2]) -> Option<Vec<(&'a Strip, f64, [f64; 2])>> {
@@ -240,11 +263,18 @@ fn cover<'a>(strips: &'a [Strip], [a, b]: [f64; 2]) -> Option<Vec<(&'a Strip, f6
         }
         return Some(out);
     }
+    let over = |strip: &Strip| match strip.map {
+        Map::Segment { lo, hi } | Map::Hyper { lo, hi, .. } => [lo, hi],
+        Map::Half { .. } => [f64::NAN; 2],
+    };
     let mut reached = a;
-    for strip in strips {
-        let (Map::Segment { lo, hi } | Map::Hyper { lo, hi, .. }) = strip.map else {
-            continue;
-        };
+    // Straight to the first that ends past `a`: a run over many spans asks for each stretch.
+    let first = strips.partition_point(|strip| over(strip)[1] <= a);
+    for strip in strips.iter().skip(first) {
+        let [lo, hi] = over(strip);
+        if lo >= b {
+            break;
+        }
         let (from, to) = (a.max(lo), b.min(hi));
         if from < to {
             if from > reached {
@@ -289,10 +319,8 @@ struct Cell {
     h: Bounded,
     /// `X^2 + Y^2`.
     rad2: Bounded,
-    /// The coordinates' slack.
-    slack: f64,
-    /// The distance asked: `tol` and the slack.
-    within: Ivl,
+    /// The distance asked.
+    tol: f64,
 }
 
 impl Strip {
@@ -326,6 +354,7 @@ impl Strip {
         Ok(Self {
             forms,
             map: piece.map,
+            near: false,
         })
     }
 
@@ -336,13 +365,9 @@ impl Strip {
         (order * order / 16).max(1)
     }
 
-    /// The four forms over `[a, b]` of the strip's `[0, 1]`, and how far past `tol` a cell of
-    /// them may be: the coordinates' error, 32 times over. The parallels' equations below carry
-    /// about seven times it, from their products and their roundings, and up to four times that
-    /// where the weight halves over the cell; so a cell whose places are all within `tol` by
-    /// their own reading passes once it is short enough. `None` where the weight is
-    /// not shown to be positive.
-    fn over(&self, [a, b]: [f64; 2], shape: Shape, tol: f64) -> Result<Option<Cell>, SurfaceError> {
+    /// The four forms over `[a, b]` of the strip's `[0, 1]`, each with its own error. `None`
+    /// where the weight is not shown to be positive.
+    fn over(&self, [a, b]: [f64; 2], tol: f64) -> Result<Option<Cell>, SurfaceError> {
         let part = |f: &Bounded| {
             let n = f.f.degrees().0;
             // Two de Casteljau splits.
@@ -358,9 +383,6 @@ impl Strip {
         if least.is_nan() || least <= 0.0 {
             return Ok(None);
         }
-        let most = |f: &Bounded| f.f.max_abs_coefficient();
-        let size = most(&x).max(most(&y)).max(most(&z)) / least + shape_size(shape);
-        let err = (x.err.max(y.err).max(z.err) + h.err * size) / least;
         let rad2 = defect(square(&x)?.add(&square(&y)?))?;
         Ok(Some(Cell {
             x,
@@ -368,15 +390,14 @@ impl Strip {
             z,
             h,
             rad2,
-            slack: 32.0 * err,
-            within: Ivl::from(tol) + Ivl::from(32.0 * err),
+            tol,
         }))
     }
 
-    /// Whether every place of the strip over `[a, b]` is proved within `tol`, and the rounding
-    /// of the coordinates, of the surface. `false` proves nothing.
+    /// Whether every place of the strip over `[a, b]` is proved within `tol` of the
+    /// surface. `false` proves nothing.
     fn clear(&self, target: &Target, ab: [f64; 2], tol: f64) -> Result<bool, SurfaceError> {
-        let Some(cell) = self.over(ab, target.shape, tol)? else {
+        let Some(cell) = self.over(ab, tol)? else {
             return Ok(false);
         };
         match target.shape {
@@ -401,19 +422,6 @@ impl Strip {
     }
 }
 
-/// The surface's own lengths, which multiply the weight.
-fn shape_size(shape: Shape) -> f64 {
-    match shape {
-        Shape::Plane => 0.0,
-        Shape::Cylinder { r, .. }
-        | Shape::Sphere { r }
-        | Shape::Cone { r, .. }
-        | Shape::Hyperboloid { r, .. }
-        | Shape::Oblique { r, .. } => r.abs(),
-        Shape::Torus { big, small } => big + small,
-    }
-}
-
 impl Cell {
     /// Within `d` of the cone `rho = W`, `W = r + k z`. Where the foot is on the nappe
     /// (`W + k^2 rho >= 0`) the distance is `|rho - W|` by the cosine, so with `e = d / cos`
@@ -422,15 +430,16 @@ impl Cell {
     fn near_cone(&self, r: f64, k: f64) -> Result<bool, SurfaceError> {
         let one = Ivl::from;
         let wall = defect(self.h.scale(r).add_scaled(&self.z, k))?;
-        let e = times(&self.h, self.within * (one(1.0) + one(k).square()).sqrt());
+        let lean = (one(1.0) + one(k).square()).sqrt();
+        let e = times(&self.h, one(self.tol) * lean);
         let outer = defect(wall.add(&e))?;
         let wall2 = square(&wall)?;
         if holds(&outer) && holds(&defect(square(&outer)?.sub(&self.rad2))?) {
-            // `rho <= W + e` from here. The foot is on the nappe, or past the apex by no more
-            // than the slack (`W` falls `k` for each unit along the axis): a ruling that ends at
-            // the apex has `W = 0` there, to its rounding.
-            let past = times(&self.h, one(self.slack) * one(k.abs()));
-            let from_apex = holds(&defect(wall.add(&past))?);
+            // `rho <= W + e` from here. A ruling that ends at the apex has `W = 0` there, to its
+            // rounding, so `W` may be `-s` too: a foot off the nappe has `rho <= s / k^2`, and is
+            // `s / |k|` or less along the axis from the apex, so within `d` of it for this `s`.
+            let s = (one(self.tol) * one(k).square() / lean).lo.max(0.0);
+            let from_apex = holds(&defect(wall.add(&times(&self.h, one(s))))?);
             if from_apex {
                 // perf: `rho^2 >= W^2 - W e / 2 - e^2 / 2`, which gives `rho >= W - e` for
                 // every `W >= 0` (past `W = e` the right side is `(W - e)^2` or more), so a
@@ -458,7 +467,7 @@ impl Cell {
         }
         // By the apex, a point of the cone.
         let up = defect(self.z.add(&times(&self.h, one(r) / one(k))))?;
-        let ball = square(&times(&self.h, self.within))?;
+        let ball = square(&times(&self.h, one(self.tol)))?;
         let ball = defect(defect(ball.sub(&self.rad2))?.sub(&square(&up)?))?;
         Ok(holds(&ball))
     }
@@ -475,11 +484,11 @@ impl Cell {
             let q = (one(big) - s) * (one(big) + s);
             defect(far2.add(&times(&h2, q)))
         };
-        let outer = s_of(one(small) + self.within)?;
+        let outer = s_of(one(small) + one(self.tol))?;
         if !holds(&defect(across.sub(&square(&outer)?))?) && !holds(&outer.scale(-1.0)) {
             return Ok(false);
         }
-        let inner = one(small) - self.within;
+        let inner = one(small) - one(self.tol);
         if inner.hi <= 0.0 {
             return Ok(true);
         }
@@ -499,11 +508,11 @@ impl Cell {
         let [gx, gy, gz] = half;
         let g2 = defect(defect(square(gx)?.add(&square(gy)?))?.add(&square(gz)?))?;
         let h2 = square(&self.h)?;
-        let room = times(&defect(g2.mul(&h2))?, one(4.0) * self.within.square());
+        let room = times(&defect(g2.mul(&h2))?, one(4.0) * one(self.tol).square());
         if holds(&defect(room.sub(&square(f)?))?) {
             return Ok(true);
         }
-        let room = times(&h2, one(2.0) * one(r) * self.within);
+        let room = times(&h2, one(2.0) * one(r) * one(self.tol));
         Ok(holds(&defect(room.sub(f))?) && holds(&defect(room.add(f))?))
     }
 }

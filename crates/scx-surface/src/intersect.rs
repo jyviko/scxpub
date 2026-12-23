@@ -1057,13 +1057,16 @@ fn isolate(
             .map(|piece| strays::Strip::of(&piece, path, target))
             .collect()
     };
-    let speed = path.speed();
+    let pace = strays::Pace {
+        speed: path.speed(),
+        rounding: path.rounding(target),
+    };
     strays::part_strays(
         c,
         target,
         &mut events,
         period,
-        speed,
+        Some(pace),
         strips,
         tol,
         budget,

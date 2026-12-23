@@ -4,9 +4,10 @@
 use core::f64::consts::{FRAC_PI_4, SQRT_2, TAU};
 
 use super::super::{
-    Contact, CurveSurfaceHit, OnSurface, Path, Shape, Target, curve_on_surface, intersect_curve,
+    Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Path, Shape, Target, curve_on_surface,
+    intersect_curve,
 };
-use super::Strip;
+use super::{Pace, Strip};
 use crate::common::Axes;
 use crate::error::SurfaceError;
 use crate::{Cone, Surface, Torus};
@@ -21,6 +22,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 const ZONE: f64 = 1e-6;
+/// `2^26`.
+const FAR_UP: f64 = 67_108_864.0;
 
 /// The cone of radius 0.01 at 45 degrees about z.
 fn cone() -> Surface {
@@ -196,8 +199,8 @@ fn binomial(n: usize, k: usize) -> f64 {
 /// t2's curve beside the world cone `R = 1 + z` (1222uV): `x = 1 + t + d(t)`, `z = t`, with
 /// `d = sqrt(2) q (0.99999 + bump t^8 (t - 1/2)^2 (1 - t))`. The cone's equation has neither root
 /// nor turn between its ends. For a bump of 1.5 it stands `0.99999 q` off at both ends and at the
-/// middle, and `1.0103 q` at `t = 0.9`; `flip` runs it the other way.
-fn late_rise(q: f64, bump: f64, flip: bool) -> Curve {
+/// middle, and `1.0103 q` at `t = 0.9`; `flip` runs it the other way. All of it at `y = up`.
+fn late_rise(q: f64, bump: f64, flip: bool, up: f64) -> Curve {
     let mut d = [0.0; 12];
     // t^8 (t^2 - t + 1/4) (1 - t), by hand.
     for (at, x) in [(8, 0.25), (9, -1.25), (10, 2.0), (11, -1.0)] {
@@ -212,7 +215,7 @@ fn late_rise(q: f64, bump: f64, flip: bool) -> Curve {
     let mut points: Vec<[f64; 3]> = bezier(&x)
         .into_iter()
         .zip(bezier(&z))
-        .map(|(x, z)| [x, 0.0, z])
+        .map(|(x, z)| [x, up, z])
         .collect();
     if flip {
         points.reverse();
@@ -225,19 +228,27 @@ fn late_rise(q: f64, bump: f64, flip: bool) -> Curve {
 }
 
 /// A rise far along a stretch that is within a hundred-thousandth of the tolerance everywhere
-/// before it is found, from either end; the same curve without it lies on the cone.
+/// before it is found, from either end; the same curve without it lies on the cone. So too with
+/// both moved `2^26` along y, where that coordinate's error, `6e-8`, is no part of the distance
+/// (t2 1222xE).
 #[test]
 fn a_rise_late_in_a_stretch_barely_within_the_tolerance_is_found() {
     let q = 1e-5;
     let r = Length::from_mm(1.0);
-    let cone = Surface::Cone(Cone::new(Frame::WORLD, r, FRAC_PI_4, Sense::Forward).unwrap());
     let res = Resolution::new(Length::from_mm(q)).unwrap();
     let over = Extent1d::new(0.0, 1.0).unwrap();
     // 0.99999 + 0.0000066 at the most: within the tolerance, by a third of what was left.
     let within = 1e-6 / (fmath::powi(0.9, 8) * 0.16 * 0.1);
     for (bump, lies) in [(1.5, false), (0.0, true), (within, true)] {
-        for flip in [false, true] {
-            let c = late_rise(q, bump, flip);
+        for (flip, up) in [(false, 0.0), (true, 0.0), (false, FAR_UP), (true, FAR_UP)] {
+            let frame = Frame::from_axes(
+                Point3::new(0.0, up, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap();
+            let cone = Surface::Cone(Cone::new(frame, r, FRAC_PI_4, Sense::Forward).unwrap());
+            let c = late_rise(q, bump, flip, up);
             let at = |t: f64| {
                 let p = c.point(if flip { 1.0 - t } else { t });
                 (p.x - 1.0 - p.z) / (SQRT_2 * q)
@@ -263,7 +274,7 @@ fn a_rise_late_in_a_stretch_barely_within_the_tolerance_is_found() {
 
 /// Curves on a cone, a torus and beside them at the tolerance itself are read without trouble,
 /// up to and through the apex, in few cells: a ruling to the apex, one through it onto the far
-/// nappe's side, a rim, and a rim a tolerance off.
+/// nappe's side, a rim, and a rim a thousandth inside the tolerance.
 #[test]
 fn curves_on_the_surface_and_at_the_tolerance_are_settled_in_few_cells() {
     let near = |c: &Curve, over: [f64; 2], s: &Surface, cells: u64| {
@@ -297,7 +308,7 @@ fn curves_on_the_surface_and_at_the_tolerance_are_settled_in_few_cells() {
         )
         .unwrap(),
     );
-    for off in [0.0, 0.5 * ZONE, -0.5 * ZONE, ZONE - 1e-13, 1e-13 - ZONE] {
+    for off in [0.0, 0.5 * ZONE, -0.5 * ZONE, 0.999 * ZONE, -0.999 * ZONE] {
         let rim = ring(50.01 + off * SQRT_2, 50.0);
         assert_eq!(near(&rim, [0.3, 0.3 + TAU], &cone, 32), Ok(None), "{off}");
         let equator = ring(40.0 + off, 0.0);
@@ -317,6 +328,56 @@ fn curves_on_the_surface_and_at_the_tolerance_are_settled_in_few_cells() {
                 .is_some()
         );
     }
+}
+
+/// A run over many spans is covered from any stretch's own first span to its last, and a stretch
+/// off the ends, or over a gap, is not. The short cut by the ends counts what they may be off.
+#[test]
+fn a_stretch_takes_the_spans_it_runs_over() {
+    let target = Target::of(&cone()).unwrap();
+    let (c, a) = grazing(0.95 * ZONE, 1.0);
+    let spans = |from: u32, to: u32| {
+        (from..to).flat_map(|i| {
+            let mut one = strips(&c, -a, a, &target);
+            for s in &mut one {
+                s.map = Map::Segment {
+                    lo: f64::from(i),
+                    hi: f64::from(i + 1),
+                };
+            }
+            one
+        })
+    };
+    let whole: Vec<Strip> = spans(0, 100).collect();
+    let taken = |strips: &[Strip], ends: [f64; 2]| {
+        super::cover(strips, ends).map(|parts| {
+            let first = parts.first().map(|p| p.0.map.t(p.2[0]));
+            let last = parts.last().map(|p| p.0.map.t(p.2[1]));
+            (parts.len(), first, last)
+        })
+    };
+    for (ends, n) in [([0.0, 100.0], 100), ([41.0, 42.0], 1), ([41.5, 44.25], 4)] {
+        let (len, first, last) = taken(&whole, ends).unwrap();
+        assert_eq!(len, n, "{ends:?}");
+        assert!(first.is_some_and(|t| (t - ends[0]).abs() < 1e-12));
+        assert!(last.is_some_and(|t| (t - ends[1]).abs() < 1e-12));
+    }
+    assert!(taken(&whole, [-0.5, 3.0]).is_none() && taken(&whole, [99.5, 100.5]).is_none());
+    let gapped: Vec<Strip> = spans(0, 7).chain(spans(8, 20)).collect();
+    assert!(taken(&gapped, [6.5, 8.5]).is_none() && taken(&gapped, [8.5, 9.5]).is_some());
+
+    let at = |distance: f64| Event {
+        t: 1.0,
+        kind: Kind::End,
+        distance,
+        near: true,
+    };
+    let still = Pace {
+        speed: 0.0,
+        rounding: 1e-12,
+    };
+    assert!(still.farthest(&at(ZONE), &at(ZONE), 1.0) > ZONE);
+    assert!(still.farthest(&at(ZONE), &at(ZONE - 3e-12), 1.0) < ZONE);
 }
 
 /// What is proved near is near at every place looked at, on every shape whose equation is no
@@ -403,7 +464,7 @@ fn what_is_proved_near_is_near_on_every_shape() {
                         .all(|(s, _, ab)| s.clear(&target, *ab, tol).unwrap())
                 };
                 for part in [0.3, 0.9, 0.999] {
-                    assert!(!clear(far * part - 1e-12), "{shape:?} {part} {far}");
+                    assert!(!clear(far * part), "{shape:?} {part} {far}");
                 }
                 proved += i32::from(clear(1.5 * far + 1e-9));
                 short += i32::from(parts == 4096);

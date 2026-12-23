@@ -207,21 +207,21 @@ pub(super) fn isolate(
     events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
     events.dedup_by(|b, a| a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * EPS * a.t.abs().max(1.0));
     let strips = || {
-        let strip = |span: &Span| {
+        let strip = |(span, &near): (&Span, &bool)| {
             let map = Map::Segment {
                 lo: span.lo,
                 hi: span.hi,
             };
-            forms(&span.net).map(|forms| Strip { forms, map })
+            forms(&span.net).map(|forms| Strip { forms, map, near })
         };
-        spans.iter().map(strip).collect()
+        spans.iter().zip(&flat).map(strip).collect()
     };
     part_strays(
         c,
         target,
         &mut events,
         None,
-        f64::INFINITY,
+        None,
         strips,
         tol,
         budget,
