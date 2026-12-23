@@ -152463,11 +152463,14 @@ sampled: none new. retries: none. splits: none.
   curved face was read as its end at the corner. `contact::ef` now adds it as PF7023 does for a bent edge, where a wall passes the face.
 - **What that uncovered.** The slab's top and the ball between the crossing and the tip are one place, and `classify::strips` read
   a cylinder or a plane against a plane so, not a ball. The two were kept with an edge of four faces between them, which no radial order
-  fits, and 16 unions were refused (`Defect(Build)`), 8 of them built before. `ball_gap` reads the pair: the plane's piece bounded by its
+  fits, and 16 unions were refused (`Defect(Build)`), 8 of them built with PF7023 alone. `ball_gap` reads the pair: the plane's piece bounded by its
   lines and circles, the ball's proved to be on the plane's side of its middle. The rod's twin was already read so.
 - scx's union has 9 faces to the pin's 10 for the rod and the ball both: the pin keeps the tip's piece of the slab's top, scx joins the
   strip. The volumes are the same.
 - Tests: `straight_tip` (rod and ball, both tips, both slopes, six operations, Prove and Sample: Full clean, volume by integration,
   a vertex at each crossing); `classify::tests` for `ball_gap` on a cap and on the rest of its ball.
+- Costs (instructions:u, release, op alone, Sample; radius 10, lean 0.1, the falling edge; main -> this), union, subtract, intersect:
+  rod `2e-5` 5.8, 5.7, 5.7 M -> 9.0, 9.6, 8.7 M; rod `5e-5` 10.9, 11.5, 10.6 M -> 8.8, 9.5, 8.5 M; ball, both tips, refused ->
+  16.4 to 19.1 M; a rod or a ball through a block within 0.1 %.
 - Not covered: a strip between a ball and a cylinder or another ball, or on a cone or a torus, is still read as two places.
 - sampled: none new. retries: none. pin-shape: none.
