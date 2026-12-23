@@ -557,21 +557,18 @@ impl Pair<'_> {
     ) -> Result<(Traced, Owed), Cut> {
         let tol = self.tol;
         // Every stretch is left out of the search; those round a shared region are no curves.
-        let mut beside = found.stretches.clone();
+        let beside = found.stretches.clone();
         if let Some(r) = &region {
             found.stretches = r.others(found.stretches);
-            beside.extend_from_slice(r.films());
         }
+        let films = region.as_ref().map_or(&[][..], Region::films);
         let (mut touches, mut starts) = (Vec::new(), Vec::new());
         for p in &found.points {
             match classify(self.s, self.e, p, tol, budget, stop)? {
                 // A touch on a film is one place with it, on the film's own sheet.
                 Class::Touch => {
                     let shared = match &region {
-                        Some(r) => {
-                            on_stretch(p.point, r.films(), tol, budget, stop)?
-                                && r.reaches(p.uv, budget, stop)?
-                        }
+                        Some(r) => r.is_on_film(p.point, p.uv, tol, budget, stop)?,
                         None => false,
                     };
                     if !shared {
@@ -620,7 +617,9 @@ impl Pair<'_> {
         }
         for b in &out.branches {
             let mid = b.curve_at_middle();
-            if on_stretch(mid, &beside, tol, budget, stop)? {
+            if on_stretch(mid, &beside, tol, budget, stop)?
+                || on_stretch(mid, films, tol, budget, stop)?
+            {
                 return Err(Cut::Undecided);
             }
         }
@@ -631,7 +630,14 @@ impl Pair<'_> {
         }
         let mut kept = Vec::new();
         for t in out.touches {
-            if !on_stretch(t.point, &beside, tol, budget, stop)? {
+            // On a film as the sides' own touches are: by the pair of parameters, in this
+            // pair's order.
+            let shared = on_stretch(t.point, &beside, tol, budget, stop)?
+                || match &region {
+                    Some(r) => r.is_on_film(t.point, self.turned(t.uv), tol, budget, stop)?,
+                    None => false,
+                };
+            if !shared {
                 kept.push(t);
             }
         }

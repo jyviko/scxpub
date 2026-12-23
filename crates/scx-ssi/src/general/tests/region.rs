@@ -8,6 +8,7 @@ use std::sync::Arc;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
@@ -17,8 +18,9 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
 use super::super::region::Region;
-use super::super::rims::{Cut, rims};
-use super::super::{SharedRegion, Traced, intersect_crossing_under, intersect_sampled, same_place};
+use super::super::rims::{Cut, on_stretch, parallel_limit, rims};
+use super::super::same_place::{self, Within};
+use super::super::{SharedRegion, Traced, intersect_crossing_under, intersect_sampled};
 use super::{acc, frame, mm};
 use crate::SsiError;
 
@@ -651,6 +653,213 @@ fn a_start_on_a_sheet_that_comes_back_is_not_the_regions() {
                 let got = region.reaches(start, budget, &stop).ok();
                 assert_eq!(got, Some(of_it), "swap {swap}, y {y}, u {u}");
             }
+        }
+    }
+}
+
+/// PF4990: a flat square, a net whose first sheet runs `0.75` of the resolution over it, and
+/// whose returning sheet touches the square from below at one point, a quarter of the resolution
+/// in from the side `x = 0`. A film along that side is one place with the first sheet: a touch of
+/// the first sheet there is the film's, and the returning sheet's, at the same place of the
+/// square, is a touch of its own, in either order. The whole answer holds it or is a refusal.
+#[test]
+fn a_touch_of_a_sheet_that_comes_back_is_not_the_films() {
+    let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let a = extruded(&f, 1, &[[0.0, 0.0], [1.0, 0.0]], [0.0, 1.0], [0.0; 4]);
+    let (h, x0) = (0.75 * TOL, 0.25 * TOL);
+    // The last span, `t` in `[0, 1]`: `z = -(t - 1 + s)^2 / 4`, and `x = x0` at its top.
+    let s = 0.75 * TOL;
+    let end = (x0 - 0.75 * s * s - s * (1.0 - s)) / ((1.0 - s) * (1.0 - s));
+    let z = [
+        -0.25 * (1.0 - s) * (1.0 - s),
+        0.25 * s * (1.0 - s),
+        -0.25 * s * s,
+    ];
+    let section = [
+        [-0.75, h],
+        [-0.5, h],
+        [0.0, h],
+        [0.5, h],
+        [1.0, h],
+        [1.5, h],
+        [2.5, -0.3],
+        [1.5, -0.75],
+        [1.0, 2.0 * z[0] - z[1]],
+        [0.5, z[1]],
+        [end, z[2]],
+    ];
+    let mut films = 0;
+    for y0 in [0.5, 0.3] {
+        let mut points = Vec::new();
+        for (i, [x, z]) in section.into_iter().enumerate() {
+            // `(y - y0)^2` over `[-0.5, 1.5]`, taken off the last span.
+            let d = y0 - 0.5;
+            for (t, square) in [
+                (-1.0, 1.0),
+                (-1.0 / 3.0, -1.0 / 3.0),
+                (1.0 / 3.0, -1.0 / 3.0),
+                (1.0, 1.0),
+            ] {
+                let off = if i >= 8 {
+                    square - 2.0 * d * t + d * d
+                } else {
+                    0.0
+                };
+                points.push([x, 0.5 + t, z - off]);
+            }
+        }
+        let ku = [vec![0.0; 2], (0..=9).map(f64::from).collect(), vec![9.0; 2]];
+        let n = NurbsSurface::new(
+            KnotVector::new(2, ku.concat()).unwrap(),
+            KnotVector::new(3, [[-0.5; 4], [1.5; 4]].concat()).unwrap(),
+            Net::new(section.len(), 4, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let e = Extent2d::from_bounds(0.0, -0.5, 9.0, 1.5).unwrap();
+        let b = (Surface::Nurbs(Arc::new(n)), e);
+        // The first sheet's `x = u / 2 - 3 / 4` past its first span.
+        let (first, back) = (2.0 * x0 + 1.5, 9.0 - s);
+        let touch = Point3::new(x0, y0, 0.0);
+        for (u, off) in [(first, h), (back, 0.0)] {
+            let gap = (b.0.point(Point2::new(u, y0)) - touch).length();
+            assert!((gap - off).abs() <= 1e-3 * TOL, "{u}: {gap}");
+        }
+        let (res, stop) = (Resolution::new(mm(TOL)).unwrap(), Stop::new());
+        let budget = &mut Budget::unlimited();
+        for swap in [false, true] {
+            let turned = |p: [Point2; 2]| if swap { [p[1], p[0]] } else { p };
+            let (s, e) = if swap {
+                ([&b.0, &a.0], [&b.1, &a.1])
+            } else {
+                ([&a.0, &b.0], [&a.1, &b.1])
+            };
+            let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+            let found = found.unwrap().unwrap();
+            let region = Region::of(s, e, &found, res, true, budget, &stop);
+            let Some(region) = region.ok().flatten() else {
+                continue;
+            };
+            let near = on_stretch(touch, region.films(), TOL, budget, &stop).unwrap_or(false);
+            films += usize::from(near);
+            for (u, of_it) in [(first, near), (back, false)] {
+                let at = turned([Point2::new(x0, y0), Point2::new(u, y0)]);
+                let got = region.is_on_film(touch, at, TOL, budget, &stop).ok();
+                assert_eq!(got, Some(of_it), "swap {swap}, y {y0}, u {u}");
+            }
+        }
+        for (proofs, got) in both_modes(&[a.clone(), b]) {
+            match got {
+                Ok(t) => assert!(
+                    t.touches.iter().any(|x| (x.point - touch).length() <= TOL),
+                    "{proofs:?}, y {y0}: {t:?}"
+                ),
+                Err(SsiError::Unresolved { .. }) => {}
+                Err(e) => panic!("{proofs:?}: {e:?}"),
+            }
+        }
+    }
+    assert!(films >= 2, "{films}");
+}
+
+/// PF4990: a flat strip, and a net over its side `x = 0` that goes from `0.75` of the resolution
+/// over it to as much under it across `160` resolutions, level with it at both ends and flat
+/// beyond. All of it is within the resolution, one place by distance and by the normals' common
+/// sense; at the crossing they part by `atan(2.8125 / 160)`, over the limit of parallel normals,
+/// though the mean slope is under it. The side is a film of no region, and the answer is the
+/// crossing or a refusal. A net that stays at `0.75` is one.
+#[test]
+fn a_crossing_inside_the_resolution_is_no_film_of_a_region() {
+    let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let wide = 160.0 * TOL;
+    // A step of the lattice is the crossing's own width.
+    let a = extruded(
+        &f,
+        1,
+        &[[0.0, 0.0], [8.0 * wide, 0.0]],
+        [0.0, 1.0],
+        [0.0; 4],
+    );
+    let net = |low: f64| {
+        // Three spans of degree 5, `x` even in each: flat, across, flat.
+        let mut points = Vec::new();
+        for (from, to, z) in [
+            (-wide, 0.0, [0.75; 6]),
+            (0.0, wide, [0.75, 0.75, 0.75, low, low, low]),
+            (wide, 9.0 * wide, [low; 6]),
+        ] {
+            for (i, z) in z
+                .into_iter()
+                .enumerate()
+                .skip(usize::from(!points.is_empty()))
+            {
+                for y in [-0.5, 1.5] {
+                    points.push([from + (to - from) * i as f64 / 5.0, y, z * TOL]);
+                }
+            }
+        }
+        let ku = [
+            vec![-wide; 6],
+            vec![0.0; 5],
+            vec![wide; 5],
+            vec![9.0 * wide; 6],
+        ];
+        let n = NurbsSurface::new(
+            KnotVector::new(5, ku.concat()).unwrap(),
+            KnotVector::new(1, vec![-0.5, -0.5, 1.5, 1.5]).unwrap(),
+            Net::new(16, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let e = Extent2d::from_bounds(-wide, -0.5, 9.0 * wide, 1.5).unwrap();
+        (Surface::Nurbs(Arc::new(n)), e)
+    };
+    let (res, stop) = (Resolution::new(mm(TOL)).unwrap(), Stop::new());
+    let budget = &mut Budget::unlimited();
+    let (level, crossing) = (net(0.75), net(-0.75));
+    // The strip itself: one place, and its angle told from the true one a hundredth either side.
+    // (`a`'s parameter along `x` runs from 0 to 1.)
+    let strip = Extent2d::from_bounds(0.0, 0.0, 0.125, 1.0).unwrap();
+    let steepest = fmath::atan2(2.8125, 160.0);
+    assert!(1.5 / 160.0 < parallel_limit() && parallel_limit() < steepest);
+    for (turn, held) in [
+        (None, true),
+        (Some(1.01 * steepest), true),
+        (Some(0.99 * steepest), false),
+        (Some(parallel_limit()), false),
+    ] {
+        let got = same_place::paired(
+            [&a.0, &crossing.0],
+            &strip,
+            &crossing.1,
+            Point2::new(0.0, 0.0),
+            Within { gap: TOL, turn },
+            &|p, _| Some(Point2::new(8.0 * wide * p.x, p.y)),
+            budget,
+            &stop,
+        );
+        assert_eq!(got.ok().map(|m| m.is_some()), Some(held), "{turn:?}");
+    }
+    for (b, is_film) in [(&level, true), (&crossing, false)] {
+        for [p, q] in [[&a, b], [b, &a]] {
+            let (s, e) = ([&p.0, &q.0], [&p.1, &q.1]);
+            let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+            let found = found.unwrap().unwrap();
+            let region = Region::of(s, e, &found, res, true, budget, &stop);
+            let side = Point3::new(0.0, 0.5, 0.0);
+            let near = match region {
+                Ok(Some(r)) => on_stretch(side, r.films(), TOL, budget, &stop).unwrap_or(true),
+                Ok(None) | Err(Cut::Undecided) => false,
+                Err(Cut::End(e)) => panic!("{e:?}"),
+            };
+            assert_eq!(near, is_film);
+        }
+    }
+    for (proofs, got) in both_modes(&[a, crossing]) {
+        match got {
+            Ok(t) => assert!(!t.branches.is_empty(), "{proofs:?}: {t:?}"),
+            Err(SsiError::Unresolved { .. }) => {}
+            Err(e) => panic!("{proofs:?}: {e:?}"),
         }
     }
 }

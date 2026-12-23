@@ -144628,8 +144628,17 @@ A spline wall read twice (a sheet folded, a notch fitted to it) is two nets a fi
   half of it with the film counted in, so films from 5e-6 to 1e-5 were neither a region nor searched and the cut was refused. The proof is
   asked at the zone. A side's pcurve is held to the approximation, as before; a range that has none and reads as one place at its middle is
   only proposed (`Rims::films`), its pcurve held to the film and the approximation, at most the coincidence. It is a side of the region
-  where the patches are proved one place over a strip along the whole of it, on one side of it, wide enough that they part by no more than
-  the limit of parallel normals across it (`region::film_at`), and stay one place from it until one of them ends. Else it is no stretch and no curve, and hides nothing from the search.
+  where the patches are proved one place over a strip along the whole of it, on one side of it, and stay one place from it until one of
+  them ends (`region::film_at`). Else it is no stretch and no curve, and hides nothing from the search.
+- **No crossing under a film.** Two patches that cross inside the resolution are one place there by distance. So along the strip the normals
+  of every pair of points of the one-place map are proved within the limit of parallel normals (`Within::turn`): the slopes of the
+  difference of the two patches, bounded from the same Bernstein form as the distance, against the first patch's partials. The strip's
+  least width, twice the resolution over that limit, is a screen: it bounds the mean slope across the strip and not the slope at a point (a
+  net going from 0.75 of the resolution over a plane to as much under it across 160 resolutions passes the width and crosses at 0.0176 rad,
+  over the limit of 0.0141). Past the strip the walk and the reading of flat pieces are sampled, as before. The middle that stands for the
+  region is held to the same map.
+- **A touch on a film** is the film's only where its own pair of parameters is proved on the film's sheet, whether the sides or the search
+  gave it (`Region::is_on_film`). One of another sheet that comes back to the same place stays, and so does one not proved.
 - sampled: nothing new. `Region`'s walk over the lattice and `is_shared` stay sampled in every mode, owing `CoincidentPatches` (row PF7184).
 - docs/12: `spline-skin-past-the-resolution-taken`.
 

@@ -44,9 +44,10 @@ use super::field::periods;
 use super::loops::Side;
 use super::pieces::PiecePair;
 use super::rims::{
-    Cut, Kind, Rims, Stretch, are_parallel, is_coincident_at, normal, ordered, parallel_limit,
+    Cut, Kind, Rims, Stretch, are_parallel, is_coincident_at, normal, on_stretch, ordered,
+    parallel_limit,
 };
-use super::same_place;
+use super::same_place::{self, Within};
 use crate::SsiError;
 
 /// The most Newton steps to a foot near a known one.
@@ -213,8 +214,12 @@ impl<'s> Region<'s> {
                     continue;
                 };
                 let pair = [this, other];
+                let within = Within {
+                    gap: self.tol,
+                    turn: None,
+                };
                 let proved =
-                    same_place::paired(pair, &piece, other_e, near, self.tol, &feet, budget, stop)?;
+                    same_place::paired(pair, &piece, other_e, near, within, &feet, budget, stop)?;
                 if let Some(m) = proved
                     && m.holds(other, known, budget, stop)?
                     && m.holds(other, start, budget, stop)?
@@ -232,6 +237,21 @@ impl<'s> Region<'s> {
         let &[first, _] = self.at.first()?;
         let [a, _] = self.s;
         Some(a.point(first))
+    }
+
+    /// Whether a touch at `point`, `uv` on the patches, is one place with a film that bounds the
+    /// region ([`Self::films`]): within `tol` of the film, and on the film's own sheet
+    /// ([`Self::reaches`]). The point alone does not tell: a sheet that comes back beside the
+    /// film may touch there. Not proved, the touch stays.
+    pub(super) fn is_on_film(
+        &self,
+        point: Point3,
+        uv: [Point2; 2],
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Cut> {
+        Ok(on_stretch(point, &self.films, tol, budget, stop)? && self.reaches(uv, budget, stop)?)
     }
 
     /// The films that bound the region.
@@ -442,9 +462,13 @@ fn shared_at(
 /// The middle of the film `x` on both patches ([`Rims::films`]), where they share a region beside
 /// it: they are proved one place over a strip along the whole of it, of one width, and lie on one
 /// side of it ([`same_side`]). The strip is a step of the lattice ([`Lattice`]) wide, by halves
-/// narrower where the other patch ends or parts first, and never so narrow that patches within the zone of
-/// each other across it could part by more than the limit of parallel normals: two that cross
-/// along a part of the side are one place over a sliver beside it too.
+/// narrower where the other patch ends or parts first.
+///
+/// Two patches that cross within the zone of each other are one place there too, so the region
+/// may stand for the search only where their normals are parallel: the angle between them is
+/// proved within the limit at every pair of points of the strip ([`Within::turn`]). A strip is not
+/// tried narrower than twice the zone over that limit, the least width across which the mean
+/// slope between the two is within it. That is a screen: it bounds the slope nowhere. What is not proved leaves the pair to the ordinary search.
 // perf: one proof along each side a film past the pcurve's bar stands off, for patches that were
 // NURBS as given.
 fn film_at(
@@ -479,7 +503,7 @@ fn film_at(
         Side::VLow | Side::VHigh => this_e.y_length() / n as f64,
     };
     let zone = res.zone().mm();
-    // Each stands within the zone of the other at both sides of the strip.
+    // The screen: each stands within the zone of the other at both sides of the strip.
     let least = 2.0 * zone / parallel_limit();
     let strip = |w: f64| match side {
         Side::ULow => [this_e.x_min(), lo, this_e.x_min() + w, hi],
@@ -517,10 +541,19 @@ fn film_at(
             return Ok(None);
         };
         let pair = [this, other];
-        let same = same_place::one_place(pair, &piece, other_e, near, zone, &feet, budget, stop)?;
+        let within = Within {
+            gap: zone,
+            turn: Some(parallel_limit()),
+        };
+        let Some(m) = same_place::paired(pair, &piece, other_e, near, within, &feet, budget, stop)?
+        else {
+            return Ok(None);
+        };
+        // The middle's foot was found by itself: it is the film's only on the sheet proved.
+        let of_it = m.holds(other, [here, there], budget, stop)?;
         let tol = res.approx().mm();
         return Ok(
-            (same && same_side(this, other, other_e, side, here, there, tol))
+            (of_it && same_side(this, other, other_e, side, here, there, tol))
                 .then_some(ordered(k, [here, there])),
         );
     }

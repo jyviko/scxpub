@@ -27,6 +27,15 @@
 //!   reverse, the same one in every cell. A fold or a second sheet within the distance cannot
 //!   pass.
 //!
+//! That sense leaves the normals of a pair of points up to a quarter turn apart, and two patches
+//! that cross at a small angle inside the limit pass it. Where a caller may leave a crossing out
+//! only between parallel patches it asks for more ([`Within::turn`]): **the normals of every
+//! pair `p`, `M(p)` within an angle**. With `D = A - B o M` the partials of `B o M` are `A`'s less
+//! `D`'s, so their cross product is `A`'s to `|D_s| |A_t| + |A_s| |D_t| + |D_s| |D_t|`, and it
+//! lies along `B`'s normal, `DM` being regular. `D_s` and `D_t` are bounded by the coefficients of
+//! the same polynomials as the distance, so what the patches have in common cancels here too:
+//! the angle is of the film, not of the patches' own bend over a cell.
+//!
 //! `B` composed with `M` is a polynomial: each span of `B` that `M`'s image box meets is read in
 //! its own coordinates, past its knots where the box crosses them (a span's polynomial is the
 //! patch's own only inside the span, so the bound over the cell is the largest over those spans:
@@ -47,7 +56,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::math::EFF_ZERO;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
@@ -65,6 +74,16 @@ const DEPTH: usize = 4;
 
 /// Even points a side of a cell its map goes through, both ends counted: a cubic's.
 const NODES: usize = 4;
+
+/// What the pairs of points of a map are held to ([`paired`]).
+#[derive(Clone, Copy)]
+pub(super) struct Within {
+    /// The largest distance.
+    pub(super) gap: f64,
+    /// The largest angle between the normals, either way, under a quarter turn; `None` where
+    /// their common sense is enough (module docs).
+    pub(super) turn: Option<f64>,
+}
 
 /// Whether `a` over `piece` and `b` over `eb` are one place, within `tol` everywhere over it,
 /// with the pairing above. `feet` gives a point's foot on `b`, from a start near it (`None`
@@ -85,10 +104,15 @@ pub(super) fn one_place(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Cut> {
-    Ok(paired(s, piece, eb, near, tol, feet, budget, stop)?.is_some())
+    let within = Within {
+        gap: tol,
+        turn: None,
+    };
+    Ok(paired(s, piece, eb, near, within, feet, budget, stop)?.is_some())
 }
 
-/// The map [`one_place`] proves, its cells in order; `None` where it does not prove one.
+/// The map [`one_place`] proves, its cells in order, its pairs held to `within`; `None` where it
+/// does not prove one.
 ///
 /// # Errors
 ///
@@ -99,7 +123,7 @@ pub(super) fn paired(
     piece: &Extent2d,
     eb: &Extent2d,
     near: Point2,
-    tol: f64,
+    within: Within,
     feet: &dyn Fn(Point2, Point2) -> Option<Point2>,
     budget: &mut Budget,
     stop: &Stop,
@@ -123,7 +147,7 @@ pub(super) fn paired(
             cuts(piece.x_min(), piece.x_max(), depth, ku, slack[0]),
             cuts(piece.y_min(), piece.y_max(), depth, kv, slack[1]),
         ];
-        let Some(grid) = Grid::of([a, b], &cuts, near, tol, feet, budget, stop)? else {
+        let Some(grid) = Grid::of([a, b], &cuts, near, within.gap, feet, budget, stop)? else {
             return Ok(None);
         };
         let Some(steady) = Steady::of(piece, &grid) else {
@@ -144,11 +168,16 @@ pub(super) fn paired(
                 let Some(cell) = grid.cell(&cuts, eb, &active, slack, i, j) else {
                     return Ok(None);
                 };
-                // A bound over the limit, a map not proved to move forward, or normals too
-                // spread for one cone, asks for smaller cells.
+                // A bound over the limit, a map not proved to move forward, normals too spread
+                // for one cone or not proved as near parallel as asked, asks for smaller cells.
+                let slopes = within.turn.is_some();
                 let held = steady.holds(&cell)
-                    && gap(a, b, &cell, &knots_b, &dom_b, budget, stop)?
-                        .is_some_and(|gap| gap <= tol);
+                    && gap(a, b, &cell, &knots_b, &dom_b, slopes, budget, stop)?.is_some_and(|x| {
+                        x.gap <= within.gap
+                            && within
+                                .turn
+                                .is_none_or(|most| cell.turns_at_most(a, &x, most))
+                    });
                 let Some(here) = held.then(|| cell.sense(a, b)).flatten() else {
                     continue 'depth;
                 };
@@ -487,6 +516,34 @@ impl Cell {
         Extent2d::from_bounds(lo(|p| p.x), lo(|p| p.y), hi(|p| p.x), hi(|p| p.y))
     }
 
+    /// Whether `a`'s normal and the second patch's at the map's point are proved within `most` of
+    /// each other, either way, at every point of the cell, `x` the bounds of the difference of
+    /// the two over it (module docs). `most` is under a quarter turn.
+    fn turns_at_most(&self, a: &Surface, x: &Apart, most: f64) -> bool {
+        let Some(jet) = a.jet1_over(self.uv) else {
+            return false;
+        };
+        let size = |lo: f64, hi: f64| Ivl::from(hi) - Ivl::from(lo);
+        let along = |v: Vec3<Ivl>, by: Ivl| Vec3::new(v.x * by, v.y * by, v.z * by);
+        let s = along(jet.su, size(self.uv.x_min(), self.uv.x_max()));
+        let t = along(jet.sv, size(self.uv.y_min(), self.uv.y_max()));
+        let length = |v: Vec3<Ivl>| norm3_upper([v.x.mag(), v.y.mag(), v.z.mag()]);
+        let n = Vec3::new(
+            s.y * t.z - s.z * t.y,
+            s.z * t.x - s.x * t.z,
+            s.x * t.y - s.y * t.x,
+        );
+        // The least length of `a`'s cross product, along the middle of its box.
+        let mid = [n.x.mid(), n.y.mid(), n.z.mid()];
+        let [x_mid, y_mid, z_mid] = mid.map(Ivl::from);
+        let least = (n.x * x_mid + n.y * y_mid + n.z * z_mid) / Ivl::from(norm3_upper(mid));
+        let [ds, dt] = x.slopes;
+        let off = up(up(up(ds * length(t)) + up(dt * length(s))) + up(ds * dt));
+        // `sin` of the angle is at most `off` over that length, and the angle is under a quarter
+        // turn where the sine is under 1.
+        off.is_finite() && least.lo > 0.0 && off <= least.lo * fmath::sin(most) * (1.0 - gamma(8))
+    }
+
     /// Whether the normals' cones over the cell and over the image agree (`true`) or are
     /// reversed (`false`); `None` where neither is proved.
     fn sense(&self, a: &Surface, b: &Surface) -> Option<bool> {
@@ -573,21 +630,31 @@ impl Steady {
     }
 }
 
-/// A bound over the cell of `|A - B o M|` (module docs); `None` where a net cannot be read or a
-/// weight is not proved positive. Each pair of `b`'s spans the image meets is charged.
+/// Bounds over a cell of `D = A - B o M` ([`gap`]).
+struct Apart {
+    /// Of `|D|`.
+    gap: f64,
+    /// Of `|D_s|` and `|D_t|`, the cell taken from 0 to 1 each way; infinite where not asked for.
+    slopes: [f64; 2],
+}
+
+/// Bounds over the cell of `A - B o M` (module docs), with its `slopes` where asked for; `None`
+/// where a net cannot be read or a weight is not proved positive. Each pair of `b`'s spans the image meets is charged.
 ///
 /// # Errors
 ///
 /// [`Cut::End`] when `budget` runs out or `stop` is set.
+#[allow(clippy::too_many_arguments)] // the pair, the cell, the second's spans and the limits
 fn gap(
     a: &Surface,
     b: &Surface,
     cell: &Cell,
     knots_b: &[&[f64]; 2],
     dom: &Extent2d,
+    slopes: bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<f64>, Cut> {
+) -> Result<Option<Apart>, Cut> {
     let (Some(na), Some(image)) = (Net::of(a, &cell.uv), cell.image()) else {
         return Ok(None);
     };
@@ -622,23 +689,29 @@ fn gap(
     if su.is_empty() || sv.is_empty() {
         return Ok(None);
     }
-    let over_span = |(u0, u1): (f64, f64), (v0, v1): (f64, f64)| -> Option<f64> {
+    let over_span = |(u0, u1): (f64, f64), (v0, v1): (f64, f64)| -> Option<Apart> {
         let nb = Net::of(b, &Extent2d::from_bounds(u0, v0, u1, v1)?)?;
         let local = |f: fn(&Point2) -> f64, lo: f64, len: f64| {
             bicubic(cell.net.map(|p| (f(&p) - lo) / len))
         };
         let lu = local(|p| p.x, u0, u1 - u0)?;
         let lv = local(|p| p.y, v0, v1 - v0)?;
-        apart(&na, &nb, &lu, &lv)
+        apart(&na, &nb, &lu, &lv, slopes)
     };
-    let mut most = 0.0_f64;
+    let mut most = Apart {
+        gap: 0.0,
+        slopes: [0.0; 2],
+    };
     for &u in &su {
         for &v in &sv {
             pay(budget, stop)?;
             let Some(here) = over_span(u, v) else {
                 return Ok(None);
             };
-            most = most.max(here);
+            most.gap = most.gap.max(here.gap);
+            for (m, x) in most.slopes.iter_mut().zip(here.slopes) {
+                *m = m.max(x);
+            }
         }
     }
     Ok(Some(most))
@@ -662,8 +735,15 @@ fn norm(v: &Poly3<Bounded>) -> f64 {
 }
 
 /// A bound of `|H_a / W_a - H_b(M) / W_b(M)|` over the square, `M = (lu, lv)`, plus `nb`'s
-/// own distance from its patch.
-fn apart(na: &Net, nb: &Net, lu: &Bounded, lv: &Bounded) -> Option<f64> {
+/// own distance from its patch; and of its two partials where `slopes` asks for them. Those are
+/// the patches' own, not the nets': the nets' coefficients are then taken with their distance
+/// from the patches' ([`Net::err`]).
+// perf: the partials are four derivatives a cell and span pair more, asked along a film only.
+fn apart(na: &Net, nb: &Net, lu: &Bounded, lv: &Bounded, slopes: bool) -> Option<Apart> {
+    let own = |f: &Bernstein2, err: f64| Bounded {
+        f: f.clone(),
+        err: if slopes { err } else { 0.0 },
+    };
     let (p, q) = nb.w.degrees();
     let one = Bounded::exact(Bernstein2::constant(1.0));
     let minus = |x: &Bounded| one.sub(x).ok();
@@ -692,7 +772,7 @@ fn apart(na: &Net, nb: &Net, lu: &Bounded, lv: &Bounded) -> Option<f64> {
             terms.push(x.mul(y).ok()?);
         }
     }
-    let compose = |c: &Bernstein2| -> Option<Bounded> {
+    let compose = |c: &Bernstein2, err: f64| -> Option<Bounded> {
         let mut out: Option<Bounded> = None;
         for (t, &k) in terms.iter().zip(c.coefficients()) {
             out = Some(match out {
@@ -700,10 +780,17 @@ fn apart(na: &Net, nb: &Net, lu: &Bounded, lv: &Bounded) -> Option<f64> {
                 Some(o) => o.plus_scaled(t, k).ok()?,
             });
         }
+        // A change of the coefficients by `err` changes the composition by `err` times the basis'
+        // own coefficients, added up.
+        if slopes && let Some(o) = &mut out {
+            let basis = |x: &Bounded| up(x.f.max_abs_coefficient() + x.err);
+            let sum = terms.iter().map(basis).sum::<f64>() * (1.0 + gamma(terms.len()));
+            o.err = up(o.err + up(err * up(sum)));
+        }
         out
     };
-    let wb = compose(&nb.w)?;
-    let wa = Bounded::exact(na.w.clone());
+    let wb = compose(&nb.w, nb.err[1])?;
+    let wa = own(&na.w, na.err[1]);
     let w_least = |w: &Bounded| w.f.min_coefficient() - w.err;
     let (la, lb) = (w_least(&wa), w_least(&wb));
     if !(la > 0.0 && lb > 0.0) {
@@ -712,16 +799,29 @@ fn apart(na: &Net, nb: &Net, lu: &Bounded, lv: &Bounded) -> Option<f64> {
     // `W_a W_b (A - B o M)`, one polynomial per axis.
     let mut diff = Vec::with_capacity(3);
     for (ha, hb) in na.h.iter().zip(&nb.h) {
-        let hb = compose(hb)?;
-        let ha = Bounded::exact(ha.clone());
+        let hb = compose(hb, nb.err[0])?;
+        let ha = own(ha, na.err[0]);
         diff.push(ha.mul(&wb).ok()?.sub(&hb.mul(&wa).ok()?).ok()?);
     }
     let [dx, dy, dz]: [Bounded; 3] = diff.try_into().ok()?;
     let diff = Poly3::new(dx, dy, dz);
     let low = la * lb * (1.0 - gamma(4));
     let deltas = up(na.delta + nb.delta);
-    let out = up(up(norm(&diff) / low) + deltas);
-    out.is_finite().then_some(out)
+    let size = up(norm(&diff) / low);
+    // `D = E / W`: `D_s = (E_s - D W_s) / W`.
+    let slopes = if slopes {
+        let w = wa.mul(&wb).ok()?;
+        let most = |x: &Bounded| up(x.f.max_abs_coefficient() + x.err);
+        let of = |e: &Poly3<Bounded>, w: &Bounded| up(up(norm(e) + up(size * most(w))) / low);
+        [
+            of(&diff.deriv_u(), &w.deriv_u()),
+            of(&diff.deriv_v(), &w.deriv_v()),
+        ]
+    } else {
+        [f64::INFINITY; 2]
+    };
+    let gap = up(size + deltas);
+    gap.is_finite().then_some(Apart { gap, slopes })
 }
 
 /// `C(n, k)`, exact as a float for the degrees a net has.
@@ -795,9 +895,14 @@ mod gap_tests {
                 0,
             )
             .unwrap();
-        let run = |budget: &mut Budget| gap(&a, &b, &cell, &knots, &unit, budget, &stop);
+        let run = |budget: &mut Budget| gap(&a, &b, &cell, &knots, &unit, false, budget, &stop);
         let mut whole = Budget::unlimited();
-        assert!(run(&mut whole).ok().flatten().is_some_and(|g| g <= 1e-6));
+        assert!(
+            run(&mut whole)
+                .ok()
+                .flatten()
+                .is_some_and(|g| g.gap <= 1e-6)
+        );
         assert_eq!(whole.used(), 400);
         stop.set();
         let mut cut = Budget::unlimited();
