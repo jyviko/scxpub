@@ -254,6 +254,19 @@ fn rounded_block() -> Brep {
     .unwrap()
 }
 
+/// A block with the three edges at one corner rounded 5: three rounds and a ball.
+fn rounded_corner() -> Brep {
+    let cube = block([0.0; 3], [30.0, 16.0, 14.0]);
+    rounded(&cube, 5.0, |p| {
+        [p.x, p.y, p.z - 14.0]
+            .iter()
+            .filter(|c| c.abs() < 1e-9)
+            .count()
+            == 2
+    })
+    .unwrap()
+}
+
 /// The volume of the rounded block's wall round a cavity of section `inside`.
 fn walls(t: f64, inside: f64) -> f64 {
     30.0 * (16.0 * 14.0 - 25.0 + 25.0 * PI / 4.0) - (30.0 - 2.0 * t) * inside
@@ -352,19 +365,31 @@ fn a_block_open_at_its_round_under_thin_walls_keeps_the_strips_beside_it() {
     table.done();
 }
 
+/// Open at a corner's ball alone: the cavity runs out to it over its octant, the walls ending
+/// square on its three arcs, `pi / 6 (5^3 - (5 - t)^3)` less than the closed shell (the pin's
+/// answer at each of these walls).
+#[test]
+fn a_corner_open_at_its_ball_opens_that_octant() {
+    let corner = rounded_corner();
+    let mut table = Table::default();
+    for t in [1.0, 1.5, 2.0, 3.0, 4.0] {
+        let r: f64 = 5.0 - t;
+        let closed = vol(&shelled(&corner, &[], t).unwrap());
+        table.case(
+            &format!("wall {t}"),
+            &shelled(&corner, &domes(&corner), t),
+            closed - PI / 6.0 * (125.0 - r * r * r),
+            None,
+        );
+    }
+    table.done();
+}
+
 /// Whatever a shell cannot open it refuses: a corner's ball, alone and with its rounds, and the
 /// round as a net, are opened (less volume than the closed shell leaves) or refused.
 #[test]
 fn an_opening_not_made_is_never_given_back_closed() {
-    let cube = block([0.0; 3], [30.0, 16.0, 14.0]);
-    let corner = rounded(&cube, 5.0, |p| {
-        [p.x, p.y, p.z - 14.0]
-            .iter()
-            .filter(|c| c.abs() < 1e-9)
-            .count()
-            == 2
-    })
-    .unwrap();
+    let corner = rounded_corner();
     assert_eq!((domes(&corner).len(), rounds(&corner).len()), (1, 3));
     let round = rounded_block();
     let at = rounds(&round)[0];
