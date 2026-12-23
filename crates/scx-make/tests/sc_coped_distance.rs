@@ -426,3 +426,114 @@ fn a_rim_point_is_on_the_face_that_was_asked() {
         }
     }
 }
+
+/// The witness a rim's walk gives is on a face, and says so: the rim is a spline fitted to the
+/// two walls that meet there, and its own curve passes the point by the fit's error. V's cope leans
+/// toward no plane of symmetry, so its low place is at no point the fit was made to pass. The least
+/// gap is read off the exact rim, V's outer wall on the leaning cylinder, a hundred thousand
+/// points round it. Seeded away from it the rounds stop short; the walk finds it.
+#[test]
+fn a_rim_s_witness_is_on_the_face_it_names() {
+    use scx_num::fmath::{hypot, sin_cos};
+    let lean = 2.5e-5_f64;
+    let h = tube([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 400.0);
+    let mut apart = 0.0_f64;
+    for turn in [0.4, 1.1, 2.0, -0.7] {
+        let (s, c) = sin_cos(turn);
+        let long = (1.0 + lean * lean).sqrt();
+        let d = [1.0 / long, lean * c / long, lean * s / long];
+        let v = tube([200.0, 0.0, 0.0], [0.0, 1.0, 0.0], 100.0);
+        let base = [200.0 - 50.0 * d[0], -50.0 * d[1], -50.0 * d[2]];
+        let v = cut(&v, &cyl(base, d, 22.0, 100.0));
+        // a point (x, y, z) of V's outer wall, from V's foot, is 22 from the leaning axis
+        let want = (0..100_000)
+            .map(|k| {
+                let (z, x) = sin_cos(f64::from(k) * core::f64::consts::TAU / 1e5);
+                let (x, z) = (20.0 * x, 20.0 * z);
+                let mut y = 0.0;
+                for _ in 0..20 {
+                    let along = x * d[0] + y * d[1] + z * d[2];
+                    y = (22.0 * 22.0 + along * along - x * x - z * z).sqrt();
+                }
+                hypot(y, z) - 20.0
+            })
+            .fold(f64::INFINITY, f64::min);
+        let all = seeds(&v, &h);
+        // the seed nearest the high side, across V from the low one
+        let height = |s: &NearSeed| {
+            let p = s.a.1;
+            (p.x - 200.0) * (p.y * d[1] + p.z * d[2])
+        };
+        let high = *all
+            .iter()
+            .max_by(|s, t| height(s).total_cmp(&height(t)))
+            .unwrap();
+        let pairs = [high];
+        let seeds = Seeds {
+            pairs: &pairs,
+            chord: [CHORD, CHORD],
+        };
+        let (fv, fh) = (faces(&v), faces(&h));
+        let (budget, stop) = (|| Budget::new(1 << 20), Stop::new());
+        let rounds = scx_bodyq::faces_nearest_by_rounds(
+            &v,
+            &fv,
+            &h,
+            &fh,
+            &seeds,
+            Proofs::Sample,
+            &mut budget(),
+            &stop,
+        );
+        let far = rounds.unwrap().settle_with(|_| {}).gap.upper();
+        let found = faces_nearest(
+            &v,
+            &fv,
+            &h,
+            &fh,
+            &seeds,
+            Aim::Width(1e-7),
+            Proofs::Sample,
+            &mut budget(),
+            &stop,
+        );
+        let w = found.unwrap().settle_with(|_| {}).witness.unwrap();
+        let (p, dist) = (w.a.point, w.a.point.distance(w.b.point));
+        assert!((dist - want).abs() < 1e-9, "{turn}: {dist}, exactly {want}");
+        assert!(far > want + 1e-5, "{turn}: the rounds alone {far}");
+        let Entity::Face(on) = w.a.entity else {
+            panic!("{turn}: {w:?}");
+        };
+        let on = v.face(on).unwrap();
+        let Surface::Cylinder(wall) = on.surface() else {
+            panic!("{turn}: {w:?}");
+        };
+        let (from, axis) = (p - wall.frame().origin(), wall.frame().z().as_vec());
+        let off = (from - axis * from.dot(axis)).length() - wall.radius().mm();
+        assert!(off.abs() < 1e-11, "{turn}: {off} off its face");
+        // how near that face's edges' own curves pass
+        let curve = on
+            .uses()
+            .filter_map(|u| match u.edge().shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    let at = |k: u32| {
+                        interval.min() + (interval.max() - interval.min()) * f64::from(k) / 1e3
+                    };
+                    let near = |t: f64| curve.point(t).distance(p);
+                    let start = (0..=1000)
+                        .map(at)
+                        .min_by(|a, b| near(*a).total_cmp(&near(*b)))?;
+                    let foot = curve.point_near(p, interval, start, &mut budget(), &stop);
+                    foot.unwrap().map(near)
+                }
+                scx_brep::EdgeShape::Collapsed => None,
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(curve < 5e-6, "{turn}: {curve} from the face's edges");
+        apart = apart.max(curve);
+    }
+    assert!(
+        apart > 1e-10,
+        "the edges' curves pass through every witness: {apart}"
+    );
+}

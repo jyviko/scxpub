@@ -15,7 +15,9 @@
 //! the edge's curve: a fitted edge lies off its faces within its record, and its nearest point
 //! would be the deepest place of the fit. Read on one face it still slides along that face by the
 //! fit; the rim itself is on all of them, so of the asked faces that have the edge the one that
-//! reads farthest is taken. Such a point is on its face's own boundary, a real point of the edge.
+//! reads farthest is taken. The point returned is that image, on that face's own boundary, and the
+//! face is its entity: the edge's curve may pass it by the use's recorded bound, so it is no
+//! point of the curve. It has no uv ([`Near`]), for nothing need ask whether it is on the face.
 //! The other face's foot is a free one, its surface's: it counts only once it is asked whether it
 //! is on the face. Where the least has its foot off the other face, a point with its foot off it
 //! counts as infinitely far, and the walk ends at that face's own boundary.
@@ -27,7 +29,10 @@
 //! The answer is a least distance among the points read, no more. What lies between two of them is
 //! not bounded: a walk is given up where the neighbours' chords, or their equal readings, make a
 //! nearer point unlikely, and a valley between two of them is missed, a wide one too where the
-//! edge's parameter runs unevenly along it (`Owed::SeededNearest`).
+//! edge's parameter runs unevenly along it (`Owed::SeededNearest`). Nor is it the least of the
+//! images read: each would do as a witness, and of two asked faces the farther is taken before the
+//! other face's foot is asked for, so the nearer image is passed over, and both are lost where only
+//! the farther one's foot is off the other face. Of a seam, one of its face's two uses is read.
 
 use core::ops::ControlFlow;
 
@@ -54,12 +59,13 @@ struct Step {
     pair: Option<Pair>,
 }
 
-/// A point of the walked edge and the point of the other feature.
+/// A point of the walked edge, as its image on one of its faces, and the point of the other
+/// feature.
 pub(super) type Pair = (Near, Near);
 
-/// Gives `take` the nearest pairs of `edge`, as points of its faces among `asked`, and `other`: the least
-/// about the spread point nearest `other`, and about the edge's point nearest `seed`. `size` is
-/// the larger body's; a pair not nearer than `wanted` is of no use.
+/// Gives `take` the nearest pairs of `edge`, as points of its faces among `asked`, and `other`:
+/// the least about the spread point nearest `other`, and about the edge's point nearest `seed`.
+/// `size` is the larger body's; a pair not nearer than `wanted` is of no use.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn walk(
     licence: &Licence<'_>,
@@ -92,7 +98,7 @@ pub(super) fn walk(
             far: f64::INFINITY,
             pair: None,
         };
-        for (_, surface, pcurve, hint) in &mut owns {
+        for (face, surface, pcurve, hint) in &mut owns {
             let point = surface.point(pcurve.point(t));
             if !point.is_finite() {
                 continue;
@@ -104,7 +110,7 @@ pub(super) fn walk(
             if step.pair.is_none() || far > step.far {
                 let p = Near {
                     point,
-                    entity: Entity::Edge(edge.id()),
+                    entity: Entity::Face(*face),
                     uv: None,
                 };
                 (step.far, step.pair) = (far, Some((p, q)));

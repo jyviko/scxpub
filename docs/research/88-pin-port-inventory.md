@@ -150099,13 +150099,15 @@ approximation tolerance stays apart; the crease's band comes from the crease in 
 - Now (`contact/sampled/rims.rs`), in the same Sample arm (`Owed::SeededNearest`): each edge of a seeded face is walked against the
   other face, and two edges near a seed along each other: nine points and the seed's, then golden sections where they could still end
   nearer than the best pair. Run whatever the rounds did. A point is read where the edge's pcurve puts it on each asked face that has
-  the edge, and the farthest is taken, so a fitted rim's own error is not measured and the witness is a point of the edge.
+  the edge, and the farthest is taken. That image is the point returned, and its face the entity: it is on the face's boundary, and a
+  fitted edge's curve may pass it by the use's recorded bound. The fit's error is not cancelled: the image slides along its face by it.
 - First built with the edge's point put back on its faces by a free projection. On a net that turns back past the face's end that foot
   landed off the trim and stood as a point of the edge: two flat sheets 0.25 apart read as touching (scx-bodyq `nearest_rims`).
 - Right to 1e-9 on the case from all the seeds and from each of the end's four sides alone, both orders, at 0 and x = 1800.
 - A second wrong value it cures: a rod of radius 5 leaning over a plate, its end's rim lowest, read 2.4751 for 1.0060 (the pin is right).
 - Not covered: a valley between two of the points read, a wide one too where the edge's parameter runs unevenly; giving a walk up is a
-  guess from the neighbours' chords and readings, not a bound; two free-form faces nearest inside both (PF6726).
+  guess from the neighbours' chords and readings, not a bound; the nearer of two asked faces' images, as the farther is taken before the
+  other foot is asked for (both are lost where only the farther one's foot is off its face); a seam's second use; two free-form faces nearest inside both (PF6726).
 - Still sampled, the bracket's lower end 0. To prove it takes the Prove arm's bound: on this pair that runs out of 2M units on main, and
   closes at 47G instructions with PF6170.
 - Cost of a call, instructions, millions: scx a test build, main and now on one machine from the same given seeds; the pin a release

@@ -89,8 +89,9 @@ struct Hint {
     t: Option<f64>,
 }
 
-/// A feature's nearest point to a point: the point, its entity, and for a face point its uv,
-/// which may lie outside the face's loops ([`on`]).
+/// A point of a feature and the entity it lies on. With a uv it is a free foot on a face's
+/// surface, which may lie outside the face's loops ([`on`]); without, it is known to be on its
+/// entity: an edge's own point, or a rim's image on a face's boundary ([`rims`]).
 #[derive(Clone, Copy)]
 struct Near {
     point: Point3,
@@ -393,7 +394,7 @@ fn features<'a>(
 }
 
 /// Whether `n`, a point of `f`'s surface or edge, is on `f`: a face point inside or near the
-/// face's loops, any edge point (one without a uv: only an edge's own points come without).
+/// face's loops, any point without a uv ([`Near`]).
 fn on(_: &Licence<'_>, f: Feature<'_>, n: Near) -> bool {
     match (f, n.uv) {
         (Feature::Face(face), Some(uv)) => {

@@ -17,7 +17,10 @@ some 5e-5 too far), so that where the gap changes slowly along a rim the answer 
 not where the rounds stopped. The points read bound nothing between them: a walk ends early where
 its neighbours' chords or their equal readings make a nearer point unlikely, which is a guess, and a
 valley between two of them is missed, a wide one too where the edge's parameter runs unevenly along
-it. A pair with a free-form face or
+it. A rim's point is the edge's image on one of its asked faces, and that face its entity, not a point of
+the edge's curve. Of two asked faces the farther image is taken before the other foot is asked for:
+the nearer is passed over, and both are lost where only the farther one's foot is off its face. Of a
+seam only the first use is read. A pair with a free-form face or
 a cone is searched instead by moving both its points at once (`contact/sampled/joint.rs`, row
 PF6726, no pin method: the pin's rounds read too far there): half the squared distance is
 minimised over both features' parameters by damped Newton steps, at most 128 of them, from the
