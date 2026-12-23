@@ -234,12 +234,14 @@ fn is_the_wall_s(e: &InsertError) -> bool {
     )
 }
 
-/// `ask` of the edge at `at` on `body` and its net twin is refused for the wall: by Prove, which
-/// does not show the foot clear, and by Sample, whose stations find it in the band.
+/// `ask` of the edge at `at` on `body` and its net twin is refused for the wall. By Prove, which
+/// does not show the foot clear, as too large, naming the size `fits` whose contact reaches the
+/// foot, less the fit margin of 0.01; by Sample, whose stations find the foot in the band, as
+/// into the material, or as too large by the same size.
 fn is_refused_for_the_wall(
     what: &str,
     body: &Brep,
-    at: [f64; 3],
+    (at, fits): ([f64; 3], f64),
     ask: impl Fn(&Brep, EdgeId) -> BlendAsk,
 ) {
     let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
@@ -247,12 +249,10 @@ fn is_refused_for_the_wall(
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let got = takes(b, ask(b, edge_at(b, at)), proofs);
             let named = match (&got, proofs) {
-                (Err(InsertError::Unrolled { why, .. }), Proofs::Prove) => {
-                    matches!(why, RollWhy::WallFoot { .. })
+                (Err(InsertError::TooLarge { fits: named, .. }), _) => {
+                    (named - (fits - 0.01)).abs() < 1e-5
                 }
-                (Err(InsertError::IntoMaterial { .. } | InsertError::TooLarge { .. }), p) => {
-                    p == Proofs::Sample
-                }
+                (Err(InsertError::IntoMaterial { .. }), Proofs::Sample) => true,
                 _ => false,
             };
             assert!(named, "{what}, {form}, {proofs:?}: {got:?}");
@@ -303,7 +303,8 @@ fn a_wall_in_a_sharp_edge_s_wide_band_is_judged() {
             size: Size::Radius(mm(1.0)),
             section: Section::Circle,
         };
-        is_refused_for_the_wall(&format!("wedge along {x}"), &body, FRONT, ask);
+        let fits = 3.375 * scx_num::fmath::tan(PI / 12.0);
+        is_refused_for_the_wall(&format!("wedge along {x}"), &body, (FRONT, fits), ask);
     }
 }
 
@@ -335,7 +336,7 @@ fn a_wall_in_a_distance_angle_chamfer_s_far_band_is_judged() {
             section: Section::Chord,
         }
     };
-    is_refused_for_the_wall("distance and angle", &body, FRONT, ask);
+    is_refused_for_the_wall("distance and angle", &body, (FRONT, 3.7 / 4.0), ask);
 }
 
 /// A tongue 0.75 wide and 30 long whose top runs on into a wider pad past the picked edge's end:
