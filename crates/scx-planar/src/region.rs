@@ -145,6 +145,11 @@ impl Polycurve {
     /// away from a shared joint (an open chain's end within the resolution of another
     /// segment touches it; a closed pair thinner than the resolution touches itself).
     ///
+    /// A cubic or Bézier whose tangent turns a half turn or more (a spline that leaves its first
+    /// end square to an axis and comes back square to it) is held in halves that turn less, as
+    /// [`Region::drawn`] holds it: pieces of the one segment given ([`Polycurve::sources`]), so
+    /// a curve that crosses itself is found between them, and it still sweeps one wall.
+    ///
     /// # Errors
     ///
     /// [`PlanarError::NotFinite`], [`PlanarError::OutOfRange`], [`PlanarError::Empty`],
@@ -167,8 +172,15 @@ impl Polycurve {
             }
             _ => true,
         };
-        let from = [close(&mut l, r)?];
+        let mut from = close(&mut l, r)?;
         exact_forms(&mut l, r);
+        let mut of = from
+            .clone()
+            .unwrap_or_else(|| (0..l.segments.len()).collect());
+        if crate::drawn::halve_turning(&mut l.segments, &mut of, r) {
+            from = Some(of);
+        }
+        let from = [from];
         let loops = [l];
         let [l] = &loops;
         check_degenerate(l, r)

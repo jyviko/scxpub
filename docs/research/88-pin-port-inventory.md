@@ -150466,3 +150466,9 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
 - sampled: none. retries: none. slow-downs: none.
 - Tests: scx-surface `normal_angle_tests`, `normal_past_tests`; scx-bodyq `pull_side_tests`;
   scx-boolean `tests/pull_side.rs`; scx-make `tests/normals_past_loft.rs`.
+
+## PF7475 as built (12-23): a chain takes a curve that turns a half turn, in halves
+- Case: a degree 5 profile that leaves its axis square to it and ends square to it, turned. Its tangent turns exactly a half turn, which `Polycurve::new` refused; the pin turns it.
+- Now: `drawn::halve_turning` halves such a segment, the rule `Region::drawn` already had, and both call it: one place. The pieces are of one given segment, so they sweep one wall (PF6690). `Region::new` still refuses, as it takes pieces as given.
+- Tests: scx-offset `a_turned_spline_leaving_and_ending_square_to_its_axis_is_offset` (one face, its pole on the axis, `A(d) + A(-d) = 2 A + 4 angle d^2`), scx-planar `a_chain_holds_a_curve_turning_a_half_turn_in_halves`.
+- PF7215 (the pin's route for the profile as given) is not started. sampled: none. retries: none.
