@@ -149397,8 +149397,10 @@ chords cross a hundredth or two from an end, and a cut there (the pin's `untangl
   `[25, next double]` it took the end to the double after it one way and to the start the other (the ends are 1.2e-4 mm apart at a = b = 1), and over
   `[-40, 40]` both ends to infinity. Now each half is laid off from its own end: `u = sinh p / (sinh p + sinh q)`, `p` and `q` half the distances to the
   ends, and `t = lo + log(1 + 2 r sinh h / (1 + r e^-h))`, `r` the distances' ratio in the form's parameter. The ends are exact both ways, the order of
-  neighbouring doubles is kept (every step is correctly rounded and monotone), nothing overflows up to the last extent with a form, and a parameter past an
-  end answers that end. The bounds are at `boost_to_form` and `boost_from_form`. Over a wide extent the form's parameter resolves the curve's poorly near
+  neighbouring doubles is kept (every step is correctly rounded and monotone), an end, or a parameter past it, answers the end as it was given. The bounds are
+  at `boost_to_form` and `boost_from_form`, by the distance to the nearer end and a few of the least positive double. The ratio of the two distances is
+  held times `2^-64`: as it stood it passed the largest double beside an end at zero, and a point 0.1 mm along a hyperbola 1e307 up its axis went to the
+  end (`[0, 2]` at 1e-308). Halving the distances first made an extent of one or two of the least positive double give no number. Over a wide extent the form's parameter resolves the curve's poorly near
   the ends, so a round trip is exact only there and otherwise as good as `s` can hold.
 - Who uses the map: scx-step's seams (`FormMap::from_form` where a loop meets the seam's line, then `vertex_at`, which takes a parameter at an end for the
   end's vertex), the planar offset (the place it reports in a refusal, and the map it hands back with the offset), and scx-bodyq's fitted projection (each
@@ -149406,7 +149408,8 @@ chords cross a hundredth or two from an end, and a cut there (the pin's `untangl
 - A saved body holds its sheet's net as it was built, so it opens as it was, a wrong one too.
 - Tests: scx-curve `an_open_conic_s_form_is_the_conic_over_the_whole_arc` (an enclosure over the arc, no samples; the corner and its stored `w P` by
   their own count), `a_corner_under_the_normal_range_is_within_the_absolute_term`, `a_hyperbola_s_map_keeps_the_ends_and_the_order` (both ways against
-  double-double), `a_hyperbola_s_form_meets_its_curve_at_both_ends`; scx-make `cone_slit_edge`, scx-step
+  double-double), `a_hyperbola_s_map_is_right_beside_an_end_at_zero`, `a_hyperbola_s_map_holds_over_the_least_extents`,
+  `a_hyperbola_s_form_meets_its_curve_at_both_ends`, `a_hyperbola_s_form_meets_its_curve_beside_its_ends`; scx-make `cone_slit_edge`, scx-step
   `cone_slit_step` (passes before the change too).
 - sampled: none. retries: none. slow-downs: a hyperbola's form takes one more `sinh_cosh` at each end, and its map three exponential functions or
   logarithms where it took two; not measured.

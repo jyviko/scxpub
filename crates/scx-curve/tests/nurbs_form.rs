@@ -856,6 +856,10 @@ fn boost_extents() -> Vec<Extent1d> {
             (-300.0, 700.0),
             (-709.5, 709.5),
             (-710.0, 710.0),
+            (0.0, 2.0),
+            (-2.0, 0.0),
+            (0.0, 710.0),
+            (-710.0, 0.0),
         ]
         .map(|(lo, hi)| ext(lo, hi)),
     );
@@ -990,15 +994,23 @@ fn a_hyperbola_s_map_keeps_the_ends_and_the_order() {
                 let got = map(x);
                 assert!(last <= got && got <= hi, "{name} {over:?} at {x}: {got}");
                 last = got;
+                let (l, r) = (Dd::diff(x, lo).hi, Dd::diff(hi, x).hi);
+                if l.min(r) < 1e-280 {
+                    // double-double's own low part falls under the range:
+                    // `a_hyperbola_s_map_is_right_beside_an_end_at_zero`
+                    continue;
+                }
                 let (d, most) = exact(x);
-                let nearer_lo = Dd::diff(x, lo).hi <= Dd::diff(hi, x).hi;
+                let nearer_lo = l <= r;
                 let off = if nearer_lo {
                     Dd::diff(got, lo) - d
                 } else {
                     Dd::diff(hi, got) - d
                 };
-                // the result's own rounding, and that of the middle both halves stop at
-                let most = most + 2.0 * u * got.abs().max((0.5 * (lo + hi)).abs());
+                // the result's own rounding, and at the middle, where both halves stop, its
+                let mid = 0.5 * (lo + hi);
+                let stop = if got == mid { u * mid.abs() } else { 0.0 };
+                let most = most + u * got.abs() + stop;
                 assert!(
                     off.abs().hi <= most,
                     "{name} {over:?} at {x}: {:e} past {most:e}",
@@ -1006,6 +1018,175 @@ fn a_hyperbola_s_map_keeps_the_ends_and_the_order() {
                 );
             }
         }
+    }
+}
+
+/// One way of a form's map: [`FormMap::to_form`] or [`FormMap::from_form`].
+type Mapped = fn(FormMap, f64) -> f64;
+
+/// The map over the mirrored extent `[-b, -a]` at `-x`, its sign turned back: `way(map, x)` itself,
+/// to the bit.
+fn mirrored(map: FormMap, way: Mapped, x: f64) -> f64 {
+    let FormMap::Boost { a, b } = map else {
+        panic!("{map:?}")
+    };
+    -way(FormMap::Boost { a: -b, b: -a }, -x)
+}
+
+/// The two ways of a map, by name.
+const WAYS: [(&str, Mapped); 2] = [("to", FormMap::to_form), ("from", FormMap::from_form)];
+
+/// PF7103: beside an end at zero a distance may be any double, down to the least, and the map
+/// is right to its count there and not only to the size of the extent: over every binary order
+/// up to `2^-60` of the extent, and the mirrored extent's the same to the bit. There `s = t L / (2
+/// sinh h)` and `t = log(1 + 2 s sinh h / L)`, to `2^-58` of themselves. A reciprocal or a ratio
+/// of distances that passed the largest double took these places to the end itself.
+#[test]
+fn a_hyperbola_s_map_is_right_beside_an_end_at_zero() {
+    let (u, up) = (0.5 * f64::EPSILON, |x: f64| x * dd::pow2(500));
+    let least = dd::pow2(500 - 1074);
+    for hi in [2.0, 710.0, 709.9, 1.0, 0.3, 40.0, 1e-17, 1e-290] {
+        let map = FormMap::Boost { a: 0.0, b: hi };
+        let h = 0.5 * hi;
+        // `2 sinh h / L`
+        let grow = if h < 0.4 {
+            // `1 + h^2 / 6 + h^4 / 120 + ..`
+            let q = Dd::prod(h, h);
+            let mut sum = Dd::new(1.0);
+            for k in (1..=12).rev() {
+                let k = f64::from(k);
+                sum = Dd::new(1.0) + sum * q / ((2.0 * k) * (2.0 * k + 1.0));
+            }
+            sum
+        } else {
+            let e_to = |z: f64| {
+                let (d, n) = dd::exp(Dd::new(z));
+                d.scale(n)
+            };
+            (e_to(h) - e_to(-h)) / hi
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 <= h <= 355
+        let count = h.ceil() as usize;
+        for (name, way) in WAYS {
+            let mut last = 0.0;
+            // from `2^-1073`, whose neighbour below is the least positive double
+            for k in -1073..=0 {
+                let c = dd::pow2(k);
+                if c > hi.min(1.0) * dd::pow2(-60) {
+                    break;
+                }
+                for x in [c.next_down(), c, c.next_up(), 1.5 * c] {
+                    let got = way(map, x);
+                    assert!(last <= got && got <= hi, "{name} {hi} at {x:e}: {got:e}");
+                    last = got;
+                    assert_eq!(mirrored(map, way, x).to_bits(), got.to_bits());
+                    // everything below is times 2^500
+                    let at = Dd::new(up(x));
+                    let (want, most) = if name == "to" {
+                        let d = at / grow;
+                        (d, gamma(12 + 2 * count) * d.hi + least)
+                    } else {
+                        let y = at * grow;
+                        let one = up(1.0);
+                        let d = if y.hi < one * 1e-6 {
+                            let part = y / one;
+                            y * (Dd::new(1.0) - part * (Dd::new(0.5) - part / 3.0))
+                        } else {
+                            dd::ln_dd(Dd::new(1.0) + y / one) * one
+                        };
+                        let near = gamma(7 + count) * d.hi.min(one);
+                        (d, near + 2.0 * u * d.hi + 3.0 * least)
+                    };
+                    let off = (Dd::new(up(got)) - want).abs().hi;
+                    assert!(
+                        off <= most,
+                        "{name} {hi} at {x:e}: {got:e}, {off:e} past {most:e}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Over an extent of a few least positive doubles both maps are the identity to its rounding:
+/// numbers, in order, the ends themselves. And an end is the one given, `-0.0` too.
+#[test]
+fn a_hyperbola_s_map_holds_over_the_least_extents() {
+    let at = |n: u32| f64::from(n) * ETA;
+    for (name, way) in WAYS {
+        for n in 1..=9 {
+            let map = FormMap::Boost { a: 0.0, b: at(n) };
+            assert_eq!(way(map, 0.0).to_bits(), 0, "{name} {n}");
+            assert_eq!(way(map, at(n)), at(n), "{name} {n}");
+            let mut last = 0.0;
+            for k in 0..=n {
+                let got = way(map, at(k));
+                assert!(last <= got && got <= at(n), "{name} {n} {k}: {got:e}");
+                assert!((got - at(k)).abs() <= 3.0 * ETA, "{name} {n} {k}: {got:e}");
+                assert_eq!(mirrored(map, way, at(k)), got, "{name} {n} {k}");
+                last = got;
+            }
+        }
+        // the middle goes to the middle
+        let map = FormMap::Boost { a: 0.0, b: at(2) };
+        assert_eq!(way(map, ETA), ETA, "{name}");
+        let map = FormMap::Boost { a: -0.0, b: 1.0 };
+        assert_eq!(way(map, -0.0).to_bits(), (-0.0_f64).to_bits(), "{name}");
+        assert_eq!(way(map, -1.0).to_bits(), (-0.0_f64).to_bits(), "{name}");
+        let map = FormMap::Boost { a: -1.0, b: -0.0 };
+        assert_eq!(way(map, -0.0).to_bits(), (-0.0_f64).to_bits(), "{name}");
+    }
+}
+
+/// PF7103: a point beside an end is the form's at the mapped parameter, by itself and not by the
+/// size of the extent: `y` 0.1 mm at 1e-308 past the start of `[0, 2]` on a hyperbola 1e307 mm
+/// up its axis, which both maps took to the end, and 2.1e-158 at 1e-306 past that of `[0, 710]`.
+/// So on the mirrored arcs.
+#[test]
+fn a_hyperbola_s_form_meets_its_curve_beside_its_ends() {
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let near = |got: f64, want: f64, what: &str| {
+        assert!(want != 0.0, "{what}");
+        let off = (got - want).abs();
+        assert!(off <= 1e-12 * want.abs(), "{what}: {got:e} for {want:e}");
+    };
+    for sign in [1.0, -1.0] {
+        let over = |hi: f64| {
+            if sign > 0.0 {
+                ext(0.0, hi)
+            } else {
+                ext(-hi, 0.0)
+            }
+        };
+        let side = if sign > 0.0 {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let arc = |b: f64, hi: f64| -> (Curve, _) {
+            let c: Curve = Hyperbola::new(f, mm(1e-3), mm(b), Sense::Forward)
+                .unwrap()
+                .into();
+            let form = c.nurbs_form(over(hi)).unwrap();
+            (c, form)
+        };
+        let (c, form) = arc(1e307, 2.0);
+        let on_form = |s: f64| form.curve.point(s, side).unwrap()[1];
+        let x = sign * 1e-308;
+        near(c.point(x).y, sign * 0.1, "the curve");
+        near(on_form(form.map.to_form(x)), c.point(x).y, "to the form");
+        near(c.point(form.map.from_form(x)).y, on_form(x), "from it");
+
+        let (c, form) = arc(1e-3, 710.0);
+        let t = form.map.from_form(sign * 1e-306);
+        near(t, sign * 2.105_148_451_369_766_4e-155, "[0, 710]");
+        let on_form = form.curve.point(sign * 1e-306, side).unwrap()[1];
+        near(c.point(t).y, on_form, "from [0, 710]");
     }
 }
 

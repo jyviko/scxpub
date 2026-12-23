@@ -35,6 +35,7 @@
 //! revolution) were unported dispatch gaps there; the surface builds its own form here
 //! (`scx-surface` `to_nurbs`).
 
+use core::cmp::Ordering;
 use core::f64::consts::{LN_2, TAU};
 use std::sync::Arc;
 
@@ -98,58 +99,96 @@ impl FormMap {
     }
 }
 
-/// The form's parameter at a hyperbola's `t`, for its form over `[lo, hi]`. With `p` and `q`
-/// half the distances from `t` to `lo` and to `hi`, the module's map is `u = sinh p / (sinh p +
-/// sinh q)`; `s` is laid off from the nearer end, `sinh` of the nearer over the farther taken as
-/// a ratio of `1 - e^(-2 x)` times `e^(near - far)`, so nothing cancels or overflows.
+/// `2^-64`: what the boost maps hold a ratio of distances at. Over an end's neighbourhood the
+/// ratio, or its reciprocal, passes the largest double while the distance it gives is an ordinary
+/// one; times this it does so only where that distance rounds to zero. A power of two, so it
+/// rounds nothing by itself.
+const HELD: f64 = f64::from_bits((1023 - 64) << 52);
+
+/// The form's parameter at a hyperbola's `t`, for its form over `[lo, hi]`. With `n` and `f` the
+/// distances from `t` to the nearer end and to the farther, the module's map puts `s` at
+/// `L / (1 + x)` from the nearer end, `x = sinh(f / 2) / sinh(n / 2)` and `L` the extent: `x` is
+/// taken as a ratio of `1 - e^-f` to `1 - e^-n` times `e^((f - n) / 2)`, the latter in two halves,
+/// which stay in the normal range, and all of it times [`HELD`].
 ///
-/// Within `gamma(12 + 2 h)` of its distance to the nearer end, `h` half the extent, plus the
-/// rounding of `s` itself: `2 h` and one for the exponential, two for each `1 - e^(-2 x)`, seven
-/// for the arithmetic. At `lo` and `hi` a distance is zero and the end comes back. Every step
-/// is correctly rounded and monotone in `t`, and both halves stop at one middle, so the result
-/// never decreases.
+/// Within `gamma(12 + 2 h)` of its distance to the nearer end, `h` half the extent, plus one
+/// least positive double, plus the rounding of `s` itself. Counted: two for each `1 - e^-d`; one
+/// and `h` for each half of the exponential; three divisions in `x`; then the sum, `L` and the last
+/// division. No step before the last rounds under the normal range unless the distance is under half
+/// the least positive double; the last, back from [`HELD`], may, by at most half of one.
+///
+/// `lo` and `hi`, and a parameter past them, answer the end as it was given. Between them every
+/// step is correctly rounded and monotone in `t`, one formula on each side of the middle, which
+/// goes to the middle and where both sides stop, so the result never decreases; and the map over
+/// `[-hi, -lo]` is this one mirrored, to the bit.
 fn boost_to_form(lo: f64, hi: f64, t: f64) -> f64 {
-    let t = no_less(no_more(t, hi), lo);
-    let (p, q) = (0.5 * (t - lo), 0.5 * (hi - t));
+    if t <= lo {
+        return lo;
+    }
+    if t >= hi {
+        return hi;
+    }
     let share = |near: f64, far: f64| {
-        let grown = |x: f64| -fmath::exp_m1(-2.0 * x);
-        let r = grown(near) / grown(far) * fmath::exp(near - far);
-        // `r / (1 + r)`, `r` once
-        (hi - lo) * (1.0 / (1.0 + 1.0 / r))
+        let grown = |d: f64| -fmath::exp_m1(-d);
+        let fall = fmath::exp(0.25 * (near - far));
+        // `x`, times `HELD`; past the largest double the distance is zero
+        let x = grown(far) / (grown(near) / HELD) / fall / fall;
+        (hi - lo) / (HELD + x) * HELD
     };
-    if p <= q {
-        no_more(lo + share(p, q), middle(lo, hi))
-    } else {
-        no_less(hi - share(q, p), middle(lo, hi))
+    let (l, r) = (t - lo, hi - t);
+    match l.partial_cmp(&r) {
+        Some(Ordering::Less) => no_more(lo + share(l, r), middle(lo, hi)),
+        Some(Ordering::Greater) => no_less(hi - share(r, l), middle(lo, hi)),
+        Some(Ordering::Equal) => middle(lo, hi),
+        // not a number stays so
+        None => f64::NAN,
     }
 }
 
 /// The hyperbola's parameter at its form's `s` over `[lo, hi]`, the inverse of
-/// [`boost_to_form`]: from the nearer end, `r` the nearer distance of `s` over the farther,
-/// `log(1 + 2 r sinh h / (1 + r e^-h))`.
+/// [`boost_to_form`]: from the nearer end, `log(1 + y)`, `y = 2 sinh h / (x + e^-h)`, `x` the
+/// farther distance of `s` over the nearer, held times [`HELD`].
 ///
-/// Within `gamma(7 + h)` of the smaller of 1 and its distance to the nearer end, plus the
-/// rounding of that distance and of `t`: the logarithm's argument has two and `h` from `sinh h`,
-/// four from its denominator and one from the division, and passes on at most that. The ends and
-/// the order are kept as there. `sinh h` is finite for every form there is, whose weight is
-/// `cosh h`.
+/// Within `gamma(7 + h)` of the smaller of 1 and its distance to the nearer end, plus three least
+/// positive doubles, plus the rounding of that distance and of `t`: `y` has two and `h` from
+/// `sinh h`, four from its denominator and one from the division, and the logarithm passes on at
+/// most that. Under the normal range `h`, `y / 2` and the logarithm each round by at most half a
+/// least positive double, the first two counted twice in `y`. The ends and the order are kept as
+/// there. `sinh h` is finite for every form there is, whose weight is `cosh h`.
 fn boost_from_form(lo: f64, hi: f64, s: f64) -> f64 {
-    let (s, h) = (no_less(no_more(s, hi), lo), 0.5 * (hi - lo));
+    if s <= lo {
+        return lo;
+    }
+    if s >= hi {
+        return hi;
+    }
+    let h = 0.5 * (hi - lo);
     let (sh, e) = (fmath::sinh(h), fmath::exp(-h));
+    // `HELD` back out of `x`: on `sinh h` where that is large, on the quotient where it is
+    // small, so neither passes the range of a double. One choice for the whole extent.
+    let (sh, back) = if sh >= 1.0 {
+        (sh * HELD, 1.0)
+    } else {
+        (sh, HELD)
+    };
     let run = |near: f64, far: f64| {
-        let x = far / near + e;
-        if (2.0 * sh).is_finite() {
-            fmath::ln_1p(2.0 * sh / x)
+        let half = sh / (far / (near / HELD) + HELD * e) * back;
+        let y = 2.0 * half;
+        if y.is_finite() {
+            fmath::ln_1p(y)
         } else {
-            // `2 sinh h` overflows in the last `log 2` of `h`; exactly 0 at the end
-            LN_2 + fmath::ln(0.5 + sh / x)
+            // `y` overflows in the last `log 2` of `h`, beside the middle: `log y`, and no
+            // less than the other formula's last, which keeps the order
+            no_less(LN_2 + fmath::ln(half), fmath::ln_1p(f64::MAX))
         }
     };
     let (l, r) = (s - lo, hi - s);
-    if l <= r {
-        no_more(lo + run(l, r), middle(lo, hi))
-    } else {
-        no_less(hi - run(r, l), middle(lo, hi))
+    match l.partial_cmp(&r) {
+        Some(Ordering::Less) => no_more(lo + run(l, r), middle(lo, hi)),
+        Some(Ordering::Greater) => no_less(hi - run(r, l), middle(lo, hi)),
+        Some(Ordering::Equal) => middle(lo, hi),
+        // not a number stays so
+        None => f64::NAN,
     }
 }
 
