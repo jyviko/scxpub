@@ -42,8 +42,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, InsertError, SetBack, Size,
-    edge_faces_along,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, InsertError, MixedChamfers, SetBack,
+    Size, edge_faces_along,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -456,7 +456,12 @@ fn blend_body(
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_blend::blend_with(body, asks, opts, &mut cx)
+    // solidcore closes a filling and a cutting chamfer's corner by a flat face (row PF7424)
+    let opts = BlendOptions {
+        mixed_chamfers: MixedChamfers::Flat,
+        ..opts.clone()
+    };
+    scx_blend::blend_with(body, asks, &opts, &mut cx)
         .map(|b| b.done.body)
         .map_err(Ok)
 }

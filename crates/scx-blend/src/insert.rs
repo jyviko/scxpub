@@ -76,8 +76,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::need::Unsettled;
 use scx_brep::op::{
-    Cx, Done, NotHonoured, Outcome, Removal, Removed, Report, Warning, WarningKind, record_owed,
-    sampled_warnings,
+    Cx, Done, NoFlatCorner, NotHonoured, Outcome, Removal, Removed, Report, Warning, WarningKind,
+    record_owed, sampled_warnings,
 };
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
@@ -109,7 +109,8 @@ use scx_surface::{
 
 use crate::asked_rail::{self, Asked, Built};
 use crate::corner::{
-    self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind, TakenWhole, classify_within,
+    self, At, Cap, CornerFace, MixedChamfers, SidesFrom, Spoke, SpokeKind, TakenWhole,
+    classify_within,
 };
 use crate::crease::CreaseError;
 use crate::far_edge::Wedge;
@@ -4109,6 +4110,31 @@ fn blend_asked(
             |on, cx| blend_asked(on, asks, opts, pass, cx),
             cx,
         );
+    }
+    // row PF7424: the splits of one surface on the faces of a flat corner asked are no edges of
+    // the solid: taken out before a chamfer that runs over one is read as leaving its face
+    if opts.mixed_chamfers == MixedChamfers::Flat {
+        let size = cx.doc.resolution().approx().mm();
+        let beside =
+            crate::mixed::chamfer_pair::faces_at(body, asks, size, &mut cx.budget(), cx.stop)
+                .map_err(chamfer_pair_halted)?;
+        if !beside.is_empty()
+            && let Some(clean) =
+                crate::own_splits::beside(body, asks, &opts.edge_turns, &beside, cx)
+        {
+            let opts = BlendOptions {
+                edge_turns: clean.turns,
+                ..opts.clone()
+            };
+            let Blended { done, made, fills } =
+                blend_asked(&clean.body, &clean.asks, &opts, pass, cx)?;
+            let changes = clean.changes.then(done.changes, &done.body, |o| o);
+            return Ok(Blended::new(
+                Done::new(done.body, changes, done.report),
+                made,
+                fills,
+            ));
+        }
     }
     crate::law_split::zero_ends(body, asks)?;
     // a radius law on a closed edge that ends at another radius than it starts at, refused
@@ -10240,6 +10266,22 @@ fn blend_metered(
         return Ok(done);
     }
     let mut routes = route(body, &plan, asks, opts, budget, cx.stop)?;
+    // row PF7424: the corners of a filling and a cutting chamfer that the flat face closes, on
+    // the body as asked, its NURBS faces there on their planes
+    let unflat = if opts.mixed_chamfers == MixedChamfers::Flat {
+        let res = cx.doc.resolution();
+        let on_planes =
+            crate::mixed::chamfer_pair::on_planes(body, &plan, asks, &routes, res, budget, cx.stop)
+                .map_err(chamfer_pair_halted)?;
+        if let Some(on_planes) = on_planes
+            && let Some(done) = flattened(body, asks, &on_planes, opts, budget, cx)?
+        {
+            return Ok(done);
+        }
+        flat_corners(body, &plan, asks, opts, &mut routes, budget, cx)?
+    } else {
+        Vec::new()
+    };
     // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
     // on their planes; the faces
@@ -10278,6 +10320,9 @@ fn blend_metered(
         crate::rollover::cusp::splits_out(body, &plan, asks, &routes, cx, budget)?.noted(cx)
     {
         return on_edited(&edited, first, asks, opts, cx, budget);
+    }
+    for (vertex, why) in unflat {
+        cx.scratch.note_warning(not_flat(vertex, why));
     }
     let cusps =
         crate::rollover::cusp::cusps(body, &plan, asks, &routes, tolerance.mm(), budget, cx.stop)?;
@@ -10500,6 +10545,15 @@ fn overflow_first(
     }
     if lead_asks.is_empty() {
         return Ok(None);
+    }
+    // row PF7424: a flat corner asked of two chamfers in two passes is not made
+    if opts.mixed_chamfers == MixedChamfers::Flat {
+        let parted = crate::mixed::chamfer_pair::parted(body, plan, asks, &lead, budget, cx.stop)
+            .map_err(chamfer_pair_halted)?;
+        for vertex in parted {
+            cx.scratch
+                .note_warning(not_flat(vertex, NoFlatCorner::Passes));
+        }
     }
     // a lead of open rounds beside a cylinder whose seam its End may reach takes the seam
     // turn as any open round does (row PF1972, the pin's `together` pass is its `pass`,
@@ -12944,7 +12998,11 @@ fn ordered_passes(
                 }
             }
         }
-        let r = filled(&route(&at, &p, &part, opts, budget, cx.stop)?, &order);
+        let mut r = route(&at, &p, &part, opts, budget, cx.stop)?;
+        // a flat corner of the asked plan is in one pass whole, and read there again (row
+        // PF7424); one that did not fit has its two chamfers in two passes
+        flat_corners(&at, &p, &part, opts, &mut r, budget, cx)?;
+        let r = filled(&r, &order);
         if let Some((vertex, _)) = r
             .iter()
             .find(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
@@ -13191,6 +13249,47 @@ fn fillable(
         .zip(routes)
         .filter(|(_, (v, r))| *r == CornerRoute::Built(CornerEvent::Mixed) && vertices.contains(v))
         .all(|(c, _)| corner::concave_nxn(plan, asks, c))
+}
+
+/// The corners of `routes` that one flat face closes, routed to it, and those it is asked at
+/// and does not fit, each with why (row `PF7424`, [`crate::mixed::chamfer_pair::settle`]);
+/// nothing where [`MixedChamfers::Flat`] is not asked.
+fn flat_corners(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    routes: &mut [(VertexId, CornerRoute)],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<(VertexId, NoFlatCorner)>, InsertError> {
+    if opts.mixed_chamfers != MixedChamfers::Flat {
+        return Ok(Vec::new());
+    }
+    let res = cx.doc.resolution();
+    crate::mixed::chamfer_pair::settle(body, plan, asks, routes, res, budget, cx.stop)
+        .map_err(chamfer_pair_halted)
+}
+
+/// The warning that the flat face asked at `vertex` was not made, and why.
+fn not_flat(vertex: VertexId, why: NoFlatCorner) -> Warning {
+    Warning {
+        entity: Entity::Vertex(vertex),
+        kind: WarningKind::PickNotHonoured {
+            why: NotHonoured::FlatChamferCorner { why },
+        },
+    }
+}
+
+/// A spent budget or a stop met while a flat corner was read; a corner that only does not fit
+/// never ends the blend.
+fn chamfer_pair_halted(h: crate::mixed::chamfer_pair::Halt) -> InsertError {
+    use crate::mixed::chamfer_pair::Halt;
+    match h {
+        Halt::Exhausted(x) => InsertError::Exhausted(x),
+        Halt::Stopped => InsertError::Stopped,
+        Halt::No(_) => InsertError::Full,
+    }
 }
 
 /// Each planned corner's route ([`classify`](crate::classify)), within the operation's budget.
@@ -15231,6 +15330,16 @@ fn once_routed(
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
+            // a filling and a cutting chamfer closed by one flat face (row PF7424)
+            CornerRoute::ChamferPair { .. } => {
+                budget.charge(1)?;
+                let solved = crate::mixed::chamfer_pair::corner(
+                    body, plan, asks, &mut all, *v, res, budget, cx.stop,
+                )
+                .map_err(solve)?;
+                extra.extend(solved.faces);
+                points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
+            }
             // a 3x2 corner split across the mixed passes, on the round the first pass built
             // (row PF2005)
             CornerRoute::Built(CornerEvent::End(EndKind::OnRound { round })) => {
@@ -15622,6 +15731,7 @@ fn refuse_corners(
             // a 3x2 mixed corner (row PT11e) and the concave N x N corner (rows PT67g'b1, PT67g'b2) are built
             CornerRoute::Built(_)
             | CornerRoute::ThreeTwo { .. }
+            | CornerRoute::ChamferPair { .. }
             | CornerRoute::ConcaveNxN
             | CornerRoute::ConvexNxN => {}
             CornerRoute::TurnRefused(why) => {
@@ -16091,6 +16201,7 @@ fn refuse_ends(
                         Some(
                             CornerRoute::RailsCross { .. }
                                 | CornerRoute::ThreeTwo { .. }
+                                | CornerRoute::ChamferPair { .. }
                                 | CornerRoute::ConcaveNxN
                                 | CornerRoute::ConvexNxN
                                 | CornerRoute::Built(CornerEvent::End(EndKind::OnRound { .. })),
@@ -16115,6 +16226,7 @@ fn refuse_ends(
                         Some(
                             CornerRoute::RailsCross { .. }
                             | CornerRoute::ThreeTwo { .. }
+                            | CornerRoute::ChamferPair { .. }
                             | CornerRoute::ConcaveNxN
                             | CornerRoute::ConvexNxN
                             | CornerRoute::Built(
@@ -21829,6 +21941,7 @@ impl Insert<'_> {
         let side = InsertError::Side { edge: like.lead() };
         // the sides: the neighbour's, where the normals agree at the middle of the edge
         // between them (the blend face's rib, or the first contact's support)
+        let mut stated = None;
         let (rec, here, there) = match cf.sides {
             SidesFrom::Rib => {
                 // the blend face's rib this face shares: its one rib, or the one of its mitred
@@ -21860,7 +21973,10 @@ impl Insert<'_> {
                 let there = rec.surface.normal(rib.on_blend().point(t), ABOVE);
                 (rec, here, there)
             }
-            SidesFrom::Contact => {
+            SidesFrom::Contact | SidesFrom::Stated { .. } => {
+                if let SidesFrom::Stated { alike } = cf.sides {
+                    stated = Some(alike);
+                }
                 let c = cf.contacts.first().ok_or_else(|| bad.clone())?;
                 let t = c.over.mid();
                 let rec = self
@@ -21877,11 +21993,8 @@ impl Insert<'_> {
             return Err(side);
         };
         let [front, back] = rec.sides;
-        let sides = if Vec3::from(here).dot(Vec3::from(there)) >= 0.0 {
-            [front, back]
-        } else {
-            [back, front]
-        };
+        let alike = stated.unwrap_or_else(|| Vec3::from(here).dot(Vec3::from(there)) >= 0.0);
+        let sides = if alike { [front, back] } else { [back, front] };
         let id = self.draft.add_face(FaceRecord::new(
             surface.clone(),
             sides,

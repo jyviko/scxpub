@@ -241,6 +241,33 @@ pub enum ChamferCorner {
     Facet,
 }
 
+/// How the corner of a filling (concave) and a cutting (convex) chamfer made in one blend is
+/// closed where the vertex's one other edge stays sharp (row `PF7424`, Brett D127 12-23). Both
+/// give a proper solid; chamfers made one after another are not read by it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MixedChamfers {
+    /// The fill is made first and the cut runs through it: no new face, and the cut's bevel
+    /// stops on the fill's.
+    #[default]
+    FillFirst,
+    /// One flat face through the points where the two bevels end, so both reach the sharp
+    /// edge's line (the pin's corner, #23136, #35872), where it fits
+    /// (`crate::mixed::chamfer_pair`). Where it does not, the corner is built as
+    /// [`MixedChamfers::FillFirst`] and a warning names its vertex and why
+    /// ([`NotHonoured::FlatChamferCorner`](scx_brep::op::NotHonoured::FlatChamferCorner)).
+    Flat,
+}
+
+impl MixedChamfers {
+    /// Whether this is [`MixedChamfers::FillFirst`], the default (a saved form's
+    /// `skip_serializing_if`).
+    #[must_use]
+    pub const fn is_fill_first(&self) -> bool {
+        matches!(self, Self::FillFirst)
+    }
+}
+
 /// The event a corner is, as its builder names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -403,6 +430,15 @@ pub enum CornerRoute {
         /// The two blended edges, as the plan lists them.
         edges: [EdgeId; 2],
     },
+    /// A filling and a cutting chamfer and one sharp edge at the vertex, closed by one flat
+    /// face where [`MixedChamfers::Flat`] is asked and it fits (row `PF7424`,
+    /// `crate::mixed::chamfer_pair`). Decided from all of a blend's corners together, so
+    /// [`classify`] alone never answers it.
+    ChamferPair {
+        /// The chamfer that ends on the sharp edge, then the one that ends on its line past the
+        /// vertex.
+        edges: [EdgeId; 2],
+    },
     /// Every edge at the vertex rounded, of both convexities, where the wrap of the two-pass
     /// blend (row `BL32`) cannot take the corner (row `PT67f`): the pin's concave N x N corner
     /// (`FilletCornerKind::ConcaveNByN`; `fillet_corner::topology::concave_nxn` and the
@@ -540,6 +576,11 @@ pub struct BlendOptions {
     pub fit: NetFit,
     /// How three or more chords or chamfers meet at a corner (rows `BL15`, `BL22`).
     pub chamfer_corner: ChamferCorner,
+    /// How a filling and a cutting chamfer of this blend close the corner they share where its
+    /// third edge stays sharp (row `PF7424`, Brett D127): the fill first and the cut through it
+    /// (the default, what every design saved before the choice has), or one flat face where it
+    /// fits, which a new feature asks for and saves.
+    pub mixed_chamfers: MixedChamfers,
     /// How a turn of two rounds is built (row `PT8b`), where no edge of the turn has a rule
     /// in [`BlendOptions::edge_turns`].
     pub turn: TurnChoice,
@@ -1048,7 +1089,9 @@ fn styled(
     }
     let event = match route {
         CornerRoute::Built(event) => event,
-        CornerRoute::ThreeTwo { .. } | CornerRoute::ConcaveNxN => CornerEvent::Mixed,
+        CornerRoute::ThreeTwo { .. }
+        | CornerRoute::ChamferPair { .. }
+        | CornerRoute::ConcaveNxN => CornerEvent::Mixed,
         CornerRoute::ConvexNxN => CornerEvent::Ball,
         CornerRoute::ViaSetback { .. }
         | CornerRoute::RailsCross { .. }
@@ -1138,6 +1181,7 @@ fn rolling_ball_route(
             | CornerEvent::Bridge,
         )
         | CornerRoute::ThreeTwo { .. }
+        | CornerRoute::ChamferPair { .. }
         | CornerRoute::ConcaveNxN
         | CornerRoute::ConvexNxN
         | CornerRoute::RailsCross { .. }
@@ -7507,13 +7551,20 @@ pub(crate) struct CornerFace {
     pub(crate) pole: bool,
 }
 
-/// Where a corner face reads its sides from: where its normal agrees with a neighbour's.
+/// Where a corner face reads its sides from: where its normal agrees with a neighbour's, or as
+/// its maker states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SidesFrom {
     /// The blend face `like` across its rib there.
     Rib,
     /// The support face of its first contact, across that contact.
     Contact,
+    /// That support face, with whether the two surfaces' normals leave the solid alike there:
+    /// for two planes that may meet at any angle, where agreeing normals say nothing.
+    Stated {
+        /// Whether they do.
+        alike: bool,
+    },
 }
 
 /// A rib between two faces of one corner, at `slot` past its rounds' slots: its curve over

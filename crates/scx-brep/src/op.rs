@@ -1585,6 +1585,33 @@ pub enum NotHonoured {
         /// The sizes the chamfer is built at, measured the same way.
         built: ChamferSize,
     },
+    /// The pick (the vertex a filling and a cutting chamfer share, a flat face asked to close
+    /// it) has no such face, for `why`: the corner is built with the fill first and the cut
+    /// through it (row `PF7424`, Brett D127).
+    FlatChamferCorner {
+        /// Why the flat face does not fit.
+        why: NoFlatCorner,
+    },
+}
+
+/// Why no flat face closes the corner of a filling and a cutting chamfer
+/// ([`NotHonoured::FlatChamferCorner`], row `PF7424`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum NoFlatCorner {
+    /// The sharp edge at the corner is curved, or a face beside it is: a flat face would leave a
+    /// strip between itself and the edge.
+    SharpEdgeBends,
+    /// There is no room: a chamfer runs out before the two meet, or another edge or corner
+    /// stands where the face would be.
+    NoRoom,
+    /// A chamfer's size changes along its edge.
+    Varying,
+    /// A chamfer of the corner, or one joined to it, also ends at another corner where fills and
+    /// cuts meet, which is built the fill first.
+    Passes,
+    /// The two chamfers' surfaces do not bound a flat face in closed form there.
+    Shape,
 }
 
 /// A chamfer's sizes a warning reports ([`NotHonoured::ChamferOnStraightSection`]), the first
