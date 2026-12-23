@@ -3620,7 +3620,8 @@ enum OnRails {
     At(Vec<Contact>),
     /// Not a pair for the rails: the ordinary query answers it.
     Ordinary,
-    /// At `met`, and it may be at `open`, the places a crossing is neither proved nor ruled out:
+    /// At `met`, and it may be at `open`, the places a crossing is neither proved nor ruled out,
+    /// each one place for the reach (a wider one is refused, [`rails_undecided`]):
     /// the ordinary query's answer stands only where it is no other ([`agrees`]).
     Open {
         /// The proved crossings.
@@ -3684,19 +3685,12 @@ fn on_rails(
             return Ok(OnRails::Ordinary);
         };
         let reach = ops.coincidence(recorded(ee.accuracy()), recorded(re.accuracy()));
-        let zeros = match ec.pair_zeros(
-            *ei,
-            rc,
-            *ri,
-            PairEquations::Crossing { view },
-            // two places nearer than the reach are one, so a crossing is looked for no closer:
-            // where the edge only touches the rail (row `PF7469`) no crossing is ever proved,
-            // and the length the two run together, `2 sqrt(2 r tol)`, is searched in pieces of
-            // the tolerance: millions at the rounding, some hundreds here, one open place
-            reach,
-            budget,
-            stop,
-        ) {
+        // looked for in pieces of the reach: two places nearer than that are one. Where the two
+        // run nearly along each other the crossings are read off the gap between them, each
+        // proved however near the next, and a touch is one short place (row `PF7469`: searched
+        // for at the rounding, a touch took millions of pieces, some `2 sqrt(2 r tol)` over
+        // `tol`)
+        let zeros = match ec.pair_crossings(*ei, rc, *ri, view, reach, budget, stop) {
             Ok(zeros) => zeros,
             Err(PropertyError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
             Err(PropertyError::Stopped) => return Err(BooleanError::Cancelled),
@@ -3727,6 +3721,11 @@ fn on_rails(
             // support steep to the view turns the rounding of the view into height), never none.
             if !z.proved || p.distance(q) > reach {
                 let wide = farthest(ec, over_e, p).max(farthest(rc, over_r, p));
+                // more than one place: crossings farther apart than the reach may lie in it,
+                // and the face, which can stand off its rail, does not say how many
+                if !z.proved && wide > reach {
+                    return Err(rails_undecided(side, e));
+                }
                 open.push((p, wide));
                 continue;
             }
@@ -3752,8 +3751,8 @@ fn on_rails(
     })
 }
 
-/// The refusal of an edge whose crossings with the rails are not decided and whose reading on
-/// the face is another ([`agrees`]).
+/// The refusal of an edge whose crossings with the rails are not decided: in a place wider than
+/// the reach, or where its reading on the face is another ([`agrees`]).
 const fn rails_undecided(side: Side, e: EdgeId) -> BooleanError {
     BooleanError::Unsupported(BooleanUnsupported::Nurbs {
         operand: side.operand(),
@@ -6011,6 +6010,99 @@ mod on_rails_tests {
             matches!(x[..], [a, b] if (a - 2.0).abs() < 1e-9 && (b - 6.0).abs() < 1e-9),
             "{x:?}"
         );
+    }
+
+    /// Where the plate's edge `y = h` meets the wall of a cylinder of radius 1 standing on it,
+    /// whose foot is the wall's stated rail, through [`ef`], the plate first and then second.
+    fn on_a_foot(h: f64) -> [Result<Vec<f64>, BooleanError>; 2] {
+        let plate = block([-2.0, h - 4.0, 0.0], [4.0, 4.0, 10.0]);
+        let e = edge(&plate.0, [0.0, h, 10.0]);
+        let frame = scx_num::frame::Frame::new(
+            Point3::new(0.0, 0.0, 10.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap_or_else(|| unreachable!("a frame"));
+        let mm = Length::from_mm;
+        let boss = made::cylinder(&frame, mm(1.0), mm(3.0), &Document::default())
+            .unwrap_or_else(|x| unreachable!("{x:?}"));
+        let own = boss.faces.wall;
+        let foot = boss
+            .body
+            .edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } => c.point(0.0).z < 11.0,
+                _ => false,
+            })
+            .unwrap_or_else(|| unreachable!("a foot"))
+            .id();
+        [Side::A, Side::B].map(|side| {
+            let (a, b) = match side {
+                Side::A => (&plate.0, &boss.body),
+                Side::B => (&boss.body, &plate.0),
+            };
+            let ops = Operands { a, b };
+            let rails = Rails::stated(vec![Rail {
+                side: side.other(),
+                edge: foot,
+                own,
+                support: plate.1.top,
+                view: Vec3::new(0.0, 0.0, 1.0),
+            }]);
+            let touched = Touched::of_side(ops, side.other(), &[own]);
+            let (found, spans, _) = ef(
+                ops,
+                &touched,
+                (&Given::NONE, &rails),
+                &mut Readings::default(),
+                &mut Sampling::new(Proofs::Prove),
+                side,
+                e,
+                own,
+                &mut Budget::new(20_000),
+                &Stop::new(),
+            )?;
+            assert!(spans.is_empty(), "{spans:?}");
+            let mut x: Vec<f64> = found
+                .iter()
+                .map(|c| match side {
+                    Side::A => c.members[0].point.x,
+                    Side::B => c.members[1].point.x,
+                })
+                .collect();
+            x.sort_by(f64::total_cmp);
+            Ok(x)
+        })
+    }
+
+    /// Two crossings of a rail 1.02e-5 mm apart, farther than the reach, are two contacts, each
+    /// proved, whichever operand the edge is of (PF7469).
+    #[test]
+    fn two_crossings_just_past_the_reach_are_both_met() {
+        let x = 5.1e-6;
+        for met in on_a_foot(1.0 - 0.5 * x * x) {
+            // the height's rounding moves each by `ulp / x`
+            assert!(
+                matches!(met.as_deref(), Ok([a, b]) if (a + x).abs() < 1e-10 && (b - x).abs() < 1e-10),
+                "{met:?}"
+            );
+        }
+    }
+
+    /// An edge that only touches a rail is answered within a small budget: at most the one
+    /// contact, at the touch (PF7469: the search for a crossing there did not end).
+    #[test]
+    fn an_edge_touching_a_rail_ends_its_search() {
+        for met in on_a_foot(1.0) {
+            assert!(
+                matches!(met.as_deref(), Ok([] | [_]))
+                    && met.iter().flatten().all(|x| x.abs() < 1e-5),
+                "{met:?}"
+            );
+        }
     }
 
     /// Where the rails leave a place open, a reading on the face stands only if it is in that

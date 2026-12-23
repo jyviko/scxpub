@@ -679,3 +679,132 @@ fn a_cubic_touching_the_wave_at_its_start_meets_it_twice() {
         );
     }
 }
+
+/// The crossings of `a` with `b`, both orders, read at `tol` with a small budget; the first
+/// curve's `x` of each, whether proved, and how long its place is.
+fn read_crossings(
+    a: &Curve,
+    over_a: Extent1d,
+    b: &Curve,
+    over_b: Extent1d,
+    tol: f64,
+) -> [Vec<(f64, bool, f64)>; 2] {
+    let read = |a: &Curve, oa: Extent1d, b: &Curve, ob: Extent1d| {
+        let mut r: Vec<_> = a
+            .pair_crossings(
+                oa,
+                b,
+                ob,
+                Vec3::new(0.0, 0.0, 1.0),
+                tol,
+                &mut Budget::new(4000),
+                &Stop::new(),
+            )
+            .unwrap()
+            .iter()
+            .map(|z| {
+                assert!(z.to.is_none(), "{z:?}");
+                assert!(
+                    z.within
+                        .iter()
+                        .zip(z.at)
+                        .all(|(w, t)| w.min() <= t && t <= w.max()),
+                    "{z:?}"
+                );
+                let ends = [z.within[0].min(), z.within[0].max()].map(|t| a.point(t));
+                (a.point(z.at[0]).x, z.proved, ends[0].distance(ends[1]))
+            })
+            .collect();
+        r.sort_by(|p, q| p.0.total_cmp(&q.0));
+        r
+    };
+    [read(a, over_a, b, over_b), read(b, over_b, a, over_a)]
+}
+
+/// A chord of a circle crosses it twice at `±x`, however near the top it runs: both crossings
+/// are proved at a tolerance wider than they are apart, and at the rounding (PF7469; read in
+/// pieces of the tolerance they were one unproved place).
+#[test]
+fn a_chord_close_to_a_touch_crosses_a_circle_twice() {
+    for r in [0.5, 1.0, 40.0] {
+        for x in [5.1e-6, 8e-6, 3e-5, 1e-3, 0.1] {
+            let h = (r * r - x * x).sqrt();
+            let a = segment(p(-2.0 * r, h, 0.0), p(2.0 * r, h, 0.0));
+            let b = circle(r);
+            // the height's own rounding moves the crossing by `ulp(r) r / x`
+            let off = 4.0 * f64::EPSILON * r * r / x + 1e-15;
+            for tol in [1e-5, 1e-13] {
+                for found in read_crossings(&a, ext(0.0, 1.0), &b, ext(0.0, TAU), tol) {
+                    let [(lo, true, _), (hi, true, _)] = found[..] else {
+                        panic!("{r} {x} {tol}: {found:?}")
+                    };
+                    assert!(
+                        (lo + x).abs() < off && (hi - x).abs() < off,
+                        "{r} {x} {tol}: {found:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A line that touches a circle is one unproved place, as short as the rounding leaves it, and
+/// one that passes it by a hair is no place; neither is searched in pieces of the tolerance
+/// (PF7469: 4 million pieces and no end at `1e-13`).
+#[test]
+fn a_touch_is_one_short_place_in_a_few_steps() {
+    for r in [1.0, 40.0, 1000.0] {
+        // where the circle's pieces meet, and within one
+        for turn in [0.0_f64, 0.3] {
+            let (s, c) = turn.sin_cos();
+            let at = |x: f64, y: f64| p(c * x - s * y, s * x + c * y, 0.0);
+            let b = circle(r);
+            for tol in [1e-5, 1e-13] {
+                let touch = segment(at(-2.0 * r, r), at(1.7 * r, r));
+                for found in read_crossings(&touch, ext(0.0, 1.0), &b, ext(0.0, TAU), tol) {
+                    let [(_, false, long)] = found[..] else {
+                        panic!("{r} {turn} {tol}: {found:?}")
+                    };
+                    assert!(long < 2e-7 * r, "{r} {turn} {tol}: {found:?}");
+                }
+                let past = segment(
+                    at(-2.0 * r, r * (1.0 + 1e-12)),
+                    at(1.7 * r, r * (1.0 + 1e-12)),
+                );
+                let none = read_crossings(&past, ext(0.0, 1.0), &b, ext(0.0, TAU), tol);
+                assert!(none.iter().all(Vec::is_empty), "{r} {turn} {tol}: {none:?}");
+            }
+        }
+    }
+}
+
+/// `y = x³ − e²x` crosses the axis at `−e`, `0` and `e`: the gap bends both ways about the
+/// middle, and all three are still proved. With `e = 0` the gap has no bend at the crossing, so
+/// how many lie there stays open.
+#[test]
+fn a_gap_that_bends_both_ways_is_not_read_as_one_touch() {
+    let axis = segment(p(-1.0, 0.0, 0.0), p(1.0, 0.0, 0.0));
+    let wave = |e: f64| {
+        let k = e * e;
+        // Bernstein form of x³ − k x over x = 2t − 1
+        bezier(&[
+            [-1.0, -1.0 + k, 0.0],
+            [-1.0 / 3.0, 1.0 + k / 3.0, 0.0],
+            [1.0 / 3.0, -1.0 - k / 3.0, 0.0],
+            [1.0, 1.0 - k, 0.0],
+        ])
+    };
+    let e = 0.01;
+    for found in read_crossings(&wave(e), ext(0.0, 1.0), &axis, ext(0.0, 1.0), 1e-5) {
+        let [(a, true, _), (b, true, _), (c, true, _)] = found[..] else {
+            panic!("{found:?}")
+        };
+        assert!(
+            (a + e).abs() < 1e-9 && b.abs() < 1e-9 && (c - e).abs() < 1e-9,
+            "{found:?}"
+        );
+    }
+    for found in read_crossings(&wave(0.0), ext(0.0, 1.0), &axis, ext(0.0, 1.0), 1e-5) {
+        assert!(matches!(found[..], [(_, false, _)]), "{found:?}");
+    }
+}

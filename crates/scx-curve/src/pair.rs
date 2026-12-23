@@ -45,6 +45,7 @@ use crate::property::{PropertyError, charge, pieces, tolerance};
 
 mod diff;
 mod extremes;
+mod fold;
 mod least;
 mod ray;
 mod stretch;
@@ -533,7 +534,7 @@ impl Curve {
     ) -> Result<Vec<PairZero>> {
         let tol = tolerance(tol)?;
         let sys = Sys::new([self, other], equations)?;
-        let zeros = zero_search(&sys, [over, other_over], tol, &|_| true, budget, stop)?;
+        let zeros = zero_search(&sys, [over, other_over], tol, &|_| true, None, budget, stop)?;
         match equations {
             PairEquations::Sighted { eye, normal } => {
                 let mut kept = Vec::with_capacity(zeros.len());
@@ -546,6 +547,42 @@ impl Curve {
             }
             _ => Ok(zeros),
         }
+    }
+
+    /// The pairs that meet seen along `view`, as [`Curve::pair_zeros`] finds them for
+    /// [`PairEquations::Crossing`], for a `tol` that may be far wider than the crossings are
+    /// apart: where the two curves run nearly along each other and part one way (the gap
+    /// between them bending one way, or growing one way) the crossings are read off the gap
+    /// (module `fold`), not searched for in pieces of `tol`. There every crossing is proved,
+    /// however near the next, and a touch is one unproved place as long as the rounding leaves
+    /// it, found in a few steps. A place left wider than that is one where the gap is not known
+    /// to bend one way: any number of crossings may lie in it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Curve::pair_zeros`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn pair_crossings(
+        &self,
+        over: Extent1d,
+        other: &Self,
+        other_over: Extent1d,
+        view: Vec3,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<PairZero>> {
+        let tol = tolerance(tol)?;
+        let sys = Sys::new([self, other], PairEquations::Crossing { view })?;
+        zero_search(
+            &sys,
+            [over, other_over],
+            tol,
+            &|_| true,
+            Some(view),
+            budget,
+            stop,
+        )
     }
 
     /// Whether a zero of [`PairEquations::Sighted`] is a meeting in the picture. Its
@@ -581,12 +618,14 @@ impl Curve {
     }
 }
 
-/// The search of [`Curve::pair_zeros`], skipping the pairs of ranges `keep` refuses.
+/// The search of [`Curve::pair_zeros`], skipping the pairs of ranges `keep` refuses. For
+/// crossings seen along `folds`, an undecided pair is first read as two graphs ([`fold`]).
 fn zero_search(
     sys: &Sys<'_>,
     overs: [Extent1d; 2],
     tol: f64,
     keep: &dyn Fn([[f64; 2]; 2]) -> bool,
+    folds: Option<Vec3>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<PairZero>> {
@@ -615,7 +654,28 @@ fn zero_search(
         if !keep(ranges) {
             continue;
         }
-        match normal_test(sys, ranges, limits, tol) {
+        let test = normal_test(sys, ranges, limits, tol);
+        // widened as a small pair is, so that a crossing on the pair's edge is inside; what
+        // lies in the widening alone is its neighbour's to find
+        if let (Some(view), Normal::Small | Normal::Split(_)) = (folds, &test)
+            && let Some(found) = fold::crossings(sys.curves, view, widened(ranges, limits))
+        {
+            charge(budget, stop)?;
+            for z in found {
+                let [a, b] = z.within.map(|e| [e.min(), e.max()]);
+                let [[a0, a1], [b0, b1]] = ranges;
+                if a[0] > a1 || a[1] < a0 || b[0] > b1 || b[1] < b0 {
+                    continue;
+                }
+                if z.proved {
+                    proved.push(z);
+                } else {
+                    near.push([a, b]);
+                }
+            }
+            continue;
+        }
+        match test {
             Normal::None => {}
             Normal::One(at, within, tested) => {
                 // an answer found before inside the ranges tested is this one: they hold
@@ -663,6 +723,16 @@ fn zero_search(
                 }
             }
         }
+    }
+    if folds.is_some() {
+        // a crossing on the edge of two pairs is found from both
+        let mut once: Vec<PairZero> = Vec::with_capacity(proved.len());
+        for z in proved {
+            if !once.iter().any(|o| fold::overlap(o, &z)) {
+                once.push(z);
+            }
+        }
+        proved = once;
     }
     let mut out = proved;
     out.extend(stretch::settle(pieces, joined(near)));
@@ -784,11 +854,7 @@ fn normal_test(sys: &Sys<'_>, ranges: [[f64; 2]; 2], limits: [[f64; 2]; 2], tol:
             // a common normal on the edge of a pair (a break of a piece, or a halving
             // line) is never strictly inside one: try the pair widened to three times
             // about its middle
-            let widen = |[a, b]: [f64; 2], [lo, hi]: [f64; 2]| {
-                let w = b - a;
-                [(a - w).max(lo), (b + w).min(hi)]
-            };
-            let wide = [widen(ranges[0], limits[0]), widen(ranges[1], limits[1])];
+            let wide = widened(ranges, limits);
             match krawczyk(sys, wide) {
                 Kraw::One(at, within) => Normal::One(at, within, wide),
                 _ => Normal::Small,
@@ -796,6 +862,15 @@ fn normal_test(sys: &Sys<'_>, ranges: [[f64; 2]; 2], limits: [[f64; 2]; 2], tol:
         }
         Kraw::Open(spread) => Normal::Split(spread),
     }
+}
+
+/// `ranges` widened to three times about their middle, within `limits`.
+fn widened(ranges: [[f64; 2]; 2], limits: [[f64; 2]; 2]) -> [[f64; 2]; 2] {
+    let widen = |[a, b]: [f64; 2], [lo, hi]: [f64; 2]| {
+        let w = b - a;
+        [(a - w).max(lo), (b + w).min(hi)]
+    };
+    [widen(ranges[0], limits[0]), widen(ranges[1], limits[1])]
 }
 
 fn krawczyk(sys: &Sys<'_>, ranges: [[f64; 2]; 2]) -> Kraw {
