@@ -780,6 +780,28 @@ fn a_touch_is_one_short_place_in_a_few_steps() {
     }
 }
 
+/// An arc that ends before the chord it bends towards has no crossing with it, and no place left
+/// open: the gap's bend alone would put one just past the arc's end (PF7469: a rail's piece
+/// beside the one an edge crosses).
+#[test]
+fn an_arc_that_ends_before_its_chord_does_not_meet_it() {
+    let x = 0.1_f64;
+    let chord = segment(
+        p(-2.0, (1.0 - x * x).sqrt(), 0.0),
+        p(2.0, (1.0 - x * x).sqrt(), 0.0),
+    );
+    // from x = 0.5 to just short of the crossing at 0.1, and to just past it
+    for (end, count) in [(0.1001, 0), (0.1 + 1e-9, 0), (0.0999, 1)] {
+        let arc = ext(scx_num::fmath::acos(0.5), scx_num::fmath::acos(end));
+        for tol in [1e-5, 1e-13] {
+            for found in read_crossings(&circle(1.0), arc, &chord, ext(0.0, 1.0), tol) {
+                assert_eq!(found.len(), count, "{end} {tol}: {found:?}");
+                assert!(found.iter().all(|f| f.1), "{end} {tol}: {found:?}");
+            }
+        }
+    }
+}
+
 /// `y = x³ − e²x` crosses the axis at `−e`, `0` and `e`: the gap bends both ways about the
 /// middle, and all three are still proved, though the two stay within the tolerance of each
 /// other all about them. With `e = 0` the gap has no bend at the crossing and is under the

@@ -63,6 +63,9 @@ pub(super) fn crossings(
     ranges: [[f64; 2]; 2],
 ) -> Option<Vec<PairZero>> {
     let g = Graphs::new(curves, view, ranges)?;
+    if g.apart_along() {
+        return Some(Vec::new());
+    }
     let [lo, hi] = g.span()?;
     let part = g.part(g.slope);
     let mut out = Vec::new();
@@ -109,8 +112,9 @@ pub(super) fn crossings(
     }
     // nowhere, or in one place about `m`
     let rate = g.rate(m);
-    let up = beyond(least, rate, bend);
-    let down = beyond(least, rate.times_point(-1.0), bend);
+    // no farther than both graphs run
+    let up = beyond(least, rate, bend, g.along(m, hi));
+    let down = beyond(least, rate.times_point(-1.0), bend, g.along(lo, m));
     if up.is_none() && down.is_none() {
         return Some(out);
     }
@@ -147,11 +151,11 @@ fn middle([a, b]: [f64; 2]) -> f64 {
     a + (b - a) / 2.0
 }
 
-/// How far a crossing can lie on the side of a point where `ψ` is `value` and grows at
-/// `rate`, bending by at least `bend`'s low end; `None` where none can.
-fn beyond(value: Ivl, rate: Ivl, bend: Ivl) -> Option<f64> {
+/// How far a crossing can lie, no farther than `most`, on the side of a point where `ψ` is `value`
+/// and grows at `rate`, bending by at least `bend`'s low end; `None` where none can.
+fn beyond(value: Ivl, rate: Ivl, bend: Ivl, most: f64) -> Option<f64> {
     let (v, d, c) = (Ivl::from(value.lo), Ivl::from(rate.lo), Ivl::from(bend.lo));
-    // `v + d h + ½ c h² ≤ 0` for some `h ≥ 0`
+    // `v + d h + ½ c h² ≤ 0` for some `h` from 0 to `most`
     if value.lo > 0.0 && rate.lo >= 0.0 {
         return None;
     }
@@ -160,12 +164,19 @@ fn beyond(value: Ivl, rate: Ivl, bend: Ivl) -> Option<f64> {
         return None;
     }
     let root = Ivl::from(under.sqrt_ulp().hi);
+    if value.lo > 0.0 {
+        // above nought, falling: not before the first root
+        let first = v.times_point(2.0).div_ulp(root.sub_ulp(d));
+        if first.lo > most {
+            return None;
+        }
+    }
     let far = if rate.lo > 0.0 {
         v.times_point(-2.0).div_ulp(d.add_ulp(root))
     } else {
         root.sub_ulp(d).div_ulp(c)
     };
-    Some(far.hi.max(0.0))
+    Some(far.hi.max(0.0).min(most))
 }
 
 impl<'a> Graphs<'a> {
@@ -204,6 +215,28 @@ impl<'a> Graphs<'a> {
     fn part(&self, [a, b]: [Ivl; 2]) -> Ivl {
         let d = a.sub_ulp(b);
         if self.turned { d.times_point(-1.0) } else { d }
+    }
+
+    /// Whether one graph ends before the other begins, proved.
+    fn apart_along(&self) -> bool {
+        let [[s0, s1], [t0, t1]] = self.ranges;
+        let (first, last) = if self.run[1].lo > 0.0 {
+            (t0, t1)
+        } else {
+            (t1, t0)
+        };
+        self.apart(At { s: s0, t: last })[0].lo > 0.0
+            || self.apart(At { s: s1, t: first })[0].hi < 0.0
+    }
+
+    /// How far along `τ` it is from `a` up to `b`, at most, by either curve's points.
+    fn along(&self, a: At, b: At) -> f64 {
+        let [p, q] = self.curves;
+        let run = |c: &Curve, from: f64, to: f64| {
+            let at = |u: f64| pt(c.jet_over::<Ivl, 0>(Ivl::from(u), Approach::Above).point);
+            dot(sub(at(to), at(from)), self.tau).hi
+        };
+        run(p, a.s, b.s).max(run(q, a.t, b.t)).max(0.0)
     }
 
     /// Where both graphs run, its ends in the order of `x`; `None` where they do not share more
