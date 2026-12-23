@@ -385,6 +385,62 @@ fn a_closed_spline_round_a_wall_parts_it_across_its_seam() {
     }
 }
 
+/// An arc on the wall of radius 1 and height 1, up from the bottom rim and back to it, about
+/// every 15th degree of the wall: the plane `z = x' / 2 - 1/4` (`x'` along that direction) cuts
+/// the wall over 60 degrees either way. It crosses the wall's seam where it reaches it, and at
+/// 60 and 300 degrees starts or ends on it, where one rounding decides which period its image
+/// is written in: it bounds the same region everywhere (PF7147: `pcurve_loop_winds`, the arc's
+/// other end not met on the rim a period away). The region under it is the integral of
+/// `cos(a) / 2 - 1/4` over the arc, `sqrt(3) / 2 - pi / 6`, in one piece or cut by the seam.
+#[test]
+fn an_arc_on_a_wall_cuts_it_wherever_the_seam_lies() {
+    let (can, _) = can();
+    let wall = can
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let under = 0.5 * 3.0_f64.sqrt() - PI / 6.0;
+    for deg in (0..360).step_by(15) {
+        let a = f64::from(deg).to_radians();
+        let (c, s) = (fmath::cos(a), fmath::sin(a));
+        let axes = Frame::new(
+            Point3::new(0.0, 0.0, -0.25),
+            Vec3::new(-0.5 * c, -0.5 * s, 1.0),
+            Vec3::new(c, s, 0.5),
+        )
+        .unwrap();
+        let arc = Ellipse::new(
+            axes,
+            Length::from_mm(1.25_f64.sqrt()),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let over = Extent1d::new(-PI / 3.0, PI / 3.0).unwrap();
+        let r = run(&can, wall, &[Cut::over(Curve::Ellipse(arc), over)])
+            .unwrap_or_else(|e| panic!("{deg}: {e:?}"));
+        let (mut low, mut rest) = (0.0, 0.0);
+        for g in &r.regions {
+            let at = area(&r.done.body, g.face);
+            let p = g.inside;
+            if p.z < 0.5 * (c * p.x + s * p.y) - 0.25 {
+                low += at;
+            } else {
+                rest += at;
+            }
+        }
+        assert!((low - under).abs() <= 1e-7, "{deg}: {low} {under}");
+        assert!((rest - (TAU - under)).abs() <= 1e-7, "{deg}: {rest}");
+        assert!((volume(&r.done.body) - PI).abs() <= 1e-9, "{deg}");
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_check::contract(&r.done.body, &mut cx, scx_check::Contacts::Refused)
+            .unwrap_or_else(|e| panic!("{deg}: contract {e:?}"));
+    }
+}
+
 /// A closed spline inside a plane face cuts a disc from it, as the circle it traces does; the
 /// same spline short of a turn has an end hanging inside the face and is refused.
 #[test]

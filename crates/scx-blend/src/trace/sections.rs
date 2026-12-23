@@ -36,10 +36,10 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, FeetNear, Station, Support};
 
-use super::neighbour::{side_across, smooth_neighbours};
+use super::neighbour::{side_across, smooth_neighbours, smooth_seams};
 use super::{Run, Tracer, placeholder};
 use crate::TraceError;
-use crate::chain::curve_of;
+use crate::chain::{accuracy, curve_of};
 
 /// One sampled section: the ball's centre and its feet, in the run's support order.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,8 +54,8 @@ struct Rolling<'a> {
     run: &'a Run,
     faces: [FaceId; 2],
     blend: Blend,
-    /// The seam of the last swap ([`Rolling::swap`]).
-    seam: Option<EdgeId>,
+    /// The seams between the two faces of the last swap ([`Rolling::swap`]).
+    seams: Option<Vec<EdgeId>>,
 }
 
 /// A section solved where a foot lies on a seam: its parameter and section (the module docs).
@@ -258,7 +258,7 @@ fn marched(
             run,
             faces: run.faces(),
             blend: run.blend().clone(),
-            seam: None,
+            seams: None,
         };
         let mut seed = first.uv();
         let mut last = start;
@@ -285,20 +285,21 @@ fn marched(
                 let s = r.blend.station_from(t, seed).map_err(station_err)?;
                 let (faces, blend) = (r.faces, seams.is_some().then(|| r.blend.clone()));
                 let s = r.on_faces(t, s, tol, budget, stop)?;
-                let seam = r.seam.take();
-                if seam.is_some() {
+                let crossed = r.seams.take();
+                if crossed.is_some() {
                     *swapped += 1;
                 }
-                if let (Some(out), Some(blend), Some(seam)) = (seams.as_deref_mut(), blend, seam)
+                if let (Some(out), Some(blend), Some(crossed)) =
+                    (seams.as_deref_mut(), blend, crossed)
                     && let Some(first) = [true, false]
                         .into_iter()
                         .find(|&f| pick(faces, f) != pick(r.faces, f))
-                    && let Some(found) = seam_section(
+                    && let Some(found) = crossing(
                         body,
                         &blend,
+                        &crossed,
                         Crossing {
                             first,
-                            seam,
                             face: pick(faces, first),
                             between: [last, t],
                             seed,
@@ -475,7 +476,7 @@ impl Rolling<'_> {
                 continue;
             }
             self.blend = blend;
-            self.seam = Some(seam);
+            self.seams = Some(smooth_seams(&tracer, [face, onto], seam, budget, stop)?);
             let [f0, f1] = &mut self.faces;
             *(if first { f0 } else { f1 }) = onto;
             return Ok(Some(next));
@@ -489,8 +490,6 @@ impl Rolling<'_> {
 struct Crossing {
     /// Which foot: the first support's, or the second's.
     first: bool,
-    /// The seam.
-    seam: EdgeId,
     /// The face the foot leaves, whose support the blend holds.
     face: FaceId,
     /// The parameters of the sections on either side.
@@ -499,21 +498,65 @@ struct Crossing {
     seed: [Point2; 2],
 }
 
-/// The section of `blend` (on the support the foot leaves) whose foot lies on the seam of
-/// `x` within [`SETTLED`] of `tol`: false position (Illinois) on the foot's signed distance
-/// from the seam's curve across the face, `(foot - q) . (n x T)` with `q` the foot's nearest
-/// point of the seam, `T` the seam's tangent and `n` the face's normal there, which changes
-/// sign across the seam. `None` where a section does not solve, the seam's curve has no foot
-/// or the face no normal there, the two ends do not bracket a crossing, or the steps run out.
-fn seam_section(
+/// The section of `x` on the one of `seams`, the edges its two faces share, that the foot
+/// crosses ([`seam_section`]): the joint may be cut in several (by a hole through it), along
+/// one line or not, and each is asked between its own ends. `None` where the foot crosses
+/// none, or the sections found on two of them differ ([`one_section`]).
+fn crossing(
     body: &Brep,
     blend: &Blend,
+    seams: &[EdgeId],
     x: Crossing,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<SeamSection>, TraceError> {
-    let (curve, [c0, c1]) = curve_of(body, x.seam)?;
+    let mut found: Vec<SeamSection> = Vec::new();
+    for &seam in seams {
+        found.extend(seam_section(body, blend, seam, x, tol, budget, stop)?);
+    }
+    Ok(one_section(&found, tol))
+}
+
+/// The section all of `found` are within `tol`: the centre and both feet of every two of them,
+/// since a foot nearly at rest on the seam stands at one place in sections that differ. `None`
+/// where two differ, or there is none.
+fn one_section(found: &[SeamSection], tol: f64) -> Option<SeamSection> {
+    let same = |a: &Chord, b: &Chord| {
+        let ([a0, a1], [b0, b1]) = (a.feet, b.feet);
+        a.centre.distance(b.centre) <= tol && a0.distance(b0) <= tol && a1.distance(b1) <= tol
+    };
+    let apart = found
+        .iter()
+        .enumerate()
+        .any(|(i, (_, a))| found.iter().skip(i + 1).any(|(_, b)| !same(a, b)));
+    if apart { None } else { found.first().copied() }
+}
+
+/// The section of `blend` (on the support the foot leaves) whose foot lies on `seam`
+/// within [`SETTLED`] of `tol`: false position (Illinois) on the foot's signed distance
+/// from the seam's curve across the face, `(foot - q) . (n x T)` with `q` the foot's nearest
+/// point of the seam, `T` the seam's tangent and `n` the face's normal there, which changes
+/// sign across the seam. That distance is blind along the seam, so a section's foot must also
+/// stand within the seam's own accuracy of the seam between its ends: past them it is on the
+/// seam's continuation, not on the seam. One end already on the seam is
+/// the section itself; with both the foot runs along the seam and crosses it nowhere that the
+/// two tell. `None` there, and where a section does not solve, the seam's curve has no foot
+/// or the face no normal there, the two ends do not bracket a crossing, or the steps run out.
+fn seam_section(
+    body: &Brep,
+    blend: &Blend,
+    seam: EdgeId,
+    x: Crossing,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<SeamSection>, TraceError> {
+    let (curve, [c0, c1]) = curve_of(body, seam)?;
+    let Some(edge) = body.edge(seam) else {
+        return Ok(None);
+    };
+    let near = accuracy(body, edge) + SETTLED * tol;
     let Some(over) = Extent1d::new(c0, c1) else {
         return Ok(None);
     };
@@ -524,7 +567,7 @@ fn seam_section(
     let across = |t: f64,
                   seed: [Point2; 2],
                   budget: &mut Budget|
-     -> Result<Option<(f64, Station)>, TraceError> {
+     -> Result<Option<(f64, bool, Station)>, TraceError> {
         stop.check()?;
         budget.charge(1)?;
         let Ok(s) = blend.station_from(t, seed) else {
@@ -547,14 +590,30 @@ fn seam_section(
         if len.is_nan() || len <= 0.0 {
             return Ok(None);
         }
-        Ok(Some(((foot - q.point).dot(w) / len, s)))
+        let g = (foot - q.point).dot(w) / len;
+        // `q` may lie past the seam's ends, on its line or conic run on
+        let on = g.abs() <= SETTLED * tol && curve.foot_within(&over, foot, inv).distance <= near;
+        Ok(Some((g, on, s)))
     };
     let [ta, tb] = x.between;
-    let (Some((ga, sa)), Some((gb, _))) =
+    let (Some((ga, on_a, sa)), Some((gb, on_b, sb))) =
         (across(ta, x.seed, budget)?, across(tb, x.seed, budget)?)
     else {
         return Ok(None);
     };
+    let section = |t: f64, s: &Station| {
+        let (centre, feet) = (s.centre(), s.feet());
+        Some((t, Chord { centre, feet }))
+    };
+    // An end whose foot is on the seam as near as the steps below take one to be is the
+    // crossing: a foot that comes to the seam almost at rest at the run's reach stands off it
+    // by a rounding, on either side, and the two ends need not bracket it (PF7148).
+    match (on_a, on_b) {
+        (true, true) => return Ok(None),
+        (true, false) => return Ok(section(ta, &sa)),
+        (false, true) => return Ok(section(tb, &sb)),
+        (false, false) => {}
+    }
     if ga * gb > 0.0 {
         return Ok(None);
     }
@@ -565,15 +624,14 @@ fn seam_section(
         if !t.is_finite() {
             return Ok(None);
         }
-        let Some((g, s)) = across(t, seed, budget)? else {
+        let Some((g, on, s)) = across(t, seed, budget)? else {
             return Ok(None);
         };
+        if on {
+            return Ok(section(t, &s));
+        }
         if g.abs() <= SETTLED * tol {
-            let chord = Chord {
-                centre: s.centre(),
-                feet: s.feet(),
-            };
-            return Ok(Some((t, chord)));
+            return Ok(None); // across the seam's line, past its end
         }
         seed = s.uv();
         // the end kept twice is halved (Illinois), or one end could stay for good
@@ -612,4 +670,163 @@ fn on_face(
     };
     let uv: Point2 = inv.foot().at;
     Ok(f.contains_uv(uv).unwrap_or(UvSide::Near))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Document, EdgeShape};
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Vec2;
+    use scx_num::vector3d::Vec3;
+    use scx_surface::blend::{Section, Side, Size};
+
+    use super::*;
+
+    const TOL: f64 = 1e-6;
+
+    /// The seam section between the spine's `between` of the round of radius 4 along the edge
+    /// `x = 0, z = 10` of the block `[0, wide] x [0, 10] x [0, 10]`, whose foot on the top runs
+    /// up the line `x = 4`, across the top's edge through `at`.
+    fn crossed(wide: f64, at: Point3, between: [f64; 2]) -> Option<SeamSection> {
+        let doc = Document::default();
+        let size = [wide, 10.0, 10.0].map(Length::from_mm);
+        let body = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let seam = body
+            .edges()
+            .find(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                curve.point(interval.mid()).distance(at) < 1e-9
+            })
+            .unwrap()
+            .id();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        // the face through `p` whose way out of the block is `out`, with the ball inside
+        let mut support = |p: Point3, out: Vec3| {
+            let (face, uv, n) = body
+                .faces()
+                .find_map(|f| {
+                    let on = f.surface();
+                    let inv = on.invert(p, None, None, &mut budget, &stop).ok()?;
+                    let foot = inv.foot();
+                    let n = on.normal(foot.at, [Approach::Above; 2])?.as_vec();
+                    (foot.point.distance(p) < 1e-9 && n.dot(out).abs() > 0.5).then_some((
+                        f,
+                        foot.at,
+                        n.dot(out),
+                    ))
+                })
+                .unwrap();
+            let side = if n > 0.0 { Side::Back } else { Side::Front };
+            let rail = Curve2::Line(Line2::new(uv, Vec2::new(1.0, 0.0)).unwrap());
+            let on = Support::new(Arc::new(face.surface().clone()), side, rail);
+            (face.id(), uv, on)
+        };
+        let (top, on_top, a) = support(Point3::new(1.0, 5.0, 10.0), Vec3::new(0.0, 0.0, 1.0));
+        let (_, on_side, b) = support(Point3::new(0.0, 5.0, 9.0), Vec3::new(-1.0, 0.0, 0.0));
+        let spine = Line::new(Point3::new(0.0, 0.0, 10.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        let blend = Blend::new(
+            [a, b],
+            Curve::Line(spine),
+            Size::Constant(Length::from_mm(4.0)),
+            Section::Circle,
+        )
+        .unwrap();
+        let x = Crossing {
+            first: true,
+            face: top,
+            between,
+            seed: [on_top, on_side],
+        };
+        let found = seam_section(&body, &blend, seam, x, TOL, &mut budget, &stop).unwrap();
+        // asked of every edge of the block, the foot crosses the same one
+        let seams: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+        let among = crossing(&body, &blend, &seams, x, TOL, &mut budget, &stop).unwrap();
+        assert_eq!(among.map(|(t, _)| t), found.as_ref().map(|(t, _)| *t));
+        found
+    }
+
+    /// The top's edge at `y = 10`, crossed by the foot at (4, 10, 10) where the block is 8 wide.
+    #[test]
+    fn a_foot_on_the_seam_is_its_crossing_from_either_end() {
+        let at = Point3::new(4.0, 10.0, 10.0);
+        for between in [
+            [9.0, 11.0],
+            [11.0, 9.5],
+            [9.0, 10.0],
+            [10.0, 9.0],
+            [11.0, 10.0],
+        ] {
+            let (t, chord) = crossed(8.0, at, between).unwrap();
+            assert!((t - 10.0).abs() < 1e-8, "{between:?}: {t}");
+            assert!(chord.feet[0].distance(at) < 1e-8, "{between:?}");
+        }
+        assert!(crossed(8.0, at, [8.0, 9.0]).is_none());
+    }
+
+    /// On a block 3 wide the foot passes the same line 1 past the edge's end: no crossing of the
+    /// edge, though its distance across the line is 0 there.
+    #[test]
+    fn a_foot_on_the_seams_continuation_is_no_crossing() {
+        let at = Point3::new(1.5, 10.0, 10.0);
+        for between in [
+            [9.0, 11.0],
+            [11.0, 9.5],
+            [9.0, 10.0],
+            [10.0, 9.0],
+            [10.0, 11.0],
+        ] {
+            assert!(crossed(3.0, at, between).is_none(), "{between:?}");
+        }
+    }
+
+    /// On a block 4 wide the foot runs along the top's far edge: neither end is where it crosses.
+    #[test]
+    fn a_foot_along_the_seam_is_no_crossing() {
+        let at = Point3::new(4.0, 5.0, 10.0);
+        assert!(crossed(4.0, at, [4.0, 6.0]).is_none());
+    }
+
+    /// Sections whose first feet stand together are one only where the centre and the other foot
+    /// do too, whichever seam was asked first.
+    #[test]
+    fn sections_that_share_one_foot_are_not_one_section() {
+        let chord = |centre: [f64; 3], feet: [[f64; 3]; 2]| {
+            let p = |[x, y, z]: [f64; 3]| Point3::new(x, y, z);
+            (
+                1.0,
+                Chord {
+                    centre: p(centre),
+                    feet: feet.map(p),
+                },
+            )
+        };
+        let near = 0.4 * TOL;
+        let a = chord([4.0, 0.0, 6.0], [[4.0, 0.0, 10.0], [0.0, 0.0, 6.0]]);
+        let same = chord([4.0, near, 6.0], [[4.0, near, 10.0], [0.0, near, 6.0]]);
+        let foot = chord([4.0, 0.0, 6.0], [[4.0, 0.0, 10.0], [0.0, 0.1, 6.0]]);
+        let centre = chord([4.0, 0.1, 6.0], [[4.0, 0.0, 10.0], [0.0, 0.0, 6.0]]);
+        assert_eq!(one_section(&[], TOL), None);
+        assert_eq!(one_section(&[a], TOL), Some(a));
+        assert_eq!(one_section(&[a, same], TOL), Some(a));
+        assert_eq!(one_section(&[same, a], TOL), Some(same));
+        for other in [foot, centre] {
+            for found in [[a, other], [other, a]] {
+                assert_eq!(one_section(&found, TOL), None);
+            }
+        }
+        // each within the tolerance of the middle one, and not of each other: in no order
+        let far = chord([4.0, 1.6 * TOL, 6.0], [[4.0, 0.0, 10.0], [0.0, 0.0, 6.0]]);
+        let mid = chord([4.0, 0.8 * TOL, 6.0], [[4.0, 0.0, 10.0], [0.0, 0.0, 6.0]]);
+        for found in [[mid, a, far], [a, mid, far], [far, a, mid]] {
+            assert_eq!(one_section(&found, TOL), None);
+        }
+    }
 }

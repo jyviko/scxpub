@@ -149747,3 +149747,29 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
 - Tests: scx-blend `a_bulge_that_peaks_off_its_spans_middle_is_read_at_its_peak`,
   `a_use_past_its_recorded_bound_is_refused_as_it_is_and_names_no_size`; the lab point, now held to the truth.
 - sampled: no new site; `sampled_gap` reads more. retries: none.
+
+## PF7147, PF7148 (rim-turned-1) as built (12-23): a rim chamfer through its wall's foot turns with its body
+- Case: a block 50 x 50 x 10, its top edge at x = 0 rounded 10, a through hole of 5 at (10, 25), the hole's rim chamfered 9.7 to 9.9999. Built as drawn, refused on some turned bodies (`imprint_curves`, `pcurve_loop_winds`).
+- Cause: the chamfer's foot is cut into the wall in pieces, one of which starts on the wall's seam. A rounding of that start put its image in one period or the next, and its other end was met only with the wall's edges of the
+  same period, so the bottom rim was not cut there. Now each pair is met at every whole period at which the two images reach each other (`lifted_meets`), read from each pcurve's certified extent; the seam is not moved.
+- Two ends at one place of the surface but a period apart in uv no longer pass for a joint of a chain (`one_place`): a joint's proof by direction says nothing there.
+- Near 10 (the rim's radius of curvature) the round's foot comes to its joint almost at rest, and its direction there is a rounding's. Where the uv slack does not part two pieces, their certified boxes in space do. A pair of
+  which one piece lies whole within one coincidence of a shared end meets in that end: every point the two have in common lies in its merge ball. Any other pair
+  is halved, so a second crossing past the ball is a meet of its own.
+- The periods asked are whole numbers an `f64` tells apart, rounded outward, at most 20,000 a pair of curves (`lifts`); past that, or where the move itself rounds
+  by more than the coincidence, the cut is undecided. With no period along one parameter the pair is met nowhere, and the other's are not walked. Each is charged and asks the stop before anything else. With a pole in the face the range is half a
+  period each way, which holds an image of every place; two ends at one place there are a meet whatever their u.
+- The twin on NURBS faces (PF7148): the run's change of face at its reach was looked for between two stations on either side of the seam. A foot at rest on the seam stands a rounding short of it or past it; one within the
+  solve's own tolerance of the seam is now the crossing (`seam_section`). The foot must stand by the seam itself, within its accuracy: past the seam's end the distance across
+  its line says nothing. The hole cuts the joint of the plane and the round into two edges, and the swap named the first of them whichever was crossed; each smooth seam the two faces share is
+  asked now (`crossing`). Sections found on two of them are one only where the centre and both feet agree within the tolerance (`one_section`): a foot nearly at
+  rest stands at one place in sections that differ. With both stations on the seam the foot runs along it, and no crossing is given.
+- Truth: a section integrator apart from the kernel, 20801.185517, 20754.626499 and 20749.957630 at 9.9, 9.99 and 9.999; built within 1e-6, the twins within 3e-5. The pin refuses 9.6 and 9.9999 on this body.
+- Left to PF5548: from 9.999 the check finds `Speed` and `Folds` on the resting foot, as drawn too; 10 and just past it are refused.
+- Prove on the NURBS twins, 9.9 and 9.99, drawn and turned, both orders: all eight built within 3e-5 of the truth. Six are clean; the two at 9.99 turned have no
+  finding, but two pairs of faces each that the check leaves undecided (`SsiRefused`, `Unresolved`).
+- sampled: none new. retries: none. slow-downs: up to 3 % at 9.9 and 9.99 where main builds, nothing at 8.
+- Cost of the op, G instructions, release, one run each, main 155db83c96 and this: hole first, Sample, 8 drawn 1.883 and 1.883, 9.9 drawn 7.029 and 7.189, turned 19.297 and
+  19.740, 9.99 drawn 7.193 and 7.364, turned 22.779 and 23.220; Prove 9.9 drawn 12.919 and 13.080, turned 30.113 and 30.557; twins at 9.9, Sample, 11.679 and 11.687. The pin (0711cd35e3):
+  48.670 at 8 drawn, 156.936 turned; it refuses 9.9 and 9.99 (`NoRoom`, 0.95 to 1.17).
+- Tests: `turned_rim_cut`, `imprint_curves` `an_arc_on_a_wall_cuts_it_wherever_the_seam_lies`, and the unit tests of `imprint_curves/uv.rs` and `trace/sections.rs`.
