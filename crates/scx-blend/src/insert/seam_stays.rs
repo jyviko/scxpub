@@ -26,7 +26,7 @@ use scx_check::Scope;
 use scx_make::{block, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::cert::{Basis, Owed, Proofs, Recorded};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -84,13 +84,13 @@ fn junction(body: &Brep) -> Vec<EdgeId> {
 
 /// The junction rounded with `fillet`, the seam left in place, asked in the body's order or
 /// `reversed`: built, Full-clean, its counts, volume, whether it owes a rail end (row
-/// PF853's `RailEnd`), and the certified record of the vertex the seam ends at on the blend.
+/// PF853's `RailEnd`), and the record of the vertex the seam ends at on the blend.
 fn rounded(
     (w, d, turn): (f64, f64, f64),
     fillet: f64,
     proofs: Proofs,
     reversed: bool,
-) -> ([usize; 3], f64, bool, Option<f64>) {
+) -> ([usize; 3], f64, bool, Option<Recorded>) {
     let body = joined(w, d, turn, proofs);
     let mut edges = junction(&body);
     if reversed {
@@ -150,9 +150,8 @@ fn rounded(
     )
 }
 
-/// The certified accuracy recorded at the seam's lower end, `None` where that vertex records
-/// none or one that is not certified.
-fn seam_end_record(out: &Brep) -> Option<f64> {
+/// The accuracy recorded where the seam ends on the blend.
+fn seam_end_record(out: &Brep) -> Option<Recorded> {
     let seam = out
         .edges()
         .find(|e| {
@@ -166,9 +165,7 @@ fn seam_end_record(out: &Brep) -> Option<f64> {
         .into_iter()
         .max_by(|a, b| a.point().z.total_cmp(&b.point().z))
         .unwrap();
-    end.accuracy()
-        .filter(|r| matches!(r.basis, Basis::Certified(_)))
-        .map(|r| r.acc.length().mm())
+    end.accuracy().copied()
 }
 
 /// How far the rails' common end at the corner is from the seam, in closed form. The ball of
@@ -182,9 +179,17 @@ fn off_the_mitre(w: f64, d: f64, a: f64, r: f64) -> f64 {
 }
 
 /// The record at the mitre is the seam's distance from it: to a thousandth, the rail's end
-/// being on the sphere to far less than that of the zone.
-fn records_the_mitre(record: Option<f64>, truth: f64, at: &str) {
-    let got = record.unwrap_or_else(|| panic!("{at}: no certified record at the seam's end"));
+/// being on the sphere to far less than that of the zone. It is certified, or owes only `other`,
+/// a proof of something else the same vertex carries.
+fn records_the_mitre(record: Option<Recorded>, truth: f64, other: Option<Owed>, at: &str) {
+    let record = record.unwrap_or_else(|| panic!("{at}: no record at the seam's end"));
+    assert!(
+        matches!(record.basis, Basis::Certified(_))
+            || (other.is_some() && record.basis.owed() == other),
+        "{at}: {:?}",
+        record.basis
+    );
+    let got = record.acc.length().mm();
     assert!(
         (got - truth).abs() <= 1e-3 * truth,
         "{at}: {got} vs {truth}"
@@ -247,7 +252,7 @@ fn a_seam_left_in_place_at_the_mitre_is_read_by_the_turn() {
     assert_eq!(counts, [10, 26, 17]);
     same_solid(v, 4_210.630_201_480_22);
     assert!(!owed, "0.5 x 12: a rail end owed");
-    records_the_mitre(record, off_the_mitre(w, d, a, 0.04), "0.5 x 12");
+    records_the_mitre(record, off_the_mitre(w, d, a, 0.04), None, "0.5 x 12");
     let (counts, v, owed, record) = rounded(
         (2.0, 8.0, on_face(0.749_995, 1.0)),
         0.5,
@@ -257,12 +262,17 @@ fn a_seam_left_in_place_at_the_mitre_is_read_by_the_turn() {
     assert_eq!(counts, [10, 26, 17]);
     same_solid(v, 4_242.176_211_169_4);
     assert!(!owed, "one proved place at the mitre");
-    records_the_mitre(record, off_the_mitre(2.0, 8.0, 0.749_995, 0.5), "2 x 8");
+    records_the_mitre(
+        record,
+        off_the_mitre(2.0, 8.0, 0.749_995, 0.5),
+        None,
+        "2 x 8",
+    );
 }
 
 /// Row `PF5806` (t2 review 1218zzEY): on the 0.5 x 14 box, round 0.1, the seam 9.0e-6 off the
-/// Turn's mitre at its rail end ends there, recorded so: certified, no longer an owed rail end
-/// (row `PF7074`). The band of the
+/// Turn's mitre at its rail end ends there, recorded so, no longer as an owed rail end
+/// (row `PF7074`): the vertex may still owe `RailBand`, of the rail that starts there. The band of the
 /// mitre's edge between the two rounds is laid on the rounds' trims (4.6e-6 and 5.4e-6 from
 /// it), not the vertex's record, and the pair is decided in either pick order. The record is
 /// kept.
@@ -278,6 +288,7 @@ fn a_mitre_ending_where_a_seam_left_in_place_was_carried_is_decided() {
         records_the_mitre(
             record,
             off_the_mitre(w, d, a, 0.1),
+            Some(Owed::RailBand),
             &format!("reversed {reversed}"),
         );
     }

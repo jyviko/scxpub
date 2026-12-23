@@ -155721,7 +155721,7 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - `seam/read.rs` `gap_of`: a closed-form rail on a net states no distance between its curve and its pcurve. It is measured, and the piece read once more, so a proved body stays proved.
 - A crossing whose rail stays within the zone (1e-5) of the seam from there to its end leaves no face between: the seam ends at the rail's end. `stays_within` proves it
   (`curve_curve_gap`); where it is not proved the end owes `RailEnd`.
-- Such an end stands up to the zone off the seam's own curve. Before, only an owed end recorded that. Each records it now, certified (`cover_ends`). `seam_stays.rs` holds three to the closed form
+- Such an end stands up to the zone off the seam's own curve. Before, only an owed end recorded that. Each records the certified distance now (`cover_ends`). At PF5806's mitre the vertex still owes `RailBand`, main's own, of the rail that starts there; `RailEnd` hid it. `seam_stays.rs` holds three to the closed form
   `|c x s| / |s| R / (R + r)`, `c` the ball's centre at the mitre and `s` the box's point on the seam: 9.0003e-6, 9.0351e-6 and 9.0002e-6 mm. In two of these tests the rail's end was owed, and is not any more.
 - Tests: `sphere_box_seam_exit.rs` (every band of angles, the mirror image, 2000 mm out, Prove), `seam_stays.rs`.
 - sampled: none new; an undecided read owes `RailEnd`, as the search it replaces did. retries: none. splits: none. slow-downs: one gap search for a closed-form rail on a net read against a seam, one for a crossing beside a mitre.
