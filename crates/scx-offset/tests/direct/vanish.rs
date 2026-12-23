@@ -1567,3 +1567,70 @@ fn two_overlapping_bevels_can_return_to_their_full_ridges() {
         }
     }
 }
+
+/// Two bevels of a narrow prism cut deeper. The edge between the first one and the lid flips
+/// at the end panel that stops it, and takes the corner of the lid's edge on the wall beside:
+/// that edge, between two faces that stay, keeps its far end and must not flip as well.
+#[test]
+fn a_lid_edge_whose_corner_a_flip_takes_does_not_pass_its_end() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let outline = [
+        [11.06532616860628, 3.869266078696056],
+        [10.477769961397163, 4.874560994196418],
+        [6.633216315168949, 8.333351721487066],
+        [9.360866172913656, -6.256895334837535],
+    ];
+    let mut points = Vec::new();
+    for z in [-10., 10.] {
+        points.extend(outline.map(|[x, y]| Point3::new(x, y, z)));
+    }
+    let mut loops = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        loops.push(vec![i, j, j + 4, i + 4]);
+    }
+    let stock = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    // The lid's edges from the second corner to the third, and from the third to the last.
+    let edges = stock
+        .face(top(&stock))
+        .unwrap()
+        .uses()
+        .map(scx_brep::Use::edge)
+        .filter(|e| {
+            let at = |[x, y]: [f64; 2]| {
+                let q = Point3::new(x, y, 10.);
+                e.start().point().distance(q) < 1e-9 || e.end().point().distance(q) < 1e-9
+            };
+            at(outline[2])
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let width = 2.5998715344350787;
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+        section: Section::Chord,
+    };
+    let cut = scx_blend::blend(&stock, &[ask], cx)
+        .unwrap()
+        .done
+        .body
+        .compact()
+        .0;
+    let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+    assert_eq!(ids.len(), 2);
+    // The prism less what lies past each bevel's plane, between the end panels beside it: the
+    // convex pieces' volumes by clipping their planes, the piece past both counted once.
+    for (deeper, want) in [(0.3, 477.345224), (1.7, 383.117565), (3., 295.620453)] {
+        for _ in 0..2 {
+            ids.reverse();
+            let by = Motion::Offset(mm(-deeper * width / 2f64.sqrt()));
+            let out = direct::move_faces(&cut, &ids, by, cx).unwrap();
+            assert!((valid(&out.body, cx) - want).abs() < 1e-5);
+            assert_eq!(out.body.faces().len(), cut.faces().len());
+            no_tool(&out.changes);
+        }
+    }
+}

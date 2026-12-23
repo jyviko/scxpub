@@ -201,6 +201,19 @@ impl Work<'_, '_> {
                 flips.push(flip);
             }
         }
+        // An unchanged edge is judged above by where its ends would go of themselves. Where a
+        // changed edge flips at one of them, the flip places that end instead (`p` or `q`), so
+        // the edge has not met or passed its far end there: the flip alone is the event.
+        let placed: BTreeSet<VertexId> = flips
+            .iter()
+            .filter(|f| changed.contains(&f.edge))
+            .flat_map(|f| f.ends)
+            .collect();
+        let own = |e: &EdgeId, ends: [VertexId; 2]| {
+            changed.contains(e) || !ends.iter().any(|v| placed.contains(v))
+        };
+        flips.retain(|f| own(&f.edge, f.ends));
+        out.squeezed.retain(|s| own(&s.0, [s.1, s.2]));
         // A short loop cannot borrow edges from another loop of
         // the same face. Charge all disappearing edges to the
         // actual contour before accepting any of its changes.
