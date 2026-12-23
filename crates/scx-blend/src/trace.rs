@@ -55,6 +55,7 @@ mod radial;
 mod rest;
 mod roll_on;
 mod seam_ball;
+mod seam_joint;
 mod sections;
 pub(crate) use ball_regular::section_at as ball_section_at;
 pub(crate) use joined_run::{JoinedRun, joined_run};
@@ -1692,7 +1693,7 @@ fn trace_links(
             .clone()
     };
     // row PF2362: the radial end sections, per pair at each joint, decided before tracing
-    let sections = radial::joint_sections(
+    let mut sections = radial::joint_sections(
         body,
         chain,
         &measured,
@@ -1700,6 +1701,20 @@ fn trace_links(
         section,
         rims,
         tolerance.mm(),
+        budget,
+        stop,
+    )?;
+    // row PF7410: where only a seam parts two links and the edge's planes do not cut the round
+    // in order, the plane square to the centres' path, for both
+    seam_joint::cut_seams(
+        body,
+        chain,
+        &measured,
+        &size_of,
+        section,
+        rims,
+        tolerance.mm(),
+        &mut sections,
         budget,
         stop,
     )?;
@@ -8906,6 +8921,15 @@ const JOINT_HALVINGS: u32 = 12;
 /// The centre march's step, as a share of the edge's length.
 const CENTRE_STEPS: f64 = 256.0;
 
+/// How many times the centre march halves its step where the next centre is not found or the
+/// path turns by more than [`CENTRE_TURN`] over it (row `PF7410`): near the largest ball the
+/// centre curve can be a loop far shorter than the edge, its radius less than one step.
+const CENTRE_HALVINGS: u32 = 8;
+
+/// The least cosine between the centre curve's tangents at a step's two ends: a choice of
+/// method (the corrector starts from the last tangent), not a tolerance.
+const CENTRE_TURN: f64 = 0.5;
+
 /// A foot of [`centre_on`]: its parameters, its point and its normal toward the ball.
 type Foot = (Point2, Point3, Vec3);
 
@@ -9565,9 +9589,27 @@ fn open_centre_spine(
         let chord = to_centre.map(|o| o - c).filter(|d| d.length() > aim);
         (c, chord.map_or_else(|| unit(from_dir), unit))
     } else {
-        let (x, t) = centre_on(
-            supports, &mut uv, offsets, from_pt, from_pt, from_dir, scale, aim, budget, stop,
-        )?;
+        let first = |uv: &mut [Point2; 2], budget: &mut Budget| {
+            centre_on(
+                supports, uv, offsets, from_pt, from_pt, from_dir, scale, aim, budget, stop,
+            )
+        };
+        // row PF7410: the end's plane can hold more than one centre, each a ball touching both
+        // supports: across a hole from the edge stands the band's mirror image, and a net's
+        // foot, searched for near its seed, reaches that one from the link's middle feet, a
+        // quarter of a turn away. The band's is the one nearest the edge's own point. The
+        // middle feet's is kept where the end's own feet give none nearer by more than `aim`
+        let middle = first(&mut uv, budget);
+        let own = from_feet.and_then(|mut feet| first(&mut feet, budget).map(|c| (c, feet)));
+        let off = |c: Point3| (c - from_pt).length();
+        let (x, t) = match (middle, own) {
+            (Some(m), Some((o, _))) if off(m.0) <= off(o.0) + aim => m,
+            (_, Some((o, feet))) => {
+                uv = feet;
+                o
+            }
+            (m, None) => m?,
+        };
         (x, if t.dot(from_dir) < 0.0 { -t } else { t })
     };
     let uv_from = uv;
@@ -9581,7 +9623,7 @@ fn open_centre_spine(
             h = l / CENTRE_STEPS;
         }
     }
-    let past_end = |x: Point3, pred: Point3| {
+    let past_end = |x: Point3, pred: Point3, h: f64| {
         let (a, b) = ((x - to_pt).dot(to_dir), (pred - to_pt).dot(to_dir));
         b >= 0.0
             && to_centre.is_none_or(|c| {
@@ -9591,10 +9633,11 @@ fn open_centre_spine(
     };
     let mut path = vec![(0.0, x0, tan)];
     let (mut x, mut s) = (x0, 0.0);
+    let mut halved = 0;
     let most = 4 * CENTRE_STEPS as usize;
     loop {
         let pred = x + tan * h;
-        if past_end(x, pred) {
+        if past_end(x, pred, h) {
             // the end's centre: where the supports touch at the end, the ball touching both
             // there; else in the edge's plane at that end, from the last one; where the
             // supports turn tangent there (a round running on into an earlier one) that is
@@ -9616,19 +9659,32 @@ fn open_centre_spine(
             }
             break;
         }
+        let from = uv;
+        let next = centre_on(
+            supports, &mut uv, offsets, pred, pred, tan, scale, aim, budget, stop,
+        )
+        .map(|(y, t1)| (y, if t1.dot(tan) < 0.0 { -t1 } else { t1 }));
         // row PF5581: where the supports touch at the end, their offsets meet tangentially at
         // the touching ball, so the centre curve has no corner to correct onto within a step
         // of it: the march ends on that ball there, as it does where the step crosses the
         // end plane within a step of it (above)
-        let Some((y, t1)) = centre_on(
-            supports, &mut uv, offsets, pred, pred, tan, scale, aim, budget, stop,
-        ) else {
-            let c = to_touch.filter(|c| (*c - x).length() <= h)?;
+        if next.is_none()
+            && let Some(c) = to_touch.filter(|c| (*c - x).length() <= h)
+        {
             s += (c - x).length();
             path.push((s, c, unit(to_dir)));
             break;
+        }
+        // row PF7410: a step too long for the centre curve's own bend is halved
+        let Some((y, t1)) = next.filter(|(_, t1)| t1.dot(tan) >= CENTRE_TURN) else {
+            if halved == CENTRE_HALVINGS {
+                return None;
+            }
+            halved += 1;
+            h *= 0.5;
+            uv = from;
+            continue;
         };
-        let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
         s += (y - x).length();
         x = y;
         tan = t1;

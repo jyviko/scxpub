@@ -19930,7 +19930,8 @@ impl Insert<'_> {
                     if valley::valley_end(f, k).is_some() {
                         continue;
                     }
-                    let found = self.crossings(*v, r, closed, facing, (k, *ends), budget)?;
+                    let found =
+                        self.crossings(*v, r, closed, facing, (k, *ends), (got, olds), budget)?;
                     cuts.extend(found.cuts.into_iter().map(|cut| (cut, *v, None, None)));
                     for h in found.seams {
                         match h.cut {
@@ -22363,6 +22364,7 @@ impl Insert<'_> {
         closed: bool,
         facing: &[FacingCrest],
         (end, own): (usize, [VertexId; 2]),
+        links: (&[BlendFace], &[[VertexId; 2]]),
         budget: &mut Budget,
     ) -> Result<Crossings, InsertError> {
         let mut found = Crossings::default();
@@ -22515,7 +22517,14 @@ impl Insert<'_> {
         // section and at the Turn's mitre): this round's rail, past the mitre, crosses it.
         // The cut is the join's, where the seam is re-ended ([`Self::reend`])
         if seams_only && corner.kind() == CornerKind::Turn {
-            let far = self.far_seam_crossings(v, r, (end, own), budget)?;
+            let far = self.far_seam_crossings(v, r, (end, own), None, budget)?;
+            found.seams.extend(far.hits);
+            found.unproved |= far.unproved;
+        }
+        // the same one link from a plain join (row PF7410: a loop that a sphere's seam meets
+        // close to another seam's vertex, the short link's rails swept past the seam)
+        if !closed && corner.kind() == CornerKind::Join(JoinKind::Plain) {
+            let far = self.far_seam_crossings(v, r, (end, own), Some(links), budget)?;
             found.seams.extend(far.hits);
             found.unproved |= far.unproved;
         }
@@ -22540,11 +22549,20 @@ impl Insert<'_> {
     /// seam ([`Curve::proved_places`]) is accounted for by a hit, or by the rail's offset
     /// keeping one strict sign across it; any other place, or none proved, leaves the rail's
     /// end at `v` unproved (row PF853).
+    ///
+    /// `v` may be a plain join as well, given the chain's faces `links` with their old ends
+    /// (row PF7410). Then only a seam that no rail of its own join reaches is read
+    /// ([`Self::join_reaches`]): where one does, the join's own scan re-ends it.
+    ///
+    /// perf: PF7410: at a plain join one link from another where a seam of the support ends,
+    /// the join's two rails read against that seam (their ends first, a search only where
+    /// neither end is on it).
     fn far_seam_crossings(
         &self,
         v: VertexId,
         r: &FaceRail,
         (end, own): (usize, [VertexId; 2]),
+        links: Option<(&[BlendFace], &[[VertexId; 2]])>,
         budget: &mut Budget,
     ) -> Result<FarSeams, InsertError> {
         let mut far = FarSeams::default();
@@ -22608,6 +22626,19 @@ impl Insert<'_> {
                     .surface
                     .clone();
                 budget.charge(1)?;
+                if let Some(links) = links
+                    && (own_link
+                        || self.join_reaches(
+                            w,
+                            r.face(),
+                            (&curve, &interval, from),
+                            &support,
+                            links,
+                            budget,
+                        )?)
+                {
+                    continue;
+                }
                 let root = crossing(
                     &curve,
                     &interval,
@@ -22714,6 +22745,55 @@ impl Insert<'_> {
             }
         }
         Ok(far)
+    }
+
+    /// Whether a rail on `face` of a link ending at join `w` (of the chain's faces `links`,
+    /// with their old ends) reaches the seam `curve` over its interval, from its end `from`
+    /// there: an end of the rail on it, or a crossing inside its run ([`crossing`]).
+    fn join_reaches(
+        &self,
+        w: VertexId,
+        face: FaceId,
+        (curve, interval, from): (&Curve, &Extent1d, f64),
+        support: &Surface,
+        (faces, olds): (&[BlendFace], &[[VertexId; 2]]),
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let rails = || {
+            faces
+                .iter()
+                .zip(olds)
+                .filter(|(_, ends)| ends.contains(&w))
+                .flat_map(|(f, _)| f.rails())
+                .filter(|r| r.face() == face)
+        };
+        for r in rails() {
+            for t in [r.over().min(), r.over().max()] {
+                let off = piece_distance(curve, interval, r.curve().point(t), budget, self.stop)?;
+                if off.is_some_and(|d| d <= self.reach) {
+                    return Ok(true);
+                }
+            }
+        }
+        for r in rails() {
+            budget.charge(1)?;
+            let over = r.over();
+            if crossing(
+                curve,
+                interval,
+                r,
+                support,
+                self.reach,
+                Some(from),
+                budget,
+                self.stop,
+            )?
+            .is_some_and(|(t, _)| over.min() < t && t < over.max())
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether rail `r` meets `curve` (over `interval`) nowhere in place `p` of the two

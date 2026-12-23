@@ -1536,7 +1536,8 @@ pub(crate) struct Round<'a> {
 /// change of sign of the two radii's difference bisected [`BISECTIONS`] times (the pin's
 /// counts; sampled, as every fit here, [`FIT_BASIS`]). `None` where the two do not share a
 /// face, or no boundary point holds the two balls as one. The search runs to twice `radius`,
-/// the blends' own, as for a rail alone. `None` too where a ball read is not shown to touch
+/// the blends' own, as for a rail alone. `None` for two links of one round, on the same two
+/// faces (row PF7410; the pin sizes them). `None` too where a ball read is not shown to touch
 /// ([`Touch::shown`], row PF5557).
 ///
 /// # Errors
@@ -1560,6 +1561,12 @@ pub(crate) fn corner_leaves_face(
     let Some((face, ra, rb)) = shared else {
         return Ok(None);
     };
+    // two links on the same two faces are one round parted by a seam, not two at a corner: one
+    // ball rolls on past the vertex, the two radii are equal at every point, and none is where
+    // a corner leaves the face (row PF7410)
+    if a.ball.faces.iter().all(|f| b.ball.faces.contains(f)) {
+        return Ok(None);
+    }
     let Some(f) = body.face(face) else {
         return Ok(None);
     };
