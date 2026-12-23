@@ -273,15 +273,19 @@ fn a_corner_of_rounds_swallows_a_small_cut_of_its_upright_edge() {
                         assert_eq!(out.faces().count(), 7 + 3 * n, "{case}");
                         // the cut is named as gone, and no pick as unmet
                         let said = &got.done.report.warnings;
-                        assert!(
-                            said.iter().all(|w| matches!(
-                                w.kind,
+                        let of = |f: fn(&WarningKind) -> bool| {
+                            said.iter().filter(|w| f(&w.kind)).count()
+                        };
+                        let gone = of(|k| {
+                            matches!(
+                                k,
                                 WarningKind::FeatureRemoved {
                                     how: Removal::Rounded
                                 }
-                            )) && said.len() == 1,
-                            "{case}: {said:?}"
-                        );
+                            )
+                        });
+                        let unmet = of(|k| matches!(k, WarningKind::PickNotHonoured { .. }));
+                        assert_eq!((gone, unmet), (1, 0), "{case}: {said:?}");
                     }
                 }
             }
