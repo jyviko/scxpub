@@ -16,6 +16,7 @@ use scx_num::budget::Budget;
 use scx_num::vector3d::Point3;
 use scx_surface::{Aim, Bracket, Short};
 
+use super::footprint::Unread;
 use super::rims::{self, Rims};
 use super::{EmbossCause, Miss, Missed};
 
@@ -85,13 +86,14 @@ pub(super) fn traced(changes: &Changes, own: &Labels, with: &[&Labels]) -> Label
 ///
 /// # Errors
 ///
-/// How a cut lies to those edges is not read: the work ran out or was stopped, or a query failed.
+/// How a cut lies to those edges is not read: the work ran out or was stopped, a query failed, or a
+/// stretch of it is not told to be along one of them.
 pub(super) fn clips(
     (piece, faces): (&Brep, &Labels),
     (body, rims): (&Brep, &Rims),
     tol: f64,
     cx: &Cx<'_>,
-) -> Result<BTreeMap<FaceId, Point3>, BodyqError> {
+) -> Result<BTreeMap<FaceId, Point3>, Unread> {
     let mut out = BTreeMap::new();
     for f in piece.faces() {
         if let Some(From::Beside(edges)) = faces.get(&f.id()) {

@@ -150,6 +150,12 @@ pub enum EmbossCause {
         /// The profile (from 1).
         profile: usize,
     },
+    /// A profile (from 1) lies on a partial wall, but on another turn of it than the first one there: the
+    /// sketch goes further round the wall than one wrap takes.
+    OtherTurn {
+        /// The profile (from 1).
+        profile: usize,
+    },
     /// The sketch's normal points into the outside wall it touches.
     Facing,
     /// On a partial wall, raised material runs into the body or sunk material breaks out.
@@ -164,8 +170,8 @@ pub enum EmbossCause {
     /// How a profile lies on the wall was not read: the work ran out or was stopped, or a query of
     /// the body failed.
     Fit(BodyqError),
-    /// Whether the wall is there under a profile (from 1), or under which of its parts, could not be
-    /// decided.
+    /// Whether the wall is there under a profile (from 1), or under which of its parts, or which faces
+    /// cut it off, could not be decided.
     Unsettled {
         /// The profile (from 1).
         profile: usize,
@@ -244,6 +250,7 @@ impl Caused for EmbossCause {
         match self {
             Self::PatchChoice { .. }
             | Self::CrossesEdge { .. }
+            | Self::OtherTurn { .. }
             | Self::Unsettled { .. }
             | Self::Turns { .. }
             | Self::FlatUnread { .. }
@@ -272,6 +279,7 @@ impl Caused for EmbossCause {
             Self::AmbiguousWall => "ambiguous_wall",
             Self::WallShape => "wall_shape",
             Self::CrossesEdge { .. } => "crosses_edge",
+            Self::OtherTurn { .. } => "other_turn",
             Self::Facing => "facing",
             Self::Meets { .. } => "meets",
             Self::Deform(e) => e.name(),
@@ -298,14 +306,11 @@ fn fail(stage: Stage, cause: EmbossCause) -> EmbossError {
     }
 }
 
-fn unread(e: Unread, profile: usize) -> EmbossError {
-    fail(
-        Stage::Params,
-        match e {
-            Unread::Query(e) => EmbossCause::Fit(e),
-            Unread::Unsettled => EmbossCause::Unsettled { profile, at: None },
-        },
-    )
+fn unread(e: Unread, profile: usize) -> EmbossCause {
+    match e {
+        Unread::Query(e) => EmbossCause::Fit(e),
+        Unread::Unsettled => EmbossCause::Unsettled { profile, at: None },
+    }
 }
 
 fn finite(p: Point3) -> bool {
@@ -616,7 +621,7 @@ pub fn emboss(
             let w = hi2.x.max(-lo2.x);
             let (known, furthest) =
                 footprint::known_reach(reg, &placed, zone, &mut budget, cx.stop)
-                    .map_err(|e| unread(e, i + 1))?;
+                    .map_err(|e| fail(Stage::Params, unread(e, i + 1)))?;
             if known > widest + zone {
                 missed.push(Missed {
                     profile: i + 1,
@@ -747,7 +752,7 @@ pub fn emboss(
         };
         let mut cuts: BTreeMap<FaceId, Point3> = BTreeMap::new();
         for (by, at) in clip::clips((&piece, &faces), of, zone, cx)
-            .map_err(|e| fail(Stage::Boolean, EmbossCause::Fit(e)))?
+            .map_err(|e| fail(Stage::Boolean, unread(e, i + 1)))?
         {
             // two parts of one face of the body are one
             let by = past.as_ref().map_or(by, |p| p.of(by));

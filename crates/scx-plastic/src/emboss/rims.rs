@@ -6,7 +6,12 @@
 //! side is one face, so a cut keeps every edge of it by lineage ([`super::clip`]), and which of them the
 //! cut really runs along is read here from its shape. The side is ruled, by the wall's normals or along
 //! the bore, so the rulings at the ends of those edges part it into one stretch for each edge.
+//!
+//! The reading is to the resolution, in plain floating point but for the bound on how far a piece of the
+//! cut bends away: a stretch no longer than the resolution past a ruling is not named, and one that the
+//! numbers cannot part is an error, not left out.
 
+use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, closest_to_point, outward_normal_near};
@@ -19,6 +24,7 @@ use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
+use super::footprint::Unread;
 use super::wrap;
 
 /// How the slab's side goes on from one of the wall's edges.
@@ -66,6 +72,10 @@ pub(super) fn read<'a>(
 
 /// The faces of `body` that `cut` runs along, each with a point of it there: `cut` is on a side of the slab
 /// along those of `body`'s edges `edges`. A stretch no longer than `tol` past the end of an edge is not one.
+///
+/// # Errors
+///
+/// [`Unread::Unsettled`] where a longer stretch is not told to be along one of the edges.
 pub(super) fn cutters(
     cut: Face<'_>,
     edges: &BTreeSet<EdgeId>,
@@ -73,7 +83,7 @@ pub(super) fn cutters(
     body: &Brep,
     tol: f64,
     cx: &Cx<'_>,
-) -> Result<BTreeMap<FaceId, Point3>, BodyqError> {
+) -> Result<BTreeMap<FaceId, Point3>, Unread> {
     let mut out = BTreeMap::new();
     let mut groups: Vec<(Rule, Vec<(EdgeId, Rim)>)> = Vec::new();
     for (&e, rim) in edges.iter().filter_map(|e| rims.get_key_value(e)) {
@@ -118,34 +128,19 @@ impl Side<'_> {
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<BTreeMap<FaceId, Point3>, BodyqError> {
+    ) -> Result<BTreeMap<FaceId, Point3>, Unread> {
         let ends = self.ends(budget, stop)?;
         let mut found: BTreeMap<FaceId, (f64, Point3)> = BTreeMap::new();
         for u in cut.uses() {
             let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
                 continue;
             };
-            let mut open = vec![(interval.min(), interval.max())];
-            while let Some((lo, hi)) = open.pop() {
-                budget.charge(1)?;
-                stop.check()?;
-                let mid = 0.5 * (lo + hi);
-                let at = curve.point(mid);
-                match Parted::of(curve, (lo, hi), &ends, tol) {
-                    Parted::Clear => {
-                        let Some(by) = self.across(at, budget, stop)? else {
-                            continue;
-                        };
-                        let long =
-                            (curve.point(hi) - at).length() + (at - curve.point(lo)).length();
-                        let best = found.entry(by).or_insert((long, at));
-                        if long > best.0 {
-                            *best = (long, at);
-                        }
-                    }
-                    Parted::Open if mid > lo && mid < hi => open.extend([(mid, hi), (lo, mid)]),
-                    // Within a ruling's reach, or too short to cut: it runs along no edge of its own.
-                    Parted::Within | Parted::Open => {}
+            let span = (interval.min(), interval.max());
+            for (at, long) in clear_pieces(curve, span, &ends, tol, budget, stop)? {
+                let by = self.across(at, budget, stop)?.ok_or(Unread::Unsettled)?;
+                let best = found.entry(by).or_insert((long, at));
+                if long > best.0 {
+                    *best = (long, at);
                 }
             }
         }
@@ -205,21 +200,26 @@ impl Side<'_> {
                 })
             }
             // The rim goes round the bore once, one way: an edge has the turn from its start to its end
-            // that its middle is in.
-            Rule::Bore(foot, axis) => self.of.iter().map(|(e, _)| *e).find(|&e| {
-                self.body
-                    .edge(e)
-                    .is_some_and(|e| turns_past(e, (foot, axis), at) == Some(true))
-            }),
+            // that its middle is in. Where two edges with one face across meet, rounding can put `at` just
+            // outside both: the nearest is taken.
+            Rule::Bore(foot, axis) => self
+                .of
+                .iter()
+                .filter_map(|&(e, _)| {
+                    let out = turn_from(self.body.edge(e)?, (foot, axis), at)?;
+                    Some((out, e))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, e)| e),
         };
         Ok(edge.and_then(|e| self.of.iter().find(|(of, _)| *of == e).map(|(_, r)| r.by)))
     }
 }
 
-/// Whether `at` is, round the axis, in the turn `e` takes.
-fn turns_past(e: Edge<'_>, (foot, axis): (Point3, Vec3), at: Point3) -> Option<bool> {
+/// The angle round the axis from `at` to the turn `e` takes; none where `at` is in it.
+fn turn_from(e: Edge<'_>, (foot, axis): (Point3, Vec3), at: Point3) -> Option<f64> {
     if e.start().id() == e.end().id() {
-        return Some(true);
+        return Some(0.0);
     }
     let from = |p: Point3| {
         let w = p - foot;
@@ -229,10 +229,55 @@ fn turns_past(e: Edge<'_>, (foot, axis): (Point3, Vec3), at: Point3) -> Option<b
     let y = axis.cross(x) / axis.length();
     let turn = |p: Point3| {
         let w = from(p);
-        fmath::atan2(w.dot(y), w.dot(x)).rem_euclid(core::f64::consts::TAU)
+        fmath::atan2(w.dot(y), w.dot(x)).rem_euclid(TAU)
     };
-    let end = turn(e.end().point());
-    Some((turn(at) <= end) == (turn(middle(e)?) <= end))
+    Some(outside(turn(at), turn(e.end().point()), turn(middle(e)?)))
+}
+
+/// How far the angle `at` is outside the turn from 0 to `end` that `through` is in, all in `[0, tau]`.
+fn outside(at: f64, end: f64, through: f64) -> f64 {
+    if (at <= end) == (through <= end) {
+        0.0
+    } else if at > end {
+        (at - end).min(TAU - at)
+    } else {
+        at.min(end - at)
+    }
+}
+
+/// The pieces of `curve` over `span` that meet none of the rulings `ends`, each by its middle and its
+/// length; what is within `tol` of a ruling is left out.
+///
+/// # Errors
+///
+/// [`Unread::Unsettled`] where a piece that is neither is too short in the parameter to cut: it can be
+/// longer than `tol`.
+fn clear_pieces(
+    curve: &Curve,
+    span: (f64, f64),
+    ends: &[(Point3, Vec3)],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(Point3, f64)>, Unread> {
+    let mut out = Vec::new();
+    let mut open = vec![span];
+    while let Some((lo, hi)) = open.pop() {
+        budget.charge(1)?;
+        stop.check()?;
+        let mid = 0.5 * (lo + hi);
+        match Parted::of(curve, (lo, hi), ends, tol) {
+            Parted::Clear => {
+                let at = curve.point(mid);
+                let long = (curve.point(hi) - at).length() + (at - curve.point(lo)).length();
+                out.push((at, long));
+            }
+            Parted::Open if mid > lo && mid < hi => open.extend([(mid, hi), (lo, mid)]),
+            Parted::Open => return Err(Unread::Unsettled),
+            Parted::Within => {}
+        }
+    }
+    Ok(out)
 }
 
 /// How a piece of a cut's boundary lies to the rulings that part the side.
@@ -278,4 +323,59 @@ pub(super) fn middle(e: Edge<'_>) -> Option<Point3> {
 pub(super) fn bore(body: &Brep, by: FaceId) -> Option<Rule> {
     let (o, a, _, _) = wrap::cylinder_of(body, by)?;
     Some(Rule::Bore(o, a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_curve::Line;
+
+    const TOL: f64 = 1e-5;
+
+    /// A line along x is parted by an upright at x = 0: each side of it is a stretch, and not what is within
+    /// the tolerance of it. Where the parameter is too large to cut a piece any shorter, nothing is said.
+    #[test]
+    fn a_stretch_that_cannot_be_parted_is_not_left_out() {
+        let parted = |from: f64, span: (f64, f64)| {
+            let line = Line::new(Point3::new(-from, 0.0, 0.0), Vec3::X).unwrap();
+            clear_pieces(
+                &Curve::Line(line),
+                span,
+                &[(Point3::new(0.0, 0.0, 5.0), Vec3::Z)],
+                TOL,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        let sides = |span| {
+            let of = parted(0.0, span).unwrap();
+            (
+                of.iter().filter(|(at, _)| at.x < 0.0).count() > 0,
+                of.iter().filter(|(at, _)| at.x > 0.0).count() > 0,
+            )
+        };
+        assert_eq!(sides((-1.0, 2.0)), (true, true));
+        assert_eq!(sides((-1.0, 0.5 * TOL)), (true, false));
+        assert_eq!(sides((-0.5 * TOL, 0.5 * TOL)), (false, false));
+        // the numbers about 1e17 are 16 apart
+        assert_eq!(
+            parted(1e17, (1e17 - 32.0, 1e17 + 32.0)),
+            Err(Unread::Unsettled)
+        );
+    }
+
+    #[test]
+    fn an_angle_just_past_a_turn_is_nearest_it() {
+        // the turn from 0 to 1, and the rest of it the other way
+        for (at, end, through, want) in [
+            (0.5, 1.0, 0.5, 0.0),
+            (1.0 + 1e-12, 1.0, 0.5, 1e-12),
+            (TAU - 1e-12, 1.0, 0.5, 1e-12),
+            (3.0, 1.0, 2.0, 0.0),
+            (1.0 - 1e-12, 1.0, 2.0, 1e-12),
+            (1e-12, 1.0, 2.0, 1e-12),
+        ] {
+            assert!((outside(at, end, through) - want).abs() < 1e-14, "{at}");
+        }
+    }
 }

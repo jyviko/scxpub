@@ -18,7 +18,7 @@
     clippy::disallowed_methods
 )]
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanOp, boolean};
@@ -561,6 +561,121 @@ fn a_profile_is_off_a_partial_wall_only_where_none_of_it_can_be_on_it() {
             wrap(&body, &[badge(), round.clone()], sketch(true), depth).unwrap_err(),
             EmbossCause::CrossesEdge { profile: 2 }
         );
+    }
+}
+
+/// The rectangle from `lo` to `hi`, moved `turns` whole turns of the wall round it.
+fn turned(lo: [f64; 2], hi: [f64; 2], turns: f64) -> Region {
+    let x = turns * TAU * R;
+    let [a, b] = [lo[0] + x, hi[0] + x];
+    polygon(&[[a, lo[1]], [b, lo[1]], [b, hi[1]], [a, hi[1]]])
+}
+
+/// A sketch drawn whole turns further round a partial wall lies on the same patch of it, and is built there.
+#[test]
+fn a_profile_any_number_of_turns_round_lands_on_the_wall() {
+    let body = slanted_flat();
+    let v0 = volume(&body);
+    for turns in [1.0, -2.0, 3.0, 10.0, -10.0] {
+        let far = turned([-2.0, 5.0], [2.0, 10.0], turns);
+        for depth in [1.0, -1.0] {
+            let out = wrap(&body, std::slice::from_ref(&far), sketch(true), depth).unwrap();
+            close(
+                (volume(&out) - v0).abs(),
+                wrapped(20.0, R, R + depth),
+                1e-7,
+                &format!("{turns} turns, depth {depth}"),
+            );
+        }
+    }
+}
+
+/// Two profiles on one partial wall a whole turn or more apart are more than one wrap takes. The second is
+/// refused as that, whichever comes first, and not as off the wall.
+#[test]
+fn profiles_on_two_turns_of_a_wall_are_not_off_it() {
+    let body = slanted_flat();
+    for turns in [1.0, -1.0, 10.0] {
+        let above = turned([-2.0, 12.0], [2.0, 14.0], turns);
+        for regions in [[badge(), above.clone()], [above, badge()]] {
+            for depth in [1.0, -1.0] {
+                assert_eq!(
+                    wrap(&body, &regions, sketch(true), depth).unwrap_err(),
+                    EmbossCause::OtherTurn { profile: 2 }
+                );
+            }
+        }
+    }
+    // on one turn, both are built
+    let v0 = volume(&body);
+    let both = [badge(), turned([-2.0, 12.0], [2.0, 14.0], 0.0)];
+    let out = wrap(&body, &both, sketch(true), 1.0).unwrap();
+    close(volume(&out) - v0, wrapped(28.0, R, R + 1.0), 1e-7, "both");
+}
+
+/// Each profile off the wall is named, whichever comes first and beside one that is on it; on the turn it
+/// is drawn on, or on any other.
+#[test]
+fn every_profile_off_a_partial_wall_is_named() {
+    let body = slanted_flat();
+    let off = |turns| turned([-14.0, 8.0], [-10.0, 12.0], turns);
+    for (regions, want) in [
+        (vec![off(0.0), badge()], vec![1]),
+        (vec![badge(), off(7.0)], vec![2]),
+        (vec![off(0.0), badge(), off(-4.0)], vec![1, 3]),
+        (vec![off(3.0), off(0.0)], vec![1, 2]),
+    ] {
+        let got = wrap(&body, &regions, sketch(true), 1.0).unwrap_err();
+        let EmbossCause::NotFitting { profiles } = got else {
+            panic!("{got:?}");
+        };
+        assert!(profiles.iter().all(|m| m.why == Miss::Off));
+        assert_eq!(profiles.iter().map(|m| m.profile).collect::<Vec<_>>(), want);
+    }
+}
+
+/// A profile that passes 1e-3 above the wall's end and comes down past its side is off it. Drawn with a
+/// cubic for the long side beside that end, whose pieces are read by a bound on how far they bend, the
+/// halvings run out before that is known: it is undecided, not off the wall and not across its edge.
+#[test]
+fn a_profile_not_told_from_the_wall_s_edge_is_undecided() {
+    let body = slanted_flat();
+    let c = [
+        [-16.0, 5.0],
+        [-14.0, 5.0],
+        [-14.0, 20.001],
+        [5.0, 20.001],
+        [5.0, 25.0],
+        [-16.0, 25.0],
+    ]
+    .map(|[x, y]| Point2::new(x, y));
+    let hook = |curved: bool| {
+        let side = |i: usize| {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            if curved && i == 2 {
+                Segment::cubic(a, a + (b - a) * (1.0 / 3.0), a + (b - a) * (2.0 / 3.0), b)
+            } else {
+                Segment::line(a, b)
+            }
+        };
+        let sides = (0..c.len()).map(side).collect();
+        Region::new(sides, Vec::new(), doc().resolution()).unwrap()
+    };
+    for depth in [1.0, -1.0] {
+        for before in [vec![], vec![badge()]] {
+            let profile = before.len() + 1;
+            let put = |curved| {
+                let regions = [before.clone(), vec![hook(curved)]].concat();
+                wrap(&body, &regions, sketch(true), depth).unwrap_err()
+            };
+            assert_eq!(put(true), EmbossCause::Unsettled { profile, at: None });
+            let got = put(false);
+            assert!(
+                matches!(&got, EmbossCause::NotFitting { profiles }
+                    if matches!(profiles[..], [Missed { profile: of, why: Miss::Off, .. }] if of == profile)),
+                "{got:?}"
+            );
+        }
     }
 }
 

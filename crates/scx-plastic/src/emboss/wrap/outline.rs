@@ -30,6 +30,12 @@ const SWEEP_STEPS: u32 = 16;
 /// The halvings a profile segment and an edge are compared by before they are taken to meet
 /// (the pin's).
 const MEET_HALVINGS: usize = 256;
+/// The turns of the wall a profile is looked for on before how it lies is given up as not known: a limit on
+/// the work alone, met only by a profile this many times as wide as the wall is round.
+const MAX_TURNS: u32 = 256;
+/// The rounding errors, each half a unit in the last place of the largest number met, that laying a point
+/// and moving it by whole turns can add up to, with room to spare.
+const ROUNDINGS: f64 = 16.0;
 
 /// One edge of a wall's boundary in wall coordinates.
 #[derive(Debug, Clone, Copy)]
@@ -62,18 +68,6 @@ impl WallEdge {
             Self::Wave { xa, xb, .. } => (xa, xb),
         };
         (a.min(b), a.max(b))
-    }
-
-    fn shifted(&self, dx: f64) -> Self {
-        match *self {
-            Self::Line(a, b) => Self::Line(a + Vec2::new(dx, 0.0), b + Vec2::new(dx, 0.0)),
-            Self::Wave { xa, xb, wave } => Self::Wave {
-                xa: xa + dx,
-                xb: xb + dx,
-                // the height repeats every turn: a whole turn's shift keeps the wave
-                wave,
-            },
-        }
     }
 
     /// The box round the edge, exact: a wave's extremes are where its derivative is zero.
@@ -115,12 +109,6 @@ pub(super) struct WallLoop {
 }
 
 impl WallLoop {
-    fn shifted(&self, dx: f64) -> Self {
-        Self {
-            edges: self.edges.iter().map(|e| e.shifted(dx)).collect(),
-        }
-    }
-
     /// Whether `p` is inside: a ray up from it crosses an odd number of edges.
     fn contains(&self, p: Vec2) -> bool {
         self.edges
@@ -263,60 +251,95 @@ pub(super) fn read(body: &Brep, face: FaceId, w: &Wall, near: &Near) -> Option<V
     Some(out)
 }
 
-/// The whole turns of a wall of radius `r` a point is looked for on, as shifts of the outline.
-fn turns(r: f64) -> impl Iterator<Item = f64> {
-    [0.0, -1.0, 1.0, -2.0, 2.0]
-        .into_iter()
-        .map(move |k| k * TAU * r)
+/// How a profile lies to a wall's face.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Lies {
+    /// On the face, clear of all its edges by the tolerance, once moved back this many whole turns.
+    On(f64),
+    /// It comes within the tolerance of an edge of the face, or the face lies inside it.
+    Crosses,
+    /// Clear of the face by the tolerance, on every turn.
+    Off,
+    /// None of these is known: the halvings or the turns looked at ran out, or its place is too large a
+    /// number to be read to the tolerance.
+    Unknown,
 }
 
-/// Whether `region`, none of whose points tried is on the face, has none on it on any of the turns
-/// [`placed`] looks on: its boundary clear of every edge of the face by `tol`, and the face not inside it.
-/// `None` where the halvings run out before that is known.
-pub(super) fn apart(
-    loops: &[WallLoop],
-    region: &Region,
-    laid: &Laid,
-    tol: f64,
-    r: f64,
-) -> Option<bool> {
-    let mut known = Some(true);
-    for dx in turns(r) {
-        let loops: Vec<WallLoop> = loops.iter().map(|l| l.shifted(dx)).collect();
-        for s in segments(region) {
-            match crosses(&loops, s, laid, tol) {
-                Some(true) => return Some(false),
-                Some(false) => {}
-                None => known = None,
-            }
+/// How `region`, laid by `laid`, lies to the face of the outline `loops` on a wall of radius `r`. The wall
+/// repeats every `tau r`, and each turn of it that comes to the region's box is looked at.
+pub(super) fn lies(loops: &[WallLoop], region: &Region, laid: &Laid, tol: f64, r: f64) -> Lies {
+    let (face, own) = (extent(loops), [0, 1].map(|w| laid.region_extent(region, w)));
+    let [across, up] = own;
+    // The laying keeps lengths, so no number it adds up is past this.
+    let far = own
+        .iter()
+        .flat_map(|&(lo, hi)| [lo, hi])
+        .fold(0.0, |m: f64, v| m.max(v.abs()))
+        + laid.at.length();
+    // `far` is not finite for a curve with no box.
+    if !far.is_finite() || ROUNDINGS * f64::EPSILON * far > tol {
+        return Lies::Unknown;
+    }
+    if up.0 > face.1.1 + tol || up.1 < face.1.0 - tol {
+        return Lies::Off;
+    }
+    let turn = TAU * r;
+    let (from, to) = turns(across, face.0, tol, turn);
+    let mut known = true;
+    for k in 0..=MAX_TURNS {
+        let k = from + f64::from(k);
+        if k > to {
+            return if known { Lies::Off } else { Lies::Unknown };
         }
-        if encloses(&loops, region, laid) {
-            return Some(false);
+        let there = laid.moved(-k * turn);
+        match on_turn(loops, region, &there, tol) {
+            // No two turns of the face overlap, so a profile inside one is clear of the rest.
+            Some(Lies::On(_)) => return Lies::On(k),
+            Some(Lies::Crosses) => return Lies::Crosses,
+            Some(_) => {}
+            None => known = false,
         }
     }
-    known
+    Lies::Unknown
 }
 
-/// Whether a loop of the face lies inside `region`, whose boundary is clear of them all; also where that
-/// is not decided.
-pub(super) fn encloses(loops: &[WallLoop], region: &Region, laid: &Laid) -> bool {
-    loops
-        .iter()
-        .filter_map(|l| l.edges.first())
-        .any(|e| region.classify(laid.back(e.start())) != Ok(Place::Outside))
+/// The first and the last whole turn, `turn` long, that can bring `region` within `tol` of `face`, both
+/// extents of arc length.
+fn turns(region: (f64, f64), face: (f64, f64), tol: f64, turn: f64) -> (f64, f64) {
+    (
+        ((region.0 - tol - face.1) / turn).floor(),
+        ((region.1 + tol - face.0) / turn).ceil(),
+    )
 }
 
-/// The outline moved by the whole turns that put `probe` on the face (the wall repeats every
-/// `tau r` round), or `None` when no such turn does.
-pub(super) fn placed(loops: &[WallLoop], probe: Vec2, r: f64) -> Option<Vec<WallLoop>> {
-    turns(r)
-        .find(|dx| on_face(loops, Vec2::new(probe.x - dx, probe.y)))
-        .map(|dx| loops.iter().map(|l| l.shifted(dx)).collect())
-}
-
-/// Whether wall point `p` is on the face of (already placed) `loops`.
-pub(super) fn holds(loops: &[WallLoop], p: Vec2) -> bool {
-    on_face(loops, p)
+/// [`lies`] on the one turn `laid` lays the region on, [`Lies::On`] with no turn; `None` where it is not known.
+fn on_turn(loops: &[WallLoop], region: &Region, laid: &Laid, tol: f64) -> Option<Lies> {
+    let mut clear = true;
+    for s in segments(region) {
+        match crosses(loops, s, laid, tol) {
+            Some(true) => return Some(Lies::Crosses),
+            Some(false) => {}
+            None => clear = false,
+        }
+    }
+    if !clear {
+        return None;
+    }
+    // Clear of every edge, it is on the face or off it as a whole.
+    let first = region.outer().segments().first()?;
+    if on_face(loops, laid.point(first.start())) {
+        return Some(Lies::On(0.0));
+    }
+    // It is off the face unless a loop of the face lies inside it.
+    let mut inside = Some(Lies::Off);
+    for e in loops.iter().filter_map(|l| l.edges.first()) {
+        match region.classify(laid.back(e.start())) {
+            Ok(Place::Outside) => {}
+            Ok(Place::Inside) => return Some(Lies::Crosses),
+            _ => inside = None,
+        }
+    }
+    inside
 }
 
 /// The outline's box: its arc length and height extents.
@@ -407,11 +430,6 @@ fn meets(edge: WallEdge, piece: Piece<'_>, laid: &Laid, tol: f64, budget: &mut u
     }
 }
 
-/// Whether profile segment `seg` stays clear by `tol` of every edge of the face.
-pub(super) fn clear(loops: &[WallLoop], seg: &Segment, laid: &Laid, tol: f64) -> bool {
-    crosses(loops, seg, laid, tol) == Some(false)
-}
-
 /// Whether profile segment `seg` comes within `tol` of an edge of the face; `None` where the halvings ran
 /// out before that was known of one, and it comes to no other.
 fn crosses(loops: &[WallLoop], seg: &Segment, laid: &Laid, tol: f64) -> Option<bool> {
@@ -431,4 +449,81 @@ fn crosses(loops: &[WallLoop], seg: &Segment, laid: &Laid, tol: f64) -> Option<b
         }
     }
     known
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_num::vector2d::Point2;
+
+    const TOL: f64 = 1e-5;
+    const R: f64 = 10.0;
+    const BADGE: [(f64, f64); 4] = [(-2.0, 5.0), (2.0, 5.0), (2.0, 10.0), (-2.0, 10.0)];
+
+    fn polygon(c: &[(f64, f64)]) -> Region {
+        let at = |i: usize| Point2::new(c[i % c.len()].0, c[i % c.len()].1);
+        let sides = (0..c.len()).map(|i| Segment::line(at(i), at(i + 1)));
+        Region::new(
+            sides.collect(),
+            Vec::new(),
+            Document::default().resolution(),
+        )
+        .unwrap()
+    }
+
+    fn laid(at: f64) -> Laid {
+        Laid {
+            x: Vec2::new(1.0, 0.0),
+            y: Vec2::new(0.0, 1.0),
+            at: Vec2::new(at, 0.0),
+        }
+    }
+
+    /// A face from -8 to 8 round the wall and 0 to 20 up it.
+    fn face() -> Vec<WallLoop> {
+        let c = [(-8.0, 0.0), (8.0, 0.0), (8.0, 20.0), (-8.0, 20.0)].map(|(x, y)| Vec2::new(x, y));
+        let edges = (0..4)
+            .map(|i| WallEdge::Line(c[i], c[(i + 1) % 4]))
+            .collect();
+        vec![WallLoop { edges }]
+    }
+
+    /// A profile is found on whichever turn it is laid, and off the face only between two of them.
+    #[test]
+    fn every_turn_that_reaches_a_profile_is_looked_at() {
+        let on = polygon(&BADGE);
+        for k in [-1000.0, -7.0, -2.0, 0.0, 1.0, 3.0, 10.0, 12345.0] {
+            let at = |x: f64| lies(&face(), &on, &laid(k * TAU * R + x), TOL, R);
+            assert_eq!(at(0.0), Lies::On(k));
+            assert_eq!(at(5.99), Lies::On(k));
+            assert_eq!(at(6.0), Lies::Crosses);
+            assert_eq!(at(9.0), Lies::Crosses);
+            assert_eq!(at(10.01), Lies::Off);
+            assert_eq!(at(0.5 * TAU * R), Lies::Off);
+        }
+    }
+
+    /// What cannot be read to the tolerance, or goes further round than the turns looked at, is not known.
+    #[test]
+    fn a_profile_too_far_or_too_wide_is_not_known() {
+        let on = polygon(&BADGE);
+        assert_eq!(lies(&face(), &on, &laid(1e12), TOL, R), Lies::Unknown);
+        // a bar above the face, with a leg down to it at the bar's far end, `turns` further round
+        let legged = |turns: f64, foot: f64| {
+            let x = turns * TAU * R;
+            let c = [
+                (0.0, 21.0),
+                (x, 21.0),
+                (x, foot),
+                (x + 1.0, foot),
+                (x + 1.0, 25.0),
+                (0.0, 25.0),
+            ];
+            lies(&face(), &polygon(&c), &laid(0.0), TOL, R)
+        };
+        assert_eq!(legged(10.0, 5.0), Lies::Crosses);
+        assert_eq!(legged(300.0, 5.0), Lies::Unknown);
+        assert_eq!(legged(300.0, 20.5), Lies::Off);
+    }
 }
