@@ -150897,13 +150897,42 @@ Checked against an integral made without a kernel, within 5e-6 mm3, Sample: cut 
 21 faces, 51 edges, 32 vertices, as solidcore, and Prove builds the same. The NURBS twins build at those volumes, with one
 edge and one vertex more than solidcore's at cut 10.
 
-Still refused, row PF7374, where solidcore builds: cut 15 from 1.33 (`trace_roll_on` at the seam between the bore and the
-breakout round, `rolled_back_unjoined` in `insert.rs`: the link's run lies on the bore, which has no use of the link's edge, and
-its piece back onto the breakout round joins the next link; `blend_unrolled` at some sizes under Prove, `trace_station` at 1.5
-under Prove and on the NURBS twin) and cut 10 at 1.5 (`trace_station`). Tried and taken out: a link started on a smooth neighbour, whose ball touches
-both of its edge's own faces further along, started again there. It built cut 15 up to 1.5, and broke four `notch` tests and
-one of `chain_beside_a_window`: there the neighbour's start is the right one, and a rail started on the edge's own faces
-leaves over an edge the run-out does not take (`Unrolled`).
+Left then: cut 15 from 1.33 and cut 10 at 1.5, refused where solidcore builds: row PF7374, below.
+
+## PF7374, PF5830 as built (2026-12-23)
+
+`angled_corner_block`, the breakout edges rounded 1.65, the bore's rim rounded: cut 15 from 1.33 and cut 10 at 1.5 build, analytic and on
+NURBS faces, under Sample and Prove. Both kernels build cut 15 to 1.52 and refuse 1.55 and up (1.53 and 1.54 not tried). There a link's ball
+touches the edge's own two faces only near one end, and scx, which looked at the middle and the quarters, put the whole link on the smooth neighbour.
+
+- **Where a link starts** (`trace.rs`, `started_on_its_own`). A link whose middle is off its own faces, or has no ball there, is tried on them
+  at the pin's 16 cuts of its range, from the middle outward (`sides_wholly_off`, `tangent_rollover.rs`), before it goes onto a neighbour. In
+  place of the quarter stations there and of a second probe in `run`.
+- **What the stations do not prove** (`own_stretch_start`). A ball off at every station may touch between two. The run on the neighbour settles it:
+  its rail's exits are read all along (proved under Prove). Where it never leaves the neighbour the swap stands; where it leaves back over the seam, the
+  link starts in that stretch on its own faces, marched a second time. No case found reaches that second march.
+- **A concave chain on its own faces across seams is built** (`insert.rs`, `across_seams`). Row PF5771's guard, kept for PF5830's peg, is gone, and
+  with it `SeamsHeld::Concave`: the peg at 9 and 10 has solidcore's ten faces. Leaves past a planar end face run out there as before, also where no run lies on a
+  neighbour (`Plan::across`).
+- **A step cut until it no longer moves** past the rail's exit is a stall, as the march's other stalls are, and a stall past an unsettled crossing leaves the plan
+  to the one across seams.
+- **A cap's foot lies on its plane to rounding** (`corner.rs`, `crossing_in_spans`). The search compared the tolerance with a distance its Illinois step had
+  halved, so a foot could stand up to twice the tolerance off: 5.6e-6 at 1.33 under Prove, and the spoke there was refused (`blend_corner`). It
+  settles now as `crossing_settled` did, which it replaces.
+
+The rim's round removes, by an integral without a kernel (good to 1e-5): cut 15, 1.33 0.644132, 1.35 0.665092, 1.4 0.719187, 1.5 0.834740; cut 10, 1.5 1.176969. scx agrees in
+both modes. The peg: 9048.358953 at 9 and 8961.165304 at 10; scx is within 5e-6, solidcore's 8961.163130 is not (docs/12
+`peg-rounds-as-high-as-the-bar-lose-volume`).
+
+- Open: on NURBS faces under Prove the check finds no fault in these bodies but leaves two face pairs at the round's two ends undecided (`SsiRefused`, `Untraced`), so the lab calls
+  them invalid; the twins at 1.3 and below, built before this row, have the same two. The analytic bodies have none.
+- sampled: no new tag. retries: none new; RD50 stays. pin-shape: the 16 cuts.
+- perf: up to 14 stations are solved before a swap or a `trace_station` refusal, and the middle twice for a swap.
+COSTLINE
+- Tests: the case lab's `the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges` and ten points; `rails_cross`
+  `the_peg_s_front_edge_and_concave_arc_rounded_together_as_high_as_the_bar_roll_over`; `trace` `a_link_is_tried_on_its_own_faces_from_its_middle_outward`; `corner`
+  `a_crossing_lies_on_the_plane_to_rounding`.
+
 ## PF7214 as built (2026-12-23): the offset, shell and draft changes of repin c28
 
 Tests: `scx-offset` `sc_repin_c28_offset` and `ball_strip`, `scx-surface` `an_inset_past_both_principal_radii_folds`. Only #34118 needed kernel code.

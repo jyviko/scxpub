@@ -5846,8 +5846,6 @@ fn run<R: Reach>(
     if let Err(cause) = m.reading {
         fatal(cause)?;
     }
-    // the faces the trace runs past, read by the own-face probe before a neighbour swap
-    let own_past = past;
     let (curve, [ta, tb]) = curve_of(body, e)?;
     // the edge's own piece where its interval ends at a joint of the curve (row PF1703)
     let own = edge_piece(body, e, curve, [ta, tb]);
