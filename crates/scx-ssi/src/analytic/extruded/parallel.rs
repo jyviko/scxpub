@@ -148,6 +148,10 @@ pub(super) fn parallel(
     if zeros.is_empty() && apart(sweep, n, p0, tol + w + sweep.off) {
         return Some(Intersection::Empty);
     }
+    let close = at.close([u0, u1]);
+    if zeros.is_empty() && close.is_empty() {
+        return Some(Intersection::Empty);
+    }
 
     // The ranges in the plane, and the points where the generator meets it.
     let spill = room / TANGENT_SINE;
@@ -195,12 +199,16 @@ pub(super) fn parallel(
     });
     // The search answers where the generator may be on the plane, not every place it passes within the
     // tolerance of: those are where its height is least.
-    // perf: the generator's turns once more, for each wall not proved apart from the plane.
+    // perf: the generator's turns once more, over the stretches not proved past the tolerance.
     let told = told.and_then(|sols| {
         if !ranges.is_empty() {
             return Ok(sols);
         }
-        let near = at.least(&at.turns(range, normal, &mut budget)?)?;
+        let mut near = Vec::new();
+        for [a, b] in close {
+            let over = Extent1d::new(a, b).ok_or(Left::Unread)?;
+            near.extend(at.least(&at.turns(over, normal, &mut budget)?)?);
+        }
         Ok(at.merged(sols, near))
     });
     let mut sols = match told {
@@ -397,6 +405,9 @@ pub(super) fn may_meet(
         .collect()
 }
 
+/// How often [`Heights::close`] halves the generator.
+const CLOSE_HALVINGS: usize = 5;
+
 /// How often [`beside`] halves the generator, and the most pieces it keeps open.
 const BESIDE_HALVINGS: usize = 40;
 const BESIDE_PIECES: usize = 64;
@@ -578,6 +589,34 @@ impl Heights<'_> {
     fn gap(&self, t: f64) -> f64 {
         let f = self.plane.frame();
         f.z().dot(self.curve.point(t) - f.origin()).abs() + self.drift
+    }
+
+    /// The stretches of `over` whose rulings are not all proved farther than the tolerance from the
+    /// plane, to a piece in `2^CLOSE_HALVINGS`. One ends where `over` does, or at a ruling proved
+    /// farther: next to it every ruling is.
+    fn close(&self, over: [f64; 2]) -> Vec<[f64; 2]> {
+        let far = self.tol + self.sweep.off;
+        let mut open = vec![over];
+        for k in 0..=CLOSE_HALVINGS {
+            open.retain(|&x| self.place(x).height.mig() <= far);
+            if k < CLOSE_HALVINGS {
+                open = open
+                    .into_iter()
+                    .flat_map(|[a, b]| {
+                        let m = 0.5 * (a + b);
+                        [[a, m], [m, b]]
+                    })
+                    .collect();
+            }
+        }
+        let mut close: Vec<[f64; 2]> = Vec::new();
+        for [a, b] in open {
+            match close.last_mut() {
+                Some(last) if last[1] == a => last[1] = b,
+                _ => close.push([a, b]),
+            }
+        }
+        close
     }
 
     /// Whether the line at `m` is proved within the tolerance of all it answers for.
