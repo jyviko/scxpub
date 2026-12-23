@@ -35,8 +35,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{
-    Cone, Contact, CurveSurfaceHit, Cylinder, OnSurface, Plane, Sphere, Surface, SurfaceError,
-    Torus, closed_crossing, curve_on_surface, intersect_curve, intersect_curve_apart,
+    Aim, Cone, Contact, CurveSurfaceHit, Cylinder, OnSurface, Plane, Sphere, Surface, SurfaceError,
+    Torus, closed_crossing, curve_on_surface, curve_surface_end_gaps, curve_surface_gap,
+    intersect_curve, intersect_curve_apart,
 };
 use scx_testkit::analytic;
 use scx_testkit::curve_surface::{self as t2, CurveKind, Meeting, SurfaceKind};
@@ -1473,4 +1474,49 @@ fn a_line_through_a_cone_s_axis_is_placed_by_its_radii_only_at_the_apex() {
     )
     .unwrap();
     assert!(hits.is_empty(), "{hits:?}");
+}
+
+/// PF7023: [`curve_surface_end_gaps`] against the certified gap search, on random conics cut into
+/// eighths and planes, cylinders, spheres, cones and tori: where the largest distance is proved to
+/// be at an end, the larger end bracket and the search's meet. The turns are many, so some
+/// pieces are left to the search, and one across a turn it finds past both ends always is.
+#[test]
+fn a_largest_distance_proved_at_an_end_is_the_search_s() {
+    let mut rng = Rng::new(7023);
+    let (mut proved, mut left) = (0, 0);
+    for _ in 0..4 {
+        for s in surfaces(&mut rng) {
+            for p in curves(&mut rng, Point3::ORIGIN) {
+                let cut = |i: u32| p.ce.min() + p.ce.length() * f64::from(i) / 8.0;
+                for i in 0..8 {
+                    let over = Extent1d::new(cut(i), cut(i + 1)).unwrap();
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let ends =
+                        curve_surface_end_gaps(&p.c, &over, &s.s, &mut budget, &stop).unwrap();
+                    if matches!(p.c, Curve::Line(_))
+                        && matches!(
+                            s.s,
+                            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_)
+                        )
+                    {
+                        assert!(ends.is_none());
+                        continue;
+                    }
+                    let Some([a, b]) = ends else {
+                        left += 1;
+                        continue;
+                    };
+                    proved += 1;
+                    let gap =
+                        curve_surface_gap(&p.c, &over, &s.s, Aim::Width(1e-6), &mut budget, &stop)
+                            .unwrap();
+                    let at = format!("{:?} over {over:?} on {:?}: {a:?} {b:?} {gap:?}", p.c, s.s);
+                    assert!(a.lower().max(b.lower()) <= gap.upper(), "{at}");
+                    assert!(a.upper().max(b.upper()) >= gap.lower(), "{at}");
+                    assert!(a.width().max(b.width()) <= 1e-9, "{at}");
+                }
+            }
+        }
+    }
+    assert!(proved > 400 && left > 100, "{proved} proved, {left} left");
 }

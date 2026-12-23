@@ -1945,6 +1945,78 @@ pub fn curve_surface_gap_then(
     staged(field, &cuts, (first, then, carry_on), 0.0, budget, stop)
 }
 
+/// The distances of `curve` from `surface` (the kind's whole surface) at the two ends of `over`, where
+/// the largest over all of `over` is proved to be at one of them; `None` where it is not proved,
+/// and [`curve_surface_gap`] answers.
+///
+/// Proved from the derivative of the signed distance, enclosed over the whole of `over` with its
+/// rounding: where it is nowhere negative or nowhere positive the signed distance only grows or only
+/// falls, so its size is largest at an end, a crossing between them or not. No turning point is
+/// looked for, so none can be missed; a turn, or an enclosure too wide to tell, is `None`. Each end is
+/// a bracket of its own: near an allowance the caller sees which end is not decided, where the one
+/// bracket of the search does not say.
+///
+/// `None` too for the pairs [`curve_surface_gap`] reads in closed form (a line against a plane, a sphere or
+/// a cylinder, a circle square to a cylinder), whose brackets are the narrower; for a NURBS or
+/// procedural surface; and where a knot lies inside `over`.
+///
+/// perf: [`CLOSED_FORM_POINTS`] budget units: one enclosure over `over`, one at each end where that proves
+/// it.
+///
+/// # Errors
+///
+/// [`GapError::Undecided`] when the budget runs out or `stop` is set; [`GapError::NotFinite`] for an
+/// infinite range.
+pub fn curve_surface_end_gaps(
+    curve: &Curve,
+    over: &Extent1d,
+    surface: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Bracket; 2]>, GapError> {
+    let (lo, hi) = range(over)?;
+    let Some((kind, axes)) = kind_of(surface) else {
+        return Ok(None);
+    };
+    if line_closed_form_applies(curve, kind)
+        || square_circle_applies(curve, kind, &axes)
+        || knots3(curve).iter().any(|&k| lo < k && k < hi)
+    {
+        return Ok(None);
+    }
+    let undecided = |why| GapError::Undecided {
+        reached: Bracket {
+            lower: 0.0,
+            upper: f64::INFINITY,
+        },
+        why,
+    };
+    stop.check().map_err(|_| undecided(Short::Stopped))?;
+    budget
+        .charge(1)
+        .map_err(|e| undecided(Short::Exhausted(e)))?;
+    let src = Source::new(curve, axes);
+    let alt = src
+        .cancels(lo + (hi - lo) / 2.0)
+        .then_some(Source::Jet { curve, axes });
+    let field = ToSurface { src, alt, kind };
+    let one_way = |src: &Source<'_>| {
+        let d = match kind.dist(&src.loc(Ivl::new(lo, hi))) {
+            Dist::Exact(g) => g.d1,
+            // Off the nappe's own feet the distance is the apex's.
+            Dist::Cone { perp, w, .. } if w.lo > 0.0 => perp.d1,
+            Dist::Cone { .. } => return false,
+        };
+        d.is_finite() && (d.lo >= 0.0 || d.hi <= 0.0)
+    };
+    if !(one_way(&field.src) || field.alt.as_ref().is_some_and(one_way)) {
+        return Ok(None);
+    }
+    let (a, _) = field.at(lo, budget, stop).map_err(undecided)?;
+    let (b, _) = field.at(hi, budget, stop).map_err(undecided)?;
+    Ok(Some([a, b]))
+}
+
 /// A number [`line_closed_form`] reads its gap in: an interval (cheap, the rounding of each
 /// step outward) or an exact sum ([`Expansion`], read once).
 trait Exact: Sized {
