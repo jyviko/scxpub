@@ -23,7 +23,8 @@
 //! only where every other set, one with a space of its own to fill among them, is proved
 //! outside it: by boxes that do not meet, a vertex past the space's box, or one classified against the
 //! space (the sets' faces do not cross, so one point stands for the set). A set inside is
-//! [`NestingPending::Buried`]; an answer that cannot be proved is refused by its own name.
+//! [`NestingPending::Buried`], and so is a lone vertex or a wire; one that may touch or cross
+//! the space's faces is [`NestingPending::Touching`] ([`loose`](super::loose)). An answer that cannot be proved is refused by its own name.
 //!
 //! Everything is done on copies of the draft: where the pass gives nothing, the stitched draft
 //! is what it was. A sheet in a solid's cavity, or inside its material, does not get here: its
@@ -42,6 +43,7 @@ use scx_num::budget::Budget;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 
+use super::loose::Loose;
 use super::{Plan, Unit, finish_defect, lost, not_solid, past, unit_alone};
 use crate::error::{NestingPending, SolidFault, StitchError, StitchUnsupported, too_large};
 use crate::report::Left;
@@ -400,7 +402,8 @@ impl Build<'_> {
     /// material, the space would bury it. The other sets are the free bodies and sheets, and
     /// the sets with a space of their own in `closed`. Every set whose box meets the space's is
     /// classified, but one with a vertex past the space's box: a box is only an enclosure, so
-    /// one that reaches past the space's does not put its set outside.
+    /// one that reaches past the space's does not put its set outside. A lone vertex or a wire
+    /// of the outside is no set of faces: each is put outside on its own.
     fn nothing_held(
         &self,
         body: &Brep,
@@ -430,7 +433,8 @@ impl Build<'_> {
                 .faces
                 .push((f, false));
         }
-        if sets.len() < 2 {
+        let loose = Loose::of(body);
+        if sets.len() < 2 && loose.is_empty() {
             return Ok(());
         }
         let res = cx.doc.resolution();
@@ -454,6 +458,14 @@ impl Build<'_> {
             boxes.push(bx.ok_or_else(lost)?);
         }
         let tree = BoxTree::new(boxes.get(..others).ok_or_else(lost)?);
+        let loose_boxes = loose
+            .iter()
+            .map(|&x| {
+                x.bounding_box(body)
+                    .ok_or_else(|| self.loose_pending(x, NestingPending::Unclear))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let loose_tree = BoxTree::new(&loose_boxes);
         let plan = Plan::trivial(units.len());
         for ((k, outer), own) in boxes.iter().enumerate().skip(others).zip(own) {
             let mut alone = None;
@@ -477,6 +489,16 @@ impl Build<'_> {
                         why: NestingPending::Buried,
                     }));
                 }
+            }
+            for j in loose_tree.overlapping(outer, 0.0) {
+                budget.charge(1)?;
+                cx.stop.check()?;
+                if alone.is_none() {
+                    alone = Some(unit_alone(body, &units, k, &plan, *cx.doc)?);
+                }
+                let (space, region) = alone.as_ref().ok_or_else(lost)?;
+                let x = *loose.get(j).ok_or_else(lost)?;
+                self.keeps_out(space, *region, body, x, budget, cx.stop)?;
             }
         }
         Ok(())
@@ -650,20 +672,7 @@ impl Build<'_> {
                 return Err(self.open(e.id(), left));
             }
         }
-        for s in d.shells() {
-            if let Some(&e) = s.record().wires.first() {
-                let (operand, edge) = self.name_edge(e);
-                return Err(not_solid(operand, Entity::Edge(edge), SolidFault::Wire));
-            }
-            if let Some(&v) = s.record().lone_vertices.first() {
-                let (operand, vertex) = self.name_vertex(v);
-                return Err(not_solid(
-                    operand,
-                    Entity::Vertex(vertex),
-                    SolidFault::LoneVertex,
-                ));
-            }
-        }
+        self.nothing_loose()?;
         // A sheet closed on its own passes all of that with material on neither side.
         for f in d.faces().map(scx_brep::Face::id) {
             let [front, back] = FaceSide::BOTH.map(|side| region_of(d, (f, side)));

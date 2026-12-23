@@ -445,6 +445,10 @@ fn stitched_on(
     if want != Want::Sheets
         && let Some(operand) = given
     {
+        // a loose piece is no part of a solid, wherever the spaces lie
+        if want == Want::Solid {
+            b.nothing_loose()?;
+        }
         match b.fill(cx, budget)? {
             Fill::Made(draft, gone) => {
                 b.draft = *draft;

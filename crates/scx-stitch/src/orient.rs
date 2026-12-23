@@ -25,7 +25,7 @@
 //!    fire ([`scx_bodyq::outside_of_shell`]): no thin test, recorded `Basis::Decided` on
 //!    each unit's least face.
 //! 4. **Nesting.** A unit whose box holds every vertex of another may hold it: a point of the inner
-//!    unit is classified ([`classify_point`]) against a body of the outer unit alone, made
+//!    unit is classified ([`scx_bodyq::classify_point`]) against a body of the outer unit alone, made
 //!    solid on its outward side. Each unit's parent is its deepest container. Units at
 //!    even depth bound solids; at odd depth, cavities (a void region, its outer side a
 //!    shell of the parent's solid). The ray is certified against NURBS faces (88
@@ -43,11 +43,12 @@
 //! first given (`runs_on.rs`, row `PF7242`).
 
 mod fill;
+mod loose;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_algo::box_tree::BoxTree;
-use scx_bodyq::{BodyqError, BodyqUnsupported, PointClass, classify_point};
+use scx_bodyq::{BodyqError, BodyqUnsupported};
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
     Brep, Changes, Document, Draft, Drafting, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId,
@@ -147,21 +148,7 @@ impl Build<'_> {
             }
             by_shell.entry(front).or_default().push(f.id());
         }
-        for s in d.shells() {
-            let rec = s.record();
-            if let Some(&e) = rec.wires.first() {
-                let (operand, edge) = self.name_edge(e);
-                return Err(not_solid(operand, Entity::Edge(edge), SolidFault::Wire));
-            }
-            if let Some(&v) = rec.lone_vertices.first() {
-                let (operand, vertex) = self.name_vertex(v);
-                return Err(not_solid(
-                    operand,
-                    Entity::Vertex(vertex),
-                    SolidFault::LoneVertex,
-                ));
-            }
-        }
+        self.nothing_loose()?;
         let mut units = Vec::new();
         for (shell, faces) in by_shell {
             let mut label: BTreeMap<FaceId, bool> = BTreeMap::new();
@@ -351,8 +338,9 @@ impl Build<'_> {
     }
 
     /// Whether unit `k` lies inside unit `outer`, by a vertex of `k` classified against
-    /// `alone` (unit `outer` alone, `region` its solid). A vertex on `outer` gives way to
-    /// the next.
+    /// `alone` (unit `outer` alone, `region` its solid). A vertex on `outer`, or whose record
+    /// reaches it, gives way to the next. One point stands for the unit only as the two units'
+    /// faces do not cross, which valid sheets do not.
     fn held(
         &self,
         alone: &Brep,
@@ -373,19 +361,13 @@ impl Build<'_> {
                     if !seen.insert(v) {
                         continue;
                     }
-                    let p = body.vertex(v).ok_or_else(lost)?.point();
-                    match classify_point(alone, p, budget, stop) {
-                        Ok(PointClass::In(r)) => return Ok(r == region),
-                        Ok(PointClass::On(_)) => {}
-                        Ok(_) => {
+                    match loose::side_of(alone, region, body, v, budget, stop) {
+                        Ok(Some(within)) => return Ok(within),
+                        Ok(None) => {}
+                        Err(e) => {
                             let (operand, face) = self.first_face(units, k)?;
-                            return Err(StitchError::Unsupported(StitchUnsupported::Nesting {
-                                operand,
-                                at: Entity::Face(face),
-                                why: NestingPending::Unclear,
-                            }));
+                            return Err(self.nesting_error(e, (operand, Entity::Face(face)), v));
                         }
-                        Err(e) => return Err(self.nesting_error(e, units, k, v)),
                     }
                 }
             }
@@ -628,8 +610,13 @@ impl Build<'_> {
         }
     }
 
-    /// A classification error for a vertex `v` of unit `k`.
-    fn nesting_error(&self, e: BodyqError, units: &[Unit], k: usize, v: VertexId) -> StitchError {
+    /// A classification error for the vertex `v` of the piece named `at`.
+    fn nesting_error(
+        &self,
+        e: BodyqError,
+        (operand, at): (Operand, Entity),
+        v: VertexId,
+    ) -> StitchError {
         let why = match e {
             BodyqError::Exhausted { limit } => return StitchError::Exhausted { limit },
             BodyqError::Cancelled => return StitchError::Cancelled,
@@ -643,14 +630,7 @@ impl Build<'_> {
                 });
             }
         };
-        match self.first_face(units, k) {
-            Ok((operand, face)) => StitchError::Unsupported(StitchUnsupported::Nesting {
-                operand,
-                at: Entity::Face(face),
-                why,
-            }),
-            Err(e) => e,
-        }
+        StitchError::Unsupported(StitchUnsupported::Nesting { operand, at, why })
     }
 }
 

@@ -15,13 +15,17 @@
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, Entity};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeShape, Entity, RegionId, ShellRecord, VertexRecord,
+};
 use scx_check::{Class, Scope};
+use scx_curve::{Circle, Curve, Line};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
-use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::cert::{Basis, Proofs, Recorded};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
@@ -660,5 +664,190 @@ fn a_second_sheet_from_the_rim_is_refused_outside_and_inside_the_space() {
         let mut sheets = refs(&cube, &cap);
         sheets.push(&free);
         refused_buried(&sewn(&sheets, Want::Solid));
+    }
+}
+
+fn recorded(mm: f64) -> std::sync::Arc<Recorded> {
+    std::sync::Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+        basis: Basis::Measured,
+    })
+}
+
+/// `cube` with a lone vertex or a wire of its own beside it.
+fn with_loose(cube: &Brep, add: impl FnOnce(&mut Draft, &mut ShellRecord)) -> Brep {
+    let mut d = cube.edit();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    add(&mut d, &mut shell);
+    d.add_shell(shell).unwrap();
+    d.finish(&doc()).unwrap().0
+}
+
+impl At {
+    fn point(&self, p: [f64; 3]) -> Point3 {
+        let p = self.o + self.dir(p);
+        Point3::new(p.x, p.y, p.z)
+    }
+
+    fn with_vertex(&self, p: [f64; 3], accuracy: Option<f64>) -> Brep {
+        with_loose(&self.cube(), |d, shell| {
+            let mut v = VertexRecord::new(self.point(p));
+            v.accuracy = accuracy.map(recorded);
+            shell.lone_vertices.push(d.add_vertex(v).unwrap());
+        })
+    }
+
+    /// A straight wire from `a` to `b`.
+    fn with_wire(&self, a: [f64; 3], b: [f64; 3]) -> Brep {
+        let (a, b) = (self.point(a), self.point(b));
+        let line = Line::new(a, b - a).unwrap();
+        let length = Length::from_mm((b - a).length());
+        self.with_curve(
+            Curve::Line(line),
+            Extent1d::new(0.0, length.mm()).unwrap(),
+            [a, b],
+        )
+    }
+
+    /// Half a circle of radius `r` about `c`, in the plane across y, from `-x` over the top to
+    /// `+x`.
+    fn with_arc(&self, c: [f64; 3], r: f64) -> Brep {
+        let f = self.frame(c, [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let ends = [[c[0] + r, c[1], c[2]], [c[0] - r, c[1], c[2]]].map(|p| self.point(p));
+        self.with_curve(
+            Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap()),
+            Extent1d::new(0.0, core::f64::consts::PI).unwrap(),
+            ends,
+        )
+    }
+
+    fn with_curve(&self, curve: Curve, interval: Extent1d, ends: [Point3; 2]) -> Brep {
+        with_loose(&self.cube(), |d, shell| {
+            let ends = ends.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+            let e = d
+                .add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
+                .unwrap();
+            shell.wires.push(e);
+        })
+    }
+}
+
+/// `solid` has a loose piece: with the cap of `at` it is no solid; joined, its space fills only
+/// where the piece is `clear` of it, and the piece stays in the outside either way.
+#[track_caller]
+fn loose_beside_the_cap(at: &At, solid: &Brep, clear: bool) {
+    let cap = at.cap(10.0);
+    let mut sheets = refs(solid, &cap);
+    for _ in 0..2 {
+        sheets.reverse();
+        let got = sewn(&sheets, Want::Solid);
+        assert!(
+            matches!(
+                got,
+                Err(StitchError::Refused(StitchRefusal::NotSolid {
+                    why: SolidFault::Wire | SolidFault::LoneVertex,
+                    ..
+                }))
+            ),
+            "{got:?}"
+        );
+        let s = sewn(&sheets, Want::Closed).unwrap();
+        let b = &s.done.body;
+        assert_eq!(s.report.inside.len(), usize::from(clear));
+        assert_eq!(b.faces().len(), if clear { 10 } else { 11 });
+        let want = if clear { 1500.0 } else { 1000.0 };
+        assert!((vol(b) - want).abs() < 1e-9 * want, "{} vs {want}", vol(b));
+        let loose: Vec<RegionId> = b
+            .shells()
+            .map(|s| s.record())
+            .filter(|r| !r.lone_vertices.is_empty() || !r.wires.is_empty())
+            .map(|r| r.region)
+            .collect();
+        assert_eq!(loose, [RegionId::OUTSIDE]);
+    }
+}
+
+/// A lone vertex of the outside in the space the cap closes would stand in the material while
+/// its region says outside (t2's probe), so the space stays unfilled; one on its wall too.
+/// Beside the space, over it, and past a wall's plane, it fills.
+#[test]
+fn a_lone_vertex_in_the_closed_space_leaves_it_unfilled() {
+    for at in At::all() {
+        for (p, clear) in [
+            ([4.0, 4.0, 12.0], false),
+            ([0.01, 9.99, 14.99], false),
+            ([10.0, 4.0, 12.0], false),
+            ([10.01, 4.0, 12.0], true),
+            ([4.0, 4.0, 15.01], true),
+            ([20.0, 4.0, 12.0], true),
+        ] {
+            loose_beside_the_cap(&at, &at.with_vertex(p, None), clear);
+        }
+    }
+}
+
+/// A point 0.01 outside the wall, known to 0.1, may be in the space: it is no proof that it is
+/// not. Known to 0.001 it is.
+#[test]
+fn a_lone_vertex_known_too_loosely_to_be_outside_leaves_the_space_unfilled() {
+    for at in At::all() {
+        for (accuracy, clear) in [(0.1, false), (0.001, true)] {
+            let solid = at.with_vertex([10.01, 4.0, 12.0], Some(accuracy));
+            loose_beside_the_cap(&at, &solid, clear);
+        }
+    }
+}
+
+/// A wire in the space, one with both ends outside that crosses it, by two walls or in at the
+/// top and out again, and one that ends on a wall leave it unfilled. Beside it, along a wall,
+/// over the top and past a corner, where its box meets the space's, it fills.
+#[test]
+fn a_wire_in_or_across_the_closed_space_leaves_it_unfilled() {
+    for at in At::all() {
+        for (a, b, clear) in [
+            ([4.0, 4.0, 12.0], [6.0, 5.0, 13.0], false),
+            ([-5.0, 4.0, 12.0], [15.0, 6.0, 13.0], false),
+            ([4.0, 4.0, 12.0], [15.0, 4.0, 12.0], false),
+            ([10.0, 4.0, 12.0], [15.0, 4.0, 12.0], false),
+            ([-5.0, -0.01, 12.0], [15.0, -0.01, 12.0], true),
+            ([-5.0, 4.0, 15.01], [15.0, 6.0, 15.01], true),
+            ([9.0, -2.0, 12.0], [12.0, 1.5, 12.0], true),
+            ([20.0, 4.0, 12.0], [22.0, 4.0, 12.0], true),
+        ] {
+            loose_beside_the_cap(&at, &at.with_wire(a, b), clear);
+        }
+        // Over the space, and in it.
+        loose_beside_the_cap(&at, &at.with_arc([5.0, 5.0, 17.0], 3.0), true);
+        loose_beside_the_cap(&at, &at.with_arc([5.0, 5.0, 11.0], 3.0), false);
+        // Its feet stand outside the walls, its middle runs through the space.
+        loose_beside_the_cap(&at, &at.with_arc([5.0, 5.0, 8.5], 5.5), false);
+        // The same, round the space and over its top corners.
+        loose_beside_the_cap(&at, &at.with_arc([5.0, 5.0, 10.5], 7.0), true);
+    }
+}
+
+/// The free body's first corner lies outside the space, known too loosely to say so: the next
+/// one says it. With every corner so, nothing is proved and the space stays unfilled.
+#[test]
+fn a_corner_known_too_loosely_is_no_witness_for_its_body() {
+    // at an angle the space's box holds the free body's, so a corner is classified
+    let at = At::all()[1];
+    let (cube, cap) = (at.cube(), at.cap(10.0));
+    let free = |all: bool| {
+        let b = at.block([10.5, 4.5, 12.0], [1.0; 3]);
+        let mut d = b.edit();
+        for (i, v) in b.vertices().map(|v| v.id()).enumerate() {
+            if all || i == 0 {
+                d.vertex_mut(v).unwrap().accuracy = Some(recorded(2.0));
+            }
+        }
+        d.finish(&doc()).unwrap().0
+    };
+    for (all, fills) in [(false, true), (true, false)] {
+        let free = free(all);
+        let mut sheets = refs(&cube, &cap);
+        sheets.push(&free);
+        let s = sewn(&sheets, Want::Closed).unwrap();
+        assert_eq!(s.report.inside.len(), usize::from(fills));
     }
 }
