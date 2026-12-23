@@ -44,12 +44,15 @@ use scx_blend::{
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::record::{EdgeShape, UseGeom};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::Scope;
 use scx_make::{Span, block, extrude, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
+use scx_num::domain::ParamDomain;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -1067,7 +1070,108 @@ fn twin_rounds_as_the_seam_free_solid(turn: f64, proofs: Proofs, reversed: bool)
         .count();
     assert_eq!(nets, 4, "turned {turn}, {proofs:?}: a round parted");
     same_solid(vol(&out), mitred_truth(3.0, 2.0, 1.0));
+    ribs_hold_their_sides_growth(&body, &out, &format!("turned {turn}, {proofs:?}"));
     top_picked_later(&out, proofs, &format!("turned {turn}, {proofs:?}"));
+}
+
+/// The direction of `surface`'s normal at `uv`, by differences (unsigned use only).
+fn across(surface: &Surface, uv: Point2) -> Vec3 {
+    let h = 1e-6;
+    let along = |a: Point2, b: Point2| surface.point(b) - surface.point(a);
+    let du = along(Point2::new(uv.x - h, uv.y), Point2::new(uv.x + h, uv.y));
+    let dv = along(Point2::new(uv.x, uv.y - h), Point2::new(uv.x, uv.y + h));
+    let n = du.cross(dv);
+    n * (1.0 / n.length())
+}
+
+/// Rows `PF6495`, `PF6348`: two of `out`'s sides, `body`'s flat nets, have run on past both
+/// their ends, each end for the cut of a round there. Each cut was made on the side continued
+/// over its own end's box, and the side took on one surface, over both boxes. The two boxes
+/// differ by a rounding or not at all: a cut made on the box of both stands on the side's own
+/// surface and owes nothing. One made on another continuation has its edge and its use on the
+/// side charged at least the side's bound from the exact one, and each body here has one
+/// (before, its edge was charged and its use still said it lay on the side exactly).
+/// Every cut lies as near the side as its use says, one with no bound to rounding. The other
+/// edge past an end is the shallower round's rail, along which that round is tangent to the
+/// side: it is no cut of the side, and holds its own edge's accuracy.
+fn ribs_hold_their_sides_growth(body: &Brep, out: &Brep, what: &str) {
+    let (mut grown, mut charged) = (0, 0);
+    for side in out.faces() {
+        let Some(own) = body.face(side.id()).map(|f| f.surface().clone()) else {
+            continue;
+        };
+        let (had, has) = (own.domain(), side.surface().domain());
+        // the ball's net is closed round its axis, and no side
+        let bounded = |d: ParamDomain| match d {
+            ParamDomain::Bounded(x) => Some(x),
+            _ => None,
+        };
+        let (Some(u), Some(v), Some(to_u), Some(to_v)) = (
+            bounded(had.u),
+            bounded(had.v),
+            bounded(has.u),
+            bounded(has.v),
+        ) else {
+            continue;
+        };
+        if had == has {
+            continue;
+        }
+        grown += 1;
+        let more =
+            scx_surface::extended_within(&own, Extent2d::from_intervals(to_u, to_v)).unwrap();
+        assert!(more > 0.0, "{what}: nothing to charge");
+        // the cuts past each side of the old domain
+        let mut past = [0; 4];
+        for used in side.uses() {
+            let edge = out.edge(used.record().edge).unwrap();
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            let UseGeom::Pcurve { curve: on, .. } = &used.record().geom else {
+                continue;
+            };
+            let at = |k: u32| interval.min() + f64::from(k) / 64.0 * interval.length();
+            let mut beyond = [false; 4];
+            for k in 0..=64 {
+                let p = on.point(at(k));
+                let off = [u.min() - p.x, p.x - u.max(), v.min() - p.y, p.y - v.max()];
+                for (b, off) in beyond.iter_mut().zip(off) {
+                    *b |= off > 1e-6;
+                }
+            }
+            if beyond == [false; 4] {
+                continue;
+            }
+            let acc = edge.accuracy().map_or(0.0, |r| r.acc.length().mm());
+            let bound = used.bound().map_or(0.0, |r| r.acc.length().mm());
+            let round = edge.uses().find(|x| x.face().id() != side.id()).unwrap();
+            let UseGeom::Pcurve { curve: there, .. } = &round.record().geom else {
+                panic!("{what}: a point use");
+            };
+            let sine = across(side.surface(), on.point(at(32)))
+                .cross(across(round.face().surface(), there.point(at(32))))
+                .length();
+            let cut = sine > 1e-3;
+            if cut {
+                for (n, b) in past.iter_mut().zip(beyond) {
+                    *n += i32::from(b);
+                }
+                charged += i32::from(acc >= more && bound >= more);
+            }
+            let holds = if cut { bound.min(acc) } else { acc };
+            for k in 0..=64 {
+                let gap = (curve.point(at(k))).distance(side.surface().point(on.point(at(k))));
+                // 1e-13: the rounding of the two evaluations at 13 mm
+                assert!(gap <= holds + 1e-13, "{what}: {gap:e} over {holds:e}");
+            }
+        }
+        let mut cuts = past;
+        cuts.sort_unstable();
+        assert_eq!(cuts, [0, 0, 1, 1], "{what}: one cut past each of two ends");
+    }
+    assert_eq!(grown, 2, "{what}: the sides that ran on");
+    assert!(charged >= 1, "{what}: no cut charged its side's growth");
 }
 
 /// Row `PF6495`: a later pick on the grown sides: each of the four top edges of `out`, the 6 by

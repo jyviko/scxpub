@@ -14206,6 +14206,7 @@ fn once_routed(
         rail_ends: Vec::new(),
         retried: Vec::new(),
         stood: Vec::new(),
+        run_past: Vec::new(),
         held: Vec::new(),
         cornered: Vec::new(),
         bendable: Vec::new(),
@@ -15020,7 +15021,7 @@ struct OnGrown {
     face: FaceId,
     edge: EdgeId,
     /// Its box on the face.
-    used: scx_num::extent2d::Extent2d,
+    used: Extent2d,
     /// [`crate::geom::Grown::run_on`].
     run_on: bool,
 }
@@ -15290,6 +15291,10 @@ struct Insert<'a> {
     /// Each traced cut's edge with its pcurves' certified distance from it ([`Rib::stands`]),
     /// recorded on its uses once the faces are written (row `PF1562`).
     stood: Vec<(EdgeId, f64)>,
+    /// Each cut whose face took on another continuation than its own, with no distance noted in
+    /// `stood` or `held`, and how much farther its uses may be for it
+    /// ([`Insert::charge_grown`]).
+    run_past: Vec<(EdgeId, f64)>,
     /// Each standoff rib's edge with its sampled record ([`Rib::standoff`]), recorded on its
     /// uses once the faces are written.
     held: Vec<(EdgeId, Arc<Recorded>)>,
@@ -16900,6 +16905,9 @@ impl Insert<'_> {
         }
         for (id, rec) in core::mem::take(&mut self.held) {
             self.bound_all(id, &rec)?;
+        }
+        for (id, more) in core::mem::take(&mut self.run_past) {
+            self.stands_further(id, more)?;
         }
         // row PF6353: past the records just made, which this adds to
         for (rail, chain, ends) in core::mem::take(&mut self.stripped) {
@@ -21461,6 +21469,9 @@ impl Insert<'_> {
         if let Some((_, rec)) = self.held.iter().find(|h| h.0 == rib).cloned() {
             self.held.push((step, rec));
         }
+        let more = self.run_past.iter().filter(|p| p.0 == rib);
+        let more: Vec<_> = more.map(|&(_, more)| (step, more)).collect();
+        self.run_past.extend(more);
         self.stepped.push((rib, step));
         // the step face takes the rib's piece in the gap the spoke would have closed
         let host_surface = self
@@ -22156,6 +22167,40 @@ impl Insert<'_> {
         Ok(())
     }
 
+    /// Adds `more` to the bound of every use of edge `id`, one with none read as exact.
+    fn stands_further(&mut self, id: EdgeId, more: f64) -> Result<(), InsertError> {
+        let Some(e) = self.draft.edge(id) else {
+            // an edge a later step replaced or removed has no uses to bound
+            return Ok(());
+        };
+        let mut faces: Vec<FaceId> = e.uses().flatten().map(|u| u.face().id()).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        for face in faces {
+            let unbounded = InsertError::Unbounded { edge: id, face };
+            let exact = certified(more).map_err(|Uncertified| unbounded.clone())?;
+            let whole = self
+                .draft
+                .edit_face(face, |rec| {
+                    let mut uses = rec.loops.iter_mut().flat_map(|l| &mut l.uses);
+                    uses.by_ref().filter(|u| u.edge == id).all(|u| {
+                        let sum = match u.bound.as_ref() {
+                            Some(had) => further(had, more),
+                            None => Some(Arc::clone(&exact)),
+                        };
+                        let whole = sum.is_some();
+                        u.bound = sum;
+                        whole
+                    })
+                })
+                .ok_or(InsertError::Loop { face })?;
+            if !whole {
+                return Err(unbounded);
+            }
+        }
+        Ok(())
+    }
+
     /// Records `bound` on `face`'s use of edge `id`.
     fn bound_use(
         &mut self,
@@ -22576,47 +22621,29 @@ impl Insert<'_> {
                 continue;
             }
             let unbounded = InsertError::Unbounded { edge: id, face };
-            let further = |rec: &Recorded| {
-                let bound = Length::from_mm(round_up(rec.acc.length().mm() + more));
-                let basis = match rec.basis {
-                    // a crossing moves by more than its surfaces do where they are near
-                    // tangent: only the distance to the surfaces is claimed
-                    Basis::Certified(c) => Basis::Certified(match c.claim {
-                        Claim::CurveToIntersection => {
-                            scx_ssi::general::CurveBound::ToSurfaces(bound).cert(c.reads)
-                        }
-                        _ => Cert { bound, ..c },
-                    }),
-                    Basis::Unproven(c) => Basis::Unproven(Cert { bound, ..c }),
-                    kept @ (Basis::Measured
-                    | Basis::Stated
-                    | Basis::Sampled { .. }
-                    | Basis::Deferred { .. }
-                    | Basis::Decided { .. }) => kept,
-                };
-                Accuracy::new(bound).map(|acc| Arc::new(Recorded { acc, basis }))
-            };
             let mut traced = false;
             for (_, off) in self.stood.iter_mut().filter(|s| s.0 == id) {
                 traced = true;
                 *off = round_up(*off + more);
             }
             for (_, rec) in self.held.iter_mut().filter(|h| h.0 == id) {
-                *rec = further(rec).ok_or_else(|| unbounded.clone())?;
+                *rec = further(rec, more).ok_or_else(|| unbounded.clone())?;
             }
             let Some(edge) = self.draft.edge_mut(id) else {
                 continue;
             };
             if let Some(rec) = edge.accuracy.as_ref() {
-                let rec = further(rec).ok_or_else(|| unbounded.clone())?;
+                let rec = further(rec, more).ok_or_else(|| unbounded.clone())?;
                 if traced && rec.acc.length().mm() > self.res.approx().mm() {
                     return Err(unbounded);
                 }
                 edge.accuracy = Some(rec);
-            } else if !traced {
-                // a closed form's: its uses are read as exact, the edge as within the
-                // resolution
-                self.stood.push((id, more));
+            }
+            // no distance of its uses is noted yet to add this to, whether the edge has a
+            // record (a side's cut between two nets, row PF6495) or none (a closed form's, read
+            // as within the resolution): it is added to what each use says once all are said
+            if !traced && !self.held.iter().any(|h| h.0 == id) {
+                self.run_past.push((id, more));
             }
         }
         Ok(())
@@ -22641,7 +22668,8 @@ impl Insert<'_> {
                 let edge = self.draft.edge(id);
                 edge.and_then(scx_brep::Edge::accuracy)
                     .is_none_or(|r| r.acc.length().mm() <= zone)
-                    && self.stood.iter().all(|&(e, off)| e != id || off <= zone)
+                    && (self.stood.iter().chain(&self.run_past))
+                        .all(|&(e, off)| e != id || off <= zone)
             };
             let installed = self.draft.face(*face).map(|f| &f.record().surface);
             let held = match (own, installed) {
@@ -28021,6 +28049,28 @@ pub(crate) fn stand(stood: &mut Vec<(EdgeId, f64)>, id: EdgeId, off: f64) {
         Some((_, had)) => *had = had.max(off),
         None => stood.push((id, off)),
     }
+}
+
+/// `rec` with its bound larger by `more`; `None` where that is no accuracy.
+fn further(rec: &Recorded, more: f64) -> Option<Arc<Recorded>> {
+    let bound = Length::from_mm(round_up(rec.acc.length().mm() + more));
+    let basis = match rec.basis {
+        // a crossing moves by more than its surfaces do where they are near tangent: only the
+        // distance to the surfaces is claimed
+        Basis::Certified(c) => Basis::Certified(match c.claim {
+            Claim::CurveToIntersection => {
+                scx_ssi::general::CurveBound::ToSurfaces(bound).cert(c.reads)
+            }
+            _ => Cert { bound, ..c },
+        }),
+        Basis::Unproven(c) => Basis::Unproven(Cert { bound, ..c }),
+        kept @ (Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }) => kept,
+    };
+    Accuracy::new(bound).map(|acc| Arc::new(Recorded { acc, basis }))
 }
 
 /// The record of a use proved to be within `b` of its edge.
