@@ -950,6 +950,26 @@ impl Run {
         b
     }
 
+    /// What `bound`, this run's over some part of it, adds to the reach within which two points
+    /// of its rails are one ([`crate::insert::vertex_reach`]). A closed-form run's adds no more
+    /// than [`crate::closed::REACH_SHARE`] of the tolerance `tol`, however much rounding its bound
+    /// holds far from the origin (row PF7476). One point read from two such runs is read at most
+    /// two of the tolerance apart, since neither keeps a bound past one
+    /// ([`crate::closed::most_bound`]), and the reach is four without them.
+    pub(crate) fn reaching(&self, tol: f64, bound: f64) -> f64 {
+        if self.closed.is_some() {
+            bound.min(crate::closed::REACH_SHARE * tol)
+        } else {
+            bound
+        }
+    }
+
+    /// How near two points of this run's rails are one, at the tolerance `tol`
+    /// ([`Run::reaching`]).
+    pub(crate) fn one_point(&self, tol: f64) -> f64 {
+        crate::insert::vertex_reach(tol, self.reaching(tol, self.bound()))
+    }
+
     /// [`Run::bound`] at spine parameter `t` alone: over the spans that hold `t`, both
     /// rails (row `PF1599`). A closed-form run's bound everywhere.
     #[must_use]

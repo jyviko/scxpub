@@ -468,12 +468,13 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
     let at = body.vertex(v).map(scx_brep::Vertex::point)?;
     let sharp = body.edge(*s)?;
     let beside: Vec<_> = sharp.fins().map(|f| f.face).collect();
+    let tol = body.resolution().approx().mm();
     let mut bound = 0.0_f64;
     let mut rounds = true;
     let mut read = Vec::with_capacity(2);
     for e in [*a, *b] {
         let run = run_of(plan, e)?;
-        bound = bound.max(run.bound());
+        bound = bound.max(run.reaching(tol, run.bound()));
         rounds &= run.blend().section() == Section::Circle;
         let j = run.faces().iter().position(|f| beside.contains(f))?;
         // the rail's end at the vertex
@@ -485,7 +486,7 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
             *run.faces().get(j)?,
         ));
     }
-    let reach = 4.0 * body.resolution().approx().mm() + bound;
+    let reach = 4.0 * tol + bound;
     let [(pa, ea, sa, fa), (pb, eb, sb, fb)] = read.as_slice() else {
         return None;
     };
@@ -3439,6 +3440,7 @@ pub(crate) fn side_face_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool 
         return false;
     };
     let beside: Vec<_> = sharp.fins().map(|f| f.face).collect();
+    let tol = body.resolution().approx().mm();
     let mut bound = 0.0_f64;
     let mut ends = Vec::with_capacity(2);
     let mut shared = Vec::with_capacity(2);
@@ -3449,7 +3451,7 @@ pub(crate) fn side_face_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool 
         if !matches!(run.exact(), Some(ExactRound::Cylinder(_))) {
             return false;
         }
-        bound = bound.max(run.bound());
+        bound = bound.max(run.reaching(tol, run.bound()));
         let Some(j) = run.faces().iter().position(|f| beside.contains(f)) else {
             return false;
         };
@@ -3468,7 +3470,6 @@ pub(crate) fn side_face_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool 
         shared.push(other);
         ends.push(end);
     }
-    let tol = body.resolution().approx().mm();
     let reach = 4.0 * tol + bound;
     let ([fa, fb], [pa, pb]) = (shared.as_slice(), ends.as_slice()) else {
         return false;
@@ -3509,6 +3510,7 @@ fn plane_crossing(body: &Brep, plan: &Plan, corner: &Corner) -> Option<PlaneCros
     };
     let (at, sharp) = (body.vertex(v)?.point(), body.edge(*s)?);
     let beside: Vec<_> = sharp.fins().map(|f| f.face).collect();
+    let tol = body.resolution().approx().mm();
     let mut bound = 0.0_f64;
     let mut ends = Vec::with_capacity(2);
     let mut exact = Vec::with_capacity(2);
@@ -3516,14 +3518,13 @@ fn plane_crossing(body: &Brep, plan: &Plan, corner: &Corner) -> Option<PlaneCros
     for e in [*a, *b] {
         let run = run_of(plan, e)?;
         exact.push(run.exact());
-        bound = bound.max(run.bound());
+        bound = bound.max(run.reaching(tol, run.bound()));
         let j = run.faces().iter().position(|f| beside.contains(f))?;
         let end = foot_at(body, run, j, v, at)?;
         let &other = run.faces().get(1 - j)?;
         shared.push(other);
         ends.push(end);
     }
-    let tol = body.resolution().approx().mm();
     let reach = 4.0 * tol + bound;
     let ([fa, fb], [pa, pb], [ea, eb]) = (shared.as_slice(), ends.as_slice(), exact.as_slice())
     else {

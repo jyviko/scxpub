@@ -15114,7 +15114,7 @@ fn once_routed(
                     });
                 }
                 let used = over.map_or_else(|| run.bound(), |o| run.bound_over(o));
-                bound = bound.max(used);
+                bound = bound.max(run.reaching(tol, used));
             }
         }
     }
@@ -20185,7 +20185,7 @@ impl Insert<'_> {
                 .and_then(crate::Planned::trace)
                 .and_then(|tr| tr.runs().iter().find(|run| f.edges().same(run.pieces())))
                 .and_then(|run| {
-                    let held = run.bound_held(t)?;
+                    let held = run.reaching(self.tol, run.bound_held(t)?);
                     let solved = run.bound_solved(j, t, r.curve().point(t));
                     Some(solved.map_or(held, |s| s.min(held)))
                 })

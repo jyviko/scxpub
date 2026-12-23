@@ -4413,7 +4413,7 @@ pub(crate) fn missed_side_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) 
         }
         EdgeShape::Collapsed => return None,
     };
-    let reach = 4.0 * tol + run.bound();
+    let reach = run.one_point(tol);
     let mut missed = false;
     for (k, s) in run.blend().supports().iter().enumerate() {
         // a rail that ran out at this end: the pin's rail end looked for on its side edge

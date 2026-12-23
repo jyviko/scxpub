@@ -117,6 +117,13 @@ use still::Turned;
 /// ([`most_bound`]).
 pub(crate) const SHARE: f64 = 1e-3;
 
+/// The share of the tolerance a closed-form run's bound adds at most to the reach within which
+/// two new vertices are one ([`crate::Run::reaching`]). Half of [`SHARE`], which
+/// [`crate::meridian::rail_below_resolution`] refuses a short rail by: the other half is for the
+/// rounding of the vertices' coordinates (1.5e-11 at 1e5 mm), so a rail it passes keeps its two
+/// ends beside closed-form runs at any distance from the origin.
+pub(crate) const REACH_SHARE: f64 = 0.5 * SHARE;
+
 /// How far off the radius (relative to it) the middle's foot may be.
 const ON_RADIUS: f64 = 1e-9;
 
@@ -1829,9 +1836,10 @@ fn chord(
 }
 
 /// How far `p` is from being a point of `s` with the point `c` on its normal: the larger of
-/// its distance from `s` and `c`'s from the normal's line there. The distance from `c`'s own
-/// foot says the same where `c` is well off the axis of `s`; beside it that foot turns about the
-/// axis with the rounding of `c`, by the radius over `c`'s distance from the axis times as much
+/// its distance from `s` and `c`'s from the normal's line there. These are the residuals of the
+/// contact, to `s` and to its normal, and no distance from `p` to the exact foot of `c`. The two
+/// are alike where `c` is well off the axis of `s`; near the axis the residuals can be much the
+/// smaller, for there the foot turns about the axis with the rounding of `c`, by the radius over `c`'s distance from the axis times as much
 /// (row PF7476: 2e-7 for a centre 1e-4 from the axis, its coordinates 2e5), while the normal
 /// at `p` does not. `None` where the inversion has no closed answer.
 fn off_contact(

@@ -278,14 +278,13 @@ pub(crate) fn rail_below_resolution(
     }
     // two zones: the check's least pole reach, the rail edge's and its pcurve's (row PF1834);
     // and no less than the reach within which the insert holds two of a closed-form run's
-    // new vertices as one ([`crate::insert::vertex_reach`] at the largest bound a closed-form
-    // run keeps, [`crate::closed::most_bound`]): else a rail just past two zones
-    // builds with its two ends one vertex, its corner not manifold (row PF3396)
-    let resolution =
-        scx_brep::least_pole_reach(body.resolution()).max(crate::insert::vertex_reach(
-            tol,
-            crate::closed::most_bound(tol, o.to_vec().length() + edge_radius + 2.0 * d),
-        ));
+    // new vertices as one ([`crate::insert::vertex_reach`]): else a rail just past two zones
+    // builds with its two ends one vertex, its corner not manifold (row PF3396). No closed-form
+    // run's bound adds more than half of this share to that reach, at any size, angle and
+    // distance from the origin ([`crate::Run::reaching`], row PF7476), so the limit and the
+    // size named from it need no estimate of a run not yet made
+    let resolution = scx_brep::least_pole_reach(body.resolution())
+        .max(crate::insert::vertex_reach(tol, crate::closed::SHARE * tol));
     let zero = point_zero(blend, circle, tol);
     let mut worst: Option<RailBelow> = None;
     for r in sec.rho {
