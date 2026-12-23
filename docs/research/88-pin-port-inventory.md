@@ -151429,3 +151429,14 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
 - tests: `a_station_is_told_from_a_miss_whatever_the_spines_speed`, `a_held_chamfer_is_told_from_a_miss_whatever_the_spines_speed`,
   `a_held_foot_at_the_other_root_of_its_square_is_no_station`, `what_is_left_of_a_station_is_a_distance`.
 - sampled: none new. retries: none.
+## PF7606 as built (12-23, area-window-raise-2): a face's box and reach are read from its edges only within a proved gap
+
+- `rim_box` and `face_reach` (scx-bodyq `contact.rs`) take a face's extent from its edges, grown by how far its trims may stand off them. They
+  grew by `Face::accuracy` and the edges' records, so a mark that states no distance read as 0 and an estimate as a bound. Both now grow by
+  `trims_gap`, the largest `proved_gap` of the face's uses (PF6170), and are `None` where a use has none: the cells keep their own bounds.
+- Test: a disc trimmed at 20 + 5.5e-7 with the circle of radius 20 stored, its uses carrying a mark, an estimate and a proof. With the mark, the
+  old box and reach ended at 20 and left the trim out.
+- No public answer was seen to change: `faces_contact` of that disc and a wall at 22 gives 2 on the old code with all three records, because the
+  search sets a rim's cells aside for the stored edges, which it takes for the boundary with no gap.
+- sampled: none new. retries: none. slow-downs: a plane face, and a cylinder, cone or sphere, with an estimate or a mark on its rim loses the
+  tighter bound and may take more cells (not measured).
