@@ -48,6 +48,7 @@
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -126,6 +127,9 @@ pub(crate) struct Saddle {
     /// Whether the corners are [`rolled`]'s, whose room is read off the first pass's body, or
     /// [`saddle`]'s, whose room is proved before it.
     pub(crate) rolled: bool,
+    /// What the traces the choice was read off owe, for the result to record: the passes trace
+    /// again, so their faces' own marks do not speak of the choice (row `PF7282`).
+    pub(crate) owed: Vec<Owed>,
 }
 
 /// A corner of one round and two of one radius that bend the other way, read for [`rolled`].
@@ -133,9 +137,22 @@ struct RolledCorner {
     corner: SaddleCorner,
     /// Whether the one pass builds something else than the rolled ball here.
     needs: bool,
-    /// Of a corner whose odd edge is concave ([`foretold`]): the odd round's setback along each
-    /// pair edge and the pair runs' spans.
-    room: Option<(f64, [f64; 2])>,
+    /// Of a corner whose odd edge is concave ([`foretold`]): where the odd round leaves each
+    /// pair run, or why that is not known. `None` where it is convex.
+    ends: Option<Result<[RunEnd; 2], RollRefusedWhy>>,
+}
+
+/// Where an odd round leaves a pair run: the crossing of its rail with an edge of the run, as
+/// the plan's trace holds it ([`crate::Leave`]).
+#[derive(Debug, Clone, Copy)]
+struct RunEnd {
+    /// The edge of the run crossed, and its curve's parameter there.
+    edge: EdgeId,
+    at: f64,
+    /// The rail's point there.
+    point: Point3,
+    /// How far the crossing may stand from the edge's point at `at`.
+    within: f64,
 }
 
 /// What [`rolled`] reads of one corner of the plan.
@@ -196,14 +213,16 @@ enum Read {
 /// far end; the second pass rounds what the first left of the whole run.
 ///
 /// **A concave odd edge** (row `PF6158`) keeps conditions of its own ([`foretold`]): the floor bends
-/// both ways, and the odd rounds' setbacks, read off their traces, leave room on every pair run.
-/// They are taken only together, where every such corner meets them and the plan has no corner of
-/// another kind and none of the saddle passes'; else each of them keeps its own route, as a corner
-/// of another kind.
+/// both ways, and each rail of the odd round leaves its side over the pair run beside it, with room
+/// left on every run ([`run_left`]) and an arc between. Such corners are taken only together, where
+/// the plan has no corner of another kind and none of the saddle passes'; else each of them keeps
+/// its own route, as a corner of another kind (row `PF7279`). Where they are the plan's only ones
+/// and that room is not established, the blend is refused: the one pass is no ball's round there,
+/// and it closed to a clean body of another volume (row `PF7282`).
 ///
 /// `held` are the vertices the saddle passes ([`saddle`]) take: they need nothing here. `None`
 /// where no corner needs the two passes. Work: topology, three directions a corner; for a concave
-/// odd edge one foot on its floor and its sides' plane proofs.
+/// odd edge one foot on its floor and eight chords an edge of its pair runs.
 ///
 /// # Errors
 ///
@@ -244,22 +263,24 @@ pub(crate) fn rolled(
         }
     }
     // the corners of a concave odd edge go together or not at all
-    let tol = body.resolution().approx().mm();
-    let setback_on = |run: &[EdgeId]| -> f64 {
-        found
-            .iter()
-            .filter_map(|c| Some((c, c.room?.0)))
-            .filter(|(c, _)| c.corner.runs.iter().flatten().any(|e| run.contains(e)))
-            .map(|(_, setback)| setback)
-            .sum()
-    };
-    let roomy = found.iter().all(|c| {
-        c.room.is_none_or(|(_, spans)| {
-            (c.corner.runs.iter().zip(spans)).all(|(run, span)| setback_on(run) + ROOM * tol < span)
-        })
-    });
-    if !(roomy && elsewhere.is_empty() && held.is_empty()) {
-        for c in found.extract_if(.., |c| c.room.is_some()) {
+    if elsewhere.is_empty() && held.is_empty() {
+        let room = ROOM * body.resolution().approx().mm();
+        for c in &found {
+            let why = match c.ends {
+                None => continue,
+                Some(Err(why)) => why,
+                Some(Ok(_)) if (0..2).any(|j| run_left(body, &found, c, j) <= room) => {
+                    RollRefusedWhy::NoRoom
+                }
+                Some(Ok(_)) => continue,
+            };
+            return Err(InsertError::RollRefused {
+                vertex: c.corner.vertex,
+                why,
+            });
+        }
+    } else {
+        for c in found.extract_if(.., |c| c.ends.is_some()) {
             elsewhere.push(c.corner.odd);
             elsewhere.extend(c.corner.pair);
         }
@@ -308,8 +329,25 @@ pub(crate) fn rolled(
         first.extend(group);
     }
     found.retain(|c| first.contains(&c.corner.odd));
+    let mut owed: Vec<Owed> = Vec::new();
+    for c in found.iter().filter(|c| c.ends.is_some()) {
+        let Some((run, leaves)) = crate::runout::run_at(plan, c.corner.odd, c.corner.vertex) else {
+            continue;
+        };
+        let marks = [run.sampled(), run.exits(), run.exit_past_end()];
+        for o in marks
+            .into_iter()
+            .chain(leaves.iter().map(crate::Leave::owed))
+            .flatten()
+        {
+            if !owed.contains(&o) {
+                owed.push(o);
+            }
+        }
+    }
     Ok(Some(Saddle {
         first,
+        owed,
         corners: found.into_iter().map(|c| c.corner).collect(),
         rolled: true,
     }))
@@ -396,21 +434,20 @@ fn rolled_corner(
             Read::Other
         });
     };
-    let room = if convex_odd {
+    let ends = if convex_odd {
         None
     } else {
-        let ends = [&run_a, &run_b].map(|run| run_end(body, v, run));
         let at = Concave {
             vertex: v,
             odd,
             floor,
-            radii: [big_r, r],
-            ends,
+            radius: r,
+            runs: [&run_a, &run_b],
         };
-        let Some(room) = foretold(body, plan, &at, budget, stop)? else {
+        let Some(ends) = foretold(body, plan, &at, budget, stop)? else {
             return Ok(Read::Other);
         };
-        Some(room)
+        Some(ends)
     };
     Ok(Read::Corner(Box::new(RolledCorner {
         corner: SaddleCorner {
@@ -422,40 +459,36 @@ fn rolled_corner(
             along: Along::Arc,
         },
         needs,
-        room,
+        ends,
     })))
 }
 
 /// A corner of a concave odd edge between two convex ones, as [`foretold`] reads it.
-struct Concave {
+struct Concave<'a> {
     vertex: VertexId,
     odd: EdgeId,
     /// The face the pair shares.
     floor: FaceId,
-    /// The odd round's radius and the pair's.
-    radii: [f64; 2],
-    /// The pair runs' far ends.
-    ends: [Option<Point3>; 2],
+    /// The pair's radius.
+    radius: f64,
+    /// The pair runs, each from the vertex.
+    runs: [&'a [EdgeId]; 2],
 }
 
-/// The far end of the pair run `run` from `v`.
-fn run_end(body: &Brep, v: VertexId, run: &[EdgeId]) -> Option<Point3> {
-    let end = run.iter().try_fold(v, |from, &e| {
-        let [s, t] = body.edge(e)?.ends();
-        Some(if s == from { t } else { s })
-    })?;
-    body.vertex(end).map(scx_brep::Vertex::point)
-}
-
-/// The conditions a corner of a concave odd edge is rolled under (row `PF6158`: a torus cut by
-/// a box), its odd round's setback along each pair edge and the runs' spans off the odd edge's
-/// end tangent; `None` where they do not hold and the corner keeps its own route. The floor bends
-/// both ways at the vertex, read from its own geometry. The setback is read off the odd round
-/// as the plan traced it (row `PF7282`): how far its feet on the two sides stand off the edge at
-/// its section at the vertex, the farther one, with the bound its rails are known to. Between
-/// planes that is `R cot(phi / 2)`, `phi` their wedge. No side is asked to be a plane and the edge
-/// is not asked to be a line, so nothing is recognized (row `PF6194`) and a face and its NURBS
-/// image are one answer.
+/// Where the odd round of a concave odd edge leaves the pair runs beside it (rows `PF6158`, a
+/// torus cut by a box, and `PF7282`); `None` where the floor does not bend both ways at the
+/// vertex, read from its own geometry, and the corner keeps its own route.
+///
+/// It is a test on offsets, not on the wedge of the sides: each rail of the odd round as the
+/// plan traced it must leave its side over an edge of the pair run there, found as a crossing
+/// ([`crate::Leave`], its own bound at that station; the fit's error elsewhere on the run counts
+/// for nothing), and the two crossings must stand more than ten tolerances apart, bounds taken
+/// off, for the arc between them on the floor. How much of each run is left is [`run_left`]'s.
+/// No side is asked to be a plane and the edge is not asked to be a line, so nothing is
+/// recognized (row `PF6194`) and a face and its NURBS image are one answer.
+///
+/// The inner error is why the corner is not known to be rolled: a rail that ends elsewhere, on
+/// another trim or inside its side, or no such arc ([`RollRefusedWhy::NoArc`]).
 ///
 /// # Errors
 ///
@@ -464,13 +497,11 @@ fn run_end(body: &Brep, v: VertexId, run: &[EdgeId]) -> Option<Point3> {
 fn foretold(
     body: &Brep,
     plan: &Plan,
-    c: &Concave,
+    c: &Concave<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(f64, [f64; 2])>, InsertError> {
-    let ([big_r, r], [Some(end_a), Some(end_b)]) = (c.radii, c.ends) else {
-        return Ok(None);
-    };
+) -> Result<Option<Result<[RunEnd; 2], RollRefusedWhy>>, InsertError> {
+    let tol = body.resolution().approx().mm();
     let (Some(floor), Some(at)) = (
         body.face(c.floor),
         body.vertex(c.vertex).map(scx_brep::Vertex::point),
@@ -480,28 +511,111 @@ fn foretold(
     let Some(k) = bends(floor.surface(), at, budget, stop)? else {
         return Ok(None);
     };
-    if !bends_both_ways(k, r, body.resolution().approx().mm()) {
+    if !bends_both_ways(k, c.radius, tol) {
         return Ok(None);
     }
-    let Some(dir) = crate::runout::end_at(body, c.odd, c.vertex)
-        .and_then(|end| crate::cliff::leaving_at(body, c.odd, c.vertex, end))
-    else {
-        return Ok(None);
+    let end = crate::runout::end_at(body, c.odd, c.vertex);
+    let leaves = crate::runout::run_at(plan, c.odd, c.vertex).map_or(&[][..], |(_, l)| l);
+    // the one rail that leaves over the run; a contact is no crossing
+    let over = |run: &[EdgeId]| -> Option<(usize, RunEnd)> {
+        let mut on = leaves
+            .iter()
+            .filter(|l| Some(l.end()) == end && run.contains(&l.edge()) && l.contact().is_none());
+        let (Some(l), None) = (on.next(), on.next()) else {
+            return None;
+        };
+        let accuracy = crate::chain::accuracy(body, body.edge(l.edge())?);
+        Some((
+            l.rail(),
+            RunEnd {
+                edge: l.edge(),
+                at: l.at(),
+                point: l.point(),
+                within: l.bound() + l.gap() + accuracy,
+            },
+        ))
     };
-    let off = |p: Point3| -> f64 {
-        let w = p - at;
-        (w - dir * w.dot(dir)).length()
+    let [Some((i, a)), Some((j, b))] = c.runs.map(over) else {
+        return Ok(Some(Err(RollRefusedWhy::NoArc)));
     };
-    let Some((run, _)) = crate::runout::run_at(plan, c.odd, c.vertex) else {
-        return Ok(None);
+    let apart = (a.point - b.point).length() - a.within - b.within;
+    Ok(Some(if i != j && apart > ROOM * tol {
+        Ok([a, b])
+    } else {
+        Err(RollRefusedWhy::NoArc)
+    }))
+}
+
+/// A length pair run `j` of the corner `c` is established to keep between where `c`'s odd
+/// round leaves it and its far end, or where the odd round of another corner of `found` leaves
+/// the same run: chords along the run itself, however it turns, less how far each end and each
+/// edge may stand off. `0` where the two rounds take it all.
+fn run_left(body: &Brep, found: &[RolledCorner], c: &RolledCorner, j: usize) -> f64 {
+    let (Some(run), Some(Ok(ends))) = (c.corner.runs.get(j), &c.ends) else {
+        return 0.0;
     };
-    let [Some(f0), Some(f1)] = [0, 1].map(|j| crate::turn::foot_at(body, run, j, c.vertex, at))
-    else {
-        return Ok(None);
+    let Some(from) = ends.get(j) else {
+        return 0.0;
     };
-    let setback = off(f0).max(off(f1)) + run.bound();
-    let cot = setback / big_r;
-    Ok((cot > HALF_WEDGE && cot * HALF_WEDGE < 1.0).then(|| (setback, [off(end_a), off(end_b)])))
+    let place = |e: EdgeId| run.iter().position(|&x| x == e);
+    let others: Vec<(usize, &RunEnd)> = found
+        .iter()
+        .filter(|o| o.corner.vertex != c.corner.vertex)
+        .filter_map(|o| o.ends.as_ref()?.as_ref().ok())
+        .flatten()
+        .filter_map(|end| Some((place(end.edge)?, end)))
+        .collect();
+    let Some(start) = place(from.edge) else {
+        return 0.0;
+    };
+    // another round takes the run up to before this one leaves it
+    if others.iter().any(|&(k, _)| k < start) {
+        return 0.0;
+    }
+    let mut left = -from.within;
+    let mut near = c.corner.vertex;
+    for (i, &e) in run.iter().enumerate() {
+        let Some((edge, scx_brep::EdgeShape::Curve { curve, interval })) =
+            body.edge(e).map(|x| (x, x.shape()))
+        else {
+            return 0.0;
+        };
+        let [s, t] = edge.ends();
+        let (mut lo, mut hi, sense) = if s == near {
+            (interval.min(), interval.max(), 1.0)
+        } else {
+            (interval.max(), interval.min(), -1.0)
+        };
+        near = if s == near { t } else { s };
+        if i < start {
+            continue;
+        }
+        if i == start {
+            lo = from.at;
+        }
+        let mut last = false;
+        for (_, end) in others.iter().filter(|(k, _)| *k == i) {
+            last = true;
+            left -= end.within;
+            if (end.at - hi) * sense < 0.0 {
+                hi = end.at;
+            }
+        }
+        if (hi - lo) * sense <= 0.0 {
+            return 0.0;
+        }
+        left += chords(curve, [lo, hi]) - 2.0 * crate::chain::accuracy(body, edge);
+        if last {
+            break;
+        }
+    }
+    left.max(0.0)
+}
+
+/// The length of eight chords of `curve` over `[lo, hi]`, in either order: no more than its own.
+pub(crate) fn chords(curve: &scx_curve::Curve, [lo, hi]: [f64; 2]) -> f64 {
+    let at = |i: u8| curve.point(lo + (hi - lo) * (f64::from(i) / 8.0));
+    (0..8).map(|i| (at(i + 1) - at(i)).length()).sum()
 }
 
 /// The principal curvatures of `surface` at `p`'s foot on it
@@ -861,6 +975,7 @@ pub(crate) fn saddle(
         first,
         corners: candidates.into_iter().map(|c| c.corner).collect(),
         rolled: false,
+        owed: Vec::new(),
     }))
 }
 

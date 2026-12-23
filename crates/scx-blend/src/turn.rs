@@ -91,7 +91,7 @@ pub(crate) fn is_net(plan: &Plan, e: EdgeId) -> bool {
 /// the rail end nearer the vertex, which a short piece against its radius or a radius falling
 /// steeply away from `v` makes the far one (`L^2 + r_far^2 < r_near^2` on two planes). A
 /// closed edge has both its ends at `v`, so there the nearer is the one at `v`.
-pub(crate) fn foot_at(body: &Brep, run: &Run, j: usize, v: VertexId, at: Point3) -> Option<Point3> {
+fn foot_at(body: &Brep, run: &Run, j: usize, v: VertexId, at: Point3) -> Option<Point3> {
     let support = run.blend().supports().get(j)?;
     let t = run.rails().get(j).copied()?;
     let foot = |t: f64| support.surface().point(support.rail().point(t));

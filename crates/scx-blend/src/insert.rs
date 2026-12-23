@@ -11001,9 +11001,8 @@ fn room_left(
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return 0.0;
         };
-        let at = |i: u8| curve.point(interval.evaluate(f64::from(i) / 8.0));
         let off = crate::chain::accuracy(&done.body, edge);
-        let long: f64 = (0..8).map(|i| (at(i + 1) - at(i)).length()).sum();
+        let long = corner::saddle::chords(curve, [interval.min(), interval.max()]);
         (long - 2.0 * off).max(0.0)
     };
     let room = corner::saddle::ROOM * body.resolution().approx().mm();
@@ -11505,7 +11504,13 @@ fn saddle_first(
     let Some(saddle) = rolled.or(saddle) else {
         return Ok(None);
     };
-    saddle_passes(body, plan, asks, opts, &saddle, cx, budget)
+    let done = saddle_passes(body, plan, asks, opts, &saddle, cx, budget)?;
+    // what the choice of the passes rests on, on the body: each pass traced its rounds again
+    let mark = cx.scratch.owed_mark();
+    for &owed in &saddle.owed {
+        cx.scratch.rest_on(owed);
+    }
+    Ok(done.map(|b| settled(b, cx, mark)))
 }
 
 /// The two passes of `saddle` ([`saddle_first`], [`rim_passes`]): its first edges,

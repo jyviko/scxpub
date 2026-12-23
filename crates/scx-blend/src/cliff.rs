@@ -94,7 +94,7 @@ impl TangentCliff {
 
 /// The unit direction `e` leaves `v` along, from its start where it is closed and `end` is
 /// `0`, from its end otherwise.
-pub(crate) fn leaving_at(body: &Brep, e: EdgeId, v: VertexId, end: usize) -> Option<Vec3> {
+fn leaving_at(body: &Brep, e: EdgeId, v: VertexId, end: usize) -> Option<Vec3> {
     let edge = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
