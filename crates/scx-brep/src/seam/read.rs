@@ -1117,8 +1117,12 @@ impl SeamPiece {
                 let d = rail.pcurve.jet::<1>(t, side).d[0];
                 if line.across == 0 { d.x } else { d.y }
             };
-            let slopes = slope(a, Approach::Above) * slope(b, Approach::Below);
-            if !(bend.is_finite() && bend.mig() > 0.0 && slopes >= 0.0) {
+            let slopes = [slope(a, Approach::Above), slope(b, Approach::Below)];
+            // At the end itself the slope may be 0, to a rounding of the place there.
+            let [first, last] = slopes;
+            let [at_end, away] = if k == 0 { [first, last] } else { [last, first] };
+            let one_way = at_end * away >= 0.0 || at_end.abs() * (b - a) <= rounding(line.at);
+            if !(bend.is_finite() && bend.mig() > 0.0 && one_way) {
                 return false;
             }
             let on = rail.pcurve.enclose_over(a, b);

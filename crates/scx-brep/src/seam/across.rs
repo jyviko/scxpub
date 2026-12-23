@@ -1610,7 +1610,7 @@ mod tests {
             assert_eq!(known, Ok((Some(2), vec![])), "{back}");
             let owing = window(&corners, &with(sampled(2e-6)), None, back);
             assert_eq!(owing, Ok((Some(2), vec![DEBT])), "{back}");
-            let loose = window(&corners, &with(sampled(0.05)), None, back);
+            let loose = window(&corners, &with(sampled(0.3)), None, back);
             assert!(
                 matches!(loose, Err(SeamError::Undecided { .. })),
                 "{back}: {loose:?}"
