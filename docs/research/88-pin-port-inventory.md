@@ -150440,12 +150440,27 @@ caller's.
 - **Tangent faces, one plane, full rounds**: the pin's closed forms and tolerances. A net or a
   blend has no closed form, so across an edge it shares with a plane, a cylinder, a torus or
   another net the angle of the two normals is bounded all along the edge (`tangent_all_along`,
-  PF7575), at 4.472e-4: the angle at which the closed form's 1e-7 of a radius off touching meets.
-  The same round is then told the same as a torus and as its net, with two differences: a net's
-  tangency with a face it shares no edge with is not found, and two nets that are halves of one
-  round are listed, where two halves of a torus are not. Not proved within 1024 units an edge, not
-  listed. The pin has no such test: it names the blend it keeps as a torus, and lists nothing for
-  a blend with no closed form.
+  PF7575), at 4.472136e-4, about `acos(1 - 1e-7)`: the angle at which a plane along a cylinder of
+  1 mm or more cuts it 1e-7 of its radius short of touching. That is an approximation and not the
+  closed forms' test, which also reads the axes' directions and places and has an absolute floor.
+  One whole shared edge has to pass for a pair to be listed; along its other edges the two may
+  meet at an angle. A net's tangency with a face it shares no edge with is not found, where a
+  torus and a plane or a coaxial cylinder are told from their surfaces (`shares_edge: false`), and
+  two nets that are halves of one round are listed, where two halves of a torus are not. The pin
+  has no such test: it names the blend it keeps as a torus, and lists nothing for a blend with no
+  closed form.
+- **What could not be told** (`PullFacts::unresolved`, PF7575): each edge a net shares with a face
+  not listed, along which no angle over the bound was proved either. `Undecided` is an angle too
+  near the bound or a point with no normal; `Ceiling` an edge whose proof passed its 1024 units
+  (1025 are charged); `NotRead` a neighbour of another kind (a cone, a sphere), an edge of more
+  than two faces or one with no pcurve. A face that shares an edge with a net and is in neither
+  list meets it at a proved angle. Two faces with closed forms are not covered: what those forms
+  do not read, a cone or a tube run into its bend, is not marked.
+- **A coordinate a pcurve holds** (`net_use`, PF7575): a rational pcurve is evaluated from its
+  stored weighted points, so it holds `k` only where each is exactly `k w`. Equal control points
+  were taken for it before, for every proof read through a net's pcurve (`tangent_all_along`,
+  `tangent_between`, the continuity claims, convexity along an edge): at `k = 100000000.1` with
+  weights 1, 3, 1 on a net steep about `u = k`, 9.77e-4 was proved to be under 4.47e-4.
 - **`normals_past`**: whether a face's normals turn past an angle anywhere. A net's piece by
   the Bernstein coefficients of `N . d` against `cos(angle) |N| |d|`, any other by its normals'
   range. The pin holds `Nowhere` over the parameter box, scx over the trimmed face; a whole
@@ -150507,7 +150522,8 @@ with the round a torus, 467 M with it a net, of which 130 M are the proof along 
 - sampled: none. retries: none. slow-downs: none.
 - Tests: scx-surface `normal_angle_tests`, `normal_past_tests`; scx-bodyq `pull_side_tests`;
   scx-boolean `tests/pull_side.rs`; scx-make `tests/normals_past_loft.rs`; scx-blend
-  `tests/pull_side_net_round.rs`.
+  `tests/pull_side_net_round.rs`; scx-bodyq `tests/pull_side_open.rs`, and in
+  `tests/tangent_edge.rs` `a_rational_pcurve_is_held_to_its_weighted_points`.
 
 ## PF7475 as built (12-23): a chain takes a curve that turns a half turn, in halves
 - Case: a degree 5 profile that leaves its axis square to it and ends square to it, turned. Its tangent turns exactly a half turn, which `Polycurve::new` refused; the pin turns it.
