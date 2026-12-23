@@ -196,8 +196,10 @@ use scx_curve::{Curve2, INNER_POLE_ZONE};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::invert::Inversion;
 use scx_num::units::Length;
@@ -633,7 +635,11 @@ impl Rules for FieldRules<'_> {
             // A whole piece within the coincidence is a coincident patch; a part of one is
             // a touch or a node (the critical tests), else where the surfaces run tangent
             // within it or touch to a higher order, refused.
+            // A piece small against the coincidence lies within it at any angle, so a whole
+            // piece proved to stand at an angle to the form is no patch of it (row PF7642): its
+            // crossing, if it has one, is traced as any square's within the margin.
             if q.level == 0
+                && !self.leans(uv, &bbox)
                 && let Some(o) = self.overlap(&uv, budget, stop).map_err(Halt::Rule)?
             {
                 return Ok(Screen::Take(o));
@@ -1570,6 +1576,34 @@ impl FieldRules<'_> {
             return Some(Critical::Touch(near(2.0 * reach > self.tol)));
         }
         None
+    }
+
+    /// Whether the net side over the square `uv` (its box `bbox`) is proved to lean from the
+    /// form's surface, everywhere over the square, by more than the angle two directions are
+    /// read as parallel within ([`PARALLEL_ANGLE_RAD`], row PF7642): the net side's normals lie
+    /// in a cone, and every gradient of the form over the box is farther than that from the
+    /// cone's axis and from its reverse. `false` is "not proved". Past that angle a piece wider
+    /// than 230 coincidences (two over the angle's sine) leaves the coincidence, so only
+    /// smaller ones are told apart by this.
+    /// perf: one normal cone and one gradient box a piece, only for a whole piece within the
+    /// coincidence.
+    fn leans(&self, uv: Extent2d, bbox: &Extent3d) -> bool {
+        let Some((axis, half)) = self.ns.normal_cone_over(uv) else {
+            return false;
+        };
+        let least = PARALLEL_ANGLE_RAD + half;
+        let Some(wide) = grow(bbox, self.tol).filter(|_| least < core::f64::consts::FRAC_PI_2)
+        else {
+            return false;
+        };
+        let grad = self.form.grad(Vec3::new(
+            Ivl::new(wide.x_min(), wide.x_max()),
+            Ivl::new(wide.y_min(), wide.y_max()),
+            Ivl::new(wide.z_min(), wide.z_max()),
+        ));
+        let axis = axis.map(Ivl::from);
+        let sine = up(fmath::sin(least) * (1.0 + gamma(4)));
+        axis.cross(grad).norm().lo > (axis.norm() * grad.norm() * Ivl::from(sine)).hi
     }
 
     /// The coincident region over the square `uv` in both surfaces' uv, clipped to the
