@@ -7076,6 +7076,21 @@ fn planes_may_fold(
         _ => None,
     };
     let curve = continued.as_ref().unwrap_or(curve);
+    // row PF7462: a spline run on past its end may stop there and turn back (the quartic `q =
+    // 0.4 s + 0.6 s^2` along a parabola, at s = -1/3, within the reach of a round of radius 1).
+    // Its stations' planes have no normal at the stop and turn back past it, so the edge's own
+    // march is no route over the run: the centre curve's is, decided up front as for a corner.
+    // Its curvature is no number there either, and the search for `κ far = 1` below would
+    // halve toward it until its budget is out
+    // perf: one enclosure of the speed a span on an edge that does not stop
+    match curve.stop_within(over, tol, budget, stop) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Ok((true, false)),
+        Err(PropertyError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(PropertyError::Stopped) => return Err(TraceError::Stopped),
+        // a range or a break count the search does not take, as for the crossings below
+        Err(_) => return Ok((false, false)),
+    }
     // the curvature vector `K = κ N` at `t`
     let bend = |t: f64| {
         let [d1, d2] = curve.jet::<2>(t, Approach::Above).d;
