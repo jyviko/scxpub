@@ -100,6 +100,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-walls-cross-between-sections`](#loft-walls-cross-between-sections): a loft whose wall comes back through its own end face between the sections, or whose neighbouring walls change places, is built and mostly called valid, some with a negative volume.
 - [`edge-sweep-overlaps-its-own-face`](#edge-sweep-overlaps-its-own-face): an edge turned in place over its own face gives a body with two faces lying on each other.
 - [`ring-joined-on-its-seam-refused`](#ring-joined-on-its-seam-refused): a whole ring joined to an extrusion of its own profile circle, the extrusion's start rim on the ring's seam, is refused with an internal status.
+- [`thin-lens-of-parallel-cylinders-on-a-seam`](#thin-lens-of-parallel-cylinders-on-a-seam): the common part of two parallel cylinders 2e-5 deep in each other is refused or invalid where a seam stands in the lens.
 - [`creased-bar-turned-refused`](#creased-bar-turned-refused): a drafted (creased) bar turned 280 degrees about an axis beside it is refused with an internal status, though the pin's swept volume takes any body bounded by planes turned short of a whole turn.
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
@@ -1365,7 +1366,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - The current pin refuses with `Error::Status(1001)` after 43.6G instructions (a pin probe of `swept_volume`, research 88 "boolean29 port slice 1 as built").
 - scx (`scx_make::sweep_solid`, the turn route, row PF1560) builds it, `Class::Solid`, volume 1609.8818635 to 1e-7 of the truth (`scx-make sweep_turn_planes::the_creased_bar_turned_is_the_slice_truth`).
 
+- Fixed at the pin bce254529d (#34506, solidcraft#34109): its union of several bodies heals the cusp a tangent contact leaves; its own test (`a_creased_bar_turned_280_degrees`) holds the same truth to 1e-6. Not probed here.
+
 Evidence: a pin probe at the pin `303f928276`.
+
+### `thin-lens-of-parallel-cylinders-on-a-seam`
+
+**The common part of two equal parallel cylinders 2e-5 deep in each other, one's seam in the lens, is refused or built invalid at some radii.** Input: `create_cylinder` of radius `r` and height `4 r` at the origin and another `2 r - 2e-5` along x (the first's seam on the line between the axes), `boolean_intersection`.
+- The truth: the two circular segments' area times the height.
+- solidcore (pin bce254529d, every fix on): radius 5 refused in one order ("every region of it is void"), radii 500 and 5000 built in both orders and invalid at Level2; radius 50, and all but the listed ones with the cylinders apart along y or 100 m out, valid. Its #35326 made these pairs join; its own test asks the common part only along y.
+- scx: builds radii 5, 50 and 500 at the truth in both orders, at the origin and far out (`scx-boolean parallel_cylinders_seam::a_lens_twice_the_coincidence_deep_is_built_at_every_scale`). At 5000 it builds, but the volume's sign is left undecided (`SignUndecided`).
+- Seen: pin bce254529d.
 
 ### `ring-joined-on-its-seam-refused`
 

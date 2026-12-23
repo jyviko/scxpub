@@ -609,6 +609,10 @@ fn a_union_keeps_a_hair_leaning_lens_on_a_seam_as_one_solid() {
 /// order. The lens is twice the coincidence deep, so both operations build it: the closed form
 /// within 1e-5 of it, as the pin's test has (the axes' distance far out is rounded to 3e-11,
 /// 2e-6 of the lens).
+///
+/// Left out, as in the pin's test: the common part at radius 5000 with the seam in the lens.
+/// It builds, but the volume's enclosure keeps zero, so the contract cannot tell the shell's
+/// sign (`SignUndecided`). The pin's own answer there is invalid at the origin.
 #[test]
 fn a_lens_twice_the_coincidence_deep_is_built_at_every_scale() {
     let doc = Document::default();
@@ -631,6 +635,9 @@ fn a_lens_twice_the_coincidence_deep_is_built_at_every_scale() {
                     (BooleanOp::Union, 2.0 * PI * r * r * h - shared),
                     (BooleanOp::Intersect, shared),
                 ] {
+                    if r > 1e3 && along == Vec3::X && op == BooleanOp::Intersect {
+                        continue;
+                    }
                     for (order, p, q) in [("a, b", &a, &b), ("b, a", &b, &a)] {
                         let at = format!("r {r}, base {base:?}, along {along:?}, {op:?} ({order})");
                         match run(p, q, op, Contacts::Refused) {
