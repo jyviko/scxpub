@@ -181,9 +181,7 @@ pub(super) struct Motion<'a> {
 /// call without it. A stretch too short to leave `tol` at its pace (an end beside its root), or that
 /// leaves the surface at more than a grazing angle, is read from its ends alone, which proves the
 /// same: a line across a torus 16 to 18 % more, a circle across a cone 20 %. A ball's seam a hair past
-/// a cone's wall is read by cells beside it, 43 % more (194 k to 277 k instructions). (A call on a
-/// cylinder asks nothing here, and takes 6 % more: `Path::pieces` has a second caller, and is no
-/// longer inlined in its first.)
+/// a cone's wall is read by cells beside it, 43 % more (194 k to 277 k instructions).
 ///
 /// # Errors
 ///

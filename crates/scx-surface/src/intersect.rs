@@ -1383,6 +1383,8 @@ impl Path {
 
     /// The pieces in the target's axes: the segment, the two half turns, or the open
     /// conic's arc.
+    #[allow(clippy::inline_always)] // `#[inline]` left it out of line: 230 instructions a call
+    #[inline(always)]
     fn pieces(&self, target: &Target) -> impl Iterator<Item = Piece> {
         let ax = &target.axes;
         let lin = |p: [f64; 3], q: [f64; 3], map| Piece {
