@@ -416,12 +416,14 @@ fn a_closed_sheet_far_from_the_removed_face_is_a_sheet_of_the_outside() {
     let mut d = two.edit();
     d.region_mut(within).unwrap().solid = false;
     let v = d
-        .add_vertex(scx_brep::VertexRecord::new(Point3::new(24.0, 4.0, 4.0)))
+        .add_vertex(scx_brep::VertexRecord::new(scx_num::vector3d::Point3::new(
+            24.0, 4.0, 4.0,
+        )))
         .unwrap();
     let mut shell = scx_brep::ShellRecord::new(within);
     shell.lone_vertices.push(v);
     d.add_shell(shell).unwrap();
-    let two = d.finish(&Document::default()).unwrap().0;
+    let two = d.finish(&doc()).unwrap().0;
     let r = with_cx(|cx| remove_faces(&two, &[near], cx)).unwrap();
     let out = &r.done.body;
     assert_eq!(out.faces().len(), 11);
