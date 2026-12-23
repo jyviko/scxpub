@@ -538,7 +538,7 @@ fn overlap(
             .collect(),
         None if !by_pieces => return Closed::General,
         None => match polar(&vs, u_spans) {
-            Some(by_v) if by_v.is_empty() => return Closed::Solved(Intersection::Empty),
+            Some(by_v) if by_v.is_empty() => return nothing(),
             Some(by_v) => by_v
                 .into_iter()
                 .flat_map(|(us, v)| us.into_iter().map(move |u| (u, v)))

@@ -835,6 +835,26 @@ fn steep_cones_are_apart_by_the_distance_square_to_them() {
     assert_eq!(told_apart(first, (&b, part(1.1e-5))), [true; 2]);
 }
 
+/// PF7465: two patches of one sphere by its pole, the first reaching nearer to it. At the
+/// latitudes both hold they are 1.35e-5 apart and more; across them, 8.47e-6. With the first's
+/// top at the second's latitude and both farther down, 1.35e-4: apart.
+#[test]
+fn patches_of_a_sphere_nearest_across_latitudes_are_not_told_apart() {
+    use scx_num::frame::{Frame, Sense};
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ball = scx_surface::Sphere::new(f, Length::from_mm(10.0), Sense::Forward).unwrap();
+    let s = Surface::Sphere(ball);
+    let below = |by: f64| HALF / 2.0 - by;
+    let d = apart((&s, [1.0, below(1e-7)]), (&s, [3.0, below(8e-7)]));
+    assert!((d - 8.465e-6).abs() < 1e-8, "{d}");
+    let patches = |x: f64, y: f64| {
+        let (a, b) = ([0.0, 0.0, 1.0, below(x)], [3.0, 0.0, 4.0, below(y)]);
+        told_apart((&s, a), (&s, b))
+    };
+    assert_eq!(patches(1e-7, 8e-7), [false; 2]);
+    assert_eq!(patches(8e-6, 8e-6), [true; 2]);
+}
+
 /// Two tori, the second 8e-6 lower, their tubes' angles 1.1e-5 of arc apart at the outer
 /// equator: 3e-6 apart in space. Moved 5e-7 the other way they are
 /// past the tolerance.
