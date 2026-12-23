@@ -152808,7 +152808,8 @@ pin-shape: none.
   ball's seam, a leaning cut, and the cut dome in two faces, square and leaning.
 - **Not built:** a ball whose poles are not on the axis of the circle where the wall meets it. The cavity's dome would have another axis than the body's, and
   one sphere under two axes has no closed form in `scx-ssi` (`analytic/overlap.rs`): the general solver ran for the best part of an hour without an answer.
-  Such a ball takes the older route: tried with its axis 1.2 rad off, a cut at 12 is refused and one at 13.5 fails with an open pcurve loop.
+  Such a ball takes the older route, as before this row, and no cut of it is built: axes 0.05 to 1.57 rad off, walls 1 and 2, cuts 10.5 to 14.5 end in
+  `EndsPassed`, `TopologyChanges`, `Collapsed` or the defect `Pcurves(LoopOpen)` (PF7666). The pin builds them all at 1.2 rad, by its rule for the ball about the axis.
 - A design saved with the pin's 106 pi changes.
 
 sampled: none. retries: none. slow-downs: not measured (one more test of each open plane face).
