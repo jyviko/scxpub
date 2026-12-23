@@ -191,16 +191,23 @@ fn a_ball_trimmed_block_moves_in_past_its_corners_to_the_plain_box() {
 /// cut by x = 30, y = 20, z = 0 and z = 25 leaves two faces between the same four planes, the
 /// strip at the corner and all the rest. Moved in by 4 the strip goes, the planes meet along an
 /// edge at (26, 16), and the rest stays a ball of 31.75: a section at `h` from its middle is the
-/// disc of radius `rho` less its segments past 26 and past 16.
+/// disc of radius `rho` less its segments past 26 and past 16, which share the corner past both.
 #[test]
 fn only_the_strip_at_the_corner_goes_where_the_same_planes_cut_the_rest_of_the_ball() {
     let segment = |rho: f64, x: f64| {
         let y = (rho * rho - x * x).max(0.0).sqrt();
         rho * rho * asin(y / rho) - x * y
     };
+    // x > a, y > b in the disc: the integral of sqrt(rho^2 - x^2) - b
+    let corner = |rho: f64, a: f64, b: f64| {
+        let end = (rho * rho - b * b).sqrt();
+        let under = |x: f64| 0.5 * (x * (rho * rho - x * x).sqrt() + rho * rho * asin(x / rho));
+        under(end) - under(a) - b * (end - a)
+    };
     let section = |h: f64| {
         let rho = (31.75_f64 * 31.75 - h * h).sqrt();
         core::f64::consts::PI * rho * rho - segment(rho, 26.0) - segment(rho, 16.0)
+            + corner(rho, 26.0, 16.0)
     };
     // Simpson's rule over the heights 0 to 8.5, twice
     let (n, step) = (400, 8.5 / 400.0);
