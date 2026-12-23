@@ -1,5 +1,5 @@
 points 1
-pin 6fc7c8262c
+pin 0711cd35e3
 
 point design
   note Brett's design: half-round nose (Fillet1 full, r 10), Fillet2 9. scx ends the round on the flat ledge at z = h (t2 zzLT, PF6133). Truth, closed form: 140000 - 200 k r1^2 - 20 k r2^2 (k = 1 - pi/4). The pin caps it with the nose cylinder continued into the block, 135353.911907. Ledge area 17778.495257772.
@@ -34,7 +34,7 @@ point design_nurbs
   equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge, once PF6133 builds it)
 
 point f2_10
-  note Nose, Fillet2 10 (the nose radius): scx the ledge since PF6133/PF6134 (135278.759595, the closed form); the pin refuses (the continued cylinder ends at y = t + R).
+  note Nose, Fillet2 10 (the nose radius): scx the ledge since PF6133/PF6134 (135278.759595, the closed form); the pin (0711cd35e3) builds it on the continued cylinder, 9.95 under. Truth, closed form: 140000 - 200 k r1^2 - 20 k r2^2 (k = 1 - pi/4, r1 10, r2 10).
   row PF6134
   mode sample
   param fillet1 full
@@ -45,8 +45,8 @@ point f2_10
   param nose_tilt 5.0
   param nurbs off
   param t 10.0
-  pin {"area":null,"kind":"pin","name":"TooLarge","node":4,"outcome":"TooLarge","rank":0,"volume":null}
-  expect ahead
+  pin {"area":17772.379349145052,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":135268.80630725744}
+  expect truth 135278.759594744 tol 0.000001 bug pin-round-end-follows-nose-cylinder
 
 point f2_10_nurbs
   note NURBS twin of f2_10: the final operation's inputs exact NURBS first. scx the ledge since PF6272 (the tangent class read from the NURBS surface), the pin BlendFailed. Should build f2_10's intended body, 135278.759595 (the ledge).
@@ -62,6 +62,7 @@ point f2_10_nurbs
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
+  twin pin pin-nurbs-nose-round-end-refused verdict right=undecided
   equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point f2_12
@@ -171,7 +172,7 @@ point f2_35
   param nose_tilt 5.0
   param nurbs off
   param t 10.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":4,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
 
 point f2_35_nurbs
@@ -375,7 +376,7 @@ point front_used_t15_h20_nurbs
   expect match
 
 point arc_f2_9
-  note One-face nose (arc form), Fillet2 9: scx ends it on the ledge since PF6137, 135360.308293; the pin refuses.
+  note One-face nose (arc form), Fillet2 9: scx ends it on the ledge since PF6137, 135360.308293; the pin (0711cd35e3) builds the end on the continued cylinder, 6.40 under. Truth, closed form: 140000 - 200 k r1^2 - 20 k r2^2 (k = 1 - pi/4, r1 10, r2 9).
   row PF6137
   mode sample
   param fillet1 full
@@ -386,8 +387,8 @@ point arc_f2_9
   param nose_tilt 5.0
   param nurbs off
   param t 10.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
+  pin {"area":17780.122667718875,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":135353.91190736298}
+  expect truth 135360.308292653 tol 0.000001 bug pin-round-end-follows-nose-cylinder
 
 point arc_f2_9_nurbs
   note NURBS twin of arc_f2_9: the final operation's inputs exact NURBS first. scx the ledge since PF6272 (the tangent class read from the NURBS surface), the pin BlendFailed. Should build arc_f2_9's intended body, 135360.308293 (the ledge).
@@ -403,6 +404,7 @@ point arc_f2_9_nurbs
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
+  twin pin pin-nurbs-nose-round-end-refused verdict right=undecided
   equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point nose_alone
@@ -436,7 +438,7 @@ point nose_alone_nurbs
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round as itself (PF6041), not because either body differs
 
 point f2_9_5
-  note Nose, Fillet2 9.5: scx the ledge since PF6133 (135320.606953, the closed form), the pin refuses (Vertex Computation Failure).
+  note Nose, Fillet2 9.5: scx the ledge since PF6133 (135320.606953, the closed form), the pin (0711cd35e3) builds it on the continued cylinder, 8.02 under. Truth, closed form: 140000 - 200 k r1^2 - 20 k r2^2 (k = 1 - pi/4, r1 10, r2 9.5).
   row PF6133
   mode sample
   param fillet1 full
@@ -447,8 +449,8 @@ point f2_9_5
   param nose_tilt 5.0
   param nurbs off
   param t 10.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect ahead
+  pin {"area":17776.2096762913,"edges":22,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":135312.58927871974}
+  expect truth 135320.606952881 tol 0.000001 bug pin-round-end-follows-nose-cylinder
 
 point f2_9_5_nurbs
   note NURBS twin of f2_9_5: the final operation's inputs exact NURBS first. scx the ledge since PF6272 (the tangent class read from the NURBS surface), the pin BlendFailed. Should build f2_9_5's intended body, 135320.606953 (the ledge).
@@ -464,6 +466,7 @@ point f2_9_5_nurbs
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
+  twin pin pin-nurbs-nose-round-end-refused verdict right=undecided
   equivalence required the exact NURBS twin is the same solid as the analytic input, so Fillet2 must give the same body on both
 
 point f1_10
@@ -571,7 +574,7 @@ point top_used_t10_h30
   param nose_tilt 5.0
   param nurbs off
   param t 10.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":4,"outcome":"NoRoom","rank":0,"volume":null}
   expect truth 145534.135780301 tol 0.000001 bug pin-round-end-follows-nose-cylinder
 
 point top_used_t10_h30_nurbs
@@ -869,7 +872,7 @@ point spline_f2_20_nurbs
   scx {"area":null,"kind":"unsupported","name":"geom_rib_trace","node":4,"outcome":"geom_rib_trace","rank":0,"volume":null}
 
 point drafted_f2_9
-  note Arc nose tilted 5 deg, Fillet2 9: scx refuses (the one-face nose). Intended (tangent-plane end): 133729.367626.
+  note Arc nose tilted 5 deg, Fillet2 9: scx refuses (the one-face nose); the pin (0711cd35e3) builds the end on the continued cylinder, 6.16 under the intended body. Intended (tangent-plane end): 133729.367626.
   row PF6137
   mode sample
   param fillet1 full
@@ -880,7 +883,8 @@ point drafted_f2_9
   param nose_tilt 5.0
   param nurbs off
   param t 10.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":17583.388344217485,"edges":19,"faces":8,"outcome":"valid","rank":4,"vertices":13,"volume":133723.2059928219}
+  pin_wrong pin-round-end-follows-nose-cylinder truth 133729.367626
   expect known
   scx {"area":null,"kind":"defect","name":"blend_finish","node":4,"outcome":"blend_finish","rank":0,"volume":null}
 
@@ -899,6 +903,8 @@ point drafted_f2_9_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_finish","node":4,"outcome":"blend_finish","rank":0,"volume":null}
+  twin pin pin-nurbs-nose-round-end-refused verdict right=undecided
+  equivalence required the exact NURBS twin is the same solid as the analytic input, so Fillet2 must give the same body on both
 
 point drafted_f2_12
   note Arc nose tilted 5 deg, Fillet2 12: scx refuses (the one-face nose). Intended (tangent-plane end): 133463.158902.
@@ -912,7 +918,7 @@ point drafted_f2_12
   param nose_tilt 5.0
   param nurbs off
   param t 10.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":4,"outcome":"NoRoom","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_finish","node":4,"outcome":"blend_finish","rank":0,"volume":null}
 
@@ -944,7 +950,7 @@ point drafted_f2_20
   param nose_tilt 5.0
   param nurbs off
   param t 10.0
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":4,"outcome":"NoRoom","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_finish","node":4,"outcome":"blend_finish","rank":0,"volume":null}
 
