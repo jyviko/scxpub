@@ -2807,14 +2807,20 @@ impl March<'_, '_> {
     /// at any touch of a crossing stretch ([`across_touch`]). `None` where the arc never came
     /// into the strip from outside (it left a node of the curve), where there is no such touch,
     /// and where the touch is within the last step `h` of the exit, which
-    /// [`Self::along_end`] and [`Self::strip_end`] take. Sampled at the vertices, as the strip
-    /// is (`Owed::RimStripWidth`).
+    /// [`Self::along_end`] and [`Self::strip_end`] take.
+    ///
+    /// The Sample arm only (`Owed::RimStripWidth`): that the arc ends at the touch is read at its
+    /// vertices, and no proof holds a span ending where the section does not go. Under Prove the
+    /// arc goes on as marched, each span proved against the walls.
     fn passed_touch(
         &mut self,
         verts: &[Vert],
         e: &State,
         h: f64,
     ) -> Result<Option<(usize, Vert, usize)>, SsiError> {
+        if !self.rule.samples() {
+            return Ok(None);
+        }
         for a in self.along {
             let Some((own, side)) = a.strip else { continue };
             let surfaces = [self.side(0).s, self.side(1).s];
@@ -2836,15 +2842,6 @@ impl March<'_, '_> {
             let Some((touch, s)) = self.stretch_touch(a, from, (to - from).abs() * speed)? else {
                 continue;
             };
-            // The section passes the touch at `c` with the walls parting there as fast as it
-            // takes to close the gap `g`, `2 g / c`, so its own band there, `tol c / (2 g)`,
-            // reaches the touch where `2 g <= tol`. Wider apart it is a crossing of its own
-            // that goes by the touch (`rod_into_thread`'s rods moved back 2.5e-6 and on).
-            let [ja, jb] = &touch.j;
-            let round = up(gamma(64) * ja.p.max_dimension().max(jb.p.max_dimension()));
-            if 2.0 * up(touch.gap + round) > self.tol {
-                continue;
-            }
             let past = from.min(to) < s && s < from.max(to);
             let beside = reach.is_some_and(|r| touch.p.distance(first.p) <= r);
             if !(past || beside) || (s - to).abs() * speed <= h {
