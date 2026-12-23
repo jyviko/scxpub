@@ -73,6 +73,8 @@ fn the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges() {
         (15.0, cut_15, 1.35, 0.665_092, 1e-5, sample),
         (15.0, cut_15, 1.4, 0.719_187, 1e-5, sample),
         (15.0, cut_15, 1.5, 0.834_740, 1e-5, sample),
+        // the ball touches a link's own faces between two of the stations it is tried at
+        (15.0, cut_15, 1.52, 0.859_052, 1e-5, sample),
         (10.0, cut_10, 1.5, 1.176_969, 1e-5, both),
     ] {
         let p: Point = [

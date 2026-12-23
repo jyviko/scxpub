@@ -150902,7 +150902,7 @@ Left then: cut 15 from 1.33 and cut 10 at 1.5, refused where solidcore builds: r
 ## PF7374, PF5830 as built (2026-12-23)
 
 `angled_corner_block`, the breakout edges rounded 1.65, the bore's rim rounded: cut 15 from 1.33 and cut 10 at 1.5 build, analytic and on
-NURBS faces, under Sample and Prove. Both kernels build cut 15 to 1.52 and refuse 1.55 and up (1.53 and 1.54 not tried). There a link's ball
+NURBS faces, under Sample and Prove. Both kernels build cut 15 to 1.52 and refuse 1.53 and up; Prove refuses 1.52 too (`trace_station`). There a link's ball
 touches the edge's own two faces only near one end, and scx, which looked at the middle and the quarters, put the whole link on the smooth neighbour.
 
 - **Where a link starts** (`trace.rs`, `started_on_its_own`). A link whose middle is off its own faces, or has no ball there, is tried on them
@@ -150911,7 +150911,8 @@ touches the edge's own two faces only near one end, and scx, which looked at the
   link that trace had moved to their shared section, it was not moved with it (`Rib`, #23831's chamfers over the fold).
 - **What the stations do not prove** (`own_stretch_start`). A ball off at every station may touch between two. The run on the neighbour settles it:
   its rail's exits are read all along (proved under Prove). Where it never leaves the neighbour the swap stands; where it leaves back over the seam, the
-  link starts in that stretch on its own faces, marched a second time. No case found reaches that second march.
+  link starts in that stretch on its own faces, marched a second time. Cut 15 at 1.52 under
+  Sample is such a case.
 - **A concave chain on its own faces across seams is built** (`insert.rs`, `across_seams`). Row PF5771's guard, kept for PF5830's peg, is gone, and
   with it `SeamsHeld::Concave`: the peg at 9 and 10 has solidcore's ten faces, and the ledge chain of `pin_move_pm1_8c` (r 1 first, then the concave edge and its arc), refused
   at every size tried from 5 to 12, builds to 9.99 at the closed form's volume and is too large past it, as solidcore says (`pt-34d9b975e8e893d6#0`). Leaves past a planar end face run out there as before, also where no run lies on a
@@ -150930,6 +150931,9 @@ both modes. The peg: 9048.358953 at 9 and 8961.165304 at 10; scx is within 5e-6,
   them invalid; the twins at 1.3 and below, built before this row, have the same two. The analytic bodies have none.
 - sampled: no new tag. retries: none new; RD50 stays. pin-shape: the 16 cuts.
 - perf: up to 14 stations are solved before a swap or a `trace_station` refusal, and the middle twice for a swap.
+  Work charged, main and here: cut 15 at 1.25 54,656 and 56,942 under Sample (347,858 and 349,634 under Prove), at 1.3 59,769 and 60,506 (601,188 and 601,498); cut 10 at 0.8
+  the same, at 1.3 57,273 and 57,699 (246,910 and 242,835). Cut 15 at 1.5 takes 89,458 under Sample and 11.6M under Prove, where main refuses. Wall time of the whole
+  build under Sample is near solidcore's (0.44 s and 0.46 s at 1.5, one run on a busy machine).
 - Tests: the case lab's `the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges` and ten points; `rails_cross`
   `the_peg_s_front_edge_and_concave_arc_rounded_together_as_high_as_the_bar_roll_over`; `trace` `a_link_is_tried_on_its_own_faces_from_its_middle_outward`; `corner`
   `a_crossing_lies_on_the_plane_to_rounding`.
