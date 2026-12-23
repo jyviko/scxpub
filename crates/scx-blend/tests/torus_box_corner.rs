@@ -569,42 +569,19 @@ fn the_uprights_of_a_torus_box_s_twin_round_clean() {
     }
 }
 
-/// Row `PF7282`: every edge of the NURBS twin at 1 and at 0.5 is still refused (`trace_roll_on`) with
-/// geometry promotion off: the ball is sent on from a cut curve onto the upright's round, where
-/// no asked edge runs on. With promotion on the nets are read back as the torus and the planes
-/// and the bodies build, which says nothing of the nets. When the nets build, their volumes are
-/// [`every_edge`]'s truths, 7545.050625303 and 7579.967341953, on 27 faces ([`on_twin`]).
+/// Row `PF7282`: every edge of the NURBS twin at 1 and at 0.5, the uprights first and the cut
+/// curves then rolled round them, against [`every_edge`]'s truths. Before that row the two
+/// passes were kept to walls stored as planes, and the one pass sent the ball on from a cut
+/// curve onto the upright's round, where no asked edge runs on (`trace_roll_on`). The pin gives
+/// 7545.050633 and 7579.967353 on its nets.
 /// It is row `PF7176`'s negative control too: with the crossing onto the upright's round dropped as
-/// past an End's cap, both sizes built a clean solid of 27 faces, 3.26 and 0.27 mm3 too large.
+/// past an End's cap, the one pass built both sizes as clean solids of 27 faces, 3.26 and 0.27 mm3
+/// too large.
 #[test]
-fn every_edge_of_a_torus_box_s_twin_is_refused_by_name() {
+fn every_edge_of_a_torus_box_s_twin_is_the_rolling_ball_s() {
     let (mut picks, uprights) = every_pick();
     picks.extend(uprights);
-    let twin = scx_bodyq::nurbs_twin(&body(), &[]).unwrap().body;
-    for r in [1.0, 0.5] {
-        let ask = scx_blend::BlendAsk {
-            edges: edges_at(&twin, &picks),
-            size: scx_blend::Size::Radius(mm(r)),
-            section: scx_surface::blend::Section::Circle,
-        };
-        let doc = Document::default();
-        let settings = Settings::new()
-            .with_proofs(Proofs::Sample)
-            .with_geometry_promotion_disabled(true);
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let got =
-            scx_blend::blend_with(&twin, &[ask], &scx_blend::BlendOptions::default(), &mut cx);
-        assert!(
-            matches!(
-                got,
-                Err(scx_blend::InsertError::Plan(scx_blend::PlanError::Trace {
-                    cause: scx_blend::TraceError::RollOn { .. },
-                    ..
-                }))
-            ),
-            "r {r}: {:?}",
-            got.map(|o| o.done.body.faces().count())
-        );
+    for (r, truth) in [(1.0, 7_545.050_625_303), (0.5, 7_579.967_341_953)] {
+        on_twin(Proofs::Sample, 0.0, &picks, r, 27, truth);
     }
 }
