@@ -297,8 +297,10 @@ scx slanted_cut flat_left_chamfer_1_6
 scx slanted_cut flat_left_chamfer_2
 scx slanted_cut flat_left_chamfer_4_5
 scx slanted_cut flat_left_chamfer_4_5_seam_181
+scx slanted_cut flat_left_chamfer_6
 scx slanted_cut flat_left_low_round_2
 scx slanted_cut flat_left_rim_round_4_5
+scx slanted_cut flat_left_round_12
 scx slanted_cut flat_left_round_3_5
 scx slanted_cut flat_left_round_8
 scx slit_in_block blind_end_knife

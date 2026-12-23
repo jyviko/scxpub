@@ -6075,13 +6075,26 @@ fn run<R: Reach>(
     } else {
         single.and_then(|c| centre::mitre(c, tracer.blend.supports(), &size, at.offsets, tol))
     };
-    let centred = centred || mitred.is_some();
-    let conic = match mitred {
-        Some(m) => Some(m),
-        None if centred => {
-            single.and_then(|c| centre::conic(c, tracer.blend.supports(), &size, at.offsets))
-        }
-        None => None,
+    // row PF7256: an edge that is a chain by itself (closed on itself or open at both ends) has no
+    // neighbour to meet, so where its own planes fold over the centre's ellipse, or miss it, the
+    // run is on that ellipse from the start, as the pin builds it
+    // (`fillet_exact::rational::plane_section`)
+    let conic = mitred.or_else(|| {
+        let c = single?;
+        let alone = law.is_none() && beside.iter().all(|b| b.is_none_or(|b| b == e));
+        (centred || alone)
+            .then(|| centre::conic(c, tracer.blend.supports(), &size, at.offsets))
+            .flatten()
+            .filter(|s| centred || centre::folds(c, s, [ta, tb]))
+    });
+    let centred = centred || conic.is_some();
+    // row PF7615: the reach is read from the edge's own section at the middle, whose feet stand
+    // about a setback off the edge. On the centre's ellipse they stand off by how far the centre
+    // is carried along the wall as well (a flat 8 degrees off a shaft's axis, a ball of 4: 28.5),
+    // so the first feet are looked for within the centre's distance and the ball's offset
+    let reach = match &conic {
+        Some(spine) => reach.max((spine.point(tm) - reading.p).length() + r_hi + tol),
+        None => reach,
     };
     let (tracer, seeds) = match conic {
         Some(spine) => {
