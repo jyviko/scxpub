@@ -252,7 +252,7 @@ pub(crate) fn carried_sides(
             }
             f
         });
-        let Some(ends) = draft.edge(e).map(|edge| edge.ends()) else {
+        let Some(ends) = draft.edge(e).map(scx_brep::Edge::ends) else {
             continue;
         };
         if added == stood {

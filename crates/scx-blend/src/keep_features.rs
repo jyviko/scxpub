@@ -1212,6 +1212,9 @@ impl Band {
     }
 }
 
+/// The range of a value over a piece of a curve.
+type ValueOver<'a> = dyn Fn(&Framed, [f64; 2], &Piece) -> [f64; 2] + 'a;
+
 /// `reach` grown by the edge `curve` over `interval`, used from `p` to `q`, in `band`'s
 /// measures: exact for a line, a whole circle or ellipse, and across a strip for an arc of one;
 /// otherwise found by enclosures of the curve's pieces ([`crate::edge_reach`]), never too small
@@ -1280,7 +1283,7 @@ fn reaches(
     };
     let tol = zone / 16.0;
     // the least of a value over the curve, by its range over a piece
-    let mut least = |of: &dyn Fn(&Framed, [f64; 2], &Piece) -> [f64; 2]| {
+    let mut least = |of: &ValueOver<'_>| {
         seen.least(tol, budget, cx.stop, |c, over, piece| {
             let [lo, hi] = of(c, over, piece);
             if hi - lo <= tol {
@@ -1892,7 +1895,7 @@ fn side_edges(
     let leaving: BTreeSet<_> = corners
         .into_iter()
         .filter_map(|v| body.vertex(v))
-        .flat_map(|v| v.edges().map(|e| e.id()).collect::<Vec<_>>())
+        .flat_map(|v| v.edges().map(scx_brep::Edge::id).collect::<Vec<_>>())
         .filter(|e| !rims.contains(e))
         .collect();
     leaving.into_iter()
@@ -1974,7 +1977,7 @@ fn sides_meet(
 }
 
 /// Where a boss's faces lie to the plane it stands on.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Above {
     /// Proved on its side of it.
     Yes,
@@ -2105,23 +2108,22 @@ fn edges_hold_above(
         let Some(seen) = Framed::new(body, e, frame) else {
             return Ok(Above::Untold);
         };
-        // a point of it below the floor, or a stretch not told from one
-        let dips = std::cell::Cell::new(false);
+        // a point of it below the floor (told as the lowest value there is), or a stretch not
+        // told from one
         let tol = body.resolution().zone().mm() / 16.0;
         let low = seen.least(tol, budget, cx.stop, |_, _, piece| {
             let [_, _, [least, most]] = piece.spans;
             if least.is_finite() && most.is_finite() && least >= floor {
                 Found::Clear
             } else if piece.mid.z < floor {
-                dips.set(true);
-                Found::At(least)
+                Found::At(f64::NEG_INFINITY)
             } else {
-                Found::Above(least)
+                Found::Above(least.max(f64::MIN))
             }
         })?;
         match low {
             None => {}
-            Some(_) if dips.get() => return Ok(Above::No),
+            Some(f64::NEG_INFINITY) => return Ok(Above::No),
             Some(_) => return Ok(Above::Untold),
         }
     }
@@ -3201,7 +3203,11 @@ mod tests {
             let leaning = scx_make::cylinder(&axis, mm(2.4), mm(11.0), &mut cx)
                 .unwrap()
                 .body;
-            for (boss, stands) in [(below, false), (above, true), (leaning, true)] {
+            for (boss, stands) in [
+                (below, Above::No),
+                (above, Above::Yes),
+                (leaning, Above::Yes),
+            ] {
                 let body = boolean(&block, &boss, BooleanOp::Union, &mut cx)
                     .unwrap()
                     .body;
