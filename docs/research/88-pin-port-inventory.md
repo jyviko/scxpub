@@ -158043,3 +158043,38 @@ that is no iso line.
   formula), `a_split_lofted_tubes_face_is_thickened_and_moved_on` (the area by an integral over the splines, made outside the program),
   `a_turned_walls_pieces_joined_along_an_arc_are_refused` (a revolution's pieces, the arc's pcurve exact, a polyline, or a polyline with a bump).
 - sampled: none. retries: none.
+
+## PF7410 as built: a round through two knife tips up to the largest ball (12-23, `area-lab-knife-tip-1`)
+
+The body is the pin's #17224: a sphere of radius 25 less a cylinder of radius 15 along y, its axis 10.1 above the centre. Its one sharp
+edge is a loop through two knife tips. The cylinder's seam ends on it at (15, +-17.26, 10.1), the sphere's at the seam's own angle.
+scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits is 10.05.
+
+- **Truth.** The rounded body is the solid's opening. Its volume is Steiner's formula on the set of the balls' centres, and again a count of
+  the points within r of that set (no formula): 6.5 28411.181 / 28411.29, 8 22902.959 / 22902.51, 10 6709.740 / 6709.57.
+- **What went wrong past 6.2.** Links are cut at a seam's vertex in the plane square to the edge. The ball in that plane at the cylinder's
+  seam is `(297.99 / 102.01) w^2 + 79.2079 w + 80 r = 0` (w its height over the axis). At 6.275 it reaches the ball at the sphere's seam, so
+  the short link between them has no length and then runs backwards; past 6.712 there is no ball in the plane.
+- **The cut** (`trace/seam_joint.rs`). A joint where only a support's own seam parts two links of one size, and where a plane holds no ball or
+  a link's two end balls do not follow each other by a step of the march, is cut in the plane through the vertex square to the centres' path.
+  Both links take it. It is read from the balls before any link is traced, not from a size, and read again with the cut balls until no
+  joint changes. The seam stays where it is.
+- **The sphere's seam one link away** (`far_seam_crossings`). With that seam at 30 or 45 degrees both ends of the short link's rails lie past
+  it already at 2 or 3, so the long link's rail crosses it, which only a Turn read (PF5718). A plain join reads it too, where no rail
+  of the seam's own join reaches it.
+- **The centre march** (`open_centre_spine`). It halves its step where the next centre is not found or the path turns more than 60 degrees: at
+  10.04 the centres' loop is 6.3 long and the edge 209. An end's plane can hold two centres whose balls
+  both touch both supports, the band's and its mirror image across the hole. The march starts from the one nearest the edge's own point; where
+  the link's middle feet and the end's own feet give the same one it starts, as before, from the middle's. A net's search from the middle gave
+  the far one, so every net of this body was refused, r 2 too.
+- **The size named.** `corner_leaves_face` sizes a corner of two rounds where their balls agree. Two links on the same two faces are one ball,
+  which agrees everywhere, so the first boundary point read was named (0.1136, 0, 4.45). Such a pair is no corner and names nothing.
+- **Pin route** (#34223). `seam_inside_band` asks in closed form whether a cylinder's seam lies in the band and turns the seam away. Not ported:
+  a seam is not turned away here, and the closed form reads no net and no other surface. The pin refuses 9.9, 10 and 10.04 (docs/12
+  `round-refused-short-of-the-largest-ball`).
+- **Not built:** the sphere's seam at 45 degrees at 10.04, 0.01 under the largest ball: the foot of the vertex on the centres' path is gone,
+  and no plane is chosen. The NURBS twin with the sphere's seam at 90 degrees, 6 and 8;
+  with promotion on, 8 and 9, as too large (the lab's point `r_8_nurbs`; main refuses every net of this body tried). The band-cut check is
+  suspected there, not confirmed.
+- **Lab.** `bar_through_sphere`, its points beside bce254529d. Not published: the full check of the nets at 6.5 and 10 takes many minutes each.
+- **Also built:** `sphere_box`'s point `edges_all_seam_15` (row PF7074), which was refused, at 4675.087046752 where the truth is 4675.087043518.
