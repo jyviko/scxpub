@@ -3370,25 +3370,6 @@ impl LinkAsk<'_, '_> {
     }
 }
 
-/// Row `PF5771`: whether a link's trace answered `traced` from its first station `first` looks
-/// for a start on its own faces before a neighbour swap ([`run`]): only from its middle, in
-/// a trace on the body's faces (`past` empty) of a chain's link, and only where the foot
-/// starts outside a face not split at a join (`split`): the one answer [`started`] reads by
-/// trying its stations, its own-face pass first (t2 1218zzFY: a station error, or a start at
-/// a quarter or a join, is left to the swap).
-fn probes_own_start<O>(
-    traced: &Result<O, TraceError>,
-    first: Option<f64>,
-    past: &[FaceId],
-    joins: [Option<VertexId>; 2],
-    split: impl Fn(FaceId) -> bool,
-) -> bool {
-    first.is_none()
-        && past.is_empty()
-        && joins.iter().any(Option::is_some)
-        && matches!(traced, Err(TraceError::StartsOutside { face, .. }) if !split(*face))
-}
-
 /// What [`own_face_start`]'s probe read at a station.
 enum OwnProbe<O> {
     /// The trace before started the link there and ran it on: its run.
@@ -3455,7 +3436,24 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     same: S,
     budget: &mut Budget,
 ) -> Result<Begun<R::Out>, TraceError> {
-    let middle = ask.run::<R>(None, [None; 2], budget);
+    // row PF7374 (PF5771, PF5828): the swap onto a neighbour (row BL16u) is for a ball that
+    // touches the face nowhere along the link, asked only in a trace on the body's faces of a
+    // chain's link: a chain the plan found off its face from the start and traces past it (row
+    // BL63c, `traced_past`) keeps the swap
+    let own_first = n > 1 && ask.neighbours && ask.past.is_empty();
+    let middle = ask.run_with::<R>(None, false, [None; 2], ask.neighbours && !own_first, budget);
+    let middle = match middle {
+        Err(outside @ (TraceError::StartsOutside { .. } | TraceError::Station { .. }))
+            if own_first =>
+        {
+            match started_on_its_own::<R, _>(ask, &outside, tv, &same, budget)? {
+                Some(s) => return Ok(Begun::Started(s)),
+                // perf: the middle's station is solved again, for the swap
+                None => ask.run::<R>(None, [None; 2], budget),
+            }
+        }
+        r => r,
+    };
     // row PF2664: a lone edge starts a quarter in only where its middle's foot is off its
     // face by more than the tolerance; row PF5487: at a corner of the blend, or where the
     // foot is behind a curved end face at one of its ends ([`off_past_an_end`])
@@ -3478,54 +3476,6 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
             } else {
                 lone_starts(tv)
             };
-            // row PF5771: the swap onto a neighbour (row BL16u) is for a ball that never
-            // touches the face. A chain's link whose ball touches its own two faces at a station
-            // off its joins starts there first, on its own faces: the twisted notch's cap round,
-            // its ball on the notch-bottom round over the 60% of the wall's edge next to the
-            // join and on the wall past it, where the pin's rail rolls over onto the round
-            // partway (`ProcessRollOver`). A route chosen from the geometry at the stations, not
-            // a retry. Only in a trace on the body's faces: a chain the plan found off its face
-            // from the start and traces past it (row BL63c, `traced_past`, the crease sheet's
-            // plan) keeps the swap, its own-face start's sheet split refused (row PF5828)
-            if n > 1 && ask.neighbours && ask.past.is_empty() {
-                let inner: Vec<f64> = stations
-                    .iter()
-                    .copied()
-                    .filter(|&t| t != tv[0] && t != tv[1])
-                    .collect();
-                let picked = own_face_start(
-                    &inner,
-                    budget,
-                    |t, b| {
-                        b.charge(1)?;
-                        if let Some(r) = same(Some(t)) {
-                            return Ok(OwnProbe::Before(R::ran(r.clone())));
-                        }
-                        match ask.run_with::<FirstStation>(Some(t), false, [None; 2], false, b) {
-                            Ok(()) => Ok(OwnProbe::Touches),
-                            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
-                            Err(_) => Ok(OwnProbe::Off),
-                        }
-                    },
-                    // its first station touches its own faces: traced from there on them, no
-                    // swap asked, once
-                    |t, b| ask.run_with::<R>(Some(t), false, [None; 2], false, b),
-                );
-                match picked {
-                    Some(Ok((t, out, before))) => {
-                        return Ok(Begun::Started(Started {
-                            first: Some(t),
-                            out,
-                            before,
-                            off: Some(face),
-                        }));
-                    }
-                    // the own-face start chosen does not trace: its refusal stands, not a
-                    // neighbour's start at another station (t2 1218zzGM)
-                    Some(Err(e)) => return Err(e),
-                    None => {}
-                }
-            }
             for t in stations {
                 let at_join = t == tv[0] || t == tv[1];
                 if at_join && marched {
@@ -3576,6 +3526,70 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
             })
         }),
     }
+}
+
+/// Rows `PF5771`, `PF7374`: the link of `ask` whose middle answered `outside` started on its
+/// edge's own two faces at the first of [`inner_stations`] where its ball touches both, or
+/// `None` where it touches them at none: the pin rolls a side onto a smooth neighbour only
+/// where its contact is off the face at every station (`sides_wholly_off`), and else traces
+/// the link on its own faces and rolls its rail over the seam partway (`ProcessRollOver`): the
+/// twisted notch's cap round, on the notch's bottom round beside the join and on the wall past
+/// it. A route chosen from the geometry at the stations, not a retry. A foot off a face split
+/// at a join ([`split_at_join`]) is on the same surface across the split: no roll, the swap's.
+fn started_on_its_own<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
+    ask: &LinkAsk<'_, '_>,
+    outside: &TraceError,
+    tv: [f64; 2],
+    same: S,
+    budget: &mut Budget,
+) -> Result<Option<Started<R::Out>>, TraceError> {
+    let TraceError::StartsOutside { face, .. } = *outside else {
+        return Ok(None);
+    };
+    if split_at_join(ask.body, face, ask.joins) {
+        return Ok(None);
+    }
+    own_face_start(
+        &inner_stations(tv),
+        budget,
+        |t, b| {
+            b.charge(1)?;
+            if let Some(r) = same(Some(t)) {
+                return Ok(OwnProbe::Before(R::ran(r.clone())));
+            }
+            match ask.run_with::<FirstStation>(Some(t), false, [None; 2], false, b) {
+                Ok(()) => Ok(OwnProbe::Touches),
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
+                Err(_) => Ok(OwnProbe::Off),
+            }
+        },
+        // traced once from there on its own faces, no swap asked; a refusal stands, not a
+        // neighbour's start at another station (t2 1218zzGM)
+        |t, b| ask.run_with::<R>(Some(t), false, [None; 2], false, b),
+    )
+    .transpose()
+    .map(|s| {
+        s.map(|(t, out, before)| Started {
+            first: Some(t),
+            out,
+            before,
+            off: Some(face),
+        })
+    })
+}
+
+/// The intervals a link is cut into to tell where its ball's contacts lie (the pin's
+/// `SAMPLES`, `tangent_rollover.rs`).
+const OWN_CUTS: u32 = 16;
+
+/// Row `PF7374`: the stations inside the edge's range `[ta, tb]` a link is tried on its own
+/// faces from, its middle's foot off one: the cuts of the range into [`OWN_CUTS`], but its
+/// middle and its ends, the nearest the middle first (nearer an end a station stalls the
+/// march, [`starts`]).
+fn inner_stations([ta, tb]: [f64; 2]) -> Vec<f64> {
+    let at = |i: u32| ta + (tb - ta) * (f64::from(i) / f64::from(OWN_CUTS));
+    let mid = OWN_CUTS / 2;
+    (1..mid).flat_map(|k| [at(mid - k), at(mid + k)]).collect()
 }
 
 /// Row `PF101`: the link of `ask` that [`started`] left waiting ([`Begun::Waits`]), started
@@ -7769,63 +7783,6 @@ fn run<R: Reach>(
     let measured = curved.is_some() && held_asked.is_none();
     if !neighbours || !slots.iter().any(|&k| on_face(k)) || measured || law.is_some() {
         return traced;
-    }
-    // row PF5771: the swap is for a ball that never touches the face. A chain's link whose
-    // ball touches its own two faces at a station [`started`] tries (off its joins, [`starts`])
-    // is not swapped at its middle: the middle's answer goes back to `started`, which starts
-    // the link at the first such station ([`started`]'s own-face pass), not swapped at an
-    // earlier one. Gated as `started` reads that answer ([`probes_own_start`], t2 1218zzFY)
-    // row PF1992 (rebase onto PF5771): the own-face start reads whether a ball touches the
-    // link's own faces at an interior station; a held chamfer's run off its face is led from
-    // the edge over its own face onto the neighbour ([`neighbour::on_neighbour`], row PF5695 A),
-    // which reads the stations whose feet stay on the own face too. Probed under the held law,
-    // chain_beside_a_window's round link started on its own faces mid-edge and the chain's
-    // groove link ran out (Unrolled NotLine on its slope link)
-    if held_asked.is_none()
-        && probes_own_start(&traced, first, own_past, joins, |f| {
-            split_at_join(body, f, joins)
-        })
-    {
-        let (_, [ta, tb]) = curve_of(body, e)?;
-        for t in starts([ta, tb], joins, neighbours) {
-            if t == ta || t == tb {
-                continue;
-            }
-            let on_own = run::<FirstStation>(
-                body,
-                rims,
-                e,
-                m,
-                Some(t),
-                false,
-                joins,
-                beside,
-                asked,
-                section,
-                tol,
-                own_past,
-                false,
-                centred,
-                rolls,
-                on,
-                across,
-                plain,
-                spined,
-                on_beside,
-                sections,
-                route,
-                crossed,
-                whole,
-                crossings,
-                budget,
-                stop,
-            );
-            match on_own {
-                Ok(()) => return traced,
-                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-                Err(_) => {}
-            }
-        }
     }
     let start = neighbour::Start {
         reading: &reading,
@@ -20894,26 +20851,15 @@ mod tests {
         assert!(got.is_ok(), "{got:?}");
     }
 
-    /// Row `PF5771` (t2 1218zzFY): the own-face probe before a neighbour swap runs only where
-    /// [`started`] reads its answer: from the middle, on the body's faces, where the foot
-    /// starts outside a face not split at a join. A station error (the swap's other case), a
-    /// start at a quarter, a face split at a join, or a trace past a face is left to the swap.
+    /// Row `PF7374`: a link is tried on its own faces at the pin's cuts of its range but the
+    /// middle and the ends, from the middle outward.
     #[test]
-    fn the_own_face_probe_runs_only_where_started_reads_its_answer() {
-        let (edge, face) = (EdgeId::from_raw(0), FaceId::from_raw(1));
-        let joins = [Some(VertexId::from_raw(0)), None];
-        let outside: Result<(), TraceError> = Err(TraceError::StartsOutside { edge, face });
-        let station: Result<(), TraceError> = Err(TraceError::Station {
-            edge,
-            cause: StationError::ParamNotFinite { t: f64::NAN },
-        });
-        let whole = |_: FaceId| false;
-        assert!(probes_own_start(&outside, None, &[], joins, whole));
-        assert!(!probes_own_start(&station, None, &[], joins, whole));
-        assert!(!probes_own_start(&outside, Some(0.25), &[], joins, whole));
-        assert!(!probes_own_start(&outside, None, &[face], joins, whole));
-        assert!(!probes_own_start(&outside, None, &[], [None; 2], whole));
-        assert!(!probes_own_start(&outside, None, &[], joins, |_| true));
+    fn a_link_is_tried_on_its_own_faces_from_its_middle_outward() {
+        let got = inner_stations([0.0, 16.0]);
+        assert_eq!(
+            got,
+            [7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15].map(f64::from)
+        );
     }
 
     /// Row `PF5771` (t2 1218zzGM): where the own-face probe touches at a station and the full
