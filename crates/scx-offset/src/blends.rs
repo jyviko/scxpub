@@ -1582,6 +1582,9 @@ fn rebuild<K>(
     };
     let mut blend_asks: Vec<BlendAsk> = Vec::with_capacity(carried.len());
     let mut rounds = Vec::new();
+    // the blends each asked edge is the edge of: several only where alike blends of one edge
+    // are not told apart
+    let mut owners: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
     let mut asks_linked: Vec<bool> = Vec::with_capacity(carried.len());
     // the asks that put back a round read at samples
     let mut asks_sampled: Vec<bool> = Vec::with_capacity(carried.len());
@@ -1712,6 +1715,26 @@ fn rebuild<K>(
                 continue;
             }
         }
+        // Alike blends between the same two faces share this ask: each goes on by the piece of
+        // the edge it left, all of them on every piece where the pieces are not told apart.
+        let peers: Vec<&Carried> = carried
+            .iter()
+            .filter(|o| {
+                o.face == c.face || (alike && o.supports.iter().all(|s| c.supports.contains(s)))
+            })
+            .collect();
+        let ids: Vec<FaceId> = peers.iter().map(|o| o.face).collect();
+        if ids.len() > 1 {
+            for o in peers {
+                let own = own_piece(body, &moved, (o, &ids), &gone, &edges);
+                for e in own.into_iter().flatten() {
+                    owners.insert(e, vec![o.face]);
+                }
+            }
+        }
+        for &e in &edges {
+            owners.entry(e).or_insert_with(|| ids.clone());
+        }
         if matches!(size, AskSize::Radius(_)) && c.section == Section::Circle {
             rounds.extend(edges.iter().map(|&id| (id, c.face)));
         }
@@ -1765,7 +1788,34 @@ fn rebuild<K>(
         }
         let done = made.done;
         cx.metered(&mut budget, |cx| gate(&done.body, cx))?;
-        let new: Vec<FaceId> = done.changes.faces.created.iter().map(|(f, _)| *f).collect();
+        // Trimming a round at an oblique stop can replace a support
+        // as well. Its new face still carries the old support, so only
+        // exclude the blend patches themselves when restoring rails.
+        // Whose a patch is, its asked edge tells: by the blend's list of the faces it made, or,
+        // for one cut again after it was listed (three chamfers at a corner), by its origins.
+        let mut new: Vec<(FaceId, Vec<FaceId>)> = Vec::new();
+        for (f, origins) in &done.changes.faces.created {
+            let listed: Vec<EdgeId> = made
+                .made
+                .iter()
+                .filter(|m| m.face() == *f)
+                .map(scx_blend::MadeFace::edge)
+                .collect();
+            let from = |o: &Origin| match o {
+                Origin::Edge(e) => Some(*e),
+                _ => None,
+            };
+            if listed.is_empty() && origins.iter().any(|o| matches!(o, Origin::Face(_))) {
+                continue;
+            }
+            let edges = if listed.is_empty() {
+                origins.iter().filter_map(from).collect()
+            } else {
+                listed
+            };
+            let of = edges.iter().filter_map(|e| owners.get(e)).flatten();
+            new.push((*f, of.copied().collect()));
+        }
         let mut out = Done::new(moved, changes, report).then(done.kind());
         restore(body, carried, &new, &mut out);
         out
@@ -1898,15 +1948,17 @@ fn stretch_asks<K>(
 
 /// The lineage of the blends made again (the pin's `OffsetFacesExecutive::restore`, step 6 of
 /// `OffsetFaces`, row PF4601): each face of `new` (the faces the reblend made, in `out`'s body)
-/// beside both supports of a blend of `carried` is that blend made again, the first such blend
-/// in `carried`'s order; its edges stand for the blend's old ones: an edge across a support for
+/// beside both supports of a blend of `carried` is that blend made again: the one whose edge it was
+/// asked on, where that is known, else the only pair it lies beside; alike blends of one edge that
+/// are not told apart are each of them, and blends of different edges leave it unnamed, never the
+/// first of them. Its edges stand for the blend's old ones: an edge across a support for
 /// the blend's rails on that support, one with the face on both sides for its seam, and one
 /// across another face for its end edges across that face (or, between two blends made again,
 /// for the end edges where those two blends met). `out` is the whole edit from `body`: only the
 /// origins of the faces and edges it made are rewritten, so a reference to the old blend or its
 /// edges finds the new ones, as the pin's tags carry it. A face beside no carried blend's two
 /// supports (a corner patch) keeps what the blend gave it.
-fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K>) {
+fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], out: &mut Done<K>) {
     let final_body = &out.body;
     let changes = &out.changes;
     // where each face of `body` went, among the faces the reblend did not make
@@ -1915,7 +1967,7 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K
             .faces
             .kept(f)
             .into_iter()
-            .filter(|g| !new.contains(g) && final_body.face(*g).is_some())
+            .filter(|g| !new.iter().any(|(id, _)| id == g) && final_body.face(*g).is_some())
             .collect()
     };
     // the faces across edge `e` of `b` from face `f`
@@ -1926,7 +1978,8 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K
     };
     // each new face with the carried blend it is
     let mut faces: Vec<(FaceId, &Carried)> = Vec::new();
-    for &f in new {
+    for (f, owner) in new {
+        let f = *f;
         let Some(face) = final_body.face(f) else {
             continue;
         };
@@ -1937,34 +1990,49 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K
         // A mitred round can also end on the support of its neighbour.
         // When both pairs match, prefer the pair meeting along the rails:
         // a circular end on a plane is not a cylinder's line of contact.
-        let mut candidates = carried.iter().filter(|c| {
-            c.supports
+        let both = |on: &BTreeSet<FaceId>| -> Vec<&Carried> {
+            carried
                 .iter()
-                .all(|&s| now(s).iter().any(|g| beside.contains(g)))
-        });
-        let first = candidates.next();
-        let found = if candidates.next().is_some() {
+                .filter(|c| {
+                    c.supports
+                        .iter()
+                        .all(|&s| now(s).iter().any(|g| on.contains(g)))
+                })
+                .collect()
+        };
+        let mut found = both(&beside);
+        if !owner.is_empty() {
+            // The edge it was asked on tells whose it is. At a mitre a patch can also touch
+            // both supports of its neighbour, never a reason to take the neighbour's name.
+            found.retain(|c| owner.contains(&c.face));
+        } else if found.len() > 1 {
+            // the pair met along the rails: a circular end on a plane is no line of contact
             let rails: BTreeSet<_> = face
                 .uses()
                 .filter(|u| rules(face.surface(), u.edge().shape()))
                 .flat_map(|u| across(final_body, u.edge().id(), f))
                 .collect();
-            carried
-                .iter()
-                .find(|c| {
-                    c.supports
-                        .iter()
-                        .all(|&s| now(s).iter().any(|g| rails.contains(g)))
-                })
-                .or(first)
-        } else {
-            first
-        };
-        if let Some(c) = found {
-            faces.push((f, c));
+            let along = both(&rails);
+            if !along.is_empty() {
+                found = along;
+            }
+            // Pieces of one blend (a law round's): it is each of them. Blends of different
+            // edges: not told, it keeps what the blend gave it.
+            let pair = |c: &Carried| BTreeSet::from(c.supports);
+            if let Some(a) = found.first().map(|c| pair(c))
+                && found.iter().any(|c| pair(c) != a)
+            {
+                continue;
+            }
+        }
+        for c in found {
+            if !faces.iter().any(|(g, o)| *g == f && o.face == c.face) {
+                faces.push((f, c));
+            }
         }
     }
-    let mut edges: Vec<(EdgeId, Vec<EdgeId>)> = Vec::new();
+    // each of their edges, the face it was read on and the old edges it is
+    let mut edges: Vec<(EdgeId, FaceId, Vec<EdgeId>)> = Vec::new();
     for &(f, c) in &faces {
         let Some(old) = body.face(c.face) else {
             continue;
@@ -1985,26 +2053,45 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K
                         ([], []) => true,
                         ([g], [h]) => {
                             // the end edge where two blends made again met
-                            match faces.iter().find(|(n, _)| n == g) {
-                                Some((_, other)) => *h == other.face,
+                            let mut others = faces.iter().filter(|(n, _)| n == g).peekable();
+                            if others.peek().is_some() {
+                                others.any(|(_, other)| *h == other.face)
+                            } else {
                                 // a rail for the rail on the same support, an end edge for
                                 // the end edge on the same face
-                                None => now(*h).contains(g),
+                                now(*h).contains(g)
                             }
                         }
                         _ => false,
                     }
                 })
                 .collect();
-            if !olds.is_empty() && !edges.iter().any(|(x, _)| *x == e) {
-                edges.push((e, olds));
+            if olds.is_empty() {
+                continue;
+            }
+            match edges.iter_mut().find(|(x, _, _)| *x == e) {
+                None => edges.push((e, f, olds)),
+                // a face that is several old ones: its edges are theirs too
+                Some((_, on, had)) if *on == f => {
+                    for o in olds {
+                        if !had.contains(&o) {
+                            had.push(o);
+                        }
+                    }
+                }
+                Some(_) => {}
             }
         }
     }
     let changes = &mut out.changes;
     for (f, origins) in &mut changes.faces.created {
-        if let Some((_, c)) = faces.iter().find(|(n, _)| n == f) {
-            *origins = scx_brep::Origins::new(vec![Origin::Face(c.face)]);
+        let olds: Vec<Origin> = faces
+            .iter()
+            .filter(|(n, _)| n == f)
+            .map(|(_, c)| Origin::Face(c.face))
+            .collect();
+        if !olds.is_empty() {
+            *origins = scx_brep::Origins::new(olds);
         }
     }
     // A reblend may first have been recorded as a piece of a
@@ -2017,7 +2104,7 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[FaceId], out: &mut Done<K
         split.pieces.len() >= 2
     });
     for (e, origins) in &mut changes.edges.created {
-        if let Some((_, olds)) = edges.iter().find(|(x, _)| x == e) {
+        if let Some((_, _, olds)) = edges.iter().find(|(x, _, _)| x == e) {
             *origins = scx_brep::Origins::new(olds.iter().map(|&o| Origin::Edge(o)).collect());
         }
     }
@@ -2364,7 +2451,7 @@ mod pf7052 {
                 picked: false,
                 stretches: None,
             };
-            restore(&body, &[old], &[made], &mut out);
+            restore(&body, &[old], &[(made, Vec::new())], &mut out);
             let origins = out.changes.faces.origins(made).unwrap();
             let origins: Vec<_> = origins.iter().collect();
             assert_eq!(origins, [&Origin::Face(face)], "{mirrored}");
