@@ -2470,31 +2470,31 @@ mod tests {
                 })
             })
             .collect();
-        let mut line = |(p, a): (Point3, _), (q, b): (Point3, _)| {
+        let mut edge = |(p, a): (Point3, _), (q, b): (Point3, _), late: Option<f64>| {
+            let curve = if let Some(g) = late {
+                let p = p + Vec3::Y * g;
+                let points = [p, p + (q - p) * 0.5, q].map(|p| [p.x, p.y, p.z]);
+                let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+                let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
+                let net = scx_nurbs::NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+                Curve::Nurbs(std::sync::Arc::new(net))
+            } else {
+                Curve::Line(scx_curve::Line::new(p, q - p).unwrap())
+            };
             let shape = EdgeShape::Curve {
-                curve: Curve::Line(scx_curve::Line::new(p, q - p).unwrap()),
+                curve,
                 interval: Extent1d::new(0.0, 1.0).unwrap(),
             };
             draft.add_edge(EdgeGeom::new(shape, [a, b])).unwrap()
         };
-        let mut joins: Vec<_> = at.iter().map(|&[p, q]| line(p, q)).collect();
-        if let Some((i, g)) = gap {
-            let [(p, a), (q, b)] = at[i];
-            let p = p + Vec3::Y * g;
-            let mid = p + (q - p) * 0.5;
-            let points = [p, mid, q].map(|p| [p.x, p.y, p.z]).to_vec();
-            let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-            let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
-            let net = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
-            let shape = EdgeShape::Curve {
-                curve: Curve::Nurbs(std::sync::Arc::new(net)),
-                interval: Extent1d::new(0.0, 1.0).unwrap(),
-            };
-            joins[i] = draft.add_edge(EdgeGeom::new(shape, [a, b])).unwrap();
-        }
+        let joins: Vec<_> = at
+            .iter()
+            .enumerate()
+            .map(|(i, &[p, q])| edge(p, q, gap.filter(|g| g.0 == i).map(|g| g.1)))
+            .collect();
         let sides: Vec<_> = at
             .windows(2)
-            .map(|w| [0, 1].map(|k| line(w[0][k], w[1][k])))
+            .map(|w| [0, 1].map(|k| edge(w[0][k], w[1][k], None)))
             .collect();
         for (i, [near, far]) in sides.into_iter().enumerate() {
             let (p, q) = (at[i][0].0, at[i + 1][0].0);
