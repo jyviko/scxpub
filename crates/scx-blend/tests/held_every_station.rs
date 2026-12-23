@@ -219,7 +219,8 @@ fn a_slanted_cylinders_rim_holds_its_distance_at_its_sharp_middle_and_wide_stati
 /// along the plane and 1 of arc along the wall in the plane square to the rim, less its moment
 /// times the rim's curvature: 24.304844276 and 16.751347649 mm3, the same at 200 and 400 steps an
 /// arc; the same integral gives the slanted top's 14.961742347 above. One offset round the whole
-/// rim removes 11.934 and 5.374.
+/// rim removes 11.934 and 5.374. The plate's rim takes 1 along the plane and 0.8 along the bore as
+/// well, and the other way round: 13.427791238 and 13.229719642 by the same integral.
 #[test]
 fn a_leaning_bars_and_a_leaning_bores_level_rim_hold_their_distance() {
     let block = |at: [f64; 3], size: [f64; 3]| {
@@ -246,11 +247,30 @@ fn a_leaning_bars_and_a_leaning_bores_level_rim_hold_their_distance() {
         &leaning(5.0, 30.0),
         BooleanOp::Subtract,
     );
-    for (what, body, z, full, removed) in [
-        ("bar", bar, 20.0, 4436.945_874_3, 24.304_844_276),
-        ("plate", plate, 0.0, 15_093.100_317_5, 16.751_347_649),
+    let (bar_full, plate_full) = (4436.945_874_3, 15_093.100_317_5);
+    for (what, body, z, full, on_plane, on_wall, removed) in [
+        ("bar", &bar, 20.0, bar_full, 1.0, 1.0, 24.304_844_276),
+        ("plate", &plate, 0.0, plate_full, 1.0, 1.0, 16.751_347_649),
+        (
+            "plate 1 / 0.8",
+            &plate,
+            0.0,
+            plate_full,
+            1.0,
+            0.8,
+            13.427_791_238,
+        ),
+        (
+            "plate 0.8 / 1",
+            &plate,
+            0.0,
+            plate_full,
+            0.8,
+            1.0,
+            13.229_719_642,
+        ),
     ] {
-        let before = vol(&body);
+        let before = vol(body);
         assert!((before - full).abs() < 1e-6, "{what}: {before}");
         let level = |f: FaceId| match body.face(f).unwrap().surface() {
             Surface::Plane(p) => {
@@ -265,13 +285,21 @@ fn a_leaning_bars_and_a_leaning_bores_level_rim_hold_their_distance() {
             .map(|e| e.id())
             .collect();
         assert!(!rim.is_empty(), "{what}");
+        let size = if on_plane == on_wall {
+            Chamfer::Equal(mm(on_plane))
+        } else {
+            Chamfer::Distances {
+                first: mm(on_plane),
+                second: mm(on_wall),
+                along: body.faces().map(|f| f.id()).find(|&f| level(f)).unwrap(),
+            }
+        };
         let ask = BlendAsk {
             edges: rim,
-            size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+            size: Size::Chamfer(size),
             section: Section::Chord,
         };
-        let out =
-            with_cx(|cx| blend(&body, &[ask], cx).unwrap_or_else(|e| panic!("{what}: {e:?}")));
+        let out = with_cx(|cx| blend(body, &[ask], cx).unwrap_or_else(|e| panic!("{what}: {e:?}")));
         full_clean(&out.done.body, what);
         let got = before - vol(&out.done.body);
         println!("{what}: removed {got}, off {:+e}", got - removed);

@@ -14061,10 +14061,18 @@ impl<'a> Tracer<'a> {
         let (lo, hi) = (t[0].min(t[1]), t[0].max(t[1]));
         let [ta, tb] = self.edge_t;
         // the stations hold their distances from the spine, so no bound of theirs sees a spine
-        // that has left the walls: that is measured here
+        // that has left the walls: that is measured here, at three stations of the span (a
+        // sample). Not at an end whose curve is not the walls' (none was followed there,
+        // [`met_past`]: a wall's domain ends with the edge, a loft's crease at its corner):
+        // there is no wall to stand on, and the sections go on from the edge's own curve
+        let spine = self.blend.spine();
+        let followed = |u: f64| {
+            (u < ta.min(tb) && !spine.before().is_empty())
+                || (u > ta.max(tb) && !spine.after().is_empty())
+        };
         let seeds = span.controls().map(|[p, ..]| p);
         for u in [lo, 0.5 * (lo + hi), hi] {
-            if u < ta.min(tb) || u > ta.max(tb) {
+            if followed(u) {
                 spine_on_walls(self.edge, &self.blend, u, seeds, self.tol, budget, stop)?;
             }
         }
@@ -14073,7 +14081,6 @@ impl<'a> Tracer<'a> {
             .past
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let spine = self.blend.spine();
         let [s0, s1] = self.blend.supports();
         let feet = |k: usize, part: [f64; 2]| {
             crate::wedge::feet_over(span, [s0.surface(), s1.surface()], k, part)
