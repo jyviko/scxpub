@@ -39,6 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -66,6 +67,84 @@ struct Rolled {
     per_radius: f64,
 }
 
+/// The refusal of an equal chamfer that takes a ball's flat whole (row `PF7129`): the flat is
+/// the disc a plane cuts off a solid ball, its whole rim asked, and the chamfer's foot on it is
+/// the size in from the rim. So at the rim's own radius nothing is left of the flat: the size
+/// named is that radius less the fit margin. Read ahead of the plan, whose trace stops there at a ball tighter than the
+/// chamfer needs, naming no size of the chamfer's.
+fn ball_flat_taken(
+    body: &Brep,
+    asks: &[BlendAsk],
+    (zone, tol): (f64, f64),
+    budget: &mut Budget,
+) -> Result<Option<InsertError>, InsertError> {
+    let mut least: Option<(f64, EdgeId)> = None;
+    for ask in asks {
+        let Size::Chamfer(Chamfer::Equal(size)) = ask.size else {
+            continue;
+        };
+        for &e in &ask.edges {
+            budget.charge(1)?;
+            let Some(edge) = body.edge(e) else { continue };
+            let EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } = edge.shape()
+            else {
+                continue;
+            };
+            let radius = c.radius().mm();
+            if size.mm() < radius - zone {
+                continue;
+            }
+            let (mut flat, mut ball) = (None, false);
+            for f in edge.fins() {
+                let Some(face) = body.face(f.face) else {
+                    continue;
+                };
+                match face.surface() {
+                    Surface::Plane(_) => flat = Some(face),
+                    // the part inside the ball: the rim is convex
+                    Surface::Sphere(s) => {
+                        let away = edge.start().point() - s.frame().origin();
+                        ball = crate::chain::outward(body, f.face, away)
+                            .is_some_and(|n| n.dot(away) > 0.0);
+                    }
+                    _ => {}
+                }
+            }
+            // the disc itself: one loop, all of it asked at sizes that take it
+            let whole = flat.is_some_and(|f| {
+                f.loops().count() == 1
+                    && f.uses().all(|u| {
+                        let x = u.edge().id();
+                        let asked = asks.iter().any(|a| {
+                            a.edges.contains(&x)
+                                && matches!(a.size, Size::Chamfer(Chamfer::Equal(s)) if s.mm() >= radius - zone)
+                        });
+                        let same = body.edge(x).is_some_and(|x| {
+                            matches!(x.shape(), EdgeShape::Curve { curve: Curve::Circle(d), .. }
+                                if (d.radius().mm() - radius).abs() <= zone
+                                    && (d.frame().origin() - c.frame().origin()).length() <= zone)
+                        });
+                        asked && same
+                    })
+            });
+            if ball && whole && least.is_none_or(|(r, _)| radius < r) {
+                least = Some((radius, e));
+            }
+        }
+    }
+    // at the rim's radius itself the flat is a point: the size named is short of it, as for a
+    // polygon ([`taken_whole`]), and is built before it is named (`fit_named_if_built`)
+    Ok(least.map(|(radius, e)| {
+        let accuracy = body
+            .edge(e)
+            .map_or(0.0, |x| crate::chain::accuracy(body, x));
+        InsertError::too_large(e, radius - FIT_MARGIN * accuracy.max(tol))
+    }))
+}
+
 /// The refusal of `asks` on `body` where they take a convex polygon face whole (module
 /// docs): [`InsertError::TooLarge`] on the face's first asked edge, naming the least bound
 /// over the faces sized, less the fit margin. `None` where no face is taken whole.
@@ -79,6 +158,11 @@ pub(crate) fn taken_whole(
     cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
     let mut budget = cx.budget();
+    let near = cx.doc.resolution();
+    let near = (near.zone().mm(), near.approx().mm());
+    if let Some(refused) = ball_flat_taken(body, asks, near, &mut budget)? {
+        return Ok(Some(refused));
+    }
     let sized = sized_edges(asks);
     if sized.len() < 3 {
         return Ok(None);

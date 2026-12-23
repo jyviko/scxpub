@@ -69,9 +69,16 @@ fn capped(r: f64, c: [f64; 3]) -> Brep {
 }
 
 /// The rim arcs, each with the direction of its circle's face from the cube's centre and its
-/// middle point.
+/// middle point. The ball's own seam is a circle too, between two sides of the ball: no rim.
 fn arcs(b: &Brep) -> Vec<(EdgeId, [i32; 3], Point3)> {
+    let flat = |f: FaceId| {
+        matches!(
+            b.face(f).map(scx_brep::Face::surface),
+            Some(Surface::Plane(_))
+        )
+    };
     b.edges()
+        .filter(|e| e.fins().any(|f| flat(f.face)))
         .filter_map(|e| match e.shape() {
             EdgeShape::Curve {
                 curve: curve @ Curve::Circle(c),
@@ -794,5 +801,344 @@ fn one_circle_alone_at_the_touch_is_rounded_whole() {
     ] {
         let got = built(&b, &[ask(top.clone(), s)], Proofs::Sample).unwrap();
         holds(&got, truth, WITHIN, &top, "one circle at the touch");
+    }
+}
+
+/// Below the touch, past the size where neighbouring circles' rounds cross on the ball (row
+/// `PF7129`): 6 plane faces, 6 rounds and what is left of the ball, `ball` faces, and between
+/// each two neighbouring rounds one sharp line in the plane midway between their faces.
+fn crossed(got: &Blended, truth: f64, ball: usize, picked: &[EdgeId], what: &str) {
+    holds(got, truth, WITHIN, picked, what);
+    let out = &got.done.body;
+    assert_eq!(out.faces().count(), 12 + ball, "{what}:\n{}", listed(out));
+    let made: BTreeSet<FaceId> = got.made.iter().map(scx_blend::MadeFace::face).collect();
+    assert_eq!(made.len(), 6, "{what}");
+    let mut met: BTreeSet<Vec<FaceId>> = BTreeSet::new();
+    for e in out.edges() {
+        let beside: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
+        if beside.len() < 2 || !beside.is_subset(&made) {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("{what}: a line without a curve");
+        };
+        met.insert(beside.into_iter().collect());
+        for k in 0..=8 {
+            let p = curve.point(interval.min() + interval.length() * f64::from(k) / 8.0);
+            let mut far = [p.x.abs(), p.y.abs(), p.z.abs()];
+            far.sort_by(f64::total_cmp);
+            assert!(
+                far[2] - far[1] <= 1e-5,
+                "{what}: {p:?} is off the middle plane"
+            );
+        }
+    }
+    assert_eq!(met.len(), 12, "{what}: each pair of neighbours meets");
+}
+
+/// (R, size, truth, faces left of the ball). Truth: the body is star shaped about the ball's
+/// centre, so a third of the cube of its reach over the directions; one integral in the angle
+/// from a face's axis. The circles' rounds cross from chamfer `R (45 deg - acos(10 / R))`, 0.7643
+/// at R 13.4, and the ball's last 8 triangles go where 45 is 54.7356 (3.0413 there).
+fn all_six(ask: Ask, cases: &[(f64, f64, f64, usize)]) {
+    for &(r, s, truth, ball) in cases {
+        let b = capped(r, [0.0; 3]);
+        let edges = all_of(&b);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("R {r} s {s} {proofs:?}");
+            let got = built(&b, &[ask(edges.clone(), s)], proofs)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            crossed(&got, truth, ball, &edges, &what);
+        }
+    }
+}
+
+#[test]
+fn chamfers_of_whole_circles_that_cross_meet_in_a_sharp_line() {
+    all_six(
+        chamfer,
+        &[
+            (13.4, 1.0, 7_289.082_299_209, 8),
+            (13.4, 0.8, 7_331.275_142_432, 8),
+            // from here the feet pass over the neighbours' flats
+            (13.4, 1.75, 7_064.066_747_381, 8),
+            (13.4, 2.5, 6_755.043_029_470, 8),
+            (14.1, 0.25, 7_699.629_778_994, 8),
+            (11.0, 4.2, 4_413.513_886_592, 8),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "PF6453: the Boolean leaves the two rounds' tori unresolved near a line's end"]
+fn rounds_of_whole_circles_that_cross_meet_in_a_sharp_line() {
+    all_six(
+        round,
+        &[
+            (13.4, 1.9, 7_381.472_524_207, 8),
+            (13.4, 2.0, 7_378.600_553_305, 8),
+            (13.4, 3.0, 7_339.334_376_747, 8),
+            (13.4, 4.0, 7_279.454_147_986, 8),
+            (14.1, 0.25, 7_706.904_656_492, 8),
+        ],
+    );
+}
+
+/// Past the size that uses up the ball's last pieces the blends alone meet, three at a corner.
+#[test]
+fn blends_that_take_the_last_of_the_ball_meet_at_corners() {
+    all_six(
+        chamfer,
+        &[
+            (13.4, 3.5, 6_255.739_498_804, 0),
+            (13.4, 8.9, 2_913.522_757_976, 0),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "PF6453: the Boolean leaves the two rounds' tori unresolved near a line's end"]
+fn rounds_that_take_the_last_of_the_ball_meet_at_corners() {
+    all_six(round, &[(13.4, 6.0, 7_086.889_429_541, 0)]);
+}
+
+/// Two of the six circles alone, two sizes, and a ball off centre where only some neighbours'
+/// blends cross (0.5: those of the far face stand clear).
+#[test]
+fn only_the_circles_that_cross_are_joined() {
+    let on = |b: &Brep, d: [i32; 3]| -> Vec<EdgeId> {
+        let found: Vec<EdgeId> = arcs(b).iter().filter(|a| a.1 == d).map(|a| a.0).collect();
+        assert!(!found.is_empty(), "{d:?}");
+        found
+    };
+    let (x, z) = ([1, 0, 0], [0, 0, 1]);
+    let cases: [(&str, Ask, f64, f64, f64); 2] = [
+        ("two chamfers", chamfer, 1.5, 1.5, 7_316.868_383_815),
+        ("unequal chamfers", chamfer, 1.5, 1.0, 7_341.551_831_788),
+    ];
+    let b = capped(13.4, [0.0; 3]);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (name, ask, sx, sz, truth) in cases {
+            let what = format!("{name} {proofs:?}");
+            let (ex, ez) = (on(&b, x), on(&b, z));
+            let got = built(&b, &[ask(ex.clone(), sx), ask(ez.clone(), sz)], proofs)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            holds(&got, truth, WITHIN, &[ex, ez].concat(), &what);
+        }
+        for (c, ask, s, truth) in [
+            (0.3, chamfer as Ask, 1.0, 7_284.332_878_457),
+            (0.5, chamfer, 1.0, 7_275.726_657_307),
+        ] {
+            let b = capped(13.4, [c, 0.0, 0.0]);
+            let what = format!("off by {c}, size {s}, {proofs:?}");
+            let edges = all_of(&b);
+            let got = built(&b, &[ask(edges.clone(), s)], proofs)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            holds(&got, truth, WITHIN, &edges, &what);
+        }
+    }
+}
+
+/// Two circles asked apart, the one chamfer so wide (from about 1.53) that it reaches the flats
+/// beside it, which are not picked. Such asks are built one after the other, so the circles are
+/// never read together, and the first is refused (`BL35`), as before the row.
+#[test]
+#[ignore = "two asks, one reaching an unpicked flat: built one after the other and refused"]
+fn a_chamfer_past_an_unpicked_flat_meets_its_unequal_neighbour() {
+    let b = capped(13.4, [0.0; 3]);
+    let on = |d: [i32; 3]| -> Vec<EdgeId> {
+        arcs(&b).iter().filter(|a| a.1 == d).map(|a| a.0).collect()
+    };
+    let (x, z) = (on([1, 0, 0]), on([0, 0, 1]));
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let asks = [chamfer(x.clone(), 2.0), chamfer(z.clone(), 1.0)];
+        let got = built(&b, &asks, proofs).unwrap_or_else(|e| panic!("{proofs:?}: {e}"));
+        let picked = [x.clone(), z.clone()].concat();
+        holds(&got, 7_305.900_599_387, WITHIN, &picked, "2 beside 1");
+    }
+}
+
+/// Two rounds of [`only_the_circles_that_cross_are_joined`], and the ball off centre.
+#[test]
+#[ignore = "PF6453: the Boolean leaves the two rounds' tori unresolved near a line's end"]
+fn only_the_rounds_that_cross_are_joined() {
+    let b = capped(13.4, [0.0; 3]);
+    let two: Vec<EdgeId> = arcs(&b)
+        .iter()
+        .filter(|a| a.1 == [1, 0, 0] || a.1 == [0, 0, 1])
+        .map(|a| a.0)
+        .collect();
+    let off = capped(13.4, [0.5, 0.0, 0.0]);
+    let all = all_of(&off);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (b, edges, s, truth) in [
+            (&b, &two, 2.5, 7_390.926_591_121),
+            (&off, &all, 2.0, 7_362.910_425_835),
+        ] {
+            let what = format!("size {s}, {proofs:?}");
+            let got = built(b, &[round(edges.clone(), s)], proofs)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            holds(&got, truth, WITHIN, edges, &what);
+        }
+    }
+}
+
+/// The real limit: a chamfer as wide as the flat's own radius, `sqrt(R^2 - 100)`, leaves nothing
+/// of the flat. It is refused with a size just short of that, whether or not the chamfers cross
+/// before it.
+#[test]
+fn a_chamfer_that_uses_up_the_flat_is_refused_with_the_flats_radius() {
+    for (r, s) in [(11.0, 4.7), (10.5, 3.3), (13.4, 9.0)] {
+        let b = capped(r, [0.0; 3]);
+        let limit = (r * r - 100.0_f64).sqrt();
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            match built(&b, &[chamfer(all_of(&b), s)], proofs) {
+                Err(InsertError::TooLarge { fits, .. }) => {
+                    assert!(
+                        (limit - 0.02..limit).contains(&fits),
+                        "R {r} {proofs:?}: {fits}"
+                    );
+                }
+                Err(e) => panic!("R {r} s {s} {proofs:?}: {e} ({e:?})"),
+                Ok(_) => panic!("R {r} s {s} {proofs:?}: built"),
+            }
+        }
+    }
+}
+
+/// A ball of radius 10 about the origin cut flat 5 from its centre, square to each of `axes`.
+fn ball_cut(axes: &[Vec3]) -> Brep {
+    under(Proofs::Prove, |cx| {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let at = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+        let mut ball = scx_make::sphere(&at, mm(10.0), cx).unwrap().body;
+        for &z in axes {
+            let y = Vec3::Y;
+            let x = y.cross(z);
+            let corner = Frame::new(o - z * 25.0 - x * 15.0 - y * 15.0, z, x).unwrap();
+            let below = scx_make::block(&corner, [mm(30.0); 3], cx).unwrap().body;
+            ball = boolean(&ball, &below, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+        }
+        ball
+    })
+}
+
+/// Two flats 5 from the centre of a ball of radius 10, both chamfered 6. The rims stand clear
+/// of each other and each flat keeps the radius `sqrt(75) - 6`, but each foot is 94.38 degrees
+/// from its axis: together the chamfers take all of the ball, their feet's circles never cross,
+/// and the two cones meet in one line all round.
+///
+/// Truth: twice a third of the cube of the reach over the directions nearer the one axis, by
+/// Gauss's rule. For opposed axes it is two cone frusta, `2 pi h (a^2 + a m + m^2) / 3` with
+/// `a = sqrt(75) - 6`, `h = 5` and `m` where the chamfer's section passes the middle: the same
+/// to 1e-10.
+#[test]
+fn two_chamfers_that_take_all_of_the_ball_meet_all_round() {
+    for (apart, truth) in [
+        (175.0_f64, 1_179.197_872_123),
+        (178.0, 1_174.520_200_745),
+        (180.0, 1_173.633_757_107),
+    ] {
+        let g = apart.to_radians();
+        let b = ball_cut(&[Vec3::Z, Vec3::new(fmath::sin(g), 0.0, fmath::cos(g))]);
+        let edges = arcs(&b).into_iter().map(|x| x.0).collect::<Vec<_>>();
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("axes {apart} apart, {proofs:?}");
+            let got = built(&b, &[chamfer(edges.clone(), 6.0)], proofs)
+                .unwrap_or_else(|e| panic!("{what}: {e} ({e:?})"));
+            holds(&got, truth, WITHIN, &edges, &what);
+            let out = &got.done.body;
+            assert_eq!(out.faces().count(), 4, "{what}:\n{}", listed(out));
+        }
+    }
+}
+
+/// Rows `PF7130`, `PF7211`: a blend that runs all the way round its flat has one seam, and that seam ends
+/// at a corner the round has anyway, so no edge or vertex is there for nothing. Counted from the
+/// shape: 8 triangles of the ball give 24 corners and 24 arcs, 12 sharp lines join them, and
+/// each of the 6 flats adds its rail, the one vertex on it and the seam: 48 edges, 30 vertices.
+/// With the ball gone the 8 corners, 12 lines and the same 6 rails and seams: 24 and 14.
+#[test]
+fn a_whole_blends_seam_ends_at_a_corner() {
+    let cases: [(Ask, f64, f64, usize, usize); 9] = [
+        (chamfer, 14.6, 1.0, 48, 30),
+        (chamfer, 13.4, 1.0, 48, 30),
+        (chamfer, 14.0, 1.0, 48, 30),
+        (chamfer, 14.5, 1.0, 48, 30),
+        // past 1.714 at R 15 the ball is gone
+        (chamfer, 15.0, 2.0, 24, 14),
+        (chamfer, 13.4, 3.5, 24, 14),
+        (round, 14.2, 1.5, 48, 30),
+        (round, touch(), 1.0, 48, 30),
+        // the ball is gone
+        (round, 14.2, 4.3, 24, 14),
+    ];
+    let mut wrong = Vec::new();
+    for (ask, r, s, edges, vertices) in cases {
+        let b = capped(r, [0.0; 3]);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("R {r} s {s} {proofs:?}");
+            match built(&b, &[ask(all_of(&b), s)], proofs) {
+                Ok(got) => {
+                    let out = &got.done.body;
+                    let n = (out.edges().count(), out.vertices().count());
+                    if n != (edges, vertices) {
+                        wrong.push(format!("{what}: {n:?}, not {:?}", (edges, vertices)));
+                    }
+                }
+                Err(e) => wrong.push(format!("{what}: {e}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same at radius 14, round 1, which only Sample builds yet (row `PF6453`): here two rounds'
+/// seams end at one place of the line they meet in, and both go.
+#[test]
+fn two_seams_that_end_at_one_place_both_go_to_a_corner() {
+    let b = capped(14.0, [0.0; 3]);
+    let edges = all_of(&b);
+    let got = built(&b, &[round(edges.clone(), 1.0)], Proofs::Sample).unwrap();
+    holds(&got, 7_665.846_737_604, WITHIN, &edges, "R 14 s 1");
+    let out = &got.done.body;
+    assert_eq!((out.edges().count(), out.vertices().count()), (48, 30));
+}
+
+/// Off centre by 0.3 and 0.5 every seam still ends at a corner: no vertex joins just the two
+/// halves of one sharp line and a seam.
+#[test]
+fn an_off_centre_balls_seams_end_at_corners() {
+    for (ask, r, c, s) in [
+        (chamfer as Ask, 14.6, 0.3, 1.0),
+        (chamfer, 13.4, 0.5, 1.0),
+        // the ball is gone, no three corners alike
+        (chamfer, 13.4, 0.3, 3.5),
+        (round, 14.0, 0.3, 1.5),
+    ] {
+        let b = capped(r, [c, 0.0, 0.0]);
+        let got = built(&b, &[ask(all_of(&b), s)], Proofs::Sample)
+            .unwrap_or_else(|e| panic!("R {r} off by {c}: {e}"));
+        let out = &got.done.body;
+        let seams: Vec<EdgeId> = out
+            .edges()
+            .filter(|e| {
+                let f: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
+                f.len() == 1
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        for v in out.vertices() {
+            let at: Vec<EdgeId> = v.edges().map(scx_brep::Edge::id).collect();
+            let others: Vec<_> = at.iter().filter(|e| !seams.contains(e)).collect();
+            // a corner, or the one vertex of a closed rail
+            assert!(
+                others.len() != 2 || others[0] == others[1],
+                "R {r} off by {c}: a vertex splits a line\n{}",
+                listed(out)
+            );
+        }
     }
 }

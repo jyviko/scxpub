@@ -183,6 +183,13 @@ pin twisted_star_sweeps root_vertex
 pin twisted_star_sweeps root_vertex_nurbs
 pin two_cylinders seam_beside_corner_15
 pin two_cylinders seam_beside_corner_16
+scx box_sphere_cap ball_14_chamfer
+scx box_sphere_cap ball_14_round
+scx box_sphere_cap caps_cross_ball_gone
+scx box_sphere_cap caps_cross_chamfer
+scx box_sphere_cap caps_cross_offset
+scx box_sphere_cap caps_seam_chamfer
+scx box_sphere_cap caps_seam_round
 scx box_sphere_cap chamfer_too_big
 scx box_sphere_cap corners_collide
 scx box_sphere_cap touch_round

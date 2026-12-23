@@ -144408,6 +144408,47 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
 574c1a95f2. No loss is known: main without the row refuses the four refused sizes, asked one by one
 (`blend_corner_solve`); 14.1421361 and 14.1421363, which build here, were never asked of main.
 
+## PF7129, PF7130 as built (12-23, area-lab-cap-chamfer-1): whole rim circles whose blends cross
+
+- Case: the cube of half side 10 and the ball of radius R under `10 sqrt 2` in common, the six whole circles chamfered or
+  rounded past the size where two neighbours' bands cross on the ball (R 13.4: chamfer 0.764343, round 1.791674). scx refused
+  (`blend_too_large`); the pin refuses all of them (docs/12 `pin-ball-rim-circles-blend-stops-where-they-cross`).
+- `crease/rings.rs` starts from that crossing too (`Overflow::Crosses`), read from the circles before anything is built:
+  the body less one turned region a circle, the bands meeting in a sharp line (D97). Circles that stand apart stay as they were.
+  Two bands run together where `g <= p + q` for feet at the angles `p`, `q` from axes `g` apart, the rims clear and neither foot
+  reaching over the other (`run_together`): also where the feet never cross because the bands together cover the ball
+  (`g > 2 pi - p - q`: radius 10, two cuts 5 from the centre, axes 175 degrees apart, chamfers 6), or the axes are opposed. The
+  place named is on the ball in what both bands take, or within a zone of both where up to a zone is left between them.
+- `taken_whole.rs` `ball_flat_taken`: a chamfer as wide as the flat's radius, `sqrt(R^2 - 100)`, leaves nothing of the flat
+  and is refused ahead of the plan, the size it names short of that radius by the fit margin, so that it builds.
+- PF7130: a chamfer's own seam ends at a corner its boundary has anyway: 48 edges and 30 vertices, not 54 and 36. Done after the
+  build, for rounds too: PF7211 below.
+- `made_faces`: an arc the plan has no trace of (its foot is off its face) takes its definition from its own section
+  (`blend_of`). Without it the chamfer was there and its pick was told as not honoured (chamfer 1.75 and 3.5 at R 13.4).
+- Volumes against an integral over the directions from the ball's centre, R 10.5 to 14.1, sizes 0.25 to 2.5, centred in both
+  modes and off centre by 0.3 under Sample: 260 of 288 runs build, all within 5.3e-10. All 75 runs of crossing chamfers
+  build. Left: 27 of 51 runs of crossing rounds (`blend_crease`, PF6453); one chamfer wider than its flat (rightly refused).
+  Not covered: R 14 round 1 off centre by 0.3 has a `CurveShape` finding, before this and after; two asks of unequal size, one
+  of them past an unpicked flat (2 beside 1 at R 13.4), are built one after the other and refused, as before; NURBS twins
+  (PF6508); the size an overlap names (PF7200).
+- Cost (user instructions, release, Sample, the lab's run less the same run with no blend, so its checks are in it): chamfer 1
+  at R 13.4 2.04e9 (20 faces), at R 14.6 2.02e9; chamfer 0.5 at R 13.4, bands apart, 1.51e9. The pin builds none of the first two.
+- sampled: none new. retries: none. slow-downs: a plan of two or more ball rims reads one section a circle more.
+
+## PF7211 as built (12-23, area-lab-round-seams-1): a round's own seam ends at a corner of its face
+
+- Case: the cube of half side 10 and the ball in common, the rim circles rounded so that each round runs all the way round its
+  flat and meets its neighbours in sharp lines (R 14 round 1, R 14.2 round 1.5, R 14.6 round 1.5). Each round's own seam ended
+  in the middle of such a line and cut it in two: up to 6 edges and 6 vertices too many.
+- `crease/own_seam.rs` `at_corners`: in the finished body the seam is turned about the circle's axis to the nearest corner of the
+  face (a vertex where three lines end) and the line it left is joined. One rule for rounds and chamfers: PF7130's choice of a
+  corner before the build (`seam_at`) is gone. Two rounds' seams may end at one place of their line: both go. A seam of the
+  part's own faces is never moved. A turn or join that is not proved leaves the seam where it was: the body is right either way.
+- Why after the build: with the seam at the corner before it, both tori, their crossing and both seams end at one point, and the
+  Boolean leaves sizes unsettled that it builds otherwise (R 14.2 round 4.3, R 13.4 round 1.8).
+- `scx-brep` `turn_seam_through` takes a cone's ruling and a torus's tube circle too, by the proofs it had for a cylinder's.
+- sampled: none new. retries: none. slow-downs: a turn and a join a round on this route.
+
 ## PF6523 as built (12-22): a rail run on to a sharp edge near its arc's tangent, between two rounds
 
 - Case: the ball of radius 14.2 and the cube of half side 10 in common, the 24 rim arcs rounded 0.15 to 0.194 (chamfered
