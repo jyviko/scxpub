@@ -6,8 +6,8 @@
 //! builds one, the dart of row `PF2987`'s review), and no test of `AssertValid` sees it. A
 //! face's region must be one sheet; a fold covers part of it twice.
 //!
-//! **The faces asked.** Every face on a [`Surface::Nurbs`] with clamped knots and positive
-//! weights, whatever its trims: a net may fold outside its face (`PF2850`), and the part cut away
+//! **The faces asked.** Every face on a [`Surface::Nurbs`], or on a surface whose points are a
+//! net's exactly (a blend's, `PF7199`), with clamped knots and positive weights, whatever its trims: a net may fold outside its face (`PF2850`), and the part cut away
 //! does not count.
 //!
 //! **The test**, for a net within a slab thinner than the body's zone, is
@@ -45,8 +45,13 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Folds
     let exhausted = |e: Exhausted| CheckError::Exhausted { limit: e.limit };
     let mut out = Folds::default();
     for face in body.faces() {
-        let Surface::Nurbs(net) = face.surface() else {
-            continue;
+        let net = match face.surface() {
+            Surface::Nurbs(net) => net,
+            Surface::Procedural(p) => match p.exact_net() {
+                Some(net) => net,
+                None => continue,
+            },
+            _ => continue,
         };
         stop.check().map_err(|_| CheckError::Cancelled)?;
         budget
