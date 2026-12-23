@@ -60,6 +60,7 @@ mod loft_cone_kept;
 mod loft_connectors;
 mod loft_corners;
 mod loft_cut_rejoined;
+mod loft_dip_block;
 mod loft_dome;
 mod loft_ends;
 mod loft_facing;
