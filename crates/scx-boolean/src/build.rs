@@ -1165,6 +1165,13 @@ fn selected(
                             off.insert(g, bound);
                             continue;
                         }
+                        // perf: one more corner read, for a flat piece across a cylinder.
+                        if let Some(bound) =
+                            crate::guard::flat_within_wall(face.surface(), piece, zone)
+                        {
+                            off.insert(g, bound);
+                            continue;
+                        }
                         // PF3987: a procedural piece or face across, by the certified sheet
                         // bound: the lens strips of a thread turned 1e-9 into a rod, dropped
                         // as a pair, within 2.8e-6 of the other's face.
