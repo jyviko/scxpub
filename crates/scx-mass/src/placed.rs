@@ -12,7 +12,9 @@
 //! regions on its sides, and every piece its integral runs along (`face::pieces`: the
 //! pcurves, their intervals and senses, the joins, which uses are closed by a strip), to the
 //! bit. So both integrals run over the same uv with the same strips and fans, and differ only
-//! by `D(u, v) = S'(u, v) - M S(u, v)`, `M` the map. Anything else gives `None`.
+//! by `D(u, v) = S'(u, v) - M S(u, v)`, `M` the map. Anything else gives `None`: also a turn
+//! whose rounded stretch the transform put into a radius or a plane's uv, so such a copy
+//! measures itself (row PF7245).
 //!
 //! **The patches.** Let `e` bound `|D|`, `U, V` the source's derivatives, `a, b` those of
 //! `D`. The area vector `S_u x S_v` differs by at most `B = U b + V a + a b`, so the area by

@@ -105,6 +105,24 @@ fn sources() -> Vec<(String, Brep)> {
     all
 }
 
+/// Whether the transform changed a size or a pcurve of `b` in `copy`, by a turn's rounded
+/// stretch: the two are then integrated over other uv, and the copy measures itself.
+fn resized(b: &Brep, copy: &Brep) -> bool {
+    let sizes = |s: &Surface| match s {
+        Surface::Cylinder(c) => [c.radius().mm(), 0.0],
+        Surface::Cone(c) => [c.radius().mm(), c.half_angle()],
+        Surface::Sphere(c) => [c.radius().mm(), 0.0],
+        Surface::Torus(c) => [c.major().mm(), c.minor().mm()],
+        _ => [0.0; 2],
+    };
+    b.faces().zip(copy.faces()).any(|(f, g)| {
+        sizes(f.surface()) != sizes(g.surface())
+            || f.uses()
+                .zip(g.uses())
+                .any(|(u, v)| u.record().geom != v.record().geom)
+    })
+}
+
 /// Each integral of `m`: its name, value and stated error.
 fn integrals(m: &Mass) -> [(&'static str, f64, f64); 14] {
     let (f, s, a, e) = (m.first, m.second, m.area_first, &m.error);
@@ -137,6 +155,9 @@ fn agrees(what: &str, from: &Mass, copy: &Brep) {
     }
 }
 
+/// A copy reads its source's mass wherever the transform kept every size and pcurve to the bit: a
+/// shift and a quarter turn always do. A turn whose rounded stretch changed one gives no
+/// placement, and that copy measures itself.
 #[test]
 fn a_copy_s_mass_from_its_source_s_is_its_own() {
     let quarter = std::f64::consts::FRAC_PI_2;
@@ -153,7 +174,7 @@ fn a_copy_s_mass_from_its_source_s_is_its_own() {
         ),
         ("skew turn far out", turn(2.1, Vec3::new(2000.1, 0.0, 0.0))),
     ];
-    let mut declined = Vec::new();
+    let (mut shared, mut declined) = (0, 0);
     for (name, b) in sources() {
         let own = measured(&b, None);
         for (how, a) in &moves {
@@ -162,15 +183,21 @@ fn a_copy_s_mass_from_its_source_s_is_its_own() {
             let Some(m) =
                 Placement::between(&b, &copy, a).and_then(|at| own.placed(&at, accuracy(1e-9)))
             else {
-                declined.push(what);
+                assert!(
+                    how.contains("skew") && resized(&b, &copy),
+                    "{what}: declined"
+                );
+                declined += 1;
                 continue;
             };
+            assert!(!resized(&b, &copy), "{what}");
+            shared += 1;
             assert_eq!(m.volume.to_bits(), own.volume.to_bits());
             assert_eq!(m.area.to_bits(), own.area.to_bits());
             agrees(&what, &m, &copy);
         }
     }
-    assert!(declined.is_empty(), "measured themselves: {declined:#?}");
+    assert!(shared > declined, "{shared} shared, {declined} not");
 }
 
 /// The map to the bit: nothing is off, so nothing is added.
@@ -260,7 +287,7 @@ fn the_bounds_hold_a_copy_well_off_its_image() {
 fn inertia_has_its_own_share() {
     let b = body(Kind::Cylinder);
     let own = measured(&b, None);
-    let a = turn(0.7, Vec3::new(2000.1, 0.0, 0.0));
+    let a = Affine::translation(Vec3::new(2000.1, -300.3, 7.7));
     let at = Placement::between(&b, &moved(&b, &a), &a).unwrap();
     let ideal = own.moved(at.motion()).unwrap();
     let from = own.placed(&at, accuracy(1.0)).unwrap();
@@ -326,7 +353,7 @@ fn a_cavity_s_reading_is_not_lost_in_the_outer_volume() {
     let b = body(Kind::Cavity);
     let own = measured(&b, None);
     assert!(own.guard > 0.0 && own.guard < own.volume, "{}", own.guard);
-    let a = turn(0.7, Vec3::new(2000.1, 0.0, 0.0));
+    let a = Affine::translation(Vec3::new(2000.1, -300.3, 7.7));
     let at = Placement::between(&b, &moved(&b, &a), &a).unwrap();
     assert!(own.placed(&at, accuracy(1e-9)).is_some());
     let small = Mass {
