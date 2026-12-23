@@ -18,8 +18,9 @@
 //!   first. The surface's point is then dropped to the curve's point by one tangent-plane step
 //!   (`tangent_drop`). Where that leaves the patch, the pin's further guesses: for a bigger piece
 //!   the curve's foot of the clamped point; else the piece's ends, then its middle and three more.
-//! - **Local solve** (`Surface::local_curve_intersect`): Newton on `S(u, v) - C(t) = 0`, clamped
-//!   to the patch's clip and the piece, at most [`LOCAL_STEPS`] steps; where the curve is within
+//! - **Local solve** (`Surface::local_curve_intersect`): Newton on `S(u, v) - C(t) = 0` by the
+//!   pin's `LocalSolveNd`, its steps cut to the patch's clip and the piece and shortened where
+//!   they do not close the gap, at most [`LOCAL_STEPS`] steps; where the curve is within
 //!   [`TANGENT_PLANE_DEG`] of the tangent plane the closest pair from there (Newton on the
 //!   squared gap's gradient in `(u, v, t)`) where it does better. A root farther than `tol` is none.
 //! - **Ends** (`LocalSolve`'s span ends at a C0 joint or the interval's end): each end of the
@@ -42,16 +43,20 @@
 //! [`Owed::CurveSurfaceSeeds`]: scx_num::cert::Owed::CurveSurfaceSeeds
 
 use core::f64::consts::TAU;
+use core::fmt;
 use std::sync::Arc;
 
+use scx_algo::error::{EvalError, SolveError};
+use scx_algo::local_solve_nd::{BoundaryHandler, LocalSolveNd};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::Budget;
 use scx_num::cert::{Licence, Proofs};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
-use scx_num::math::EFF_ZERO;
+use scx_num::math::{EFF_ZERO, EFF_ZERO_SQ};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -63,12 +68,19 @@ use crate::intersect::{Contact, CurveSurfaceHit};
 
 /// The pin's most Newton steps of one local curve-surface solve (`cs_intersect_local_solve`,
 /// `SmCSIntersectENFO`, "at most 20 steps").
-const LOCAL_STEPS: usize = 20;
+const LOCAL_STEPS: u64 = 20;
 
 /// The pin's angle, in degrees, within which the curve lies near the tangent plane and a
 /// closest-pair solve may do better than Newton (`local_curve_intersect`,
 /// `normal.is_perpendicular_to(pv1_1, 5.0)`).
 const TANGENT_PLANE_DEG: f64 = 5.0;
+
+/// The most a curve may climb against the surface, over its own speed, at a pair the pin takes
+/// as midway between two shallow crossings (`saddle_crossing_seeds`, `1e-3`).
+const SADDLE_SLOPE: f64 = 1e-3;
+
+/// The most of the crossings' discriminant that climb may make up there (`0.01`).
+const SADDLE_PART: f64 = 0.01;
 
 /// The pin's curve-cache angular tolerance, in degrees: the most a leaf of the curve's tree
 /// turns (`make_curve_cache`, `angle_tol_deg = 15.0`, "15 degrees might be ok").
@@ -124,6 +136,38 @@ fn diagonal(b: &Extent3d) -> f64 {
     b.size().length()
 }
 
+/// Why the equations of a local solve have no value at a point.
+#[derive(Debug)]
+enum NoValue {
+    /// The search's work ran out: the solve ends.
+    Halt(Halt),
+    /// The surface has no point there: a failed evaluation.
+    OffSurface,
+}
+
+impl fmt::Display for NoValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Halt(_) => "the search stopped",
+            Self::OffSurface => "no surface point",
+        })
+    }
+}
+
+impl EvalError for NoValue {
+    fn ends_solve(&self) -> bool {
+        matches!(self, Self::Halt(_))
+    }
+
+    fn passes_through(&self) -> bool {
+        self.ends_solve()
+    }
+
+    fn never_ignored(&self) -> bool {
+        self.ends_solve()
+    }
+}
+
 /// The pin's local curve-surface solve on one NURBS surface (`Surface::local_curve_intersect`,
 /// floating point, nothing proved): shared by the curve search's sampled arm ([`Search::seeded`])
 /// and the ray fire's ([`crate::nurbs_ray`], row PF3769), each charging its own steps.
@@ -138,9 +182,10 @@ pub(crate) struct Local<'a> {
 }
 
 impl Local<'_> {
-    /// `Surface::local_curve_intersect` in the cell from `(uv, t)`: Newton on `S - C`, then
-    /// where the curve lies near the tangent plane the closest pair where it is nearer; a root
-    /// within `tol` or none.
+    /// `Surface::local_curve_intersect` in the cell from `(uv, t)`: Newton on `S - C`
+    /// ([`Self::point_match`]), then where the curve lies near the tangent plane the closest
+    /// pair where it is nearer; a root within `tol` or none; and where that pair stands
+    /// midway between two shallow crossings, a root from one of them ([`Self::saddle_seeds`]).
     pub(crate) fn local_solve(
         &self,
         cell: &Cell,
@@ -148,47 +193,166 @@ impl Local<'_> {
         t: f64,
         tick: &mut dyn FnMut() -> Result<(), Halt>,
     ) -> Result<Option<Root>, Halt> {
-        let (mut uv, mut t) = (cell.clamp(uv), t.clamp(cell.t.lo, cell.t.hi));
-        for _ in 0..LOCAL_STEPS {
-            tick()?;
-            let Some((s, su, sv)) = self.surface_jet(uv) else {
-                break;
-            };
-            let j = self.c.jet::<1>(t, Approach::Above);
-            let ct = j.d[0];
-            let f = s - j.point.to_vec();
-            // J = [Su, Sv, -C'], J d = -F by Cramer's rule.
-            let m = [su, sv, -ct];
-            let det = m[0].dot(m[1].cross(m[2]));
-            if !(det.is_finite() && det != 0.0) {
-                break;
-            }
-            let r = -f;
-            let du = r.dot(m[1].cross(m[2])) / det;
-            let dv = m[0].dot(r.cross(m[2])) / det;
-            let dt = m[0].dot(m[1].cross(r)) / det;
-            let next_uv = cell.clamp(Point2::new(uv.x + du, uv.y + dv));
-            let next_t = (t + dt).clamp(cell.t.lo, cell.t.hi);
-            let step = (next_uv.x - uv.x)
-                .abs()
-                .max((next_uv.y - uv.y).abs())
-                .max((next_t - t).abs());
-            (uv, t) = (next_uv, next_t);
-            let scale = 1.0 + uv.x.abs().max(uv.y.abs()).max(t.abs());
-            if step.is_nan() || step <= 4.0 * f64::EPSILON * scale {
-                break;
-            }
-        }
+        let guess = (cell.clamp(uv), t.clamp(cell.t.lo, cell.t.hi));
+        let met = self.point_match(cell, guess, tick)?;
+        let (mut uv, mut t) = met.unwrap_or(guess);
         let mut gap = self.gap(uv, t);
         if self.near_tangent_plane(uv, t)
-            && let Some((uv2, t2)) = self.closest_pair(cell, uv, t, tick)?
+            && let Some(near) = self.closest_pair(cell, uv, t, tick)?
         {
-            let gap2 = self.gap(uv2, t2);
-            if gap2 < gap {
-                (uv, t, gap) = (uv2, t2, gap2);
+            // Where Newton met nothing, a closest pair within `tol` is its next guess, and one
+            // farther off is dropped: the solve goes on from where it began.
+            let near_gap = self.gap(near.0, near.1);
+            let better = match met {
+                Some(_) => Some(near),
+                None if near_gap < self.tol => {
+                    Some(self.point_match(cell, near, tick)?.unwrap_or(near))
+                }
+                None => None,
+            };
+            if let Some(better) = better {
+                let gap2 = self.gap(better.0, better.1);
+                if gap2 < gap {
+                    ((uv, t), gap) = (better, gap2);
+                }
+            }
+            if gap >= self.tol {
+                let foot = self.foot_at(cell, uv, t, tick)?;
+                for seed in self.saddle_seeds(cell, foot, t).into_iter().flatten() {
+                    if let Some(met) = self.point_match(cell, seed, tick)? {
+                        let gap2 = self.gap(met.0, met.1);
+                        if gap2 < self.tol {
+                            ((uv, t), gap) = (met, gap2);
+                            break;
+                        }
+                    }
+                }
             }
         }
         Ok((gap < self.tol).then_some(Root { t, uv, gap }))
+    }
+
+    /// The pin's `cs_intersect_local_solve`: `S(u, v) - C(t) = 0` from `guess` by its
+    /// [`LocalSolveNd`], held in the cell. A step that leaves the cell is cut to it, one that
+    /// makes the gap no smaller is shortened and at last reversed: a plain clamped step sticks
+    /// at the cell's end when the first one points past it. At a surface's pole a partial
+    /// vanishes and the solve ends where it stands (the pin reads a higher derivative there).
+    fn point_match(
+        &self,
+        cell: &Cell,
+        guess: (Point2, f64),
+        tick: &mut dyn FnMut() -> Result<(), Halt>,
+    ) -> Result<Option<(Point2, f64)>, Halt> {
+        let [Some(t), Some(u), Some(v)] =
+            [cell.t, cell.u, cell.v].map(|i| Extent1d::new(i.lo, i.hi))
+        else {
+            return Ok(None);
+        };
+        let solver = LocalSolveNd {
+            domain: [t, u, v].map(ParamDomain::Bounded),
+            desired_accuracy: EFF_ZERO / 10.0,
+            acceptable_accuracy: 4.0 * self.tol,
+            max_iter: LOCAL_STEPS,
+            boundary_handler: BoundaryHandler::TotalHits { max: 6 },
+            step_cutting: true,
+            ..LocalSolveNd::new()
+        };
+        let equations = |&[t, u, v]: &[f64; 3]| {
+            tick().map_err(NoValue::Halt)?;
+            let (s, su, sv) = self
+                .surface_jet(Point2::new(u, v))
+                .ok_or(NoValue::OffSurface)?;
+            let c = self.c.jet::<1>(t, Approach::Above);
+            let (f, ct) = (s - c.point.to_vec(), c.d[0]);
+            Ok((
+                [f.x, f.y, f.z],
+                [
+                    [-ct.x, su.x, sv.x],
+                    [-ct.y, su.y, sv.y],
+                    [-ct.z, su.z, sv.z],
+                ],
+            ))
+        };
+        match solver.solve(equations, [guess.1, guess.0.x, guess.0.y]) {
+            Ok(r) => Ok(r.outcome.root().map(|[t, u, v]| (Point2::new(u, v), t))),
+            Err(SolveError::Eval(NoValue::Halt(h))) => Err(h),
+            // A system with no finite solution finds no root.
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// The surface's point under the curve's at `t`, from `uv`, inside the cell: tangent-plane
+    /// steps with `t` held. The saddle's reading needs a pair square to the surface, and
+    /// [`Self::closest_pair`], which moves `t` too, has no step where the curve runs level.
+    fn foot_at(
+        &self,
+        cell: &Cell,
+        mut uv: Point2,
+        t: f64,
+        tick: &mut dyn FnMut() -> Result<(), Halt>,
+    ) -> Result<Point2, Halt> {
+        let p = self.c.point(t);
+        for _ in 0..LOCAL_STEPS {
+            tick()?;
+            let next = cell.clamp(self.tangent_drop(uv, p));
+            let step = (next.x - uv.x).abs().max((next.y - uv.y).abs());
+            uv = next;
+            if step.is_nan() || step <= EFF_ZERO {
+                break;
+            }
+        }
+        Ok(uv)
+    }
+
+    /// The pin's `saddle_crossing_seeds`: guesses at the two crossings either side of a pair
+    /// where the curve, having dipped through the surface, runs level with it and bends back;
+    /// Newton gets no direction there. The curve's height over the surface is taken to second
+    /// order along the curve; none where it bends away (a closest approach), is not level, or
+    /// the pair is not square to the surface. The nearer crossing first, each inside the cell.
+    fn saddle_seeds(&self, cell: &Cell, uv: Point2, t: f64) -> [Option<(Point2, f64)>; 2] {
+        self.saddle_roots(uv, t).map_or([None; 2], |(rate, dts)| {
+            dts.map(|dt| {
+                let at = Point2::new(uv.x + rate.x * dt, uv.y + rate.y * dt);
+                let t = t + dt;
+                (cell.t.lo <= t && t <= cell.t.hi && cell.holds(at)).then_some((at, t))
+            })
+        })
+    }
+
+    /// [`Self::saddle_seeds`]' crossings: the surface parameters' rate along the curve, and
+    /// the two steps of `t`.
+    fn saddle_roots(&self, uv: Point2, t: f64) -> Option<(Point2, [f64; 2])> {
+        let c = self.c.jet::<2>(t, Approach::Above);
+        let [c1, c2] = c.d;
+        let j = self.n.jet::<2>(uv.to_array(), [Approach::Above; 2]).ok()?;
+        let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
+        let (su, sv) = (p(1, 0)?, p(0, 1)?);
+        let n = su.cross(sv).normalized()?;
+        let (g_uu, g_uv, g_vv) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = g_uu * g_vv - g_uv * g_uv;
+        if !(det.is_finite() && det > EFF_ZERO_SQ * (g_uu * g_vv).max(1.0)) {
+            return None;
+        }
+        let (b_u, b_v) = (c1.dot(su), c1.dot(sv));
+        let rate = Point2::new(
+            (g_vv * b_u - g_uv * b_v) / det,
+            (g_uu * b_v - g_uv * b_u) / det,
+        );
+        let off = c.point.to_vec() - p(0, 0)?;
+        let h = off.dot(*n);
+        let slope = c1.dot(*n);
+        let bend = p(2, 0)? * (rate.x * rate.x)
+            + p(1, 1)? * (2.0 * rate.x * rate.y)
+            + p(0, 2)? * (rate.y * rate.y);
+        let bend = (c2 - bend).dot(*n);
+        let level = slope.abs() <= SADDLE_SLOPE * c1.length()
+            && slope * slope < SADDLE_PART * (-2.0 * h * bend);
+        if !(level && h * bend < 0.0 && (off - *n * h).length() <= self.tol) {
+            return None;
+        }
+        let root = (slope * slope - 2.0 * h * bend).sqrt();
+        let (a, b) = ((-slope - root) / bend, (-slope + root) / bend);
+        Some((rate, if b.abs() < a.abs() { [b, a] } else { [a, b] }))
     }
 
     /// The closest pair of the curve's piece and the patch's clip near `(uv, t)` (the pin's
@@ -944,7 +1108,7 @@ fn solve_pd(h: [[f64; 3]; 3]) -> Option<impl Fn([f64; 3]) -> [f64; 3]> {
 #[cfg(test)]
 mod tests {
     use core::convert::Infallible;
-    use core::f64::consts::TAU;
+    use core::f64::consts::{FRAC_1_SQRT_2, TAU};
     use std::sync::Arc;
 
     use scx_curve::{Circle, Curve};
@@ -954,6 +1118,7 @@ mod tests {
     use scx_num::extent2d::Extent2d;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
+    use scx_num::interval::Ivl;
     use scx_num::units::{Length, Resolution};
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
@@ -961,7 +1126,7 @@ mod tests {
     use scx_nurbs_surface::{Net, NurbsSurface};
 
     use super::super::Search;
-    use super::{Reading, Root};
+    use super::{Cell, Local, Reading, Root};
     use crate::intersect::{
         Contact, CurveSurfaceHit, intersect_curve_ranged, intersect_curve_ranged_seeded,
     };
@@ -1099,6 +1264,97 @@ mod tests {
                 apexes.iter().any(|a| (p - *a).length() <= 1e-6),
                 "end {end} at {p:?}, not an apex"
             );
+        }
+    }
+
+    /// Row PF7383: a spindle's seam goes into and out of a second spindle square to it, 40
+    /// long and 10 across. The cell holds the way in, and the solve starts at the cell's end,
+    /// midway between the two: the first Newton step points past that end, where a clamped
+    /// step stays.
+    #[test]
+    fn a_solve_started_at_the_cells_end_comes_back_into_the_cell() {
+        let (major, minor) = (37.5_f64, 42.5_f64);
+        // its seam half way between x and y, so the arc stands over the middle of a patch
+        let seam = Vec3::new(FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.0);
+        let lemon = SpindlePart::new(
+            &Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), seam).unwrap(),
+            Length::from_mm(major),
+            Length::from_mm(minor),
+            TorusPart::Lemon,
+        )
+        .unwrap();
+        let s = lemon.to_nurbs().unwrap();
+        // the arc along x, in the plane that stands `turn` round x from y
+        let turn = 30_f64.to_radians();
+        let up = Vec3::new(0.0, fmath::cos(turn), fmath::sin(turn));
+        let centre = Point3::new(0.0, 0.0, 0.0) - up * major;
+        let frame = Frame::new(centre, up.cross(Vec3::new(1.0, 0.0, 0.0)), up).unwrap();
+        let c = Curve::Circle(Circle::new(frame, Length::from_mm(minor), Sense::Forward).unwrap());
+        let half = fmath::asin(20.0 / minor);
+        let tol = 1e-5;
+        let local = Local { n: &s, c: &c, tol };
+        let v = lemon.over();
+        let v = Ivl::new(v.min().y, v.max().y);
+        for t in [Ivl::new(0.0, half), Ivl::new(-half, 0.0)] {
+            let u = Ivl::new(0.0, 0.25);
+            let cell = Cell { u, v, t };
+            let start = local.tangent_drop(cell.mid(), c.point(0.0));
+            let r = local
+                .local_solve(&cell, start, 0.0, &mut || Ok(()))
+                .unwrap()
+                .unwrap_or_else(|| panic!("no root from {start:?} in {cell:?}"));
+            assert!(r.gap < 1e-10 && r.t.abs() > 0.05, "{r:?}");
+        }
+    }
+
+    /// Row PF4589 (the pin's `local_curve_intersect_escapes_shallow_penetration_saddle`): a
+    /// circle of 9 in the plane `x = -8` dips 0.002 past the crest of a cylinder of radius 7
+    /// at `x = -7.998`, square to it. A solve started at the dip's middle, where the circle
+    /// runs level with the wall, comes to one of the two crossings; with the circle 0.008
+    /// short of the wall it finds none.
+    #[test]
+    fn a_solve_started_between_two_shallow_crossings_finds_one() {
+        let (cx, cy) = (-14.998, -25.812);
+        let frame = Frame::new(
+            Point3::new(cx, cy, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        // a quarter with the crest in its middle
+        let wall = crate::Cylinder::new(frame, Length::from_mm(7.0), Sense::Forward).unwrap();
+        let over = Extent2d::from_bounds(-0.125 * TAU, 0.0, 0.125 * TAU, 51.0).unwrap();
+        let s = wall.to_nurbs(&over).unwrap();
+        for (x, meets) in [(-8.0, true), (-7.99, false)] {
+            // the circle about y = -19.99, z = 25, its x towards -z
+            let frame = Frame::new(
+                Point3::new(x, -19.99, 25.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, -1.0),
+            )
+            .unwrap();
+            let c =
+                Curve::Circle(Circle::new(frame, Length::from_mm(9.0), Sense::Forward).unwrap());
+            // where the circle runs level with the wall: `9 sin t = -5.822`
+            let t = TAU - fmath::asin(5.822 / 9.0);
+            let local = Local {
+                n: &s,
+                c: &c,
+                tol: 1e-5,
+            };
+            let e = s.domain();
+            let cell = Cell {
+                u: Ivl::new(e.min().x, e.max().x),
+                v: Ivl::new(e.min().y, e.max().y),
+                t: Ivl::new(t - 0.3, t + 0.3),
+            };
+            let near = local.tangent_drop(cell.mid(), c.point(t));
+            assert!(cell.holds(near) && local.gap(near, t) < 0.01, "{near:?}");
+            let r = local.local_solve(&cell, near, t, &mut || Ok(())).unwrap();
+            assert_eq!(r.is_some(), meets, "{x}: {r:?}");
+            if let Some(r) = r {
+                assert!(r.gap < 1e-10, "{r:?}");
+            }
         }
     }
 

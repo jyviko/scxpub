@@ -706,7 +706,7 @@ point axes_seams_30_60_90_nurbs
   expect match
 
 point axes_seams_30_60_45
-  note The same with the seams turned 30, 60 and 45 degrees: 3764.929775500; a failure in scx, whose sampled search misses one place where a seam meets a spindle.
+  note The same with the seams turned 30, 60 and 45 degrees: 3764.929775500.
   row PF7383
   mode sample
   param bodies axes
@@ -723,11 +723,10 @@ point axes_seams_30_60_45
   param turn 45.0
   param valleys none
   pin {"area":1806.2599341959644,"edges":21,"faces":6,"outcome":"valid","rank":4,"vertices":17,"volume":3764.9297754997415}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"nurbs","node":3,"outcome":"nurbs","rank":0,"volume":null}
+  expect match
 
 point axes_seams_30_60_45_nurbs
-  note NURBS twin of axes_seams_30_60_45: The same with the seams turned 30, 60 and 45 degrees: 3764.929775500; a failure in scx, whose sampled search misses one place where a seam meets a spindle.
+  note NURBS twin of axes_seams_30_60_45: The same with the seams turned 30, 60 and 45 degrees: 3764.929775500.
   row PF7383
   mode sample
   param bodies axes
@@ -744,8 +743,7 @@ point axes_seams_30_60_45_nurbs
   param turn 45.0
   param valleys none
   pin {"area":1806.2599328046585,"edges":21,"faces":6,"outcome":"valid","rank":4,"vertices":17,"volume":3764.92977549974}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"nurbs","node":3,"outcome":"nurbs","rank":0,"volume":null}
+  expect match
 
 point axes_rounded
   note The twelve valleys rounded 1: 3772.659182276 (integral over the ball's positions).

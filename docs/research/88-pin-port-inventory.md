@@ -153693,3 +153693,29 @@ sampled: none new. retries: none. pin-shape: none.
 - tests: `crates/scx-offset/tests/rim_through_holes.rs`, both modes; `stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over`
   (scx-local `delete/tests.rs`). sampled: none new. retries: none. slow-downs: a side met more than
   once has each pair of its new edges compared.
+
+## PF7383 landing 2, PF4589 as built (12-23): the sampled curve-surface search solves by the pin's local solver
+
+- Under Sample the search from the pin's guesses missed a place where a spindle's seam meets another spindle, so an imprinted loop did not close:
+  `pcurve_loop_winds`, a union refused. Whether it did depended on how the seams stood.
+- **Step cutting.** `Local::local_solve` was Newton with each step clamped to the cell. Where the first step points past the cell's end, which the
+  start stands on, it stays there. It is now the pin's `cs_intersect_local_solve`, by `scx_algo::LocalSolveNd` (already ported): a step that
+  leaves the cell is cut to it, one that does not close the gap is shortened, at last reversed. Accuracy, 20 steps and 6 boundary hits are the pin's.
+- **Between two shallow crossings** Newton gets no direction: the curve dips through the surface and runs level with it. The pin's
+  `saddle_crossing_seeds` reads the curve's height over the surface to second order and starts again at each of its two roots.
+- Unlike the pin, that reading is made at the foot of the curve's point (`foot_at`, tangent-plane steps with `t` held). The pin makes it where its
+  minimizer stops; `closest_pair` here has no step at such a place or walks off to the cell's end, which left the seeds unread.
+- Where Newton met nothing, a closest pair is a new guess only when it is within the tolerance, as in the pin.
+- Not ported: `classify_curve_surface_xsect_point`'s one more guess near a first root, in the curve search (the ray fire has it).
+- 32 seam settings of the three spindles, volume 3764.9297755 and 6 faces wherever built, none wrong:
+
+  | | main 023f5d2128 | here |
+  |---|---:|---:|
+  | Sample | 12 | 28 |
+  | Prove | 23 | 28 |
+
+  Nothing main builds is refused here. Prove's five are landing 1's. Refused in both modes, on main too: x, y, z at 1, 2, 3; 0.1, 0, 0;
+  359, 1, 0; 3, 2, 1, where two seams stand within 3 degrees of a place the spindles touch (row PF7507).
+- Tests: `nurbs_hits::seeded` `a_solve_started_at_the_cells_end_comes_back_into_the_cell`,
+  `a_solve_started_between_two_shallow_crossings_finds_one` (the pin's own case); scx-make `axes_spindles.rs`; the point `axes_seams_30_60_45`.
+- The ray fire uses the same solve. sampled: no new site (`CurveSurfaceSeeds`). retries: the pin's second solve and saddle seeds, inside one local solve.
