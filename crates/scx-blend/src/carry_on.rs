@@ -1522,7 +1522,7 @@ fn built_already(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Result<bool, Insert
     let mut budget = cx.budget();
     let filled = match classify_point(out, p.inside, &mut budget, cx.stop) {
         Ok(PointClass::In(r)) => out.region(r).is_some_and(|r| r.is_solid()),
-        Ok(PointClass::On(_)) => return Ok(false),
+        Ok(_) => return Ok(false),
         Err(e) => {
             failed(e, p.edge, cx)?;
             return Ok(false);
