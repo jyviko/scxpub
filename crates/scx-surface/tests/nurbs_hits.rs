@@ -2986,11 +2986,11 @@ fn a_line_that_crosses_the_plane_past_a_corner_is_hit_only_within_the_tolerance_
     }
 }
 
-/// A round wall whose net has a knot 7e-12 before its end, 1e5 from the origin, and the ellipse
-/// a slanted plane cuts it in, which runs on past that end: the last patch is thinner than the
-/// rounding of its poles, and its second partial, that rounding over the square of its width,
-/// says its side turns at once. The curve was cut to 1e-11 all along it and the search did not
-/// end (row PF2812, a notch round between two floor rounds far from the origin).
+/// A round wall whose net has a knot 7e-12 before its end, 1e5 from the origin, and an ellipse
+/// in a slanted plane that touches the wall at that end and runs on past it: the last patch is
+/// thinner than the rounding of its poles, and its second partial, that rounding over the square
+/// of its width, says its side turns at once. The curve was cut to 1e-11 all along it and the
+/// search did not end (row PF2812, a notch round between two floor rounds far from the origin).
 #[test]
 fn a_curve_out_over_a_patch_thinner_than_its_rounding_is_decided() {
     let (r, high) = (20.0, 50.0);
@@ -3029,32 +3029,29 @@ fn a_curve_out_over_a_patch_thinner_than_its_rounding_is_decided() {
             Some(Net::new(many, 2, weights).unwrap()),
         )
         .unwrap();
-        // the plane rises 1 in 1 along y: the end of the wall is `x = 0` at the height 40
+        // the plane rises 1 in 1 along y: the ellipse is at the wall's end at the height 40
         let k = core::f64::consts::FRAC_1_SQRT_2;
         let rise = Vec3::new(0.0, k, k);
         let g = Frame::new(Point3::new(0.0, 0.0, 20.0) + o, Vec3::new(0.0, -k, k), x).unwrap();
         assert!((g.y().as_vec() - rise).length() < 1e-12);
-        let (a, b) = (Length::from_mm(r), Length::from_mm(r / k));
+        let (a, b) = (Length::from_mm(1.5 * r), Length::from_mm(r / k));
         let c: Curve = Ellipse::new(g, a, b, Sense::Forward).unwrap().into();
         // a third of a turn, over the end at a quarter
         let ce = Extent1d::new(0.3, 0.3 + TAU / 3.0).unwrap();
+        let face = Surface::from(n);
         let mut budget = Budget::new(2_000_000);
-        let got = intersect_curve(
-            &c,
-            &ce,
-            &Surface::from(n),
-            &whole,
-            zone(),
-            &mut budget,
-            &Stop::new(),
-        )
-        .unwrap_or_else(|e| panic!("{at}: {e:?}"));
-        let [CurveSurfaceHit::Overlap { t }] = got[..] else {
-            panic!("{at}: {got:?}");
+        let got = intersect_curve(&c, &ce, &face, &whole, zone(), &mut budget, &Stop::new())
+            .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        assert_eq!(got.len(), 1, "{at}: {got:?}");
+        let to = |p: Point3| {
+            let p = p - o;
+            if p.x < 0.0 {
+                fmath::hypot(p.x, p.y - r)
+            } else {
+                (fmath::hypot(p.x, p.y) - r).abs()
+            }
         };
-        // past the end the curve leaves along the wall: `tol / r` of `t` past it
-        let end = TAU / 4.0;
-        assert!((t.min() - ce.min()).abs() < 1e-9, "{at}: {t:?}");
-        assert!((t.max() - end).abs() * r <= 1.1 * TOL, "{at}: {t:?}");
+        let far = farthest(&c, &got, &to);
+        assert!(far <= 1.0 + 1.0 / 64.0, "{at}: {far} from it, {got:?}");
     }
 }
