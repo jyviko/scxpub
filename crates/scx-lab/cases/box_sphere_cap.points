@@ -297,7 +297,7 @@ point ball_14_round_0_25_nurbs
   pin {"area":2157.5282978637165,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7673.377659908232}
   expect known
   scx {"area":2157.527290987802,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":7673.377625826441}
-  twin scx PF7235 verdict right=analytic
+  twin scx PF7235 verdict,patches right=analytic
   equivalence required the images are the same faces, so the blend is one solid with one face for each ring
 
 point ball_14_chamfer
@@ -363,9 +363,10 @@ point ball_14_chamfer_0_1_nurbs
   expect known
   scx {"area":2155.7839523385346,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":7672.540254431914}
   wrong pin
-  twin scx PF7235 verdict right=analytic
+  twin scx PF7235 verdict,patches right=analytic
+  twin scx PF6008 shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs undecided-shape right=analytic
-  equivalence required the images are the same faces, so the blend is one solid with one face for each ring
+  equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
 
 point caps_cross_chamfer
   note Brett's report 20261222T205850Z-aa3f4800: the six circles stand 1.53 apart on the ball, so chamfers of 1 cross (from 0.764 on). scx cuts them where they meet, a sharp line: 20 faces, 7289.082299 (by integration); the pin refuses.
@@ -650,7 +651,7 @@ point ball_12_round_nurbs
   pin {"area":1729.414473237537,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6381.343797796265}
   expect known
   scx {"area":1729.4139683902597,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":6381.343757908839}
-  twin scx PF7235 verdict right=analytic
+  twin scx PF7235 verdict,patches right=analytic
   equivalence required the images are the same faces, so the blend is one solid with one face for each ring
 
 point ball_12_chamfer
@@ -682,9 +683,10 @@ point ball_12_chamfer_nurbs
   pin {"area":1698.8123669367474,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6276.042159185863}
   expect known
   scx {"area":1698.8118421191766,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":6276.041995865421}
-  twin scx PF7235 verdict right=analytic
+  twin scx PF7235 verdict,patches right=analytic
+  twin scx PF6008 volume,shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
-  equivalence required the images are the same faces, so the blend is one solid with one face for each ring
+  equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
 
 point ball_11
   note R 11: 6 whole circles (closed form 5374.217833).
@@ -743,7 +745,7 @@ point ball_11_round_nurbs
   pin {"area":1500.3990662156061,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5373.576576379833}
   expect known
   scx {"area":1500.398674201815,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":5373.576565848921}
-  twin scx PF7235 verdict right=analytic
+  twin scx PF7235 verdict,patches right=analytic
   equivalence required the images are the same faces, so the blend is one solid with one face for each ring
 
 point ball_11_chamfer
@@ -775,9 +777,10 @@ point ball_11_chamfer_nurbs
   pin {"area":1483.0451290707806,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5297.853589670959}
   expect known
   scx {"area":1483.0447778668922,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":5297.853512245511}
-  twin scx PF7235 verdict right=analytic
+  twin scx PF7235 verdict,patches right=analytic
+  twin scx PF6008 volume,shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
-  equivalence required the images are the same faces, so the blend is one solid with one face for each ring
+  equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
 
 point offset_x
   note The ball moved 2 along x: the edges of the face -x are cut away, +x keeps its four triangles; 11 faces (volume 7778.618169 by section areas, tests/ext.rs).
@@ -1370,7 +1373,7 @@ point ball_10_5_round_nurbs
   pin {"area":1380.3964128715863,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":4800.186460567898}
   expect known
   scx {"area":1380.3956941324884,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":4800.186457853239}
-  twin scx PF7235 verdict right=analytic
+  twin scx PF7235 verdict,patches right=analytic
   equivalence required the images are the same faces, so the blend is one solid with one face for each ring
 
 point ball_10_5_chamfer
@@ -1403,6 +1406,7 @@ point ball_10_5_chamfer_nurbs
   pin {"area":1367.4033918495393,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":4728.624601949807}
   expect known
   scx {"area":1367.4026300729556,"edges":23,"faces":14,"outcome":"differs","rank":2,"vertices":14,"volume":4728.624552581289}
-  twin scx PF7235 verdict right=analytic
+  twin scx PF7235 verdict,patches right=analytic
+  twin scx PF6008 volume,shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
-  equivalence required the images are the same faces, so the blend is one solid with one face for each ring
+  equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels

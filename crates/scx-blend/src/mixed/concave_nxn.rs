@@ -3258,6 +3258,7 @@ mod tests {
             side_meet: [None; 2],
             against: false,
             surface_group: [None; 2],
+            moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
         }

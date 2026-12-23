@@ -23,7 +23,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
@@ -38,7 +38,10 @@ fn mm(x: f64) -> Length {
 }
 
 fn with_cx<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
-    let doc = Document::default();
+    with_doc(Document::default(), proofs, f)
+}
+
+fn with_doc<T>(doc: Document, proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let (settings, mut scratch, stop) = (
         Settings::new().with_proofs(proofs),
         Scratch::new(),
@@ -50,7 +53,11 @@ fn with_cx<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// A disc about `(x, 0)` whose wall's seam stands at `seam` degrees, less a bite about each of
 /// the rim's points at `bites` degrees.
 fn disc(x: f64, seam: f64, bites: &[f64]) -> Brep {
-    with_cx(Proofs::Sample, |cx| {
+    disc_in(Document::default(), x, seam, bites)
+}
+
+fn disc_in(doc: Document, x: f64, seam: f64, bites: &[f64]) -> Brep {
+    with_doc(doc, Proofs::Sample, |cx| {
         let at = |x: f64, y: f64, z: f64, turn: f64| {
             let (s, c) = fmath::sin_cos(turn.to_radians());
             Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap()
@@ -92,6 +99,16 @@ enum Ask {
 }
 
 fn blended(body: &Brep, edges: Vec<EdgeId>, ask: Ask, proofs: Proofs) -> Result<Brep, String> {
+    blended_in(Document::default(), body, edges, ask, proofs)
+}
+
+fn blended_in(
+    doc: Document,
+    body: &Brep,
+    edges: Vec<EdgeId>,
+    ask: Ask,
+    proofs: Proofs,
+) -> Result<Brep, String> {
     let (size, section, law) = match ask {
         Ask::Round(r, law) => (Size::Radius(mm(r)), Section::Circle, law),
         Ask::Bevel(d) => (
@@ -109,7 +126,7 @@ fn blended(body: &Brep, edges: Vec<EdgeId>, ask: Ask, proofs: Proofs) -> Result<
         edge_overflow: law,
         ..BlendOptions::default()
     };
-    with_cx(proofs, |cx| blend_with(body, &asks, &opts, cx))
+    with_doc(doc, proofs, |cx| blend_with(body, &asks, &opts, cx))
         .map(|d| d.done.body)
         .map_err(|e| format!("{e:?}"))
 }
@@ -262,6 +279,32 @@ fn the_band_is_one_wherever_the_bite_stands() {
     for seam in [70.0, -30.0, 200.0] {
         let b = disc(0.0, seam, &[-30.0]);
         one_band(&format!("seam {seam}"), &b, rim(&b), ROUND, Proofs::Sample);
+    }
+}
+
+/// Where the two links' forms are not shown to be one within what the document allows (here a
+/// resolution so fine that a thousandth of it is under the bound's own rounding), each link is
+/// built on its own form as it was: two bands parted by a section, the same solid. The check is
+/// Full's but its face pairs, which take two minutes a body at that resolution.
+#[test]
+fn links_whose_forms_are_not_shown_one_keep_their_own_bands() {
+    let doc = Document::with_resolution(Resolution::new(mm(1e-10)).unwrap());
+    let b = disc_in(doc, 0.0, 0.0, &[-30.0]);
+    for ask in [ROUND, BEVEL] {
+        let out = blended_in(doc, &b, rim(&b), ask, Proofs::Sample)
+            .unwrap_or_else(|e| panic!("{ask:?}: {e}"));
+        assert_eq!(bands(&out), 2, "{ask:?}");
+        assert_eq!(counts(&out), [6, 12, 8], "{ask:?}");
+        let r = with_doc(doc, Proofs::Sample, |cx| {
+            scx_check::check(&out, cx, Scope::Feature)
+        })
+        .unwrap();
+        assert!(r.list.is_empty(), "{ask:?}: {:?}", r.list);
+        let (got, want) = (vol(&out), truth(ask, 1.0));
+        assert!(
+            (got - want).abs() < 1e-9 * want,
+            "{ask:?}: {got} for {want}"
+        );
     }
 }
 

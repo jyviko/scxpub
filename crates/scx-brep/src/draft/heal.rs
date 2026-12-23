@@ -1794,6 +1794,7 @@ impl Draft {
                 },
                 gap,
                 kept.is_some(),
+                g_first.ends[0] == g_second.ends[1],
             )
             .map_err(Skip::Left)?,
         };
@@ -1801,23 +1802,35 @@ impl Draft {
             kept
         } else if kept.is_none() && joined.grown == joined.removed {
             // an exact pair moved by a certified bound and nothing else (its joint knot taken
-            // out, or one arc on the other's record of the circle): that bound is the joined
-            // edge's record (PF2139, PF7072)
-            let acc =
-                Accuracy::new(Length::from_mm(joined.removed)).ok_or(Skip::Left(Why::Interval))?;
-            Some(Arc::new(Recorded {
-                acc,
-                basis: Basis::Certified(Cert {
+            // out, or one arc on the other's record of the circle, the ends' gaps counted): that
+            // bound is the joined edge's record (PF2139, PF7072)
+            // An arc whose use says how far it stands from its face (a blend's rail on its
+            // group's one form) stands that far from the intersection before it moves
+            let circle = matches!(joined.curve, Curve::Circle(_));
+            let (off, unproved) = if circle {
+                self.stood_off(first, second, &faces)
+            } else {
+                (0.0, None)
+            };
+            let acc = Accuracy::new(Length::from_mm(if off > 0.0 {
+                (joined.removed + off) * (1.0 + f64::EPSILON)
+            } else {
+                joined.removed
+            }))
+            .ok_or(Skip::Left(Why::Interval))?;
+            let basis = unproved.unwrap_or_else(|| {
+                Basis::Certified(Cert {
                     claim: Claim::CurveToIntersection,
                     bound: acc.length(),
-                    method: if matches!(joined.curve, Curve::Circle(_)) {
+                    method: if circle {
                         Method::Interval
                     } else {
                         Method::Bernstein
                     },
                     reads: Reads::NONE,
-                }),
-            }))
+                })
+            });
+            Some(Arc::new(Recorded { acc, basis }))
         } else {
             let Some(k) = kept else {
                 return Err(Skip::Left(Why::Interval));
@@ -1860,6 +1873,22 @@ impl Draft {
             },
             accuracy,
             faces: planned,
+        })
+    }
+
+    /// How far the edges `a` and `b` may stand from `faces` by their uses' records: the largest
+    /// bound, and the basis of one that is not certified, if any.
+    fn stood_off(&self, a: EdgeId, b: EdgeId, faces: &[FaceId]) -> (f64, Option<Basis>) {
+        let records = faces
+            .iter()
+            .filter_map(|&f| self.t.faces.get(f))
+            .flat_map(|r| &r.loops)
+            .flat_map(|l| &l.uses)
+            .filter(|u| u.edge == a || u.edge == b)
+            .filter_map(|u| u.bound.as_ref());
+        records.fold((0.0, None), |(off, unproved), r| {
+            let own = (!matches!(r.basis, Basis::Certified(_))).then_some(r.basis);
+            (r.acc.length().mm().max(off), unproved.or(own))
         })
     }
 

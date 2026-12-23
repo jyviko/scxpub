@@ -25754,20 +25754,22 @@ impl Insert<'_> {
         let [rail0, rail1] = f.rails();
         let mut uses =
             Vec::with_capacity(rails[0].len() + rails[1].len() + end_rib.len() + start_rib.len());
+        // the rails are the face's own form's; a face on its group's says how far that moved
+        let moved = use_bound(Some(f.moved)).map_err(|Uncertified| InsertError::Unbounded {
+            edge: f.lead(),
+            face: rail0.face(),
+        })?;
+        let rail_use = |id: EdgeId, sense: Sense, rail: &FaceRail, over: Extent1d| {
+            let mut u = EdgeUse::new(id, sense, pc(rail.on_blend(), over));
+            u.bound.clone_from(&moved);
+            u
+        };
         for (id, _, over) in &rails[0] {
-            uses.push(EdgeUse::new(
-                *id,
-                Sense::Forward,
-                pc(rail0.on_blend(), *over),
-            ));
+            uses.push(rail_use(*id, Sense::Forward, rail0, *over));
         }
         uses.extend(end_rib);
         for (id, _, over) in rails[1].iter().rev() {
-            uses.push(EdgeUse::new(
-                *id,
-                Sense::Reversed,
-                pc(rail1.on_blend(), *over),
-            ));
+            uses.push(rail_use(*id, Sense::Reversed, rail1, *over));
         }
         let n_start = start_rib.len();
         uses.extend(start_rib);

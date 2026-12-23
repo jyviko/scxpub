@@ -432,6 +432,10 @@ pub struct BlendFace {
     /// group's one surface, and insert merges the faces across their Join ribs by this key
     /// (keyed by construction, as a shared net is by its `Arc`).
     pub(crate) surface_group: [Option<(usize, usize)>; 2],
+    /// How far, at most, the closed form the rails were traced on stands from the face's
+    /// surface, its group's (row `PF7072`): what each rail's use on the face records. `0`
+    /// where the surface is the face's own.
+    pub(crate) moved: f64,
     /// Row `PF6113` (ruling D59, t2 1221zzNF): where a chamfer held from the edge
     /// ([`scx_surface::blend::Size::Chords`]) runs on past its spine's joint along the next link's edge, its
     /// section at each joint inside the face, in increasing spine parameter. The station plane
@@ -2276,7 +2280,7 @@ pub(crate) fn chain_faces(
         });
     }
     let mut built = groups::shared(body, chain, &mut items, tol, fit, res, budget, stop)?;
-    let one_round = groups::rounds(body, chain, &mut items, &built);
+    let one_round = groups::rounds(body, chain, &mut items, &built, tol, res);
     for ((item, slot), group) in items.into_iter().zip(&mut built).zip(one_round) {
         let groups::Item {
             run,
@@ -2296,7 +2300,8 @@ pub(crate) fn chain_faces(
                 }
             }
             for face in &mut faces {
-                face.surface_group = group;
+                face.surface_group = group.ends;
+                face.moved = group.moved;
             }
             faces
         };
@@ -6978,6 +6983,7 @@ impl Ctx<'_> {
             side_meet: [None; 2],
             against: false,
             surface_group: [None; 2],
+            moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
         })
@@ -7102,6 +7108,7 @@ impl Ctx<'_> {
             side_meet: [None; 2],
             against: false,
             surface_group: [None; 2],
+            moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
         })
@@ -11211,6 +11218,7 @@ impl Ctx<'_> {
             side_meet: [None; 2],
             against: false,
             surface_group: [None; 2],
+            moved: 0.0,
             joints,
             pieces,
         })

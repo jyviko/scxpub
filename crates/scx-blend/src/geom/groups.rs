@@ -33,10 +33,12 @@
 //! no net: the faces left over form net groups as before.
 //!
 //! **Round groups** (row `PF7072`, [`rounds`]): the closed forms left over, a path of them on
-//! one pair of supports whose surfaces are one point set to the records' own rounding (a
+//! one pair of supports whose surfaces are one point set to the records' own rounding and well
+//! within the resolution, all that parts them over the band counted at once ([`form_gap`]) (a
 //! disc's rim in two edges, parted where the wall's seam or a bare vertex stands on it: two
 //! tori whose radii, read from each edge, differ in the last place). Each member keeps its own
-//! run, ends and rails and is built on the first member's surface; insert merges the faces
+//! run, ends and rails and is built on the first member's surface, how far that moved under its
+//! rails recorded on their uses ([`BlendFace`]'s `moved`); insert merges the faces
 //! across the Join ribs between them, so the round is one face that runs over the seam.
 //!
 //! **Cost.** One march over the group's span and one net in place of a net per member (the
@@ -52,7 +54,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
-use scx_num::units::Resolution;
+use scx_num::frame::Frame;
+use scx_num::units::{Length, Resolution};
 use scx_surface::blend::{NetFit, Section, Size as BlendSize};
 
 use scx_curve::{Curve, Line};
@@ -480,15 +483,33 @@ fn cut_rings_at_seams(next: &mut Links, cuts: usize) {
     }
 }
 
+/// The share of the resolution's zone a member's form may move to its group's: a joint's (the
+/// pin's `remove_join_knot`, `1e-3 * max_gap`).
+const JOINT: f64 = 1e-3;
+
+/// How an item of [`rounds`] is built.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct Grouped {
+    /// By end, the group the item runs on in across it.
+    pub(super) ends: [Option<(usize, usize)>; 2],
+    /// How far, at most, any point of the item's own closed form over its band stands from the
+    /// form it is built on: its rails are its own form's. `0` on its own form.
+    pub(super) moved: f64,
+}
+
 /// The round groups of `items` not in `built` (module docs): each member's closed form made
-/// the first member's, and by item and end the group it runs on in across that end.
+/// the first member's, where all that changes over the two bands is within the records' own
+/// rounding, [`JOINT`] of the zone and the fit tolerance `tol`; any other keeps its own form
+/// and its Join, and is built as it always was.
 pub(super) fn rounds(
     body: &Brep,
     chain: usize,
     items: &mut [Item<'_>],
     built: &[Option<BlendFace>],
-) -> Vec<[Option<(usize, usize)>; 2]> {
-    let mut out = vec![[None; 2]; items.len()];
+    tol: f64,
+    res: Resolution,
+) -> Vec<Grouped> {
+    let mut out = vec![Grouped::default(); items.len()];
     let round = |i: usize| {
         let it = items.get(i)?;
         // a closed-form run that stands at a pole keeps its own build
@@ -496,47 +517,55 @@ pub(super) fn rounds(
             matches!(built.get(i), Some(None)) && it.run.closed().is_none_or(|c| c.pole.is_none());
         match &it.ready.exact {
             // a spindle band is on the exact net of its own revolution
-            Some((r, _)) if free && !matches!(r, ExactRound::Spindle(_)) => Some(r.clone()),
+            Some((r, rails)) if free && !matches!(r, ExactRound::Spindle(_)) => {
+                Some((r.clone(), band(rails, it.ready.overs)))
+            }
             _ => None,
         }
     };
-    let forms: Vec<Option<ExactRound>> = (0..items.len()).map(round).collect();
+    let forms: Vec<Option<(ExactRound, Option<Extent3d>)>> = (0..items.len()).map(round).collect();
     if forms.iter().flatten().count() < 2 {
         return out;
     }
     let paths = paths(body, items, 1, |i| {
         forms.get(i).is_some_and(Option::is_some)
     });
+    let allowed = tol.min(JOINT * res.zone().mm());
     for (k, path) in paths.into_iter().enumerate() {
         // past the planar groups' keys, one a path of two items or more
         let key = (chain, items.len() + k);
         let mut lead: Option<(ExactRound, [FaceId; 2])> = None;
         for (m, next) in path.iter().zip(path.iter().skip(1)) {
             let form = |m: &Member| forms.get(m.item).cloned().flatten();
-            let (Some(a), Some(b)) = (form(m), form(next)) else {
+            let (Some((a, over_a)), Some((b, over_b))) = (form(m), form(next)) else {
+                lead = None;
                 continue;
             };
             let faces = |m: &Member| items.get(m.item).map(|it| it.run.faces());
             let (Some(fa), Some(fb)) = (faces(m), faces(next)) else {
+                lead = None;
                 continue;
             };
             let (on, supports) = lead.take().unwrap_or((a, fa));
-            let over = [m, next]
-                .iter()
-                .filter_map(|m| body.edge(items.get(m.item)?.run.edge())?.bounding_box())
-                .reduce(Extent3d::union);
             // the supports in one order: the faces' normals and rails run alike
-            if supports != fb || !over.is_some_and(|x| one_form(&on, &b, &x)) {
+            let (true, Some(over_a), Some(over_b)) = (supports == fb, over_a, over_b) else {
                 continue;
-            }
+            };
+            let Some(moved) = one_form(&on, &b, &over_a.union(over_b), allowed) else {
+                continue;
+            };
             if let Some((r, _)) = items
                 .get_mut(next.item)
                 .and_then(|it| it.ready.exact.as_mut())
             {
                 *r = on.clone();
             }
+            if let Some(g) = out.get_mut(next.item) {
+                g.moved = moved;
+            }
             for (m, end) in [(m, m.to), (next, next.from)] {
-                if let Some(slot) = end.and_then(|e| out.get_mut(m.item).and_then(|s| s.get_mut(e)))
+                if let Some(slot) =
+                    end.and_then(|e| out.get_mut(m.item).and_then(|g| g.ends.get_mut(e)))
                 {
                     *slot = Some(key);
                 }
@@ -547,22 +576,140 @@ pub(super) fn rounds(
     out
 }
 
-/// Whether the closed forms `a` and `b` are one point set over `over` to the records' own
-/// rounding, with one side out.
-fn one_form(a: &ExactRound, b: &ExactRound, over: &Extent3d) -> bool {
-    let alike = match (a, b) {
-        (ExactRound::Plane(p), ExactRound::Plane(q)) => {
-            p.frame().z().as_vec().dot(q.frame().z().as_vec()) > 0.0
-        }
-        (ExactRound::Cylinder(p), ExactRound::Cylinder(q)) => p.sense() == q.sense(),
-        (ExactRound::Cone(p), ExactRound::Cone(q)) => p.sense() == q.sense(),
-        (ExactRound::Sphere(p), ExactRound::Sphere(q)) => p.sense() == q.sense(),
-        (ExactRound::Torus(p), ExactRound::Torus(q)) => p.sense() == q.sense(),
-        _ => false,
+/// A box that holds the band between two rails over `overs`: the rails' own box, and half its
+/// diagonal round it. A section is an arc of less than half a turn, or the chord, between two
+/// points of the rails, so it stays within the ball on that chord. `None` where a rail has no
+/// box.
+fn band(rails: &[Curve; 2], overs: [Extent1d; 2]) -> Option<Extent3d> {
+    let held = rails
+        .iter()
+        .zip(overs)
+        .map(|(c, t)| {
+            let p = c.enclose_over(t.min(), t.max());
+            Extent3d::from_corners(
+                Point3::new(p.x.lo, p.y.lo, p.z.lo),
+                Point3::new(p.x.hi, p.y.hi, p.z.hi),
+            )
+        })
+        .reduce(|a, b| Some(a?.union(b?)))??;
+    held.expanded(0.5 * held.size().length())
+}
+
+/// How far, at most, any point of the closed form `b` over `over` stands from `a`, where the
+/// two are one surface with one side out to within the records' rounding there and `allowed`;
+/// `None` past that, or for forms of two kinds.
+///
+/// The whole change at once ([`form_gap`]), and a physical cap beside the rounding: the
+/// rounding is of the farthest coordinate, which a move of the part grows and no size of the
+/// part does.
+fn one_form(a: &ExactRound, b: &ExactRound, over: &Extent3d, allowed: f64) -> Option<f64> {
+    let cap = crate::own_splits::rounding(over)?.zone().mm().min(allowed);
+    form_gap(a, b, over).filter(|gap| *gap <= cap)
+}
+
+/// A bound on how far any point of the closed form `b` over `over` stands from `a`; `None` for
+/// two kinds or two sides.
+///
+/// Each kind is one shape about an axis, so `b` is carried onto `a` in steps whose moves add up:
+/// turned about a point of its axis so the two axes run one way (a unit axis off by `|za - zb|`
+/// moves a point `L` away by at most `L |za - zb|`), moved to `a`'s axis or centre, and its
+/// sizes changed. `L` is the farthest the band is from the point turned about. The stored axes'
+/// own lack of square and unit length, and rounding, are counted at the same distances; points
+/// are read from the forms' own centres and the band's middle, never at the coordinates' size.
+fn form_gap(a: &ExactRound, b: &ExactRound, over: &Extent3d) -> Option<f64> {
+    let mid = over.mid();
+    let tilt = |f: &Frame, g: &Frame| {
+        let (z, w) = (f.z().as_vec(), g.z().as_vec());
+        (z - w).length().min((z + w).length())
     };
-    alike
-        && crate::own_splits::rounding(over)
-            .is_some_and(|r| scx_surface::same_surface(&a.surface(), &b.surface(), over, r))
+    // `size`: how far from the point turned about any point read stands
+    let sum = |f: &Frame, g: &Frame, size: f64, apart: f64| {
+        let skew = if f.x() == g.x() && f.y() == g.y() && f.z() == g.z() {
+            0.0
+        } else {
+            skew(f) + skew(g)
+        };
+        let small = 32.0 * f64::EPSILON;
+        (apart + size * (tilt(f, g) + skew + small)) * (1.0 + small)
+    };
+    // the point of `g`'s axis beside the band's middle
+    let beside = |g: &Frame| {
+        let z = g.z().as_vec();
+        g.origin() + z * (mid - g.origin()).dot(z)
+    };
+    let apart = |x: Length, y: Length| (x.mm() - y.mm()).abs();
+    let gap = match (a, b) {
+        (ExactRound::Plane(p), ExactRound::Plane(q)) => {
+            let (f, g) = (p.frame(), q.frame());
+            let z = g.z().as_vec();
+            if f.z().as_vec().dot(z) <= 0.0 {
+                return None;
+            }
+            let foot = mid - z * (mid - g.origin()).dot(z);
+            let w = foot - f.origin();
+            let far = over.max_distance_to_point(foot) + w.length();
+            sum(f, g, far, w.dot(f.z().as_vec()).abs())
+        }
+        (ExactRound::Cylinder(p), ExactRound::Cylinder(q)) if p.sense() == q.sense() => {
+            let (f, g) = (p.frame(), q.frame());
+            let foot = beside(g);
+            let (w, z) = (foot - f.origin(), f.z().as_vec());
+            let far = over.max_distance_to_point(foot) + w.length();
+            let off = (w - z * w.dot(z)).length();
+            sum(f, g, far, off + apart(p.radius(), q.radius()))
+        }
+        (ExactRound::Cone(p), ExactRound::Cone(q)) if p.sense() == q.sense() => {
+            // the nappe opens along the axis the way the radius grows
+            let opens =
+                |c: &scx_surface::Cone| c.frame().z().as_vec() * (c.sense().sign() * c.slope());
+            if opens(p).dot(opens(q)) <= 0.0 {
+                return None;
+            }
+            let (apex, other) = (p.pole().point, q.pole().point);
+            // the apex is read from the frame's origin, a radius off the axis's own scale
+            let read = |c: &scx_surface::Cone, at: Point3| (at - c.frame().origin()).length();
+            let far = over.max_distance_to_point(other) + read(p, apex) + read(q, other);
+            let angle = (p.half_angle().abs() - q.half_angle().abs()).abs();
+            sum(
+                p.frame(),
+                q.frame(),
+                far,
+                (other - apex).length() + far * angle,
+            )
+        }
+        (ExactRound::Sphere(p), ExactRound::Sphere(q)) if p.sense() == q.sense() => {
+            let (f, g) = (p.frame(), q.frame());
+            let off = (g.origin() - f.origin()).length();
+            // a sphere has no axis: only its stored frame's own skew counts
+            let size = q.radius().mm() + off;
+            let small = 32.0 * f64::EPSILON;
+            (off + apart(p.radius(), q.radius()) + size * (skew(f) + skew(g) + small))
+                * (1.0 + small)
+        }
+        (ExactRound::Torus(p), ExactRound::Torus(q)) if p.sense() == q.sense() => {
+            let (f, g) = (p.frame(), q.frame());
+            let off = (g.origin() - f.origin()).length();
+            let size = q.major().mm() + q.minor().mm() + off;
+            let sizes = apart(p.major(), q.major()) + apart(p.minor(), q.minor());
+            sum(f, g, size, off + sizes)
+        }
+        _ => return None,
+    };
+    gap.is_finite().then_some(gap)
+}
+
+/// How far `f`'s stored axes are from square and unit length, summed: the share of its distance
+/// from the origin a point placed on them can be off by.
+fn skew(f: &Frame) -> f64 {
+    let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+    [x, y, z]
+        .iter()
+        .map(|a| (a.dot(*a) - 1.0).abs())
+        .sum::<f64>()
+        + [(x, y), (y, z), (z, x)]
+            .iter()
+            .map(|(a, b)| a.dot(*b).abs())
+            .sum::<f64>()
 }
 
 /// The plane `it`'s blend is ([`Blend::exact`](scx_surface::blend::Blend::exact), a
@@ -1007,4 +1154,159 @@ fn group(
         out.push(face);
     }
     Ok(Some(out))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use scx_num::domain::ParamDomain;
+    use scx_num::extent3d::Extent3d;
+    use scx_num::fmath::hypot;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::blend::ExactRound;
+    use scx_surface::{Cone, Cylinder, Plane, Sphere, Torus};
+
+    use super::{form_gap, one_form};
+
+    /// [`super::JOINT`] of the default zone.
+    const ALLOWED: f64 = 1e-8;
+
+    fn at(o: Point3, z: Vec3) -> Frame {
+        Frame::new(o, z, Vec3::new(1.0, 0.0, 0.0)).unwrap()
+    }
+
+    fn torus(z: f64, major: f64, minor: f64) -> ExactRound {
+        let f = at(Point3::new(0.0, 0.0, z), Vec3::Z);
+        ExactRound::Torus(
+            Torus::new(
+                f,
+                Length::from_mm(major),
+                Length::from_mm(minor),
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
+    }
+
+    fn over(z: f64) -> Extent3d {
+        Extent3d::from_corners(
+            Point3::new(-50.0, -50.0, z - 12.0),
+            Point3::new(50.0, 50.0, z + 12.0),
+        )
+        .unwrap()
+    }
+
+    /// Review 1222xO: the last place of a radius is one form, two zones' difference is not, and
+    /// a move of the part along its axis, which changes no radius, changes neither answer
+    /// though the coordinates' rounding there is 3e-5.
+    #[test]
+    fn a_translation_makes_no_two_forms_one() {
+        for z in [0.0, 2_147_483_648.0] {
+            let one = torus(z, 38.0, 12.0);
+            let last = torus(z, 37.999_999_999_999_99, 12.0);
+            let gap = one_form(&one, &last, &over(z), ALLOWED);
+            assert!(gap.is_some_and(|g| g < 1e-11), "{z}: {gap:?}");
+            for (major, minor) in [(38.000_02, 12.0), (38.0, 12.000_02), (38.000_000_1, 12.0)] {
+                let other = torus(z, major, minor);
+                assert_eq!(one_form(&one, &other, &over(z), ALLOWED), None, "{z}");
+                assert_eq!(one_form(&other, &one, &over(z), ALLOWED), None, "{z}");
+            }
+        }
+    }
+
+    /// Changes that each fit and together do not are counted together, and what the caller's
+    /// fit leaves room for is a cap too.
+    #[test]
+    fn the_changes_are_added_and_held_to_the_fit() {
+        let one = torus(0.0, 38.0, 12.0);
+        let far = Extent3d::from_corners(
+            Point3::new(-1e6, -50.0, -12.0),
+            Point3::new(50.0, 50.0, 12.0),
+        )
+        .unwrap();
+        let d = 6e-9;
+        assert!(one_form(&one, &torus(0.0, 38.0 + d, 12.0), &far, ALLOWED).is_some());
+        assert!(one_form(&one, &torus(0.0, 38.0, 12.0 + d), &far, ALLOWED).is_some());
+        assert_eq!(
+            one_form(&one, &torus(0.0, 38.0 + d, 12.0 + d), &far, ALLOWED),
+            None
+        );
+        assert_eq!(
+            one_form(&one, &torus(0.0, 38.0 + d, 12.0), &far, 1e-9),
+            None
+        );
+    }
+
+    /// The bound against the farthest sampled point, each kind moved, turned and resized: never
+    /// under it, and no more than some ten times over.
+    #[test]
+    fn the_bound_holds_the_farthest_point_of_each_kind() {
+        let mm = Length::from_mm;
+        let d = 1e-6;
+        let (o, z) = (Point3::new(0.0, 0.0, 0.0), Vec3::Z);
+        let (p, w) = (
+            Point3::new(d, -d, d),
+            *Vec3::new(d, 0.0, 1.0).normalized().unwrap(),
+        );
+        let s = Sense::Forward;
+        let pairs = [
+            (
+                ExactRound::Plane(Plane::new(at(o, z))),
+                ExactRound::Plane(Plane::new(at(p, w))),
+            ),
+            (
+                ExactRound::Cylinder(Cylinder::new(at(o, z), mm(20.0), s).unwrap()),
+                ExactRound::Cylinder(Cylinder::new(at(p, w), mm(20.0 + d), s).unwrap()),
+            ),
+            (
+                ExactRound::Cone(Cone::new(at(o, z), mm(20.0), 0.5, s).unwrap()),
+                ExactRound::Cone(Cone::new(at(p, w), mm(20.0 + d), 0.5 + d, s).unwrap()),
+            ),
+            (
+                ExactRound::Sphere(Sphere::new(at(o, z), mm(20.0), s).unwrap()),
+                ExactRound::Sphere(Sphere::new(at(p, w), mm(20.0 + d), s).unwrap()),
+            ),
+            (torus(0.0, 38.0, 12.0), {
+                ExactRound::Torus(Torus::new(at(p, w), mm(38.0 + d), mm(12.0 + d), s).unwrap())
+            }),
+        ];
+        let band = over(0.0);
+        let dist = |a: &ExactRound, q: Point3| match a {
+            ExactRound::Plane(_) => q.z.abs(),
+            ExactRound::Cylinder(_) => (hypot(q.x, q.y) - 20.0).abs(),
+            ExactRound::Cone(c) => {
+                let (rho, k) = (hypot(q.x, q.y), c.slope());
+                (rho - 20.0 - k * q.z).abs() / hypot(k, 1.0)
+            }
+            ExactRound::Sphere(_) => (q.to_vec().length() - 20.0).abs(),
+            ExactRound::Torus(_) => (hypot(hypot(q.x, q.y) - 38.0, q.z) - 12.0).abs(),
+            _ => panic!("a kind not made here"),
+        };
+        for (a, b) in &pairs {
+            let bound = form_gap(a, b, &band).unwrap();
+            let s = b.surface();
+            let side = |d: ParamDomain, t: f64| match d {
+                ParamDomain::Periodic { period, .. } => period * t,
+                ParamDomain::Bounded(e) => e.min() + e.length() * t,
+                _ => 100.0 * t - 50.0,
+            };
+            let d = s.domain();
+            let mut worst = 0.0_f64;
+            for i in 0..=80 {
+                for j in 0..=80 {
+                    let (u, v) = (f64::from(i) / 80.0, f64::from(j) / 80.0);
+                    let q = s.point(Point2::new(side(d.u, u), side(d.v, v)));
+                    if band.min_distance_to_point(q) == 0.0 {
+                        worst = worst.max(dist(a, q));
+                    }
+                }
+            }
+            assert!(worst > 0.0 && worst <= bound, "{b:?}: {worst} past {bound}");
+            assert!(bound <= 20.0 * worst, "{b:?}: {bound} for {worst}");
+        }
+        assert_eq!(form_gap(&pairs[0].0, &pairs[1].0, &band), None);
+    }
 }

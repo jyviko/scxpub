@@ -848,6 +848,46 @@ fn a_truth_and_a_right_refusal_decide_who_passes() {
     );
 }
 
+/// Two rows may each own some of one kernel's dimensions, a line each (t2 1222xO): the point
+/// stands as its worst line says, whichever comes first in the file.
+#[test]
+fn every_twin_line_of_a_kernel_judges_its_body() {
+    let line = |owner: &str, dim, right| TwinKnown {
+        kernel: Kernel::Scx,
+        owner: owner.to_string(),
+        dims: [dim].into(),
+        right,
+    };
+    let patches = line("PF7235", Dim::Patches, Right::Analytic);
+    for (other, want) in [
+        (
+            line("PF6008", Dim::Volume, Right::Analytic),
+            Passing::Neither,
+        ),
+        (
+            line("PF6008", Dim::Shape, Right::Undecided),
+            Passing::Undecided,
+        ),
+    ] {
+        for lines in [
+            vec![patches.clone(), other.clone()],
+            vec![other.clone(), patches.clone()],
+        ] {
+            let refused = answer(0, "BlendFailed", None);
+            let mut p = cube("p_nurbs", 2.0, refused, Expect::Ahead);
+            p.twin_known = lines;
+            p.equivalence = Some(Equivalence {
+                required: true,
+                why: "the same cube".to_string(),
+            });
+            assert_eq!(passing(&p), want);
+            // the file holds them in one order, the first dimension's row first
+            p.twin_known = vec![patches.clone(), other.clone()];
+            assert_eq!(passing(&reread(&p)), want);
+        }
+    }
+}
+
 #[test]
 fn a_nurbs_twin_is_judged_by_its_own_bodies() {
     let twin = |kernel, dim, right| {

@@ -150492,11 +150492,11 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
 - Why two faces: the wall's seam ends on the filled disc's rim, so the rim is two edges, and each edge gave its own torus. The two majors were
   38 and 37.99999999999999, two records of one surface, which no merge takes as one. The count so changed with the angle and the size.
 - `geom/groups.rs` `rounds`: neighbouring closed-form links on the same two faces, one point set to the records' rounding, are built on the
-  first one's surface, and insert joins them across the ribs between them (`BlendFace::surface_group`, once `plane_group`, now a key per end).
+  first one's surface (when they count as one: next section), and insert joins them across the ribs between them (`BlendFace::surface_group`, once `plane_group`, now a key per end).
   A closed ring of them keeps one seam, not one for each seam of its two faces. No seam is turned.
 - Why an edge too many was left (10 or 11 edges for 9): the fill's rim arc is on its own record of the circle. `Draft::join_curves_at` left two
-  exact arcs whose records differ by a rounding, as an exact edge has nowhere to record the move. The certified gap between the two circles
-  (`circle_gap::arc_gap`) is now its record, as a joint knot's removal is (PF2139) and under the same share of the gap. The last join of a
+  exact arcs whose records differ by a rounding, as an exact edge has nowhere to record the move. A certified bound on the whole move
+  (`curve_join::run_gap`, next section) is now its record, as a joint knot's removal is (PF2139) and under the same share of the gap. The last join of a
   ring was also refused where the far end's angle rounded past one whole turn (about 1 angle in 20).
 - Result: 5 faces, 9 edges, 6 vertices at every angle and size tried but 180 degrees (PF7104), at x 2000, under Prove, and for the
   chamfer of 12; volumes within 1e-9 of the quadrature. A chamfer of 12 with the wall's seam inside the bite (PF7106) builds at the one
@@ -150515,3 +150515,23 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
   3.13, 1.83; at 30 degrees 1.88, 1.88; chamfer 12 at -30 17.82, 14.72; round 5 at -30 60.72, 60.65; the refusal at 180 0.37, 0.37. Prove
   was not measured.
 - sampled: none new. retries: none. splits: none. forgone: an exact line pair on two records is still left where its join moves it.
+
+## PF7072, the two permissions bounded (2026-12-23, rim-split-3; review 1222xO)
+
+- **The joined arc's record** (`curve_join.rs` `run_gap`). It was the gap to the other whole circle, so the space between two ends at the vertex, or between
+  a ring's far ends, was in no record. It is now a bound on the two arcs run together from start to end: what parts the two circles at
+  one angle, plus the radius times the largest angle between matched points, which is at an end. Both end gaps, a run too long or
+  short, a turn too many and the opposite way round are in it. It is charged whole to a thousandth of the gap. Past that the pair is left.
+- A run is a whole turn only where the edge's two far ends are one vertex. An arc whose use records how far it stands from its face adds that
+  to the edge's record (`Draft::stood_off`), and a use that is not certified makes the edge's record not certified.
+- **When two links are on one form** (`groups.rs` `form_gap`, `one_form`). All that parts the two forms over both links' bands is added up: centres, axes over
+  the band's reach, sizes, the stored axes' own skew. It must be within the rounding, a thousandth of the resolution's zone and the
+  fit tolerance. Before, each part was tested alone against a rounding that grows with the distance from the origin, so tori two zones apart
+  were one at z 2^31.
+- A link built on the first one's form keeps its own rails. How far the form moved is recorded on the rails' uses (`BlendFace::moved`). Links not
+  shown to be one are left on their own forms.
+- **Lab twins** (`points.rs` `twin_compare`). Where two clean bodies differ only in a count the case expects, the other dimensions are still compared, and
+  two rows can each own some of one kernel's dimensions. So PF6008's chamfers show beside PF7235's faces.
+- Tests: `curve_join::tests` (the review's two cases in both orders), `heal.rs` (real joins: the edge's and use's records), `groups::tests`,
+  `rim_across_seam.rs` `links_whose_forms_are_not_shown_one_keep_their_own_bands`.
+- sampled: none. retries: none. splits: none.
