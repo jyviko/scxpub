@@ -13,7 +13,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
-use super::{Turned, ball_gap, far_from, piece_reach, plane_far, radii, strip_gap, turned_box_far};
+use super::{
+    Turned, ball_gap, far_from, net_gap, piece_reach, plane_far, radii, strip_gap, turned_box_far,
+};
 
 fn corners(lo: [f64; 3], hi: [f64; 3]) -> [Point3; 8] {
     core::array::from_fn(|i| {
@@ -339,6 +341,32 @@ fn a_piece_on_a_turned_plane_is_near_it_in_any_frame() {
     assert!(got < 1e-8, "{got}");
     let boxed = far_from(&Surface::Plane(g), &corners(lo, hi)).unwrap();
     assert!(boxed > 1e-5, "{boxed}");
+}
+
+/// PF6749: the strip of a parabolic wall that dips `d` under a plane, between its two crossings,
+/// lies `d` off it at most, and the bound over cells says so to within the reach, where one box
+/// over the strip says three times that.
+#[test]
+fn a_nets_strip_between_its_crossings_is_as_far_from_the_plane_as_it_dips() {
+    let plane = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap());
+    for d in [1e-7, 5e-6, 9.9e-6] {
+        let h = f64::sqrt(d);
+        let row = |y: f64| vec![[-h, y, 0.0], [0.0, y, -2.0 * d], [h, y, 0.0]];
+        let net = scx_nurbs_surface::NurbsSurface::new(
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap(),
+            scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(2, 3, [row(0.0), row(10.0)].concat()).unwrap(),
+            None,
+        )
+        .unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(net));
+        let uv = Extent2d::from_bounds(0.0, 0.0, 10.0, 1.0).unwrap();
+        let whole = plane_far(&s, uv, &Surface::Plane(plane)).unwrap();
+        assert!(whole > 2.9 * d, "{d}: {whole}");
+        let (gap, _) = net_gap(&s, uv, &plane, 1e-5).unwrap();
+        assert!(gap >= d && gap <= 1e-5, "{d}: {gap}");
+        assert!(net_gap(&s, uv, &plane, 0.9 * d).is_none(), "{d}");
+    }
 }
 
 /// A cone's piece against a plane it crosses: the bound holds over a fine sampling of the

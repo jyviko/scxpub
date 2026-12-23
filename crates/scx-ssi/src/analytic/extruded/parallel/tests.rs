@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -401,7 +402,8 @@ fn a_touching_generator_gives_its_tangent_line() {
     .unwrap();
     let (s, se) = swept(c, Vec3::Z, [0.0, 1.0]);
     let p = plane(Point3::new(0.0, 0.0, 0.0), Vec3::Y, Vec3::Z);
-    let got = intersect(&s, &se, &p, &rect(-5.0, -5.0, 5.0, 5.0), acc(), res());
+    let pe = rect(-5.0, -5.0, 5.0, 5.0);
+    let got = intersect(&s, &se, &p, &pe, acc(), res());
     let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
         panic!("{got:?}");
     };
@@ -413,7 +415,7 @@ fn a_touching_generator_gives_its_tangent_line() {
     let c = &curves[0];
     assert_eq!(c.contact, Contact::Tangent);
     for e in ends(c) {
-        assert!(e.x.abs() <= 1e-6 && e.y.abs() <= TOL, "{e:?}");
+        assert!(e.x.abs() <= 1e-9 && e.y.abs() <= 1e-15, "{e:?}");
     }
 }
 
@@ -442,7 +444,7 @@ fn a_tangent_line_on_the_planes_edge_to_rounding_is_kept() {
         "{curves:?} {points:?}"
     );
     assert_eq!(curves[0].contact, Contact::Tangent);
-    let got = intersect(&s, &se, &p, &rect(-5.0, 1e-6, 5.0, 5.0), acc(), res());
+    let got = intersect(&s, &se, &p, &rect(-5.0, 1e-4, 5.0, 5.0), acc(), res());
     assert!(
         matches!(got, Closed::Solved(Intersection::Empty)),
         "{got:?}"
@@ -681,11 +683,11 @@ fn a_wall_flat_at_its_end_is_crossed_where_it_meets_the_plane() {
 
 /// A wall that weaves through the plane inside its tolerance (PF5027): `y = (x - c)^3 -
 /// a^2 (x - c)`, `a = 2e-4`, over `[0, 1]`, swept along `z`, against `y = 0`. It crosses at
-/// `c - a`, `c` and `c + a`, no farther than 3.1e-12 from the plane between, so all three lie in one stretch
-/// within the tolerance. Its ends stand on opposite sides, as a single crossing's do, but no
-/// one directrix stands for three 2e-4 apart: the pair is the general method's.
+/// `c - a`, `c` and `c + a`, no farther than 3.1e-12 from the plane between, so all three lie in
+/// one stretch within the tolerance. Its ends stand on opposite sides, as a single crossing's do,
+/// but no one directrix stands for three 2e-4 apart: each has its line (PF6749).
 #[test]
-fn a_wall_crossing_the_plane_three_times_inside_its_tolerance_is_no_single_crossing() {
+fn a_wall_crossing_the_plane_three_times_inside_its_tolerance_has_three_lines() {
     let (a, c) = (2e-4, 257.0 / 1024.0);
     // the cubic's coefficients in x, then its Bezier heights
     let k = [a * a * c - c * c * c, 3.0 * c * c - a * a, -3.0 * c, 1.0];
@@ -706,8 +708,810 @@ fn a_wall_crossing_the_plane_three_times_inside_its_tolerance_is_no_single_cross
         None,
     )
     .unwrap();
-    let (s, se) = swept(c, Vec3::Z, [0.0, 1.0]);
+    let x = lines_at(swept(c, Vec3::Z, [0.0, 1.0]), [-5.0, 5.0]);
+    let mid = 257.0 / 1024.0;
+    assert!(
+        x.len() == 3
+            && x.iter()
+                .zip([-a, 0.0, a])
+                .all(|(x, r)| (x - mid - r).abs() <= 1e-8),
+        "{x:?}"
+    );
+}
+
+/// The `x` of the lines a wall along `z` meets `y = 0` in, over the plane's `x` in `over`.
+fn lines_at((s, se): (Surface, Extent2d), over: [f64; 2]) -> Vec<f64> {
+    let p = plane(Point3::ORIGIN, Vec3::Y, Vec3::X);
+    // the plane's own second axis is -z
+    let got = intersect(
+        &s,
+        &se,
+        &p,
+        &rect(over[0], -5.0, over[1], 5.0),
+        acc(),
+        res(),
+    );
+    let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+        panic!("{got:?}");
+    };
+    assert!(points.is_empty(), "{points:?}");
+    let mut x: Vec<f64> = curves.iter().map(|l| ends(l)[0].x).collect();
+    x.sort_by(f64::total_cmp);
+    x
+}
+
+/// The Bezier curve of heights `y` over `x` in `[0, 1]`, swept along `z`.
+fn bezier(y: &[f64]) -> (Surface, Extent2d) {
+    let n = y.len() - 1;
+    let points = y.iter().enumerate();
+    let c = NurbsCurve::new(
+        KnotVector::new(n, [vec![0.0; n + 1], vec![1.0; n + 1]].concat()).unwrap(),
+        points
+            .map(|(i, &y)| [i as f64 / n as f64, y, 0.0])
+            .collect(),
+        None,
+    )
+    .unwrap();
+    swept(c, Vec3::Z, [0.0, 1.0])
+}
+
+/// A wall that dips past the plane and back (PF6749): `y = (x - c)^2 - d`, swept along `z`,
+/// against `y = 0`, crossed at `x = c -+ sqrt(d)`. The two crossings are its answer at every
+/// depth, within the tolerance (1e-9) too, where the search answers the dip as one stretch, as
+/// two crossings, or (at 9.5e-10) as a stretch between two crossings: a trim between them keeps
+/// one and not the other, and none is seen here. A side of the plane's extent there does. A
+/// wall that only touches the plane is one line.
+#[test]
+fn a_wall_that_dips_past_the_plane_and_back_is_crossed_twice_at_any_depth() {
+    let c = 257.0 / 1024.0;
+    let dip = |d: f64| {
+        let f = c * c - d;
+        bezier(&[f, f - c, (1.0 - c) * (1.0 - c) - d])
+    };
+    for d in [1e-12_f64, 2e-10, 9e-10, 9.5e-10, 1.1e-9, 4e-9] {
+        let r = d.sqrt();
+        // each root is good to the heights' rounding over the slope there, 2 sqrt(d)
+        let near = |x: &[f64], want: &[f64]| {
+            x.len() == want.len() && x.iter().zip(want).all(|(x, w)| (x - c - w).abs() <= 1e-9)
+        };
+        let two = lines_at(dip(d), [-5.0, 5.0]);
+        assert!(near(&two, &[-r, r]), "{d}: {two:?}");
+        for (over, at) in [([-5.0, c], -r), ([c, 5.0], r)] {
+            let one = lines_at(dip(d), over);
+            assert!(near(&one, &[at]), "{d} over {over:?}: {one:?}");
+        }
+    }
+    let (s, se) = dip(0.0);
     let p = plane(Point3::ORIGIN, Vec3::Y, Vec3::X);
     let got = intersect(&s, &se, &p, &rect(-5.0, -5.0, 5.0, 5.0), acc(), res());
-    assert!(general(&got), "{got:?}");
+    let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+        panic!("{got:?}");
+    };
+    assert!(curves.len() == 1 && points.is_empty(), "{curves:?}");
+    assert!((ends(&curves[0])[0].x - c).abs() <= 1e-7, "{curves:?}");
+}
+
+/// Two dips in one stretch within the tolerance (PF6749): `y = ((x - c)^2 - a^2) ((x - c)^2 -
+/// 4 a^2)`, `a = 2e-3`, is no farther than `4 a^4 = 6.4e-11` from the plane between its four
+/// crossings. Each has its line.
+#[test]
+fn a_wall_that_dips_twice_inside_the_tolerance_is_crossed_four_times() {
+    let (a, c) = (2e-3, 257.0 / 1024.0);
+    let roots = [c - 2.0 * a, c - a, c + a, c + 2.0 * a];
+    // the Bezier heights: the blossom of the product of `x - r`, at `i` ones and `4 - i` zeros,
+    // is the mean over which of the factors take the ones
+    let y: Vec<f64> = (0..5_u32)
+        .map(|i| {
+            let picks: Vec<u32> = (0..16_u32).filter(|m| m.count_ones() == i).collect();
+            let sum: f64 = picks
+                .iter()
+                .map(|m| {
+                    (0..4)
+                        .map(|k| f64::from((m >> k) & 1) - roots[k])
+                        .product::<f64>()
+                })
+                .sum();
+            sum / picks.len() as f64
+        })
+        .collect();
+    let x = lines_at(bezier(&y), [-5.0, 5.0]);
+    assert!(
+        x.len() == 4 && x.iter().zip(roots).all(|(x, r)| (x - r).abs() <= 1e-7),
+        "{x:?}"
+    );
+}
+
+/// t2's control (PF6749): `(x, x^2 - d, 1e5 (d - x^2))` over `|x| <= 1e-4`, `d = 9.5e-10`, swept 1
+/// along `z`, against `y = 0` over `|x| <= 1`, `z` in `[-0.01, 5e-5]`. The dip between the
+/// crossings is within the tolerance, but the wall stands `1e5 d = 9.5e-5` up at its middle, past
+/// the plane's side: a line there for the two of them lay off the plane, and both were lost. Each
+/// crossing starts at `z = 0` and is cut at `5e-5`.
+#[test]
+fn a_dip_whose_middle_is_off_the_planes_extent_keeps_both_crossings() {
+    let (h, d) = (1e-4, 9.5e-10_f64);
+    let at = |x: f64, xx: f64| [x, xx - d, 1e5 * (d - xx)];
+    let c = NurbsCurve::new(
+        KnotVector::new(2, vec![-h, -h, -h, h, h, h]).unwrap(),
+        vec![at(-h, h * h), at(0.0, -h * h), at(h, h * h)],
+        None,
+    )
+    .unwrap();
+    let (s, se) = swept(c, Vec3::Z, [0.0, 1.0]);
+    let p = plane(Point3::ORIGIN, Vec3::Y, Vec3::X);
+    // the plane's own second axis is -z
+    let got = intersect(&s, &se, &p, &rect(-1.0, -5e-5, 1.0, 0.01), acc(), res());
+    let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+        panic!("{got:?}");
+    };
+    assert!(points.is_empty(), "{points:?}");
+    let mut got: Vec<[f64; 3]> = curves
+        .iter()
+        .map(|l| {
+            let [a, b] = ends(l);
+            [a.x, a.z.min(b.z), a.z.max(b.z)]
+        })
+        .collect();
+    got.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let r = d.sqrt();
+    assert!(
+        got.len() == 2
+            && got.iter().zip([-r, r]).all(|(g, x)| {
+                (g[0] - x).abs() <= 1e-10 && g[1].abs() <= 1e-9 && (g[2] - 5e-5).abs() <= 1e-9
+            }),
+        "{got:?}"
+    );
+}
+
+/// A wall that starts on the plane, dips 4e-10 past it and comes back at `x = 4e-5` (PF6749):
+/// `y = x^2 - 4e-5 x`. The search proves both crossings, the one at the end too, and each has its
+/// line.
+#[test]
+fn a_wall_that_dips_from_an_end_on_the_plane_is_crossed_there_and_where_it_comes_back() {
+    let e = 4e-5;
+    let x = lines_at(bezier(&[0.0, -0.5 * e, 1.0 - e]), [-5.0, 5.0]);
+    assert!(
+        x.len() == 2 && x[0].abs() <= 1e-10 && (x[1] - e).abs() <= 1e-10,
+        "{x:?}"
+    );
+}
+
+/// The dips of `a_wall_that_dips_past_the_plane_and_back_is_crossed_twice_at_any_depth` run the
+/// other way, and one as high at `x = 1/2 - s` as at `1/2 + s` to the last bit (t2's control,
+/// PF6749): which end of a stretch is read first decides nothing.
+#[test]
+fn a_dip_is_crossed_twice_whichever_way_its_wall_runs() {
+    for c in [0.5, 257.0 / 1024.0] {
+        for d in [1e-12_f64, 2e-10, 9e-10, 9.5e-10, 1.1e-9, 4e-9] {
+            let (f, r) = (c * c - d, d.sqrt());
+            let y = [f, f - c, (1.0 - c) * (1.0 - c) - d];
+            let back = [y[2], y[1], y[0]];
+            for (y, c) in [(y, c), (back, 1.0 - c)] {
+                let x = lines_at(bezier(&y), [-5.0, 5.0]);
+                let near = |x: f64, want: f64| (x - want).abs() <= 1e-9;
+                assert!(
+                    x.len() == 2 && near(x[0], c - r) && near(x[1], c + r),
+                    "{c} {d}: {x:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A wall that crosses the plane, turns back towards it inside the tolerance and turns away
+/// (PF6749, t2's control): `y = (x - c) ((x - c - a)^2 + e)`, `a = 1e-3`, `e = 1e-9`, is up to
+/// `4/27 a^3 = 1.5e-10` high between the crossing and `x = c + a`, where it comes down to
+/// `a e = 1e-12`. The crossing does not stand for the contact 1e-3 on: both have their line,
+/// whichever way the wall runs.
+#[test]
+fn a_contact_past_a_turn_from_a_crossing_is_kept() {
+    let (a, e, c) = (1e-3, 1e-9, 257.0 / 1024.0);
+    let q = c + a;
+    // `y = (x - c) (x^2 - 2 q x + q^2 + e)`, by its blossom at `i` ones and `3 - i` zeros
+    let [c2, c1, c0] = [-2.0 * q - c, q * q + e + 2.0 * q * c, -c * (q * q + e)];
+    let y = [
+        c0,
+        c0 + c1 / 3.0,
+        c0 + 2.0 * c1 / 3.0 + c2 / 3.0,
+        c0 + c1 + c2 + 1.0,
+    ];
+    let back = [y[3], y[2], y[1], y[0]];
+    for (y, at) in [(y, [c, q]), (back, [1.0 - q, 1.0 - c])] {
+        let x = lines_at(bezier(&y), [-5.0, 5.0]);
+        assert!(
+            x.len() == 2 && x.iter().zip(at).all(|(x, w)| (x - w).abs() <= 2e-6),
+            "{x:?}"
+        );
+    }
+}
+
+/// Two crossings closer than the tolerance (1e-9) whose lines are cut apart (PF6749, t2's control):
+/// the wall `y = |x| - 2e-10`, a polyline through `(0, -2e-10)`, swept along `z` over
+/// `[-1, 1]`, crosses `y = 0` at `x = -+2e-10`. The plane's side `x' = 0` leans 1e-8 to the lines,
+/// so one is kept up to `z = 0.02` and the other up to `-0.02`. One line for the two would be off
+/// by 0.04.
+#[test]
+fn two_crossings_closer_than_the_tolerance_are_cut_each_by_itself() {
+    let (d, lean) = (2e-10, 1e-8);
+    let up = 1.0 - d;
+    let (s, se) = polyline(
+        &[[-1.0, up, 0.0], [0.0, -d, 0.0], [1.0, up, 0.0]],
+        Vec3::Z,
+        [-1.0, 1.0],
+    );
+    let p = plane(Point3::ORIGIN, Vec3::Y, Vec3::new(1.0, 0.0, lean));
+    let got = intersect(&s, &se, &p, &rect(-5.0, -5.0, 0.0, 5.0), acc(), res());
+    let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+        panic!("{got:?}");
+    };
+    assert!(points.is_empty(), "{points:?}");
+    let mut got: Vec<[f64; 3]> = curves
+        .iter()
+        .map(|l| {
+            let [a, b] = ends(l);
+            [a.x, a.z.min(b.z), a.z.max(b.z)]
+        })
+        .collect();
+    got.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert!(
+        got.len() == 2
+            && got.iter().zip([-d, d]).all(|(g, x)| {
+                (g[0] - x).abs() <= 1e-15
+                    && (g[1] + 1.0).abs() <= 1e-12
+                    && (g[2] + x / lean).abs() <= 1e-6
+            }),
+        "{got:?}"
+    );
+}
+
+/// A wall that leaves the plane to the third order, `y = k x^3`, touches it at `x = 0` only: its
+/// slope is under rounding for up to 1e-7 past there, and the contact is the rim, or the knot
+/// where a slanted span comes down to it, not a place inside that stretch.
+#[test]
+fn a_contact_flat_to_rounding_from_a_rim_or_a_knot_is_at_it() {
+    let accuracy = [Accuracy::new(Length::from_mm(1e-5)).unwrap(); 2];
+    let at = |(s, se): (Surface, Extent2d)| {
+        let p = plane(Point3::ORIGIN, Vec3::Y, Vec3::X);
+        let pe = rect(-5.0, -5.0, 5.0, 5.0);
+        let got = intersect(&s, &se, &p, &pe, accuracy, Resolution::DEFAULT);
+        let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+            panic!("{got:?}");
+        };
+        assert!(
+            curves.len() == 1 && points.is_empty(),
+            "{curves:?} {points:?}"
+        );
+        ends(&curves[0]).map(|q| q.x)
+    };
+    for k in [5.0, 50.0, 200.0] {
+        let rim = at(bezier(&[0.0, 0.0, 0.0, k]));
+        assert!(rim.iter().all(|x| x.abs() <= 1e-14), "{k}: {rim:?}");
+        let rim = at(bezier(&[k, 0.0, 0.0, 0.0]));
+        assert!(rim.iter().all(|x| (x - 1.0).abs() <= 1e-14), "{k}: {rim:?}");
+        let y = [0.5, 1.0 / 3.0, 1.0 / 6.0, 0.0, 0.0, 0.0, k / 8.0];
+        for back in [false, true] {
+            let points = y.iter().enumerate().map(|(i, &y)| {
+                let x = i as f64 / 6.0;
+                [if back { 1.0 - x } else { x }, y, 0.0]
+            });
+            let knots = [vec![0.0; 4], vec![0.5; 3], vec![1.0; 4]].concat();
+            let c = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points.collect(), None);
+            let knot = at(swept(c.unwrap(), Vec3::Z, [0.0, 1.0]));
+            assert!(
+                knot.iter().all(|x| (x - 0.5).abs() <= 1e-14),
+                "{k} back {back}: {knot:?}"
+            );
+        }
+    }
+}
+
+/// A wall `x = 10 + 0.2 s + 0.1 s^2` of two cubics joined at the knot `s = 0`, against planes a few
+/// floats either side of the knot: the span that ends there answers the knot, at the plane to
+/// rounding, and the other the crossing beside it. That is one crossing, one line, where the wall
+/// is at the plane.
+#[test]
+fn a_crossing_a_hair_past_a_knot_is_one_line() {
+    let at = |s: f64| [10.0 + 0.2 * s + 0.1 * s * s, 4.0 * s, 0.0];
+    let rate = |s: f64| [0.2 + 0.2 * s, 4.0, 0.0];
+    let handle = |s: f64, h: f64| -> [f64; 3] {
+        let (p, d) = (at(s), rate(s));
+        std::array::from_fn(|i| p[i] + h * d[i])
+    };
+    let h = 1.0 / 3.0;
+    let points = vec![
+        at(-1.0),
+        handle(-1.0, h),
+        handle(0.0, -h),
+        at(0.0),
+        handle(0.0, h),
+        handle(1.0, -h),
+        at(1.0),
+    ];
+    let knots = [vec![-1.0; 4], vec![0.0; 3], vec![1.0; 4]].concat();
+    let c = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+    let (s, se) = swept(c, Vec3::Z, [0.0, 1.0]);
+    for k in -40..=40 {
+        let x = 10.0 + f64::from(k) * 10.0 * f64::EPSILON;
+        let p = plane(Point3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y);
+        let got = intersect(&s, &se, &p, &rect(-9.0, -9.0, 9.0, 9.0), acc(), res());
+        let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+            panic!("{k}: {got:?}");
+        };
+        assert!(curves.len() == 1 && points.is_empty(), "{k}: {curves:?}");
+        assert_eq!(curves[0].contact, Contact::Transversal, "{k}");
+        for q in ends(&curves[0]) {
+            // The knot stands for a crossing no farther from it in height than an enclosure at
+            // 10 rounds, some tens of floats; along the wall, that over its slope of 0.05. The
+            // line's gap holds it.
+            assert!((q.x - x).abs() <= 1e-13, "{k}: {q:?}");
+            assert!((q.y - 20.0 * (x - 10.0)).abs() <= 2e-12, "{k}: {q:?}");
+            assert!((q.x - x).abs() <= curves[0].near.mm(), "{k}: {q:?}");
+        }
+    }
+}
+
+/// A fold whose tip is past the plane by a few floats, or on it to rounding: one touch at the tip,
+/// as its two crossings are 1e-12 apart at most and the plane's extent cuts them alike.
+#[test]
+fn a_fold_a_hair_past_the_plane_is_one_touch() {
+    let (s, se) = polyline(
+        &[[10.2, -4.0, 0.0], [10.0, 0.0, 0.0], [10.2, 4.0, 0.0]],
+        Vec3::Z,
+        [0.0, 1.0],
+    );
+    for k in 0..=40 {
+        let x = 10.0 + f64::from(k) * 10.0 * f64::EPSILON;
+        let p = plane(Point3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y);
+        let got = intersect(&s, &se, &p, &rect(-9.0, -9.0, 9.0, 9.0), acc(), res());
+        let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+            panic!("{k}: {got:?}");
+        };
+        assert!(points.is_empty() && curves.len() == 1, "{k}: {curves:?}");
+        for q in ends(&curves[0]) {
+            assert!(q.y == 0.0 && q.x == 10.0, "{k}: {q:?}");
+        }
+        // it answers for both crossings, 20 times the depth to either side
+        let away = 20.0 * f64::from(k) * 10.0 * f64::EPSILON;
+        assert!(curves[0].near.mm() >= away, "{k}: {curves:?}");
+    }
+}
+
+/// A closed polygon that lies in the plane about its seam and crosses it once more, met on both
+/// sides of the seam. The two are one crossing where the way through the seam is within the
+/// tolerance; each within it of the seam does not make them so.
+#[test]
+fn two_crossings_are_one_through_a_seam_only_where_they_are_within_the_tolerance_together() {
+    let points = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [-1.0, -1.0],
+        [-1.0, 0.0],
+        [0.0, 0.0],
+    ]
+    .map(|[x, y]| [x, y, 0.0]);
+    let knots = vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0];
+    let c = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points.to_vec(), None).unwrap();
+    let curve = Curve::Nurbs(Arc::new(c.clone()));
+    let sweep = super::Sweep {
+        generator: &c,
+        along: Vec3::Z,
+        u: [0.0, 5.0],
+        v: [0.0, 1.0],
+        v_at: 0.0,
+        swapped: false,
+        off: 0.0,
+    };
+    let at = super::Heights {
+        sweep: &sweep,
+        curve: &curve,
+        plane: &Plane::new(Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap()),
+        pe: &rect(-5.0, -5.0, 5.0, 5.0),
+        tol: TOL,
+        room: TOL,
+        drift: 0.0,
+        fine: None,
+    };
+    for (part, n) in [(0.4, 2), (0.6, 3), (0.8, 3)] {
+        let roots = [part * TOL, 2.5, 5.0 - part * TOL].map(super::Found::at);
+        let each = at
+            .each_crossing(roots.to_vec(), &[], |_, _| Some(Vec::new()))
+            .unwrap();
+        assert_eq!(each.len(), n, "{part}: {each:?}");
+        if n == 2 {
+            // the line kept holds the other end of the way in its gap
+            assert!(each[0].reach >= 2.0 * part * TOL * (1.0 - 1e-6), "{each:?}");
+            assert!(each[0].reach <= TOL, "{each:?}");
+        }
+    }
+}
+
+/// `2^-32`, a fourth of the coincidence: two rulings that far apart are cut quite differently by
+/// the side of [`leaning`]'s plane.
+const HAIR: f64 = 1.0 / 4_294_967_296.0;
+
+/// The answers of the crate's own entry point ([`crate::intersect`]) for the pair in both operand
+/// orders: no pair here may go to the general method, which does not take a procedural wall.
+fn entered(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    acc: [Accuracy; 2],
+    r: Resolution,
+) -> [Closed<Intersection>; 2] {
+    [(a, ae, b, be), (b, be, a, ae)].map(|(a, ae, b, be)| {
+        let within = Length::from_mm(TOL);
+        let mut budget = Budget::new(1 << 40);
+        let got = crate::intersect(a, ae, b, be, acc, r, within, &mut budget, &Stop::new());
+        match got {
+            Ok(crate::Answer::Closed(i)) => Closed::Solved(i),
+            other => panic!("{other:?}"),
+        }
+    })
+}
+
+/// The answers of `wall` with the plane across `y` through `o`, its first axis leaning 1e-10 to
+/// the rulings and its extent ending at `x = o.x` there, in both operand orders: it keeps the
+/// ruling at `o.x` from `z = -1` to 0 and nothing of the one a [`HAIR`] on. The wall as a sweep, then
+/// as the net it is.
+fn leaning((s, se): &(Surface, Extent2d), o: Point3, tol: f64) -> [Closed<Intersection>; 4] {
+    let p = plane(o, Vec3::Y, Vec3::new(1.0, 0.0, 1e-10));
+    let (pe, a) = (
+        rect(-5.0, -5.0, 0.0, 5.0),
+        Accuracy::new(Length::from_mm(tol)).unwrap(),
+    );
+    let r = Resolution::new(Length::from_mm(tol)).unwrap();
+    let net = Surface::Nurbs(Arc::new(s.to_nurbs(se).unwrap()));
+    let [x, y] = entered([s, &p], [se, &pe], [a, a], r);
+    let [z, w] = entered([&net, &p], [se, &pe], [a, a], r);
+    [x, y, z, w]
+}
+
+/// Whether `got` is the one line at `o.x` from `z = -1` to 0, met as `contact`.
+fn is_the_ruling_kept(got: &Closed<Intersection>, o: Point3, contact: Contact) -> bool {
+    let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+        return false;
+    };
+    let [line] = &curves[..] else { return false };
+    let [a, b] = ends(line);
+    points.is_empty()
+        && line.contact == contact
+        && (a.x - o.x).abs() <= 1e-15 * (1.0 + o.x.abs())
+        && (b.x - o.x).abs() <= 1e-15 * (1.0 + o.x.abs())
+        && (a.z.min(b.z) + 1.0).abs() <= 1e-12
+        && a.z.max(b.z).abs() <= 1e-4
+}
+
+/// An open polyline whose ends are a [`HAIR`] apart, both on the plane, is not closed there (t2's
+/// control, PF6749): the plane's extent keeps nothing of the ruling at one end and half of the
+/// other's, which is the answer whichever end is first. A polygon closed there has the same line.
+#[test]
+fn two_ends_near_each_other_are_not_a_seam() {
+    for o in [[0.0, 0.0], [0.0, 10.0], [3.0, 10.0]] {
+        let at = Point3::new(o[0], o[1], 0.0);
+        for hair in [HAIR, 0.0] {
+            let mut points = [[hair, 0.0], [1.0, 1.0], [-1.0, 1.0], [0.0, 0.0]]
+                .map(|[x, y]| [o[0] + x, o[1] + y, 0.0]);
+            for back in [false, true] {
+                for got in leaning(&polyline(&points, Vec3::Z, [-1.0, 1.0]), at, TOL) {
+                    assert!(
+                        is_the_ruling_kept(&got, at, Contact::Transversal),
+                        "{o:?} {hair} {back}: {got:?}"
+                    );
+                }
+                points.reverse();
+            }
+        }
+    }
+}
+
+/// A wall that starts on the plane and crosses it again a [`HAIR`] on (t2's control, PF6749):
+/// `x = d - t`, `y = t (t - d)` over `[0, 1]`. The extent keeps nothing of the ruling at the end
+/// and half of the crossing's, which is the answer from either end of the wall, at `y = 10` too,
+/// where the dip between them, `2^-66`, is far under a double's rounding, and within a tolerance
+/// the whole stretch is shorter than.
+#[test]
+fn an_end_does_not_stand_for_a_crossing_the_extent_keeps_beside_it() {
+    let d = HAIR;
+    for o in [[0.0, 0.0], [0.0, 10.0], [3.0, 10.0]] {
+        let at = Point3::new(o[0], o[1], 0.0);
+        let mut points = [[d, 0.0], [d - 0.5, -0.5 * d], [d - 1.0, 1.0 - d]]
+            .map(|[x, y]| [o[0] + x, o[1] + y, 0.0]);
+        for back in [false, true] {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let c = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+            let wall = swept(c, Vec3::Z, [-1.0, 1.0]);
+            for tol in [TOL, 1e-6] {
+                for got in leaning(&wall, at, tol) {
+                    assert!(
+                        is_the_ruling_kept(&got, at, Contact::Tangent),
+                        "{o:?} {back} {tol}: {got:?}"
+                    );
+                }
+            }
+            points.reverse();
+        }
+    }
+}
+
+/// A fold whose tip is past the plane by `h`, one or two floats, crosses it at `x = -5 h` and
+/// `5 h`: a side leaning 1e-10 to the two rulings cuts them `1e11 h` apart, each at its own place. A
+/// tip on the plane to the last bit is one contact.
+#[test]
+fn a_fold_a_float_past_the_plane_is_cut_at_both_its_crossings() {
+    let points = [[-4.0, 10.8, 0.0], [0.0, 10.0, 0.0], [4.0, 10.8, 0.0]];
+    let wall = polyline(&points, Vec3::Z, [-1.0, 1.0]);
+    for k in 0..=2 {
+        let h = f64::from(k) * 8.0 * f64::EPSILON;
+        let at = Point3::new(0.0, 10.0 + h, 0.0);
+        for got in leaning(&wall, at, TOL) {
+            if k == 0 {
+                assert!(
+                    is_the_ruling_kept(&got, at, Contact::Transversal),
+                    "{got:?}"
+                );
+                continue;
+            }
+            let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+                panic!("{k}: {got:?}");
+            };
+            assert!(points.is_empty(), "{k}: {points:?}");
+            let mut tops: Vec<f64> = curves
+                .iter()
+                .map(|c| ends(c).map(|e| e.z).into_iter().fold(-1.0, f64::max))
+                .collect();
+            tops.sort_by(f64::total_cmp);
+            // a float of the parameter there is 1e-15 of `x` at most, 1e-5 along the side
+            let want = [-5e10 * h, 5e10 * h];
+            assert!(
+                tops.len() == 2 && tops.iter().zip(want).all(|(t, w)| (t - w).abs() <= 1e-5),
+                "{k}: {tops:?} {want:?}"
+            );
+        }
+    }
+}
+
+/// The touching parabola `y = (2 t - 1)^2` has its tangent line at 1e-9 whether the plane's extent is
+/// whole, ends at the line, or ends 1e-13 past it, through the crate's own entry point, from
+/// either end of the wall and in both operand orders, at the origin and away from it (t2's
+/// control, PF6749: a double hides the touch's height for some 1e-8 of the wall).
+#[test]
+fn a_touch_keeps_its_line_at_the_entry_point() {
+    for o in [[0.0, 0.0], [3.0, 10.0], [128.0, 1024.0]] {
+        let at = Point3::new(o[0], o[1], 0.0);
+        let p = plane(at, Vec3::Y, Vec3::Z);
+        let mut points =
+            [[-1.0, 1.0], [0.0, -1.0], [1.0, 1.0]].map(|[x, y]| [o[0] + x, o[1] + y, 0.0]);
+        for _ in 0..2 {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let c = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+            let (s, se) = swept(c, Vec3::Z, [0.0, 1.0]);
+            for low in [-5.0, 0.0, 1e-13] {
+                let pe = rect(-5.0, low, 5.0, 5.0);
+                for got in entered([&s, &p], [&se, &pe], acc(), res()) {
+                    let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+                        panic!("{o:?} {low}: {got:?}");
+                    };
+                    assert!(points.is_empty(), "{o:?} {low}: {points:?}");
+                    let [line] = &curves[..] else {
+                        panic!("{o:?} {low}: {curves:?}")
+                    };
+                    assert_eq!(line.contact, Contact::Tangent);
+                    let [a, b] = ends(line);
+                    assert!((a.z - b.z).abs() == 1.0, "{line:?}");
+                    for e in [a, b] {
+                        assert!((e.x - o[0]).abs() <= 1e-12 && e.y == o[1], "{line:?}");
+                    }
+                }
+            }
+            points.reverse();
+        }
+    }
+}
+
+/// A net's wall that only passes near a plane is decided at the entry point, never left unresolved:
+/// the arc of radius 2 whose lowest point is `gap` over the plane meets nothing where the gap is past
+/// the tolerance, one line at most within it, and two lines `2 sqrt(2 r d)` apart a depth `d` past it.
+#[test]
+fn a_net_wall_near_a_plane_is_decided() {
+    let (r, tol) = (2.0, 1e-5);
+    let turn = Extent1d::new(1.25 * core::f64::consts::PI, 1.75 * core::f64::consts::PI).unwrap();
+    for x in [0.0, 100.0, 1000.0] {
+        for gap in [0.5, 2.0, 10.0, 100.0].map(|k| k * tol) {
+            for gap in [gap, -gap] {
+                let (generator, range, _) = scx_surface::Generator::conic_arc(
+                    Point3::new(x, r + gap, 0.0),
+                    Vec3::new(r, 0.0, 0.0),
+                    Vec3::new(0.0, r, 0.0),
+                    turn,
+                )
+                .unwrap();
+                let v = Extent1d::new(0.0, 10.0).unwrap();
+                let e = Extrusion::from_generator(&generator, range, Vec3::Z, v).unwrap();
+                let s = Surface::Procedural(Arc::new(Procedural::new(e).unwrap()));
+                let se = rect(range.min(), 0.0, range.max(), 10.0);
+                let net = Surface::Nurbs(Arc::new(s.to_nurbs(&se).unwrap()));
+                let p = plane(Point3::new(x, 0.0, 0.0), Vec3::Y, Vec3::X);
+                let pe = rect(-20.0, -20.0, 20.0, 20.0);
+                let a = Accuracy::new(Length::from_mm(tol)).unwrap();
+                let res = Resolution::new(Length::from_mm(tol)).unwrap();
+                for got in entered([&net, &p], [&se, &pe], [a, a], res) {
+                    let lines = match got {
+                        Closed::Solved(Intersection::Empty) => 0,
+                        Closed::Solved(Intersection::Pieces { curves, .. }) => curves.len(),
+                        other => panic!("{x} {gap}: {other:?}"),
+                    };
+                    let right = if gap > tol {
+                        lines == 0
+                    } else if gap > 0.0 {
+                        lines <= 1
+                    } else {
+                        lines == 2
+                    };
+                    assert!(right, "{x} {gap}: {lines} lines");
+                }
+            }
+        }
+    }
+}
+
+/// A touch whose ruling a side leaning 1e-10 cuts: where on it the touch lies is known to 1e-12, and
+/// the side cuts the rulings that far apart 1e-2 differently. No line is proved, and the entry
+/// point says so for the wall as a sweep and as a net alike, never that nothing is there.
+#[test]
+fn a_touch_a_leaning_side_cuts_is_never_nothing() {
+    let points = vec![[-1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 1.0, 0.0]];
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let c = NurbsCurve::new(knots, points, None).unwrap();
+    let (s, se) = swept(c, Vec3::Z, [-1.0, 1.0]);
+    let net = Surface::Nurbs(Arc::new(s.to_nurbs(&se).unwrap()));
+    let p = plane(Point3::ORIGIN, Vec3::Y, Vec3::new(1.0, 0.0, 1e-10));
+    let pe = rect(-5.0, -5.0, 0.0, 5.0);
+    for wall in [&s, &net] {
+        for (a, ae, b, be) in [(wall, &se, &p, &pe), (&p, &pe, wall, &se)] {
+            let within = Length::from_mm(TOL);
+            let mut budget = Budget::new(1 << 40);
+            let got = crate::intersect(
+                a,
+                ae,
+                b,
+                be,
+                acc(),
+                res(),
+                within,
+                &mut budget,
+                &Stop::new(),
+            );
+            let told = match &got {
+                Err(crate::SsiError::Procedural { .. } | crate::SsiError::Unresolved { .. }) => {
+                    true
+                }
+                Ok(crate::Answer::Closed(Intersection::Pieces { curves, points })) => {
+                    !curves.is_empty() || !points.is_empty()
+                }
+                Ok(crate::Answer::Traced(t)) => !t.branches.is_empty() || !t.touches.is_empty(),
+                _ => false,
+            };
+            assert!(told, "{got:?}");
+        }
+    }
+}
+
+/// An arc wall touching a plane 100 from the origin, its height under a double's rounding for longer
+/// than the tolerance: a line where the arc as given comes nearest the plane, or its two crossings
+/// where its rounded control points take it past. The height those may be off, `h`, puts either
+/// within `sqrt(2 r h)` of the touch.
+#[test]
+fn an_arc_away_from_the_origin_touches_a_plane_in_closed_form() {
+    for r in [5.0, 50.0] {
+        for (from, to) in [(0.0, 0.5), (0.25, 0.75)] {
+            let turn = |t: f64| t * core::f64::consts::PI;
+            let (generator, range, _) = scx_surface::Generator::conic_arc(
+                Point3::new(100.0, 100.0 + r, 0.0),
+                Vec3::new(r, 0.0, 0.0),
+                Vec3::new(0.0, -r, 0.0),
+                Extent1d::new(
+                    turn(from + 0.5 * f64::from(u8::from(from == 0.0))),
+                    turn(to + 0.5 * f64::from(u8::from(from == 0.0))),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let v = Extent1d::new(0.0, 10.0).unwrap();
+            let e = Extrusion::from_generator(&generator, range, Vec3::Z, v).unwrap();
+            let s = Surface::Procedural(Arc::new(Procedural::new(e).unwrap()));
+            let se = rect(range.min(), 0.0, range.max(), 10.0);
+            let p = plane(Point3::new(100.0, 100.0, 0.0), Vec3::Y, Vec3::X);
+            let pe = rect(-200.0, -200.0, 200.0, 200.0);
+            for tol in [1e-5, 1e-6, 1e-7, 1e-9] {
+                let a = Accuracy::new(Length::from_mm(tol)).unwrap();
+                let res = Resolution::new(Length::from_mm(tol)).unwrap();
+                for got in entered([&s, &p], [&se, &pe], [a, a], res) {
+                    let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+                        panic!("{r} {from} {tol}: {got:?}");
+                    };
+                    assert!(
+                        points.is_empty() && matches!(curves.len(), 1 | 2),
+                        "{curves:?}"
+                    );
+                    let reach = (2.0 * r * 1e-13_f64).sqrt();
+                    for c in &curves {
+                        assert_eq!(c.contact, Contact::Tangent);
+                        for e in ends(c) {
+                            assert!((e.x - 100.0).abs() <= reach, "{r} {from} {tol}: {e:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Two roots at floats next to each other are one crossing where the wall is on opposite sides
+/// about them, and two where it is on one side: a fold's.
+#[test]
+fn crossings_at_the_next_float_are_one_only_between_opposite_sides() {
+    let plane = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap());
+    let pe = rect(-5.0, -5.0, 5.0, 5.0);
+    for (end, want) in [(1.0, 2), (-1.0, 1)] {
+        let points = vec![[-1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, end, 0.0]];
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let c = NurbsCurve::new(knots, points, None).unwrap();
+        let curve = Curve::Nurbs(Arc::new(c.clone()));
+        let sweep = super::Sweep {
+            generator: &c,
+            along: Vec3::Z,
+            u: [0.0, 2.0],
+            v: [0.0, 1.0],
+            v_at: 0.0,
+            swapped: false,
+            off: 0.0,
+        };
+        let at = super::Heights {
+            sweep: &sweep,
+            curve: &curve,
+            plane: &plane,
+            pe: &pe,
+            tol: TOL,
+            room: TOL,
+            drift: 0.0,
+            fine: None,
+        };
+        let roots = [1.0_f64, 1.0_f64.next_up()].map(super::Found::at);
+        let each = at
+            .each_crossing(roots.to_vec(), &[], |_, _| Some(Vec::new()))
+            .unwrap();
+        assert_eq!(each.len(), want, "{end}: {each:?}");
+    }
+}
+
+/// Where the general method found nothing, each ruling of a wall that may lie on the plane is told:
+/// the two crossings of a parabola 1e-4 past it, none of one 1e-4 off it, and one stretch holding
+/// both crossings where the search does not part them.
+#[test]
+fn the_rulings_a_pair_may_meet_on_are_told_where_nothing_was_found() {
+    let found = crate::general::Traced::default();
+    for (d, want) in [(1e-4, 2), (-1e-4, 0), (0.0, 1)] {
+        let points = vec![[-1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 1.0, 0.0]];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let (s, se) = swept(
+            NurbsCurve::new(knots, points, None).unwrap(),
+            Vec3::Z,
+            [0.0, 2.0],
+        );
+        let s = Surface::Nurbs(Arc::new(s.to_nurbs(&se).unwrap()));
+        let p = plane(Point3::new(0.0, d, 0.0), Vec3::Y, Vec3::X);
+        let pe = rect(-5.0, -5.0, 5.0, 5.0);
+        for swapped in [false, true] {
+            let (pair, extents) = if swapped {
+                ([&p, &s], [&pe, &se])
+            } else {
+                ([&s, &p], [&se, &pe])
+            };
+            let open = crate::left_open(pair, extents, acc(), res(), &found);
+            assert_eq!(open.len(), want, "{d}: {open:?}");
+            for &[a, b] in &open {
+                assert!((a.x - b.x).abs() < 1e-12 && (a.x * a.x - d).abs() < 2e-5);
+                assert!((b.z - a.z).abs() > 1.9, "{open:?}");
+            }
+        }
+    }
 }

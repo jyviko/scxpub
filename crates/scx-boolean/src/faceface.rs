@@ -11663,8 +11663,11 @@ pub(crate) fn net_line_crossings(
     // the end its root is proved past
     let end = if beyond.t_box.max() < interval.min() {
         interval.min()
-    } else {
+    } else if beyond.t_box.min() > interval.max() {
         interval.max()
+    } else {
+        // `over` also answers none where the root's own point is not finite: past neither end.
+        return Ok(None);
     };
     let at = l.point(end);
     let apart = crossing.point.distance(at) - crossing.bound;

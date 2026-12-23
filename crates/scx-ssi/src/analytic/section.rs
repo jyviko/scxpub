@@ -76,6 +76,20 @@ pub(super) enum Order {
     PlaneFirst,
 }
 
+/// Whether the pair is a net that is an extrusion and a plane along its sweep that may meet within
+/// `tol`: the rulings where ([`extruded::may_meet`]).
+pub(crate) fn may_meet(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    tol: Length,
+) -> Vec<[Point3; 2]> {
+    match (a, b) {
+        (Surface::Nurbs(n), Surface::Plane(p)) => extruded::may_meet(n, ae, p, be, tol.mm()),
+        (Surface::Plane(p), Surface::Nurbs(n)) => extruded::may_meet(n, be, p, ae, tol.mm()),
+        _ => Vec::new(),
+    }
+}
+
 /// The section of `s` over `se` by `plane` over `pe` within `tol`, its curves oriented by
 /// `order`; two planar faces read by `rims` (`s`'s, then `plane`'s) where given.
 #[expect(

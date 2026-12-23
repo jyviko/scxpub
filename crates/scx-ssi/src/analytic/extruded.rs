@@ -299,6 +299,30 @@ pub(super) fn ruled(
     tol: f64,
     order: Order,
 ) -> Option<Intersection> {
+    ruled_by(n, se, |sweep| meet(sweep, plane, pe, tol, order))
+}
+
+/// Where the net `n`, read as the extrusion it is ([`ruled`]), comes to a plane along its sweep
+/// within `tol` on rulings the extents may keep: those rulings, whatever is there not decided.
+pub(super) fn may_meet(
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    plane: &Plane,
+    pe: &Extent2d,
+    tol: f64,
+) -> Vec<[Point3; 2]> {
+    ruled_by(n, se, |sweep| {
+        parallel::along(sweep, plane).then(|| parallel::may_meet(sweep, plane, pe, tol))
+    })
+    .unwrap_or_default()
+}
+
+/// `f` of the extrusion the net `n` is over `se` ([`ruled`]), `None` where it is not one.
+fn ruled_by<T>(
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    f: impl FnOnce(&Sweep<'_>) -> Option<T>,
+) -> Option<T> {
     let (gen_axis, sweep_axis, swapped) = if n.degree(ParamAxis::V) == 1 {
         (ParamAxis::U, ParamAxis::V, false)
     } else if n.degree(ParamAxis::U) == 1 {
@@ -383,7 +407,7 @@ pub(super) fn ruled(
         off,
         swapped,
     };
-    meet(&sweep, plane, pe, tol, order)
+    f(&sweep)
 }
 
 /// A NURBS generator swept along a vector: `S = G(u) + v along` over `u` and `v`, within

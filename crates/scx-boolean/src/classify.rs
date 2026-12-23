@@ -114,6 +114,10 @@ pub(crate) struct Classes {
     /// The pieces [`strips`] read as one place, `a`'s then `b`'s: each pair a strip's
     /// faces, [`Class::On`] each other (PF2783 asks whether the selection drops them).
     pub(crate) strips: Vec<[FaceId; 2]>,
+    /// The farthest the two pieces of each pair [`strips`] read stand apart, in mm, as it proved
+    /// (PF6749): within the operands' coincidence, so past the zone where a face's own accuracy
+    /// widens that. What a strip left out moves the result by is stated with it.
+    pub(crate) strip_gaps: BTreeMap<[FaceId; 2], f64>,
     /// The same-side plane strip pairs [`strips`] set apart whose pieces both took their
     /// witnesses' classes (PF5222), `a`'s then `b`'s, each with its index in
     /// [`FaceFace::lying`]: where the selection keeps both, the lump between them, thinner
@@ -322,7 +326,7 @@ fn classify_pieces(
         }
     }
     let mut hosts = read_on.clone();
-    let (strip_pairs, strip_edges, apart) = strips(ops, ff, m, &owner)?;
+    let (strip_pairs, strip_edges, apart, strip_gaps) = strips(ops, ff, m, &owner)?;
     let strip_faces = strip_pairs.iter().map(|&(pa, pb, _)| [pa, pb]).collect();
     for (pa, pb, same) in strip_pairs {
         for [p, q] in [[pa, pb], [pb, pa]] {
@@ -579,6 +583,7 @@ fn classify_pieces(
         read_on,
         strip_edges,
         strips: strip_faces,
+        strip_gaps,
         apart: apart_pairs,
     })
 }
@@ -1941,7 +1946,8 @@ pub(crate) fn class_of(other: &Brep, r: RegionId) -> Class {
 /// within coincidence of the other's surface ([`strip_gap`]); and the indices in
 /// [`FaceFace::lying`] of the lying pieces that bound one; and the plane pieces of pairs
 /// whose bodies run on into each other past them (outward normals agreeing), which are two
-/// places, each classified by its witness ([`crate::plane_strip`], PF5222).
+/// places, each classified by its witness ([`crate::plane_strip`], PF5222); and how far each
+/// pair of either sort stands apart at most.
 ///
 /// Two walls crossing at a small angle stay within coincidence of each other for a while on
 /// either side of the crossing. Where an edge of an operand lies in that while, it and the
@@ -1955,10 +1961,11 @@ fn strips(
     ff: &FaceFace,
     m: &Imprint,
     owner: &BTreeMap<FaceId, (Side, FaceId)>,
-) -> Result<(StripPairs, BTreeSet<usize>, ApartPairs), BooleanError> {
+) -> Result<(StripPairs, BTreeSet<usize>, ApartPairs, StripGaps), BooleanError> {
     let mut out = BTreeSet::new();
     let mut bounding = BTreeSet::new();
     let mut apart = BTreeSet::new();
+    let mut gaps = BTreeMap::new();
     let edges = |f: FaceId| {
         m.draft.face(f).map(|f| {
             f.uses()
@@ -1987,8 +1994,8 @@ fn strips(
                 let (Some(sa), Some(sb)) = (ops.a.face(ga), ops.b.face(gb)) else {
                     continue;
                 };
-                // One of the two a cylinder, a plane against a ball, or both planes, read before the
-                // edges: no other pair is a strip.
+                // A cylinder against a plane or a cylinder, a net or a ball against a plane, or both
+                // planes, read before the edges: no other pair is a strip.
                 let read = match (sa.surface(), sb.surface()) {
                     (Surface::Cylinder(c), s @ (Surface::Cylinder(_) | Surface::Plane(_))) => {
                         Read::Wall(c, pa, s)
@@ -2004,6 +2011,8 @@ fn strips(
                         continue;
                     }
                     (Surface::Plane(p), Surface::Plane(q)) => Read::Flat(pa, p, q),
+                    (s @ Surface::Nurbs(_), Surface::Plane(p)) => Read::Net(s, pa, p),
+                    (Surface::Plane(p), s @ Surface::Nurbs(_)) => Read::Net(s, pb, p),
                     _ => continue,
                 };
                 if edges(pa) != edges(pb) {
@@ -2012,6 +2021,11 @@ fn strips(
                 // Over the piece's own uv enclosure, not its pcurves' box: a rim charted on
                 // the cylinder through turned frames boxes 16 times wider than the 4e-3 strip
                 // it bounds, a gap of 3e-4 for 3.8e-6 (`PF2716`, SolidCraft's fuzz seed 185).
+                // A net's strip is read at the reach its crossings were: the records of the
+                // rims beside the piece count too, as stage 4 counted them ([`piece_reach`]).
+                // Read at the faces' own, a dip past the zone under a rim recorded wider was
+                // no strip, and went with no record (PF6749).
+                let mut reach = ops.coincidence(sa.accuracy(), sb.accuracy());
                 let gap = match read {
                     Read::Wall(walk, piece, to) => m
                         .draft
@@ -2019,6 +2033,16 @@ fn strips(
                         .and_then(|f| strip_gap(walk, &f.uv_enclosure()?, to)),
                     Read::Flat(piece, own, to) => flat_gap(&m.draft, piece, own, to),
                     Read::Ball(pieces, plane, ball) => ball_gap(&m.draft, pieces, plane, ball),
+                    Read::Net(s, piece, to) => m.draft.face(piece).and_then(|f| {
+                        // one loop each: a disc over a disc (`net_gap`)
+                        let disc = |p: FaceId| m.draft.face(p).map(|f| f.loops().len()) == Some(1);
+                        if !(disc(pa) && disc(pb)) {
+                            return None;
+                        }
+                        let uv = f.uv_enclosure()?;
+                        reach = piece_reach(ops, sa, sb, &s.box_over(uv)?);
+                        net_gap(s, uv, to, reach)
+                    }),
                 };
                 let Some((gap, with)) = gap else {
                     continue;
@@ -2027,7 +2051,8 @@ fn strips(
                     (sa.surface(), sb.surface()),
                     (Surface::Plane(_), Surface::Plane(_))
                 );
-                if gap <= ops.coincidence(sa.accuracy(), sb.accuracy()) {
+                if gap <= reach {
+                    gaps.insert([pa, pb], gap);
                     let backs = [material_back(ops.a, ga)?, material_back(ops.b, gb)?];
                     let same = with == (backs[0] == backs[1]);
                     // PF5222: two planes bounding their bodies on one side (outward normals
@@ -2045,7 +2070,7 @@ fn strips(
             }
         }
     }
-    Ok((out, bounding, apart))
+    Ok((out, bounding, apart, gaps))
 }
 
 /// Pieces of `a` and of `b` that are one strip, each with whether the operands' materials lie
@@ -2056,11 +2081,16 @@ type StripPairs = BTreeSet<(FaceId, FaceId, bool)>;
 /// [`FaceFace::lying`] ([`strips`], PF5222).
 type ApartPairs = BTreeSet<([FaceId; 2], usize)>;
 
+/// How far each pair [`strips`] read stands apart at most ([`Classes::strip_gaps`]).
+type StripGaps = BTreeMap<[FaceId; 2], f64>;
+
 /// How a pair of pieces is read as a strip: a cylinder's piece against a plane or a
-/// cylinder, a plane's piece against a plane, or a plane's piece and a ball's.
+/// cylinder, a plane's piece against a plane, a net's piece against a plane, or a plane's piece
+/// and a ball's.
 enum Read<'a> {
     Wall(&'a Cylinder, FaceId, &'a Surface),
     Flat(FaceId, &'a Plane, &'a Plane),
+    Net(&'a Surface, FaceId, &'a Plane),
     Ball([FaceId; 2], &'a Plane, &'a Sphere),
 }
 
@@ -2184,6 +2214,63 @@ fn from_point(l: &Line, t: f64, p: Point3) -> [Ivl; 3] {
             .add(&Expansion::of(t).mul(&Expansion::of(d)))
             .enclosure()
     })
+}
+
+/// The cells a net's strip is read over at most ([`net_gap`]).
+const NET_CELLS: usize = 256;
+
+/// The farthest any point of the net `s` over `uv` lies from the plane `to`, and whether their
+/// normals agree at the middle; `None` where that is not proved within `reach`.
+///
+/// A wall that dips into a plane by less than the coincidence and leaves it again crosses it in
+/// two lines, and between them the wall's strip and the plane's are one place, as a cylinder's
+/// are ([`strip_gap`]; PF6749: a cylinder on nets 5e-6 into a block's top). The bound is
+/// [`plane_far`]'s over each cell of `uv`, a cell halved across the direction it changes its
+/// height more along until it is within `reach`: over one box it is up to three times a dip's
+/// depth, over cells the depth itself but for the last cell's width.
+///
+/// It bounds the plane's strip from the net's too. The two have the same edges, and the net's strip
+/// is read only with one loop, a disc: set straight down on the plane it covers all that its
+/// boundary goes round, the plane's strip, so over each point of that one stands a point of the
+/// net's, no farther than the bound (but for the edges' own recorded gaps).
+// perf: one partials box a cell, for a net's piece and a plane's bounded by the same edges.
+fn net_gap(s: &Surface, uv: Extent2d, to: &Plane, reach: f64) -> Option<(f64, bool)> {
+    let plane = Surface::Plane(*to);
+    let normal = to.frame().z();
+    let mut cells = vec![uv];
+    let (mut gap, mut read) = (0.0_f64, 0);
+    while let Some(cell) = cells.pop() {
+        read += 1;
+        if read > NET_CELLS {
+            return None;
+        }
+        let far = plane_far(s, cell, &plane)?;
+        if far <= reach {
+            gap = gap.max(far);
+            continue;
+        }
+        let (mid, j) = (cell.mid(), s.jet1_over(cell)?);
+        let rise = |w: Vec3<Ivl>, long: f64| {
+            let d =
+                w.x.times_point(normal.x) + w.y.times_point(normal.y) + w.z.times_point(normal.z);
+            d.mag() * long
+        };
+        let [lo, hi] = [cell.min(), cell.max()];
+        let (first, second) = if rise(j.su, cell.x_length()) >= rise(j.sv, cell.y_length()) {
+            (
+                Extent2d::from_bounds(lo.x, lo.y, mid.x, hi.y)?,
+                Extent2d::from_bounds(mid.x, lo.y, hi.x, hi.y)?,
+            )
+        } else {
+            (
+                Extent2d::from_bounds(lo.x, lo.y, hi.x, mid.y)?,
+                Extent2d::from_bounds(lo.x, mid.y, hi.x, hi.y)?,
+            )
+        };
+        cells.extend([first, second]);
+    }
+    let n = s.normal(uv.mid(), [Approach::Above; 2])?;
+    Some((gap, n.dot(normal.as_vec()) > 0.0))
 }
 
 /// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`,

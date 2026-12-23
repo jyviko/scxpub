@@ -1,0 +1,276 @@
+// Written for solidcorex. Apache-2.0.
+//! The heights of a generator over a plane, enclosed to twice the working precision (rows PF6749,
+//! PF7048).
+//!
+//! A height read in doubles is known to the rounding of the coordinates it is the difference of: a
+//! wall 10 from the origin that dips 1e-20 past a plane, or one that touches it, is at the plane to
+//! rounding for some 1e-8 along itself, longer than a tolerance may be. The coordinates are exact
+//! numbers all the same, and so is the curve they give. Here the differences are taken exactly and
+//! the curve's algorithm (de Boor's, as a blossom) runs on pairs of doubles with a bound on what
+//! is lost, so the dip is proved and the touch is known to some 1e-16 along the wall.
+
+use scx_num::eft::{two_prod, two_sum};
+use scx_num::interval::{Ivl, round_up};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::NurbsCurve;
+
+/// A number within `r` of `h + l`.
+#[derive(Clone, Copy, Debug)]
+struct Ball {
+    h: f64,
+    l: f64,
+    r: f64,
+}
+
+/// Above the relative rounding of the few operations on the low parts one sum or product makes, each
+/// `2^-53` of a term counted in its bound.
+const LOW: f64 = 4.0 * f64::EPSILON;
+
+/// Above what a product may lose to underflow.
+const LEAST: f64 = 1e-290;
+
+impl Ball {
+    const ZERO: Self = Self {
+        h: 0.0,
+        l: 0.0,
+        r: 0.0,
+    };
+
+    const fn of(x: f64) -> Self {
+        Self {
+            h: x,
+            l: 0.0,
+            r: 0.0,
+        }
+    }
+
+    /// `x - y`, exactly.
+    fn between(x: f64, y: f64) -> Self {
+        let (h, l) = two_sum(x, -y);
+        Self { h, l, r: 0.0 }
+    }
+
+    /// `h` and the terms `low`, whose sum is taken in doubles, `r` the bounds held already.
+    fn summed(h: f64, low: [f64; 3], r: f64) -> Self {
+        let size = low[0].abs() + low[1].abs() + low[2].abs();
+        let (h, l) = two_sum(h, low[0] + low[1] + low[2]);
+        let r = if size == 0.0 {
+            r
+        } else {
+            round_up(r + LOW * size)
+        };
+        Self { h, l, r }
+    }
+
+    fn add(self, o: Self) -> Self {
+        let (h, e) = two_sum(self.h, o.h);
+        let r = if self.r == 0.0 && o.r == 0.0 {
+            0.0
+        } else {
+            round_up(self.r + o.r)
+        };
+        Self::summed(h, [e, self.l, o.l], r)
+    }
+
+    fn neg(self) -> Self {
+        Self {
+            h: -self.h,
+            l: -self.l,
+            r: self.r,
+        }
+    }
+
+    fn mag(self) -> f64 {
+        (self.h.abs() + self.l.abs() + self.r) * (1.0 + LOW)
+    }
+
+    fn mul(self, o: Self) -> Self {
+        if self.mag() == 0.0 || o.mag() == 0.0 {
+            return Self::ZERO;
+        }
+        let (h, e) = two_prod(self.h, o.h);
+        let lost = (self.l * o.l).abs() + self.mag() * o.r + o.mag() * self.r;
+        let r = lost * (1.0 + LOW) + LEAST;
+        Self::summed(h, [e, self.h * o.l, self.l * o.h], r)
+    }
+
+    fn enclosed(self) -> Ivl {
+        Ivl::from(self.h) + Ivl::from(self.l) + Ivl::new(-self.r, self.r)
+    }
+}
+
+/// The generator's heights over a plane as a rational curve: at each control point its weight times
+/// its height, and the weight.
+pub(super) struct Fine<'a> {
+    knots: &'a [f64],
+    degree: usize,
+    points: Vec<[Ball; 2]>,
+}
+
+impl<'a> Fine<'a> {
+    /// The heights of `c` over the plane through `o` with normal `n` (as it is, near a unit). `None`
+    /// for a weight that is not positive.
+    pub(super) fn new(c: &'a NurbsCurve<3>, o: Point3, n: Vec3) -> Option<Self> {
+        let mut points = Vec::with_capacity(c.points().len());
+        for (i, q) in c.points().iter().enumerate() {
+            let w = match c.weights() {
+                Some(w) => *w.get(i)?,
+                None => 1.0,
+            };
+            if !(w > 0.0 && w.is_finite()) {
+                return None;
+            }
+            let part = |q: f64, o: f64, n: f64| Ball::between(q, o).mul(Ball::of(n));
+            let height = part(q[0], o.x, n.x)
+                .add(part(q[1], o.y, n.y))
+                .add(part(q[2], o.z, n.z));
+            points.push([height.mul(Ball::of(w)), Ball::of(w)]);
+        }
+        Some(Self {
+            knots: c.knots(),
+            degree: c.degree(),
+            points,
+        })
+    }
+
+    /// The control heights of the span from knot `i` on over `[a, b]` in it: the blossom's values at
+    /// `a` as many times as is left and `b` the others. The span's heights over `[a, b]` lie in
+    /// their hull.
+    fn hull_in(&self, i: usize, [a, b]: [f64; 2]) -> Option<Ivl> {
+        let p = self.degree;
+        let from = i.checked_sub(p)?;
+        let mut all: Option<Ivl> = None;
+        let most = if a < b { p } else { 0 };
+        for later in 0..=most {
+            let mut d = self.points.get(from..=i)?.to_vec();
+            for r in 1..=p {
+                let t = if r <= later { b } else { a };
+                for j in (r..=p).rev() {
+                    let (lo, hi) = (*self.knots.get(from + j)?, *self.knots.get(i + 1 + j - r)?);
+                    let over = Self::inverse(Ball::between(hi, lo))?;
+                    let up = Ball::between(t, lo).mul(over);
+                    let down = Ball::between(hi, t).mul(over);
+                    let (x, y) = (*d.get(j - 1)?, *d.get(j)?);
+                    let ([hx, wx], [hy, wy]) = (x, y);
+                    let mix = |x: Ball, y: Ball| x.mul(down).add(y.mul(up));
+                    *d.get_mut(j)? = [mix(hx, hy), mix(wx, wy)];
+                }
+            }
+            let [height, weight] = *d.get(p)?;
+            let weight = weight.enclosed();
+            if weight.lo <= 0.0 {
+                return None;
+            }
+            let h = height.enclosed() / weight;
+            all = Some(all.map_or(h, |x| x.hull(h)));
+        }
+        all
+    }
+
+    /// `1 / x`, by one step of Newton's method on the pair, its own residual the bound.
+    fn inverse(x: Ball) -> Option<Ball> {
+        let q = 1.0 / x.h;
+        if !q.is_finite() || q == 0.0 {
+            return None;
+        }
+        let left = Ball::of(1.0).add(x.mul(Ball::of(q)).neg());
+        let (h, l) = two_sum(q, (left.h + left.l) * q);
+        let y = Ball { h, l, r: 0.0 };
+        // |1/x - y| = |1 - x y| / |x|
+        let off = Ball::of(1.0).add(x.mul(y).neg()).mag();
+        let least = (x.h.abs() - x.l.abs() - x.r) * (1.0 - LOW);
+        (least > 0.0).then(|| Ball {
+            h,
+            l,
+            r: off / least * (1.0 + LOW),
+        })
+    }
+
+    /// The heights over `[a, b]`, enclosed.
+    pub(super) fn over(&self, [a, b]: [f64; 2]) -> Option<Ivl> {
+        let mut all: Option<Ivl> = None;
+        let last = self.points.len();
+        for i in self.degree..last {
+            let (lo, hi) = (*self.knots.get(i)?, *self.knots.get(i + 1)?);
+            if lo >= hi || b < lo || a > hi {
+                continue;
+            }
+            // a point at a knot is of the span after it, or of the last
+            if a == b && a == hi && i + 1 < last {
+                continue;
+            }
+            let h = self.hull_in(i, [a.max(lo), b.min(hi)])?;
+            all = Some(all.map_or(h, |x| x.hull(h)));
+        }
+        all.filter(|h| h.is_finite())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_nurbs::KnotVector;
+
+    use super::*;
+
+    /// `t (t - d)` at 10 from the origin, `d = 2^-32`: its heights are known far under their size,
+    /// `d^2 / 4 = 2^-66`, where a double's are known to `2^-50`.
+    #[test]
+    fn a_dip_under_a_doubles_rounding_is_told() {
+        let d = 1.0 / 4_294_967_296.0;
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [0.0, 10.0, 0.0],
+            [0.0, 10.0 - 0.5 * d, 0.0],
+            [0.0, 11.0 - d, 0.0],
+        ];
+        let c = NurbsCurve::new(knots, points, None).unwrap();
+        let fine = Fine::new(&c, Point3::new(0.0, 10.0, 0.0), Vec3::Y).unwrap();
+        for (t, want) in [
+            (0.5 * d, -0.25 * d * d),
+            (2.0 * d, 2.0 * d * d),
+            (0.5, 0.5 * (0.5 - d)),
+        ] {
+            let h = fine.over([t, t]).unwrap();
+            assert!(
+                h.lo <= want && want <= h.hi && h.hi - h.lo <= 1e-28 + 4e-15 * want.abs(),
+                "{t}: {h:?}"
+            );
+        }
+        let h = fine.over([0.25 * d, 0.75 * d]).unwrap();
+        assert!(h.hi < 0.0 && h.lo <= -0.25 * d * d, "{h:?}");
+        assert!(fine.over([d, d]).unwrap().mag() <= 1e-28);
+        assert!(fine.over([0.0, 0.0]).unwrap().mag() <= 1e-280);
+    }
+
+    /// A quarter circle's rational quadratic with a knot put in it, in the spans on both sides: the
+    /// height over `y = 0` is `sin` of the angle whose half tangent the parameter gives.
+    #[test]
+    fn a_rational_span_is_read_on_both_sides_of_a_knot() {
+        // weights 1, 1, 2 at (1, 0), (1, 1), (0, 1): x = (1 - t^2) / (1 + t^2), y = 2 t / (1 + t^2)
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+        // the blossom at (0,0), (0,1/2), (1/2,1), (1,1) of the numerators and of 1 + t^2
+        let points = vec![
+            [1.0, 0.0, 0.0],
+            [1.0, 0.5, 0.0],
+            [1.0 / 3.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let c = NurbsCurve::new(knots, points, Some(vec![1.0, 1.0, 1.5, 2.0])).unwrap();
+        let fine = Fine::new(&c, Point3::ORIGIN, Vec3::Y).unwrap();
+        for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let h = fine.over([t, t]).unwrap();
+            let want = 2.0 * t / (1.0 + t * t);
+            assert!(
+                (h.mid() - want).abs() <= 1e-15 && h.hi - h.lo <= 4e-15,
+                "{t}: {h:?}"
+            );
+        }
+        let h = fine.over([0.25, 0.75]).unwrap();
+        assert!(
+            h.lo <= 8.0 / 17.0 && 0.96 <= h.hi && h.lo >= 0.4 && h.hi <= 1.01,
+            "{h:?}"
+        );
+    }
+}

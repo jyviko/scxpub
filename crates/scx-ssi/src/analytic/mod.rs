@@ -180,6 +180,7 @@ mod screw_cross;
 mod screw_meridian;
 mod screw_plane;
 mod section;
+pub(crate) use section::may_meet;
 mod spindle;
 mod swept;
 mod tangent_cones;

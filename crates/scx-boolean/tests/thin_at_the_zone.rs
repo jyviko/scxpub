@@ -235,7 +235,16 @@ fn opened_within(done: &Done<NoItems>, lost: f64, want: f64, tag: &str) -> bool 
         }
         [r] => {
             assert_eq!(r.how, Removal::Opened, "{tag}");
-            assert!((r.bound - r.area * ZONE).abs() <= 1e-15 * r.bound, "{tag}");
+            // The wall is as thick as the zone, or as the strip it was read as proves it to be:
+            // that is within the coincidence, past the zone by the rounding of the copies at most
+            // (no part here is farther out than 40; PF6749).
+            let thick = r.bound / r.area;
+            let copies = scx_num::tol::rounding_of_copies(40.0).mm();
+            assert!(
+                thick >= ZONE * (1.0 - 1e-15) && thick <= (ZONE + copies) * (1.0 + 1e-15),
+                "{tag}: {:e} past the zone, {copies:e} allowed",
+                thick - ZONE
+            );
             assert!(
                 (lost - want).abs() <= r.bound,
                 "{tag}: lost {lost} against {want}, bound {}",
