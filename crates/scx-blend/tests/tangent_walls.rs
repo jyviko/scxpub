@@ -61,10 +61,10 @@
 )]
 
 use crate::sc::b3::{chamfer_ask, cylinder, round_ask, sides_ask, vol};
-use scx_blend::{BlendAsk, BlendOptions};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, SetbackWhy};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope, Undecided};
 use scx_mass::{RelAccuracy, face_area};
 use scx_num::budget::{Budget, Stop};
@@ -220,43 +220,129 @@ fn tangent_cylinder_walls_round_to_the_tangent_points() {
     }
 }
 
-/// Each chamfer builds under Sample and Prove, with no finding ([`blended`]). Its volume is a
-/// regression guard until row PF5758 lands the held setback, passing before and after it: at
-/// lean 90 the gain lies from the held radius's `(4/3) d^2` to the held setback's `(8/3) d^2`,
-/// at lean 60 it is positive and at most the pin's. The pin's lean 90 volumes are checked
-/// against the closed form (module docs).
+/// Row `PF7293`: two equal chamfers of the joint's two branches run into each other along B's and
+/// A's rulings through each tangent vertex, where they would meet in an edge, a corner that is
+/// not built: refused by that name, before any trace, at every lean, however the joint was cut.
+/// Each was built up to 65 percent short before (row `PF1992`: one ball radius over the varying
+/// wedge; at 0.1 and lean 90 it added 0.013333 where the held distance adds 0.026350).
 #[test]
-fn tangent_cylinder_walls_chamfer_to_the_tangent_points() {
-    let union90 = 9.0 * std::f64::consts::PI - 8.0 / 3.0;
-    for (lean, d, pin) in CHAMFERS {
-        let held = 8.0 / 3.0 * d * d;
-        if lean == 90.0 {
-            assert!(
-                (pin - union90 - held).abs() <= 1e-9,
-                "the pin's lean 90 chamfer {d}"
-            );
-        }
-        let ask = chamfer_ask(joint_edges(&joint(lean)), d);
-        for proofs in [Proofs::Sample, Proofs::Prove] {
-            let what = format!("lean {lean} chamfer {d} {proofs:?}");
-            let b = blended(lean, &ask, proofs, &what);
-            if lean == 90.0 {
-                let added = b.volume - union90;
+fn two_equal_chamfers_into_a_tangent_end_are_refused_as_meeting_along_a_wall() {
+    for lean in [30.0, 45.0, 60.0, 75.0, 90.0, 105.0, 120.0, 135.0, 150.0] {
+        for cut in [Proofs::Sample, Proofs::Prove] {
+            let body = joint_cut(lean, cut);
+            let ask = chamfer_ask(joint_edges(&body), 0.1);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("lean {lean} cut {cut:?} {proofs:?}");
+                let got = with_proofs(proofs, |cx| {
+                    scx_blend::blend(&body, core::slice::from_ref(&ask), cx)
+                });
+                let Err(InsertError::ViaSetback {
+                    vertex,
+                    why: SetbackWhy::ChamfersMeetAlong { face },
+                    ..
+                }) = got
+                else {
+                    panic!("{what}: {got:?}");
+                };
+                let at = body.vertex(vertex).unwrap().point();
                 assert!(
-                    added >= held / 2.0 - b.allowance && added <= held + b.allowance,
-                    "{what}: adds {added} (allowance {})",
-                    b.allowance
+                    at.distance(Point3::new(0.0, at.y.signum(), 0.0)) <= 1e-9,
+                    "{what}: {at:?}"
                 );
-            } else {
-                assert!(
-                    b.volume <= pin + b.allowance,
-                    "{what}: {} against the pin's {pin} (allowance {})",
-                    b.volume,
-                    b.allowance
-                );
+                let wall = body.face(face).unwrap().surface();
+                assert!(matches!(wall, Surface::Cylinder(_)), "{what}: {wall:?}");
             }
         }
     }
+}
+
+/// One branch chamfered alone has no other chamfer to run into: it is not refused by that name
+/// (row `PF7293`), and it builds.
+#[test]
+fn one_chamfer_alone_into_a_tangent_end_builds() {
+    let mut failed = Vec::new();
+    for lean in [60.0, 90.0] {
+        let body = joint(lean);
+        for branch in branches(&body) {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("lean {lean} branch {branch:?} {proofs:?}");
+                let ask = chamfer_ask(branch.clone(), 0.1);
+                let got = with_proofs(proofs, |cx| {
+                    scx_blend::blend(&body, core::slice::from_ref(&ask), cx)
+                });
+                match got {
+                    Ok(b) => {
+                        let out = b.done.body;
+                        let check =
+                            with_proofs(proofs, |cx| scx_check::check(&out, cx, Scope::Full))
+                                .unwrap();
+                        eprintln!("CH82 {what}: adds {}", vol(&out) - vol(&body));
+                        if check.class != Class::Solid || !check.list.is_empty() {
+                            failed.push(format!("{what}: {:?} {:?}", check.class, check.list));
+                        }
+                    }
+                    Err(e) => failed.push(format!("{what}: {e:?}")),
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Two whole crossing cylinders of one radius: four branches leave each tangent vertex. Two that
+/// face each other across it end on four different parts of the walls, their feet leaving along
+/// different lines: not refused as running into each other (row `PF7293`), and built.
+#[test]
+fn two_chamfers_that_leave_a_tangent_end_along_different_lines_build() {
+    let mut failed = Vec::new();
+    let a = cylinder([-3.0, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0, 6.0);
+    let b = cylinder([0.0, 0.0, -3.0], [0.0, 0.0, 1.0], 1.0, 6.0);
+    let body = with_proofs(Proofs::Sample, |cx| boolean(&a, &b, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    // the branches through (r, 0, r) and (-r, 0, -r)
+    let edges: Vec<EdgeId> = joint_edges(&body)
+        .into_iter()
+        .filter(|&e| {
+            let m = middle(&body, e);
+            m.x * m.z > 0.0
+        })
+        .collect();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let ask = chamfer_ask(edges.clone(), 0.1);
+        let got = with_proofs(proofs, |cx| {
+            scx_blend::blend(&body, core::slice::from_ref(&ask), cx)
+        });
+        match got {
+            Ok(b) => {
+                let out = b.done.body;
+                let check =
+                    with_proofs(proofs, |cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+                eprintln!("CH82 cross {proofs:?}: adds {}", vol(&out) - vol(&body));
+                if check.class != Class::Solid || !check.list.is_empty() {
+                    failed.push(format!("{proofs:?}: {:?} {:?}", check.class, check.list));
+                }
+            }
+            Err(e) => failed.push(format!("{proofs:?}: {e:?}")),
+        }
+    }
+    assert!(failed.is_empty(), "{edges:?}: {}", failed.join("\n"));
+}
+
+/// The point at the middle of `e`'s interval.
+fn middle(b: &Brep, e: EdgeId) -> Point3 {
+    match b.edge(e).unwrap().shape() {
+        EdgeShape::Curve { curve, interval } => curve.point(interval.mid()),
+        EdgeShape::Collapsed => panic!("{e:?} has no curve"),
+    }
+}
+
+/// The joint's two branches, by the side of the tangent points their edges' middles lie on.
+fn branches(b: &Brep) -> [Vec<EdgeId>; 2] {
+    joint_edges(b)
+        .into_iter()
+        .partition::<Vec<_>, _>(|&e| middle(b, e).x > 0.0)
+        .into()
 }
 
 /// The truth (D50 b): each chamfer holds its setback `d` along both walls at every station,

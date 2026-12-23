@@ -321,6 +321,14 @@ pub enum SetbackWhy {
     /// a law's zero) leave rails on a face they share that are not proved apart there: they
     /// would need a corner between them, however narrow (row PF1255).
     RailsNotApart,
+    /// Two chamfers of held distances end where the two walls of their edges turn tangent, and
+    /// near the vertex both run along one line of a wall they share: nothing of the wall is
+    /// left between them, and they would have to meet in an edge there, a corner scx does not
+    /// build (row `PF7293`).
+    ChamfersMeetAlong {
+        /// The wall both chamfers run along.
+        face: FaceId,
+    },
     /// A setback was asked at a vertex where its round ends rather than meets another: the
     /// blend sets back only corners of blended edges, so the setback has nothing to set back
     /// (the pin refuses it as `CornerRefused`, its argument check after #3145; a chamfer's
@@ -346,6 +354,12 @@ impl fmt::Display for SetbackWhy {
             Self::SpindleTorus => "the torus of the small ball would be a spindle torus",
             Self::AtEnd => "a setback was asked where its round ends, not at a corner",
             Self::RailsNotApart => "the rounds' rails at the vertex are not proved apart",
+            Self::ChamfersMeetAlong { face } => {
+                return write!(
+                    f,
+                    "the two chamfers run into each other along {face:?} where its wall and the next turn tangent"
+                );
+            }
             Self::SetbackStyle => "the setback corner was asked",
         })
     }

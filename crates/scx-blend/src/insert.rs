@@ -3525,6 +3525,9 @@ fn blend_asked(
     let straight = crate::still_line::straightened(body, asks, *cx.doc)?;
     let body = straight.as_ref().unwrap_or(body);
     crate::law_split::zero_ends(body, asks)?;
+    // two held chamfers that would run into each other along a wall, named before any trace
+    // (row `PF7293`)
+    crate::law_split::chamfers_meet(body, asks, &mut cx.budget(), cx.stop)?;
     // a radius law on a closed edge that ends at another radius than it starts at, refused
     // before the edges are prepared (the pin's `refuse_law_ends_apart`)
     crate::law_split::ends_apart(body, asks)?;
