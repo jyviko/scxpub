@@ -3229,6 +3229,15 @@ impl<'a> Search<'a> {
         };
         let ce = Ivl::new(self.ce.min(), self.ce.max());
         let t = on_end(rt, ce).unwrap_or_else(|| rt.mid());
+        // Within the coincidence of two sides at once the root may stand `sqrt 2` of it from their
+        // corner: past the clip it is on it only where it is not proved farther than `tol` from the
+        // point taken, else the box's feet decide (row PF2812: a hit 1.27 tolerances off).
+        // perf: a point of the surface and one of the curve per root past the clip.
+        if !meets(&[ru, rv], &[su, sv])
+            && self.gap_at([Ivl::from(uv.x), Ivl::from(uv.y)], t).1.lo > self.tol_squared().hi
+        {
+            return false;
+        }
         // The stretch within `tol`: `|delta'| >= mig(g) / mag(|N|)` over the region.
         let w = self.system(job, region).map_or(0.0, |e| {
             let slope = e.g.mig() / e.normal.mag();

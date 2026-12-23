@@ -2960,3 +2960,17 @@ fn a_line_that_crosses_a_wall_past_its_side_is_hit_where_it_is_near_the_wall() {
         }
     }
 }
+
+/// A line that crosses the plane of a flat patch `a tol` past both sides of its corner, square to
+/// the diagonal, passes the corner at `a sqrt 2 tol`: the crossing lay within the coincidence of
+/// each side and was a hit at 1.27 tolerances (row PF2812).
+#[test]
+fn a_line_that_crosses_the_plane_past_a_corner_is_hit_only_within_the_tolerance_of_it() {
+    let face = flat(2.0, 2.0, 0.5, 0.5);
+    for (a, l) in [(0.5, 0.01), (0.9, 0.01), (0.5, 0.4), (0.9, 0.4)] {
+        let x = 1.0 + a * TOL;
+        let c = straight([x - l, x + l, -0.001 * l], [x + l, x - l, 0.001 * l]);
+        let to = |p: Point3| to_rect(p, 1.0, 1.0);
+        hit_as_near(&c, &face, &to, &format!("{a}, {l}"));
+    }
+}
