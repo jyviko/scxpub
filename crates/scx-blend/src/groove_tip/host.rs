@@ -45,8 +45,12 @@
 //! A rim whose chamfer keeps one offset where its faces' angle changes along it is refused
 //! ([`GrooveTipError::NotHeld`]), never built short (row `PF1992`).
 //!
-//! Cost: two blocks a wall, two equal chamfers of a closed rim, five Booleans, on one
-//! allowance.
+//! Turned slits whose bevels run round build within 2.6e-4 of the truth, but the check leaves the
+//! torus against such a bevel undecided: the body owes the pair
+//! ([`scx_num::cert::Owed::EditPairs`], row `PF7435`).
+//!
+//! Cost: a block and an extruded slab a wall, two equal chamfers of a closed rim, five
+//! Booleans, on one allowance.
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, Warning, settle};

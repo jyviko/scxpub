@@ -143780,6 +143780,19 @@ Retries: none.
   alone, `C_w` the blend's equal chamfer of `T_w`'s whole rim loop (held at every station, PF6269) and `K_w`
   wall `w`'s side of the walls' bisector, `F = P \ ((T_a \ C_a) ∩ K_a) \ ((T_b \ C_b) ∩ K_b)`. Mirror geometry
   only (the tilted torus stays on the blend: row PF1992, truth 69058.922889 at s 0.3 by `chamfer_wrap/exposed.py`).
+- PF7095 replaces the bisector: `F = C_a ∪ C_b`, each wall's part cut by a slab over its own whole rim, so a slit
+  turned off the torus's mirror plane builds too; five Booleans for eight. Build wall s of the whole case
+  (`scx-lab-pin --timing`, release, best of 3 on a shared host, one host; scx before -> after, pin):
+
+  | case | Sample | pin | Prove | pin |
+  |---|---|---|---|---|
+  | s 0.3, zA 8, half 45 | 6.14 -> 4.46 | 0.17 | 4.41 -> 3.82 | 0.40 |
+  | s 1.2, zA 6.15, half 5 | 1.49 -> 0.81 | 1.01 | 2.28 -> 1.35 | 1.79 |
+  | s 1.5, zA 6.15, half 5 | 1.87 -> 0.73 | 1.04 | 3.16 -> 1.32 | 1.78 |
+  | turned 20, s 1.5, zA 7.2, half 32.5 | 0.12 (11.68 off) -> 1.52 | 0.10 (refuses) | 0.17 -> 2.19 | 0.45 (refuses) |
+
+  Open: turned slits whose bevels run round (PF7435: tilt 15 and 20 build at the truth, owing the torus against each
+  bevel; tilt 5, s 1.5 is refused in the union), Prove at tilt 15, s 1.5 (PF7436).
 - Pin route: none to port. The pin's chamfer never wraps and removes 20 to 40 less than F from s 1.2 (docs/12
   `pin-groove-rim-chamfer-short-of-option-f`, re-checked at pin 784a872481: rod s 1.2 25102.076770, torus
   69056.385691). The arm is the one law (option F) built from the blend's own whole-rim chamfers.

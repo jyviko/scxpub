@@ -520,8 +520,8 @@ pub(crate) fn chamfer_closing_groove(
     // Sample apart) and stays the blend's.
     // perf: PF6268, where it applies: two whole-rim chamfers and five Booleans
     // (two half-spaces, two slabs, the union);
-    // measured (release, Sample, build wall s): the s 0.3 torus 4.75 against the pin's 0.20;
-    // at s 1.2 1.28 against the pin's 1.25
+    // measured (release, build wall s, Sample / Prove, the groove's own cut in it): the s 0.3
+    // torus 4.46 / 3.82 against the pin's 0.17 / 0.40, s 1.2 0.81 / 1.35 against 1.01 / 1.79
     if body
         .face(g.ball)
         .is_some_and(|f| matches!(f.surface(), Surface::Torus(_)))
