@@ -153723,7 +153723,10 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
 - **Tests.** `rim_full_width`: `a_ring_below_the_resolution_goes_beside_a_net`,
   `a_ring_beside_a_net_in_arcs_goes_where_the_rims_are_cut_apart`, `a_ring_goes_beside_a_torus_that_runs_on`.
 - **Cost.** A box test per arc, then a curve distance per piece and arc tried, on a face with a rail that is no line. Not measured.
-- The pin was not asked.
+- **The pin** (bce254529d, run, fixes on): takes the ring in every one of these, valid by its own check, under an edge tolerance of
+  8e-5 (1.2e-4 for a G2 ring of 1.5e-5): the other rim in 1, 2 or 3 arcs, either rim rounded, 4 faces; the rounded rim in 3 arcs
+  against 2, 5 faces where scx has 6 (a face an arc). The two rims' G2 rounds together take off the closed form's volume to 7e-11,
+  a circular one alone to 3e-13. At 1.5e-5 beside a G2 round scx keeps the ring (PF7192's rule), the pin not.
 
 ## PF7387 and PF7388 as built (2026-12-23): a strip's far edge lifted onto a cylinder or a chamfer
 
@@ -153743,3 +153746,8 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   or more: the ledge 1.5e-5 to 5e-6 and 8e-6 to 5e-6 with 8 faces, as here; the post with 6 faces at every strip from 9e-6 to
   2.1e-5. Here it has 7 at 1.9e-5 and 2.1e-5 (1 rad) and at 1.9e-5 (1.4 rad), where the strip is over the resolution and
   its edge has no lift within it: PF7192's rule.
+- **The true body there** has seven faces: the asked chamfer ends 1.9e-5 or 2.1e-5 above the foot, and between the two the post's
+  wall is a band of the cylinder that high all round, 6.0e-4 or 6.6e-4 mm2, its rims farther apart than the resolution. Taking it
+  away puts the lower rim on the chamfer's cone, which there is 1.04e-5 or 1.15e-5 off it level and 9.1e-6 or 1.01e-5 at the
+  nearest. The strips of 1.2e-5 and 1.5e-5 are bands of the true body too, and scx takes them, as before: the edge is recorded
+  within the resolution of the cone.

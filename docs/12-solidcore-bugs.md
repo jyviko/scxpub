@@ -260,6 +260,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-torus-box-corner-small-upright-refused`](#pin-torus-box-corner-small-upright-refused): every edge of a torus cut by a box rounded at once is refused where the upright edges' radius is smaller than the curves', though the ball fits.
 - [`near-contact-distance-too-far`](#near-contact-distance-too-far): the least distance of two splines or two cones that touch or nearly touch is read up to 1.4e-3 too far, and marked exact.
 - [`round-to-a-creased-posts-foot-refused`](#round-to-a-creased-posts-foot-refused): a rim round whose foot ends within 3e-5 of its post's end is refused where the post's net is creased inward by 5e-8, and built creased outward.
+- [`strip-over-the-resolution-taken`](#strip-over-the-resolution-taken): a face 1.5e-5 to 2.1e-5 wide left beside a chamfer or a G2 round is dropped, and its edge given a tolerance of 8e-5 to 1.2e-4.
 - [`vertex-box-band`](#vertex-box-band): a point is taken to be on a vertex when it is within the tolerance along each axis, so up to √3 times the tolerance away.
 
 **Low-level numbers**
@@ -7228,3 +7229,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF7192): builds each of these from `gap` 5e-6 up, to within 3e-5 of the closed form, no finding at check.
 - Evidence: scx-blend `tests/narrow_wall_strip.rs`; research 88, "PF7192 as built".
 - Row: none for the pin (scx right). Seen: pin 6fc7c8262c.
+
+### `strip-over-the-resolution-taken`
+
+**solidcore drops a face wider than its resolution (1e-5) beside a blend and widens the edge's tolerance to cover it.**
+- Input: a flange of radius 6 up to z 1, a post of radius 5 on it, a cone leaning in by 1 rad (or 1.4) above, the rim chamfered by tan(theta / 2), the post 1.9e-5 or 2.1e-5 (1.9e-5) higher than that. And a tube 9 / 10 high 20, a top rim rounded G2 by 1 - 1.5e-5.
+- Truth: the asked size leaves that much of the wall or the top standing: 7 faces and 5. Each such band's rims are farther apart than the resolution.
+- solidcore (pin bce254529d, run, fixes on): 6 faces and 4, valid by its own check, largest edge tolerance 8.0e-5 to 1.22e-4. The volume is the closed form's.
+- scx (PF7192, PF7388): keeps the face where the edge would be off the blend by more than the resolution, no finding at check. Narrower or better held strips go in both.
+- Evidence: scx-blend `tests/narrow_wall_strip.rs` and `tests/rim_full_width.rs`; research 88, "PF7387 and PF7388 as built".
+- Row: none for the pin (scx right). Seen: pin bce254529d.
