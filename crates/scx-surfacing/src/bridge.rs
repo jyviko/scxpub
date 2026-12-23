@@ -1390,7 +1390,7 @@ fn corner_leaves(
             at: at.point(),
             fault,
         };
-        let c = *of(&lines, i)
+        let c = of(&lines, i)
             .corner(at, MIN_IN_PLANE)?
             .ok_or_else(|| refuse(CornerFault::NoDirection))?;
         // two curves whose curvatures (changes of curvature) differ part by the difference
