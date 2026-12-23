@@ -756,8 +756,7 @@ pub(crate) fn breaks(
     // a wall a round grew is clear of what lies beside it only where that is proved
     for pair in &open {
         if let Some(&(wall, _)) = grown.get(pair) {
-            cx.scratch
-                .rest_on_at(Owed::CrossPairs, Some(Entity::Face(wall)));
+            cx.defer_at(Owed::CrossPairs, Some(Entity::Face(wall)));
         }
     }
     if !near.is_empty() {
@@ -1314,7 +1313,7 @@ mod tests {
             let foot = to.apply(Point3::new(25.0, 8.8, 12.0));
             let ask = crate::BlendAsk {
                 edges: vec![edge_near(&part, [foot.x, foot.y, foot.z])],
-                size: Size::Radius(Length::from_mm(1.5)),
+                size: crate::Size::Radius(Length::from_mm(1.5)),
                 section: Section::Circle,
             };
             let mut plain = scx_brep::op::PlainCx::new();
