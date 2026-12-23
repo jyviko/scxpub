@@ -113,8 +113,8 @@
 //!   path this route, with at least a rail's control points less one stations. A rail that only stretches the profile across
 //!   (`RailFit::Stretch`) makes its sections affine images of it, not similar ones: each
 //!   section is the profile carried into a frame on it by that map, its arcs ellipse arcs, and
-//!   a whole circle is cut in halves at its seam and the opposite point in every section, so
-//!   the loft pairs the halves. Along a path with corners the rails are cut at each one (the
+//!   a whole circle is held as two halves from its seam in every section, joined into the one
+//!   curve they are: one closed wall, as the pin's (PF7366). Along a path with corners the rails are cut at each one (the
 //!   pin's `run_rails`): a degree 1 rail's control point on the corner's mitre plane, where
 //!   the rail turns as the path does about the same axis, ends one run's rail and starts the
 //!   next's. Each run's section starts as the run before's arriving one turned through the
@@ -764,7 +764,7 @@ fn swept(
     // controlled sweep reads no joins); a region's asked straight runs merged into one line
     // first (PF2632), a chain's not (the pin's sheet sweep joins free-form pieces only).
     let merged;
-    let (profile, kept) = match profile {
+    let (profile, mut kept) = match profile {
         _ if frame.controlled() || !(profile.is_split() || joins.iter().flatten().any(|&j| j)) => {
             (profile, Vec::new())
         }
@@ -942,8 +942,8 @@ fn swept(
             Laws::Railed { guides, points }
         }
     };
-    // a circle stretched across is an ellipse, which a section holds as two halves: every
-    // section's circle is cut there, so the loft pairs them. A profile tilted under an end
+    // a circle stretched across is an ellipse, which a section holds as two halves, one curve
+    // by their joins. A profile tilted under an end
     // scale is stretched too: the scale sizes only the part square to the start tangent
     // (`scx_make::sweep::law`, PF5849), so its sections are the profile's affine images, in
     // any orientation and however little it leans past square (PF5873,
@@ -964,11 +964,15 @@ fn swept(
     };
     let profile = match profile {
         Carried::Region(region) if stretch => {
-            halved_region = halves(region, res)?;
+            // the halves are one curve of every section: one closed wall, its seam at the
+            // circle's, as the pin skins the full arc (PF7366)
+            (halved_region, kept) = scx_make::halves(region, res).map_err(PathSweepCause::Cap)?;
             Carried::Region(&halved_region)
         }
         Carried::Chain(chain) if stretch => {
-            halved_chain = halves_chain(chain, res).map_err(PathSweepCause::Cap)?;
+            let joins;
+            (halved_chain, joins) = halves_chain(chain, res).map_err(PathSweepCause::Cap)?;
+            kept = vec![joins];
             Carried::Chain(&halved_chain)
         }
         _ => profile,
@@ -1293,11 +1297,6 @@ fn mapped(segments: &[Segment], map: &Affine) -> Result<Vec<Segment>, PathSweepC
         MapFault::Frame => PathSweepCause::Station,
         MapFault::Curve(c) => PathSweepCause::Make(c.into()),
     })
-}
-
-/// `region` with each whole circle as its two halves from its seam (`scx_make::halves`).
-fn halves(region: &Region, res: Resolution) -> Result<Region, PathSweepCause> {
-    scx_make::halves(region, res).map_err(PathSweepCause::Cap)
 }
 
 /// What places the profile at a free-form path's stations: the shape laws, or guide rails

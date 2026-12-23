@@ -642,7 +642,7 @@ fn rails_size_the_profile_along_a_straight_path() {
         solid(&b);
         near(volume(&b), PI * 15.0, 1e-6, "stretched");
     }
-    // A ring stretched: the hole's ellipse cap in two halves.
+    // A ring stretched.
     let ring = Region::new(
         vec![Segment::circle(Point2::new(0.0, 0.0), 2.0, Sense::Forward)],
         vec![vec![Segment::circle(
@@ -678,6 +678,149 @@ fn rails_size_the_profile_along_a_straight_path() {
         1e-6,
         "two rails",
     );
+}
+
+/// PF7366: one closed smooth profile sweeps to one closed wall with one seam, where its sections
+/// are ellipses too: a disc or a ring stretched by a rail, along a line, a free-form span, a bent
+/// one and round a corner (a wall either side of the mitre), and one leaning under an end scale.
+/// The pin's skin takes the full arc as one curve. Each wall has its seam from the circle's
+/// start to its image at the end, wherever on the circle it starts, and one edge round each end.
+/// Stretched from 1 to `k` across: `pi r^2 h (1 + k) / 2`. Leaning `g`, the scale sizes the part
+/// square to the path alone: `pi r^2 cos g h (1 + e + e^2) / 3`.
+#[test]
+fn a_circle_swept_into_ellipses_keeps_one_wall() {
+    let disc = |deg: f64| {
+        let seam = scx_num::vector2d::UnitVec2::from_angle(deg.to_radians()).unwrap();
+        let c = Segment::circle_from(Point2::new(0.0, 0.0), 1.0, seam, Sense::Forward);
+        Region::new(vec![c], Vec::new(), doc().resolution()).unwrap()
+    };
+    let hole = vec![Segment::circle(Point2::new(0.0, 0.0), 0.5, Sense::Reversed)];
+    let round = vec![Segment::circle(Point2::new(0.0, 0.0), 1.0, Sense::Forward)];
+    let pipe = Region::new(round, vec![hole], doc().resolution()).unwrap();
+    let flat = plane(Point3::ORIGIN, Vec3::Z);
+    let line = PointPath::polyline(vec![p3(0.0, 0.0, 0.0), p3(0.0, 0.0, 10.0)]);
+    let span = |y: f64| {
+        let at = [(0.0, 0.0), (0.0, 3.0), (0.0, 7.0), (y, 10.0)];
+        segs(vec![
+            SpaceBezier::cubic(at.map(|(y, z)| p3(0.0, y, z))).unwrap(),
+        ])
+    };
+    let corner = PointPath::polyline(vec![
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 0.0, 10.0),
+        p3(0.0, 10.0, 10.0),
+    ]);
+    let out = |to: Vec<Point3>| PathFrame::Railed {
+        rails: Rails::One(polyline_rail(&[vec![p3(1.0, 0.0, 0.0)], to].concat())),
+        fit: RailFit::Stretch,
+    };
+    let across = out(vec![p3(2.0, 0.0, 10.0)]);
+    let bent = out(vec![p3(2.0, 2.0, 10.0)]);
+    let turned = out(vec![p3(1.5, 0.0, 10.0), p3(2.0, 10.0, 10.0)]);
+    let g = 30.0_f64.to_radians();
+    let leaning = Frame::new(
+        Point3::ORIGIN,
+        p3(0.0, -g.sin(), g.cos()) - Point3::ORIGIN,
+        Vec3::X,
+    );
+    let leaning = leaning.unwrap();
+    let grown = PathFrame::Shaped(Shape {
+        end_scale: 2.0,
+        ..Shape::PLAIN
+    });
+    let stretched = Some(15.0 * PI);
+    let sized = Some(PI * g.cos() * 10.0 * 7.0 / 3.0);
+    let cases = [
+        ("line", disc(0.0), flat, &line, &across, stretched, 1, 1),
+        (
+            "seam at 50",
+            disc(50.0),
+            flat,
+            &line,
+            &across,
+            stretched,
+            1,
+            1,
+        ),
+        (
+            "span",
+            disc(0.0),
+            flat,
+            &span(0.0),
+            &across,
+            stretched,
+            1,
+            1,
+        ),
+        ("bent span", disc(0.0), flat, &span(2.0), &bent, None, 1, 1),
+        ("corner", disc(0.0), flat, &corner, &turned, None, 1, 2),
+        (
+            "pipe",
+            pipe.clone(),
+            flat,
+            &line,
+            &across,
+            Some(11.25 * PI),
+            2,
+            1,
+        ),
+        (
+            "leaning",
+            disc(0.0),
+            leaning,
+            &span(0.0),
+            &grown,
+            sized,
+            1,
+            1,
+        ),
+        (
+            "leaning, seam at 50",
+            disc(50.0),
+            leaning,
+            &span(0.0),
+            &grown,
+            sized,
+            1,
+            1,
+        ),
+        (
+            "leaning, bent",
+            disc(0.0),
+            leaning,
+            &span(2.0),
+            &grown,
+            None,
+            1,
+            1,
+        ),
+    ];
+    for (what, region, at, path, frame, want, loops, runs) in cases {
+        let body = run(|cx| {
+            sweep_point_path(&region, &at, path, frame, cx, &mut Budget::unlimited())
+                .map(|m| m.body)
+        })
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        full(&body, what);
+        // a wall a run, two caps; a seam a wall, an edge a loop round each section it ends at
+        let counts = (body.faces().count(), body.edges().count());
+        let rings = loops * (runs + 1);
+        assert_eq!(counts, (loops * runs + 2, loops * runs + rings), "{what}");
+        if let Some(want) = want {
+            near(volume(&body), want, 1e-9, what);
+        }
+    }
+    // an open sweep's circle, by the same rule: a wall with no caps
+    let loose = Polycurve::new(disc(0.0).outer().segments().to_vec(), doc().resolution()).unwrap();
+    for (what, at, path, frame) in [
+        ("sheet", flat, &line, &across),
+        ("sheet, span", flat, &span(0.0), &across),
+        ("sheet, leaning", leaning, &span(0.0), &grown),
+    ] {
+        let (body, ..) = sheet_by(&loose, &at, path, frame);
+        let counts = (body.faces().count(), body.edges().count());
+        assert_eq!(counts, (1, 3), "{what}");
+    }
 }
 
 /// A rail concentric with an arc path, through the profile's rim: the profile is carried

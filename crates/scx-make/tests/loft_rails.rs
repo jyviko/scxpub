@@ -425,7 +425,8 @@ fn a_fuselage_of_one_curve_ellipses_follows_a_rail_beside_its_seam() {
                 };
                 vec![arc(start, half), arc(half, start)]
             };
-            Section::new(plane, segments)
+            let joins = (0..segments.len()).map(|i| i > 0).collect();
+            Section::new(plane, segments).with_joins(joins)
         })
         .collect();
     let rails = [
@@ -460,9 +461,9 @@ fn a_fuselage_of_one_curve_ellipses_follows_a_rail_beside_its_seam() {
     ];
     let tol = 0.05;
     let m = railed(&sections, &rails, tol).unwrap();
-    // scx has no whole ellipse of one segment: each section is two half-ellipses, so two walls
-    // where the pin's one curve makes one.
-    assert_eq!(m.faces.walls.len(), 2);
+    // scx has no whole ellipse of one segment: each section is two half-ellipses joined into the
+    // one curve they are, so one wall as the pin's.
+    assert_eq!(m.faces.walls.len(), 1);
     assert_valid(&m.body);
     assert_certified(&m, 4, tol);
     for rail in &rails {
