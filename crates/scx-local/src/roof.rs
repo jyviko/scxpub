@@ -19,13 +19,15 @@
 //! has no edges to keep, however far over it the planes meet, and a square one 10.1e-6 wide
 //! stays. Read on the top's own corners: neighbours within that tolerance are one place, at their
 //! middle, and so are any two places whose middles are, at the middle of all their corners, so it
-//! does not matter where the loop starts. The top's sides must then run round a tree of these
+//! does not matter where the loop starts; if the places so found fail what follows, the nearest
+//! two are joined first instead. The top's sides must then run round a tree of these
 //! places, each ridge once each way (a ridge keeps both its ends). The roof ends on the top at
 //! those places, and only where each corner lies within the same
 //! tolerance of its place and each place within the approximation tolerance of the drafted planes
 //! that meet there, on which its edges are written: corners each near the next can stand round a
 //! ring wider than the tolerance (a regular heptagon of sides 0.9 of it is 1.04 of it from middle
-//! to corner). Any other top is left to the replacement, a triangle of sides 1.4 of the tolerance
+//! to corner). Where neither way holds and the top is no wider than the tolerance, the roof ends
+//! where the planes meet, that little over the top, by the same checks. Any other top is left to the replacement, a triangle of sides 1.4 of the tolerance
 //! too, whose planes meet less than the tolerance above it.
 //!
 //! **The roof.** With `d` the height over the floor, each drafted side is the line of its
@@ -157,9 +159,11 @@ fn dist(a: P2, b: P2) -> f64 {
     fmath::hypot(d[0], d[1])
 }
 
-/// The mean of `pts`.
+/// The mean of `pts`, the same to the last bit in whatever order they come.
 fn middle(pts: &[P2]) -> P2 {
     let n = pts.len().max(1) as f64;
+    let mut pts = pts.to_vec();
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
     let sum = pts
         .iter()
         .fold([0.0, 0.0], |s, p| [s[0] + p[0], s[1] + p[1]]);
@@ -516,28 +520,74 @@ impl Skel {
     /// within `reach` of another loop's, its nodes from `since` on, is not ended either: the two
     /// would be one point of the top where the front had split under it, with a ridge running up
     /// to each.
+    ///
+    /// Up to three ways are tried, in this order, each by the same checks ([`Skel::settles`]):
+    /// the top's corners joined all of a round together; the nearest two first; and, on a top no
+    /// wider than `reach`, the front's own event at height `h`, its ends that little over the
+    /// top. A wider top is a face, however near its corners the planes meet over it.
     fn ends_on_top(
         &mut self,
         lp: &[Wv],
-        top: f64,
-        reach: f64,
-        near: f64,
+        (top, h): (f64, f64),
+        (reach, near): (f64, f64),
         since: usize,
         stop: &Stop,
     ) -> Result<bool, Halt> {
-        let k = lp.len();
         let pts = self.corners(lp, top)?;
-        // Each corner's place, by the first corner of it: neighbours are one, then the places
-        // whose middles are, all of a round together, until none are.
-        let mut place: Vec<usize> = (0..k).collect();
-        let mut one: Vec<(usize, usize)> = Vec::new();
-        for (j, p) in pts.iter().enumerate() {
-            let next = (j + 1) % k;
-            if dist(*p, *pts.get(next).ok_or_else(defect)?) <= reach {
-                one.push((j, next));
+        let mut ways = vec![(top, reach, false), (top, reach, true)];
+        if self.width(lp, &pts)? <= reach {
+            ways.extend([(h, near, true), (h, reach, true)]);
+        }
+        for (d, zone, nearest) in ways {
+            let met = self.corners(lp, d)?;
+            let (place, at) = self.places(&met, zone, nearest, stop)?;
+            if self.settles(lp, (top, d), (reach, near, since), (&pts, &place, &at))? {
+                return Ok(true);
             }
         }
-        let at: BTreeMap<usize, P2> = loop {
+        Ok(false)
+    }
+
+    /// The least width of loop `lp`, its corners at `pts`, measured across each of its sides:
+    /// a convex loop's least width, and never less than any loop's.
+    fn width(&mut self, lp: &[Wv], pts: &[P2]) -> Result<f64, Halt> {
+        self.work += (lp.len() * pts.len()) as u64;
+        let from = *pts.first().ok_or_else(defect)?;
+        let mut least = f64::INFINITY;
+        for v in lp {
+            let n = self.line(v.out)?.n;
+            let across = pts.iter().map(|&p| dot(n, sub(p, from)));
+            let (lo, hi) = across.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), u| {
+                (lo.min(u), hi.max(u))
+            });
+            least = least.min(hi - lo);
+        }
+        Ok(least)
+    }
+
+    /// Each corner's place, by the first corner of it, and where the places are: the middles of
+    /// their corners, no two within `reach`. Neighbouring corners are joined first and then the
+    /// places, all of a round together; or, `nearest`, only the nearest two of a round, pairs
+    /// equally near together. Neither depends on where the loop starts.
+    fn places(
+        &mut self,
+        pts: &[P2],
+        reach: f64,
+        nearest: bool,
+        stop: &Stop,
+    ) -> Result<(Vec<usize>, BTreeMap<usize, P2>), Halt> {
+        let k = pts.len();
+        let mut place: Vec<usize> = (0..k).collect();
+        let mut one: Vec<(usize, usize)> = Vec::new();
+        if !nearest {
+            for (j, p) in pts.iter().enumerate() {
+                let next = (j + 1) % k;
+                if dist(*p, *pts.get(next).ok_or_else(defect)?) <= reach {
+                    one.push((j, next));
+                }
+            }
+        }
+        loop {
             stop.check().map_err(|_| LocalError::Stopped)?;
             for (a, b) in one.drain(..) {
                 let (a, b) = (
@@ -551,22 +601,41 @@ impl Skel {
                 }
             }
             let mut corners: BTreeMap<usize, Vec<P2>> = BTreeMap::new();
-            for (&x, &p) in place.iter().zip(&pts) {
+            for (&x, &p) in place.iter().zip(pts) {
                 corners.entry(x).or_default().push(p);
             }
             let at: BTreeMap<usize, P2> = corners.iter().map(|(&x, c)| (x, middle(c))).collect();
+            let mut within = reach;
             for (&a, &p) in &at {
                 for (&b, &q) in at.range(a + 1..) {
                     self.work += 1;
-                    if dist(p, q) <= reach {
+                    let d = dist(p, q);
+                    if nearest && d < within {
+                        one.clear();
+                        within = d;
+                    }
+                    if d <= within {
                         one.push((a, b));
                     }
                 }
             }
             if one.is_empty() {
-                break at;
+                return Ok((place, at));
             }
-        };
+        }
+    }
+
+    /// Ends `lp` at height `d` on these places of its corners, `pts` at the top, if its sides run
+    /// round a tree of them, each corner lies within `reach` of its place in space, and each place
+    /// within `near` of the planes that come to it; nothing is written otherwise.
+    fn settles(
+        &mut self,
+        lp: &[Wv],
+        (top, d): (f64, f64),
+        (reach, near, since): (f64, f64, usize),
+        (pts, place, at): (&[P2], &[usize], &BTreeMap<usize, P2>),
+    ) -> Result<bool, Halt> {
+        let k = lp.len();
         // Each side's runs from place to place, through every place it passes (none is within
         // `reach` of another, so none of its ends).
         let mut runs: Vec<(usize, usize, usize)> = Vec::new();
@@ -580,7 +649,7 @@ impl Skel {
             let e = sub(*at.get(&to).ok_or_else(defect)?, p);
             let len = fmath::hypot(e[0], e[1]);
             let mut passed: Vec<(f64, usize)> = Vec::new();
-            for (&x, &q) in &at {
+            for (&x, &q) in at {
                 self.work += 1;
                 let u = dot(sub(q, p), e) / len;
                 let off = cross(e, sub(q, p)).abs() / len;
@@ -609,8 +678,9 @@ impl Skel {
             Ok([before, lp.get(j).ok_or_else(defect)?.out])
         };
         let mut meets: Vec<(usize, usize)> = Vec::new();
-        for (j, (p, &x)) in pts.iter().zip(&place).enumerate() {
-            let within = dist(*p, *at.get(&x).ok_or_else(defect)?) <= reach;
+        for (j, (p, &x)) in pts.iter().zip(place).enumerate() {
+            let out = dist(*p, *at.get(&x).ok_or_else(defect)?);
+            let within = fmath::hypot(out, d - top) <= reach;
             if !within {
                 return Ok(false);
             }
@@ -620,7 +690,7 @@ impl Skel {
         for (side, x) in meets {
             let l = self.line(side)?;
             let q = *at.get(&x).ok_or_else(defect)?;
-            let within = (dot(l.n, q) - l.c - l.s * top).abs() / fmath::hypot(1.0, l.s) <= near;
+            let within = (dot(l.n, q) - l.c - l.s * d).abs() / fmath::hypot(1.0, l.s) <= near;
             if !within {
                 return Ok(false);
             }
@@ -635,9 +705,9 @@ impl Skel {
         }
         // The nodes, the corners' arcs and the ridges.
         let mut node: BTreeMap<usize, usize> = BTreeMap::new();
-        for (&x, q) in &at {
+        for (&x, q) in at {
             node.insert(x, self.nodes.len());
-            self.nodes.push([q[0], q[1], top]);
+            self.nodes.push([q[0], q[1], d]);
         }
         for (j, x) in place.iter().enumerate() {
             let v = *lp.get(j).ok_or_else(defect)?;
@@ -680,7 +750,7 @@ impl Skel {
                 }
                 let since = self.nodes.len();
                 for lp in &loops {
-                    if !self.ends_on_top(lp, top, reach, near, since, stop)? {
+                    if !self.ends_on_top(lp, (top, h), (reach, near), since, stop)? {
                         return Ok(false);
                     }
                 }
@@ -1139,7 +1209,7 @@ mod tests {
                 .map(|out| Wv { out, node: 0 })
                 .collect();
             out += lp.len();
-            sk.ends_on_top(&on, TOP, Z, 0.5 * Z, 0, &Stop::new())
+            sk.ends_on_top(&on, (TOP, TOP), (Z, 0.5 * Z), 0, &Stop::new())
                 .ok()
                 .unwrap()
         });
@@ -1150,7 +1220,7 @@ mod tests {
 
     /// Whether the front of the prism closes by its top, 20 high, its sides leaning in at 45
     /// degrees and `top` (counter-clockwise, in zones) what they leave of it, the loop started
-    /// at `first`; and the places it ends at there, in zones.
+    /// at `first`; and the places it ends at, on the top or less than a zone over it, in zones.
     fn closes(top: &[P2], first: usize) -> (bool, Vec<P2>) {
         let n = top.len();
         let sides: Vec<(P2, P2)> = (0..n)
@@ -1165,7 +1235,7 @@ mod tests {
         let mut ends: Vec<P2> = sk.nodes[n..]
             .iter()
             .map(|q| {
-                assert_eq!(q[2], TOP);
+                assert!((TOP..=TOP + Z).contains(&q[2]));
                 [q[0] / Z, q[1] / Z]
             })
             .collect();
@@ -1229,6 +1299,35 @@ mod tests {
         for first in 0..3 {
             assert!(!closes(&top, first).0);
         }
+    }
+
+    /// A top of five corners where joining every near pair at once draws a place too far from its
+    /// corners: the nearest two first, then the third near them, give three places that hold.
+    #[test]
+    fn the_nearest_corners_are_joined_first_where_all_at_once_fails() {
+        let top = [
+            [1.9647, 0.0613],
+            [0.9011, 0.0615],
+            [-1.5769, -0.0042],
+            [-0.0621, -0.1225],
+            [1.2815, -0.0229],
+        ];
+        let three = [
+            (1.9647 + 0.9011 + 1.2815) / 3.0,
+            (0.0613 + 0.0615 - 0.0229) / 3.0,
+        ];
+        assert_ends(&top, &[top[2], top[3], three]);
+    }
+
+    /// A triangle 0.71 zones wide whose planes meet 0.3 over it, within a zone of each corner:
+    /// the middle of its corners is too far from one, so it ends where the planes meet.
+    #[test]
+    fn a_top_within_the_resolution_ends_where_its_planes_meet() {
+        let top = [[-0.213, 0.367], [-1.103, -0.323], [0.531, -0.358]];
+        let across = [0, 1, 2].map(|i| dist(top[(i + 1) % 3], top[(i + 2) % 3]));
+        let round: f64 = across.iter().sum();
+        let meet = [0, 1].map(|x| (0..3).map(|i| across[i] * top[i][x]).sum::<f64>() / round);
+        assert_ends(&top, &[meet]);
     }
 
     /// A 1.8 by 0.9 top is a ridge between the middles of its short sides, both ends kept,

@@ -584,9 +584,11 @@ fn a_heptagon_top_wider_than_the_resolution_does_not_end_in_a_point() {
 /// meet within the resolution of the top, but the top stays or the draft is refused by name,
 /// never a roof. A rectangle of 1.8 by 0.9 is a ridge, both ends kept (6 vertices and 5 faces).
 /// Squares of 0.99 and 1.01 are a point and a top. A triangle on a base of 0.9 with its tip 0.90
-/// to 0.95 above it is a point, though its tip is further than 1 from both base corners. The
+/// to 0.95 above it is a point, though its tip is further than 1 from both base corners. A
+/// triangle 0.71 wide is a point where its planes meet, and a top of five corners three places. The
 /// section at `z` is the floor's less its perimeter times `z`, more `4 k z^2` (`k`, 1 for four
-/// sides; for a triangle of perimeter `l` and area `a`, `l^2 / 16 a`).
+/// sides; for a triangle of perimeter `l` and area `a`, `l^2 / 16 a`; in all, a quarter of the
+/// tangents of half the turns).
 #[test]
 fn a_tiny_top_is_a_point_or_a_ridge_only_within_the_resolution() {
     let unit = 1e-5;
@@ -603,8 +605,32 @@ fn a_tiny_top_is_a_point_or_a_ridge_only_within_the_resolution() {
         (top, round * round / (16.0 * 0.45 * tip))
     };
     let [(a, ka), (b, kb), (c, kc)] = [0.90, 0.92, 0.95].map(tall);
+    let of = |top: &[[f64; 2]]| -> (Vec<[f64; 2]>, f64) {
+        let n = top.len();
+        let way = |i: usize| {
+            let (p, q) = (top[i % n], top[(i + 1) % n]);
+            let l = hypot(q[0] - p[0], q[1] - p[1]);
+            [(q[0] - p[0]) / l, (q[1] - p[1]) / l]
+        };
+        let tangents = (0..n).map(|i| {
+            let (e, f) = (way(i), way(i + 1));
+            (e[0] * f[1] - e[1] * f[0]) / (1.0 + e[0] * f[0] + e[1] * f[1])
+        });
+        let k = 0.25 * tangents.sum::<f64>();
+        (top.iter().map(|p| p.map(|x| x * unit)).collect(), k)
+    };
+    let (narrow, kn) = of(&[[-0.213, 0.367], [-1.103, -0.323], [0.531, -0.358]]);
+    let (five, kf) = of(&[
+        [1.9647, 0.0613],
+        [0.9011, 0.0615],
+        [-1.5769, -0.0042],
+        [-0.0621, -0.1225],
+        [1.2815, -0.0229],
+    ]);
     let mut found = Vec::new();
     for (what, top, k, roof) in [
+        ("triangle 0.71 wide", narrow, kn, Some((4, 4))),
+        ("five corners", five, kf, Some((6, 8))),
         ("triangle", triangle, 0.75 * 3f64.sqrt(), None),
         ("tip at 0.90", a, ka, Some((4, 4))),
         ("tip at 0.92", b, kb, Some((4, 4))),
