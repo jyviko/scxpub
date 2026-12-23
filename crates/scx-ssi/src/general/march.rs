@@ -3431,7 +3431,7 @@ impl March<'_, '_> {
                     break;
                 }
                 self.hold(&mut held, n, d, at, vel, h)?;
-                if held.left || held.stuck() {
+                if held.left || held.stuck_before(h) {
                     break;
                 }
                 if let Some(p) = self.on_arc(&held, np, d, &q, h)

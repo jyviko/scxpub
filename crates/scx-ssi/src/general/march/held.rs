@@ -94,9 +94,9 @@ pub(super) struct Held {
 }
 
 impl Held {
-    /// Whether nothing is decided past [`Self::to`].
-    pub(super) const fn stuck(&self) -> bool {
-        self.stuck
+    /// Whether nothing is decided at `h`, nor will be.
+    pub(super) fn stuck_before(&self, h: f64) -> bool {
+        self.stuck && h > self.to
     }
 
     /// Whether nothing past [`Self::to`] can be shown within the extents any more.
@@ -506,7 +506,7 @@ impl March<'_, '_> {
                 // eighth of the piece: the arms of a node may be close, so it shrinks with it.
                 let r = 2.0 * (at.hi - at.lo)
                     + 0.75 * (w - v).abs() * dx
-                    + 0.125 * dx * self.coincidence(&p.st, k, axis) / self.tol;
+                    + 0.125 * dx * (self.coincidence(&p.st, k, axis) / self.tol + 0.5 * v.abs());
                 *tube.v.get_mut(k)?.get_mut(axis)? = v;
                 *tube.aside.get_mut(k)?.get_mut(axis)? = Ivl::new(-r, r);
             }
