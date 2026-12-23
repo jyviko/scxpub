@@ -87,12 +87,12 @@ fn crease_mid(x: f64, y: f64) -> [f64; 3] {
     ]
 }
 
-/// A volume of a body with loft walls good to a part in 10^9: enough to hold it below the
-/// loft's, a 12-digit one costs far more on spline walls.
+/// A volume of a body with loft walls good to a part in 10^10, 4e-6 of the loft's 38,000: enough
+/// to hold what a chamfer takes to 2e-5, a 12-digit one costs far more on spline walls.
 fn loft_vol(b: &Brep) -> f64 {
     scx_mass::volume(
         b,
-        scx_mass::RelAccuracy::new(1e-9).unwrap(),
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
         &mut scx_brep::op::Scratch::new(),
         &mut scx_num::budget::Budget::unlimited(),
         &scx_num::budget::Stop::new(),

@@ -6312,8 +6312,10 @@ fn past_end_face(
     if f != g || sa == sb {
         return Ok(Retried::clean(None));
     }
-    let plane_first = match body.face(f).map(scx_brep::Face::surface) {
-        Some(Surface::Plane(plane)) => {
+    // row PF1992: an end face held on a net is the plane its whole net is, as the rail on a flat
+    // net runs on as far as on its plane (`room::flat_past`)
+    let plane_first = match crate::flat::whole_plane(body, f, tol, budget, stop)? {
+        Some(plane) => {
             let n = Vec3::from(plane.normal(Point2::ORIGIN));
             let at = vertex.point();
             let side = |p: Point3| n.dot(p - at);

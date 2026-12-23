@@ -7,7 +7,8 @@
 //! the plane `x + z = 0`, the joint an ellipse tangent between the tubes at `(0, +-10, 0)`.
 //! It is cut there as SolidCraft cuts it, where the crease turns over
 //! ([`scx_bodyq::crease_turns`], `scx_local::split_edge`). The inner half (x > 0) is concave,
-//! the outer half convex.
+//! the outer half convex. The chamfer of the inner half has an edge where it starts to narrow into each
+//! tangent point, so it is three faces (row PF1992, [`creases`]).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -111,8 +112,14 @@ fn halves(b: &Brep, asked: [bool; 2], size: Size, section: Section, what: &str) 
     let mut faces: Vec<_> = done.made.iter().map(scx_blend::MadeFace::face).collect();
     faces.sort_unstable();
     faces.dedup();
-    let wanted = asked.iter().filter(|&&a| a).count();
+    // a chamfer of the inner half is three faces, the held one and a tip at each tangent point
+    // ([`creases`]); everything else is one face a half
+    let inner = if section == Section::Chord { 3 } else { 1 };
+    let wanted = usize::from(asked[0]) + if asked[1] { inner } else { 0 };
     assert_eq!(faces.len(), wanted, "{what}: made {faces:?}");
+    if section == Section::Chord && asked[1] {
+        creases(&done.done.body, &faces, what);
+    }
     // History (PF2276): each made face is a blend of every piece of one half, the seams' turns
     // and the pieces' joins composed away (a blend of an edge joined from pieces is a blend of
     // each piece, as the pin's history says).
@@ -145,6 +152,54 @@ fn halves(b: &Brep, asked: [bool; 2], size: Size, section: Section, what: &str) 
     assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
     assert!(report.list.is_empty(), "{what}: {:?}", report.list);
     (done.done.body, report.undecided.len())
+}
+
+/// Where the inner half's chamfer 0.5 starts to narrow, at `phi` 1.5354483534 of the joint, the
+/// distance along each tube gives way to the widest chord clear of them. By hand: the foot 0.5
+/// along its tube's section square to the joint is there on the tube's ruling at `y = +-10`, where
+/// the chord first lies in the tube's tangent plane; past it the foot stays on that ruling. So the
+/// chord is one from both sides, 0.9998958789 long, and only the rail turns, by
+/// 45.0179 degrees from the held feet's curve into the ruling (`truth`: the foot's curve
+/// differenced to 1e-5 in `phi`, the section's length to 1e-13). The crease is the chamfer's own
+/// and an edge between two of its faces: the pin's one face a half has it inside.
+fn creases(b: &Brep, made: &[scx_brep::FaceId], what: &str) {
+    let on_made = |e: scx_brep::Edge<'_>| e.fins().filter(|f| made.contains(&f.face)).count();
+    let mut seen = 0;
+    for e in b.edges().filter(|&e| on_made(e) == 2) {
+        // the two halves' tips meet in the tangent points only: an edge between two made faces is a
+        // crease
+        seen += 1;
+        let [p, q] = [e.start().point(), e.end().point()];
+        let wide = (p - q).length();
+        assert!((wide - 0.999_895_879).abs() < 2e-5, "{what}: {wide} wide");
+        for v in [e.start(), e.end()] {
+            let rails: Vec<_> = v
+                .edges()
+                .filter(|&r| on_made(r) == 1)
+                .map(|r| {
+                    let EdgeShape::Curve { curve, interval } = r.geometry().shape.clone() else {
+                        panic!("{what}: a rail with no curve")
+                    };
+                    let (t, away) = if r.start().id() == v.id() {
+                        (interval.min(), 1.0)
+                    } else {
+                        (interval.max(), -1.0)
+                    };
+                    let d = curve.jet::<1>(t, scx_nurbs::Approach::Above).d[0];
+                    d * (away / d.length())
+                })
+                .collect();
+            let [a, b] = rails[..] else {
+                panic!("{what}: {} rails at a crease's end", rails.len())
+            };
+            let turn = scx_num::fmath::atan2(a.cross(b).length(), -a.dot(b)).to_degrees();
+            assert!(
+                (turn - 45.0179).abs() < 0.05,
+                "{what}: the rail turns {turn}"
+            );
+        }
+    }
+    assert_eq!(seen, 2, "{what}: a crease near each tangent point");
 }
 
 fn volume(b: &Brep) -> f64 {

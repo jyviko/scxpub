@@ -215,7 +215,8 @@ fn a_held_chamfer_whose_top_foot_leaves_its_face_mid_link_runs_onto_the_round() 
     let size = Size::Chamfer(Chamfer::Equal(mm(D)));
     let traced = |seams: bool| {
         let mut budget = Budget::new(10_000_000);
-        let tol = mm(1e-4);
+        // what the rails are held to below: asked for 1e-4 the trace may stop at 6.4e-5
+        let tol = mm(zone);
         if seams {
             trace_across_seams(
                 &b,

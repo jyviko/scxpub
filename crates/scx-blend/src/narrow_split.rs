@@ -23,8 +23,7 @@ use scx_brep::{Brep, SplitError};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
-use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, Piece};
+use scx_surface::blend::Blend;
 
 use crate::chain::Chain;
 use crate::error::TraceError;
@@ -154,37 +153,35 @@ fn starts(
         let zone = body.resolution().zone().mm();
         (on(t) - on(ta)).length() > zone && (on(t) - on(tb)).length() > zone
     };
-    let breaks: Vec<f64> = traced
-        .runs()
-        .iter()
-        .flat_map(|r| {
-            let spine = r.blend().spine();
-            let own = |p: &&Piece| p.at == p.joint && p.scale == 1.0 && p.curve == *spine.own();
-            let pieces = spine.before().iter().chain(spine.after());
-            pieces
-                .filter(own)
-                .map(|p| p.joint)
-                .filter(|&t| creased(r.blend(), t))
-                .collect::<Vec<_>>()
-        })
-        .filter(|&t| t > ta.min(tb) && t < ta.max(tb) && clear(t))
-        .collect();
+    let middle = 0.5 * (ta + tb);
+    let mut breaks = Vec::new();
+    for r in traced.runs() {
+        let blend = r.blend();
+        let seeds = blend.supports().each_ref().map(|s| s.rail().point(middle));
+        for end in [ta, tb] {
+            if let Some(t) = blend.narrows_from(middle, end, seeds, tolerance.mm())
+                && clear(t)
+                && creased(blend, t, end - middle)
+            {
+                breaks.push(t);
+            }
+        }
+    }
     Ok((!breaks.is_empty()).then_some(breaks))
 }
 
+/// The step along the edge a rail's direction is read over at either side of `t` ([`creased`]),
+/// as a share of half the edge.
+const STEP: f64 = 1e-3;
+
 /// Whether a rail of `blend` turns at `t` by more than [`PARALLEL_ANGLE_RAD`]: its direction in
-/// space just before against just after.
-fn creased(blend: &Blend, t: f64) -> bool {
+/// space just before against just after, each over a step of `half` the edge's [`STEP`] that
+/// starts one step off `t`, so that a rail fitted over the corner reads as one with a joint there.
+fn creased(blend: &Blend, t: f64, half: f64) -> bool {
+    let h = STEP * half;
     blend.supports().iter().any(|s| {
-        let along = |side: Approach| {
-            let at = s.rail().jet::<1>(t, side);
-            let on = s.surface().jet::<1>(at.point, [side; 2]);
-            let [d] = at.d;
-            Some(on.get(1, 0)? * d.x + on.get(0, 1)? * d.y)
-        };
-        let (Some(a), Some(b)) = (along(Approach::Below), along(Approach::Above)) else {
-            return false;
-        };
+        let at = |k: f64| s.surface().point(s.rail().point(t + k * h));
+        let (a, b) = (at(-1.0) - at(-2.0), at(2.0) - at(1.0));
         fmath::atan2(a.cross(b).length(), a.dot(b)) > PARALLEL_ANGLE_RAD
     })
 }
