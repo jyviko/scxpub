@@ -1962,3 +1962,26 @@ fn a_rims_corner_may_be_zero_to_one_square_and_signed_to_the_next() {
     assert_eq!(off_rim(&fine, 0).unwrap().1, [false, true]);
     assert!(zero_off_rim(&fine, 0, true));
 }
+
+/// The same stop for a field that is no saddle (row PF7189): `s + s^2`, zero along the rim to
+/// a rounding whose strip, `err / max |h|`, is over the bar. A split halves the quotient with
+/// the side, so no part of the rim bounds a narrower strip: refused by name at the first
+/// square, however deep the grid goes.
+#[test]
+fn a_rounding_over_the_bar_along_the_rim_is_refused_at_once() {
+    let s = flat_square();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let mut budget = Budget::new(10_000);
+    let got = trace_zeros_on_rim(
+        &s,
+        &over,
+        [(over, field([[0.0, 0.0], [0.5, 0.5], [2.0, 2.0]], 1e-6))],
+        Length::from_mm(1e-6),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(got.why, StallWhy::AlongRim);
+    assert_eq!(budget.used(), 1);
+}

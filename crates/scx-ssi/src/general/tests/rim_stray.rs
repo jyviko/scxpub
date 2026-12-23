@@ -6,6 +6,10 @@
 //! it, the bevel crosses the plane beside two stretches of the rim and stays above it
 //! beside the other two: two arcs, each from the rim to the rim. The rim is no part of the
 //! answer in either, although all of it lies within the coincidence of the plane.
+//!
+//! And two straight bevels with the rail a chamfer's net has: on the plane at its knots, off
+//! it by `6e-6` between them (the reported groove's rail on its torus). One touches the plane
+//! at the knots to second order; the other crosses it `5e-6` past a knot.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -22,13 +26,15 @@ use scx_surface::{Plane, Surface};
 
 use super::super::Survey;
 use super::super::field;
+use super::super::traced::Branch;
 
 const DIP: f64 = 6e-6;
 const SLOPE: f64 = 0.3;
 
 /// The bevel: `v` outward from radius 20 to 21, `u` once round, at height
-/// `SLOPE (r - 20) - dip`; `dip` is `DIP` all round, or runs through `DIP`, 0, `-DIP`, 0 twice.
-fn ring(varies: bool) -> Surface {
+/// `SLOPE (r - 20) - dip`; `dip` is `most` all round, or runs through `most`, 0, `-most`, 0
+/// twice.
+fn ring(varies: bool, most: f64) -> Surface {
     let mut knots = vec![0.0; 3];
     knots.extend((1..8).flat_map(|i| [f64::from(i) / 8.0; 2]));
     knots.extend([1.0; 3]);
@@ -39,7 +45,7 @@ fn ring(varies: bool) -> Surface {
         let odd = i % 2 == 1;
         let a = core::f64::consts::TAU * f64::from(i % 16) / 16.0;
         let far = if odd { 1.0 / half } else { 1.0 };
-        let dip = DIP * if varies { dips[(i % 8) as usize] } else { 1.0 };
+        let dip = most * if varies { dips[(i % 8) as usize] } else { 1.0 };
         for r in [20.0, 21.0] {
             points.push([
                 r * far * fmath::cos(a),
@@ -58,16 +64,40 @@ fn ring(varies: bool) -> Surface {
     Surface::Nurbs(Arc::new(net.unwrap()))
 }
 
-/// The field path's branches, in either order of the two: each one's length and the least
-/// and greatest `v` it reaches on the bevel. The path answers by itself, no march after it.
-fn section(varies: bool, plane_first: bool) -> Vec<[f64; 3]> {
-    let (plane, net) = (Surface::Plane(Plane::new(Frame::WORLD)), ring(varies));
+/// A straight bevel, `v` across it from `y = 0` to 1 at height `SLOPE y - h(x)`: each span
+/// of `heights` is one unit of `x`, its row the Bernstein coefficients of `h` over it.
+fn straight(heights: &[[f64; 5]]) -> (Surface, Extent2d) {
+    let mut knots = vec![0.0];
+    let mut points = Vec::new();
+    let mut end = 0.0;
+    for (k, row) in heights.iter().enumerate() {
+        let at = |i: usize| end + f64::from(u8::try_from(i).unwrap()) / 4.0;
+        knots.extend([end; 4]);
+        for (i, h) in row.iter().enumerate().skip(usize::from(k > 0)) {
+            points.extend([[at(i), 0.0, -h], [at(i), 1.0, SLOPE - h]]);
+        }
+        end += 1.0;
+    }
+    knots.extend([end; 5]);
+    let net = NurbsSurface::new(
+        KnotVector::new(4, knots).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(points.len() / 2, 2, points).unwrap(),
+        None,
+    );
+    let uv = Extent2d::from_bounds(0.0, 0.0, end, 1.0).unwrap();
+    (Surface::Nurbs(Arc::new(net.unwrap())), uv)
+}
+
+/// The field path's branches between the plane and `net` over `uv`, in either order of the
+/// two. The path answers by itself, no march after it.
+fn branches(net: &Surface, uv: &Extent2d, plane_first: bool) -> Vec<Branch> {
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
     let wide = Extent2d::from_bounds(-30.0, -30.0, 30.0, 30.0).unwrap();
-    let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
     let (a, ae, b, be) = if plane_first {
-        (&plane, &wide, &net, &uv)
+        (&plane, &wide, net, uv)
     } else {
-        (&net, &uv, &plane, &wide)
+        (net, uv, &plane, &wide)
     };
     let exact = Accuracy::new(Length::from_mm(0.0)).unwrap();
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
@@ -84,11 +114,17 @@ fn section(varies: bool, plane_first: bool) -> Vec<[f64; 3]> {
         &mut budget,
         &stop,
     )
-    .unwrap_or_else(|e| panic!("varies {varies} plane first {plane_first}: {e:?}"))
+    .unwrap_or_else(|e| panic!("plane first {plane_first}: {e:?}"))
     .unwrap();
     assert!(t.touches.is_empty() && t.coincident.is_empty(), "{t:?}");
-    let mut out: Vec<[f64; 3]> = t
-        .branches
+    t.branches
+}
+
+/// Each branch of the closed bevel's section: its length and the least and greatest `v` it
+/// reaches on the bevel.
+fn section(varies: bool, most: f64, plane_first: bool) -> Vec<[f64; 3]> {
+    let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let mut out: Vec<[f64; 3]> = branches(&ring(varies, most), &uv, plane_first)
         .iter()
         .map(|b| {
             let on = &b.pcurves[usize::from(plane_first)];
@@ -110,34 +146,142 @@ fn section(varies: bool, plane_first: bool) -> Vec<[f64; 3]> {
     out
 }
 
-/// The crossing is the circle of radius `20 + DIP / SLOPE`, not the rim: in `v`, 2e-5 out,
-/// which no bound of the answer (1e-5 at a slope of 0.3) reaches the rim from.
+/// The crossing is the circle of radius `20 + dip / SLOPE`, not the rim: in `v`, 2e-5 out, or
+/// 3.3e-5 where the rim lies a hair within the coincidence, which no bound of the answer
+/// (1e-5 at a slope of 0.3) reaches the rim from.
 #[test]
 fn a_rim_wholly_under_the_plane_leaves_the_circle_beside_it() {
-    for first in [false, true] {
-        let s = section(false, first);
+    for (dip, first) in [(DIP, false), (DIP, true), (9.9e-6, false), (9.9e-6, true)] {
+        let s = section(false, dip, first);
         assert_eq!(s.len(), 1, "{s:?}");
-        let around = core::f64::consts::TAU * (20.0 + DIP / SLOPE);
+        let around = core::f64::consts::TAU * (20.0 + dip / SLOPE);
         // the chords of 512 steps fall short of the circle by (2 pi / 512)^2 / 24 of it
         assert!((s[0][0] - around).abs() < 1e-3, "{s:?} {around}");
-        assert!((s[0][1] - DIP / SLOPE).abs() < 1e-7, "{s:?}");
-        assert!((s[0][2] - DIP / SLOPE).abs() < 1e-7, "{s:?}");
+        assert!((s[0][1] - dip / SLOPE).abs() < 1e-7, "{s:?}");
+        assert!((s[0][2] - dip / SLOPE).abs() < 1e-7, "{s:?}");
     }
 }
 
 /// Two arcs, over the two quarters of the rim that lie under the plane, each as far out as
 /// the whole circle at its middle and on the rim at its ends; none over the other quarters.
+/// The net's seam runs through the middle of one, which is cut there into its halves.
 #[test]
 fn a_rim_that_crosses_the_plane_leaves_an_arc_over_each_part_under_it() {
+    let quarter = 10.0 * core::f64::consts::PI;
     for first in [false, true] {
-        let s = section(true, first);
-        assert_eq!(s.len(), 2, "{s:?}");
-        for a in &s {
-            // a quarter of the way round, to the chords' and the ends' error
-            let quarter = 10.0 * core::f64::consts::PI;
-            assert!((a[0] - quarter).abs() < 1e-3, "{a:?} {quarter}");
+        let s = section(true, DIP, first);
+        assert_eq!(s.len(), 3, "{s:?}");
+        for (a, len) in s.iter().zip([0.5 * quarter, 0.5 * quarter, quarter]) {
+            assert!((a[0] - len).abs() < 1e-3, "{a:?} {len}");
             assert!(a[1].abs() < 1e-7, "{a:?}");
             assert!((a[2] - DIP / SLOPE).abs() < 1e-7, "{a:?}");
         }
+    }
+}
+
+/// The bevel's points under the branches of [`straight`]'s section, in order of `x`: one row
+/// per branch.
+fn feet(heights: &[[f64; 5]], plane_first: bool) -> Vec<Vec<[f64; 2]>> {
+    let (net, uv) = straight(heights);
+    let mut out: Vec<Vec<[f64; 2]>> = branches(&net, &uv, plane_first)
+        .iter()
+        .map(|b| {
+            let on = &b.pcurves[usize::from(plane_first)];
+            let d = b.curve.domain();
+            let mut row: Vec<[f64; 2]> = (0..=512_u32)
+                .map(|k| on.point(d.min() + (d.max() - d.min()) * f64::from(k) / 512.0))
+                .map(|p| [p.x, p.y])
+                .collect();
+            if row[0][0] > row[512][0] {
+                row.reverse();
+            }
+            row
+        })
+        .collect();
+    out.sort_by(|a, b| a[0][0].total_cmp(&b[0][0]));
+    out
+}
+
+/// The bar of a rim span: an eighth of the coincidence, which a rail this near the plane is
+/// taken as the section within.
+const SPAN: f64 = 1.25e-6;
+
+/// `h` over one span, `16 DIP x^2 (1 - x)^2`: 0 to second order at both knots, `DIP` between.
+const TOUCHES: [f64; 5] = [0.0, 0.0, 16.0 * DIP / 6.0, 0.0, 0.0];
+
+/// Two spans whose rail dips under the plane and one whose rail rises over it. The section
+/// is the graph `y = h(x) / 0.3` over the first two, one curve through the knot between
+/// them; over the third only the rail's ends, within a span's bar of the plane, belong to it.
+#[test]
+fn a_rail_on_the_plane_at_its_knots_leaves_the_graph_between_them() {
+    let over = TOUCHES.map(|h| -h);
+    for first in [false, true] {
+        let rows = feet(&[TOUCHES, TOUCHES, over], first);
+        assert_eq!(rows.len(), 2, "{first}: {rows:?}");
+        let (start, end) = (rows[0][0], rows[0][512]);
+        assert!(start[0].abs() < 1e-9 && end[0] >= 2.0, "{start:?} {end:?}");
+        assert!((rows[1][512][0] - 3.0).abs() < 1e-9, "{:?}", rows[1][512]);
+        for &[x, y] in rows.iter().flatten() {
+            let t = x - x.floor();
+            let h = 16.0 * DIP * t * t * (1.0 - t) * (1.0 - t);
+            let graph = if x < 2.0 { h / SLOPE } else { 0.0 };
+            assert!((y - graph).abs() < SPAN, "{x} {y} {graph}");
+            assert!(x < 2.0 || h / SLOPE < SPAN, "{x} {h}");
+        }
+    }
+}
+
+/// The rail follows the plane to `3e-10` up to its knot at 1, is `1e-10` over it there and
+/// crosses it `5e-6` further on: one curve, its first half the rail, its second the graph.
+#[test]
+fn a_rail_that_leaves_the_plane_just_past_a_knot_leaves_one_curve() {
+    // h = s (t - e) (1.2 - t) over the second span, 6.1e-6 at most
+    let (s, e) = (1.7e-5, 5e-6);
+    let b = [-1.2 * e, 0.6 - 0.7 * e, 0.2 * (1.0 - e)].map(|x| s * x);
+    // raised from degree 2 to 4
+    let past = [
+        b[0],
+        0.5 * (b[0] + b[1]),
+        (b[0] + 4.0 * b[1] + b[2]) / 6.0,
+        0.5 * (b[1] + b[2]),
+        b[2],
+    ];
+    let along = [0.0, 3e-10, -3e-10, 3e-10, b[0]];
+    for first in [false, true] {
+        let rows = feet(&[along, past], first);
+        assert_eq!(rows.len(), 1, "{first}: {rows:?}");
+        let (start, end) = (rows[0][0], rows[0][512]);
+        assert!(
+            start[0].abs() < 1e-9 && (end[0] - 2.0).abs() < 1e-9,
+            "{start:?} {end:?}"
+        );
+        for &[x, y] in &rows[0] {
+            let t = x - 1.0;
+            let graph = (s * (t - e) * (1.2 - t) / SLOPE).max(0.0);
+            assert!(
+                (y - if x < 1.0 { 0.0 } else { graph }).abs() < SPAN,
+                "{x} {y} {graph}"
+            );
+        }
+    }
+}
+
+/// The rail of the last test, but over the plane by up to `6e-6` after the knot, 16 of a
+/// span's bars out, before it crosses the plane half a unit on: two curves, the run along the
+/// rail and the crossing, and nothing between them.
+#[test]
+fn a_rail_that_leaves_the_plane_before_it_crosses_it_leaves_two_curves() {
+    // h = s t^2 (t - 1/2): least at t = 1/3, -s / 54
+    let s = 54.0 * DIP;
+    let past = [0.0, 0.0, -s / 12.0, 0.0, 0.5 * s];
+    let along = [0.0, 3e-10, -3e-10, 3e-10, 0.0];
+    for first in [false, true] {
+        let rows = feet(&[along, past], first);
+        assert_eq!(rows.len(), 2, "{first}: {rows:?}");
+        // the first ends while the rail is within the bar of the plane
+        let t = rows[0][512][0] - 1.0;
+        assert!(t >= 0.0 && s * t * t * (0.5 - t) / SLOPE <= SPAN, "{t}");
+        assert!((rows[1][0][0] - 1.5).abs() < 1e-6, "{:?}", rows[1][0]);
+        assert!((rows[1][512][0] - 2.0).abs() < 1e-9, "{:?}", rows[1][512]);
     }
 }
