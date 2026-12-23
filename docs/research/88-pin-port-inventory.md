@@ -150639,8 +150639,9 @@ sampled: none. retries: none.
   edge that ends the way down. The profile's prism met with it is the covered part. What cut a piece off is read from lineage: `emboss/clip.rs` follows each face of a piece back
   through the Booleans (`scx_brep::carry`); one from a side of the slab is a cut. A side flush with the wall's end is the profile's own.
 - Which faces a cut is named by (`emboss/rims.rs`): one side of the slab can stand along several edges with another face across each (a bore in two halves, a block's side in two faces). It is ruled, by the
-  wall's normals or along the bore, so the rulings at the edges' ends part it, one stretch an edge. The cut's own boundary is halved, with an enclosure of its derivative, until each piece is clear of
-  those rulings or within the resolution of one; a face is named where a piece is in its stretch, at the middle of the longest. A cut along one face is not searched. One warning a profile and face.
+  wall's normals or along the bore, so the rulings at the edges' ends part it, one stretch an edge. The cut's own boundary is halved, with a bound on its derivative, until each piece is clear of
+  those rulings or within the resolution of one; a face is named where a piece is in its stretch, at the middle of the longest. The stretches are named to the resolution, in plain floating point, not
+  certified: one no longer than it past a ruling is not named, and one the numbers cannot part is `Unsettled`. A cut along one face is not searched. One warning a profile and face.
   Text that ends over a chamfer it is sunk through is not cut off.
 - Gone: the five-point fit on a cylinder (centroid and box corners). A profile is `NotFitting` when no part of the face is under it
   (a leaning prism that meets the body only above or below the face too), or when it is wider than the rod, its floor or its cap.
@@ -150648,8 +150649,11 @@ sampled: none. retries: none.
   resolution, which cannot be told apart; `Wide`. `at` is the prism's point nearest the wall (`scx_bodyq::faces_contact`), or the
   profile's furthest across.
 - A gap whose bracket holds the resolution is `Unsettled`, with the point, and a search that ran out of work or was stopped is `Interrupted`, with the point it had reached and what ended it: neither is a miss.
-  On the exact wrap a profile none of whose corners and middles is on a partial wall is off it only when its boundary is clear of every edge of the wall and the wall is not inside it. It is `CrossesEdge` where it meets
-  an edge or holds the wall, and `Unsettled` where the halvings run out first.
+- On the exact wrap (`wrap/outline.rs::lies`) the wall repeats every turn, so a profile is looked for on each whole turn that its own extent and the outline's allow, each profile by itself. It is off a
+  partial wall only when on all of them its boundary is clear of every edge and the wall is not inside it. It is `CrossesEdge` where it meets an edge or holds the wall; `Unsettled` where the halvings or
+  the turns looked at (256) run out, or its place is too large a number to read to the resolution. Profiles on two turns are `OtherTurn`: one bend takes one turn, and text longer than the way round would
+  land on itself. The pin looks at five turns, for the first profile alone. A window in the wall is
+  read on the turn of the outline it is in (`on_one_turn`, the pin's rule).
 - Each part of a piece is asked for the wall under it before the parts are joined (`clip::landed`): the slab starts at the wall, so a part that stands on the wall has a patch of the slab's start for a
   face, read from the labels with no Boolean. A leaning prism can pass a hole's far side over or under the face alone; that part is not built. `under::on_top` asks another question, of sunk text
   only: which layers of the body inside the piece belong to the top.

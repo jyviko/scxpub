@@ -70,6 +70,18 @@ impl WallEdge {
         (a.min(b), a.max(b))
     }
 
+    fn shifted(&self, dx: f64) -> Self {
+        match *self {
+            Self::Line(a, b) => Self::Line(a + Vec2::new(dx, 0.0), b + Vec2::new(dx, 0.0)),
+            // the height repeats every turn: a whole turn's shift keeps the wave
+            Self::Wave { xa, xb, wave } => Self::Wave {
+                xa: xa + dx,
+                xb: xb + dx,
+                wave,
+            },
+        }
+    }
+
     /// The box round the edge, exact: a wave's extremes are where its derivative is zero.
     pub(super) fn bounds(&self) -> (Vec2, Vec2) {
         match *self {
@@ -248,7 +260,28 @@ pub(super) fn read(body: &Brep, face: FaceId, w: &Wall, near: &Near) -> Option<V
         }
         out.push(WallLoop { edges });
     }
+    on_one_turn(&mut out, TAU * w.r);
     Some(out)
+}
+
+/// Each loop's angle starts within half a turn of the line of contact, so a hole can be read on another
+/// turn, `turn` long, than the outer loop it is in: it is moved by the whole turns that bring its middle
+/// nearest that loop's (the pin's `wall_outline`).
+fn on_one_turn(loops: &mut [WallLoop], turn: f64) {
+    let Some((outer, holes)) = loops.split_first_mut() else {
+        return;
+    };
+    let middle = |l: &WallLoop| {
+        let ((lo, hi), _) = extent(core::slice::from_ref(l));
+        0.5 * (lo + hi)
+    };
+    let at = middle(outer);
+    for hole in holes {
+        let k = ((at - middle(hole)) / turn).round();
+        if k != 0.0 {
+            hole.edges = hole.edges.iter().map(|e| e.shifted(k * turn)).collect();
+        }
+    }
 }
 
 /// How a profile lies to a wall's face.

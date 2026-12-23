@@ -634,6 +634,38 @@ fn every_profile_off_a_partial_wall_is_named() {
     }
 }
 
+/// Two windows in one partial wall, a quarter turn and just over half a turn round it from the sketch's line
+/// of contact: read from there, the one or the other starts on another turn than the wall's outline. A
+/// profile across the side of either crosses an edge, one inside either is off the wall, and one beside
+/// either is built.
+#[test]
+fn a_window_is_seen_on_whichever_turn_its_outline_starts() {
+    let near = cut_box(&slanted_flat(), [-12.0, -1.0, 5.0], [0.0, 1.0, 9.0]);
+    let body = cut_box(&near, [1.0, -12.0, 10.0], [3.0, 0.0, 14.0]);
+    let v0 = volume(&body);
+    // the arc lengths of the windows' first sides
+    let quarter = R * (0.5 * PI - 0.1_f64.asin());
+    let half = R * (PI + 0.1_f64.asin());
+    for (side, z) in [(quarter, 6.0), (half, 11.0)] {
+        let put = |lo: f64, hi: f64| {
+            let r = turned([side + lo, z], [side + hi, z + 2.0], 0.0);
+            wrap(&body, &[r], sketch(true), 1.0)
+        };
+        assert_eq!(
+            put(-0.5, 0.5).unwrap_err(),
+            EmbossCause::CrossesEdge { profile: 1 }
+        );
+        let got = put(0.5, 1.5).unwrap_err();
+        assert!(
+            matches!(&got, EmbossCause::NotFitting { profiles }
+                if matches!(profiles[..], [Missed { profile: 1, why: Miss::Off, .. }])),
+            "{got:?}"
+        );
+        let out = put(-1.5, -0.5).unwrap();
+        close(volume(&out) - v0, wrapped(2.0, R, R + 1.0), 1e-6, "beside");
+    }
+}
+
 /// A profile that passes 1e-3 above the wall's end and comes down past its side is off it. Drawn with a
 /// cubic for the long side beside that end, whose pieces are read by a bound on how far they bend, the
 /// halvings run out before that is known: it is undecided, not off the wall and not across its edge.
