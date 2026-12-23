@@ -69,7 +69,7 @@ pub use cross_proof::{CrossProof, CrossWhy, OperandFace};
 pub use document::Document;
 pub use draft::{
     Coincident, Draft, EdgeJoin, FaceMerge, FinOrderError, Healed, JoinedRegions, Left, OpenError,
-    RadialOrder, Refusal, ReverseError, SplitError, TransformError, Why,
+    RadialOrder, Refusal, ReverseError, SplitError, TransformError, Voids, Why,
 };
 pub use error::{Absent, TableFull};
 pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};

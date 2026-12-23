@@ -40,7 +40,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done, Outcome, Report};
-use scx_brep::{Brep, Changes, EdgeId, FaceId};
+use scx_brep::{Brep, Changes, EdgeId, FaceId, Voids};
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 
@@ -133,7 +133,7 @@ pub fn remove_faces_keeping(
         keep.insert(e);
     }
     let mut draft = body.edit();
-    let open = draft.remove_faces(&removed, &keep, &BTreeSet::new())?;
+    let open = draft.remove_faces(&removed, &keep, &BTreeSet::new(), Voids::Joined)?;
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))?;

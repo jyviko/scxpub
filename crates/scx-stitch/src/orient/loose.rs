@@ -34,7 +34,7 @@ use crate::stitch::Build;
 /// wire is not proved clear.
 const MAX_PARTS: usize = 4096;
 
-/// A piece of the outside with no face.
+/// A piece of a body with no face.
 #[derive(Clone, Copy)]
 pub(super) enum Loose {
     /// A lone vertex.
@@ -44,15 +44,14 @@ pub(super) enum Loose {
 }
 
 impl Loose {
-    /// The lone vertices and wires of `body`'s outside.
+    /// The lone vertices and wires of `body`, whatever region they are in: a region says what
+    /// parts it from the others, not where it lies, so one of another void may be in a space.
     pub(super) fn of(body: &Brep) -> Vec<Self> {
         let mut out = Vec::new();
         for s in body.shells() {
             let rec = s.record();
-            if rec.region == RegionId::OUTSIDE {
-                out.extend(rec.lone_vertices.iter().map(|&v| Self::Vertex(v)));
-                out.extend(rec.wires.iter().map(|&e| Self::Wire(e)));
-            }
+            out.extend(rec.lone_vertices.iter().map(|&v| Self::Vertex(v)));
+            out.extend(rec.wires.iter().map(|&e| Self::Wire(e)));
         }
         out
     }

@@ -156591,7 +156591,10 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   (PF7604, `orient/skin.rs`), and one vertex then stands for the set, past the space's box or classified against the space. A box
   is an enclosure, so one that reaches past the space's box proves nothing. The nesting of sheets alone had the same fault on main (a turned
   cylinder's sheet in a box of sheets gave 1000 + pi, both solid) and takes the same test: 1000 - pi.
-- A lone vertex or a wire of the outside is no set of faces, so each is put outside a space on its own (`orient/loose.rs`), or the space is left
+- A set of faces or a loose piece counts whatever region it is in: the regions of bodies stitched together say nothing of where one lies against
+  another, so a lone vertex or a wall of another void (a closed sheet about the solid, a hollow block's cavity) may be in the space. That void itself
+  stays as it was: the stitch joins only the regions the removed faces parted (`Voids::Kept`).
+- A lone vertex or a wire is no set of faces, so each is put outside a space on its own (`orient/loose.rs`), or the space is left
   unfilled. A vertex is classified, within its own record. A wire is classified so at both its ends, for a vertex may stand off the curve's end by both
   their records, and its whole curve proved clear of the space's faces, for one with both ends outside may cross it: a part is held in a ball, or between its ends where straight, and halved until a certified lower bound of the
   distance to every face is more than the records, or 4096 parts are spent. In the space: `NestingPending::Buried`; not proved clear:
@@ -156618,4 +156621,6 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   `Draft::reshell` for a draft that removed faces in its own way and `Draft::split_shells`. The code was `scx_local::remove`'s; the stitch had
   its own copy in `orient/fill.rs`, which is gone. `scx_local::remove_faces`, `untrim` and `delete` (loops left open) call it.
 - Only shells on a removed face, in a region joined to another, or named by the caller are read again; the others are passed over.
+- What becomes of two voids a face left parts is the caller's (`Voids`). `scx_local`'s operations join them, everywhere in the body, as they did: they
+  leave sheets, whose form is one void. The stitch keeps them: the faces it removes part solids only, so it opens no void.
 - No result changes. sampled: none. retries: none.

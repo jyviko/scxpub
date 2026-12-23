@@ -25,7 +25,9 @@
 //! ([`skin`](super::skin)), and one point then stands for the set: a vertex past the space's
 //! box, or one classified against the space. A set inside is
 //! [`NestingPending::Buried`], and so is a lone vertex or a wire; one that may touch or cross
-//! the space's faces is [`NestingPending::Touching`] ([`loose`](super::loose)). An answer that cannot be proved is refused by its own name.
+//! the space's faces is [`NestingPending::Touching`] ([`loose`](super::loose)). A set or a loose
+//! piece of another void, such as a closed sheet's beside the solid, is looked at like one of the
+//! outside, and that void stays as it was. An answer that cannot be proved is refused by its own name.
 //!
 //! Everything is done on copies of the draft: where the pass gives nothing, the stitched draft
 //! is what it was. A sheet in a solid's cavity, or inside its material, does not get here: its
@@ -38,7 +40,7 @@ use scx_bodyq::BodyqError;
 use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin, OpenError, RegionId, ShellId,
-    ShellRecord,
+    ShellRecord, Voids,
 };
 use scx_mass::{Sign, solid_sign};
 use scx_num::budget::Budget;
@@ -356,8 +358,9 @@ impl Build<'_> {
     /// the sets with a space of their own in `closed`. Every set whose box meets the space's is
     /// proved clear of the space's faces first, and classified by a vertex, but one with a vertex
     /// past the space's box: a box is only an enclosure, so one that reaches past the space's
-    /// does not put its set outside. A lone vertex or a wire of the outside is no set of
-    /// faces: each is put outside on its own.
+    /// does not put its set outside. A lone vertex or a wire is no set of faces: each is
+    /// put outside on its own. A set or a loose piece counts whatever region it is in, for the
+    /// regions of bodies stitched together say nothing of where one lies against another.
     fn nothing_held(
         &self,
         body: &Brep,
@@ -369,16 +372,12 @@ impl Build<'_> {
             return Ok(());
         }
         let d = &self.draft;
-        // Each connected set of faces in the outside.
+        // Each connected set of faces, whatever regions it parts: one of another void may be in
+        // the space as well as one of the outside.
         let mut set = connected(d);
         let mut sets: BTreeMap<usize, Unit> = BTreeMap::new();
         for f in d.faces() {
             let f = f.id();
-            if region_of(d, (f, FaceSide::Front))? != RegionId::OUTSIDE
-                && region_of(d, (f, FaceSide::Back))? != RegionId::OUTSIDE
-            {
-                continue;
-            }
             sets.entry(find(&mut set, f.index()))
                 .or_insert_with(|| Unit {
                     shell: ShellId::from_raw(0),
@@ -517,8 +516,9 @@ impl Build<'_> {
             .flat_map(|f| f.record().loops.iter().flat_map(|l| &l.uses))
             .map(|u| u.edge)
             .collect();
-        // The faces go, the solids they part are one, and the shells are read again.
-        d.remove_faces(&gone, &BTreeSet::new(), &touched)
+        // The faces go, the solids they part are one, and the shells are read again. No void is
+        // opened: each stays what it was, a closed sheet's beside the solid too.
+        d.remove_faces(&gone, &BTreeSet::new(), &touched, Voids::Kept)
             .map_err(open_error)?;
         // The edges about the closed spaces: none left hanging in the material, and none of
         // more than two faces that the solids did not have.

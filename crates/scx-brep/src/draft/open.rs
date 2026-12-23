@@ -6,9 +6,10 @@
 //! 1. The faces go, with their fins ([`Draft::remove_face`]).
 //! 2. An edge only they used goes, unless it is to stay as a wire, and so does a vertex only
 //!    such edges ended at.
-//! 3. The regions on the two sides of each removed face become one, and so, repeatedly, do two
-//!    void regions on the two sides of a face left. The survivor is the outside where it is one
-//!    of them, else the lowest; it is solid when all of them were ([`JoinedRegions`]).
+//! 3. The regions on the two sides of each removed face become one, and so, repeatedly, where
+//!    the caller asks for it ([`Voids::Joined`]), do two void regions on the two sides of a face
+//!    left. The survivor is the outside where it is one of them, else the lowest; it is solid
+//!    when all of them were ([`JoinedRegions`]).
 //! 4. Each shell splits into its connected pieces: faces that share an edge or a vertex, the
 //!    two sides of a face in one region, wires and lone vertices at their vertices. The shells
 //!    of joined regions are one where a face removed or left between them has one region on
@@ -68,6 +69,16 @@ fn absent(entity: impl Into<Entity>) -> OpenError {
     })
 }
 
+/// What becomes of two void regions that a face left parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Voids {
+    /// They are one, the face a sheet's in it: what a face parts is only material. This holds of
+    /// every face of the body, one far from the faces removed among them.
+    Joined,
+    /// They stay as they are: only the regions the faces removed parted are joined.
+    Kept,
+}
+
 /// The regions of a body joined across faces removed from it: each region's survivor, and
 /// whether each survivor is solid (step 3 of the [module](self)).
 #[derive(Debug, Clone)]
@@ -77,14 +88,14 @@ pub struct JoinedRegions {
 }
 
 impl JoinedRegions {
-    /// The regions of `body` joined across `removed`: for a draft of it that removed them in
-    /// its own way ([`Draft::reshell`]).
+    /// The regions of `body` joined across `removed`, and its voids joined ([`Voids::Joined`]):
+    /// for a draft of it that removed them in its own way ([`Draft::reshell`]).
     #[must_use]
     pub fn across(body: &Brep, removed: &BTreeSet<FaceId>) -> Self {
-        Self::of(body.tables(), removed)
+        Self::of(body.tables(), removed, Voids::Joined)
     }
 
-    fn of(t: &Tables, removed: &BTreeSet<FaceId>) -> Self {
+    fn of(t: &Tables, removed: &BTreeSet<FaceId>, voids: Voids) -> Self {
         // In id order, so the outside is first and each set's root its lowest region.
         let ids: Vec<(RegionId, bool)> = t.regions.iter().map(|(r, x)| (r, x.solid)).collect();
         let at: BTreeMap<RegionId, usize> = ids.iter().enumerate().map(|(i, r)| (r.0, i)).collect();
@@ -96,7 +107,7 @@ impl JoinedRegions {
                 sets.join(a, b);
             }
         }
-        loop {
+        while voids == Voids::Joined {
             let mut void = vec![false; ids.len()];
             for (i, &(_, solid)) in ids.iter().enumerate() {
                 let root = sets.root(i);
@@ -287,6 +298,8 @@ impl Draft {
     /// they are read again too. Shells that are neither those, nor on a removed face, nor in a
     /// region joined to another are left as they are.
     ///
+    /// `voids` says what becomes of two voids that a face left parts.
+    ///
     /// Returns the open edges, ascending: those that bounded a face removed and a face left.
     ///
     /// # Errors
@@ -297,8 +310,9 @@ impl Draft {
         faces: &BTreeSet<FaceId>,
         keep: &BTreeSet<EdgeId>,
         changed: &BTreeSet<ShellId>,
+        voids: Voids,
     ) -> Result<Vec<EdgeId>, OpenError> {
-        let regions = JoinedRegions::of(&self.t, faces);
+        let regions = JoinedRegions::of(&self.t, faces, voids);
         let mut read = changed.clone();
         let mut behind = Behind::default();
         // Edges of the removed faces: open when a face left uses them, else a wire or gone.
