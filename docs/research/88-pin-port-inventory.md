@@ -149859,3 +149859,39 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
   three sheets, main and here: flat, 1 line 0.43M and 0.56M, 100 lines 54.4M and 68.9M, 400 lines 238M and 313M (+28% to +31%);
   NURBS, 1.15M and 2.98M, 128M and 314M, 532M and 1,296M (2.4 to 2.6 times). The pin on flat sheets (784a872481, PF6623's
   table): 4.80M, 474M and 2,054M; it was not run on NURBS ones.
+## PF5362 as built (2026-12-23): round holes and bosses grouped by size (with PF4936)
+
+- Pin (#28583): `solidcore::query::like_features` holds the rules and `solidcore_ops::like_features` reads a record for
+  them. A counted diameter of STEP PMI is written from the group (`Measured::Pattern`, already in scx-step).
+- scx: `scx_bodyq::like_features`, one function on the body, for the application's grouping and for PMI alike.
+  `scx_bodyq::bores` stays apart: it answers for a fastener's hole, so it takes slots, leaves bosses out and runs a
+  wall on through its countersink.
+- The rules are the pin's: cylinder walls joined along edges, closed between two circles square to the axis; alike by way,
+  radius and length with the group's first. A counterbored hole is two features. Through or blind does not matter.
+- Differs from the pin, each on purpose:
+  - Two sizes are one within the coincidence of the two features' own faces, edges and vertices (the resolution, 1e-5,
+    or their larger record). The pin takes the body's one tolerance; taken as the largest record of an scx body, a loose
+    face anywhere would make two hole sizes one.
+  - A rim is judged whole. Every edge of the set is used once (free) or twice, once each way as its material lies; any other use is no
+    feature. The free edges, followed the way they run, must make two closed rings that pass each vertex once. Each ring goes round the axis once,
+    the two opposite ways (`scx_curve::turns_round`: the angles of enclosed pieces, added up with their bounds), and its heights along the
+    axis agree within that coincidence, where the two rings' do not. Then the set is the band between the rims, once over, within the agreed accuracy and given
+    regular walls facing one way and valid joins (`like.rs` module docs; not a proof point by point). It is the pin's test of a circle; it also reads a rim written as a rational curve.
+  - A ring's lowest and highest heights are each enclosed (`Curve::heights_over`, rounding included), its height is the middle between them, and
+    whether a rim is level, the two rims apart and two lengths alike is decided on the enclosures, read finer (to 2^-20 and 2^-30 of
+    the coincidence) where they straddle it. A comparison that is decided is decided the same wherever a rim is cut.
+  - Conservative exclusions: a rim or a length still not decided at the finest reading (within rounding of the coincidence itself), or where a
+    spline's 2^14 halvings run out, does not agree: the feature is left out, or is not like the other. So is a rim whose turn is not proved.
+    The features can only be fewer for it; the groups can be more, a size not proved like being its own.
+  - `proximity::hull_breaks`, which the turns are cut by, lists a conic's quarter turns by a bounded count and refuses a range further than
+    2^48 of them from zero. It used to step a float by one, for ever past 2^53 (`[2^54, 2^54 + 4]`). A rim there has no proved turn.
+  - Like does not chain, and a feature joins the first group whose first feature it is like (the pin's rule). Of lengths `L`, `L + 0.9e-5`,
+    `L + 1.8e-5` the groups depend on the order of the faces.
+  - Every two walls of a feature are one cylinder: their radii agree, and each axis stays on the other as far as either wall reaches
+    (the pin: neighbours only, a sine of 1e-9). Radii `R`, `R + 0.9e-5`, `R + 1.8e-5` agree in turn and are no feature. The numbers of a
+    feature are those of its most accurate, then farthest reaching, wall, so they do not depend on the order of the faces.
+  - A NURBS face is a wall where `recognize_kinds` proves it a cylinder within the coincidence with nothing owed. The pin
+    leaves it out.
+- Cost, on the pin's plate of 13 faces (four holes of radius 2, one of 3, a boss), release, instructions:u of 1000
+  calls less none: scx 201 k a call, the pin 150 k (90 k before the rims' turns were proved). With every face written as NURBS,
+  5.1 M a call; the pin finds nothing there.

@@ -67,6 +67,7 @@ mod edit;
 mod ellipse_length;
 mod error;
 mod extent;
+mod heights;
 pub mod helix;
 mod hull;
 mod invert;
@@ -92,6 +93,7 @@ mod sharp_ends;
 mod span;
 mod straight_stop;
 mod tangent;
+mod turns;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2, RationalSpan};
 pub use area::AreaPart;
@@ -109,6 +111,7 @@ pub use curve::{Curve, Curve2, exact_zero_leg};
 pub use deform::{DeformError, Deformed, EndTangent, EndTarget};
 pub use edit::{ParamShift, length_shift, shifted_nurbs};
 pub use error::{CurveError, Degenerate, Part, SemiAxis, Unsupported};
+pub use heights::HeightReach;
 pub use hull::{apart_at_most, bezier_controls};
 pub use invert::{Closest, Foot, Inversion, POLISH_STEPS};
 pub use line::{Line, Line2};
@@ -133,6 +136,7 @@ pub use sharp_ends::{
     BendPiece, SHARP_END_CUTS, bend_pieces, sharp_end_cut, split_sharp_ends, turn_near_end_cut,
 };
 pub use span::ExactSpan;
+pub use turns::turns_round;
 
 /// `Result` with [`CurveError`].
 pub type Result<T> = core::result::Result<T, CurveError>;
