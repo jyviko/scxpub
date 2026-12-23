@@ -283,7 +283,7 @@ point ball_14_round_0_25
   expect match
 
 point ball_14_round_0_25_nurbs
-  note NURBS twin of ball_14_round_0_25: R 14, round 0.25: 6 whole rings, not touching (closed form 7673.377660). Known failure: the twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected).
+  note NURBS twin of ball_14_round_0_25: R 14, round 0.25: 6 whole rings, not touching (closed form 7673.377660). Known failure: the twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected). Not a point the pin wins: scx misses the case's face count here, and the pin's body, with 16 faces, passes the pin's own check and is held to no count.
   row PF7235
   mode sample
   param R 14.0
@@ -637,7 +637,7 @@ point ball_12_round
   expect match
 
 point ball_12_round_nurbs
-  note NURBS twin of ball_12_round: R 12, the 6 circles rounded 1 (closed form 6381.343798, tests/ext.rs). Known failure: the twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected).
+  note NURBS twin of ball_12_round: R 12, the 6 circles rounded 1 (closed form 6381.343798, tests/ext.rs). Known failure: the twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected). Not a point the pin wins: scx misses the case's face count here, and the pin's body, with 16 faces, passes the pin's own check and is held to no count.
   row PF7235
   mode sample
   param R 12.0
@@ -731,7 +731,7 @@ point ball_11_round
   expect match
 
 point ball_11_round_nurbs
-  note NURBS twin of ball_11_round: R 11, the 6 circles rounded 1 (closed form 5373.576576, tests/ext.rs). Known failure: the twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected).
+  note NURBS twin of ball_11_round: R 11, the 6 circles rounded 1 (closed form 5373.576576, tests/ext.rs). Known failure: the twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected). Not a point the pin wins: scx misses the case's face count here, and the pin's body, with 16 faces, passes the pin's own check and is held to no count.
   row PF7235
   mode sample
   param R 11.0
@@ -1359,7 +1359,7 @@ point ball_10_5_round
   expect match
 
 point ball_10_5_round_nurbs
-  note NURBS twin of ball_10_5_round, known failure: the NURBS twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected), row PF7235.
+  note NURBS twin of ball_10_5_round, known failure: the NURBS twin keeps two faces where the ball's seam crosses a circle (14 faces, 23 edges; 13 and 21 expected), row PF7235. Not a point the pin wins: scx misses the case's face count here, and the pin's body, with 16 faces, passes the pin's own check and is held to no count.
   row PF7235
   mode sample
   param R 10.5

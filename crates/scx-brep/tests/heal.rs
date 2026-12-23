@@ -22,7 +22,7 @@ use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceRecord, LoopRecord, Refusal,
     RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord, Why,
 };
-use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -1521,6 +1521,16 @@ fn an_arc_split_onto_another_circle_record_joins_back_as_the_circle() {
 /// arc's angles about the centre, end to end, and its frame's turn. Its vertices, the first arc's
 /// start first, and its edges.
 fn rim_of_arcs(arcs: &[(f64, f64, f64)]) -> (Draft, Vec<VertexId>, Vec<EdgeId>) {
+    rim_at(Point3::new(0.0, 0.0, 0.0), 50.0, arcs, None)
+}
+
+/// [`rim_of_arcs`] about `centre` at radius `r`, each arc's use on the disc with the record `bound`.
+fn rim_at(
+    centre: Point3,
+    r: f64,
+    arcs: &[(f64, f64, f64)],
+    bound: Option<&Arc<Recorded>>,
+) -> (Draft, Vec<VertexId>, Vec<EdgeId>) {
     let mut d = Draft::new();
     let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
     let plate = Surface::Plane(Plane::new(Frame::WORLD));
@@ -1528,7 +1538,7 @@ fn rim_of_arcs(arcs: &[(f64, f64, f64)]) -> (Draft, Vec<VertexId>, Vec<EdgeId>) 
         .iter()
         .map(|&(a, _, _)| {
             let (s, c) = scx_num::fmath::sin_cos(a);
-            d.add_vertex(VertexRecord::new(Point3::new(50.0 * c, 50.0 * s, 0.0)))
+            d.add_vertex(VertexRecord::new(centre + Vec3::new(r * c, r * s, 0.0)))
                 .unwrap()
         })
         .collect();
@@ -1536,14 +1546,8 @@ fn rim_of_arcs(arcs: &[(f64, f64, f64)]) -> (Draft, Vec<VertexId>, Vec<EdgeId>) 
     let mut uses = Vec::new();
     for (i, &(a, b, turn)) in arcs.iter().enumerate() {
         let (s, c) = scx_num::fmath::sin_cos(turn);
-        let frame = Frame::new(
-            Point3::new(0.0, 0.0, 0.0),
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(c, s, 0.0),
-        )
-        .unwrap();
-        let curve =
-            Curve::Circle(Circle::new(frame, Length::from_mm(50.0), Sense::Forward).unwrap());
+        let frame = Frame::new(centre, Vec3::new(0.0, 0.0, 1.0), Vec3::new(c, s, 0.0)).unwrap();
+        let curve = Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap());
         let interval = Extent1d::new(a - turn, b - turn).unwrap();
         let g = EdgeGeom::new(
             EdgeShape::Curve {
@@ -1554,11 +1558,9 @@ fn rim_of_arcs(arcs: &[(f64, f64, f64)]) -> (Draft, Vec<VertexId>, Vec<EdgeId>) 
         );
         let e = d.add_edge(g).unwrap();
         es.push(e);
-        uses.push(EdgeUse::new(
-            e,
-            Sense::Forward,
-            pcurve(&curve, interval, &plate),
-        ));
+        let mut u = EdgeUse::new(e, Sense::Forward, pcurve(&curve, interval, &plate));
+        u.bound = bound.cloned();
+        uses.push(u);
     }
     d.add_face(FaceRecord::new(
         plate,
@@ -1600,7 +1602,9 @@ fn joined_rim(d: &Draft, e: EdgeId) -> (Extent1d, f64) {
                 panic!("a pcurve")
             };
             assert_eq!(*over, interval);
-            let allowed = u.bound.as_ref().map_or(1e-13, |r| r.acc.length().mm());
+            // two points read from one circle, to the coordinates' rounding
+            let read = 4.0 * f64::EPSILON * (curve.point(0.0).to_vec().length() + 100.0);
+            let allowed = read + u.bound.as_ref().map_or(0.0, |r| r.acc.length().mm());
             for i in 0..=64 {
                 let t = interval.min() + interval.length() * f64::from(i) / 64.0;
                 let p = pc.point(t);
@@ -1664,17 +1668,116 @@ fn an_exact_arc_pair_moved_past_the_joints_share_keeps_its_vertex() {
     checked(&d);
 }
 
+/// A certified record of a use standing `mm` off its face.
+fn stands_off(mm: f64) -> Arc<Recorded> {
+    let acc = Accuracy::new(Length::from_mm(mm)).unwrap();
+    Arc::new(Recorded {
+        acc,
+        basis: Basis::Certified(Cert {
+            claim: Claim::PcurveOnSurface,
+            bound: acc.length(),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    })
+}
+
 #[test]
-fn exact_arcs_a_hair_apart_join_with_the_gap_as_their_record() {
-    // Two arcs of the unit circle with no record, 4e-9 apart: under a thousandth of the zone, so
-    // they join and the joined edge says so. At 3e-6 they are left.
-    let (mut d, v, _, _) = disc_of_two_arcs(4e-9, None);
-    let kept = d.join_curves_at(v, &doc()).unwrap().survivor;
-    let rec = *d.edge(kept).unwrap().accuracy().unwrap();
-    assert!(matches!(rec.basis, Basis::Certified(c) if c.bound == rec.acc.length()));
-    let acc = rec.acc.length().mm();
-    assert!(acc >= 4e-9 && acc < 4.001e-9, "{acc}");
-    let (mut d, v, _, _) = disc_of_two_arcs(3e-6, None);
-    let left = Err(Refusal::Left(Why::Interval));
-    assert_eq!(d.join_curves_at(v, &doc()), left);
+fn a_gap_two_equal_far_points_hide_is_in_the_joined_edges_record() {
+    // Review 1227G: one circle about (2^31, 2^31, 0), its second arc 1e-10 rad past the first's
+    // end. The two ends there round to one point; the arc run over the gap is 5e-9 long.
+    let far = 2_147_483_648.0;
+    let centre = Point3::new(far, far, 0.0);
+    let arcs = [(0.0, 4.0, 0.0), (4.0 + 1e-10, TAU, 0.0)];
+    let gap = 50.0 * 1e-10;
+    for off in [0.0, 1e-9] {
+        let bound = (off > 0.0).then(|| stands_off(off));
+        let (mut d, vs, es) = rim_at(centre, 50.0, &arcs, bound.as_ref());
+        let shapes: Vec<_> = es
+            .iter()
+            .map(|&e| d.edge(e).unwrap().shape().unwrap().clone())
+            .collect();
+        let [
+            EdgeShape::Curve {
+                curve: c0,
+                interval: i0,
+            },
+            EdgeShape::Curve {
+                curve: c1,
+                interval: i1,
+            },
+        ] = &shapes[..]
+        else {
+            panic!("two curves")
+        };
+        assert_eq!(c0.point(i0.max()), c1.point(i1.min()));
+        d.join_curves_at(vs[1], &doc()).unwrap();
+        assert_eq!(counts(&d), (1, 1, 1));
+        let (interval, bound) = joined_rim(&d, es[0]);
+        assert!((interval.length() - TAU).abs() <= 1e-15);
+        assert!(
+            (0.999 * gap + off..=1.01 * gap + off).contains(&bound),
+            "{off}: {bound}"
+        );
+    }
+}
+
+#[test]
+fn a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in() {
+    // Review 1227G: arcs of one circle 4e-12 rad apart, inside the parameter's slack: 4e-9 mm at
+    // a radius of 1000, which the joined edge records, and 4e-6 at a million, which it may not
+    // move by. The second arc on the first's own turn, or the one before.
+    let origin = Point3::new(0.0, 0.0, 0.0);
+    let apart = 4e-12;
+    let arcs = |turn: f64, apart: f64| {
+        [
+            (0.0, 4.0, 0.0),
+            (4.0 + apart - turn, 5.0 - turn, 0.0),
+            (5.0 - turn, TAU - turn, 0.0),
+        ]
+    };
+    for turn in [0.0, TAU] {
+        for whole in [false, true] {
+            let join = |d: &mut Draft, v: VertexId| {
+                if whole {
+                    d.join_curves_at(v, &doc())
+                } else {
+                    d.join_edges_at(v, &none())
+                }
+            };
+            let (mut d, vs, es) = rim_at(origin, 1e3, &arcs(turn, apart), None);
+            join(&mut d, vs[1]).unwrap();
+            let (interval, bound) = joined_rim(&d, es[0]);
+            assert!((interval.length() - 5.0).abs() < 1e-11);
+            let gap = 1e3 * apart;
+            assert!(
+                (0.999 * gap..1.01 * gap).contains(&bound),
+                "{turn}: {bound}"
+            );
+
+            let off = stands_off(1e-9);
+            let (mut d, vs, es) = rim_at(origin, 1e3, &arcs(turn, apart), Some(&off));
+            join(&mut d, vs[1]).unwrap();
+            let (_, bound) = joined_rim(&d, es[0]);
+            assert!(bound >= 0.999 * gap + 1e-9, "{turn}: {bound}");
+
+            let (mut d, vs, _) = rim_at(origin, 1e6, &arcs(turn, apart), None);
+            let before = dump(&d);
+            assert_eq!(join(&mut d, vs[1]), Err(Refusal::Left(Why::Interval)));
+            assert_eq!(dump(&d), before);
+
+            // ends that meet to the parameter's rounding stay exact
+            let (mut d, vs, es) = rim_at(origin, 50.0, &arcs(turn, 0.0), None);
+            join(&mut d, vs[1]).unwrap();
+            assert!(d.edge(es[0]).unwrap().accuracy().is_none(), "{turn}");
+        }
+        // the whole chain at once
+        let (mut d, vs, es) = rim_at(origin, 1e3, &arcs(turn, apart), None);
+        let healed = d.join_edges(&BTreeSet::new()).unwrap();
+        assert_eq!(healed.edges.len(), 2, "{turn}");
+        let e = d.edges().next().unwrap();
+        assert!(es.contains(&e.id()) && vs.len() == 3);
+        let bound = e.accuracy().unwrap().acc.length().mm();
+        assert!(bound >= 0.999e3 * apart && bound < 1e-8, "{turn}: {bound}");
+    }
 }

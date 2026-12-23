@@ -614,8 +614,11 @@ fn one_form(a: &ExactRound, b: &ExactRound, over: &Extent3d, allowed: f64) -> Op
 /// turned about a point of its axis so the two axes run one way (a unit axis off by `|za - zb|`
 /// moves a point `L` away by at most `L |za - zb|`), moved to `a`'s axis or centre, and its
 /// sizes changed. `L` is the farthest the band is from the point turned about. The stored axes'
-/// own lack of square and unit length, and rounding, are counted at the same distances; points
-/// are read from the forms' own centres and the band's middle, never at the coordinates' size.
+/// own lack of square and unit length, and rounding, are counted at the same distances.
+///
+/// Rounding is of those distances only, never of the coordinates' size: the two origins are
+/// subtracted first, and every foot and apex is an offset from its form's own origin. One placed
+/// in the world is rounded there, and two that differ can be one point (review 1227G).
 fn form_gap(a: &ExactRound, b: &ExactRound, over: &Extent3d) -> Option<f64> {
     let mid = over.mid();
     let tilt = |f: &Frame, g: &Frame| {
@@ -632,11 +635,8 @@ fn form_gap(a: &ExactRound, b: &ExactRound, over: &Extent3d) -> Option<f64> {
         let small = 32.0 * f64::EPSILON;
         (apart + size * (tilt(f, g) + skew + small)) * (1.0 + small)
     };
-    // the point of `g`'s axis beside the band's middle
-    let beside = |g: &Frame| {
-        let z = g.z().as_vec();
-        g.origin() + z * (mid - g.origin()).dot(z)
-    };
+    // the band's farthest point from its middle
+    let round = over.max_distance_to_point(mid);
     let apart = |x: Length, y: Length| (x.mm() - y.mm()).abs();
     let gap = match (a, b) {
         (ExactRound::Plane(p), ExactRound::Plane(q)) => {
@@ -645,16 +645,22 @@ fn form_gap(a: &ExactRound, b: &ExactRound, over: &Extent3d) -> Option<f64> {
             if f.z().as_vec().dot(z) <= 0.0 {
                 return None;
             }
-            let foot = mid - z * (mid - g.origin()).dot(z);
-            let w = foot - f.origin();
-            let far = over.max_distance_to_point(foot) + w.length();
+            // the middle and its foot on `g`, from `g`'s origin; the foot from `f`'s
+            let (d, m) = (g.origin() - f.origin(), mid - g.origin());
+            let up = m.dot(z);
+            let w = d + (m - z * up);
+            let far = round + up.abs() + m.length() + d.length();
             sum(f, g, far, w.dot(f.z().as_vec()).abs())
         }
         (ExactRound::Cylinder(p), ExactRound::Cylinder(q)) if p.sense() == q.sense() => {
             let (f, g) = (p.frame(), q.frame());
-            let foot = beside(g);
-            let (w, z) = (foot - f.origin(), f.z().as_vec());
-            let far = over.max_distance_to_point(foot) + w.length();
+            let (z, axis) = (f.z().as_vec(), g.z().as_vec());
+            // the middle and the point of `g`'s axis beside it, from `g`'s origin; that point
+            // from `f`'s
+            let (d, m) = (g.origin() - f.origin(), mid - g.origin());
+            let foot = axis * m.dot(axis);
+            let w = d + foot;
+            let far = round + (m - foot).length() + m.length() + d.length();
             let off = (w - z * w.dot(z)).length();
             sum(f, g, far, off + apart(p.radius(), q.radius()))
         }
@@ -665,16 +671,21 @@ fn form_gap(a: &ExactRound, b: &ExactRound, over: &Extent3d) -> Option<f64> {
             if opens(p).dot(opens(q)) <= 0.0 {
                 return None;
             }
-            let (apex, other) = (p.pole().point, q.pole().point);
-            // the apex is read from the frame's origin, a radius off the axis's own scale
-            let read = |c: &scx_surface::Cone, at: Point3| (at - c.frame().origin()).length();
-            let far = over.max_distance_to_point(other) + read(p, apex) + read(q, other);
+            // each apex from its own origin, along the axis
+            let apex =
+                |c: &scx_surface::Cone| c.frame().z().as_vec() * (c.sense().sign() * c.pole().v);
+            let (at, other) = (apex(p), apex(q));
+            let d = q.frame().origin() - p.frame().origin();
+            let far = over.max_distance_to_point(q.frame().origin())
+                + at.length()
+                + other.length()
+                + d.length();
             let angle = (p.half_angle().abs() - q.half_angle().abs()).abs();
             sum(
                 p.frame(),
                 q.frame(),
                 far,
-                (other - apex).length() + far * angle,
+                (d + (other - at)).length() + far * angle,
             )
         }
         (ExactRound::Sphere(p), ExactRound::Sphere(q)) if p.sense() == q.sense() => {
@@ -1213,6 +1224,75 @@ mod tests {
                 let other = torus(z, major, minor);
                 assert_eq!(one_form(&one, &other, &over(z), ALLOWED), None, "{z}");
                 assert_eq!(one_form(&other, &one, &over(z), ALLOWED), None, "{z}");
+            }
+        }
+    }
+
+    /// Review 1227G: two cones a real 7e-8 mm apart whose apices, placed in the world at 2^31,
+    /// round to one point are two, and the last place of a radius is one, in both orders and
+    /// wherever the part stands.
+    #[test]
+    fn cones_apart_are_two_though_their_apices_round_to_one_point() {
+        let half = core::f64::consts::FRAC_PI_4;
+        for z in [0.0, 2_147_483_648.0] {
+            for s in [Sense::Forward, Sense::Reversed] {
+                let cone = |at_z: f64, r: f64| {
+                    let f = at(Point3::new(0.0, 0.0, at_z), Vec3::Z);
+                    ExactRound::Cone(Cone::new(f, Length::from_mm(r), half, s).unwrap())
+                };
+                let one = cone(z, 10.0);
+                let other = cone(z, 10.0 + 1e-7);
+                let last = cone(z, 10.0_f64.next_up());
+                // the same cone read from 2 mm on along its axis, and one 1e-7 off it there
+                let on = cone(z + 2.0 * s.sign(), 12.0);
+                let off = cone(z + 2.0 * s.sign(), 12.0 + 1e-7);
+                for (a, b) in [(&one, &other), (&other, &one), (&one, &off), (&off, &one)] {
+                    let gap = form_gap(a, b, &over(z)).unwrap();
+                    assert!((7.07e-8..2e-7).contains(&gap), "{z}: {gap}");
+                    assert_eq!(one_form(a, b, &over(z), ALLOWED), None, "{z}");
+                }
+                for (a, b) in [(&one, &last), (&last, &one), (&one, &on), (&on, &one)] {
+                    let gap = one_form(a, b, &over(z), ALLOWED);
+                    assert!(gap.is_some_and(|g| g < 1e-11), "{z}: {gap:?}");
+                }
+            }
+        }
+    }
+
+    /// Planes and cylinders on tilted axes, one step of the coordinates apart at 2^31: the bound
+    /// holds what truly parts them wherever the band's middle stands, though a foot placed in the
+    /// world there is rounded by as much.
+    #[test]
+    fn a_foot_far_from_the_origin_loses_no_offset() {
+        let mm = Length::from_mm;
+        let s = Sense::Forward;
+        let (x, step) = (2_147_483_648.0, 4.768_371_582_031_25e-7);
+        let axis = *Vec3::new(1.0, 1.0, 0.3).normalized().unwrap();
+        let o = Point3::new(x, x, x);
+        for move_by in [Vec3::new(step, 0.0, 0.0), Vec3::new(0.0, step, step)] {
+            let p = o + move_by;
+            let up = move_by.dot(axis);
+            let aside = (move_by - axis * up).length();
+            let round = |o| Cylinder::new(at(o, axis), mm(20.0), s).unwrap();
+            let flat = |o| ExactRound::Plane(Plane::new(at(o, axis)));
+            for k in 0..200 {
+                let t = 0.37 * f64::from(k) - 30.0;
+                let mid = o + Vec3::new(t, 0.7 * t, -t);
+                let band = Extent3d::from_corners(
+                    mid - Vec3::new(5.0, 5.0, 5.0),
+                    mid + Vec3::new(5.0, 5.0, 5.0),
+                )
+                .unwrap();
+                for (a, b) in [(o, p), (p, o)] {
+                    let gap = form_gap(&flat(a), &flat(b), &band).unwrap();
+                    assert!(gap >= up.abs() * (1.0 - 1e-12), "{k}: {gap} under {up}");
+                    assert!(gap < up.abs() + 1e-11, "{k}: {gap} for {up}");
+                    let [a, b] = [a, b].map(|o| ExactRound::Cylinder(round(o)));
+                    let gap = form_gap(&a, &b, &band).unwrap();
+                    assert!(gap >= aside * (1.0 - 1e-12), "{k}: {gap} under {aside}");
+                    assert!(gap < aside + 1e-11, "{k}: {gap} for {aside}");
+                    assert_eq!(one_form(&a, &b, &band, ALLOWED), None);
+                }
             }
         }
     }

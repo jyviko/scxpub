@@ -150239,6 +150239,7 @@ for 7783.013723) and passed the Full check. An L-shaped boss alone did too: 1.53
   `instructions:u`, the blend alone, Sample / Prove, main then here, then the pin: L boss 2/1/1 66.1 / 66.6 G, 0.167 / 0.184, pin 241; lone
   post 2/1/1 0.670 / 52.2, 0.110 / 0.122, pin 163. So the two passes cost less. Slower, where main's body was wrong: the L boss at 1
   0.455 / 0.671 to 0.938 / 77.6, pin 2.56; the post beside a notch 0.324 / 0.503 to 0.646 / 52.0, pin 0.547. Prove's part is not profiled.
+
 ## PF7072 as built (2026-12-22, rim-split-1 and -2): a rim round over the wall's seam is one face
 
 ## PF7429 as built (2026-12-23): a STEP conic's trims are wound in one step

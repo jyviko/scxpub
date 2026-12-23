@@ -30,7 +30,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -46,7 +46,7 @@ const LENGTH_STEPS: u32 = 5;
 
 /// The share of the join's gap a curve may move by on a certified bound alone (the pin's
 /// `remove_join_knot` constant, `1e-3 * max_gap`).
-const JOINT: f64 = 1e-3;
+pub(super) const JOINT: f64 = 1e-3;
 
 /// One edge of the pair: its curve and interval.
 #[derive(Clone, Copy)]
@@ -252,7 +252,9 @@ fn conic(c: &Curve) -> Option<Conic> {
 /// (row `PF7072`): how far the run-on stands from the arc it replaces, the gap at the vertex and
 /// a ring's closing gap in it, is bounded whole ([`run_gap`]), so the splice records it, as it
 /// does a joint knot's removal (PF2139) and under the same share of the gap ([`JOINT`]). Past
-/// that share nothing is certified (`removed` is `0`) and the splice leaves the pair.
+/// that share nothing is certified (`removed` is `0`) and the splice leaves the pair. The
+/// bound is kept whatever the evaluated ends say: far from the origin two points a gap apart
+/// round to one (review 1227G). So an exact ellipse pair, for which no share is granted, is left.
 ///
 /// The run is a whole turn only where the edge `closes` on one vertex. Two far ends that
 /// nearly meet are two vertices, and the run stops at its own.
@@ -335,39 +337,40 @@ fn onto_conic(
             removed: 0.0,
         });
     }
-    // an exact pair has no record to grow: the gap at the vertex counts too, and a circle's
-    // change is certified whole or the pair is left
-    let grown = grown + parted;
-    let removed = if let (Curve::Circle(c), Curve::Circle(o)) = (keep.curve, other.curve) {
-        let over = if into {
-            Extent1d::new(iv.max(), interval.max())
-        } else {
-            Extent1d::new(interval.min(), iv.min())
-        };
-        let off = run_gap(c, over.ok_or(Why::Interval)?, o, other.interval);
-        if off.is_nan() || off > JOINT * gap {
-            return Err(Why::Interval);
-        }
-        Some(off)
-    } else {
-        None
+    // an exact pair has no record to grow: a circle's whole change, the gap at the vertex in
+    // it, is certified or the pair is left
+    let (Curve::Circle(_), Curve::Circle(_)) = (keep.curve, other.curve) else {
+        return Err(Why::Interval);
     };
-    // nothing moved: one circle on two frames, the ends met bit for bit
-    let moved = removed.filter(|_| grown > 0.0);
+    let over = if into {
+        Extent1d::new(iv.max(), interval.max())
+    } else {
+        Extent1d::new(interval.min(), iv.min())
+    };
+    let off = run_gap(&k, over.ok_or(Why::Interval)?, &o, other.interval);
+    if off.is_nan() || off > JOINT * gap {
+        return Err(Why::Interval);
+    }
     Ok(Joined {
         curve: keep.curve.clone(),
         interval,
-        grown: moved.unwrap_or(grown),
-        removed: moved.unwrap_or(0.0),
+        grown: off,
+        removed: off,
     })
 }
 
-/// A bound on how far circle `a` over `over` and circle `b` over `was` stand apart, run
+/// The longest arm of a circle or ellipse, the most a point of it moves for its angle; `0` for
+/// any other curve.
+pub(super) fn arm(c: &Curve) -> f64 {
+    conic(c).map_or(0.0, |k| k.a.max(k.b))
+}
+
+/// A bound on how far conic `a` over `over` and conic `b` over `was` stand apart, run
 /// together from start to end: every point of either within it of a point of the other's own
 /// arc, not of its whole circle.
 ///
 /// `b`'s point at `phi + t` is `cb + c' cos t + d' sin t`, its arms turned by the angle `phi` of
-/// `a`'s x axis on it, so at one `t` the two circles are at most `|ca - cb| + hypot(|a1 - c'|,
+/// `a`'s x axis on it, so at one `t` the two are at most `|ca - cb| + hypot(|a1 - c'|,
 /// |a2 - d'|)` apart, whatever their radii, planes and axes. Each `t` of `over` is matched to the
 /// place on `was` the same share of the way along it, `psi(t)` past `phi + t`, which adds `rb
 /// |psi|` at most. `psi` is affine in `t`, so it is largest at an end: at the start it is the angle
@@ -376,19 +379,15 @@ fn onto_conic(
 /// turn too many are each in the bound. Two arcs run opposite ways are about `2 r` apart by the
 /// first term. The points are read from the centres, so the bound's own rounding is of the
 /// radii and angles, wherever the circles stand.
-fn run_gap(a: &Circle, over: Extent1d, b: &Circle, was: Extent1d) -> f64 {
+fn run_gap(a: &Conic, over: Extent1d, b: &Conic, was: Extent1d) -> f64 {
     const U: f64 = f64::EPSILON / 2.0;
     let turn = core::f64::consts::TAU;
-    let arms = |k: &Circle| {
-        let r = k.radius().mm();
-        (*k.frame().x() * r, *k.frame().y() * (r * k.sense().sign()))
-    };
+    let arms = |k: &Conic| (k.x * k.a, k.y * k.b);
     let ((a1, a2), (b1, b2)) = (arms(a), arms(b));
     let phi = fmath::atan2(a1.dot(b2), a1.dot(b1));
     let (sin, cos) = fmath::sin_cos(phi);
     let (c, d) = (b1 * cos + b2 * sin, b2 * cos - b1 * sin);
-    let still = (a.frame().origin() - b.frame().origin()).length()
-        + fmath::hypot((a1 - c).length(), (a2 - d).length());
+    let still = (a.centre - b.centre).length() + fmath::hypot((a1 - c).length(), (a2 - d).length());
     let start = was.min() - over.min() - phi;
     let start = start - turn * (start / turn).round();
     let end = start + (was.length() - over.length());
@@ -398,7 +397,7 @@ fn run_gap(a: &Circle, over: Extent1d, b: &Circle, was: Extent1d) -> f64 {
         .iter()
         .fold(turn, |s, t| s + t.abs());
     // the angles' few subtractions and turns, and the arms' products
-    let rounding = 8.0 * U * (speed * angles + speed + a1.length());
+    let rounding = 8.0 * U * (speed * angles + speed + a.a.max(a.b));
     (still + speed * start.abs().max(end.abs()) + rounding) * (1.0 + 16.0 * U)
 }
 
@@ -486,7 +485,7 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::{Piece, Why, join};
+    use super::{Piece, Why, conic, join};
 
     /// A circle of radius 50 about the origin, its x axis at `turn`.
     fn rim(turn: f64) -> Curve {
@@ -637,17 +636,16 @@ mod tests {
     /// Arcs that run opposite ways, or whose lengths are a turn apart, are not the one run.
     #[test]
     fn a_turn_too_many_or_the_other_way_round_is_in_the_bound() {
-        let circle = |c: &Curve| match c {
-            Curve::Circle(k) => *k,
-            _ => panic!("a circle"),
-        };
-        let (a, b) = (circle(&rim(0.0)), circle(&rim(0.5)));
+        let gap =
+            |a, over, b, was| super::run_gap(&conic(a).unwrap(), over, &conic(b).unwrap(), was);
+        let (a, b) = (rim(0.0), rim(0.5));
         let iv = |lo, hi| Extent1d::new(lo, hi).unwrap();
-        assert!(super::run_gap(&a, iv(4.0, 5.0), &b, iv(3.5, 4.5)) < 2e-12);
-        assert!(super::run_gap(&a, iv(4.0, 5.0), &b, iv(3.5 + TAU, 4.5 + TAU)) < 2e-12);
-        assert!(super::run_gap(&a, iv(4.0, 5.0), &b, iv(3.5, 4.5 + TAU)) > 300.0);
-        let back = Circle::new(*a.frame(), a.radius(), Sense::Reversed).unwrap();
-        assert!(super::run_gap(&a, iv(4.0, 5.0), &back, iv(-5.0, -4.0)) > 10.0);
+        assert!(gap(&a, iv(4.0, 5.0), &b, iv(3.5, 4.5)) < 2e-12);
+        assert!(gap(&a, iv(4.0, 5.0), &b, iv(3.5 + TAU, 4.5 + TAU)) < 2e-12);
+        assert!(gap(&a, iv(4.0, 5.0), &b, iv(3.5, 4.5 + TAU)) > 300.0);
+        let radius = Length::from_mm(50.0);
+        let back = Curve::Circle(Circle::new(Frame::WORLD, radius, Sense::Reversed).unwrap());
+        assert!(gap(&a, iv(4.0, 5.0), &back, iv(-5.0, -4.0)) > 10.0);
     }
 
     /// The rim of a disc parted at 0 and at `at` degrees, the short arc read from another
