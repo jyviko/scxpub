@@ -6817,7 +6817,7 @@ mod node_tests {
     #[test]
     fn an_arm_that_dips_out_within_its_first_step_is_not_walked_over_the_dip() {
         let r = 1e-5;
-        for (long, floor, k) in [(r, 0.25, 1.0 / r), (1e3 * r, 4.0, 1.0)] {
+        for (long, floor, k) in [(r, 0.25, 1.0 / r), (1e3 * r, 4.0, 0.01)] {
             let deep = 10.0 * long;
             let [flat, dip] = dipping(k, long, deep);
             // `(4 t (1 - t))^3` is a tenth of the floor's depth where it leaves and comes back.
