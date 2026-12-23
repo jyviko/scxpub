@@ -154070,6 +154070,10 @@ The case is a dish: four level squares at `z = rise (k/3)^3`, each corner 10 mm 
 - The number and places of the stations decide the volume, not the spacing. With 10 wires every station stood before a section, none
   behind, and the volume was 6.95 mm3 over 1320.00. A span refined on one side of a wire where a rail turns a corner is now refined on
   the other (`beside_corners`): 16 wires, 2.50 over (solidcore 2.19).
+- A way needs no certified length (any increasing parameters make a skin, and every span is bounded on it): eight Gauss points a knot span.
+- The areas of bow and stern sheets moved in six tests, by up to 1.3e-5 relative. In five the two spacings agree to 4e-6 at a tenth of the
+  tolerance; the sixth (a rail ending off the bow by a part of the tolerance) is refused there, so its new areas have no finer figure
+  behind them. Two are held to the pin's area, now to 3e-6 (2.8e-6 and 2.1e-6 over).
 - PF7610: a section drawn as one curve was written as two walls, cut at the middle of the curve, so a square's other corners lay inside
   them (Crease, and Kink on the caps' edges). A tube is cut where its skin creases, as the section loft's walls are (`creases`). A rail
   that stands on the seam no longer moves it. Corners the sections share a rounding apart are one knot (`on_shared_knots`).

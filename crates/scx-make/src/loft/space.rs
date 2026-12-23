@@ -1258,11 +1258,8 @@ mod tests {
             clear_seam(&[rail(&[0.95, 0.05])], &square()).unwrap(),
             Some(0.5)
         );
-        // A rail on the seam itself (its end read as u = 1): the gap is (0, 1) less nothing.
-        assert_eq!(
-            clear_seam(&[rail(&[1.0, 0.0])], &square()).unwrap(),
-            Some(0.5)
-        );
+        // A rail on the seam itself, its end read as u = 1, crosses it nowhere.
+        assert_eq!(clear_seam(&[rail(&[1.0, 0.0])], &square()).unwrap(), None);
         // With no corner in the widest gap, its middle: of the gaps (0.1, 0.2) and (0.5, 0.9)
         // of a single cubic span, 0.7.
         let smooth =
