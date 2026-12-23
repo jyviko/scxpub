@@ -168,7 +168,7 @@ impl Laid {
         Vec2::new(self.x.dot(d), self.y.dot(d))
     }
 
-    /// The same, `dx` of arc length further round the wall.
+    /// The sketch laid `dx` of arc length further round the wall.
     fn moved(&self, dx: f64) -> Self {
         Self {
             at: self.at + Vec2::new(dx, 0.0),
@@ -730,9 +730,9 @@ fn bent_prism(
 /// wall ([`EmbossCause::Pick`]); a profile past the wall's seam or ends
 /// ([`EmbossCause::CrossesEdge`]); on a partial wall, a profile clear of it
 /// ([`EmbossCause::NotFitting`]), on another turn of it than the first
-/// ([`EmbossCause::OtherTurn`]) or not known to be either ([`EmbossCause::Unsettled`]), raised material that runs into the
-/// body or sunk material that breaks out of it ([`EmbossCause::Meets`]); the bend's, the
-/// extrude's and the Boolean's refusals.
+/// ([`EmbossCause::OtherTurn`]) or not known to be either ([`EmbossCause::Unsettled`]), raised
+/// material that runs into the body or sunk material that breaks out of it
+/// ([`EmbossCause::Meets`]); the bend's, the extrude's and the Boolean's refusals.
 pub fn emboss_cylinder(
     body: &Brep,
     e: &CylinderEmboss<'_>,
