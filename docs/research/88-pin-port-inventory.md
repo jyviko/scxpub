@@ -153389,3 +153389,28 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
 
   solidcore's blend alone on the same nets (instructions:u, release, one core, up to its first volume read, less the same run without the
   blend): 8.50G for 5.5 rounded 1 and 8.64G for 5.9 rounded 0.5. So Sample costs 1.2 and 1.4 times solidcore's.
+
+## PF6397 as built (2026-12-23): a slanted cap inside the lens its rod is left out over
+
+- Case: two rods of radius 5 sunk `d` under the resolution, one ending in a cap at `s` degrees between the other's ends. The
+  walls are one touch, but the cap meets the other wall up to `d / cos s` inside its own rim. From `d / cos s = 1e-5` that
+  section was kept, with ends nothing else met: `Defect(Trace)`. A square cap never showed it.
+- Boolean (`faceface::along_a_touch`): a kept piece runs along an edge of the cap where the edge ends at a tangent merged point
+  (or closes at it), the edge's other wall is within the pair's reach of the whole piece (a certified gap), and the closed form
+  reads the two walls as a touch and nothing else. The edge stands for it, as for any piece that lies along one.
+  The walls are asked over a box that holds the whole piece (`scx_surface::grown_to_hold`, new: `grown_by`, the whole of a sphere, or
+  none where a box cannot grow). Asked over the wall's own box, a face cut before in its own plane, or over a ball's pole, was taken
+  for a touch where the tool crosses it past that box: 23 tests of split faces and turned blends caught it.
+  The piece must also come back to the rim, each end a merged point on that edge or past it through the rim's own wall: a groove's round lying a hair off a wedge's face
+  touches it all along too, and the sliver beside it is real (`t_booleans`, the grooved target's wedges).
+- Check (`cross/necked.rs`): the two rods left whole overlap by `d`, and the cap's pair with the other wall was scored by its
+  distance from the rim in the cap's plane, so the union read `FacesCross`. A stretch beside the rim, proved within the allowance
+  of the rim's own wall, where the two walls only touch, is the walls' touch and not a crossing. What is left is scored as
+  before; the same body at half the resolution is still found to cross.
+- The pin answers the same up to 45 degrees; past it its union fails (docs/12, `parallel-cylinders-zone-overlap-two-lumps`).
+- Sweep: slopes 0, 5, 17, 45, 73, 85, three headings, seams on and off the touch, seven overlaps 1e-6 to 1.1e-5, three operations,
+  both orders, 3,024 cases against the closed form and the Full check: 2,280 right before, 2,776 now. The other 248 are all at
+  1.0000001e-5: exact, with the check undecided at its allowance, as before and as for a square cap.
+- Tests: `scx-boolean/tests/slanted_cap_lens.rs` (3). Sampled: none. Retries: none.
+- Work added: per kept piece with a tangent merged point on an edge, one certified gap and one closed form; in the check, only for a
+  pair found to cross.

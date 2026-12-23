@@ -369,6 +369,28 @@ pub fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
     grown_by_sides(s, fb, SideMargins::all(margin))
 }
 
+/// A box of `s` that holds the foot of every point within `margin` of the box `fb` along the
+/// surface: [`grown_by`], where it grew past both sides of each direction or the direction is a
+/// whole turn already, or the whole of a sphere. `None` where it could not grow (a pole, an apex,
+/// a side with no speed): the box it gives there falls short, and says nothing of what is past it.
+#[must_use]
+pub fn grown_to_hold(s: &Surface, fb: Extent2d, margin: f64) -> Option<Extent2d> {
+    if matches!(s, Surface::Sphere(_)) {
+        // A turn of `u` is 1, and `v` runs from pole to pole over `[0, 1]` ([`crate::Sphere::domain`]).
+        let u = fb.x_interval().min();
+        return Extent2d::from_bounds(u, 0.0, u + 1.0, 1.0);
+    }
+    let to = grown_by(s, fb, margin);
+    let d = s.domain();
+    let holds = |d: ParamDomain, from: Extent1d, to: Extent1d| {
+        // A turn as whole as its ends' rounding tells.
+        let turn = (d.period()).is_some_and(|p| to.length() >= p * (1.0 - 8.0 * f64::EPSILON));
+        turn || (to.min() < from.min() && to.max() > from.max())
+    };
+    (holds(d.u, fb.x_interval(), to.x_interval()) && holds(d.v, fb.y_interval(), to.y_interval()))
+        .then_some(to)
+}
+
 /// [`grown_by`] with a margin of its own past each side: each side grown by its margin at the
 /// least chord speed across the box in its direction.
 #[must_use]
