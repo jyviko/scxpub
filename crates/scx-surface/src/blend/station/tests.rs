@@ -2220,3 +2220,53 @@ fn a_closed_chord_section_is_its_two_feet() {
         assert!((off - short).abs() <= 1e-9, "{short}: {off}");
     }
 }
+
+/// Two equal round bars of 10 mitred square, a chamfer of 0.5 along the hollow half: from the
+/// half's middle to its end, where the bars turn tangent, the chamfer starts to narrow where its
+/// chord lies along the bars, its feet on their top lines. There the edge stands `0.5 / sqrt 2`
+/// off each line to the third order, so `0.5 / (10 sqrt 2)` of a turn's angle from the end. The
+/// search steps along the edge further than the chamfer is wide, and no start was found.
+#[test]
+fn a_hollow_mitre_s_chamfer_starts_to_narrow_where_its_feet_reach_the_bars_top_lines() {
+    use crate::Cylinder;
+    use core::f64::consts::{FRAC_PI_2, SQRT_2};
+    use scx_curve::Ellipse;
+
+    let o = Point3::ORIGIN;
+    let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        .map(|[x, y, z]| Vec3::new(x, y, z));
+    let r = Length::from_mm(10.0);
+    let bar = |axis, from| {
+        Cylinder::new(Frame::new(o, axis, from).unwrap(), r, Sense::Forward).unwrap()
+    };
+    let (down, along) = (bar(z, x), bar(x, z));
+    let e = Vec3::new(1.0, 0.0, -1.0) * (1.0 / SQRT_2);
+    let spine = Ellipse::new(
+        Frame::new(o, e.cross(y), e).unwrap(),
+        Length::from_mm(10.0 * SQRT_2),
+        r,
+        Sense::Forward,
+    )
+    .unwrap();
+    for d in [0.5, 0.05] {
+        let b = Blend::new(
+            [down, along]
+                .map(|c| Support::new(Arc::new(Surface::Cylinder(c)), Side::Front, rail())),
+            Curve::Ellipse(spine),
+            Size::Chords([d; 2].map(Length::from_mm)),
+            Section::Chord,
+        )
+        .unwrap()
+        .narrowing_to([true; 2]);
+        let seed = [
+            down.invert(Point3::new(10.0, 0.0, -10.0 - d), None).foot().at,
+            along.invert(Point3::new(10.0 + d, 0.0, -10.0), None).foot().at,
+        ];
+        let want = d / (10.0 * SQRT_2);
+        for end in [FRAC_PI_2, -FRAC_PI_2] {
+            let found = b.narrows_from(0.0, end, seed, 1e-5).unwrap();
+            let left = (end - found).abs();
+            assert!((left - want).abs() < 2.0 * want.powi(3), "{d} {end}: {left}, {want}");
+        }
+    }
+}

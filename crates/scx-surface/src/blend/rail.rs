@@ -87,6 +87,9 @@ const SAMPLED_AT: [f64; 3] = [0.25, 0.5, 0.75];
 /// many it takes: to a millionth of the way.
 const NARROWING_STEP: (f64, i32) = (0.875, 104);
 
+/// The most steps [`Blend::narrows_from`] takes from one of its stations to the next.
+const MOST_CARRIED: u32 = 64;
+
 /// The halvings that place where a chamfer starts to narrow between two stations
 /// ([`Blend::narrows_from`]): to rounding.
 const NARROWING_HALVINGS: u32 = 52;
@@ -2692,7 +2695,8 @@ impl Blend {
     /// fitted over the corner). `None` where the stations do not change over before their feet
     /// come within `tol` of each other, or one on the way is not found. Sampled, as the stations
     /// are (`Owed::ChamferAlong`): a change and back between two of them is not seen.
-    // perf: PF1992, up to 160 stations solved without proof, once a narrowing end of an edge
+    // perf: PF1992, up to 160 stations solved without proof and one more a width of the edge
+    // walked, once a narrowing end of an edge
     #[must_use]
     pub fn narrows_from(&self, from: f64, to: f64, seed: [Point2; 2], tol: f64) -> Option<f64> {
         let station = |t: f64, seed: [Point2; 2]| {
@@ -2706,16 +2710,36 @@ impl Blend {
             };
             Some((feet.uv, full))
         };
-        let wide = |uv: [Point2; 2]| {
+        let width = |uv: [Point2; 2]| {
             let [p, q] = self.supports();
-            (p.surface().point(uv[0]) - q.surface().point(uv[1])).length() > tol
+            (p.surface().point(uv[0]) - q.surface().point(uv[1])).length()
+        };
+        let wide = |uv: [Point2; 2]| width(uv) > tol;
+        // the station at `b` from the feet at `a`: no step along the edge is longer than the
+        // chamfer is wide, and each starts from the feet carried along by the edge's own move. From
+        // feet more than a width off, Newton went to another root (an elbow's chamfer of 0.5)
+        let reached = |a: f64, b: f64, uv: [Point2; 2]| {
+            let on = |t: f64| self.spine().point(t);
+            let count = ((on(b) - on(a)).length() / width(uv)).ceil();
+            let count = count.clamp(1.0, f64::from(MOST_CARRIED));
+            let (mut t, mut found) = (a, (uv, true));
+            for i in (1..=MOST_CARRIED).take_while(|&i| f64::from(i) <= count) {
+                let next = if f64::from(i) < count {
+                    a + (b - a) * f64::from(i) / count
+                } else {
+                    b
+                };
+                found = station(next, self.carried(found.0, on(next) - on(t))?)?;
+                t = next;
+            }
+            Some(found)
         };
         let (mut at, (mut uv, true)) = (from, station(from, seed)?) else {
             return None;
         };
         for k in 1..=NARROWING_STEP.1 {
             let t = to + (from - to) * NARROWING_STEP.0.powi(k);
-            let (next, full) = station(t, uv)?;
+            let (next, full) = reached(at, t, uv)?;
             if !wide(next) {
                 return None;
             }
@@ -2726,7 +2750,7 @@ impl Blend {
             // read again past it: near the end, where the chord and the faces part by rounding,
             // a station may read either way
             let past = to + (t - to) * NARROWING_STEP.0;
-            if station(past, next)?.1 {
+            if reached(t, past, next)?.1 {
                 return None;
             }
             let (mut lo, mut hi) = (at, t);
@@ -2735,7 +2759,7 @@ impl Blend {
                 if mid == lo || mid == hi {
                     break;
                 }
-                let (feet, full) = station(mid, uv)?;
+                let (feet, full) = reached(lo, mid, uv)?;
                 if full {
                     (lo, uv) = (mid, feet);
                 } else {
@@ -2745,6 +2769,23 @@ impl Blend {
             return Some(hi);
         }
         None
+    }
+
+    /// The feet `uv` moved by `by`, each in its support's tangent plane. `None` at a point of a
+    /// support with no two partials.
+    fn carried(&self, uv: [Point2; 2], by: Vec3) -> Option<[Point2; 2]> {
+        let moved = |s: &Support, at: Point2| {
+            let j = s.surface().jet::<1>(at, SAMPLED_SIDE);
+            let (u, v) = (j.get(1, 0)?, j.get(0, 1)?);
+            let (uu, mixed, vv) = (u.dot(u), u.dot(v), v.dot(v));
+            let det = uu * vv - mixed * mixed;
+            let (bu, bv) = (u.dot(by), v.dot(by));
+            let step = [(bu * vv - bv * mixed) / det, (bv * uu - bu * mixed) / det];
+            (det > 0.0 && step.iter().all(|x| x.is_finite()))
+                .then(|| Point2::new(at.x + step[0], at.y + step[1]))
+        };
+        let [s1, s2] = self.supports();
+        Some([moved(s1, uv[0])?, moved(s2, uv[1])?])
     }
 
     /// The span of both rails between the knots `a` and `b` as the pin's sampled trace
