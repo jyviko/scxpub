@@ -3675,7 +3675,7 @@ impl<'a> Walk<'a> {
 fn cell_about(at: &[f64], u: f64) -> f64 {
     let k = at.partition_point(|&x| x <= u);
     let before = k.checked_sub(1).and_then(|i| at.get(i));
-    let after = at.get(k).or(at.last());
+    let after = at.get(k).or_else(|| at.last());
     before.zip(after).map_or(f64::INFINITY, |(a, b)| b - a)
 }
 
