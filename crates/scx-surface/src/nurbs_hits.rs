@@ -156,6 +156,10 @@ mod stretches;
 /// A box's image size, in tolerances, at which it is undecided if nothing proved it.
 const FLOOR_TOLS: f64 = 1.0;
 
+/// The rounding of a surface's points, in units of the last place of their largest coordinate
+/// ([`Bend::fine`]).
+const BEND_ROUNDINGS: f64 = 64.0;
+
 /// The image size, in floors, below which a grazing box whose two foot boxes fail tries a
 /// third about its feet's path ([`Search::foot_path`], row `PT45c`). A cost bound only (the
 /// proof is the same Krawczyk test at any size): on larger boxes splitting is cheaper, and
@@ -1549,6 +1553,17 @@ struct Band {
     near: [f64; 2],
 }
 
+/// How a patch's sides turn, for the cut ([`Search::split_reach`]).
+#[derive(Clone, Copy)]
+struct Bend {
+    /// `|S_uu|` and `|S_vv|` over the patch, each the largest length its enclosure holds.
+    most: [f64; 2],
+    /// The patch's own widths.
+    whole: [f64; 2],
+    /// The rounding of its points, below which no image is told from none.
+    fine: f64,
+}
+
 struct Search<'a> {
     c: &'a Curve,
     ce: Extent1d,
@@ -2621,7 +2636,7 @@ impl<'a> Search<'a> {
         let [cu, cv] = job.clip;
         let start = [cu, cv, t0];
         let floor = self.floor;
-        // `|S_uu|` and `|S_vv|` over the patch, for the cut (`Self::split_reach`): once a range.
+        // How the patch's sides turn, for the cut (`Self::split_reach`): once a range.
         let bend = self.bend(job, [cu, cv], t0);
         let mut proved: Vec<[Ivl; 3]> = Vec::new();
         let mut stack = vec![start];
@@ -2757,12 +2772,28 @@ impl<'a> Search<'a> {
         Ok(())
     }
 
-    /// `|S_uu|` and `|S_vv|` over `y` (each the largest length its enclosure holds); `None`
-    /// where the second partials are not enclosed there.
-    fn bend(&self, job: &Job, y: [Ivl; 2], t: Ivl) -> Option<[f64; 2]> {
+    /// The [`Bend`] of the patch over `y`; `None` where the second partials are not enclosed
+    /// there.
+    fn bend(&self, job: &Job, y: [Ivl; 2], t: Ivl) -> Option<Bend> {
         let j = self.surface::<2>(job, y, self.origin(t.mid()))?;
         let k = [length(j.get(2, 0)?), length(j.get(0, 2)?)];
-        k.iter().all(|k| k.is_finite()).then_some(k)
+        let far = self.patches.found.as_ref().map_or(0.0, |(_, b)| {
+            [
+                b.x_min(),
+                b.y_min(),
+                b.z_min(),
+                b.x_max(),
+                b.y_max(),
+                b.z_max(),
+            ]
+            .iter()
+            .fold(0.0_f64, |m, x| m.max(x.abs()))
+        });
+        k.iter().all(|k| k.is_finite()).then_some(Bend {
+            most: k,
+            whole: y.map(width),
+            fine: BEND_ROUNDINGS * f64::EPSILON * far,
+        })
     }
 
     /// The image of each side of a box that the cut weighs (PF2708): its image, `e.reach`,
@@ -2792,21 +2823,34 @@ impl<'a> Search<'a> {
     /// The feet move along `S_v` with the curve, so the part of `t`'s image along it is weighed
     /// alike (row PF2812): a line up the ridge, a floor long, spread its feet over 3.3e-4 of `v`,
     /// two thirds of the box they are proved in.
-    fn split_reach(&self, e: &Enclosed, bend: Option<[f64; 2]>) -> [f64; 3] {
-        let Some([ku, kv]) = bend else {
+    ///
+    /// Two targets say nothing and weigh nothing. One within the rounding of the patch's points
+    /// ([`Bend::fine`]) no cut reaches; one as wide as the whole patch no box of it passes. Both
+    /// come from a patch a sliver wide, whose second partial is the rounding of its poles over
+    /// the square of its width: a rail beside a patch 7e-12 wide, 1e5 from the origin, had `T`
+    /// of 4e-15 all along it, and 8 mm of it was cut to 1e-11.
+    fn split_reach(&self, e: &Enclosed, bend: Option<Bend>) -> [f64; 3] {
+        let Some(Bend {
+            most: [ku, kv],
+            whole: [wu, wv],
+            fine,
+        }) = bend
+        else {
             return e.reach;
         };
         let [su, sv, back] = e.columns;
         let [ru, rv, rt] = e.reach;
-        let weight = |s: V3, k: f64| {
-            let g = feet_target(least_sq(s), k);
-            if g > 0.0 && g < self.floor {
+        let weight = |s: V3, (k, whole): (f64, f64)| {
+            let least = least_sq(s);
+            let g = feet_target(least, k);
+            // of use to the feet only between the rounding of the points and the whole patch
+            if g > fine && g < self.floor.min(whole * least.sqrt()) {
                 self.floor / g
             } else {
                 1.0
             }
         };
-        let (gu, gv) = (weight(su, ku), weight(sv, kv));
+        let (gu, gv) = (weight(su, (ku, wu)), weight(sv, (kv, wv)));
         // the part of the curve's image along a partial, which its feet move by
         let along = |s: V3, by: f64| {
             let part = rt * dot(back, s).mag() / (least_sq(s).sqrt() * mag(back));
