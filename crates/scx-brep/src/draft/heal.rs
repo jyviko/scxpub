@@ -1075,9 +1075,10 @@ impl Draft {
     /// [`Refusal`]: `vertex` not live or not between two such edges,
     /// [`Why::Fins`] for edges bound by different faces, [`Why::Curves`] where the longer
     /// edge's line or conic does not take the other's curve, [`Why::Interval`] where the curves
-    /// do not join within the tolerance (or ends of edges with no recorded accuracy do not
-    /// meet bit for bit), and [`Why::Uses`] where a face's loops do not pass the vertex from
-    /// one edge to the other or a face has no exact pcurves. The draft is unchanged.
+    /// do not join within the tolerance (or, for edges with no recorded accuracy, the
+    /// certified move is past the thousandth of it a joint may take), and [`Why::Uses`]
+    /// where a face's loops do not pass the vertex from one edge to the other or a face has
+    /// no exact pcurves. The draft is unchanged.
     pub fn join_curves_at(
         &mut self,
         vertex: VertexId,
