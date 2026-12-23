@@ -18555,6 +18555,6 @@ The pin moves from SolidCraft 0711cd35e3 to bce254529d, whose `solidcore/` is th
 
 **A c28 leftover.** `pt-34d9b975e8e893d6#0` is refused as unsupported in both modes (PF7327); its two rows said too large.
 
-**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 177 bodies changed (31 ported rows turn partial; the others are noted), 200 rows added, 9 gone.
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 177 pin bodies changed. 149 of their rows are annotated: 31 ported rows turn partial, 54 more note a change of behaviour and 64 one of speed, naming or layout. The other 28 have no port to look at again and get no note (24 unmapped, 4 not ported). 200 rows are added, unmapped, and 9 marked stale.
 
 **Tests.** 150 `#[test]` functions under `solidcore/` (129 added, 20 changed, 1 removed) and 535 in SolidCraft outside it (386 added, 145 changed, 4 removed), 445 of them app only.
