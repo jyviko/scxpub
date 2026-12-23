@@ -317,7 +317,10 @@ fn products(a: f64, b: f64, c: f64, d: f64) -> Ordering {
 /// The coordinate is then a function of `v` alone, whose coefficients are those values under the
 /// profile. Where each is above the one before, or each below, so is every slice.
 fn ordered(s: &NurbsSurface<3>) -> Option<bool> {
-    let (points, weights) = (s.weighted_points().unwrap_or(s.points()), s.weights());
+    let (points, weights) = (
+        s.weighted_points().unwrap_or_else(|| s.points()),
+        s.weights(),
+    );
     let (lines, across) = (points.nrows(), points.ncols());
     let weight = |i: usize, j: usize| weights.map_or(Some(1.0), |w| w.get(i, j).copied());
     let (w00, mut same) = (weight(0, 0)?, vec![true; 3]);
@@ -350,7 +353,10 @@ fn ordered(s: &NurbsSurface<3>) -> Option<bool> {
 
 /// Whether the last slice of `s` is one point, read as [`ordered`] reads a height.
 fn ends_on_point(s: &NurbsSurface<3>) -> Option<bool> {
-    let (points, weights) = (s.weighted_points().unwrap_or(s.points()), s.weights());
+    let (points, weights) = (
+        s.weighted_points().unwrap_or_else(|| s.points()),
+        s.weights(),
+    );
     let weight = |i: usize, j: usize| weights.map_or(Some(1.0), |w| w.get(i, j).copied());
     let j = points.ncols().checked_sub(1)?;
     let (p0, w0) = (points.get(0, j)?, weight(0, j)?);
