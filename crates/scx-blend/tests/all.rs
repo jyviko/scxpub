@@ -138,6 +138,7 @@ mod fin_top_round;
 mod fit_exact_bound;
 mod flat_nut_groove_rounds;
 mod flat_run;
+mod flat_side_pocket;
 mod foot_features;
 mod foot_past_top;
 mod full_roll_over;

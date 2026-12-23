@@ -112,6 +112,7 @@ use crate::extrude::{
     one_curve_kinds, piece_nurbs, ruled_loop, ruled_net, runs_of, segment_nurbs,
 };
 use crate::face_nurbs::face_surface;
+use crate::flat_side::{flattened, level, lies_flat, sizes, square_to};
 use crate::frames::{Corner, FrameError, G1_TANGENTS, Path, Piece, Rotation, Station, Stop};
 use crate::revolve::Wall;
 use crate::screw::arc_nurbs;
@@ -1318,6 +1319,8 @@ impl Plan {
                                 u,
                                 angle,
                             },
+                            drawn: level(joints.iter().take(i).map(|(q, ..)| q), a)
+                                .then_some([x, y]),
                             start: place,
                             tangent: s.tangent.as_vec(),
                             toward,
@@ -1724,6 +1727,23 @@ impl Plan {
                                 at.0 = at.0.max(gap);
                             }
                         }
+                        // a side laid on the plane at its middle height (PF7446): what lies
+                        // between that and its own wall recorded
+                        if let (
+                            Run::Arc {
+                                foot, axis, angle, ..
+                            },
+                            Segment::Line { start, end },
+                            Surface::Plane(_),
+                        ) = (run, s, &surface)
+                            && !(square_to([*start, *end], [x, y], axis)
+                                && level(joints.iter().take(p).map(|(q, ..)| q), axis))
+                        {
+                            let [a, b] = [*start, *end].map(|q| place.point(q));
+                            // each piece before turned the section, and rounded it
+                            let size = sizes(&[foot, place.at, a, b]) * (p + 1) as f64;
+                            removed.insert((p, l, i), flattened([a, b], (foot, axis), angle, size));
+                        }
                         Some(surface)
                     });
                 }
@@ -2021,7 +2041,7 @@ fn wall(
                     let seg = s;
                     // The outward normal of the line in the profile's plane.
                     let out = place.dir((b.y - a.y, a.x - b.x));
-                    if (ha - hb).abs() <= zone {
+                    if lies_flat(ha, hb, zone) {
                         let z = axis * out.dot(axis).signum();
                         return Ok(Surface::Plane(Plane::new(frame(
                             foot + axis * (0.5 * (ha + hb)),
@@ -2215,7 +2235,7 @@ fn tilted_line_wall(
     let (ha, hb) = (va.dot(axis), vb.dot(axis));
     let (wa, wb) = (va - axis * ha, vb - axis * hb);
     let lean = out.dot(axis);
-    if (ha - hb).abs() <= zone && lean != 0.0 {
+    if lies_flat(ha, hb, zone) && lean != 0.0 {
         let Some(x) = wa.normalized().or_else(|| wb.normalized()) else {
             return Ok(None);
         };
@@ -4318,6 +4338,16 @@ impl<'p, 'd> Build<'p, 'd> {
                 .is_some_and(Option::is_none)
     }
 
+    /// Records that face `f` stands in for a wall within the resolution of it, `r` what lies
+    /// between them, and warns of it.
+    fn leave_out(&mut self, f: FaceId, r: Removed) {
+        self.asm.note_removed(r);
+        self.warnings.push(Warning {
+            entity: Entity::Face(f),
+            kind: WarningKind::FeatureRemoved { how: r.how },
+        });
+    }
+
     /// The first section, going back from `k`, that has what `same(piece)` says each arc
     /// piece passed over leaves where it was: a vertex or edge on its axis.
     fn first_section(&self, k: usize, same: impl Fn(usize) -> bool) -> usize {
@@ -4539,11 +4569,7 @@ impl<'p, 'd> Build<'p, 'd> {
                 for i in 0..n {
                     let face = self.wall(p, l, i)?;
                     if let (Some(&r), &Wall::Face(f)) = (self.plan.removed.get(&(p, l, i)), &face) {
-                        self.asm.note_removed(r);
-                        self.warnings.push(Warning {
-                            entity: Entity::Face(f),
-                            kind: WarningKind::FeatureRemoved { how: r.how },
-                        });
+                        self.leave_out(f, r);
                     }
                     let (at, part) = self
                         .plan

@@ -151368,3 +151368,38 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
 - No check is looser: a bound is stated only where the search proved it.
 - sampled: none added. retries: none new; the face is written once more per raise, as before.
 - Limit: an offset whose record has its parameters swapped is written from its edges' exact forms alone, as before. An edge that runs against the surface's parameter, or a straight one kept as a line, has none there and is refused by name (`fit_pcurve_procedural_face`). None of the saved designs has one.
+
+## PF7446 as built (12-23): a nearly square turned side records the volume its plane moves
+
+- Case: a straight side that rises along the axis by at most the resolution, turned by a sweep's bend or a revolve. It is laid on the plane at
+  its middle height, and the body's volume is off by `theta h l^2 / 12` (rise `h`, width `l`): 0.36 mm3 at `l` 401, `h` 9e-6 over 3 radians.
+  Nothing said so. The pin's sweep does the same (docs/12 `nearly-square-side-turned-on-its-mean-plane`).
+- Now one rule at all four places (`flat_side::lies_flat`): the sweep's wall, its wall of a leaning section, its walls past a bend's axis, and
+  the revolve. The plane stays, and `flat_side::flattened` records what lies between it and the true wall, `theta R l h / 4`. That counts what
+  is above and below the plane together, so it holds for a body that later loses part of the wall.
+- **What records nothing is proved, not small.** The revolve reads the profile's own numbers: heights that are one number, an end at distance 0. So
+  a rise of 2^-35 over 65535 is recorded (0.0104 mm3), and one of 2^-27 whatever the frame's place. The sweep reads the segment as drawn and
+  the axes it is placed by, exactly (`flat_side::square_to`): the axis along one of the section's own axes is square to the other by
+  construction, any other axis by the exact sum. The path's turns before the bend must keep the axis (`flat_side::level`: lines square to it, arcs
+  about it, exactly). A bend made of its two sides' revolutions reads the same drawn segments (`bent::Drawn`), as its pieces' numbers carry the
+  rounding of the turn and the cut; an end the cut made is the segment's own point on the axis and moves nothing. Not proved square: the
+  record holds the rise and its rounding, however small, with its warning. So a section whose axis is neither of its frame's own and off by
+  rounding (a path of several bends in a skew frame) carries records of rounding size. So does a bend whose axis the caller derived from rounded places: 1.4e-9 mm3 a
+  side at 2900 mm from the origin (`a_fin_past_a_lone_quarter_bends_axis_under_the_zone_by_its_ball_is_gone`, whose far frame now expects them).
+- `Mass::removed` sums these bounds, so the volume states it; the volume itself stays off by the formula above.
+- Also recorded: a revolved tip within the resolution of the axis, put on it (`flat_side::onto_axis`). 3e-6 off it gained 1.5e-6 mm3 unsaid.
+  Straight sides only: an arc's or a spline's end put there is still not recorded.
+- A bend made of its two sides' revolutions now hands on what they warn of; before, that route dropped it.
+- One test expects otherwise than before: `a_tip_past_a_lone_bends_axis_wider_than_the_zone_is_turned_whole` said nothing is removed. The tip's
+  own sides, 1.7e-5 long, rise by less than the resolution and were always laid flat; they now record it, 1e-15 mm3: two records, two warnings. Its volume check is unchanged.
+- **Why the plane, not the cone.** Measured at outer radius 42 and 402, rises 1e-9 to 9e-6. The cone is refused (`NeedsFit`) at 402 from 1e-6 down and
+  at 42 from 1e-8 down: a cone carries its half-angle, whose rounding beside a right angle moves the rim. Rounding a pocket's mouth on one did
+  not finish in 120 s. The line's own revolution (tried in sweep) is exact at every rise, but most such rounds are refused (`NotPlanar`), and
+  about half the flush unions. On the plane they all build. The cone's rounds fail the same way at rises of 1.1e-5 to 1e-3, where it is the wall.
+- Tests: scx-make `a_nearly_square_side_swept_round_a_bend_records_the_volume_it_moves`, `a_nearly_square_side_revolved_records_the_volume_it_moves`,
+  `a_nearly_square_side_of_a_leaning_section_records_the_volume_it_moves`, `a_revolved_tip_put_on_the_axis_records_the_volume_it_gains`, and the
+  existing `a_nearly_square_side_cut_at_a_mitred_bends_axis_records_its_plane` held to the record; scx-blend
+  `a_pocket_in_a_nearly_square_turned_side_is_cut_and_rounded`.
+  By the numbers alone: `a_rise_under_the_places_rounding_is_recorded_by_a_revolve` and `_by_a_sweep`,
+  `a_tip_under_the_places_rounding_is_recorded_by_a_revolve`, `a_side_drawn_square_to_a_bends_axis_records_nothing_in_any_frame`.
+- sampled: none. retries: none. splits: none added. solidcore bugs: the one above.

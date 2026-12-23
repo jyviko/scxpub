@@ -142,6 +142,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`cone-rod-inside-subtract-negative`](#cone-rod-inside-subtract-negative): a cone less a rod lying inside it along its ruling, turned a hair about the ruling, gives an invalid body of minus the rod's volume.
 - [`round-cuts-under-a-square-wall-beside-a-leaning-one`](#round-cuts-under-a-square-wall-beside-a-leaning-one): a round that stops on a wall cuts under it once a second wall on the same face leans, even 13 mm away.
 - [`round-under-a-leaning-boss-jumps-with-its-size`](#round-under-a-leaning-boss-jumps-with-its-size): what a round leaves under a leaning boss jumps as the round grows past the foot, from the boss's own sides to straight down.
+- [`nearly-square-side-turned-on-its-mean-plane`](#nearly-square-side-turned-on-its-mean-plane): a side that rises along a bend's axis by up to the resolution is swept as a plane at its middle height, and the body loses volume without saying so.
 
 **Wrong intersections, projections and sections**
 
@@ -1711,6 +1712,27 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - The same on curved sides: a boss with a closed spline outline (6 x 4.6, about 5 from the edge) on the block 40 x 30 x 14, `1 + 4 g` as large 4 up. solidcore (0711cd35e3) refuses chamfers 4 and 5 and the round 5 at every `g` but 0 (`TooLarge`, 3.10), and the round 9 leaves 18.676435 under it, straight down, at `g` -0.05, 0.02, 0.05 and 0.1 alike; at 0.15 it refuses that too. Along the sides (the integral of the section) 20.292219, 18.103251, 17.307851 and 16.126527 stay.
 - scx: the walls' own slopes at every size, or a refusal by name.
 - Row: `PF6778`, `PF7036` (scx follows one rule). Evidence: scx-blend `tests/wall_foot_setting.rs` `a_leaning_lug_s_sides_go_on_below_its_foot`, `tests/boss_sides.rs` `end_tangents_that_run_together_carry_a_boss_until_they_meet`. Seen: pins 4ea5c83307, 0711cd35e3.
+
+### `nearly-square-side-turned-on-its-mean-plane`
+
+**A side of a profile that rises along a bend's axis by no more than the resolution is swept as the plane at its middle height, and the body's volume is wrong by more than anything it states.**
+- Input (found in PF7330's review): the polygon `(-W, -h), (2 - g, 0), (1 - g, 3), (-W, 3)` swept round a bend of radius 2 whose axis is at x = 2, turn T, with a straight leg of 10 at both ends, one end or neither. Its lowest side rises by `h` over its length.
+- Truth (Pappus, closed form): each leg's length times the area, and T times the area's moment about the axis. The side turns a shallow cone. On the plane at its middle height the volume is off by `T h (W + 2 - g)^2 / 12`: the plane is as high on average along the side, not over the area it sweeps.
+- solidcore (pin 6fc7c8262c, run), g = 1, both legs, measured less true, in mm3:
+
+| W | T | h | solidcore | scx main |
+|---|---|---|---|---|
+| 40 | 1 | 1e-6 | -1.4008e-4 | -1.4008e-4 |
+| 40 | 1 | 9e-6 | -1.2608e-3 | -1.2608e-3 |
+| 40 | 3 | 9e-6 | -3.7823e-3 | -3.7823e-3 |
+| 400 | 1 | 9e-6 | -0.12060 | -0.12060 |
+| 400 | 3 | 9e-6 | -0.36180 | -0.36180 |
+
+- The same with one leg or none. At h = 0 it is exact. At h = 1.1e-5, past the resolution, solidcore refuses the sweep (status 1001). Its own check says nothing of the bodies it builds.
+- scx (before PF7446): the same volumes, in sweep and in revolve. Full is clean; the edges record up to h / 2, the volume nothing. At h = 1.1e-5 it turns the true cone and is exact.
+- scx (PF7446): the same plane, and the body records what it moves (`Brep::removed`, with its warning): at most `T R L h / 4`, `R` the farther end's distance from the axis and `L` the side's width. The volume stays off by the formula above, within that. At h = 0 nothing is recorded.
+- Evidence: a print over 576 sweeps and 96 revolves in scx, and the sweeps of one sense in solidcore. Tests: scx-make `a_nearly_square_side_swept_round_a_bend_records_the_volume_it_moves` and its revolved and leaning-section twins.
+- Row: PF7446 (scx's own fix). Seen: pin 6fc7c8262c. Not asked: solidcore's revolve.
 
 ## Wrong intersections, projections and sections
 
