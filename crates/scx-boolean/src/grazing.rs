@@ -418,7 +418,8 @@ struct Beside<'a> {
     /// The signed distance of the box's middle, where its foot is square to the surface;
     /// `None` where the surface ends short of it.
     height: Option<f64>,
-    /// How far from the foot's normal the box's middle stands.
+    /// The box's middle from the foot, along the normal there and square to it.
+    up: f64,
     aside: f64,
 }
 
@@ -466,6 +467,7 @@ impl<'a> Beside<'a> {
             normal,
             along: [su, sv],
             height: square.then_some(foot.distance.copysign(up)),
+            up,
             aside,
         }))
     }
@@ -714,10 +716,12 @@ fn bound(
                 h.hi < -reach
             }
         });
-        // Past `t`'s own end by more than the reach: no part holding this point is ever proved.
+        // Past `t`'s own end, where a step square to the normal widens the reading
+        // ([`Beside::heights`]) past the reach: no part holding this point is ever proved, so
+        // the search stops here and not at [`BOXES`].
         let ended = beside
             .as_ref()
-            .is_some_and(|x| x.height.is_none() && x.aside > reach);
+            .is_some_and(|x| x.height.is_none() && past.signum() * x.up + x.aside > reach);
         if (beyond || ended) && face.contains_uv(mid) == Some(UvSide::Inside) {
             let p = s.point(mid);
             if band.min_distance_to_point(p) <= 0.0 {
