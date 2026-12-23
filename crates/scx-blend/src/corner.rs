@@ -1838,9 +1838,11 @@ fn concave_face_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
 
 /// The natural unit normals of the net `s` where its face's use `u` ends and the next begins:
 /// at the end of each one's image, taken onto the domain (the two may end apart, by the
-/// vertex's accuracy or at a seam), and at every knot between them or within their rounding,
-/// one from every quarter of the parameters the face's own wedge between the images may enter
-/// ([`quarters`]). They differ where the face lies across a crease of the net. `None` where one is not read, as at a pole, or the wedge is not.
+/// vertex's accuracy or at a seam), and on both sides of every knot between them or within their
+/// rounding that they are not proved to start on ([`Away::keeps`]), one from every quarter of the
+/// parameters the face's own wedge between the images may enter ([`quarters`]). They differ where
+/// the face lies across a crease of the net. `None` where one is not read, as at a pole, or the
+/// wedge is not.
 fn net_normals_at(s: &Surface, u: &scx_brep::Use<'_>) -> Option<Vec<Vec3>> {
     // the image's end at the vertex and the direction into it from there
     let end = |u: &scx_brep::Use<'_>, at_end: bool| {
@@ -1879,22 +1881,24 @@ fn leaves(curve: &Curve2, over: Extent1d, last: bool) -> Leaving {
 fn wedge_normals(s: &Surface, out: Leaving, back: Leaving) -> Option<Vec<Vec3>> {
     let quarters = quarters(&out.away, &back.away)?;
     // `x` on the domain, at its end from inside
-    let on = |d: scx_num::domain::ParamDomain, x: f64, side: Approach| match d {
+    let within = |d: scx_num::domain::ParamDomain, x: f64, side: Approach| match d {
         scx_num::domain::ParamDomain::Bounded(e) if x >= e.max() => (e.max(), Approach::Below),
         scx_num::domain::ParamDomain::Bounded(e) if x <= e.min() => (e.min(), Approach::Above),
         _ => (x, side),
     };
     let d = s.domain();
-    // where one parameter is read: the knot both images end on exactly, as computed, where they
-    // do; else the ends of what holds both images' ends, and each knot in it, which a rounding
-    // may have put on the wrong side of an end. Ends more than half the
+    // where one parameter is read, from the quarter's side (`None`) or from the side given: the
+    // knot both images are computed to end on, where each is proved to keep to its own side of it
+    // from its end on; else the ends of what holds both images' ends, and each knot in it, which
+    // the ends may lie on either side of, from both. Ends more than half the
     // domain apart are the two sides of a seam, with nothing between them.
     let read = |axis: ParamAxis, [a, b]: [f64; 2], [p, q]: [Ivl; 2]| {
         let Surface::Nurbs(n) = s else {
-            return vec![a, b];
+            return vec![(a, None), (b, None)];
         };
-        if a == b && n.knots(axis).contains(&a) {
-            return vec![a];
+        let kept = out.away.keeps(axis) && back.away.keeps(axis);
+        if a == b && kept && n.knots(axis).contains(&a) {
+            return vec![(a, None)];
         }
         let whole = Ivl::new(p.lo.min(q.lo), p.hi.max(q.hi));
         let dom = n.knot_vector(axis).domain();
@@ -1903,12 +1907,17 @@ fn wedge_normals(s: &Surface, out: Leaving, back: Leaving) -> Option<Vec<Vec3>> 
         } else {
             vec![whole]
         };
-        let mut at: Vec<f64> = spans.iter().flat_map(|x| [x.lo, x.hi]).collect();
-        let held = |k: &f64| spans.iter().any(|x| (x.lo..=x.hi).contains(k));
-        at.extend(n.knots(axis).iter().copied().filter(held));
-        at.sort_by(f64::total_cmp);
-        at.dedup();
-        at
+        let mut knots: Vec<f64> = n.knots(axis).to_vec();
+        knots.retain(|k| spans.iter().any(|x| (x.lo..=x.hi).contains(k)));
+        knots.dedup();
+        let sides = [Approach::Below, Approach::Above];
+        let ends = spans.iter().flat_map(|x| [(x.lo, None), (x.hi, None)]);
+        ends.chain(
+            knots
+                .iter()
+                .flat_map(|&k| sides.map(|side| (k, Some(side)))),
+        )
+        .collect()
     };
     // the unit normal, each partial taken over its parameter's whole domain first: whether the two
     // are too short to have one does not hang on the parameters' scales either
@@ -1939,9 +1948,10 @@ fn wedge_normals(s: &Surface, out: Leaving, back: Leaving) -> Option<Vec<Vec3>> 
     );
     let mut found = Vec::new();
     for &[su, sv] in &quarters {
-        for &x in &us {
-            for &y in &vs {
-                let ((x, su), (y, sv)) = (on(d.u, x, su), on(d.v, y, sv));
+        for &(x, given_u) in &us {
+            for &(y, given_v) in &vs {
+                let (x, su) = within(d.u, x, given_u.unwrap_or(su));
+                let (y, sv) = within(d.v, y, given_v.unwrap_or(sv));
                 found.push(normal(Point2::new(x, y), [su, sv])?);
             }
         }
@@ -1954,10 +1964,12 @@ fn wedge_normals(s: &Surface, out: Leaving, back: Leaving) -> Option<Vec<Vec3>> 
 /// every quarter of the parameter's surroundings the wedge enters ([`quarters`]), the quarters
 /// parted by the parameter's two lines, along which the net may have a crease or its domain end.
 ///
-/// A knot is at the parameter where both images end on it exactly. Where they do not, or another
-/// knot is as near, every knot between the two ends, each with its rounding, is read from both its
-/// sides: which span the face starts in is not known there. No reading is moved to a knot, and
-/// none of this asks how far the parameters lie from their origin.
+/// A knot is at the parameter where both images are computed to end on it and each is proved to
+/// keep to its own side of it from there on ([`Away::keeps`]): an end computed on a knot need not
+/// be on it, and one short of it crosses it. Where that is not so, or another knot is as near,
+/// every knot between the two ends, each with its rounding, is read from both its sides: which
+/// span the face starts in is not known there. No reading is moved to a knot, and none of this
+/// asks how far the parameters lie from their origin.
 ///
 /// `None` where two of the normals read differ (a crease the face lies across, or may), where the
 /// trim passes `v` other than once, its two images end apart (at a seam or a pole), or they may
@@ -1990,7 +2002,7 @@ pub(crate) fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) 
         knots.dedup();
         match knots[..] {
             [] => vec![(p, None)],
-            [k] if p == k && q == k => vec![(k, None)],
+            [k] if p == k && q == k && out.keeps(axis) && back.keeps(axis) => vec![(k, None)],
             _ => knots
                 .iter()
                 .flat_map(|&k| [Approach::Below, Approach::Above].map(|side| (k, Some(side))))
@@ -2031,6 +2043,14 @@ pub(crate) fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) 
 struct Away {
     way: Vec2<Ivl>,
     side: [Option<Ordering>; 2],
+    /// For each parameter, on which sides of the end's place as computed the image's own end may
+    /// be: the least and the most sign of the one less the other.
+    stands: [[i32; 2]; 2],
+}
+
+/// The least and the most sign `x` may have.
+fn signs(x: Ivl) -> [i32; 2] {
+    [x.lo, x.hi].map(|x| i32::from(x > 0.0) - i32::from(x < 0.0))
 }
 
 impl Away {
@@ -2038,7 +2058,7 @@ impl Away {
     /// of the direction, however small, or where that may vanish by the whole image: its control
     /// points, or its direction all along, never crossing the line. A rational curve's side is
     /// known only where its stored points say the same ([`stored_away`]), and its direction is
-    /// enclosed by both.
+    /// enclosed by both. Where the end itself is comes from the numbers the curve is evaluated from.
     fn of(curve: &Curve2, over: Extent1d, last: bool) -> Self {
         let turned = |d: Vec2<Ivl>| if last { Vec2::new(-d.x, -d.y) } else { d };
         let (t, side) = if last {
@@ -2080,9 +2100,26 @@ impl Away {
                 None
             }
         };
+        let at = curve.point(t);
+        let gap = {
+            let end = curve.point_over(Ivl::from(t));
+            [end.x - Ivl::from(at.x), end.y - Ivl::from(at.y)]
+        };
+        let stands = match curve {
+            Curve2::Line(l) => {
+                let (o, d, t) = (l.origin(), l.direction(), Expansion::of(t));
+                [(o.x, d.x, at.x), (o.y, d.y, at.y)].map(|(o, d, at)| {
+                    let off = Expansion::difference(o, at).add(&Expansion::of(d).mul(&t));
+                    [off.sign(); 2]
+                })
+            }
+            Curve2::Nurbs(n) => end_signs(n.knot_vector(), n.points(), None, (t, last), at, gap),
+            _ => gap.map(signs),
+        };
         let read = Self {
             way,
             side: [side(way.x, whole[0]), side(way.y, whole[1])],
+            stands,
         };
         let Curve2::Nurbs(n) = curve else {
             return read;
@@ -2099,6 +2136,22 @@ impl Away {
         Self {
             way: Vec2::new(x.x.hull(y.x), x.y.hull(y.y)),
             side: [both(0), both(1)],
+            stands: stored.stands,
+        }
+    }
+
+    /// Whether the image, from its own end on, is proved to keep to the side `side` names of its
+    /// computed end's line: the end is on the line, or already on that side. An image that starts
+    /// on the other side crosses the line, however surely its direction leads away from it.
+    fn keeps(&self, axis: ParamAxis) -> bool {
+        let (side, [least, most]) = match axis {
+            ParamAxis::U => (self.side[0], self.stands[0]),
+            ParamAxis::V => (self.side[1], self.stands[1]),
+        };
+        match side {
+            Some(Ordering::Greater) => least >= 0,
+            Some(Ordering::Less) => most <= 0,
+            Some(Ordering::Equal) | None => least == 0 && most == 0,
         }
     }
 
@@ -2152,6 +2205,7 @@ fn stored_away(
     let unknown = Away {
         way: Vec2::new(Ivl::whole(), Ivl::whole()),
         side: [None; 2],
+        stands: [[-1, 1]; 2],
     };
     let k = n.knot_vector();
     let Ok(span) = k.span(t, side) else {
@@ -2190,10 +2244,7 @@ fn stored_away(
         let signs: Vec<i32> = q
             .iter()
             .zip(w)
-            .map(|(q, &w)| {
-                let line = Expansion::of(at).mul(&Expansion::of(w));
-                Expansion::of(of(q)).sub(&line).sign()
-            })
+            .map(|(q, &w)| off_line(of(q), w, at))
             .collect();
         match one(signs.get(span - k.degree()..=span)?) {
             Some(Ordering::Equal) => one(&signs),
@@ -2203,7 +2254,74 @@ fn stored_away(
     Away {
         way,
         side: [on(way.x, at.x, |p| p[0]), on(way.y, at.y, |p| p[1])],
+        stands: end_signs(
+            k,
+            q,
+            Some(w),
+            (t, last),
+            at,
+            [x - over * Ivl::from(at.x), y - over * Ivl::from(at.y)],
+        ),
     }
+}
+
+/// The exact sign of `q - at w`: the side of the line at `at` that the homogeneous point `(q, w)`,
+/// `w` above zero, is on.
+fn off_line(q: f64, w: f64, at: f64) -> i32 {
+    let line = Expansion::of(at).mul(&Expansion::of(w));
+    Expansion::of(q).sub(&line).sign()
+}
+
+/// On which sides of `at` the point at `t` of the curve on `k` with homogeneous points `q`, `w`
+/// (all above zero; 1 where not given) may be, along each parameter: the least and the most sign.
+///
+/// Where the knots clamp the curve to one of its points at `t`, seen from its piece before it
+/// (`last`) or after, that point's own exact sign. Elsewhere the point is a mean of the piece's, so
+/// it is on no side none of them is on, nor on one that `gap`, which encloses the difference times
+/// a weight above zero, leaves out.
+fn end_signs(
+    k: &KnotVector,
+    q: &[[f64; 2]],
+    w: Option<&[f64]>,
+    (t, last): (f64, bool),
+    at: Point2,
+    gap: [Ivl; 2],
+) -> [[i32; 2]; 2] {
+    let p = k.degree();
+    let side = if last {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let bare = gap.map(signs);
+    let Ok(span) = k.span(t, side) else {
+        return bare;
+    };
+    // the curve is at one point where `p` knots of the piece's end are at `t`
+    let (one, run) = if last {
+        (span, span + 1..=span + p)
+    } else {
+        (span - p, span + 1 - p..=span)
+    };
+    let clamped = k
+        .knots()
+        .get(run)
+        .is_some_and(|run| run.iter().all(|&k| k == t));
+    let piece = if clamped { one..=one } else { span - p..=span };
+    let off = |of: fn(&[f64; 2]) -> f64, at: f64, [lo, hi]: [i32; 2]| {
+        let sign = |i: usize| {
+            let w = w.map_or(Some(1.0), |w| w.get(i).copied())?;
+            Some(off_line(of(q.get(i)?), w, at))
+        };
+        let Some(found) = piece.clone().map(sign).collect::<Option<Vec<i32>>>() else {
+            return [lo, hi];
+        };
+        let least = found.iter().copied().min().unwrap_or(-1);
+        let most = found.iter().copied().max().unwrap_or(1);
+        [least.max(lo), most.min(hi)]
+    };
+    let [x, y] = bare;
+    [off(|p| p[0], at.x, x), off(|p| p[1], at.y, y)]
 }
 
 /// The quarters of a parameter's surroundings, each by its side of the two lines, that the wedge
@@ -10592,6 +10710,102 @@ mod leaving {
             Some(Ordering::Less)
         );
     }
+
+    /// Row `PF6955` (t2 1228H): a side is kept from the end on only where the end itself is proved on
+    /// its line or on that side of it. Each trim here is computed to start on the line `k` and
+    /// leaves it upward; its own start is on the line, past it or short of it.
+    #[test]
+    fn a_trim_keeps_its_side_only_where_its_own_end_does() {
+        let rational = |points: [[f64; 2]; 2], w: [f64; 2]| {
+            let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            Curve2::Nurbs(Arc::new(
+                scx_nurbs::NurbsCurve::new(k, points.to_vec(), Some(w.to_vec())).unwrap(),
+            ))
+        };
+        let segment = |a: [f64; 2], b: [f64; 2]| {
+            let [a, b] = [a, b].map(|[x, y]| Point2::new(x, y));
+            Curve2::Line(Line2::through(a, b).unwrap())
+        };
+        let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let whole = over(0.0, 1.0);
+        let up = Some(Ordering::Greater);
+        for (what, curve, over, last, k, stands, keeps) in [
+            // `2.5 * 0.1` is stored `2^-56` short, `3.5 * 0.1` past, `2.5 * 0.125` exactly
+            (
+                "short",
+                rational([[0.1, 0.0], [0.6, 0.0]], [2.5, 1.0]),
+                whole,
+                false,
+                0.1,
+                [-1, -1],
+                false,
+            ),
+            (
+                "short, arriving",
+                rational([[0.2, 1.0], [0.1, 0.0]], [1.0, 2.5]),
+                whole,
+                true,
+                0.1,
+                [-1, -1],
+                false,
+            ),
+            (
+                "past",
+                rational([[0.1, 0.0], [0.6, 0.0]], [3.5, 1.0]),
+                whole,
+                false,
+                0.1,
+                [1, 1],
+                true,
+            ),
+            (
+                "exact",
+                rational([[0.125, 0.0], [0.6, 0.0]], [2.5, 1.0]),
+                whole,
+                false,
+                0.125,
+                [0, 0],
+                true,
+            ),
+            (
+                "a segment coming down to it",
+                segment([0.2, 0.0], [0.1, 1.0]),
+                whole,
+                true,
+                0.1,
+                [0, 0],
+                true,
+            ),
+        ] {
+            let end = if last { over.max() } else { over.min() };
+            assert_eq!(curve.point(end).x, k, "{what}");
+            let away = Away::of(&curve, over, last);
+            assert_eq!(away.side[0], up, "{what}");
+            assert_eq!(away.stands[0], stands, "{what}");
+            assert_eq!(away.keeps(ParamAxis::U), keeps, "{what}");
+        }
+        // segments that come up to 0.1 from below: the exact end past it is on the far side
+        for (from, stands, keeps) in [(0.01, [1, 1], false), (0.02, [-1, -1], true)] {
+            let away = Away::of(&segment([from, 0.0], [0.1, 1.0]), whole, true);
+            assert_eq!(away.side[0], Some(Ordering::Less), "{from}");
+            assert_eq!(away.stands[0], stands, "{from}");
+            assert_eq!(away.keeps(ParamAxis::U), keeps, "{from}");
+        }
+        // cut in its middle an end is enclosed only: not proved on the line it is computed on,
+        // unless all of its piece is
+        let cut = over(0.5, 1.0);
+        let across = rational([[0.0, 0.0], [0.25, 1.0]], [2.5, 2.5]);
+        assert_eq!(across.point(0.5).x, 0.125);
+        let away = Away::of(&across, cut, false);
+        assert_eq!((away.side[0], away.keeps(ParamAxis::U)), (up, false));
+        let along = Away::of(
+            &rational([[0.125, 0.0], [0.125, 1.0]], [2.5, 1.0]),
+            cut,
+            false,
+        );
+        assert_eq!(along.side[0], Some(Ordering::Equal));
+        assert!(along.keeps(ParamAxis::U));
+    }
 }
 
 #[cfg(test)]
@@ -10700,6 +10914,30 @@ mod creased {
             let s = net([1.0, 1.0], 1.0);
             let n = wedge_normals(&s, image([1.0, 1.0]), image([-1.0, 1.0])).unwrap();
             assert!(n.iter().any(|m| (*m - n[0]).length() > 1e-9), "{short}");
+        }
+    }
+
+    /// Row `PF6552` (t2 1228H): a wedge whose two images are computed to start on the crease `k` and
+    /// both leave it upward, as rational trims with weight 2.5 at the corner. With `k` the double 0.1
+    /// they are stored `2^-56` short of it and cross it: both normals are read. With 0.125 they
+    /// start on it, and one is.
+    #[test]
+    fn a_wedge_computed_on_a_crease_its_images_start_short_of_reads_both_normals() {
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        for (k, two) in [(0.1, true), (0.125, false)] {
+            let image = |to: [f64; 2]| {
+                let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let c = scx_nurbs::NurbsCurve::new(knots, vec![[k, 0.0], to], Some(vec![2.5, 1.0]));
+                leaves(&Curve2::Nurbs(Arc::new(c.unwrap())), over, false)
+            };
+            let (out, back) = (image([0.6, 0.0]), image([0.2, 1.0]));
+            assert_eq!([out.at.x, back.at.x], [k; 2]);
+            for across in [true, false] {
+                let s = roof(Point2::new(k, 0.0), across);
+                let n = wedge_normals(&s, out, back).unwrap();
+                let found = n.iter().any(|m| (*m - n[0]).length() > 1e-9);
+                assert_eq!(found, two && across, "{k}, {across}");
+            }
         }
     }
 

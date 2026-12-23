@@ -4539,13 +4539,14 @@ mod tests {
     /// The sheet on `net` inside the polygon `at` of its parameters (counter-clockwise), its edges
     /// straight. The image of the edge from corner `bowed.0` strays from its chord by `bowed.1` at
     /// the middle, and `bounds` are the records of that use and of that edge. The images are
-    /// quadratics, or with no edge bowed lines; the last edge's is `closing` where that is given.
+    /// quadratics, or with no edge bowed lines; an edge's own in `given` is
+    /// taken instead, a spline whose edge is then its control points taken to the sheet.
     fn straight_edged(
         net: Surface,
         at: &[Point2],
         bowed: Option<(usize, Vec2)>,
         bounds: [Option<f64>; 2],
-        closing: Option<&Curve2>,
+        given: &[Option<&Curve2>],
     ) -> Brep {
         use scx_brep::{
             Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
@@ -4575,15 +4576,26 @@ mod tests {
             let b = (a + 1) % at.len();
             let q = at[b];
             let (from, to) = (net.point(p), net.point(q));
+            let own = given.get(a).copied().flatten();
+            let straight = match own {
+                Some(Curve2::Nurbs(n)) => {
+                    let lift = |&[u, v]: &[f64; 2]| net.point(Point2::new(u, v)).to_array();
+                    let points = n.points().iter().map(lift).collect();
+                    let weights = n.weights().map(<[f64]>::to_vec);
+                    let c = NurbsCurve::new(n.knot_vector().clone(), points, weights);
+                    Curve::Nurbs(Arc::new(c.unwrap()))
+                }
+                _ => Curve::Line(Line::new(from, to - from).unwrap()),
+            };
             let mut g = EdgeGeom::new(
                 EdgeShape::Curve {
-                    curve: Curve::Line(Line::new(from, to - from).unwrap()),
+                    curve: straight,
                     interval: over,
                 },
                 [vs[a], vs[b]],
             );
             let mut of = [None; 2];
-            let image = if let Some(c) = closing.filter(|_| b == 0) {
+            let image = if let Some(c) = own {
                 c.clone()
             } else if let Some((at, by)) = bowed {
                 let mut mid = p + (q - p) * 0.5;
@@ -4629,7 +4641,7 @@ mod tests {
         let net = patch(1, 1, |i, j| [0.5, [-1.0, 1.0][i], [0.0, 2.0][j]]);
         let at = [(-0.5, 0.25), (top, 0.25), (top, 1.0), (-0.5, 1.0)]
             .map(|(y, z)| Point2::new(0.5 * (y + 1.0), 0.5 * z));
-        straight_edged(net, &at, Some((1, Vec2::new(0.5 * bow, 0.0))), bounds, None)
+        straight_edged(net, &at, Some((1, Vec2::new(0.5 * bow, 0.0))), bounds, &[])
     }
 
     /// Row `PF6955`: a net's trim is its uses' images, not its edges' curves. The net `x = 0.5`
@@ -4719,7 +4731,7 @@ mod tests {
         corner_normal(
             s,
             outer[0],
-            &straight_edged(s.clone(), outer, bowed, [None; 2], None),
+            &straight_edged(s.clone(), outer, bowed, [None; 2], &[]),
         )
     }
 
@@ -4807,12 +4819,74 @@ mod tests {
             let points = vec![[k, 1.0], [k, 0.2], [k, 0.0]];
             let side = NurbsCurve::new(knots, points, Some(vec![4.0, 2.5, 1.0])).unwrap();
             let side = Curve2::Nurbs(std::sync::Arc::new(side));
-            let body = straight_edged(s.clone(), &outer, None, [None; 2], Some(&side));
+            let body = straight_edged(
+                s.clone(),
+                &outer,
+                None,
+                [None; 2],
+                &[None, None, Some(&side)],
+            );
             corner_normal(&s, outer[0], &body)
         };
         assert_eq!(read(0.1), None);
         let slope = Vec3::new(-1.0, 0.0, 1.0) * 0.5_f64.sqrt();
         assert!(read(0.125).is_some_and(|n| (n - slope).length() < 1e-12));
+    }
+
+    /// Row `PF6955` (t2 1228H): the same roof, and two sides that both leave the crease to the right
+    /// at their corner, as rational trims whose ends there are computed on it: `2.5 k` over 2.5.
+    /// With `k` the double 0.1 both are stored `2^-56` short of `2.5 k`, so they start on the level
+    /// side and cross: no one normal, whichever of the two is so and whichever way the face is
+    /// run. With 0.125 they start on the crease, and the normal is the slope's.
+    #[test]
+    fn a_corner_computed_on_a_crease_its_sides_start_short_of_has_no_one_normal() {
+        use scx_curve::Line2;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let read = |k: f64, stored: [bool; 2], turned: bool| {
+            let u = KnotVector::new(1, vec![0.0, 0.0, k, 0.6, 0.6]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let at = |x: f64| [0.0, 1.0].map(|y| [x, y, (x - k).max(0.0)]);
+            let net = Net::new(3, 2, [0.0, k, 0.6].into_iter().flat_map(at).collect()).unwrap();
+            let s = Surface::from(NurbsSurface::new(u, v, net, None).unwrap());
+            // the corner first; `turned`, the face mirrored in the other parameter
+            let far = [[0.6, 0.0], [0.2, 1.0]];
+            let [a, b] = if turned {
+                [[0.15, 0.0], [0.2, 1.0]]
+            } else {
+                far
+            };
+            let corner = [k, f64::from(u8::from(turned))];
+            let side = |points: [[f64; 2]; 2], w: [f64; 2], rational: bool| {
+                let [from, to] = points.map(|[x, y]| Point2::new(x, y));
+                if !rational {
+                    return Curve2::Line(Line2::through(from, to).unwrap());
+                }
+                let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let c = NurbsCurve::new(knots, points.to_vec(), Some(w.to_vec())).unwrap();
+                Curve2::Nurbs(std::sync::Arc::new(c))
+            };
+            let first = side([corner, a], [2.5, 1.0], stored[0]);
+            let last = side([b, corner], [1.0, 2.5], stored[1]);
+            assert_eq!(first.point(0.0).x, k);
+            assert_eq!(last.point(1.0).x, k);
+            let outer = [corner, a, b].map(|[x, y]| Point2::new(x, y));
+            let given = [Some(&first), None, Some(&last)];
+            let body = straight_edged(s.clone(), &outer, None, [None; 2], &given);
+            corner_normal(&s, outer[0], &body)
+        };
+        assert_eq!(2.5 * 0.1, 0.25);
+        let slope = Vec3::new(-1.0, 0.0, 1.0) * 0.5_f64.sqrt();
+        for turned in [false, true] {
+            for stored in [[true, true], [true, false], [false, true]] {
+                assert_eq!(read(0.1, stored, turned), None, "{stored:?}, {turned}");
+                let exact = read(0.125, stored, turned);
+                assert!(
+                    exact.is_some_and(|n| (n - slope).length() < 1e-12),
+                    "{stored:?}, {turned}: {exact:?}"
+                );
+            }
+        }
     }
 
     /// Row `PF6955`: a net's normal at a corner of a face on both sides of a crease of the net is

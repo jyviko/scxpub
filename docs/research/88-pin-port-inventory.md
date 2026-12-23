@@ -150736,9 +150736,15 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
   parameter (`patch/rolling.rs`): the patch's own boundary, whose ends are averaged with the next side's, is in neither, so the
   two halves add with nothing between them. A side and its centre both turned round make the same join; a side of
   several pieces or with unequal end weights is refused (`PatchUnsupported::BallSide`).
-- **The pcurve** of a rib is inside the net by its control points, or the rib is refused.
+- **The pcurve** of a rib is inside the net by its control points, a rational one's by its stored homogeneous points too and a segment by
+  its exact ends, or the rib is refused.
 - **The route** (`corner.rs`, `net_normals_at`) reads a net's normal in every quarter of the parameters the face's wedge may enter, by
   the signs of the two images' directions alone, a sign not certain counting as both: scaling a parameter changes nothing.
+  A knot is read from the quarters alone only where both images are computed to end on it and each one's own end is proved on it or
+  already on the side it leaves on (`Away::keeps`), for the exact sign of the stored numbers: a segment's `o + t d`, a clamped spline's
+  control point (its stored numerator against the knot times the weight). An end cut inside a piece is enclosed. Where that is not
+  proved both sides of the knot are read: an image that starts `2^-56` short of a crease crosses it, though it leaves towards the far
+  side. `net_normal_at` (PF6955) reads knots by the same rule, and gives no normal where the two differ.
 - **The limit.** The rib is the round's own only at its ends. Between them it stands off the net as the faces bend: with r 3 on walls
   10 wide it is within the approximation tolerance (5e-6) at a bow of 0.02, 5.4e-6 to 5.6e-6 off at 0.05 and up to 6.9e-5 at 0.1.
   Those are undrafted. Under a tower drafted 5 degrees the ribs run obliquely and the distance grows in proportion to the bow: 1.3e-6 at

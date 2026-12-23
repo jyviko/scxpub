@@ -28,10 +28,10 @@ use std::sync::Arc;
 use scx_brep::EdgeId;
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::Surface;
@@ -46,18 +46,38 @@ const MAX_DEPTH: u32 = 13;
 
 /// Whether the pcurve `on` over `[0, 1]` is inside `dom`, its ends included: a segment by its two
 /// ends, a spline by its control points, whose weights are above zero, so that every point is
-/// a mean of them. No other kind is answered for.
+/// a mean of them. Each is the exact point of the stored numbers, not one computed from them: a
+/// segment's end is `o + d`, and a rational spline is evaluated from its homogeneous points, so
+/// those are held to the domain times their weights beside the points themselves, which
+/// are rounded. No other kind is answered for.
 fn within(on: &Curve2, dom: Extent2d) -> bool {
-    let holds = |p: Point2| {
-        (dom.x_min()..=dom.x_max()).contains(&p.x) && (dom.y_min()..=dom.y_max()).contains(&p.y)
+    let of = Expansion::of;
+    // `x` in `[lo, hi]` times the weight `w`
+    let between = |x: &Expansion, w: f64, [lo, hi]: [f64; 2]| {
+        let off = |end: f64| x.sub(&of(end).mul(&of(w))).sign();
+        off(lo) >= 0 && off(hi) <= 0
     };
+    let (us, vs) = ([dom.x_min(), dom.x_max()], [dom.y_min(), dom.y_max()]);
+    let holds = |&[x, y]: &[f64; 2], w: f64| between(&of(x), w, us) && between(&of(y), w, vs);
     match on {
-        Curve2::Line(_) => holds(on.point(0.0)) && holds(on.point(1.0)),
+        Curve2::Line(l) => {
+            let (o, d) = (l.origin(), l.direction());
+            holds(&o.to_array(), 1.0)
+                && between(&of(o.x).add(&of(d.x)), 1.0, us)
+                && between(&of(o.y).add(&of(d.y)), 1.0, vs)
+        }
         Curve2::Nurbs(n) => {
             let d = n.domain();
-            let positive = n.weights().is_none_or(|w| w.iter().all(|w| *w > 0.0));
-            let hull = n.points().iter().all(|&[x, y]| holds(Point2::new(x, y)));
-            positive && hull && d.min() <= 0.0 && d.max() >= 1.0
+            let whole = d.min() <= 0.0 && d.max() >= 1.0;
+            let hull = n.points().iter().all(|p| holds(p, 1.0));
+            let stored = match (n.weights(), n.weighted_points()) {
+                (None, _) => true,
+                (Some(w), Some(q)) => {
+                    w.iter().all(|w| *w > 0.0) && q.iter().zip(w).all(|(q, &w)| holds(q, w))
+                }
+                (Some(_), None) => false,
+            };
+            whole && hull && stored
         }
         _ => false,
     }
@@ -139,4 +159,78 @@ pub(crate) fn prove(
         pieces.push((a, m, depth + 1));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_curve::Line2;
+    use scx_num::vector2d::{Point2, Vec2};
+
+    use super::*;
+
+    /// Row `PF6552` (t2 1228H): a rational pcurve is inside the net only where the homogeneous
+    /// points it is evaluated from are. All its points are on the net's edge `k`; with weight 2.5
+    /// and `k` the double 0.1 the middle one is stored `2^-56` short of `2.5 k`, so the pcurve runs
+    /// outside. With 0.125 it runs along the edge. The same past the other end, and along the
+    /// other parameter.
+    #[test]
+    fn a_rational_pcurve_is_in_the_net_only_where_its_stored_points_are() {
+        let pcurve = |k: f64, w: Option<f64>, turned: bool| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = [0.0, 0.5, 1.0].map(|v| if turned { [v, k] } else { [k, v] });
+            let weights = w.map(|w| vec![1.0, w, 1.0]);
+            Curve2::Nurbs(Arc::new(
+                NurbsCurve::new(knots, points.to_vec(), weights).unwrap(),
+            ))
+        };
+        let dom = |[lo, hi]: [f64; 2], turned: bool| {
+            let (k, v) = (
+                Extent1d::new(lo, hi).unwrap(),
+                Extent1d::new(0.0, 1.0).unwrap(),
+            );
+            if turned {
+                Extent2d::from_intervals(v, k)
+            } else {
+                Extent2d::from_intervals(k, v)
+            }
+        };
+        // `3 * 0.1` is stored past the exact product, `2.5 * 0.1` short of it
+        assert!(2.5 * 0.1 == 0.25 && 3.0 * 0.1 > 0.3);
+        for turned in [false, true] {
+            for (k, w, low, high) in [
+                (0.1, None, true, true),
+                (0.1, Some(2.0), true, true),
+                (0.1, Some(2.5), false, true),
+                (0.1, Some(3.0), true, false),
+                (0.125, Some(2.5), true, true),
+                (0.125, Some(3.0), true, true),
+            ] {
+                let on = pcurve(k, w, turned);
+                let of = format!("{k}, {w:?}, {turned}");
+                assert_eq!(within(&on, dom([k, 1.0], turned)), low, "{of}");
+                assert_eq!(within(&on, dom([0.0, k], turned)), high, "{of}");
+            }
+        }
+    }
+
+    /// Row `PF6552`: a segment ends at `o + d`, not at that as computed: from 0.1 to 0.7 the stored
+    /// step carries it `2.8e-17` past the double it is computed to end on.
+    #[test]
+    fn a_segment_is_in_the_net_only_where_its_exact_end_is() {
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let to = |from: f64, k: f64| {
+            let line = Line2::through(Point2::new(from, 0.0), Point2::new(k, 1.0)).unwrap();
+            assert_eq!(line.point(1.0).x, k);
+            let u = Extent1d::new(0.0, k).unwrap();
+            within(&Curve2::Line(line), Extent2d::from_intervals(u, unit))
+        };
+        assert!(!to(0.1, 0.7));
+        assert!(to(0.125, 0.75));
+        let up = Line2::new(Point2::new(0.5, 0.0), Vec2::new(0.0, 2.0)).unwrap();
+        assert!(!within(
+            &Curve2::Line(up),
+            Extent2d::from_intervals(unit, unit)
+        ));
+    }
 }
