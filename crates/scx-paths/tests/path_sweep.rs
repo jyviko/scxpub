@@ -4209,19 +4209,19 @@ fn a_skin_is_cut_where_its_walls_crease_whatever_carries_it() {
         end_scale,
         ..Shape::PLAIN
     };
-    // a scale makes a leaning circle ellipses, held as two halves
-    for ((region, area, curves), lean, shape, halves, pieces) in [
-        (&disc, 30.0_f64, Shape::PLAIN, 1, 2),
-        (&disc, 30.0, by(1e-6 * degree, 1.0), 1, 2),
-        (&disc, 30.0, by(0.0, 1.0 + 1e-9), 2, 2),
-        (&disc, 30.0, by(90.0 * degree, 1.0), 1, 2),
-        (&disc, 70.0, by(1e-6 * degree, 1.0), 1, 2),
-        (&disc, 70.0, by(0.0, 1.0 + 1e-9), 2, 2),
-        (&square, 0.0, Shape::PLAIN, 1, 1),
-        (&square, 0.0, by(1e-6 * degree, 1.0), 1, 1),
-        (&square, 0.0, by(90.0 * degree, 1.0), 1, 2),
-        (&disc, 0.0, by(90.0 * degree, 1.0), 1, 1),
-        (&disc, 0.0, by(0.0, 0.5), 1, 2),
+    // a scale makes a leaning circle ellipses, still one closed wall a piece (PF7366)
+    for ((region, area, curves), lean, shape, pieces) in [
+        (&disc, 30.0_f64, Shape::PLAIN, 2),
+        (&disc, 30.0, by(1e-6 * degree, 1.0), 2),
+        (&disc, 30.0, by(0.0, 1.0 + 1e-9), 2),
+        (&disc, 30.0, by(90.0 * degree, 1.0), 2),
+        (&disc, 70.0, by(1e-6 * degree, 1.0), 2),
+        (&disc, 70.0, by(0.0, 1.0 + 1e-9), 2),
+        (&square, 0.0, Shape::PLAIN, 1),
+        (&square, 0.0, by(1e-6 * degree, 1.0), 1),
+        (&square, 0.0, by(90.0 * degree, 1.0), 2),
+        (&disc, 0.0, by(90.0 * degree, 1.0), 1),
+        (&disc, 0.0, by(0.0, 0.5), 2),
     ] {
         let th = lean.to_radians();
         let n = Vec3::new(fmath::cos(th), fmath::sin(th), 0.0);
@@ -4244,7 +4244,7 @@ fn a_skin_is_cut_where_its_walls_crease_whatever_carries_it() {
             )
             .unwrap_or_else(|e| panic!("{what}: {e:?}"))
             .body;
-            assert_eq!(body.faces().count(), curves * halves * pieces + 2, "{what}");
+            assert_eq!(body.faces().count(), curves * pieces + 2, "{what}");
             full(&body, &what);
             near(volume(&body), want, 3e-7, &what);
         }
