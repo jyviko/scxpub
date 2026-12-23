@@ -161557,3 +161557,15 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF7489 as built (12-25): what is left of a split opening keeps its split
+
+- Fault: a 30 x 16 x 14 block with an edge rounded 5, the round split along its middle, shelled 2 open at both halves: the right volume (3162.539816), 16 faces where the pin gives 18.
+  scx shelled the body with the halves joined (`shell::one_opening`), so the round's strips over the two end walls came back whole.
+- The pin (`open_splits::join`) joins the pieces on the copy the cavity is made from and cuts the cavity from the body as given. scx now does the same: every inward route
+  makes its cavity from the joined body and cuts it from `shell::Outer`, the body asked for. The seams are turned on the joined body alone, so nothing is turned back.
+- Outward the body is what is cut away, and nothing of the open face is left: the joined body is shelled as before.
+- A split opening is cut by the Boolean, which the direct writer (whole openings) is not; no fact is stated of a joined piece, which may lie clear of the opening.
+- Not carried: the pin's test that the join helps (`improves`) and its second try with the pieces apart. scx joins wherever the stored surfaces are equal, as before.
+- Tests: `a_block_open_at_a_round_whole_or_split_cuts_its_walls_square` (18 faces where split), `a_capsule_open_at_a_dome_split_any_way_opens_as_one_does`
+  (counts of the faces left). Sampled: none. Retries: none.

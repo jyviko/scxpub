@@ -49,7 +49,8 @@
 //! **An open face smooth to a wall that stays** (#25032). The wall's offset, extended, ends
 //! on the open face's surface where it reaches it: a capsule open at its dome keeps the dome
 //! up to its inner wall. Open faces that meet on one stored sphere open as one face
-//! ([`one_opening`]), so a split of the dome does not move the rim. Where the offset cannot
+//! ([`one_opening`]), so a split of the dome does not move the rim; what is left of it is split
+//! as it was. Where the offset cannot
 //! reach a flat open face, the wall ends in a flat face under the edge: the cavity steps
 //! square up to the opening from the wall's offset, the lens the step cuts in the open face's
 //! neighbour resolved by `scx_local`'s crossing (PF1283 to PF1285).
@@ -780,24 +781,64 @@ fn asked_open(body: &Brep, open: &[FaceId]) -> Result<BTreeSet<FaceId>, OffsetEr
     Ok(opened)
 }
 
-/// The shell of `body` with its open faces that are pieces of one joined ([`one_opening`]), `nets`
-/// those put on one net; `None` where there are none.
-fn opened_as_one(
+/// What an inward shell's cavity is cut from, where that is not the body the cavity is made of:
+/// the body as given, the open faces [`one_opening`] joins still in their pieces (row `PF7489`;
+/// the pin's `open_splits::join`, whose joined copy is the cavity's alone).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Outer<'a> {
+    /// The body the cavity is cut from, and the faces of it asked open.
+    pub(crate) body: &'a Brep,
+    pub(crate) opened: &'a BTreeSet<FaceId>,
+    /// The changes from `body` to the body the cavity is made of; `None` where they are one.
+    pub(crate) joined: Option<&'a Changes>,
+}
+
+impl<'a> Outer<'a> {
+    /// `body` itself, its faces `opened` open.
+    pub(crate) const fn own(body: &'a Brep, opened: &'a BTreeSet<FaceId>) -> Self {
+        Self {
+            body,
+            opened,
+            joined: None,
+        }
+    }
+}
+
+/// [`shell`] past its up-front refusals: the cavity made with the open face's pieces joined, and
+/// cut from the body as it is.
+fn hollowed_once_or_twice(
     body: &Brep,
     open: &[FaceId],
     nets: Option<&BTreeSet<FaceId>>,
     (thickness, join): (Length, Join),
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<Shelled>>, OffsetError> {
+) -> Result<Done<Shelled>, OffsetError> {
+    // A dome or round in several faces opens as one (`one_opening`).
     let Some((whole, joined)) = one_opening(body, open, nets, cx)? else {
-        return Ok(None);
+        return seams_tried(body, open, thickness, join, None, cx);
     };
-    let left: Vec<FaceId> = open
-        .iter()
-        .copied()
-        .filter(|&f| whole.face(f).is_some())
-        .collect();
-    let mut done = shell(&whole, &left, thickness, join, cx)?;
+    let of = |whole: &Brep| -> Vec<FaceId> {
+        open.iter()
+            .copied()
+            .filter(|&f| whole.face(f).is_some())
+            .collect()
+    };
+    let left = of(&whole);
+    let mut done = if thickness.mm() < 0.0 {
+        let opened: BTreeSet<FaceId> = open.iter().copied().collect();
+        let outer = Outer {
+            body,
+            opened: &opened,
+            joined: Some(&joined),
+        };
+        seams_tried(&whole, &left, thickness, join, Some(outer), cx)?
+    } else {
+        // Outward the body is what is cut away: the rim is the grown body's, and nothing of the
+        // open face is left to keep a split.
+        let done = shell(&whole, &left, thickness, join, cx)?;
+        let changes = joined.clone().then(done.changes, &done.body, |o| o);
+        Done::new(done.body, changes, done.report)
+    };
     // What is said of the one face is said of each piece asked open that it is made of.
     let faces = &joined.faces;
     let pieces = |f: FaceId| {
@@ -817,34 +858,43 @@ fn opened_as_one(
             _ => None,
         })
         .flatten()
+        .filter(|w| !done.report.warnings.contains(w))
         .collect();
     done.report.warnings.extend(said);
     done.report.warnings.sort();
-    let changes = joined.then(done.changes, &done.body, |o| o);
-    Ok(Some(Done::new(done.body, changes, done.report)))
+    Ok(done)
 }
 
-/// [`shell`] past its up-front refusals: the open face's pieces joined, the seams cleared, and the pin's
-/// retry with the seams clear of their rims' features, then with its spheres placed about their
-/// rims' axes.
-fn hollowed_once_or_twice(
+/// [`shell`] with the seams cleared, and the pin's retry with the seams clear of their rims'
+/// features, then with its spheres placed about their rims' axes; the cavity cut from `outer`
+/// where given, else from `body`.
+fn seams_tried(
     body: &Brep,
     open: &[FaceId],
-    nets: Option<&BTreeSet<FaceId>>,
-    (thickness, join): (Length, Join),
+    thickness: Length,
+    join: Join,
+    outer: Option<Outer<'_>>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let mark = cx.scratch.owed_mark();
-    // A dome or round in several faces opens as one (`one_opening`).
-    if let Some(done) = opened_as_one(body, open, nets, (thickness, join), cx)? {
-        return Ok(done);
-    }
-    let hollowed = |body: &Brep, cx: &mut Cx<'_>| hollow(body, open, thickness, join, cx);
-    let on = |cleared: Option<crate::seams::Cleared>, cx: &mut Cx<'_>| match cleared {
-        None => hollowed(body, cx),
-        Some(cleared) => {
-            let done = hollowed(&cleared.body, cx)?;
+    let on = |cleared: Option<crate::seams::Cleared>, cx: &mut Cx<'_>| match (cleared, outer) {
+        (None, _) => hollow(body, open, thickness, join, outer, cx),
+        (Some(cleared), None) => {
+            let done = hollow(&cleared.body, open, thickness, join, None, cx)?;
             Ok(crate::seams::back(cleared, done, cx))
+        }
+        // Cut from a body whose own seams were not turned: nothing to turn back.
+        (Some(cleared), Some(outer)) => {
+            let turned = cleared.changes().clone();
+            let joined = match outer.joined {
+                Some(joined) => joined.clone().then(turned, &cleared.body, |o| o),
+                None => turned,
+            };
+            let outer = Outer {
+                joined: Some(&joined),
+                ..outer
+            };
+            hollow(&cleared.body, open, thickness, join, Some(outer), cx)
         }
     };
     let refusal = match on(crate::seams::clear(body, cx), cx) {
@@ -920,11 +970,12 @@ fn fell_back(
 /// the changes of it; `None` where no two do. The wall's rim on an open dome or round is where
 /// the wall's offset meets its surface, wherever on it that is, so a split of the face must not
 /// decide it: with the faces apart, the face the wall ends at would be the only one it is
-/// carried onto (the pin's `open_splits::join`, solidcraft#33991, which keeps the split in what
-/// is left of the face; cylinders since row `PF7356`, nets since `PF7670`: [`one_nets`]). A ball's
-/// pieces between rims that are circles
-/// are joined whole with its own seam laid again ([`scx_local::ball_in_one`], row `PF7876`): merged
-/// one by one, a dome in halves and then across kept a zigzag of their edges for its seam.
+/// carried onto (the pin's `open_splits::join`, solidcraft#33991; cylinders since row `PF7356`, nets
+/// since `PF7670`: [`one_nets`]).
+/// Inward only the cavity is made of it: what is left of the face keeps its split ([`Outer`]). A
+/// ball's pieces between rims that are circles are joined whole with its own seam laid again
+/// ([`scx_local::ball_in_one`], row `PF7876`): merged one by one, a dome in halves and then across
+/// kept a zigzag of their edges for its seam.
 ///
 /// # Errors
 ///
@@ -1323,15 +1374,17 @@ fn seam_may_cause(body: &Brep, refusal: &OffsetError, turns: impl Fn(FaceId) -> 
     }
 }
 
-/// [`shell`] past its argument checks and seam step.
+/// [`shell`] past its argument checks and seam step: the cavity of `body`, cut from `outer` where
+/// given, else from `body`.
 pub(crate) fn hollow(
     body: &Brep,
     open: &[FaceId],
     thickness: Length,
     join: Join,
+    outer: Option<Outer<'_>>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
-    hollow_choosing(body, open, thickness, join, landed, cx)
+    hollow_choosing(body, open, thickness, join, landed, outer, cx)
 }
 
 /// [`hollow`] with `choose` for what says which cuts land ([`landed`]).
@@ -1341,6 +1394,7 @@ pub(crate) fn hollow_choosing(
     thickness: Length,
     join: Join,
     choose: Choose,
+    outer: Option<Outer<'_>>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let t = thickness.mm();
@@ -1355,13 +1409,14 @@ pub(crate) fn hollow_choosing(
     if asks.is_empty() {
         return Err(OffsetError::AllOpen);
     }
+    let outer = outer.unwrap_or_else(|| Outer::own(body, &opened));
     // A cavity within the resolution of its axis is gone, decided once from the cavity's size
     // against the resolution, before any offset (row PF3289), for either join (PF3334).
     if let Some(answer) = decided(
         body,
         &opened,
-        body,
-        &opened,
+        outer.body,
+        outer.opened,
         pair.region,
         t,
         join,
@@ -1374,7 +1429,7 @@ pub(crate) fn hollow_choosing(
     // decided up front from the faces' closed forms.
     if t < 0.0
         && join == Join::Extend
-        && let Some(done) = crate::past_opening::shell_past_opening(body, &opened, -t, cx)?
+        && let Some(done) = crate::past_opening::shell_past_opening(body, &opened, outer, -t, cx)?
     {
         return Ok(done);
     }
@@ -1394,7 +1449,16 @@ pub(crate) fn hollow_choosing(
         // dome run on over it (Brett, D126, `crate::capped`).
         dropped.run_on = crate::capped::run_on(body, &opened, cx)?;
         if !dropped.is_empty() {
-            return hollow_dropped(body, &opened, pair.region, &dropped, thickness, choose, cx);
+            return hollow_dropped(
+                body,
+                &opened,
+                outer,
+                pair.region,
+                &dropped,
+                thickness,
+                choose,
+                cx,
+            );
         }
         // A slot whose moved floor lands on the moved face below it, or passes it, is split off
         // the cavity's source, decided up front from the faces' supports (row `PF5723`,
@@ -1402,19 +1466,20 @@ pub(crate) fn hollow_choosing(
         if let Some(other) = crate::landing::cavity(body, &opened, thickness, choose, cx)
             .map_err(|e| wall(e, thickness, body))?
         {
-            return by_boolean(body, &other, &opened, t, Report::empty(0), cx);
+            return by_boolean(outer, &other, t, Report::empty(0), cx);
         }
     }
     // Bores whose grown interiors are proved to overlap: the feature split is the shell's
     // route, and handles their common material (row `PF7690`, `crate::features`). A body with
     // a pin has a concave foot and is not read here: the pin comes off first, below.
     if t < 0.0 && join == Join::Extend && crate::features::bores_meet(body, &opened, t, cx)? {
-        return crate::features::shell_by_features(body, &opened, thickness, join, cx)?.ok_or(
-            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-                faces: Vec::new(),
-                cause: None,
-            }),
-        );
+        return crate::features::shell_by_features(body, &opened, outer, thickness, join, cx)?
+            .ok_or(OffsetError::Unsupported(
+                OffsetUnsupported::TopologyChanges {
+                    faces: Vec::new(),
+                    cause: None,
+                },
+            ));
     }
     // An open face's step along a round run on past an edge whose offsets part: the cavity's
     // source is the body rewired as the offset's topology stands (the pin's open lens,
@@ -1463,8 +1528,8 @@ pub(crate) fn hollow_choosing(
         // room ([`wall`]).
         Err(OffsetError::Collapses { short }) if 2.0 * short < body.resolution().zone().mm() => {
             return Ok(cavity_left_out(
-                body,
-                &opened,
+                outer.body,
+                outer.opened,
                 Entity::Region(pair.region),
                 NotHonoured::ShellWallsMeet,
             ));
@@ -1476,13 +1541,13 @@ pub(crate) fn hollow_choosing(
         // whatever the offsets do to the topology (research 74 §95, `CO17`).
         Err(e) if join == Join::Round => {
             let route = if reshapes(&e) || collapses(&e) {
-                by_regions(body, &opened, t, Route::Erosion, cx)?
+                by_regions(body, &opened, outer, t, Route::Erosion, cx)?
             } else {
                 None
             };
             let made = match route {
                 Some(done) => Ok(done),
-                None => by_features(body, &opened, thickness, join, e, cx),
+                None => by_features(body, &opened, outer, thickness, join, e, cx),
             };
             return fell_back(made, cx);
         }
@@ -1494,6 +1559,7 @@ pub(crate) fn hollow_choosing(
             let regions = by_regions(
                 body,
                 &opened,
+                outer,
                 t,
                 Route::Sides {
                     empty_refuses: false,
@@ -1505,17 +1571,17 @@ pub(crate) fn hollow_choosing(
                 // A boss the wall reaches through holds no cavity (research 80 `OF9`, `thin`);
                 // a body with a concave edge is read as a union of terms of its sides
                 // (research 80 `OF15`, `terms`).
-                None => match shell_without_pins(body, &opened, thickness, cx)? {
+                None => match shell_without_pins(body, &opened, outer, thickness, cx)? {
                     Some(done) => Ok(done),
                     // A protrusion beyond a shoulder the wall consumes (`consumed`, the pin's
                     // regularized inner source).
-                    None => match shell_without_consumed(body, &opened, thickness, cx)? {
+                    None => match shell_without_consumed(body, &opened, outer, thickness, cx)? {
                         Some(done) => Ok(done),
-                        None => match by_terms(body, &opened, t, cx)? {
+                        None => match by_terms(body, &opened, outer, t, cx)? {
                             Some(done) => Ok(done),
                             // A pocket whose grown walls break through the body's own
                             // offset (`crate::features`, PF1277).
-                            None => by_features(body, &opened, thickness, join, e, cx),
+                            None => by_features(body, &opened, outer, thickness, join, e, cx),
                         },
                     },
                 },
@@ -1532,6 +1598,7 @@ pub(crate) fn hollow_choosing(
             let regions = by_regions(
                 body,
                 &opened,
+                outer,
                 t,
                 Route::Sides {
                     empty_refuses: true,
@@ -1540,9 +1607,9 @@ pub(crate) fn hollow_choosing(
             )?;
             let done = match regions {
                 Some(done) => Some(done),
-                None => match shell_without_pins(body, &opened, thickness, cx)? {
+                None => match shell_without_pins(body, &opened, outer, thickness, cx)? {
                     Some(done) => Some(done),
-                    None => shell_without_consumed(body, &opened, thickness, cx)?,
+                    None => shell_without_consumed(body, &opened, outer, thickness, cx)?,
                 },
             };
             return fell_back(done.ok_or_else(|| wall(e, thickness, body)), cx);
@@ -1552,7 +1619,7 @@ pub(crate) fn hollow_choosing(
         // shells what is left (`thin_features.rs` `shell_brep`, `refused_for_a_thin_feature`
         // reads `Folds`, #31523, and `NotCertified`, #36335). The pin's own retry: Owed::PinRetry.
         Err(e) if opened.is_empty() && t < 0.0 && screw_may_fold(&e) => {
-            return match shell_without_pins(body, &opened, thickness, cx)? {
+            return match shell_without_pins(body, &opened, outer, thickness, cx)? {
                 Some(done) => {
                     cx.scratch.owe(Owed::PinRetry, None);
                     Ok(done)
@@ -1638,8 +1705,8 @@ pub(crate) fn hollow_choosing(
                     if 2.0 * short < body.resolution().zone().mm() =>
                 {
                     Ok(cavity_left_out(
-                        body,
-                        &opened,
+                        outer.body,
+                        outer.opened,
                         Entity::Region(pair.region),
                         NotHonoured::ShellWallsMeet,
                     ))
@@ -1696,10 +1763,16 @@ pub(crate) fn hollow_choosing(
         crate::apex::capped(body, &asks, join, other, cx).map_err(|e| wall(e, thickness, body))?;
     // A rounded wall adds faces the direct writer does not copy: the Boolean takes it.
     if join == Join::Round {
-        return by_boolean(body, &other, &opened, t, Report::empty(0), cx);
+        return by_boolean(outer, &other, t, Report::empty(0), cx);
     }
-    let Some(rims) = direct(body, &other, &opened, t < 0.0) else {
-        return by_boolean(body, &other, &opened, t, Report::empty(0), cx);
+    // The direct writer edits the body the cavity is made of; pieces of one opening share edges,
+    // which it does not take either.
+    let rims = match outer.joined {
+        None => direct(body, &other, &opened, t < 0.0),
+        Some(_) => None,
+    };
+    let Some(rims) = rims else {
+        return by_boolean(outer, &other, t, Report::empty(0), cx);
     };
     let mut draft = body.edit();
     let copies = if t < 0.0 {
@@ -1732,10 +1805,9 @@ pub(crate) fn hollow_choosing(
         // The cavity's wall reaches past an open face (an L-block open at its step): the
         // direct write's faces pass through each other, and the Boolean is the shell's
         // definition (research 74 §94).
-        Err(e) if e.changes_topology() => fell_back(
-            by_boolean(body, &other, &opened, t, Report::empty(0), cx),
-            cx,
-        ),
+        Err(e) if e.changes_topology() => {
+            fell_back(by_boolean(outer, &other, t, Report::empty(0), cx), cx)
+        }
         Err(e) => Err(e),
     }
 }
@@ -2101,20 +2173,36 @@ fn band(outer: (&Brep, FaceId), inner: (&Brep, FaceId)) -> Option<Band> {
 /// inward, the grown body less the body outward. Each open face the offset kept lies on its
 /// offset's face (left where it is), stated to the Boolean as a fact.
 pub(crate) fn by_boolean(
-    body: &Brep,
+    outer: Outer<'_>,
     other: &Done<Offset>,
-    opened: &BTreeSet<FaceId>,
     t: f64,
     before: Report<Shelled>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let other_report = other.report.clone().kind();
-    let other_changes = &other.changes;
+    let Outer {
+        body,
+        opened,
+        joined,
+    } = outer;
+    // The offset's changes run from the body the cavity is made of; after the join's they run from
+    // `body`, so every origin read below names an entity of the input.
+    let composed = joined.map(|j| j.clone().then(other.changes.clone(), &other.body, |o| o));
+    let other_changes = composed.as_ref().unwrap_or(&other.changes);
     let ch = &other.changes.faces;
+    // A piece of a joined face may lie clear of the opening: nothing is stated of it.
+    let whole = |o: FaceId| {
+        joined.is_none_or(|j| {
+            opened
+                .iter()
+                .all(|&p| (p == o) == j.faces.kept(p).contains(&o))
+        })
+    };
     let facts: Incidences = opened
         .iter()
         .filter(|&&o| {
-            other.body.face(o).is_some()
+            whole(o)
+                && other.body.face(o).is_some()
                 && ch.split_of(o).is_none()
                 && ch.removed.binary_search(&o).is_err()
         })
@@ -2258,6 +2346,7 @@ pub(crate) fn solid_boolean(
 fn by_features(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
     thickness: Length,
     join: Join,
     e: OffsetError,
@@ -2269,7 +2358,7 @@ fn by_features(
     ) {
         return Err(wall(e, thickness, body));
     }
-    crate::features::shell_by_features(body, opened, thickness, join, cx)?
+    crate::features::shell_by_features(body, opened, outer, thickness, join, cx)?
         .ok_or_else(|| wall(e, thickness, body))
 }
 

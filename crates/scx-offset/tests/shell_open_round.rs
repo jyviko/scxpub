@@ -214,8 +214,8 @@ fn a_block_open_at_a_round_whole_or_split_cuts_its_walls_square() {
                 &shelled(&b, &rounds(&b), t),
                 want,
                 // Six sides outside, six in the cavity, where the two walls end square two, and
-                // what is left of the round over each end wall, in one piece however it was split.
-                Some(16),
+                // what is left of the round over each end wall, in the pieces it was split into.
+                Some(if at.is_some() { 18 } else { 16 }),
             );
         }
     }

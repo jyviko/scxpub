@@ -89,7 +89,7 @@ use scx_surface::Surface;
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, ShellWhy};
 use crate::join::{Join, Offset, offset_body_by, offset_faces_opened};
 use crate::landing::Landed;
-use crate::shell::{Shelled, solid_boolean};
+use crate::shell::{Outer, Shelled, solid_boolean};
 use crate::thin::outward_plane;
 
 /// Whether `lp` is a hole of its face that leaves the face its outer loop when dropped: it
@@ -357,6 +357,7 @@ fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
 pub(crate) fn shell_by_features(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
     thickness: Length,
     join: Join,
     cx: &mut Cx<'_>,
@@ -364,7 +365,7 @@ pub(crate) fn shell_by_features(
     let Some(inner) = cavity(body, opened, thickness, join, cx)? else {
         return Ok(None);
     };
-    let done = match solid_boolean(body, &inner.body, BooleanOp::Subtract, cx) {
+    let done = match solid_boolean(outer.body, &inner.body, BooleanOp::Subtract, cx) {
         Ok(d) => d,
         Err(e) => return kept(OffsetError::Boolean(e)),
     };
