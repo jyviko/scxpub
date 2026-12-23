@@ -2643,21 +2643,29 @@ impl<'a> Search<'a> {
             };
             let at_floor = weighed.iter().fold(0.0_f64, |m, &r| m.max(r)) <= floor;
             let crossing = excludes_zero(e.g);
+            // No crossing in a box at a side of the extent, or one past the side, says nothing
+            // of how near the side the curve passes: it may cross the surface continued past
+            // it. Its feet do (row PF7063: a line grazing a round wall's rim, 8e-6 tolerances
+            // from it, was no hit).
+            // perf: a foot's proof per box at a side of the extent where the crossing test
+            // finds none on the face.
+            let mut by_feet = !crossing || at_floor;
             if crossing {
                 let grown = grow(&x);
                 match self.test_f(job, &grown) {
-                    Test::None => continue,
+                    Test::None if !self.at_side([u, v]) => continue,
+                    Test::None => by_feet = true,
                     Test::Unique(root) => {
-                        self.take_root(job, &start, &root, &grown);
-                        proved.push(grown);
-                        if within(&x, &grown) {
+                        if self.take_root(job, &start, &root, &grown) || !self.at_side([u, v]) {
+                            proved.push(grown);
                             continue;
                         }
+                        by_feet = true;
                     }
                     Test::Open => {}
                 }
             }
-            if !crossing || at_floor {
+            if by_feet {
                 if self.clear_of(job, &x, &e) || self.off_tangent(&x, &e) || self.at_pole(job, &x) {
                     continue;
                 }
@@ -3186,7 +3194,14 @@ impl<'a> Search<'a> {
     /// A root whose box meets the clip is taken at the box's middle moved onto the clip,
     /// still in the box: a box straddling a side has its middle past the side as often as
     /// not, and a ray through the seam of two faces could lose its crossing on both (SD38).
-    fn take_root(&mut self, job: &Job, start: &[Ivl; 3], root: &[Ivl; 3], region: &[Ivl; 3]) {
+    /// Whether the root was on the clip.
+    fn take_root(
+        &mut self,
+        job: &Job,
+        start: &[Ivl; 3],
+        root: &[Ivl; 3],
+        region: &[Ivl; 3],
+    ) -> bool {
         let [ru, rv, rt] = *root;
         let [su, sv, _] = *start;
         let uv = if meets(&[ru, rv], &[su, sv]) || meets(&[ru, rv], &self.on_clip(job, [su, sv])) {
@@ -3196,7 +3211,7 @@ impl<'a> Search<'a> {
                 on_end(rv, cv).unwrap_or_else(|| rv.mid().clamp(sv.lo, sv.hi)),
             )
         } else {
-            return;
+            return false;
         };
         let ce = Ivl::new(self.ce.min(), self.ce.max());
         let t = on_end(rt, ce).unwrap_or_else(|| rt.mid());
@@ -3213,7 +3228,7 @@ impl<'a> Search<'a> {
         let (lo, hi) = ((t - w).max(gt.lo), (t + w).min(gt.hi));
         let r = self.range;
         if hi < r.lo || lo > r.hi {
-            return;
+            return true;
         }
         let t = t.clamp(r.lo, r.hi);
         let crease = self.at_crease([ru, rv]);
@@ -3230,6 +3245,13 @@ impl<'a> Search<'a> {
             foot: None,
             ends: None,
         });
+        true
+    }
+
+    /// Whether `c`, a part of the clip, reaches a side of the extent that is no seam.
+    fn at_side(&self, c: [Ivl; 2]) -> bool {
+        let far = [f64::INFINITY; 2];
+        self.past_side(&self.past_clip(c, far), &self.clip)
     }
 
     /// Cuts `t0` until each piece is far, monotone or turning, with the feet in `y` (proved
