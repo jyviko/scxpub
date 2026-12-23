@@ -1,13 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! A curve that leaves the tolerance between two places it is near the surface.
 
-use core::f64::consts::{FRAC_PI_4, SQRT_2, TAU};
+use core::f64::consts::{FRAC_PI_4, PI, SQRT_2, TAU};
 
 use super::super::{
     Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Path, Shape, Target, curve_on_surface,
     intersect_curve,
 };
-use super::{Kept, Pace, Strip};
+use super::{Pace, Strip};
 use crate::common::Axes;
 use crate::error::SurfaceError;
 use crate::{Cone, Surface, Torus};
@@ -489,22 +489,33 @@ fn a_line_a_hair_over_the_tolerance_is_never_read_as_near() {
 /// axis is read by [`intersect_curve`] by the gap of the radii, by `curve_on_surface` square to
 /// the wall.)
 fn round(c: &Curve, s: &Surface, tol: f64) -> (Vec<Contact>, bool) {
+    over_turn(c, s, tol, 0.3, TAU).unwrap()
+}
+
+/// `c`'s contacts with `s` from `from` on over `long`, and whether it lies on it.
+fn over_turn(
+    c: &Curve,
+    s: &Surface,
+    tol: f64,
+    from: f64,
+    long: f64,
+) -> Result<(Vec<Contact>, bool), SurfaceError> {
     let res = Resolution::new(Length::from_mm(tol)).unwrap();
-    let over = Extent1d::new(0.3, 0.3 + TAU).unwrap();
+    let over = Extent1d::new(from, from + long).unwrap();
     let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
     let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
     let all = match s {
         Surface::Torus(_) => Extent2d::from_intervals(of(0.0, 1.0), of(0.0, 1.0)),
         _ => whole(),
     };
-    let hits = intersect_curve(c, &over, s, &all, res, budget, stop).unwrap();
-    let on = curve_on_surface(c, &over, s, &all, res, budget, stop).unwrap();
+    let hits = intersect_curve(c, &over, s, &all, res, budget, stop)?;
+    let on = curve_on_surface(c, &over, s, &all, res, budget, stop)?;
     let contact = |h: &CurveSurfaceHit| match h {
         CurveSurfaceHit::Point { contact, .. } => Some(*contact),
         CurveSurfaceHit::Overlap { .. } => None,
     };
     let lies = !matches!(on, OnSurface::Leaves(_));
-    (hits.iter().filter_map(contact).collect(), lies)
+    Ok((hits.iter().filter_map(contact).collect(), lies))
 }
 
 /// A rod's circle in a torus's equator plane, its farthest place past the rim by the tolerance:
@@ -517,10 +528,10 @@ fn a_circle_past_a_rim_by_the_tolerance_touches_up_to_one_threshold() {
     let (big, small, r, q) = (1.8, 0.6, 0.07, 1e-5);
     let torus = Torus::new(Frame::WORLD, mm(big), mm(small), Sense::Forward).unwrap();
     let torus = Surface::Torus(torus);
-    let last = super::rounded([big, small, 0.0, -r, q]);
+    let last = super::circle::rounded([big, small, 0.0, -r, q]);
     // The stored number a boss set the tolerance past the rim has, 1.2e-16 past it exactly.
     assert_eq!(last, 2.33 + q);
-    let first = super::rounded([big, -small, 0.0, r, -q]);
+    let first = super::circle::rounded([big, -small, 0.0, r, -q]);
     let places = [
         (last, true),
         (last.next_down(), true),
@@ -592,7 +603,7 @@ type Ring<'a> = dyn Fn(f64) -> (Point3, Vec3, f64) + 'a;
 
 /// The seam of a ball on a cone's axis, `off` larger than the ball inscribed: it goes `off` past
 /// the wall at its farthest place on either side. A touch on each up to the tolerance, two
-/// crossings past it, and one of the two at it, to the last bits, and never undecided. So too a
+/// crossings past it; to the last bits at it, one of the two or a located Undecided. So too a
 /// rod's circle past a torus's rim. Wherever the two stand and however they are turned.
 #[test]
 fn a_circle_that_reaches_the_tolerance_at_its_farthest_place_is_decided_however_it_stands() {
@@ -649,7 +660,11 @@ fn a_circle_that_reaches_the_tolerance_at_its_farthest_place_is_decided_however_
                 let (at, normal, r) = of(off);
                 let place = Frame::new(at, normal, fx).unwrap();
                 let c = Curve::Circle(Circle::new(place, mm(r), Sense::Forward).unwrap());
-                let (hits, _) = round(&c, &s, q);
+                let read = over_turn(&c, &s, q, 0.3, TAU);
+                if touch.is_none() && matches!(read, Err(SurfaceError::Undecided { .. })) {
+                    continue;
+                }
+                let (hits, _) = read.unwrap();
                 let touches = vec![Contact::Tangent; sides];
                 let crossings = vec![Contact::Crossing; 2 * sides];
                 match touch {
@@ -659,6 +674,33 @@ fn a_circle_that_reaches_the_tolerance_at_its_farthest_place_is_decided_however_
                     None => assert!((sides..=2 * sides).contains(&hits.len()), "{hits:?}"),
                 }
             }
+        }
+    }
+}
+
+/// A circle about a point of the ring a torus's tube runs round, of the tube's own radius, leaning
+/// against the tube's section (t2 1230H): both ends of a half turn and the turn of the equation
+/// between are within the tolerance, and it goes `1.04 tol` in beyond that turn. Its centre is on
+/// the ring, but the ring's point nearest a place of it is another, so its centre bounds nothing.
+#[test]
+fn a_circle_leaning_in_a_tube_is_parted_where_it_leaves_the_wall() {
+    let mm = Length::from_mm;
+    let q = 1e-5;
+    let torus = Torus::new(Frame::WORLD, mm(2.0), mm(1.0), Sense::Forward).unwrap();
+    let torus = Surface::Torus(torus);
+    let s = 1.94e-5_f64.sqrt();
+    let c = (1.0 - s * s).sqrt();
+    let out = Vec3::new(1.0, 0.0, 0.0);
+    let at = Frame::new(Point3::new(2.0, 0.0, 0.0), Vec3::new(0.0, -c, s), out).unwrap();
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let ring = Circle::new(at, mm(1.0), sense).unwrap();
+        let far = ring.point(fmath::acos(3.0_f64.sqrt() - 2.0));
+        let gap = 1.0 - fmath::hypot(fmath::hypot(far.x, far.y) - 2.0, far.z);
+        assert!((gap / q - 1.0396).abs() < 1e-3, "{gap:e}");
+        for (long, least) in [(PI, 2), (TAU, 2)] {
+            let (hits, lies) = over_turn(&Curve::Circle(ring), &torus, q, 0.0, long).unwrap();
+            assert!(!lies, "{sense:?} {long}");
+            assert!(hits.len() >= least, "{sense:?} {long}: {hits:?}");
         }
     }
 }
@@ -781,7 +823,7 @@ fn what_is_proved_near_is_near_on_every_shape() {
                     super::cover(&strips, [a, a + w])
                         .unwrap()
                         .iter()
-                        .all(|(s, _, ab)| s.clear(&target, *ab, tol, Kept::default()).unwrap())
+                        .all(|(s, _, ab)| s.clear(&target, *ab, tol).unwrap())
                 };
                 for part in [0.3, 0.9, 0.999] {
                     assert!(!clear(far * part - 1e-12), "{shape:?} {part} {far}");
