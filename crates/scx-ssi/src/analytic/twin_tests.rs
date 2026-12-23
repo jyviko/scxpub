@@ -671,7 +671,8 @@ fn two_half_cylinders_touch_along_both_rulings() {
         let f = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
         Surface::Cylinder(Cylinder::new(f, Length::from_mm(3.0), Sense::Forward).unwrap())
     };
-    let whole = 1.0;
+    // (a cylinder's u runs over its rim, 2 pi r)
+    let whole = std::f64::consts::TAU * 3.0;
     let half = Extent2d::from_bounds(0.0, 0.0, whole / 2.0, 4.0).unwrap();
     let (a, b) = (wall(Vec3::X), wall(-Vec3::X));
     let ps = pieces(ask(&a, &half, &b, &half));
