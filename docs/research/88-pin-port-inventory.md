@@ -151526,9 +151526,10 @@ well, were still refused as a thin wall.
 - Tests: scx-surface `a_turn_s_angle_is_its_point_s`, scx-ssi `the_nets_of_a_revolution_and_its_turned_copy_cover_each_other`,
   `nets_of_one_revolution_cut_at_different_heights_cover_their_common_stretch`, scx-make
   `a_spindles_net_turned_about_its_own_axis_is_one_body`.
-- **Debts that went away**: two walls that are nets of one round cylinder, sharing whole sides or parts of each, were joined on the pin's
-  sampled steps and owed `BoundaryCurve` or `CoincidentPatches`. They are proved now and owe nothing. The same walls dented in
-  their middles are no revolution and owe as before (scx-boolean `walls_that_share_their_sides_are_united_and_owe_the_boundary_curve`,
+- **Debts that went away**: two walls that are nets of one round cylinder and share whole sides, or face each other over parts of each, were
+  joined on the pin's sampled steps and owed `BoundaryCurve` or `CoincidentPatches`. They are proved now and owe nothing. Two such walls of
+  more than half a turn with one normal still owe `CoincidentPatches`, as before. Walls dented in their middles are no revolution and are
+  marked as before (scx-boolean `walls_that_share_their_sides_are_united_and_owe_the_boundary_curve`,
   `curved_walls_that_coincide_over_part_of_each`).
 - Cost: one pass over each net of a pair of nets the certificate left; not measured.
 - sampled: none. retries: none. No pin function was ported.

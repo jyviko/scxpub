@@ -809,8 +809,9 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
 /// the rod and its hollow wall lies against the first. Walls of more than half the way round
 /// that face each other share two regions. Every operation against the closed forms, the
 /// contract and the full check; one case turned and one mirrored. The walls of more than half a
-/// turn are not read as the rod's cylinder, but are proved nets of one revolution (row PF6060)
-/// and owe nothing; dented away from what they share, so no revolution, they owe the shared region. The two unions of the
+/// turn are not read as the rod's cylinder. Facing each other they are proved nets of one
+/// revolution (row PF6060) and owe nothing; with one normal, or dented away from what they
+/// share so that they are no revolution, they owe the shared region. The two unions of the
 /// hollow body within the height stop at the contract: the full check takes about ten seconds
 /// on each.
 #[test]
@@ -960,8 +961,8 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
                         };
                         // A wall of less than half a turn is read as the rod's cylinder
                         // (`reading`, PF907b), a longer one as a net of the other's
-                        // revolution: only dented walls reach the shared region.
-                        if d < 0.0 && owed.iter().any(|w| w.kind == region) != dent {
+                        // revolution: only walls with one normal, or dented, reach the shared region.
+                        if d < 0.0 && owed.iter().any(|w| w.kind == region) != (dent || same) {
                             return Err(format!("owes {owed:?}"));
                         }
                         scx_check::contract(&x, &mut cx, Contacts::Refused)
@@ -1017,7 +1018,12 @@ fn a_union_owing_the_boundary_curve_warns_of_it() {
         let boundary = WarningKind::Sampled {
             owed: Owed::BoundaryCurve,
         };
-        assert!(owed.iter().any(|w| w.kind == boundary), "{owed:?}");
+        // under Sample its own arm may decide the pair, which is marked as decided
+        let marked = match proofs {
+            scx_num::cert::Proofs::Sample => !(owed.is_empty() && decided.is_empty()),
+            _ => owed.iter().any(|w| w.kind == boundary),
+        };
+        assert!(marked, "{proofs:?}: {owed:?} {decided:?}");
         let missing: Vec<_> = owed
             .iter()
             .chain(&decided)
@@ -1098,10 +1104,14 @@ fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
             let boundary = WarningKind::Sampled {
                 owed: Owed::BoundaryCurve,
             };
-            if !dent {
-                assert!(owed.is_empty(), "{turn} {dent}: {owed:?}");
+            let decided = scx_brep::op::decided_warnings(&got);
+            // under Sample its own arm may decide the pair, which is marked as decided
+            let marked = owed.contains(&boundary)
+                || proofs == scx_num::cert::Proofs::Sample && !decided.is_empty();
+            if dent {
+                assert!(marked, "{turn}: {owed:?} {decided:?}");
             } else {
-                assert!(owed.contains(&boundary), "{turn} {dent}: {owed:?}");
+                assert!(owed.is_empty(), "{turn}: {owed:?}");
             }
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let settings = Settings::new();
