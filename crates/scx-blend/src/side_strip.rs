@@ -20,8 +20,8 @@
 //! **One curve at each height.** That a section is one curve needs every column to run through the
 //! heights read, so the columns are proved to reach the foot and `used` below it, with nothing let
 //! off at either end. Sections run on over the ends of the parameter across only where the surface
-//! itself is joined there along every column and the side takes all of it ([`joined`]): then the
-//! two ends are one curve, and the cone and the sense of fall read over both hold across it. A side
+//! itself is joined there exactly and the side takes all of it, once ([`joined`]): then the two
+//! ends are one column, and the cone and the sense of fall read over both hold across it. A side
 //! cropped short of that is read pair by pair, as any two pieces of it.
 
 use core::f64::consts::FRAC_PI_2;
@@ -30,11 +30,13 @@ use scx_brep::Face;
 use scx_brep::op::Cx;
 use scx_num::budget::Budget;
 use scx_num::domain::ParamDomain;
+use scx_num::eft::two_sum;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::closure::closed_exactly;
 use scx_surface::Surface;
 
 use crate::edge_reach::PIECES;
@@ -302,20 +304,30 @@ fn clear_over(
     Ok(true)
 }
 
-/// Whether `surface`, over all of `s` across, is joined end to end along every column: `s` a whole
-/// period, or all of a net whose two end rows are the same points and weights to rounding. The columns at the
-/// two ends are then one curve, read by one parameter down.
+/// Whether the columns of `surface` at the two ends of `s` are one curve, proved: `surface` is a net
+/// whose two end rows are the same points and weights exactly
+/// ([`scx_nurbs_surface::closure::closed_exactly`]), and `s` is as long as the net, to the last bit. On a net
+/// that records no period `s` is then its whole domain; on one that does, `s` may start anywhere, its
+/// ends the one column a period apart. Rows that agree to a tolerance only may cross on the way down,
+/// and a box wider than the net holds some columns twice: neither is joined, and the ends are read as
+/// any two pieces. No other surface is told joined.
 fn joined(surface: &Surface, down_u: bool, s: [f64; 2]) -> bool {
+    let Surface::Nurbs(n) = surface else {
+        return false;
+    };
     let (domain, axis) = if down_u {
         (surface.domain().v, ParamAxis::V)
     } else {
         (surface.domain().u, ParamAxis::U)
     };
-    match (domain, surface) {
-        (ParamDomain::Periodic { period, .. }, _) => s[1] - s[0] >= period,
-        (ParamDomain::Bounded(whole), Surface::Nurbs(n)) => {
-            s[0] <= whole.min() && s[1] >= whole.max() && n.closes(axis)
+    let Some(length) = closed_exactly(n, axis) else {
+        return false;
+    };
+    match domain {
+        ParamDomain::Periodic { period, .. } => {
+            period == length && two_sum(s[1], -s[0]) == (length, 0.0)
         }
+        ParamDomain::Bounded(whole) => s == [whole.min(), whole.max()],
         _ => false,
     }
 }
@@ -400,6 +412,42 @@ mod tests {
                 assert!(!joined(&s, false, [0.1, 0.9]));
                 assert_eq!(told(&s, [0.1, 0.9]), cropped);
                 assert_eq!(told(&s, [0.0, 1.0]), cropped);
+            }
+        }
+    }
+
+    /// The ends of a side 0.0004 apart at the foot, and as far apart the other way 4 down, cross 2 down.
+    /// 1000 m from the origin a net's ends pass for closed so far apart, with a period or without,
+    /// but the side is not joined there. A box wider than the net is not joined either.
+    #[test]
+    fn a_side_whose_ends_cross_is_not_joined_however_far_out() {
+        for far in [0.0, 1e6] {
+            let ends = |by: f64| {
+                let mut row = round(1.0);
+                row[0][0] = by;
+                row[12][0] = -by;
+                for p in &mut row {
+                    p[1] += far;
+                }
+                row
+            };
+            for (by, clear) in [(0.0, true), (2e-4, false)] {
+                let net = ruled(&ends(by), &ends(-by));
+                let repeats = net.clone().with_period(ParamAxis::U).ok();
+                assert_eq!(repeats.is_some(), clear || far > 0.0, "{far} {by}");
+                for s in repeats.iter().chain([&net]) {
+                    let s = Surface::Nurbs(s.clone().into());
+                    assert_eq!(joined(&s, false, [0.0, 1.0]), clear, "{far} {by}");
+                    assert_eq!(told(&s, [0.0, 1.0]), clear, "{far} {by}");
+                }
+                let Some(s) = repeats.map(|s| Surface::Nurbs(s.into())) else {
+                    continue;
+                };
+                assert_eq!(joined(&s, false, [0.25, 1.25]), clear);
+                for wide in [[0.0, 1.125], [-0.25, 1.0]] {
+                    assert!(!joined(&s, false, wide));
+                    assert!(!told(&s, wide));
+                }
             }
         }
     }

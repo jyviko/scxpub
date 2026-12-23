@@ -2059,7 +2059,7 @@ fn edges_hold_above(
     f: FaceId,
     rims: &BTreeSet<scx_brep::EdgeId>,
     frame: &Frame,
-    floor: f64,
+    mut floor: f64,
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
 ) -> Result<Above, InsertError> {
@@ -2090,21 +2090,22 @@ fn edges_hold_above(
     };
     if let Some(p) = lowest {
         let height = (p - frame.origin()).dot(up);
-        if !(height.is_finite() && height >= floor) {
+        // clear only where the least there is stands at or above the floor
+        if !(height.is_finite() && height - rise >= floor) {
             match scx_bodyq::face_contains(body, f, p, budget, cx.stop) {
                 Ok(false) => {}
                 Err(BodyqError::Cancelled) => return Err(InsertError::Stopped),
                 Err(BodyqError::Exhausted { limit }) => {
                     return Err(InsertError::Exhausted(scx_num::budget::Exhausted { limit }));
                 }
-                Ok(true) => return Ok(Above::No),
-                Err(_) => return Ok(Above::Untold),
+                Ok(true) if height + rise < floor => return Ok(Above::No),
+                Ok(true) | Err(_) => return Ok(Above::Untold),
             }
+            // a lowest point in the face but a hair from the one read has an edge between them, no
+            // more than `rise` above it
+            floor += rise;
         }
     }
-    // a lowest point in the face but a hair from the one read has an edge between them, no more
-    // than `rise` above it
-    let floor = floor + rise;
     for u in face.uses() {
         let e = u.edge().id();
         if rims.contains(&e) {
@@ -2137,24 +2138,33 @@ fn edges_hold_above(
     Ok(Above::Yes)
 }
 
-/// The lowest point along `up` of a sphere or a ring torus, and how far above it the surface rises
-/// at most between it and the true one: every other point where such a surface is level is its
+/// The lowest point along `up` of a sphere or a ring torus, and how far its height may lie from the
+/// least there is, and the surface's between the two: every other point where such a surface is level is its
 /// highest or a saddle, or one of a level circle of them (a torus about `up`).
 ///
 /// **A torus.** With `up = (x, y, z)` in the torus's frame and `p` the length of `(x, y)`, the
 /// height at the angle `a` round the axis from the lowest side and `b` round the tube is
 /// `-(R + r cos b) p cos a + r z sin b`, least where `a = 0`, `cos b = p`, `sin b = -z`. The point
-/// is built from those, so it is on the tube however small `p` is. `x` and `y` carry an error `e` of
-/// a few roundings, so the lowest side is known to an angle of `min(e / p, pi)`, and along the
-/// lowest circle over that angle the height rises by at most `R p min(e^2 / 2 p^2, 2) <= 2 R e`,
-/// round the tube by less than `r e`. So one point stands for all: a true lowest point in the face
-/// with the point read outside it has the face's boundary between the two, within that rise, and
-/// the edges are read as well.
+/// is built from those, so it is on the tube however small `p` is.
+///
+/// Round the axis the height is a linear function of the unit vector `(cos a, sin a)`, least where that
+/// is `-(x, y) / p`. With `(x, y)` read `e` off as a vector, each unit vector's height is read within
+/// `e` for each 1 from the axis; the one least by the reading is then at most `2 e` above the least,
+/// whatever `p` is. The same holds round the tube with `(p, z)`. So the point read is at most
+/// `2 e (R + 2 r)` above the lowest one, and its own coordinates, from the torus's origin, are rounded
+/// besides. A true lowest point in the face with the point read outside it has the face's boundary
+/// between the two within that rise, and the edges are read as well.
 ///
 /// `None` for a torus whose tube reaches its axis, and any other surface.
 fn lowest_point(s: &Surface, up: Vec3) -> Option<(Point3, f64)> {
+    // what a unit vector's components, read in a frame, are off by
+    let e = 16.0 * f64::EPSILON;
+    let off = |o: Point3, reach: f64| e * (o.to_vec().length() + reach);
     match s {
-        Surface::Sphere(s) => Some((s.frame().origin() - up * s.radius().mm(), 0.0)),
+        Surface::Sphere(s) => {
+            let (o, r) = (s.frame().origin(), s.radius().mm());
+            Some((o - up * r, off(o, r)))
+        }
         Surface::Torus(t) => {
             let (big, small) = (t.major().mm(), t.minor().mm());
             if big <= small {
@@ -2173,7 +2183,8 @@ fn lowest_point(s: &Surface, up: Vec3) -> Option<(Point3, f64)> {
             let low = f.origin()
                 - (axes[0] * cos + axes[1] * sin) * (big + small * level / all)
                 - axes[2] * (small * z / all);
-            Some((low, 32.0 * f64::EPSILON * (2.0 * big + small)))
+            let rise = 2.0 * e * (big + 2.0 * small) + off(f.origin(), big + small);
+            Some((low, rise))
         }
         _ => None,
     }
@@ -3345,6 +3356,46 @@ mod tests {
             let mut budget = cx.budget();
             let read = stands_above(&part, &tube, &BTreeSet::new(), &foot, &mut budget, &cx);
             assert_eq!(read, Ok(stands), "{up:?} {turn} {high}");
+        }
+    }
+
+    /// The lowest point in the face, at the floor to rounding, is not told from one below it: the
+    /// floor a hair under its height is clear, one a hair over is not, and between them neither is said.
+    #[test]
+    fn a_lowest_point_at_the_floor_to_rounding_is_not_told() {
+        let axis = Vec3::new(1.0, 1.0, 1.0) * (1.0 / 3.0_f64.sqrt());
+        let across = Vec3::new(1.0, -1.0, 0.0);
+        let low = across * -(1.0 / across.length());
+        let up = {
+            // 1e-6 off the axis, so the least point is the arc's middle and well under its ends
+            let leant = axis - low * 1e-6;
+            leant * (1.0 / leant.length())
+        };
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let part = underside(axis, low, (10_000.0, 2.5), &mut cx);
+        let f = part
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .unwrap();
+        let foot = Frame::new(Point3::new(0.0, 0.0, 0.0), up, axis.cross(low)).unwrap();
+        let up: Vec3 = foot.z().into();
+        let (p, rise) = lowest_point(f.surface(), up).unwrap();
+        let height = p.to_vec().dot(up);
+        assert!(rise > 0.0 && rise < 1e-9, "{rise}");
+        for (by, want) in [
+            (-2.0, Above::Yes),
+            (-0.5, Above::Untold),
+            (0.0, Above::Untold),
+            (0.5, Above::Untold),
+            (2.0, Above::No),
+        ] {
+            let mut budget = cx.budget();
+            let floor = height + by * rise;
+            let rims = BTreeSet::new();
+            let read = edges_hold_above(&part, f.id(), &rims, &foot, floor, &mut budget, &cx);
+            assert_eq!(read, Ok(want), "{by}");
         }
     }
 
