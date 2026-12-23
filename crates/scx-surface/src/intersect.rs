@@ -1516,6 +1516,36 @@ impl Path {
         ROUNDING * (curve + o + size)
     }
 
+    /// A bound on the error of each of a control point's coordinates in the target's axes
+    /// ([`Path::pieces`], before the weight), from the world coordinates that axis takes: one it
+    /// has no part of, however large, adds nothing to it.
+    fn coordinate_errors(&self, target: &Target) -> [f64; 3] {
+        /// Ulps of the size: the point (its hyperbolic functions within a few ulps), the shift
+        /// to the axes' origin and the dot product.
+        const STEPS: f64 = 24.0 * f64::EPSILON;
+        let s = self.extent.min().abs().max(self.extent.max().abs());
+        let ax = &target.axes;
+        let size = |o: Point3, a: Vec3, fa: f64, b: Vec3, fb: f64| {
+            let of =
+                |o: f64, a: f64, b: f64, z: f64| o.abs() + a.abs() * fa + b.abs() * fb + z.abs();
+            [
+                of(o.x, a.x, b.x, ax.o.x),
+                of(o.y, a.y, b.y, ax.o.y),
+                of(o.z, a.z, b.z, ax.o.z),
+            ]
+        };
+        let [x, y, z] = match self.kind {
+            PathKind::Line { origin, direction } => size(origin, direction, s, direction, 0.0),
+            PathKind::Conic { centre, a, b } => size(centre, a, 1.0, b, 1.0),
+            PathKind::Parabola { vertex, a, b } => size(vertex, a, s * s, b, s),
+            PathKind::Hyperbola { centre, a, b } => {
+                let most = fmath::cosh(s);
+                size(centre, a, most, b, most)
+            }
+        };
+        [ax.x, ax.y, ax.z].map(|v| STEPS * (v.x.abs() * x + v.y.abs() * y + v.z.abs() * z))
+    }
+
     /// No less than the curve's speed in its parameter anywhere on the extent.
     fn speed(&self) -> f64 {
         let s = self.extent.min().abs().max(self.extent.max().abs());

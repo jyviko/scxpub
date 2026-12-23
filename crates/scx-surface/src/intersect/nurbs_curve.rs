@@ -212,7 +212,16 @@ pub(super) fn isolate(
                 lo: span.lo,
                 hi: span.hi,
             };
-            forms(&span.net).map(|forms| Strip { forms, map, near })
+            let big = span.net.iter().fold(0.0_f64, |m, ([x, y, z, h], _)| {
+                m.max(x.abs().max(y.abs()).max(z.abs()) / h)
+            });
+            let rounding = rounding_of(target, big);
+            forms(&span.net).map(|forms| Strip {
+                forms,
+                map,
+                near,
+                rounding,
+            })
         };
         spans.iter().zip(&flat).map(strip).collect()
     };

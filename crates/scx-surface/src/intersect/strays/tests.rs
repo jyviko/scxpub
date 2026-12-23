@@ -380,6 +380,39 @@ fn a_stretch_takes_the_spans_it_runs_over() {
     assert!(still.farthest(&at(ZONE), &at(ZONE - 3e-12), 1.0) < ZONE);
 }
 
+/// A curve that runs at the tolerance itself, to the last bits, is near where its ends are; one a
+/// ten-thousandth of the tolerance over is found, also where both are moved `2^26` along y, which
+/// has no part in the distance.
+#[test]
+fn a_curve_at_the_tolerance_itself_is_read_as_its_ends() {
+    let q = 1e-5;
+    for up in [0.0, FAR_UP] {
+        let frame = Frame::from_axes(
+            Point3::new(0.0, up, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let r = Length::from_mm(1.0);
+        let cone = Surface::Cone(Cone::new(frame, r, FRAC_PI_4, Sense::Forward).unwrap());
+        let target = Target::of(&cone).unwrap();
+        for (at, far) in [
+            (1.0 - 1e-11, false),
+            (1.0, false),
+            (1.0 + 1e-11, false),
+            (1.0001, true),
+        ] {
+            let x = 1.0 + SQRT_2 * q * at;
+            let from = Point3::new(x, up, 0.0);
+            let line = Curve::Line(Line::new(from, Vec3::new(1.0, 0.0, 1.0)).unwrap());
+            let strips = strips(&line, 0.0, 1.0, &target);
+            let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+            let read = super::stray(&line, &target, &strips, [0.0, 1.0], q, budget, stop);
+            assert_eq!(read.map(|t| t.is_some()), Ok(far), "{up} {at}");
+        }
+    }
+}
+
 /// What is proved near is near at every place looked at, on every shape whose equation is no
 /// function of the distance, by lines and circles through each; and a short piece is proved
 /// for a tolerance half as large again as its farthest place.
@@ -464,7 +497,7 @@ fn what_is_proved_near_is_near_on_every_shape() {
                         .all(|(s, _, ab)| s.clear(&target, *ab, tol).unwrap())
                 };
                 for part in [0.3, 0.9, 0.999] {
-                    assert!(!clear(far * part), "{shape:?} {part} {far}");
+                    assert!(!clear(far * part - 1e-12), "{shape:?} {part} {far}");
                 }
                 proved += i32::from(clear(1.5 * far + 1e-9));
                 short += i32::from(parts == 4096);

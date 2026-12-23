@@ -23,8 +23,10 @@
 //! as near.
 //!
 //! What is proved is a distance of no more than `tol` itself: every error is in the polynomials'
-//! own bounds, and none is added to `tol`. So a curve that runs at `tol` from the surface to
-//! within the rounding of its coordinates is undecided too.
+//! own bounds, and none is added to `tol`. Only a curve that runs at `tol` from the surface, to
+//! within what those bounds can tell (a ball's circle a tolerance past the wall it was made to
+//! touch), is read as its events are, near where they are near: a cell of it must be proved
+//! within a few roundings of an event's distance ([`Strip::clear`]).
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
@@ -50,6 +52,8 @@ pub(super) struct Strip {
     pub(super) map: Map,
     /// Whether the piece is already proved within `tol` of the surface.
     pub(super) near: bool,
+    /// No less than the rounding of an event's distance on the piece.
+    pub(super) rounding: f64,
 }
 
 /// How far a curve can go: what bounds its distance between two events by theirs.
@@ -306,11 +310,6 @@ fn square(f: &Bounded) -> Result<Bounded, SurfaceError> {
     defect(f.mul(f))
 }
 
-/// Whether `f` is proved to be zero or more over its cell: every coefficient beyond its error.
-fn holds(f: &Bounded) -> bool {
-    f.err.is_finite() && f.f.min_coefficient() >= f.err
-}
-
 /// A strip over one cell.
 struct Cell {
     x: Bounded,
@@ -321,12 +320,14 @@ struct Cell {
     rad2: Bounded,
     /// The distance asked.
     tol: f64,
+    /// How many of its own errors a form must be above zero by: one proves it, and with less
+    /// than none it is only not told from zero.
+    by: f64,
 }
 
 impl Strip {
-    /// A piece the analytic arms read: `path`'s, whose coordinates are within an eighth of
-    /// [`Path::rounding`] of the curve's (that bounds an event's whole distance; a control point
-    /// is a few of its steps), times the weight.
+    /// A piece the analytic arms read: `path`'s, whose coordinates are each within
+    /// [`Path::coordinate_errors`] of the curve's, times the weight.
     pub(super) fn of(
         piece: &super::Piece,
         path: &Path,
@@ -343,10 +344,10 @@ impl Strip {
             form(&piece.h)?,
         ];
         let weight = forms[3].f.max_abs_coefficient();
-        let err = up(0.125 * path.rounding(target) * weight.max(1.0));
+        let errors = path.coordinate_errors(target);
         let [x, y, z, h] = &mut forms;
-        for f in [x, y, z] {
-            f.err = err;
+        for (f, err) in [x, y, z].into_iter().zip(errors) {
+            f.err = up(err * weight.max(1.0));
         }
         if matches!(piece.map, Map::Hyper { .. }) {
             h.err = up(gamma(8) * weight);
@@ -355,6 +356,7 @@ impl Strip {
             forms,
             map: piece.map,
             near: false,
+            rounding: path.rounding(target),
         })
     }
 
@@ -367,7 +369,7 @@ impl Strip {
 
     /// The four forms over `[a, b]` of the strip's `[0, 1]`, each with its own error. `None`
     /// where the weight is not shown to be positive.
-    fn over(&self, [a, b]: [f64; 2], tol: f64) -> Result<Option<Cell>, SurfaceError> {
+    fn over(&self, [a, b]: [f64; 2], tol: f64, by: f64) -> Result<Option<Cell>, SurfaceError> {
         let part = |f: &Bounded| {
             let n = f.f.degrees().0;
             // Two de Casteljau splits.
@@ -391,13 +393,34 @@ impl Strip {
             h,
             rad2,
             tol,
+            by,
         }))
     }
 
-    /// Whether every place of the strip over `[a, b]` is proved within `tol` of the
-    /// surface. `false` proves nothing.
+    /// Whether every place of the strip over `[a, b]` is within `tol` of the surface:
+    /// proved, or not told from it by the forms' own errors and proved within a few roundings
+    /// of an event's distance of it. `false` proves nothing.
+    ///
+    /// The second is a curve that runs at `tol` itself. What it may be over by is the lesser of
+    /// the two: a coordinate's error that hardly moves the distance does not widen the first,
+    /// and one that swamps it does not pass the second.
     fn clear(&self, target: &Target, ab: [f64; 2], tol: f64) -> Result<bool, SurfaceError> {
-        let Some(cell) = self.over(ab, tol)? else {
+        /// Of an event's rounding: the forms carry the coordinates' own through two products.
+        const FEW: f64 = 16.0;
+        Ok(self.within(target, ab, tol, 1.0)?
+            || (self.within(target, ab, tol, -2.0)?
+                && self.within(target, ab, up(tol + FEW * self.rounding), 1.0)?))
+    }
+
+    /// [`Self::clear`] of `tol` alone, each form `by` of its errors above zero.
+    fn within(
+        &self,
+        target: &Target,
+        ab: [f64; 2],
+        tol: f64,
+        by: f64,
+    ) -> Result<bool, SurfaceError> {
+        let Some(cell) = self.over(ab, tol, by)? else {
             return Ok(false);
         };
         match target.shape {
@@ -423,6 +446,11 @@ impl Strip {
 }
 
 impl Cell {
+    /// Whether `f` is zero or more over the cell: every coefficient beyond its error, `by` times.
+    fn holds(&self, f: &Bounded) -> bool {
+        f.err.is_finite() && f.f.min_coefficient() >= self.by * f.err
+    }
+
     /// Within `d` of the cone `rho = W`, `W = r + k z`. Where the foot is on the nappe
     /// (`W + k^2 rho >= 0`) the distance is `|rho - W|` by the cosine, so with `e = d / cos`
     /// it is `W - e <= rho <= W + e`; past the apex it is the distance from the apex. Each is a
@@ -434,30 +462,30 @@ impl Cell {
         let e = times(&self.h, one(self.tol) * lean);
         let outer = defect(wall.add(&e))?;
         let wall2 = square(&wall)?;
-        if holds(&outer) && holds(&defect(square(&outer)?.sub(&self.rad2))?) {
+        if self.holds(&outer) && self.holds(&defect(square(&outer)?.sub(&self.rad2))?) {
             // `rho <= W + e` from here. A ruling that ends at the apex has `W = 0` there, to its
             // rounding, so `W` may be `-s` too: a foot off the nappe has `rho <= s / k^2`, and is
             // `s / |k|` or less along the axis from the apex, so within `d` of it for this `s`.
             let s = (one(self.tol) * one(k).square() / lean).lo.max(0.0);
-            let from_apex = holds(&defect(wall.add(&times(&self.h, one(s))))?);
+            let from_apex = self.holds(&defect(wall.add(&times(&self.h, one(s))))?);
             if from_apex {
                 // perf: `rho^2 >= W^2 - W e / 2 - e^2 / 2`, which gives `rho >= W - e` for
                 // every `W >= 0` (past `W = e` the right side is `(W - e)^2` or more), so a
                 // curve on the cone runs up to the apex in a few cells, not down to `tol` by halves.
                 let slack = defect(outer.mul(&e))?.scale(0.5);
                 let floor = defect(self.rad2.sub(&wall2))?;
-                if holds(&defect(floor.add(&slack))?) {
+                if self.holds(&defect(floor.add(&slack))?) {
                     return Ok(true);
                 }
                 let inner = square(&defect(wall.sub(&e))?)?;
-                if holds(&defect(self.rad2.sub(&inner))?) {
+                if self.holds(&defect(self.rad2.sub(&inner))?) {
                     return Ok(true);
                 }
             }
-            if holds(&defect(e.sub(&wall))?) {
+            if self.holds(&defect(e.sub(&wall))?) {
                 // `W <= e`: nothing is nearer the axis than allowed.
                 let k4 = one(k).square().square();
-                if from_apex || holds(&defect(times(&self.rad2, k4).sub(&wall2))?) {
+                if from_apex || self.holds(&defect(times(&self.rad2, k4).sub(&wall2))?) {
                     return Ok(true);
                 }
             }
@@ -469,7 +497,7 @@ impl Cell {
         let up = defect(self.z.add(&times(&self.h, one(r) / one(k))))?;
         let ball = square(&times(&self.h, one(self.tol)))?;
         let ball = defect(defect(ball.sub(&self.rad2))?.sub(&square(&up)?))?;
-        Ok(holds(&ball))
+        Ok(self.holds(&ball))
     }
 
     /// Within `d` of the torus: between the tori of tube `s = small +- d`. With
@@ -485,7 +513,7 @@ impl Cell {
             defect(far2.add(&times(&h2, q)))
         };
         let outer = s_of(one(small) + one(self.tol))?;
-        if !holds(&defect(across.sub(&square(&outer)?))?) && !holds(&outer.scale(-1.0)) {
+        if !self.holds(&defect(across.sub(&square(&outer)?))?) && !self.holds(&outer.scale(-1.0)) {
             return Ok(false);
         }
         let inner = one(small) - one(self.tol);
@@ -493,7 +521,7 @@ impl Cell {
             return Ok(true);
         }
         let inner = s_of(inner)?;
-        Ok(holds(&inner) && holds(&defect(square(&inner)?.sub(&across))?))
+        Ok(self.holds(&inner) && self.holds(&defect(square(&inner)?.sub(&across))?))
     }
 
     /// Within `d` as [`Target::distance`] reads these two surfaces: `|F|` over the gradient's
@@ -509,11 +537,11 @@ impl Cell {
         let g2 = defect(defect(square(gx)?.add(&square(gy)?))?.add(&square(gz)?))?;
         let h2 = square(&self.h)?;
         let room = times(&defect(g2.mul(&h2))?, one(4.0) * one(self.tol).square());
-        if holds(&defect(room.sub(&square(f)?))?) {
+        if self.holds(&defect(room.sub(&square(f)?))?) {
             return Ok(true);
         }
         let room = times(&h2, one(2.0) * one(r) * one(self.tol));
-        Ok(holds(&defect(room.sub(f))?) && holds(&defect(room.add(f))?))
+        Ok(self.holds(&defect(room.sub(f))?) && self.holds(&defect(room.add(f))?))
     }
 }
 
