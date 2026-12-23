@@ -601,6 +601,17 @@ pub enum InsertError {
         /// Why.
         cause: scx_brep::seam::SeamError,
     },
+    /// Whether, or where, a face's own seam runs through a hole the blend left in the face is
+    /// not decided, or the seam cut there would part the face (row `PF7087`,
+    /// [`scx_brep::seam::cut_across_holes`]).
+    SeamUndecided {
+        /// The face.
+        face: FaceId,
+        /// The piece of its seam.
+        seam: EdgeId,
+        /// The edge of the face that meets it (the piece itself where no one edge does).
+        edge: EdgeId,
+    },
     /// An open round's trim crosses or runs along a seam of a cylinder beside it with no
     /// vertex of the seam there (row `PF6107`, [`crate::seam_pieces::seams_clear`]): the trim
     /// does not split the seam, and the face's loops would cross.
@@ -1234,6 +1245,7 @@ impl InsertError {
             // a corner style picked where it does not resolve (row PF5508)
             | Self::CornerPick { .. }
             | Self::SeamCrossed { .. }
+            | Self::SeamUndecided { .. }
             | Self::SeamUnresolved { .. } => ErrorKind::Unsupported,
             Self::RollRefused { why, .. } => why.kind(),
             Self::RestUnsettled { gap: Err(e), .. } => e.kind(),
@@ -1298,6 +1310,7 @@ impl InsertError {
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::SeamCrossed { .. } => "blend_seam_crossed",
+            Self::SeamUndecided { .. } => "blend_seam_undecided",
             Self::SeamUnresolved { .. } => "blend_seam_unresolved",
             Self::RollRefused { .. } => "blend_roll_refused",
             Self::Touching { .. } => "blend_touching_faces",
@@ -1650,6 +1663,10 @@ impl fmt::Display for InsertError {
                 f,
                 "the round's trim crosses a cylinder's seam with no vertex there, at ({}, {}, {}) (row PF6107)",
                 at.x, at.y, at.z
+            ),
+            Self::SeamUndecided { .. } => write!(
+                f,
+                "where the blend's edge crosses the face's seam is not decided, or the seam cut there would part the face (row PF7087)"
             ),
             Self::SeamUnresolved { .. } => write!(
                 f,
@@ -3815,53 +3832,52 @@ pub(crate) fn blend_as(
     .and_then(|done| seams_across(done, cx))
 }
 
-/// `blended` with each cylinder's, cone's or sphere's own seam that the blend's band ran across cut
-/// across the hole the band left (row `PF2138`, [`scx_brep::seam::cut_across_holes`]): the
+/// `blended` with each closed face's own seam that the blend's band ran across cut across the
+/// hole the band left (rows `PF2138`, `PF7087`, [`scx_brep::seam::cut_across_holes`]): the
 /// pin turns a cylinder's seam out of the band before the blend and back after
 /// (solidcore#3459, `seam_turns_off_chain` and `seams_back`), and its turn back cuts the
 /// seam there; scx's band runs across the seam as it is (LP1-NG1), so the cut is made here,
-/// on the faces the blend made or changed, decided from the geometry. A face with no hole
-/// across its seam is left as it is. The pin refuses the cone's case (its turned cone
-/// builds an invalid blend, so it takes no turn there and the band's rail fails at the
-/// seam); scx builds it with the seam cut, as for a cylinder.
+/// on the faces the blend made or changed, decided from the geometry, whole seams and seams
+/// other features have split alike. A face with nothing across its seam is left as it is; one
+/// where that is not decided is refused. An edge whose pcurve crosses nowhere, and which only its
+/// gap could take across, leaves the seam whole, and says so where the gap is more than the resolution. The pin refuses
+/// the cone's, sphere's and torus's cases (it turns cylinders' seams only); scx builds them
+/// with the seam cut, as for a cylinder.
 ///
 /// # Errors
 ///
+/// [`InsertError::SeamUndecided`] where a crossing is not decided,
 /// [`InsertError::SeamAcross`] where a cut decided is not written, and
 /// [`InsertError::Finish`] where the cut draft does not finish.
-fn seams_across(blended: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
+fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, InsertError> {
     let body = &blended.done.body;
     let faces = &blended.done.changes.faces;
-    let cylinders: Vec<FaceId> = faces
+    let mut draft = body.edit();
+    let mut cut = false;
+    let mut budget = cx.budget();
+    let mark = cx.scratch.owed_mark();
+    // perf: one read in the chart per edge of each such closed face and seam piece (PF7087)
+    for f in faces
         .created
         .iter()
         .map(|(f, _)| *f)
         .chain(faces.replaced.iter().map(|(f, _)| *f))
-        .filter(|&f| {
-            body.face(f).is_some_and(|x| {
-                matches!(
-                    x.surface(),
-                    Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
-                ) && x.record().loops.len() >= 2
-            })
-        })
-        .collect();
-    if cylinders.is_empty() {
-        return Ok(blended);
-    }
-    let mut draft = body.edit();
-    let mut cut = false;
-    // perf: one certified crossing count per edge of each such face (PF2138)
-    for f in cylinders {
-        let done = scx_brep::seam::cut_across_holes(&mut draft, f, cx.doc);
-        cut |= match scx_brep::seam::or_left(done, cx.trace) {
-            // a seam with no one angle is left across the hole, as one whose crossings are
-            // not decided
-            Err(scx_brep::seam::SeamError::CutShape { .. }) => false,
-            done => done.map_err(|cause| InsertError::SeamAcross { face: f, cause })?,
-        };
+    {
+        let done = scx_brep::seam::cut_across_holes(&mut draft, f, cx.doc, &mut budget, cx.stop)
+            .map_err(|cause| match cause {
+                scx_brep::seam::SeamError::Unread { stopped: true, .. } => InsertError::Stopped,
+                scx_brep::seam::SeamError::Undecided { face, seam, edge } => {
+                    InsertError::SeamUndecided { face, seam, edge }
+                }
+                cause => InsertError::SeamAcross { face: f, cause },
+            })?;
+        cut |= done.cut;
+        for owed in done.owed {
+            cx.scratch.owe(owed, Some(Entity::Face(f)));
+        }
     }
     if !cut {
+        blended.done.settle(cx.scratch, mark);
         return Ok(blended);
     }
     let (body, back) = draft
@@ -3870,7 +3886,9 @@ fn seams_across(blended: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
     let Blended { done, made, fills } = blended;
     let changes = done.changes.then(back, &body, |o| o);
     let report = reported(&body, done.report.work);
-    Ok(Blended::new(Done::new(body, changes, report), made, fills))
+    let mut done = Done::new(body, changes, report);
+    done.settle(cx.scratch, mark);
+    Ok(Blended::new(done, made, fills))
 }
 
 /// The blend of `asks` with the narrow flat `found` deleted and its corner rounded or
@@ -29515,7 +29533,8 @@ impl scx_brep::Located for InsertError {
                 edge,
                 at,
             } => [face.loci(), seam.loci(), edge.loci(), at.loci()].concat(),
-            Self::SeamUnresolved { face, seam, edge } => {
+            Self::SeamUndecided { face, seam, edge }
+            | Self::SeamUnresolved { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
             Self::Touching { vertex, at, cause } => {
@@ -29655,6 +29674,7 @@ impl InsertError {
             Self::SeamCrossed {
                 face, seam, edge, ..
             }
+            | Self::SeamUndecided { face, seam, edge }
             | Self::SeamUnresolved { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }

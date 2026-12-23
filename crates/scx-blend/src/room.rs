@@ -541,7 +541,10 @@ fn vertices(face: Face<'_>) -> BTreeSet<VertexId> {
 
 /// Whether `face` has a loop outside the region its other loops bound, where `new` holds the
 /// faces a blend made across it (module docs, **Loops left outside**). A loop whose place the
-/// enclosures do not decide is taken to be inside.
+/// enclosures do not decide is taken to be inside. A seam's edges bound nothing: the seam wraps
+/// the wall, so no blend takes it whole, and where a rail crosses it the cut that follows
+/// ([`scx_brep::seam::cut_across_holes`]) leaves out its pieces in the strip, a torus's corner
+/// too (row `PF7087`). A slit is asked as any loop.
 fn swallowed(face: Face<'_>, new: &BTreeSet<FaceId>) -> bool {
     if face.loops().len() < 2 {
         return false;
@@ -558,8 +561,14 @@ fn swallowed(face: Face<'_>, new: &BTreeSet<FaceId>) -> bool {
         FaceRecord::new(rec.surface.clone(), rec.sides, loops)
     };
     let by_blend = bounded(blended.iter().map(|l| l.record().clone()).collect());
+    let rec = face.record();
+    let seam = |e: EdgeId| {
+        let uses = rec.loops.iter().flat_map(|l| &l.uses);
+        uses.filter(|u| u.edge == e).count() == 2
+            && !scx_brep::seam::is_slit(&rec.surface, &rec.loops, e)
+    };
     rest.iter().any(|l| {
-        let Some(u) = l.uses().next() else {
+        let Some(u) = l.uses().find(|u| !seam(u.edge().id())) else {
             return false;
         };
         let at = match &u.record().geom {

@@ -17,8 +17,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use super::{
-    COPIES, CUTS, Contacts, EndOn, Event, FLAT, Halt, Line, OnWall, ROUGH_CUTS, STEPS, SeamPiece,
-    Stand, Turn, part, part_over, root, rounding, sign, spread, turned_back,
+    CLOSE, COPIES, CUTS, Contacts, EndOn, Event, FLAT, Halt, Line, MORE, OnWall, ROUGH_CUTS, STEPS,
+    SeamPiece, Stand, Turn, part, part_over, root, rounding, sign, spread, turned_back,
 };
 
 /// Parts a stretch is measured in.
@@ -228,7 +228,7 @@ impl Walk<'_> {
         let mut out = Band {
             c: f64::INFINITY,
             w: f64::INFINITY,
-            rough: first.off.lo < 0.5 * first.off.hi,
+            rough: first.off.lo < CLOSE * first.off.hi,
         };
         if !(dc.is_finite() && dw.is_finite()) {
             return out;
@@ -694,9 +694,10 @@ impl Walk<'_> {
                     continue;
                 }
                 Halt::charge(budget, stop)?;
-                // A little past both ends, where the curve is out of the band as it was: what is
-                // left beside the stretch does not start on that band's edge.
-                let more = 0.0625 * (b - a);
+                // A little past both ends, where the curve is out of the band as it was, and out
+                // of the one the stretch beside is read in ([`CLOSE`]): what is left there would else
+                // be a touch of its own.
+                let more = MORE * (b - a);
                 let over = self.rail.over;
                 let wide = [(a - more).max(over.min()), (b + more).min(over.max())];
                 let own = self.measured(wide[0], wide[1]);
