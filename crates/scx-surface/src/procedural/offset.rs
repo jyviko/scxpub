@@ -1063,11 +1063,23 @@ impl Offset {
         }
         let [fu, fv] = self.flip;
         let on = |f: bool, a: f64, b: f64| if f { (-b, -a) } else { (a, b) };
-        let ((u0, u1), (v0, v1)) = (on(fu, lo.x, hi.x), on(fv, lo.y, hi.y));
-        let over = Extent2d::from_bounds(u0, v0, u1, v1)?;
+        let own = |b: &Extent2d| {
+            let (lo, hi) = (b.min(), b.max());
+            let ((u0, u1), (v0, v1)) = (on(fu, lo.x, hi.x), on(fv, lo.y, hi.y));
+            Extent2d::from_bounds(u0, v0, u1, v1)
+        };
+        let over = own(&uv)?;
         let proved = !self.on_region && holds(&self.regular);
         // perf: past the proved box, one shape enclosure for each of the base's pieces in `uv`.
-        if !proved && !unfolded(&self.base, &self.poles, self.distance, over) {
+        if !proved
+            && !unfolded(
+                &self.base,
+                &self.poles,
+                self.distance,
+                over,
+                own(&self.over)?,
+            )
+        {
             return None;
         }
         let n = self.base.normal_direction_over(over)?;
@@ -2017,39 +2029,90 @@ fn fold(
 
 /// The fold check's quantities at the middle of a piece between the base's breaks, and whether
 /// `Phi` and `Psi` are proved above zero over the whole of it: both factors positive, no fold.
+///
+/// Along a side with no double strictly inside it (one a unit wide, or a point) the middle would
+/// be an end of the piece, a break of the base perhaps, where a reading at the point is the next
+/// piece's: its curvature may be another. That side is not centred: the middle is read over all
+/// of it, by the piece's own enclosure, and the centred form is the mean value along the other
+/// side alone (row PF7328).
 fn piece_shape(
     base: &Surface,
     poles: &[PoleFactor],
     d: f64,
     [u0, u1, v0, v1]: [f64; 4],
 ) -> (Shape<Ivl>, bool) {
-    let (um, vm) = (u0 + (u1 - u0) / 2.0, v0 + (v1 - v0) / 2.0);
     let (bu, bv) = (Ivl::new(u0, u1), Ivl::new(v0, v1));
-    let pole = pole_at(poles, [bu, bv], [Approach::Above; 2]);
-    let (at, s) = match pole.and_then(|p| Some((p, pole_shape_over(p, d, bu, bv)?))) {
-        Some((p, s)) => (pole_shape(p, d, Ivl::from(um), Ivl::from(vm)), s),
-        None => (
-            shape(base, d, Ivl::from(um), Ivl::from(vm)),
-            shape_over(base, d, bu, bv),
-        ),
+    // the middle, or the whole side, and how far the side lies from it
+    let centred = |lo: f64, hi: f64| {
+        let m = lo + (hi - lo) / 2.0;
+        if lo < m && m < hi {
+            (Ivl::from(m), Ivl::new(lo, hi) - Ivl::from(m), true)
+        } else {
+            (Ivl::new(lo, hi), Ivl::from(0.0), false)
+        }
     };
-    let (hu, hv) = (Ivl::new(u0 - um, u1 - um), Ivl::new(v0 - vm, v1 - vm));
+    let ((mu, hu, in_u), (mv, hv, in_v)) = (centred(u0, u1), centred(v0, v1));
+    let inside = in_u && in_v;
+    let values = |s: Shape<D1<Ivl>>| Shape {
+        w2: s.w2.v,
+        phi: s.phi.v,
+        psi: s.psi.v,
+        mean: s.mean.v,
+        gauss: s.gauss.v,
+    };
+    let of_pole = |p: &PoleFactor| {
+        let s = pole_shape_over(p, d, bu, bv)?;
+        let at = if inside {
+            pole_shape(p, d, mu, mv)
+        } else {
+            values(pole_shape_over(p, d, mu, mv)?)
+        };
+        Some((at, s))
+    };
+    let pole = pole_at(poles, [bu, bv], [Approach::Above; 2]);
+    let (at, s) = pole.and_then(of_pole).unwrap_or_else(|| {
+        let at = if inside {
+            shape(base, d, mu, mv)
+        } else {
+            values(shape_over(base, d, mu, mv))
+        };
+        (at, shape_over(base, d, bu, bv))
+    });
     let clear = above(s.phi, at.phi, hu, hv) && above(s.psi, at.psi, hu, hv);
     (at, clear)
 }
 
-/// Whether `base` moved by `d` is proved not to fold over the whole of `over` by one test of
-/// each piece between the base's breaks ([`piece_shape`]), none halved.
-fn unfolded(base: &Surface, poles: &[PoleFactor], d: f64, over: Extent2d) -> bool {
-    let (lo, hi) = (over.min(), over.max());
-    let cuts = |axis, lo: f64, hi: f64, ext| {
+/// Whether `base` moved by `d` is proved not to fold over the whole of `over`, a box in
+/// `within`, by one test of each piece between the base's breaks ([`piece_shape`]), none halved.
+///
+/// A side of `over` that is one point on a break is read as the unit either side of it, inside
+/// `within`: the base's two pieces there may bend differently, and both hold the point.
+fn unfolded(
+    base: &Surface,
+    poles: &[PoleFactor],
+    d: f64,
+    over: Extent2d,
+    within: Extent2d,
+) -> bool {
+    let cuts = |axis, over: Extent1d, within: Extent1d| {
+        let (lo, hi) = (over.min(), over.max());
+        let beside = Extent1d::new(lo.next_down(), hi.next_up());
+        if lo == hi && beside.is_none_or(|b| !breaks(base, axis, b).is_empty()) {
+            let mut c = vec![
+                lo.next_down().max(within.min()),
+                lo,
+                hi.next_up().min(within.max()),
+            ];
+            c.dedup();
+            return c;
+        }
         let mut c = vec![lo];
-        c.extend(breaks(base, axis, ext));
+        c.extend(breaks(base, axis, over));
         c.push(hi);
         c
     };
-    let cu = cuts(ParamAxis::U, lo.x, hi.x, over.x_interval());
-    let cv = cuts(ParamAxis::V, lo.y, hi.y, over.y_interval());
+    let cu = cuts(ParamAxis::U, over.x_interval(), within.x_interval());
+    let cv = cuts(ParamAxis::V, over.y_interval(), within.y_interval());
     cu.windows(2).all(|u| {
         cv.windows(2).all(|v| match (u, v) {
             (&[u0, u1], &[v0, v1]) => piece_shape(base, poles, d, [u0, u1, v0, v1]).1,

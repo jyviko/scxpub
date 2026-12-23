@@ -149808,8 +149808,15 @@ gave `+2 Z`. Now the check's answer is used inside its box, where it covered the
 box is asked the check's own test of a piece (`Phi` and `Psi` above zero over it): no direction without it.
 An offset of an offset asks each in turn.
 
+The test's centred form reads the piece's middle at a point. In a piece one unit wide the middle rounds to an
+end, and at a knot the point is read on the next piece: the parabola `z = x^2` running on to a plane, moved by
+1, folds on its own side alone and was cleared by the plane's. Such a side is no longer centred, the middle
+being read over all of it by the piece's own enclosure; and a query of one point on a break is read as the unit
+either side of it.
+
 - Tests, red on the old helper: `no_direction_is_given_where_an_offset_folds_past_its_face` (reversed, mirrored
-  and nested too) and `no_direction_is_given_where_an_offset_folds_off_its_region`.
+  and nested too), `no_direction_is_given_where_an_offset_folds_off_its_region` and
+  `a_piece_is_not_cleared_by_the_far_side_of_a_knot`.
 - The other callers, by reading: `scx-blend` `wedge.rs` reads the normals over the boxes of an edge's pcurves,
   whose points are on the face, where the check holds; only the box round them can pass it. It also reads one
   over the foot of a followed point, which can leave the face: there the old answer could be backwards.

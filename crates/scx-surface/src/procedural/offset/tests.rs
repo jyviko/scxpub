@@ -1294,6 +1294,75 @@ fn no_direction_is_given_where_an_offset_folds_past_its_face() {
     }
 }
 
+/// `(x, v, z)`, `x = u - 1/2`: the parabola `z = x^2` before the knot `u = 1/2` and the plane
+/// `z = 0` after it. One tangent plane at the knot, two curvatures.
+fn half_valley() -> Surface {
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = [(-0.5, 0.25), (-0.25, 0.0), (0.25, 0.0), (0.5, 0.0)]
+        .into_iter()
+        .flat_map(|(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let n = NurbsSurface::new(ku, kv, Net::new(4, 2, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// Row PF7328: a piece one unit wide has no double inside it, so its middle rounds to an end.
+/// Where that end is a knot the curvature steps at, the middle's own value is the next
+/// piece's: moved by 1, the parabola's side of the knot folds and the plane's does not. The
+/// piece is judged by its own side.
+#[test]
+fn a_piece_is_not_cleared_by_the_far_side_of_a_knot() {
+    let base = half_valley();
+    let (a, z) = (0.5_f64.next_down(), 0.5_f64.next_up());
+    assert_eq!(a + (0.5 - a) / 2.0, 0.5);
+    let clear = |u0, u1, v0, v1| piece_shape(&base, &[], 1.0, [u0, u1, v0, v1]).1;
+    assert!(!clear(a, 0.5, 0.5, 0.5));
+    assert!(!clear(a, 0.5, 0.0, 1.0));
+    assert!(clear(0.5, z, 0.5, 0.5));
+    assert!(clear(0.5, z, 0.0, 1.0));
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    let made = |base: &Surface, d: f64| {
+        Offset::regular_on(
+            base.clone(),
+            Length::from_mm(d),
+            whole,
+            (boxed(0.75, 0.0, 1.0, 1.0), &WholeBox),
+            (0.25, Proofs::Sample),
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let o = made(&base, 1.0);
+    let nested = made(
+        &Surface::Procedural(Arc::new(Procedural::new(o.clone()).unwrap())),
+        0.125,
+    );
+    // the nested one is read over narrow boxes: an offset base's own formula has no finite
+    // enclosure over the sheet's whole width
+    let near = 1.0 / 1024.0;
+    for (q, wide) in [(o, 0.5), (nested, near)] {
+        for v1 in [0.5, 0.5 + wide] {
+            for (u0, u1) in [
+                (a, 0.5),
+                (a, z),
+                (0.5 - near, 0.5),
+                (a, 0.5 + near),
+                (0.5, 0.5),
+            ] {
+                let n = q.normal_direction_over(boxed(u0, 0.5, u1, v1));
+                assert!(n.is_none(), "{u0} {u1} {v1}: {n:?}");
+            }
+            // the plane's side, from the knot on
+            for (u0, u1) in [(0.5, z), (0.5, 0.5 + near), (z, z)] {
+                let n = q.normal_direction_over(boxed(u0, 0.5, u1, v1));
+                assert!(n.is_some(), "{} {u0} {u1} {v1}", q.distance);
+            }
+        }
+    }
+}
+
 /// Row PF7328: an offset cleared over a face's region alone gives no direction where it folds
 /// off the face, though that lies in the box the check was asked over ([`Offset::on_region`]).
 #[test]
