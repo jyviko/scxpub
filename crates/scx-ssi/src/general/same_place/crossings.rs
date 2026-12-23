@@ -5,10 +5,12 @@
 //!
 //! With the pairing `M` of the module above, `D = A - B o M` and a unit direction `n`, a cell is
 //! read by the Bernstein coefficients of `D . n`. Where the patches meet at a point of the first,
-//! `A(p) = B(q)` on the sheet of `M(p)`, `D(p) = B(q) - B(M(p))` is a chord of `B`, so `|D . n|`
+//! `A(p) = B(q)`, `D(p) = B(q) - B(M(p))` is a chord of `B`, no longer than the cell's bound of
+//! `|D|`. A `q` this piece answers for is joined to `M(p)` by points of `B` no farther off than
+//! that; all such points are in the box [`Read::about`], by the least length `B`'s partials give
+//! a step of its parameters. Any other `q` is of another sheet and not this piece's. So `|D . n|`
 //! is at most the chord's length across `n` times the tangent of the largest angle between `n`
-//! and `B`'s normals about the image: the cell's **band**. (A `q` farther off than the image
-//! widened by a few times the limit is of another sheet, and is not this piece's.) So:
+//! and `B`'s normals over that box: the cell's **band**.
 //!
 //! - **A cell where `D . n` keeps clear of the band holds no crossing.**
 //! - **Nor does one whose normals are proved parallel**: the film between two readings of one
@@ -18,20 +20,29 @@
 //!   along it (within the band over the slope, which is held to a fraction of the limit). Where
 //!   its two ends stand on opposite sides, each line is crossed: one crossing the whole breadth
 //!   of the row. On one side, none. Where an end is not told, but `D . n` is steady the other way
-//!   too, the crossing is one arc between two points of the run's outline.
+//!   too, the crossing is one arc between two points of the run's outline, or there is none where
+//!   the bounds of its lowest and highest corners say so.
 //!
-//! Each such arc is one debt, however short, and only curves found that run along the whole of it
-//! on the pairing's sheet pay it. Places are told apart to the limit, so an arc shorter than that
-//! (a corner of a run that a crossing clips) is paid by a curve that passes within it. A piece where some run is none of these at the finest grid is
-//! undecided there. Nothing is read at sample points but where on a run's outline an arc ends,
-//! which is looked for by halving a function that is monotone there.
+//! Each such arc is one debt, however short. A curve found pays for the stretches of it that it
+//! is traced along, piece by piece of the curve: the piece is within the limit of the arc's own
+//! root at every point (by the size of `D . n` along it over the least slope of the run), and its
+//! line on the second patch is on the sheet of `M` there. What is left between the stretches
+//! paid, the arc's ends counted, is paid only where the arc is shorter than the limit there, by
+//! the most it can lean over the run. A piece where some run is none of these at the finest grid
+//! is undecided there.
+//!
+//! Read at points, and not bounded: where on a run's outline an arc that does not cross the row
+//! ends, looked for by halving a function that is monotone there; and that a curve's two lines
+//! are of the same points between the ends of a piece of it, which is its own fit's claim.
 
+use scx_algo::bernstein::binomial;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::interval::norm3_upper;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::ParamAxis;
@@ -40,21 +51,40 @@ use scx_surface::Surface;
 use super::super::net::up;
 use super::super::rims::{Cut, normal};
 use super::{
-    Apart, Asked, Bounded, Cell, DEPTH, Difference, Poly3, Within, each_span, is_one_sheet, pay,
+    Apart, Asked, Bounded, Cell, DEPTH, Difference, Poly3, Within, each_span, is_one_sheet,
+    least_cross, pay,
 };
 
 /// The widest angle of `B`'s normals from the direction the distance is read along.
 const LEAN: f64 = 1.2;
 
-/// How often a run of a curve is halved to find where it enters a box: past the width of a
-/// double's own steps.
-const HALVINGS: u8 = 60;
+/// The part of the limit a piece of a curve may bow off its chord, and the gap at an end of a
+/// row, with the next row's its like.
+const PART: f64 = 0.5;
+
+/// The part of the limit under which a piece of a curve not proved to follow a crossing is not
+/// halved again, but left out.
+const LEAST: f64 = 0.0625;
+
+/// How often a piece of a curve that follows a crossing is halved for its line on the second
+/// patch to be proved on the pairing's sheet. A cap of the cost.
+const SHEET_HALVINGS: u8 = 10;
+
+/// A crossing not answered for, or a place not told.
+#[derive(Clone, Copy, Debug)]
+pub(in super::super) struct Debt {
+    /// Where, in the piece.
+    pub(in super::super) at: Point2,
+    /// Whether the patches are proved to cross there and no curve follows it; else it is not
+    /// told whether they do.
+    pub(in super::super) is_lost: bool,
+}
 
 /// A curve found: its line on the first patch and on the second, and its range.
 pub(in super::super) type Along<'c> = ([&'c Curve2; 2], Extent1d);
 
-/// The place, in the piece, of a crossing the two may have there that no one of `curves` is, or of
-/// one not told; `None` where each is one of them (module docs). `near`, `within` and `feet` are
+/// A crossing the two have in the piece that no one of `curves` follows, or a place not told;
+/// `None` where each is followed (module docs). `near`, `within` and `feet` are
 /// [`paired`](super::paired)'s.
 ///
 /// # Errors
@@ -72,10 +102,11 @@ pub(in super::super) fn uncovered(
     curves: &[Along<'_>],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Point2>, Cut> {
-    let mut place = Some(piece.mid());
+) -> Result<Option<Debt>, Cut> {
+    let untold = |at| Debt { at, is_lost: false };
+    let mut place = untold(piece.mid());
     let Some(asked) = Asked::of(s, piece, eb, near, within.gap, feet) else {
-        return Ok(place);
+        return Ok(Some(place));
     };
     let most = within.turn.unwrap_or(0.0);
     for depth in 0..=DEPTH {
@@ -84,11 +115,11 @@ pub(in super::super) fn uncovered(
         };
         match field.owed(curves, budget, stop)? {
             Owing::Nothing => return Ok(None),
-            Owing::Curve(at) => return Ok(Some(at)),
-            Owing::Unknown(at) => place = Some(at),
+            Owing::Curve(at) => return Ok(Some(Debt { at, is_lost: true })),
+            Owing::Unknown(at) => place = untold(at),
         }
     }
-    Ok(place)
+    Ok(Some(place))
 }
 
 /// What is left of the debts.
@@ -195,7 +226,7 @@ impl<'a, 'x> Field<'a, 'x> {
     /// axis or along the other.
     fn owed(&self, curves: &[Along<'_>], budget: &mut Budget, stop: &Stop) -> Result<Owing, Cut> {
         let mut unknown = Owing::Nothing;
-        for patch in self.patches() {
+        for patch in self.patches(budget, stop)? {
             let first = self.by_runs(ParamAxis::U, &patch, curves, budget, stop)?;
             if matches!(first, Owing::Nothing) {
                 continue;
@@ -213,85 +244,77 @@ impl<'a, 'x> Field<'a, 'x> {
         Ok(unknown)
     }
 
-    /// The patches of cells not clear that touch, corners too, `patch[i][j]` whether a cell is of
-    /// it; those with no steep cell left out.
-    fn patches(&self) -> Vec<Vec<Vec<bool>>> {
-        let none: Vec<Vec<bool>> = self.cells.iter().map(|c| vec![false; c.len()]).collect();
-        let (mut seen, mut out) = (none.clone(), Vec::new());
+    /// The patches of cells not clear that touch, corners too, each the places `[i, j]` of its
+    /// cells; those with no steep cell left out.
+    fn patches(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Vec<[usize; 2]>>, Cut> {
+        let mut seen: Vec<Vec<bool>> = self
+            .cells
+            .iter()
+            .map(|line| line.iter().map(|c| c.clear).collect())
+            .collect();
+        let mut take = |[i, j]: [usize; 2]| {
+            let seen = seen.get_mut(i).and_then(|line| line.get_mut(j));
+            seen.is_some_and(|s| !std::mem::replace(s, true))
+        };
+        let mut out = Vec::new();
         for (i, line) in self.cells.iter().enumerate() {
             for j in 0..line.len() {
-                let (mut patch, mut steep) = (none.clone(), false);
-                let mut next = vec![[i, j]];
+                if !take([i, j]) {
+                    continue;
+                }
+                let (mut patch, mut steep, mut next) = (Vec::new(), false, vec![[i, j]]);
                 while let Some([i, j]) = next.pop() {
-                    let Some(read) = self.cells.get(i).and_then(|c| c.get(j)) else {
-                        continue;
-                    };
-                    let Some(seen) = seen.get_mut(i).and_then(|c| c.get_mut(j)) else {
-                        continue;
-                    };
-                    if read.clear || std::mem::replace(seen, true) {
-                        continue;
-                    }
-                    steep |= read.steep;
-                    if let Some(x) = patch.get_mut(i).and_then(|c| c.get_mut(j)) {
-                        *x = true;
-                    }
-                    next.extend(
-                        (i.saturating_sub(1)..=i + 1)
-                            .flat_map(|p| (j.saturating_sub(1)..=j + 1).map(move |q| [p, q])),
-                    );
+                    pay(budget, stop)?;
+                    steep |= self
+                        .cells
+                        .get(i)
+                        .and_then(|c| c.get(j))
+                        .is_some_and(|c| c.steep);
+                    patch.push([i, j]);
+                    let about = (i.saturating_sub(1)..=i + 1)
+                        .flat_map(|p| (j.saturating_sub(1)..=j + 1).map(move |q| [p, q]));
+                    next.extend(about.filter(|&at| take(at)));
                 }
                 if steep {
                     out.push(patch);
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     fn by_runs(
         &self,
         axis: ParamAxis,
-        patch: &[Vec<bool>],
+        patch: &[[usize; 2]],
         curves: &[Along<'_>],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Owing, Cut> {
-        let is_in = |along: usize, row: usize| {
-            let [i, j] = turned(axis, [along, row]);
-            patch
-                .get(i)
-                .and_then(|c| c.get(j))
-                .copied()
-                .unwrap_or(false)
-        };
-        let [rows, long] = {
-            let (u, v) = (patch.len(), patch.first().map_or(0, Vec::len));
-            let [long, rows] = turned(axis, [u, v]);
-            [rows, long]
-        };
+        let mut places: Vec<_> = patch
+            .iter()
+            .map(|&at| {
+                let [along, row] = turned(axis, at);
+                [row, along]
+            })
+            .collect();
+        places.sort_unstable();
         let mut unknown = Owing::Nothing;
-        for row in 0..rows {
-            let mut from = 0;
-            while from < long {
-                if !is_in(from, row) {
-                    from += 1;
-                    continue;
-                }
-                let to = (from..long).find(|&k| !is_in(k, row)).unwrap_or(long);
-                let run = Run {
-                    axis,
-                    row,
-                    from,
-                    to,
-                };
-                from = to;
-                pay(budget, stop)?;
-                match self.by_run(run, curves, budget, stop)? {
-                    Owing::Nothing => {}
-                    Owing::Curve(at) => return Ok(Owing::Curve(at)),
-                    Owing::Unknown(at) => unknown = Owing::Unknown(at),
-                }
+        for part in places.chunk_by(|&[r, k], &[s, l]| r == s && k + 1 == l) {
+            let (Some(&[row, from]), Some(&[_, last])) = (part.first(), part.last()) else {
+                continue;
+            };
+            let run = Run {
+                axis,
+                row,
+                from,
+                to: last + 1,
+            };
+            pay(budget, stop)?;
+            match self.by_run(run, curves, budget, stop)? {
+                Owing::Nothing => {}
+                Owing::Curve(at) => return Ok(Owing::Curve(at)),
+                Owing::Unknown(at) => unknown = Owing::Unknown(at),
             }
         }
         Ok(unknown)
@@ -319,46 +342,14 @@ impl<'a, 'x> Field<'a, 'x> {
             Some(Meeting::Never) => return Ok(Owing::Nothing),
             Some(Meeting::Along(arc)) => arc,
         };
-        // The limit, in the first patch's parameters.
-        let [a, _] = self.asked.s;
-        let Some([du, dv]) = speeds(a, over.mid()) else {
+        let Some(root) = Root::of(self.asked, run.axis, cells, arc) else {
             return Ok(Owing::Unknown(over.mid()));
         };
-        let room = Vec2::new(self.asked.gap / du, self.asked.gap / dv);
-        let [p, q] = arc.ends;
-        let across = q - p;
-        let mut runs = Vec::new();
+        let mut paid = Vec::new();
         for c in curves {
-            self.inside(c, over, room, &cells, &mut runs, budget, stop)?;
+            root.follow(c, &mut paid, budget, stop)?;
         }
-        let whole = |lo: f64, hi: f64, room: f64, side: fn(&Extent2d) -> [f64; 2]| {
-            let mut parts: Vec<[f64; 2]> = runs.iter().map(side).collect();
-            parts.sort_by(|x, y| x[0].total_cmp(&y[0]));
-            let mut to = lo;
-            for [from, end] in parts {
-                if from <= to + room {
-                    to = to.max(end);
-                }
-            }
-            !runs.is_empty() && to >= hi - room
-        };
-        let along_u = whole(p.x.min(q.x), p.x.max(q.x), room.x, |e| {
-            [e.x_min(), e.x_max()]
-        });
-        let along_v = whole(p.y.min(q.y), p.y.max(q.y), room.y, |e| {
-            [e.y_min(), e.y_max()]
-        });
-        // An arc across the whole row is one point of each line along the run.
-        let met = match (arc.is_across, run.axis) {
-            (true, ParamAxis::U) => along_v,
-            (true, ParamAxis::V) => along_u,
-            (false, _) => along_u && along_v,
-        };
-        Ok(if met {
-            Owing::Nothing
-        } else {
-            Owing::Curve(p + across * 0.5)
-        })
+        Ok(root.unpaid(paid).map_or(Owing::Nothing, Owing::Curve))
     }
 
     /// Whether the patches cross in a run over `over`, and where; `None` where it is not told.
@@ -381,8 +372,8 @@ impl<'a, 'x> Field<'a, 'x> {
             }
         };
         let ends = [
-            side(low.rise(n, Some((axis, false)))?),
-            side(high.rise(n, Some((axis, true)))?),
+            side(low.rise(n, ends_of(axis, Some(false), None))?),
+            side(high.rise(n, ends_of(axis, Some(true), None))?),
         ];
         let height = |p: Point2| {
             let c = cells.iter().find(|c| c.cell.uv.contains_point(p, 0.0))?;
@@ -404,82 +395,30 @@ impl<'a, 'x> Field<'a, 'x> {
             [1, -1] | [-1, 1] => {
                 let end = |across| root(&[corner(false, across), corner(true, across)], &height);
                 Some(Meeting::Along(Arc {
+                    n,
                     ends: [end(false)?, end(true)?],
-                    is_across: true,
                 }))
             }
             _ => {
-                let other = match axis {
-                    ParamAxis::U => ParamAxis::V,
-                    ParamAxis::V => ParamAxis::U,
-                };
-                let across = steady(cells, other, a, n, band, zone)?;
+                let across = steady(cells, other(axis), a, n, band, zone)?;
                 // From the lowest corner of the run to the highest, round either way.
-                let (low, high) = (corner(!rising, !across), corner(rising, across));
-                if height(low)? > band || height(high)? < -band {
+                // The bounds of `D . n` at the two, no values read there, say it has no zero.
+                let bound = |along: bool, across: bool| {
+                    let cell = if along { cells.last()? } else { cells.first()? };
+                    cell.rise(n, ends_of(axis, Some(along), Some(across)))
+                };
+                let (least, most) = (bound(!rising, !across)?, bound(rising, across)?);
+                if side(least) == 1 || side(most) == -1 {
                     return Some(Meeting::Never);
                 }
+                let (low, high) = (corner(!rising, !across), corner(rising, across));
                 let end = |by| root(&[low, by, high], &height);
                 Some(Meeting::Along(Arc {
+                    n,
                     ends: [end(corner(rising, !across))?, end(corner(!rising, across))?],
-                    is_across: false,
                 }))
             }
         }
-    }
-
-    /// Adds to `runs` the boxes of the parts of the curve that run inside `over`, to within `room`, on
-    /// the pairing's sheet.
-    #[allow(clippy::too_many_arguments)] // the curve, the run and the limits
-    fn inside(
-        &self,
-        &([own, other], range): &Along<'_>,
-        over: Extent2d,
-        room: Vec2,
-        cells: &[&Read],
-        runs: &mut Vec<Extent2d>,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<(), Cut> {
-        let Some(wide) = over.expanded_vec(room) else {
-            return Ok(());
-        };
-        let tol = 1e-2 * room.x.min(room.y);
-        let mut next = vec![(range.min(), range.max(), HALVINGS)];
-        while let Some((lo, hi, left)) = next.pop() {
-            pay(budget, stop)?;
-            let Some(e) = own.extent_over(lo, hi, tol).and_then(|e| e.expanded(tol)) else {
-                continue;
-            };
-            if e.are_disjoint(&wide, 0.0) {
-                continue;
-            }
-            if e.is_contained_by(&wide, 0.0) {
-                if self.is_paired(own.point(lo), other.point(lo), over, cells) {
-                    runs.push(e);
-                }
-            } else if left > 0 && (e.x_length() > 0.5 * room.x || e.y_length() > 0.5 * room.y) {
-                let mid = 0.5 * (lo + hi);
-                next.extend([(mid, hi, left - 1), (lo, mid, left - 1)]);
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether the pair `(p, q)` of a curve found is on the sheet of the second patch that the
-    /// map takes `p` to.
-    fn is_paired(&self, p: Point2, q: Point2, over: Extent2d, cells: &[&Read]) -> bool {
-        let ([a, b], eb) = (self.asked.s, self.asked.eb);
-        let (p, q) = (over.clamp_point(p), eb.clamp_point(q));
-        let sheet = || {
-            let c = cells.iter().find(|c| c.cell.uv.contains_point(p, 0.0))?;
-            let room = f64::EPSILON * eb.max_dimension();
-            let m = c.cell.at(p)?.expanded(room)?;
-            Extent2d::from_point(q)?.union(m).intersect(eb)
-        };
-        // A curve's lines are fits, and `p` was drawn in by up to the limit.
-        (a.point(p) - b.point(q)).length() <= 3.0 * self.asked.gap
-            && sheet().is_some_and(|over| is_one_sheet(b, over))
     }
 }
 
@@ -492,22 +431,367 @@ enum Meeting {
 
 /// The crossing of a run.
 struct Arc {
+    /// The direction the distance is read along.
+    n: Vec3,
     ends: [Point2; 2],
-    /// Whether it goes from side to side of the row.
-    is_across: bool,
+}
+
+/// The crossing of a run as the zero of `D . n`, one point of each line along the run from one
+/// end of the arc to the other, and what tells how far a curve is from it.
+struct Root<'a, 'x> {
+    asked: &'a Asked<'x>,
+    axis: ParamAxis,
+    /// The cells of the run in order, and `D . n`'s numerators over each, one for each span.
+    cells: Vec<(&'a Read, Vec<Bounded>)>,
+    /// The arc's ends, the lower across the row first.
+    ends: [Point2; 2],
+    /// The least of `D . n`'s slope along the run, a parameter.
+    pitch: f64,
+    /// The longest the partials of the first patch are over the run, along it and across.
+    speeds: [f64; 2],
+    /// The longest the root goes for a parameter across the row.
+    pace: f64,
+}
+
+/// A piece of a curve's chord between two of a run's grid lines, drawn onto one cell of it.
+struct Part {
+    /// The cell, by its place in the run.
+    cell: usize,
+    ends: [Point2; 2],
+    /// The longest way it was drawn, in length.
+    off: f64,
+}
+
+impl<'a, 'x> Root<'a, 'x> {
+    /// `None` where a bound of it is not finite.
+    fn of(asked: &'a Asked<'x>, axis: ParamAxis, cells: Vec<&'a Read>, arc: Arc) -> Option<Self> {
+        let (n, [a, _]) = (arc.n, asked.s);
+        let (mut pitch, mut climb, mut speeds) = (f64::INFINITY, 0.0_f64, [0.0_f64; 2]);
+        for c in &cells {
+            let uv = c.cell.uv;
+            let [along, across] = turned(axis, [uv.x_length(), uv.y_length()]);
+            let [lo, hi] = c.slope(n, axis)?;
+            pitch = pitch.min(lo.max(-hi) / along * (1.0 - gamma(2)));
+            let [lo, hi] = c.slope(n, other(axis))?;
+            climb = climb.max(up(hi.max(-lo) / across));
+            let jet = a.jet1_over(uv)?;
+            let size = |d: Vec3<Ivl>| norm3_upper([d.x.mag(), d.y.mag(), d.z.mag()]);
+            let [su, sv] = turned(axis, [size(jet.su), size(jet.sv)]);
+            speeds = [speeds[0].max(su), speeds[1].max(sv)];
+        }
+        let pace = up(speeds[1] + up(speeds[0] * up(climb / pitch)));
+        let [p, q] = arc.ends;
+        let across = |p: Point2| turned(axis, [p.x, p.y])[1];
+        let read = |c: &'a Read| {
+            let own: Option<Vec<_>> = c.spans.iter().map(|d| dot(&d.e, n)).collect();
+            Some((c, own?))
+        };
+        let cells: Option<Vec<_>> = cells.into_iter().map(read).collect();
+        (pitch > 0.0 && pace > 0.0 && pace.is_finite()).then_some(Self {
+            asked,
+            axis,
+            cells: cells?,
+            ends: if across(p) <= across(q) {
+                [p, q]
+            } else {
+                [q, p]
+            },
+            pitch,
+            speeds,
+            pace,
+        })
+    }
+
+    /// `[along, across]` the run of a point, or of a pair of values on the axes; and back.
+    const fn turned(&self, p: Point2) -> Point2 {
+        let [x, y] = turned(self.axis, [p.x, p.y]);
+        Point2::new(x, y)
+    }
+
+    /// The arc's range across the row.
+    fn range(&self) -> [f64; 2] {
+        self.ends.map(|p| self.turned(p).y)
+    }
+
+    /// Adds to `paid` the ranges across the row over which the curve is proved within the limit
+    /// of the root, on the pairing's sheet (module docs).
+    // perf: a curve is halved until its pieces bow less than the limit off their chords, so their
+    // count goes with the length over the square root of the limit times the radius; each costs one
+    // enclosure a line and one of the second patch.
+    fn follow(
+        &self,
+        &([own, other], range): &Along<'_>,
+        paid: &mut Vec<[f64; 2]>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), Cut> {
+        let zone = self.asked.gap;
+        let [first, last] = self.range();
+        // The curve may end, or the arc be shorter, by a part of the limit.
+        let room = PART * zone / self.pace;
+        let mut next = vec![(range.min(), range.max(), SHEET_HALVINGS)];
+        while let Some((lo, hi, left)) = next.pop() {
+            pay(budget, stop)?;
+            let jet = own.enclose_jet_over(lo, hi);
+            let [box_x, box_y] = turned(self.axis, [jet.point.x, jet.point.y]);
+            let [near, far] = self.along();
+            let wide = zone / self.speeds[0];
+            if box_y.hi < first - room
+                || box_y.lo > last + room
+                || box_x.hi < near - wide
+                || box_x.lo > far + wide
+            {
+                continue;
+            }
+            let halve = |next: &mut Vec<_>, left: u8| {
+                let mid = 0.5 * (lo + hi);
+                if lo < mid && mid < hi {
+                    next.extend([(mid, hi, left), (lo, mid, left)]);
+                }
+            };
+            let [p, q] = [lo, hi].map(|t| self.turned(own.point(t)));
+            let length =
+                up(self.speeds[0] * (q.x - p.x).abs() + self.speeds[1] * (q.y - p.y).abs());
+            // A curve is within a quarter of its derivative's own spread of its chord.
+            let bow = |d: Ivl| up(0.25 * (d.hi - d.lo) * (hi - lo));
+            let [bow_x, bow_y] = turned(self.axis, [jet.d[0].x, jet.d[0].y]).map(bow);
+            // The curve to its chord, and the root at the one's place across the row to the other's.
+            let bow = up(up(self.speeds[0] * bow_x) + up(up(self.speeds[1] + self.pace) * bow_y));
+            if !(bow <= PART * zone) {
+                if length > LEAST * zone || (bow > zone && bow.is_finite()) {
+                    halve(&mut next, left);
+                }
+                continue;
+            }
+            let Some([p, q]) = clipped([p, q], [first - room, last + room]) else {
+                continue;
+            };
+            let parts = self.parts([p, q]);
+            if !parts.is_empty() && parts.iter().all(|x| up(self.off(x) + bow) <= zone) {
+                if !self.is_paired([own, other], [lo, hi], &parts) {
+                    if let Some(left) = left.checked_sub(1) {
+                        halve(&mut next, left);
+                    }
+                    continue;
+                }
+                let within = |y: f64| y.clamp(first, last);
+                let [y, z] = [within(p.y), within(q.y)];
+                paid.push([y.min(z), y.max(z)]);
+                continue;
+            }
+            // Where no point of it is near the root, no half is asked: what is not proved to
+            // follow pays nothing.
+            let on = |p: Point2| {
+                let there = self.parts([p, p]);
+                !there.is_empty() && there.iter().all(|x| self.off(x) <= zone)
+            };
+            if length > LEAST * zone && [p, p + (q - p) * 0.5, q].into_iter().any(on) {
+                halve(&mut next, left);
+            }
+        }
+        Ok(())
+    }
+
+    /// The run's ends along it.
+    fn along(&self) -> [f64; 2] {
+        let end = |c: Option<&(&Read, Vec<Bounded>)>, f: fn(&Extent2d) -> Point2| {
+            c.map_or(0.0, |(c, _)| self.turned(f(&c.cell.uv)).x)
+        };
+        [
+            end(self.cells.first(), Extent2d::min),
+            end(self.cells.last(), Extent2d::max),
+        ]
+    }
+
+    /// The chord from `p` to `q`, given along and across the run, cut at the run's grid lines and
+    /// at the arc's ends, each part drawn straight onto its cell and the arc's range.
+    fn parts(&self, [p, q]: [Point2; 2]) -> Vec<Part> {
+        let [first, last] = self.range();
+        let cells = || self.cells.iter().map(|(c, _)| c.cell.uv);
+        let lines = cells().map(|uv| self.turned(uv.min()).x);
+        let lines = lines.chain([self.along()[1]]);
+        let at = |line: f64, from: f64, to: f64| (line - from) / (to - from);
+        let mut cuts: Vec<f64> = lines
+            .map(|x| at(x, p.x, q.x))
+            .chain([first, last].map(|y| at(y, p.y, q.y)))
+            .filter(|t| *t > 0.0 && *t < 1.0)
+            .chain([0.0, 1.0])
+            .collect();
+        cuts.sort_by(f64::total_cmp);
+        let point = |t: f64| if t < 1.0 { p + (q - p) * t } else { q };
+        let mut out = Vec::new();
+        for w in cuts.windows(2) {
+            let [s, t] = *w else { continue };
+            let mid = point(0.5 * (s + t)).x;
+            // The cell whose range the middle is in, or the nearest one.
+            let cell = cells().position(|uv| mid <= self.turned(uv.max()).x);
+            let cell = cell.unwrap_or(self.cells.len().saturating_sub(1));
+            let Some((c, _)) = self.cells.get(cell) else {
+                continue;
+            };
+            let (lo, hi) = (
+                self.turned(c.cell.uv.min()).x,
+                self.turned(c.cell.uv.max()).x,
+            );
+            let mut off = 0.0_f64;
+            let ends = [s, t].map(|t| {
+                let from = point(t);
+                let to = Point2::new(from.x.clamp(lo, hi), from.y.clamp(first, last));
+                let along = up(self.speeds[0] * (from.x - to.x).abs());
+                off = off.max(up(
+                    along + up((self.speeds[1] + self.pace) * (from.y - to.y).abs())
+                ));
+                self.turned(to)
+            });
+            out.push(Part { cell, ends, off });
+        }
+        out
+    }
+
+    /// A bound of the distance along the run from a part to the root, the way it was drawn added.
+    fn off(&self, part: &Part) -> f64 {
+        let Some((c, own)) = self.cells.get(part.cell) else {
+            return f64::INFINITY;
+        };
+        let uv = c.cell.uv;
+        let [p, q] = part.ends.map(|p| {
+            Point2::new(
+                ((p.x - uv.x_min()) / uv.x_length()).clamp(0.0, 1.0),
+                ((p.y - uv.y_min()) / uv.y_length()).clamp(0.0, 1.0),
+            )
+        });
+        let mut most = 0.0_f64;
+        for (d, f) in c.spans.iter().zip(own) {
+            let size = up(along_chord(f, p, q) / d.low);
+            most = most.max(up(size + d.deltas));
+        }
+        up(part.off + up(self.speeds[0] * up(most / self.pitch)))
+    }
+
+    /// Whether the curve's line on the second patch over `lo..hi`, whose chord on the first is
+    /// `parts`, is on the sheet the map takes them to: `B` is one-to-one over a box of both, and
+    /// they are of one place at both ends.
+    fn is_paired(&self, [own, other]: [&Curve2; 2], [lo, hi]: [f64; 2], parts: &[Part]) -> bool {
+        let ([a, b], eb) = (self.asked.s, self.asked.eb);
+        let piece = self.asked.piece;
+        let near = |t: f64| {
+            let (p, q) = (
+                piece.clamp_point(own.point(t)),
+                eb.clamp_point(other.point(t)),
+            );
+            // A curve's lines are fits, and it may run on past the piece.
+            !piece.contains_point(own.point(t), 0.0)
+                || (a.point(p) - b.point(q)).length() <= 3.0 * self.asked.gap
+        };
+        let image = || {
+            let line = other.enclose_jet_over(lo, hi).point;
+            let mut over =
+                Extent2d::from_bounds(line.x.lo, line.y.lo, line.x.hi, line.y.hi)?.intersect(eb)?;
+            for x in parts {
+                let (c, _) = self.cells.get(x.cell)?;
+                over = over.union(
+                    c.cell
+                        .image_over(Extent2d::spanning(x.ends[0], x.ends[1])?)?,
+                );
+            }
+            over.expanded(f64::EPSILON * eb.max_dimension())?
+                .intersect(eb)
+        };
+        near(lo) && near(hi) && image().is_some_and(|over| is_one_sheet(b, over))
+    }
+
+    /// The middle of the first stretch of the arc not in `paid` that may be longer than is let
+    /// go; `None` where there is none. Where nothing is paid, the arc's own middle.
+    fn unpaid(&self, mut paid: Vec<[f64; 2]>) -> Option<Point2> {
+        let [p, q] = self.ends;
+        let [first, last] = self.range();
+        if paid.is_empty() {
+            return Some(p + (q - p) * 0.5);
+        }
+        paid.sort_by(|x, y| x[0].total_cmp(&y[0]));
+        let place = |lo: f64, hi: f64| p + (q - p) * ((0.5 * (lo + hi) - first) / (last - first));
+        let mut to = first;
+        for (k, [from, end]) in paid.into_iter().chain([[last, last]]).enumerate() {
+            let is_end = k == 0 || from >= last;
+            let most = self.asked.gap * if is_end { PART } else { 1.0 };
+            if from > to && up(self.pace * up(from - to)) > most {
+                return Some(place(to, from));
+            }
+            to = to.max(end);
+        }
+        None
+    }
+}
+
+/// The part of the line from `p` to `q` whose `y` is in `lo..hi`.
+fn clipped([p, q]: [Point2; 2], [lo, hi]: [f64; 2]) -> Option<[Point2; 2]> {
+    if p.y.max(q.y) < lo || p.y.min(q.y) > hi {
+        return None;
+    }
+    let at = |x: Point2| {
+        let y = x.y.clamp(lo, hi);
+        if y.to_bits() == x.y.to_bits() {
+            return x;
+        }
+        Point2::new(p.x + (q.x - p.x) * ((y - p.y) / (q.y - p.y)), y)
+    };
+    Some([at(p), at(q)])
+}
+
+/// A bound of `|f|` on the line from `p` to `q`, points of the unit square: over their box `f` has
+/// the coefficients `b_ij`, and on its diagonal those of a polynomial of one variable, of the
+/// degrees' sum, each a mean of the `b_ij` of one `i + j`.
+fn along_chord(f: &Bounded, p: Point2, q: Point2) -> f64 {
+    let (m, n) = f.f.degrees();
+    let (u, v) = ([p.x.min(q.x), p.x.max(q.x)], [p.y.min(q.y), p.y.max(q.y)]);
+    let mut part = f.f.restrict(u[0], u[1], v[0], v[1]);
+    if (q.x > p.x) != (q.y > p.y) {
+        part = part.flip_v();
+    }
+    let mut sums = vec![0.0_f64; m + n + 1];
+    for (k, &b) in part.coefficients().iter().enumerate() {
+        let (i, j) = (k / (n + 1), k % (n + 1));
+        if let Some(x) = sums.get_mut(i + j) {
+            *x += binomial(m, i) * binomial(n, j) * b;
+        }
+    }
+    let on = sums.iter().enumerate();
+    let most = on.fold(0.0_f64, |x, (k, c)| x.max(c.abs() / binomial(m + n, k)));
+    // The restriction is four rounds of means, the sums `m + n + 4` operations each.
+    let rounding = gamma(12 * (m + n) + 8) * f.f.max_abs_coefficient();
+    up(most + up(rounding + f.err))
 }
 
 impl Read {
+    /// A box of the second patch with every point `q` that is joined to an `M(p)` of the cell by
+    /// points of the patch no farther from it than the cell's bound of `|D|` (module docs); `None`
+    /// where none is proved. Over a box about the image a step of `x` along `u` is at least
+    /// `|x| |B_u x B_v| / |B_v|` long whatever goes with it along `v`, and the same the other way:
+    /// where the box leaves more than the bound's worth of that on every side, no such way to `q`
+    /// leaves the box.
+    fn about(&self, asked: &Asked<'_>) -> Option<Extent2d> {
+        let [_, b] = asked.s;
+        let image = self.cell.image()?;
+        let reach = |over: Extent2d| {
+            let jet = b.jet1_over(over)?;
+            let least = least_cross(jet.su, jet.sv);
+            let far = |d: Vec3<Ivl>| {
+                let long = norm3_upper([d.x.mag(), d.y.mag(), d.z.mag()]);
+                up(up(self.gap * long) / least)
+            };
+            let r = Vec2::new(far(jet.sv), far(jet.su));
+            (least > 0.0 && r.x.is_finite() && r.y.is_finite()).then_some(r)
+        };
+        let room = reach(image)? * 2.0;
+        let over = image.expanded_vec(room)?.intersect(asked.eb)?;
+        let r = reach(over)?;
+        (r.x < room.x && r.y < room.y).then_some(over)
+    }
+
     /// The band of the cell about `D . n = 0` that a crossing is within (module docs).
     fn band(&self, asked: &Asked<'_>, n: Vec3) -> Option<f64> {
         let [_, b] = asked.s;
-        let image = self.cell.image()?;
-        let [du, dv] = speeds(b, image.mid())?;
-        let reach = 4.0 * self.gap;
-        let about = image
-            .expanded_vec(Vec2::new(reach / du, reach / dv))?
-            .intersect(asked.eb)?;
-        let (axis, half) = b.normal_cone_over(about)?;
+        let (axis, half) = b.normal_cone_over(self.about(asked)?)?;
         let cos = axis.normalized()?.as_vec().dot(n).abs();
         let lean = up(fmath::acos(cos.min(1.0)) + half);
         if lean > LEAN {
@@ -533,23 +817,21 @@ impl Read {
 
     fn is_clear(&self, asked: &Asked<'_>, n: Vec3) -> Option<bool> {
         let band = self.band(asked, n)?;
-        let [lo, hi] = self.rise(n, None)?;
+        let [lo, hi] = self.rise(n, [None; 2])?;
         Some(lo > band || hi < -band)
     }
 
-    /// The range of `D . n` over the cell, or on its side at an axis' low or high (`true`) end.
-    fn rise(&self, n: Vec3, on: Option<(ParamAxis, bool)>) -> Option<[f64; 2]> {
+    /// The range of `D . n` over the cell, or on its side at an axis' low or high (`true`) end, or
+    /// at a corner: the ends asked for of `u` and of `v`.
+    fn rise(&self, n: Vec3, on: [Option<bool>; 2]) -> Option<[f64; 2]> {
         let mut out = [f64::INFINITY, f64::NEG_INFINITY];
         for d in &self.spans {
             let f = dot(&d.e, n)?;
             let (du, dv) = f.f.degrees();
             let is_on = |k: usize| {
-                let (i, j) = (k / (dv + 1), k % (dv + 1));
-                match on {
-                    None => true,
-                    Some((ParamAxis::U, high)) => i == if high { du } else { 0 },
-                    Some((ParamAxis::V, high)) => j == if high { dv } else { 0 },
-                }
+                let at = [(k / (dv + 1), du), (k % (dv + 1), dv)];
+                let mut ends = on.iter().zip(at);
+                ends.all(|(on, (i, last))| on.is_none_or(|high| i == if high { last } else { 0 }))
             };
             let on = f.f.coefficients().iter().enumerate();
             let on = on.filter(|&(k, _)| is_on(k)).map(|(_, &c)| c);
@@ -593,6 +875,11 @@ impl Difference {
             hi / if hi < 0.0 { high } else { self.low },
         ]
     }
+}
+
+/// The ends of [`Read::rise`] asked for along an axis and across it.
+const fn ends_of(axis: ParamAxis, along: Option<bool>, across: Option<bool>) -> [Option<bool>; 2] {
+    turned(axis, [along, across])
 }
 
 /// `e . n`.
@@ -661,11 +948,12 @@ fn root(by: &[Point2], height: &dyn Fn(Point2) -> Option<f64>) -> Option<Point2>
     })
 }
 
-/// The lengths of the partials at `uv`, both positive.
-fn speeds(s: &Surface, uv: Point2) -> Option<[f64; 2]> {
-    let jet = s.jet::<1>(uv, [super::Approach::Above; 2]);
-    let out = [jet.get(1, 0)?.length(), jet.get(0, 1)?.length()];
-    out.iter().all(|x| *x > 0.0 && x.is_finite()).then_some(out)
+/// The other axis.
+const fn other(axis: ParamAxis) -> ParamAxis {
+    match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    }
 }
 
 /// `[along, across]` an axis as `[u, v]`, and back.

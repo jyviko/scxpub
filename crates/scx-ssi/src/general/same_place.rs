@@ -70,7 +70,7 @@ use crate::SsiError;
 
 mod crossings;
 
-pub(super) use crossings::{Along, uncovered};
+pub(super) use crossings::{Along, Debt, uncovered};
 
 /// The deepest even refinement of the piece: `2^DEPTH` cells a side, past its knots. A cap of
 /// the cost, not a tolerance.
@@ -619,6 +619,24 @@ impl Cell {
         Extent2d::from_bounds(lo(|p| p.x), lo(|p| p.y), hi(|p| p.x), hi(|p| p.y))
     }
 
+    /// The box of the map's image of `part` of the cell, by its coefficients there.
+    fn image_over(&self, part: Extent2d) -> Option<Extent2d> {
+        let uv = self.uv;
+        let on = |x: f64, lo: f64, len: f64| ((x - lo) / len).clamp(0.0, 1.0);
+        let [u0, u1] = [part.x_min(), part.x_max()].map(|x| on(x, uv.x_min(), uv.x_length()));
+        let [v0, v1] = [part.y_min(), part.y_max()].map(|y| on(y, uv.y_min(), uv.y_length()));
+        let range = |f: fn(&Point2) -> f64| {
+            let c = self.net.iter().map(f).collect();
+            let whole = Bernstein2::new(NODES - 1, NODES - 1, c).ok()?;
+            // Four rounds of means of two values.
+            let err = up(gamma(48) * whole.max_abs_coefficient());
+            let c = whole.restrict(u0, u1, v0, v1);
+            Some([c.min_coefficient() - err, c.max_coefficient() + err])
+        };
+        let ([x0, x1], [y0, y1]) = (range(|p| p.x)?, range(|p| p.y)?);
+        Extent2d::from_bounds(x0, y0, x1, y1)
+    }
+
     /// Whether `a`'s normal and the second patch's at the map's point are proved within `most` of
     /// each other, either way, at every point of the cell, `x` the bounds of the difference of
     /// the two over it (module docs). `most` is under a quarter turn.
@@ -631,20 +649,12 @@ impl Cell {
         let s = along(jet.su, size(self.uv.x_min(), self.uv.x_max()));
         let t = along(jet.sv, size(self.uv.y_min(), self.uv.y_max()));
         let length = |v: Vec3<Ivl>| norm3_upper([v.x.mag(), v.y.mag(), v.z.mag()]);
-        let n = Vec3::new(
-            s.y * t.z - s.z * t.y,
-            s.z * t.x - s.x * t.z,
-            s.x * t.y - s.y * t.x,
-        );
-        // The least length of `a`'s cross product, along the middle of its box.
-        let mid = [n.x.mid(), n.y.mid(), n.z.mid()];
-        let [x_mid, y_mid, z_mid] = mid.map(Ivl::from);
-        let least = (n.x * x_mid + n.y * y_mid + n.z * z_mid) / Ivl::from(norm3_upper(mid));
+        let least = least_cross(s, t);
         let [ds, dt] = x.slopes;
         let off = up(up(up(ds * length(t)) + up(dt * length(s))) + up(ds * dt));
         // `sin` of the angle is at most `off` over that length, and the angle is under a quarter
         // turn where the sine is under 1.
-        off.is_finite() && least.lo > 0.0 && off <= least.lo * fmath::sin(most) * (1.0 - gamma(8))
+        off.is_finite() && least > 0.0 && off <= least * fmath::sin(most) * (1.0 - gamma(8))
     }
 
     /// Whether the normals' cones over the cell and over the image agree (`true`) or are
@@ -667,6 +677,19 @@ impl Cell {
             None
         }
     }
+}
+
+/// The least length of the cross product of a vector of each box, along the middle of the
+/// product's own; not over 0 where none is proved.
+fn least_cross(s: Vec3<Ivl>, t: Vec3<Ivl>) -> f64 {
+    let n = Vec3::new(
+        s.y * t.z - s.z * t.y,
+        s.z * t.x - s.x * t.z,
+        s.x * t.y - s.y * t.x,
+    );
+    let mid = [n.x.mid(), n.y.mid(), n.z.mid()];
+    let [x, y, z] = mid.map(Ivl::from);
+    ((n.x * x + n.y * y + n.z * z) / Ivl::from(norm3_upper(mid))).lo
 }
 
 /// The check that the cells' maps are together one-to-one over the piece (module docs): `L`,

@@ -635,7 +635,7 @@ impl Pair<'_> {
                 let (lo, hi) = b.curve.knot_vector().ends();
                 Some((self.turned(b.pcurves.each_ref()), Extent1d::new(lo, hi)?))
             });
-            if let Some(at) = r.unmet(&curves.collect::<Vec<_>>(), budget, stop)? {
+            if let Some(at) = r.unmet(&curves.collect::<Vec<_>>(), self.proofs(), budget, stop)? {
                 return Err(Cut::End(SsiError::Unresolved {
                     at,
                     size: self.res.zone(),

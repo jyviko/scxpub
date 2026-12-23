@@ -1104,7 +1104,7 @@ fn owed_on(
         &Stop::new(),
     );
     at.unwrap_or_else(|_| panic!("unlimited"))
-        .map(|p| Point2::new(p.x * long, p.y))
+        .map(|d| Point2::new(d.at.x * long, d.at.y))
 }
 
 /// PF6815: each crossing on a piece is a debt of its own, paid by curves that run the whole of it.
@@ -1161,6 +1161,119 @@ fn a_crossing_that_leaves_the_piece_by_its_sides_is_one_debt() {
         let at = owed(wide, 1, lean, &[leaning([0.0, 0.5])]).unwrap();
         assert!(at.y > 0.5 - 1e-3, "{lean:e}: {at:?}");
         assert!(owed(wide, 1, lean, &[]).is_some(), "{lean:e}");
+    }
+}
+
+/// A net of degree 1 of heights `z` over the grid of `x` and `y`, its parameters `x` and `y`.
+fn heights(x: &[f64], y: [f64; 2], z: impl Fn(f64, f64) -> f64) -> Patch {
+    let knots = |at: &[f64]| {
+        let ends = [&at[..1], at, &at[at.len() - 1..]].concat();
+        KnotVector::new(1, ends).unwrap()
+    };
+    let points = x.iter().flat_map(|&x| y.map(|y| [x, y, z(x, y)])).collect();
+    let net = Net::new(x.len(), 2, points).unwrap();
+    let n = NurbsSurface::new(knots(x), knots(&y), net, None).unwrap();
+    let e = Extent2d::from_bounds(x[0], y[0], x[x.len() - 1], y[1]).unwrap();
+    (Surface::Nurbs(Arc::new(n)), e)
+}
+
+/// Whether a crossing of two [`heights`] in `piece` is owed, the curves given by their ends in the
+/// parameters the two share.
+fn owes(
+    [a, (b, be)]: &[Patch; 2],
+    piece: Extent2d,
+    feet: &dyn Fn(Point2, Point2) -> Option<Point2>,
+    curves: &[[Point2; 2]],
+) -> bool {
+    let lines: Vec<_> = curves
+        .iter()
+        .map(|&[p, q]| Curve2::Line(Line2::through(p, q).unwrap()))
+        .collect();
+    let given: Vec<_> = lines
+        .iter()
+        .map(|c| ([c, c], Extent1d::new(0.0, 1.0).unwrap()))
+        .collect();
+    let within = Within {
+        gap: TOL,
+        turn: Some(parallel_limit()),
+    };
+    let debt = same_place::uncovered(
+        [&a.0, b],
+        &piece,
+        be,
+        piece.mid(),
+        within,
+        feet,
+        &given,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    debt.unwrap_or_else(|_| panic!("unlimited")).is_some()
+}
+
+/// PF6815: `z = 0` and a plane that crosses it along `x = 10 y`. A stretch no curve runs along is as
+/// long as the crossing is there, not as its shadow on one parameter: one of `0.8` of the
+/// resolution of `y`, `8` long, is owed at the crossing's end and in its middle; one of `0.04`,
+/// `0.4` long, is not.
+#[test]
+fn a_gap_along_a_slanting_crossing_is_measured_along_it() {
+    let (z, m) = (TOL, 0.002);
+    let at = [-100.0 * z, 100.0 * z];
+    let pair = [
+        heights(&at, at, |_, _| 0.0),
+        heights(&at, at, |x, y| m * (x - 10.0 * y)),
+    ];
+    let piece = Extent2d::from_bounds(-32.0 * z, -2.0 * z, 32.0 * z, 2.0 * z).unwrap();
+    let feet = |p: Point2, _: Point2| {
+        let h = m * m * (p.x - 10.0 * p.y) / (1.0 + m * m * 101.0);
+        Some(Point2::new(p.x - h, p.y + 10.0 * h))
+    };
+    for (parts, want) in [
+        (&[][..], true),
+        (&[[-2.0, 2.0]], false),
+        (&[[2.0, -2.0]], false),
+        (&[[-2.0, 0.3], [0.3, 2.0]], false),
+        (&[[-2.0, 1.2]], true),
+        (&[[-2.0, -0.4], [0.4, 2.0]], true),
+        (&[[-2.0, -0.02], [0.02, 2.0]], false),
+    ] {
+        let curves: Vec<_> = parts
+            .iter()
+            .map(|y| y.map(|y| Point2::new(10.0 * y * z, y * z)))
+            .collect();
+        assert_eq!(owes(&pair, piece, &feet, &curves), want, "{parts:?}");
+    }
+}
+
+/// PF6815: a roof over `z = 0` crosses it at `x = 0`, in the piece, and at `4.8` of the resolution,
+/// `0.8` past it. The second crossing, on the same sheet and in reach of the piece, does not pay
+/// for the first. Nor does a line in the piece that is on no crossing.
+#[test]
+fn a_crossing_beside_the_piece_does_not_pay_for_the_one_in_it() {
+    let (z, m) = (TOL, 0.02);
+    let (x, y) = ([-10.0 * z, 4.4 * z, 10.0 * z], [-50.0 * z, 50.0 * z]);
+    let (top, root) = (x[1], 4.8 * z);
+    let roof = |x: f64, _: f64| {
+        if x <= top {
+            m * x
+        } else {
+            m * top * (root - x) / (root - top)
+        }
+    };
+    let pair = [heights(&[x[0], x[2]], y, |_, _| 0.0), heights(&x, y, roof)];
+    let piece = Extent2d::from_bounds(-4.0 * z, -20.0 * z, 4.0 * z, 20.0 * z).unwrap();
+    let feet = |p: Point2, _: Point2| Some(Point2::new(p.x / (1.0 + m * m), p.y));
+    let across = |x: f64| [-20.0, 20.0].map(|y| Point2::new(x, y * z));
+    for (curves, want) in [
+        (&[][..], true),
+        (&[0.0], false),
+        (&[root], true),
+        (&[2.0 * z], true),
+        (&[-3.0 * z, root], true),
+        (&[root, 0.0], false),
+    ] {
+        let curves: Vec<_> = curves.iter().map(|&x| across(x)).collect();
+        assert_eq!(owes(&pair, piece, &feet, &curves), want, "{curves:?}");
     }
 }
 

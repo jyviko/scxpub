@@ -39,6 +39,7 @@
 use std::collections::BTreeSet;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::{EFF_ZERO_SQRT, UnitVec3};
 use scx_num::units::Resolution;
@@ -322,12 +323,18 @@ impl<'s> Region<'s> {
     /// may cross on the piece is asked for by itself ([`same_place::uncovered`]): one curve
     /// through the piece says nothing of another.
     ///
+    /// A crossing proved and followed by no curve is a place in both modes. One not told either
+    /// way is a place where `proofs` asks for a proof; sampled, the answer stands with the debt
+    /// the region's has, `Owed::CoincidentPatches`: that the two do not meet away from it and the
+    /// curves found.
+    ///
     /// # Errors
     ///
     /// [`Cut::End`] when `budget` runs out or `stop` is set.
     pub(super) fn unmet(
         &self,
         curves: &[Along<'_>],
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Point3>, Cut> {
@@ -344,11 +351,11 @@ impl<'s> Region<'s> {
                 turn: Some(parallel_limit()),
             };
             let pair = [this, other];
-            let at = same_place::uncovered(
+            let debt = same_place::uncovered(
                 pair, &o.piece, other_e, o.near, within, &feet, &own, budget, stop,
             )?;
-            if let Some(at) = at {
-                return Ok(Some(this.point(at)));
+            if let Some(d) = debt.filter(|d| d.is_lost || proofs == Proofs::Prove) {
+                return Ok(Some(this.point(d.at)));
             }
         }
         Ok(None)
