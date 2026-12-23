@@ -149292,7 +149292,7 @@ sampled: no new site (`MarchCert`'s arm). retries: none new. pin-shape: none.
     bounded, and by no more than the zone and two thousandths of it (the fit's share and the width the gap is read to) or
     what the edge had recorded already; else the round is refused, `RestUnsettled`. A debt the edge had it still owes. A face a round uses up to within the insert's reach is off
     it as before (`PF3138`), whatever the zone says.
-  - Still refused (`RestUnsettled`): a strip whose enclosure holds the zone (a wedge that is not square, a band some 1e-14
+  - Still refused (`RestUnsettled`; kept since PF7133): a strip whose enclosure holds the zone (a wedge that is not square, a band some 1e-14
     wide), and curves the ask does not give (curved faces or edges, a law, a chamfer by offsets or by an angle) whose gap is
     the zone to 1 part in 1000.
 - Against the pin on NURBS faces, both modes: at one zone (r 29.99999) all 20 edges are proved the pin's and the volumes agree to
@@ -150747,14 +150747,28 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
   the strip's width. A blend of either kind takes a strip proved no wider than the zone (`strip::unresolved`; before, the insert's reach,
   about two zones); one proved wider, or not told from the zone, is a face and stays. It takes one, its edges projected, only where the
   lift of each pcurve it will store is proved within the zone of its edge over the whole edge, a fitted one too (`strip::lift_on`). Both are
-  asked before the face is left whole for the blend (`strip_of`): where either fails there, its edges are cut as any face's are. They are
-  asked again when it is taken, of the pieces it then has; one left whole whose lift then fails is refused (`InsertError::Strip`), since
-  its cuts were not made. The lift's bound is the use's record. The distance to the bevel's nearest point is not: a circle's
+  asked before anything is cut (`strip_of`). A strip that has no width and whose lift is not proved is refused by name (`InsertError::StripLift`):
+  its rail and far edge are one at the zone, so cut as a face's there they close no loop. The lifts are asked again when it is taken, of
+  the pieces it then has; one left whole whose lift then fails is refused too (`InsertError::Strip`). The lift's bound is the use's record. The distance to the bevel's nearest point is not: a circle's
   closed form keeps its radius on a leaning plane, and 0.003 rad over is 4.500078e-6 from an arc that stands 2.7e-8 off the plane. A
   wider strip is a face, which the check tells from no width. At the rail's end the bevel's section with the face beyond, a line or a conic, is run on to the
   strip's far edge in the place of the strip's own short edge (`run_to_far_edge`), where both its lifts are proved within the zone over
   its new length, and recorded over any smaller record: the two would turn there beside the far edge, an outline
   doubling back with no width. Beside a round's rail and a chamfer's, the round takes it.
+- One decision at the zone. Where the ask gives a straight rail beside a straight far edge, `asked_rail::stands` compares their distance with
+  the zone on the stored numbers, and that one answer (`AskedRun`) says both whether the two are made one (`rest_on`) and whether the face
+  between has a width (`no_width`). It is read of every run before the face is told a strip. 10 less the double 9.99999 is 3.8e-16 under the
+  zone: taken whole. The double before it is 1.4e-15 over: its strip stays. Two parallel curves 5e-12 over, with no ask, stay two.
+  - The arc between them ends on the rail, so its end is as near the zone and no search tells it. It is searched up to where it is 2e-8 or so
+    inside; from there its distance from the far edge is proved to grow to its end (`strip::unresolved_to_rail`). What of it is farther
+    than the zone is then a tail past the rail, bounded by itself: 5e-9 across at most, as the rail's own points are held, and
+    no longer than the approximation tolerance. Nothing is taken off a measured width.
+  - Not told from the zone by roundings alone (an enclosure about it no wider than a thousandth of it) now keeps the strip, in both modes.
+    PF6447 refused it (`RestUnsettled`). So a slanting wall asked at the zone, and the column turned about (1, 2, 3) at 9.99999, build with
+    a strip no narrower than 0.999 of the zone.
+  - At the double under 9.99999 the kept strip is 1.4e-15 past the zone, and the Full check cannot always tell such a strip from no width: the
+    chamfer of 9.99999 less a last place by 5 has the right volume and no finding, with `LoopsCross` and `EdgeAlongChain` undecided. The
+    round and the equal chamfer there are clean, and at 1.002 of the zone all three are.
 - Every other answer that changed, found by a build that failed wherever a chord section ran on (whole suite, difftest and lab):
   - #23834's rib chamfered past its rounded feet, asked by its section's radius (`rib_top_round`): the two slivers of the fillets over
     the bevel come off, `2 int_0^s (s - u)(1.25 - sqrt(1.25^2 - u^2)) du` with `s = r - 2.25`, 2.6147e-4 at 2.5 and 0.0219388 at 3.
@@ -150779,5 +150793,7 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
   `a_chamfer_beside_a_square_step_ends_on_the_top`, `a_chamfer_leaves_no_ledge_under_the_cubes_top`,
   `a_chamfer_of_the_mirrored_column_runs_down_too`, `the_faces_beside_a_chamfer_that_ran_down_are_still_themselves`; `far_edge`
   `a_chamfer_of_unequal_offsets_is_set_back_by_both`; the case lab's `column_on_round`. Of the records: `runon_inclusive`
-  `a_bevel_that_took_a_strip_records_how_far_its_edges_stand`; `strip`
-  `a_chamfers_record_is_the_stored_lift_and_not_the_distance_to_its_plane`, `a_strip_wider_than_the_zone_is_kept_however_near_the_bevel_is`.
+  `a_bevel_that_took_a_strip_records_how_far_its_edges_stand`, `a_strip_is_taken_or_kept_by_the_last_bit_of_the_size`; `strip`
+  `a_chamfers_record_is_the_stored_lift_and_not_the_distance_to_its_plane`, `a_strip_wider_than_the_zone_is_kept_however_near_the_bevel_is`,
+  `an_arc_is_read_as_far_as_the_rail_it_ends_on`, `a_strip_with_no_proved_lift_is_refused_before_anything_is_cut`; `rail_rests_on_edge`
+  `a_strip_not_told_from_the_zone_keeps_its_width`.

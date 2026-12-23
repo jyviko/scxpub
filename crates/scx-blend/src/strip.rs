@@ -21,8 +21,10 @@ use scx_curve::{Curve, Curve2};
 use scx_num::Resolution;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 use scx_surface::{
     Aim, Bracket, GapError, NEAR, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short,
     Surface, curve_curve_gap, pcurve_edge_gap, pcurve_of, pcurve_of_projection, spline_pcurve,
@@ -105,6 +107,103 @@ pub(crate) fn unresolved(
     Ok(proved(gap)?.is_some_and(|b| b.upper() <= zone))
 }
 
+/// [`unresolved`] of an edge `of` that ends, at the end `last` of `over`, on a rail the ask puts
+/// within the zone of the straight edge `from` ([`crate::asked_rail::stands`]): whether it is
+/// proved within `zone` of `from` as far as that rail.
+///
+/// The rail's distance from `from` may be the zone to the last bit, which no search of the
+/// stored curve tells: the edge's own end is a crossing solved for, and may stand past the
+/// rail's line by that solve. So a last piece is read apart. The edge is searched up to where it is
+/// [`NEAR`] of the zone inside it; from there its distance from `from`'s line is proved to grow all
+/// the way. What of it is farther than the zone is then one piece at its end, past the
+/// rail's line since that is within the zone, and it is bounded by itself: no more than
+/// half [`NEAR`] of the zone across, which is what the rail's own points are held to, and no longer
+/// than the approximation tolerance, which the rail's end is placed to. Nothing is taken off a
+/// measured width. An edge whose distance does not grow to its end is not read so.
+pub(crate) fn unresolved_to_rail(
+    (of, over): (&Curve, Extent1d),
+    last: bool,
+    (from, along): (&Curve, Extent1d),
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let zone = res.zone().mm();
+    let share = NEAR * zone;
+    let within = |over: Extent1d, budget: &mut Budget| {
+        unresolved((of, over), (from, along), res.zone(), budget, stop)
+    };
+    let (t0, t1, way) = if last {
+        (over.min(), over.max(), 1.0)
+    } else {
+        (over.max(), over.min(), -1.0)
+    };
+    budget.charge(1).map_err(InsertError::Exhausted)?;
+    // the line `from` lies on, to `off`: two of its points and its length
+    let [a, b] = [along.min(), along.max()].map(|t| from.point_over(Ivl::from(t)));
+    let far = [a, b].iter().fold(0.0_f64, |m, p| {
+        m.max(p.x.mag()).max(p.y.mag()).max(p.z.mag())
+    });
+    let off = scx_num::tol::rounding_of_copies(far).mm();
+    if from.line_within(along, off).is_none() {
+        return within(over, budget);
+    }
+    let length = |v: Vec3<Ivl>| (v.x.square() + v.y.square() + v.z.square()).sqrt();
+    let chord = b - a;
+    let long = length(chord);
+    if long.lo <= 0.0 {
+        return Ok(false);
+    }
+    let unit = chord / long;
+    let end = of.point_over(Ivl::from(t1)) - a;
+    let (across, foot) = (end.cross(unit), end.dot(unit));
+    let stood = length(across);
+    // well inside the zone at its end, or not rising to it: nothing the search cannot read
+    let side = if last {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let [d] = of.jet_over::<Ivl, 1>(Ivl::from(t1), side).d;
+    let rise = Ivl::from(way) * across.dot(d.cross(unit)) / stood;
+    if stood.hi <= zone - 2.0 * share || stood.lo <= 0.0 || rise.lo <= 0.0 {
+        return within(over, budget);
+    }
+    // back to where it is `share` or more inside the zone, or to its start
+    let back = t1 - way * (stood.hi - zone + 3.0 * share).max(share) / rise.lo;
+    let cut = if (back - t0) * way > 0.0 { back } else { t0 };
+    let (Some(piece), rest) = (
+        Extent1d::new(cut.min(t1), cut.max(t1)),
+        Extent1d::new(cut.min(t0), cut.max(t0)).filter(|r| r.length() > 0.0),
+    ) else {
+        return Ok(false);
+    };
+    if let Some(rest) = rest
+        && !within(rest, budget)?
+    {
+        return Ok(false);
+    }
+    // over the last piece, about its end: a box of it would be wider than the strip where it
+    // stands turned to the axes
+    let [d] = of.enclose_jet_over(piece.min(), piece.max()).d;
+    let step = Ivl::new(piece.min(), piece.max()) - Ivl::from(t1);
+    let turned = d.cross(unit);
+    let across = across + turned * step;
+    let (stood_all, foot) = (length(across), foot + d.dot(unit) * step);
+    if stood_all.lo <= 0.0 || foot.lo < 0.0 || foot.hi > long.lo {
+        return Ok(false);
+    }
+    let rise = Ivl::from(way) * across.dot(turned) / stood_all;
+    if rise.lo <= 0.0 {
+        return Ok(false);
+    }
+    let past = (Ivl::from(stood.hi) + Ivl::from(off) - Ivl::from(zone))
+        .hi
+        .max(0.0);
+    let tail = (Ivl::from(past) / Ivl::from(rise.lo) * length(d)).hi;
+    Ok(past <= 0.5 * share && tail <= res.approx().mm())
+}
+
 /// The proved upper bound of how far `pc`'s lift on `surface` stands from `curve` at its own
 /// parameter, over all of `over`; `None` where none is proved.
 pub(crate) fn lift_gap(
@@ -122,7 +221,7 @@ pub(crate) fn lift_gap(
 
 /// The pcurve a blend's face `surface` stores for the edge `curve` over `over` of a strip it
 /// takes, and the proved bound of its lift from the edge; `None` where no lift is proved within
-/// the zone, and the strip stays a face. A round is tangent to the strip and has the edge's own
+/// the zone, and the strip is not taken. A round is tangent to the strip and has the edge's own
 /// pcurve; a chamfer has its projection. Where neither has a closed form the pcurve is fitted,
 /// `off` (the edge's distance from the surface) past the approximation tolerance and never past
 /// the zone.
@@ -326,14 +425,14 @@ mod tests {
         })
     }
 
-    /// A strip narrow enough whose lift is not proved is cut as a face is: asked before either way
-    /// it is left whole for the round or chamfer is settled, what is left of it once its short side
-    /// has gone (a column with a level top, that side as long as the strip is wide) or all of it (a
-    /// top that rises 6 in 1, that side past a collapse). The part is a column's side run down onto
-    /// a round of 9 (`runon_inclusive`). Refused its lift, the strip stays, one face more, and the
-    /// body is a sound solid.
+    /// A strip narrow enough whose lift is not proved is refused by name before anything is cut, on both
+    /// ways a face is left whole for the round or chamfer: what is left of it once its short side has
+    /// gone (the level top of a column whose side runs down onto a round of 9, `runon_inclusive`:
+    /// that side is as long as the strip is wide), and all of it (a wedge's end at a slope of 2,
+    /// `rail_rests_on_edge`: its short sides are past a collapse). The rail and the far edge are
+    /// one at the zone, so cut as a face's there its edges close no loop.
     #[test]
-    fn a_strip_with_no_proved_lift_is_cut_as_a_face_before_it_is_left_whole() {
+    fn a_strip_with_no_proved_lift_is_refused_before_anything_is_cut() {
         use crate::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
         use scx_boolean::{BooleanOp, boolean};
         use scx_brep::Brep;
@@ -379,22 +478,19 @@ mod tests {
         let cube = block([0.0; 3], [20.0; 3]);
         let front = edge(&cube, Point3::new(10.0, 0.0, 20.0));
         let cube = blended(&cube, front, Size::Radius(mm(9.0)), Section::Circle).unwrap();
-        // the column, 10 x 10 from z 10, its top at `30 + rise y`
-        let part = |rise: f64| {
-            let at = |y: f64, z: f64| scx_num::vector2d::Point2::new(y, z);
-            let outline = [
-                at(0.0, 10.0),
-                at(10.0, 10.0),
-                at(10.0, 30.0 + 10.0 * rise),
-                at(0.0, 30.0),
-            ];
+        // the outline in y and z, over x from 0
+        let prism = |outline: [[f64; 2]; 4], long: f64| {
+            let outline = outline.map(|[y, z]| scx_num::vector2d::Point2::new(y, z));
             let sides = (0..4)
                 .map(|k| made::Segment::line(outline[k], outline[(k + 1) % 4]))
                 .collect();
             let region = made::Region::new(sides, vec![], doc.resolution()).unwrap();
             let frame = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
-            let span = made::Span::new(mm(0.0), mm(10.0));
-            let column = made::extrude(&region, &frame, span, &doc).unwrap().body;
+            let span = made::Span::new(mm(0.0), mm(long));
+            made::extrude(&region, &frame, span, &doc).unwrap().body
+        };
+        let column = {
+            let column = prism([[0.0, 10.0], [10.0, 10.0], [10.0, 30.0], [0.0, 30.0]], 10.0);
             let settings = scx_brep::op::Settings::new();
             let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
             let trace = scx_brep::op::NoTrace;
@@ -402,40 +498,96 @@ mod tests {
             let made = boolean(&cube, &column, BooleanOp::Union, &mut cx).unwrap();
             made.body
         };
-        let read = |b: &Brep| {
-            let settings = scx_brep::op::Settings::new();
-            let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
-            let trace = scx_brep::op::NoTrace;
-            let mut cx = scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
-            let report = scx_check::check(b, &mut cx, scx_check::Scope::Full).unwrap();
-            let sound = report.is_clean() && report.class == scx_check::Class::Solid;
-            (b.faces().count(), b.edges().count(), sound)
-        };
+        let wedge = prism([[0.0, 0.0], [10.0, 20.0], [10.0, 40.0], [0.0, 60.0]], 100.0);
         let d = 10.0 - 9e-6;
         let mut wrong = Vec::new();
-        for rise in [0.0, 6.0] {
-            let part = part(rise);
-            let e = edge(&part, Point3::new(10.0, 10.0, 25.0));
+        for (part, at, name) in [
+            (&column, Point3::new(10.0, 10.0, 25.0), "column"),
+            (&wedge, Point3::new(100.0, 10.0, 30.0), "wedge"),
+        ] {
+            let e = edge(part, at);
+            // the face the strip is left of: beside the edge, square to x
+            let side = part.edge(e).unwrap().fins().map(|f| f.face).find(|f| {
+                let Surface::Plane(p) = part.face(*f).unwrap().surface() else {
+                    unreachable!("a plane")
+                };
+                p.frame().z().x.abs() > 0.5
+            });
             let sizes = [
                 (Size::Radius(mm(d)), Section::Circle),
                 (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord),
             ];
             for (size, section) in sizes {
-                let taken = blended(&part, e, size.clone(), section).unwrap();
-                let (kept, asked) = blended_or(&part, e, size, section, true);
-                let case = format!("{section:?} rise {rise}: asked {asked}");
-                match kept {
-                    Ok(kept) => {
-                        let (was, now) = (read(&taken), read(&kept));
-                        if asked == 0 || now.0 != was.0 + 1 || !was.2 || !now.2 {
-                            wrong.push(format!("{case}, {was:?} to {now:?}"));
-                        }
-                    }
-                    Err(x) => wrong.push(format!("{case}, {x:?}")),
+                let case = format!("{name} {section:?}");
+                if let Err(x) = blended(part, e, size.clone(), section) {
+                    wrong.push(format!("{case}, lifts proved: {x:?}"));
+                }
+                let (made, asked) = blended_or(part, e, size, section, true);
+                match made {
+                    Err(InsertError::StripLift { face, .. })
+                        if Some(face) == side && asked == 1 => {}
+                    other => wrong.push(format!(
+                        "{case}, asked {asked}: {:?}",
+                        other.map(|b| b.faces().count())
+                    )),
                 }
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The arc a column's side ends on, a circle of 9 tangent to the far edge, up to a rail exactly
+    /// the zone less 3.8e-16 inside: no search tells that from the zone. As drawn, moved to 4107
+    /// where its end is 3.3e-9 long of the rail and 5e-12 across, and turned about no axis of the
+    /// part, it is read as far as the rail. It is not where its end stands farther past the zone than a
+    /// rail's own points may off the ask, nor where it bulges past it on the way.
+    #[test]
+    fn an_arc_is_read_as_far_as_the_rail_it_ends_on() {
+        let res = Resolution::default();
+        let zone = res.zone().mm();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let v = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        let turned = {
+            let n = v(1.0, 2.0, 3.0);
+            let n = n / n.length();
+            let x = n.cross(v(0.0, 0.0, 1.0));
+            (n, x / x.length())
+        };
+        for (at, normal, x) in [
+            (0.0, Vec3::Z, Vec3::X),
+            (4107.0, Vec3::Z, Vec3::X),
+            (12.0, turned.0, turned.1),
+        ] {
+            let y = normal.cross(x);
+            // the far edge along x, the arc's centre 9 off it along y and its foot at the start
+            let foot = Point3::ORIGIN + y * at;
+            let far = Curve::Line(Line::new(foot, x).unwrap());
+            let along = Extent1d::new(-1.0, 1.0).unwrap();
+            let down = Frame::new(foot + y * 9.0, normal, -y).unwrap();
+            let arc = Circle::new(down, Length::from_mm(9.0), Sense::Forward).unwrap();
+            // the angle at which it is `w` in from the far edge
+            let angle = |w: f64| 2.0 * fmath::asin((w / 18.0).sqrt());
+            let mut told = |from: f64, to: f64, last: bool| {
+                let over = Extent1d::new(from, to).unwrap();
+                let arc = (&Curve::Circle(arc), over);
+                unresolved_to_rail(arc, last, (&far, along), res, &mut budget, &stop).unwrap()
+            };
+            let end = angle(zone - 3.8e-16);
+            for past in [0.0, 3.3e-9 / 9.0] {
+                assert!(told(0.0, end + past, true), "at {at}, {past:e} past");
+                assert!(told(-end - past, 0.0, false), "at {at}, {past:e} past");
+            }
+            assert!(!told(0.0, angle(zone + 6e-9), true), "at {at}");
+            assert!(!told(0.0, angle(1.5 * zone), true), "at {at}");
+            // past the zone where it starts, on the other side of its foot
+            assert!(!told(-angle(1.5 * zone), end, true), "at {at}");
+            // well within it at its end, the search reads it all
+            assert!(told(0.0, angle(0.5 * zone), true), "at {at}");
+            assert!(
+                !told(-angle(1.5 * zone), angle(0.5 * zone), true),
+                "at {at}"
+            );
+        }
     }
 
     /// An edge along both faces is carried on; one that turns off either, however little past

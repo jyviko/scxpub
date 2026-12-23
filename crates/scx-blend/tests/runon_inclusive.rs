@@ -872,6 +872,73 @@ fn a_chamfer_runs_down_past_its_foot_as_a_round_does() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The two sizes either side of a strip of one zone, by the doubles as stored: 9.99999 leaves the
+/// column's side 3.8e-16 less than the zone and is taken whole, the double under it leaves
+/// 1.4e-15 more and keeps its strip, one face more. A round, a chamfer and one of two distances.
+/// A body with no strip is Full-clean, and so is one whose strip is 1.002 of the zone. At the double
+/// itself the check finds nothing wrong, but may leave open whether a strip that near the zone is
+/// one: the chamfer of two distances is left so.
+#[test]
+fn a_strip_is_taken_or_kept_by_the_last_bit_of_the_size() {
+    let b = column_on_round();
+    let (e, v0) = (upright(&b), vol(&b));
+    let on = |f: &scx_brep::Face<'_>| {
+        let p = Point3::new(10.0, 5.0, 25.0);
+        scx_bodyq::face_contains(&b, f.id(), p, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    let side = b.faces().find(on).unwrap().id();
+    let mut wrong = Vec::new();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for kind in ["round", "chamfer", "chamfer by 5"] {
+            let sizes = [9.99999, 9.99999_f64.next_down(), 10.0 - 1.002e-5];
+            let [whole, kept, wider] = sizes.map(|d| {
+                let two = Chamfer::Distances {
+                    first: mm(d),
+                    second: mm(5.0),
+                    along: side,
+                };
+                let (made, gone) = match kind {
+                    "round" => (round_in(&b, &e, d, proofs), above(d) + below(d)),
+                    "chamfer" => (
+                        chamfer_in(&b, &e, d, proofs).map(|m| m.done.body),
+                        chamfer_removes(d),
+                    ),
+                    _ => (
+                        chamfer_by(&b, &e, two, proofs).map(|m| m.done.body),
+                        chamfer_removes(d) * 5.0 / d,
+                    ),
+                };
+                match made {
+                    Ok(out) => {
+                        let r = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+                        let clean = if d == sizes[1] {
+                            r.list.is_empty()
+                        } else {
+                            r.is_clean()
+                        };
+                        if !clean || r.class != Class::Solid {
+                            wrong.push(format!("{kind} {d:?} {proofs:?}: {r:?}"));
+                        }
+                        let off = v0 - vol(&out) - gone;
+                        if off.abs() > 1e-6 {
+                            wrong.push(format!("{kind} {d:?} {proofs:?}: {off:e} off"));
+                        }
+                        out.faces().count()
+                    }
+                    Err(x) => {
+                        wrong.push(format!("{kind} {d:?} {proofs:?}: {x:?}"));
+                        0
+                    }
+                }
+            });
+            if [kept, wider] != [whole + 1; 2] {
+                wrong.push(format!("{kind} {proofs:?}: {whole} faces, {kept}, {wider}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Past 10 the bevel crosses the column's front too, and stops on the cube's top as the round
 /// does there: it takes off the column's corner beyond the plane x + y = 20 - d, 10 high.
 #[test]
