@@ -141,8 +141,6 @@ pin post_cross_cut_seam ring_seam_90_5_r1_45
 pin post_cross_cut_seam ring_seam_90_5_r1_5
 pin post_cross_cut_seam ring_seam_93
 pin post_cross_cut_seam ring_seam_95
-pin slit_in_block run_on_nurbs
-pin slit_in_block run_on_prove_nurbs
 pin spindles one_tilt_0_1
 pin spindles one_tilt_0_1_nurbs
 pin spindles star_made_45

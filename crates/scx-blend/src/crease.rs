@@ -2017,6 +2017,35 @@ struct Cuts {
     near: Option<usize>,
 }
 
+/// Whether `planned` is a chamfer of one open straight edge and `face`, which its section
+/// found no plane, a NURBS or procedural wall ([`crate::cone_wall`] traces it on itself).
+fn lone_chamfer(
+    body: &Brep,
+    planned: &crate::Planned,
+    ask: &BlendAsk,
+    face: FaceId,
+    tol: f64,
+) -> bool {
+    let [link] = planned.chain().links() else {
+        return false;
+    };
+    let straight = body.edge(link.sole()).is_some_and(|e| match e.shape() {
+        EdgeShape::Curve { curve, interval } => line_of(curve, *interval, tol).is_some(),
+        EdgeShape::Collapsed => false,
+    });
+    straight
+        && !planned.chain().is_closed()
+        && ask.section == Section::Chord
+        // distances along the faces, which `cone_wall` proves kept; an angle's or offsets' are not
+        && matches!(
+            ask.size,
+            Size::Chamfer(crate::Chamfer::Equal(_) | crate::Chamfer::Distances { .. })
+        )
+        && body
+            .face(face)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)))
+}
+
 /// Every check of the crease trim's rounds and end cuts, entered by `overflow`: no region yet.
 fn cut_rounds(
     body: &Brep,
@@ -2093,6 +2122,16 @@ fn cut_rounds(
                 cx,
             )? {
                 Ok(r) => r,
+                // a chamfer beside a net or procedural wall on an open chain of one straight
+                // edge (row PF6003): the traced sheet's, as a round's there
+                // ([`RollWhy::TracedWall`]). Not where a leave past its planar end face runs
+                // out there instead ([`beyond_refused`] reads this refusal), nor on a chain of
+                // more links, whose own trims take it (row PF6115)
+                Err(RollWhy::NotPlane { face })
+                    if !beyond && !fill && lone_chamfer(body, planned, ask, face, tol) =>
+                {
+                    return Err(refuse(RollWhy::TracedWall { face }));
+                }
                 Err(why) => return Err(refuse(why)),
             };
             // a leave past its planar end face of a turned round on a sphere wall (row PF6220):

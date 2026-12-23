@@ -39,7 +39,7 @@
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, Operand, Origin};
 use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::cert::{Basis, Proofs};
@@ -49,10 +49,11 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Resolution};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
+use scx_surface::blend::{Blend, Section, Size as BlendSize};
 use scx_surface::{Closed, Plane, Surface};
 
 use crate::carry_on::{stopped, stops};
@@ -60,23 +61,43 @@ use crate::crease_trim::{Creased, Cut, end_plane};
 use crate::geom::Off;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, closed_region};
 use crate::{
-    Bend, BlendAsk, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan, PlanError, Rib,
+    Bend, BlendAsk, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan, PlanError, Planned,
+    Rib,
 };
 
 /// Where centres fold back past an end, how far the march runs on past that end, as a share
 /// of the way to the fold (the trace ends short of the fold, where the band ends).
 const MARCH_TO: f64 = 0.75;
 
-/// The body less the round of `plan`'s one edge on a plane and a cone wall (the module docs),
-/// whose centres fold back at the edge parameter `fold` where given; `None` where the round
-/// is not built here (the crease's refusal then stands): more than one edge, a fold on the
-/// edge, an end past which `W` is not proved to meet nothing ([`nothing_past`]), no trace across both end faces' planes, or a piece
-/// that does not build (a Boolean stage that does not read the region yet among them). Nothing is tried
-/// again: each `None` is the one answer.
+/// The solid `W` of one edge ([`tool`]) and what is made of it.
+struct Tool {
+    body: Brep,
+    /// The round's face on `body`.
+    round: FaceId,
+    /// The edge it is made along.
+    edge: EdgeId,
+    /// The blend of its run.
+    blend: Blend,
+    /// The box about `body`.
+    held: Extent3d,
+}
+
+/// The body less the rounds of `plan`'s edges (the module docs), one region `W` an edge; the
+/// centres of a lone edge fold back at the edge parameter `fold` where given. `None` where a
+/// round is not built here (the crease's refusal then stands): a chain of more than one edge,
+/// a fold on the edge or beside other edges, a region that is not made ([`tool`]), or a
+/// Boolean stage that does not read one yet. Nothing is tried again: each `None` is the one
+/// answer.
+///
+/// **More than one edge** (row `PF6003`, two rims of a slit chamfered at once): every region is
+/// made on `body` as it stands, so they are taken only where no two come within the zone of
+/// each other (their boxes, more than the zone apart): what one takes away then changes
+/// nothing another was made from. Regions not proved apart are not built.
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// A spent budget or a stop; [`InsertError::BreaksThrough`] where a region opens other air
+/// ([`crate::room::opened`]).
 pub(crate) fn cone_wall(
     body: &Brep,
     plan: &Plan,
@@ -85,15 +106,140 @@ pub(crate) fn cone_wall(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
+    let chains = plan.chains();
+    let alone = chains.len() == 1;
+    // several edges: no fold (whose it is is not said), and each region taken away
+    if !alone && (fold.is_some() || chains.iter().any(|c| c.bend() != Bend::Convex)) {
+        return Ok(None);
+    }
+    let mut tools: Vec<Tool> = Vec::with_capacity(chains.len());
+    let zone = cx.doc.resolution().zone().mm();
+    for planned in chains {
+        let Some(made) = tool(body, planned, asks, fold, budget, cx)? else {
+            return Ok(None);
+        };
+        let apart = |t: &Tool| {
+            scx_num::certified::above(t.held.min_distance_squared(&made.held), zone * zone)
+        };
+        if !tools.iter().all(apart) {
+            return Ok(None);
+        }
+        tools.push(made);
+    }
+    take(body, plan, &tools, budget, cx)
+}
+
+/// The body less every one of `tools`, one Boolean each in plan order, their changes composed
+/// into one edit of `body` (tool `i`'s region is its operand `i + 1`).
+///
+/// # Errors
+///
+/// As [`cone_wall`].
+fn take(
+    body: &Brep,
+    plan: &Plan,
+    tools: &[Tool],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Creased>, InsertError> {
+    let mut at = body.clone();
+    let mut changes: Option<Changes> = None;
+    for (step, (t, planned)) in tools.iter().zip(plan.chains()).enumerate() {
+        budget.charge(1)?;
+        cx.stop.check()?;
+        // perf: the op is 1.7-2.7x the pin's on the cone-wall rounds and chamfers (5.2x at turn
+        // 0.2 r 2), release op-only counts after row SD8's caps on the end faces' planes (7-8%
+        // less than with the slab's Boolean); the rest is the certified net and this Boolean's
+        // proofs (docs/13 "The cone-wall round's Boolean B \ W"; SD8, PF1231)
+        let Ok(done) = boolean(&at, &t.body, BooleanOp::Subtract, cx) else {
+            return Ok(None);
+        };
+        // held to the crease trim's checks of what a cut leaves: something, in no more pieces,
+        // and no other air opened
+        let left = crate::crease::solids(&done.body);
+        if left == 0 || left > crate::crease::solids(&at) {
+            return Ok(None);
+        }
+        if let Some(refused) = crate::room::opened(
+            body,
+            (&at, changes.as_ref()),
+            (t.edge, planned.ask()),
+            None,
+            &done.body,
+            &done.changes,
+        ) {
+            return Err(refused);
+        }
+        let k = u32::try_from(step + 1).unwrap_or(u32::MAX);
+        let renumber = |o: Operand| {
+            if o.raw() == 1 {
+                Operand::from_raw(k)
+            } else {
+                o
+            }
+        };
+        changes = Some(match changes {
+            None => done.changes,
+            Some(c) => c.then(done.changes, &done.body, renumber),
+        });
+        at = done.body;
+    }
+    let table: Vec<(FaceId, EdgeId)> = tools.iter().map(|t| (t.round, t.edge)).collect();
+    let (changes, rounds) = crate::crease::own(changes.unwrap_or_default(), &table);
+    let mut made = Vec::with_capacity(tools.len());
+    for (chain, (t, planned)) in tools.iter().zip(plan.chains()).enumerate() {
+        let before = made.len();
+        made.extend(
+            changes
+                .faces
+                .created
+                .iter()
+                .filter(|(f, os)| rounds.contains(f) && os.contains(Origin::Edge(t.edge)))
+                .map(|(f, _)| MadeFace {
+                    face: *f,
+                    edge: t.edge,
+                    chain,
+                    ask: planned.ask(),
+                    blend: crate::MadeBlend::Rolled(t.blend.clone()),
+                }),
+        );
+        if made.len() == before {
+            return Ok(None);
+        }
+    }
+    Ok(Some((at, changes, made, Vec::new())))
+}
+
+/// The region `W` of `planned`'s one edge (the module docs), its centres folding back at the
+/// edge parameter `fold` where given; `None` where it is not made: a chain of more than one
+/// edge, a fold on the edge, an end past which `W` is not proved to meet nothing
+/// ([`nothing_past`]), no trace across both end faces' planes, or a piece that does not build.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn tool(
+    body: &Brep,
+    planned: &Planned,
+    asks: &[BlendAsk],
+    fold: Option<(f64, Point3)>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Tool>, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     let tol = tolerance.mm();
-    let [planned] = plan.chains() else {
-        return Ok(None);
-    };
     let [link] = planned.chain().links() else {
         return Ok(None);
     };
     let edge = link.sole();
+    // the edge's own ask: the trace below continues this edge's faces, no other's
+    let Some(ask) = asks.get(planned.ask()) else {
+        return Ok(None);
+    };
+    let asks = [BlendAsk {
+        edges: vec![edge],
+        ..ask.clone()
+    }];
     let Some(e) = body.edge(edge) else {
         return Ok(None);
     };
@@ -131,7 +277,7 @@ pub(crate) fn cone_wall(
     ];
     let past = match crate::plan::plan_continuing(
         body,
-        asks,
+        &asks,
         [fa, fb],
         to,
         tolerance,
@@ -324,6 +470,12 @@ pub(crate) fn cone_wall(
     let Some(on_nets) = net_pcurves(&pieces, &sections, budget, cx.stop)? else {
         return Ok(None);
     };
+    if ask.section == Section::Chord
+        && !supports.iter().any(|s| matches!(s, Surface::Cone(_)))
+        && !keeps_distances(&pieces, &on_nets, run.blend().size(), ask.size.scale().mm())
+    {
+        return Ok(None);
+    }
     let Some(written) = write(&pieces, sections, &on_nets) else {
         return Ok(None);
     };
@@ -354,33 +506,16 @@ pub(crate) fn cone_wall(
             return Ok(None);
         }
     }
-    budget.charge(1)?;
-    cx.stop.check()?;
-    // perf: the op is 1.7-2.7x the pin's on the cone-wall rounds and chamfers (5.2x at turn
-    // 0.2 r 2), release op-only counts after row SD8's caps on the end faces' planes (7-8%
-    // less than with the slab's Boolean); the rest is the certified net and this Boolean's
-    // proofs (docs/13 "The cone-wall round's Boolean B \ W"; SD8, PF1231)
-    let Ok(done) = boolean(body, &w, BooleanOp::Subtract, cx) else {
+    let Some(held) = w.bounding_box() else {
         return Ok(None);
     };
-    let (changes, rounds) = crate::crease::own(done.changes, &[(round, edge)]);
-    let made: Vec<MadeFace> = changes
-        .faces
-        .created
-        .iter()
-        .filter(|(f, _)| rounds.contains(f))
-        .map(|(f, _)| MadeFace {
-            face: *f,
-            edge,
-            chain: 0,
-            ask: planned.ask(),
-            blend: crate::MadeBlend::Rolled(run.blend().clone()),
-        })
-        .collect();
-    if made.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some((done.body, changes, made, Vec::new())))
+    Ok(Some(Tool {
+        body: w,
+        round,
+        edge,
+        blend: run.blend().clone(),
+        held,
+    }))
 }
 
 /// An end of the edge whose cap [`past_end`] places.
@@ -756,7 +891,7 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written>
 
 /// `s` continued past its face as the trace continued it, as a surface whose own domain
 /// holds the rail `r` on it: a NURBS surface is the same surface over a domain grown to the
-/// box of the rail's pcurve at its ends and middle, grown again by that box's size so the
+/// box of the rail's pcurve at its ends and middle, grown again by that box's size in each direction so the
 /// cap's sections and the edge run on it too ([`NurbsSurface::extended`]: every line of the
 /// net continued as its end piece's polynomial, bit for bit on its own domain), the march's
 /// continuation, a ruled direction continued as its own segments so an extruded wall stays an
@@ -775,7 +910,10 @@ fn continued_net(s: &Surface, r: &FaceRail, tol: f64) -> Option<Surface> {
         let q = r.on_support().point(t);
         held = held.union(Extent2d::from_bounds(q.x, q.y, q.x, q.y)?);
     }
-    let held = held.expanded(held.max_dimension())?;
+    // each direction by its own size: the two parameters need not measure alike (an arc's angle
+    // beside a length), and an arc run on by the other's size passes where its weights vanish
+    let size = Vec2::new(held.x_interval().length(), held.y_interval().length());
+    let held = held.expanded_vec(size)?;
     let (grown, bound) = n.extended_ruled_bounded(held).ok()?;
     let within = grown.moved_by(bound)?;
     (within <= tol).then(|| Surface::Nurbs(std::sync::Arc::new(grown)))
@@ -855,6 +993,81 @@ fn net_pcurves(
         out.push(Some(three));
     }
     Ok(Some(out))
+}
+
+/// Whether a chamfer beside a net wall, traced at the fixed offsets `offsets` read at the edge's
+/// middle, is proved to keep its distances along both faces, `d` the larger, to the tolerance
+/// (ruling D59): where a face bends across the edge those offsets' feet land short of them,
+/// which only a chamfer held from the edge keeps (row `PF5465`), so it is not built here.
+///
+/// The faces' normals are enclosed over the strip from the edge to the rail, in uv grown by its
+/// own size: within an angle `f` of the normals at the strips' middles, which make the angle
+/// `w`. Over a reach of `2 d` a face then stands no more than `2 d tan f` off its plane there.
+/// So the point the offsets `r` place moves by no more than `2 (2 d tan f + r f^2) / sin w`,
+/// its foot by `r sin f` more, and the way along the face is longer than the straight one by no
+/// more than `2 d f^2`.
+fn keeps_distances(p: &Pieces<'_>, on_nets: &OnNets, offsets: BlendSize, d: f64) -> bool {
+    let (mut normals, mut worst) = (Vec::with_capacity(2), 0.0_f64);
+    for ((s, rail), net) in p.supports.iter().zip(p.rails).zip(on_nets) {
+        let read = match (s, net) {
+            (Surface::Plane(q), _) => Some((q.frame().z().into(), 0.0)),
+            (_, Some([edge, ..])) => (|| {
+                let o = rail.over();
+                let line = edge.enclose_over(p.along.1.min(), p.along.1.max());
+                let foot = rail.on_support().enclose_over(o.min(), o.max());
+                let (x, y) = (line.x.hull(foot.x), line.y.hull(foot.y));
+                let strip = Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)?;
+                let size = Vec2::new(strip.x_interval().length(), strip.y_interval().length());
+                let grown = strip.expanded_vec(size)?;
+                let grown = match s {
+                    Surface::Nurbs(n) => grown.intersect(n.domain())?,
+                    _ => grown,
+                };
+                let mid = Point2::new(strip.x_interval().mid(), strip.y_interval().mid());
+                let n: Vec3 = s.normal(mid, [Approach::Above; 2])?.into();
+                Some((n, turn_from(s.normal_direction_over(grown)?, n)?))
+            })(),
+            _ => None,
+        };
+        let Some((n, turn)) = read else {
+            return false;
+        };
+        normals.push(n);
+        worst = worst.max(turn);
+    }
+    let &[a, b] = normals.as_slice() else {
+        return false;
+    };
+    let r = offsets.length().mm();
+    // `worst` is a tangent, no less than its angle and its sine
+    let moved = 2.0 * (2.0 * d * worst + r * worst * worst) / a.cross(b).length()
+        + r * worst
+        + 2.0 * d * worst * worst;
+    scx_num::certified::above(p.tol, moved)
+}
+
+/// The tangent of the largest angle between the unit vector `n` and a direction in the box
+/// `held`; `None` where one may stand a quarter turn off it.
+fn turn_from(held: scx_num::vector3d::Vec3<Ivl>, n: Vec3) -> Option<f64> {
+    let [nx, ny, nz] = [n.x, n.y, n.z].map(Ivl::from);
+    let along = held.x * nx + held.y * ny + held.z * nz;
+    let off = [
+        held.y * nz - held.z * ny,
+        held.z * nx - held.x * nz,
+        held.x * ny - held.y * nx,
+    ]
+    .map(|c| c.lo.abs().max(c.hi.abs()));
+    let across = off.iter().fold(0.0_f64, |m, c| m + c);
+    // either way round: a normal's sense says nothing here
+    let least = if along.lo > 0.0 {
+        along.lo
+    } else if along.hi < 0.0 {
+        -along.hi
+    } else {
+        return None;
+    };
+    let t = across / least;
+    t.is_finite().then_some(t)
 }
 
 /// The diagonal of the box about `n`'s control points: how far any section of its spans

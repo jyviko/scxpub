@@ -229,6 +229,7 @@ mod neighbour;
 mod net_end_overflow;
 mod net_foot_turn;
 mod net_seam_rail;
+mod net_slit_chamfer;
 mod nose_ledge;
 mod notch;
 mod notch_across_seam;
