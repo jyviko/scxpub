@@ -152389,7 +152389,8 @@ sampled: none new. retries: none. splits: none.
 - **What tells a crossing from a touch: `contact::passes_beside`.** From a corner within the reach of a face, a wall of the
   edge is proved to pass that face where the two cross farther than the reach from the corner and, at twice the reach over
   the sine of their angle, the bends of both are worth less than the reach: the wall is through the face one way and out of its
-  coincidence the other. A ball's pole or a rod's seam a hair from a face turns back within the coincidence and is not
+  coincidence the other. The corner's own height within the reach is a premise of that, asked in the function for both its callers
+  (in `drop_loose` the point is a merged one, with a gap of its own); without it nothing is proved. A ball's pole or a rod's seam a hair from a face turns back within the coincidence and is not
   one. Both conditions are bounds (`bend_bound`, the readings' gaps, rounding); no kind of body is named.
 - **Four changes.**
   - `contact::ef`: at an end hit where a wall passes, the edge is read again with that end apart, and a crossing farther
@@ -152403,14 +152404,16 @@ sampled: none new. retries: none. splits: none.
     there reaches, and has a wall that passes the face there, is no contact. Kept, a union held it as an edge of four faces
     (`Defect(Build)`). Without the last condition it took out the pinch under a block's top. What stage 2 read as lying is never
     dropped.
-  - `faceface::stays_within`: whether a window of an edge stays within the reach of a face's surface is read in closed form
-    (`scx_surface::curve_stays_within`) for a line or a conic against a plane, a cylinder or a sphere, and by the gap search for
-    every other pair; the kinds alone say which. Those three equations grow with the signed distance, so the largest distance
-    is at one of their turns or at an end. A cone's and a torus's do not, and keep the search. The case: a drill's wall `1e-5` from a cut
-    ball's rim vertex (`pt-ae1aa2213971605e#0`, the pin's `a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it`). The new
-    crossing on the ball's seam gives a window up to that vertex, which stands at the reach to the last digit; the search ended at
-    [9.99999985e-6, 1.000000015e-5] undecided, and the body owed `ScxRetry`. The end is compared as stage 2 compares it, in floating
-    point: no enclosure decides a tie.
+  - `faceface::stays_within`: a window whose signed distance from the face's surface is proved to turn nowhere is read by its two
+    ends (`scx_surface::curve_surface_end_gaps`: the derivative enclosed over the whole window has one sign), any other by the gap
+    search. Both are enclosures. The case: a drill's wall `1e-5` from a cut ball's rim vertex (`pt-ae1aa2213971605e#0`, the pin's
+    `a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it`). The new crossing on the ball's seam gives a window up to that
+    vertex, which stands at the reach to the last digit; the search ended at [9.99999985e-6, 1.000000015e-5] undecided, and the body
+    owed `ScxRetry`. No enclosure decides a tie. It counts as within only at an edge's own end, on a window so proved, where
+    stage 2 read that end as a contact of the face; at a turn or any other end it stays undecided.
+    Found in review of a first form, which took the largest distance over the roots and turns `intersect_curve` isolates: those
+    are merged by parameter, so on a line `2^-14` long at `2^36` the far end was lost and a window leaving the plane by 6.6e-5
+    was called within 1e-5.
 - **Changed expectation.** PF3718's `a_bowed_edge_crossed_twice_leaves_the_corner_s_cut` asserted that the cut stands. By hand:
   the section is the line `y = 0`; the arc crosses it at `x = -10 tip`, the chord leaves the corner upwards and never does; so the
   line is inside the disc from that crossing on and passes `tip` under the corner, twice the coincidence. A cut there takes
@@ -152418,8 +152421,9 @@ sampled: none new. retries: none. splits: none.
   could not tell; the Booleans it was tried on never had the near crossing.
 - Tests: `bowed_tip` (6 leans, tips and places, 3 operations, both orders, a NURBS twin of either body, Prove and Sample:
   volume by hand, the pin's counts, Full clean); `tests::corner_cut`;
-  `intersect::a_curve_stays_within_its_largest_distance_and_no_less` (1320 random pairs against the certified gap search) and
-  `an_arc_ending_at_the_reach_stays_within_it`; the grazing drill's test also asks that nothing owes `ScxRetry`.
+  `intersect::a_largest_distance_proved_at_an_end_is_the_search_s` (random pieces against the gap search);
+  `window_tests` in `faceface` (the narrow line both ways and from two origins, a bulge between two near ends, a tie at each end);
+  the grazing drill's test also asks that nothing owes `ScxRetry`.
 - Kept beside the added crossing, PF3718's own rule fails 72 of `bowed_tip`'s 144 runs (`Defect(Trace)` in those read), so its
   expectation could not stand.
 - Sweeps, on the final code: the original 48 operations (lean 0.05 and
