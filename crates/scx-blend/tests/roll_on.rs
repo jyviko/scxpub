@@ -332,8 +332,10 @@ fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
             let body = leaning(lean);
             let out = inserted(&body, &front(&body, &which)).unwrap();
             let got = vol(&body) - vol(&out);
-            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
-            assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+            // held stations are sampled: the volume within the zone over the blend's faces
+            let bound = out.resolution().zone().mm() * new_area(&body, &out);
+            assert!((got - off).abs() <= bound, "{lean} {which:?}: {got} {bound}");
+            only_the_law_is_sampled(&out, &format!("{lean} {which:?}"));
             let counts = (
                 out.faces().count(),
                 out.edges().count(),
@@ -364,8 +366,10 @@ fn a_join_meets_at_its_crossing_where_the_run_ends_on_a_cap() {
             assert_eq!(read, 0, "{lean} {which:?}");
             let out = inserted(&body, &ask).unwrap();
             let got = vol(&body) - vol(&out);
-            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
-            assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+            // held stations are sampled: the volume within the zone over the blend's faces
+            let bound = out.resolution().zone().mm() * new_area(&body, &out);
+            assert!((got - off).abs() <= bound, "{lean} {which:?}: {got} {bound}");
+            only_the_law_is_sampled(&out, &format!("{lean} {which:?}"));
             let counts = (
                 out.faces().count(),
                 out.edges().count(),
@@ -393,6 +397,17 @@ pub(crate) fn new_area(body: &Brep, out: &Brep) -> f64 {
             .value
         })
         .sum()
+}
+
+/// Every sampled record of `out` owes the held law alone, its feet's lengths read at stations.
+fn only_the_law_is_sampled(out: &Brep, what: &str) {
+    use scx_brep::op::WarningKind::Sampled;
+    let law = Sampled {
+        owed: scx_num::cert::Owed::ChamferAlong,
+    };
+    for w in scx_brep::op::sampled_warnings(out) {
+        assert_eq!(w.kind, law, "{what}: {:?}", w.entity);
+    }
 }
 
 /// `body` moved by `place`, rigidly: turned, or mirrored.
@@ -454,7 +469,7 @@ fn a_cap_cuts_the_round_at_a_slant_on_the_plane_square_to_its_edge() {
                     (got - off).abs() <= bound,
                     "{lean} {which:?}: {got} {bound}"
                 );
-                assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+                only_the_law_is_sampled(&out, &format!("{lean} {which:?}"));
                 let counts = (
                     out.faces().count(),
                     out.edges().count(),
@@ -483,8 +498,10 @@ fn a_cap_past_the_rails_smooth_crossing_rolls_on_over_the_top() {
             );
             let out = inserted(&body, &ask).unwrap();
             let got = vol(&body) - vol(&out);
-            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
-            assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
+            // held stations are sampled: the volume within the zone over the blend's faces
+            let bound = out.resolution().zone().mm() * new_area(&body, &out);
+            assert!((got - off).abs() <= bound, "{lean} {which:?}: {got} {bound}");
+            only_the_law_is_sampled(&out, &format!("{lean} {which:?}"));
             let counts = (
                 out.faces().count(),
                 out.edges().count(),
