@@ -2529,6 +2529,10 @@ fn scaled_to_unit_weight(
 /// ([`RollWhy::FarEdge`], row PF5502). The size named is the largest at which the rails stay on
 /// the faces asked, no far edge touched: some sizes between it and the one asked, whose balls
 /// roll on the far edge clear of what held this one back, may build too.
+///
+/// And so is a rail off its face from the start whose band is not shown clear of a wall's foot
+/// ([`RollWhy::WallFoot`], row PF6951): it is refused before the roll that would refuse the same
+/// rail as [`RollWhy::Cap`], and too large for its face either way.
 // perf: such a refusal costs the fit's search and, in [`fit_named_if_built`] or [`concave_named`], one blend at
 // the fit, as the pin's does
 fn cap_refused_as_too_large(
@@ -2541,7 +2545,10 @@ fn cap_refused_as_too_large(
     if !matches!(
         refused,
         InsertError::Unrolled {
-            why: RollWhy::Cap { .. } | RollWhy::Concave | RollWhy::FarEdge { .. },
+            why: RollWhy::Cap { .. }
+                | RollWhy::Concave
+                | RollWhy::FarEdge { .. }
+                | RollWhy::WallFoot { .. },
             ..
         }
     ) {
@@ -13316,7 +13323,7 @@ fn off_into_material(
 
 /// A wall's foot, a concave edge `foot` of `face`, that [`off_into_material`] does not read in
 /// closed form: a face that is no plane as the operation reads it, or a foot along a curve.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct UnreadFoot {
     chain: usize,
     edge: EdgeId,
@@ -13685,7 +13692,7 @@ fn turned_contact(
 /// along the whole edge; along a closed circle on a plane square to its axis whose other face
 /// turns about that axis (a rim: so the contact's radius is the same all round, read at one
 /// station), the ring between the edge's circle and the contact's.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum WallBand {
     /// Along a straight edge: its start, direction, the in direction on the face, its length
     /// and the band's depth: a constant one, or a law's (`law`: its width along the edge from
@@ -14177,9 +14184,7 @@ fn past_built(
 /// its face's side edge, the size at which it reaches that edge's far end, less the fit margin;
 /// else, or where the blend past that end is built ([`past_built`]), the largest whose rails
 /// stay on their faces. A blend at no such end is refused as it is. Read once the blend is
-/// refused, so it changes no route. A foot not decided ([`RollWhy::WallFoot`], row PF6951) is
-/// refused before such an end is reached, and is named the same way where the plan has one.
-// perf: PF6951: one more plan on a blend refused for a foot not decided
+/// refused, so it changes no route.
 fn named_past_side(
     body: &Brep,
     asks: &[BlendAsk],
@@ -14191,9 +14196,6 @@ fn named_past_side(
         refused,
         InsertError::Corner {
             kind: CornerKind::End(EndKind::RunsOut),
-            ..
-        } | InsertError::Unrolled {
-            why: RollWhy::WallFoot { .. },
             ..
         }
     ) {

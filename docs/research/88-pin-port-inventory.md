@@ -151623,6 +151623,9 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   `carry_on` does. A foot not read in closed form is judged on the curves and surfaces there are (`unread_foot`): in the band, the
   blend goes into the wall or is refused as into the material (`IntoMaterial`); not decided, into the wall or refused as not
   supported (`RollWhy::WallFoot`); never cut under it unread.
+- A foot not decided is refused before the roll, which would refuse such a rail at its end cap (`RollWhy::Cap`). Both name the size the same
+  way, from the faces' fit (`cap_refused_as_too_large`): 27668 chamfer-tube-window-past-the-wall-3-2 `#5` stays refused as too large at
+  2.99 under Prove, as before.
 - Geometry promotion disabled: main refused these as not supported (`Unrolled`); now into the material under Sample, `WallFoot` under
   Prove. A disc's rim beside a boss, its net twin: the same, promotion on or off (main: not supported).
 - The pin: as made its blend ends on the wall's foot (its cliff form, the rule difference D69: 15 for the chamfer,
