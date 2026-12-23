@@ -15,7 +15,13 @@
 //!   a chain of near matches (the pin's `plane_groups`).
 //! - **Tangent faces.** A cylinder and a plane along its side, a torus and the coaxial cylinder
 //!   or the square plane its tube touches, in closed form at the pin's tolerances
-//!   ([`SQUARE`], [`TOUCH`]), on the surfaces: such faces need not meet.
+//!   ([`SQUARE`], [`TOUCH`]), on the surfaces: such faces need not meet. A spline net or a
+//!   blend has no such form (a round of an opened body is often stored as its net): it is
+//!   tangent to a plane, a cylinder, a torus or another net it shares an edge with where the
+//!   two are proved to meet within [`SMOOTH`] all along that edge ([`tangent_all_along`]).
+//!   Where that is not proved, within [`ALONG_EDGE`], the face is not listed, nor is one whose
+//!   surface it touches without an edge between them. Two nets that are pieces of one round are
+//!   listed; two pieces of a torus, which have a closed form, are not.
 //! - **Catches** ([`Catch`]). A bore is told by the side its material lies on. A boss across
 //!   the pull faces straight back where the ruling whose normal is against the pull runs on
 //!   the trimmed face; the pin tests one station of it.
@@ -36,7 +42,7 @@
 //!   at neither within [`PAIRS`] is [`Catch::Undecided`].
 
 use core::f64::consts::{FRAC_PI_2, PI};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_brep::{Brep, EdgeId, Entity, Face, FaceId, FaceSide, UvSide};
 use scx_num::budget::{Budget, Stop};
@@ -59,6 +65,7 @@ use crate::iso_line::iso_pieces;
 use crate::range_along::box_along;
 use crate::reach::{finite, finite_point, unit3};
 use crate::reads::face_normal_angle;
+use crate::tangent::{Tangency, tangent_all_along};
 
 /// The sine of the angle within which a surface is square to the pull or along it (the pin's
 /// `SQUARE`), and the least part along the pull of a floor's normal.
@@ -67,6 +74,15 @@ const SQUARE: f64 = 1e-6;
 /// How near two lengths are for surfaces to touch, relative to the length past 1 mm (the
 /// pin's `near`), and one plane's tolerance relative to the body's size past 1 mm.
 const TOUCH: f64 = 1e-7;
+
+/// The angle (radians) within which a net meets a face it is tangent to: that at which a plane
+/// cuts a cylinder [`TOUCH`] of its radius short of touching it, `acos(1 - TOUCH)`, so a round of
+/// 1 mm or more is held to the same whether it is stored in closed form or as its net.
+const SMOOTH: f64 = 4.472_136e-4;
+
+/// The most units the proof along one edge of a net takes; past them the edge is not proved. The
+/// rims of a rod's round, a torus as its net, take 43 and 67.
+const ALONG_EDGE: u64 = 1024;
 
 /// The most pairs of cells one face's overhang search reads for one possible floor; also the
 /// most cells the ruling test reads for one face, over all its turns, and the most turns.
@@ -379,7 +395,8 @@ fn outward(f: Face<'_>) -> Option<f64> {
 /// The facts about each face of `body` against `pull`, in the body's face order (module docs).
 ///
 /// Work: what [`face_normal_angle`] charges for each face, a unit for each pair of cells an
-/// overhang search reads, and for each boss across the pull a
+/// overhang search reads, for each edge of a net what [`tangent_all_along`] charges, and for
+/// each boss across the pull a
 /// unit for each turn of its ruling within the face, the pieces there and the cells about it.
 ///
 /// # Errors
@@ -403,7 +420,7 @@ pub fn pull_side_facts(
         });
     }
     let planes = plane_groups(body, &faces);
-    let tangents = tangent_faces(&faces, stop)?;
+    let tangents = tangent_faces(body, &faces, budget, stop)?;
     let rounds = full_rounds(body, &faces, &tangents);
     let floors = Floors::of(body, &faces, &normals, &pull);
     let mut out = Vec::with_capacity(faces.len());
@@ -544,22 +561,93 @@ fn edges_of(f: Face<'_>) -> BTreeSet<EdgeId> {
     f.uses().map(|u| u.edge().id()).collect()
 }
 
+/// Whether `s` has no closed form that [`tangent`] could read.
+const fn is_net(s: &Surface) -> bool {
+    matches!(s, Surface::Nurbs(_) | Surface::Procedural(_))
+}
+
+/// The pairs of faces, each way round, with a net on one side or both, that are proved to meet
+/// smoothly along an edge they share ([`SMOOTH`]); the other a plane, a cylinder or a torus.
+fn smooth_nets(
+    body: &Brep,
+    faces: &[Face<'_>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<FaceId, BTreeSet<FaceId>>, BodyqError> {
+    let mut out: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for f in faces.iter().filter(|f| is_net(f.surface())) {
+        for id in edges_of(*f) {
+            stop.check()?;
+            let Some(edge) = body.edge(id).filter(|_| seen.insert(id)) else {
+                continue;
+            };
+            let mut other = edge.fins().map(|fin| fin.face).filter(|g| *g != f.id());
+            let (Some(g), None) = (other.next(), other.next()) else {
+                continue;
+            };
+            let read = |g: Face<'_>| has_form(g.surface()) || is_net(g.surface());
+            if !body.face(g).is_some_and(read)
+                || out.get(&f.id()).is_some_and(|with| with.contains(&g))
+            {
+                continue;
+            }
+            // perf: about 65 M instructions for a rim of a round, where a torus is read in closed
+            // form; the range of the net's normals costs five times that already
+            let mut own = Budget::new(ALONG_EDGE.min(budget.remaining()));
+            let found = tangent_all_along(body, id, SMOOTH, &mut own, stop);
+            // runs out here where the caller's budget has, not where the edge's share has
+            budget.charge(own.used())?;
+            match found {
+                Ok(Tangency::Tangent { .. }) => {
+                    out.entry(f.id()).or_default().insert(g);
+                    out.entry(g).or_default().insert(f.id());
+                }
+                // not proved: at an angle, too near the bound to tell, or no way to read it
+                Ok(_)
+                | Err(
+                    BodyqError::Refused(_)
+                    | BodyqError::Unsupported(_)
+                    | BodyqError::Exhausted { .. },
+                ) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `s` is a kind [`tangent`] reads.
+const fn has_form(s: &Surface) -> bool {
+    matches!(
+        s,
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Torus(_)
+    )
+}
+
 /// The faces each face is tangent to.
-fn tangent_faces(faces: &[Face<'_>], stop: &Stop) -> Result<Vec<Vec<TangentFace>>, BodyqError> {
-    let kind = |f: &&Face<'_>| {
-        matches!(
-            f.surface(),
-            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Torus(_)
-        )
-    };
+fn tangent_faces(
+    body: &Brep,
+    faces: &[Face<'_>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Vec<TangentFace>>, BodyqError> {
+    let nets = smooth_nets(body, faces, budget, stop)?;
+    let kind = |f: &&Face<'_>| has_form(f.surface()) || nets.contains_key(&f.id());
     let read: Vec<&Face<'_>> = faces.iter().filter(kind).collect();
     let mut out = Vec::with_capacity(faces.len());
     for f in faces {
         stop.check()?;
         let mut found = Vec::new();
         let mut mine = None;
+        let smooth = nets.get(&f.id());
         for g in &read {
-            if g.id() != f.id() && tangent(f.surface(), g.surface()) {
+            if smooth.is_some_and(|with| with.contains(&g.id())) {
+                found.push(TangentFace {
+                    face: g.id(),
+                    shares_edge: true,
+                });
+            } else if g.id() != f.id() && tangent(f.surface(), g.surface()) {
                 let mine = mine.get_or_insert_with(|| edges_of(*f));
                 found.push(TangentFace {
                     face: g.id(),
