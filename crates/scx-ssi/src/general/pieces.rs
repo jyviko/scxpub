@@ -54,6 +54,12 @@ use super::implicit::Implicit;
 use super::net::Net;
 use super::patch::ByBox;
 use crate::error::SsiError;
+
+mod sides;
+
+#[cfg(test)]
+pub(super) use sides::{Part, Stretch};
+
 /// Where [`Candidates::leave_found`] and the survey's split (`loops::halves`, row PF961) cut a piece, as a fraction of its side. Not the middle: a
 /// Where [`Candidates::leave_found`] cuts a piece, as a fraction of its side. Not the middle: a
 /// curve that runs along a cut is on a side of the pieces each way, and the survey refuses it
@@ -83,19 +89,6 @@ const MOST_FLAT: usize = 1 << 12;
 const MOST_NEAR: usize = 1 << 18;
 const MOST_WAYS: usize = 1 << 8;
 
-/// The most pairs [`Candidates::sides_on_sides`] looks at for one side of a patch: a limit of
-/// effort, not of proof.
-const MOST_SIDES: usize = 1 << 16;
-
-/// The part of a side below which one that meets the other patch away from every end is not cut
-/// ([`Candidates::side_parts`]): what is left of it is taken to meet all along.
-const SIDE_PART: f64 = 1.0 / 128.0;
-
-/// How far from a side of a patch a place on it is still on that side
-/// ([`Candidates::sides_on_sides`]), in coincidences: one for the coincidence itself, the rest for the
-/// enclosures to part what is further in.
-const ON_SIDE: f64 = 4.0;
-
 /// How far [`Candidates::one_sided`] has got with one choice of directions in a region.
 struct SideLook {
     /// For each pair of the region the directions along which the second surface is not to stand
@@ -103,66 +96,6 @@ struct SideLook {
     ups: Vec<Vec<Vec3>>,
     /// The pairs not yet proved, each with its place in `ups`, the next one last.
     left: Vec<(PiecePair, usize)>,
-}
-
-/// A part of a patch's side as [`Candidates::sides_on_sides`] reads it.
-#[derive(Clone, Copy, Debug)]
-struct SidePart {
-    /// Where it starts along the side.
-    lo: f64,
-    /// Whether it may be within the coincidence of the other patch's inside.
-    meets: bool,
-    /// Whether a curve along it may end in it: it holds an end of the side, or may be within the
-    /// coincidence of a side of the other patch.
-    ends: bool,
-}
-
-/// What of a piece is not on a side of its patch ([`Candidates::inside`]).
-enum Inside {
-    /// This part of it, or all.
-    Part(Extent2d),
-    /// None of it.
-    Nothing,
-    /// Not known: a partial has no enclosure.
-    Unknown,
-}
-
-/// Whether no stretch of a side's parts that meet runs between two ends, those in the
-/// parts just before and after it counted, and ends in parts one after the other as one.
-fn no_stretch_between_ends(parts: &[SidePart]) -> bool {
-    let mut ends = 0;
-    let (mut before, mut met) = (false, false);
-    for p in parts {
-        if !p.meets && !met {
-            // Only the part just before a stretch counts.
-            ends = 0;
-            before = false;
-        }
-        ends += usize::from(p.ends && !before);
-        before = p.ends;
-        if p.meets {
-            met = true;
-        } else if met {
-            if ends > 1 {
-                return false;
-            }
-            // This part may be the one just before the next stretch.
-            met = false;
-            ends = usize::from(p.ends);
-        }
-    }
-    !met || ends <= 1
-}
-
-/// [`no_stretch_between_ends`] of parts written as letters.
-#[cfg(test)]
-pub(super) fn free(parts: &str) -> bool {
-    let part = |(c, lo): (char, u8)| SidePart {
-        lo: f64::from(lo),
-        meets: matches!(c, 'm' | 'b'),
-        ends: matches!(c, 'e' | 'b'),
-    };
-    no_stretch_between_ends(&parts.chars().zip(0..).map(part).collect::<Vec<_>>())
 }
 
 /// One piece of a surface: a uv rectangle on one Bézier cell (or a part of one) and the
@@ -954,9 +887,9 @@ impl<'s> Candidates<'s> {
     }
 
     /// Whether the two patches are proved to have no crossing that would cut either: they do
-    /// not pass through each other by more than the coincidence `tol` anywhere inside both, and no curve
-    /// runs along a side of the one through the inside of the other ([`Self::sides_on_sides`]). What meeting they have is
-    /// a touch, or lies along a side of both (row
+    /// not pass through each other by more than the coincidence `tol` anywhere inside both, and no side of the
+    /// one meets the other but on a rim of both ([`Self::sides_on_sides`]). What meeting they have is
+    /// a touch inside both, which this does not exclude, or lies on a rim of both (row
     /// PF4788: a sweep's wall resting on the next one's along the rim they share, tangent there).
     /// `false` is "not proved".
     ///
@@ -1017,195 +950,11 @@ impl<'s> Candidates<'s> {
         Ok(true)
     }
 
-    /// Whether no curve that the patches cross along is proved to run along a side of the one through the
-    /// inside of the other. `false` is "not proved". Along a side of both a curve cuts neither, and a
-    /// side that is a point in space (a pole) holds none.
-    ///
-    /// Each side is cut into parts, each either proved more than the coincidence off the inside of
-    /// the other patch ([`Self::inside`]) or taken to **meet** it. Parts that meet it one after the
-    /// other are a stretch. A curve along the side leaves it only into the patch, where
-    /// [`Self::one_sided`] shows there is none, or into the patch that goes on from this side, where
-    /// that one's own pair has it; else it runs on to an **end**: an end of this side, or
-    /// a side of the other patch. So a stretch holds a curve of its own only between two ends,
-    /// and one with a single end holds none: a wall that leaves a shared corner tangent to the
-    /// other one is within the coincidence of it for a while and then is not
-    /// (`sweep_joined`, a stretch's wall at the pole of the next bend's).
-    ///
-    /// # Errors
-    ///
-    /// [`SsiError::Budget`] and [`SsiError::Stopped`].
-    fn sides_on_sides(&self, budget: &mut Budget, stop: &Stop) -> Result<bool, SsiError> {
-        for k in [0, 1] {
-            let Some(e) = self.extents.get(k) else {
-                return Ok(false);
-            };
-            for (at, line) in sides_of(e, e).into_iter().enumerate() {
-                let Some(line) = line.and_then(|line| self.piece(k, line, None)) else {
-                    return Ok(false);
-                };
-                if line.bbox.max_length() <= self.tol {
-                    continue;
-                }
-                let parts = self.side_parts(k, at < 2, &line, budget, stop)?;
-                if !parts.is_some_and(|parts| no_stretch_between_ends(&parts)) {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    }
-
-    /// The side `line` of patch `k`, along `v` or else along `u`, in parts ([`Self::sides_on_sides`]), in order.
-    /// A part that meets the other patch's inside is cut down to [`SIDE_PART`] of the side, and one that may
-    /// hold an end too to the resolution, so that two ends are not in one part. `None` past
-    /// [`MOST_SIDES`] pairs, or where a piece has no box.
-    fn side_parts(
-        &self,
-        k: usize,
-        along_v: bool,
-        line: &Piece,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<Vec<SidePart>>, SsiError> {
-        let run = |p: &Piece| {
-            let e = if along_v {
-                p.uv.y_interval()
-            } else {
-                p.uv.x_interval()
-            };
-            (e.min(), e.max())
-        };
-        let (first, last) = run(line);
-        let mut overs: Vec<Piece> = Vec::new();
-        for pair in &self.pairs {
-            budget.charge(1)?;
-            stop.check()?;
-            let p = if k == 0 { pair.b } else { pair.a };
-            if !overs.iter().any(|o| o.uv == p.uv) {
-                overs.push(p);
-            }
-        }
-        let (mut stack, mut out, mut looked) = (vec![(*line, overs)], Vec::new(), 0);
-        while let Some((line, mut overs)) = stack.pop() {
-            let long = line.bbox.max_length().max(self.floor);
-            // The other patch's pieces near this part, none longer than it.
-            let (mut near, mut meets, mut ends) = (Vec::new(), false, false);
-            while let Some(over) = overs.pop() {
-                budget.charge(1)?;
-                stop.check()?;
-                looked += 1;
-                if looked > MOST_SIDES {
-                    return Ok(None);
-                }
-                if self.line_apart(k, &line, &over) {
-                    continue;
-                }
-                if over.bbox.max_length() > long {
-                    let Some(halves) = self.halved(1 - k, &over) else {
-                        return Ok(None);
-                    };
-                    overs.extend(halves);
-                    continue;
-                }
-                let inside = match self.inside(1 - k, &over) {
-                    Inside::Unknown => return Ok(None),
-                    Inside::Nothing => None,
-                    Inside::Part(uv) => Some(uv),
-                };
-                ends |= inside != Some(over.uv);
-                if let Some(uv) = inside {
-                    let Some(inside) = self.piece(1 - k, uv, None) else {
-                        return Ok(None);
-                    };
-                    meets |= !self.line_apart(k, &line, &inside);
-                }
-                near.push(over);
-            }
-            let (lo, hi) = run(&line);
-            ends |= lo <= first || hi >= last;
-            let done = if ends {
-                line.bbox.max_length() <= self.floor
-            } else {
-                hi - lo <= SIDE_PART * (last - first)
-            };
-            if !meets || done {
-                out.push(SidePart { lo, meets, ends });
-                continue;
-            }
-            let Some(halves) = self.halved(k, &line) else {
-                return Ok(None);
-            };
-            stack.extend(halves.map(|h| (h, near.clone())));
-        }
-        out.sort_by(|p, q| p.lo.total_cmp(&q.lo));
-        Ok(Some(out))
-    }
-
-    /// Whether the part `line` of a side of patch `k` and the piece `over` of the other patch are
-    /// proved apart by more than the coincidence.
-    fn line_apart(&self, k: usize, line: &Piece, over: &Piece) -> bool {
-        let pair = if k == 0 {
-            PiecePair::new(*line, *over)
-        } else {
-            PiecePair::new(*over, *line)
-        };
-        self.prove(&pair).is_none() || self.apart_sideways(&pair)
-    }
-
     /// A piece in two across its longer side in space.
     fn halved(&self, side: usize, p: &Piece) -> Option<[Piece; 2]> {
         let s = *self.surfaces.get(side)?;
         let chosen = parts(s, p, longer_along_u(s, p), |a, b| 0.5 * (a + b))?;
         self.pieces_in(side, chosen)
-    }
-
-    /// The part of the piece `p` of patch `side` that is not on a side of the patch: `p` less a strip
-    /// along each of the patch's sides, proved no wider in space than [`ON_SIDE`] coincidences by the
-    /// largest the partial across it may be from that side to the end of `p`. [`Inside::Unknown`] where the
-    /// partials have no enclosure.
-    ///
-    /// perf: a side `p` does not reach is asked about only where `p` is about as small as the strip
-    /// is wide: at a pole, where pieces that do not reach it are within the strip.
-    fn inside(&self, side: usize, p: &Piece) -> Inside {
-        let (Some(s), Some(e)) = (self.surfaces.get(side), self.extents.get(side)) else {
-            return Inside::Unknown;
-        };
-        let wide = ON_SIDE * self.tol;
-        let small = p.bbox.max_length() <= 16.0 * wide;
-        let (l, h) = (e.min(), e.max());
-        let (mut lo, mut hi) = (p.uv.min(), p.uv.max());
-        let on = sides_of(&p.uv, e).map(|line| small || line.is_some());
-        let to = [
-            (l.x, p.uv.y_min(), p.uv.x_max(), p.uv.y_max()),
-            (p.uv.x_min(), p.uv.y_min(), h.x, p.uv.y_max()),
-            (p.uv.x_min(), l.y, p.uv.x_max(), p.uv.y_max()),
-            (p.uv.x_min(), p.uv.y_min(), p.uv.x_max(), h.y),
-        ];
-        for ((on, (a, b, c, d)), k) in on.into_iter().zip(to).zip(0..) {
-            if !on {
-                continue;
-            }
-            let over = Extent2d::from_bounds(a, b, c, d);
-            let Some(jet) = over.and_then(|uv| s.swept_jet_over(uv)) else {
-                return Inside::Unknown;
-            };
-            let across = if k < 2 { jet.su } else { jet.sv };
-            let strip = (Ivl::from(wide) / Ivl::from(across.norm().hi)).lo;
-            if strip.is_nan() || strip <= 0.0 {
-                return Inside::Unknown;
-            }
-            // Rounded towards the side: the strip is never wider than proved.
-            match k {
-                0 => lo.x = lo.x.max((l.x + strip).next_down()),
-                1 => hi.x = hi.x.min((h.x - strip).next_up()),
-                2 => lo.y = lo.y.max((l.y + strip).next_down()),
-                _ => hi.y = hi.y.min((h.y - strip).next_up()),
-            }
-        }
-        if lo.x >= hi.x || lo.y >= hi.y {
-            return Inside::Nothing;
-        }
-        Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).map_or(Inside::Unknown, Inside::Part)
     }
 
     /// Whether the two pieces of `pair` are proved apart by more than the coincidence along a direction

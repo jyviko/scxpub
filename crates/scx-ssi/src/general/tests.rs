@@ -1693,40 +1693,182 @@ fn a_crossing_is_not_proved_one_sided_and_its_empty_search_is_no_answer() {
     let bowed = ruled(&[[1.0 / 64.0, -1.0], [-1.0 / 64.0, 0.0], [1.0 / 64.0, 1.0]]);
     let leant = ruled(&[[-1.0, -1e-3], [1.0, 1e-3]]);
     let mut wrong = Vec::new();
-    for (at, [a, b]) in [
+    for (at, pair) in [
         ("bend", bend),
         ("hair", hair),
         ("side on a wall", [half.clone(), wall]),
         ("side on a bowed wall", [half.clone(), bowed]),
         ("side on a leaning sheet", [half, leant]),
     ] {
-        for (way, pair) in [
-            ("as given", [a.clone(), b.clone()]),
-            ("swapped", [b.clone(), a.clone()]),
-        ] {
-            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let proved = proved_one_sided(&pair, &mut budget, &stop).unwrap();
-            let [(a, ae), (b, be)] = &pair;
-            let found = super::searched(
-                [a, b],
-                [ae, be],
-                acc(),
-                res(),
-                zone(),
-                super::Rule::CERTIFIED,
-                &mut budget,
-                &stop,
-            )
-            .unwrap();
-            let empty = found.is_some_and(|t| t.branches.is_empty());
-            if proved || empty {
-                wrong.push(format!(
-                    "{at}, {way}: proved {proved}, empty search taken {empty}"
-                ));
-            }
+        wrong.extend(unlike(&pair, false, at));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Whether `pair` is proved to have no crossing, and whether its search under Prove and Defer answers
+/// that it has no meeting of any kind; as given, and swapped.
+fn proof_and_empty_answer([a, b]: &[(Surface, Extent2d); 2]) -> [[bool; 2]; 2] {
+    [[a, b], [b, a]].map(|[(a, ae), (b, be)]| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let pair = [(a.clone(), *ae), (b.clone(), *be)];
+        let proved = proved_one_sided(&pair, &mut budget, &stop).unwrap();
+        let found = super::searched(
+            [a, b],
+            [ae, be],
+            acc(),
+            res(),
+            zone(),
+            super::Rule::CERTIFIED,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let empty = found
+            .is_some_and(|t| t.branches.is_empty() && t.touches.is_empty() && t.nodes.is_empty());
+        [proved, empty]
+    })
+}
+
+/// What of [`proof_and_empty_answer`] is not `want`, named `at`.
+fn unlike(pair: &[(Surface, Extent2d); 2], want: bool, at: &str) -> Option<String> {
+    let got = proof_and_empty_answer(pair);
+    (got != [[want; 2]; 2]).then(|| format!("{at}: given and swapped [proved, empty] {got:?}"))
+}
+
+/// A net over the unit square, `u` along the rows of `points` and linear, `v` along each with the knots given.
+fn sheet(rows: [&[[f64; 3]]; 2], deg: usize, knots: Vec<f64>) -> (Surface, Extent2d) {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    let s = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(deg, knots).unwrap(),
+        Net::new(2, rows[0].len(), rows.concat()).unwrap(),
+        None,
+    )
+    .unwrap();
+    let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    (Surface::Nurbs(Arc::new(s)), e)
+}
+
+/// The side of a square along a wall is the wall's rim where the two are within the coincidence, and an
+/// empty search is then the answer: both patches end there. Where the wall goes on `k` coincidences past
+/// the square, by a little more than one or by two and a half, the square cuts it along its whole
+/// length, however short that end of the wall is, or all of the wall (row PF4788, t2's control).
+#[test]
+fn a_side_is_on_a_rim_only_within_the_coincidence_of_it() {
+    let z = zone().mm();
+    let square = ruled(&[[0.0, 0.0], [1.0, 0.0]]);
+    let mut wrong = Vec::new();
+    for (k, want) in [(0.0, true), (0.9, true), (1.1, false), (2.5, false)] {
+        for (top, wall) in [("tall", 1.0), ("slender", 3.0 * z)] {
+            let pair = [square.clone(), ruled(&[[0.0, -k * z], [0.0, wall]])];
+            wrong.extend(unlike(&pair, want, &format!("{k} {top}")));
         }
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A side that lies on the other patch's inside for its first half and then leaves it, the patches square to
+/// each other: whole, and in two at the place it leaves (row PF4788, t2's control). The first half
+/// has the crossing along it all, and the second touches the other patch at its corner. So neither
+/// is proved, and no search of either says that there is nothing.
+#[test]
+fn a_side_that_lies_on_the_other_patch_for_half_its_length_is_undecided() {
+    let wall = sheet(
+        [
+            &[[0.0, 0.0, -1.0], [0.0, 1.0, -1.0]],
+            &[[0.0, 0.0, 1.0], [0.0, 1.0, 1.0]],
+        ],
+        1,
+        vec![0.0, 0.0, 1.0, 1.0],
+    );
+    let mut wrong = Vec::new();
+    for h in [0.125, 1e-2, 1e-4] {
+        let row = |x: f64| {
+            [
+                [x, 0.0, 0.0],
+                [x, 0.25, 0.0],
+                [x, 0.75, 0.0],
+                [x + h, 1.0, 0.0],
+            ]
+        };
+        let knots = vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+        let (leaves, whole) = sheet([&row(0.0), &row(1.0)], 2, knots);
+        for (at, from, to) in [
+            ("whole", 0.0, 1.0),
+            ("on it", 0.0, 0.5),
+            ("off it", 0.5, 1.0),
+        ] {
+            let over = Extent2d::from_bounds(whole.x_min(), from, whole.x_max(), to).unwrap();
+            let pair = [(leaves.clone(), over), wall.clone()];
+            wrong.extend(unlike(&pair, false, &format!("{h} {at}")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A side may leave the other patch from a rim of both, and from nowhere else. An open sheet over a square, its side
+/// at rest on the square's inside at a point of the side or at a corner, is a touch: never an empty
+/// answer. So is one whose side goes through the square's inside. One that starts on the square's rim half a
+/// coincidence under it and comes up through it three further in crosses it there, though no part of it
+/// is a coincidence under the square; from the rim itself it only rises.
+#[test]
+fn a_side_leaves_the_other_patch_from_a_rim_of_both_alone() {
+    let z = zone().mm();
+    let square = ruled(&[[-1.0, 0.0], [1.0, 0.0]]);
+    let line = || vec![0.0, 0.0, 1.0, 1.0];
+    let bow = || vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    // Over a line of the square's inside, by the square of the distance from its middle; and up from there.
+    let bowl = |x: f64, up: f64| {
+        [
+            [x, 0.2, up + 0.09],
+            [x, 0.5, up - 0.09],
+            [x, 0.8, up + 0.09],
+        ]
+    };
+    let rests = sheet([&bowl(0.0, 0.0), &bowl(0.5, 0.5)], 2, bow());
+    let corner = sheet(
+        [
+            &[[0.0, 0.5, 0.0], [0.3, 0.7, 0.5]],
+            &[[-0.3, 0.7, 0.5], [0.0, 0.9, 1.0]],
+        ],
+        1,
+        line(),
+    );
+    let through = sheet(
+        [
+            &[[0.0, 0.5, -0.5], [0.1, 0.5, 0.5]],
+            &[[0.7, 0.6, -0.5], [0.8, 0.6, 0.5]],
+        ],
+        1,
+        line(),
+    );
+    // A wall across the square, its foot from the rim `x = 1` inward.
+    let rises = |from: f64| {
+        let slope = 1.0 / 6.0;
+        let end = from + 0.5 * slope;
+        sheet(
+            [
+                &[[1.0, 0.5, from], [0.5, 0.5, end]],
+                &[[1.0, 0.5, from + 1.0], [0.5, 0.5, end + 1.0]],
+            ],
+            1,
+            line(),
+        )
+    };
+    let mut wrong = Vec::new();
+    for (at, other, want) in [
+        ("rests at a point of its side", rests, false),
+        ("rests on a corner", corner, false),
+        ("goes through", through, false),
+        ("comes up through it", rises(-0.5 * z), false),
+        ("rises from the rim", rises(0.0), true),
+    ] {
+        let pair = [square.clone(), other];
+        wrong.extend(unlike(&pair, want, at));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The look at how patches meet is metered and polled at every pair, those proved as they stand
@@ -1798,26 +1940,67 @@ fn more_flat_pairs_than_the_limit_end_the_look() {
     }
 }
 
-/// A stretch of a side is let go only where it has one end at most: `m` a part that meets the other
-/// patch, `e` one that may hold an end, `b` both, `.` neither.
+/// What a run of parts of a side holds, each part one long and a run of two next to `o`, off, too short to
+/// meet: `r` a part on a rim of both, `+` and `-` one on a slope up or down, `?` one of which
+/// nothing is proved. The side is at the height given where each part begins.
 #[test]
-fn a_stretch_between_two_ends_of_a_side_is_kept() {
-    for (parts, free) in [
-        ("e....e", true),
-        ("bmm..e", true),
-        ("e..mme", true),
-        ("e.mm.e", true),
-        ("bmm.mmb", true),
-        ("bbm..e", true),
-        ("bmmmmb", false),
-        ("emmmme", false),
-        ("e.emme.e", false),
-        ("e.bmmb.e", false),
-        ("bmbm.e", false),
-        ("bmembe", false),
-        ("bmm.eme", false),
+fn a_side_meets_the_other_patch_on_a_rim_of_both_alone() {
+    use super::pieces::{Part, Stretch};
+
+    let free = |parts: &str, height: Option<f64>| {
+        let mut run = Stretch::new(2.0);
+        parts.chars().all(|c| {
+            let part = match c {
+                'o' => Part::Off,
+                'r' => Part::Rim,
+                '+' => Part::Slope { grows: true },
+                '-' => Part::Slope { grows: false },
+                _ => Part::Open,
+            };
+            run.next(part, 1.0, || height.map(|h| (h, 0.1)))
+        }) && run.ends()
+    };
+    for (parts, height, want) in [
+        // On a rim all along, or off.
+        ("rrr", None, true),
+        ("ooo", None, true),
+        ("ror", None, true),
+        // Too short to meet, next to a part that is off.
+        ("r??o", None, true),
+        ("o??r", None, true),
+        ("o??oo", None, true),
+        ("o++??o", Some(0.0), false),
+        ("r???o", None, false),
+        ("o???o", None, false),
+        ("??o", None, true),
+        ("o??", None, true),
+        // Rising or falling away from a rim, from nought to the rounding.
+        ("r+++++o", Some(0.0), true),
+        ("r-----o", Some(0.0), true),
+        ("r++++??o", Some(-0.05), true),
+        ("o-----r", Some(0.0), true),
+        ("o+++++r", Some(-0.05), true),
+        // From the far side of nought: it comes back through the other patch.
+        ("r+++++o", Some(-0.5), false),
+        ("r-----o", Some(0.5), false),
+        ("o-----r", Some(-0.5), false),
+        ("r+++++o", None, false),
+        // It turns back, or nothing is known of it on the way.
+        ("r+++---o", Some(0.0), false),
+        ("r++?+++o", Some(0.0), false),
+        // Through the other patch or at a touch of it, with no rim.
+        ("o+++++o", Some(0.0), false),
+        ("o---+++o", Some(0.0), false),
+        // From the side's own end on the other's inside.
+        ("+++++o", Some(0.0), false),
+        ("o-----", Some(0.0), false),
+        ("???", None, false),
+        // From rim to rim, or to the side's end, and never off.
+        ("r+++r", Some(0.0), false),
+        ("r+++", Some(0.0), false),
+        ("r?r", None, false),
     ] {
-        assert_eq!(super::pieces::free(parts), free, "{parts}");
+        assert_eq!(free(parts, height), want, "{parts} at {height:?}");
     }
 }
 
