@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 
+use scx_bodyq::{Tangency, tangent_between};
 use scx_brep::iso_face::{box_loops, iso_sheet};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, decided, deferred};
 use scx_brep::{
@@ -24,6 +25,7 @@ use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -32,6 +34,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_stitch::{Left, Stitched, Want, stitch};
+use scx_surface::sweep_along::SMOOTH_ANGLE;
 use scx_surface::{Cylinder, Plane, Surface};
 use scx_testkit::bodies::made;
 
@@ -1095,6 +1098,144 @@ fn a_curved_half_faces_with_the_flat_one_only_where_it_runs_on_smoothly() {
                     "{case}"
                 );
                 assert_clean(&b, &case);
+            }
+        }
+    }
+}
+
+/// A half of the floor (`y < 0` where `left`) on a NURBS surface that runs on past the line and
+/// folds along it: it climbs `own` over the sheet's 40 mm and `past` over the 40 mm past the
+/// line, which the sheet does not have. The fold is a knot line, and the sheet's edge on the
+/// line runs along it.
+fn folded(left: bool, own: f64, past: f64) -> Brep {
+    let (low, high) = if left { (-own, past) } else { (-past, own) };
+    let rows = [(-40.0, 2.0 + low), (0.0, 2.0), (40.0, 2.0 + high)];
+    let points = [0.0, 100.0]
+        .iter()
+        .flat_map(|&x| rows.map(|(y, z)| [x, y, z]))
+        .collect();
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(2, 3, points).unwrap();
+    let n = NurbsSurface::new(u, v, net, None).unwrap();
+    let (v0, v1) = if left { (-1.0, 0.0) } else { (0.0, 1.0) };
+    let loops = box_loops(&Extent2d::from_bounds(0.0, v0, 1.0, v1).unwrap()).unwrap();
+    let surface = Surface::Nurbs(Arc::new(n.clone()));
+    let mut budget = Budget::unlimited();
+    iso_sheet(&surface, &n, loops, false, &mut budget, Document::default())
+        .unwrap()
+        .0
+}
+
+/// A floor half whose surface folds along the line runs on into the other half where its own
+/// side of the fold does: level, whatever the surface does past the line, and not at a climb of
+/// 10 in 40 (14 degrees), though past the line it is level. Either half folded, facing either
+/// way, its edge along the line and against it, given first or last; the other half on a
+/// plane, as a NURBS surface, or folded too with only its far side climbing.
+#[test]
+fn a_half_whose_surface_folds_along_the_line_faces_by_its_own_side_of_the_fold() {
+    let on = Place::FLAT;
+    let [right, left, rib] = TEE;
+    let mut runs = Vec::new();
+    for (own, past) in [(0.0, 0.0), (0.0, 10.0), (10.0, 0.0), (10.0, 10.0)] {
+        for (is_left, other) in [(true, right), (false, left)] {
+            let side = if is_left { -1.0 } else { 1.0 };
+            let at = Point3::new(50.0, 20.0 * side, 2.0 + 0.5 * own * side);
+            for form in 0..3 {
+                for sides in 0..4 {
+                    let way = |plus: bool| if plus { on.up } else { -on.up };
+                    let bent = toward(folded(is_left, own, past), at, way(bit(sides, 0)));
+                    let flat = if form == 2 {
+                        let b = folded(!is_left, 0.0, 10.0);
+                        toward(b, other.middle(&on), way(bit(sides, 1)))
+                    } else {
+                        other.facing(&on, bit(sides, 1), form == 1)
+                    };
+                    let sheets = [bent, flat, rib.facing(&on, true, false)];
+                    for order in orders(3) {
+                        let case = format!(
+                            "own {own} past {past} left {is_left} form {form} up {sides:02b} {order:?}"
+                        );
+                        let b = sewn(&sheets, &order);
+                        let first = order.iter().copied().find(|&i| i < 2).unwrap();
+                        let want = [0, 1].map(|i| bit(sides, if own == 0.0 { first } else { i }));
+                        let got = [normal_at(&b, at).dot(on.up) > 0.0, other.is_plus(&on, &b)];
+                        assert_eq!(got, want, "{case}");
+                        assert!(rib.is_plus(&on, &b), "{case}");
+                        let many: Vec<_> = b.edges().filter(|e| e.fins().len() == 3).collect();
+                        assert_eq!(many.len(), 1, "{case}");
+                        assert_clean(&b, &case);
+                        runs.extend(many[0].uses().flatten().filter_map(|u| {
+                            let net = matches!(u.face().surface(), Surface::Nurbs(_));
+                            net.then_some(u.sense())
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    for s in [Sense::Forward, Sense::Reversed] {
+        assert!(runs.contains(&s), "no folded half runs {s:?}");
+    }
+}
+
+/// A third sheet whose pairing the proof leaves open counts as a possible partner, and so
+/// parts a pair that is proved: beside the `+y` half, a sheet that leaves the line to the same
+/// side at the smoothness limit itself, which no bracket of the angle decides. Every sheet
+/// keeps its side. At a degree from the floor it is no partner, and the halves are a pair.
+#[test]
+fn a_third_sheet_the_proof_leaves_open_parts_a_proved_pair() {
+    let on = Place::FLAT;
+    let [right, left, _] = TEE;
+    let limit = SMOOTH_ANGLE.to_degrees();
+    for (deg, open) in [(limit, true), (1.0, false)] {
+        let near = fin(deg, 40.0);
+        let at = near.middle(&on);
+        for sides in 0..8 {
+            let sheets = [
+                left.facing(&on, bit(sides, 0), false),
+                right.facing(&on, bit(sides, 1), false),
+                toward(
+                    near.plane(&on),
+                    at,
+                    if bit(sides, 2) { on.up } else { -on.up },
+                ),
+            ];
+            // What the proof says of the floor's `-y` half and the third sheet.
+            let of = |i: usize| {
+                let f = sheets[i].faces().next().unwrap();
+                (f.surface(), f.id(), !bit(sides, i))
+            };
+            let line = Curve::Line(Line::new(on.at, on.along).unwrap());
+            let read = tangent_between(
+                &line,
+                Extent1d::new(0.0, 100.0).unwrap(),
+                [of(0), of(2)],
+                [None, None],
+                SMOOTH_ANGLE,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(
+                matches!(read, Tangency::Undecided { .. }),
+                open,
+                "{deg}: {read:?}"
+            );
+            for order in orders(3) {
+                let case = format!("third at {deg} up {sides:03b} {order:?}");
+                let b = sewn(&sheets, &order);
+                let first = order.iter().copied().find(|&i| i < 2).unwrap();
+                let floor = |i: usize| bit(sides, if open { i } else { first });
+                let want = [floor(0), floor(1), bit(sides, 2)];
+                let got = [
+                    left.is_plus(&on, &b),
+                    right.is_plus(&on, &b),
+                    normal_at(&b, at).dot(on.up) > 0.0,
+                ];
+                assert_eq!(got, want, "{case}");
+                let many = b.edges().filter(|e| e.fins().len() == 3).count();
+                assert_eq!(many, 1, "{case}");
             }
         }
     }

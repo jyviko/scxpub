@@ -212,17 +212,19 @@ impl Build<'_> {
             for (i, a) in uses.iter().enumerate() {
                 for (j, b) in uses.iter().enumerate().skip(i + 1) {
                     let image = |u: &scx_brep::Use<'_, scx_brep::Drafting<'_>>| match u.geom() {
-                        UseGeom::Pcurve { curve, .. } => Some(curve.clone()),
+                        UseGeom::Pcurve { curve, .. } => Some((curve.clone(), u.sense())),
                         UseGeom::Point(_) => None,
                     };
                     let (pa, pb) = (image(a), image(b));
                     // Across a joint of the two alone, uses in opposite senses face one way.
+                    // That is how the normals compare; each use's own sense goes with its
+                    // pcurve, for the side of a knot line its face is on.
                     let faces = [
                         (a.face().surface(), a.face().id(), false),
                         (b.face().surface(), b.face().id(), a.sense() == b.sense()),
                     ];
                     let read = on_share(&mut mine, budget, |m| {
-                        let on = [pa.as_ref(), pb.as_ref()];
+                        let on = [&pa, &pb].map(|p| p.as_ref().map(|(c, run)| (c, *run)));
                         tangent_between(curve, *interval, faces, on, SMOOTH_ANGLE, m, stop)
                     })?;
                     let runs = match read {

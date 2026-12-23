@@ -6,6 +6,7 @@ use scx_brep::{Brep, EdgeId, FaceId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_surface::Surface;
 
@@ -101,7 +102,11 @@ pub fn tangent_all_along(
 /// NURBS surface, or a blend's placed net) is read through `pcurves`' entry for it, the
 /// curve's image on its surface at the curve's own parameter, as [`tangent_all_along`]
 /// reads such a face through its edge use's pcurve (the pin's route); the other entry is
-/// not read where its surface has a field.
+/// not read where its surface has a field. With it goes the sense in which the face's loop
+/// runs along the curve, the loop as it is on the surface itself, whichever way the face is
+/// oriented: the face lies left of its loops, and where the curve runs along a knot line past
+/// which the net turns a corner, only that side's normal is the face's. The two senses do not
+/// say how the normals compare; `faces`' third entries do.
 ///
 /// # Errors
 ///
@@ -115,7 +120,7 @@ pub fn tangent_between(
     curve: &Curve,
     interval: Extent1d,
     faces: [(&Surface, FaceId, bool); 2],
-    pcurves: [Option<&Curve2>; 2],
+    pcurves: [Option<(&Curve2, Sense)>; 2],
     max_angle: f64,
     budget: &mut Budget,
     stop: &Stop,
