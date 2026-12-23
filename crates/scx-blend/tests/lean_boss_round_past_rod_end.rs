@@ -26,9 +26,10 @@
 //! to 6e-11). Under Prove and Defer the round is built on its certified net (the crease
 //! ring route, `crease_ring`, whose loops the net's crossings choose), and lands 3.6e-12 from the truth; the bound, 1e-9, is the
 //! truth's own (1e-12 relative mass accuracy, the quadrature to 1e-14) with room for the net's
-//! certified gap. Under Sample (row `PF3782`) the net is the pin's sampled fit, a decision
-//! (`Owed::TurnNet`): the volume is held to an estimate ([`SAMPLED`]), and the records that
-//! rest on the net say so ([`marks`]). The pin refuses both (`TooLarge`, docs/12 `round-past-rod-end-refused`).
+//! certified gap. Under Sample the round is traced by the pin's samples
+//! (row `PF7140`) and its net is the pin's sampled fit on that trace (row `PF3782`), a decision
+//! (`Owed::SampledTrace`): the volume is held to an estimate ([`SAMPLED`]), and the records that
+//! rest on it say so ([`marks`]). The pin refuses both (`TooLarge`, docs/12 `round-past-rod-end-refused`).
 //!
 //! The joint's vertex, where the round's net starts and ends, lies on the top of `b`'s
 //! foot, nearest the disc: the crease on the disc's plane crosses the round's seam there, and
@@ -146,9 +147,9 @@ fn joint(body: &Brep, lean: f64) -> Vec<EdgeId> {
 /// The three modes. Defer takes Prove's arm here, as the net decides the round's loops.
 const MODES: [Proofs; 3] = [Proofs::Prove, Proofs::Defer, Proofs::Sample];
 
-/// The basis of what rests on the sampled net.
+/// The basis of what rests on the round's sampled trace (its net is fitted on it).
 const DECIDED: Basis = Basis::Decided {
-    owed: Owed::TurnNet,
+    owed: Owed::SampledTrace,
 };
 
 /// What is wrong with the marks of `got`, the round built under `proofs`; empty where they are
@@ -156,7 +157,8 @@ const DECIDED: Basis = Basis::Decided {
 /// and one on a plane) has a record on its edge, and none on its use on the plane but a
 /// certified one. Under Prove and Defer nothing is decided: no edge, body note or warning.
 /// Under Sample the creases' edges and their uses on the round are [`DECIDED`], the use's
-/// figure positive, and the body's notes and the report say so. Steps after the round (the
+/// figure positive, as is every vertex of the round's loop, and the body's notes and the report
+/// say so. Steps after the round (the
 /// band's checks) note decisions of their own on the body, which are theirs to test.
 fn marks(got: &Brep, warnings: &[Warning], proofs: Proofs) -> Vec<String> {
     let sampled = proofs == Proofs::Sample;
@@ -172,9 +174,9 @@ fn marks(got: &Brep, warnings: &[Warning], proofs: Proofs) -> Vec<String> {
         })
     };
     let said = if sampled {
-        on.iter().any(|(_, o)| *o == Owed::TurnNet)
+        on.iter().any(|(_, o)| *o == Owed::SampledTrace)
             && got.noted().contains(&DECIDED)
-            && warned(Some(Owed::TurnNet))
+            && warned(Some(Owed::SampledTrace))
     } else {
         on.is_empty() && !got.noted().contains(&DECIDED) && !warned(None)
     };
@@ -219,6 +221,22 @@ fn marks(got: &Brep, warnings: &[Warning], proofs: Proofs) -> Vec<String> {
     }
     if creases == 0 {
         wrong.push("no crease".to_owned());
+    }
+    let round = got
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)));
+    for v in round
+        .flat_map(|f| {
+            f.loops()
+                .flat_map(|l| l.uses().collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        })
+        .flat_map(|u| u.edge().ends())
+    {
+        let basis = got.vertex(v).and_then(|v| v.accuracy().map(|r| r.basis));
+        if (basis == Some(DECIDED)) != sampled {
+            wrong.push(format!("vertex {v:?}: {basis:?}"));
+        }
     }
     wrong
 }
