@@ -1964,8 +1964,28 @@ impl<R: Rules> Cell<'_, R> {
                     strict_sign(&g.deriv_u()).is_some()
                 }
         };
+        // Whether the field, monotone along the edge, is within its rounding from one end of it
+        // on past the window a crossing is taken at that end in ([`Self::crossings`]): where on
+        // that stretch the zero lies is not known to the window, so it is no one crossing there
+        // (row PF7189: a rail that touches the other surface at a knot, a rounding under it,
+        // was one such point in each square by the knot and no run, where its twins at the
+        // other knots were spans). A rail that crosses the surface at a knot is past the
+        // rounding within the window, and is read as crossed there.
+        let at_end = |g: &Bounded, k: usize| {
+            let c = g.f.coefficients();
+            let (Some(&a), Some(&b), Some(l)) = (c.first(), c.last(), length(k)) else {
+                return false;
+            };
+            let w = if l > 0.0 {
+                (0.25 * self.tol / l).min(0.125)
+            } else {
+                0.125
+            };
+            let zero = |x: f64| x.abs() <= 4.0 * g.err;
+            zero(a) && zero(eval1(c, w)) || zero(b) && zero(eval1(c, 1.0 - w))
+        };
         // Whether the field runs along the rim edge `k` (on the rim, within the margin, not
-        // monotone), with the edge's restriction.
+        // monotone but for a zero at an end), with the edge's restriction.
         let along = |k: usize| -> Option<Bounded> {
             if !(self.rim.get(k).copied().unwrap_or(false) && on.get(k).copied().unwrap_or(false)) {
                 return None;
@@ -1975,7 +1995,7 @@ impl<R: Rules> Cell<'_, R> {
                 Some(wk) => edge(wk, k).is_some_and(|wk| self.rules.rim_within(&g, Some(&wk))),
                 None => self.rules.rim_within(&g, None),
             };
-            (!monotone(&g, k) && within).then_some(g)
+            (within && (!monotone(&g, k) || at_end(&g, k))).then_some(g)
         };
         // An edge zero at both its ends, to the rounding, and past the margin between them (row
         // PF7189: a rail on the other surface at its knots, off it between). The rail is by the
@@ -2010,6 +2030,13 @@ impl<R: Rules> Cell<'_, R> {
                         .find_map(|k2| self.corner_spans(q, k, k2))
                 {
                     return Some(Ok(Along::Corner(spans)));
+                }
+                // Monotone, its zero at an end: split to a span by that end, where one is there.
+                if monotone(&g, k) {
+                    if self.rim_settles(q, k) {
+                        return Some(Ok(Along::Settles));
+                    }
+                    continue;
                 }
                 if length(k).is_some_and(|l| crossed(&g, l, self.tol)) {
                     if blind(k) {
@@ -2106,8 +2133,9 @@ impl<R: Rules> Cell<'_, R> {
     }
 
     /// The least strip any square split from `q` may bound along its rim edge `k`
-    /// ([`rim_span`](Self::rim_span), [`rim_settles`](Self::rim_settles)): the field's rounding over the largest of the quotient's
-    /// coefficients on the edge (and its rounding), times the side in space. A split square's quotient
+    /// ([`rim_span`](Self::rim_span), [`rim_settles`](Self::rim_settles)): the field's rounding
+    /// over the largest of the quotient's coefficients on the edge (and its rounding), times
+    /// the side in space. A split square's quotient
     /// coefficients on its piece of the edge are convex combinations of these (de Casteljau),
     /// scaled with its side as its strip's side factor is, and its rounding is no smaller;
     /// so its strip is no smaller either. `None` at degree 0.
