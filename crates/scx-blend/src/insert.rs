@@ -3992,11 +3992,10 @@ fn blend_asked(
                     fills,
                 ));
             }
-            Ok(None) => {}
             Err(e) if crate::carry_on::stops(e.kind()) => {
                 return Err(crate::carry_on::stopped(e.kind(), cx));
             }
-            Err(_) => {}
+            Ok(None) | Err(_) => {}
         }
     }
     // two picked edges of a narrow flat that are one corner, rounded as one across it (row
