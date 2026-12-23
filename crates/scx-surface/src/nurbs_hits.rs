@@ -1413,9 +1413,9 @@ const COVERS: usize = 5;
 /// piece there is cut to, before what it leaves open is unsure ([`Search::feet`]).
 const EDGE_PARTS: f64 = 64.0;
 
-/// The most halvings [`Search::strip_empty`] cuts a strip past a side by: the strip is at most a
-/// few times `tol` deep, and its part within `tol` of the curve is read apart from the rest.
-const STRIP_HALVINGS: u32 = 3;
+/// The most parts [`Search::strip_empty`] reads of a strip past a side: a few times `tol` deep
+/// and long, all but the part next to the curve clear at once.
+const STRIP_BOXES: usize = 64;
 
 /// The most halvings [`Search::leaves_from_end`] cuts a stretch by.
 const LEAVE_HALVINGS: u32 = 8;
@@ -2229,8 +2229,8 @@ impl<'a> Search<'a> {
     /// within `tol`. They run as far along the side as across it: a foot past the side beside
     /// the next box is no point of the extent, and that box may be dropped as farther than
     /// `tol` from the curve though `c` is not.
-    // perf: per box at a side of the extent whose image misses it, up to `STRIP_HALVINGS`
-    // halvings a side, each part one enclosure and at most one image.
+    // perf: per box at a side of the extent whose image misses it, up to `STRIP_BOXES`
+    // parts a side, each two enclosures and at most one image.
     fn strips_empty(&self, job: &Job, c: [Ivl; 2], ts: Ivl) -> bool {
         let near = self.near_clip(job, c);
         if near == c {
@@ -2254,41 +2254,44 @@ impl<'a> Search<'a> {
                 ParamAxis::V => strip[1],
             };
             across.lo >= across.hi
-                || (finite(&strip)
-                    && self.strip_empty(job, (axis, below), strip, ts, STRIP_HALVINGS))
+                || (finite(&strip) && self.strip_empty(job, (axis, below), strip, ts))
         })
     }
 
-    /// [`Self::strips_empty`] for one strip past a side of `axis` (`below` it, or above): it is
-    /// farther than `tol` from the curve ([`Self::strip_far`]), or Krawczyk's image of it
-    /// misses it, or each half is one or the other, to `halvings`. The part next to the side
-    /// is within `tol` where the part farther out holds the feet's box too wide to prove.
-    fn strip_empty(
-        &self,
-        job: &Job,
-        side: (ParamAxis, bool),
-        strip: [Ivl; 2],
-        ts: Ivl,
-        halvings: u32,
-    ) -> bool {
-        if self.strip_far(job, side, strip, ts)
-            || self
-                .foot_image(job, strip, ts)
-                .is_some_and(|k| finite(&k) && !meets(&k, &strip))
-        {
-            return true;
+    /// [`Self::strips_empty`] for one strip past a side of `axis` (`below` it, or above): each
+    /// part of it, cut across its widest image, is farther than `tol` from the curve (`F` along
+    /// the axes, or [`Self::strip_far`]) or Krawczyk's image of it misses it. `false` past
+    /// [`STRIP_BOXES`] parts.
+    fn strip_empty(&self, job: &Job, side: (ParamAxis, bool), strip: [Ivl; 2], ts: Ivl) -> bool {
+        let mut stack = vec![strip];
+        for _ in 0..STRIP_BOXES {
+            let Some(part) = stack.pop() else {
+                return true;
+            };
+            let [u, v] = part;
+            let Some(e) = self.system(job, &[u, v, ts]) else {
+                return false;
+            };
+            if e.f.iter().any(|f| f.lo > self.tol || f.hi < -self.tol)
+                || self.strip_far(job, side, part, ts, &e)
+                || self
+                    .foot_image(job, part, ts)
+                    .is_some_and(|k| finite(&k) && !meets(&k, &part))
+            {
+                continue;
+            }
+            let [ru, rv, _] = e.reach;
+            let halves = if ru > rv {
+                halves(u).map(|h| h.map(|u| [u, v]))
+            } else {
+                halves(v).map(|h| h.map(|v| [u, v]))
+            };
+            let Some(halves) = halves else {
+                return false;
+            };
+            stack.extend(halves);
         }
-        let [u, v] = strip;
-        let parts = match side.0 {
-            ParamAxis::U => halves(u).map(|h| h.map(|u| [u, v])),
-            ParamAxis::V => halves(v).map(|h| h.map(|v| [u, v])),
-        };
-        halvings > 0
-            && parts.is_some_and(|parts| {
-                parts
-                    .into_iter()
-                    .all(|part| self.strip_empty(job, side, part, ts, halvings - 1))
-            })
+        stack.is_empty()
     }
 
     /// Whether the patch over `strip` is proved farther than `tol` from the curve over `ts`,
@@ -2301,6 +2304,7 @@ impl<'a> Search<'a> {
         (axis, below): (ParamAxis, bool),
         strip: [Ivl; 2],
         ts: Ivl,
+        over: &Enclosed,
     ) -> bool {
         let [u, v] = strip;
         let x = [u, v, ts];
@@ -2309,8 +2313,7 @@ impl<'a> Search<'a> {
             ParamAxis::U => [edge(u), v.mid(), ts.mid()],
             ParamAxis::V => [u.mid(), edge(v), ts.mid()],
         };
-        let (Some(over), Some(from)) = (self.system(job, &x), self.system(job, &at.map(Ivl::from)))
-        else {
+        let Some(from) = self.system(job, &at.map(Ivl::from)) else {
             return false;
         };
         let [su, sv, _] = from.columns;
@@ -2822,7 +2825,8 @@ impl<'a> Search<'a> {
         // The curve passes the pole itself farther than `tol`: no meeting is held there, and a
         // smaller box is clear of it or holds one of its own (row PF2812: the largest component
         // alone, below, took a pole 1.70 tolerances off as met).
-        if dot(at, at).lo > self.tol_squared().hi {
+        let (off, _) = self.curve(Ivl::from(s), [pole.x, pole.y, pole.z]);
+        if dot(off, off).lo > self.tol_squared().hi {
             return false;
         }
         let apart = cross(away, dc);
