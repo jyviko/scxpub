@@ -1393,9 +1393,10 @@ fn a_side_under_the_fields_error_is_not_read_as_empty() {
 }
 
 /// A section that leaves the edge it shares with a node square and comes back to it, under
-/// the field's error between: the square beside the node square reads the edge only once its
-/// own box is within the tolerance, and is split until then; nothing is read of an edge no
-/// node square has (row PF7363).
+/// the field's error between (row PF7363). The square beside the node square reads the edge
+/// only once its own box is within the tolerance, and is split until then; no edge is read so
+/// that no node square has. Turned over in value the ends count positive and the field
+/// falls into the square, so the sides hold the section and it is read.
 #[test]
 fn an_unproved_node_edge_is_read_only_within_the_tolerance() {
     use scx_num::vector3d::Point3;
@@ -1436,6 +1437,7 @@ fn an_unproved_node_edge_is_read_only_within_the_tolerance() {
         let nodes = [(square.clone(), b)];
         assert_eq!(read(&[], true), None, "{name}");
         assert_eq!(read(&nodes, false), None, "{name}");
-        assert_eq!(read(&nodes, true), Some(0), "{name}");
+        let by_the_sides = usize::from(name.starts_with("negated true"));
+        assert_eq!(read(&nodes, true), Some(by_the_sides), "{name}");
     }
 }

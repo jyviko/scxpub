@@ -2223,7 +2223,7 @@ struct Memo {
     /// The edges of the node squares ([`Class::Node`]) of the assembly being read, by line.
     /// Such a square is within half the tolerance, so the two ends of a segment of its edge
     /// are one place within it, and the field about it is near its rounding on every side: no
-    /// split proves more. A curve that leaves such an edge and comes back to it is in the
+    /// split proves more. The segment is taken as read, though a curve is not proved off it. A curve that leaves such an edge and comes back to it is in the
     /// square on the one side of it or on the other, so it is dropped only between two squares
     /// within the tolerance: the node square, and a graph square beside it that is split
     /// until its box is ([`Cell::square_arcs`]). The branches that leave the group elsewhere
@@ -2557,8 +2557,9 @@ impl<R: Rules> Cell<'_, R> {
         // (PF7363: a rail zero at both its knots and under the other surface between them, its
         // section inside the square from the one knot to the other, was read as crossed
         // nowhere). Not read, so the square is split, which puts a signed grid point between.
-        // Nor is it taken where the field between may have the other sign and a curve it would
-        // hold is not proved within the coincidence of the edge ([`EdgeLine::keeps_sign`]): the
+        // Nor is it taken where the field between may have the other sign, unless it is
+        // monotone there and so zero once at most ([`EdgeLine::crossed_once`]), or a curve it
+        // would hold is proved within the coincidence of the edge ([`EdgeLine::keeps_sign`]): the
         // rounding here is of the whole field's size, and an edge far smaller than the field
         // across the square is under it all along.
         let at_end = |k: usize, c: Option<&f64>| {
@@ -2603,8 +2604,9 @@ impl<R: Rules> Cell<'_, R> {
             // Up to a kept root's own window, past which its sign is the end's.
             let first = local.first().map_or(1.0, |x| x - w);
             let last = local.last().map_or(0.0, |x| x + w);
-            proved = (!from || edge.keeps_sign(ends[0], [w, first.min(1.0 - w)]))
-                && (!to || edge.keeps_sign(ends[1], [last.max(w), 1.0 - w]));
+            proved = edge.crossed_once()
+                || (!from || edge.keeps_sign(ends[0], [w, first.min(1.0 - w)]))
+                    && (!to || edge.keeps_sign(ends[1], [last.max(w), 1.0 - w]));
         }
         let found = local.into_iter().map(|x| lerp(fa, fb, x)).collect();
         Some((found, proved))
@@ -2652,6 +2654,30 @@ struct EdgeLine<'a> {
 }
 
 impl EdgeLine<'_> {
+    /// Whether the field is strictly monotone along the segment, past the error of its rate: it
+    /// has one zero there at most, so no curve leaves the segment and comes back to it. That
+    /// zero, near an end its sign is not sure at, is the crossing there of whichever of the two
+    /// segments the end's sign gives it to.
+    fn crossed_once(&self) -> bool {
+        let rate = if self.horizontal {
+            self.g.deriv_u()
+        } else {
+            self.g.deriv_v()
+        };
+        let on = |b: &Bernstein2| {
+            let full = if self.horizontal {
+                at_second(b, self.at)
+            } else {
+                at_first(b, self.at)
+            };
+            restrict1(&full, self.along[0], self.along[1])
+        };
+        let (du, dv) = rate.f.degrees();
+        let err = casteljau_err(&rate, 2 * (du + dv));
+        let c = on(&rate.f);
+        c.iter().all(|&x| x > err) || c.iter().all(|&x| x < -err)
+    }
+
     /// The most pieces [`Self::keeps_sign`] reads: past them the stretch is not proved.
     const PIECES: usize = 64;
 
