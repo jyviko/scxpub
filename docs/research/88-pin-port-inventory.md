@@ -148916,6 +148916,11 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   place is a whole number of 2^-52 of its span, so halves and columns are as wide as they are said to be. The search charges the check's
   budget as it goes and before what it charges for. Found in review: a panel 1.5e-5 wide turned back at the end of one 2e9 long was
   called no fold.
+- The two places a finding names are rounded after the proof and are no part of it: on a span one double wide they fall on the fold line.
+- Cost cases to keep, instructions of the Full check alone (release, one core), main against this, measured before the last rebases:
+  - `fold-just-past-the-zone`: the case at s = 1.51, 1.1 zones deep. 99 M, 291 M (2.9 times), and the fold is found. s = 1.6: 99 M, 31 M.
+  - `long-clean-strip`: a planar strip of 50, 500, 2000 spans, trimmed along its length, no fold. 159, 1627, 7483 M; 189, 1904, 8909 M (+17 to 19%).
+  - Beside them: the same strip with a fold at its end +8%, a pipe wall of 4512 patches +4.6%, the replayed calls +0.18%.
 - `nurbs_health`'s `Folds` missed it on the box too: PF7028 below.
 - pin-shape: none. sampled: none. retries: none.
 

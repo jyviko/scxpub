@@ -460,13 +460,15 @@ pub enum Finding {
         within: Option<usize>,
     },
     /// Under [`Scope::Full`] and [`Scope::Feature`]: the planar NURBS face folds over itself
-    /// (`PF3003`, `PF6936`, [`crate::fold`]): one disc wider than the zone is covered by the
-    /// sheet about `at[0]`, turned one way, and by the sheet about `at[1]`, turned the other.
-    /// Proved, rounding counted.
+    /// (`PF3003`, `PF6936`, [`crate::fold`]): one disc wider than the zone is covered by two
+    /// sheets turned opposite ways, inside the trims. Proved, rounding counted; `at` is not
+    /// part of the proof.
     FaceFolds {
         /// The face.
         face: FaceId,
-        /// Two points inside the face, in uv, one on each sheet over the disc.
+        /// About where the two sheets are, in uv: rounded diagnostic locations. Either may
+        /// fall on the fold line or on a boundary, so nothing is to be concluded from the
+        /// surface there.
         at: [Point2; 2],
     },
     /// Under [`Scope::Full`] and [`Scope::Feature`]: the face uses `edge` twice, no other face

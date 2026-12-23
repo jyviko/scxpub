@@ -84,8 +84,10 @@ pub enum PlanarFold {
     NotPlanar,
     /// One orientation is nowhere wider than the zone.
     Unfolded,
-    /// The surface lies over itself: a point of each of two sheets of opposite orientation that
-    /// cover one disc wider than the zone, about the images of the two.
+    /// The surface lies over itself: two sheets of opposite orientation cover one disc wider than
+    /// the zone. That is proved; the two places only show where, one about each sheet. They are
+    /// rounded to parameters after the proof and are no part of it: one may fall on the fold
+    /// line, on the edge of its sheet or of the domain, where its span is a few doubles wide.
     Folds([Point2; 2]),
     /// Neither is proved within the search's pieces, or both orientations are wide and are not
     /// found to lie over each other.
@@ -345,7 +347,8 @@ impl Piece {
         })
     }
 
-    /// The parameters about at the shares `s` and `t` of the piece.
+    /// The parameters about at the shares `s` and `t` of the piece, rounded: not a place the
+    /// piece's own forms prove anything of.
     pub(super) fn parameters(&self, s: f64, t: f64) -> Point2 {
         let at = |p: Part, lo: f64, hi: f64, s: f64| {
             let x = share(p.lo) + s * share(p.hi - p.lo);
@@ -969,6 +972,9 @@ impl NurbsSurface<3> {
     /// what it is charged for: each piece examined, each column read, each piece and side of a
     /// union.
     ///
+    /// The places [`PlanarFold::Folds`] gives are rounded diagnostic locations, not a proof:
+    /// nothing about the surface at them is certified.
+    ///
     /// # Errors
     ///
     /// [`NurbsSurfaceError::Exhausted`] once `budget` runs out; [`NurbsSurfaceError::Stopped`]
@@ -1101,6 +1107,22 @@ mod tests {
         let points = xs.iter().flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]]);
         let net = Net::new(xs.len(), 2, points.collect()).unwrap();
         NurbsSurface::new(KnotVector::new(1, knots).unwrap(), bezier(1), net, None).unwrap()
+    }
+
+    /// A fold on spans one double wide: it is found, though no parameter lies inside such a span,
+    /// so the places given are rounded onto its ends, the fold line among them.
+    #[test]
+    fn a_fold_on_spans_with_no_parameter_inside_is_found() {
+        let (a, b) = (1.0_f64.next_up(), 1.0_f64.next_up().next_up());
+        for (knots, on_ends) in [(vec![0.0, 0.0, 1.0, a, a], 1), (vec![1.0, 1.0, a, b, b], 2)] {
+            let ends = knots.clone();
+            let got = whole(&strip(knots, &[0.0, 1.0, 0.0]));
+            let PlanarFold::Folds(at) = got else {
+                panic!("{ends:?}: {got:?}");
+            };
+            let on = at.iter().filter(|p| ends.contains(&p.x)).count();
+            assert_eq!(on, on_ends, "{ends:?}: {at:?}");
+        }
     }
 
     /// The last panel turns back 1.5e-5 over the one before it, which is `M` long: past the zone,

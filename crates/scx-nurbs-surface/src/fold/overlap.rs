@@ -59,7 +59,7 @@ pub(super) struct Ask<'a> {
 pub(super) enum Overlap {
     /// One orientation is nowhere wider than the zone.
     Shallow,
-    /// One disc is covered by both, about the images of these two points.
+    /// One disc is covered by both; about these two points, rounded after the proof.
     Folds([Point2; 2]),
     Open,
 }
