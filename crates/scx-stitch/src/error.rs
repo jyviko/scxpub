@@ -183,7 +183,7 @@ pub enum StitchUnsupported {
     Nesting {
         /// The sheet of the inner closed sheet.
         operand: Operand,
-        /// The inner closed sheet's least face.
+        /// The inner closed sheet's least face; the lone vertex or the wire edge for one.
         at: Entity,
         /// What waits.
         why: NestingPending,
@@ -301,11 +301,12 @@ pub enum NestingPending {
     /// The point classifier could not name a region for another cause (no clean ray at a
     /// non-manifold point).
     Unclear,
-    /// Every vertex of the inner sheet lies on the outer one, or the containers do not
-    /// nest: the sheets touch.
+    /// Every vertex of the inner sheet lies on the outer one or is known too loosely to be off
+    /// it, or the containers do not nest: the sheets touch. Of a lone vertex or a wire beside
+    /// a space a sheet closes off: it is not proved clear of the space's faces.
     Touching,
-    /// A body lies in the space a sheet closes off with a solid it is not joined to: made
-    /// material, the space would bury it (row PF6547).
+    /// A body, a lone vertex or a wire lies in the space a sheet closes off with a solid it is
+    /// not joined to: made material, the space would bury it (row PF6547).
     Buried,
 }
 
