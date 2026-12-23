@@ -711,7 +711,7 @@ fn tangent_between_a_plane_and_a_nurbs_cylinder_reads_the_net_through_a_pcurve()
     let span = Extent1d::new(0.0, 5.0).unwrap();
     let pcurve = pcurve_of(&ruling, &net, span, Resolution::default()).unwrap();
     let (fn_, fp) = (FaceId::from_raw(0), FaceId::from_raw(1));
-    let run = |turned: bool, pc| {
+    let run = |turned: bool, pc: Option<&scx_curve::Curve2>| {
         tangent_between(
             &ruling,
             span,

@@ -1166,7 +1166,7 @@ fn a_half_whose_surface_folds_along_the_line_faces_by_its_own_side_of_the_fold()
                         let many: Vec<_> = b.edges().filter(|e| e.fins().len() == 3).collect();
                         assert_eq!(many.len(), 1, "{case}");
                         assert_clean(&b, &case);
-                        runs.extend(many[0].uses().flatten().filter_map(|u| {
+                        runs.extend(many[0].uses().filter_map(|u| {
                             let net = matches!(u.face().surface(), Surface::Nurbs(_));
                             net.then_some(u.sense())
                         }));
