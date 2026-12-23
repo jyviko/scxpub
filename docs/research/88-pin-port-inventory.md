@@ -147176,6 +147176,8 @@ ordinary lane (PF6925). sampled: none new. retries: none.
   sum `Mass::removed` is no bound then (PF6834).
 - sampled: `LensBound`, pending. retries: none.
 
+
+
 ## PF5502 as built (12-22): the edge roll on bodies mixing planes and nets
 
 - Wrong before: a concave round wider than its wall, on a body with any one face written as a net, was built rolled past the
@@ -152796,7 +152798,9 @@ pin-shape: none.
 - sampled: none that a body rests on. retries: none.
 ## PF2812 as built (12-22, area-nurbs-far-3): a curve past a side of a NURBS face is read by its distance from the face
 ## PF2812 as built (12-22, area-nurbs-far-3 and -4): a curve past a side of a NURBS face is read by its distance from the face
+## PF2812 as built (12-23): a curve past a side of a NURBS face is read by its distance from the face
 
+No pin function ported. The pin samples there (`local_solve_branch` clamps the foot to the domain and tests the distance in
 space); scx keeps its certified search and now reads the same distance.
 - What was wrong: `Search::feet` dropped a foot box past a side's uv coincidence before it read `delta`, so a curve within
   `tol` past a side or a corner was none; and the reach past a side was added to `|delta|`, so runs ended short, or, where the
@@ -152805,9 +152809,9 @@ space); scx keeps its certified search and now reads the same distance.
   Both bounds are certified: `near`, the `|delta|` within which the piece is within `tol`, and `far`, past which it is not.
   Pieces are cut until the two reaches differ by at most a 64th of `tol`. Sheared patches are read by the heights of the
   partials' parallelogram. This closes the items clip-band-4 left open (the corner, the box past two sides, the sheared patch).
-- `Search::near_clip`: how far past a side in uv a foot may be and still be read, `tol` over the partials' least height
-  (`reach_over`). That height counts only over a box that holds the reach it gives, twice over (`covered`, up to five boxes);
-  where none does, nothing is dropped by it. Before, it was read over the coincidence alone: on `x = 0.001 u + 0.05 u^2`, which
+- `Search::near_clip`: how far past a side in uv a foot may be and still be read, twice `tol` over the partials' least
+  height, counted only over a box that holds the reach it gives (`covered`, up to five boxes): a point of the face within `tol` of
+  the curve then has a foot inside that box. Where no box holds its reach, nothing is dropped by it. Before, it was read over the coincidence alone: on `x = 0.001 u + 0.05 u^2`, which
   slows down past its side, the reach came out 0.0010010 with the foot at 0.0010334, and a line 0.98 `tol` off was none.
 - `Search::clear_of_side`, `clear_of_near`: a foot box past that reach is dropped only where the partials over the box that holds
   it and the part of the face asked about prove it farther than `tol`, or where the feet's own box holds the whole reach.
