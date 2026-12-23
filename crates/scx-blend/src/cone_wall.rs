@@ -1042,14 +1042,12 @@ fn keeps_distances(p: &Pieces<'_>, edge_off: f64, asked: [f64; 2]) -> bool {
         Curve::Line(_) => Extent1d::new(s0.min(s1), s0.max(s1)).map(|over| (p.spine, over)),
         _ => Some((&p.along.0, p.along.1)),
     };
+    let walls = p.supports.iter().zip(p.rails).zip(p.off);
     edge.is_some_and(|edge| {
-        p.supports
-            .iter()
-            .zip(p.rails)
-            .zip(asked)
-            .all(|((s, r), d)| {
-                keeps_distance(s, edge, (r.curve(), r.over()), edge_off, d, p.tol) == Some(true)
-            })
+        walls.zip(asked).all(|(((s, r), on), d)| {
+            let rail = (r.curve(), r.over(), on);
+            keeps_distance(s, edge, rail, edge_off, d, p.tol) == Some(true)
+        })
     })
 }
 
@@ -1068,14 +1066,15 @@ fn keeps_distances(p: &Pieces<'_>, edge_off: f64, asked: [f64; 2]) -> bool {
 ///   included, so the section goes one way along `m` and is no longer than the gap times
 ///   `sqrt(1 + h^2 + (a + b h)^2)`. A thin slab about the wall would not do: a wall can go up and
 ///   down inside one any number of times.
-/// - The rail stands off the wall by less than the tolerance; the wall's point nearest it is
-///   off the rail's place along `m` by at most that times `x`. So too for the edge, by how far it
-///   is off the wall.
+/// - The rail is on the wall within the tolerance: by its record `on` where it has one, measured
+///   on this wall, else by its height off it here, which reads the heights of the whole wall. The
+///   wall's point nearest it is off the rail's place along `m` by at most that height times `x`,
+///   and so is the edge's.
 /// - The edge's record `edge_off` widens the distance.
 fn keeps_distance(
     wall: &Surface,
     (edge, over): (&Curve, Extent1d),
-    (rail, rail_over): (&Curve, Extent1d),
+    (rail, rail_over, on): (&Curve, Extent1d, Option<f64>),
     edge_off: f64,
     d: f64,
     tol: f64,
@@ -1120,10 +1119,10 @@ fn keeps_distance(
         [
             ((Ivl::from(hi) + slack) * longer - d).hi,
             (d + slack - Ivl::from(lo)).hi,
-            off.hi,
         ]
         .into_iter()
-        .all(|e| scx_num::certified::above(tol, e)),
+        .all(|e| scx_num::certified::above(tol, e))
+            && (off.hi < tol || on.is_some_and(|g| g <= tol)),
     )
 }
 
@@ -1646,7 +1645,7 @@ mod tests {
     fn three(wall: &Surface, edge: &Curve, over: Extent1d, x0: f64) -> bool {
         let rail = Curve::Line(Line::new(Point3::new(x0, 3.0, 0.0), Vec3::X).unwrap());
         let ten = Extent1d::new(0.0, 10.0).unwrap();
-        keeps_distance(wall, (edge, over), (&rail, ten), 0.0, 3.0, 5e-6) == Some(true)
+        keeps_distance(wall, (edge, over), (&rail, ten, None), 0.0, 3.0, 5e-6) == Some(true)
     }
 
     fn straight(x0: f64) -> (Curve, Extent1d) {
