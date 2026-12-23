@@ -8,7 +8,7 @@
 
 use std::sync::OnceLock;
 
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
@@ -25,6 +25,8 @@ use super::{
 const PARTS: u32 = 16;
 /// Times the stretches in the band are measured: each more than halves the gap over one.
 const ROUNDS: u32 = 64;
+/// Pairs of boxes the curve and the piece are told apart with in space.
+const PARTED: u32 = 256;
 
 /// How a stretch of the curve stands to the line.
 #[derive(Debug, Clone, Copy)]
@@ -51,6 +53,15 @@ struct Arc {
     kind: Kind,
     /// Half the width of the band there, in `c`.
     band: f64,
+}
+
+/// How far a point of the seam may be from the curve's in the wall's coordinates ([`Walk::band`]).
+#[derive(Debug, Clone, Copy)]
+struct Band {
+    c: f64,
+    w: f64,
+    /// Whether the wall's speed varies too much there for it to be a fair one.
+    rough: bool,
 }
 
 /// What lies beside a [`Near`].
@@ -89,6 +100,8 @@ pub(super) struct Walk<'a> {
     pub rail: &'a OnWall<'a>,
     /// How far the curve may stand from its pcurve: 0 to read the pcurve as the curve.
     pub gap: f64,
+    /// How far the seam may stand from its own pcurves: 0 to read them as the seam.
+    pub own: f64,
     /// Stretches with a closer bound of their own ([`Walk::measured`]).
     pub tight: Vec<([f64; 2], f64)>,
     /// Set once the wall's speed is sampled in this reading.
@@ -182,23 +195,51 @@ impl Walk<'_> {
         most
     }
 
-    /// Half the band's width in `c` over `[a, b]`, where the wall's coordinates range so, and whether the wall's
-    /// speed varies too much there for it to be a fair one: no point of the curve is farther from
-    /// its pcurve's in `c` than this. The wall's speed counts square to the line only, the
-    /// least there is; the room past the ratio is for its change over the gap itself.
-    fn band(&self, [a, b]: [f64; 2], c: Ivl, w: Ivl) -> (f64, bool) {
-        let gap = self.gap_over(a, b);
+    /// The band over `[a, b]`, where the wall's coordinates range so: a point of the seam within the
+    /// curve's gap and its own of a point of the curve is no farther from it than this in `c` and `w`.
+    ///
+    /// Let `p` be the curve's place in the chart and `q` the seam's, `G` the two gaps' sum. The chart's
+    /// step `(C, W)` from `q` to `p` moves the wall's point by `C X + W Y`, `X` and `Y` the means of
+    /// the two partials along that segment. They lie in the partials' hull over a box that holds the
+    /// segment, and `|C X + W Y| >= |C| |X x Y| / |Y|`, so `|C| <= G / off` whatever `W` is, and `W` alike.
+    /// The box is the ranges widened by twice what they themselves give. Where the bounds then read
+    /// over it are less than that, no such `q` stands between the two: every one in the box is in the
+    /// band. (Past the box the wall comes back near itself at another place of its chart.)
+    fn band(&self, [a, b]: [f64; 2], c: Ivl, w: Ivl) -> Band {
+        let gap = self.gap_over(a, b) + self.own;
         let known = self.line.loose + self.rounding();
         if gap <= 0.0 {
-            return (known, false);
+            return Band {
+                c: known,
+                w: 0.0,
+                rough: false,
+            };
         }
-        let off = self.piece.speed(self.line.across, c, w, self.sampled).off;
-        let band = if off.lo > 0.0 {
-            1.015_625 * gap / off.lo
-        } else {
-            f64::INFINITY
+        let speed = |c: Ivl, w: Ivl| self.piece.speed(self.line.across, c, w, self.sampled);
+        let step = |least: f64| {
+            if least > 0.0 {
+                (Ivl::from(gap) / Ivl::from(least)).hi
+            } else {
+                f64::INFINITY
+            }
         };
-        (band + known, off.lo < 0.5 * off.hi)
+        let first = speed(c, w);
+        let (dc, dw) = (2.0 * step(first.off.lo), 2.0 * step(first.along));
+        let mut out = Band {
+            c: f64::INFINITY,
+            w: f64::INFINITY,
+            rough: first.off.lo < 0.5 * first.off.hi,
+        };
+        if !(dc.is_finite() && dw.is_finite()) {
+            return out;
+        }
+        let wide = |x: Ivl, by: f64| Ivl::new((x.lo - by).next_down(), (x.hi + by).next_up());
+        let held = speed(wide(c, dc), wide(w, dw));
+        let (bc, bw) = (step(held.off.lo), step(held.along));
+        if bc < dc && bw < dw {
+            (out.c, out.w) = (bc + known, bw);
+        }
+        out
     }
 
     /// What the stretch `[a, b]` is, in one or two parts; `None` where it must be cut.
@@ -211,19 +252,11 @@ impl Walk<'_> {
             return None;
         }
         let arc = |a: f64, b: f64, kind: Kind, band: f64| Arc { a, b, kind, band };
-        if d.mig() > 0.0 {
-            // The wall as it is beside the stretch, then as far as the band goes from it.
-            let (first, _) = self.band([a, b], c, w);
-            if first < d.mig() {
-                let wide = Ivl::new(c.lo - 2.0 * first, c.hi + 2.0 * first);
-                let (band, _) = self.band([a, b], wide, w);
-                if band <= 2.0 * first && band < d.mig() {
-                    return Some((arc(a, b, Kind::Off(sign(d.lo), d.mig()), band), None));
-                }
-            }
+        let Band { c: band, rough, .. } = self.band([a, b], c, w);
+        if band < d.mig() {
+            return Some((arc(a, b, Kind::Off(sign(d.lo), d.mig()), band), None));
         }
         let long = spread(self.rail.curve, a, b) > self.piece.reach;
-        let (band, rough) = self.band([a, b], c.hull(Ivl::from(self.at)), w);
         let flat = d.mag() <= self.flat(c, w);
         if flat && (depth == 0 || long) {
             return Some((arc(a, b, Kind::Flat, band), None));
@@ -474,6 +507,7 @@ impl Walk<'_> {
         let k = 1 - self.line.across;
         let w = part_over(self.over(a, b), k);
         let [s, e] = self.line.ends();
+        let (s, e) = (s - self.line.ends_loose, e + self.line.ends_loose);
         match self.piece.domain(k).period() {
             None => w.hi < s || w.lo > e,
             Some(p) => {
@@ -488,18 +522,37 @@ impl Walk<'_> {
     }
 
     /// Whether the curve over `[a, b]`, near the line, is proved clear of the piece: past its ends
-    /// along the line and out of the reach of both.
+    /// along the line, and in space farther from all of it than its reach and the gaps. `false` where
+    /// the pairs run out: nothing is then said of it, and no caller takes it for a miss.
+    // perf: at most `PARTED` pairs of boxes, only for a stretch past the piece's ends.
     fn clear(&self, a: f64, b: f64) -> bool {
-        let far = self.piece.reach + self.gap;
-        self.past(a, b) && {
-            let (a, b) = self.wide(a, b);
-            let held = self.rail.curve.enclose_over(a, b);
-            self.piece.end_points().iter().all(|p| {
-                let off = |x: Ivl, p: f64| (x - Ivl::from(p)).mig();
-                let d = [off(held.x, p.x), off(held.y, p.y), off(held.z, p.z)];
-                d.iter().map(|x| x * x).sum::<f64>() > far * far
-            })
+        if !self.past(a, b) {
+            return false;
         }
+        let far = self.piece.reach + self.gap + self.own;
+        let iv = self.piece.interval;
+        let mut left = vec![(self.wide(a, b), (iv.min(), iv.max()))];
+        for _ in 0..PARTED {
+            let Some(((a, b), (s, e))) = left.pop() else {
+                return true;
+            };
+            let p = self.rail.curve.enclose_over(a, b);
+            let q = self.piece.curve.enclose_over(s, e);
+            let off = [p.x - q.x, p.y - q.y, p.z - q.z].map(Ivl::mig);
+            if off.iter().map(|x| x * x).sum::<f64>() > far * far {
+                continue;
+            }
+            let (m, n) = (0.5 * (a + b), 0.5 * (s + e));
+            let of = |c: &Curve, a: f64, b: f64| spread(c, a, b);
+            if of(&self.piece.curve, s, e) >= of(self.rail.curve, a, b) && s < n && n < e {
+                left.extend([((a, b), (s, n)), ((a, b), (n, e))]);
+            } else if a < m && m < b {
+                left.extend([((a, m), (s, e)), ((m, b), (s, e))]);
+            } else {
+                return false;
+            }
+        }
+        false
     }
 
     /// Whether the curve over `[a, b]` is proved beside the piece's inside.
@@ -512,7 +565,9 @@ impl Walk<'_> {
             .domain(k)
             .period()
             .map_or(0.0, |p| ((w.mid() - 0.5 * (s + e)) / p).round() * p);
-        s < w.lo - turn && w.hi - turn < e
+        let p = self.over(a, b);
+        let more = self.line.ends_loose + self.band([a, b], part_over(p, self.line.across), w).w;
+        s + more < w.lo - turn && w.hi - turn < e - more
     }
 
     /// The stretches of `[a, b]`, on the line, that are beside the piece: `w` between both its
@@ -614,8 +669,18 @@ impl Walk<'_> {
     // band for longer than the reach; a round leaves less than half the gap.
     fn closer(&mut self, budget: &mut Budget, stop: &Stop) -> Result<(Vec<Arc>, Vec<Near>), Halt> {
         for _ in 0..ROUNDS {
-            let arcs = self.arcs(budget, stop)?;
-            let nears = self.nears(&arcs);
+            let mut arcs = self.arcs(budget, stop)?;
+            let mut nears = self.nears(&arcs);
+            // The seam's own gap closes by itself: no closer fit of the curve lessens it.
+            if !nears.is_empty()
+                && self.own > self.piece.reach * FLAT
+                && let Some(own) = self.piece.own_gap(budget, stop)?
+                && own < self.own
+            {
+                self.own = own;
+                arcs = self.arcs(budget, stop)?;
+                nears = self.nears(&arcs);
+            }
             let before = self.tight.len();
             for n in &nears {
                 let [a, b] = n.over;
@@ -785,7 +850,7 @@ impl Walk<'_> {
         let stand = self.stand(t).ok_or(undecided)?;
         if let Stand::Inside(s) = stand {
             let apart = (self.piece.curve.point(s) - self.point(t)).length();
-            if apart > self.piece.reach + self.gap {
+            if apart > self.piece.reach + self.gap + self.own {
                 return Err(undecided);
             }
         }
@@ -803,9 +868,9 @@ impl Walk<'_> {
         !band.is_finite() || self.half().is_some_and(|half| band >= half)
     }
 
-    /// Whether the pcurve is the curve, and the seam's its line, to a rounding.
+    /// Whether the pcurve is the curve, and the seam's its line, to a rounding ([`FLAT`]).
     fn exact(&self) -> bool {
-        self.gap <= 0.0 && self.line.loose <= self.rounding()
+        self.gap <= 0.0 && self.own <= self.piece.reach * FLAT && self.line.loose <= self.rounding()
     }
 
     /// Half the period of `c`.
