@@ -1828,8 +1828,14 @@ fn concave_face_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
 /// The natural unit normal of `face`'s net `s` at its vertex `v`, read at the parameter where
 /// the face's own trim turns there, over the face's own wedge between the two images' tangents:
 /// from every quarter of the parameter's surroundings the wedge enters, the quarters parted by
-/// the parameter's two lines, along which the net may have a crease or its domain end. `None`
-/// where two of those quarters read different normals (a crease the face lies across), where the
+/// the parameter's two lines, along which the net may have a crease or its domain end.
+///
+/// A knot is at the parameter where both images end on it exactly. Where they do not, or another
+/// knot is as near, every knot between the two ends, each with its rounding, is read from both its
+/// sides: which span the face starts in is not known there. No reading is moved to a knot, and
+/// none of this asks how far the parameters lie from their origin.
+///
+/// `None` where two of the normals read differ (a crease the face lies across, or may), where the
 /// trim passes `v` other than once, its two images end apart (at a seam or a pole), or they leave
 /// along one direction.
 pub(crate) fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) -> Option<Vec3> {
@@ -1858,31 +1864,44 @@ pub(crate) fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) 
         }
         let on = curve.enclose_over(interval.min(), interval.max());
         let flat = |x: f64| x.abs() <= ONE_LINE * len;
-        let line = |x: Ivl| x.hi - x.lo <= ONE_LINE * x.mag().max(1.0);
+        // on the line all along, to the last places of the parameter
+        let line = |x: Ivl| x.hi - x.lo <= 8.0 * f64::EPSILON * x.mag();
         let bends = flat(d.x) && !line(on.x) || flat(d.y) && !line(on.y);
         let [x, y] = [d.x, d.y].map(|x| if flat(x) { 0.0 } else { x });
-        Some((j.point, fmath::atan2(y, x), bends))
+        let held = curve.point_over(Ivl::from(t));
+        Some((j.point, held, fmath::atan2(y, x), bends))
     };
-    let ((p, a, a_bends), (q, b, b_bends)) = (end(&u, true)?, end(&u.next(), false)?);
-    // one parameter: its two readings are one point to the rounding of a pcurve
-    let one = |x: f64, y: f64| (x - y).abs() <= ONE_LINE * x.abs().max(y.abs()).max(1.0);
-    if !(one(p.x, q.x) && one(p.y, q.y)) {
+    let ((p, p_in, a, a_bends), (q, q_in, b, b_bends)) = (end(&u, true)?, end(&u.next(), false)?);
+    // where the parameter is read along one axis, from the quarter's side (`None`) or from both:
+    // the two ends' own point or knot, or each knot that may be it
+    let reads = |axis: ParamAxis, [p, q]: [f64; 2], [x, y]: [Ivl; 2]| {
+        let Surface::Nurbs(n) = s else {
+            return vec![(p, None)];
+        };
+        let held = x.hull(y);
+        let mut knots: Vec<f64> = n.knots(axis).to_vec();
+        knots.retain(|k| (held.lo..=held.hi).contains(k));
+        knots.dedup();
+        match knots[..] {
+            [] => vec![(p, None)],
+            [k] if p == k && q == k => vec![(k, None)],
+            _ => knots
+                .iter()
+                .flat_map(|&k| [Approach::Below, Approach::Above].map(|side| (k, Some(side))))
+                .collect(),
+        }
+    };
+    // two ends farther apart than a small part of the face, and than the last places of the
+    // parameter, are not one
+    let size = face.uv_box()?.size();
+    let apart = |x: Ivl, y: Ivl, size: f64| {
+        x.lo.max(y.lo) - x.hi.min(y.hi) > ONE_LINE * size + 8.0 * f64::EPSILON * x.mag()
+    };
+    if apart(p_in.x, q_in.x, size.x) || apart(p_in.y, q_in.y, size.y) {
         return None;
     }
-    let p = match s {
-        Surface::Nurbs(n) => {
-            // on a knot to that rounding is on the knot, where both its sides are read
-            let on = |x: f64, axis: ParamAxis| {
-                n.knots(axis)
-                    .iter()
-                    .copied()
-                    .find(|&k| one(x, k))
-                    .unwrap_or(x)
-            };
-            Point2::new(on(p.x, ParamAxis::U), on(p.y, ParamAxis::V))
-        }
-        _ => p,
-    };
+    let us = reads(ParamAxis::U, [p.x, q.x], [p_in.x, q_in.x]);
+    let vs = reads(ParamAxis::V, [p.y, q.y], [p_in.y, q_in.y]);
     // the face lies to its loop's left: its wedge turns from the way out to the way back in. A
     // side that bends off a parameter's line may enter the quarter past it
     let turn = (a - b).rem_euclid(TAU);
@@ -1906,17 +1925,22 @@ pub(crate) fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) 
         if !enters {
             continue;
         }
-        let n = s.normal(p, sides)?.as_vec();
-        if found.is_some_and(|m| (m - n).length() > 1e-9) {
-            return None;
+        for &(x, su) in &us {
+            for &(y, sv) in &vs {
+                let from = [su.unwrap_or(sides[0]), sv.unwrap_or(sides[1])];
+                let n = s.normal(Point2::new(x, y), from)?.as_vec();
+                if found.is_some_and(|m| (m - n).length() > 1e-9) {
+                    return None;
+                }
+                found = Some(n);
+            }
         }
-        found = Some(n);
     }
     found
 }
 
-/// The rounding of a pcurve, relative to its parameters' size: two readings of one parameter, and
-/// a direction along a parameter's line, agree to it.
+/// The part of a direction's length within which it may run along a parameter's line, and of the
+/// face's own size in a parameter within which its trim's two images end together.
 const ONE_LINE: f64 = 1e-9;
 
 /// The sine of the pin's fillet tangency, 10 degrees (`edge_refusals::DEFAULT_TANGENCY`),

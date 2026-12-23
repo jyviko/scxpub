@@ -67,6 +67,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -383,15 +384,16 @@ fn near_plane(f: scx_brep::Face<'_>, tol: f64) -> Option<(Point3, Vec3, f64)> {
     (off <= tol).then_some((at, m, off))
 }
 
-/// Whether the uv box `uv` lies in the domain of the net `s`, to the rounding of a pcurve.
+/// Whether the uv box `uv` lies in the domain of the net `s`, over which alone its control points'
+/// hull holds it. No slack: a face's box is already cut to the domain where only its pcurves'
+/// enclosures round past it.
 fn in_domain(s: &Surface, uv: Extent2d) -> bool {
     let Surface::Nurbs(n) = s else { return false };
     let dom = n.domain();
-    let slack = 1e-9 * (1.0 + dom.x_max().abs().max(dom.y_max().abs()));
-    uv.x_min() >= dom.x_min() - slack
-        && uv.x_max() <= dom.x_max() + slack
-        && uv.y_min() >= dom.y_min() - slack
-        && uv.y_max() <= dom.y_max() + slack
+    uv.x_min() >= dom.x_min()
+        && uv.x_max() <= dom.x_max()
+        && uv.y_min() >= dom.y_min()
+        && uv.y_max() <= dom.y_max()
 }
 
 /// The control points of a net of positive weights, whose hull holds the surface over its
@@ -3340,7 +3342,7 @@ impl Triangle {
 
     /// Whether the net face `f`, lying along a plane ([`near_plane`]), misses the open triangle by
     /// its edges (row `PF6955`): no point of the face lies deeper in the triangle than the
-    /// tolerance, its rim read on its edges' curves as a plane face's is.
+    /// tolerance.
     ///
     /// Take the net's plane `P` with unit normal `m`, the net within `off` of it, and `K` the part
     /// within `off` of `P` of the triangle drawn in by the tolerance: convex, and holding every
@@ -3349,10 +3351,14 @@ impl Triangle {
     ///   ([`Surface::normal_cone_over`]), so the projection keeps the face's inside open and its
     ///   sense everywhere: a point off the rim's image has as many points of the face over it as
     ///   the rim winds about it.
-    /// - Each edge's image is proved apart from `K` by a line, so that count is one over all of
-    ///   `K`, and is read at `K`'s middle. An edge lies with its chord on one side of the line, so
-    ///   its chord turns about that point as it does. An edge bowed by more than a small part of
-    ///   the tolerance is read by its box.
+    /// - The rim is its uses' images on the net and, where one image ends off the next's start,
+    ///   the net between. Each piece is proved apart from `K` by a line with its chord on the
+    ///   same side, so that count is one over all of `K`, and is read at `K`'s middle by the
+    ///   chords, which turn about it as the pieces do.
+    /// - An image is held by its edge's curve grown by the use's record and the edge's together,
+    ///   whichever of them states the bound, and by its own two ends, read on the net: so nothing
+    ///   is asked of the vertices' points or records. The curve is its own chord within a small
+    ///   part of the tolerance, or else its box.
     ///
     /// Count zero is clear. It asks no foot of a point on the net, and nothing of the angle the
     /// two planes make: a net all but along the triangle's plane is taken at its own crossing. One
@@ -3376,8 +3382,12 @@ impl Triangle {
             }
             k = clipped(&k, |p| inward * side_of(a, b, p) - self.tol);
         }
+        let Some(hull) = hull_of(f.surface()) else {
+            return false;
+        };
         let size = [at, self.o, self.feet[0], self.feet[1]]
             .iter()
+            .chain(&hull)
             .map(|q| q.to_vec().length())
             .fold(0.0, f64::max);
         let round = 64.0 * f64::EPSILON * size;
@@ -3409,28 +3419,71 @@ impl Triangle {
         let mid = k
             .iter()
             .fold([0.0; 2], |s, p| [s[0] + p[0] * part, s[1] + p[1] * part]);
-        // what the rim may stray from its edges' curves by record, and the rounding
-        let gap = f.accuracy().map_or(0.0, |x| x.length().mm()) + round;
+        let turn_of = |a: Point3, b: Point3| {
+            let [a, b] = [a, b].map(|q| {
+                let q = onto(q);
+                [q[0] - mid[0], q[1] - mid[1]]
+            });
+            fmath::atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1])
+        };
         let mut turn = 0.0;
         for u in f.loops().flat_map(scx_brep::Loop::uses) {
-            let g = u.edge();
-            let [a, b] = [u.start(), u.end()].map(|v| onto(v.point()));
-            // an edge read as its chord strays from it by up to twice its distance from a line
-            let bow = self.tol / 64.0;
-            let off = if is_line(g, bow) {
-                split_by_line(&k, &[a, b], gap + 2.0 * bow)
-            } else {
-                g.bounding_box()
-                    .is_some_and(|x| split_by_line(&k, &x.corners().map(onto), gap))
+            let (Some([a, b]), Some([next, _])) = (image_ends(&u), image_ends(&u.next())) else {
+                return false;
             };
-            if !off {
+            let [from, to] = [a, b].map(|p| f.surface().point(p));
+            // how far the image may stray from what is read of its edge's curve
+            let Some((held, stray)) = self.curve_held(u.edge()) else {
+                return false;
+            };
+            let by = |r: Option<&scx_num::cert::Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
+            let gap = stray + by(u.bound()) + by(u.edge().accuracy()) + round;
+            let held: Vec<_> = held.into_iter().chain([from, to]).map(onto).collect();
+            if !split_by_line(&k, &held, gap) {
                 return false;
             }
-            let [a, b] = [a, b].map(|p| [p[0] - mid[0], p[1] - mid[1]]);
-            turn += fmath::atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]);
+            turn += turn_of(from, to);
+            if b != next {
+                let start = f.surface().point(next);
+                let Some(over) = Extent2d::from_bounds(
+                    b.x.min(next.x),
+                    b.y.min(next.y),
+                    b.x.max(next.x),
+                    b.y.max(next.y),
+                )
+                .and_then(|x| f.surface().box_over(x)) else {
+                    return false;
+                };
+                let over: Vec<_> = over
+                    .corners()
+                    .into_iter()
+                    .chain([to, start])
+                    .map(onto)
+                    .collect();
+                if !split_by_line(&k, &over, round) {
+                    return false;
+                }
+                turn += turn_of(to, start);
+            }
         }
         // a whole number of turns, a turn or more unless none
         turn.abs() < 1.0
+    }
+
+    /// Points whose hull holds the curve of edge `g` but for the distance returned with them: its
+    /// two ends where it is all but straight, else its box's corners. `None` for an edge with no
+    /// curve or no box.
+    fn curve_held(&self, g: scx_brep::Edge<'_>) -> Option<(Vec<Point3>, f64)> {
+        let EdgeShape::Curve { curve, interval } = g.shape() else {
+            return None;
+        };
+        let bow = self.tol / 64.0;
+        if is_line(g, bow) {
+            // off the line by up to `bow`, and past an end by as much
+            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+            return Some((ends.to_vec(), 2.0 * bow));
+        }
+        Some((g.curve_box()?.corners().to_vec(), 0.0))
     }
 
     /// Whether the plane face `f` misses the open triangle, in the box `bx`, by its edges (row
@@ -3690,6 +3743,19 @@ impl Triangle {
     }
 }
 
+/// Where the image of use `u` starts and ends in its surface's parameters, the loop's way round;
+/// `None` for one that is a point.
+fn image_ends(u: &scx_brep::Use<'_>) -> Option<[Point2; 2]> {
+    let UseGeom::Pcurve { curve, interval } = u.geom() else {
+        return None;
+    };
+    let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
+    Some(match u.sense() {
+        Sense::Forward => [a, b],
+        Sense::Reversed => [b, a],
+    })
+}
+
 /// The part of the convex polygon `q` where `inside`, a function linear in the point, is not
 /// negative.
 fn clipped(q: &[[f64; 2]], inside: impl Fn([f64; 2]) -> f64) -> Vec<[f64; 2]> {
@@ -3898,10 +3964,7 @@ mod tests {
                     Vec3::new(sin, 0.0, -cos),
                 )
                 .unwrap();
-                let (radius, sense) = (
-                    scx_num::units::Length::from_mm(r),
-                    scx_num::frame::Sense::Forward,
-                );
+                let (radius, sense) = (scx_num::units::Length::from_mm(r), Sense::Forward);
                 let s =
                     Surface::Cylinder(scx_surface::Cylinder::new(frame, radius, sense).unwrap());
                 let uv = Extent2d::from_bounds(0.0, -20.0, TAU * r, 20.0).unwrap();
@@ -4116,7 +4179,7 @@ mod tests {
                 scx_surface::Cylinder::new(
                     frame,
                     scx_num::units::Length::from_mm(5.0),
-                    scx_num::frame::Sense::Forward,
+                    Sense::Forward,
                 )
                 .expect("cylinder"),
             )
@@ -4154,12 +4217,8 @@ mod tests {
                 Vec3::new(1.0, 0.0, 0.0),
             )
             .expect("frame");
-            scx_surface::Cylinder::new(
-                frame,
-                scx_num::units::Length::from_mm(5.0),
-                scx_num::frame::Sense::Forward,
-            )
-            .expect("cylinder")
+            scx_surface::Cylinder::new(frame, scx_num::units::Length::from_mm(5.0), Sense::Forward)
+                .expect("cylinder")
         };
         let whole = |c: &scx_surface::Cylinder, v0: f64, v1: f64| {
             let p = c.domain().u.period().expect("periodic");
@@ -4477,52 +4536,238 @@ mod tests {
         assert!(!clear(0.45 * t.tol));
     }
 
-    /// Row `PF6955`: a net's normal at a corner of a face on both sides of a crease of the net is
-    /// none, however little of the face lies past it, and on one side it is that side's.
+    /// The sheet on `net` inside the polygon `at` of its parameters (counter-clockwise), its edges
+    /// straight. The image of the edge from corner `bowed.0` strays from its chord by `bowed.1` at
+    /// the middle, and `bounds` are the records of that use and of that edge.
+    fn straight_edged(
+        net: Surface,
+        at: &[Point2],
+        bowed: (usize, Vec2),
+        bounds: [Option<f64>; 2],
+    ) -> Brep {
+        use scx_brep::{
+            Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
+            VertexRecord,
+        };
+        use scx_curve::{Curve, Line};
+        use scx_num::cert::{Basis, Recorded};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::units::{Accuracy, Length};
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use std::sync::Arc;
+        let recorded = |mm: f64| {
+            Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+                basis: Basis::Measured,
+            })
+        };
+        let mut d = Draft::new();
+        let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let vs: Vec<_> = at
+            .iter()
+            .map(|&p| d.add_vertex(VertexRecord::new(net.point(p))).unwrap())
+            .collect();
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let mut uses = Vec::new();
+        for (a, &p) in at.iter().enumerate() {
+            let b = (a + 1) % at.len();
+            let q = at[b];
+            let (from, to) = (net.point(p), net.point(q));
+            let mut g = EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: Curve::Line(Line::new(from, to - from).unwrap()),
+                    interval: over,
+                },
+                [vs[a], vs[b]],
+            );
+            let mut mid = p + (q - p) * 0.5;
+            let mut of = [None; 2];
+            if a == bowed.0 {
+                mid += bowed.1 * 2.0;
+                of = bounds;
+            }
+            let image = NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![p.to_array(), mid.to_array(), q.to_array()],
+                None,
+            )
+            .unwrap();
+            let [of_use, of_edge] = of;
+            g.accuracy = of_edge.map(recorded);
+            let mut u = EdgeUse::new(
+                d.add_edge(g).unwrap(),
+                Sense::Forward,
+                UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(Arc::new(image)),
+                    interval: over,
+                },
+            );
+            u.bound = of_use.map(recorded);
+            uses.push(u);
+        }
+        d.add_face(FaceRecord::new(
+            net,
+            [outer, outer],
+            vec![LoopRecord::new(uses)],
+        ))
+        .unwrap();
+        d.finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    }
+
+    /// The sheet on the net `x = 0.5` between `y = -0.5` and `y = top`, `z` from 0.25 to 1. Its
+    /// edge at `top` is straight; that edge's image on the net bows from it by `bow` at the
+    /// middle, up in `y`. `bounds` are the records of that use and of that edge.
+    fn bowed_image(top: f64, bow: f64, bounds: [Option<f64>; 2]) -> Brep {
+        let net = patch(1, 1, |i, j| [0.5, [-1.0, 1.0][i], [0.0, 2.0][j]]);
+        let at = [(-0.5, 0.25), (top, 0.25), (top, 1.0), (-0.5, 1.0)]
+            .map(|(y, z)| Point2::new(0.5 * (y + 1.0), 0.5 * z));
+        straight_edged(net, &at, (1, Vec2::new(0.5 * bow, 0.0)), bounds)
+    }
+
+    /// Row `PF6955`: a net's trim is its uses' images, not its edges' curves. The net `x = 0.5`
+    /// crosses the triangle along `y = 0`; the face's straight edge runs 0.3 of the tolerance
+    /// short of that and its image bows 0.15 past it. It is not clear, whichever record states
+    /// the bow; it is where the edge is exact, or as far off as the records together ask.
     #[test]
-    fn a_corner_across_a_crease_of_its_net_has_no_one_normal() {
+    fn a_net_s_trim_is_read_where_its_images_run_whichever_record_holds_them() {
+        let t = tri();
+        let bx = Extent3d::hull([t.o, t.feet[0], t.feet[1]]).expect("box");
+        let clear = |top: f64, bow: f64, bounds: [Option<f64>; 2]| {
+            let body = bowed_image(
+                top * t.tol,
+                bow * t.tol,
+                bounds.map(|b| b.map(|b| b * t.tol)),
+            );
+            let f = body.faces().next().expect("face");
+            (t.clear_of_flat_net(f), clear_one(f, &t, true, bx))
+        };
+        assert_eq!(clear(-0.3, 0.0, [None; 2]), (true, true));
+        for bounds in [
+            [Some(0.45), Some(0.45)],
+            [Some(0.45), Some(0.1)],
+            [Some(0.45), None],
+            [None, Some(0.45)],
+            [Some(0.25), Some(0.2)],
+            [Some(0.2), Some(0.25)],
+        ] {
+            assert_eq!(clear(-0.3, 0.45, bounds), (false, false), "{bounds:?}");
+        }
+        for bounds in [
+            [Some(0.45), None],
+            [None, Some(0.45)],
+            [Some(0.25), Some(0.2)],
+        ] {
+            assert!(clear(-0.6, 0.45, bounds).0, "{bounds:?}");
+        }
+    }
+
+    /// Row `PF6955`: how far a face's box may leave its net's domain is not a part of how far the
+    /// domain lies from the parameters' origin.
+    #[test]
+    fn a_box_off_a_net_s_domain_is_off_it_wherever_the_domain_lies() {
+        for a in [0.0, FAR] {
+            let s = roof(a, &[0.5], 1.0);
+            let over = |x0: f64, x1: f64| {
+                in_domain(&s, Extent2d::from_bounds(a + x0, 0.0, a + x1, 1.0).unwrap())
+            };
+            assert!(over(0.0, 1.0) && over(0.25, 0.5), "{a}");
+            assert!(
+                !over(-0.5, 1.0) && !over(0.0, 1.5) && !over(1.25, 1.5),
+                "{a}"
+            );
+        }
+    }
+
+    /// A parameter whose own spacing is `2^-22`.
+    const FAR: f64 = 1_073_741_824.0;
+
+    /// The net flat to `x = 0.5` and from there up by `rise` per unit of `x`, `x` from 0 to 1 at the
+    /// parameters `a` to `a + 1`, with a knot at each of `knots` (from `a`).
+    fn roof(a: f64, knots: &[f64], rise: f64) -> Surface {
         use scx_nurbs::KnotVector;
         use scx_nurbs_surface::{Net, NurbsSurface};
-        // flat to x = 0.5, from there up by `rise` per unit of x
-        let roof = |rise: f64| {
-            let u = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
-            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-            let at = |x: f64, y: f64| [x, y, rise * (x - 0.5).max(0.0)];
-            let net = [0.0, 0.5, 1.0]
-                .into_iter()
-                .flat_map(|x| [at(x, 0.0), at(x, 1.0)])
-                .collect();
-            Surface::from(NurbsSurface::new(u, v, Net::new(3, 2, net).unwrap(), None).unwrap())
-        };
-        let read = |rise: f64, outer: &[[f64; 2]]| {
-            let s = roof(rise);
-            let body = trimmed(&s, outer, &[]);
-            let v = body
-                .vertices()
-                .find(|v| v.point().distance(Point3::new(0.5, 0.0, 0.0)) < 1e-9)
-                .expect("the corner")
-                .id();
-            corner::net_normal_at(body.faces().next().expect("face"), &s, v)
-        };
+        let xs: Vec<f64> = [0.0]
+            .into_iter()
+            .chain(knots.iter().copied())
+            .chain([1.0])
+            .collect();
+        let us = [0.0]
+            .into_iter()
+            .chain(xs.iter().copied())
+            .chain([1.0])
+            .map(|x| a + x)
+            .collect();
+        let u = KnotVector::new(1, us).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let at = |x: f64, y: f64| [x, y, rise * (x - 0.5).max(0.0)];
+        let net = xs.iter().flat_map(|&x| [at(x, 0.0), at(x, 1.0)]).collect();
+        Surface::from(NurbsSurface::new(u, v, Net::new(xs.len(), 2, net).unwrap(), None).unwrap())
+    }
+
+    /// Row `PF6955`: a net's normal at a corner of a face on both sides of a crease of the net is
+    /// none, however little of the face lies past it, and on one side it is that side's: wherever
+    /// the parameters lie, and with another knot beside the crease.
+    #[test]
+    fn a_corner_across_a_crease_of_its_net_has_no_one_normal() {
         let up = Vec3::new(0.0, 0.0, 1.0);
         let slant = Vec3::new(-1.0, 0.0, 1.0) * 0.5_f64.sqrt();
         let near = |n: Option<Vec3>, m: Vec3| n.is_some_and(|n| (n - m).length() < 1e-12);
-        // the wedge mostly right of the crease, and mostly left of it
-        let right = [[0.5, 0.0], [1.0, 0.1], [0.4, 1.0]];
-        let left = [[0.5, 0.0], [0.6, 1.0], [0.0, 0.1]];
-        for across in [&right[..], &left[..]] {
-            assert_eq!(read(1.0, across), None, "{across:?}");
-            assert!(near(read(0.0, across), up), "{across:?}");
+        let beside = 1.0 / 1024.0;
+        for a in [0.0, FAR] {
+            for knots in [
+                &[0.5][..],
+                &[0.5 - beside, 0.5],
+                &[0.5, 0.5 + beside],
+                &[0.5 - beside, 0.5, 0.5 + beside],
+            ] {
+                // the normal at the first corner of `outer`
+                let read = |rise: f64, outer: &[[f64; 2]]| {
+                    let s = roof(a, knots, rise);
+                    let outer: Vec<_> = outer.iter().map(|p| Point2::new(a + p[0], p[1])).collect();
+                    let none = (0, Vec2::new(0.0, 0.0));
+                    let body = straight_edged(s.clone(), &outer, none, [None; 2]);
+                    let at = s.point(outer[0]);
+                    let v = body
+                        .vertices()
+                        .find(|v| v.point().distance(at) < 1e-9)
+                        .expect("the corner")
+                        .id();
+                    corner::net_normal_at(body.faces().next().expect("face"), &s, v)
+                };
+                let of = format!("{a}, {knots:?}");
+                // the wedge mostly right of the crease, and mostly left of it; a corner where the far
+                // side crosses the crease keeps every edge straight
+                let right = [[0.5, 0.0], [1.0, 0.1], [0.5, 0.85], [0.4, 1.0]];
+                let left = [[0.5, 0.0], [0.6, 1.0], [0.5, 0.85], [0.0, 0.1]];
+                for across in [&right[..], &left[..]] {
+                    assert_eq!(read(1.0, across), None, "{of}, {across:?}");
+                    assert!(near(read(0.0, across), up), "{of}, {across:?}");
+                }
+                // all of it on one side, with a side along the crease and without, and with the
+                // corner a hair off the crease
+                let hair = 1.0 / 65_536.0;
+                for (what, outer, n) in [
+                    ("along", [[0.5, 0.0], [1.0, 0.0], [0.5, 1.0]], slant),
+                    ("off", [[0.5, 0.0], [1.0, 0.1], [0.7, 1.0]], slant),
+                    ("left", [[0.5, 0.0], [0.5, 1.0], [0.0, 0.0]], up),
+                    ("past", [[0.5 + hair, 0.0], [1.0, 0.1], [0.7, 1.0]], slant),
+                    ("short", [[0.5 - hair, 0.0], [0.3, 1.0], [0.0, 0.0]], up),
+                ] {
+                    assert!(near(read(1.0, &outer), n), "{of}, {what}");
+                }
+                // nearer than the parameter's rounding the side may not be known: never the other's
+                let step = 1.0 / 2_097_152.0;
+                for (outer, n) in [
+                    ([[0.5 + step, 0.0], [1.0, 0.1], [0.7, 1.0]], slant),
+                    ([[0.5 - step, 0.0], [0.3, 1.0], [0.0, 0.0]], up),
+                ] {
+                    let got = read(1.0, &outer);
+                    assert!(got.is_none() || near(got, n), "{of}, {outer:?}: {got:?}");
+                }
+            }
         }
-        // all of it on one side, with a side along the crease and without
-        assert!(near(
-            read(1.0, &[[0.5, 0.0], [1.0, 0.0], [0.5, 1.0]]),
-            slant
-        ));
-        assert!(near(
-            read(1.0, &[[0.5, 0.0], [1.0, 0.1], [0.7, 1.0]]),
-            slant
-        ));
-        assert!(near(read(1.0, &[[0.5, 0.0], [0.5, 1.0], [0.0, 0.0]]), up));
     }
 }
