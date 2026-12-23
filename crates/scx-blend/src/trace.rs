@@ -556,8 +556,8 @@ impl Run {
     }
 
     /// Where it is a held chamfer whose wedge is not proved to keep its side, along the edge or
-    /// past its ends ([`Owed::WedgeKept`], row `PF1992`), which the faces built from the run
-    /// record in place of [`Owed::ChamferAlong`]; `None` where it is proved.
+    /// past its ends ([`Owed::WedgeKept`], row `PF1992`), which the operation notes at the faces
+    /// built from the run, beside what their own rails owe; `None` where it is proved.
     #[must_use]
     pub const fn wedge_owed(&self) -> Option<Owed> {
         if self.wedge_unkept {

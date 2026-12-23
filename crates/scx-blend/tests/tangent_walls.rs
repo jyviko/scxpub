@@ -70,7 +70,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope, Undecided};
 use scx_mass::{RelAccuracy, face_area};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
 use scx_ssi::SsiError;
@@ -287,6 +287,14 @@ fn one_chamfer_alone_into_a_tangent_end_builds() {
                         }
                         if check.class != Class::Solid || !check.list.is_empty() {
                             failed.push(format!("{what}: {:?} {:?}", check.class, check.list));
+                        }
+                        // the lengths along the faces are measured, and the body says so in
+                        // every mode, whatever else its faces' own records hold
+                        let along = Basis::Sampled {
+                            owed: Owed::ChamferAlong,
+                        };
+                        if !out.noted().contains(&along) {
+                            failed.push(format!("{what}: notes {:?}", out.noted()));
                         }
                     }
                     Err(e) => failed.push(format!("{what}: {e:?}")),

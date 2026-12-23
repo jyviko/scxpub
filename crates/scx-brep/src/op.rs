@@ -1864,10 +1864,12 @@ pub struct OwedMark {
 /// note's proof, its accuracy kept (none is zero), where it owes nothing yet; one that owes a
 /// proof already keeps it, as it owes more than the retry (one owed proof per entity, as the
 /// boolean's imprint keeps one). A note on a face records on the first edge of its loops that
-/// owes nothing (the face itself holds no record). A note whose entity is gone, or that names
-/// none, a region or a shell, is the whole body's: it records on the body's first edge that
+/// owes nothing (the face itself holds no record). A note that names no entity, a region or a
+/// shell is the whole body's: it records on the body's first edge that
 /// owes nothing, so a result with no report still carries it; only a body with no edge has it
-/// as a [`WarningKind::Sampled`] warning on the outside region.
+/// as a [`WarningKind::Sampled`] warning on the outside region. A note whose face, edge or
+/// vertex is gone (a later pass took it) records on no edge, as none but its own has to do with
+/// it: it is kept at body level and warned of on the outside region (row PF1992).
 ///
 /// Every Sampled and Decided note is also kept at body level ([`Brep::noted`]), with those
 /// that operations run inside this one settled on their own results since `mark` (row PF3476):

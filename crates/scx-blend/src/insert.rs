@@ -13721,6 +13721,8 @@ fn once_routed(
     for owed in rests {
         cx.scratch.rest_on(owed);
     }
+    let mut out = out;
+    held_owed(&mut out, plan, &made, cx);
     // the gaps gone, named on their side faces for the blend's report (`blend_picked_once`)
     for (face, _) in gaps_gone {
         cx.scratch.note_warning(Warning {
@@ -13740,6 +13742,39 @@ fn once_routed(
         });
     }
     Ok(Pass::Made(Box::new((out, changes, made, filled))))
+}
+
+/// Notes on the operation, at each face made, what a chamfer held along its faces' sections
+/// owes (row `PF1992`): [`Owed::ChamferAlong`], its rails measured and not proved, and
+/// [`Owed::WedgeKept`] where its wedge is not proved kept.
+///
+/// A face's record holds one basis, and a sampled trace, an exit read by samples or a decision's
+/// mark takes its place there, so the body's records alone may name neither; the operation's
+/// notes name both ([`Brep::noted`]). They are recorded on `out`, the pass's own body, at once:
+/// a later pass may replace a face, and a note on one that is gone falls to an edge that has
+/// nothing to do with the chamfer.
+fn held_owed(out: &mut Brep, plan: &Plan, made: &[MadeFace], cx: &mut Cx<'_>) {
+    let mark = cx.scratch.owed_mark();
+    for m in made {
+        if !m.blend.rolled().is_some_and(Blend::held_along) {
+            continue;
+        }
+        let at = Some(Entity::Face(m.face));
+        cx.scratch.owe(Owed::ChamferAlong, at);
+        let runs = plan.chains().get(m.chain).and_then(|c| c.trace());
+        if runs.is_some_and(|t| {
+            t.runs()
+                .iter()
+                .any(|r| r.edge() == m.edge && r.wedge_owed().is_some())
+        }) {
+            cx.scratch.owe(Owed::WedgeKept, at);
+        }
+    }
+    // every body with such a face has an edge to hold its note
+    let unplaced = record_owed(out, cx.scratch, mark).unwrap_or_default();
+    for w in unplaced {
+        cx.scratch.note_warning(w);
+    }
 }
 
 /// A setback corner's fill and the face ends the corner solve put on its sections, in the

@@ -596,8 +596,11 @@ impl Brep {
     /// where it owes no proof yet (Sampled, Deferred or Decided: one owed proof per entity, so
     /// a retry never erases a skipped proof, row PF4462); a face, on the first edge of its
     /// loops that owes none; where every edge named owes one, a retry is kept at body level
-    /// only. Where `at` is gone, a region, a shell, a face
-    /// with no edge or `None`, the note is the whole body's: it goes on the body's first edge
+    /// only. Where `at` names a face, an edge or a vertex that is gone, or a face with no edge,
+    /// no edge takes the note: one on whichever edge is free would name an edge the debt has
+    /// nothing to do with (row PF1992). A Sampled or Decided one is the body's alone
+    /// ([`Brep::noted`]), a deferral the `Err`. Where `at` is a region, a shell or `None`, the
+    /// note is the whole body's: it goes on the body's first edge
     /// that owes none (as the boolean's imprint records a face pair it cannot place), on the
     /// same terms. Only the basis changes,
     /// never an accuracy, a shape or a reference, so no cell is reset and the changes stand.
@@ -665,6 +668,19 @@ impl Brep {
             }),
             _ => Vec::new(),
         };
+        if edges.is_empty()
+            && let Some(Entity::Vertex(_) | Entity::Edge(_) | Entity::Face(_)) = at
+        {
+            return match note {
+                Basis::Deferred { .. } => Err(note),
+                Basis::Measured
+                | Basis::Certified(_)
+                | Basis::Unproven(_)
+                | Basis::Stated
+                | Basis::Sampled { .. }
+                | Basis::Decided { .. } => Ok(()),
+            };
+        }
         let edges = if edges.is_empty() {
             self.t.edges.iter().map(|(id, _)| id).collect()
         } else {
