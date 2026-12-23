@@ -7037,7 +7037,7 @@ struct Slab {
 /// The width of a sliver, over the box a sweep cuts ([`unslivered`]): the root of the rounding
 /// unit, far over a cut's rounding, which is no fixed number of ulps (two edges' tubes on one round,
 /// cut at the same parameters near `u` 0.1, stood 3e-14 to 1e-12 apart, the more the flatter
-/// their curves ran there), and far under the resolution on a face of any size. It decides
+/// their curves ran there). On a large face it can be more than the resolution. It decides
 /// what is asked together, never what is asked: a slab left out is asked in its neighbours.
 const SLIVER: f64 = 1.490_116_119_384_765_6e-8;
 
