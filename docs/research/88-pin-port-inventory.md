@@ -151194,7 +151194,7 @@ A closed surface is a face between two void regions: nothing inside is solid. Th
 - Two seams apart on one rim (a post under a ball cap turned 1.5 rad): the round is one face, where scx and the pin had two.
   `removal_reach` and `sc_b22_delete` say so; the split ring's removal keeps its cover by a round cut in two.
 - The same join takes a ring round a ball's cap whose circle the ball's seam crosses (row PF7158, report 3a967623, `box_sphere_cap` at
-  R 10.5): 13 faces and 21 edges for 14 and 23, rounded or chamfered, the volume unchanged. The NURBS twins keep two faces there (PF7235).
+  R 10.5): 13 faces and 21 edges for 14 and 23, rounded or chamfered, the volume unchanged. The NURBS twins too, since PF7235: a ring on one net is opened at one seam.
 - Tests: `rim_across_seam.rs`, `ring_over_ball_seam.rs`, `curve_join::tests::two_arcs_of_one_circle_close_its_ring_at_every_angle`, the
   points and counts of the lab cases `disc_rim_overflow` and `box_sphere_cap`. A wall split in two by `split_faces` leaves one band too; at
   round 12 its top rail is a whole ring, with the one vertex where the band's seam ends.
