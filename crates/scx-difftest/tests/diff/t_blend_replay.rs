@@ -5662,9 +5662,11 @@ fn step_by_drafted_spline(draft: f64, bulge: f64) -> Brep {
 /// procedural (row PF2016; main refused `Trace { Procedural }`).
 #[test]
 fn a_step_corner_beside_a_drafted_spline_wall_is_set_back_along_its_lines() {
-    // (draft, bulge, K, the pin's volume)
+    // (draft, bulge, K, the pin's volume). At `K` 0.3 the pair's round goes past `K`'s, a
+    // tighter corner: the pin's 1033.283532830 less the 1.41554e-4 its patch there leaves over
+    // the ball rolled (row PF7558, docs/12 `pin-tight-corner-not-a-ball`)
     for (draft, bulge, k, pin) in [
-        (-0.05, 2.0, 0.3, 1_033.283_532_830_361),
+        (-0.05, 2.0, 0.3, 1_033.283_391_276_564),
         (-0.05, 2.0, 1.0, 1_034.586_792_898_896),
         (-0.05, 0.0, 1.0, 923.108_191_907_046),
         (0.0, 2.0, 1.0, 1_012.955_408_646_423),
