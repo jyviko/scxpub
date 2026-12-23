@@ -57,6 +57,7 @@ use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Cert, Claim, Method, Proofs, Reads, Recorded};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -569,10 +570,27 @@ pub(crate) type CarriedEdges<'a> = (
     &'a BTreeSet<EdgeId>,
 );
 
+/// The most a parameter may lie past the end of an image's domain and be read as that end
+/// ([`held_point`]), as a share of the larger of the parameter and the domain's ends: the rounding of
+/// the knots' map to the edge's parameter ([`on_knots`]) and of the pcurve it is read from.
+const END_ROUNDING: f64 = 16.0 * f64::EPSILON;
+
+/// The point of `curve` at `t` where its domain holds `t`, at the domain's end where `t` is past
+/// it by rounding alone ([`END_ROUNDING`]); `None` past that. A net's row cut to what two nets share
+/// ([`moved_meridian`]) may end short of the edge, and is not read past what its bound covers.
+fn held_point(curve: &Curve, t: f64) -> Option<Point3> {
+    let ParamDomain::Bounded(over) = curve.domain() else {
+        return Some(curve.point(t));
+    };
+    let at = t.clamp(over.min(), over.max());
+    let scale = t.abs().max(over.min().abs()).max(over.max().abs());
+    ((t - at).abs() <= END_ROUNDING * scale).then(|| curve.point(at))
+}
+
 /// The images of the ends of the carried edges that [`vertex_images`] does not give: the
 /// near-tangent ones recorded (row `PF2212`, [`carried_near_tangent`]) and the lines and
 /// circles [`moved_edges`] carries (`moved`, gap 0). Each end of a carried edge
-/// goes to that edge's moved end, where every carried edge there agrees on it to the zone and
+/// that its moved curve's domain holds ([`held_point`]) goes to that edge's moved end, where every carried edge there agrees on it to the zone and
 /// it lies on every face's new surface there (`new`, else the face's own) to the zone or the
 /// carried edges' recorded gap. Such an end is where a quadric meets a net nearly tangent: an
 /// edge of the quadric's crossing the net's offset there meets it at next to no angle, and
@@ -613,7 +631,11 @@ pub(crate) fn carried_end_images(
             if images.contains_key(&v) {
                 continue;
             }
-            let p = curve.point(t);
+            // an end the image does not hold goes to no image: the ordinary meet places it
+            let Some(p) = held_point(curve, t) else {
+                split.push(v);
+                continue;
+            };
             match ends.get_mut(&v) {
                 None => {
                     ends.insert(v, (p, gap));
@@ -1308,6 +1330,76 @@ mod tests {
             assert!(image([&new, &new], &p, owed, Proofs::Prove).is_none());
             let (_, record) = image([&new, &new], &p, owed, Proofs::Sample).unwrap();
             assert_eq!(record.basis, basis);
+        }
+    }
+
+    /// An edge's end past what its image holds is placed by no image: the shared range of two nets
+    /// ends short of it, the edge running either way along the meridian and at any rate. An end the
+    /// image holds, or misses by a rounding, keeps its image.
+    #[test]
+    fn an_end_the_image_does_not_hold_has_no_image() {
+        let (whole, short) = (tube(2.5, ALL, 0.0), tube(2.5, [-0.5, 2.75], 0.0));
+        for (from, rate) in [
+            (0.0, 1.0),
+            (0.0, 1.5),
+            (3.0, -1.0),
+            (3.0, -2.0),
+            (3.0, -0.7),
+        ] {
+            let p = along(from, rate, 0.0);
+            for nets in [[&whole, &short], [&short, &whole]] {
+                let (got, _) = image(nets, &p, [None; 2], Proofs::Prove).unwrap();
+                // the edge's parameter at the height `v`
+                let at = |v: f64| (v - from) / rate;
+                assert!(held_point(&got, at(3.0)).is_none(), "{from} {rate}");
+                assert!(held_point(&got, at(2.8)).is_none(), "{from} {rate}");
+                for v in [0.0, 2.75] {
+                    let q = held_point(&got, at(v)).unwrap();
+                    let want = whole.point(Point2::new(0.3, v));
+                    assert!(q.distance(want) < 1e-12, "{from} {rate} at {v}");
+                }
+            }
+        }
+    }
+
+    /// The same on a body: a block's edge whose given image is cut short of one end, or of the
+    /// other, or runs the whole way.
+    #[test]
+    fn a_short_image_places_only_the_end_it_holds() {
+        use scx_brep::op::PlainCx;
+        let doc = scx_brep::Document::default();
+        let one = Length::from_mm(1.0);
+        let f = Frame::from_axes(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+        let body = scx_make::block(&f, [one; 3], &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let edge = body.edges().next().unwrap();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            panic!()
+        };
+        let ends = edge.ends();
+        let (lo, hi) = (interval.min(), interval.max());
+        let cut = 0.1 * (hi - lo);
+        for (a, b, held) in [
+            (lo, hi, [true, true]),
+            (lo + cut, hi, [false, true]),
+            (lo, hi - cut, [true, false]),
+        ] {
+            let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+            let points = [a, b].map(|t| curve.point(t)).map(|p| [p.x, p.y, p.z]);
+            let row = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+            let given = BTreeMap::from([(edge.id(), Curve::Nurbs(Arc::new(row)))]);
+            let (records, moved) = (BTreeMap::new(), BTreeSet::from([edge.id()]));
+            let mut images = BTreeMap::new();
+            carried_end_images(
+                &body,
+                (&given, &records, &moved),
+                &BTreeMap::new(),
+                &mut images,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            assert_eq!(ends.map(|v| images.contains_key(&v)), held, "{a} {b}");
         }
     }
 }
