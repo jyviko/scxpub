@@ -148845,6 +148845,11 @@ nothing is united.
   far it leaves its wall; a cone's collapsed side records the small circle it turns, the vertex how far its places lie apart.
   Nothing is left out for being small. A use says nothing where the way the vertex was placed keeps it on the wall: on a plane along a leg
   whose line it moved along, on one square to the axis, on a cap it moved in; and where the vertex is exactly on every axis it turns about.
+- **A tip near a half turn** (PF7330): between two legs whose lines meet farther off than the turned vertex may stand (`e / cos(T / 2)` from the
+  axis), a tip between two lines stands at the foot of its places on the axis, `e` from each. The turn is about one axis and under a half
+  turn, and each leg's far end stands off the other's line by over the resolution, so the legs' edges from the foot are two. The legs'
+  edges leave their planes for it and record by how much; the slivers along the legs count in what the body leaves out. At a half turn it is refused.
+  A nearly square side at the tip turns on its middle plane and records what that moves (PF7446), beside the tip's allowance, which would not hold it.
 - **Which bends** (`sweep/mitred.rs`, from the path and the profile, before anything is built): a turn under a half turn, a line either
   side joined smoothly, no hole reaching the axis, the outer loop one stretch at every height past it, and each leg longer than the
   mitres at its ends by over the resolution and holding the other leg's corner beside the bend, `e sin T` along it (past a
