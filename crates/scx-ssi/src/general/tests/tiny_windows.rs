@@ -100,6 +100,53 @@ fn sheets_that_cross_at_an_angle_in_a_small_window_are_no_coincident_piece() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+/// The same crossing in windows whose far sides stand 0.3, 0.75 and 1.5 coincidences off the other
+/// sheet. The first two lie within the coincidence whole: the first is read as a piece whose
+/// places follow the other's, the second is not (its sides' feet are over half the coincidence
+/// off) and was answered as a region in both faces.
+#[test]
+fn a_strip_that_reaches_the_coincidence_at_an_angle_is_a_crossing() {
+    let mut wrong = Vec::new();
+    for degrees in [1.0_f64, 10.0, 45.0, 88.0, 90.0] {
+        for high in [0.3e-5, 0.75e-5, 1.5e-5] {
+            let half = high / degrees.to_radians().sin();
+            let e = window(0.4, 0.5 - half, 0.6, 0.5 + half);
+            let (flat, lean) = (turned(0.0, 0.0), turned(degrees, 0.0));
+            for swapped in [false, true] {
+                let (a, b) = if swapped {
+                    (&lean, &flat)
+                } else {
+                    (&flat, &lean)
+                };
+                let t = ask(a, &e, b, &e);
+                if counts(&t) != [1, 0, 0] || (long(&t) - 0.2).abs() > 1e-6 {
+                    wrong.push((degrees, high, swapped, counts(&t)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The angle that tells a piece from a crossing is the one two directions are read as parallel
+/// within, half a degree: just under it a window within the coincidence is one piece, as it is
+/// at no angle, and just past it the crossing it holds.
+#[test]
+fn half_a_degree_tells_a_piece_from_a_crossing() {
+    let e = window(0.4, 0.5 - 1e-6, 0.6, 0.5 + 1e-6);
+    for (degrees, want) in [(0.49, [0, 0, 1]), (0.51, [1, 0, 0])] {
+        for swapped in [false, true] {
+            let (flat, lean) = (turned(0.0, 0.0), turned(degrees, 0.0));
+            let (a, b) = if swapped {
+                (&lean, &flat)
+            } else {
+                (&flat, &lean)
+            };
+            assert_eq!(counts(&ask(a, &e, b, &e)), want, "{degrees}, {swapped}");
+        }
+    }
+}
+
 /// The same squares one above the other's window: the crossing line lies outside both windows, a
 /// window's width off, and nothing is shared.
 #[test]
