@@ -464,11 +464,14 @@ fn moved_as_given(
     }
     // Flat faces that pass other faces on the way (a pocket's floor through the underside, or
     // past a bore) take the space they sweep instead (#36456, [`crate::swept`]).
+    let since = cx.scratch.unreported();
     if changed.len() == with.len()
         && let Some(done) = crate::swept::moved_through(body, &with, cx)?
     {
         return Ok(done);
     }
+    // What the reading cost is the plain move's to report.
+    let read = cx.scratch.take_unreported(since);
     // perf: a turn of all parallel ends can carry each shared wall once.
     // A shift after the turn is already in the target plane origins.
     let turn = matches!(by, Motion::Rotate { .. } | Motion::TurnThenShift { .. });
@@ -477,12 +480,15 @@ fn moved_as_given(
         let plan = ends::plan(body, &with, cx);
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
         if let Some(plan) = plan {
-            return plan.apply(body, cx);
+            let mut done = plan.apply(body, cx)?;
+            done.report.work += read;
+            return Ok(done);
         }
     }
     // A rigid motion carries the edges and vertices between the faces it moves (LO3s).
     let carry = map.map(|map| Carry { map, faces: moved });
-    let done = replace_carrying(body, &with, carry, cx)?;
+    let mut done = replace_carrying(body, &with, carry, cx)?;
+    done.report.work += read;
     // The replacement already read this body's records in Done::new.
     // A clean report has exactly the work the move returns. For any
     // other report rebuild the move's own warnings as before.

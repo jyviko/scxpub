@@ -783,3 +783,129 @@ fn a_hole_that_is_not_empty_all_round_is_not_filled() {
         }
     }
 }
+
+/// `done` holds `want`, within what `gone` mm³ of web is lost of it, and its record says at
+/// least that much and no more than `most`.
+#[track_caller]
+fn web_named(done: &scx_brep::op::Done<impl Sized>, want: f64, gone: f64, most: f64, faces: usize) {
+    holds(&done.body, want, faces);
+    let said: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+    assert!(
+        said >= gone && said <= most * (1.0 + 1e-9),
+        "{said} of {gone}, at most {most}"
+    );
+    assert_eq!(done.report.warnings.len(), 1, "{:?}", done.report.warnings);
+}
+
+/// A web's place is where the space ends, not where the face was: the floor of a pocket whose
+/// walls lean is wider (39 mm for 14) or narrower at the underside it stops just short of. The
+/// record holds the slab that is gone, through `move_faces` and the sweep by itself.
+#[test]
+fn a_web_opened_between_leaning_walls_is_bounded_where_it_is() {
+    let w = 2.0_f64.powi(-18);
+    for lean in [0.25, -0.1] {
+        // `leaning`'s pocket with the block's underside at -45.
+        let tool = {
+            let at = Frame::new(p3([0.0, 30.0, 0.0]), v3([0.0, -1.0, 0.0]), v3(X)).unwrap();
+            let up = 25.0 * lean;
+            let sides = [
+                [17.0, 5.0],
+                [31.0, 5.0],
+                [31.0 - up, 30.0],
+                [17.0 + up, 30.0],
+            ];
+            extruded(polygon(&sides), &at, 10.0)
+        };
+        let b = cut(&block([0.0, 0.0, -45.0], [60.0, 50.0, 20.0]), &tool);
+        // The width of the pocket at z, and its section from the underside to the top.
+        let wide = |z: f64| 14.0 - 2.0 * lean * (z - 5.0);
+        let want = 195_000.0 - 10.0 * 65.0 * 0.5 * (wide(-45.0) + wide(20.0));
+        let gone = 10.0 * (wide(-45.0) * w - lean * w * w);
+        let most = 10.0 * wide(-45.0).max(14.0) * w;
+        let floor = level(&b, FLOOR);
+        let done = with_cx(|cx| move_faces(&b, &[floor], down(w - 50.0), cx)).unwrap();
+        web_named(&done, want, gone, most, 10);
+        let to = Frame::new(p3([24.0, 25.0, w - 45.0]), v3(Z), v3(X)).unwrap();
+        let to = [(floor, Surface::Plane(scx_surface::Plane::new(to)))];
+        let done = with_cx(|cx| scx_local::moved_through::<()>(&b, &to, cx)).unwrap();
+        web_named(&done.unwrap(), want, gone, most, 10);
+    }
+}
+
+/// The same where the space closes the gap: a boss whose walls lean, its top raised to just
+/// short of the plate over it.
+#[test]
+fn a_gap_closed_between_leaning_walls_is_bounded_where_it_is() {
+    let w = 2.0_f64.powi(-18);
+    for lean in [0.5, -0.1] {
+        let rest = {
+            let base = block([0.0; 3], [60.0, 50.0, 10.0]);
+            let post = block([50.0, 0.0, 10.0], [60.0, 50.0, 30.0]);
+            let plate = block([0.0, 0.0, 30.0], [60.0, 50.0, 40.0]);
+            union(&union(&base, &post), &plate)
+        };
+        // The boss's width at z: 10 at its top, z 14.
+        let wide = |z: f64| 10.0 + 2.0 * lean * (z - 14.0);
+        let half = |z: f64| 0.5 * wide(z);
+        let at = Frame::new(p3([0.0, 30.0, 0.0]), v3([0.0, -1.0, 0.0]), v3(X)).unwrap();
+        let sides = [
+            [25.0 - half(10.0), 10.0],
+            [25.0 + half(10.0), 10.0],
+            [25.0 + half(14.0), 14.0],
+            [25.0 - half(14.0), 14.0],
+        ];
+        let b = union(&rest, &extruded(polygon(&sides), &at, 10.0));
+        let want = 30000.0 + 10000.0 + 30000.0 + 10.0 * 20.0 * 0.5 * (wide(10.0) + wide(30.0));
+        let gone = 10.0 * (wide(30.0) * w - lean * w * w);
+        let most = 10.0 * wide(30.0).max(10.0) * w;
+        let top = level(&b, [25.0, 25.0, 14.0]);
+        let done = with_cx(|cx| move_faces(&b, &[top], down(16.0 - w), cx)).unwrap();
+        // The base's top, the boss's four walls, the plate's underside round it.
+        web_named(&done, want, gone, most, b.faces().len() - 1);
+    }
+}
+
+/// The same past a cross bore where the neighbour is round, and for two floors of one pocket:
+/// a rod's end, the flat of a ball, the floor of a pocket whose wall is a ball, and a stepped
+/// floor of which one half goes out through the underside.
+#[test]
+fn an_end_a_flat_and_a_ball_pockets_floor_past_a_bore_and_a_stepped_floor_out() {
+    let rod = cut(
+        &cylinder([0.0; 3], Z, 5.0, 60.0),
+        &cylinder([0.0, -10.0, 45.0], Y, 2.0, 20.0),
+    );
+    let end = [0.0, 0.0, 60.0];
+    holds(&mv(&rod, end, down(-20.0)), 1000.0 * PI, 3);
+
+    let over = |z: f64| block([-30.0, -30.0, z], [30.0, 30.0, 40.0]);
+    let flat = |z: f64| cut(&ball([0.0; 3], 20.0), &over(z));
+    let b = cut(&flat(12.0), &cylinder([0.0, -30.0, 7.0], Y, 2.0, 60.0));
+    let want = PI * (400.0 * 22.0 - (8.0 + 8000.0) / 3.0);
+    let top = faces_where(&b, |s| matches!(s, Surface::Plane(_)));
+    let made = with_cx(|cx| move_faces(&b, &top, down(-10.0), cx)).unwrap();
+    holds(&made.body, want, 2);
+
+    let base = block([0.0; 3], [60.0, 50.0, 20.0]);
+    let under = |z: f64| {
+        cut(
+            &ball([30.0, 25.0, 20.0], 12.0),
+            &block([10.0, 5.0, 0.0], [50.0, 45.0, z]),
+        )
+    };
+    let bore = cylinder([30.0, -1.0, 11.0], Y, 0.8, 52.0);
+    let b = cut(&cut(&base, &under(13.0)), &bore);
+    let want = cut(&cut(&base, &under(9.0)), &bore);
+    let made = mv(&b, [30.0, 25.0, 13.0], down(-4.0));
+    holds(&made, vol(&want), want.faces().len());
+
+    let step = union(
+        &block([17.0, 20.0, 5.0], [24.0, 30.0, 30.0]),
+        &block([24.0, 20.0, 6.0], [31.0, 30.0, 30.0]),
+    );
+    let b = cut(&base, &step);
+    let floors = [level(&b, [20.5, 25.0, 5.0]), level(&b, [27.5, 25.0, 6.0])];
+    for floors in [floors, [floors[1], floors[0]]] {
+        let made = with_cx(|cx| move_faces(&b, &floors, down(-5.0), cx)).unwrap();
+        holds(&made.body, 57270.0, 12);
+    }
+}

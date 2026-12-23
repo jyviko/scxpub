@@ -303,7 +303,10 @@ fn tip(body: &Brep, h: &Hole, cx: &mut Cx<'_>) -> Result<Option<Brep>, LocalErro
         return Ok(None);
     };
     let shared = match scx_boolean::boolean(body, &cone.body, BooleanOp::Intersect, cx) {
-        Ok(done) => done.body,
+        Ok(done) => {
+            cx.scratch.note_unreported(done.report.work);
+            done.body
+        }
         Err(BooleanError::Cancelled) => return Err(LocalError::Stopped),
         Err(e @ BooleanError::Exhausted { .. }) => return Err(LocalError::Boolean(e)),
         Err(_) => return Ok(None),
@@ -365,6 +368,22 @@ pub(crate) fn heal_by_plug(
     tol: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Deleted>>, LocalError> {
+    let since = cx.scratch.unreported();
+    let mut done = healed(body, gone, flipped, tol, cx)?;
+    if let Some(done) = &mut done {
+        done.report.work += cx.scratch.take_unreported(since);
+    }
+    Ok(done)
+}
+
+/// [`heal_by_plug`], what it only read noted as unreported.
+fn healed(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    flipped: impl Fn(FaceId) -> Result<bool, LocalError>,
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Deleted>>, LocalError> {
     let Some(h) = hole(body, gone, &flipped, tol)? else {
         return Ok(None);
     };
@@ -396,8 +415,13 @@ pub(crate) fn heal_by_plug(
     // perf: one Boolean, two where an end is kept, on a deletion the plain closure refused.
     for a in &air {
         match step(body, a, BooleanOp::Intersect, cx)? {
-            Some(shared) if shared.body.faces().len() == 0 => {}
-            _ => return Ok(None),
+            Some(shared) => {
+                cx.scratch.note_unreported(shared.report.work);
+                if shared.body.faces().len() > 0 {
+                    return Ok(None);
+                }
+            }
+            None => return Ok(None),
         }
     }
     let Some(filled) = step(body, &tool, BooleanOp::Union, cx)? else {
@@ -412,6 +436,7 @@ pub(crate) fn heal_by_plug(
         return Ok(Some(filled));
     }
     let Some(tool) = tip(body, &h, cx)? else {
+        cx.scratch.note_unreported(filled.report.work);
         return Ok(None);
     };
     let grown = carried(&filled.body, &filled.changes, h.cone);
@@ -423,9 +448,12 @@ pub(crate) fn heal_by_plug(
         .map(scx_brep::Face::id)
         .collect();
     let Some(cut) = step(&filled.body, &tool, BooleanOp::Subtract, cx)? else {
+        cx.scratch.note_unreported(filled.report.work);
         return Ok(None);
     };
     if cut.body.lumps().count() > body.lumps().count() {
+        cx.scratch
+            .note_unreported(filled.report.work + cut.report.work);
         return Ok(None);
     }
     let mut changes = cut.changes;

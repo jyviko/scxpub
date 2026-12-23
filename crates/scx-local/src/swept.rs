@@ -131,6 +131,27 @@ fn rises(f: Face<'_>, from: &Plane, to: &Plane) -> Option<[f64; 2]> {
     Some(out)
 }
 
+/// The area and the thickness, both at most, of the web between the plane `at` and the face the
+/// space `s` ends on, `left` at most over the origin of `at`. The space runs past the plane to
+/// that face, so the web lies in it, wherever its sides lean, and in its box along the plane.
+/// The two planes are one direction to rounding ([`same_way`]), each to the way: over the box
+/// they part by that angle more.
+fn web_bound(s: &Brep, at: &Frame, left: f64) -> Option<(f64, f64)> {
+    let b = s.bounding_box()?;
+    let o = at.origin();
+    let across = |d: Vec3| {
+        let from = Ivl::from(o.x) * Ivl::from(d.x)
+            + Ivl::from(o.y) * Ivl::from(d.y)
+            + Ivl::from(o.z) * Ivl::from(d.z);
+        scx_bodyq::box_along(b, d) - from
+    };
+    let (x, y) = (across(at.x().as_vec()), across(at.y().as_vec()));
+    let wide = |i: Ivl| Ivl::from(i.hi) - Ivl::from(i.lo);
+    let far = |i: Ivl| Ivl::from(i.hi.abs().max(i.lo.abs()));
+    let part = (far(x) + far(y)) * Ivl::from(16.0 * f64::EPSILON);
+    Some(((wide(x) * wide(y)).hi, (Ivl::from(left) + part).hi))
+}
+
 /// The space `f` sweeps on its way to the plane `to` (module docs).
 fn space(
     body: &Brep,
@@ -221,7 +242,10 @@ fn space(
         made.body
     } else {
         match replace_faces(&made.body, &with, cx) {
-            Ok(done) => done.body,
+            Ok(done) => {
+                cx.scratch.note_unreported(done.report.work);
+                done.body
+            }
             Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
                 return Err(e);
             }
@@ -229,16 +253,14 @@ fn space(
         }
     };
     let add = (far > 0.0) == (out > 0.0);
-    // A web's area is at most its face's uv box, whose sides are lengths on a plane.
     let web = land.filter(|l| l.1 > 0.0).and_then(|&(_, left)| {
-        let uv = face.uv_box()?;
-        let (lo, hi) = (uv.min(), uv.max());
         let how = if add {
             Removal::Closed
         } else {
             Removal::Opened
         };
-        Some((how, (hi.x - lo.x) * (hi.y - lo.y), left))
+        let (area, thick) = web_bound(&body, q.frame(), left)?;
+        Some((how, area, thick))
     });
     Ok(Some(Space {
         body,
@@ -275,6 +297,22 @@ fn touches(changes: &EntityChanges<FaceId>, faces: &BTreeSet<FaceId>) -> bool {
 /// [`LocalError::Stopped`] when the stop flag was set, [`LocalError::Boolean`] where a space
 /// is made and its Boolean fails, and the defects of the body read.
 pub fn moved_through<K>(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<K>>, LocalError> {
+    let since = cx.scratch.unreported();
+    let mut done = through(body, with, cx)?;
+    // What the reading cost goes with the body it made. Where the move is left to the caller it
+    // stays with the scratch, for the caller's own report.
+    if let Some(done) = &mut done {
+        done.report.work += cx.scratch.take_unreported(since);
+    }
+    Ok(done)
+}
+
+/// [`moved_through`], what it only read noted as unreported.
+fn through<K>(
     body: &Brep,
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
@@ -415,6 +453,7 @@ pub fn moved_through<K>(
         // plain move is the body, as ever.
         for s in &spaces {
             let alone = joined(body, &s.body, s.add, cx)?;
+            cx.scratch.note_unreported(alone.report.work);
             if touches(&alone.changes.faces, &passed) {
                 return Err(MoveRefusal::SweepsOverlap {
                     faces: moved.into_iter().collect(),
@@ -442,9 +481,13 @@ pub fn moved_through<K>(
             Some(d) => d.then(next),
         });
     }
-    let Some(made) = made.filter(|d| touches(&d.changes.faces, &passed)) else {
+    let Some(made) = made else {
         return Ok(None);
     };
+    if !touches(&made.changes.faces, &passed) {
+        cx.scratch.note_unreported(made.report.work);
+        return Ok(None);
+    }
     if made.body.lumps().count() > body.lumps().count() {
         return Err(MoveRefusal::Separates {
             faces: moved.into_iter().collect(),
@@ -490,11 +533,13 @@ fn both(
     })
 }
 
-/// Whether two spaces share a solid; not where the Boolean does not say.
+/// Whether two spaces share a solid. Not where they lie on two sides of a plane along one of
+/// their flat faces to within the zone: what they share is then no solid at the resolution.
+/// The Boolean decides the rest.
 ///
 /// # Errors
 ///
-/// The stop, or the budget spent.
+/// The stop, the budget spent, or the Boolean's refusal.
 fn share(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<bool, LocalError> {
     let zone = cx.doc.resolution().zone().mm();
     if let (Some(x), Some(y)) = (a.bounding_box(), b.bounding_box())
@@ -502,11 +547,48 @@ fn share(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<bool, LocalError> {
     {
         return Ok(false);
     }
-    match both(a, b, BooleanOp::Intersect, cx) {
-        Ok(done) => Ok(done.body.faces().len() > 0),
-        Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => Err(e),
-        Err(_) => Ok(false),
+    if parted(a, b, zone) {
+        return Ok(false);
     }
+    Ok(!is_empty(&read(a, b, BooleanOp::Intersect, cx)?))
+}
+
+/// Whether some plane along a flat face of `a` or `b` has them on its two sides, `zone` of
+/// overlap allowed: by certified ranges, so `false` says nothing.
+fn parted(a: &Brep, b: &Brep, zone: f64) -> bool {
+    let along = |s: &Brep, d: Vec3| {
+        s.faces().try_fold(None, |r: Option<Ivl>, f| {
+            let x = scx_bodyq::face_range_along(f, d).ok()?;
+            Some(Some(
+                r.map_or(x, |r| Ivl::new(r.lo.min(x.lo), r.hi.max(x.hi))),
+            ))
+        })?
+    };
+    a.faces().chain(b.faces()).any(|f| {
+        let Surface::Plane(p) = f.surface() else {
+            return false;
+        };
+        let d = p.frame().z().as_vec();
+        match (along(a, d), along(b, d)) {
+            (Some(x), Some(y)) => {
+                (Ivl::from(x.hi) - Ivl::from(y.lo)).hi < zone
+                    || (Ivl::from(y.hi) - Ivl::from(x.lo)).hi < zone
+            }
+            _ => false,
+        }
+    })
+}
+
+fn is_empty(b: &Brep) -> bool {
+    b.faces().len() == 0
+}
+
+/// The body of a Boolean that only answers a question: its work is noted as no report's
+/// ([`scx_brep::op::Scratch::note_unreported`]), and its warnings are of a body not returned.
+fn read(a: &Brep, b: &Brep, op: BooleanOp, cx: &mut Cx<'_>) -> Result<Brep, LocalError> {
+    let done = both(a, b, op, cx)?;
+    cx.scratch.note_unreported(done.report.work);
+    Ok(done.body)
 }
 
 /// Whether the moved plane face `f` passes the moved plane of `g`, or comes onto it: `g`'s plane
@@ -568,7 +650,6 @@ fn passes(body: &Brep, with: &[(FaceId, Surface)], f: FaceId, g: FaceId) -> Opti
 /// the body, a third space lies on an overlap, or no order serves all of them.
 fn order(body: &Brep, spaces: &[Space], cx: &mut Cx<'_>) -> Result<Option<Vec<usize>>, LocalError> {
     let zone = cx.doc.resolution().zone().mm();
-    let empty = |b: &Brep| b.faces().len() == 0;
     let mut before: Vec<(usize, usize)> = Vec::new();
     let mut shared: Vec<(usize, usize, Brep)> = Vec::new();
     for (i, a) in spaces.iter().enumerate().filter(|s| s.1.add) {
@@ -579,20 +660,19 @@ fn order(body: &Brep, spaces: &[Space], cx: &mut Cx<'_>) -> Result<Option<Vec<us
             if x.are_disjoint(&y, zone) {
                 continue;
             }
-            let over = both(&a.body, &c.body, BooleanOp::Intersect, cx)?.body;
-            if empty(&over) {
+            let over = read(&a.body, &c.body, BooleanOp::Intersect, cx)?;
+            if is_empty(&over) {
                 continue;
             }
-            if empty(&both(&over, body, BooleanOp::Intersect, cx)?.body) {
+            if is_empty(&read(&over, body, BooleanOp::Intersect, cx)?) {
                 before.push((i, j));
-            } else if empty(&both(&over, body, BooleanOp::Subtract, cx)?.body) {
+            } else if is_empty(&read(&over, body, BooleanOp::Subtract, cx)?) {
                 before.push((j, i));
             } else {
                 return Ok(None);
             }
             for (k, l, other) in &shared {
-                if (*k == i || *l == j)
-                    && !empty(&both(&over, other, BooleanOp::Intersect, cx)?.body)
+                if (*k == i || *l == j) && !is_empty(&read(&over, other, BooleanOp::Intersect, cx)?)
                 {
                     return Ok(None);
                 }
@@ -632,7 +712,7 @@ fn webs_gone<K>(
                 Removed {
                     how,
                     area,
-                    bound: area * left,
+                    bound: (Ivl::from(area) * Ivl::from(left)).hi,
                 },
             ))
         })

@@ -716,6 +716,7 @@ fn gated(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
+    let since = cx.scratch.unreported();
     if matches!(offsetting, Offsetting::Faces)
         && let Some(done) = swept(body, asks, cx)?
     {
@@ -723,6 +724,10 @@ fn gated(
         return Ok(Gated::passed(done));
     }
     let mut budget = cx.budget();
+    // What the sweep's reading cost before it left the faces to the join is the join's.
+    budget
+        .charge(cx.scratch.take_unreported(since))
+        .map_err(|_| OffsetError::Exhausted)?;
     let done = match extended(body, asks, offsetting, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
