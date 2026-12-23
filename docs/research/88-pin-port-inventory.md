@@ -149480,8 +149480,9 @@ Tests and evidence only; no kernel code.
   read as well (`lowest_point`). R 10000, r 2.5, 1e-7 off the normal, 60 degrees each way: the middle dips 0.00025 under the plane with every edge above it, and is found.
 - Limits, refused by name: sides are carried 9/8 of the depth, so sides that meet between the blend and that depth are refused unless the meeting is read in closed form; a turned spline side (a procedural surface) has no continuation.
 - Limits of the Boolean, refused by name (`KeepError::Boolean`), found on a boss with a closed spline outline whose sides narrow to its foot: the outline cut inside one smooth curve (the body and the carried boss share
-  that wall, `EdgeSurface`), and a chamfer whose own line runs through the outline's joints (`AfterFoot(Build)`). Meeting the carried boss with the body less its boss, grown by a slab above the support, would leave no wall shared by both.
+  that wall, `EdgeSurface`), and a chamfer whose own line runs through the outline's joints (`AfterFoot(Build)`), the last with upright sides too. Meeting the carried boss with the body less its boss, grown by a slab above the support, would leave no wall shared by both.
 - Neither limit takes a right body away. On 48 calls (that boss, lean -0.05 to 0.15, drawn or cut, chamfer 4 and 5, round 5 and 9, three modes each) main leaves nothing under the boss at 4 and 5, in silence and Full clean, where 0.76 to 8.17
-  belongs, and refuses round 9 (`Consumed`). The pin (0711cd35e3) refuses 4 and 5 where the sides lean and goes straight down at 9.
+  belongs, and refuses round 9 (`Consumed`). The pin (0711cd35e3) refuses 4 and 5 where the sides lean and goes straight down at 9. With the sides upright main leaves nothing either;
+  here chamfer 4 and rounds 5 and 9 keep the column's 1.198789, 0.827642 and 18.676427, and the pin builds those and the chamfer of 5.
 - Not covered: a cut through the part under a concave round reads its walls upright over the foot's width.
 - sampled: none added. retries: none.

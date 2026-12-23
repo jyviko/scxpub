@@ -422,11 +422,10 @@ fn end_tangents_that_run_together_carry_a_boss_until_they_meet() {
     );
 }
 
-/// The same outline drawn straight up stands on its own column, wherever the drawing cut it and with
-/// the chamfer's line through its joints.
+/// The same outline drawn straight up stands on its own column, wherever the drawing cut it.
 #[test]
 fn an_upright_spline_boss_keeps_what_lies_under_it() {
-    let sizes = [(4.0, false), (5.0, false), (5.0, true), (9.0, true)];
+    let sizes = [(4.0, false), (5.0, true), (9.0, true)];
     for moved in [false, true] {
         leaves(
             "upright fan",
@@ -512,13 +511,15 @@ fn a_shrinking_round_section_is_carried_almost_to_its_apex() {
 /// one whose joints lie on the chamfer's own line. Each is refused by name or built right.
 #[test]
 fn a_boss_the_boolean_does_not_join_is_never_cut_under() {
-    for (moved, size) in [
-        (true, (4.0, false)),
-        (true, (5.0, true)),
-        (false, (5.0, false)),
+    for (g, moved, size) in [
+        (0.15, true, (4.0, false)),
+        (0.15, true, (5.0, true)),
+        (0.15, false, (5.0, false)),
+        (0.0, false, (5.0, false)),
+        (0.0, true, (5.0, false)),
     ] {
-        let b = union(&base(0.0), &fan(0.0, 0.15, moved));
-        let want = kept_below(size.1, size.0, |t, y| outline_below(1.0 - 0.15 * t, y));
+        let b = union(&base(0.0), &fan(0.0, g, moved));
+        let want = kept_below(size.1, size.0, |t, y| outline_below(1.0 - g * t, y));
         let whole = if size.1 {
             40.0 * size.0 * size.0 * (1.0 - PI / 4.0)
         } else {
@@ -535,7 +536,7 @@ fn a_boss_the_boolean_does_not_join_is_never_cut_under() {
                     let left = whole - (vol(&b) - vol(&got));
                     assert!((left - want).abs() < 1e-5, "{left} against {want}");
                 }
-                Err(e) => panic!("{moved} {size:?}: {e:?}"),
+                Err(e) => panic!("{g} {moved} {size:?}: {e:?}"),
             }
         }
     }
