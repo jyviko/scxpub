@@ -150659,5 +150659,8 @@ sampled: none. retries: none.
   profile the face is not whole under. Docs/12 `emboss-bridges-an-opening-in-a-wall`,
   `emboss-letter-in-an-opening-reported-built`, `emboss-refused-over-a-flat-face-s-opening-or-edge`.
 - sampled: none new. retries: none. slow-downs: a miss is located by one search more; no Boolean more for a profile that is cut off.
+- Cost, 1e9 instructions, the emboss alone, release, `Proofs::Sample` (Prove), raised, against PF6779 without this slice. Not cut off: the same to 0.1 %, a disc on a rod's wall in 2, 64 and 256 faces 1.074, 1.469, 4.221
+  (2.578, 3.457, 6.482), four letters over holes 3.704 (8.561). Cut off by a rod's end, refused before: one letter 3 x 4 0.0478 (0.0453), whole 0.0430 (0.0403); four 0.1155 (0.1092), whole 0.0863 (0.0798).
+  A disc of radius 10 on a flat side in 1, 16 and 64 faces: 0.143, 0.217, 0.459 (0.140, 0.205, 0.418); in several it was refused before. Sunk within 3 % of these on the flat side and at the end. The pin was not run.
 - A profile's side that just meets an opening's rim leaves the solid touching itself at one point (a sketch leaning 30 degrees, sunk). It is
   built, the full check finds `VertexNotManifold` there and nothing else, and `WarningKind::Pinched` says where. solidcore builds the same.
