@@ -170,6 +170,7 @@ mod slot_tangent_to_bores;
 mod small_parts;
 mod sphere_box_meshes;
 mod sphere_run_on;
+mod spline_flare;
 mod split;
 mod split_faces;
 mod split_nurbs;
