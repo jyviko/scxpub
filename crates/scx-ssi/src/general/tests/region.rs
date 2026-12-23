@@ -15,7 +15,7 @@ use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
@@ -1177,22 +1177,21 @@ fn heights(x: &[f64], y: [f64; 2], z: impl Fn(f64, f64) -> f64) -> Patch {
     (Surface::Nurbs(Arc::new(n)), e)
 }
 
-/// Whether a crossing of two [`heights`] in `piece` is owed, the curves given by their ends in the
-/// parameters the two share.
+/// The straight curve from `p` to `q`.
+fn straight([p, q]: [Point2; 2]) -> (Curve2, Extent1d) {
+    let line = Curve2::Line(Line2::through(p, q).unwrap());
+    (line, Extent1d::new(0.0, 1.0).unwrap())
+}
+
+/// Whether a crossing of two [`heights`] in `piece` is owed, the curves given in the parameters
+/// the two share.
 fn owes(
     [a, (b, be)]: &[Patch; 2],
     piece: Extent2d,
     feet: &dyn Fn(Point2, Point2) -> Option<Point2>,
-    curves: &[[Point2; 2]],
+    curves: &[(Curve2, Extent1d)],
 ) -> bool {
-    let lines: Vec<_> = curves
-        .iter()
-        .map(|&[p, q]| Curve2::Line(Line2::through(p, q).unwrap()))
-        .collect();
-    let given: Vec<_> = lines
-        .iter()
-        .map(|c| ([c, c], Extent1d::new(0.0, 1.0).unwrap()))
-        .collect();
+    let given: Vec<_> = curves.iter().map(|(c, over)| ([c, c], *over)).collect();
     let within = Within {
         gap: TOL,
         turn: Some(parallel_limit()),
@@ -1239,7 +1238,7 @@ fn a_gap_along_a_slanting_crossing_is_measured_along_it() {
     ] {
         let curves: Vec<_> = parts
             .iter()
-            .map(|y| y.map(|y| Point2::new(10.0 * y * z, y * z)))
+            .map(|y| straight(y.map(|y| Point2::new(10.0 * y * z, y * z))))
             .collect();
         assert_eq!(owes(&pair, piece, &feet, &curves), want, "{parts:?}");
     }
@@ -1272,8 +1271,63 @@ fn a_crossing_beside_the_piece_does_not_pay_for_the_one_in_it() {
         (&[-3.0 * z, root], true),
         (&[root, 0.0], false),
     ] {
-        let curves: Vec<_> = curves.iter().map(|&x| across(x)).collect();
+        let curves: Vec<_> = curves.iter().map(|&x| straight(across(x))).collect();
         assert_eq!(owes(&pair, piece, &feet, &curves), want, "{curves:?}");
+    }
+}
+
+/// PF6815: a crossing along the arc `x = 10 y^2`, a thousand resolutions either way of its top and
+/// ten high. The arc itself pays for it, and so does one half the resolution beside it; one twice
+/// that far off does not, nor the chord between the arc's ends, nor the arc's one half.
+#[test]
+fn a_curve_pays_for_a_bent_crossing_by_following_it() {
+    let (m, bend, y) = (0.02, 10.0, 1e-3);
+    let ends = |x: f64| [[x; 3], [-x; 3]].concat().into_iter().map(|x| -x).collect();
+    // `y^2` over `-y..y` has the Bernstein coefficients `y^2, -y^2, y^2`.
+    let square = [y * y, -y * y, y * y];
+    let points = [-1e-4, 1e-4]
+        .into_iter()
+        .flat_map(|x| {
+            let at = [-y, 0.0, y].into_iter().zip(square);
+            at.map(move |(y, sq)| [x, y, m * (x - bend * sq)])
+        })
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(1, vec![-1e-4, -1e-4, 1e-4, 1e-4]).unwrap(),
+        KnotVector::new(2, ends(y)).unwrap(),
+        Net::new(2, 3, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let e = Extent2d::from_bounds(-1e-4, -y, 1e-4, y).unwrap();
+    let pair = [
+        heights(&[-1e-4, 1e-4], [-y, y], |_, _| 0.0),
+        (Surface::Nurbs(Arc::new(n)), e),
+    ];
+    let piece = Extent2d::from_bounds(-3e-5, -y, 3e-5, y).unwrap();
+    let feet = |p: Point2, _: Point2| {
+        let slope = [m, -2.0 * m * bend * p.y];
+        let over = 1.0 + slope[0] * slope[0] + slope[1] * slope[1];
+        let h = m * (p.x - bend * p.y * p.y) / over;
+        Some(e.clamp_point(Point2::new(p.x - h * slope[0], p.y - h * slope[1])))
+    };
+    let arc = |off: f64, over: [f64; 2]| {
+        let at = [-y, 0.0, y].into_iter().zip(square);
+        let points = at.map(|(y, sq)| [bend * sq + off, y]).collect();
+        let c = NurbsCurve::new(KnotVector::new(2, ends(1.0)).unwrap(), points, None).unwrap();
+        let over = Extent1d::new(over[0], over[1]).unwrap();
+        (Curve2::Nurbs(Arc::new(c)), over)
+    };
+    let whole = [-1.0, 1.0];
+    let chord = straight([-y, y].map(|v| Point2::new(bend * y * y, v)));
+    for (name, curve, want) in [
+        ("the arc", arc(0.0, whole), false),
+        ("beside it", arc(0.5 * TOL, whole), false),
+        ("off it", arc(2.0 * TOL, whole), true),
+        ("its chord", chord, true),
+        ("half of it", arc(0.0, [-1.0, 0.0]), true),
+    ] {
+        assert_eq!(owes(&pair, piece, &feet, &[curve]), want, "{name}");
     }
 }
 

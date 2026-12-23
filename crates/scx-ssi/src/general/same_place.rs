@@ -70,7 +70,7 @@ use crate::SsiError;
 
 mod crossings;
 
-pub(super) use crossings::{Along, Debt, uncovered};
+pub(super) use crossings::{Along, uncovered};
 
 /// The deepest even refinement of the piece: `2^DEPTH` cells a side, past its knots. A cap of
 /// the cost, not a tolerance.

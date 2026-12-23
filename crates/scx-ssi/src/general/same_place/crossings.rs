@@ -430,6 +430,7 @@ enum Meeting {
 }
 
 /// The crossing of a run.
+#[derive(Clone, Copy)]
 struct Arc {
     /// The direction the distance is read along.
     n: Vec3,
@@ -557,7 +558,7 @@ impl<'a, 'x> Root<'a, 'x> {
             let [bow_x, bow_y] = turned(self.axis, [jet.d[0].x, jet.d[0].y]).map(bow);
             // The curve to its chord, and the root at the one's place across the row to the other's.
             let bow = up(up(self.speeds[0] * bow_x) + up(up(self.speeds[1] + self.pace) * bow_y));
-            if !(bow <= PART * zone) {
+            if bow.is_nan() || bow > PART * zone {
                 if length > LEAST * zone || (bow > zone && bow.is_finite()) {
                     halve(&mut next, left);
                 }
@@ -625,7 +626,7 @@ impl<'a, 'x> Root<'a, 'x> {
             let mid = point(0.5 * (s + t)).x;
             // The cell whose range the middle is in, or the nearest one.
             let cell = cells().position(|uv| mid <= self.turned(uv.max()).x);
-            let cell = cell.unwrap_or(self.cells.len().saturating_sub(1));
+            let cell = cell.unwrap_or_else(|| self.cells.len().saturating_sub(1));
             let Some((c, _)) = self.cells.get(cell) else {
                 continue;
             };
