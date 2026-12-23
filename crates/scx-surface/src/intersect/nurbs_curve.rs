@@ -57,7 +57,9 @@ use super::{
     Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Shape, SidePlane, Target, classify,
     in_order,
 };
-use crate::certificate::{curve_spans, curve_spans_at, curve_spans_sharp, max_ratio};
+use crate::certificate::{
+    curve_spans, curve_spans_at, curve_spans_sharp, level, max_ratio, ordinary,
+};
 use crate::error::SurfaceError;
 use crate::gap::{Aim, GapError, Short, curve_surface_gap};
 use crate::nurbs_invert::{Hb, up};
@@ -110,22 +112,35 @@ pub(super) fn read(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Read, SurfaceError> {
-    let spans = spans_over(n, ce, target);
+    let mut spans = spans_over(n, ce, target);
+    let rational = n.weights().is_some();
+    // The products of the forms below are of weights near 1.
+    if rational {
+        for span in &mut spans {
+            level(&mut span.net);
+        }
+    }
     let d = match target.shape {
         Shape::Plane => 1.0,
         Shape::Torus { .. } => 4.0,
         _ => 2.0,
     };
-    let rational = n.weights().is_some();
     let mut events: Vec<Event> = Vec::with_capacity(8 * spans.len() + 2);
     // Per span: whether it lies on the surface, and the end signs of its slope polynomial.
     let mut flat = Vec::with_capacity(spans.len());
     let mut slopes: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
     // Per span: whether it lies wholly beyond `tol` of a plane (and was not read).
     let mut beyond = Vec::with_capacity(spans.len());
+    // Weights so small that the curve's own points, times them, have lost figures.
+    let faint = n.weights().is_some_and(|w| w.iter().any(|w| *w < FAINT));
     for span in &spans {
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         budget.charge(2).map_err(SurfaceError::Exhausted)?;
+        if rational && (faint || !even(&span.net)) {
+            return Err(SurfaceError::Undecided {
+                t: 0.5 * (span.lo + span.hi),
+            });
+        }
         if matches!(target.shape, Shape::Plane) && beyond_plane(&span.net, 2.0 * tol) {
             flat.push(false);
             slopes.push((0.0, 0.0));
@@ -222,7 +237,11 @@ pub(super) fn read(
             forms(&span.net).map(|forms| Strip { forms, map, near })
         };
         let ax = &target.axes;
-        let sharp = cut_to(curve_spans_sharp(n, ax.o, [ax.x, ax.y, ax.z]), ce);
+        let mut sharp = cut_to(curve_spans_sharp(n, ax.o, [ax.x, ax.y, ax.z]), ce);
+        // As the spans above were, after they were cut to `ce`.
+        for span in &mut sharp {
+            level(&mut span.net);
+        }
         sharp.iter().zip(&flat).map(strip).collect()
     };
     part_strays(
@@ -443,6 +462,7 @@ fn cut_to(mut all: Vec<(f64, f64, Vec<Hb>)>, ce: &Extent1d) -> Vec<Span> {
         if let (Some(p), Some((_, _, net))) = (prev, all.get_mut(i))
             && let Some(first) = net.first_mut()
         {
+            let p = on_scale_of(p, first);
             let mut e = [0.0; 4];
             for (k, slot) in e.iter_mut().enumerate() {
                 let (a, b) = (p.0.get(k).copied(), first.0.get(k).copied());
@@ -478,6 +498,18 @@ fn cut_to(mut all: Vec<(f64, f64, Vec<Hb>)>, ce: &Extent1d) -> Vec<Span> {
     out
 }
 
+/// The homogeneous point `p`, the same as `q` but for rounding and the power of two each one's span
+/// was scaled by, on the scale of `q`.
+fn on_scale_of(p: Hb, q: &Hb) -> Hb {
+    // The nearest power of two: the ratio is one to rounding.
+    let ratio = 1.5 * (q.0[3] / p.0[3]);
+    let by = f64::from_bits(ratio.to_bits() & (0x7ff << 52));
+    if by == 1.0 || !(ratio.is_normal() && ratio > 0.0) {
+        return p;
+    }
+    (p.0.map(|x| x * by), p.1.map(|e| up(e * by)))
+}
+
 /// The Bézier points of the same polynomial over `[s0, s1]` (anywhere on the line): each
 /// the blossom at `s0` repeated `p - k` times and `s1` `k` times. A step `(1 - x) a + x b`
 /// grows the carried error by `|1 - x| + |x|` (one inside `[0, 1]`) and adds three roundings
@@ -485,35 +517,39 @@ fn cut_to(mut all: Vec<(f64, f64, Vec<Hb>)>, ce: &Extent1d) -> Vec<Span> {
 pub(super) fn restrict(net: &[Hb], s0: f64, s1: f64) -> Vec<Hb> {
     let p = net.len().saturating_sub(1);
     (0..=p)
-        .map(|k| {
-            let mut d = net.to_vec();
-            for r in 1..=p {
-                let x = if r <= p - k { s0 } else { s1 };
-                let grow = (1.0 - x).abs() + x.abs();
-                for i in 0..=p - r {
-                    let (Some(a), Some(b)) = (d.get(i).copied(), d.get(i + 1).copied()) else {
-                        continue;
-                    };
-                    let mut out = ([0.0; 4], [0.0; 4]);
-                    for j in 0..4 {
-                        let (va, vb) = (a.0.get(j).copied(), b.0.get(j).copied());
-                        let (ea, eb) = (a.1.get(j).copied(), b.1.get(j).copied());
-                        if let (Some(va), Some(vb), Some(ea), Some(eb)) = (va, vb, ea, eb)
-                            && let (Some(v), Some(e)) = (out.0.get_mut(j), out.1.get_mut(j))
-                        {
-                            *v = (1.0 - x) * va + x * vb;
-                            let size = grow * va.abs().max(vb.abs());
-                            *e = up(grow * ea.max(eb) + 3.0 * EPS * size);
-                        }
-                    }
-                    if let Some(slot) = d.get_mut(i) {
-                        *slot = out;
-                    }
+        .map(|k| blossom(net, |r| if r <= p - k { s0 } else { s1 }))
+        .collect()
+}
+
+/// The blossom of a net at the parameters `at(1), .., at(p)`, its rounding carried.
+pub(super) fn blossom(net: &[Hb], at: impl Fn(usize) -> f64) -> Hb {
+    let p = net.len().saturating_sub(1);
+    let mut d = net.to_vec();
+    for r in 1..=p {
+        let x = at(r);
+        let grow = (1.0 - x).abs() + x.abs();
+        for i in 0..=p - r {
+            let (Some(a), Some(b)) = (d.get(i).copied(), d.get(i + 1).copied()) else {
+                continue;
+            };
+            let mut out = ([0.0; 4], [0.0; 4]);
+            for j in 0..4 {
+                let (va, vb) = (a.0.get(j).copied(), b.0.get(j).copied());
+                let (ea, eb) = (a.1.get(j).copied(), b.1.get(j).copied());
+                if let (Some(va), Some(vb), Some(ea), Some(eb)) = (va, vb, ea, eb)
+                    && let (Some(v), Some(e)) = (out.0.get_mut(j), out.1.get_mut(j))
+                {
+                    *v = (1.0 - x) * va + x * vb;
+                    let size = grow * va.abs().max(vb.abs());
+                    *e = up(grow * ea.max(eb) + 3.0 * EPS * size);
                 }
             }
-            d.first().copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
-        })
-        .collect()
+            if let Some(slot) = d.get_mut(i) {
+                *slot = out;
+            }
+        }
+    }
+    d.first().copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
 }
 
 /// A span's Bézier points, each with its weight.
@@ -666,6 +702,19 @@ fn equation(
             defect(defect(sq(&sx)?.add(&sq(&sy)?))?.add_scaled(&h2, -(r * r)))
         }
     }
+}
+
+/// The least weight a curve is read with, `2^-900`: a product with it keeps every figure.
+const FAINT: f64 = f64::from_bits(123 << 52);
+
+/// Whether the weights of a span, scaled by [`level`], are in range and near enough to each other that
+/// no product of them in the forms underflows: the largest [`ordinary`], none under `2^-200` or less than
+/// `2^-200` of it. A weight of zero or less is left to the forms.
+fn even(net: &[Hb]) -> bool {
+    const LEAST: f64 = f64::from_bits(823 << 52);
+    let most = net.iter().fold(0.0_f64, |m, (p, _)| m.max(p[3]));
+    let least = LEAST * most.max(1.0);
+    ordinary(most) && net.iter().all(|(p, _)| !(p[3] > 0.0 && p[3] < least))
 }
 
 /// Whether a span lies wholly beyond `m` of the plane `Z = 0`, on one side: every Bézier

@@ -31,13 +31,14 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{
-    Contact, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, intersect_curve,
+    Contact, CurveSurfaceHit, Cylinder, Plane, Sphere, Surface, SurfaceError, intersect_curve,
     intersect_curve_ranged,
 };
 
@@ -769,5 +770,194 @@ fn a_curve_on_a_walls_edge_line_touches_it_only_where_it_stays_on_one_side() {
                 "crossing {k} {h}: {got:?}"
             );
         }
+    }
+}
+
+/// PF7427. One factor of all weights is no part of a curve. A cubic that starts and ends on a plane, 4/3
+/// above it between, `z = 9 t^2 (1 - t)`, meets it at its two ends and never lies in it (it was said to
+/// from 1e-160 and 1e160 on). It crosses a cylinder of 1 about the line `x = z = 0` twice, where
+/// `z = 1` (one was lost from 1e-110 and 1e110 on), and leaves a sphere of 2 about its start once. A
+/// factor so small that the points have lost figures by it is refused.
+#[test]
+fn a_factor_of_all_weights_changes_no_hit() {
+    let poles = [
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 2.0, 3.0],
+        [0.0, 3.0, 0.0],
+    ];
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let (up, along) = (
+        Frame::new(o, Vec3::Z, Vec3::X).unwrap(),
+        Frame::new(o, Vec3::Y, Vec3::X).unwrap(),
+    );
+    let one = Length::from_mm(1.0);
+    let square = Extent2d::from_bounds(-10.0, -10.0, 10.0, 10.0).unwrap();
+    let flat = Surface::Plane(Plane::new(up));
+    let round: Surface = Cylinder::new(along, one, Sense::Forward).unwrap().into();
+    let ball: Surface = Sphere::new(up, Length::from_mm(2.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let (about, all) = (bounds(&round, 10.0), bounds(&ball, 0.0));
+    // The two roots of `9 t^2 (1 - t) = 1` in `0..1`.
+    let root = |mut a: f64, mut b: f64| {
+        let f = |t: f64| 9.0 * t * t * (1.0 - t) - 1.0;
+        let rises = f(a) < 0.0;
+        for _ in 0..60 {
+            let mid = 0.5 * (a + b);
+            if (f(mid) < 0.0) == rises {
+                a = mid;
+            } else {
+                b = mid;
+            }
+        }
+        a
+    };
+    let twice = vec![root(0.0, 2.0 / 3.0), root(2.0 / 3.0, 1.0)];
+    for (s, se, wanted) in [
+        (flat, square, Some(vec![0.0, 1.0])),
+        (round, about, Some(twice)),
+        (ball, all, None),
+    ] {
+        let at = |w: f64| {
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+            hits(&nurbs(3, knots, poles.to_vec(), Some(vec![w; 4])), &s, &se)
+        };
+        let ts = |w: f64| -> Vec<f64> { points(&at(w).unwrap()).iter().map(|p| p.0).collect() };
+        let plain = ts(1.0);
+        assert_eq!(
+            plain.len(),
+            wanted.as_ref().map_or(1, Vec::len),
+            "{plain:?}"
+        );
+        let wanted = wanted.unwrap_or(plain);
+        for w in [
+            1.0, 1e-250, 1e-160, 1e-150, 1e-110, 1e-100, 1e100, 1e110, 1e150, 1e160, 1e250,
+        ] {
+            let found = ts(w);
+            assert!(
+                found.len() == wanted.len()
+                    && found.iter().zip(&wanted).all(|(a, b)| (a - b).abs() < 1e-9),
+                "{w:e}: {found:?}, {wanted:?}"
+            );
+        }
+        let refused = at(1e-300);
+        assert!(
+            matches!(refused, Err(SurfaceError::Undecided { .. })),
+            "{refused:?}"
+        );
+    }
+}
+
+/// Review 1232G. A chain of segments with weights from `2^-400` to `2^800`, the first two of one weight:
+/// the first is straight and crosses the plane `z = 0` at its middle, the cylinder of 1.1 about the line
+/// `x = z = 0` and the sphere of 1.1 about the origin where a plain one does, whatever the far tail
+/// weighs, the other way round too, and read along with the next segment, which the plane does not meet.
+#[test]
+fn a_far_heavy_tail_changes_no_hit_of_a_light_segment() {
+    let weights: Vec<f64> = [-400, -400, -250, -100, 50, 200, 350, 500, 650, 800]
+        .iter()
+        .map(|k| fmath::powi(2.0, *k))
+        .collect();
+    let mut poles: Vec<[f64; 3]> = (0..10).map(|i| [i as f64, 0.0, 3.0]).collect();
+    (poles[0], poles[1]) = ([0.0, 0.0, -1.0], [1.0, 0.0, 1.0]);
+    let mut knots: Vec<f64> = (0..10).map(f64::from).collect();
+    knots.insert(0, 0.0);
+    knots.push(9.0);
+    let back = |v: &[f64]| -> Vec<f64> { v.iter().rev().copied().collect() };
+    let heavy = nurbs(1, knots.clone(), poles.clone(), Some(weights.clone()));
+    let plain = nurbs(1, knots.clone(), poles.clone(), None);
+    let turned: Vec<[f64; 3]> = poles.iter().rev().copied().collect();
+    let heavy_back = nurbs(1, knots.clone(), turned.clone(), Some(back(&weights)));
+    let plain_back = nurbs(1, knots, turned, None);
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let (up, along) = (
+        Frame::new(o, Vec3::Z, Vec3::X).unwrap(),
+        Frame::new(o, Vec3::Y, Vec3::X).unwrap(),
+    );
+    let of = |c: &Curve, over: (f64, f64), s: &Surface, se: &Extent2d| -> Vec<f64> {
+        let over = Extent1d::new(over.0, over.1).unwrap();
+        let (res, mut budget) = (Resolution::DEFAULT, Budget::unlimited());
+        let found = intersect_curve(c, &over, s, se, res, &mut budget, &Stop::new());
+        points(&found.unwrap()).iter().map(|p| p.0).collect()
+    };
+    let square = Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap();
+    let flat = Surface::Plane(Plane::new(up));
+    for (c, over) in [
+        (&heavy, (0.0, 1.0)),
+        (&heavy, (0.0, 2.0)),
+        (&heavy_back, (8.0, 9.0)),
+        (&heavy_back, (7.0, 9.0)),
+    ] {
+        let ts = of(c, over, &flat, &square);
+        let wanted = if over.0 == 0.0 { 0.5 } else { 8.5 };
+        assert!(
+            ts.len() == 1 && (ts[0] - wanted).abs() < 1e-9,
+            "{over:?}: {ts:?}"
+        );
+    }
+    let r = Length::from_mm(1.1);
+    let round: Surface = Cylinder::new(along, r, Sense::Forward).unwrap().into();
+    let ball: Surface = Sphere::new(up, r, Sense::Forward).unwrap().into();
+    for (s, se) in [(&round, bounds(&round, 10.0)), (&ball, bounds(&ball, 0.0))] {
+        for (c, p, over) in [
+            (&heavy, &plain, (0.0, 1.0)),
+            (&heavy_back, &plain_back, (8.0, 9.0)),
+        ] {
+            let (ts, wanted) = (of(c, over, s, &se), of(p, over, s, &se));
+            assert_eq!(wanted.len(), 1, "{wanted:?}");
+            assert!(
+                ts.len() == 1 && (ts[0] - wanted[0]).abs() < 1e-9,
+                "{over:?}: {ts:?}, {wanted:?}"
+            );
+        }
+    }
+}
+
+/// Review 1232G. A segment across a plane at the ends of what is read: weights of `2^1023`, the largest
+/// exponent, cross at the middle; weights `2^10` apart cross where they balance; `2^240`
+/// apart is refused, though both are within `2^200` of 1, and so is a coordinate that the scaling would
+/// lose.
+#[test]
+fn weights_at_the_ends_of_the_range_are_read_or_refused() {
+    let up = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let flat = Surface::Plane(Plane::new(up));
+    let square = Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap();
+    let at = |x: f64, v: i32, w: i32| {
+        let poles = vec![[x, 0.0, -1.0], [1.0, 0.0, 1.0]];
+        let weights = vec![fmath::powi(2.0, v), fmath::powi(2.0, w)];
+        hits(
+            &nurbs(1, vec![0.0, 0.0, 1.0, 1.0], poles, Some(weights)),
+            &flat,
+            &square,
+        )
+    };
+    for w in [1023, 1022, 800, 65, 64, 0, -64, -65, -800] {
+        let found = points(&at(0.0, w, w).unwrap());
+        assert!(
+            found.len() == 1 && (found[0].0 - 0.5).abs() < 1e-12,
+            "{w}: {found:?}"
+        );
+    }
+    // `(1 - t) v = t w`.
+    for (v, w) in [(-400, -390), (0, -10), (700, 710), (1013, 1023)] {
+        let found = points(&at(0.0, v, w).unwrap());
+        let wanted = 1.0 / (1.0 + fmath::powi(2.0, w - v));
+        assert!(
+            found.len() == 1 && (found[0].0 - wanted).abs() < 1e-12,
+            "{v}, {w}: {found:?}, {wanted}"
+        );
+    }
+    for (x, v, w) in [
+        (0.0, 60, -180),
+        (0.0, -180, 60),
+        (0.0, 800, 560),
+        (1e-290, 750, 900),
+    ] {
+        let refused = at(x, v, w);
+        assert!(
+            matches!(refused, Err(SurfaceError::Undecided { .. })),
+            "{x}, {v}, {w}: {refused:?}"
+        );
     }
 }
