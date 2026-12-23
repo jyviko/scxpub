@@ -290,7 +290,8 @@ pub(crate) struct Span {
     pub(crate) bridged: Option<(f64, Point3)>,
 }
 
-/// The rounding of the parameters of `interval`, and of `t` beside them.
+/// The rounding of the parameters of `interval`, and of `t` beside them: it finds the candidates
+/// for a place, and never decides one ([`once_round`], [`span_holds`], [`on_interval`]).
 fn parameter_rounding(interval: Extent1d, t: f64) -> f64 {
     let most = interval.min().abs().max(interval.max().abs()).max(t.abs());
     8.0 * f64::EPSILON * most
@@ -300,9 +301,27 @@ fn parameter_rounding(interval: Extent1d, t: f64) -> f64 {
 /// that a parameter outside the interval stands for one place of the edge at most. `None` for a
 /// curve that is not closed, and for an edge longer than its curve's period (a wire may be; row
 /// PF7263), whose spans are read and recorded where the intersector gives them.
-fn once_round(curve: &Curve, interval: Extent1d) -> Option<f64> {
+///
+/// An end one turn on is rounded, so an edge closed at its vertex may be longer than the period
+/// by a few units of its parameters. It is once round only where that excess is no second pass:
+/// - it is within the parameters' rounding, itself under a quarter turn, so that the turns are
+///   told apart (from `2^54` a step is 4, and five turns are within eight roundings of one);
+/// - the curve goes no further than `within` over it, by its greatest speed there (from `2^30`
+///   the rounding of a circle of radius 20 is `4e-5` long).
+fn once_round(curve: &Curve, interval: Extent1d, within: f64) -> Option<f64> {
     let period = curve.domain().period()?;
-    (interval.length() <= period + parameter_rounding(interval, period)).then_some(period)
+    let excess = interval.length() - period;
+    if excess <= 0.0 {
+        return Some(period);
+    }
+    let rounding = parameter_rounding(interval, period);
+    if excess > rounding || rounding > 0.25 * period {
+        return None;
+    }
+    let hi = interval.max();
+    let [d] = curve.enclose_jet_over((hi - excess).next_down(), hi).d;
+    let speed = d.x.mag() + d.y.mag() + d.z.mag();
+    (speed * excess <= within).then_some(period)
 }
 
 /// `t` moved by whole periods into `over`, widened by `slack`: the places there are, of the
@@ -316,22 +335,50 @@ fn lifts(period: f64, over: Extent1d, slack: f64, t: f64) -> impl Iterator<Item 
         .filter(move |x| lo <= *x && *x <= hi)
 }
 
-/// Whether the span `over` of an edge along `curve` over `interval` holds the edge's parameter
+/// Whether the span `over` of an edge along `curve` over `interval` holds the edge's place at
 /// `t`: a span of an edge once round a closed curve may be read whole periods from the edge's
 /// interval ([`Span::t`]).
-fn span_holds(curve: &Curve, interval: Extent1d, over: Extent1d, t: f64) -> bool {
-    over.contains_value(t, 0.0)
-        || once_round(curve, interval).is_some_and(|p| lifts(p, over, 0.0, t).next().is_some())
+///
+/// `t` itself is asked of the span as it is. A turn of `t` is rounded, so the turns within the
+/// rounding of the span are candidates only, and one is held where the curve's point there (at
+/// the span's end, for one past it) stands within `within` of the point at `t`. `None` where
+/// there are candidates and none stands there: the parameters are too coarse to say.
+fn span_holds(
+    curve: &Curve,
+    interval: Extent1d,
+    over: Extent1d,
+    t: f64,
+    within: f64,
+) -> Option<bool> {
+    if over.contains_value(t, 0.0) {
+        return Some(true);
+    }
+    let Some(period) = once_round(curve, interval, within) else {
+        return Some(false);
+    };
+    let mut turns = lifts(period, over, parameter_rounding(over, t), t)
+        .filter(|x| *x != t)
+        .map(|x| x.clamp(over.min(), over.max()))
+        .peekable();
+    if turns.peek().is_none() {
+        return Some(false);
+    }
+    let at = curve.point(t);
+    turns
+        .any(|x| curve.point(x).distance(at) <= within)
+        .then_some(true)
 }
 
 /// `t`, a parameter of a span of an edge along `curve`, as a parameter of the edge, so that a
 /// contact's place is inside its edge's `interval`, as a hit's is (PF7004: a mitre's ellipse
 /// closed at `5 pi / 2` was read as crossing at 8.36, and the search along it from there to its
 /// vertex had no curve).
-/// - One inside keeps its place, and one within eight roundings of an end is that end.
-/// - One outside is moved by the whole periods that bring it inside, however many. An edge once
-///   round its curve holds its vertex at both ends: a turn within the rounding of either, inside
-///   or out, is that one vertex, recorded at the lower end.
+/// - One inside is kept to the bit, both ends included: the upper end of an edge once round its
+///   curve stays the upper end, though it is the vertex of the lower one too.
+/// - One outside but within eight roundings of an end is that end.
+/// - One further out is moved by the whole periods that bring it inside, however many. Only a
+///   place so moved is ever turned into the vertex: on an edge once round, where its turn is
+///   within the rounding of either end, inside or out, it is recorded at the lower end.
 /// - The rounding is of the parameter, so a place other than `t` is taken only where its point
 ///   stands within `within` of the point at `t`.
 /// - `None` where no turn is inside.
@@ -344,7 +391,7 @@ fn on_interval(curve: &Curve, interval: Extent1d, t: f64, within: f64) -> Option
     let at = curve.point(t);
     let same = |x: f64| (curve.point(x).distance(at) <= within).then_some(x);
     let rounding = parameter_rounding(interval, t);
-    let period = once_round(curve, interval);
+    let period = once_round(curve, interval, within);
     if period.is_none() && curve.domain().period().is_some() {
         return Some(t);
     }
@@ -1658,8 +1705,18 @@ fn touches_on_lying(
                 let Some(foot) = edge_foot(gd, side, mine.point, reach, budget, stop)? else {
                     continue;
                 };
-                if foot.distance > reach || !span_holds(curve, *interval, s.t, foot.t) {
+                if foot.distance > reach {
                     continue;
+                }
+                match span_holds(curve, *interval, s.t, foot.t, reach) {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => {
+                        return Err(BooleanError::Defect(BooleanDefect::LooseSpan {
+                            operand: side.operand(),
+                            edge: s.edge,
+                        }));
+                    }
                 }
                 let on = Member {
                     on: On::Edge {
@@ -5040,31 +5097,107 @@ mod parts_tests {
         for t in [0.25, TAU + 0.25, 2.0 * TAU + 0.25] {
             assert_eq!(at(long, t), Some(t));
         }
-        assert!(super::span_holds(
-            &circle,
-            long,
-            over(TAU, TAU + 1.0),
-            TAU + 0.5
-        ));
-        assert!(!super::span_holds(&circle, long, over(TAU, TAU + 1.0), 0.5));
+        let second = over(TAU, TAU + 1.0);
+        let on_long = |t| super::span_holds(&circle, long, second, t, 1e-5);
+        assert_eq!(on_long(TAU + 0.5), Some(true));
+        assert_eq!(on_long(0.5), Some(false));
         // turns too large to count one by one end the search, with no place
         let far = scx_num::fmath::powi(2.0, 54) * TAU;
         assert_eq!(at(whole, far), None);
 
-        let holds = |over, t| super::span_holds(&circle, Extent1d::new(0.0, TAU).unwrap(), over, t);
-        assert!(holds(over(TAU, 2.0 * TAU), 2.0));
-        assert!(holds(over(5.0 * TAU, 5.0 * TAU + 3.0), 2.0));
-        assert!(!holds(over(TAU, TAU + 1.0), 2.0));
+        let turn = over(0.0, TAU);
+        let holds = |over, t| super::span_holds(&circle, turn, over, t, 1e-5);
+        assert_eq!(holds(over(TAU, 2.0 * TAU), 2.0), Some(true));
+        assert_eq!(holds(over(5.0 * TAU, 5.0 * TAU + 3.0), 2.0), Some(true));
+        assert_eq!(holds(over(TAU, TAU + 1.0), 2.0), Some(false));
+        // the vertex, at either end of the edge
+        assert_eq!(holds(over(TAU, TAU + 1.0), 0.0), Some(true));
+        assert_eq!(holds(over(0.0, 1.0), TAU), Some(true));
         let line = scx_curve::Curve::Line(
             scx_curve::Line::through(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)).unwrap(),
         );
-        assert!(!super::span_holds(
-            &line,
-            over(0.0, 9.0),
-            over(TAU, 2.0 * TAU),
-            2.0
-        ));
+        assert_eq!(
+            super::span_holds(&line, over(0.0, 9.0), over(TAU, 2.0 * TAU), 2.0, 1e-5),
+            Some(false)
+        );
         assert_eq!(super::on_interval(&line, over(0.0, 1.0), 2.0, 1e-5), None);
+    }
+
+    /// PF7004, the review's 1222xL: the parameters' rounding finds a place, the curve's points
+    /// decide it. An edge longer than its curve's period by a length that shows, or by turns the
+    /// rounding cannot tell apart, is read as longer; and a span's place a turn away is the
+    /// edge's only where the two points agree.
+    #[test]
+    fn a_turn_within_the_parameters_rounding_is_asked_of_the_points() {
+        use core::f64::consts::TAU;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Sense;
+
+        let circle = |r| {
+            scx_curve::Curve::Circle(
+                scx_curve::Circle::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap(),
+            )
+        };
+        let over = |a, b| Extent1d::new(a, b).unwrap();
+        let within = 1e-5;
+        let pipe = circle(20.0);
+
+        // 8.9e-7 past a turn, under the rounding of 1.9e-6 and 1.8e-5 mm long
+        let lo = scx_num::fmath::powi(2.0, 30);
+        let more = over(lo, lo + TAU + 1e-6);
+        let excess = more.length() - TAU;
+        assert!(excess < super::parameter_rounding(more, TAU) && 20.0 * excess > within);
+        assert_eq!(super::once_round(&pipe, more, within), None);
+        let past = more.max() + 1.0;
+        assert_eq!(super::on_interval(&pipe, more, past, within), Some(past));
+        let last = over(more.max() - 7e-7, more.max());
+        let first = lo + 4e-7;
+        assert!(!last.contains_value(first, 0.0) && last.contains_value(first + TAU, 0.0));
+        assert_eq!(
+            super::span_holds(&pipe, more, last, first, within),
+            Some(false)
+        );
+        // the same excess on a circle it does not show on is one turn
+        let pin = circle(2.0);
+        assert_eq!(super::once_round(&pin, more, within), Some(TAU));
+        assert_eq!(
+            super::span_holds(&pin, more, last, first, within),
+            Some(true)
+        );
+
+        // five turns, within the rounding of one
+        let lo = scx_num::fmath::powi(2.0, 54);
+        let five = over(lo, lo + 32.0);
+        assert!(five.length() <= TAU + super::parameter_rounding(five, TAU));
+        // on a circle too small for any excess to show, too
+        for c in [&pipe, &circle(1e-7)] {
+            assert_eq!(super::once_round(c, five, within), None);
+            let past = five.max() + 8.0;
+            assert_eq!(super::on_interval(c, five, past, within), Some(past));
+            let end = over(lo + 16.0, lo + 32.0);
+            assert_eq!(
+                super::span_holds(c, five, end, lo + 12.0, within),
+                Some(false)
+            );
+        }
+
+        // a million turns on, a step of the parameter is 93 mm on this circle
+        let (vast, t) = (circle(1e11), 0.2);
+        let start = 1e6 * TAU + t;
+        let step = over(start, start.next_up());
+        for end in [step.min(), step.max()] {
+            assert!(vast.point(end).distance(vast.point(t)) > 1.0);
+        }
+        let whole = over(0.0, TAU);
+        assert_eq!(super::span_holds(&vast, whole, step, t, within), None);
+        assert_eq!(super::on_interval(&vast, whole, start, within), None);
+        // where the points agree, both ends of the same step hold it
+        assert_eq!(super::span_holds(&pin, whole, step, t, within), Some(true));
+        // and what is far from the span is not on it, however coarse the parameters
+        assert_eq!(
+            super::span_holds(&vast, whole, step, 3.0, within),
+            Some(false)
+        );
     }
 
     /// Research 98 (PF2329 S3, `Parts`): a face's edge record counts only near that edge.
