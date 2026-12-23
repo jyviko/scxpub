@@ -315,6 +315,113 @@ fn a_round_stops_square_at_a_bore_in_the_wall_or_the_shelf() {
     wrong.done();
 }
 
+/// Where [`a_round_beside_a_thin_arm_stops_short_of_it_at_any_turn`]'s arm lies in the section:
+/// from this far off both faces of the foot.
+const THIN: f64 = 0.015;
+
+/// `b` rounded 1.5 along the foot's edge at `at`, under `proofs`.
+fn rounded_under(
+    b: &Brep,
+    at: [f64; 3],
+    proofs: scx_brep::op::Proofs,
+) -> Result<Brep, InsertError> {
+    use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    let ask = BlendAsk {
+        edges: vec![edge_at(b, at)],
+        size: Size::Radius(mm(1.5)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &[ask], &BlendOptions::default(), cx).map(|d| d.done.body)
+}
+
+/// An arm 0.01 thick against the sharp corner the round fills, 0.015 off both faces of the foot,
+/// from 17.635 into the bore. The wall there is at 17.64476 (the bore's ellipse), so the arm runs
+/// through it once the round grows it, and the round stops with its pick at 17.624. From 18.5 it
+/// is clear. Turned 45 degrees about y, the round's face starts `1.5 (sqrt 2 - 1)` = 0.6213 from
+/// the corner along x, where its box ends too, and the whole arm lies within 0.0354: what a round
+/// fills is not in its face's box. Loose and on the part, in both proof modes.
+#[test]
+fn a_round_beside_a_thin_arm_stops_short_of_it_at_any_turn() {
+    use crate::sc::b5::moved;
+    use scx_brep::op::Proofs;
+    use scx_num::math::Affine;
+    use scx_num::vector3d::{Point3, Vec3};
+    let mut wrong = Wrong::default();
+    for bridged in [false, true] {
+        for (from, past) in [(17.635, Outside), (18.5, Inside)] {
+            let mut arm = union(
+                &block([25.0, 19.5, 12.0], [0.3, 1.0, 0.3]),
+                &block([25.0 + THIN, from, 12.0 + THIN], [0.01, 20.0 - from, 0.01]),
+            );
+            if bridged {
+                arm = union(&arm, &block([25.05, 19.75, 12.2], [0.2, 0.5, 8.8]));
+                arm = union(&arm, &block([24.0, 19.75, 20.0], [1.25, 0.5, 1.0]));
+            }
+            let flat = union(&bored_step(false, &[20.0]), &arm);
+            let solids = |b: &Brep| b.regions().filter(|r| r.is_solid()).count();
+            let count = solids(&flat);
+            assert_eq!(count, if bridged { 1 } else { 2 }, "bridged {bridged}");
+            for turn in [0.0, 45.0, -45.0, 135.0_f64] {
+                let turned = Affine::rotation(Point3::ORIGIN, Vec3::Y, turn.to_radians()).unwrap();
+                let at = |p: [f64; 3]| {
+                    let q = turned.apply(Point3::new(p[0], p[1], p[2]));
+                    [q.x, q.y, q.z]
+                };
+                let b = moved(&flat, &turned);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what =
+                        format!("bridged {bridged}, arm from {from}, turn {turn}, {proofs:?}");
+                    if let Some(o) = wrong.built(&what, rounded_under(&b, at(foot(6.0)), proofs)) {
+                        if solids(&o) != count {
+                            wrong.say(format!("{what}: {} solids", solids(&o)));
+                        }
+                        wrong.hold(
+                            &what,
+                            &o,
+                            &[
+                                (at(by_foot(6.0)), Inside),
+                                (at(by_foot(17.65)), past),
+                                (at(by_foot(34.0)), Outside),
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// Two rounds that meet across the bore, far from the origin: what their sections stand apart is
+/// in the volume's stated error there too, where an unstated gap leaks by the body's place.
+#[test]
+fn rounds_that_meet_state_their_gap_wherever_the_part_stands() {
+    use crate::sc::b5::moved;
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Vec3;
+    let mut wrong = Wrong::default();
+    let b = bored_step(false, &[20.0]);
+    for r in [1.36, 1.5] {
+        let Some(o) = wrong.built(&format!("r {r}"), round_at(&b, &[6.0, 34.0].map(foot), r))
+        else {
+            continue;
+        };
+        for by in [[0.0; 3], [1000.0; 3], [-1000.0, 1000.0, 300.0]] {
+            let to = Affine::translation(Vec3::new(by[0], by[1], by[2]));
+            let what = format!("r {r}, moved by {by:?}");
+            let [before, after] = [&b, &o].map(|x| moved(x, &to));
+            wrong.gains(&what, &before, &after, filled(r, 40.0, 2.0));
+        }
+    }
+    wrong.done();
+}
+
 /// One span picked beside something in the bore: an arm from 17.7 lies in what the round fills up
 /// to the bore's wall, so the round stops with its pick; an arm from 18.5 does not. The arm is
 /// loose, or hangs on the part by a bridge above the bore's mouth, where the solid is one.

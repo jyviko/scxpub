@@ -35,7 +35,7 @@ use std::f64::consts::PI;
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -45,6 +45,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
+use scx_surface::standing_rounding;
 
 /// The plate's top.
 const TOP: f64 = 20.0;
@@ -330,6 +331,66 @@ fn a_ball_pockets_rim_chamfer_closing_behind_the_bore_blends() {
         &[[10.0, 7.0], [10.0, -7.0], [-7.0, 10.0], [-10.0, 7.0]],
         &[Blend::Chamfer(3.0)],
     ));
+}
+
+/// Where a chain's two ends meet on one section, the second end's face ends on its own section,
+/// near the first's and not on it: its use of the shared edge says how far, to rounding, in both
+/// proof modes (row `PF7422`; 2.4e-9 with the bore at (10, 7), less than a thousandth of the
+/// resolution and none of it at the section's ends and middle).
+#[test]
+fn a_chamfer_closing_behind_the_bore_states_its_sections_gap() {
+    let mut wrong = Vec::new();
+    for [x, y] in [[10.0, 7.0], [10.0, -7.0], [-7.0, 10.0], [-10.0, 7.0]] {
+        let part = op(
+            &op(&plate(), &ball([0.0, 0.0, TOP], 5.0), BooleanOp::Subtract),
+            &upright([x, y, 10.0], 8.0, 11.0, 35f64.to_radians()),
+            BooleanOp::Subtract,
+        );
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let ask = BlendAsk {
+                edges: rim(&part, 5.0),
+                size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
+                section: Section::Chord,
+            };
+            let made = under(proofs, |cx| {
+                blend_with(&part, &[ask], &BlendOptions::default(), cx)
+            })
+            .unwrap();
+            let new: Vec<_> = made.made.iter().map(scx_blend::MadeFace::face).collect();
+            let mut met = 0;
+            for e in made.done.body.edges() {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                // the section two of the chamfer's own faces share
+                if !e.uses().all(|u| new.contains(&u.face().id())) {
+                    continue;
+                }
+                met += 1;
+                for u in e.uses() {
+                    let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                        continue;
+                    };
+                    let surface = u.face().surface();
+                    let off = (0..=200)
+                        .map(|i| interval.min() + interval.length() * f64::from(i) / 200.0)
+                        .map(|t| (surface.point(pc.point(t)) - curve.point(t)).length())
+                        .fold(0.0, f64::max);
+                    let stated = u.bound().map_or(0.0, |r| r.acc.length().mm())
+                        + 8.0 * standing_rounding(curve, surface, *interval);
+                    if off > stated {
+                        wrong.push(format!(
+                            "bore at {x}, {y}, {proofs:?}: {off:e} apart, {stated:e} stated"
+                        ));
+                    }
+                }
+            }
+            if met == 0 {
+                wrong.push(format!("bore at {x}, {y}, {proofs:?}: no section shared"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The pin's #32020 kernel cases `32020-chamfer-ball-pocket-ends-meet-at-side-x-plus` and
