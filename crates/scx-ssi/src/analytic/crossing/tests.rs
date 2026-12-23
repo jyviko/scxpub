@@ -497,7 +497,6 @@ fn a_nodes_curves_are_the_sections_own_ellipses() {
                     assert_eq!((curves.len(), points.len()), (pieces, 2), "{tag}");
                     assert_eq!(curves.iter().all(|c| c.near > Length::ZERO), b.r > a.r);
                     for c in curves {
-                        assert!(matches!(c.curve, Curve::Ellipse(_)), "{tag}: {:?}", c.curve);
                         let (t0, t1) = (c.span.min(), c.span.max());
                         for i in 0..=400 {
                             let t = t0 + (t1 - t0) * f64::from(i) / 400.0;
@@ -522,6 +521,7 @@ fn a_nodes_curves_are_the_sections_own_ellipses() {
                                 );
                             }
                         }
+                        assert!(matches!(c.curve, Curve::Ellipse(_)), "{tag}: {:?}", c.curve);
                     }
                 }
             }
