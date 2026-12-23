@@ -1013,6 +1013,10 @@ pub(crate) fn hollow_choosing(
         dropped
             .faces
             .extend(crate::sharpen::hair_rounds(body, &opened, -t, cx)?);
+        // An open flat that cuts an open dome off is no wall's end: the cavity is that of the
+        // dome run on over it (Brett, D126, `crate::capped`).
+        dropped.caps = crate::capped::flats(body, &opened);
+        dropped.faces.extend(&dropped.caps);
         if !dropped.is_empty() {
             return hollow_dropped(body, &opened, pair.region, &dropped, thickness, choose, cx);
         }

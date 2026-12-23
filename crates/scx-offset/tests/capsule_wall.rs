@@ -1,0 +1,148 @@
+// Written for solidcorex. Apache-2.0.
+//! The wall under a capsule whose dome is cut off flat, both open (Brett, D126, row PF7214): it
+//! runs up to where it meets the outside of the body.
+
+#![allow(clippy::unwrap_used)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_check::{Class, Scope};
+use scx_local::{Tool, split_faces};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{cos, sin};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, shell};
+use scx_surface::{Plane, Surface};
+
+/// The ball's axis off the cylinder's, and its seam: straight up, the seam elsewhere, and its
+/// pole beside the rim.
+const BALLS: [(f64, f64); 3] = [(0.0, 0.0), (0.0, 0.6131), (1.2, 0.0)];
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    Frame::new(Point3::new(o[0], o[1], o[2]), v(z), v(x)).unwrap()
+}
+
+/// A cylinder of radius 5 to z = 10 under a half ball, cut off flat at `cut`.
+fn capsule((lean, seam): (f64, f64), cut: f64) -> Brep {
+    let mm = Length::from_mm;
+    let up = |x: f64| frame([0.0, 0.0, x], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let ball = frame(
+        [0.0, 0.0, 10.0],
+        [0.0, -sin(lean), cos(lean)],
+        [cos(seam), sin(seam) * cos(lean), sin(seam) * sin(lean)],
+    );
+    with_cx(|cx| {
+        let rod = scx_make::cylinder(&up(0.0), mm(5.0), mm(10.0), cx).unwrap();
+        let ball = scx_make::sphere(&ball, mm(5.0), cx).unwrap();
+        let whole = boolean(&rod.body, &ball.body, BooleanOp::Union, cx).unwrap();
+        let above = frame([-20.0, -20.0, cut], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let above = scx_make::block(&above, [40.0, 40.0, 20.0].map(mm), cx).unwrap();
+        boolean(&whole.body, &above.body, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// The ball's faces and the flat at `cut`.
+fn top(b: &Brep, cut: f64) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| match f.surface() {
+            Surface::Sphere(_) => true,
+            Surface::Plane(p) => (p.frame().origin().z - cut).abs() < 1e-9,
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// The solid left by a wall `t`: the cup below z = 10, and over it, up to the flat or to where
+/// the wall's inside meets the ball, the ring between them.
+fn volume_of(t: f64, cut: f64) -> f64 {
+    let a = 5.0 - t;
+    let up = (cut - 10.0).min((25.0 - a * a).sqrt());
+    PI * (250.0 - a * a * (10.0 - t) + (25.0 - a * a) * up - up * up * up / 3.0)
+}
+
+/// What is wrong with the shell of `b` open at `open`, a clean solid of `faces` faces.
+fn wrong(b: &Brep, open: &[FaceId], t: f64, want: f64, faces: usize) -> Option<String> {
+    let made = with_cx(|cx| shell(b, open, Length::from_mm(-t), Join::Extend, cx));
+    let made = match made {
+        Ok(d) => d.body,
+        Err(e) => return Some(format!("{e:?}")),
+    };
+    let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+    let acc = RelAccuracy::new(1e-11).unwrap();
+    let (mut s, mut n) = (Scratch::new(), Budget::unlimited());
+    let v = volume(&made, acc, &mut s, &mut n, &Stop::new())
+        .unwrap()
+        .value;
+    let good = report.is_clean()
+        && report.class == Class::Solid
+        && (v - want).abs() < 1e-9 * want
+        && made.faces().count() == faces;
+    (!good).then(|| format!("volume {v} for {want}, {} faces for {faces}, {report:?}", made.faces().count()))
+}
+
+/// Cut below where the wall's inside meets the ball a ring of the flat is left with a ring of the
+/// ball; from there up only the ball's, and the height of the cut is nothing to the shell. A wall
+/// of 1 meets it at 13, one of 2 at 14.
+#[test]
+fn a_wall_under_a_cut_dome_runs_up_to_the_outside() {
+    assert!((volume_of(1.0, 12.9) / PI - 123.963_666_666_666_67).abs() < 1e-9);
+    assert!((volume_of(1.0, 15.0) / PI - 124.0).abs() < 1e-12);
+    let mut found = Vec::new();
+    for ball in BALLS {
+        for (t, meets) in [(1.0, 13.0), (2.0, 14.0)] {
+            for cut in [10.5, 11.0, 12.0, 12.9, 13.0, 13.1, 14.0, 14.5] {
+                let b = capsule(ball, cut);
+                let faces = if cut < meets { 6 } else { 5 };
+                let why = wrong(&b, &top(&b, cut), t, volume_of(t, cut), faces);
+                found.extend(why.map(|w| format!("ball {ball:?}, wall {t}, cut {cut}: {w}")));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// The cut dome in two faces opens as one does.
+#[test]
+fn a_cut_dome_in_two_faces_opens_as_one() {
+    let mut found = Vec::new();
+    let across = [
+        ("across", [0.0, 0.0, 11.0], [0.0, 0.0, 1.0]),
+        ("leaning", [0.0, 0.0, 11.0], [-0.1, 0.0, 1.0]),
+    ];
+    for (what, at, n) in across {
+        for cut in [12.0, 13.5] {
+            let b = capsule((0.0, 0.0), cut);
+            let domes: Vec<FaceId> = b
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+                .map(scx_brep::Face::id)
+                .collect();
+            let plane = Surface::Plane(Plane::new(frame(at, n, [0.3, 1.0, 0.1])));
+            let b = with_cx(|cx| split_faces(&b, &domes, &[Tool::Surface(&plane)], cx))
+                .unwrap()
+                .body;
+            let open = top(&b, cut);
+            assert_eq!(open.len(), 3, "{what}");
+            let faces = if cut < 13.0 { 6 } else { 5 };
+            let why = wrong(&b, &open, 1.0, volume_of(1.0, cut), faces);
+            found.extend(why.map(|w| format!("{what}, cut {cut}: {w}")));
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}

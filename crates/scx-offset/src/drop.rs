@@ -279,6 +279,10 @@ pub(crate) struct Dropped {
     /// on another round dropped ([`riding`], a top's rounds over rounded uprights): without it
     /// the uprights end on the top. Decided from the faces up front, not after a refusal.
     pub(crate) first: BTreeSet<FaceId>,
+    /// The open faces among [`Dropped::faces`]: flats that cut an open dome off
+    /// (`crate::capped`). The cavity's source has none of them, and is open at the dome in their
+    /// place.
+    pub(crate) caps: BTreeSet<FaceId>,
 }
 
 impl Dropped {
@@ -312,7 +316,11 @@ pub(crate) fn dropped(
     };
     first.extend(riding(body, &faces, cx)?);
     faces.extend(strips);
-    Ok(Dropped { faces, first })
+    Ok(Dropped {
+        faces,
+        first,
+        caps: BTreeSet::new(),
+    })
 }
 
 /// The chains of `dropped` that ride on another round of it: one of their rounds turns about a
@@ -478,7 +486,8 @@ pub(crate) fn hollow_dropped(
     // Each opening must still be a face of the cavity's source, or the shell would seal it
     // (the pin's check after `sharpen_inside_rounds`, #33441: a deletion that takes a round
     // can take the ball where rounds meet with it).
-    let open = openings(&source, opened)?;
+    let left: BTreeSet<FaceId> = opened.difference(&dropped.caps).copied().collect();
+    let open = openings(&source, &left)?;
     // The cavity is the source's offset, so where the source is a rod or a ball its cavity is
     // decided up front as the body's would be (`cavity_gone`; a rod with rounded ends, PF3417).
     if let Some(answer) = decided(
