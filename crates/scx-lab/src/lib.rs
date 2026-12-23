@@ -35,6 +35,7 @@ pub mod notes;
 pub mod nurbs;
 pub mod pin;
 pub mod points;
+pub mod revolved;
 pub mod run;
 pub mod script;
 pub mod sheet;

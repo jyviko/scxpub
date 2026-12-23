@@ -83,6 +83,7 @@
 
 pub mod loft;
 pub mod points;
+pub mod revolved;
 pub mod sheet;
 pub mod side;
 pub mod swept;

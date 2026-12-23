@@ -1,0 +1,165 @@
+// Written for solidcorex. Apache-2.0.
+// A spindle: the arc of radius 109/6 about (-91/6, 0) from (0, -10) through (3, 0) to (0, 10)
+// in the half plane (distance from the axis, height), turned the whole way round its axis: a
+// sharp-ended lemon of one face, 20 mm long and 6 mm across, its middle on the origin. Two
+// bodies made of spindles, the second the first turned `turn` degrees about z and combined
+// with it:
+// - `one`: one spindle on z, so the turn is about its own axis and the two are one body whose
+//   seams alone differ;
+// - `crossed`: a spindle on z joined with one on x;
+// - `three`: three spindles in the plane y = 0, on z and leaning 45 and 90 degrees from it;
+// - `star`: four spindles in the plane y = 0, on z and leaning 45, 90 and 135 degrees from it;
+// - `stars`: the star joined with three copies of it, turned 1, 2 and 3 times `turn`.
+// Every body holds the spindle on z, so at `tilt` 0 the operands share it exactly. `tilt`
+// leans each body's spindles that much further about y before the turn, given as how far the
+// tip of the spindle on z stands off the axis: the shared spindles then stand a hair apart.
+// `flip` on turns the second body end for end first (about x: at `tilt` 0 the same body, but for
+// `three`, whose spindle at 45 degrees then leans 135).
+// `copy` says how the second body is made: `moved`, a copy of the finished first body turned,
+// as SolidCraft's Move copies one; `made`, each of its spindles revolved where it stands and
+// joined there; `none` (the default), no second body: the first alone.
+//
+// `valleys` rounds the inside edges of `three` (no second body) with a ball of radius `r`, in
+// one blend. Each pair of spindles crosses in two valleys, opposite each other, that run
+// between the points (0, 3, 0) and (0, -3, 0), where all three spindles touch: there a valley's
+// two faces are tangent, so its round has no width and closes on the point. `one` is a valley
+// between the spindles on z and at 45 degrees; `half` half
+// a valley of the pair on z and at 90 degrees, from its middle to (0, -3, 0) on the side x > 0;
+// `opposite` the two valleys of the pair on z and at 45 degrees; `all` the six; `turns` the six in three blends, a
+// pair at a time, which must give the body of `all`.
+//
+// Expected, from geometry alone: every ray from the origin meets each spindle once, farther
+// out the nearer it is to that spindle's axis, so the union reaches along each ray as far as
+// the spindle with the nearest axis and the common part as far as the farthest. The volumes
+// below integrate r^3 / 3 over the nearest axes' cells (Gauss, 40 points a piece, the pieces
+// split where the nearest axis changes); a face is one such cell on one half of a spindle, two
+// for a spindle (one a tip) wherever its middle is covered:
+// - one spindle 309.235462178 (1 face); joined with itself at any turn, the same;
+// - crossed 481.598779192; turned 45 and joined 613.154991056 (6 faces); 90, 640.987070661;
+// - the star 681.678882643 (8 faces); two stars at 45, 958.578016785 (14 faces); all four at
+//   45, 1420.839188280 (26 faces: 13 different axes).
+// - three spindles 581.638830918, 6 faces (two a spindle); each valley's round adds one between them, and
+//   the spindles' own seams part it at y = 0. The rounds, by an integral over the ball's
+//   positions with no kernel in it: `half` at r 0.2 581.646033669; `opposite` at 0.5
+//   582.085285023; `all` 582.703315175 at 0.5 and 585.411067444 at 1.
+// Tilted, two spindles stand up to 0.77 tilt apart: `one` at turn 45 has 4 faces and volume
+// 329.834763001 at tilt 1, 315.492186996 at 0.3, 310.175656540 at 0.045, 309.339934643 at
+// 0.005, 309.244864710 at 0.00045 (45 times the zone, 1e-5: two surfaces, never one).
+//
+// Known: PF7170 (valleys that meet at a point where their faces are tangent are refused in one
+// blend, and one valley's half is refused); PF7134 (at tilt 0 every body is refused: a spindle and its copy turned about its own
+// axis are not seen to be one surface; nor are their NURBS images); PF7135 (at tilt 0.00045 to
+// 0.045 the join of two spindles runs without an end, so no test point stands there until it is
+// bounded: run it by hand); PF7136 (at tilt 0.1 `one`, and `crossed` at 0.045 and 1, are
+// refused; so is a star `made` at 45, where the four spindles touch at one point off the
+// coordinate axes).
+
+describe("spindles", "Sharp-ended spindles through one point, crossed and in stars, combined with a copy turned about a spindle's own axis, exactly or a hair off it");
+
+let bodies = choice("bodies", "one", ["one", "crossed", "three", "star", "stars"]);
+let turn   = param("turn", 45.0, #{ min: 0.0, max: 360.0, unit: "deg" });
+let tilt   = param("tilt", 0.0, #{ min: 0.0, max: 1.0, unit: "mm" });
+let op     = choice("op", "union", ["union", "subtract", "intersect"]);
+let flip   = choice("flip", "off", ["off", "on"]);
+let copy   = choice("copy", "none", ["none", "moved", "made"]);
+let valleys = choice("valleys", "none", ["none", "half", "one", "opposite", "all", "turns"]);
+let r      = param("r", 0.5, #{ min: 0.01, max: 2.0, unit: "mm" });
+
+// the half profile: the axis, then the arc back through (3, 0)
+let lens = arc_polygon([[0.0, 10.0], [0.0, -10.0]], [3.0, 0.0]);
+// the lean a tip `tilt` off z makes, degrees (the tip is 10 from the origin)
+let lean = asin(tilt / 10.0) * 180.0 / pi();
+
+// the frame of the spindle leaning `a` degrees from z towards x, turned end for end about x
+// first where `up` is -1 (1: as it is), turned `t` about z
+fn along(a, t, up) {
+    let ca = cos_deg(a);
+    let sa = sin_deg(a);
+    let ct = cos_deg(t);
+    let st = sin_deg(t);
+    frame([0.0, 0.0, 0.0], [sa * ct, sa * st, up * ca], [ca * ct, ca * st, -up * sa])
+}
+
+fn body(kind, lens, lean, t, up) {
+    let b = revolved(along(lean, t, up), lens);
+    let more = if kind == "one" { [] } else if kind == "crossed" { [90.0] } else if kind == "three" { [45.0, 90.0] } else { [45.0, 90.0, 135.0] };
+    for a in more {
+        b = union(b, revolved(along(lean + a, t, up), lens));
+    }
+    b
+}
+
+let o = [0.0, 0.0, 0.0];
+let kind = if bodies == "stars" { "star" } else { bodies };
+let a = body(kind, lens, lean, 0.0, 1.0);
+let from = if flip == "on" { turned(a, o, [1.0, 0.0, 0.0], 180.0) } else { a };
+let copies = if copy == "none" { 0 } else if bodies == "stars" { 3 } else { 1 };
+let out = a;
+if valleys != "none" {
+    if bodies != "three" || copy != "none" {
+        throw "valleys are rounded on the three spindles alone: bodies three, copy none";
+    }
+    let s0 = revolved(along(lean, 0.0, 1.0), lens);
+    let s1 = revolved(along(lean + 45.0, 0.0, 1.0), lens);
+    let s2 = revolved(along(lean + 90.0, 0.0, 1.0), lens);
+    out = union(union(s0, s1), s2);
+    // the planes stand a little off the points every valley shares
+    let near = 0.05;
+    // the valley of the first pair on the side of z
+    let d = [sin_deg(lean + 22.5), 0.0, cos_deg(lean + 22.5)];
+    let one = on_side(between(s0, s1), [-near * d[0], 0.0, -near * d[2]], d);
+    out = if valleys == "half" {
+        let lower = [cos_deg(lean + 45.0), 0.0, -sin_deg(lean + 45.0)];
+        let wide = on_side(between(s0, s2), [-near * lower[0], 0.0, -near * lower[2]], lower);
+        round(out, on_side(wide, [0.0, near, 0.0], [0.0, -1.0, 0.0]), r)
+    } else if valleys == "one" {
+        round(out, one, r)
+    } else if valleys == "opposite" {
+        round(out, between(s0, s1), r)
+    } else if valleys == "all" {
+        round(out, [between(s0, s1), between(s1, s2), between(s0, s2)], r)
+    } else {
+        let first = round(out, between(s0, s1), r);
+        let second = round(first, between(s1, s2), r);
+        round(second, between(s0, s2), r)
+    };
+}
+for k in 1..(copies + 1) {
+    let b = if copy == "made" {
+        body(kind, lens, lean, turn * k, if flip == "on" { -1.0 } else { 1.0 })
+    } else {
+        turned(from, o, [0.0, 0.0, 1.0], turn * k)
+    };
+    out = if op == "union" {
+        union(out, b)
+    } else if op == "subtract" {
+        subtract(out, b)
+    } else {
+        intersect(out, b)
+    };
+}
+if tilt == 0.0 && bodies == "one" && op != "subtract" {
+    expect(out, #{ check: "clean", faces: 1 });
+} else if tilt == 0.0 && turn == 45.0 && op == "union" && copies > 0 {
+    let faces = if bodies == "crossed" { 6 } else if bodies == "star" { 14 } else if bodies == "three" { 10 } else { 26 };
+    expect(out, #{ check: "clean", faces: faces });
+} else {
+    expect(out, #{ check: "clean" });
+}
+show(out);
+
+sweep("turn", #{ turn: [0.0, 15.0, 45.0, 90.0, 180.0, 300.0], bodies: ["one", "crossed"], copy: ["moved"] });
+sweep("valleys", #{ bodies: ["three"], copy: ["none"], valleys: ["half", "one", "opposite", "all", "turns"], r: [0.2, 0.5, 1.0] });
+sweep("op", #{ op: ["union", "subtract", "intersect"], bodies: ["one", "crossed"], copy: ["moved"], flip: ["off", "on"] });
+
+// The points proposed for pinning: each is pinned only once a person approves its body in
+// the viewer (`scx-lab record`).
+gate(#{ copy: "moved" });
+gate(#{ copy: "moved", turn: 90.0 });
+gate(#{ bodies: "crossed", copy: "moved" });
+gate(#{ bodies: "star", copy: "moved" });
+gate(#{ bodies: "stars", copy: "moved" });
+gate(#{ bodies: "three", copy: "none", valleys: "all", r: 0.5 });
+gate(#{ bodies: "three", copy: "none", valleys: "all", r: 1.0 });
+gate(#{ bodies: "three", copy: "none", valleys: "opposite", r: 0.5 });
+gate(#{ bodies: "three", copy: "none", valleys: "half", r: 0.2 });

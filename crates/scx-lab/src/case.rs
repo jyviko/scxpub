@@ -315,6 +315,10 @@ pub enum Node {
     Loft(crate::loft::Loft),
     /// A profile swept along a path, twisted and scaled ([`crate::swept`], PF6366).
     Swept(crate::swept::Swept),
+    /// A profile turned the whole way round an axis ([`crate::revolved`], PF7134).
+    Revolved(crate::revolved::Revolved),
+    /// A copy of a shape turned about a line ([`crate::revolved::Turned`], PF7134).
+    Turned(crate::revolved::Turned),
     /// An open sheet, a path pulled straight sideways ([`crate::sheet`], PF6665).
     Sheet(crate::sheet::Sheet),
     /// A sheet cut where a tool sheet crosses it, the regions picked kept
@@ -695,7 +699,8 @@ impl Case {
             .collect()
     }
 
-    /// The primitives (cylinders, spheres, tori, boxes, extrusions, lofts, sweeps and sheets) in `node`'s tree.
+    /// The primitives (cylinders, spheres, tori, boxes, extrusions, lofts, sweeps,
+    /// turned solids and sheets) in `node`'s tree.
     #[must_use]
     pub fn primitives(&self, node: usize) -> BTreeSet<usize> {
         let mut out = BTreeSet::new();
@@ -715,6 +720,7 @@ impl Case {
                     | Node::Tapered(_)
                     | Node::Loft(_)
                     | Node::Swept(_)
+                    | Node::Revolved(_)
                     | Node::Sheet(_),
                 ) => {
                     out.insert(n);
@@ -724,6 +730,7 @@ impl Case {
                     todo.extend([*body, *tool]);
                 }
                 Some(Node::Blend { body, .. }) => todo.push(*body),
+                Some(Node::Turned(t)) => todo.push(t.body),
                 None => {}
             }
         }
@@ -783,7 +790,7 @@ impl Case {
 
     /// The node whose inputs the NURBS switch converts and those inputs, once each in order:
     /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a blend's body). `None` for a
-    /// primitive shown, or no shape: there is no final operation to run on NURBS inputs.
+    /// primitive or a turned copy shown, or no shape: there is no final operation to run on NURBS inputs.
     #[must_use]
     pub fn final_operation(&self) -> Option<(usize, Vec<usize>)> {
         let n = self.shown()?;
@@ -802,6 +809,8 @@ impl Case {
             | Node::Tapered(_)
             | Node::Loft(_)
             | Node::Swept(_)
+            | Node::Revolved(_)
+            | Node::Turned(_)
             | Node::Sheet(_) => {
                 return None;
             }

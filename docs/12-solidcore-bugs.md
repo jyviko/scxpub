@@ -6646,8 +6646,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: scx-mass `tests/turned.rs`; research 88, "PF6861 as built".
 - Row: PF6861 (scx had the same fault). Seen: pin 6fc7c8262c.
 
-
-
 ### `pin-round-at-a-cone-rim-s-touch-rolled`
 
 **solidcore rolls the ball over the point where a flat just touches a cone's top rim, where the rounds of the rim and of the flat's outline should meet in a sharp line; a flat a little nearer or farther it refuses.**
@@ -6686,3 +6684,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: 13 up to and at the resolution, 1e-5, as on a bend the bar only touches; 9 past it. The change is made at the resolution, not below it.
 - Evidence: scx-make `tests/sweep.rs` `a_bends_legs_are_mitred_past_its_axis`; research 88, "PF5371 as built".
 - Row: none.
+
+### `pin-turned-spindle-seam-splits-nurbs-twin`
+
+**solidcore joins a spindle with itself turned about its own axis into one patch when the faces are its own revolutions, and into two when they are the exact NURBS images of the same faces.**
+- Input (case lab `spindles`, tilt 0): the arc of radius 109/6 about (-91/6, 0) from (0, -10) through (3, 0) to (0, 10), turned 360 degrees about its chord; joined (or its common part taken) with itself turned 45 or 90 degrees about that chord; also two crossed spindles, two stars and four stars sharing the spindle they are turned about. With `nurbs` on, each input's faces are rewritten as NURBS first.
+- Truth: the operands share the spindle exactly, so the turned copy's seam bounds nothing: 1, 6, 14 and 26 smooth patches.
+- Pin: 1, 6, 14 and 26 patches on the revolutions; 2, 7, 15 and 28 on the NURBS images. Volumes equal (309.235462178, 613.154991056, 958.578016785, 1420.839188280).
+- What a user sees: a line down one or two of the points that no shape there explains.
+- scx (main 86709812d1): refuses both forms (row PF7134).
+- Evidence: the case lab's comparison of the two bodies, which counts smooth patches (faces joined across seams). The pin lines of
+  scx-lab `cases/spindles.points` hold the raw faces, 2, 8, 16 and 32 for both forms, and do not show the difference.
+- Row: PF7134. Seen: pin 6fc7c8262c.
