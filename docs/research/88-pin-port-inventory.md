@@ -151632,7 +151632,8 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   fixed offsets read at the edge's middle, whose feet land short of the distances where a face bends across the edge or the wedge turns along
   it. The feet built are read, not the offsets: each wall is a plane or a net whose control points lie in one plane to rounding, so its section
   square to the edge is straight, and the edge and the rail, enclosed over their whole lengths, stand the distance asked apart within the
-  tolerance. Anything else is refused. On a wall of radius 20 the offsets took 46 mm3 too little (rows `PF5465`, `PF7463`).
+  tolerance. The rail is enclosed along the wall's normal too, from its own curve: its recorded allowance is the whole tolerance and says
+  nothing of where it stands. Anything else is refused. On a wall of radius 20 the offsets took 46 mm3 too little (rows `PF5465`, `PF7463`).
 - The other two ways into `cone_wall` (a cone wall, a curved edge a rail left) are not held to it: they keep main's answers.
 - `continued_net` grows each parameter by its own size. By the larger of the two, an arc 0.2 long beside a 60 mm edge was run on by 60, where
   its weights vanish.
@@ -151640,5 +151641,7 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Tests: scx-blend `net_slit_chamfer.rs`, both proof modes, Full clean, against closed forms: both rims, either rim, a hollow end face, a rim
   with another edge at another size, two unequal distances, a rail that leaves past a flat end face; refused: a boss in a region's way,
   regions that meet, a wall that bends, a ruled wall that twists, an angle asked beside a net rim in either order.
+- slow-downs: the slit on nets, op only, release, instructions:u best of 3 on one core: 968 M Sample, 996 M Prove, against the pin's
+  503 M (1.9x); main refused it after 95 M and 126 M. On `cone_wall.rs`'s wedge at 0.4, chamfer 1.5 and round 1.5 cost main's to 1 M.
 - sampled: none new. retries: none. Not built, still refused on nets: `hole_rim_over_round` `through_9_nurbs`, `hole_tangent_wall`
   `three_walls_gaps_round_nurbs` and `slit_in_block` `blind_knife_edge_nurbs`. The `wedge_dimple_notch` nets are row `PF7438`.
