@@ -772,7 +772,7 @@ pub(crate) fn corner(
         on_face: match &top_chart {
             TChart::Own(_) => side_t.chart_curve().ok_or(patch(MixedStep::Table))?,
             TChart::Plane(_) | TChart::Turn(_) => pcurve_of(&curve, support, unit, res)
-                .map_err(|e| over_pole((top, support), &curve, res, e))?,
+                .map_err(|e| over_pole(support, &curve, res, e))?,
         },
         curve,
         over: unit,

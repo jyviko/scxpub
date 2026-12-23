@@ -974,7 +974,7 @@ pub(crate) fn trim(
             {
                 rail.on_support.clone()
             }
-            Err(e) => return Err(over_pole((rail.face, support), &rail.curve, res, e)),
+            Err(e) => return Err(over_pole(support, &rail.curve, res, e)),
         };
     }
     rail.over = over;
@@ -1017,7 +1017,7 @@ fn run_on_to(
     .ok_or(bad)?;
     let support = body.face(rail.face).ok_or(bad)?.surface();
     rail.on_support = pcurve_of(&rail.curve, support, over, res)
-        .map_err(|e| over_pole((rail.face, support), &rail.curve, res, e))?;
+        .map_err(|e| over_pole(support, &rail.curve, res, e))?;
     rail.over = over;
     Ok(())
 }

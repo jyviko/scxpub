@@ -7302,7 +7302,14 @@ pub enum CornerError {
     Pcurve(PcurveError),
     /// A rail on a ball's face runs through that face's pole, where it has no one pcurve (row
     /// `PF7287`).
-    OverPole(crate::pole_fault::PoleRail),
+    OverPole {
+        /// The ball's centre.
+        centre: Point3,
+        /// The pole.
+        pole: Point3,
+        /// The rail's parameter there.
+        at: f64,
+    },
     /// A face at a turn of curved supports is not its blend's net (row `BL9n`).
     NotNet {
         /// The round's edge.
@@ -7421,7 +7428,7 @@ impl fmt::Display for CornerError {
             Self::Wide => write!(f, "the ball's feet span a hemisphere"),
             Self::Shape => write!(f, "a rib or ball has no closed form"),
             Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c}"),
-            Self::OverPole(_) => write!(f, "a rail runs through a pole of a ball's face"),
+            Self::OverPole { .. } => write!(f, "a rail runs through a pole of a ball's face"),
             Self::NotNet { .. } => write!(f, "the face of the edge is not a net"),
             Self::Leaves { .. } => write!(
                 f,
@@ -7760,7 +7767,7 @@ pub(crate) fn retrim(
     }
     if !nurbs || rail.closed_form {
         rail.on_support = pcurve_of(&rail.curve, support, over, res)
-            .map_err(|e| over_pole((rail.face, support), &rail.curve, res, e))?;
+            .map_err(|e| over_pole(support, &rail.curve, res, e))?;
     }
     rail.over = over;
     Ok(())
@@ -10060,7 +10067,7 @@ impl scx_brep::Located for CornerError {
             | Self::Wide
             | Self::Shape
             | Self::Pcurve(..)
-            | Self::OverPole(..)
+            | Self::OverPole { .. }
             | Self::Fit { .. }
             | Self::TeeUnanswered
             | Self::TeeRuns { .. }

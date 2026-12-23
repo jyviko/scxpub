@@ -151511,7 +151511,7 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
 Names only: nothing more builds. Case: a ball with a square post's upright out of its pole (joined or cut), the ball's seam at 0, 30, 90 and 200 degrees,
 six sets of the corner's edges, radii 2 and 4: 96 trials, 8 of which build, 88 not; 32 of the 88 are named here.
 
-- The failing step reads the pole before its draft or rail is dropped (`pole_fault.rs`, `PoleFault`: face, pole, `PoleLink`), and the blend is then
+- The failing step reads the pole before its draft or rail is dropped (`pole_fault.rs`, `DraftFault`: the face's ball and uses, the pole, `PoleLink`), and the blend is then
   refused as `InsertError::AtPole` (`blend_at_pole`, Unsupported, its cause kept) where that pole is an end of an asked edge:
   - `Over` (24 trials): `OutsideDomain`, the use's pcurve crosses the pole's line and its edge passes the pole within the zone. Edge, sense, parameter
     there. One arc asked: the other, a great circle through the pole, is extended over it. The upright asked, the seam at 200: the seam is.
@@ -151521,13 +151521,16 @@ six sets of the corner's edges, radii 2 and 4: 96 trials, 8 of which build, 88 n
   (`InsertError::BesidePole`). A misplaced chart copy ends the same way, and telling the two apart takes a proof over the whole face. They are to be
   built instead (slice 1).
 - The rest are refused before anything is drawn, as before: `Corner End(RunsOut)` 28, `MixedOfFourEdges` 4.
-- Any other defect that names the ball's face or the vertex on the pole keeps its kind, name and row too, the pole told beside it.
-- Vertex and face are named together (`asked_end`): the face of the body asked that has a use the witness's face kept (same edge, curve and sense),
-  and the asked end on it. With no such use (a rail keeps none, and its face is another step's id) the face is not told, and the vertex only where the
-  asked ends have one there: two balls that touch at the pole have two.
+- Any other defect at the vertex on the pole, or on a draft's face whose uses lead back to the ball's face there, keeps its kind, name and row too,
+  the pole told beside it. A draft's face id alone tells nothing: it is that step's own, and may be another face's of the body asked.
+- Vertex and face are named together (`asked_end`), read on the body asked before the picks: the faces that have a use the witness's face kept (same
+  edge, curve and sense; an edge between two faces may be trimmed since), which must all lie on the witness's ball (its centre and radius). With no such use (a rail keeps none) any face on that ball
+  may be the witness's, and the face is not told. Either way those faces must have one vertex at the pole, and an asked edge must end there; else the
+  defect stays. Two balls that touch at the pole are told apart by their centres; two halves of one ball only by their uses.
 - Against the pin: it turns the sphere's seam off the corner first (`sphere_seam_turns_off_corners`), ruled out here (a seam or pole is never turned out
   of the way). From solidcraft#36573 it takes no turn where three asked edges meet on the axis.
 - Tests: `sphere_pole_named` (all 96 by case), `pole_fault::tests` (either order of two poles' picks; an empty loop, a pcurve off its edge, a use off the
   chart and an open loop elsewhere on the ball; a corner fault of another cause at the vertex; a hemisphere with one use a turn off; several faces of one
-  ball on the pole; two balls touching at the pole, picked in either order).
+  ball on the pole; two balls touching at the pole and two halves of one ball, one or both asked, the uses kept its own, none or the other's; an open
+  loop of another draft whose face has the ball's id).
 - sampled: none. retries: none. slow-downs: none (read only on a failure).

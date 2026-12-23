@@ -1091,8 +1091,8 @@ pub enum InsertError {
         /// Its two side faces, `A` and `B`.
         sides: [FaceId; 2],
     },
-    /// The draft does not finish; and the pole of a ball's face it fails at, where the draft
-    /// shows it (row `PF7287`, [`crate::PoleFault`]).
+    /// The draft does not finish; and the ball's face it fails on, where that is one, with the
+    /// pole there if the draft shows it (row `PF7287`, [`crate::DraftFault`]).
     Finish(Box<FinishCause>, Option<Box<DraftFault>>),
     /// An asked edge ends on a pole of a ball's face, and the blend fails at that pole (row
     /// `PF7287`): not built there yet.

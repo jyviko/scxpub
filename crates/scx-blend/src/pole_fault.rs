@@ -12,8 +12,8 @@
 //! pole near it is only told with it ([`InsertError::BesidePole`]).
 
 use scx_brep::{
-    Brep, Draft, EdgeId, EdgeShape, FaceId, FinishCause, GeometryCause, Locus, Unfinished, UseGeom,
-    VertexId,
+    Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, FinishCause, GeometryCause, Located, Locus,
+    Unfinished, UseGeom, VertexId,
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::error::ErrorKind;
@@ -48,49 +48,23 @@ pub enum PoleLink {
 /// A failure at a pole of a ball's face, as the failing step saw it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PoleFault {
-    /// The ball's face, in the body or draft of that step.
-    pub face: FaceId,
-    /// Its ball's radius, in mm: with the pole, the ball, but for one that touches it there.
-    pub radius: f64,
     /// The pole.
     pub pole: Point3,
     /// How it is met.
     pub link: PoleLink,
 }
 
-/// A corner's rail through a pole of a ball's face: what a [`CornerError`] says of the
-/// [`PoleFault`] it is, which it is no larger for.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PoleRail {
-    /// The ball's face, in the body of that step.
-    pub face: FaceId,
-    /// Its ball's radius, in mm.
-    pub radius: f64,
-    /// The pole.
-    pub pole: Point3,
-    /// The rail's parameter there.
-    pub at: f64,
-}
-
-impl PoleRail {
-    const fn fault(self) -> PoleFault {
-        PoleFault {
-            face: self.face,
-            radius: self.radius,
-            pole: self.pole,
-            link: PoleLink::Rail { at: self.at },
-        }
-    }
-}
-
-/// A [`PoleFault`] of a draft, with the uses its ball's face had there: what tells which face of
-/// the body asked it is, whatever id the step gave it.
+/// A ball's face of a draft that does not finish, which the cause names: what tells which face
+/// of the body asked it is, whatever id the step gave it; and the pole it fails at, where the
+/// draft shows one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftFault {
-    /// The failure.
-    pub fault: PoleFault,
+    /// The face's ball.
+    ball: Sphere,
     /// The face's uses along a curve.
     rim: Vec<(EdgeId, Sense, EdgeShape)>,
+    /// The failure at a pole of it.
+    pub fault: Option<PoleFault>,
 }
 
 /// The uses of `draft`'s `face` along a curve, each with its edge's shape.
@@ -112,12 +86,24 @@ pub(crate) fn unfinished(res: Resolution) -> impl FnOnce(Box<Unfinished>) -> Ins
     }
 }
 
-/// The pole of a ball's face `cause` is at in `draft`: a use that leaves the chart over it.
-/// `None` for any other cause, and where the draft's own geometry there is not at a pole.
+/// The ball's face `cause` names in `draft`, with the pole it is at there: a use that leaves the
+/// chart over it. No pole for any other cause, and where the draft's own geometry there is not
+/// at one; `None` where the cause names no ball's face.
 fn of_draft(draft: &Draft, cause: &FinishCause, res: Resolution) -> Option<DraftFault> {
-    let fault = in_draft(draft, cause, res)?;
-    let rim = rim(draft, fault.face)?;
-    Some(DraftFault { fault, rim })
+    let (face, ball) = cause.loci().into_iter().find_map(|l| {
+        let Locus::Entity(Entity::Face(face)) = l else {
+            return None;
+        };
+        match draft.face(face)?.surface() {
+            Surface::Sphere(ball) => Some((face, *ball)),
+            _ => None,
+        }
+    })?;
+    Some(DraftFault {
+        ball,
+        rim: rim(draft, face)?,
+        fault: in_draft(draft, cause, res),
+    })
 }
 
 fn in_draft(draft: &Draft, cause: &FinishCause, res: Resolution) -> Option<PoleFault> {
@@ -145,8 +131,6 @@ fn in_draft(draft: &Draft, cause: &FinishCause, res: Resolution) -> Option<PoleF
                 return None;
             };
             (curve.point(at).distance(pole.point) <= zone).then_some(PoleFault {
-                face,
-                radius: ball.radius().mm(),
                 pole: pole.point,
                 link: PoleLink::Over { edge, sense, at },
             })
@@ -197,10 +181,10 @@ fn crossed(ball: &Sphere, on: &Curve2, over: [f64; 2], off: f64) -> Option<(Pole
     }
 }
 
-/// The refusal `why` of the pcurve of a corner's rail `curve` on the body's `face`, whose
-/// surface is `support`: at the ball's pole the rail runs through, where it does.
+/// The refusal `why` of the pcurve of a corner's rail `curve` on a face's surface
+/// `support`: at the ball's pole the rail runs through, where it does.
 pub(crate) fn over_pole(
-    (face, support): (FaceId, &Surface),
+    support: &Surface,
     curve: &Curve,
     res: Resolution,
     why: PcurveError,
@@ -214,59 +198,66 @@ pub(crate) fn over_pole(
             .poles()
             .into_iter()
             .find(|p| p.point.distance(there) <= res.zone().mm())?;
-        Some(CornerError::OverPole(PoleRail {
-            face,
-            radius: ball.radius().mm(),
+        Some(CornerError::OverPole {
+            centre: ball.frame().origin(),
             pole: pole.point,
             at,
-        }))
+        })
     };
     through().unwrap_or(CornerError::Pcurve(why))
 }
 
 /// `refused` by the pole of a ball's face of `body` it fails at, where that is an end of an edge
 /// asked ([`InsertError::AtPole`]); a defect with no link shown to a pole, with the pole the
-/// corner or the face it names has at such an end ([`InsertError::BesidePole`]); any other as
-/// it is.
+/// corner it names, or the face of `body` it is on, has at such an end
+/// ([`InsertError::BesidePole`]); any other as it is.
 pub(crate) fn named(body: &Brep, asks: &[BlendAsk], refused: InsertError) -> InsertError {
     if refused.kind() != ErrorKind::Defect {
         return refused;
     }
-    let (fault, rim) = match &refused {
-        InsertError::Finish(_, Some(seen)) => (Some(seen.fault), &*seen.rim),
-        InsertError::CornerSolve {
-            cause: CornerError::OverPole(rail),
-            ..
-        } => (Some(rail.fault()), &[][..]),
-        _ => (None, &[][..]),
+    let at_pole = |found: Option<(VertexId, Option<FaceId>)>, link: PoleLink| match found {
+        Some((vertex, face)) => InsertError::AtPole {
+            face,
+            vertex,
+            link,
+            cause: Box::new(refused.clone()),
+        },
+        None => refused.clone(),
     };
-    if let Some(fault) = fault {
-        // that pole, whichever body the step had: not the first picked
-        let zone = body.resolution().zone().mm();
-        let ends: Vec<End> = ends_on_poles(body, asks)
-            .filter(|e| {
-                e.pole.distance(fault.pole) <= zone
-                    && (e.ball.radius().mm() - fault.radius).abs() <= zone
-            })
-            .collect();
-        return match asked_end(body, &ends, rim) {
-            Some((vertex, face)) => InsertError::AtPole {
-                face,
-                vertex,
-                link: fault.link,
-                cause: Box::new(refused),
+    let near = match &refused {
+        InsertError::Finish(_, Some(seen)) => {
+            let ball = Ball::of(&seen.ball);
+            let owners = owners(body, ball, &seen.rim);
+            if let Some(PoleFault { pole, link }) = seen.fault {
+                return at_pole(asked_end(body, asks, (ball, pole), &owners), link);
+            }
+            // a draft's face id is that step's own, and may be another face's of `body`: only a
+            // face its uses lead back to is told
+            if !owners.iter().all(|&f| ball.has(body, f)) {
+                return refused;
+            }
+            ends_on_poles(body, asks).find(|e| owners.contains(&e.face))
+        }
+        InsertError::CornerSolve {
+            cause: CornerError::OverPole {
+                centre, pole, at, ..
             },
-            None => refused,
-        };
-    }
-    let names = scx_brep::Located::loci(&refused);
-    let near = ends_on_poles(body, asks).find(|e| match &refused {
-        InsertError::CornerSolve { vertex, .. } => *vertex == e.vertex,
-        InsertError::Finish(..) => names.contains(&Locus::Entity(e.face.into())),
-        _ => false,
-    });
+            ..
+        } => {
+            let ball = Ball {
+                centre: *centre,
+                radius: centre.distance(*pole),
+            };
+            let link = PoleLink::Rail { at: *at };
+            return at_pole(asked_end(body, asks, (ball, *pole), &[]), link);
+        }
+        InsertError::CornerSolve { vertex, .. } => {
+            ends_on_poles(body, asks).find(|e| *vertex == e.vertex)
+        }
+        _ => None,
+    };
     match near {
-        Some(End { face, vertex, .. }) => InsertError::BesidePole {
+        Some(End { face, vertex }) => InsertError::BesidePole {
             face,
             vertex,
             cause: Box::new(refused),
@@ -275,54 +266,119 @@ pub(crate) fn named(body: &Brep, asks: &[BlendAsk], refused: InsertError) -> Ins
     }
 }
 
-/// The vertex of `body` the witness was seen at and its face there, of the asked edges' `ends`
-/// on its pole: the face is the one that has a use of the witness's `rim`, along that edge's same
-/// curve the same way, and the vertex the end on that face. Where no one face has such a use (a
-/// rail keeps none, and its face is another step's id), the vertex alone, if the ends have one.
-/// `None` where the witness is on a face that is not there, or two vertices may be its own: two
-/// balls that touch at the pole have each their own vertex on the one point.
-fn asked_end(
-    body: &Brep,
-    ends: &[End],
-    rim: &[(EdgeId, Sense, EdgeShape)],
-) -> Option<(VertexId, Option<FaceId>)> {
-    let mut from: Vec<FaceId> = rim
+/// A ball as a point set, however its chart lies on it.
+#[derive(Clone, Copy)]
+struct Ball {
+    centre: Point3,
+    radius: f64,
+}
+
+impl Ball {
+    fn of(ball: &Sphere) -> Self {
+        Self {
+            centre: ball.frame().origin(),
+            radius: ball.radius().mm(),
+        }
+    }
+
+    /// Whether `body`'s `face` lies on this ball.
+    fn has(self, body: &Brep, face: FaceId) -> bool {
+        let zone = body.resolution().zone().mm();
+        match body.face(face).map(scx_brep::Face::surface) {
+            Some(Surface::Sphere(b)) => {
+                let b = Self::of(b);
+                b.centre.distance(self.centre) <= zone && (b.radius - self.radius).abs() <= zone
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The faces of `body` that have a use of `rim`: that edge, the same way, over the same piece of
+/// its curve or, where the edge parts two faces, any piece of it (the blend trims the edges
+/// beside it). A face's own seam trimmed is no such use: it is the chart's, and another body's
+/// face on the same surface may have it. The faces on both sides of an edge may use it the same
+/// way (a cut keeps its tool's faces turned): the witness's is then the one on its `ball`. None
+/// where the witness kept no use of `body`'s.
+fn owners(body: &Brep, ball: Ball, rim: &[(EdgeId, Sense, EdgeShape)]) -> Vec<FaceId> {
+    let mut of: Vec<FaceId> = rim
         .iter()
         .filter_map(|(edge, sense, shape)| {
             let e = body.edge(*edge)?;
-            (e.shape() == shape).then_some((e, *sense))
+            let whole = e.shape() == shape;
+            let trimmed = || {
+                let (
+                    EdgeShape::Curve { curve, interval },
+                    EdgeShape::Curve {
+                        curve: on,
+                        interval: over,
+                    },
+                ) = (e.shape(), shape)
+                else {
+                    return false;
+                };
+                let mut of = e.fins().map(|f| f.face);
+                curve == on
+                    && interval.min().max(over.min()) < interval.max().min(over.max())
+                    && of.next() != of.next()
+            };
+            (whole || trimmed()).then_some((e, *sense))
         })
-        .flat_map(|(e, sense)| e.fins().filter(move |f| f.sense == sense).map(|f| f.face))
-        .filter(|&f| {
-            let on = body.face(f).map(scx_brep::Face::surface);
-            ends.iter().any(|e| on == Some(&Surface::Sphere(e.ball)))
+        .flat_map(|(e, sense)| {
+            let of = e.fins().filter(|f| f.sense == sense).map(|f| f.face);
+            let of: Vec<FaceId> = of.collect();
+            let on: Vec<FaceId> = of.iter().copied().filter(|&f| ball.has(body, f)).collect();
+            if on.is_empty() { of } else { on }
         })
         .collect();
-    from.sort_unstable();
-    from.dedup();
-    let face = match from[..] {
-        [one] => Some(one),
-        _ => None,
-    };
-    let mut at: Vec<VertexId> = ends
-        .iter()
-        .filter(|e| face.is_none_or(|f| f == e.face))
-        .map(|e| e.vertex)
+    of.sort_unstable();
+    of.dedup();
+    of
+}
+
+/// The vertex of `body` a witness on `ball` was seen at, on its `pole`, and its face there.
+///
+/// Read on the body before the picks. Where the witness's uses lead back to faces of the body
+/// (`owners`), it is on those: they must all lie on the witness's ball, or its own history speaks
+/// against it. Where they lead nowhere (a rail keeps none), any face of the body on that ball
+/// may be its own, and none is told. Either way those faces must have one vertex at the pole, and
+/// an asked edge must end there. `None` otherwise: two balls that touch at the pole, or two
+/// halves of one ball, have each their own vertex on the one point.
+fn asked_end(
+    body: &Brep,
+    asks: &[BlendAsk],
+    (ball, pole): (Ball, Point3),
+    owners: &[FaceId],
+) -> Option<(VertexId, Option<FaceId>)> {
+    if !owners.iter().all(|&f| ball.has(body, f)) {
+        return None;
+    }
+    let zone = body.resolution().zone().mm();
+    let mut at: Vec<(VertexId, FaceId)> = body
+        .faces()
+        .filter(|f| match owners {
+            [] => ball.has(body, f.id()),
+            of => of.contains(&f.id()),
+        })
+        .flat_map(|f| f.uses().map(move |u| (f.id(), u.edge())))
+        .flat_map(|(f, e)| [(e.start(), f), (e.end(), f)])
+        .filter(|(v, _)| v.point().distance(pole) <= zone)
+        .map(|(v, f)| (v.id(), f))
         .collect();
     at.sort_unstable();
     at.dedup();
-    match at[..] {
-        [vertex] => Some((vertex, face)),
-        _ => None,
+    let &(vertex, face) = at.first()?;
+    if at.iter().any(|a| a.0 != vertex) || !ends_on_poles(body, asks).any(|e| e.vertex == vertex) {
+        return None;
     }
+    let told = !owners.is_empty() && at.len() == 1;
+    Some((vertex, told.then_some(face)))
 }
 
 /// An end of an asked edge on a pole of a ball's face there.
 struct End {
     face: FaceId,
-    ball: Sphere,
     vertex: VertexId,
-    pole: Point3,
 }
 
 fn ends_on_poles<'a>(body: &'a Brep, asks: &'a [BlendAsk]) -> impl Iterator<Item = End> + 'a {
@@ -340,16 +396,13 @@ fn ends_on_poles<'a>(body: &'a Brep, asks: &'a [BlendAsk]) -> impl Iterator<Item
             let Surface::Sphere(ball) = body.face(face)?.surface() else {
                 return None;
             };
-            let pole = ball
-                .poles()
-                .into_iter()
-                .find(|p| p.point.distance(v.point()) <= zone)?;
-            Some(End {
-                face,
-                ball: *ball,
-                vertex: v.id(),
-                pole: pole.point,
-            })
+            ball.poles()
+                .iter()
+                .any(|p| p.point.distance(v.point()) <= zone)
+                .then_some(End {
+                    face,
+                    vertex: v.id(),
+                })
         })
 }
 
@@ -398,6 +451,12 @@ mod tests {
     }
 
     fn posts() -> Posts {
+        posts_of(20.0)
+    }
+
+    /// [`posts`], the posts `wide` by `wide` and the peg half that. Every width has the same ids.
+    fn posts_of(wide: f64) -> Posts {
+        let half = wide / 4.0;
         let (s, c) = scx_num::fmath::sin_cos(30f64.to_radians());
         let frame = |at: [f64; 3], x: [f64; 2]| {
             Frame::new(
@@ -414,9 +473,9 @@ mod tests {
                 .body
         });
         for (at, size) in [
-            ([0.0; 3], [20.0, 20.0, 75.0]),
-            ([0.0, 0.0, -75.0], [20.0, 20.0, 75.0]),
-            ([-5.0, -75.0, -5.0], [10.0, 50.0, 10.0]),
+            ([0.0; 3], [wide, wide, 75.0]),
+            ([0.0, 0.0, -75.0], [wide, wide, 75.0]),
+            ([-half, -75.0, -half], [2.0 * half, 50.0, 2.0 * half]),
         ] {
             body = with_cx(|cx| {
                 let tool = scx_make::block(&frame(at, [1.0, 0.0]), size.map(mm), cx).unwrap();
@@ -453,8 +512,8 @@ mod tests {
             )
         });
         let far = ends(
-            Point3::new(-5.0, -75.0, -5.0),
-            Point3::new(5.0, -75.0, -5.0),
+            Point3::new(-half, -75.0, -half),
+            Point3::new(half, -75.0, -half),
         );
         let peg = ball
             .loops()
@@ -571,12 +630,13 @@ mod tests {
                 *u = moved(u, Vec2::new(by, 0.0));
             });
             let cause = first_open(&draft, ball);
-            assert_eq!(of_draft(&draft, &cause, half.resolution()), None);
-            let got = named(&p.body, &ask(&[p.uprights[0]]), finish(&p, &draft, cause));
-            assert_eq!(
-                (got.kind(), got.name()),
-                (ErrorKind::Defect, "blend_finish")
-            );
+            let seen = of_draft(&draft, &cause, half.resolution()).unwrap();
+            assert_eq!(seen.fault, None);
+            // nor is the hemisphere the body asked: nothing of that is told
+            let refused = finish(&p, &draft, cause);
+            assert_eq!(refused.kind(), ErrorKind::Defect);
+            let got = named(&p.body, &ask(&[p.uprights[0]]), refused.clone());
+            assert_eq!(got, refused);
             draft = half.edit();
         }
     }
@@ -625,11 +685,7 @@ mod tests {
             .unwrap()
             .id();
         for piece in pieces {
-            let ball = ball_of(&body, piece);
             let fault = PoleFault {
-                // the id is the step's own, and tells nothing
-                face: p.ball,
-                radius: ball.radius().mm(),
                 pole: Point3::new(0.0, 0.0, 50.0),
                 link: PoleLink::Rail { at: 0.5 },
             };
@@ -638,7 +694,11 @@ mod tests {
                 (Vec::new(), None),
             ] {
                 let cause = open(&p, 0, 0);
-                let seen = DraftFault { fault, rim: kept };
+                let seen = DraftFault {
+                    ball: ball_of(&body, piece),
+                    rim: kept,
+                    fault: Some(fault),
+                };
                 let refused = InsertError::Finish(Box::new(cause), Some(Box::new(seen)));
                 let InsertError::AtPole { face, .. } = named(&body, &ask(&[up]), refused) else {
                     unreachable!()
@@ -656,94 +716,190 @@ mod tests {
         with_cx(|cx| scx_make::sphere(&on, mm(50.0), cx).unwrap().body)
     }
 
-    /// Two balls of one radius that touch at a pole of each, with a vertex each on the one point:
-    /// a witness that kept its face's uses names that ball's vertex and face together, whichever
-    /// is picked first; one that kept none, or a rail, cannot tell the two and stays a defect.
-    #[test]
-    fn of_two_balls_touching_at_the_pole_the_vertex_and_face_named_are_one_balls() {
-        let doc = scx_brep::Document::default();
-        let (low, high) = (ball_at(0.0), ball_at(100.0));
-        let (body, _) = scx_brep::compound(&[&low, &high], &doc).unwrap();
-        let touch = Point3::new(0.0, 0.0, 50.0);
-        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
-        // each ball's seam: its end on the point, and the edge asked
-        let own: Vec<(EdgeId, VertexId)> = faces
-            .iter()
-            .map(|&f| {
-                let used = body.face(f).unwrap().uses().find_map(|u| {
+    /// What `body` has on `touch`: each ball's face there, with its seam and that edge's vertex on
+    /// the point, the edge asked.
+    fn touching(body: &Brep, touch: Point3) -> Vec<(FaceId, EdgeId, VertexId)> {
+        body.faces()
+            .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .map(|f| {
+                let used = f.uses().find_map(|u| {
                     let e = u.edge();
                     let v = [e.start(), e.end()]
                         .into_iter()
                         .find(|v| v.point().distance(touch) < 1e-9)?;
                     matches!(e.shape(), EdgeShape::Curve { .. }).then_some((e.id(), v.id()))
                 });
-                used.unwrap()
+                let (edge, vertex) = used.unwrap();
+                (f.id(), edge, vertex)
             })
-            .collect();
-        assert_eq!(faces.len(), 2);
-        assert_ne!(own[0].1, own[1].1);
-        let fault = PoleFault {
-            face: faces[0],
-            radius: 50.0,
-            pole: touch,
-            link: PoleLink::Rail { at: 0.5 },
+            .collect()
+    }
+
+    /// A use of `on`'s face run over the pole `at`, that kept `of`'s uses; and a rail through it.
+    fn over_and_rail(
+        body: &Brep,
+        at: Point3,
+        (on, edge, vertex): (FaceId, EdgeId, VertexId),
+        of: Option<FaceId>,
+    ) -> [InsertError; 2] {
+        let ball = ball_of(body, on);
+        let (sense, t) = (Sense::Forward, 0.5);
+        let link = PoleLink::Over { edge, sense, at: t };
+        let seen = DraftFault {
+            ball,
+            rim: of.map_or_else(Vec::new, |f| rim(&body.edit(), f).unwrap()),
+            fault: Some(PoleFault { pole: at, link }),
         };
         let cause = FinishCause::Geometry(GeometryCause::OutsideDomain {
-            face: faces[0],
-            edge: own[0].0,
-            sense: Sense::Forward,
-            at: 0.0,
+            face: on,
+            edge,
+            sense,
+            at: t,
         });
-        for picked in [[own[0].0, own[1].0], [own[1].0, own[0].0]] {
-            for (&face, &(_, vertex)) in faces.iter().zip(&own) {
-                let seen = DraftFault {
-                    fault,
-                    rim: rim(&body.edit(), face).unwrap(),
-                };
-                let refused = InsertError::Finish(Box::new(cause.clone()), Some(Box::new(seen)));
-                let want = InsertError::AtPole {
-                    face: Some(face),
-                    vertex,
-                    link: fault.link,
-                    cause: Box::new(refused.clone()),
-                };
-                assert_eq!(named(&body, &ask(&picked), refused), want);
-            }
-            let bare = DraftFault {
-                fault,
-                rim: Vec::new(),
-            };
-            let bare = InsertError::Finish(Box::new(cause.clone()), Some(Box::new(bare)));
-            let rail = InsertError::CornerSolve {
-                vertex: own[0].1,
+        [
+            InsertError::Finish(Box::new(cause), Some(Box::new(seen))),
+            InsertError::CornerSolve {
+                vertex,
                 at: None,
-                cause: CornerError::OverPole(PoleRail {
-                    face: faces[0],
-                    radius: 50.0,
-                    pole: touch,
-                    at: 0.5,
-                }),
-            };
-            for refused in [bare, rail] {
-                assert_eq!(named(&body, &ask(&picked), refused.clone()), refused);
+                cause: CornerError::OverPole {
+                    centre: ball.frame().origin(),
+                    pole: at,
+                    at: t,
+                },
+            },
+        ]
+    }
+
+    /// Two balls of one radius that touch at a pole of each, with a vertex each on the one point.
+    /// A witness is on the ball its centre says, whichever is picked first: that ball's vertex is
+    /// named, and its face where the witness kept uses of it. Where only the other ball's edge is
+    /// asked the failure is not at an end of it, and stays a defect; as it does where the uses
+    /// kept are the other ball's.
+    #[test]
+    fn of_two_balls_touching_at_the_pole_only_the_witnesss_own_is_named() {
+        let doc = scx_brep::Document::default();
+        let (low, high) = (ball_at(0.0), ball_at(100.0));
+        let (body, _) = scx_brep::compound(&[&low, &high], &doc).unwrap();
+        let touch = Point3::new(0.0, 0.0, 50.0);
+        let own = touching(&body, touch);
+        assert_eq!(own.len(), 2);
+        assert_ne!(own[0].2, own[1].2);
+        for (mine, other) in [(own[0], own[1]), (own[1], own[0])] {
+            let (face, edge, vertex) = mine;
+            let [kept, rail] = over_and_rail(&body, touch, mine, Some(face));
+            let [bare, _] = over_and_rail(&body, touch, mine, None);
+            for picked in [&[edge][..], &[edge, other.1], &[other.1, edge]] {
+                for (refused, told) in [(&kept, Some(face)), (&bare, None), (&rail, None)] {
+                    let got = named(&body, &ask(picked), refused.clone());
+                    let InsertError::AtPole {
+                        face: f,
+                        vertex: v,
+                        cause,
+                        ..
+                    } = &got
+                    else {
+                        unreachable!("{got:?}")
+                    };
+                    assert_eq!((*f, *v), (told, vertex));
+                    assert_eq!(**cause, *refused);
+                }
+            }
+            for refused in [kept, bare, rail] {
+                let got = named(&body, &ask(&[other.1]), refused.clone());
+                assert_eq!(got, refused);
+            }
+            let [crossed, _] = over_and_rail(&body, touch, mine, Some(other.0));
+            for picked in [&[edge][..], &[other.1], &[edge, other.1]] {
+                let got = named(&body, &ask(picked), crossed.clone());
+                assert_eq!(got, crossed);
             }
         }
-        // one ball's edge alone asked: the rail's vertex is no other's, its face not told
-        let rail = InsertError::CornerSolve {
-            vertex: own[0].1,
-            at: None,
-            cause: CornerError::OverPole(PoleRail {
-                face: faces[0],
-                radius: 50.0,
-                pole: touch,
-                at: 0.5,
-            }),
+    }
+
+    /// Two halves of one ball as two solids, each with its own vertex on the pole: uses kept of
+    /// one name it; none kept, or a rail, may be either's, though one alone is asked.
+    #[test]
+    fn of_two_halves_of_one_ball_a_witness_without_uses_names_neither() {
+        let doc = scx_brep::Document::default();
+        let half = |y: f64| {
+            with_cx(|cx| {
+                let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+                let on = Frame::new(Point3::new(-60.0, y, -60.0), up, x).unwrap();
+                let size = [120.0, 60.0, 120.0].map(Length::from_mm);
+                let tool = scx_make::block(&on, size, cx).unwrap().body;
+                boolean(&ball_at(0.0), &tool, BooleanOp::Intersect, cx)
+                    .unwrap()
+                    .body
+            })
         };
-        let got = named(&body, &ask(&[own[0].0]), rail);
-        assert!(
-            matches!(got, InsertError::AtPole { face: None, vertex, .. } if vertex == own[0].1),
-            "{got:?}"
-        );
+        let (body, _) = scx_brep::compound(&[&half(0.0), &half(-60.0)], &doc).unwrap();
+        let pole = Point3::new(0.0, 0.0, 50.0);
+        let mut own = touching(&body, pole);
+        own.dedup_by_key(|o| o.2);
+        assert_eq!(own.len(), 2);
+        for mine in own {
+            let (face, edge, vertex) = mine;
+            let [kept, rail] = over_and_rail(&body, pole, mine, Some(face));
+            let got = named(&body, &ask(&[edge]), kept);
+            assert!(
+                matches!(got, InsertError::AtPole { face: Some(f), vertex: v, .. } if (f, v) == (face, vertex)),
+                "{got:?}"
+            );
+            let [bare, _] = over_and_rail(&body, pole, mine, None);
+            for refused in [bare, rail] {
+                assert_eq!(named(&body, &ask(&[edge]), refused.clone()), refused);
+            }
+        }
+    }
+
+    /// An open loop of another body's face that has the asked ball's id: neither that face nor
+    /// its pole is told, on the same ball or on a plane. The body's own loop, open the same way,
+    /// is.
+    #[test]
+    fn an_open_loop_of_another_drafts_face_with_the_balls_id_is_told_as_it_is() {
+        let p = posts();
+        let turned = |of: &Brep| {
+            let mut draft = of.edit();
+            draft.edit_face(p.ball, |f| {
+                let u = &mut f.loops[p.loops[1]].uses[0];
+                *u = moved(u, Vec2::new(1.0, 0.0));
+            });
+            draft
+        };
+        let picked = ask(&[p.uprights[0]]);
+        let cause = || open(&p, p.loops[1], 0);
+        let own = finish(&p, &turned(&p.body), cause());
+        let got = named(&p.body, &picked, own.clone());
+        let beside = InsertError::BesidePole {
+            face: p.ball,
+            vertex: p.at[0],
+            cause: Box::new(own),
+        };
+        assert_eq!(got, beside);
+        let other = posts_of(16.0);
+        assert_eq!((other.ball, other.loops), (p.ball, p.loops));
+        let refused = finish(&p, &turned(&other.body), cause());
+        assert!(matches!(&refused, InsertError::Finish(_, Some(_))));
+        let got = named(&p.body, &picked, refused.clone());
+        assert_eq!(got, refused);
+        // the same number on a plane
+        let mut flat = p.body.edit();
+        let plane = p.body.faces().find_map(|f| match f.surface() {
+            s @ Surface::Plane(_) => Some(s.clone()),
+            _ => None,
+        });
+        flat.edit_face(p.ball, |f| f.surface = plane.unwrap());
+        let refused = finish(&p, &flat, cause());
+        assert!(matches!(&refused, InsertError::Finish(_, None)));
+        let got = named(&p.body, &picked, refused.clone());
+        assert_eq!(got, refused);
+    }
+
+    /// The rail's pole and centre in a [`CornerError`] do not make it larger: errors that hold it
+    /// are at their own limit.
+    #[test]
+    fn a_corners_error_is_no_larger_for_the_pole() {
+        assert!(size_of::<CornerError>() <= 64);
     }
 
     fn ask(edges: &[EdgeId]) -> [BlendAsk; 1] {
@@ -777,14 +933,13 @@ mod tests {
         for (i, v) in p.at.into_iter().enumerate() {
             let link = PoleLink::Rail { at: 0.5 };
             let fault = PoleFault {
-                face: p.ball,
-                radius: ball_of(&p.body, p.ball).radius().mm(),
                 pole: p.body.vertex(v).unwrap().point(),
                 link,
             };
             let seen = DraftFault {
-                fault,
+                ball: ball_of(&p.body, p.ball),
                 rim: rim(&p.body.edit(), p.ball).unwrap(),
+                fault: Some(fault),
             };
             let refused =
                 InsertError::Finish(Box::new(open(&p, p.loops[0], 0)), Some(Box::new(seen)));

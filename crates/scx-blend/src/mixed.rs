@@ -833,7 +833,7 @@ fn finish(
     let mut contact = |side: &PatchSide, face: FaceId, s: &Surface| {
         let support = body.face(face).ok_or(CornerError::Faces)?.surface();
         let on_face = pcurve_of(&side.curve, support, side.interval, res)
-            .map_err(|e| over_pole((face, support), &side.curve, res, e))?;
+            .map_err(|e| over_pole(support, &side.curve, res, e))?;
         Ok::<_, CornerError>(Contact {
             on_face_stands: None,
             face,
