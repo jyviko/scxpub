@@ -608,7 +608,7 @@ fn plan_all(
             let mut made = parts.face(mesh, points, face.id(), budget, |mesh, points, budget| {
                 points.interior = crate::curved::Interior::default();
                 if let Some((c, _)) = first.as_ref() {
-                    c.prepare_interior(face.id(), points);
+                    c.prepare_interior(*face, points);
                 }
                 let result = mesh_face(
                     mesh,

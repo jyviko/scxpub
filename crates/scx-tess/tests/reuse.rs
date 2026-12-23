@@ -50,8 +50,16 @@ enum Base {
     Net(Arc<NurbsSurface<3>>),
 }
 
-/// A bicubic net 100 mm square, its inner points' heights up to 6 mm, one of them raised.
+/// A bicubic net 100 mm square, its points' heights up to 6 mm, one of them raised.
 fn net(raise: f64) -> Base {
+    net_of(|i, j| {
+        let z = 3.0 * sin(1.7 * i as f64) + 3.0 * cos(1.3 * j as f64 + i as f64);
+        if (i, j) == (3, 4) { z + raise } else { z }
+    })
+}
+
+/// A bicubic net 100 mm square, 8 by 8 points at the heights `z`.
+fn net_of(z: impl Fn(usize, usize) -> f64) -> Base {
     const N: usize = 8;
     let mut knots = vec![0.0; 4];
     knots.extend((1..N - 3).map(|i| i as f64 / (N - 3) as f64));
@@ -61,9 +69,7 @@ fn net(raise: f64) -> Base {
     let mut pts = Vec::new();
     for i in 0..N {
         for j in 0..N {
-            let z = 3.0 * sin(1.7 * i as f64) + 3.0 * cos(1.3 * j as f64 + i as f64);
-            let z = if (i, j) == (3, 4) { z + raise } else { z };
-            pts.push([at(i), at(j), z]);
+            pts.push([at(i), at(j), z(i, j)]);
         }
     }
     let net = Net::new(N, N, pts).unwrap();
@@ -391,28 +397,21 @@ fn a_net_changed_at_one_control_point_reuses_no_reading_of_the_old_one() {
     }
 }
 
-/// A surface equal but for the sign of a zero in its frame gives points equal but for the
-/// sign of a zero: another content, so nothing of the first is kept.
+/// Two nets flat over the same part, at height `0.0` and at `-0.0`: equal under `==`, their
+/// points there equal but for a zero's sign. To the bit they are two surfaces, so neither is
+/// drawn with the other's points.
 #[test]
-fn a_frame_with_a_negative_zero_is_another_surface() {
-    let base = Base::Cylinder(40.0);
-    let made = base.sheet(&base.holes(3));
-    let turned = |x: Vec3| {
-        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, x).unwrap();
-        let mut d = made.clone().into_draft();
-        let id = made.faces().next().unwrap().id();
-        d.face_mut(id).unwrap().surface =
-            Surface::Cylinder(Cylinder::new(frame, mm(40.0), Sense::Forward).unwrap());
-        d.finish(&Document::default())
-            .map_err(|u| u.cause)
-            .unwrap()
-            .0
-    };
-    let (a, b) = (turned(Vec3::X), turned(Vec3::new(1.0, 0.0, -0.0)));
+fn a_net_with_a_negative_zero_is_another_surface() {
+    let flat = |zero: f64| net_of(|i, _| if i < 5 { zero } else { i as f64 });
+    let (a, b) = (flat(0.0), flat(-0.0));
+    assert_eq!(a.surface(), b.surface());
+    let holes = a.holes(3);
+    let bodies = [a.sheet(&holes), b.sheet(&holes)];
     let mut cache = DisplayCache::default();
-    let mut sum = Reused::default();
-    for body in [&a, &b, &a] {
-        agree(body, &spec(0.004), &mut cache, &mut sum, "signed zero");
+    for body in [&bodies[0], &bodies[1], &bodies[0]] {
+        let mut sum = Reused::default();
+        agree(body, &spec(0.002), &mut cache, &mut sum, "signed zero");
+        assert_eq!((sum.checks, sum.points), (0, 0));
     }
 }
 

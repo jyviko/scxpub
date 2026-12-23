@@ -6,7 +6,7 @@ use super::{Part, Parts};
 use crate::curved::{Lines, Points, Rules};
 use crate::face::flipped;
 use crate::{EdgePolyline, Mesh, TessSpec};
-use scx_brep::{Brep, Edge};
+use scx_brep::{Brep, Edge, Face};
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 use std::sync::Arc;
@@ -126,7 +126,7 @@ impl DisplayCache {
         body: &Brep,
         spec: &'a TessSpec,
         grids: &'a crate::grid::Grids,
-    ) -> impl FnMut(scx_brep::Face<'_>) + 'a {
+    ) -> impl FnMut(Face<'_>) + 'a {
         self.select(body, spec);
         self.reused_grids = 0;
         let old = std::mem::take(&mut self.grids);
@@ -144,7 +144,7 @@ impl DisplayCache {
                 .and_then(|s| s.body.face(f.id()))
                 // Grid::sampled rechecks the trimmed parameter box. A
                 // different inner loop need not invalidate the net itself.
-                .filter(|before| f.surface() == before.surface())
+                .filter(|before| f.same_surface(*before))
                 .and_then(|_| old.get(&f.id()));
             if let Some((grid, reused)) = grids.prepare(f, spec, prev) {
                 *kept += usize::from(reused);
@@ -252,15 +252,19 @@ impl DisplayCache {
         self.lattice_points
     }
 
-    pub(crate) fn prepare_interior(&self, face: scx_brep::FaceId, points: &mut Points) {
+    pub(crate) fn prepare_interior(&self, face: Face<'_>, points: &mut Points) {
         points.interior.allowance = self.available.min(SITES);
-        let prior = self
-            .last
-            .as_ref()
-            .and_then(|s| s.parts.get(face.index()))
+        let last = self.last.as_ref();
+        let prior = last
+            .and_then(|s| s.parts.get(face.id().index()))
             .and_then(Option::as_ref);
         points.interior.prior = prior.and_then(|p| p.notes.interior.clone());
-        points.interior.previous = prior.and_then(|p| p.notes.checks.clone());
+        // Everything a history holds is read off its surface, so it stands only for the same
+        // surface to the bit ([`Face::same_surface`]).
+        points.interior.previous = prior.and_then(|p| p.notes.checks.clone()).filter(|_| {
+            last.and_then(|s| s.body.face(face.id()))
+                .is_some_and(|before| face.same_surface(before))
+        });
     }
 
     pub(crate) fn charge_interior(&mut self, points: &Points) {
