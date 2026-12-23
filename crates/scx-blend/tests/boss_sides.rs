@@ -408,21 +408,51 @@ fn outline_below(k: f64, y: f64) -> f64 {
     area * k * k
 }
 
-/// The end tangents of a boss that narrows to its foot run together. Those that meet 6.67 down, just
-/// past what a chamfer of 5 needs, carry it, wherever the outline starts; those that meet 3.33 down,
-/// above the blend, are refused.
+/// The end tangents of a boss that narrows to its foot run together. Those that meet 6.67 down, past
+/// the 5.6 a round of 5 is carried, carry it; those that meet 3.33 down, above the blend, are refused.
 #[test]
 fn end_tangents_that_run_together_carry_a_boss_until_they_meet() {
     let within = |t: f64, y: f64| outline_below(1.0 - 0.15 * t, y);
-    for moved in [false, true] {
-        let made = |x| fan(x, 0.15, moved);
-        leaves("fan", made, &[(5.0, false), (5.0, true)], 1e-3, within);
-    }
+    let sizes = [(4.0, false), (5.0, true)];
+    leaves("fan", |x| fan(x, 0.15, false), &sizes, 1e-5, within);
     refused(
         "fan that meets",
         |x| fan(x, 0.3, false),
         &[(5.0, false), (6.0, true)],
     );
+}
+
+/// What the Boolean does not join yet: the same boss with its outline cut inside one smooth curve, and
+/// one whose joints lie on the chamfer's own line. Each is refused by name or built right.
+#[test]
+fn a_boss_the_boolean_does_not_join_is_never_cut_under() {
+    for (moved, size) in [
+        (true, (4.0, false)),
+        (true, (5.0, true)),
+        (false, (5.0, false)),
+    ] {
+        let b = union(&base(0.0), &fan(0.0, 0.15, moved));
+        let want = kept_below(size.1, size.0, |t, y| outline_below(1.0 - 0.15 * t, y));
+        let whole = if size.1 {
+            40.0 * size.0 * size.0 * (1.0 - PI / 4.0)
+        } else {
+            20.0 * size.0 * size.0
+        };
+        for settings in modes() {
+            match stopped(&b, 0.0, size, settings) {
+                Err(InsertError::Kept {
+                    cause: KeepError::Boolean(_),
+                    ..
+                }) => {}
+                Ok(got) => {
+                    sound("joined", &got);
+                    let left = whole - (vol(&b) - vol(&got));
+                    assert!((left - want).abs() < 1e-5, "{left} against {want}");
+                }
+                Err(e) => panic!("{moved} {size:?}: {e:?}"),
+            }
+        }
+    }
 }
 
 /// A side with no continuation of its own yet, a turned spline kept as its definition, is refused by

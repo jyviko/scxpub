@@ -149475,5 +149475,7 @@ Tests and evidence only; no kernel code.
 - Two walls each upright within the tilt may cross along a line that leans many times as far; the foot's corners are read too (`corners_lean`). Walls y = +-(0.01 x + 2e-7 z): the tip stays where it was, 40 up.
 - A torus about the support's normal is lowest along a whole circle. One point of it is asked: from it along the circle to any point in the face, the face's boundary is crossed at that height, and the edges are read as well.
 - Limits, refused by name: sides are carried 9/8 of the depth, so sides that meet between the blend and that depth are refused unless the meeting is read in closed form; a turned spline side (a procedural surface) has no continuation.
+- Limits of the Boolean, refused by name (`KeepError::Boolean`), found on a boss with a closed spline outline whose sides narrow to its foot: the outline cut inside one smooth curve (the body and the carried boss share
+  that wall, `EdgeSurface`), and a chamfer whose own line runs through the outline's joints (`AfterFoot(Build)`). Meeting the carried boss with the body less its boss, grown by a slab above the support, would leave no wall shared by both.
 - Not covered: a cut through the part under a concave round reads its walls upright over the foot's width.
 - sampled: none added. retries: none.
