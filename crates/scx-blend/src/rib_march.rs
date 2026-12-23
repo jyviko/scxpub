@@ -1360,14 +1360,27 @@ impl<'s> Partials<'s> {
                 one = one && !k.knots().iter().any(knot);
             }
         }
+        // no knot is inside the box, so its middle is in its one piece, but where the middle rounds
+        // to the box's high side that side may be a knot: the piece is the one below it
+        let mid = uv.mid();
+        let side = |m: f64, lo: f64, hi: f64| {
+            if lo < hi && m >= hi {
+                Approach::Below
+            } else {
+                Approach::Above
+            }
+        };
+        let sides = [
+            side(mid.x, uv.x_min(), uv.x_max()),
+            side(mid.y, uv.y_min(), uv.y_max()),
+        ];
         let jet = |u: Ivl, v: Ivl| match s {
-            Surface::Nurbs(_) => Patch::new(s, &uv)?.jet_tight(u, v),
+            Surface::Nurbs(_) => Patch::at_from(s, mid, sides)?.jet_tight(u, v),
             _ => s.jet_over(Extent2d::from_corners(
                 Point2::new(u.lo, v.lo),
                 Point2::new(u.hi, v.hi),
             )?),
         };
-        let mid = uv.mid();
         if one
             && let Some(over) = jet(
                 Ivl::new(uv.x_min(), uv.x_max()),
@@ -4061,6 +4074,9 @@ mod tests {
             let (slope, _) = read(&fold, u0, u1).unwrap();
             assert!(holds(slope, want), "{u0} {u1}: {slope:?}");
         }
+        // a box one float wide below the fold: its rounded middle is the fold itself
+        let (slope, _) = read(&fold, 0.5_f64.next_down(), 0.5).unwrap();
+        assert!(holds(slope, 0.0), "{slope:?}");
         assert!(read(&fold, 0.4, 1.2).is_none());
     }
 
