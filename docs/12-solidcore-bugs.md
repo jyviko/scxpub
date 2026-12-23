@@ -48,6 +48,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead (scx carries it, row `PF3040`).
 - [`chamfer-across-g1-seam-creased`](#chamfer-across-g1-seam-creased): an equal chamfer round a hole rim that crosses G1 seams of its wall where the curvature jumps is built as pieces that crease, though the rim is smooth.
+- [`chain-radius-law-moves-with-parametrisation`](#chain-radius-law-moves-with-parametrisation): one changing radius along a chain of edges puts its breaks where the curves are parametrised, not where the length puts them (differs on purpose)
 - [`chamfer-section-chord-setback`](#chamfer-section-chord-setback): an equal chamfer between faces whose sections are circles stands its feet the straight distance from the edge, not the distance along each face (differs on purpose, ruling D59).
 - [`chamfer-held-at-feet-short-on-a-round`](#chamfer-held-at-feet-short-on-a-round): an equal chamfer on a closed rim that crosses onto a round is built much smaller than asked on the round.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
@@ -6779,7 +6780,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   scx-lab `cases/spindles.points` hold the raw faces, 2, 8, 16 and 32 for both forms, and do not show the difference.
 - Row: PF7134. Seen: pin 6fc7c8262c, 0711cd35e3.
 
-
 ### `pushed-control-point-refused-before-it-folds`
 
 **solidcore refuses a flat top whose inner control point is moved in its own plane from the point where the control net leaves the face, though the surface does not fold until later.**
@@ -6866,3 +6866,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6fc7c8262c): `query/same_surface.rs` `same_meridian_control_net` bounds what the knots do by `degree * gap * span`, here 6e-12, so one surface at 1e-5. Read in the source, not run.
 - scx (row PF7361): carried the rule until then; the bound now holds the gap against the least stretch and the weights' spread, and what it does not prove goes to the certified comparison of the two curves.
 - Row: none. Evidence: crates/scx-surface/tests/same_revolution.rs `knots_a_little_apart_in_a_short_stretch_are_two_surfaces`.
+
+
+### `chain-radius-law-moves-with-parametrisation`
+
+**One changing radius along a chain of edges puts its breaks where the edges' curves are parametrised, not where the length puts them (differs on purpose).**
+- Input: a line 4 long running on into a quarter of the ellipse of semi-axes 8 and 5, both edges in one variable round, its law with a smooth break at 0.7.
+- Truth (what is asked: the radius runs evenly along the length): the break lies 0.7 of the chain's whole length along.
+- solidcore (6fc7c8262c, `FilletLaw::chain_of_radii`, read, not run): an edge's share is its parameter interval stretched so the speeds agree at the joints. The break falls at 0.530 of the ellipse's length for the rational curve an extrude makes, and would fall at 0.547 for the same ellipse by its angle; the radius also changes at another rate per millimetre on each side of the joint.
+- scx (PF5833): an edge's share is its length over the chain's. Chains of lines and arcs alone are the same in both.
+- Evidence: `crates/scx-blend/tests/law_arc_length.rs` `a_law_along_a_chain_runs_evenly_along_its_whole_length` (one parabola held two ways).
+- Row: PF5833 (scx differs on purpose). Seen: pin 6fc7c8262c.
