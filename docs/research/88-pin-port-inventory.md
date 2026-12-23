@@ -152796,3 +152796,30 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+
+## PF7332, PF7333 as built (12-23): a round beside a falling step ends on the level plane it stands on
+
+- Case: the case lab's step corner. A concave round of radius 3 ends on a level face beside a step that falls away. The side edge there is 2 long, so one
+  rail ends 1 past the edge's far vertex W, over the step. The level face's plane runs on to it and the round ends on that plane: it fills
+  `10 R^2 (1 - pi/4)` = 19.3141653, integrated apart from the code. Followed down the step it would fill 19.3153943 at 5 degrees.
+- **PF7333, the refusal at 30 degrees.** `runout::spoke` (row BL35s, our own, asked before the pin's `rail_passes_side_edge_end`) took the end: it asked
+  for W's next edge N on the end face, not where N goes. The cut runs from the other rail's foot to the rail's end, on one side of the side edge's line. An
+  N that leaves W to the other side, or along the line, never meets it. `spoke` now asks that N leaves to the foot's side; else the end is
+  `turned_back`'s, as in the pin.
+- **PF7332, 0.0012 mm3 too much on nets at 5 degrees, under either proof.** `turned_back` read planes and lines only, so with the faces as nets the rail was run down the step.
+  The pin reads any planar surface (`is_planar`). Now the supports and the end face are read on the plane each is proved to lie on within the
+  approximation tolerance (`flat::plane_bound`, the proved bound kept), and the side edge on its line. **The faces keep their nets.** Where a face beside it is
+  a net, the cap edge from W to the cut's own end is measured as built against both faces, the analytic one too (`cap_bound`, `curve_surface_gap`); the larger
+  proved bound is its recorded accuracy. Not proved within the zone, or a net that peels away past its face: refused by name (`ViaSetback`, `NotPlanar`).
+- With it: a concave round's rail that crosses nothing on a net that stops at W is asked for a turned-back end too (a convex one is not: its end face
+  may run on smoothly there, row PF1863); a second rail past its side edge's far end is told as that (`Missed::SecondFar`), not as crossing nothing; the foot
+  on a net is searched on the caller's budget; the side edge that goes is not held against the end face's cut (`Ctx::gone`).
+- That the rail ends before it leaves its face (`plan::past_end_face`) is row PF7438's proof on the net itself. This row first read a net's proved plane there;
+  with PF7438 in, every case here builds alike without it, so it is not there.
+- Tests: scx-blend `a_round_beside_a_falling_step_ends_on_the_level_plane` (1, 5, 15, 30 and 60 degrees, both wing orders, planes and nets, Sample and
+  Prove), the same turned and moved off the origin (5 and 30), and `only_an_edge_leaving_to_the_foots_side_meets_the_cut` (N to each side and exactly along).
+- Controls: the cap's gap from an analytic side, a net that peels away, halts told as themselves (`cap_tests`); a second far crossing and the charged foot (`far_tests`);
+  on nets, a smooth continuation past W, two rails past one end of a step, and two falling steps.
+- Left open: a step that rises by 11 degrees or more, refused `TooLarge` naming 1.99; the pin refuses 15 too. Split outlines beside the step are PF6974's.
+- sampled: none. retries: none. slow-downs: one recognition per net among three faces at such an end, not measured. pin-shape: `turned_back` reads what the pin's reads.
+  forgone: none. splits: none. solidcore bugs: none.

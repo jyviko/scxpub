@@ -9457,6 +9457,54 @@ fn stands_at(upper: f64) -> Option<Recorded> {
     })
 }
 
+/// What a turned-back end's cap edge `line` over `over` records where a face beside it is a net
+/// ([`Insert::cap_turned_back`], row `PF7332`): the proved bound on how far the edge as built lies
+/// from each of the faces `sides`, the larger one. The line is on the plane the net is proved to
+/// lie on over its face, and runs past it, and its end is the cut's own, not the point the rail was
+/// read to end at: so both sides are measured, the analytic one too. `None` between two
+/// analytic faces, whose cap records nothing.
+///
+/// # Errors
+///
+/// The end at `v` refused as [`SetbackWhy::NotPlanar`] where the edge is not proved within the
+/// zone of a side; [`InsertError::Exhausted`] and [`InsertError::Stopped`] as themselves.
+fn cap_bound(
+    line: &Curve,
+    over: &Extent1d,
+    sides: &[Surface],
+    (v, zone): (VertexId, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Recorded>, InsertError> {
+    let is_net = |s: &Surface| matches!(s, Surface::Nurbs(_));
+    if !sides.iter().any(is_net) {
+        return Ok(None);
+    }
+    let refused = InsertError::ViaSetback {
+        vertex: v,
+        event: CornerEvent::End(EndKind::OnEndFace),
+        why: SetbackWhy::NotPlanar,
+    };
+    let mut off: f64 = 0.0;
+    for s in sides {
+        match scx_surface::curve_surface_gap(line, over, s, Aim::near(zone), budget, stop) {
+            Ok(b) if b.upper() <= zone => off = off.max(b.upper()),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => return Err(InsertError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(InsertError::Stopped),
+            Ok(_) | Err(_) => return Err(refused),
+        }
+    }
+    stands_at(off.max(f64::MIN_POSITIVE))
+        .map(Some)
+        .ok_or(refused)
+}
+
 /// The accuracy an edge made one with a rail at the zone records (row `PF6447`), `uses` how
 /// it stands on the surface of each use left to it and `had` the accuracy it has: `None` where
 /// that stays. Every use has to be bounded, one use's bound being no word on another. The
@@ -17778,7 +17826,7 @@ impl Insert<'_> {
         self.meet_crests(&crests, &mut spoke_faces, budget)?;
         for (v, tb, cut) in &turned {
             spend(budget, self.stop)?;
-            let caps = self.cap_turned_back(*v, tb, cut)?;
+            let caps = self.cap_turned_back(*v, tb, cut, budget)?;
             spoke_edges.extend(caps);
             spoke_faces.extend([tb.support, tb.end_face]);
         }
@@ -25221,6 +25269,7 @@ impl Insert<'_> {
         v: VertexId,
         tb: &TurnedBack,
         cut: &OnFace,
+        budget: &mut Budget,
     ) -> Result<Vec<EdgeId>, InsertError> {
         if let Some(n) = tb.along {
             return self.cap_rolled_back(v, tb, n, cut);
@@ -25264,6 +25313,7 @@ impl Insert<'_> {
         ))?;
         self.draft.derive(id, Origin::Edge(tb.side))?;
         let mut on = Vec::with_capacity(2);
+        let mut sides = Vec::with_capacity(2);
         for g in [tb.support, tb.end_face] {
             let surface = self
                 .draft
@@ -25276,8 +25326,14 @@ impl Insert<'_> {
                 pcurve_of(&line, &surface, unit, self.res)
                     .map_err(|_| InsertError::Loop { face: g })?,
             );
+            sides.push(surface);
         }
         let [on_s, on_p]: [Curve2; 2] = on.try_into().map_err(|_| bad.clone())?;
+        let zone = self.res.zone().mm();
+        if let Some(off) = cap_bound(&line, &unit, &sides, (v, zone), budget, self.stop)? {
+            let rec = self.draft.edge_mut(id).ok_or_else(|| bad.clone())?;
+            rec.accuracy = Some(Arc::new(off));
+        }
         self.close_gap_with(tb.support, &[(id, on_s, unit)])?;
         self.close_gap_with(tb.end_face, &[cut.clone(), (id, on_p, unit)])?;
         Ok(vec![id])
@@ -35087,5 +35143,111 @@ mod starts_tests {
             })
             .count();
         assert_eq!(retries, 1);
+    }
+}
+
+#[cfg(test)]
+mod cap_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_surface::Plane;
+
+    fn at(x: f64, y: f64, z: f64) -> Point3 {
+        Point3::new(x, y, z)
+    }
+
+    /// A net over `[-2, 2]^2`, on the level plane up to `x = 0` and rising from there to `up` at
+    /// `x = 2`.
+    fn level(up: f64) -> Surface {
+        let rows = [(-2.0, 0.0), (-1.0, 0.0), (1.0, 0.0), (2.0, up)];
+        let poles: Vec<[f64; 3]> = rows
+            .iter()
+            .flat_map(|&(x, z)| [-2.0, 2.0].map(|y| [x, y, z]))
+            .collect();
+        let knots = |n: usize, k: &[f64]| scx_nurbs::KnotVector::new(n, k.to_vec()).unwrap();
+        let net = scx_nurbs_surface::NurbsSurface::new(
+            knots(2, &[-2.0, -2.0, -2.0, 0.0, 2.0, 2.0, 2.0]),
+            knots(1, &[-2.0, -2.0, 2.0, 2.0]),
+            scx_nurbs_surface::Net::new(4, 2, poles).unwrap(),
+            None,
+        );
+        Surface::Nurbs(Arc::new(net.unwrap()))
+    }
+
+    /// The upright plane `y = 0`.
+    fn upright() -> Surface {
+        let frame = Frame::new(
+            at(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        Surface::Plane(Plane::new(frame.unwrap()))
+    }
+
+    fn cap(
+        sides: &[Surface],
+        end: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, InsertError> {
+        let line = Curve::Line(Line::through(end, at(0.0, 0.0, 0.0)).unwrap());
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let v = VertexId::from_raw(0);
+        let zone = Document::default().resolution().zone().mm();
+        cap_bound(&line, &unit, sides, (v, zone), budget, stop)
+            .map(|r| r.map(|r| r.acc.length().mm()))
+    }
+
+    /// The cut's end stands 2e-6 off the analytic end face and on the net: the cap records it,
+    /// either side first. Further off than the zone, it is refused.
+    #[test]
+    fn a_cap_edge_records_its_gap_from_the_analytic_side_too() {
+        for sides in [[level(0.0), upright()], [upright(), level(0.0)]] {
+            let mut b = Budget::unlimited();
+            let got = cap(&sides, at(1.0, 2e-6, 0.0), &mut b, &Stop::new());
+            let got = got.unwrap().unwrap();
+            assert!((2e-6..=1e-5).contains(&got), "{got}");
+            let far = cap(&sides, at(1.0, 2e-5, 0.0), &mut b, &Stop::new());
+            assert!(not_planar(&far), "{far:?}");
+        }
+    }
+
+    fn not_planar(got: &Result<Option<f64>, InsertError>) -> bool {
+        matches!(
+            got,
+            Err(InsertError::ViaSetback {
+                why: SetbackWhy::NotPlanar,
+                ..
+            })
+        )
+    }
+
+    /// The net leaves the level plane past `W`: by more than the zone where the cap runs, it is
+    /// refused by name.
+    #[test]
+    fn a_net_that_peels_away_under_the_cap_is_refused_as_not_planar() {
+        let mut b = Budget::unlimited();
+        let sides = [upright(), level(1e-3)];
+        let got = cap(&sides, at(1.0, 0.0, 0.0), &mut b, &Stop::new());
+        assert!(not_planar(&got), "{got:?}");
+    }
+
+    /// Two planes record nothing, as before; an empty budget and a stop are told as themselves.
+    #[test]
+    fn a_cap_edge_without_a_net_records_nothing_and_a_halt_is_a_halt() {
+        let end = at(1.0, 0.0, 0.0);
+        let mut b = Budget::unlimited();
+        let flat = [upright(), upright()];
+        assert_eq!(cap(&flat, end, &mut b, &Stop::new()).unwrap(), None);
+        let sides = [level(0.0), upright()];
+        let short = cap(&sides, end, &mut Budget::new(0), &Stop::new());
+        assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+        let stop = Stop::new();
+        stop.set();
+        let halted = cap(&sides, end, &mut b, &stop);
+        assert!(matches!(halted, Err(InsertError::Stopped)), "{halted:?}");
     }
 }
