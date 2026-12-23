@@ -825,7 +825,7 @@ mod tests {
         let deep = led(dipping(0.019, -3.0), near, level());
         let named = ChordCrossing {
             support: 0,
-            rolled_off: true,
+            rolled_off: 1,
         };
         assert_eq!(crossing(&deep, on), Some(named));
         let shallow = led(dipping(0.019, -1.0), near, level());
@@ -837,7 +837,7 @@ mod tests {
     fn started(surface: &Surface, uv: Point2, on: Vec3) -> (Vec3, Vec3, Option<bool>) {
         let from = Vec3::ZERO;
         let leg = Leg {
-            off: false,
+            off: 0,
             surface,
             from,
             uv,
@@ -847,7 +847,7 @@ mod tests {
         let e = surface.jet::<0>(uv, ABOVE).get(0, 0).unwrap();
         let last = Point2::new(uv.x, 0.1 * uv.y);
         let slope = leg.leaving(d, e, last, 1e-6, &mut free, &stop);
-        let stays = leg.stays((from, d), up, on, false, 1e-6, &mut free, &stop);
+        let stays = leg.stays((from, d), up, on, End::Seam, 1e-6, &mut free, &stop);
         (slope.unwrap().unwrap(), e, stays.unwrap())
     }
 
@@ -961,7 +961,7 @@ mod tests {
         assert!(net.boundary_collapsed(Boundary::VMin, 0.0).unwrap());
         let half = core::f64::consts::FRAC_1_SQRT_2;
         let leg = Leg {
-            off: false,
+            off: 0,
             surface: &Surface::Nurbs(Arc::new(net)),
             from: Vec3::new(0.0, 0.0, 1.0),
             uv: Point2::new(0.0, 1.0),
@@ -1007,7 +1007,7 @@ mod tests {
         assert!(net.pole_normals(Boundary::VMin).is_err());
         let half = core::f64::consts::FRAC_1_SQRT_2;
         let leg = Leg {
-            off: false,
+            off: 0,
             surface: &Surface::Nurbs(Arc::new(net)),
             from: Vec3::new(0.0, 0.0, 10.0),
             uv: Point2::new(0.0, 1.0),
@@ -1039,7 +1039,7 @@ mod tests {
                 };
                 assert_eq!(net.pole_normals(Boundary::VMin).is_ok(), ulps == 0.0);
                 let leg = Leg {
-                    off: false,
+                    off: 0,
                     surface: &sheet,
                     from: Vec3::new(0.0, 0.0, 10.0),
                     uv: Point2::new(0.75, 0.5),
@@ -1070,7 +1070,7 @@ mod tests {
         for (k, read) in [(36.0, false), (1e-9, true)] {
             let sheet = sharp(k);
             let leg = Leg {
-                off: false,
+                off: 0,
                 surface: &sheet,
                 from: Vec3::ZERO,
                 uv: Point2::new(0.75, 1.0),
@@ -1149,7 +1149,7 @@ mod tests {
                     let near = Point3::ORIGIN + pole + e * 0.02;
                     let last = s.invert(near, None, None, free, &stop);
                     let leg = Leg {
-                        off: false,
+                        off: 0,
                         surface: &s,
                         from: pole,
                         uv: at.unwrap().foot().at,
@@ -1226,7 +1226,7 @@ mod tests {
                     let at = s.invert(Point3::ORIGIN + foot, None, None, free, &stop);
                     let uv = at.unwrap().foot().at;
                     let leg = Leg {
-                        off: false,
+                        off: 0,
                         surface: s,
                         from: c,
                         uv,
@@ -1240,7 +1240,7 @@ mod tests {
                     assert!((slope - want).length() < 1e-7, "{what}: {slope:?} {want:?}");
                     let across = d.cross(c * 1.1 - foot);
                     let across = across * (c - foot).dot(across).signum();
-                    let stays = leg.stays((c, d), across, foot, true, 1e-6, free, &stop);
+                    let stays = leg.stays((c, d), across, foot, End::Foot, 1e-6, free, &stop);
                     assert_eq!(stays, Ok(Some(true)), "{what}");
                 }
             }

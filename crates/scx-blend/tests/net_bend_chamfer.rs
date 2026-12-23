@@ -189,7 +189,9 @@ fn judged(
         }
     };
     println!("BEND {name} {proofs:?} promotion {promoted} d {d}: want {want:.7}: {text}");
-    got.map(|(v, clean, _)| clean && (v - want).abs() <= 1e-4)
+    // the made net stands within the zone: over its area, a third of a zone
+    let within = f64::max(1e-4, 2e-7 * (size(body) - want));
+    got.map(|(v, clean, _)| clean && (v - want).abs() <= within)
 }
 
 /// A side of the slab's section, by its parameter from the chamfered corner.
@@ -407,4 +409,86 @@ fn a_chamfer_between_nets_that_bend_keeps_its_distances() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Row `PF7497`: a wall that bulges, `z = k y (1 - y)` for `y` from 0 to 1, lofted 10 along `x`
+/// between two equal sections, over a flat side `y = 0` down to `z = -10`. The edge between them,
+/// a straight one, chamfered `a` along the wall and `b` down the flat. Truth: the foot on the wall
+/// at arc length `a`, `y` 0.024833398 for `k` 4 and 0.008374189 for `k` 12 (the parabola's length
+/// to 1e-14, the root to 1e-15), the area between the wall and the chord to (0, -b), times 10.
+/// Lengths read as chords of one tangent plane take 0.331409, 0.007005 and 0.674198.
+#[test]
+fn an_unequal_chamfer_under_a_lofted_wall_that_bulges_keeps_its_distances() {
+    let p = |y: f64, z: f64| Point2::new(y, z);
+    let mut wrong = Vec::new();
+    for (k, a, b, taken) in [
+        (4.0, 0.1, 1.0, 0.124_269_088),
+        (4.0, 0.1, 0.05, 0.006_310_447),
+        (12.0, 0.1, 4.0, 0.167_495_519),
+    ] {
+        let outline = || {
+            vec![
+                Segment::line(p(0.0, -10.0), p(1.0, -10.0)),
+                Segment::line(p(1.0, -10.0), p(1.0, 0.0)),
+                Segment::bezier(&[p(1.0, 0.0), p(0.5, 0.5 * k), p(0.0, 0.0)]).unwrap(),
+                Segment::line(p(0.0, 0.0), p(0.0, -10.0)),
+            ]
+        };
+        let sections: Vec<_> = [0.0, 10.0]
+            .map(|x| {
+                let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+                scx_make::loft::Section::new(at, outline())
+            })
+            .into();
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let body = within(proofs, true, |cx| {
+                scx_make::loft::loft(&sections, &scx_make::loft::Loft::new(), cx)
+            })
+            .unwrap()
+            .body;
+            let edge = body
+                .edges()
+                .find(|e| {
+                    let ends = [e.start().point(), e.end().point()];
+                    ends.iter().all(|q| fmath::hypot(q.y, q.z) < 1e-9)
+                })
+                .unwrap();
+            let wall = edge
+                .fins()
+                .map(|f| f.face)
+                .find(|f| {
+                    // the flat side faces along y everywhere, the wall nowhere
+                    let f = body.face(*f).unwrap();
+                    let mid = f.uv_box().unwrap().mid();
+                    let n = f.surface().normal(mid, [scx_nurbs::Approach::Above; 2]);
+                    n.unwrap().as_vec().y.abs() < 0.9
+                })
+                .unwrap();
+            let ask = BlendAsk {
+                edges: vec![edge.id()],
+                size: Size::Chamfer(Chamfer::Distances {
+                    first: mm(a),
+                    second: mm(b),
+                    along: wall,
+                }),
+                section: Section::Chord,
+            };
+            let got = within(proofs, true, |cx| blend(&body, &[ask], cx));
+            let text = match got {
+                Err(e) => format!("{e:?}"),
+                Ok(out) => {
+                    let out = out.done.body;
+                    let r =
+                        within(proofs, true, |cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+                    let miss = size(&body) - size(&out) - taken;
+                    if r.is_clean() && miss.abs() < 1e-6 {
+                        continue;
+                    }
+                    format!("off {miss:+.3e}, clean {}", r.is_clean())
+                }
+            };
+            wrong.push(format!("{k} {a} {b} {proofs:?}: {text}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
