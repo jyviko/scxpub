@@ -1914,6 +1914,12 @@ fn attempt(
     let mut bands = Bands::new(base, &inner.v_breaks);
     let n = set.len();
     let total = if total > 0.0 { total } else { 1.0 };
+    // The strips' rails, moved to the reference where the face lies far out.
+    let shift = reference - Point3::new(0.0, 0.0, 0.0);
+    let far = shift.x.abs().max(shift.y.abs()).max(shift.z.abs()) > LOCAL_REACH * size;
+    let about = (far && set != Set::Area && pieces.iter().any(|p| p.strip.is_some()))
+        .then(|| closure::surface_about(surface, shift))
+        .flatten();
     for (p, (_, len)) in pieces.iter().zip(&sampled) {
         let mut ends = vec![p.lo, p.hi];
         ends.extend(p.breaks());
@@ -2102,14 +2108,29 @@ fn attempt(
             .map_err(|f| fail(at, f))?;
         }
         p.pass(&mut bands, (band, 0), p.hi);
-        let shift = reference - Point3::new(0.0, 0.0, 0.0);
         if let Some(strip) = p.strip.filter(|_| set != Set::Area) {
             let sign = match p.path {
                 Path::Curve { sign, .. } => sign,
                 Path::Segment { .. } => 1.0,
             };
-            // The strip runs on the surface in place, not a moved net ([`Local`]).
-            let strip_terms = Terms::of(surface);
+            // Far out, each rail is read about the reference (a net as the face reads it), so a
+            // strip is the gap and not the coordinates' rounding (PF7347).
+            let still = Vec3::new(0.0, 0.0, 0.0);
+            let (rail, face_reference) = match (local, &about) {
+                (Some(l), _) => (&l.net, shift - l.c),
+                (None, Some(s)) => (s, still),
+                (None, None) => (surface, shift),
+            };
+            let strip_terms = Terms::of(rail);
+            let edge = far
+                .then(|| closure::edge_about(strip.edge, shift))
+                .flatten();
+            let edge_reference = if edge.is_some() { still } else { shift };
+            let near = edge.as_ref().map_or(strip, |edge| Strip {
+                edge,
+                terms: closure::EdgeTerms::of(edge),
+                ..strip
+            });
             let mut ends = ends.clone();
             if let Curve::Nurbs(c) = strip.edge {
                 ends.extend(c.knots().iter().copied().filter(|&k| p.lo < k && k < p.hi));
@@ -2143,7 +2164,15 @@ fn attempt(
                         let rounding = out.rounds.then_some((strip_terms, out.rounding));
                         let at = p.at(t);
                         let w = closure::strip_at(
-                            set, surface, &strip, sign, shift, at, t, out.value, rounding,
+                            set,
+                            rail,
+                            &near,
+                            sign,
+                            [face_reference, edge_reference],
+                            at,
+                            t,
+                            out.value,
+                            rounding,
                         )?;
                         wide = wide.max(w);
                         Ok(())

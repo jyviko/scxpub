@@ -30,8 +30,9 @@
 //! Where the strip or the corner is found wider than the records say (a use off by more than
 //! any of its edge's bounds), that width is taken for `tol`, so the gap shows in the error.
 
-use scx_curve::Curve;
+use scx_curve::{Curve, ParamShift};
 use scx_num::fmath;
+use scx_num::math::Affine;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -106,6 +107,34 @@ impl EdgeTerms {
         let s = self.size;
         Vec3::new(s.x.max(e.x.abs()), s.y.max(e.y.abs()), s.z.max(e.z.abs())) * self.rounds
     }
+}
+
+/// `surface` moved by `-reference`, for the strips of a face far from the origin; `None` for
+/// a kind that is not moved here (a net is by [`crate::face`]'s own local frame).
+///
+/// A strip is as wide as the pcurve stands off its edge, often a few roundings. In the world
+/// both rails round at the body's distance from the origin, 2e-9 at 1e7, so the strip is that
+/// rounding and not the gap: along a rod's rims, 63 mm at a lever of 10, 5e-7 mm3 (PF7347).
+/// The two frames' origins are less the reference first, once each and with no rounding for
+/// frames near the body, and the rails then round at the body's size, as at the origin.
+pub(crate) fn surface_about(surface: &Surface, reference: Vec3) -> Option<Surface> {
+    match surface {
+        Surface::Plane(_)
+        | Surface::Cylinder(_)
+        | Surface::Cone(_)
+        | Surface::Sphere(_)
+        | Surface::Torus(_) => {
+            let moved = surface.transformed(&Affine::translation(-reference));
+            moved.ok().map(|(s, _)| s)
+        }
+        _ => None,
+    }
+}
+
+/// An edge's curve moved by `-reference` on the same parameter, as [`surface_about`].
+pub(crate) fn edge_about(edge: &Curve, reference: Vec3) -> Option<Curve> {
+    let (moved, shift) = edge.transformed(&Affine::translation(-reference)).ok()?;
+    (shift == ParamShift::NONE).then_some(moved)
 }
 
 /// The 3-point Gauss rule's nodes and weights on `[-1, 1]`.
@@ -188,6 +217,8 @@ fn ruled_rounding(
 ///
 /// With `rounding` (the surface's [`Terms`] and the bounds' slice), also the value's
 /// rounding from the two points' ([`ruled_rounding`]) and the reference's subtraction.
+/// `references` are the reference as the surface's points and as the edge's are read: zero for
+/// a rail already moved to it ([`surface_about`], [`edge_about`]).
 ///
 /// Returns the strip's width there, which the records promise is within its `tol`.
 #[allow(clippy::too_many_arguments)]
@@ -196,7 +227,7 @@ pub(crate) fn strip_at(
     surface: &Surface,
     strip: &Strip<'_>,
     sign: f64,
-    reference: Vec3,
+    references: [Vec3; 2],
     (uv, duv): (Point2, Vec2),
     t: f64,
     out: &mut [f64],
@@ -208,9 +239,10 @@ pub(crate) fn strip_at(
     };
     let e = strip.edge.jet::<1>(t, Approach::Above);
     let [de] = e.d;
-    let (p, dp) = (j.point() - reference, su * duv.x + sv * duv.y);
+    let [face, edge] = references;
+    let (p, dp) = (j.point() - face, su * duv.x + sv * duv.y);
     let origin = Point3::new(0.0, 0.0, 0.0);
-    let c = (e.point - origin) - reference;
+    let c = (e.point - origin) - edge;
     ruled(set, p, dp, c, de * sign, -1.0, out);
     if let Some((terms, r)) = rounding {
         let ab = |v: Vec3| Vec3::new(v.x.abs(), v.y.abs(), v.z.abs());
