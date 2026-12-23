@@ -34,13 +34,15 @@
 //! trace would run past it), the band ends at the fold, so the march past that end stops
 //! `MARCH_TO` of the way to it.
 //!
-//! Nothing is sampled: the round is the net the insert certifies, the strips and caps exact.
+//! The strips and caps are exact. The round is the insert's net, certified, or sampled where
+//! the caller samples: its rails then record what they owe, as the insert's do.
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::cert::Basis;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -260,10 +262,6 @@ pub(crate) fn cone_wall(
         Err(GeomError::Stopped) => return Err(InsertError::Stopped),
         Err(_) => return Ok(None),
     };
-    // a net whose bounds are only sampled is not taken here
-    if face.sampled().is_some() {
-        return Ok(None);
-    }
     let (FaceEnd::Capped { rib: rib0, .. }, FaceEnd::Capped { rib: rib1, .. }) =
         (&face.ends()[0], &face.ends()[1])
     else {
@@ -294,6 +292,7 @@ pub(crate) fn cone_wall(
         supports: &supports,
         round: face.surface(),
         rails: face.rails(),
+        sampled: face.sampled(),
         ribs: [rib0, rib1],
         mid: 0.5 * (ts + te),
         res: cx.doc.resolution(),
@@ -475,6 +474,8 @@ struct Pieces<'a> {
     supports: &'a [Surface],
     round: &'a Surface,
     rails: &'a [FaceRail; 2],
+    /// What the rails' bounds owe where the round's net is sampled ([`BlendFace::sampled`]).
+    sampled: Option<Basis>,
     ribs: [&'a Rib; 2],
     /// A spine parameter inside the edge.
     mid: f64,
@@ -576,7 +577,13 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written>
         let &(e, forward) = ribs.get(k)?;
         Some(use_of(e, forward == from_rail0, on, None))
     };
-    let rail_bound = |r: &FaceRail| crate::insert::use_bound(r.bound).ok();
+    let rail_bound = |r: &FaceRail| {
+        match p.sampled {
+            Some(b) => crate::insert::sampled_bound(r.bound, b),
+            None => crate::insert::use_bound(r.bound),
+        }
+        .ok()
+    };
     let mut faces = Vec::with_capacity(5);
     // the strips: along the edge, out to the rail at the end, back along the rail, in at the
     // start
