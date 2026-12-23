@@ -150556,3 +150556,6 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
 - Tests: `heal.rs` `a_gap_two_equal_far_points_hide_is_in_the_joined_edges_record`, `a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in`;
   `groups::tests` `cones_apart_are_two_though_their_apices_round_to_one_point`, `a_foot_far_from_the_origin_loses_no_offset`.
 - sampled: none. retries: none. splits: none.
+- Six NURBS twins recorded under PF6548 with one face fewer than the analytic body (`hole_rim_over_round` `rim_round_small`, `rim_round_2`, `rim_round_2_3`;
+  `sphere_box` `edges_both`, `edges_all`, `edges_both_small`) agree now: the analytic body's extra face was the round parted at a support's seam. Their lines are gone.
+  The two unblended twins of `cone_flat_rim` (PF7110) show their fifth face beside the verdict, since two sound bodies are compared whatever count the case asks.
