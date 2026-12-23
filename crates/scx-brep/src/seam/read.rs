@@ -1089,8 +1089,9 @@ impl SeamPiece {
 
     /// Where `rail`'s last stretch before its end `k` starts, for a curve that runs into the seam's own
     /// vertex there along the seam: all of it within `zone` of the seam's line, within [`RUN`] zones of
-    /// that end, and bending away from the line, so that it crosses the line once at most and lies along
-    /// it nowhere. `None` where that is not proved, where the curve leaves the line at once, within a few
+    /// that end, and going one way from the line at the chart's resolution, so that it is read as one
+    /// crossing at most and lies along it nowhere. That is no exact count of roots: a shallow dip within
+    /// the rounding band can hold two. `None` where that is not proved, where the curve leaves the line at once, within a few
     /// zones, or where the curve's own gap is more than the zone.
     pub(super) fn runs_in(&self, rail: &OnWall<'_>, k: usize, zone: f64) -> Option<f64> {
         let line = self.line?;
