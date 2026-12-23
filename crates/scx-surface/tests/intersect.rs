@@ -1545,6 +1545,37 @@ fn a_point_at_the_allowance_exactly_is_not_past_it() {
     }
 }
 
+/// A frame keeps axes some roundings short of unit, and a distance is one in space, not one along
+/// them (review of PF7023): a point one unit in the last place past the allowance of a ball, a
+/// cylinder and a plane is past it, though along an axis `2^-51` short it reads nearer than the
+/// allowance; at the allowance it is not past.
+#[test]
+fn a_distance_is_read_in_space_whatever_the_frame_s_axes_measure() {
+    let short = 1.0 - 2.0 * f64::EPSILON;
+    let q = 1.0 / 131_072.0;
+    let o = Point3::ORIGIN;
+    let one = Length::from_mm(1.0);
+    let past = |c: &Curve, s: &Surface| curve_point_past(c, 0.0, s, q);
+    let x_short = Frame::from_axes(o, Vec3::X * short, Vec3::Z).unwrap();
+    let z_short = Frame::from_axes(o, Vec3::X, Vec3::Z * short).unwrap();
+    for f in [Frame::WORLD, x_short, z_short] {
+        let ball = Surface::Sphere(Sphere::new(f, one, Sense::Forward).unwrap());
+        let wall = Surface::Cylinder(Cylinder::new(f, one, Sense::Forward).unwrap());
+        for s in [ball, wall] {
+            for (r, is) in [(1.0 + q, false), (1.0 + q + f64::EPSILON, true)] {
+                let c = Circle::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap();
+                assert_eq!(past(&Curve::Circle(c), &s), Some(is), "{r} off {s:?}");
+            }
+        }
+        let flat = Surface::Plane(Plane::new(f));
+        for (z, is) in [(q, false), (q * (1.0 + f64::EPSILON), true)] {
+            let at = Frame::from_axes(Point3::new(0.0, 0.0, z), Vec3::X, Vec3::Z).unwrap();
+            let c = Circle::new(at, one, Sense::Forward).unwrap();
+            assert_eq!(past(&Curve::Circle(c), &flat), Some(is), "{z} off {flat:?}");
+        }
+    }
+}
+
 /// PF7023: [`curve_surface_end_gaps`] against the certified gap search, on random conics cut into
 /// eighths and planes, cylinders, spheres, cones and tori: where the largest distance is proved to
 /// be at an end, the larger end bracket and the search's meet; and each end's exact comparison

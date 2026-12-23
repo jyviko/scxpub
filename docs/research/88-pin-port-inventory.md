@@ -152411,7 +152411,9 @@ sampled: none new. retries: none. splits: none.
     vertex, which stands at the reach to the last digit; the search ended at [9.99999985e-6, 1.000000015e-5] undecided, and the body
     owed `ScxRetry`. An end whose bracket holds the reach is now compared exactly (`scx_surface::curve_point_past`): the stored
     numbers summed exactly from the surface's origin on, the sine and cosine to `2^-150`, for a circle or ellipse against a plane, a
-    sphere or a cylinder. Every other pair stays undecided there. A second form took stage 2's reading of such an end as the
+    sphere or a cylinder. Every other pair stays undecided there. The distance is the one in space from the plane, the centre or
+    the axis: a frame keeps axes some roundings off unit and square, and coordinates along them read a point just past a ball as
+    within it (t2, 1231M). One budget unit per comparison. A second form took stage 2's reading of such an end as the
     answer. Review (t2, 1223W) moved a circle and its plane by `2^26`: an end `1.0001` reach off reads as `0.99987` in doubles
     there, and the window was called within.
     Found in review of a first form, which took the largest distance over the roots and turns `intersect_curve` isolates: those
@@ -152467,6 +152469,8 @@ sampled: none new. retries: none. splits: none.
   a cylinder or a plane against a plane so, not a ball. The two were kept with an edge of four faces between them, which no radial order
   fits, and 16 unions were refused (`Defect(Build)`), 8 of them built with PF7023 alone. `ball_gap` reads the pair: the plane's piece bounded by its
   lines and circles, the ball's proved to be on the plane's side of its middle. The rod's twin was already read so.
+  A line's ends are taken from the point they are measured from, summed exactly from the stored numbers: a line whose parameter
+  starts `2^40` off has its points `3e-5` beside it in doubles (t2, 1231M).
 - scx's union has 9 faces to the pin's 10 for the rod and the ball both: the pin keeps the tip's piece of the slab's top, scx joins the
   strip. The volumes are the same.
 - Tests: `straight_tip` (rod and ball, both tips, both slopes, six operations, Prove and Sample: Full clean, volume by integration,

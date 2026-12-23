@@ -10381,6 +10381,8 @@ fn window_within(
 /// wall, and which side of `1e-5` it starts on is a fact of the stored numbers. What stage 2 read there
 /// says nothing of it: that reading rounds too, by the more the farther the bodies are from the origin.
 ///
+/// perf: one budget unit per such comparison, on top of the reading of the ends.
+///
 /// # Errors
 ///
 /// [`GapError::Undecided`] at an end that comparison leaves open, and as the search.
@@ -10405,6 +10407,10 @@ fn stays_within(
         if reached.exceeds(within).is_some() {
             continue;
         }
+        budget.charge(1).map_err(|e| GapError::Undecided {
+            reached,
+            why: Short::Exhausted(e),
+        })?;
         match curve_point_past(curve, t, surface, within) {
             Some(true) => return Ok(false),
             Some(false) => {}

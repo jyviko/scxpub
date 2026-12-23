@@ -2022,6 +2022,13 @@ pub fn curve_surface_end_gaps(
 /// ellipse against a plane, a sphere or a cylinder; `None` for any other pair, and where this
 /// reading too leaves it open.
 ///
+/// The surface is the kind's own point set: at the radius from the centre, or from the line along the
+/// frame's `z`, or square to it at the origin, distances measured in space. The frame's axes are not
+/// taken for unit or square: a frame keeps axes some roundings off both, and coordinates along such
+/// axes, in which the gap search reads its distances to within its brackets, are off by as much, a
+/// point past the allowance read as within it. So a sphere is read in the coordinates of space, and
+/// `z` is divided out.
+///
 /// Read from the stored numbers, summed exactly from the surface's origin on, so neither the
 /// roundings of a double nor the place of the two in space is in it: only the sine and cosine
 /// round, at `2^-150`, and what is dropped of a coordinate past its three leading doubles. A
@@ -2095,14 +2102,30 @@ pub fn curve_point_past(curve: &Curve, t: f64, surface: &Surface, within: f64) -
             (err == 0.0).then(|| f.sign() > 0)
         }
     };
-    let (r, coordinates) = match kind {
-        Kind::Plane => {
-            let (z, err) = along(axes.z);
-            let size = if z.sign() < 0 { z.neg() } else { z };
-            return above(&size.minus(&of(within)), err);
-        }
-        Kind::Sphere { r } => (r, vec![axes.x, axes.y, axes.z]),
-        Kind::Cylinder { r } => (r, vec![axes.x, axes.y]),
+    // No distance is under zero.
+    if within < 0.0 {
+        return Some(true);
+    }
+    // The distance from the plane, the centre or the axis, squared, is the sum of the squares of the
+    // coordinates along these, over `scale`, the square of the length of `z` where they carry it:
+    // the plane's is along `z`, and the cylinder's are the parts of the product with `z`.
+    let z = axes.z;
+    let long = || {
+        let [x, y, z] = [z.x, z.y, z.z].map(|c| of(c).times(&of(c)));
+        x.plus(&y).plus(&z)
+    };
+    let (r, coordinates, scale) = match kind {
+        Kind::Plane => (0.0, vec![z], long()),
+        Kind::Sphere { r } => (r, vec![Vec3::X, Vec3::Y, Vec3::Z], of(1.0)),
+        Kind::Cylinder { r } => (
+            r,
+            vec![
+                Vec3::new(0.0, z.z, -z.y),
+                Vec3::new(-z.z, 0.0, z.x),
+                Vec3::new(z.y, -z.x, 0.0),
+            ],
+            long(),
+        ),
         Kind::Cone { .. } | Kind::Torus { .. } => return None,
     };
     let (mut square, mut err) = (of(0.0), 0.0);
@@ -2113,10 +2136,10 @@ pub fn curve_point_past(curve: &Curve, t: f64, surface: &Surface, within: f64) -
         square = square.plus(&x.times(&x));
     }
     let far = of(r).plus(&of(within));
-    let past = above(&square.minus(&far.times(&far)), err);
+    let past = above(&square.minus(&far.times(&far).times(&scale)), err);
     let near = of(r).minus(&of(within));
     let short = if near.sign() > 0 {
-        above(&near.times(&near).minus(&square), err)
+        above(&near.times(&near).times(&scale).minus(&square), err)
     } else {
         Some(false)
     };

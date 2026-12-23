@@ -45,10 +45,11 @@ use scx_bodyq::{
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, UvSide, VertexId,
 };
-use scx_curve::Curve;
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Proofs};
 use scx_num::certified::gamma;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -2041,9 +2042,14 @@ fn ball_gap(
         let EdgeShape::Curve { curve, interval } = edge.shape()? else {
             return None;
         };
-        let ([lo, hi], long) = radii(curve, interval, foot)?;
+        let [lo, hi] = radii(curve, interval, foot)?;
         (least, most) = (least.min(lo), most.max(hi));
-        disc = disc.max(first.distance(u.start()?.point()) + long);
+        disc = disc.max(match curve {
+            Curve::Circle(c) => {
+                first.distance(u.start()?.point()) + c.radius().mm() * interval.length()
+            }
+            _ => radii(curve, interval, first)?[1],
+        });
     }
     let size = size + first.to_vec().length() + most;
     let slack = gamma(32) * size;
@@ -2060,24 +2066,59 @@ fn ball_gap(
 }
 
 /// The least and the largest distance of `curve` over `interval` from `p`, a point of its plane, the
-/// first never too large and the second never too small but for rounding, and its length: a line's in
-/// closed form, a circle's those of the whole circle. `None` for any other curve.
-fn radii(curve: &Curve, interval: &Extent1d, p: Point3) -> Option<([f64; 2], f64)> {
+/// first never too large and the second never too small: a line's proved, whatever its parameter
+/// starts from ([`from_point`]); a circle's those of the whole circle, but for rounding of its own
+/// size. `None` for any other curve.
+fn radii(curve: &Curve, interval: &Extent1d, p: Point3) -> Option<[f64; 2]> {
     match curve {
         Curve::Line(l) => {
-            let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+            let square = |v: [Ivl; 3]| {
+                let [x, y, z] = v.map(|c| Ivl::from(c.mag()) * Ivl::from(c.mag()));
+                (x + y + z).sqrt().hi
+            };
+            let [a, b] = [interval.min(), interval.max()].map(|t| from_point(l, t, p));
+            // No point of the line is nearer than the line: its distance is that of either end's
+            // step from `p` crossed with the direction. Past an end the nearest point is the end.
             let d = l.direction();
-            let t = (p - l.origin()).dot(d) / d.dot(d);
-            let at = curve.point(t.clamp(interval.min(), interval.max()));
-            let far = p.distance(a).max(p.distance(b));
-            Some(([p.distance(at), far], a.distance(b)))
+            let [x, y, z] = [d.x, d.y, d.z].map(Ivl::from);
+            let along = |v: [Ivl; 3]| v[0] * x + v[1] * y + v[2] * z;
+            let least = |v: [Ivl; 3]| {
+                let [x, y, z] = v.map(|c| Ivl::from(c.mig()) * Ivl::from(c.mig()));
+                (x + y + z).sqrt().lo
+            };
+            let near = if along(a).lo >= 0.0 {
+                least(a)
+            } else if along(b).hi <= 0.0 {
+                least(b)
+            } else {
+                let across = [
+                    a[1] * z - a[2] * y,
+                    a[2] * x - a[0] * z,
+                    a[0] * y - a[1] * x,
+                ];
+                (Ivl::from(least(across)) / Ivl::from(square([x, y, z]))).lo
+            };
+            let far = square(a).max(square(b));
+            far.is_finite().then_some([near.max(0.0), far])
         }
         Curve::Circle(c) => {
             let (r, d) = (c.radius().mm(), p.distance(c.frame().origin()));
-            Some(([(d - r).abs(), d + r], r * interval.length()))
+            Some([(d - r).abs(), d + r])
         }
         _ => None,
     }
+}
+
+/// The step from `p` to the line's point at `t`, enclosed: summed exactly from the stored numbers
+/// before it is rounded outward. A line's parameter may start far from its edge, and a double of
+/// `o + t d` is then off by a rounding of `o`, not of the point it comes to (review of PF7302).
+fn from_point(l: &Line, t: f64, p: Point3) -> [Ivl; 3] {
+    let (o, d) = (l.origin(), l.direction());
+    [(o.x, d.x, p.x), (o.y, d.y, p.y), (o.z, d.z, p.z)].map(|(o, d, p)| {
+        Expansion::difference(o, p)
+            .add(&Expansion::of(t).mul(&Expansion::of(d)))
+            .enclosure()
+    })
 }
 
 /// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`,
