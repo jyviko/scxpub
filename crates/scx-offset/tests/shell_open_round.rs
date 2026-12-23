@@ -16,7 +16,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
-use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -365,8 +365,8 @@ fn a_block_open_at_its_round_under_thin_walls_keeps_the_strips_beside_it() {
     table.done();
 }
 
-/// Whatever a shell cannot open it refuses (a corner's ball, which the pin opens, and a net's
-/// round under walls that meet before it, among them): a corner's ball, alone and with its rounds, and the
+/// Whatever a shell cannot open it refuses (a corner's ball with its rounds, and a net's round under
+/// walls that meet before it, among them): a corner's ball, alone and with its rounds, and the
 /// round as a net, are opened (less volume than the closed shell leaves) or refused.
 #[test]
 fn an_opening_not_made_is_never_given_back_closed() {
@@ -645,8 +645,7 @@ fn a_block_open_at_one_part_of_its_split_top_opens_that_part() {
         let long = if low { 6.0 } else { 12.0 };
         let made = told(&b, &[part], 1.0);
         if let Ok(done) = &made {
-            let not_opened = |w: &Warning| matches!(w.kind, WarningKind::PickNotHonoured { .. });
-            assert!(!done.report.warnings.iter().any(not_opened));
+            assert_eq!(done.report.warnings, []);
         }
         table.case(
             &format!("part low {low}"),
@@ -759,6 +758,36 @@ fn a_round_a_hair_off_its_cylinder_opens_right_or_not_at_all() {
                 }
             }
         }
+    }
+    table.done();
+}
+
+/// A corner with its three edges rounded 5, open at the ball alone: the rounds keep their walls,
+/// each ending in the plane of the ball's arc, and the ball's octant is open. Closed form; the
+/// pin 0711cd35e3 gives the same five volumes (1857.7854 at wall 1 to 5305.6548 at 4).
+#[test]
+fn a_rounded_corner_opens_at_its_ball_alone() {
+    let b = rounded_corner();
+    let ball = domes(&b);
+    assert_eq!(ball.len(), 1);
+    // A box with the three edges at one corner rounded r.
+    let rounded_box = |[x, y, z]: [f64; 3], r: f64| {
+        x * y * z - (1.0 - PI / 4.0) * r * r * (x + y + z - 3.0 * r) - (1.0 - PI / 6.0) * r * r * r
+    };
+    let mut table = Table::default();
+    for t in [0.5, 1.0, 1.5, 2.0, 3.0, 4.0] {
+        let r: f64 = 5.0 - t;
+        let within = rounded_box([30.0, 16.0, 14.0].map(|s| s - 2.0 * t), r);
+        let want = rounded_box([30.0, 16.0, 14.0], 5.0) - within - PI / 6.0 * (125.0 - r * r * r);
+        let made = shelled(&b, &ball, t);
+        if let Ok(b) = &made {
+            // The body written with a hole of the ball's own edges was left undecided by it.
+            let full = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+            if full.class != Class::Solid || !full.is_clean() {
+                table.0.push(format!("wall {t}: {:?}", full.class));
+            }
+        }
+        table.case(&format!("wall {t}"), &made, want, Some(6 + 3 + 6 + 3 + 3));
     }
     table.done();
 }

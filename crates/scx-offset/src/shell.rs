@@ -1361,8 +1361,9 @@ type Rims = BTreeMap<FaceId, Rim>;
 /// Which open faces the direct writer takes, and how; `None` when the shell is the Boolean
 /// ([`by_boolean`]). It takes them when no two share an edge, the offset kept the body's faces
 /// (or carried its rounds), and each lies on the same surface as its offset's face with both
-/// plain (one loop, no seam or pole: [`Rim::Hole`]), or both caps of one seam and pole, the
-/// inner inside the outer ([`Rim::Band`], research 74 §94, `CO14b`).
+/// plain (one loop, no seam or pole: [`Rim::Hole`]) and no whole edge of the offset's found along
+/// the body's (row `PF7517`), or both caps of one seam and pole, the inner inside the outer
+/// ([`Rim::Band`], research 74 §94, `CO14b`).
 fn direct(
     body: &Brep,
     other: &Done<Offset>,
@@ -1406,6 +1407,17 @@ fn direct(
             return None;
         }
         let rim = if plain(&own) && plain(&top) {
+            // Where the cavity's face has a whole edge along the open face's own (a wall ends
+            // square there, or the whole face opens), the two loops meet along it and one is no
+            // hole of the other: the Boolean cuts it. Found on lines by place, on other curves by
+            // record, and only for the cavity's whole edge: one that runs past the face's, or an
+            // arc written on another frame, is not, so finding none is no proof that the loops
+            // are apart. Two caps are told apart by [`band`]; the seam they share bounds neither.
+            let edges: Vec<EdgeShape> = own.uses().map(|u| u.edge().shape().clone()).collect();
+            let tol = body.resolution().zone().mm();
+            if top.uses().any(|u| runs_on(u.edge().shape(), &edges, tol)) {
+                return None;
+            }
             Rim::Hole
         } else {
             // The band is the outer cap less the inner: the body's face less the cavity's
@@ -3444,6 +3456,56 @@ mod tests {
             unchanged(&made, &other.body, &Passed::Before(before), &copies),
             rest
         );
+    }
+
+    /// A half ball of 5 open at its dome, the flat moved in by 1: the cavity's cap runs from
+    /// height 1 to the pole, its seam on the dome's own. That seam bounds neither cap, so the
+    /// shell is written directly, a band between their two circles.
+    #[test]
+    fn nested_caps_on_one_seam_are_a_band() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mm = Length::from_mm;
+        let ball = scx_make::sphere(&Frame::WORLD, mm(5.0), cx).unwrap().body;
+        let low = Frame::new(
+            Point3::new(-6.0, -6.0, -6.0),
+            scx_num::vector3d::Vec3::Z,
+            scx_num::vector3d::Vec3::X,
+        )
+        .unwrap();
+        let below = scx_make::block(&low, [12.0, 12.0, 6.0].map(mm), cx)
+            .unwrap()
+            .body;
+        let body = boolean(&ball, &below, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let of = |flat: bool| {
+            let mut found = body
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Plane(_)) == flat);
+            let face = found.next().unwrap().id();
+            assert!(found.next().is_none());
+            face
+        };
+        let (flat, dome) = (of(true), of(false));
+        let opened = BTreeSet::from([dome]);
+        let other =
+            crate::join::offset_faces_opened(&body, &[(flat, mm(-1.0))], &opened, Join::Extend, cx)
+                .unwrap()
+                .done;
+        // The two seams are one curve's.
+        let seam = |b: &Brep| {
+            let cap = cap(b, dome).unwrap();
+            b.edge(cap.seam).unwrap().shape().clone()
+        };
+        assert!(runs_on(
+            &seam(&other.body),
+            &[seam(&body)],
+            body.resolution().zone().mm()
+        ));
+        let rims = direct(&body, &other, &opened, true).unwrap();
+        assert!(matches!(rims.get(&dome), Some(Rim::Band(_))));
     }
 
     /// A closed shell handed to the check as the one open at a face is refused for a face with

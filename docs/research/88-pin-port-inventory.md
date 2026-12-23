@@ -151642,9 +151642,24 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   `NotHonoured::ShellNotOpened`.
 - The pin (0711cd35e3, run 12-23): refuses the whole round from wall 1.5 (`EdgeVanishes`), builds it split at 12.5355 as scx does, and split at 11 gives another
   body at 1.5 and 2 (`bug:round-opening-turns-on-its-split`). At one half of the round, and with the flats beside it open, the same volumes as scx.
-- Open: a corner's ball asked open alone is refused (`TopologyChanges`); the pin builds it, `pi / 6 (r^3 - (r - t)^3)` less than the closed shell. The round as a net is
-  refused where the walls pass each other, and built where they do not.
+- Open: the round as a net is refused where the walls pass each other, and built where they do not. A corner's ball asked open alone: PF7517, below.
 - Tests: `shell_open_round.rs` (rounds of 30, 60 and 90 degrees at 0.985 and 1.015 of the thickness and at 2, each with six places of the seam; a round cut back
   over half its length, a far wall with one half open, a round running into a rod of 20: right where the walls reach the round, else refused; a flat in two parts opened at either); a corner on a conic up to 1e-3 off the circle: built 1e-6 off, right or refused farther off; `across.rs` (a middle
   third against the whole length, its pcurve a line and a cubic whose hull is the whole length); `shell.rs` (each half and each of nine tiles left whole, and opened, the middle tiles 10 and 1.5e-5 wide; a tile left in pieces; a wall that ends at the narrow tile).
   Sampled: none. Retries: none. Cost: one surface comparison per open face and face of the result, and for an open face with a rim one point placed on the result, up to 18 more where that one is not told; not measured.
+
+## PF7517 as built (12-23): a shell open at a rounded corner's ball alone
+
+- Case: a block 30 x 16 x 14 with the three edges at a corner rounded 5, open at the ball. The pin (0711cd35e3) builds it: 1857.7854, 2641.9173, 3335.8982, 4472.4756,
+  5305.6548 at walls 1, 1.5, 2, 3, 4. scx refused it (`TopologyChanges`); now the same volumes, against the closed form `closed - pi / 6 (r^3 - (r - t)^3)` to 1e-9.
+- The gap. The ball stays and each round moves in about its axis, so along the arc between them they part by the wall. `step::rev_arc` takes such an arc
+  (`Work::open_ball_beside`: a great circle of the ball square to the round's axis, one radius): the rails are the arc and the moved round's circle in its plane, the wall the
+  plane annulus sector between them. The pin's wall there is ruled between the same two arcs (`create_step_wall`).
+- The corners. At each end three edges besides the arc: the next round's arc, and the two rounds' edges with the flat between them (`Work::ball_corner`). The ball keeps the
+  vertex, both those edges go to the new one, and the two walls share the edge between.
+- The opening. The cavity then comes up along the ball's own edges. `shell::direct` wrote its loop as a hole in the ball, a face of no area, and the gate searched that for
+  over a minute and left it undecided. Where a whole edge of the cavity's face is found along the open face's (lines by place, other
+  curves by record), both of them one plain loop, the shell is now the Boolean, chosen before anything is written. Finding none is no proof that the loops are apart. Two caps
+  of one seam stay a band (`band`): the seam they share bounds neither.
+- The ball with its three rounds stays refused, by the pin too.
+- Tests: `a_rounded_corner_opens_at_its_ball_alone` (also under the Full check), `nested_caps_on_one_seam_are_a_band`. Sampled: none. Retries: none.
