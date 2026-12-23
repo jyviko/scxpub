@@ -58,7 +58,7 @@ use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::Surface;
 
 use crate::cdt::{CdtError, Lenient, Triangulation};
-use crate::chart::Chart;
+use crate::chart::{Chart, Warp};
 use crate::error::{TessDefect, TessError, TessRefusal};
 use crate::ids::{edge_index, face_index};
 use crate::mesh::Mesh;
@@ -1494,6 +1494,67 @@ fn display_scale(
     }
 }
 
+/// How many times as far round a torus face may be at its widest as at its box's centre, where
+/// [`scale`] makes its chart isometric, for the chart to stay one scale ([`chart_of`]): twice,
+/// measured. Elbows of tube 10 about 20 to 36 were all meshed on one scale up to there, and to
+/// 2.5; past it they take up to three times the triangles, then are refused.
+const SQUEEZED: f64 = 2.0;
+
+/// The lines a torus's chart is mapped through ([`chart_of`]). Between two of them the chart is
+/// linear, so more only follow the tube closer; a triangulation's points are held to the chord
+/// in space whatever their number.
+const TUBE_LINES: u32 = 32;
+
+/// The chart a face is triangulated in: its `uv` by the one `scale`, or, on a torus much wider
+/// at its outside than at its box's centre ([`SQUEEZED`]), its `v` mapped so the chart is about
+/// isometric everywhere: `v`'s length over the circumference there (a torus's own conformal
+/// chart). `u` keeps its scale.
+///
+/// One scale shows points along the outside of a tight elbow several times nearer each other
+/// than they stand in space, against their distance across. A point put into a triangle there
+/// is joined to its neighbours along the bend, in triangles too long for the chord, and each
+/// round's centroids ran such fronts across the lattice: 32 rounds and `Defect(Refinement)`
+/// (PF7259, a bend of radius 50 on a tube of 31 at chord 0.05). The other way round, the centre
+/// at the outside, the lattice's own steps are held to the chart ([`WIDE`]).
+///
+/// A `sampled` face's triangles are split in place, with no point put into the triangulation:
+/// it keeps the scale, and the display its triangles.
+fn chart_of(rules: &Rules, lo: Point2, hi: Point2, (su, sv): (f64, f64), sampled: bool) -> Chart {
+    let scaled = Chart::Scaled(su, sv);
+    let Kind::Round {
+        centre,
+        tube,
+        v,
+        pinch: false,
+        ..
+    } = rules.kind
+    else {
+        return scaled;
+    };
+    let round = |y: f64| centre + tube * cos(v.angle(y));
+    let middle = round(0.5 * (lo.y + hi.y));
+    if sampled || centre <= 0.0 || widest(rules, (lo.y, hi.y)) <= SQUEEZED * middle {
+        return scaled;
+    }
+    let step = (hi.y - lo.y) / f64::from(TUBE_LINES);
+    let mut at: Vec<f64> = (0..TUBE_LINES)
+        .map(|i| lo.y + step * f64::from(i))
+        .collect();
+    at.push(hi.y);
+    let lengths: Vec<f64> = at
+        .windows(2)
+        .filter_map(|w| match *w {
+            [a, b] => Some((b - a) * sv * middle / round(0.5 * (a + b))),
+            _ => None,
+        })
+        .collect();
+    let along = Warp::of(vec![lo.x, hi.x], &[(hi.x - lo.x) * su], su);
+    match (along, Warp::of(at, &lengths, sv)) {
+        (Some(u), Some(v)) => Chart::Warped(Box::new([u, v])),
+        _ => scaled,
+    }
+}
+
 /// A display's partial triangulation cache, independent of surface kind.
 /// The inputs here are the actual chart points, after scaling and warping.
 #[derive(Default)]
@@ -2520,7 +2581,7 @@ pub(crate) fn curved_face(
         mesh,
         face,
         s,
-        &Chart::Scaled(scale.0, scale.1),
+        &chart_of(rules, lo, hi, scale, sampled),
         chord,
         bound,
         &side,
