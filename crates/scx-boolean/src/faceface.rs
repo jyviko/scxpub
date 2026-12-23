@@ -2771,7 +2771,7 @@ fn walls_cross(
 /// `far` of the merged point, on `w`'s edge, so its foot on `w` is within `2 far + reach` of that
 /// box along `w` (an arc is at most `pi / 2` chords). A wall that runs on smooth from the piece's
 /// own face (a face cut in its own plane) is so read where the piece is, and crosses there.
-// perf: two feet an open end, on a wall. For a kept piece of a pair with a tangent merged point on an edge of either face: one
+// perf: two enclosed heights over a wall an open end. For a kept piece of a pair with a tangent merged point on an edge of either face: one
 // curve-surface gap search per wall across that edge, and one closed form where the piece is
 // within the reach of it.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
@@ -2836,9 +2836,7 @@ fn along_a_touch(
                     };
                     let mut left = true;
                     for (_, x) in marks.iter().filter(|(p, _)| p.is_none()) {
-                        let end = curve.point(*x);
-                        left = left
-                            && leaves_over((w, mine.side), ed, curve, [q.at, end], budget, stop)?;
+                        left = left && leaves_over(w, ed, curve, q.at, *x);
                     }
                     if !left {
                         continue;
@@ -2882,44 +2880,37 @@ fn along_a_touch(
     Ok(None)
 }
 
-/// Whether `curve` passes from one side of the wall `w` to the other between its point nearest `q`
-/// and its open end `end`, whose own nearest point of the edge `ed` is within the edge. Both
-/// sides must be told: a point off the wall by no more than the wall's own accuracy and the
-/// rounding of its foot is on neither, and the curve is not known to leave there.
-fn leaves_over(
-    (w, side): (Face<'_>, Side),
-    ed: Edge<'_>,
-    curve: &Curve,
-    [q, end]: [Point3; 2],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, BooleanError> {
+/// Whether `curve` is proved to pass from one side of the wall `w` to the other between its point
+/// nearest `q` and its open end at `end`, whose own nearest point of the edge `ed` is within the
+/// edge. Each side is read by an enclosure of the point's height over the wall
+/// ([`crate::guard::height_over_wall`]) that is past the wall's own accuracy: the curve is
+/// connected, so with the two on opposite sides it crosses the wall between them. Where a height
+/// is not told (its rounding is that of the place's distance from the wall's origin, 1e-10 at a
+/// radius of 1e6), or the wall has no such reading, the curve is not known to leave there.
+fn leaves_over(w: Face<'_>, ed: Edge<'_>, curve: &Curve, q: Point3, end: f64) -> bool {
     let EdgeShape::Curve {
         curve: rim,
         interval,
     } = ed.shape()
     else {
-        return Ok(false);
+        return false;
     };
-    if !rim.invert(end, Some(interval)).is_ok_and(|x| x.is_inside()) {
-        return Ok(false);
+    let beside = rim.invert(curve.point(end), Some(interval));
+    if !beside.is_ok_and(|x| x.is_inside()) {
+        return false;
     }
     let Ok(read) = curve.invert(q, None) else {
-        return Ok(false);
+        return false;
     };
-    let mut off = [0.0; 2];
-    for (off, p) in off.iter_mut().zip([read.foot().point, end]) {
-        let (uv, at, _) = surface_foot(w, side, p, budget, stop)?;
-        let Some(n) = w.surface().normal(uv, [Approach::Above; 2]) else {
-            return Ok(false);
-        };
-        let size = 1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs());
-        let told = w.accuracy().map_or(0.0, |a| a.length().mm()) + 64.0 * f64::EPSILON * size;
-        let d = (p - at).dot(n.as_vec());
-        *off = if d.abs() > told { d.signum() } else { 0.0 };
-    }
-    let [inner, outer] = off;
-    Ok(inner * outer < 0.0)
+    let told = w.accuracy().map_or(0.0, |a| a.length().mm());
+    let outside = |t: f64| {
+        let h = crate::guard::height_over_wall(w.surface(), curve, t)?;
+        (h.mig() > told).then_some(h.lo > 0.0)
+    };
+    let (Some(inner), Some(outer)) = (outside(read.foot().at), outside(end)) else {
+        return false;
+    };
+    inner != outer
 }
 
 /// An upper bound on how far any point of `curve` over `t` is from `p`: the start's distance and
@@ -15915,14 +15906,13 @@ mod leaves_over_tests {
 
     use scx_brep::{Document, EdgeShape};
     use scx_curve::{Curve, Line};
-    use scx_num::budget::{Budget, Stop};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::Surface;
     use scx_testkit::bodies::made;
 
-    use super::{Side, leaves_over};
+    use super::leaves_over;
 
     /// A curve that starts inside a rod's wall leaves over its rim only where its end is told to
     /// be outside: one that ends on the wall, an ulp to either side of it, is on neither side.
@@ -15944,11 +15934,7 @@ mod leaves_over_tests {
             .unwrap();
         let at = |x: f64| Point3::new(x, 0.0, 20.0);
         let curve = Curve::Line(Line::new(at(0.0), Vec3::X).unwrap());
-        let leaves = |from: f64, to: f64| {
-            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let ends = [at(from), at(to)];
-            leaves_over((wall, Side::A), rim, &curve, ends, &mut budget, &stop).unwrap()
-        };
+        let leaves = |from: f64, to: f64| leaves_over(wall, rim, &curve, at(from), to);
         let inside = 5.0 - 8e-6;
         assert!(leaves(inside, 5.0 + 1e-6));
         assert!(leaves(5.0 + 1e-6, inside));
@@ -15958,5 +15944,39 @@ mod leaves_over_tests {
             assert!(!leaves(end, inside), "{end:?}");
             assert!(!leaves(end, 5.0 + 1e-6), "{end:?}");
         }
+    }
+
+    /// 1235Q: a line that stays outside a wall of radius 1e6 all along, its feet on the wall
+    /// rounded by more than its ends stand off it. `x^2 + (y - R)^2 - R^2` on the line
+    /// `y = 1e-9 x - 1e-12` is `(x - 1e-3)^2 + 1e-6 + y^2` to 1e-12, so it leaves nothing. One that
+    /// does pass through that wall is still told.
+    #[test]
+    fn a_line_beside_a_great_wall_has_not_left_over_it() {
+        let mm = Length::from_mm;
+        let r = 1e6;
+        let frame = Frame::new(Point3::new(0.0, r, 0.0), Vec3::Z, -Vec3::Y).unwrap();
+        let rod = made::cylinder(&frame, mm(r), mm(20.0), &Document::default())
+            .unwrap()
+            .body;
+        let wall = (rod.faces())
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let rim = (rod.edges())
+            .find(|e| {
+                matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. }
+                    if c.frame().origin().z < 10.0)
+            })
+            .unwrap();
+        let leaves = |p: Point3, q: Point3| {
+            let way = (q - p).normalized().unwrap().as_vec();
+            let curve = Curve::Line(Line::new(p, way).unwrap());
+            leaves_over(wall, rim, &curve, p, p.distance(q))
+        };
+        let (p, q) = (Point3::new(0.0, -1e-12, 0.0), Point3::new(2e-3, 1e-12, 0.0));
+        assert!(!leaves(p, q));
+        assert!(!leaves(q, p));
+        let (inside, outside) = (Point3::new(0.0, 8e-6, 0.0), Point3::new(0.0, -1e-6, 0.0));
+        assert!(leaves(inside, outside));
+        assert!(leaves(outside, inside));
     }
 }
