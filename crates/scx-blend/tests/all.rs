@@ -506,6 +506,7 @@ mod tube_across_crease;
 mod turn_nets;
 mod turn_setback;
 mod turned_over_sides;
+mod turned_rim_cut;
 mod twin_trace;
 mod twist_wall_cap;
 mod twist_zero_blade;
