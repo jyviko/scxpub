@@ -414,7 +414,8 @@ pub struct Taken {
     ///   ends too, with the sag between the points
     ///
     /// ([`record`], as the march's own record is read, row PF3824). The samples alone admit the
-    /// branch, as the pin's do. A reading, not a bound: it is judged by second differences.
+    /// branch, as the pin's do, so this can pass the bar they are held to, up to twice it. A
+    /// reading, not a bound: it is judged by second differences.
     pub dev: f64,
     /// The proof a record of the branch owes.
     pub owed: Owed,
@@ -1518,9 +1519,12 @@ pub fn sampled_deviation(
 /// proof.
 ///
 /// The samples admit a span against `tol`; what is recorded of it is read apart ([`Taken::dev`],
-/// row PF7070). With its ends within `tol` that is, outside a strip, at most `1.25 tol`, second differences of
-/// readings in `[0, tol]` being at most `2 tol`. An end past it can take an image past twice
-/// `tol` (the zone, where the bar is half of it): `None` then, never recorded as a large number.
+/// row PF7070). That is at most 1.25 times the largest reading, second differences of readings in
+/// `[0, m]` being at most `2 m`: `1.25 tol` where every reading is within `tol`. The samples do not
+/// ask that of all of them: where the surfaces cross at an angle a sample does not read the two
+/// images' distance from each other, which can pass `tol` with both images within it, and no
+/// sample reads the span's ends. An image recorded past twice `tol` (the zone, where the bar is
+/// half of it) is `None`, never a large number.
 /// An end's distance to the crossing is not read: beside a touch it is the gap over the normals'
 /// angle, no accuracy of the curve.
 // perf: row PF7070: seven more readings of both images a span, once a refit (no normals).
@@ -1560,15 +1564,15 @@ fn deviation_except(
             // node) its record owes the tangent proof all the same, as a sampled span's
             // does. Read by the caller's net shift, which divides by the faces' angle
             // except at a contact (ruling 12-12 after wedge-open-10 (a)).
-            for i in 0..=SPAN_SAMPLES + 1 {
-                let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+            for i in 0..SPAN_POINTS {
+                let t = span_point([k0, k1], i);
                 tangent |= touches([pcurves[0].point(t), pcurves[1].point(t)], surfaces)?;
             }
             continue;
         }
         if by_walls.contains(&[k0, k1]) {
-            for (i, at) in (1..=SPAN_SAMPLES).zip(&mut devs) {
-                let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+            for (i, at) in (1..).zip(&mut devs) {
+                let t = span_point([k0, k1], i);
                 let uv = [pcurves[0].point(t), pcurves[1].point(t)];
                 let [x, y, z] = curve.point(t, Approach::Above).ok()?;
                 let dev = walls_sample(Point3::new(x, y, z), uv, surfaces, tol)?;
@@ -1579,8 +1583,8 @@ fn deviation_except(
             continue;
         }
         if by_pin.contains(&[k0, k1]) {
-            for (i, at) in (1..=SPAN_SAMPLES).zip(&mut devs) {
-                let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+            for (i, at) in (1..).zip(&mut devs) {
+                let t = span_point([k0, k1], i);
                 let uv = [pcurves[0].point(t), pcurves[1].point(t)];
                 let [x, y, z] = curve.point(t, Approach::Above).ok()?;
                 let dev = pin_sample(Point3::new(x, y, z), uv, surfaces);
@@ -1607,8 +1611,8 @@ fn deviation_except(
         } else {
             [(Point3::ORIGIN, None); 2]
         };
-        for (i, at) in (1..=SPAN_SAMPLES).zip(&mut devs) {
-            let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+        for (i, at) in (1..).zip(&mut devs) {
+            let t = span_point([k0, k1], i);
             let uv = [pcurves[0].point(t), pcurves[1].point(t)];
             let dev = if in_strip {
                 let [[x, y, z], [dx, dy, dz]] = curve.derivs::<2>(t, Approach::Above).ok()?;
@@ -1923,13 +1927,21 @@ fn record_within(col: &[f64], slack: f64) -> f64 {
     round_up(round_up(most + slack) + sag)
 }
 
-/// The `i`-th of the [`SPAN_POINTS`] equally spaced points of the span `[a, b]`, its ends the
-/// first and the last.
+/// The `i`-th of the [`SPAN_POINTS`] equally spaced points of the span `[a, b]`. The first and
+/// the last are `a` and `b` themselves: `a + (b - a)` may round to a number beside `b`, which can
+/// read far from the end where a weight is large (row PF7070). Every reading of a span takes its
+/// points from here, so the samples and the images are read at the same ones.
 fn span_point([a, b]: [f64; 2], i: usize) -> f64 {
-    // usize to f64: a point's index, exact
-    #[allow(clippy::cast_precision_loss)]
-    let s = i as f64 / (SPAN_POINTS - 1) as f64;
-    a + (b - a) * s
+    if i == 0 {
+        a
+    } else if i + 1 >= SPAN_POINTS {
+        b
+    } else {
+        // usize to f64: a point's index, exact
+        #[allow(clippy::cast_precision_loss)]
+        let (i, n) = (i as f64, (SPAN_POINTS - 1) as f64);
+        a + (b - a) * i / n
+    }
 }
 
 /// What the images of `pcurves` read over the span `span` of `curve`, at its [`SPAN_POINTS`]:
@@ -2303,6 +2315,69 @@ mod tests {
         // on the crossing: nothing to record
         let r = read(&|_| 0.0);
         assert!(r.bound.1 <= slack && r.dist <= slack);
+    }
+
+    /// Row PF7070 (t2): a span is read at its ends themselves. On `[0.2, 0.9]` the last station
+    /// formed as `a + (b - a)` is one place short of `b`, and with a first weight of 2^54 the wall's
+    /// image reads there 0.62 of the bar where its end stands 2.4 off: past the zone, refused.
+    #[test]
+    fn a_span_is_read_at_its_ends_themselves() {
+        for [a, b] in [[0.2, 0.9], [0.1, 0.9], [-0.7, 0.1]] {
+            assert_eq!(span_point([a, b], 0), a);
+            assert_eq!(span_point([a, b], SPAN_POINTS - 1), b);
+        }
+        assert_ne!(0.2 + (0.9 - 0.2), 0.9);
+        let tol = 1e-6;
+        let kv = || KnotVector::new(1, vec![0.2, 0.2, 0.9, 0.9]).unwrap();
+        let w = || Some(vec![scx_num::fmath::powi(2.0, 54), 1.0]);
+        let uv = |y: f64| {
+            let c = NurbsCurve::new(kv(), vec![[0.0, 0.0], [10.0, y]], w()).unwrap();
+            Curve2::Nurbs(Arc::new(c))
+        };
+        let curve = NurbsCurve::new(kv(), vec![[0.0; 3], [10.0, 0.0, 0.0]], w()).unwrap();
+        let [floor, wall] = floor_and_wall();
+        let on = [uv(0.0), uv(-2.4 * tol)];
+        let read = images(&curve, &on, [&floor, &wall], [0.2, 0.9]).unwrap();
+        assert!(read[0].iter().all(|d| *d < 1e-14), "{read:?}");
+        for col in &read[1..] {
+            assert!((col[SPAN_POINTS - 1] - 2.4 * tol).abs() < 1e-14, "{col:?}");
+            assert!(col[..SPAN_POINTS - 1].iter().all(|d| *d < 1e-14), "{col:?}");
+        }
+        assert_eq!(sampled_deviation(&curve, &on, [&floor, &wall], tol), None);
+    }
+
+    /// Row PF7070 (t2): a record can pass 1.25 times the bar with both images within it. The two
+    /// slide along the crossing by `0.9 tol` at mid span, either way: each sample reads `0.9 tol`,
+    /// the images stand `1.8 tol` apart, and the parabola's sag, `1.8 tol / 36`, comes on top.
+    #[test]
+    fn images_that_slide_apart_are_recorded_as_far_as_they_stand() {
+        let tol = 1e-6;
+        let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        // the middle control of `10 t + s 4 t (1 - t)`
+        let uv = |s: f64| {
+            let c = NurbsCurve::new(
+                kv(),
+                vec![[0.0, 0.0], [5.0 + 2.0 * s, 0.0], [10.0, 0.0]],
+                None,
+            );
+            Curve2::Nurbs(Arc::new(c.unwrap()))
+        };
+        let line = vec![[0.0; 3], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+        let curve = NurbsCurve::new(kv(), line, None).unwrap();
+        let [floor, wall] = floor_and_wall();
+        let on = [uv(0.9 * tol), uv(-0.9 * tol)];
+        let taken = sampled_deviation(&curve, &on, [&floor, &wall], tol).unwrap();
+        assert!((taken.dev - 1.85 * tol).abs() < 1e-14, "{taken:?}");
+    }
+
+    /// The planes `z = 0` and `y = 0`, crossing along the x axis, which is `u` on both. The wall's
+    /// `v` runs down.
+    fn floor_and_wall() -> [Surface; 2] {
+        use scx_num::frame::Frame;
+        use scx_surface::Plane;
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let on = |n| Surface::Plane(Plane::new(Frame::new(Point3::ORIGIN, n, x).unwrap()));
+        [on(Vec3::new(0.0, 0.0, 1.0)), on(Vec3::new(0.0, 1.0, 0.0))]
     }
 
     /// Row PF6984 (t2): a record of readings that each stand within `e` of their distance covers
