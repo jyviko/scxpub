@@ -18523,6 +18523,6 @@ The pin moves from SolidCraft 6fc7c8262c to 0711cd35e3, whose `solidcore/` is th
 
 **Pin's API.** `loft_leaving` takes a switch to the spacing before #33625, for designs saved with it. The case lab passes `false`, today's spacing. scx has no second spacing rule, so #36876's five tests of old designs are not ported.
 
-**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 316 bodies changed (101 ported rows turn partial; the others are noted), 526 rows added, 12 gone. The ledger lines of PF5098, PF6811 and PF6994 are taken in.
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 316 bodies changed (101 ported rows turn partial; the others are noted), 526 rows added, 12 gone. The ledger lines of PF5098, PF6811, PF6994 and PF6101 are taken in.
 
 **Tests.** 416 `#[test]` functions under `solidcore/` (342 added, 67 changed, 7 removed) and 900 in SolidCraft outside it (650 added, 241 changed, 9 removed), 697 of them app only.
