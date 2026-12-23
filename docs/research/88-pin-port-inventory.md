@@ -152114,6 +152114,7 @@ A pipe's corner is refused no more where its end circle touches the next bend be
 
 ## PF7179 as built (2026-12-23): two crossing cylinders have one section in closed form
 
+
 ## PF7179 as built (2026-12-23): two nearly equal cylinders' section in closed form
 
 Two rods of radius 3 on nearly one axis, their radii 1e-7 apart, were refused ("a component took two answers"). The pair was read as
