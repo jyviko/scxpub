@@ -124,8 +124,11 @@ fn adds(out: &Brep, body: &Brep, want: f64, what: &str) {
     );
 }
 
-/// The greatest x, y and z `b` reaches (the points its certified box was found from).
-fn top_corner(b: &Brep) -> Point3 {
+/// The greatest x, y and z found at a point of `b`: the inner side of its tight box, so `b`
+/// reaches this far, to a rounding, and may reach past it by what the search left open (its
+/// outer side bounds that, with an allowance). A check on it is what SolidCraft's on its body's
+/// box is: it catches a body that reaches past, and does not prove that none does.
+fn top_reached(b: &Brep) -> Point3 {
     with_cx(|cx| scx_bodyq::tight_body_boxes(b, cx))
         .unwrap()
         .inner
@@ -215,7 +218,11 @@ fn a_concave_chamfer_of_a_pockets_floor_past_its_rim_is_clipped_at_the_top() {
     let section = d * h - h * h / 2.0;
     let turn = TAU * (r * section - (cube(d) - cube(d - h)) / 6.0);
     adds(&out, &body, 2.0 * run * section + turn, "racetrack");
-    assert!(top_corner(&out).z <= 10.0 + 1e-9, "{:?}", top_corner(&out));
+    assert!(
+        top_reached(&out).z <= 10.0 + 1e-9,
+        "{:?}",
+        top_reached(&out)
+    );
 
     let a = 0.8;
     let sides = |b: &Brep| {
@@ -237,7 +244,11 @@ fn a_concave_chamfer_of_a_pockets_floor_past_its_rim_is_clipped_at_the_top() {
         2.0 * run * section + turn,
         "racetrack by sides",
     );
-    assert!(top_corner(&out).z <= 10.0 + 1e-9, "{:?}", top_corner(&out));
+    assert!(
+        top_reached(&out).z <= 10.0 + 1e-9,
+        "{:?}",
+        top_reached(&out)
+    );
 }
 
 /// SolidCraft `blend.rs::a_concave_chamfer_of_a_round_pockets_floor_past_its_rim_fills_the_whole_circle`:
@@ -277,14 +288,20 @@ fn a_concave_chamfer_of_a_round_pockets_floor_past_its_rim_fills_the_whole_circl
     let section = d * h - h * h / 2.0;
     let want = TAU * (r * section - (cube(d) - cube(d - h)) / 6.0);
     adds(&out, &body, want, "round pocket");
-    assert!(top_corner(&out).z <= 10.0 + 1e-9, "{:?}", top_corner(&out));
+    assert!(
+        top_reached(&out).z <= 10.0 + 1e-9,
+        "{:?}",
+        top_reached(&out)
+    );
 }
 
 /// SolidCraft `blend.rs::a_concave_chamfer_of_a_slots_floor_past_its_rim_is_clipped_at_the_cylinder`:
 /// a slot 4 wide cut along a rod r 10, 20 long, its flat floor at x 9.5, so its walls rise only
 /// to x `√96`; both floor edges chamfered 0.5 are refused, and the planner fills past both
 /// walls; its steps, done here as a caller does them, add the chamfer's triangle less what lies
-/// outside the circle ([`clipped_section`]) over both edges' 20, all within the rod.
+/// outside the circle ([`clipped_section`]) over both edges' 20. No x found on it is past the
+/// rod's 10, as SolidCraft asks of its box; beside the x axis the circle is nearer, which that
+/// does not check: there only the volume says that the chamfer is clipped at the circle.
 #[test]
 fn a_concave_chamfer_of_a_slots_floor_past_its_rim_is_clipped_at_the_cylinder() {
     let (big, w, h, d, length) = (10.0_f64, 2.0_f64, 9.5_f64, 0.5_f64, 20.0);
@@ -295,15 +312,16 @@ fn a_concave_chamfer_of_a_slots_floor_past_its_rim_is_clipped_at_the_cylinder() 
     let out = refused_and_filled(&body, &picks, d, 2, "slot");
     let want = 2.0 * length * clipped_section(big, h, w, d, d, false);
     adds(&out, &body, want, "slot");
-    assert!(top_corner(&out).x <= big + 1e-9, "{:?}", top_corner(&out));
+    assert!(top_reached(&out).x <= big + 1e-9, "{:?}", top_reached(&out));
 }
 
 /// SolidCraft `blend.rs::a_concave_chamfer_of_a_grooves_curved_floor_past_its_rim_builds`:
 /// the slot with its floor on a cylinder r 9.8 about the rod's axis, its walls rising 0.2 or
 /// more; both floor edges chamfered 0.3 are refused, and the planner's steps, done here as a
-/// caller does them, build one solid within the rod. SolidCraft asks that it adds something and
-/// less than the triangles' 0.045 over both edges' 20; here it adds the section by its closed
-/// form ([`clipped_section`]), the 0.3 along the floor its arc (ruling D59).
+/// caller does them, build one solid, no x found on it past the rod's 10. SolidCraft asks that
+/// it adds something and less than the triangles' 0.045 over both edges' 20; here it adds the
+/// section by its closed form ([`clipped_section`]), the 0.3 along the floor its arc (ruling
+/// D59).
 #[test]
 fn a_concave_chamfer_of_a_grooves_curved_floor_past_its_rim_builds() {
     let (big, w, d, length) = (10.0_f64, 2.0_f64, 0.3_f64, 20.0);
@@ -321,7 +339,7 @@ fn a_concave_chamfer_of_a_grooves_curved_floor_past_its_rim_builds() {
     let want = 2.0 * length * clipped_section(big, on_floor, w, d, d, true);
     assert!(0.0 < want && want < 2.0 * length * d * d / 2.0, "{want}");
     adds(&out, &body, want, "groove");
-    assert!(top_corner(&out).x <= big + 1e-9, "{:?}", top_corner(&out));
+    assert!(top_reached(&out).x <= big + 1e-9, "{:?}", top_reached(&out));
 }
 
 /// SolidCraft `blend.rs::a_two_distance_chamfer_of_a_slots_floor_keeps_its_tied_face_past_the_rim_and_flip_swaps_it`,

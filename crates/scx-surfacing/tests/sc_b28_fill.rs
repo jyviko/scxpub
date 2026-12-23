@@ -3,9 +3,8 @@
 //! PF3018), restated on [`patch_edges`]. The test names its SolidCraft test and path.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use scx_brep::Document;
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document};
-use scx_check::Scope;
 use scx_make::loft::{Loft, Section, loft};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
@@ -14,6 +13,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 use scx_repair::Fill;
 use scx_surfacing::fill::{PatchSpec, patch_edges};
+
+mod support;
+use support::patch_is_sound;
 
 /// A section in the plane `y = y0`, given as (x, z) points: its frame's x along z, its y along
 /// x, so its normal is +y.
@@ -32,8 +34,9 @@ fn xz(x: f64, z: f64) -> Point2 {
 /// side on y = 0 is a cubic with its second control point raised 1.5 (the walls below it 5
 /// deep, here a loft from that side's section to a flat one at y = 10, its top taken off).
 /// No plane holds the rim, so the patch is not a plane, and the patched body is a solid
-/// clean under the Full check (its rim edges on the patch within tolerance, as SolidCraft
-/// holds the peak and the edges to the face). The same with a side of 64 spans whose 31st control
+/// clean under the Full check with nothing undecided, the patch bounded by the rim's own edges,
+/// those (the peak on them) within SolidCraft's tolerance of it, its mesh without a folded
+/// triangle ([`patch_is_sound`]). The same with a side of 64 spans whose 31st control
 /// point is raised 1.5, a bump a few spans wide, filled so too (SolidCraft
 /// allows a refusal there).
 #[test]
@@ -90,7 +93,7 @@ fn spans(z: f64) -> Vec<Segment> {
 
 /// The rim whose side on y = 0 is `bulging` and on y = 10 `flat` (each one curve's spans),
 /// filled, `middle` the height of the bulging side at x = 10. A fill is never a plane, and the
-/// filled body is Full-clean.
+/// filled body and the patch pass [`patch_is_sound`].
 fn filled(bulging: Vec<Segment>, flat: Vec<Segment>, middle: f64) {
     let doc = Document::default();
     let joins: Vec<bool> = (0..bulging.len() + 3)
@@ -138,7 +141,5 @@ fn filled(bulging: Vec<Segment>, flat: Vec<Segment>, middle: f64) {
         Fill::Plane,
         "a plane would miss the bulge"
     );
-    let body: &Brep = patched.body.solid().unwrap().body.body();
-    let report = scx_check::check(body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-    assert!(report.list.is_empty(), "{report:?}");
+    patch_is_sound(&open, &patched, &format!("middle {middle}"));
 }

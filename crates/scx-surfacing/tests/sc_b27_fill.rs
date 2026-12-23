@@ -32,6 +32,9 @@ use scx_surface::Surface;
 use scx_surfacing::FeatureError;
 use scx_surfacing::fill::{FillCause, Patch, PatchSpec, patch_edges};
 
+mod support;
+use support::patch_is_sound;
+
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let d = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -151,19 +154,15 @@ fn patched_area(p: &Patch) -> f64 {
     p.hole.faces.iter().map(|&f| area_of(b, f)).sum()
 }
 
-/// `b` passes the Full check as a solid with nothing found.
-fn clean(b: &Brep, crown: f64) {
-    let r = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
-    assert_eq!(r.class, scx_check::Class::Solid, "crown {crown}: {r:?}");
-    assert!(r.list.is_empty(), "crown {crown}: {r:?}");
-}
-
 /// SolidCraft `a_crowned_patch_fills_its_middle_and_keeps_its_edges`: crowns of +-0.25 are one
-/// free-form face each closing the cup Full-clean (the loop's edges on it within tolerance), the
-/// middle of the height field's own box moved by the crown times that box's diagonal, to 1e-6
+/// free-form face each closing the cup Full-clean with nothing undecided, bounded by the loop's
+/// own edges, those within SolidCraft's tolerance of it, its mesh without a folded triangle
+/// ([`patch_is_sound`]), the middle of the height field's own box moved by the crown times that box's diagonal, to 1e-6
 /// of it; a planar loop is its plane whatever the crown; a crown out of range is refused by
 /// name. (The cup's floor is 20 lower than SolidCraft's, which leaves the loop as it is: -0.25
-/// drops the middle about 14 below a top 10 high, and here the cup is closed and checked.)
+/// drops the middle about 14 below a top 10 high, and here the cup is closed and checked. What
+/// the crown is measured from is this fill's own crown of 0, where SolidCraft's is its uncrowned
+/// entry point, proved the same to the bit; scx has the one entry point.)
 #[test]
 fn a_crowned_patch_fills_its_middle_and_keeps_its_edges() {
     let (open, rim) = cup_from(&regular(5, 0.3), -20.0);
@@ -190,7 +189,7 @@ fn a_crowned_patch_fills_its_middle_and_keeps_its_edges() {
     for crown in [0.25, -0.25] {
         let full = patch(&open, &rim, crown);
         let a = patched_area(&full);
-        clean(full.body.solid().unwrap().body.body(), crown);
+        patch_is_sound(&open, &full, &format!("crown {crown}"));
         assert!((a - pa).abs() > 1e-3 * pa, "crown {crown} changed nothing");
         let s = field(&full);
         assert_eq!(s.domain(), base.domain(), "crown {crown}");

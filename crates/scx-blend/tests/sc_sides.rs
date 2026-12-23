@@ -237,11 +237,12 @@ fn a_distance_and_angle_chamfer_reaching_past_the_carried_on_slab_is_smlibs() {
 
 /// SolidCraft `blend.rs::a_two_distance_chamfer_of_a_slots_floor_keeps_its_tied_face_past_the_rim_and_flip_swaps_it`
 /// (the plain chamfers): a slot 4 wide cut along a rod r 10, 20 long, its flat floor 9.5 out,
-/// on either side of the rod; each floor edge, alone and both together, chamfered 0.1 and
-/// 0.2 fits, and the first distance is along the face named: the chamfer's ends on the rod's
-/// end faces are the first distance along that face and the second along the other. Which
-/// face SolidCraft gives the first distance where the faces tie is SolidCraft's. Its chamfers
-/// past the rims are `sc_past_rim.rs`'s
+/// on either side of the rod; each floor edge, alone and both together, and one named twice in
+/// one ask, which is that edge once (SolidCraft picks it at two places), chamfered 0.1 and 0.2
+/// fits, and the first distance is along the face named: the chamfer's ends on the rod's end
+/// faces are the first distance along that face and the second along the other. Which face
+/// SolidCraft gives the first distance where the faces tie is SolidCraft's. Its chamfers past
+/// the rims are `sc_past_rim.rs`'s
 /// `a_two_distance_chamfer_of_a_slots_floor_past_the_rim_keeps_its_named_face`.
 #[test]
 fn a_two_distance_chamfer_of_a_slots_floor_keeps_its_tied_face_past_the_rim_and_flip_swaps_it() {
@@ -257,15 +258,16 @@ fn a_two_distance_chamfer_of_a_slots_floor_keeps_its_tied_face_past_the_rim_and_
         let body = cut(&rod, &slot);
         let es = [-1.0, 1.0].map(|sy| edge_at(&body, p3(sx * h, sy * w, length / 2.0)));
         let floor = plane_face(&body, es[0], Vec3::new(-sx, 0.0, 0.0));
-        for (picked, sides) in [
-            (&es[..1], &[-1.0][..]),
-            (&es[1..], &[1.0][..]),
-            (&es[..], &[-1.0, 1.0][..]),
+        for (picked, sides, times) in [
+            (&es[..1], &[-1.0][..], 1),
+            (&es[1..], &[1.0][..], 1),
+            (&es[..], &[-1.0, 1.0][..], 1),
+            (&es[..1], &[-1.0][..], 2),
         ] {
             for (d1, d2) in [(0.1, 0.2), (0.2, 0.1)] {
                 for on_floor in [true, false] {
                     let what = format!(
-                        "slot facing {sx}, {d1} and {d2}, floor first {on_floor}, {sides:?}"
+                        "slot facing {sx}, {d1} and {d2}, floor first {on_floor}, {sides:?} x {times}"
                     );
                     let asks: Vec<_> = picked
                         .iter()
@@ -277,7 +279,7 @@ fn a_two_distance_chamfer_of_a_slots_floor_keeps_its_tied_face_past_the_rim_and_
                                     matches!(s, Surface::Plane(p) if Vec3::from(p.frame().z()).x.abs() < 1e-9)
                                 })
                             };
-                            sides_ask(vec![e], d1, d2, along)
+                            sides_ask(vec![e; times], d1, d2, along)
                         })
                         .collect();
                     let out = blend(&body, &asks).unwrap_or_else(|x| panic!("{what}: {x}"));
