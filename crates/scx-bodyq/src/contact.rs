@@ -17,7 +17,7 @@
 //! pair whose cell straddles its face's boundary, and along which some direction of its surface
 //! keeps the distance's derivative of one sign over the pair, holds no such point inside
 //! the face, so it is set aside; the first time a body has one set aside, its edges join the
-//! search as pieces
+//! search as pieces, each with the trims of its faces that may stand off it (`contact/trim.rs`),
 //! against the other body's tree (and against the other's edges once it has them too).
 //! This is what closes a gap whose least is on an edge, such as a peg in a hole.
 //!
@@ -84,6 +84,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -94,12 +95,14 @@ use crate::classify::classify_point;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::{coincidence, edge_foot, face_foot};
 use crate::reads::{class_material, outward_normal};
+use trim::{Rim, Trim};
 
 mod cylinder;
 mod planar;
 mod probe;
 mod profile;
 mod sampled;
+mod trim;
 
 pub use probe::{CurveGap, CurveWitness, curve_contact};
 
@@ -573,6 +576,10 @@ enum Part<'a> {
     Cell(Cell<'a>),
     /// A stretch of one edge.
     Piece(Piece<'a>),
+    /// A whole edge with the trims along it that may stand off it.
+    Rim(Rim<'a>),
+    /// A stretch of one of those trims.
+    Trim(Trim<'a>),
 }
 
 /// A stretch `t0..t1` of an edge's curve or of a probe curve, or a collapsed edge's point
@@ -669,6 +676,8 @@ impl Part<'_> {
             Self::Node(n) => n.bounding_box(),
             Self::Cell(c) => c.bx,
             Self::Piece(e) => e.bx,
+            Self::Rim(r) => r.bx,
+            Self::Trim(t) => t.bx,
         }
     }
 
@@ -677,7 +686,8 @@ impl Part<'_> {
         match self {
             Self::Node(n) => n.faces().iter().map(|f| f.0).min(),
             Self::Cell(c) => Some(c.face.id()),
-            Self::Piece(_) => None,
+            Self::Piece(_) | Self::Rim(_) => None,
+            Self::Trim(t) => Some(t.face().id()),
         }
     }
 }
@@ -756,11 +766,12 @@ fn tops<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Result<Vec<Part<'a>>, Bo
     Ok(out)
 }
 
-/// The edges of `body` (of the listed faces only, given a list) as whole pieces: the
+/// The edges of `body` (of the listed faces only, given a list), each with its faces' trims where they
+/// may stand off it ([`trim::rim`]): the
 /// parts that stand for the faces' boundaries once a cell has been set aside for them (see
-/// [`no_inner_least`]). `None` where one has no box ([`whole_edge`]): without it they do not cover
+/// [`no_inner_least`]). `None` where one has no box: without it they do not cover
 /// the boundary, so no cell may be set aside for them.
-fn rims<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Option<Vec<Part<'a>>> {
+fn rims<'a>(body: &'a Brep, list: Option<&'a [FaceId]>) -> Option<Vec<Part<'a>>> {
     let mut edges: Vec<Edge<'a>> = match list {
         Some(list) => list
             .iter()
@@ -773,7 +784,7 @@ fn rims<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Option<Vec<Part<'a>>> {
     edges.dedup_by_key(|e| e.id());
     edges
         .into_iter()
-        .map(|edge| whole_edge(edge).map(Part::Piece))
+        .map(|edge| trim::rim(edge, list))
         .collect()
 }
 
@@ -875,11 +886,13 @@ fn face_cell<'a>(
 /// cell works out serve the next (scx's counterpart of the pin's trim boxes, made once a
 /// face, `query::contact::trim_boxes`). The answers are [`Face::side_of_cell`]'s, bit for bit.
 ///
-/// And each plane face's [`rim_box`], for the cells near its boundary.
+/// And each plane face's [`rim_box`], for the cells near its boundary; and how far the trims along each edge are
+/// proved to stand off it, for the edges whose records do not say ([`Rim::measure`]).
 #[derive(Default)]
 struct Sides<'a>(
     BTreeMap<FaceId, scx_brep::CellSides<'a>>,
     BTreeMap<FaceId, Option<Extent3d>>,
+    BTreeMap<EdgeId, Option<f64>>,
 );
 
 /// Each edge's [`ends`], worked out once a search for one body: every projection onto a face
@@ -909,6 +922,26 @@ impl<'a> Sides<'a> {
         let rim = *self.1.entry(face.id()).or_insert_with(|| rim_box(face));
         // (a cell that misses the box holds no point of the face: it is kept as it is)
         rim.and_then(|r| bx.intersect(r)).unwrap_or(bx)
+    }
+
+    /// `r` with the gap its records do not prove, where that is proved in `zone` now.
+    fn measured(
+        &mut self,
+        r: &Rim<'a>,
+        zone: Length,
+        budget: &mut Budget,
+    ) -> Result<Option<Rim<'a>>, BodyqError> {
+        let Some(edge) = r.edge().filter(|_| r.unmeasured()) else {
+            return Ok(None);
+        };
+        let gap = if let Some(g) = self.2.get(&edge.id()) {
+            *g
+        } else {
+            let g = r.measure(zone, budget)?;
+            self.2.insert(edge.id(), g);
+            g
+        };
+        Ok(gap.map(|g| r.measured(g)))
     }
 }
 
@@ -1027,11 +1060,56 @@ fn box_gap(a: &Extent3d, b: &Extent3d) -> f64 {
     boxes_apart(a, b) - ROUND * (scale(a) + scale(b))
 }
 
+/// The edge a trim, or a whole edge with its trims, stands along, and how far it is proved to stand off it at most.
+fn off_edge<'a>(p: &Part<'a>) -> Option<(Part<'a>, f64)> {
+    match p {
+        Part::Rim(r) => r.off_edge(),
+        Part::Trim(t) => t.off_edge(),
+        _ => None,
+    }
+}
+
 /// A proved lower bound on the distance between a point of `a` and one of `b`.
 /// The most of the boxes' distance ([`boxes_apart`]), the parts' ranges along the line between
 /// the boxes' middles, [`level_gap`], [`round_gap`] and the profiles about a shared axis
 /// ([`profile::profile_gap`]).
+///
+/// A trim, or an edge with its trims, is at least as far as the edge less the gap between them, where
+/// that is proved: the edge has bounds of its own (a circle's levels) that a trim does not. And a trim is at least as
+/// far as the part of its face's surface it lies on, which has a wall's.
 fn lower(a: &Part<'_>, b: &Part<'_>) -> f64 {
+    // (a trim that is a circle has one's bounds)
+    let round = |p: &Part<'_>, x: &Part<'_>| {
+        let Part::Trim(t) = p else { return None };
+        let (k, [from, to], slack) = t.circle()?;
+        let (k, over) = (Curve::Circle(k), Extent1d::new(from, to)?);
+        let of = piece(Of::Probe(&k, over), Some((&k, from, to)))?;
+        Some(lower(&Part::Piece(of), x) - slack)
+    };
+    let less = |lo: f64, g: f64| (lo - g) * (1.0 - ROUND) - ROUND * g;
+    let mut lo = lower_own(a, b);
+    if let Part::Trim(t) = a {
+        lo = lo.max(lower_own(&t.cell(), b));
+    }
+    if let Part::Trim(t) = b {
+        lo = lo.max(lower_own(a, &t.cell()));
+    }
+    if let (Part::Trim(s), Part::Trim(t)) = (a, b) {
+        lo = lo.max(lower_own(&s.cell(), &t.cell()));
+    }
+    if let Some(g) = round(a, b).or_else(|| round(b, a)) {
+        lo = lo.max(g);
+    }
+    if let Some((e, g)) = off_edge(a) {
+        lo = lo.max(less(lower(&e, b), g));
+    } else if let Some((e, g)) = off_edge(b) {
+        lo = lo.max(less(lower(a, &e), g));
+    }
+    lo
+}
+
+/// [`lower`] by the parts' own boxes, ranges and levels.
+fn lower_own(a: &Part<'_>, b: &Part<'_>) -> f64 {
     let (ba, bb) = (a.bx(), b.bx());
     let round = ROUND * (scale(&ba) + scale(&bb));
     let mut lo = box_gap(&ba, &bb);
@@ -1088,8 +1166,13 @@ fn apart_along(ra: Ivl, rb: Ivl, n: Vec3) -> f64 {
 fn square_gap(a: &Part<'_>, b: &Part<'_>) -> f64 {
     let d = b.bx().mid() - a.bx().mid();
     let square = |p: &Part<'_>| match p {
-        Part::Node(_) => None,
+        Part::Node(_) | Part::Rim(_) => None,
         Part::Cell(c) => c.face.surface().normal(c.uv.mid(), [Approach::Above; 2]),
+        Part::Trim(t) => {
+            let n = t.face().surface().normal(t.mid_uv(), [Approach::Above; 2]);
+            n.map(UnitVec3::as_vec)
+                .and_then(|n| n.cross(t.run()?).normalized())
+        }
         Part::Piece(e) => {
             let (c, t0, t1) = e.span?;
             let [t] = c.jet::<1>(0.5 * (t0 + t1), Approach::Above).d;
@@ -1195,6 +1278,8 @@ fn face_reach(face: Face<'_>, n: Vec3) -> Option<Ivl> {
 fn range(part: &Part<'_>, n: Vec3) -> Option<Ivl> {
     match part {
         Part::Node(_) => None,
+        Part::Rim(r) => r.range(n),
+        Part::Trim(t) => t.range(n),
         Part::Cell(c) => c.face.surface().range_along(n, c.uv),
         Part::Piece(e) => {
             let dot = |x: Ivl, y: Ivl, z: Ivl| {
@@ -1797,6 +1882,11 @@ fn onto_part(
             of: Of::Probe(curve, over),
             ..
         }) => probe::onto_probe(curve, *over, p, budget, stop).map(Some),
+        Part::Rim(r) => onto_part(&Part::Piece(r.edge), p, ends, budget, stop),
+        Part::Trim(t) => {
+            budget.charge(1)?;
+            Ok(Some(t.near(p)))
+        }
     }
 }
 
@@ -1845,7 +1935,9 @@ fn witness(
             }
             (None, Of::Probe(..)) => None,
         },
-        Part::Node(_) => None,
+        Part::Trim(t) => Some(t.middle()),
+        // (it is cut into its edge and its trims, which have points of their own)
+        Part::Node(_) | Part::Rim(_) => None,
     };
     // the nearest pair found before this witness ran
     let before = best.upper;
@@ -2140,7 +2232,7 @@ fn search_within<'a>(
     let (mut sides_a, mut sides_b) = (Sides::default(), Sides::default());
     let mut ends = [Ends::default(), Ends::default()];
     // how the witnesses between each two faces or edges have fared
-    let mut turns: BTreeMap<[Option<Entity>; 2], Turns> = BTreeMap::new();
+    let mut turns: BTreeMap<[Option<Source>; 2], Turns> = BTreeMap::new();
     let began = budget.used();
     let mut held: Option<Held> = None;
     let reached = |heap: &Queue<'a>, best: &Best, stuck: f64| {
@@ -2246,7 +2338,15 @@ fn search_within<'a>(
                 seen(true, &mut best, budget)?;
             }
             // split the larger part; a cell that cannot be cut gives way to the other
-            let bigger_a = top.a.bx().max_length() >= top.b.bx().max_length();
+            // An edge with its trims goes first, however small it is beside the other: its bound is the edge's less the
+            // gap, which no cut of the other part betters once the edge's own is met (a cope's rim against the seam
+            // of a tube 400 long had the seam cut 37 000 times).
+            let whole = |p: &Part<'_>| matches!(p, Part::Rim(_));
+            let bigger_a = match (whole(&top.a), whole(&top.b)) {
+                (true, _) => true,
+                (_, true) => false,
+                _ => top.a.bx().max_length() >= top.b.bx().max_length(),
+            };
             let order = if bigger_a {
                 [true, false]
             } else {
@@ -2383,19 +2483,24 @@ impl Turns {
     }
 }
 
-/// The face or edge a cell or piece is of; `None` for a node and a probe.
-fn source(p: &Part<'_>) -> Option<Entity> {
+/// A face or an edge, or the trim of a face along an edge.
+type Source = (Entity, Option<EdgeId>);
+
+/// The face, edge or trim a cell or piece is of; `None` for a node and a probe.
+fn source(p: &Part<'_>) -> Option<Source> {
     match p {
-        Part::Cell(c) => Some(Entity::Face(c.face.id())),
+        Part::Cell(c) => Some((Entity::Face(c.face.id()), None)),
         Part::Piece(Piece {
             of: Of::Edge(e), ..
-        }) => Some(Entity::Edge(e.id())),
+        }) => Some((Entity::Edge(e.id()), None)),
+        Part::Trim(t) => Some((Entity::Face(t.face().id()), Some(t.edge().id()))),
         _ => None,
     }
 }
 
 /// The parts `part` of `body` splits into: a node's two children or, for a leaf, its
-/// faces' cells; a cell's quarters; a piece's halves. `None` for a cell or piece that
+/// faces' cells; a cell's quarters; a piece's or a trim's halves; an edge with trims into its own piece
+/// and theirs. `None` for a cell or piece that
 /// cannot be cut, or of which some part has no box: the parts together cover it, or it stays.
 fn split<'a>(
     part: &Part<'a>,
@@ -2425,6 +2530,22 @@ fn split<'a>(
         }
         Part::Cell(c) => {
             Ok(quarters(c, budget, sides)?.map(|q| q.into_iter().map(Part::Cell).collect()))
+        }
+        // perf: where a trim may stand off its edge, three pieces for one from here on, for the pairs that
+        // no bound on them together parts
+        Part::Rim(r) => {
+            if let Some(body) = body
+                && let Some(r) = sides.measured(r, body.resolution().zone(), budget)?
+            {
+                return Ok(Some(vec![Part::Rim(r)]));
+            }
+            let parts = r.parts();
+            budget.charge(parts.as_ref().map_or(1, |p| p.len() as u64))?;
+            Ok(parts)
+        }
+        Part::Trim(t) => {
+            budget.charge(2)?;
+            Ok(t.halves().map(|h| h.map(Part::Trim).to_vec()))
         }
         Part::Piece(e) => {
             let Some((c, t0, t1)) = e.span else {
@@ -2947,8 +3068,8 @@ mod tests {
     //! [`arc_box`] against points of the arc (row PF4304).
 
     use super::{
-        ContactError, Of, Part, Piece, Sides, arc_box, band_gap, face_reach, part_reach, rim_box,
-        rims, search, search_within, split, tops, whole_edge,
+        ContactError, Of, Part, Piece, Sides, arc_box, band_gap, face_reach, faces_contact, part_reach,
+        rim_box, rims, search, search_within, split, tops, whole_edge,
     };
     use scx_brep::{Brep, Document, EdgeShape, Face, UseGeom};
     use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
@@ -3254,6 +3375,60 @@ mod tests {
             assert!(low <= 2.0 - OFF, "{name}: {low}");
             if name == "proof" {
                 assert!(low > 2.0 - 1.5 * OFF, "{name}: {low}");
+            }
+        }
+    }
+
+    /// A gap that no record proves is proved when the search comes to it: the disc's trim stands 5.5e-7 off its
+    /// edge whether the use says so, marks it or gives an estimate.
+    #[test]
+    fn a_gap_with_no_proof_on_record_is_measured() {
+        for (name, record) in records() {
+            let disc = trimmed_past_its_edge(record);
+            let zone = disc.resolution().zone();
+            let mut seen = 0;
+            for part in rims(&disc, None).unwrap() {
+                let Part::Rim(r) = part else { continue };
+                seen += 1;
+                let gap = r.measure(zone, &mut Budget::new(10_000)).unwrap().unwrap();
+                let most = OFF + zone.mm() / 64.0 + 1e-13;
+                assert!(OFF - 1e-13 <= gap && gap <= most, "{name}: {gap}");
+                assert!(!r.measured(gap).unmeasured());
+            }
+            assert_eq!(seen, 2, "{name}: the rims of both caps");
+        }
+    }
+
+    /// How near the disc trimmed at radius 20 + 5.5e-7, with the circle of radius 20 stored, comes to a wall
+    /// about it of radius 22: 2 - 5.5e-7, at its trim, whatever its record says and whichever body is
+    /// asked first. The stored circle alone is 2 away, and a bracket about 2 is a false lower bound; an
+    /// allowance between the two is passed.
+    #[test]
+    fn a_disc_s_distance_is_from_its_trim_and_not_its_edge() {
+        let outer = post(22.0);
+        let wall = outer
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let wall = wall.unwrap().id();
+        let want = 2.0 - OFF;
+        for (name, record) in records() {
+            let inner = trimmed_past_its_edge(record);
+            let cap = inner
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Plane(_)));
+            let cap = cap.unwrap().id();
+            for (a, f, b, g) in [(&inner, cap, &outer, wall), (&outer, wall, &inner, cap)] {
+                for aim in [Aim::Width(1e-8), Aim::Against(2.0 - 0.5 * OFF)] {
+                    let mut budget = Budget::new(1_000_000);
+                    let found = faces_contact(a, &[f], b, &[g], aim, &mut budget, &Stop::new());
+                    let gap = found.unwrap().gap;
+                    let hold = gap.lower() <= want + 1e-13 && want <= gap.upper() + 1e-13;
+                    assert!(hold, "{name} {aim:?}: {gap:?}");
+                    match aim {
+                        Aim::Against(most) => assert!(gap.upper() <= most, "{name}: {gap:?}"),
+                        _ => assert!(gap.width() <= 1e-8, "{name}: {gap:?}"),
+                    }
+                }
             }
         }
     }

@@ -339,7 +339,7 @@ fn turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
 /// centre whole and about its own axis the band between its circles.
 fn cell_turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
     match part {
-        Part::Node(_) | Part::Piece(_) => [None, None],
+        Part::Node(_) | Part::Piece(_) | Part::Rim(_) | Part::Trim(_) => [None, None],
         Part::Cell(c) => {
             let s = c.face.surface();
             let (lo, hi) = (c.uv.min(), c.uv.max());

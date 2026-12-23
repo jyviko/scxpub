@@ -147,6 +147,7 @@ pub fn curve_contact(
         let rest = all
             .into_iter()
             .filter(|p| match p {
+                // (one with trims off it stays, for them)
                 Part::Piece(super::Piece {
                     of: Of::Edge(e), ..
                 }) => listed.binary_search(&e.id()).is_err(),

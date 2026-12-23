@@ -157414,3 +157414,27 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+## PF7697 as built (12-24, area-lab-window-raise-9): a face's distance is read from its trims where they stand off its edges
+
+- The contact search sets a face's cells aside for its boundary, and took the stored edges for that boundary. Where a use's pcurve stands off its edge
+  the face's own trim was then in no part of the search: the disc trimmed at 20 + 5.5e-7 with the circle of radius 20 stored was 2 from a wall at 22,
+  proved, though its trim is 1.99999945 from it, and an allowance between the two was answered on the wrong side.
+- Such an edge now joins the search as a `Rim` (`contact/trim.rs`): the edge and its faces' trims together, bounded by the edge less the gap where the gap
+  is proved and by a box of them all where it is not. A pair no such bound parts cuts it into the edge's piece and a `Trim` for each face. A trim's box and
+  ranges are read from the surface and the pcurve, its points are points of the face, and one that is a circle has a circle's bounds, which close at once
+  on a wall about its axis. An edge whose uses carry no gap is a plain piece, as before.
+- A gap no record proves (a mark, an estimate) is proved once an edge and search, when a pair with it is not parted by the box
+  (`Rim::measure`, `pcurve_edge_gap` to a 64th of the zone): the edge's own bounds, less that gap, then serve for the trims. Without it a cope's
+  fitted rims, at one distance from the other tube all along, ran out of 200000 units where the stored edges took 56000, and three checks of shells
+  that touch were left undecided. Where the proof fails within 4096 units the trims' own bounds decide.
+- A trim with no box as one, such as a pcurve right round its cylinder, is taken in stretches that have one; and a `Rim` is cut before the part it is
+  paired with, whose cuts do not better the edge's bound. Without the first a rim could not be cut at all, and its partner was cut 37 000 times.
+- The image of a NURBS edge through a cylinder's chart is that edge moved square to the cylinder, `P = C + (r - rho) e`. The distance `g` from another
+  axis is convex, so `g(P) >= g(C) + (r - rho) (n . e)` with `n` its slope at `C` (`Trim::radii`). Both ranges come from the edge's own Bernstein
+  coefficients (PF6170's), and the move is the fit's error, so a cope's rims round a tube close in some hundreds of stretches. By ranges along one
+  direction they took 41 000 and ran out of 200000 units; the straight cope now takes about 45000, the leaning one 56000. Any other trim keeps the bounds above.
+- Tests: the gap proved whatever the record; the disc and the wall, both orders, with a mark, an estimate and a proof, to 1e-8 and against 2 - 2.75e-7; a trim's bounds over generated bodies; an image's distance from an axis, for a cubic on, outside and inside its cylinder.
+- sampled: none. retries: none. slow-downs: up to three pieces for one along an edge whose uses carry a gap or no proof, near the least distance, and one
+  proof of the gap for each edge with a mark or an estimate that comes near it. A trim whose gap is wider than the answer asked for, and that is
+  no circle, closes only as its stretches shrink: it can end `Short` where the stored edge did not, with a bracket that holds.
