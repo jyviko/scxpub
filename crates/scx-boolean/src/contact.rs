@@ -4030,15 +4030,18 @@ fn on_face(
                 intersect_curve_apart(curve, interval, &surface, &over, res, apart, budget, stop)
                     .map_err(on_surface)?;
         }
-        // PF7023: an end at a corner stands for the run's root as well (`classify`), a bent edge
+        // PF7023, PF7302: an end at a corner stands for the run's root as well (`classify`), an edge
         // starting within the coincidence of the face and crossing it farther on. Where one of
         // the edge's walls passes the face beside the corner (`passes_beside`), the crossing is a
         // hit of its own: the section of the two crosses the edge there and never reaches the corner.
         // The corner's own hit stays. A line against a plane has its root already, and a NURBS curve
-        // keeps it beside its end (PF1085). A line against a curved face is still read by its end alone.
-        // perf: per end hit of a conic edge, two closed-form feet per wall (a NURBS wall read
+        // keeps it beside its end (PF1085).
+        // perf: per end hit of a conic edge, or of a straight one on a curved face, two closed-form feet per wall (a NURBS wall read
         // once more); a second read only where a wall passes.
-        else if !matches!(curve, Curve::Line(_) | Curve::Nurbs(_)) {
+        else if !matches!(
+            (curve, &*surface),
+            (Curve::Line(_), Surface::Plane(_)) | (Curve::Nurbs(_), _)
+        ) {
             let mut past = [false; 2];
             for (slot, (t, v)) in past
                 .iter_mut()
