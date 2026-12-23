@@ -1647,8 +1647,8 @@ fn line_end_from(curve: &scx_curve::Curve, t: f64, o: Point3) -> Option<Vec3<Ivl
 ///
 /// Every step from the stored numbers on is an enclosure ([`Ivl`]), the places from the axis's
 /// origin ([`line_end_from`]), the axis and the normal at their own lengths. The wall's section
-/// is a circle as nearly as its frame's axes are unit and square
-/// ([`AXIS_TOLERANCE`](scx_num::frame::AXIS_TOLERANCE)), which is added.
+/// is a circle only as nearly as its frame's axes are unit and square; how nearly these are is
+/// added ([`section_off_round`]).
 fn flat_off_wall(
     p: &scx_surface::Plane,
     c: &scx_surface::Cylinder,
@@ -1671,8 +1671,27 @@ fn flat_off_wall(
     }
     let near = if lo > 0.0 { lo } else { (-hi).max(0.0) };
     let off = (Ivl::from(far) - r).hi.max((r - Ivl::from(near)).hi);
-    let bound = Ivl::from(off) + r * Ivl::from(scx_num::frame::AXIS_TOLERANCE);
+    let bound = Ivl::from(off) + r * Ivl::from(section_off_round(c.frame()));
     (!ends.is_empty()).then_some(bound.hi)
+}
+
+/// The most the section, square to the z of `frame`, of a cylinder of radius 1 in it stands off
+/// the circle of radius 1 along any ray from the axis, no less than it by rounding.
+///
+/// The cylinder's points are `x cos u + y sin u + v z` with the axes as stored, `y` as
+/// [`Frame::y`](scx_num::frame::Frame::y) rounds it, so the section is the image of the unit
+/// circle by the 3 x 2 matrix `[x, y]` less its part along `z`: it stands between that matrix's
+/// two singular values `s` from the axis. Their squares are the eigenvalues of its Gram matrix
+/// `G`, each within `e = max(|G11 - 1|, |G22 - 1|) + |G12|` of 1 (Gershgorin), so
+/// `|s - 1| = |s^2 - 1| / (s + 1) <= e / (2 - e)`. No single axis's tolerance bounds this: `y`
+/// is as long as `x` and `z` together make it, and rounded besides.
+fn section_off_round(frame: &scx_num::frame::Frame) -> f64 {
+    let [x, y, z] = [frame.x(), frame.y(), frame.z()].map(|a| a.as_vec().map(Ivl::from));
+    let along = z.norm_squared();
+    let gram = |a: Vec3<Ivl>, b: Vec3<Ivl>| a.dot(b) - a.dot(z) * b.dot(z) / along;
+    let off_one = |a: Vec3<Ivl>| (gram(a, a) - Ivl::from(1.0)).mag();
+    let e = Ivl::from(off_one(x).max(off_one(y))) + Ivl::from(gram(x, y).mag());
+    (e / (Ivl::from(2.0) - e)).hi
 }
 
 /// The edges bounding the draft face `f`, each `None` where it has no shape.
@@ -3095,10 +3114,13 @@ pub(crate) fn encloses_volume(
 
 #[cfg(test)]
 mod tests {
-    use super::{Along, Membership, Reading, Side, flat_off_wall, line_end_from};
+    use super::{
+        Along, Membership, Reading, Side, flat_off_wall, line_end_from, section_off_round,
+    };
     use scx_brep::FaceId;
     use scx_curve::{Curve, Line};
-    use scx_num::frame::{Frame, Sense};
+    use scx_num::expansion::Expansion;
+    use scx_num::frame::{AXIS_TOLERANCE, Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::{Cylinder, Plane};
@@ -3202,6 +3224,51 @@ mod tests {
                 assert!(g.lo <= w && w <= g.hi && g.hi - g.lo < 3e-14, "{g:?} {w}");
             }
         }
+    }
+
+    /// PF7222 (t2 1231P): a frame whose x and z are each as long as a frame takes them, so its y,
+    /// their cross product, is 1 + 8.53 ulps long: the wall stands that far out along y, more
+    /// than [`AXIS_TOLERANCE`] of the radius. The section's own bound covers it, and so does the
+    /// bound of a strip square to y; both are compared in exact arithmetic.
+    #[test]
+    fn a_wall_whose_y_is_longer_than_its_stored_axes_is_bounded_from_above() {
+        let x = Vec3::new(0.959_182_298_509_667, 0.282_788_469_046_589_8, 0.0);
+        let z = Vec3::Z * (1.0 + 4.0 * f64::EPSILON);
+        let frame = Frame::from_axes(Point3::ORIGIN, x, z).unwrap();
+        let y = frame.y().as_vec();
+        let square = |e: &Expansion| e.mul(e);
+        let long = |v: Vec3| {
+            let [x, y, z] = v.to_array().map(|c| square(&Expansion::of(c)));
+            x.add(&y).add(&z)
+        };
+        // whether 1 + `by` is at least y's length
+        let reaches = |by: f64| {
+            let to = Expansion::of(1.0).add(&Expansion::of(by));
+            square(&to).sub(&long(y)).sign() >= 0
+        };
+        let off = section_off_round(&frame);
+        assert!(!reaches(AXIS_TOLERANCE), "the frame shows nothing");
+        assert!(reaches(off) && off < 2.0 * AXIS_TOLERANCE, "{off:e}");
+
+        // a strip on the plane square to y, 1.5e-5 inside the wall there
+        let r = 128.0;
+        let wall = Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+        let foot = Point3::ORIGIN + y * (r * (1.0 - 0.5_f64.powi(23)));
+        let plane = Plane::new(Frame::new(foot, y, Vec3::Z).unwrap());
+        let edge = Curve::Line(Line::new(foot, Vec3::Z).unwrap());
+        let bound = flat_off_wall(&plane, &wall, &[(&edge, 0.0), (&edge, 1.0)]).unwrap();
+        // the foot's distance from the axis, from below
+        let at = (foot - Point3::ORIGIN).length() * (1.0 - 2.0 * f64::EPSILON);
+        assert!(
+            long(foot - Point3::ORIGIN)
+                .sub(&square(&Expansion::of(at)))
+                .sign()
+                >= 0
+        );
+        let reach = square(&Expansion::of(bound).add(&Expansion::of(at)));
+        let wall_out = long(y).mul(&Expansion::of(r * r));
+        assert!(reach.sub(&wall_out).sign() >= 0, "{bound:e}");
+        assert!(bound < 1.526e-5, "{bound:e}");
     }
 
     /// Only a wall kept elsewhere, a standing past and a reading within the film and the
