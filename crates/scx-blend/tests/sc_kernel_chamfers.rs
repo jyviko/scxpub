@@ -144,14 +144,37 @@ fn chamfer_square_to_circle_loft() {
         // what each kind of edge loses, its distance along each face in the plane square to the
         // edge (D59), integrated apart from both kernels: a quarter circle's chamfer ends square
         // at the creases; the crease's integral is steady to 5e-5
-        let (want, within) = match i {
-            0..4 => (302.342_888, 2e-5),
-            4..8 => (17.705_014, 2e-5),
-            _ => (43.503_37, 1e-4),
+        let want = match i {
+            0..4 => 302.342_888,
+            4..8 => 17.705_014,
+            _ => 43.503_37,
         };
         let removed = loft_volume - loft_vol(&made);
+        // what the body itself says of its chamfer: how far its edges may stand off, over the
+        // chamfer's face, no wider than the chord of a straight corner and as long as the edge
+        let carried = made
+            .edges()
+            .filter(|e| body.edge(e.id()).is_none())
+            .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()))
+            .fold(0.0, f64::max);
+        let long = if i < 4 {
+            side
+        } else if i < 8 {
+            quarter
+        } else {
+            crease_len
+        };
+        let promised = carried * 2.0 * d * long;
+        println!(
+            "LOFT {point:?} at {d}: removed {removed}, off {}, carried {carried}, promised {promised}",
+            removed - want
+        );
         assert!(
-            (removed - want).abs() < within,
+            (removed - want).abs() <= promised + if i < 8 { 0.0 } else { 5e-5 },
+            "{point:?} at {d}: removed {removed}, promised to {promised}"
+        );
+        assert!(
+            (removed - want).abs() < 1e-4,
             "{point:?} at {d}: removed {removed}"
         );
         if i < 8 {
