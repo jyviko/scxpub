@@ -27,9 +27,10 @@
 //! moves the edge off the two images is inside the bound recorded on it.
 //!
 //! **What is proved of the net**: that the crease's edge is within its recorded bound of both
-//! images; from the net's own bounds over boxes, that its normal nowhere on a kept part turns from
-//! the ball's ([`one_facing`]), and that a kept part beside each tip is one to one
-//! ([`one_sheet`]). **What is sampled** (`Owed::BallsCover`): that the fold is one oval with
+//! images; from the net's own bounds over boxes, that each image rises from rail to rail
+//! ([`risen`]), that the net's normal nowhere on a kept part turns a quarter from the way out of the
+//! ball its centre's series gives there ([`one_facing`]), and that a kept part beside each tip is
+//! one to one ([`one_sheet`]). **What is sampled** (`Owed::BallsCover`): that the fold is one oval with
 //! these two ends, that no ball covers a kept part, and that the removed part is covered
 //! ([`exposed`]).
 
@@ -49,6 +50,7 @@ use scx_num::cert::{DecisionSite, Mark, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::{Ivl, norm3_upper, round_up};
 use scx_num::matrix::Matrix;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -1245,11 +1247,12 @@ pub(crate) fn folding<'a>(
             continue;
         }
         let net = held(&strip.record.surface).ok_or(NoCrease::Face)?.net();
-        let shown = one_facing(&centres, (net, strip.turn), None, strip.u, true, stop);
-        halted(stop)?;
-        if shown != Some(true) {
-            return Err(NoCrease::Turned);
-        }
+        let whole = Kept {
+            edge: &[],
+            low: true,
+        };
+        let on = (net, strip.turn);
+        one_facing(&centres, on, &whole, strip.u, (&mut *budget, stop))?;
         rest.push((blend, strip.along));
     }
     Ok((found.ok_or(NoCrease::Ends)?, rest))
@@ -1341,32 +1344,13 @@ pub(crate) fn cut(
     }
     let (curve, over, [before, after], bound) = made.ok_or(NoCrease::Fit)?;
     let (a, b) = (before.point(over.min()), before.point(over.max()));
-    let shown = |proved: Option<bool>| {
-        halted(stop)?;
-        proved
-            .is_some_and(|p| p)
-            .then_some(())
-            .ok_or(NoCrease::Turned)
-    };
     for (image, low) in [(&before, turn > 0.0), (&after, turn < 0.0)] {
-        shown(one_facing(
-            &centres,
-            (net, turn),
-            Some(image),
-            [u0, u1],
-            low,
-            stop,
-        ))?;
+        let edge = risen(image, over, rails, (&mut *budget, stop))?;
+        let kept = Kept { edge: &edge, low };
+        one_facing(&centres, (net, turn), &kept, [u0, u1], (&mut *budget, stop))?;
         for reach in [[0.0, 0.25], [0.75, 1.0]] {
-            shown(one_sheet(
-                net,
-                (&curve, image),
-                over,
-                reach,
-                [u0, u1],
-                low,
-                stop,
-            ))?;
+            let strip = [u0, u1];
+            one_sheet(net, image, over, reach, &kept, strip, (&mut *budget, stop))?;
         }
     }
     let others = beside(&centres, this, (runs, rest), budget, stop)?;
@@ -1501,23 +1485,67 @@ fn connector(
     Ok((edge, Curve2::Line(image), interval))
 }
 
-/// The boxes `[u0, u1, v0, v1]` a curve's pieces lie in, `parts` to each polynomial piece.
-fn boxes(curve: &Curve2, parts: u32) -> Option<Vec<[f64; 4]>> {
-    let Curve2::Nurbs(c) = curve else {
-        return None;
+/// The boxes `[u0, u1, v0, v1]` an image's pieces lie in, `PARTS` to each polynomial piece, in
+/// its order. The image is shown to rise in `v` all along, inside the rails, so the part of the
+/// strip beside it has one side at each `v`.
+fn risen(
+    image: &Curve2,
+    over: Extent1d,
+    rails: Extent1d,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Vec<[f64; 4]>, NoCrease> {
+    let Curve2::Nurbs(c) = image else {
+        return Err(NoCrease::Turned);
     };
+    let ends = [over.min(), over.max()].map(|x| image.point(x).y);
+    if !(rails.min() < ends[0] && ends[0] < ends[1] && ends[1] < rails.max()) {
+        return Err(NoCrease::Turned);
+    }
     let mut out = Vec::new();
-    let breaks: Vec<f64> = c.knot_vector().breakpoints().map(|b| b.0).collect();
-    for w in breaks.windows(2) {
-        let [a, b] = w else { continue };
-        for i in 0..parts {
-            let at = |i: u32| a + (b - a) * f64::from(i) / f64::from(parts);
-            let over = scx_num::interval::Ivl::checked(at(i), at(i + 1));
-            let (p, _) = c.jet_over::<scx_num::interval::Ivl, 1>(over, Approach::Above);
+    for [a, b] in pieces(c, [over.min(), over.max()]) {
+        for k in 0..PARTS {
+            work(budget, stop)?;
+            let here = Ivl::checked(part(a, b, k), part(a, b, k + 1));
+            let (p, d) = c.jet_over::<Ivl, 1>(here, Approach::Above);
+            if !d[0][1].is_positive() {
+                return Err(NoCrease::Turned);
+            }
             out.push([p[0].lo, p[0].hi, p[1].lo, p[1].hi]);
         }
     }
-    Some(out)
+    if out.is_empty() {
+        return Err(NoCrease::Turned);
+    }
+    Ok(out)
+}
+
+/// The polynomial pieces of `c` inside `[lo, hi]`.
+fn pieces(c: &NurbsCurve<2>, [lo, hi]: [f64; 2]) -> Vec<[f64; 2]> {
+    let breaks: Vec<f64> = c.knot_vector().breakpoints().map(|b| b.0).collect();
+    breaks
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] if a.max(lo) < b.min(hi) => Some([a.max(lo), b.min(hi)]),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `k`-th of the ends of `PARTS` parts of `[a, b]`: `b` itself at the last.
+fn part(a: f64, b: f64, k: u32) -> f64 {
+    if k == PARTS {
+        b
+    } else {
+        a + (b - a) * f64::from(k) / f64::from(PARTS)
+    }
+}
+
+/// One box of a proof: charged to the operation's budget, and the stop's poll.
+fn work(budget: &mut Budget, stop: &Stop) -> Result<(), NoCrease> {
+    budget
+        .charge(1)
+        .map_err(|x| NoCrease::Halt(TraceError::Exhausted(x)))?;
+    halted(stop)
 }
 
 /// Halvings of a box before a proof gives up. A tip whose images stand a share `y` of the strip
@@ -1541,128 +1569,181 @@ fn roomy(knots: &[f64], k: usize, [a, b]: [f64; 2]) -> Option<([f64; 2], bool)> 
     Some(([lo.min(a), (lo + w).min(k1).max(b)], true))
 }
 
-/// Whether the net faces as the ball does at every point of the kept part of the strip beside
-/// `image` (`low`: the part of the lower `u`): over each box of it, from the net's own Bernstein
-/// bounds, `N_u x N_v` lies within a quarter turn of the ball's normal at the box's middle,
-/// on one side everywhere. No sample decides it. With no `image`, the whole strip.
-fn one_facing(
-    centres: &Centres,
-    (net, turn): (&NurbsSurface<3>, f64),
-    image: Option<&Curve2>,
-    [u0, u1]: [f64; 2],
+/// The spans of `axis`' knots inside `[lo, hi]`.
+fn spans(net: &NurbsSurface<3>, axis: ParamAxis, [lo, hi]: [f64; 2]) -> Vec<(usize, f64, f64)> {
+    net.knots(axis)
+        .windows(2)
+        .enumerate()
+        .filter_map(|(k, w)| match w {
+            [a, b] if a < b && a.max(lo) < b.min(hi) => Some((k, a.max(lo), b.min(hi))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A kept part of the strip: every `u` on one side of the crease's image, and of the ball's
+/// circle on from each of its ends; the whole strip where no image is given.
+struct Kept<'a> {
+    /// The image's boxes, up it ([`risen`]).
+    edge: &'a [[f64; 4]],
+    /// Whether it is the part of the lower `u`.
     low: bool,
-    stop: &Stop,
-) -> Option<bool> {
-    use scx_num::interval::Ivl;
-    let edge = image.map_or(Some(Vec::new()), |i| boxes(i, PARTS))?;
-    let v0 = edge.iter().fold(f64::INFINITY, |a, b| a.min(b[2]));
-    let v1 = edge.iter().fold(f64::NEG_INFINITY, |a, b| a.max(b[3]));
-    let ends = edge.first().zip(edge.last());
-    // the kept part's reach in `u` over a range of `v`, at the most
-    let reach = |a: f64, b: f64| -> f64 {
-        let Some((first, last)) = ends else {
-            return if low {
-                f64::INFINITY
-            } else {
-                f64::NEG_INFINITY
-            };
-        };
-        let far = |x: f64, y: f64| if low { x.max(y) } else { x.min(y) };
-        let none = if low {
+}
+
+impl Kept<'_> {
+    /// The part's reach in `u` over the `v` of `[a, b]`, at the most.
+    fn reach(&self, a: f64, b: f64) -> f64 {
+        let none = if self.low {
             f64::NEG_INFINITY
         } else {
             f64::INFINITY
         };
-        let mut out = edge
+        let (Some(first), Some(last)) = (self.edge.first(), self.edge.last()) else {
+            return -none;
+        };
+        let far = |x: f64, y: f64| if self.low { x.max(y) } else { x.min(y) };
+        self.edge
             .iter()
             .filter(|e| e[2] <= b && a <= e[3])
-            .fold(none, |m, e| far(m, if low { e[1] } else { e[0] }));
-        if a <= first[3] || a <= v0 {
-            out = far(out, if low { first[1] } else { first[0] });
-        }
-        if b >= last[2] || b >= v1 {
-            out = far(out, if low { last[1] } else { last[0] });
-        }
-        out
-    };
-    let cuts = |axis: ParamAxis| -> Vec<(usize, f64, f64)> {
-        net.knots(axis)
-            .windows(2)
-            .enumerate()
-            .filter_map(|(k, w)| match w {
-                [a, b] if a < b => Some((k, *a, *b)),
-                _ => None,
-            })
-            .collect()
-    };
+            .chain((a <= first[3]).then_some(first))
+            .chain((b >= last[2]).then_some(last))
+            .fold(none, |m, e| far(m, if self.low { e[1] } else { e[0] }))
+    }
+}
+
+/// What a box of a kept part says: the sign the claim has all over it, where its bounds give one,
+/// and whether it is cut across the run, else across the section.
+type Said = (Option<f64>, bool);
+
+/// Shows a claim of one sign over the part `kept` of `[ua, ub] x [va, vb]`: each box, inside one
+/// span of the net, is asked (`ask`: the span, the box, and the box its bounds are to be read
+/// over) and halved until it answers, all of them alike. At least one is.
+fn alike(
+    net: &NurbsSurface<3>,
+    kept: &Kept<'_>,
+    [us, vs]: [[f64; 2]; 2],
+    (budget, stop): (&mut Budget, &Stop),
+    ask: impl Fn([usize; 2], [f64; 4], [Ivl; 2]) -> Said,
+) -> Result<(), NoCrease> {
     let mut stack = Vec::new();
-    for &(ku, a, b) in &cuts(ParamAxis::U) {
-        let (a, b) = (a.max(u0), b.min(u1));
-        if a < b {
-            for &(kv, c, d) in &cuts(ParamAxis::V) {
-                stack.push(([ku, kv], [a, b, c, d], 0_u32));
-            }
+    let across = spans(net, ParamAxis::V, vs);
+    for (ku, a, b) in spans(net, ParamAxis::U, us) {
+        for &(kv, c, d) in &across {
+            stack.push(([ku, kv], [a, b, c, d], 0_u32));
         }
     }
     let mut way = 0.0;
     while let Some((span, [mut a, mut b, c, d], depth)) = stack.pop() {
-        stop.check().ok()?;
-        // clipped to the kept part's reach
-        let r = reach(c, d);
-        let gone = if low { r < a } else { r > b };
-        if gone {
-            continue;
-        }
-        // no further than half: the bounds of a sliver are all rounding
-        if low {
+        work(budget, stop)?;
+        // clipped to the kept part's reach, no further than half: the bounds of a sliver are all
+        // rounding
+        let r = kept.reach(c, d);
+        if kept.low {
+            if r < a {
+                continue;
+            }
             b = b.min(r.max(0.5 * (a + b)));
         } else {
+            if r > b {
+                continue;
+            }
             a = a.max(r.min(0.5 * (a + b)));
         }
-        let (um, vm) = (0.5 * (a + b), 0.5 * (c + d));
-        let (over_u, thin_u) = roomy(net.knots(ParamAxis::U), span[0], [a, b])?;
-        let (over_v, thin_v) = roomy(net.knots(ParamAxis::V), span[1], [c, d])?;
-        let mid = net.jet::<1>([um, vm], [Approach::Above; 2]).ok()?;
-        let found = (|| {
-            let x = mid.point();
-            let of = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
-            let [c0, c1, ..] = centres.at(centres.reach_at(um * turn)?);
-            let n = (of(x) - c0).normalized()?.as_vec();
-            let t = (c1 - n * c1.dot(n)).normalized()?.as_vec();
-            let w = n.cross(t);
-            let row = |v: Vec3| [v.x, v.y, v.z];
-            let j = net.partials_over_piece_mapped::<1>(
-                span,
-                [over_u, over_v].map(|x| Ivl::checked(x[0], x[1])),
-                &[row(t), row(w), row(n)],
-            )?;
-            let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
-            // the part of `N_u x N_v` along `n`, `t x w = n`
-            Some(su[0] * sv[1] - su[1] * sv[0])
-        })();
-        match found {
-            Some(f) if f.lo > 0.0 && way >= 0.0 => way = 1.0,
-            Some(f) if f.hi < 0.0 && way <= 0.0 => way = -1.0,
-            _ if depth >= DEPTH || (thin_u && thin_v) => {
-                return Some(false);
+        let roomy = |axis, k, x| roomy(net.knots(axis), k, x).ok_or(NoCrease::Turned);
+        let (over_u, thin_u) = roomy(ParamAxis::U, span[0], [a, b])?;
+        let (over_v, thin_v) = roomy(ParamAxis::V, span[1], [c, d])?;
+        let over = [over_u, over_v].map(|x| Ivl::checked(x[0], x[1]));
+        match ask(span, [a, b, c, d], over) {
+            (Some(sign), _) if sign * way >= 0.0 => way = sign,
+            // two boxes the opposite way, or one with no more room
+            (Some(_), _) => return Err(NoCrease::Turned),
+            _ if depth >= DEPTH || (thin_u && thin_v) => return Err(NoCrease::Turned),
+            (None, true) => {
+                let m = 0.5 * (a + b);
+                stack.push((span, [a, m, c, d], depth + 1));
+                stack.push((span, [m, b, c, d], depth + 1));
             }
-            _ => {
-                // the side that is longer in space
-                let of =
-                    |p: Option<[f64; 3]>| p.map_or(0.0, |p| Vec3::new(p[0], p[1], p[2]).length());
-                let along = (b - a) * centres.pace(u0, u1);
-                let round = (d - c) * of(mid.get(0, 1));
-                if along > round {
-                    stack.push((span, [a, um, c, d], depth + 1));
-                    stack.push((span, [um, b, c, d], depth + 1));
-                } else {
-                    stack.push((span, [a, b, c, vm], depth + 1));
-                    stack.push((span, [a, b, vm, d], depth + 1));
-                }
+            (None, false) => {
+                let m = 0.5 * (c + d);
+                stack.push((span, [a, b, c, m], depth + 1));
+                stack.push((span, [a, b, m, d], depth + 1));
             }
         }
     }
-    Some(true)
+    // no box shows nothing
+    if way == 0.0 {
+        return Err(NoCrease::Turned);
+    }
+    Ok(())
+}
+
+/// The sign an enclosure has all over, where it has one.
+fn sign(x: Ivl) -> Option<f64> {
+    if x.lo > 0.0 {
+        Some(1.0)
+    } else if x.hi < 0.0 {
+        Some(-1.0)
+    } else {
+        None
+    }
+}
+
+/// Shows that the net faces as the ball does at every point of `kept`: over each box of it, from
+/// the net's own Bernstein bounds, `(S_u x S_v) . (S - c)` keeps one sign, `c(u)` the moving
+/// ball's centre. `S - c` is read at the box's middle, and what it can turn by over the box is
+/// taken off: the net's way from its own bounds, the centre's from its series'
+/// ([`Centres::sway`]). No sample decides it. The centre is the fitted series', at the reach
+/// [`Centres::reach_at`] reads: that this is the ball rolled is the fit's, not proved here.
+fn one_facing(
+    centres: &Centres,
+    (net, turn): (&NurbsSurface<3>, f64),
+    kept: &Kept<'_>,
+    [u0, u1]: [f64; 2],
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<(), NoCrease> {
+    let rails = net.knot_vector(ParamAxis::V).domain();
+    let (sway, pace) = (centres.sway(), centres.pace(u0, u1));
+    let of = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
+    let ask = |span: [usize; 2], [a, b, c, d]: [f64; 4], over: [Ivl; 2]| -> Said {
+        let (um, vm) = (0.5 * (a + b), 0.5 * (c + d));
+        let Ok(mid) = net.jet::<1>([um, vm], [Approach::Above; 2]) else {
+            return (None, true);
+        };
+        // the side that is longer in space
+        let round = (d - c) * mid.get(0, 1).map_or(0.0, |p| of(p).length());
+        let shown = (|| {
+            let [c0, c1, ..] = centres.at(centres.reach_at(um * turn)?);
+            let out = of(mid.point()) - c0;
+            let n = out.normalized()?.as_vec();
+            let t = (c1 - n * c1.dot(n)).normalized()?.as_vec();
+            let w = n.cross(t);
+            let j = net.partials_over_piece_mapped::<1>(span, over, &[row(t), row(w), row(n)])?;
+            let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+            // `S_u x S_v` in the frame `t, w, n`, `t x w = n`
+            let turned = [
+                su[1] * sv[2] - su[2] * sv[1],
+                su[2] * sv[0] - su[0] * sv[2],
+                su[0] * sv[1] - su[1] * sv[0],
+            ];
+            let size = |v: [Ivl; 3]| norm3_upper(v.map(Ivl::mag));
+            // how far the box reaches from its middle
+            let half = |x: Ivl, m: f64| round_up((x.hi - m).max(m - x.lo));
+            let (hu, hv) = (half(over[0], um), half(over[1], vm));
+            let moved = Ivl::from(size(su)) * Ivl::from(hu)
+                + Ivl::from(size(sv)) * Ivl::from(hv)
+                + Ivl::from(sway) * Ivl::from(hu);
+            let off = (Ivl::from(size(turned)) * moved).hi;
+            Some(turned[2] * Ivl::from(out.length()) + Ivl::checked(-off, off))
+        })();
+        (shown.and_then(sign), (b - a) * pace > round)
+    };
+    let window = [[u0, u1], [rails.min(), rails.max()]];
+    alike(net, kept, window, (budget, stop), ask)
+}
+
+/// `v` as a map's row.
+const fn row(v: Vec3) -> [f64; 3] {
+    [v.x, v.y, v.z]
 }
 
 impl Centres {
@@ -1679,146 +1760,245 @@ impl Centres {
         Some(a.0 + (b.0 - a.0) * (t - a.1) / (b.1 - a.1))
     }
 
+    /// The most the centre [`Self::reach_at`] reads moves to a unit of the spine's `t`: the
+    /// series' own bound on `|c'|`, its terms' sizes together, by the steepest of the chords.
+    fn sway(&self) -> f64 {
+        let [_, c1, ..] = &self.series;
+        let speed: f64 = c1.iter().map(|c| c.length()).sum();
+        let steep = self.stations.windows(2).fold(0.0_f64, |m, w| match w {
+            [a, b] => m.max(((b.0 - a.0) / (b.1 - a.1)).abs()),
+            _ => m,
+        });
+        round_up(speed * steep)
+    }
+
     /// The run's reach to a unit of the face's `u`.
     fn pace(&self, u0: f64, u1: f64) -> f64 {
         (self.span[1] - self.span[0]) / (u1 - u0)
     }
 }
 
-/// Whether the kept part of the strip beside `image`, over the `v` the crease runs through in
-/// the share `reach` of its length, is one to one.
+/// The crease's image as the net carries it: `S . w` along a range of it and its rate there,
+/// `(S_u . w) u' + (S_v . w) v'`, from the image's bounds and the net's over the box they give.
+/// `w` is the second row of `map`.
+fn carried(
+    net: &NurbsSurface<3>,
+    image: &NurbsCurve<2>,
+    [a, b]: [f64; 2],
+    map: &[[f64; 3]; 3],
+) -> Option<[Ivl; 2]> {
+    let (p, d) = image.jet_over::<Ivl, 1>(Ivl::checked(a, b), Approach::Above);
+    let [du, dv] = d[0];
+    let mut out: Option<[Ivl; 2]> = None;
+    // the box in every span of the net it meets, an end on a knot in both
+    let within = |axis: ParamAxis, x: Ivl| -> Option<Vec<(usize, Ivl)>> {
+        let all = net.knots(axis);
+        let domain = net.knot_vector(axis).domain();
+        if x.lo < domain.min() || x.hi > domain.max() {
+            return None;
+        }
+        let mut out = Vec::new();
+        for (k, w) in all.windows(2).enumerate() {
+            if let [k0, k1] = w
+                && k0 < k1
+                && *k0 <= x.hi
+                && x.lo <= *k1
+            {
+                let (over, _) = roomy(all, k, [x.lo.max(*k0), x.hi.min(*k1)])?;
+                out.push((k, Ivl::checked(over[0], over[1])));
+            }
+        }
+        Some(out)
+    };
+    let vs = within(ParamAxis::V, p[1])?;
+    for (ku, u) in within(ParamAxis::U, p[0])? {
+        for &(kv, v) in &vs {
+            let j = net.partials_over_piece_mapped::<1>([ku, kv], [u, v], map)?;
+            let rate = j.get(1, 0)?[1] * du + j.get(0, 1)?[1] * dv;
+            let here = [j.get(0, 0)?[1], rate];
+            out = Some(out.map_or(here, |o| [o[0].hull(here[0]), o[1].hull(here[1])]));
+        }
+    }
+    out
+}
+
+/// Shows that the kept part of the strip beside the crease's image is one to one about the end
+/// of it the share `reach` of its length starts or stops at, `0` or `1`.
 ///
-/// Read along two directions of space: `w` the crease's own at that end, `t` the strip's way
-/// along the run. Where, over the part, `W = S . w` rises with `v`, the determinant of
-/// `(T, W)` by `(u, v)` keeps one sign, and `W` rises along the crease, no two points are one:
-/// a line `W = const` is a graph over `u` there, it leaves the part (every `u` short of the
-/// crease's image) once, and `T` is monotone along it.
+/// The part `K` read is every `u` of `kept` back to one well past the image, over the `v` from
+/// the image's other end of `reach` to as far past the tip (or the rail). Its sides: the row at
+/// each end of that `v`, the far column, and the crease's image with the ball's circle on from
+/// it. `w` is the way the net carries the image at the tip, `W = S . w`, `T = S . t` across it.
+///
+/// Shown, each from the net's bounds: over `K`, `W_v > 0` and the determinant of `(T, W)` keeps
+/// one sign; `W` rises along the image as the net carries it, and so along the whole of that
+/// side; and on one of `K`'s two rows `W` keeps clear of every level asked about, on the other it
+/// does or runs one way wherever it does not, so a level crosses that row once at the most.
+/// Then a level of `W` is a graph over `u` in each connected piece, and a piece has two ends on
+/// `K`'s sides. The far column, the crease's side and the one row meet the level once each at the
+/// most: three ends, so it is one piece, `T` is monotone along it, and no two of its points are
+/// one. Without the rows' part a level could leave through a row and come back.
+///
+/// The levels asked about run from the tip's to the one half of `reach` along the crease.
 fn one_sheet(
     net: &NurbsSurface<3>,
-    (curve, image): (&Curve, &Curve2),
+    image: &Curve2,
     over: Extent1d,
     reach: [f64; 2],
+    kept: &Kept<'_>,
     [u0, u1]: [f64; 2],
-    low: bool,
-    stop: &Stop,
-) -> Option<bool> {
-    use scx_num::interval::Ivl;
-    let at = |x: f64| over.min() + over.length() * x;
-    let end = if reach[0] == 0.0 {
-        over.min()
-    } else {
-        over.max()
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<(), NoCrease> {
+    let Curve2::Nurbs(curve) = image else {
+        return Err(NoCrease::Turned);
     };
-    let w = curve.jet::<1>(end, Approach::Above).d[0]
-        .normalized()?
-        .as_vec();
-    let tip = image.point(end);
-    let far = net
-        .jet::<1>([if low { u0 } else { u1 }, tip.y], [Approach::Above; 2])
-        .ok()?;
-    let p = net.jet::<1>([tip.x, tip.y], [Approach::Above; 2]).ok()?;
+    let low = kept.low;
+    let at = |x: f64| {
+        if x >= 1.0 {
+            over.max()
+        } else {
+            over.min() + over.length() * x
+        }
+    };
+    let near = reach[0] == 0.0;
+    let ends = [at(reach[0]), at(reach[1])];
+    let (end, back) = if near {
+        (ends[0], ends[1])
+    } else {
+        (ends[1], ends[0])
+    };
+    let (tip, base) = (image.point(end), image.point(back));
     let of = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
-    let run = of(p.point()) - of(far.point());
-    let t = (run - w * run.dot(w)).normalized()?.as_vec();
-    let n = t.cross(w);
-    let row = |v: Vec3| [v.x, v.y, v.z];
-    let map = [row(t), row(w), row(n)];
-    // along the crease
-    let Curve::Nurbs(c) = curve else {
-        return Some(false);
+    let frame = || {
+        let rate = image.jet::<1>(end, Approach::Above).d[0];
+        let p = net.jet::<1>([tip.x, tip.y], [Approach::Above; 2]).ok()?;
+        let w = of(p.get(1, 0)?) * rate.x + of(p.get(0, 1)?) * rate.y;
+        let w = w.normalized()?.as_vec();
+        let far = [if low { u0 } else { u1 }, tip.y];
+        let far = net.jet::<1>(far, [Approach::Above; 2]).ok()?;
+        let run = of(p.point()) - of(far.point());
+        let t = (run - w * run.dot(w)).normalized()?.as_vec();
+        Some([row(t), row(w), row(t.cross(w))])
     };
-    // each polynomial piece on its own, `PARTS` boxes to it
-    let breaks: Vec<f64> = c.knot_vector().breakpoints().map(|b| b.0).collect();
-    for pair in breaks.windows(2) {
-        let [a, b] = pair else { continue };
-        let (a, b) = (a.max(at(reach[0])), b.min(at(reach[1])));
-        if a >= b {
-            continue;
-        }
-        for k in 0..PARTS {
-            let on = |k: u32| a + (b - a) * f64::from(k) / f64::from(PARTS);
-            let (_, d) = c.jet_over::<Ivl, 1>(Ivl::checked(on(k), on(k + 1)), Approach::Above);
-            let [x, y, z] = d[0];
-            let rise = x * Ivl::from(w.x) + y * Ivl::from(w.y) + z * Ivl::from(w.z);
-            if rise.lo.is_nan() || rise.lo <= 0.0 {
-                return Some(false);
+    let map = frame().ok_or(NoCrease::Turned)?;
+    // the crease's side
+    for [a, b] in pieces(curve, ends) {
+        let mut stack: Vec<_> = (0..PARTS)
+            .map(|k| ([part(a, b, k), part(a, b, k + 1)], 0_u32))
+            .collect();
+        while let Some(([a, b], depth)) = stack.pop() {
+            work(budget, stop)?;
+            if carried(net, curve, [a, b], &map).is_some_and(|c| c[1].is_positive()) {
+                continue;
             }
+            let m = 0.5 * (a + b);
+            if depth >= DEPTH || !(a < m && m < b) {
+                return Err(NoCrease::Turned);
+            }
+            stack.extend([([a, m], depth + 1), ([m, b], depth + 1)]);
         }
     }
-    let (v0, v1) = (image.point(at(reach[0])).y, image.point(at(reach[1])).y);
-    let edge: Vec<[f64; 4]> = boxes(image, PARTS)?;
-    let mut stack = Vec::new();
-    // as far along the strip as the crease's image reaches past its end, on the kept side
-    let wide = edge.iter().fold(0.0_f64, |m, e| {
-        m.max((e[1] - tip.x).abs()).max((e[0] - tip.x).abs())
-    });
-    let (ua, ub) = if low {
-        ((tip.x - 2.0 * wide).max(u0), tip.x)
+    // `K`'s window: as far again along the strip as this reach of the image goes from the tip, which
+    // so stands inside it, and as far past the tip as it runs up the section here
+    let side: Vec<&[f64; 4]> = kept
+        .edge
+        .iter()
+        .filter(|e| e[2] <= tip.y.max(base.y) && tip.y.min(base.y) <= e[3])
+        .collect();
+    let wide = side
+        .iter()
+        .fold(0.0_f64, |m, e| m.max(e[1] - tip.x).max(tip.x - e[0]));
+    let us = if low {
+        let most = side.iter().fold(tip.x, |m, e| m.max(e[1]));
+        [(tip.x - 2.0 * wide).max(u0), most]
     } else {
-        (tip.x, (tip.x + 2.0 * wide).min(u1))
+        let least = side.iter().fold(tip.x, |m, e| m.min(e[0]));
+        [least, (tip.x + 2.0 * wide).min(u1)]
     };
-    let knots = |axis: ParamAxis, lo: f64, hi: f64| -> Vec<(usize, f64, f64)> {
-        net.knots(axis)
-            .windows(2)
-            .enumerate()
-            .filter_map(|(k, w)| match w {
-                [a, b] if a < b && a.max(lo) < b.min(hi) => Some((k, a.max(lo), b.min(hi))),
-                _ => None,
-            })
-            .collect()
-    };
-    for (ku, a, b) in knots(ParamAxis::U, ua, ub) {
-        for &(kv, c, d) in &knots(ParamAxis::V, v0, v1) {
-            stack.push(([ku, kv], [a, b, c, d], 0_u32));
-        }
+    let inside = |e: &&[f64; 4]| if low { us[0] < e[0] } else { e[1] < us[1] };
+    if side.is_empty() || !side.iter().all(inside) {
+        return Err(NoCrease::Turned);
     }
-    let mut way = 0.0;
-    while let Some((span, [mut a, mut b, c, d], depth)) = stack.pop() {
-        stop.check().ok()?;
-        let near = edge.iter().filter(|e| e[2] <= d && c <= e[3]);
-        let r = if low {
-            near.fold(f64::NEG_INFINITY, |m, e| m.max(e[1]))
+    let rails = net.knot_vector(ParamAxis::V).domain();
+    let past = (2.0 * tip.y - base.y).clamp(rails.min(), rails.max());
+    let vs = [base.y.min(past), base.y.max(past)];
+    // the levels, and how they meet the rows
+    let level = |x: f64| {
+        carried(net, curve, [x, x], &map)
+            .map(|c| c[0])
+            .ok_or(NoCrease::Turned)
+    };
+    let half = level(at(0.5 * (reach[0] + reach[1])))?;
+    let (least, most) = if near {
+        (level(end)?.lo, half.hi)
+    } else {
+        (half.lo, level(end)?.hi)
+    };
+    let mut crossed = 0;
+    for (v, clear) in [(vs[0], least), (vs[1], most)] {
+        let upper = v == vs[1];
+        let ks = spans(net, ParamAxis::V, vs);
+        let k = if upper { ks.last() } else { ks.first() };
+        let &(kv, ..) = k.ok_or(NoCrease::Turned)?;
+        let (row_v, _) = roomy(net.knots(ParamAxis::V), kv, [v, v]).ok_or(NoCrease::Turned)?;
+        let row_v = Ivl::checked(row_v[0], row_v[1]);
+        // no further than the crease's side
+        let r = kept.reach(v, v);
+        let row_u = if low {
+            [us[0], us[1].min(r)]
         } else {
-            near.fold(f64::INFINITY, |m, e| m.min(e[0]))
+            [us[0].max(r), us[1]]
         };
-        let gone = if low { r < a } else { r > b };
-        if gone {
-            continue;
+        let mut stack = spans(net, ParamAxis::U, row_u);
+        if stack.is_empty() {
+            return Err(NoCrease::Turned);
         }
-        // no further than half: the bounds of a sliver are all rounding
-        if low {
-            b = b.min(r.max(0.5 * (a + b)));
-        } else {
-            a = a.max(r.min(0.5 * (a + b)));
+        // the way `W` runs along the row wherever a level may cross it
+        let mut way = 0.0;
+        while let Some((ku, a, b)) = stack.pop() {
+            work(budget, stop)?;
+            let (over_u, thin) =
+                roomy(net.knots(ParamAxis::U), ku, [a, b]).ok_or(NoCrease::Turned)?;
+            let boxed = [Ivl::checked(over_u[0], over_u[1]), row_v];
+            let (w, wu) = net
+                .partials_over_piece_mapped::<1>([ku, kv], boxed, &map)
+                .and_then(|j| Some((j.get(0, 0)?[1], j.get(1, 0)?[1])))
+                .ok_or(NoCrease::Turned)?;
+            if (upper && w.lo > clear) || (!upper && w.hi < clear) {
+                continue;
+            }
+            if let Some(sign) = sign(wu) {
+                if sign * way < 0.0 {
+                    return Err(NoCrease::Turned);
+                }
+                way = sign;
+                continue;
+            }
+            if thin {
+                return Err(NoCrease::Turned);
+            }
+            let m = 0.5 * (a + b);
+            stack.extend([(ku, a, m), (ku, m, b)]);
         }
-        let (over_u, thin_u) = roomy(net.knots(ParamAxis::U), span[0], [a, b])?;
-        let (over_v, thin_v) = roomy(net.knots(ParamAxis::V), span[1], [c, d])?;
-        let boxed = [over_u, over_v].map(|x| Ivl::checked(x[0], x[1]));
-        let got = net
-            .partials_over_piece_mapped::<1>(span, boxed, &map)
+        crossed += u32::from(way != 0.0);
+    }
+    if crossed > 1 {
+        return Err(NoCrease::Turned);
+    }
+    let tall = vs[1] - vs[0];
+    let ask = |span: [usize; 2], [a, b, c, d]: [f64; 4], over: [Ivl; 2]| -> Said {
+        let shown = net
+            .partials_over_piece_mapped::<1>(span, over, &map)
             .and_then(|j| {
                 let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
-                Some((su[0] * sv[1] - su[1] * sv[0], sv[1]))
+                sv[1]
+                    .is_positive()
+                    .then(|| sign(su[0] * sv[1] - su[1] * sv[0]))
+                    .flatten()
             });
-        match got {
-            Some((f, up)) if f.lo > 0.0 && way >= 0.0 && up.lo > 0.0 => way = 1.0,
-            Some((f, up)) if f.hi < 0.0 && way <= 0.0 && up.lo > 0.0 => way = -1.0,
-            _ if depth >= DEPTH || (thin_u && thin_v) => {
-                return Some(false);
-            }
-            _ => {
-                let (um, vm) = (0.5 * (a + b), 0.5 * (c + d));
-                if (b - a) * (v1 - v0) > (d - c) * wide {
-                    stack.push((span, [a, um, c, d], depth + 1));
-                    stack.push((span, [um, b, c, d], depth + 1));
-                } else {
-                    stack.push((span, [a, b, c, vm], depth + 1));
-                    stack.push((span, [a, b, vm, d], depth + 1));
-                }
-            }
-        }
-    }
-    Some(true)
+        (shown, (b - a) * tall > (d - c) * wide)
+    };
+    alike(net, kept, [us, vs], (budget, stop), ask)
 }
 
 /// The one fork of the decision site `BallsCover` (row PF7108): whether the ball of `blend`, which
@@ -1942,18 +2122,24 @@ mod tests {
     #[test]
     fn a_reversed_speck_beside_the_tip_is_seen_under_the_tolerance() {
         let (net, centres, stop) = (sheet(1.0), under(), Stop::new());
+        let mut budget = Budget::unlimited();
         for y in [0.3, 0.01] {
             for (met, side) in [(true, -1.0), (true, 1.0), (false, -1.0), (false, 1.0)] {
-                let (curve, image, over) = image(y, side, met);
-                let low = side < 0.0;
+                let (_, image, over) = image(y, side, met);
+                let rails = Extent1d::new(-1.5, 1.5).unwrap();
+                let edge = risen(&image, over, rails, (&mut budget, &stop)).unwrap();
+                let kept = Kept {
+                    edge: &edge,
+                    low: side < 0.0,
+                };
                 let ends = [-1.0, 1.0];
-                assert_eq!(
-                    one_facing(&centres, (&net, 1.0), Some(&image), ends, low, &stop),
-                    Some(met),
-                    "{y} {side}"
-                );
-                let sheet = one_sheet(&net, (&curve, &image), over, [0.75, 1.0], ends, low, &stop);
-                assert_eq!(sheet, Some(met), "{y} {side}");
+                let want = if met { Ok(()) } else { Err(NoCrease::Turned) };
+                let work = (&mut budget, &stop);
+                let faces = one_facing(&centres, (&net, 1.0), &kept, ends, work);
+                assert_eq!(faces, want, "{y} {side}");
+                let work = (&mut budget, &stop);
+                let sheet = one_sheet(&net, &image, over, [0.75, 1.0], &kept, ends, work);
+                assert_eq!(sheet, want, "{y} {side}");
             }
         }
     }
@@ -1962,15 +2148,117 @@ mod tests {
     #[test]
     fn a_part_that_keeps_the_fold_is_refused() {
         let (net, centres, stop) = (sheet(1.0), under(), Stop::new());
-        let (_, image, _) = image(0.3, 1.0, true);
-        let got = one_facing(
-            &centres,
-            (&net, 1.0),
-            Some(&image),
-            [-1.0, 1.0],
-            true,
-            &stop,
-        );
-        assert_eq!(got, Some(false));
+        let (_, image, over) = image(0.3, 1.0, true);
+        let mut budget = Budget::unlimited();
+        let rails = Extent1d::new(-1.5, 1.5).unwrap();
+        let edge = risen(&image, over, rails, (&mut budget, &stop)).unwrap();
+        let kept = Kept {
+            edge: &edge,
+            low: true,
+        };
+        let ends = [-1.0, 1.0];
+        let got = one_facing(&centres, (&net, 1.0), &kept, ends, (&mut budget, &stop));
+        assert_eq!(got, Err(NoCrease::Turned));
+    }
+
+    /// A polynomial in `(x, v)`: the coefficient of `x^i v^j` at `[i][j]`.
+    type Poly = Vec<Vec<f64>>;
+
+    fn sum(a: &Poly, b: &Poly, by: f64) -> Poly {
+        let at =
+            |p: &Poly, i: usize, j: usize| p.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0);
+        (0..a.len().max(b.len()))
+            .map(|i| (0..4).map(|j| at(a, i, j) + by * at(b, i, j)).collect())
+            .collect()
+    }
+
+    fn product(a: &Poly, b: &Poly) -> Poly {
+        let mut out = vec![vec![0.0; 4]; a.len() + b.len() - 1];
+        for (i, r) in a.iter().enumerate() {
+            for (j, x) in r.iter().enumerate() {
+                for (k, s) in b.iter().enumerate() {
+                    for (l, y) in s.iter().enumerate().filter(|(l, _)| j + l < 4) {
+                        out[i + k][j + l] += x * y;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// `(T, W, 0)` over the unit square with `W = v + 4 u (1 - u)` and
+    /// `T = u + 4 H(u) (W / 0.855)^2 (W - 0.98)`, `H` a cubic step over `[0.45, 0.55]`.
+    fn arch() -> NurbsSurface<3> {
+        let binomial =
+            |n: usize, k: usize| (0..k).fold(1.0, |b, i| b * (n - i) as f64 / (i + 1) as f64);
+        let mut points = Vec::new();
+        for (n, [a, b]) in [[0.0, 0.45], [0.45, 0.55], [0.55, 1.0]].iter().enumerate() {
+            let u: Poly = vec![vec![*a], vec![b - a]];
+            let w = sum(&vec![vec![0.0, 1.0]], &sum(&u, &product(&u, &u), -1.0), 4.0);
+            let h: Poly = match n {
+                0 => vec![vec![0.0]],
+                1 => vec![vec![0.0], vec![0.0], vec![3.0], vec![-2.0]],
+                _ => vec![vec![1.0]],
+            };
+            let cube = product(&product(&w, &w), &sum(&w, &vec![vec![1.0]], -0.98));
+            let t = sum(&u, &product(&h, &cube), 4.0 / (0.855 * 0.855));
+            // the coefficient of `x^i v^j` spread over the Bernstein net of degrees 9 and 3
+            let net = |p: &Poly, k: usize, l: usize| {
+                let mut out = 0.0;
+                for (i, r) in p.iter().enumerate().take(k + 1) {
+                    for (j, c) in r.iter().enumerate().take(l + 1) {
+                        out +=
+                            c * binomial(k, i) / binomial(9, i) * binomial(l, j) / binomial(3, j);
+                    }
+                }
+                out
+            };
+            // the pieces meet: the first row of each is the last of the one before
+            for k in usize::from(n > 0)..=9 {
+                points.extend((0..=3).map(|l| [net(&t, k, l), net(&w, k, l), 0.0]));
+            }
+        }
+        let ku = [vec![0.0; 10], vec![0.45; 9], vec![0.55; 9], vec![1.0; 10]].concat();
+        let kv = [vec![0.0; 4], vec![1.0; 4]].concat();
+        NurbsSurface::new(
+            KnotVector::new(9, ku).unwrap(),
+            KnotVector::new(3, kv).unwrap(),
+            Net::new(28, 4, points).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// A sheet that rises with `v`, turns one way everywhere (the determinant is 1 and more) and
+    /// rises up the crease's side, and yet takes two points to one: the level between them leaves
+    /// through the lower row and comes back. That row shows it.
+    #[test]
+    fn a_level_that_leaves_through_a_row_and_comes_back_is_seen() {
+        let (net, stop) = (arch(), Stop::new());
+        let mut budget = Budget::unlimited();
+        let at = |u: f64| {
+            net.jet::<1>([u, 0.105], [Approach::Above; 2])
+                .unwrap()
+                .point()
+        };
+        for p in [at(0.25), at(0.75)] {
+            for (x, want) in p.into_iter().zip([0.25, 0.855, 0.0]) {
+                assert!((x - want).abs() < 1e-12, "{p:?}");
+            }
+        }
+        // the crease's side `u = 1 - v^2 / 2`, both points on its lower side
+        let knots = KnotVector::new(2, [[0.0; 3], [1.0; 3]].concat()).unwrap();
+        let side = NurbsCurve::new(knots, vec![[1.0, 0.0], [1.0, 0.5], [0.5, 1.0]], None);
+        let image = Curve2::Nurbs(Arc::new(side.unwrap()));
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let rails = Extent1d::new(-0.5, 1.5).unwrap();
+        let edge = risen(&image, over, rails, (&mut budget, &stop)).unwrap();
+        let kept = Kept {
+            edge: &edge,
+            low: true,
+        };
+        let work = (&mut budget, &stop);
+        let got = one_sheet(&net, &image, over, [0.0, 1.0], &kept, [0.0, 1.0], work);
+        assert_eq!(got, Err(NoCrease::Turned));
     }
 }

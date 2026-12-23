@@ -5,8 +5,8 @@ round. Read at samples: that the ball folds (the scan of `Owed::BallsFold`); tha
 oval with the two ends found, and the crease the one line between them; that no ball of the run,
 nor of another run of the pass, covers a point of the two parts kept; that the part removed is
 covered. The net itself is proved, not sampled: the edge is within its recorded bound of both
-images, and from the net's own bounds each kept part faces as the ball does, and is one to one
-beside the tips. Under `Proofs::Prove` and `Proofs::Defer` every fold is refused
+images, and from the net's own bounds each kept part faces out of the ball its centre's fitted
+series gives, and is one to one beside the tips. Under `Proofs::Prove` and `Proofs::Defer` every fold is refused
 (`TraceError::BallFolds`). A decision site (class `decision`): the cut decides the round's faces,
 recorded `Basis::Decided` on the body, settled only by a re-run of the feature under Prove.
 Twin: scx-blend::torus_box_corner::a_creased_corner_is_refused_proving

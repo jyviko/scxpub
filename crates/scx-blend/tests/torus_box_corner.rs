@@ -708,12 +708,7 @@ fn creased(half: f64, r: f64, k: f64, truth: f64) {
     let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
     assert!(report.is_clean(), "{at}: {report:?}");
     assert_eq!(report.class, Class::Solid, "{at}");
-    assert!(
-        body.noted()
-            .iter()
-            .any(|n| n.owes() == Some(scx_num::cert::Owed::BallsCover)),
-        "{at}"
-    );
+    assert!(owes_the_cover(&body), "{at}");
     // off the plane |x| = |y|, signed
     let off = |p: Point3| (p.x.abs() - p.y.abs()) / 2f64.sqrt();
     let mut cut = 0;
@@ -776,4 +771,78 @@ fn a_ball_that_folds_far_at_the_corner_leaves_a_crease() {
 fn a_creased_corner_is_refused_proving() {
     let e = rounded(16.5, 0.75, 0.75, Proofs::Prove).unwrap_err();
     assert!(format!("{e:?}").contains("BallFolds"), "{e:?}");
+}
+
+/// Whether `body` records the crease's sampled decision (`Owed::BallsCover`).
+fn owes_the_cover(body: &Brep) -> bool {
+    body.noted()
+        .iter()
+        .any(|n| n.owes() == Some(scx_num::cert::Owed::BallsCover))
+}
+
+/// Every edge of [`body_of`] `half` at the one size `r`, sampling: refused `BallFolds` at one of
+/// those edges and at that size, with a size named that is smaller, no larger than the largest
+/// ball that stands at the corner, and builds, Full clean.
+fn refused_with_a_size_that_builds(half: f64, r: f64) {
+    let at = format!("{half} {r}");
+    let b = body_of(half);
+    let (curves, uprights) = picks_of(half);
+    let mut edges = edges_at(&b, &curves);
+    edges.extend(edges_at(&b, &uprights));
+    let blend = |r: f64| {
+        let ask = scx_blend::BlendAsk {
+            edges: edges.clone(),
+            size: scx_blend::Size::Radius(mm(r)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        with_proofs(Proofs::Sample, |cx| {
+            scx_blend::blend_with(&b, &[ask], &scx_blend::BlendOptions::default(), cx)
+        })
+    };
+    let (edge, radius, fits) = match blend(r).map(|_| ()).unwrap_err() {
+        scx_blend::InsertError::Plan(scx_blend::PlanError::Trace {
+            cause:
+                scx_blend::TraceError::BallFolds {
+                    edge, radius, fits, ..
+                },
+            ..
+        }) => Ok((edge, radius, fits)),
+        other => Err(format!("{at}: {other:?}")),
+    }
+    .unwrap();
+    assert!(edges.contains(&edge), "{at}: {edge:?}");
+    assert!((radius - r).abs() < 1e-12, "{at}: {radius}");
+    let fits = fits.ok_or_else(|| format!("{at}: no size named")).unwrap();
+    let stands = (25.0 - 2f64.sqrt() * half) / (3.0 - 2f64.sqrt());
+    assert!(0.0 < fits && fits < r && fits <= stands, "{at}: {fits}");
+    let built = blend(fits)
+        .map_err(|e| format!("{at}: {fits}: {e:?}"))
+        .unwrap();
+    let report = with_cx(|cx| scx_check::check(&built.done.body, cx, Scope::Full).unwrap());
+    assert!(report.is_clean(), "{at}: {fits}: {report:?}");
+    assert_eq!(report.class, Class::Solid, "{at}: {fits}");
+}
+
+/// Either side of the size the ball folds at, 1.2312 at half 16. Under it the round is whole and
+/// owes nothing for a crease; over it, once the crease is longer than its two opened ends, it is
+/// cut, and the volume goes on along the same line; between, it is refused by name. The volumes
+/// are a search's over every place a ball of the size stands inside the part.
+#[test]
+fn the_crease_is_born_where_the_ball_first_folds() {
+    let largest = (0..60).fold(1.5, |r, _| largest_that_rolls(16.0, r));
+    assert!(1.23 < largest && largest < 1.2313, "{largest}");
+    let whole = rounded(16.0, 1.23, 1.23, Proofs::Sample).unwrap();
+    let (v, truth) = (vol(&whole), 7512.83515);
+    assert!((v - truth).abs() < 1e-4, "{v} against {truth}");
+    assert!(!owes_the_cover(&whole));
+    refused_with_a_size_that_builds(16.0, 1.2313);
+    creased(16.0, 1.2315, 1.2315, 7512.57335);
+}
+
+/// Toward the largest ball that stands at the corner, 1.049 at half 16.5. At 0.9 the round is
+/// cut; at 0.95 its crease is not on the net to the tolerance, and it is refused by name.
+#[test]
+fn a_crease_the_net_does_not_carry_is_refused_with_a_size_that_builds() {
+    creased(16.5, 0.9, 0.9, 6974.11928);
+    refused_with_a_size_that_builds(16.5, 0.95);
 }
