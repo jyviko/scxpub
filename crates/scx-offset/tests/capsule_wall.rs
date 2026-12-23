@@ -35,7 +35,12 @@ fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
 }
 
 /// A cylinder of radius 5 to z = 10 under a half ball, cut off flat at `cut`.
-fn capsule((lean, seam): (f64, f64), cut: f64) -> Brep {
+fn capsule(ball: (f64, f64), cut: f64) -> Brep {
+    capsule_cut(ball, cut, 0.0)
+}
+
+/// [`capsule`], the cut leaning: at `cut` on the axis and rising by `slope` along x.
+fn capsule_cut((lean, seam): (f64, f64), cut: f64, slope: f64) -> Brep {
     let mm = Length::from_mm;
     let up = |x: f64| frame([0.0, 0.0, x], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let ball = frame(
@@ -47,7 +52,11 @@ fn capsule((lean, seam): (f64, f64), cut: f64) -> Brep {
         let rod = scx_make::cylinder(&up(0.0), mm(5.0), mm(10.0), cx).unwrap();
         let ball = scx_make::sphere(&ball, mm(5.0), cx).unwrap();
         let whole = boolean(&rod.body, &ball.body, BooleanOp::Union, cx).unwrap();
-        let above = frame([-20.0, -20.0, cut], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let above = frame(
+            [-20.0, -20.0, cut - 20.0 * slope],
+            [-slope, 0.0, 1.0],
+            [1.0, 0.0, slope],
+        );
         let above = scx_make::block(&above, [40.0, 40.0, 20.0].map(mm), cx).unwrap();
         boolean(&whole.body, &above.body, BooleanOp::Subtract, cx)
             .unwrap()
@@ -55,12 +64,12 @@ fn capsule((lean, seam): (f64, f64), cut: f64) -> Brep {
     })
 }
 
-/// The ball's faces and the flat at `cut`.
-fn top(b: &Brep, cut: f64) -> Vec<FaceId> {
+/// The ball's faces and the flat over them.
+fn top(b: &Brep) -> Vec<FaceId> {
     b.faces()
         .filter(|f| match f.surface() {
             Surface::Sphere(_) => true,
-            Surface::Plane(p) => (p.frame().origin().z - cut).abs() < 1e-9,
+            Surface::Plane(p) => p.frame().origin().z > 1.0,
             _ => false,
         })
         .map(scx_brep::Face::id)
@@ -75,6 +84,12 @@ fn volume_of(t: f64, cut: f64) -> f64 {
     PI * (250.0 - a * a * (10.0 - t) + (25.0 - a * a) * up - up * up * up / 3.0)
 }
 
+fn measured(b: &Brep) -> f64 {
+    let acc = RelAccuracy::new(1e-11).unwrap();
+    let (mut s, mut n) = (Scratch::new(), Budget::unlimited());
+    volume(b, acc, &mut s, &mut n, &Stop::new()).unwrap().value
+}
+
 /// What is wrong with the shell of `b` open at `open`, a clean solid of `faces` faces.
 fn wrong(b: &Brep, open: &[FaceId], t: f64, want: f64, faces: usize) -> Option<String> {
     let made = with_cx(|cx| shell(b, open, Length::from_mm(-t), Join::Extend, cx));
@@ -83,11 +98,7 @@ fn wrong(b: &Brep, open: &[FaceId], t: f64, want: f64, faces: usize) -> Option<S
         Err(e) => return Some(format!("{e:?}")),
     };
     let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
-    let acc = RelAccuracy::new(1e-11).unwrap();
-    let (mut s, mut n) = (Scratch::new(), Budget::unlimited());
-    let v = volume(&made, acc, &mut s, &mut n, &Stop::new())
-        .unwrap()
-        .value;
+    let v = measured(&made);
     let good = report.is_clean()
         && report.class == Class::Solid
         && (v - want).abs() < 1e-9 * want
@@ -113,9 +124,25 @@ fn a_wall_under_a_cut_dome_runs_up_to_the_outside() {
             for cut in [10.5, 11.0, 12.0, 12.9, 13.0, 13.1, 14.0, 14.5] {
                 let b = capsule(ball, cut);
                 let faces = if cut < meets { 6 } else { 5 };
-                let why = wrong(&b, &top(&b, cut), t, volume_of(t, cut), faces);
+                let why = wrong(&b, &top(&b), t, volume_of(t, cut), faces);
                 found.extend(why.map(|w| format!("ball {ball:?}, wall {t}, cut {cut}: {w}")));
             }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// A leaning cut, all of it under where the wall's inside meets the ball: the solid less the
+/// inside's cylinder up to the cut, whose mean height over it is the one on the axis.
+#[test]
+fn a_wall_under_a_leaning_cut_runs_up_to_it() {
+    let mut found = Vec::new();
+    for ball in BALLS {
+        for cut in [11.5, 12.0] {
+            let b = capsule_cut(ball, cut, 0.2);
+            let want = measured(&b) - PI * 16.0 * (cut - 1.0);
+            let why = wrong(&b, &top(&b), 1.0, want, 6);
+            found.extend(why.map(|w| format!("ball {ball:?}, cut {cut}: {w}")));
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
@@ -141,7 +168,7 @@ fn a_cut_dome_in_two_faces_opens_as_one() {
             let b = with_cx(|cx| split_faces(&b, &domes, &[Tool::Surface(&plane)], cx))
                 .unwrap()
                 .body;
-            let open = top(&b, cut);
+            let open = top(&b);
             assert_eq!(open.len(), 3, "{what}");
             let faces = if cut < 13.0 { 6 } else { 5 };
             let why = wrong(&b, &open, 1.0, volume_of(1.0, cut), faces);

@@ -101,7 +101,7 @@ pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<Fa
     for g in spheres {
         let now = out.as_ref().map_or(body, |(b, _)| b);
         let Some(face) = now.face(g) else { continue };
-        let Some(cap) = Cap::rims(now, face, zone) else {
+        let Some(cap) = Cap::rims(now, face, &BTreeSet::new(), zone) else {
             continue;
         };
         let Surface::Sphere(sphere) = face.surface() else {
@@ -130,6 +130,35 @@ pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<Fa
         });
     }
     out.map(|(b, c)| (b, c, placed))
+}
+
+/// `body` with the faces `flats` gone and the sphere face `dome` run on over them: the whole cap
+/// its other rim bounds, the sphere placed about that rim's axis ([`Cap::place`]), so that
+/// nothing of the old rims, seam or poles is left on it. `None` where an edge of `flats` is not
+/// on `dome`, or what is left of the dome's rims is not one circle.
+pub fn cap_run_on(
+    body: &Brep,
+    dome: FaceId,
+    flats: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Option<(Brep, Changes)> {
+    let zone = cx.doc.resolution().zone().mm();
+    for &f in flats {
+        let mut uses = body.face(f)?.uses();
+        if !uses.all(|u| u.edge().fins().any(|n| n.face == dome)) {
+            return None;
+        }
+    }
+    let cap = Cap::rims(body, body.face(dome)?, flats, zone)?;
+    if cap.poles_clear(body, zone) != Some(true) {
+        return None;
+    }
+    let mut draft = body.edit();
+    for &f in flats {
+        draft.remove_face(f)?;
+    }
+    cap.place(&mut draft, dome, cx)?;
+    draft.finish(cx.doc).ok()
 }
 
 /// The sphere faces outside `replaced` that share an edge with one in it and carry a pole.
@@ -226,7 +255,7 @@ impl Cap {
         let [lp] = face.record().loops.as_slice() else {
             return None;
         };
-        let cap = Self::rims(body, face, zone)?;
+        let cap = Self::rims(body, face, &BTreeSet::new(), zone)?;
         let (centre, radius) = (cap.sphere.frame().origin(), cap.sphere.radius().mm());
         let (rim, axis, poles) = (&cap.rim, cap.axis, &cap.poles);
         let ends = |u: &EdgeUse| -> Option<[VertexId; 2]> {
@@ -284,8 +313,9 @@ impl Cap {
 
     /// The rims of sphere face `face` read for its sphere placed again about their axis: every
     /// edge of its loops but its seam and its poles' collapsed edges lies on one circle, and
-    /// those edges chain end to start round one loop. `None` for any other face.
-    fn rims(body: &Brep, face: Face<'_>, zone: f64) -> Option<Self> {
+    /// those edges chain end to start round one loop. The edges it shares with the faces
+    /// `without` go as the seam does. `None` for any other face.
+    fn rims(body: &Brep, face: Face<'_>, without: &BTreeSet<FaceId>, zone: f64) -> Option<Self> {
         let Surface::Sphere(sphere) = face.surface() else {
             return None;
         };
@@ -303,7 +333,11 @@ impl Cap {
                         poles.push(geom.ends[0]);
                     }
                     // the old seam: both its fins on this face
-                    EdgeShape::Curve { .. } if edge.fins().all(|f| f.face == face.id()) => {
+                    EdgeShape::Curve { .. }
+                        if edge
+                            .fins()
+                            .all(|f| f.face == face.id() || without.contains(&f.face)) =>
+                    {
                         gone.insert(u.edge);
                     }
                     EdgeShape::Curve { .. } => here.push(u.clone()),
