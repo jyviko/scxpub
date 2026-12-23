@@ -347,3 +347,91 @@ fn takes_from(
         assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
     });
 }
+
+/// The part [`SIDE`] high between the axes and the parabola `(8 - 8 q^2, 10 q - 5 q^2)`, from (8, 0)
+/// square to the one to (0, 5) square to the other, held by `q = a s + (1 - a) s^2`: a quartic
+/// whose speed is zero at `s = a / (2 a - 2)`, off its ends.
+fn parabola_part(a: f64) -> Brep {
+    let k = 1.0 - a;
+    let (q1, q2) = ([0.0, a, k, 0.0, 0.0], [0.0, 0.0, a * a, 2.0 * a * k, k * k]);
+    // powers of s to Bernstein values: b_i = sum_j C(i, j) / C(4, j) c_j
+    let choose = [
+        [1.0, 0.0, 0.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0, 0.0, 0.0],
+        [1.0, 2.0, 1.0, 0.0, 0.0],
+        [1.0, 3.0, 3.0, 1.0, 0.0],
+        [1.0, 4.0, 6.0, 4.0, 1.0],
+    ];
+    let q = Point2::new;
+    let side = choose.map(|row| {
+        let at = |c: [f64; 5]| -> f64 { (0..5).map(|j| c[j] * row[j] / choose[4][j]).sum() };
+        q(8.0 - 8.0 * at(q2), 10.0 * at(q1) - 5.0 * at(q2))
+    });
+    let doc = Document::default();
+    let region = Region::new(
+        vec![
+            Segment::bezier(&side).unwrap(),
+            Segment::line(q(0.0, 5.0), q(0.0, 0.0)),
+            Segment::line(q(0.0, 0.0), q(8.0, 0.0)),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(SIDE));
+    with(|cx| scx_make::extrude(&region, &Frame::WORLD, span, cx))
+        .unwrap()
+        .body
+}
+
+/// Row PF7462: an edge whose curve stops and turns back a little past its end, within the reach
+/// the round runs on by, is rounded as the same edge held evenly. Held by `a` 0.4 it stops 0.7 mm
+/// before its start, 1.1 mm past its end by `a` 1.6; by `a` 0.8 nowhere near. The search for
+/// where the edge bends as tightly as the round then halved toward the stop for its whole
+/// budget (over 13 minutes).
+///
+/// The round of radius 1 takes `1 - pi/4` off each section square to the edge, whose strip along
+/// an edge of curvature `k` is `d - k d^2 / 2` a length at the depth where it is `d` wide:
+/// `(1 - pi/4) L - (5/3 - pi/2) / 2 W` in all, `L` the parabola's length (the integral of
+/// `sqrt(356 q^2 - 200 q + 100)`) and `W = pi / 2` its turn. The part's base is `100 / 3`.
+#[test]
+fn an_edge_that_stops_past_its_end_rounds_as_the_same_edge_held_evenly() {
+    use scx_brep::op::Proofs;
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+    let (a, b, c) = (356.0_f64, -200.0_f64, 100.0_f64);
+    let disc = 4.0 * a * c - b * b;
+    let part = |q: f64| {
+        let s = 2.0 * a * q + b;
+        s / (4.0 * a) * (a * q * q + b * q + c).sqrt()
+            + disc / (8.0 * a * a.sqrt()) * scx_num::fmath::asinh(s / disc.sqrt())
+    };
+    let length = part(1.0) - part(0.0);
+    let takes = (1.0 - FRAC_PI_4) * length - (5.0 / 3.0 - FRAC_PI_2) / 2.0 * FRAC_PI_2;
+    let want = 100.0 / 3.0 * SIDE - takes;
+    for held in [0.8, 0.4, 1.6] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let body = parabola_part(held);
+            let ends = [Point3::new(8.0, 0.0, SIDE), Point3::new(0.0, 5.0, SIDE)];
+            let ask = BlendAsk {
+                edges: vec![edge_at(&body, ends[0], ends[1])],
+                size: Size::Radius(mm(1.0)),
+                section: Section::Circle,
+            };
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out = blend(&body, &[ask], cx)
+                .unwrap_or_else(|e| panic!("{held} {proofs:?}: {e:?}"))
+                .done
+                .body;
+            let got = vol(&out);
+            assert!(
+                (got - want).abs() < 1e-8 * want,
+                "{held} {proofs:?}: {got} for {want}"
+            );
+            let report = scx_check::check(&out, cx, Scope::Import).unwrap();
+            assert_eq!(report.class, Class::Solid, "{held} {proofs:?}: {report:?}");
+        }
+    }
+}
