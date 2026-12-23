@@ -24,11 +24,11 @@ const HALVINGS: usize = 10;
 const ORDER: usize = 2;
 
 impl Blend {
-    /// Whether the whole section at `s` lies behind the plane through `plane.0` with the unit
-    /// outward normal `plane.1`, by more than `clear`: its control points in `f64`, which
+    /// Whether the whole section at `s` lies behind the plane through `plane.0` with the
+    /// outward normal `plane.1`, of any length, by more than `clear`: its control points in `f64`, which
     /// proves nothing of a stretch of the run.
     #[must_use]
-    pub fn section_behind(&self, s: &Station, plane: (Point3, Vec3), clear: f64) -> bool {
+    pub fn section_behind(&self, s: &Station, plane: (Point3, Vec3<Ivl>), clear: f64) -> bool {
         let layout = self.halved_layout();
         let Ok(q) = section_controls(self, layout, &s.near(), &mut SectionMemo::new()) else {
             return false;
@@ -47,7 +47,7 @@ impl Blend {
         over: [f64; 2],
         mid: &Station,
         ends: [&Station; 2],
-        plane: (Point3, Vec3),
+        plane: (Point3, Vec3<Ivl>),
         clear: f64,
     ) -> bool {
         let Some((ts, x, ov)) = self.stretch(over, mid, ends) else {
@@ -78,17 +78,16 @@ impl Blend {
 
 /// Whether the section of the homogeneous control points `q` about `o`, for every value they
 /// hold, lies behind the plane by more than `clear`: its height over the plane moved back by
-/// `clear` is below zero, and its weight above it.
+/// `clear` is below zero, and its weight above it. Heights are taken times the normal's length.
 fn behind(
     q: &[Hom<Ivl>],
     layout: Layout,
     o: Vec3,
-    (origin, out): (Point3, Vec3),
+    (origin, out): (Point3, Vec3<Ivl>),
     clear: f64,
 ) -> bool {
-    let out = out.map(Ivl::from);
-    let base =
-        (o.map(Ivl::from) - (origin - Point3::ORIGIN).map(Ivl::from)).dot(out) + Ivl::from(clear);
+    let base = (o.map(Ivl::from) - (origin - Point3::ORIGIN).map(Ivl::from)).dot(out)
+        + Ivl::from(clear) * out.norm();
     let zero = Ivl::from(0.0);
     let height: Vec<Ivl> = q
         .iter()
@@ -139,6 +138,10 @@ mod tests {
 
     use super::super::{Circle, Feet, controls};
     use super::*;
+    use crate::{Plane, Surface};
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
 
     fn unit_ball(feet: [Vec3; 2]) -> Feet<Ivl> {
         let zero = Vec3::new(0.0, 0.0, 0.0);
@@ -163,7 +166,7 @@ mod tests {
         let (f, g) = (Vec3::new(a, 0.0, a), Vec3::new(0.0, a, a));
         let long = 1.08_f64.sqrt();
         let out = Vec3::new(0.2, 0.2, 1.0) * (1.0 / long);
-        let at = |h: f64| (Point3::new(0.0, 0.0, h), out);
+        let at = |h: f64| (Point3::new(0.0, 0.0, h), out.map(Ivl::from));
         let top = 2.4 / 6.0_f64.sqrt();
         for feet in [[f, g], [g, f]] {
             let q = controls(Layout::TwoArcs, &unit_ball(feet), Vec3::new(0.0, 0.0, 0.0)).unwrap();
@@ -180,6 +183,47 @@ mod tests {
         }
     }
 
+    /// A face `2^30` from its frame's origin, whose stored X leans `2^-49` to its stored Z: over
+    /// the arc its points stand `2^-19 = 1.9e-6` off the plane square to Z, down or up. The
+    /// arc is a level quarter circle, its foot along Y at the face's own distance from it.
+    #[test]
+    fn an_arc_is_held_to_the_plane_of_the_face_s_points() {
+        // 2^30, and 2^-19: so far along, a lean of 2^-49 comes to that
+        let (far, off) = (1_073_741_824.0, 1.0 / 524_288.0);
+        let zero = Vec3::new(0.0, 0.0, 0.0);
+        let q = controls(Layout::TwoArcs, &unit_ball([Vec3::X, Vec3::Y]), zero).unwrap();
+        for lean in [-1.0, 1.0] {
+            for (side, flip) in [(1.0, false), (-1.0, true)] {
+                let clears = |h: f64| {
+                    // the arc `h` behind the plane square to Z through the frame's origin
+                    let x = Vec3::new(1.0, 0.0, side * lean * off / far);
+                    let o = Point3::new(-far, 0.0, side * h);
+                    let frame = Frame::from_axes(o, x, Vec3::Z).unwrap();
+                    let plane = Plane::new(frame);
+                    let over = plane.point(Point2::new(far, 1.0));
+                    let stands = (over - (Point3::ORIGIN + Vec3::Y)).length();
+                    assert!((stands - (h + lean * off)).abs() < 1e-12);
+                    behind(&q, Layout::TwoArcs, zero, (o, outward(plane, flip)), 5e-6)
+                };
+                // the face at 4.1e-6 or 7.9e-6, the plane square to Z at 6e-6
+                assert_eq!(clears(6e-6), lean > 0.0, "{lean} {side}");
+                // the face at 2.1e-6 or 5.9e-6, that plane at 4e-6
+                assert_eq!(clears(4e-6), lean > 0.0, "{lean} {side}");
+                // both past the tolerance, and neither
+                assert!(clears(8e-6), "{lean} {side}");
+                assert!(!clears(2e-6), "{lean} {side}");
+            }
+        }
+    }
+
+    /// The outward normal of a face on `plane`, as the plan passes it.
+    fn outward(plane: Plane, flip: bool) -> Vec3<Ivl> {
+        let n = Surface::Plane(plane)
+            .normal_over(Extent2d::from_point(Point2::ORIGIN).unwrap())
+            .unwrap();
+        if flip { -n } else { n }
+    }
+
     /// Radii that may be opposite name no arc: nothing is shown.
     #[test]
     fn opposite_radii_show_nothing() {
@@ -190,7 +234,7 @@ mod tests {
             Vec3::new(0.0, 0.0, 0.0),
         )
         .unwrap();
-        let far = (Point3::new(0.0, 0.0, 100.0), Vec3::new(0.0, 0.0, 1.0));
+        let far = (Point3::new(0.0, 0.0, 100.0), Vec3::Z.map(Ivl::from));
         assert!(!behind(
             &q,
             Layout::TwoArcs,

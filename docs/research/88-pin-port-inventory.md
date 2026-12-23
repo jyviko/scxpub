@@ -152825,6 +152825,11 @@ the end faces cut the round. These reads were `f64` comparisons in every mode, w
   centre is in that plane, the feet need not be. A unit ball at the origin on feet `(a, 0, a)` and `(0, a, a)`, `a = sqrt(1/2)`, spine
   along `z`, has its arc's middle at `(1, 1, 2) / sqrt(6)`; against the end plane `0.2 x + 0.2 y + z = 0.94` both feet stand at 0.8485
   and the middle at 0.9798, and it read as clear. A Gⁿ section on a NURBS support has no enclosure, so Prove rolls nothing on there.
+- The end face's plane is the one its points are on: the point and the section are measured along the cross product of the face's stored X
+  and Y (`Surface::normal_over`), enclosed, and the tolerance and the crossing's own uncertainty are taken times its length. A stored frame's
+  Z is square to X only within 8 eps, and far from the origin that is a distance: X leaning `2^-49` to Z, `2^30` along it, puts the face
+  1.9e-6 nearer than the plane square to Z, and a section 4.1e-6 from the face read as 6e-6 from it, clear of the 5e-6. No finished body
+  that this changes is known. The held cap is not a face: its plane is built on its own normal (`past_held`).
 - `leaves_shown` settles a local rule, the pin's: the terms of the two edges' series at the vertex, to the sixth order, compared over the
   shorter chord in the one frame read there (the direction along `e` and the one into the face, as they are). It encloses the terms, and
   takes both tolerances where the slope's test may go either way and both branches where which order decides is not certain. It does not
@@ -152852,7 +152857,8 @@ the end faces cut the round. These reads were `f64` comparisons in every mode, w
 Tests: scx-blend `plan_reads` (a block rounded onto a side of radius 2 whose parameters lean: 1.9 builds at 571.505457302, the pin's
 volume at the same input, and is marked only in Sample; 2.02 and 2.2 are too large); `end_tight::tests` for the held form, the sheared
 reading and a knot line. `scx-surface` `blend::net::clear` (the arc above, both orders of the feet, a plane that cuts it
-and one that clears it; opposite radii); `plan::tests::a_run_on_is_shown_only_where_every_value_agrees`. docs/12 `sheared-patch-curvature-misread`.
+and one that clears it; opposite radii; a face whose X leans either way to its Z, both sides out);
+`plan::tests::a_run_on_is_shown_only_where_every_value_agrees` and `a_crossing_is_held_to_the_plane_of_the_end_face_s_points`. docs/12 `sheared-patch-curvature-misread`.
 
 One outcome moved in the whole run: `every-fillet-after-fillet-curvature-front-then-side-r3#3` is refused as before, and the radius its
 message names moves in the last digit (1.8108650312362589 to 1.810865031236259), the curvature being read by the new formula.

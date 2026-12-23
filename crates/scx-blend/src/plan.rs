@@ -56,6 +56,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{DecisionSite, Owed, Proofs};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
@@ -1435,17 +1436,52 @@ fn mid_link(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
 /// the seam before the end face cuts it.
 fn inside_end_faces(body: &Brep, run: &Run, v: VertexId, l: &Leave, tol: f64) -> bool {
     end_planes(body, run, v, l).is_some_and(|planes| {
-        planes.iter().all(|&(origin, out)| {
-            let past = (lifted(l.point()) - lifted(origin)).dot(out.map(Ivl::from));
-            (past + stands_within(run, l)).hi < -tol && section_clear(run, l, (origin, out), tol)
+        planes.iter().all(|end| {
+            end.is_past(lifted(l.point()), stands_within(run, l), tol)
+                && section_clear(run, l, (end.origin, end.normal), tol)
         })
     })
 }
 
+/// The plane of an end face, as [`end_planes`] reads it.
+struct EndPlane {
+    /// A point the face's plane goes through.
+    origin: Point3,
+    /// The frame's axis out of the material: square to the face within rounding only, which
+    /// far from the origin is a distance.
+    out: Vec3,
+    /// Out of the material and square to the plane the face's points are on (row `PF7319`):
+    /// the cross product of its stored axes, enclosed, of about unit length.
+    normal: Vec3<Ivl>,
+}
+
+impl EndPlane {
+    /// The plane of `surface`, its normal turned round where `flip`; `None` for any other kind.
+    fn of(surface: &Surface, flip: bool) -> Option<Self> {
+        let Surface::Plane(plane) = surface else {
+            return None;
+        };
+        // a plane has one normal: any place gives it
+        let normal = surface.normal_over(Extent2d::from_point(Point2::ORIGIN)?)?;
+        let out = *plane.normal(Point2::ORIGIN);
+        Some(Self {
+            origin: plane.frame().origin(),
+            out: if flip { -out } else { out },
+            normal: if flip { -normal } else { normal },
+        })
+    }
+
+    /// Whether the plane lies past every place within `stands` of `p` along it, by more than
+    /// `tol`: the distances are taken times the normal's length.
+    fn is_past(&self, p: Vec3<Ivl>, stands: Ivl, tol: f64) -> bool {
+        let height = (p - lifted(self.origin)).dot(self.normal);
+        (height + (stands + Ivl::from(tol)) * self.normal.norm()).hi < 0.0
+    }
+}
+
 /// The end faces at `v` of `run`, as [`inside_end_faces`] reads them: the faces there other
-/// than the run's own and the one `l` rolls onto, each a plane (a point on it and its outward
-/// normal); `None` where there are none or one is not a plane.
-fn end_planes(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<(Point3, Vec3)>> {
+/// than the run's own and the one `l` rolls onto, each a plane; `None` where there are none or one is not a plane.
+fn end_planes(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<EndPlane>> {
     let vertex = body.vertex(v)?;
     let mut cut = Vec::new();
     for e in vertex.edges() {
@@ -1461,16 +1497,8 @@ fn end_planes(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<(Poi
     let mut planes = Vec::with_capacity(cut.len());
     for f in cut {
         let face = body.face(f)?;
-        let Surface::Plane(plane) = face.surface() else {
-            return None;
-        };
-        let n = *plane.normal(Point2::new(0.0, 0.0));
-        let out = if face.shell(FaceSide::Front).region().is_solid() {
-            -n
-        } else {
-            n
-        };
-        planes.push((plane.frame().origin(), out));
+        let inward = face.shell(FaceSide::Front).region().is_solid();
+        planes.push(EndPlane::of(face.surface(), inward)?);
     }
     Some(planes)
 }
@@ -1576,7 +1604,7 @@ fn end_reach(body: &Brep, run: &Run, v: VertexId, l: &Leave, scale: f64) -> Opti
     let d = if d.dot(ahead) < 0.0 { -d } else { d };
     let c0 = station.centre();
     let mut length: f64 = 0.0;
-    for (o, out) in planes {
+    for EndPlane { origin: o, out, .. } in planes {
         let rate = d.dot(out);
         if rate <= 0.0 {
             return None;
@@ -1587,8 +1615,8 @@ fn end_reach(body: &Brep, run: &Run, v: VertexId, l: &Leave, scale: f64) -> Opti
 }
 
 /// Row `PF4360` (the pin's `seam_cut`, its G6 and run-out gates): whether the section of
-/// `run` at the crossing `l` lies wholly behind the end plane through `origin` with outward
-/// normal `out`, by more than `tol`. An end face that cuts that section, or passes within the
+/// `run` at the crossing `l` lies wholly behind the end plane, a point on it and its outward
+/// normal of any length, by more than `tol`. An end face that cuts that section, or passes within the
 /// tolerance of it, ends the round before its ball rolls on over the seam, and nothing is
 /// rolled on.
 ///
@@ -1598,7 +1626,7 @@ fn end_reach(body: &Brep, run: &Run, v: VertexId, l: &Leave, scale: f64) -> Opti
 /// The decision site [`Owed::EndReads`]: shown over the crossing's whole stretch of the run on
 /// one branch of stations, and `false` where that is not enclosed; under `Proofs::Sample` read
 /// at its middle.
-fn section_clear(run: &Run, l: &Leave, plane: (Point3, Vec3), tol: f64) -> bool {
+fn section_clear(run: &Run, l: &Leave, plane: (Point3, Vec3<Ivl>), tol: f64) -> bool {
     let blend = run.blend();
     let [r0, r1] = blend.supports();
     let at = |t: f64| {
@@ -7956,7 +7984,10 @@ impl scx_brep::Located for Overflow {
 
 #[cfg(test)]
 mod tests {
-    use super::{BTreeMap, EdgeId, HIGHEST_ORDER, decided, dropped, height_series, turn_of_two};
+    use super::{
+        BTreeMap, EdgeId, EndPlane, HIGHEST_ORDER, decided, dropped, height_series, lifted,
+        turn_of_two,
+    };
     use scx_brep::Document;
     use scx_curve::{Circle, Curve, Line};
     use scx_num::budget::{Budget, Stop};
@@ -8176,6 +8207,40 @@ mod tests {
         let want = [0.0, 0.0, 0.0, 0.0, 1.0, -4.0, 14.0];
         for (k, (got, want)) in c.iter().zip(want).enumerate() {
             assert!((got - want).abs() <= 1e-12, "order {k}: {got} vs {want}");
+        }
+    }
+
+    /// Row `PF7319`: a crossing is held to the plane the end face's points are on, not to the
+    /// one square to its frame's Z. The face's stored X leans `2^-49` to Z, and `2^30` along it
+    /// from the origin its points stand `2^-19 = 1.9e-6` off that plane, down or up. The
+    /// crossing's own uncertainty counts against it.
+    #[test]
+    fn a_crossing_is_held_to_the_plane_of_the_end_face_s_points() {
+        // 2^30, and 2^-19: so far along, a lean of 2^-49 comes to that
+        let (far, off) = (1_073_741_824.0, 1.0 / 524_288.0);
+        let p = Point3::new(0.0, 1.0, 0.0);
+        for lean in [-1.0, 1.0] {
+            for (side, flip) in [(1.0, false), (-1.0, true)] {
+                let past = |h: f64, stands: f64| {
+                    let x = Vec3::new(1.0, 0.0, side * lean * off / far);
+                    let o = Point3::new(-far, 0.0, side * h);
+                    let plane = scx_surface::Plane::new(Frame::from_axes(o, x, Vec3::Z).unwrap());
+                    let over = plane.point(scx_num::vector2d::Point2::new(far, 1.0));
+                    let room = h + lean * off;
+                    assert!(((over - p).length() - room).abs() < 1e-12);
+                    let end = EndPlane::of(&scx_surface::Surface::Plane(plane), flip).unwrap();
+                    end.is_past(lifted(p), Ivl::new(-stands, stands), 5e-6)
+                };
+                // the face at 4.1e-6 or 7.9e-6, the plane square to Z at 6e-6
+                assert_eq!(past(6e-6, 1e-9), lean > 0.0, "{lean} {side}");
+                // the face at 2.1e-6 or 5.9e-6, that plane at 4e-6
+                assert_eq!(past(4e-6, 1e-9), lean > 0.0, "{lean} {side}");
+                // both past the tolerance, and neither
+                assert!(past(8e-6, 1e-9), "{lean} {side}");
+                assert!(!past(2e-6, 1e-9), "{lean} {side}");
+                // the face at 6.1e-6 or 9.9e-6, less the crossing's own 5e-6
+                assert!(!past(8e-6, 5e-6), "{lean} {side}");
+            }
         }
     }
 
