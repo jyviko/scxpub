@@ -149005,7 +149005,7 @@ chords cross a hundredth or two from an end, and a cut there (the pin's `untangl
 | elbow, tube 5, bend 20 | 0.02 | 36.9 | 36.9 | 5,980 | 5,980 |
 | elbow, tube 2, bend 10 | 0.02 | 21.5 | 21.5 | 3,208 | 3,208 |
 
-- Tests: scx-make `tight_pipe_mesh`: closed, every triangle within the chord of its surface, the volume; the elbows, both pipes, a pipe
+- Tests: scx-make `tight_pipe_mesh`: closed, triangles within the chord of its surface, the volume; the elbows, both pipes, a pipe
   on a bend of 1000, drawn in place and turned and moved 1000. scx-tess `boundary::tests` reads both kinds of cut.
 - Open: SolidCraft's path at d 33.8, chords 0.005 and 0.004, is refused `Defect(Crack)` on edge 30, on main too. Beside the shared ends
   the two edges take each other's nodes, and a sliver there is wound the other way round.
