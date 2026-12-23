@@ -305,10 +305,12 @@ impl Ball {
 /// where the witness kept no use of `body`'s; `None` where an edge both have runs along another
 /// curve in each: the draft is no draft of `body`, and what its other ids say is chance.
 fn owners(body: &Brep, ball: Ball, rim: &[(EdgeId, Sense, EdgeShape)]) -> Option<Vec<FaceId>> {
-    let along = |shape: &EdgeShape| match shape {
-        EdgeShape::Curve { curve, .. } => Some(curve.clone()),
-        _ => None,
-    };
+    fn along(shape: &EdgeShape) -> Option<&Curve> {
+        match shape {
+            EdgeShape::Curve { curve, .. } => Some(curve),
+            EdgeShape::Collapsed => None,
+        }
+    }
     let strange = |(edge, _, shape): &(EdgeId, Sense, EdgeShape)| {
         body.edge(*edge)
             .is_some_and(|e| along(e.shape()) != along(shape))

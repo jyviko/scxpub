@@ -151526,7 +151526,7 @@ six sets of the corner's edges, radii 2 and 4: 96 trials, 8 of which build, 88 n
 - Vertex and face are named together (`asked_end`), read on the body asked before the picks: the faces that have a use the witness's face kept (same
   edge, curve and sense; an edge between two faces may be trimmed since), which must all lie on the witness's ball (its centre and radius). With no such use (a rail keeps none) any face on that ball
   may be the witness's, and the face is not told. Either way those faces must have one vertex at the pole, and an asked edge must end there; else the
-  defect stays. Two balls that touch at the pole are told apart by their centres; two halves of one ball only by their uses.
+  defect stays, as it does where an edge both have runs along another curve in each (no draft of this body: its ids agree by chance). Two balls that touch at the pole are told apart by their centres; two halves of one ball only by their uses.
 - Against the pin: it turns the sphere's seam off the corner first (`sphere_seam_turns_off_corners`), ruled out here (a seam or pole is never turned out
   of the way). From solidcraft#36573 it takes no turn where three asked edges meet on the axis.
 - Tests: `sphere_pole_named` (all 96 by case), `pole_fault::tests` (either order of two poles' picks; an empty loop, a pcurve off its edge, a use off the
