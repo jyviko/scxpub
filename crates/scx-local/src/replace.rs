@@ -7149,23 +7149,22 @@ mod reach_extent_tests {
         }
     }
 
-    /// The steps at the ring of [`ringed`], its open face a shell's.
-    fn ring_steps(
-        profile: Vec<scx_planar::Segment>,
-        at: [f64; 2],
-        open: fn(&Surface) -> bool,
-        t: f64,
-    ) -> usize {
-        let r = ringed(profile, at, open, t);
+    /// The work of moving the faces `new` of `body` beside a shell's open face `open`.
+    fn beside_open<'a, 'b>(
+        body: &'a Brep,
+        new: BTreeMap<FaceId, Surface>,
+        open: FaceId,
+        budget: &'b mut Budget,
+        stop: &'b Stop,
+    ) -> Work<'a, 'b> {
         let res = Document::default().resolution();
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut work = Work {
-            body: &r.body,
-            new: BTreeMap::from([r.moved]),
+        Work {
+            body,
+            new,
             res,
             tol: res.xsect().mm(),
-            budget: &mut budget,
-            stop: &stop,
+            budget,
+            stop,
             calls: 0,
             carry: None,
             given: BTreeMap::new(),
@@ -7185,12 +7184,115 @@ mod reach_extent_tests {
             noded: Vec::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
-            open: BTreeSet::from([r.open]),
+            open: BTreeSet::from([open]),
             inverts: false,
             cut: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
-        };
+        }
+    }
+
+    /// The steps at the ring of [`ringed`], its open face a shell's.
+    fn ring_steps(
+        profile: Vec<scx_planar::Segment>,
+        at: [f64; 2],
+        open: fn(&Surface) -> bool,
+        t: f64,
+    ) -> usize {
+        let r = ringed(profile, at, open, t);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let new = BTreeMap::from([r.moved]);
+        let mut work = beside_open(&r.body, new, r.open, &mut budget, &stop);
         work.steps(&BTreeSet::from([r.ring])).unwrap().len()
+    }
+
+    /// A 16 x 14 bar, 30 long, one corner rounded 5, a shell's open face: its two walls beside the
+    /// round, moved in 2, pass each other and each end square. With either's step lost, the wall
+    /// left without one is refused at its edge, not run on to the round; the bar stretched to
+    /// twice its length, its round a net, as well (rows PF7356, PF7518).
+    #[test]
+    fn a_wall_passed_on_a_round_without_its_step_is_refused() {
+        use scx_planar::Segment;
+        let p = Point2::new;
+        let doc = Document::default();
+        let profile = vec![
+            Segment::line(p(0.0, 0.0), p(16.0, 0.0)),
+            Segment::line(p(16.0, 0.0), p(16.0, 9.0)),
+            Segment::arc(p(11.0, 9.0), p(16.0, 9.0), p(11.0, 14.0), Sense::Forward),
+            Segment::line(p(11.0, 14.0), p(0.0, 14.0)),
+            Segment::line(p(0.0, 14.0), p(0.0, 0.0)),
+        ];
+        let region = Region::new(profile, vec![], doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(30.0));
+        let bar = scx_make::extrude(&region, &frame, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let mut long = bar.edit();
+        let twice = Affine::from_axes(Vec3::X, Vec3::Y, Vec3::Z * 2.0, Point3::ORIGIN);
+        long.transform(&twice, &doc).unwrap();
+        let long = long.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        for (body, net) in [(&bar, false), (&long, true)] {
+            let round = |s: &Surface| match s {
+                Surface::Cylinder(_) => !net,
+                Surface::Nurbs(_) => net,
+                _ => false,
+            };
+            let open = body.faces().find(|f| round(f.surface())).unwrap().id();
+            // the walls x = 16 and y = 14, moved in 2
+            let new: BTreeMap<FaceId, Surface> = body
+                .faces()
+                .filter_map(|f| {
+                    let Surface::Plane(s) = f.surface() else {
+                        return None;
+                    };
+                    let (o, n) = (s.frame().origin(), s.frame().z().as_vec());
+                    let by = if n.x.abs() > 0.5 && (o.x - 16.0).abs() < 1e-9 {
+                        -Vec3::X
+                    } else if n.y.abs() > 0.5 && (o.y - 14.0).abs() < 1e-9 {
+                        -Vec3::Y
+                    } else {
+                        return None;
+                    };
+                    let moved = Frame::new(o + by * 2.0, n, s.frame().x().as_vec()).unwrap();
+                    Some((f.id(), Surface::Plane(scx_surface::Plane::new(moved))))
+                })
+                .collect();
+            assert_eq!(new.len(), 2);
+            let changed: BTreeSet<EdgeId> = body
+                .edges()
+                .filter(|e| {
+                    e.fins().any(|fin| fin.face == open)
+                        && e.fins().any(|fin| new.contains_key(&fin.face))
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut work = beside_open(body, new, open, &mut budget, &stop);
+            work.widen(open).unwrap();
+            work.read_open_rounds(&changed).unwrap();
+            assert_eq!(work.rounds.len(), usize::from(net));
+            let mut steps = work.steps(&changed).unwrap();
+            assert_eq!(steps.len(), 2, "net {net}");
+            work.passed_have_steps(&changed, &steps).unwrap();
+            for lost in 0..2 {
+                let gone = steps.remove(lost);
+                let edge = gone.edge;
+                let refused = work.passed_have_steps(&changed, &steps);
+                steps.insert(lost, gone);
+                assert!(
+                    matches!(
+                        &refused,
+                        Err(LocalError::Refused(LocalRefusal::Replace(
+                            ReplaceRefusal::GapDoesNotClose {
+                                cause: GapCause::EdgeVanishes { edge: e },
+                                ..
+                            }
+                        ))) if *e == edge
+                    ),
+                    "net {net}, step {lost} lost: {refused:?}"
+                );
+            }
+        }
     }
 
     /// A bore of radius 1e-4 under a mouth rounded 0.02, `degrees` off tangent at their ring:
