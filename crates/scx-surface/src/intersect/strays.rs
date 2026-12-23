@@ -52,8 +52,6 @@ pub(super) struct Strip {
     pub(super) map: Map,
     /// Whether the piece is already proved within `tol` of the surface.
     pub(super) near: bool,
-    /// No less than the rounding of an event's distance on the piece.
-    pub(super) rounding: f64,
 }
 
 /// How far a curve can go: what bounds its distance between two events by theirs.
@@ -320,9 +318,6 @@ struct Cell {
     rad2: Bounded,
     /// The distance asked.
     tol: f64,
-    /// How many of its own errors a form must be above zero by: one proves it, and with less
-    /// than none it is only not told from zero.
-    by: f64,
 }
 
 impl Strip {
@@ -356,7 +351,6 @@ impl Strip {
             forms,
             map: piece.map,
             near: false,
-            rounding: path.rounding(target),
         })
     }
 
@@ -369,7 +363,7 @@ impl Strip {
 
     /// The four forms over `[a, b]` of the strip's `[0, 1]`, each with its own error. `None`
     /// where the weight is not shown to be positive.
-    fn over(&self, [a, b]: [f64; 2], tol: f64, by: f64) -> Result<Option<Cell>, SurfaceError> {
+    fn over(&self, [a, b]: [f64; 2], tol: f64) -> Result<Option<Cell>, SurfaceError> {
         let part = |f: &Bounded| {
             let n = f.f.degrees().0;
             // Two de Casteljau splits.
@@ -393,34 +387,18 @@ impl Strip {
             h,
             rad2,
             tol,
-            by,
         }))
     }
 
-    /// Whether every place of the strip over `[a, b]` is within `tol` of the surface:
-    /// proved, or not told from it by the forms' own errors and proved within a few roundings
-    /// of an event's distance of it. `false` proves nothing.
-    ///
-    /// The second is a curve that runs at `tol` itself. What it may be over by is the lesser of
-    /// the two: a coordinate's error that hardly moves the distance does not widen the first,
-    /// and one that swamps it does not pass the second.
-    fn clear(&self, target: &Target, ab: [f64; 2], tol: f64) -> Result<bool, SurfaceError> {
-        /// Of an event's rounding: the forms carry the coordinates' own through two products.
-        const FEW: f64 = 16.0;
-        Ok(self.within(target, ab, tol, 1.0)?
-            || (self.within(target, ab, tol, -2.0)?
-                && self.within(target, ab, up(tol + FEW * self.rounding), 1.0)?))
-    }
-
-    /// [`Self::clear`] of `tol` alone, each form `by` of its errors above zero.
-    fn within(
+    /// Whether every place of the strip over `[a, b]` is proved within `tol` of the surface;
+    /// `false` proves nothing.
+    fn clear(
         &self,
         target: &Target,
         ab: [f64; 2],
         tol: f64,
-        by: f64,
     ) -> Result<bool, SurfaceError> {
-        let Some(cell) = self.over(ab, tol, by)? else {
+        let Some(cell) = self.over(ab, tol)? else {
             return Ok(false);
         };
         match target.shape {
@@ -446,9 +424,9 @@ impl Strip {
 }
 
 impl Cell {
-    /// Whether `f` is zero or more over the cell: every coefficient beyond its error, `by` times.
+    /// Whether `f` is zero or more over the cell: every coefficient beyond its error.
     fn holds(&self, f: &Bounded) -> bool {
-        f.err.is_finite() && f.f.min_coefficient() >= self.by * f.err
+        f.err.is_finite() && f.f.min_coefficient() >= f.err
     }
 
     /// Within `d` of the cone `rho = W`, `W = r + k z`. Where the foot is on the nappe
