@@ -1407,7 +1407,7 @@ fn straight_places(
         };
         let at = |k: usize| match k.checked_sub(1) {
             None => interval.min(),
-            Some(k) => inner.get(k).copied().unwrap_or(interval.max()),
+            Some(k) => inner.get(k).copied().unwrap_or_else(|| interval.max()),
         };
         let point = |i: u32| wire.positions.get(i as usize).copied();
         let Some(&[p, q]) = l.points.get(segment..segment + 2) else {
