@@ -152796,3 +152796,33 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+
+## PF7121, PF7144 as built (2026-12-23)
+
+A round's corner can take the foot of a seam that the round's own edges never meet. Case: the ring post (lab
+`post_cross_cut_seam`, `wall` ring, r 1.45, seam at 95 degrees, a user's report). The seam stays where it was given and ends on the rail.
+
+- Before, main looked for such a seam only from the end of the rail on the seam's own face. That rail ends at the corner's mitre, short of
+  the rim; it is the other edge's rail that runs out along the rim and takes the seam's foot. No cut was made, and the
+  body was refused (`blend_trim`).
+- `insert/seam_foot.rs` decides this before any rail is written. `feet_gone` names the seams whose feet a rail takes. Every rail of the
+  chains that share the corner is then read against the seam with the shared reader (`SeamPiece::meets`). The seam ends
+  at the crossing farthest from its foot, and that crossing must lead out of the strip.
+- The rail may cross the seam once, or the corner's edge once and the rail twice, with a piece of kept wall between. That piece needs no
+  seam: the strip parts it from the rest.
+- A crossing that only the pcurve makes, or whose debt has no name, is refused in both modes (`blend_seam_undecided`). A sampled bound is
+  proved first and the rail read again within it; where that fails the cut owes what the reader names, or `RailEnd`.
+- `off_near_ends` leaves a seam whose foot stands on a side edge that runs on from an asked edge's end (PF7144). It turned the
+  ring's seam from 90.5 to about 96 degrees, further into the round. It is left only where the seam runs on beside an asked edge of
+  its own face (read along the whole edge: it comes nearest to the seam inside its length, not at an end), as the rail then lies across it. Beside a notch cut through a
+  cone's or a sphere's rim the seam only passes the edge's end, the corner's own edge lies across it, and it is still turned.
+- An open round's seam is still turned where the wall leaves a gap clear of its other loops (`off_open_round`, PF6107). The ring
+  leaves none at 90.5 to 101 degrees, so there the seam keeps its place; at 104 and at 256 to 268 it leaves one, and the seam is turned into it
+  as before. Without that turn `past_split`
+  `a_contact_past_the_cylinders_own_seam_is_built_with_the_seam_turned` is refused (`Trim`), so it stays for now.
+- The check after that turn is gone (`seams_clear`, `blend_seam_crossed`, `blend_seam_unresolved`). It refused a rail
+  across a seam before the later step (PF7087) that cuts the seam there: r 1.45 at 97 to 99 degrees, r 2 at 100 and 101.
+- Differs from the pin on purpose: the pin turns the ring's seam before the round and back after. It refuses the reported post (`BlendFailed`).
+- Not reached: only the seam's piece that ends at the foot is read. If it ends inside the strip at a vertex of the seam alone,
+  it is refused as before. A foot on the blended edge itself near a corner is PF7705.
+- sampled: no new site; `RailEnd`, or the reader's own debt. retries: none. slow-downs: `// perf:` at `foot_cuts`, `read_foot` and `foot_beside`.
