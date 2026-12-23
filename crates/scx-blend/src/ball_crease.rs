@@ -29,7 +29,7 @@
 //! **What is proved of the net**: that the crease's edge is within its recorded bound of both
 //! images; from the net's own bounds over boxes, that each image rises from rail to rail
 //! ([`risen`]), that the net's normal nowhere on a kept part turns a quarter from the way out of the
-//! ball its centre's series gives there ([`one_facing`]), and that a kept part beside each tip is
+//! ball its centre's series gives there, that centre enclosed ([`one_facing`], [`Centres::held`]), and that a kept part beside each tip is
 //! one to one ([`one_sheet`]). **What is sampled** (`Owed::BallsCover`): that the fold is one oval with
 //! these two ends, that no ball covers a kept part, and that the removed part is covered
 //! ([`exposed`]).
@@ -50,7 +50,7 @@ use scx_num::cert::{DecisionSite, Mark, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::interval::{Ivl, norm3_upper, round_up};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::matrix::Matrix;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -934,6 +934,47 @@ fn clenshaw(a: &[Vec3], x: f64) -> Vec3 {
     a.first().map_or(ZERO, |c| *c) + b1 * x - b2
 }
 
+/// The Chebyshev series `a` at a number `x` holds, enclosed: `x` in `[-1, 1]`, as its span has it.
+///
+/// The polynomials come by halves, `T_{i+j} = 2 T_i T_j - T_{i-j}`: an enclosure grows as `k^2` so,
+/// and as a power of `k` by the usual step from one to the next.
+fn summed(a: &[Vec3], x: Ivl) -> Option<[Ivl; 3]> {
+    let within = |t: Ivl| Ivl::new(t.lo.max(-1.0), t.hi.min(1.0));
+    let x = within(x);
+    if x.lo > x.hi {
+        return None;
+    }
+    let one = Ivl::from(1.0);
+    let mut ts = [one; NODES];
+    let mut out = [Ivl::from(0.0); 3];
+    for (k, c) in a.iter().enumerate() {
+        let t = match k {
+            0 => one,
+            1 => x,
+            _ => {
+                let (i, j) = (k.div_ceil(2), k / 2);
+                let less = if i == j { one } else { x };
+                within((*ts.get(i)? * *ts.get(j)?).times_point(2.0) - less)
+            }
+        };
+        *ts.get_mut(k)? = t;
+        for (out, c) in out.iter_mut().zip(row(*c)) {
+            *out = *out + t.times_point(c);
+        }
+    }
+    Some(out)
+}
+
+/// Where a run's centre is over a piece of it ([`Centres::held`]).
+struct Held {
+    /// It at the piece's middle, enclosed.
+    at: [Ivl; 3],
+    /// The most it is from there anywhere on the piece.
+    by: f64,
+    /// The way it moves there, as evaluated.
+    way: Vec3,
+}
+
 /// One image of a knot of the crease's fit: the net's parameters and their rates.
 #[derive(Debug, Clone, Copy)]
 struct Image {
@@ -1344,10 +1385,16 @@ pub(crate) fn cut(
     }
     let (curve, over, [before, after], bound) = made.ok_or(NoCrease::Fit)?;
     let (a, b) = (before.point(over.min()), before.point(over.max()));
+    let mut way = 0.0;
     for (image, low) in [(&before, turn > 0.0), (&after, turn < 0.0)] {
         let edge = risen(image, over, rails, (&mut *budget, stop))?;
         let kept = Kept { edge: &edge, low };
-        one_facing(&centres, (net, turn), &kept, [u0, u1], (&mut *budget, stop))?;
+        let faces = one_facing(&centres, (net, turn), &kept, [u0, u1], (&mut *budget, stop))?;
+        // the two parts are one face's: both out of the ball, or both into it
+        if way * faces < 0.0 {
+            return Err(NoCrease::Turned);
+        }
+        way = faces;
         for reach in [[0.0, 0.25], [0.75, 1.0]] {
             let strip = [u0, u1];
             one_sheet(net, image, over, reach, &kept, strip, (&mut *budget, stop))?;
@@ -1617,14 +1664,14 @@ type Said = (Option<f64>, bool);
 
 /// Shows a claim of one sign over the part `kept` of `[ua, ub] x [va, vb]`: each box, inside one
 /// span of the net, is asked (`ask`: the span, the box, and the box its bounds are to be read
-/// over) and halved until it answers, all of them alike. At least one is.
+/// over) and halved until it answers, all of them alike. At least one is. The sign.
 fn alike(
     net: &NurbsSurface<3>,
     kept: &Kept<'_>,
     [us, vs]: [[f64; 2]; 2],
     (budget, stop): (&mut Budget, &Stop),
     ask: impl Fn([usize; 2], [f64; 4], [Ivl; 2]) -> Said,
-) -> Result<(), NoCrease> {
+) -> Result<f64, NoCrease> {
     let mut stack = Vec::new();
     let across = spans(net, ParamAxis::V, vs);
     for (ku, a, b) in spans(net, ParamAxis::U, us) {
@@ -1674,7 +1721,7 @@ fn alike(
     if way == 0.0 {
         return Err(NoCrease::Turned);
     }
-    Ok(())
+    Ok(way)
 }
 
 /// The sign an enclosure has all over, where it has one.
@@ -1688,21 +1735,22 @@ fn sign(x: Ivl) -> Option<f64> {
     }
 }
 
-/// Shows that the net faces as the ball does at every point of `kept`: over each box of it, from
-/// the net's own Bernstein bounds, `(S_u x S_v) . (S - c)` keeps one sign, `c(u)` the moving
-/// ball's centre. `S - c` is read at the box's middle, and what it can turn by over the box is
-/// taken off: the net's way from its own bounds, the centre's from its series'
-/// ([`Centres::sway`]). No sample decides it. The centre is the fitted series', at the reach
-/// [`Centres::reach_at`] reads: that this is the ball rolled is the fit's, not proved here.
+/// Shows that the net faces as the ball does at every point of `kept`, and gives the sign that says
+/// which way: `(S_u x S_v) . (S - c)`, `c(u)` the moving ball's centre, keeps one sign. Over each
+/// box the three are enclosed in one frame, the net's two partials and its point from its own
+/// Bernstein bounds and the centre from [`Centres::held`], and the product is taken of the
+/// enclosures: no sample decides it, nor the rounding of any. What is evaluated only picks the
+/// frame. The centre is the fitted series': that this is the ball rolled is the fit's, not
+/// proved here.
 fn one_facing(
     centres: &Centres,
     (net, turn): (&NurbsSurface<3>, f64),
     kept: &Kept<'_>,
     [u0, u1]: [f64; 2],
     (budget, stop): (&mut Budget, &Stop),
-) -> Result<(), NoCrease> {
+) -> Result<f64, NoCrease> {
     let rails = net.knot_vector(ParamAxis::V).domain();
-    let (sway, pace) = (centres.sway(), centres.pace(u0, u1));
+    let (speed, pace) = (centres.speed(), centres.pace(u0, u1));
     let of = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
     let ask = |span: [usize; 2], [a, b, c, d]: [f64; 4], over: [Ivl; 2]| -> Said {
         let (um, vm) = (0.5 * (a + b), 0.5 * (c + d));
@@ -1712,33 +1760,47 @@ fn one_facing(
         // the side that is longer in space
         let round = (d - c) * mid.get(0, 1).map_or(0.0, |p| of(p).length());
         let shown = (|| {
-            let [c0, c1, ..] = centres.at(centres.reach_at(um * turn)?);
-            let out = of(mid.point()) - c0;
-            let n = out.normalized()?.as_vec();
-            let t = (c1 - n * c1.dot(n)).normalized()?.as_vec();
-            let w = n.cross(t);
-            let j = net.partials_over_piece_mapped::<1>(span, over, &[row(t), row(w), row(n)])?;
-            let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
-            // `S_u x S_v` in the frame `t, w, n`, `t x w = n`
-            let turned = [
-                su[1] * sv[2] - su[2] * sv[1],
-                su[2] * sv[0] - su[0] * sv[2],
-                su[0] * sv[1] - su[1] * sv[0],
-            ];
-            let size = |v: [Ivl; 3]| norm3_upper(v.map(Ivl::mag));
-            // how far the box reaches from its middle
-            let half = |x: Ivl, m: f64| round_up((x.hi - m).max(m - x.lo));
-            let (hu, hv) = (half(over[0], um), half(over[1], vm));
-            let moved = Ivl::from(size(su)) * Ivl::from(hu)
-                + Ivl::from(size(sv)) * Ivl::from(hv)
-                + Ivl::from(sway) * Ivl::from(hu);
-            let off = (Ivl::from(size(turned)) * moved).hi;
-            Some(turned[2] * Ivl::from(out.length()) + Ivl::checked(-off, off))
+            let [ta, tb] = [over[0].lo * turn, over[0].hi * turn];
+            let held = centres.held([ta.min(tb), ta.max(tb)], speed)?;
+            let n = (of(mid.point()) - of(held.at.map(Ivl::mid)))
+                .normalized()?
+                .as_vec();
+            let t = (held.way - n * held.way.dot(n)).normalized()?.as_vec();
+            let map = [row(t), row(n.cross(t)), row(n)];
+            // the frame's own numbers are not quite square, and need not be: any three rows
+            // multiply the product by their determinant, asked to be positive
+            if !triple(map.map(|r| r.map(Ivl::from))).is_positive() {
+                return None;
+            }
+            let j = net.partials_over_piece_mapped::<1>(span, over, &map)?;
+            let point = j.get(0, 0)?;
+            let mut out = [Ivl::from(0.0); 3];
+            for ((out, x), r) in out.iter_mut().zip(point).zip(&map) {
+                let c = dot(r.map(Ivl::from), held.at);
+                let by = (Ivl::from(norm3_upper(*r)) * Ivl::from(held.by)).hi;
+                *out = x - (c + Ivl::new(-by, by));
+            }
+            Some(triple([j.get(1, 0)?, j.get(0, 1)?, out]))
         })();
         (shown.and_then(sign), (b - a) * pace > round)
     };
     let window = [[u0, u1], [rails.min(), rails.max()]];
     alike(net, kept, window, (budget, stop), ask)
+}
+
+/// `a . b`, enclosed.
+fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// `(a x b) . c`, enclosed.
+fn triple([a, b, c]: [[Ivl; 3]; 3]) -> Ivl {
+    let across = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    dot(across, c)
 }
 
 /// `v` as a map's row.
@@ -1747,29 +1809,63 @@ const fn row(v: Vec3) -> [f64; 3] {
 }
 
 impl Centres {
-    /// The reach of the ball at the spine's `t`, along the chord between two marched stations:
-    /// what a proof or a sample is read at, not a solution.
-    fn reach_at(&self, t: f64) -> Option<f64> {
-        let last = self.stations.len().checked_sub(1)?;
-        let up = self.stations.first()?.1 < self.stations.last()?.1;
+    /// The reach of the ball at the spine's `t`, enclosed: along the chord between the two
+    /// marched stations about it, and at the first or the last past them. It rises with `t`.
+    fn reach_at(&self, t: f64) -> Option<Ivl> {
+        let (first, last) = (self.stations.first()?, self.stations.last()?);
+        let t = t.max(first.1).min(last.1);
         let i = self
             .stations
-            .partition_point(|p| (p.1 < t) == up)
-            .clamp(1, last);
+            .partition_point(|p| p.1 < t)
+            .clamp(1, self.stations.len().checked_sub(1)?);
         let (a, b) = (self.stations.get(i - 1)?, self.stations.get(i)?);
-        Some(a.0 + (b.0 - a.0) * (t - a.1) / (b.1 - a.1))
+        let [s0, t0, s1, t1] = [a.0, a.1, b.0, b.1].map(Ivl::from);
+        let s = s0 + (s1 - s0) * (Ivl::from(t) - t0) / (t1 - t0);
+        // a chord keeps between its ends
+        let s = Ivl::new(s.lo.max(a.0), s.hi.min(b.0));
+        (a.1 < b.1 && s.lo <= s.hi).then_some(s)
     }
 
-    /// The most the centre [`Self::reach_at`] reads moves to a unit of the spine's `t`: the
-    /// series' own bound on `|c'|`, its terms' sizes together, by the steepest of the chords.
-    fn sway(&self) -> f64 {
-        let [_, c1, ..] = &self.series;
-        let speed: f64 = c1.iter().map(|c| c.length()).sum();
-        let steep = self.stations.windows(2).fold(0.0_f64, |m, w| match w {
-            [a, b] => m.max(((b.0 - a.0) / (b.1 - a.1)).abs()),
-            _ => m,
-        });
-        round_up(speed * steep)
+    /// Where the centre is over the spine parameters `[t0, t1]`, every station piece they meet:
+    /// the series' own numbers, taken exactly, at the reach [`Self::reach_at`] gives. `speed`
+    /// is [`Self::speed`]'s.
+    fn held(&self, [t0, t1]: [f64; 2], speed: f64) -> Option<Held> {
+        let (from, to) = (self.reach_at(t0)?.lo, self.reach_at(t1)?.hi);
+        let s = (0.5 * (from + to)).max(from).min(to);
+        let [a, b] = self.span.map(Ivl::from);
+        let whole = b - a;
+        let two = Ivl::from(2.0);
+        let x = (two * Ivl::from(s) - a - b) / whole;
+        let [at, along, ..] = &self.series;
+        let far = (Ivl::from(to) - Ivl::from(s))
+            .hi
+            .max((Ivl::from(s) - Ivl::from(from)).hi);
+        Some(Held {
+            at: summed(at, x)?,
+            by: (Ivl::from(speed) * Ivl::from(far)).hi,
+            way: clenshaw(along, x.mid()),
+        })
+    }
+
+    /// The most the centre's series moves to a unit of its reach: the sizes of its derivative's
+    /// terms together, the derivative taken of the series' own numbers and enclosed.
+    fn speed(&self) -> f64 {
+        let [at, ..] = &self.series;
+        let zero = [Ivl::from(0.0); 3];
+        // as `differentiated`: d_{k-1} = d_{k+1} + 2 k a_k, down from the last
+        let (mut d1, mut d2) = (zero, zero);
+        let mut sum = Ivl::from(0.0);
+        for (k, c) in at.iter().enumerate().skip(1).rev() {
+            let mut d = d2;
+            for (d, c) in d.iter_mut().zip(row(*c)) {
+                *d = *d + Ivl::from(c) * Ivl::from(2.0 * k as f64);
+            }
+            let size = Ivl::from(norm3_upper(d.map(Ivl::mag)));
+            sum = sum + size * Ivl::from(if k == 1 { 0.5 } else { 1.0 });
+            (d1, d2) = (d, d1);
+        }
+        let [a, b] = self.span.map(Ivl::from);
+        (sum * Ivl::from(2.0) / (b - a)).hi
     }
 
     /// The run's reach to a unit of the face's `u`.
@@ -1998,7 +2094,7 @@ fn one_sheet(
             });
         (shown, (b - a) * tall > (d - c) * wide)
     };
-    alike(net, kept, [us, vs], (budget, stop), ask)
+    alike(net, kept, [us, vs], (budget, stop), ask).map(|_| ())
 }
 
 /// The one fork of the decision site `BallsCover` (row PF7108): whether the ball of `blend`, which
@@ -2133,13 +2229,13 @@ mod tests {
                     low: side < 0.0,
                 };
                 let ends = [-1.0, 1.0];
-                let want = if met { Ok(()) } else { Err(NoCrease::Turned) };
+                let want = |ok| if met { Ok(ok) } else { Err(NoCrease::Turned) };
                 let work = (&mut budget, &stop);
                 let faces = one_facing(&centres, (&net, 1.0), &kept, ends, work);
-                assert_eq!(faces, want, "{y} {side}");
+                assert_eq!(faces, want(1.0), "{y} {side}");
                 let work = (&mut budget, &stop);
                 let sheet = one_sheet(&net, &image, over, [0.75, 1.0], &kept, ends, work);
-                assert_eq!(sheet, want, "{y} {side}");
+                assert_eq!(sheet.map(|()| 1.0), want(1.0), "{y} {side}");
             }
         }
     }
@@ -2159,6 +2255,82 @@ mod tests {
         let ends = [-1.0, 1.0];
         let got = one_facing(&centres, (&net, 1.0), &kept, ends, (&mut budget, &stop));
         assert_eq!(got, Err(NoCrease::Turned));
+    }
+
+    /// A centre a rounding from the plane `z = x`, on the side of lower `z`: `x = A + 15 h / 32`
+    /// and `z = A + 3 h / 64`, `h` the spacing of the numbers at `A = 1.5`. Evaluated, it is on
+    /// the plane's other side; its enclosure holds it where it is, and so gives no side.
+    #[test]
+    fn a_centre_is_held_where_its_series_puts_it_and_not_where_it_evaluates() {
+        let (a, h) = (1.5, f64::EPSILON);
+        let mut centres = under();
+        centres.span = [-1.0, 1.0];
+        centres.stations = vec![
+            (-1.0, -1.0, [Point2::ORIGIN; 2]),
+            (1.0, 1.0, [Point2::ORIGIN; 2]),
+        ];
+        let [c, c1, ..] = &mut centres.series;
+        *c = vec![
+            Vec3::new(a, 0.0, a),
+            Vec3::new(15.0 / 16.0 * h, 0.0, 9.0 / 16.0 * h),
+            Vec3::new(0.0, 0.0, 15.0 / 32.0 * h),
+        ];
+        *c1 = differentiated(c, 1.0);
+        let [read, ..] = centres.at(0.5);
+        assert_eq!((read.x, read.z), (a, a + h));
+        // each of the two is between `A` and the next number
+        let held = centres.held([0.5, 0.5], centres.speed()).unwrap();
+        for x in [held.at[0], held.at[2]] {
+            assert!(x.lo <= a && x.hi >= a + h, "{x:?}");
+            assert!(x.hi - x.lo < 40.0 * h, "{x:?}");
+        }
+        assert_eq!(sign(held.at[2] - held.at[0]), None);
+    }
+
+    /// Over a piece of the run the centre stays within what is said of it, across the stations
+    /// where its reach takes another pace, and past the last of them.
+    #[test]
+    fn a_centre_is_held_over_every_station_piece_a_box_meets() {
+        let mut centres = under();
+        centres.stations = [(-2.0, -2.0), (-1.0, 0.0), (1.5, 0.5), (2.0, 2.0)]
+            .map(|(s, t)| (s, t, [Point2::ORIGIN; 2]))
+            .to_vec();
+        let mut series = vec![
+            Vec3::new(3.0, -1.0, 7.0),
+            Vec3::new(2.0, 0.5, 0.0),
+            Vec3::new(0.0, 0.3, -0.4),
+            Vec3::new(0.1, 0.0, 0.2),
+        ];
+        for slot in &mut centres.series {
+            let next = differentiated(&series, 0.5);
+            *slot = core::mem::replace(&mut series, next);
+        }
+        let speed = centres.speed();
+        for [t0, t1] in [[-2.0, 2.0], [-0.1, 0.1], [0.4, 0.6], [0.5, 0.5], [1.9, 2.3]] {
+            let held = centres.held([t0, t1], speed).unwrap();
+            let mut far = 0.0_f64;
+            for k in 0..=200 {
+                let t = (t0 + (t1 - t0) * f64::from(k) / 200.0).min(2.0);
+                // the pieces' chords, by hand
+                let s = if t < 0.0 {
+                    -1.0 + 0.5 * t
+                } else if t < 0.5 {
+                    -1.0 + 5.0 * t
+                } else {
+                    1.5 + (t - 0.5) / 3.0
+                };
+                let x = 0.5 * s;
+                let (t2, t3) = (2.0 * x * x - 1.0, 4.0 * x * x * x - 3.0 * x);
+                let c = Vec3::new(
+                    3.0 + 2.0 * x + 0.1 * t3,
+                    -1.0 + 0.5 * x + 0.3 * t2,
+                    7.0 - 0.4 * t2 + 0.2 * t3,
+                );
+                let [cx, cy, cz] = held.at.map(Ivl::mid);
+                far = far.max((c - Vec3::new(cx, cy, cz)).length());
+            }
+            assert!(far <= held.by + 1e-14, "{t0} {t1}: {far} {}", held.by);
+        }
     }
 
     /// A polynomial in `(x, v)`: the coefficient of `x^i v^j` at `[i][j]`.

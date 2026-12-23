@@ -152812,8 +152812,11 @@ pin-shape: none.
   speed there is at least `2/3 b y^2`, and the way in space from the true line at most `8/27 b y^3`, a sixteenth of the tolerance.
 - **Proved from the net's own bounds, not sampled**, each box charged to the operation's budget:
   - `risen`: each image of the crease rises in `v` all along, inside the rails, so a kept part has one side at each `v`.
-  - `one_facing`: over each box `(S_u x S_v) . (S - c(u))` keeps one sign, the turn of `S` and of the moving centre `c` inside the box taken off. `c` is the
-    centre's fitted series at the reach read there: that it is the rolled ball's is the fit's, not proved here.
+  - `one_facing`: over each box `(S_u x S_v) . (S - c(u))` keeps one sign, as the interval triple product of the net's two partials, its point and the centre `c`,
+    each enclosed over the box in one frame. `c` is the centre's fitted series, its stored numbers taken exactly, at the reach on the chords of every station piece the box
+    meets (`Centres::held`). An evaluated centre will not do: a rounding from a plane it can read on the other side
+    (`a_centre_is_held_where_its_series_puts_it_and_not_where_it_evaluates`). The two kept parts must give the same sign. That the series is the rolled ball's centre is
+    the fit's, not proved here.
   - `one_sheet`, beside each tip: with `W = S . w`, `w` the way the net carries the crease at the tip, `W_v > 0` and the determinant of `(T, W)` keeps one sign; `W`
     rises along the crease as the net carries it, `(S_u . w) u' + (S_v . w) v'` on each image, not on the edge's own curve; and of the part's two end rows one is clear of the levels asked about, and the
     other is or has `W` running one way wherever it is not. The rows are needed: a level could else leave through one and come back, and two points be
@@ -152836,4 +152839,5 @@ pin-shape: none.
 - **The size named** is still one that was built; sampling, it may be a creased one.
 - Tests: scx-blend `torus_box_corner`: the eight sizes, the unlike uprights, Prove's refusal; at half 16 either side of the folding (1.23 whole, 1.2313 refused with
   a size that builds, 1.2315 cut) and at half 16.5 toward the largest ball that stands (0.9 cut, 0.95 refused with a size that builds), volumes by a
-  search over the balls. `ball_crease`: a reversed speck under the tolerance is seen; a part that keeps the fold is refused; a level that comes back is seen.
+  search over the balls. `ball_crease`: a reversed speck under the tolerance is seen; a part that keeps the fold is refused; a level that comes back is seen;
+  the centre is held where its series puts it, and over every station piece a box meets.
