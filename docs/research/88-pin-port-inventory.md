@@ -151415,5 +151415,8 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
 - Every edge of the twin, promotion off, Sample: 7545.050630553 at 1 and 7579.967341296 at 0.5, 27 faces, clean (truths 7545.050625303 and
   7579.967341953; the pin's nets 7545.050633 and 7579.967353). Prove builds both (7545.050626568, 7579.967341482), its check leaving face
   pairs undecided.
+- Curved walls take the two passes too: the torus cut by four bulging cylinders (radius 58.24), every edge at 1, is 5774.620582792 under Sample in
+  both forms and 5774.620559591 under Prove on the analytic body, against 5774.620559589 by an integral apart from the kernel; at 0.5
+  5846.810239187 and 5846.810236950, against 5846.810236950. Its nets under Prove are refused at a knot line (`trace_rail`).
 - Upright and one curve on the nets is refused `blend_corner_solve` (`ThreeTwo`) as before; the pin builds it (7584.672036, 7587.729961).
 - sampled: none new; the traces are the plan's own. retries: none. slow-downs: the net corners now take two blends.

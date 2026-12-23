@@ -585,3 +585,95 @@ fn every_edge_of_a_torus_box_s_twin_is_the_rolling_ball_s() {
         on_twin(Proofs::Sample, 0.0, &picks, r, 27, truth);
     }
 }
+
+/// The torus less the upright prism between four cylinders of one radius about axes `m` from
+/// its own, their arcs meeting at `(+-16, +-16)`: [`body`] with bulging walls.
+fn bulging(m: f64) -> Brep {
+    let radius = (16.0 + m).hypot(16.0);
+    let wall = |d: [f64; 2]| {
+        with_cx(|cx| {
+            // the seam stands on the far side, off the prism
+            let f = frame(
+                [-m * d[0], -m * d[1], -10.0],
+                [0.0, 0.0, 1.0],
+                [-d[0], -d[1], 0.0],
+            );
+            scx_make::cylinder(&f, mm(radius), mm(20.0), cx)
+                .unwrap()
+                .body
+        })
+    };
+    let [a, b, c, d] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]].map(wall);
+    let tool = crate::sc::common(&crate::sc::common(&a, &c), &crate::sc::common(&b, &d));
+    let torus = with_cx(|cx| {
+        scx_make::torus(
+            &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(20.0),
+            mm(5.0),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    cut(&torus, &tool)
+}
+
+/// Row `PF7282`: the odd edge's walls need not be planes. Every edge of the torus cut by
+/// bulging walls ([`bulging`], axes 40 off) rounded 1, on the analytic body and on its NURBS
+/// twin with geometry promotion off, is the rolled ball's. The truth is [`every_edge`]'s integral
+/// with the walls' arcs for its lines (24, 48 and 96 points agree to 1e-10); the same integral
+/// gives the flat walls' two truths.
+#[test]
+fn every_edge_of_a_torus_cut_by_bulging_walls_is_the_rolling_ball_s() {
+    let truth = 5_774.620_559_589;
+    let b = bulging(40.0);
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    // the walls' edges, seams (one face on both sides) left out
+    let edges: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            let fs: Vec<_> = e.fins().map(|f| f.face).collect();
+            let wall = |f: &scx_brep::FaceId| {
+                matches!(
+                    b.face(*f).unwrap().surface(),
+                    scx_surface::Surface::Cylinder(_)
+                )
+            };
+            fs.first() != fs.last() && fs.iter().any(wall)
+        })
+        .map(|e| e.id())
+        .collect();
+    let runs = [
+        ("analytic", &b, Proofs::Sample),
+        ("analytic", &b, Proofs::Prove),
+        ("nets", &twin, Proofs::Sample),
+    ];
+    for (form, on, proofs) in runs {
+        let what = format!("{form}, {proofs:?}");
+        let doc = Document::default();
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = scx_blend::BlendAsk {
+            edges: edges.clone(),
+            size: scx_blend::Size::Radius(mm(1.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let out = scx_blend::blend_with(on, &[ask], &scx_blend::BlendOptions::default(), &mut cx)
+            .map_err(|e| format!("{what}: {e:?}"))
+            .unwrap()
+            .done
+            .body;
+        let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+        assert!(report.is_clean(), "{what}: {report:?}");
+        assert_eq!(report.class, Class::Solid, "{what}");
+        assert_eq!(out.faces().count(), 27, "{what}");
+        let v = vol(&out);
+        assert!(
+            (v - truth).abs() < 1e-8 * truth,
+            "{what}: {v} against {truth}"
+        );
+    }
+}
