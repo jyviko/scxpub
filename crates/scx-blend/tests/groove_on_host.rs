@@ -284,26 +284,29 @@ fn a_slit_torus_is_chamfered_at_option_f_under_prove() {
 /// volume)`, zA 6.15, half 5. Each wall's whole rim is chamfered on the torus cut by that wall
 /// alone and the two cuts are joined, integrated on rays across the slit, to about 1e-4 (the change
 /// from half the grid).
-const TURNED: [(f64, f64, f64); 12] = [
+const TURNED: [(f64, f64, f64); 14] = [
     (2.0, 0.6, 69_067.430_207),
     (2.0, 0.9, 69_055.539_616),
     (2.0, 1.2, 69_036.954_308),
     (2.0, 1.41, 69_019.207_180),
+    (2.0, 1.4125, 69_018.968_733),
     (2.0, 1.412_966, 69_018.924_236),
     (2.0, 1.5, 69_010.160_515),
     (15.0, 0.6, 69_066.986_040),
     (15.0, 0.9, 69_055.193_961),
     (15.0, 1.2, 69_036.888_441),
     (15.0, 1.41, 69_019.441_451),
+    (15.0, 1.4125, 69_019.206_825),
     (15.0, 1.412_966, 69_019.163_041),
     (15.0, 1.5, 69_010.530_050),
 ];
 
-/// The size between [`TURNED`]'s past which the slit's two chamfers lap: the chamfers' turns at
-/// its two tips come toward each other round the tube, 0.52 apart at 1.41 (tilt 2; 0.57 at tilt
-/// 15), and at 1.412966 the strip between the chamfers' feet reaches 1.05 times round it (1.06).
+/// The size between [`TURNED`]'s past which the slit's two chamfers lap: at the tube's lowest line
+/// each foot stands `s` from its rim and the rims about 2 x 1.412942 apart ([`grooved`]'s s*). The
+/// chamfers' turns at the slit's two tips come toward each other round the tube, to y -0.843 and
+/// 0.787 at 1.41 (tilt 2; -0.800 and 0.754 at tilt 15), and past it they have passed each other.
 /// No face trimmed at the turns bounds that body, and it is refused by name (row `PF1992`).
-const TURNS_MEET: f64 = 1.412;
+const TURNS_MEET: f64 = 1.4129;
 
 /// Row `PF7314`: at these sizes each rail runs on round the tube past the torus's outer circle,
 /// the seam of its tube angle, which the slit does not reach. The seam is cut where the two
