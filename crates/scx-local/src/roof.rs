@@ -13,17 +13,18 @@
 //! route per case, and no refusal is asked again here. Sides that close exactly at the top (task
 //! `PF3214`: a 40 x 40 x 25 block's sides at `atan 0.8` meet in an apex on the top, a 60 x 40 one's
 //! in a ridge along it) are this route's: the front's last event is at the top's height within the
-//! zone and leaves nothing, so the top has no area and goes. An event a little above the top is
-//! taken only where every point of the front left at the top lies within the zone of the event's
-//! ridge or apex in 3D and no two of its sides stand further apart than the contact tolerance, its
-//! rounding included (a square top 10.1e-6 wide stays), or where the front left at the top is
-//! itself one point or one ridge at that tolerance (pin #33076, `contact_reach`): a top 9.9e-6 wide
-//! has no edges to keep, however far over it the planes meet. The roof then ends on the top, at the
-//! middle of the corners that are one point there, and only where each of those corners lies within
-//! the same tolerance of that middle: corners each near the next can stand round a ring wider than
-//! it (a regular heptagon of sides 0.9 of it is 1.04 of it from middle to corner), and such a top
-//! is left to the replacement. So is one whose middle stands further than the approximation
-//! tolerance from a drafted plane, on which its edges could not be written.
+//! zone and leaves nothing, so the top has no area and goes. An event over the top, by
+//! however little, is taken only where the front left at the top is itself points or ridges at
+//! the contact tolerance, its rounding included (pin #33076, `contact_reach`): a top 9.9e-6 wide
+//! has no edges to keep, however far over it the planes meet, and a square one 10.1e-6 wide
+//! stays. Read on the top's own corners: neighbours within that tolerance are one, at their
+//! middle, and every piece of the top is then one place or two (a ridge keeps both its ends). The
+//! roof ends on the top at those places, and only where each corner lies within the same
+//! tolerance of its place and each place within the approximation tolerance of the drafted planes
+//! that meet there, on which its edges are written: corners each near the next can stand round a
+//! ring wider than the tolerance (a regular heptagon of sides 0.9 of it is 1.04 of it from middle
+//! to corner). Any other top is left to the replacement, a triangle of sides 1.4 of the tolerance
+//! too, whose planes meet less than the tolerance above it.
 //!
 //! **The roof.** With `d` the height over the floor, each drafted side is the line of its
 //! floor edge moved into the floor polygon by `s d` (`s` from its drafted plane: `tan theta`
@@ -113,10 +114,10 @@ struct Skel {
     pieces: BTreeMap<usize, Vec<(usize, usize)>>,
     tol: f64,
     work: u64,
-    /// While the front is closed on the top ([`Skel::closed_at`]): how far a vertex may stand
-    /// from the node its arc ends at.
+    /// While the front is ended on the top ([`Skel::closes`]): how far a vertex may stand from
+    /// the node its arc ends at.
     allow: Option<f64>,
-    /// While it is closed there: how far that node may stand from the vertex's drafted planes,
+    /// While it is ended there: how far that node may stand from the vertex's drafted planes,
     /// the approximation tolerance, as an edge written on a face may.
     near: f64,
     /// Whether a vertex stood further than `allow` from its node, or the node than `near` from
@@ -224,17 +225,28 @@ impl Skel {
         if let Some(allow) = self.allow {
             let at = self.meet(inl, v.out, d)?.ok_or(Halt::Unread)?;
             let q = self.nodes.get(node).ok_or_else(defect)?;
-            let q = [q[0], q[1]];
-            let off = dist(at, q);
+            let off = dist(at, [q[0], q[1]]);
             self.strayed |= off.is_nan() || off > allow;
-            for i in [inl, v.out] {
-                let l = self.line(i)?;
-                let off = (dot(l.n, q) - l.c - l.s * d).abs() / fmath::hypot(1.0, l.s);
-                self.strayed |= off.is_nan() || off > self.near;
-            }
+            self.stands(node, [inl, v.out], d)?;
         }
         self.piece(inl, v.node, node);
         self.piece(v.out, node, v.node);
+        Ok(())
+    }
+
+    /// Notes whether `node`, on the top at height `d`, stands further than `near` from one of
+    /// `sides`' drafted planes ([`Skel::strayed`]); nothing below the top.
+    fn stands(&mut self, node: usize, sides: [usize; 2], d: f64) -> Result<(), Halt> {
+        if self.allow.is_none() {
+            return Ok(());
+        }
+        let q = self.nodes.get(node).ok_or_else(defect)?;
+        let q = [q[0], q[1]];
+        for i in sides {
+            let l = self.line(i)?;
+            let off = (dot(l.n, q) - l.c - l.s * d).abs() / fmath::hypot(1.0, l.s);
+            self.strayed |= off.is_nan() || off > self.near;
+        }
         Ok(())
     }
 
@@ -319,31 +331,11 @@ impl Skel {
         Ok(best)
     }
 
-    /// Whether every vertex of `loops` at height `top` lies within the zone of where it is at
-    /// height `d`, in 3D: the front left at the top, for an event a little above it, is then
-    /// the event's ridges and apexes to the resolution (a coincidence, nothing removed).
-    fn within_zone(&self, loops: &[Vec<Wv>], d: f64, top: f64) -> Result<bool, Halt> {
-        for lp in loops {
-            let k = lp.len();
-            for j in 0..k {
-                let inl = lp.get((j + k - 1) % k).ok_or_else(defect)?.out;
-                let out = lp.get(j).ok_or_else(defect)?.out;
-                let (Some(p), Some(q)) = (self.meet(inl, out, d)?, self.meet(inl, out, top)?)
-                else {
-                    return Err(Halt::Unread);
-                };
-                if fmath::hypot(dist(p, q), d - top) > self.tol {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
-    }
-
-    /// Whether each of `loops` is one point or one ridge at height `top`: its vertices, each
-    /// within `reach` of the next where they are one, stand at two places at most. How far each
-    /// stands from the place it is given is [`Skel::end`]'s to hold.
-    fn closed_at(&self, loops: &[Vec<Wv>], top: f64, reach: f64) -> Result<bool, Halt> {
+    /// Whether `loops` can be points and ridges at height `top`, by their areas alone: a loop
+    /// whose every edge lies within `reach` of its ridge has at most `reach` times its length
+    /// (doubled here for the ridge's ends). Linear in the corners, where [`Skel::pinch`] is
+    /// not: the tops of nearly all drafts end here.
+    fn thin(&self, loops: &[Vec<Wv>], top: f64, reach: f64) -> Result<bool, Halt> {
         for lp in loops {
             let k = lp.len();
             let mut pts = Vec::with_capacity(k);
@@ -352,12 +344,12 @@ impl Skel {
                 let out = lp.get(j).ok_or_else(defect)?.out;
                 pts.push(self.meet(inl, out, top)?.ok_or(Halt::Unread)?);
             }
-            let apart = pts
+            let span: f64 = pts
                 .iter()
                 .zip(pts.iter().cycle().skip(1))
-                .filter(|(p, q)| dist(**p, **q) > reach)
-                .count();
-            if apart > 2 {
+                .map(|(a, b)| dist(*a, *b))
+                .sum();
+            if area2(&pts).abs() > 4.0 * reach * span {
                 return Ok(false);
             }
         }
@@ -365,8 +357,9 @@ impl Skel {
     }
 
     /// The loops of `lp` after its events at height `d`, its ended vertices' arcs and its
-    /// ridges written. With `reach`, vertices that far apart are one, at their middle
-    /// ([`Skel::closed_at`]); else those within the zone are, at the first.
+    /// ridges written. With `reach` the front ends here ([`Skel::closes`]): every vertex is
+    /// ended, neighbours that far apart are one, at their middle, and only a piece of one or
+    /// two places ends. Else those within the zone are one, at the first.
     fn resolve(
         &mut self,
         lp: &[Wv],
@@ -419,7 +412,7 @@ impl Skel {
                     out: v.out,
                     at,
                     ends: vec![(inl, v)],
-                    event: false,
+                    event: reach.is_some(),
                     node: v.node,
                 });
                 members.push(vec![at]);
@@ -492,13 +485,18 @@ impl Skel {
             let (a, b) = (a.min(b), a.max(b));
             let ga = groups.get(a).cloned().ok_or_else(defect)?;
             let gb = groups.get(b).cloned().ok_or_else(defect)?;
+            // On the top the two stand at their middle, whichever the loop names first.
+            let at = match self.allow {
+                Some(_) => middle(&[ga.at, gb.at]),
+                None => ga.at,
+            };
             let mut ends = ga.ends.clone();
             ends.extend(gb.ends.iter().copied());
             // Piece one: from a's pinch through the groups between a and b.
             let mut one = vec![Group {
                 inl: gb.inl,
                 out: ga.out,
-                at: ga.at,
+                at,
                 ends,
                 event: true,
                 node: 0,
@@ -507,7 +505,7 @@ impl Skel {
             let mut two = vec![Group {
                 inl: ga.inl,
                 out: gb.out,
-                at: ga.at,
+                at,
                 ends: Vec::new(),
                 event: true,
                 node: 0,
@@ -525,6 +523,7 @@ impl Skel {
                 for &(inl, v) in &gr.ends {
                     self.end(inl, v, d, node)?;
                 }
+                self.stands(node, [gr.inl, gr.out], d)?;
                 nodes.push(node);
             } else {
                 nodes.push(gr.node);
@@ -536,7 +535,10 @@ impl Skel {
             .zip(pts.iter().cycle().skip(1))
             .map(|(a, b)| dist(*a, *b))
             .sum();
-        if g <= 2 || area2(&pts).abs() <= self.tol * span {
+        // On the top the loop's places tell a ridge from a small top (a triangle of inradius
+        // 0.4 of the zone has so little area, and sides longer than the zone).
+        let sliver = self.allow.is_none() && area2(&pts).abs() <= self.tol * span;
+        if g <= 2 || sliver {
             // A ridge: each edge of the loop, against the one running back over it.
             for i in 0..g {
                 let gr = groups.get(i).ok_or_else(defect)?;
@@ -579,20 +581,17 @@ impl Skel {
             // An event at the top's height, within the zone: the front must close there, the
             // top's last piece one ridge or apex (task `PF3214`).
             let at_top = h >= top - tol;
-            // The front left at the top for an event over it is the event's ridge or apex only
-            // where no two of its sides stand further apart there than one point does: each has
-            // moved in by half of `reach` at most from the top to the event.
-            let mut thin = 2.0 * (h - top);
-            thin *= self.lines.iter().fold(0.0, |m: f64, l| m.max(l.s));
-            let past = h > top
-                && !(h <= top + tol && thin <= reach && self.within_zone(&loops, h, top)?);
-            // A top that is itself a point or a ridge at the contact tolerance has no edges to
-            // keep: the roof ends on it.
-            if past && !self.closed_at(&loops, top, reach)? {
-                // The ridges pass the top: the top survives or splits.
-                return Ok(false);
-            }
-            let (h, reach) = if past { (top, Some(reach)) } else { (h, None) };
+            // An event over the top, by however little: the top's own corners decide, not the
+            // event's point. Where they are one point or one ridge at the contact tolerance the
+            // top has no edges to keep, and the roof ends on it.
+            let (h, reach) = if h > top {
+                if !self.thin(&loops, top, reach)? {
+                    return Ok(false);
+                }
+                (top, Some(reach))
+            } else {
+                (h, None)
+            };
             self.allow = reach;
             let mut next = Vec::new();
             for lp in &loops {
@@ -1003,4 +1002,125 @@ pub(crate) fn roof_draft(
         changes,
         Report::empty(sk.work),
     ))))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
+
+    use super::*;
+
+    /// The zone, and the contact tolerance.
+    const Z: f64 = 1e-5;
+    const TOP: f64 = 20.0;
+
+    /// Whether the front of the prism closes by its top, 20 high, its sides leaning in at 45
+    /// degrees and `top` (counter-clockwise, in zones) what they leave of it, the loop started
+    /// at `first`; and the places it ends at there, in zones.
+    fn closes(top: &[P2], first: usize) -> (bool, Vec<P2>) {
+        let n = top.len();
+        let at = |i: usize| top[(first + i) % n].map(|x| x * Z);
+        let lines: Vec<Ln> = (0..n)
+            .map(|i| {
+                let (p, q) = (at(i), at(i + 1));
+                let t = sub(q, p).map(|x| x / dist(p, q));
+                let inward = [-t[1], t[0]];
+                Ln {
+                    n: inward,
+                    c: dot(inward, p) - TOP,
+                    s: 1.0,
+                }
+            })
+            .collect();
+        let mut sk = Skel {
+            lines,
+            nodes: Vec::new(),
+            pieces: BTreeMap::new(),
+            tol: Z,
+            work: 0,
+            allow: None,
+            near: 0.5 * Z,
+            strayed: false,
+        };
+        for i in 0..n {
+            let [x, y] = sk.meet((i + n - 1) % n, i, 0.0).ok().unwrap().unwrap();
+            sk.nodes.push([x, y, 0.0]);
+        }
+        let closed = sk.closes(TOP, Z, &Stop::new()).ok().unwrap();
+        let mut ends: Vec<P2> = sk.nodes[n..]
+            .iter()
+            .map(|q| {
+                assert_eq!(q[2], TOP);
+                [q[0] / Z, q[1] / Z]
+            })
+            .collect();
+        ends.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        (closed, ends)
+    }
+
+    fn rectangle(a: f64, b: f64) -> Vec<P2> {
+        let (x, y) = (a / 2.0, b / 2.0);
+        vec![[-x, -y], [x, -y], [x, y], [-x, y]]
+    }
+
+    fn assert_ends(top: &[P2], want: &[P2]) {
+        for first in 0..top.len() {
+            let (closed, ends) = closes(top, first);
+            assert!(closed, "from {first}: {ends:?}");
+            assert_eq!(ends.len(), want.len(), "from {first}: {ends:?}");
+            for (e, w) in ends.iter().zip(want) {
+                assert!(dist(*e, *w) < 1e-6, "from {first}: {ends:?} for {want:?}");
+            }
+        }
+    }
+
+    /// A square top narrower than the resolution is a point at its middle; a wider one stays.
+    #[test]
+    fn a_square_top_is_a_point_only_within_the_resolution() {
+        assert_ends(&rectangle(0.99, 0.99), &[[0.0, 0.0]]);
+        for first in 0..4 {
+            assert!(!closes(&rectangle(1.01, 1.01), first).0);
+        }
+    }
+
+    /// An equilateral top of inradius 0.4 zones: its planes meet 0.4 zones over it, within a zone
+    /// of every corner, but its sides are 1.386 zones and it is 1.2 across: it stays.
+    #[test]
+    fn a_triangular_top_wider_than_the_resolution_stays() {
+        let (r, x) = (0.4, 0.4 * 3f64.sqrt());
+        let top = [[-x, -r], [x, -r], [0.0, 2.0 * r]];
+        for first in 0..3 {
+            assert!(!closes(&top, first).0);
+        }
+    }
+
+    /// A 1.8 by 0.9 top is a ridge between the middles of its short sides, both ends kept,
+    /// wherever its loop starts: its ends are further apart than the resolution, though the
+    /// planes meet in a ridge of 0.9 zones a little over it.
+    #[test]
+    fn a_narrow_top_keeps_both_ends_of_its_ridge() {
+        let ends = [[-0.9, 0.0], [0.9, 0.0]];
+        assert_ends(&rectangle(1.8, 0.9), &ends);
+        let turned: Vec<P2> = rectangle(1.8, 0.9).iter().map(|p| [-p[1], p[0]]).collect();
+        for first in 0..4 {
+            let (closed, mut ends) = closes(&turned, first);
+            ends.sort_by(|a, b| a[1].total_cmp(&b[1]));
+            assert!(closed && ends.len() == 2, "from {first}: {ends:?}");
+            for (e, y) in ends.iter().zip([-0.9, 0.9]) {
+                assert!(dist(*e, [0.0, y]) < 1e-6, "from {first}: {ends:?}");
+            }
+        }
+    }
+
+    /// Arms 1000 zones long whose sides meet on the top to 1e-6 of a zone: an L's top is two
+    /// ridges that share its corner, which the two pieces of the pinched loop each end at.
+    #[test]
+    fn an_l_that_closes_on_the_top_is_two_ridges() {
+        let (l, w) = (1000.0, 1e-6);
+        let top = [[0.0, 0.0], [l, 0.0], [l, w], [w, w], [w, l], [0.0, l]];
+        for first in 0..6 {
+            let (closed, ends) = closes(&top, first);
+            assert!(closed && ends.len() == 3, "from {first}: {ends:?}");
+        }
+    }
 }

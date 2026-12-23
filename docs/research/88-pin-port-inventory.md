@@ -150501,7 +150501,8 @@ The pin's own tests of the seven changes, as geometry checks: `scx-offset/tests/
 - **#35793, a shell whose rounds all collapse.** The rounds of a top over rounded uprights were deleted together with the uprights, and the
   gap did not close. The chain that rides on other dropped rounds is now deleted first (`drop::riding`).
 - **#33076, a top drafted to about the resolution.** The roof route took an event over the top only within the zone of its apex in 3D. A
-  front that is one point or one ridge at the contact tolerance, rounding included, now ends on the top, however far over it the planes meet,
+  front that is points or ridges at the contact tolerance, rounding included, now ends on the top, however far over it the planes meet, and
+  the top's own corners alone decide it, however little the planes pass the top (a ridge keeps both its ends; a triangle of inradius 0.4 stays),
   if each corner joined lies within that tolerance of the place it is given (a regular heptagon's need not) and that place within the
   approximation tolerance of the drafted planes. The route is now chosen from
   the drafted planes before the replacement is built; it used to be asked after the replacement's refusal.

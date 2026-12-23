@@ -579,6 +579,82 @@ fn a_heptagon_top_wider_than_the_resolution_does_not_end_in_a_point() {
     assert_eq!(wrong(open, want, 1e-9, Some(9)), None);
 }
 
+/// Prisms 20 high whose sides lean in at 45 degrees to a top about the resolution's size, the
+/// loop started at each corner. A triangle of inradius 0.4 of it has sides of 1.386: its planes
+/// meet within the resolution of the top, but the top stays or the draft is refused by name,
+/// never a roof. A rectangle of 1.8 by 0.9 is a ridge, both ends kept (6 vertices and 5 faces).
+/// Squares of 0.99 and 1.01 are a point and a top. The section at `z` is the floor's less its
+/// perimeter times `z`, more `4 k z^2` (`k`, 1 for four sides, `3 sqrt 3 / 4` for the triangle).
+#[test]
+fn a_tiny_top_is_a_point_or_a_ridge_only_within_the_resolution() {
+    let unit = 1e-5;
+    let box_top = |a: f64, b: f64| {
+        let (x, y) = (0.5 * a * unit, 0.5 * b * unit);
+        vec![[-x, -y], [x, -y], [x, y], [-x, y]]
+    };
+    let (r, x) = (0.4 * unit, 0.4 * unit * 3f64.sqrt());
+    let triangle = vec![[-x, -r], [x, -r], [0.0, 2.0 * r]];
+    let mut found = Vec::new();
+    for (what, top, k, roof) in [
+        ("triangle", triangle, 0.75 * 3f64.sqrt(), None),
+        ("1.8 by 0.9", box_top(1.8, 0.9), 1.0, Some((5, 6))),
+        ("square 0.99", box_top(0.99, 0.99), 1.0, Some((5, 5))),
+        ("square 1.01", box_top(1.01, 1.01), 1.0, None),
+    ] {
+        let n = top.len();
+        for first in 0..n {
+            let at = |i: usize| -> [f64; 2] { top[(first + i) % n] };
+            // each side moved out by 20: a corner goes along its two sides' bisector
+            let ring: Vec<[f64; 2]> = (0..n)
+                .map(|i| {
+                    let [p, q, s] = [at(i + n - 1), at(i), at(i + 1)];
+                    let unit = |a: [f64; 2], b: [f64; 2]| {
+                        let d = [b[0] - a[0], b[1] - a[1]];
+                        let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
+                        [d[0] / l, d[1] / l]
+                    };
+                    let (e, f) = (unit(p, q), unit(q, s));
+                    let turn = e[0] * f[1] - e[1] * f[0];
+                    let go = |j: usize| q[j] + 20.0 * (e[j] - f[j]) / turn;
+                    [go(0), go(1)]
+                })
+                .collect();
+            let next = |i: usize| ring[(i + 1) % n];
+            let area = 0.5
+                * (0..n)
+                    .map(|i| ring[i][0] * next(i)[1] - ring[i][1] * next(i)[0])
+                    .sum::<f64>();
+            let length = (0..n)
+                .map(|i| {
+                    let d = [next(i)[0] - ring[i][0], next(i)[1] - ring[i][1]];
+                    (d[0] * d[0] + d[1] * d[1]).sqrt()
+                })
+                .sum::<f64>();
+            let want = 20.0 * area - 200.0 * length + 4.0 * k * 8000.0 / 3.0;
+            let foot = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let b = extrude_in(&foot, polygon(&ring), Vec::new(), 0.0, 20.0);
+            let sides: Vec<[f64; 3]> = (0..n)
+                .map(|i| {
+                    let (p, q) = (ring[i], next(i));
+                    [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), 10.0]
+                })
+                .collect();
+            let what = format!("{what} from {first}");
+            match (drafted(&b, &sides, [0.0; 3], atan(1.0)), roof) {
+                (Err(OffsetError::Local(LocalError::Refused(_))), None) => {}
+                (made, None) => found.push((what, wrong(made, want, 1e-9, Some(n + 2)))),
+                (made, Some((faces, vertices))) => {
+                    if let Ok(b) = &made {
+                        assert_eq!(b.vertices().count(), vertices, "{what}");
+                    }
+                    found.push((what, wrong(made, want, 1e-9, Some(faces))));
+                }
+            }
+        }
+    }
+    none_wrong(found);
+}
+
 /// The pin's #36366 (`a_countersinks_seat_moves_past_its_apex_after_booleans`): a block
 /// 40 x 30 x 16, a hole of radius 2, a well of radius 4 up to `z = 1.5` and a 45 degree seat
 /// between, each its own cut. The seat moved `d` off the material is `r + z = 5.5 - d √2`: both
