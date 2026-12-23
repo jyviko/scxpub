@@ -1875,6 +1875,45 @@ fn a_side_leaves_the_other_patch_from_a_rim_of_both_alone() {
     }
 }
 
+/// A wall whose foot starts a hair under a square's rim and rises slowly comes up through the square well inside the rim,
+/// three and eight coincidences in: the height it starts at is smaller than the rounding allowed a point far from the
+/// origin, or is close to it, and the shallower the slope the further in the crossing is. Never
+/// proved, near the origin or far along the rim, and no empty search is an answer (row PF4788, t2's control). From the
+/// rim itself the same wall only rises.
+#[test]
+fn a_side_that_starts_a_hair_under_the_rim_is_not_proved_to_leave_it() {
+    let z = zone().mm();
+    let line = || vec![0.0, 0.0, 1.0, 1.0];
+    let mut wrong = Vec::new();
+    for y in [0.0, 100.0, 500.0, 1000.0] {
+        let square = sheet(
+            [
+                &[[-1.0, y, 0.0], [-1.0, y + 1.0, 0.0]],
+                &[[1.0, y, 0.0], [1.0, y + 1.0, 0.0]],
+            ],
+            1,
+            line(),
+        );
+        for slope in [5e-3, 1e-3, 1e-5] {
+            for k in [3.0, 8.0] {
+                let from = -k * z * slope;
+                let end = from + 0.5 * slope;
+                let wall = sheet(
+                    [
+                        &[[1.0, y + 0.5, from], [0.5, y + 0.5, end]],
+                        &[[1.0, y + 0.5, from + 1.0], [0.5, y + 0.5, end + 1.0]],
+                    ],
+                    1,
+                    line(),
+                );
+                let pair = [square.clone(), wall];
+                wrong.extend(unlike(&pair, false, &format!("y {y} slope {slope} {k} in")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A wall whose foot leaves a square's rim at a corner by one in 500, outward and up at once, is off it where
 /// the two are a coincidence apart. There the foot is nearer than that along the square's normal and
 /// square to its rim, so the way between the two is what tells (row PF4788, a sweep's stretch against
