@@ -113,7 +113,8 @@ impl World {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Unplaced {
-    /// The occurrence has no `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION`.
+    /// The occurrence has no `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION`, or none that can be read
+    /// ([`ImportWarning::RecordLeftOut`] names that one).
     NoRelationship {
         /// The occurrence (entity id).
         occurrence: u64,
@@ -220,10 +221,17 @@ pub(crate) fn tree(
     let expanded = ps.instances();
     let nodes = expanded.nodes;
     let mut reach = Reach {
-        warnings: expanded
+        warnings: ps
             .left_out
-            .into_iter()
-            .map(|e| ImportWarning::AssemblyLeftOut(Box::new(e)))
+            .iter()
+            .map(|e| ImportWarning::RecordLeftOut(Box::new(e.clone())))
+            .chain(not_reached(ps))
+            .chain(
+                expanded
+                    .left_out
+                    .into_iter()
+                    .map(|e| ImportWarning::AssemblyLeftOut(Box::new(e))),
+            )
             .collect(),
         ..Reach::default()
     };
@@ -379,6 +387,73 @@ fn missing(entity: u64) -> StepError {
     P21Error::entity(entity, EntityCause::Missing).into()
 }
 
+/// The definitions no root reaches through the occurrences, said once (the pin's
+/// `products_no_root_reaches`, kernel `step_in/mod.rs`): their parent is not in the file, or
+/// they are components of one another. The walk places nothing of theirs; their bodies are
+/// read all the same.
+fn not_reached(ps: &ProductStructure) -> Option<ImportWarning> {
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); ps.definitions.len()];
+    for o in &ps.occurrences {
+        if let Some(c) = children.get_mut(o.parent) {
+            c.push(o.child);
+        }
+    }
+    let below = |d: usize| children.get(d).map_or(&[][..], Vec::as_slice);
+    let mut reached = vec![false; ps.definitions.len()];
+    let mut todo = ps.roots.clone();
+    while let Some(d) = todo.pop() {
+        if let Some(r) = reached.get_mut(d)
+            && !core::mem::replace(r, true)
+        {
+            todo.extend(below(d));
+        }
+    }
+    let left: Vec<usize> = (0..reached.len())
+        .filter(|&d| reached.get(d) == Some(&false))
+        .collect();
+    let first = ps.definitions.get(*left.first()?)?;
+    // Take away the definitions with no component left among them: what stays is in a loop or
+    // above one. A component already reached is in neither.
+    let mut open = vec![0_usize; reached.len()];
+    let mut parents: Vec<Vec<usize>> = vec![Vec::new(); reached.len()];
+    for &d in &left {
+        for &c in below(d) {
+            if reached.get(c) == Some(&false)
+                && let (Some(n), Some(p)) = (open.get_mut(d), parents.get_mut(c))
+            {
+                *n += 1;
+                p.push(d);
+            }
+        }
+    }
+    let mut ready: Vec<usize> = left
+        .iter()
+        .copied()
+        .filter(|&d| open.get(d) == Some(&0))
+        .collect();
+    let mut taken = 0;
+    while let Some(d) = ready.pop() {
+        taken += 1;
+        for &p in parents.get(d).map_or(&[][..], Vec::as_slice) {
+            if let Some(n) = open.get_mut(p) {
+                *n -= 1;
+                if *n == 0 {
+                    ready.push(p);
+                }
+            }
+        }
+    }
+    Some(ImportWarning::ProductsNotReached {
+        name: part(ps, first).name,
+        looping: taken < left.len(),
+        definitions: left
+            .iter()
+            .filter_map(|&d| ps.definitions.get(d))
+            .map(|d| d.entity)
+            .collect(),
+    })
+}
+
 /// The part of definition `d`. Its name is the `PRODUCT`'s, except that a bare number (the `'0'`
 /// Onshape gives every product) gives way to the name of the definition's first shape
 /// representation that has a usable one (row PF4945, the pin's `given_product_name` and
@@ -386,7 +461,7 @@ fn missing(entity: u64) -> StepError {
 /// sub-assembly's own name there. Any other name, a placeholder such as `(unnamed)` included,
 /// is the product's as the file gives it, and so is a number when no representation is named.
 fn part(ps: &ProductStructure, d: &Definition) -> Part {
-    let product = ps.products.get(d.product);
+    let product = d.product.and_then(|p| ps.products.get(p));
     let name = product.map_or_else(String::new, |p| p.name.clone());
     let name = if bare_number(&name) {
         d.shapes

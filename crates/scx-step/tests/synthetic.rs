@@ -514,7 +514,7 @@ fn closing_gaps_is_an_option_of_the_build_not_of_the_read() {
 }
 
 #[test]
-fn a_broken_product_structure_is_a_typed_structure_error() {
+fn a_definition_without_its_product_is_named_and_the_solids_are_read() {
     let ex = exchange(
         AP203,
         &format!(
@@ -523,11 +523,21 @@ fn a_broken_product_structure_is_a_typed_structure_error() {
             cube()
         ),
     );
-    let e = read(&ex, &ReadOptions::default()).unwrap_err();
-    assert!(matches!(e, StepError::Structure(_)));
-    assert_eq!(e.kind(), ErrorKind::Refused);
-    assert_eq!(e.name(), "missing");
-    assert!(e.one_line().to_string().contains("product structure"));
+    let got = read(&ex, &ReadOptions::default()).unwrap();
+    assert_eq!(got.bodies.len(), 1);
+    assert_eq!(got.products.parts.len(), 1);
+    assert_eq!(got.products.parts[0].name, "");
+    let said: Vec<String> = got
+        .report
+        .warnings
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        said.iter()
+            .any(|w| w.starts_with("left out: ") && w.contains("#60") && w.contains("#999")),
+        "{said:?}"
+    );
 }
 
 #[test]

@@ -1136,6 +1136,75 @@ fn assembly_cycles_are_bounded() {
     assert!(imp.read.products.placed.is_empty());
 }
 
+/// The pin's `unreached_file`: a cube in product A (#50), B (#70), Top (#90) and `usages`;
+/// what the read warns of.
+fn unreached(usages: &str) -> Vec<String> {
+    let mut t = String::from(HEAD);
+    t += "#8=PRODUCT_DEFINITION_CONTEXT('part definition',#9,'design');\n#9=APPLICATION_CONTEXT('');\n";
+    t += &cube_entities();
+    t += &context(20, "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+    t += &product(50, "A");
+    t += &product(70, "B");
+    t += &product(90, "Top");
+    t += "#60=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#101),#20);\n#61=SHAPE_DEFINITION_REPRESENTATION(#54,#60);\n";
+    t += usages;
+    t += TAIL;
+    let imp = imported(&t);
+    assert_eq!((imp.built.len(), imp.unbuilt.len()), (1, 0));
+    imp.read
+        .report
+        .warnings
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// `an_orphan_chain_is_not_called_a_cycle` (row PF7478): a usage whose parent is not in the
+/// file is left out and named, the solid comes in, and the products under it are said to be
+/// reached by no top-level product.
+#[test]
+fn an_orphan_chain_is_not_called_a_cycle() {
+    let said = unreached(
+        "#190=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#999,#50,$);\n#191=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#50,#70,$);\n",
+    );
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].starts_with("left out: ") && said[0].contains("#190") && said[0].contains("#999"),
+        "{said:?}"
+    );
+    assert!(
+        said[1].starts_with("2 product definition(s) are not reachable from any top-level product (first #50, \"A\")"),
+        "{said:?}"
+    );
+}
+
+/// `an_assembly_cycle_with_no_top_level_product_is_said` and
+/// `a_product_under_a_rootless_cycle_is_counted_and_the_cycle_named`.
+#[test]
+fn a_cycle_no_top_level_product_reaches_is_said() {
+    let two = "#190=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#70,$);\n#191=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#70,#50,$);\n";
+    let under = "#192=NEXT_ASSEMBLY_USAGE_OCCURRENCE('3','','',#70,#90,$);\n";
+    for (usages, n) in [(two.to_owned(), 2), (format!("{two}{under}"), 3)] {
+        let said = unreached(&usages);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with(&format!("{n} product definition(s) are not reachable from any top-level product, and some of them are components of one another (first #50, \"A\")")),
+            "{said:?}"
+        );
+    }
+}
+
+/// `a_cycle_under_a_top_level_product_is_not_called_unreachable`: it is walked and has its own
+/// warning.
+#[test]
+fn a_cycle_under_a_top_level_product_is_not_called_unreachable() {
+    let said = unreached(
+        "#190=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#70,$);\n#191=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#70,#50,$);\n#192=NEXT_ASSEMBLY_USAGE_OCCURRENCE('3','','',#90,#50,$);\n",
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("assembly: "), "{said:?}");
+}
+
 /// `exponential_assemblies_are_bounded`: P0 uses P1 twice, P1 uses P2 twice, … 30 levels,
 /// 2^30 uses if followed blindly. The walk stops at `MAX_VISITS` instances and
 /// [`scx_step::MAX_PLACED`] bodies, says so, and the cube is read once.

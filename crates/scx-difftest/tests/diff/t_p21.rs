@@ -988,17 +988,27 @@ fn kind(n: &str) -> Option<Kind> {
 /// scx's product structure as text in the pin's shape, with each representation's context
 /// written as the pin reads it (a missing unit as the pin's default). `Err(true)`:
 /// refused for want of a length unit, which the pin reads in millimetres; `Err(false)`: any
-/// other refusal. `Ok((text, comparable))`: `comparable` is false where the pin's reading of a
+/// other refusal, and a structure read with broken records left out and named (PF7478), which
+/// the pin's record reader refuses whole. `Ok((text, comparable))`: `comparable` is false where the pin's reading of a
 /// context is its defect with no value to compare (conflicting units, several uncertainties).
 fn product_x(ex: &x::Exchange, n: &mut PinUnits) -> Result<(String, bool), bool> {
     let ps = x::product::read(ex).map_err(|e| format!("{e:?}").contains("Units("))?;
-    let mut text = format!("{ps:?}");
-    // The formation's id (the revision) is scx's own field (PF6089): the pin's definition has
+    if !ps.left_out.is_empty() {
+        return Err(false);
+    }
+    let mut text = format!("{ps:?}").replace(", left_out: []", "");
+    // Every definition has its formation and product here, the pin's plain fields. The formation's id (the revision) is scx's own field (PF6089): the pin's definition has
     // none, so it is left out of the text compared.
     for d in &ps.definitions {
+        let (Some(formation), Some(product)) = (d.formation, d.product) else {
+            return Err(false);
+        };
         text = text.replace(
-            &format!("formation: {}, revision: {:?}, ", d.formation, d.revision),
-            &format!("formation: {}, ", d.formation),
+            &format!(
+                "formation: Some({formation}), revision: {:?}, product: Some({product}), ",
+                d.revision
+            ),
+            &format!("formation: {formation}, product: {product}, "),
         );
     }
     let mut comparable = true;
