@@ -50,6 +50,11 @@ fn spindle_volume() -> f64 {
 /// The spindle leaning `lean` degrees from z towards x, then turned `turn` degrees about z, its
 /// middle at `at`; `spin` turns it about its own axis and nothing else.
 fn spindle(at: Point3, lean: f64, turn: f64, spin: f64, doc: Document) -> Brep {
+    revolved(at, lean, turn, spin, Turn::Full, doc)
+}
+
+/// [`spindle`], or the part of it `round` the axis from where its profile stands.
+fn revolved(at: Point3, lean: f64, turn: f64, spin: f64, round: Turn, doc: Document) -> Brep {
     let (sa, ca) = (fmath::sin(lean.to_radians()), fmath::cos(lean.to_radians()));
     let (st, ct) = (fmath::sin(turn.to_radians()), fmath::cos(turn.to_radians()));
     let (ss, cs) = (fmath::sin(spin.to_radians()), fmath::cos(spin.to_radians()));
@@ -70,7 +75,7 @@ fn spindle(at: Point3, lean: f64, turn: f64, spin: f64, doc: Document) -> Brep {
     .unwrap();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    revolve(&region, &frame, Turn::Full, &mut cx).unwrap().body
+    revolve(&region, &frame, round, &mut cx).unwrap().body
 }
 
 fn op(a: &Brep, b: &Brep, which: BooleanOp, doc: Document) -> Brep {
@@ -141,6 +146,39 @@ fn a_spindle_turned_about_its_own_axis_is_one_body() {
             }
         }
     }
+}
+
+/// Review 1222yB: a spindle's two halves, each revolved from its own side, share the whole of
+/// both meridians they are cut along: joined they are the spindle, and so are a half and a part
+/// that overlaps it at one side and meets it at the other. What they have in common is that
+/// overlap.
+#[test]
+fn a_spindles_parts_join_along_both_their_sides() {
+    let doc = Document::default();
+    let o = Point3::ORIGIN;
+    let whole = spindle_volume();
+    let part = |spin: f64, deg: f64| {
+        let round = Turn::Partial {
+            from: 0.0,
+            to: deg.to_radians(),
+        };
+        revolved(o, 0.0, 0.0, spin, round, doc)
+    };
+    let half = part(0.0, 180.0);
+    let rest = part(180.0, 180.0);
+    let more = part(150.0, 210.0);
+    for (p, q) in [
+        (&half, &rest),
+        (&rest, &half),
+        (&half, &more),
+        (&more, &half),
+    ] {
+        let got = volume(&op(p, q, BooleanOp::Union, doc));
+        assert!((got - whole).abs() <= 1e-7 * whole, "{got}, want {whole}");
+    }
+    let got = volume(&op(&half, &more, BooleanOp::Intersect, doc));
+    let want = whole / 12.0;
+    assert!((got - want).abs() <= 1e-7 * whole, "{got}, want {want}");
 }
 
 /// Nothing is left of a spindle less itself turned.

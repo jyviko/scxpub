@@ -149495,11 +149495,17 @@ generator stands in another half plane. `same_surface` and the closed forms took
 
 - **The decision**: `scx_surface::revolution_twin` (`procedural/turned_twin.rs`). The axis lines agree over the generators' heights, and
   the generators' control nets pair point for point in their half planes, run either way, the axes either way round. It gives the angle
-  between the seams, the map of `v`, and a bound on the distance between the surfaces at paired uv (the axes' offset and tilt over the
-  generators' reach, the control points' greatest distance, the weights' and knots' part of the net's width). One surface where that
-  bound is within the tolerance. Nothing is sampled, Prove and Sample alike. Spindles whose tips stand 45 zones apart are two surfaces.
+  between the seams, the map of `v`, and a bound on the distance between the surfaces at paired uv (the axes' distance at the ends of the
+  heights, the frames' difference over the reach, the control points' greatest distance, the weights' part of the net's width). One surface
+  where that bound is within the tolerance. Nothing is sampled, Prove and Sample alike. Spindles whose tips stand 45 zones apart are two.
+- **The bound is a proof over the whole piece** (review 1222yB): it is read in intervals from what each definition states, so an origin far
+  out widens it instead of rounding a difference away; and the two generators must have one basis, the affine map of their ranges carrying
+  knot onto knot exactly. Knots a few roundings apart were allowed before with a bound that left out the weights' spread and stretches of a
+  few roundings: 0.0025 mm and 0.7 mm were missed. Whatever is not proved goes the general way.
 - **Who asks**: `same_surface`, and the closed-form intersector (`twin::one_turned`), which answers the rectangles of uv both patches
-  reach. The Boolean needed no change.
+  reach, each vertex held to the tolerance as it stands. The Boolean needed no change.
+- **Every shared side**: `overlap::spans` told one place of no width where two arcs meet at both ends, and none beside an overlap. It now
+  tells each, for the closed forms' walls (cylinders, cones, spheres, tori) as well.
 - **Not read**: one circle's arc under different nets, or different arcs of it; two NURBS surfaces of one shape (the case lab's NURBS
   twins match, but scx's conversion leaves a revolution as it is, so they test nothing more); an extrusion moved along its direction builds, by the general intersector, but its walls stay parted (10 faces, the pin
   7, on a spline prism lifted half its height).
