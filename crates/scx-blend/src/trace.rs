@@ -6058,9 +6058,19 @@ fn run<R: Reach>(
     // row PF1992: the rails turn a corner where the chamfer starts to narrow, so the spans end
     // there as they do at a joint of the spine
     for (after, end) in [(false, ta.min(tb)), (true, ta.max(tb))] {
-        if narrows[usize::from(after)]
-            && let Some(t) = seed_blend.narrows_from(tm, end, seeds, tol)
-        {
+        let turns = if narrows[usize::from(after)] {
+            seed_blend.narrows_from(tm, end, seeds, tol)
+        } else if narrows[usize::from(!after)] {
+            // an edge cut where its chamfer starts to narrow ([`crate::narrow_split`]): the corner
+            // is at its other end, where the chord first touches a face
+            let there = seed_blend.station_from(end, seeds).ok();
+            there
+                .and_then(|s| seed_blend.touched(end, s.uv(), tol))
+                .map(|_| end)
+        } else {
+            None
+        };
+        if let Some(t) = turns {
             spine = spine.broken_at(t, after);
             seed_blend = opened(
                 Blend::new(
