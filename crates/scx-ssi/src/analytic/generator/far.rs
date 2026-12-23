@@ -45,13 +45,13 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
-use super::super::Contact::Transversal;
+use super::super::Contact;
 use super::super::clip::Clip;
 use super::super::coaxial::{Form, Revolution};
 use super::super::{IntersectionCurve, IntersectionPoint};
 use super::{Generator, Span};
 
-/// What a far piece answers.
+/// What a piece answers.
 pub(super) enum Piece {
     /// Its curve, along `n_a x n_b`.
     Curve(Box<IntersectionCurve>),
@@ -59,13 +59,13 @@ pub(super) enum Piece {
     Point(IntersectionPoint),
 }
 
-/// The far piece `span` of `g`'s rest (module docs), `walls` the cone and the cylinder as
-/// stored. `None` where a weight is not positive, or the section is not proved within the
+/// The piece `span` of `g`'s rest (module docs), the walls meeting along it as `contact` says,
+/// `walls` the cone and the cylinder as stored. `None` where a weight is not positive, or the section is not proved within the
 /// tolerance of the curve.
 pub(super) fn piece(
     g: &Generator,
     walls: [&Revolution; 2],
-    span: Span,
+    (span, contact): (Span, Contact),
     clip: &Clip<'_>,
     tol: f64,
 ) -> Option<Piece> {
@@ -82,7 +82,7 @@ pub(super) fn piece(
     if p0.distance(mid) <= tol && p1.distance(mid) <= tol && p0.distance(p1) <= tol {
         return Some(Piece::Point(IntersectionPoint {
             point: mid,
-            contact: Transversal,
+            contact,
         }));
     }
     Some(Piece::Curve(Box::new(IntersectionCurve {
@@ -90,7 +90,7 @@ pub(super) fn piece(
         ..IntersectionCurve::new(
             Curve::Nurbs(Arc::new(curve)),
             Extent1d::new(0.0, 1.0)?,
-            Transversal,
+            contact,
         )
     })))
 }

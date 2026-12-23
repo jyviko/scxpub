@@ -449,17 +449,49 @@ pub struct SharedGenerator {
     pub turn: f64,
 }
 
+/// How a cone and a cylinder touch over the crescent beside the generator they share
+/// ([`shared_crescent`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SharedCrescent {
+    /// Along the generator.
+    Along(SharedGenerator),
+    /// The extents hold no run of the generator between them: a side of one runs between it and
+    /// the rest of the pair's section, and `intersect` answers the pieces of the rest, `Tangent`
+    /// (row PF6944). Here `wide` is the most those pieces stand off the generator, whatever the
+    /// tolerance.
+    ///
+    /// This classes the two surfaces over their extents and says nothing of trimmed faces, of
+    /// their edges, or of what an operation has recorded there. The walls part by no more than
+    /// the tolerance over the crescent, read whole or bounded by the turned cylinder that lies
+    /// on one side of the cone. Whether an edge already carries that touch is for whoever holds
+    /// the faces to show.
+    Beside(SharedGenerator),
+}
+
+/// The generator of [`shared_crescent`]'s [`SharedCrescent::Along`], `None` for every other pair.
+#[must_use]
+pub fn crescent_generator(
+    a: (&Surface, &Extent2d),
+    b: (&Surface, &Extent2d),
+    tol: Length,
+) -> Option<SharedGenerator> {
+    match shared_crescent(a, b, tol)? {
+        SharedCrescent::Along(line) => Some(line),
+        SharedCrescent::Beside(_) => None,
+    }
+}
+
 /// The generator a cone and a cylinder share where `intersect` reads them as one touch along
 /// it with the rest of their quartic inside both extents beside it, under the band reading
 /// (PF3410, [`generator`]). An edge of either wall touching the other over the crescent
 /// between them touches it where the edge meets the generator, the place the answer's line
 /// ends. `None` for every other pair.
 #[must_use]
-pub fn crescent_generator(
+pub fn shared_crescent(
     (a, ae): (&Surface, &Extent2d),
     (b, be): (&Surface, &Extent2d),
     tol: Length,
-) -> Option<SharedGenerator> {
+) -> Option<SharedCrescent> {
     let (ra, rb) = (
         coaxial::Revolution::of(a, ae)?,
         coaxial::Revolution::of(b, be)?,

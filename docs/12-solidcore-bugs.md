@@ -25,6 +25,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`rod-sliver-over-top-dropped`](#rod-sliver-over-top-dropped): a rod rising through a block's top at a small slope, ending a hair over it, is dropped from the union: the result is the block.
 - [`ball-on-torus-sliver-subtract-empty`](#ball-on-torus-sliver-subtract-empty): a ball standing a hair out of a torus's tube, less the torus, gives no body, though the ball's protrusion is a sliver thicker than the resolution.
 - [`cone-rod-touch-cut-drops-the-cone`](#cone-rod-touch-cut-drops-the-cone): a cone united with a rod lying on its ruling, cut square to the cone's axis, loses the cone's frustum and keeps only the rod's piece.
+- [`stepped-touch-union-loses-rod`](#stepped-touch-union-loses-rod): a cone cut in a small step beside the ruling a rod lies on, united with the rod, comes back alone: the rod is lost.
 - [`hole-round-beside-sphere-or-cone-seam-invalid`](#hole-round-beside-sphere-or-cone-seam-invalid): a round on a hole's opening through a ball or a cone pin, with the seam turned near the opening, fails solidcore's own check or is refused, though the same part with the seam elsewhere rounds.
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
 - [`drafted-notch-split-low-volume`](#drafted-notch-split-low-volume): a drafted extrusion whose notch splits the section in two is too small.
@@ -461,6 +462,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: builds both at the truth, Full clean.
 - Evidence: research 88, "PF3945 + PF3976 as built".
 - Seen: pin 1dd23931a8.
+
+### `stepped-touch-union-loses-rod`
+
+**A cone cut beside the ruling a rod lies on, the cut stepping 2e-4 mm nearer the walls' other crossing over part of its height, united with the rod gives the cone alone, reported valid.**
+
+- Input: the cone of radius 4 to 1 over z 0 to 6, cut 1e-3 beside its ruling at x = 0 on the side the walls' other crossing is not, and 1.2e-3 beside it over z 2.2 to 3.1; a rod of radius 1 on that ruling, turned 1e-3 either way about it, from 2 before the cone's base for 10 along the ruling, or from 1 before it for 9. Union, cone first (scx-boolean `tests::tangent` `a_touch_that_steps_to_another_edge_is_never_joined_wrongly`, case `steps`).
+- Truth: the solids only touch, so the union's volume is the sum of the two: 97.358409262 and 94.216816609.
+- solidcore (6fc7c8262c, every upstream fix on, release probe): 65.942482726 for both, `check(All)` valid: the cone alone. Rod first it refuses (`NotSolid`), as it does the 12 other unions of this cone with a rod on that ruling.
+- scx: right, or refused by name (`NonManifold`), never a wrong body. Building it is row `PF7187`.
+- Evidence: research 88, "PF6944 as built".
+- Seen: pin 6fc7c8262c.
 
 ### `tilted-touch-cut-fails-check`
 

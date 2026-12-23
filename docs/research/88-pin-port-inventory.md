@@ -149578,3 +149578,86 @@ A cylinder of radius 10, its wall ending at `y = s`; a bar whose square ridge to
   outer loop uses each seam edge once each way, a period apart: `out_and_back` read it as a spur and put the hole first. A run is a
   spur now only where the two uses of each edge lie at one place.
 - sampled: no new site. retries: none.
+
+
+
+
+## PF6944 as built (12-22, area-cone-reach-4): a face that leaves out the ruling a cone and a rod share
+
+Row PF6944 (tier S). A cone and a rod turned a hair about a shared ruling cross on it and once more beside it, with a crescent under the tolerance between. Where a face ended between the two, the closed form still named the ruling for the touch, clipped it away and answered `Empty`, which the full check reads as "these faces do not meet". Section at radius 2.5, turn 1e-3: the walls' distance changes sign 1.47e-3 off the ruling.
+
+- **The answer** (`scx_ssi::analytic::generator`): with no run of the ruling in the extents the touch is the kept piece's own cubic, `Tangent`, with its distance from the section proved as a far piece's is.
+- **The proof**: near pieces alone no longer decide. They must run beside the ruling all along it (`covered`), or, where a side cuts them, the crescent with both walls whole round must (`thin`). Otherwise the pair is traced.
+- **Root ends**: one Newton step on each end of a rest's piece. The finder stops short on roots near zero (1.2e-8 mm along the ruling at a turn of 2e-10).
+- **The operation** (`faceface::uncarried`, `crescent::uncovered`): the reading `SharedCrescent::Beside` classes the two surfaces over their extents and decides nothing about an edge. A stretch of the section is left out only where an edge in contact is shown to run beside it: a proved span of stage 2 of an edge of one of the pair's faces on the other, trimmed to that face (`lying`) and inside the crescent (the hull of the edge's piece). Either operand may give the edge, and the edge may change along the way. A side that leans across the crescent is the edge beside the little it leaves between. Every other stretch goes through the ordinary section route by itself, but where it is proved off a face, and `General` stays `General`.
+- **A side across the crescent** (`faceface::sides_across`, `Along::reached_by`, `Along::beside`) needs no span of stage 2, so its evidence is asked in full, or the part it would show stays: it crosses the section at the section's own point (not only as far off the ruling, which is also true on the other side of it); its hull and the section's keep to one side of the ruling and to the plane the walls touch along; it is inside the other operand's trimmed face from the merged point on; and no other boundary of either face is near enough to run between the two. Where the other face ends on the way (a merged point on both boundaries), the side shows its run to there and the other face's side is asked next.
+- **Placed by the faces** (`faceface::proved_placed`, for the stretch off a face and for the side inside one): the curve is halved into pieces, each at least the coincidence (and the curve's own `near`) from every boundary edge of a face, with its middle on the side asked, so all of it is. A piece no face places counts only where all of it is proved within twice that distance of a named place: the crossing of a shown side with the section, or the merged point the side starts from. However short, a piece with no such place keeps its stretch. No place is sampled to leave a stretch out.
+- **Short gaps** (`Along::open`): a stretch no shown run holds is one place with the end of a run only where the section itself, from its point at that end to
+  the stretch's far end, is proved within the coincidence of that point in space. The gap's length along the ruling is only a lower bound of that: a section
+  leaning across the crescent goes 1e-4 in space over 5e-6 of the ruling. A run no longer than the coincidence is no such end, so a chain of short ones
+  lets no more go than the long one's end does. The same decision tells whether a side is asked (`open_near`).
+- **Parameters** (`Along::param`): a stretch is given back by the parameters that enclose it. Each end moves in only on proof: the exact point's place along
+  the ruling, enclosed (`place_over`), is on the outer side of the cut. A rounded point is not proof: 2^38 from the origin one read at 0.5 is the line's at
+  0.50006. Chords and halves only propose; where the side is not told the end stays at the last one shown, or at the piece's own. So parameters too coarse for
+  a stretch add to it and never take from it, whichever way the curve runs. The piece's own ends, what an edge holds (`Run`) and the span of the
+  section read beside it go by the same enclosures: an edge holds the least it may run over, the section spans the most. The short gap above is asked over
+  the hull of the enclosing parameters, with its rounding.
+- **The edge's hull** is the closed form (`Curve::hull_points`), not the NURBS form's control points: a cone cut 1e-3 beside a ruling has a hyperbola so straight that `hyperbola_form` finds no corner for it over 2.46 mm (`Degenerate`, row PF7103), and the edge was then read as outside the crescent. Its stretch of the section was kept beside the edge and the union of the cone cut away over the middle ended in `Defect(Trace)`. The cone's edge that steps ended in `Defect(LooseSection)` for the same reason, in the order rod, cone.
+- **What stage 2 records**: in all 16 unions of the cut cone and the rod, one proved span on the cut edge over the whole piece, both ends on merged points. They build as before, one edge of four fins, as do a cut rod, both cut, and a cone cut away over the middle (two edges).
+- **Not built**: an edge in contact that steps nearer the crossing over the middle, on either body. The contact is one chain and the section is left out, as before this row; the build refuses `NonManifold` at the step (row PF7187; the pin refuses 28 of these 32 unions and loses the rod in 4, `bug:stepped-touch-union-loses-rod`).
+- **The Newton step** stays at its root: over twice the step to either side the slope's enclosure holds no zero, the values at the two ends are enclosed on opposite sides of zero, and no neighbouring root is in it. All in interval arithmetic: next to a root the rounded values' signs are the rounding's.
+- Full reads the piece as a contact. No finding is waived for it, and the two folded four-fin tests are unchanged.
+- **Cost** (op alone, one core, least of 15 runs): the held union 58.6M to 62.3M instructions in Sample (+6 %; the pin refuses it, 552M). In Prove, about 170M, runs of one build spread by 5 % and the 3 to 4M added do not show above that. Six other unions and cuts move by no more than their own spread, up to 8 % on the smallest (4M). A side is asked only beside a stretch still open: asked at every end, the held union cost 74.3M.
+
+- **Cost** (op alone, one core, Sample / Prove): the held union 58.5M to 61.7M / 165.9M to 169.1M instructions (the pin refuses it, 552M); six other unions and cuts within 0.2 %, but a rod past both ends in Sample, 3.04M to 2.86M.
+
+## PF6786 as built (12-22, area-cone-box-1): Full asks a cone's face over its region's own box
+
+`cross::asked_box` takes `Face::uv_enclosure` for every face on a cone, as it did for a torus's whose
+box passes a turn. The box of a moved cone ended 0.263 before its narrow end, where a rod's far crossing
+runs on into the crescent beside their ruling, and the pair had no closed form there. With it Full
+decides every body of `a_rod_past_both_ends_of_a_cone_turned_about_its_ruling_builds_every_operation`,
+moved or not, but for the tangent tie of 2a; the test's allowance for the two walls is gone.
+Taken for a cylinder too, five tests elsewhere failed (not looked into), so a cylinder keeps its hull.
+
+**Left.** The unturned rod (w 0 exactly): some unions leave the two walls undecided, unmoved too (the cone of
+radii 4 to 1; that of 1 to 2.5 with the seams off the ruling), as before this row. The rest has no piece near the ruling there, so the pair is
+traced whole and not split. That is not the box.
+
+**What became clean, and why** (the PF3990 grid and the far tests' bodies with two seam placements, moved and unmoved, each cone and
+cylinder pair's answer printed with the hull and with this box, both on PF6944): 40 pairs went from undecided to clean. 31 are answered by
+the ruling's touch and the far crossing, 9 by a touch at one point and the far crossing. None is answered `Empty`. 44 more pairs, clean
+before by tracing, are `Empty` now: no piece of the section and no run of the ruling lies in both boxes. Two unions of the unturned rod went from
+clean to undecided (radii 4 to 1, moved, both seam placements); PF6940 decides them (below).
+
+## PF6940 as built (12-22, area-cone-zero-1): the unturned rod's far crossing
+
+Row PF6940 (tier P). With the rod not turned at all about the ruling (w 0) the crescent closes onto the ruling, so no piece of the rest runs near it. The closed form asked for such a piece before it split the far crossing off, and traced the pair whole: the full check could not decide some unions.
+
+Now, where the ruling's own contact is `Tangent` (the turn moves the rod by less than the slack) and every piece of the rest stands apart from the ruling, by the same distance as beside a near piece, the answer is the ruling's touch and each far piece's cubic. There is no crescent, so `crescent_generator` answers `None`, as for a rest that misses both extents. The far tests ask w 0 with the other turns, at both seam placements, moved and unmoved, and moved with the seams the other way about (2 and 1 off the ruling): every operation builds and Full decides it.
+
+The list of PF6786 once more, on the final closed form with this row (both boxes, the same bodies): 41 pairs go from undecided to clean, 31 by the ruling's touch and the far crossing, 10 by a touch at one point and the far crossing, none by `Empty`; 44 pairs clean before are `Empty`. None goes the other way. Two pairs stay undecided, the slender cone at turns of 1e-4 either way, the rod past both ends.
+
+## PF3990, thickness slice as built (2026-12-23): a crescent between walls that bend one way
+
+- A cone and a rod that share a ruling, turned about it by `w`, meet again beside it. The crescent between was called thin where the sum of the
+  two walls' sagittas over its chord was within the tolerance. Where both walls bend to one side of the chord (the rod inside the cone) they part by the
+  difference, and a slender cone with a rod of nearly its radius was traced over a crescent far under the
+  resolution, and the cone less the rod refused.
+- `Generator::slim` reads the difference there (`crescent`, `bends`: the cone's section square to the ruling bends by `cos alpha / rho` at the foot and less off
+  it), over the span or over the pieces it is halved into, at most 64. A piece whose middle plane alone parts by more ends it: a far crossing is told at its first middle.
+- The bends are those of the arcs between the ruling and the rest only where the rest's point and its foot on the ruling are on one nappe of the cone. The
+  foot's radius is signed along the extent's nappe, out by its rounding (`foot_radius`); a piece whose least is not over zero has no bound, so its span is far.
+  The magnitude was read first: a rod of radius 40e-6 across a cone of radius 128e-6 and slope 8, turned by 0.01, lost its two crossings some 50e-6 off the ruling
+  (`a_crossing_whose_foot_is_past_the_apex_is_no_touch`, both orders, mirrored, and with the face cut off beside the ruling). Which side of the chord the
+  rod's centre is on is read past its rounding (`together`).
+- The bound is held against a search of the crescent over five cones, the rod inside and outside, turns of 1e-6 to 1e-4 either way
+  (`the_crescents_bound_is_never_under_a_search_of_it`).
+- Two expectations, both by the walls' gap found apart from the code. `a_crescent_cut_off_by_a_side_is_read_whole`: at a turn of 4.9e-3 the walls
+  part by 9.811e-6 at most, so it is a touch now; at 5e-3 by 1.0216e-5, traced. The slender cone's rod past both its ends stays traced: they part by
+  1.56e-4 at the cone's base.
+- Tests: scx-boolean `a_slender_cone_and_a_rod_turned_further_about_their_ruling_build_every_operation` (2e-4 to 1.2e-3 either way),
+  and the slender cone in `a_rod_turned_about_a_cone_ruling_its_seam_lies_on_builds_as_with_any_seam` at every turn there.
+- Before, at those turns: the cone less the rod was refused `ThinnerThanResolution` at each; the union, the common part and the rod less the cone built, the crescent
+  kept. They leave it out now, as at smaller turns: the common part goes from 0.590236714341 to 0.590236752394 at 1.2e-3 (3.8e-8).
+- sampled: none. retries: none. slow-downs: a few dozen operations a piece, at most 64 pieces a span past the slack; not measured. pin-shape: none, an own bound.
