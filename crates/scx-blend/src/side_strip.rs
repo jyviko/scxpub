@@ -38,6 +38,9 @@ const RUNS: usize = 32;
 /// The most pieces of a line across [`Side::reaches`] reads.
 const SPANS: usize = 512;
 
+/// How far a normal may turn from the level direction: a right angle less what the sums round.
+const WIDEST: f64 = FRAC_PI_2 - 1e-9;
+
 /// A side seen with the parameter that runs down it told from the other.
 struct Side<'a> {
     surface: &'a Surface,
@@ -101,7 +104,11 @@ impl Side<'_> {
                 let h = self.surface.along(up, r)?;
                 let d = if self.down_u { h.du } else { h.dv };
                 let sense = (d.lo > 0.0 || d.hi < 0.0).then_some(d.lo > 0.0)?;
-                Some((self.surface.normal_cone_over(r)?, sense))
+                let (n, half) = self.surface.normal_cone_over(r)?;
+                // so wide for its tilt that no level direction can pass: read closer
+                let level = n - up * n.dot(up);
+                let tilt = fmath::atan2(n.dot(up).abs(), level.length());
+                (tilt + half < WIDEST).then_some(((n, half), sense))
             });
             match seen {
                 Some((cone, sense)) => {
@@ -121,7 +128,7 @@ impl Side<'_> {
         let level = mean - up * mean.dot(up);
         level.length() > 1e-6
             && cones.iter().all(|&(n, half)| {
-                fmath::atan2(n.cross(level).length(), n.dot(level)) + half < FRAC_PI_2 - 1e-9
+                fmath::atan2(n.cross(level).length(), n.dot(level)) + half < WIDEST
             })
     }
 
