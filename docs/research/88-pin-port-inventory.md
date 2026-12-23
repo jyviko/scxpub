@@ -150542,17 +150542,13 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
 
 ## PF7072, the records far from the origin (2026-12-23, rim-split-4; review 1227G)
 
-- **A joined arc's bound is kept whatever its evaluated ends say** (`curve_join.rs` `onto_conic`). It was dropped where the two points at the vertex
-  compared equal, so an arc run over a 5e-9 gap at (2^31, 2^31, 0) stayed an exact edge. An exact ellipse pair on two records, which is granted no
-  bound, is now always left; it joined before where every evaluated part of its move came out 0.
-- **Two edges on one circle or ellipse** (`heal.rs` `run_on`). The slack of the parameter, about 5e-12 rad, is 5e-6 mm at a radius of 1e6. What it takes in
-  is now read as a length from the angles and the radius: nothing up to 1e-12 mm (`EPS_LEN`), else the joined edge records it
-  (`Draft::moved_record`, one rule for `join_edges_at`, a chain and `join_curves_at`), and past a thousandth of the resolution an exact pair is left.
-  `join_edges_at` is given no resolution and reads the default one.
+- **A joined edge's move is PF7524's** (`curve_join.rs` `run_gap`, `run_on_gap`, the line's exact ends; `heal.rs` `moved`, `link`), which took this row's
+  bound on two arcs run together and one limit for every pair with no record, a thousandth of the gap, asked of the bound and never of evaluated points: an arc run
+  over a 5e-9 gap at (2^31, 2^31, 0) says so. This row adds the ring that closes on one vertex (`closes`), and what the uses say the edges stand off their faces
+  (`Draft::stood_off`) in the record, by a single join, a chain or a splice.
 - **Forms are compared from their own origins** (`groups.rs` `form_gap`). A cone's apex, and the foot of the band's middle on a plane or an axis, were
   placed in the world before they were subtracted. The origins are now subtracted first, and the apices and feet are offsets.
-- Not changed, on main before this branch: a pair with a recorded accuracy grows by the evaluated move without the gap at the vertex
-  (`onto_conic`), and `scx_surface::same_surface` compares two cones by apices placed in the world.
+- Not changed: `scx_surface::same_surface` compares two cones by apices placed in the world.
 - Tests: `heal.rs` `a_gap_two_equal_far_points_hide_is_in_the_joined_edges_record`, `a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in`;
   `groups::tests` `cones_apart_are_two_though_their_apices_round_to_one_point`, `a_foot_far_from_the_origin_loses_no_offset`.
 - sampled: none. retries: none. splits: none.
