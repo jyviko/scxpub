@@ -183,17 +183,16 @@ fn split_shells(d: &mut Draft, shells: &BTreeSet<ShellId>) -> Result<(), StitchE
         let mut to: BTreeMap<usize, ShellId> = BTreeMap::new();
         for s in sides {
             let root = find(&mut parent, slot(s));
-            let shell = match to.get(&root) {
-                Some(&x) => x,
-                None => {
-                    let x = if to.is_empty() {
-                        shell
-                    } else {
-                        d.add_shell(ShellRecord::new(region)).map_err(too_large)?
-                    };
-                    to.insert(root, x);
-                    x
-                }
+            let shell = if let Some(&x) = to.get(&root) {
+                x
+            } else {
+                let x = if to.is_empty() {
+                    shell
+                } else {
+                    d.add_shell(ShellRecord::new(region)).map_err(too_large)?
+                };
+                to.insert(root, x);
+                x
             };
             set_shell(d, s, shell)?;
         }
@@ -490,7 +489,7 @@ impl Build<'_> {
             unite(&mut regions, front, back);
         }
         // Each merged shell and region put in its least.
-        let live: Vec<ShellId> = d.shells().map(|s| s.id()).collect();
+        let live: Vec<ShellId> = d.shells().map(scx_brep::Shell::id).collect();
         for s in live {
             let region = d.shell(s).ok_or_else(lost)?.record().region;
             let to = root(&regions, region);
@@ -645,6 +644,7 @@ fn unite<I: Ord + Copy>(up: &mut BTreeMap<I, I>, a: I, b: I) {
     let (ra, rb) = (root(up, a), root(up, b));
     up.entry(a).or_insert(ra);
     up.entry(b).or_insert(rb);
-    up.insert(ra.max(rb), ra.min(rb));
-    up.entry(ra.min(rb)).or_insert(ra.min(rb));
+    let least = ra.min(rb);
+    up.insert(ra.max(rb), least);
+    up.entry(least).or_insert(least);
 }

@@ -220,7 +220,7 @@ fn stitched_on(
                     .all(|x| x.record().wires.is_empty() && x.record().lone_vertices.is_empty());
             let solid = apart && !*shut;
             if solid {
-                given = given.or(Some(Operand::from_raw(i)));
+                given.get_or_insert_with(|| Operand::from_raw(i));
             }
             sheets_only &= !solid;
         }

@@ -287,7 +287,7 @@ fn a_ramp_up_a_step_takes_the_riser_and_the_tread() {
     .body;
     // a roof from the high edge at x = 5, z = 10 down to the low far edge, with its two sides
     let (h, w) = (2.0f64, 5.0f64);
-    let slope = h.hypot(w);
+    let slope = (h * h + w * w).sqrt();
     let roof = at.rect(
         [5.0, 0.0, 10.0],
         ([w / slope, 0.0, -h / slope], slope),
@@ -333,14 +333,14 @@ fn sheets_on_part_of_an_edge_each_close_it_together() {
     let open = sewn(&refs(&cube, &cap), Want::Closed).unwrap();
     assert!(open.report.inside.is_empty());
     assert!((vol(&open.done.body) - 1000.0).abs() < 1e-7);
-    refused_open(sewn(&refs(&cube, &cap), Want::Solid));
+    refused_open(&sewn(&refs(&cube, &cap), Want::Solid));
     cap.push(part(4.0, 6.0));
     let s = sewn(&refs(&cube, &cap), Want::Solid).unwrap();
     is_solid(&s.done.body, 1500.0, [11, 23, 14]);
 }
 
 #[track_caller]
-fn refused_open(got: Result<Stitched, StitchError>) {
+fn refused_open(got: &Result<Stitched, StitchError>) {
     assert!(
         matches!(
             got,
@@ -369,7 +369,7 @@ fn a_sheet_that_closes_nothing_is_refused_and_leaves_the_solid() {
     let mut walls = at.cap(10.0);
     walls.pop();
     for sheets in [flap, walls] {
-        refused_open(sewn(&refs(&cube, &sheets), Want::Solid));
+        refused_open(&sewn(&refs(&cube, &sheets), Want::Solid));
         let s = sewn(&refs(&cube, &sheets), Want::Closed).unwrap();
         let b = &s.done.body;
         assert_eq!(b.faces().len(), 6 + sheets.len());
@@ -393,7 +393,7 @@ fn a_cap_off_the_cube_closes_only_within_a_gap_that_holds_it() {
     let at = At::all()[0];
     let (cube, cap) = (at.cube(), at.cap(10.0 + 1e-4));
     let sheets = refs(&cube, &cap);
-    refused_open(sewn(&sheets, Want::Solid));
+    refused_open(&sewn(&sheets, Want::Solid));
     let within = |gap: f64, want| {
         stitch_within(
             &sheets,
@@ -402,7 +402,7 @@ fn a_cap_off_the_cube_closes_only_within_a_gap_that_holds_it() {
             &mut PlainCx::new().cx(&doc()),
         )
     };
-    refused_open(within(0.99e-4, Want::Solid));
+    refused_open(&within(0.99e-4, Want::Solid));
     let b = within(1.01e-4, Want::Solid).unwrap().done.body;
     assert_eq!((b.faces().len(), solids(&b)), (10, 1));
     // the rim is moved by up to the gap: at most the gap over the top's 100
