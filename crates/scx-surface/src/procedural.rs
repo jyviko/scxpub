@@ -579,6 +579,29 @@ fn turn_controls<T: Ring>(k0: i64, k1: i64, root_half: T) -> (Vec<f64>, Vec<(T, 
     (knots, ctrl)
 }
 
+/// The arcs of a turn an exact net covers along a direction.
+#[derive(Clone, Copy, Debug)]
+enum Cover {
+    /// The whole quarter arcs `k0..k1` ([`turn_controls`]).
+    Quarters(i64, i64),
+    /// This range alone, an end a rounding past a break on the arc before it
+    /// ([`Arcs::bezier`]).
+    Range(Extent1d),
+}
+
+/// The unit circle's controls over `cover`: `(knots, (c, s, w))`.
+fn cover_controls<T: Ring>(cover: Cover, root_half: T) -> (Vec<f64>, Vec<(T, T, T)>) {
+    match cover {
+        Cover::Quarters(k0, k1) => turn_controls(k0, k1, root_half),
+        Cover::Range(range) => {
+            let (knots, ctrl) = TURN.bezier(range.min(), range.max());
+            let pad = |x: f64| T::lift(x).join_padded(T::lift(x), ARC_PAD);
+            let ctrl = ctrl.iter().map(|&(c, s, w)| (pad(c), pad(s), pad(w)));
+            (knots, ctrl.collect())
+        }
+    }
+}
+
 /// The quarter arcs `t` (radians) is a whole number of, to four roundings.
 fn quarters_of(t: f64) -> Option<i64> {
     let k = (t / FRAC_PI_2).round();
@@ -630,17 +653,13 @@ fn conic_fits(range: Extent1d) -> bool {
 /// knots at the breaks), each coordinate and weight padded by [`ARC_PAD`] in a ring of ranges
 /// for the rounding of their `f64` construction.
 fn arc_controls<T: Ring>(o: Point3<T>, a: Vec3, b: Vec3, range: Extent1d) -> Controls<T> {
-    let (knots, ctrl) = TURN.bezier(range.min(), range.max());
-    let pad = |x: f64| T::lift(x).join_padded(T::lift(x), ARC_PAD);
+    let (knots, ctrl) = cover_controls(Cover::Range(range), T::lift(1.0));
     let (a, b) = (a.map(T::lift), b.map(T::lift));
     Controls {
         degree: 2,
         knots,
-        pts: ctrl
-            .iter()
-            .map(|&(c, s, _)| o + a * pad(c) + b * pad(s))
-            .collect(),
-        w: ctrl.iter().map(|&(_, _, w)| pad(w)).collect(),
+        pts: ctrl.iter().map(|&(c, s, _)| o + a * c + b * s).collect(),
+        w: ctrl.iter().map(|&(_, _, w)| w).collect(),
     }
 }
 
@@ -777,8 +796,8 @@ impl Profile {
     }
 
     /// The control data over the range, or (a conic) over the quarter arcs `quarters`.
-    fn controls<T: Ring>(&self, root_half: T, quarters: Option<(i64, i64)>) -> Controls<T> {
-        self.controls_from(root_half, quarters, |p| p.map(T::lift))
+    fn controls<T: Ring>(&self, root_half: T, over: Option<Cover>) -> Controls<T> {
+        self.controls_from(root_half, over, |p| p.map(T::lift))
     }
 
     /// [`Profile::controls`] with each point the definition states read by `place`: a line's or
@@ -786,7 +805,7 @@ impl Profile {
     fn controls_from<T: Ring>(
         &self,
         root_half: T,
-        quarters: Option<(i64, i64)>,
+        over: Option<Cover>,
         place: impl Fn(Point3) -> Point3<T>,
     ) -> Controls<T> {
         match &self.shape {
@@ -801,10 +820,11 @@ impl Profile {
                 }
             }
             Shape::Closed(Closed::Conic { o, a, b }) => {
-                let Some((k0, k1)) = quarters.or_else(|| self.quarters()) else {
+                let whole = || self.quarters().map(|(k0, k1)| Cover::Quarters(k0, k1));
+                let Some(over) = over.or_else(whole) else {
                     return arc_controls(place(*o), *a, *b, self.range);
                 };
-                let (knots, ctrl) = turn_controls(k0, k1, root_half);
+                let (knots, ctrl) = cover_controls(over, root_half);
                 let (o, a, b) = (place(*o), a.map(T::lift), b.map(T::lift));
                 Controls {
                     degree: 2,
@@ -1815,13 +1835,12 @@ struct NetData<T> {
 fn net_data<T: Trig>(
     def: &Definition,
     root_half: T,
-    uq: Option<(i64, i64)>,
-    vq: Option<(i64, i64)>,
+    uq: Option<Cover>,
+    vq: Option<Cover>,
 ) -> NetData<T> {
     match def {
         Definition::Revolution(r) => {
-            let (k0, k1) = uq.unwrap_or((0, 4));
-            let (knots, turn) = turn_controls(k0, k1, root_half);
+            let (knots, turn) = cover_controls(uq.unwrap_or(Cover::Quarters(0, 4)), root_half);
             let g = r.profile.controls(root_half, vq);
             let mut pts = Vec::with_capacity(turn.len() * g.pts.len());
             let mut w = Vec::with_capacity(pts.capacity());
@@ -1941,8 +1960,8 @@ fn joined_poles(r: &Revolution, f: &mut NetData<f64>) {
 /// in-volume definition's net is the fit it holds, with its certified bound.
 fn build(
     def: &Definition,
-    uq: Option<(i64, i64)>,
-    vq: Option<(i64, i64)>,
+    uq: Option<Cover>,
+    vq: Option<Cover>,
 ) -> Result<(Arc<NurbsSurface<3>>, f64), ProceduralError> {
     // A fitted definition holds its net already: the surface shares it (AR-6), no copy.
     match def {
@@ -3216,7 +3235,9 @@ impl Procedural {
 
     /// The exact NURBS image over `over`, in the same uv: the net restricted to `over`
     /// where `over` lies in its box; past it along a periodic direction, a net built over
-    /// the quarter arcs that cover `over` (at most two turns), restricted.
+    /// the quarter arcs that cover `over` (at most two turns), restricted. An end of `over` a
+    /// rounding past a quarter arc's break opens no span of its own: the arc before it runs
+    /// on to that end, as an analytic kind's does ([`Arcs::bezier`]).
     ///
     /// # Errors
     ///
@@ -3236,11 +3257,17 @@ impl Procedural {
                 bound: self.bound,
             }));
         }
-        if let Some((n, _)) = self.net_over(over) {
+        let d = self.domain();
+        let [ur, vr] = [
+            self.runs_on(ParamAxis::U, over.x_interval(), d.u),
+            self.runs_on(ParamAxis::V, over.y_interval(), d.v),
+        ];
+        if !(ur || vr)
+            && let Some((n, _)) = self.net_over(over)
+        {
             return crate::to_nurbs::restrict(n, over);
         }
         let have = self.net.domain();
-        let d = self.domain();
         let cover = |axis, want: Extent1d, pd: ParamDomain, have: Extent1d| {
             let (min, max) = (want.min(), want.max());
             if min == max {
@@ -3256,15 +3283,42 @@ impl Procedural {
                     if !(k0.abs() < 1e9 && k1.abs() < 1e9) || k1 - k0 > MAX_QUARTERS as f64 {
                         return Err(outside);
                     }
-                    Ok(Some((k0 as i64, k1 as i64)))
+                    Ok(Some(Cover::Quarters(k0 as i64, k1 as i64)))
                 }
                 _ => Err(outside),
             }
         };
-        let uq = cover(ParamAxis::U, over.x_interval(), d.u, have.x_interval())?;
-        let vq = cover(ParamAxis::V, over.y_interval(), d.v, have.y_interval())?;
+        let along = |axis, runs: bool, want: Extent1d, pd, have| {
+            if runs {
+                Ok(Some(Cover::Range(want)))
+            } else {
+                cover(axis, want, pd, have)
+            }
+        };
+        let uq = along(ParamAxis::U, ur, over.x_interval(), d.u, have.x_interval())?;
+        let vq = along(ParamAxis::V, vr, over.y_interval(), d.v, have.y_interval())?;
         let (n, _) = build(&self.def, uq, vq).map_err(SurfaceError::Procedural)?;
         crate::to_nurbs::restrict(&n, over)
+    }
+
+    /// Whether `want` along `axis`, inside the domain `pd`, passes a quarter arc's break by a
+    /// rounding at either end, so that the arc before the break runs on to that end
+    /// ([`Arcs::runs_on`]). Cut out of whole quarter arcs, such an end would keep a span of its
+    /// own a few ulps long, on which no Newton step or box test can place a point.
+    fn runs_on(&self, axis: ParamAxis, want: Extent1d, pd: ParamDomain) -> bool {
+        let arcs = match (&self.def, axis) {
+            (Definition::Revolution(_), ParamAxis::U) => Some(TURN),
+            (Definition::Revolution(r), ParamAxis::V) => r.profile.arcs(),
+            (Definition::Extrusion(e), ParamAxis::U) => e.profile.arcs(),
+            _ => None,
+        };
+        let (min, max) = (want.min(), want.max());
+        let inside = match pd {
+            ParamDomain::Periodic { .. } => true,
+            ParamDomain::Bounded(b) => b.min() <= min && max <= b.max(),
+            _ => false,
+        };
+        inside && min.abs().max(max.abs()) < 1e9 && arcs.is_some_and(|a| a.runs_on(min, max))
     }
 
     /// The point and partials to order 2 over every `(u, v)` in `uv`, certified, read from the
@@ -4393,6 +4447,54 @@ mod tests {
                 assert_eq!(err.name(), "extent_outside_domain");
             }
         }
+    }
+
+    /// A box whose ends pass quarter turns by a rounding (a face's uv box, PF7160) gives a net
+    /// over the whole of it, in as many spans as the quarters it covers, none a sliver: each
+    /// at least half a quarter arc long. Its points are the definition's, the ends' included.
+    #[test]
+    fn a_box_a_rounding_past_its_quarters_opens_no_sliver_span() {
+        let mut turned = 0;
+        for s in all() {
+            let (d, e, sc) = (s.domain(), s.net().domain(), scale(&s));
+            for (axis, pd) in [(ParamAxis::U, d.u), (ParamAxis::V, d.v)] {
+                if !matches!(pd, ParamDomain::Periodic { .. }) {
+                    continue;
+                }
+                turned += 1;
+                for (from, to) in [(0, 1), (0, 3), (1, 3), (-2, 1), (3, 5)] {
+                    for (below, above) in [(3.5e-16, 6.7e-16), (0.0, 6.7e-16), (3.5e-16, 0.0)] {
+                        let (lo, hi) = (f64::from(from) / 4.0 - below, f64::from(to) / 4.0 + above);
+                        let b = match axis {
+                            ParamAxis::U => Extent2d::from_bounds(lo, e.min().y, hi, e.max().y),
+                            ParamAxis::V => Extent2d::from_bounds(e.min().x, lo, e.max().x, hi),
+                        }
+                        .unwrap();
+                        let n = s.to_nurbs(&b).unwrap();
+                        assert_eq!(n.domain(), b, "{axis:?} {from}..{to}");
+                        let mut knots = n.knots(axis).to_vec();
+                        knots.dedup();
+                        assert_eq!(knots.len(), usize::try_from(to - from).unwrap() + 1);
+                        assert!(
+                            knots.windows(2).all(|w| w[1] - w[0] >= 0.125),
+                            "{axis:?} {from}..{to}: {knots:?}"
+                        );
+                        let ends = [Point2::new(0.0, 0.0), Point2::new(1.0, 1.0)];
+                        for t in grid().into_iter().chain(ends) {
+                            let at =
+                                |a: f64, b: f64, t: f64| if t < 1.0 { a + (b - a) * t } else { b };
+                            let uv = Point2::new(
+                                at(b.min().x, b.max().x, t.x),
+                                at(b.min().y, b.max().y, t.y),
+                            );
+                            let p = Point3::from_array(n.point(uv.to_array(), ABOVE).unwrap());
+                            assert!(near(p, s.point(uv), 1e-13 * sc), "{axis:?} {uv:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(turned > 1, "{turned}");
     }
 
     /// Reversal is exact and its own inverse; a transform maps every point.

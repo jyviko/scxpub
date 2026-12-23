@@ -768,6 +768,19 @@ impl Arcs {
         s * s / (1.0 + TAN_PI_8 - s)
     }
 
+    /// Whether [`Arcs::bezier`] over `[lo, hi]` runs an arc on past its break to an end, where
+    /// the range is less than a whole turn (whose two ends are one point, and close only on
+    /// spans of their own).
+    #[must_use]
+    pub fn runs_on(self, lo: f64, hi: f64) -> bool {
+        let slack = self.slack(lo, hi);
+        if !(lo < hi && hi - lo < self.length() - slack) {
+            return false;
+        }
+        self.breaks(lo, hi)
+            .is_some_and(|b| b.iter().any(|b| b - lo <= slack || hi - b <= slack))
+    }
+
     /// The arcs over `[lo, hi]`, an end past a break by at most the length `past`, or by one
     /// whose [`Arcs::run_on_angle`] is at most `apart`, on the arc before; and those angles' sum.
     fn bezier_run_on(
