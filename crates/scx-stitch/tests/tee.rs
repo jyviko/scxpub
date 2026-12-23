@@ -588,8 +588,9 @@ fn three_circles_a_little_apart_report_their_widest_gap_and_what_it_owes() {
 // ---- which way the sheets face (row PF7242) ----
 //
 // Sheets that run on smoothly into each other across a shared edge face as the first given of
-// them does, with all that hangs on them; every other sheet keeps the way it was given. Each
-// expected side below is that sentence read off the order and the sides given.
+// them does, with all that hangs on them; a sheet with no such partner, joined to no other over
+// an edge of two, keeps the way it was given. Each expected side below is that sentence read off
+// the order and the sides given.
 
 /// The unit normal of the flat face of `b` whose outline's middle is `at` (a parallelogram's
 /// corners' mean, wherever its sides are cut): its corners' turn, as its uses run (the outer

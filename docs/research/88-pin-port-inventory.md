@@ -149758,6 +149758,9 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
     degree) of each other all along it (`scx_bodyq::tangent_between`), neither with another possible partner there. A
     pair the proof leaves open is no pair, and spoils the uniqueness of a proved one. The side is read from the uses' senses:
     two sheets tangent on the same side (`z = x^2` and `z = -x^2`, both `x > 0`) face against each other in that reading.
+    Each use's own sense goes to the proof apart from that comparison, with its pcurve: where a NURBS surface folds along the
+    shared line, a knot line, it says which side of the fold the face is on. The first form read every net as if its loop
+    ran forward, so a level half whose surface climbs past the line was no partner, and a climbing one level past it was.
   - *Groups.* Faces joined over edges of two fins are one set, their relative sides fixed. Partners link sets into groups. Of
     a group's sheets with a partner the first given keeps its side; every set follows, with all that hangs on it. This is
     first in the group, not at each edge: a floor in three strips over two ribs cannot keep the first of each.
@@ -149765,7 +149768,7 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
     into two never turns a sheet at such an edge. No face's id is read: the order is the operands'.
   - *Left to the vote:* a group whose links contradict each other; one where the first sheet's own faces, or a set that may
     not turn, disagree on the side to keep. A set that closes on itself may not turn, nor one gathered in parts (PF3634).
-  - Sheets with no partner (the rib) keep their side.
+  - Sheets with no partner (the rib) are not turned by one; the ordinary vote over their edges of two fins still decides them.
 - **One solve, from the given sides.** Nothing is turned before it. It reads the joined draft and not the separate edges,
   because the joined edge has one curve with every face's pcurve on it at its own parameter, which `tangent_between` needs for
   two NURBS faces; sheets whose edges run apart or at another pace have none before.
@@ -149781,7 +149784,12 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
 - **Tests.** `scx-stitch` `tee.rs`: the midsurface tee; the 48 cases on planes, NURBS, mixed and tilted; a cross; angled sheets;
   a half split in two; a wing that outvotes the first half; a floor over two ribs in all orders; a box with a flange; a
   one-sided band through one ribbed joint and through two; a curved half at 0, 0.3, 1 and -1 degrees; two sheets to one side; a tee in two steps and as
-  one body; a closed rim; faces turned at edges of three and four fins.
+  one body; a closed rim; a half whose surface folds along the line, either half, both ways along it, first or last; a third
+  sheet at the smoothness limit, its proof left open; faces turned at edges of three and four fins.
+- **`tangent_between`'s other caller**, the defeature's check of extended neighbours (`scx-local` `extended.rs` `smooth_along`),
+  had the same fault and now gives each ring's own sense. It is asked only for a patch already left open, so it chose between two
+  refusals (`TangentNeighbours`, `NotEnclosed`) and never a body. Found by reading; no defeature test holds a folded neighbour.
+  `scx-bodyq` `tangent_edge.rs` holds the read itself, both senses, both directions, the net first or second.
 - sampled: none. retries: none. slow-downs: each edge of three or more has every two of its faces read for tangency (`// perf:` in
   `runs_on.rs`); nothing where there is no such edge. The stitch call alone, instructions at release, one P-core, `N` lines of
   three sheets, main and here: flat, 1 line 0.43M and 0.56M, 100 lines 54.4M and 68.9M, 400 lines 238M and 313M (+28% to +31%);
