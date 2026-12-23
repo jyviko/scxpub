@@ -380,10 +380,13 @@ pub(super) fn radial_floor(net: &[Hb]) -> f64 {
     let (mx, my) = net.iter().fold((0.0, 0.0), |(a, b), (h, _)| {
         (a + h[0] / h[3], b + h[1] / h[3])
     });
-    let len = (mx * mx + my * my).sqrt();
-    if !(len > 0.0) {
+    let squared = mx * mx + my * my;
+    // under the least normal number its square rounds by far more than its last bits, and
+    // `(ex, ey)` would be longer than a unit
+    if !(squared >= f64::MIN_POSITIVE && squared.is_finite()) {
         return 0.0;
     }
+    let len = squared.sqrt();
     let (ex, ey) = (Ivl::from(mx / len), Ivl::from(my / len));
     let within = |h: f64, e: f64| Ivl::from(h) + Ivl::new(-e, e);
     let mut lo = f64::INFINITY;
@@ -734,6 +737,15 @@ mod tests {
         // 2 * 2h * (2 + 2h), above 8h by a relative h, under a rounding
         assert!(lead <= 8.0 * h * (1.0 + h), "{lead:e}");
         assert!(lead >= 8.0 * h * (1.0 - 1e-14), "{lead:e}");
+    }
+
+    /// A mean whose square is a subnormal number gives no direction: that square loses three
+    /// tenths here, and the floor came out 1.2 times the points' own distance.
+    #[test]
+    fn a_radius_whose_square_underflows_has_no_floor() {
+        let x = 0.3 * 2f64.powi(-537);
+        let net = [([x, 0.0, 0.0, 1.0], [0.0; 4]); 4];
+        assert!(radial_floor(&net) <= 0.0);
     }
 
     /// A point whose weight may be larger is nearer the axis by as much; one whose weight may be
