@@ -351,7 +351,10 @@ fn walk_section(
         let j = s.jet::<1>(uv, ABOVE);
         Some((j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?))
     };
+    // the chord in the section's plane: a foot off it, as one of Newton's starts is, would else
+    // ask for nodes the surface has no point at
     let e = jet(uv)?.0 - from;
+    let e = e - d * (e.dot(d) / d.dot(d));
     let ee = e.dot(e);
     // the system at `uv` for the node `tau`: its value and its Jacobian's inverse
     let at = |uv: Point2, tau: f64| {
