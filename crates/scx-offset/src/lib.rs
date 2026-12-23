@@ -85,7 +85,7 @@ mod unsplit;
 pub use draft::draft_faces;
 pub use error::{
     BlendWhy, JoinWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError,
-    OffsetUnsupported, Part, SheetWhy, ShellWhy, WallContact, WallLimit,
+    OffsetUnsupported, Part, SheetWhy, ShellWhy, TopologyCause, WallContact, WallLimit,
 };
 pub use faces::{FaceOffset, offset_surfaces};
 /// The offset gate's reading of a recorded contact (t2 1221zzQD), for the rig's recorded

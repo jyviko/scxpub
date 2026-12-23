@@ -107,7 +107,7 @@ pub(crate) fn round(
         if kept.is_empty() {
             let faces = fins(body, e).map_or_else(Vec::new, |[a, b]| vec![a, b]);
             return Err(OffsetError::Unsupported(
-                OffsetUnsupported::TopologyChanges { faces },
+                OffsetUnsupported::TopologyChanges { faces, cause: None },
             ));
         }
         pieces.extend(kept.into_iter().map(|p| (p, r)));
@@ -154,7 +154,7 @@ pub(crate) fn round(
                     }
                     Breaker::Fill { .. } => Vec::new(),
                 };
-                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces })
+                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, cause: None })
             }
             e => OffsetError::Round(e),
         })?;

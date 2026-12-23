@@ -1604,7 +1604,10 @@ fn far(face: Face<'_>, about: About) -> Option<f64> {
 
 /// The refusal for a lens whose offset is not shown empty.
 fn refused(lens: FaceId) -> OffsetError {
-    OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces: vec![lens] })
+    OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+        faces: vec![lens],
+        cause: None,
+    })
 }
 
 /// Where an empty lens's moved surface bounds the offset.
