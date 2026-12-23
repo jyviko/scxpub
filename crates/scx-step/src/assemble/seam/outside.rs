@@ -29,6 +29,7 @@ use std::collections::BTreeSet;
 use scx_brep::{EdgeId, FaceRecord, ShellId};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -135,12 +136,12 @@ impl Assembler<'_> {
             return None;
         }
         let proved = if rims.len() == 1 {
-            let (radius, reach) = (sphere.radius().mm(), self.allowance());
             let mine = self.faces.get(fi)?.loops.first()?;
-            self.patch_beside(fi, mine, |g| {
-                matches!(g, Surface::Sphere(o)
-                    if (o.frame().origin() - centre).length() <= reach
-                        && (o.radius().mm() - radius).abs() <= reach)
+            self.patch_beside(fi, mine, |g| match g {
+                Surface::Sphere(o) => {
+                    same_sphere(sphere, o, self.allowance()).then(|| o.sense() == sphere.sense())
+                }
+                _ => None,
             })
         } else {
             rims.iter()
@@ -270,7 +271,7 @@ impl Assembler<'_> {
         for (l, written) in nat.iter().zip(mine) {
             let s = self.sweep(&about, l)?;
             let hole = s.turns == 0 && outward * s.area < -s.error;
-            if !hole || !self.patch_beside(fi, written, |_| false) {
+            if !hole || !self.patch_beside(fi, written, |_| None) {
                 return None;
             }
         }
@@ -433,11 +434,16 @@ impl Assembler<'_> {
     /// same way, or its own loops tell that they run the right way round
     /// ([`Self::runs_right`]) and it runs every edge it shares with the loop against it, as two
     /// faces of a closed shell run an edge they share.
+    ///
+    /// `same` says of a surface that is face `fi`'s whether its natural normal points the way
+    /// that one's does, `None` of another. The way a face looks is that and its flag together:
+    /// one surface may be written twice with its normal turned, and the flag with it (the pin
+    /// compares the flags alone).
     pub(super) fn patch_beside(
         &self,
         fi: usize,
         mine: &[(EdgeId, Sense)],
-        same: impl Fn(&Surface) -> bool,
+        same: impl Fn(&Surface) -> Option<bool>,
     ) -> bool {
         let Some(natural) = self.faces.get(fi).map(|f| f.natural) else {
             return false;
@@ -446,7 +452,7 @@ impl Assembler<'_> {
         if beside.iter().any(|&(gi, _)| {
             self.faces
                 .get(gi)
-                .is_some_and(|g| g.natural == natural && same(&g.surface))
+                .is_some_and(|g| same(&g.surface) == Some(g.natural == natural))
         }) {
             return true;
         }
@@ -663,6 +669,19 @@ impl Assembler<'_> {
         }
         Some(pieces)
     }
+}
+
+/// Whether every point of either sphere is within `reach` of the other: their centres' distance
+/// and their radii's difference together, rounded up.
+fn same_sphere(a: &Sphere, b: &Sphere, reach: f64) -> bool {
+    let (p, q) = (a.frame().origin().to_array(), b.frame().origin().to_array());
+    let apart = [0, 1, 2]
+        .map(|i| (Ivl::from(p[i]) - Ivl::from(q[i])).square())
+        .into_iter()
+        .fold(Ivl::from(0.0), |sum, d| sum + d)
+        .sqrt();
+    let radii = Ivl::from(a.radius().mm()) - Ivl::from(b.radius().mm());
+    (apart + Ivl::from(radii.mag())).hi <= reach
 }
 
 /// Angles about the axis through `origin` along `z`, from any direction square to it.

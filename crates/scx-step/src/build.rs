@@ -2103,8 +2103,8 @@ impl Reading<'_> {
     ///   the ellipsoid's own.
     ///
     /// Both take the file at its word that each edge is on the faces it bounds, so that is shown
-    /// first, to the allowance: a rim off the ellipsoid, or off the plane of its cut, proves
-    /// nothing.
+    /// first, to the allowance, all roundings enclosed: a rim off the ellipsoid, or off the plane
+    /// of its cut, proves nothing.
     ///
     /// `None` where neither holds (a block with one dimple: its rim bounds a dimple or a knob,
     /// and the file does not say which), or where the halves' normals do not tell them apart.
@@ -2198,7 +2198,7 @@ impl Reading<'_> {
             match f.lies {
                 // `part`'s own edges are on the ellipsoid already.
                 Lies::Ruled(on) => {
-                    on.tip.is_none_or(|p| ball.holds(p))
+                    ball.holds_tip(&on)
                         && edges.all(|x| {
                             on.has_on_it(&self.asm, x)
                                 && (own.contains(&x) || ball.holds_edge(&self.asm, x))

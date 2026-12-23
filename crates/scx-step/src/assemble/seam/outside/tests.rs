@@ -210,6 +210,60 @@ fn a_sphere_face_between_rims_alone_is_the_sphere_less_their_patches() {
     }
 }
 
+/// A sphere face's one rim, at y = 4 on the sphere of radius 5, with the cap beyond it on a
+/// sphere of its own: the cap says the rim is the right way round where the two faces look the
+/// same way, out of the ball. That is the surface's normal and the face's flag together: both
+/// turned it is the same cap, either alone turned it looks inwards and says nothing. And the
+/// cap's sphere is the face's where their centres' distance and their radii's difference are
+/// within the allowance together.
+#[test]
+fn a_cap_beside_a_rim_settles_it_where_it_looks_the_same_way() {
+    let (f, r) = (Sense::Forward, Sense::Reversed);
+    // The cap's sphere's sense, its flag, and how far its centre and its radius are off, in
+    // allowances.
+    for (sense, natural, [moved, grown], settled) in [
+        (f, true, [0.0, 0.0], true),
+        (r, false, [0.0, 0.0], true),
+        (r, true, [0.0, 0.0], false),
+        (f, false, [0.0, 0.0], false),
+        (f, true, [0.4, 0.4], true),
+        (f, true, [0.4, -0.4], true),
+        (f, true, [0.6, 0.6], false),
+        (f, true, [0.6, -0.6], false),
+    ] {
+        let case = format!("{sense:?} {natural} {moved} {grown}");
+        let doc = Document::default();
+        let mut asm = assembler(&doc);
+        let reach = asm.allowance();
+        let frame = Frame::new(O + Vec3::Y * 4.0, Vec3::Y, Vec3::X).unwrap();
+        let v = asm.add_vertex(10, Point3::new(3.0, 4.0, 0.0)).unwrap();
+        let rim = edge(&mut asm, 10, circle(frame, 3.0), [v, v]);
+        face(
+            &mut asm,
+            1,
+            ball(Vec3::Z, Vec3::X),
+            true,
+            vec![vec![(rim, false)]],
+        );
+        let own = Frame::new(O + Vec3::X * (moved * reach), Vec3::Z, Vec3::X).unwrap();
+        let cap = Sphere::new(own, Length::from_mm(5.0 + grown * reach), sense).unwrap();
+        face(
+            &mut asm,
+            2,
+            Surface::Sphere(cap),
+            natural,
+            vec![vec![(rim, true)]],
+        );
+        let before = asm.faces[0].loops.clone();
+        seam_first(&mut asm, &case);
+        let up = upper_pole(&asm);
+        let want = if settled { Vec3::Y } else { Vec3::Z };
+        assert!((up - want).length() < 1e-12, "{case}: {up:?}");
+        assert_eq!(asm.faces[0].loops != before, settled, "{case}");
+        assert!(asm.notes.is_empty(), "{case}: {:?}", asm.notes);
+    }
+}
+
 /// The faces beside the sphere's, each its bounds, each its edges by number, minus for an edge
 /// run backwards.
 type Walls<'a> = &'a [&'a [&'a [i64]]];
