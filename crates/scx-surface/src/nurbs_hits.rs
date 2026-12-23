@@ -1413,7 +1413,7 @@ const COVERS: usize = 5;
 /// piece there is cut to, before what it leaves open is unsure ([`Search::feet`]).
 const EDGE_PARTS: f64 = 64.0;
 
-/// The most parts [`Search::strip_empty`] reads of a strip past a side: a few times `tol` deep
+/// The most parts [`Search::strip`] reads of a strip past a side: a few times `tol` deep
 /// and long, all but the part next to the curve clear at once.
 const STRIP_BOXES: usize = 64;
 
@@ -2204,8 +2204,8 @@ impl<'a> Search<'a> {
     /// What the feet of `ts` in `y` (a box holding the search box's `U x V`, `uv`) are:
     /// proved in a box ([`Self::foot_tight`]), or none in `uv` with its surroundings past the
     /// extent's sides ([`Self::near_clip`]). Those are read in parts: `uv` with the coincidence
-    /// past its sides ([`Self::on_clip`]), and the strips past them
-    /// ([`Self::strips_empty`]). `y` is hulled with the first, and Krawczyk's image of it holds
+    /// past its sides ([`Self::on_clip`]), and the strips past them, where a foot is read by its
+    /// distance like any other ([`Self::strips`]). `y` is hulled with the first, and Krawczyk's image of it holds
     /// every foot in it: where the image misses that part no foot of `ts` lies there. A foot
     /// the image shows elsewhere in `y` is another box's (row PF2812: a line leaving a ridge
     /// had its foot in the next box, inside `y`, and the search was left undecided). The hull
@@ -2221,57 +2221,99 @@ impl<'a> Search<'a> {
         let on = self.on_clip(job, uv);
         let [bu, bv] = on;
         let k = self.foot_image(job, [yu.hull(bu), yv.hull(bv)], ts)?;
-        (finite(&k) && !meets(&k, &on) && self.strips_empty(job, uv, ts)).then_some(Found::Empty)
+        if !finite(&k) || meets(&k, &on) {
+            return None;
+        }
+        self.strips(job, uv, ts)
     }
 
-    /// Whether the strips past the extent's sides that `c` reaches, out to where
-    /// ([`Self::near_clip`]) a point of `c` within `tol` may have its foot, hold no foot of `ts`
-    /// within `tol`. They run as far along the side as across it: a foot past the side beside
-    /// the next box is no point of the extent, and that box may be dropped as farther than
-    /// `tol` from the curve though `c` is not.
-    // perf: per box at a side of the extent whose image misses it, up to `STRIP_BOXES`
-    // parts a side, each two enclosures and at most one image.
-    fn strips_empty(&self, job: &Job, c: [Ivl; 2], ts: Ivl) -> bool {
+    /// What the feet of `ts` are in the strips past the extent's sides that `c` reaches, out to
+    /// where ([`Self::near_clip`]) a point of `c` within `tol` may have its foot: none within
+    /// `tol`, or the one proved in the box about the feet's path ([`Self::path_past`]); `None`
+    /// where neither is proved. The strips run as far along the side as across it: a foot past
+    /// the side beside the next box is no point of the extent, and that box may be dropped as
+    /// farther than `tol` from the curve though `c` is not (row PF2812: a line up a ridge, its
+    /// feet 1.8e-4 past the side and 1e-6 beside the box).
+    // perf: per box at a side of the extent whose image misses it, one foot's proof and up to
+    // `STRIP_BOXES` parts a side, each two enclosures and at most one image.
+    fn strips(&self, job: &Job, c: [Ivl; 2], ts: Ivl) -> Option<Found> {
         let near = self.near_clip(job, c);
         if near == c {
-            return true;
+            return Some(Found::Empty);
         }
         let ([nu, nv], [cu, cv]) = (near, c);
         // along the side as far as a foot may lie from `c`
         let [ru, rv] = self.reach_beside(job, c);
         let along = |c: Ivl, r: f64| Ivl::new(c.lo - r, c.hi + r);
         let (lu, lv) = (along(cu, ru), along(cv, rv));
-        [
+        let foot = self
+            .path_past(job, c, ts)
+            .and_then(|y| self.foot_tight(job, y, ts).map(|k| (y, k)));
+        let mut met = false;
+        for (axis, strip, below) in [
             (ParamAxis::U, [Ivl::new(nu.lo, cu.lo), lv], true),
             (ParamAxis::U, [Ivl::new(cu.hi, nu.hi), lv], false),
             (ParamAxis::V, [lu, Ivl::new(nv.lo, cv.lo)], true),
             (ParamAxis::V, [lu, Ivl::new(cv.hi, nv.hi)], false),
-        ]
-        .into_iter()
-        .all(|(axis, strip, below)| {
+        ] {
             let across = match axis {
                 ParamAxis::U => strip[0],
                 ParamAxis::V => strip[1],
             };
-            across.lo >= across.hi
-                || (finite(&strip) && self.strip_empty(job, (axis, below), strip, ts))
-        })
+            if across.lo < across.hi {
+                if !finite(&strip) {
+                    return None;
+                }
+                met |= self.strip(job, (axis, below), strip, ts, foot)?;
+            }
+        }
+        match foot {
+            Some((y, k)) if met => Some(Found::Feet(y, k)),
+            _ => Some(Found::Empty),
+        }
     }
 
-    /// [`Self::strips_empty`] for one strip past a side of `axis` (`below` it, or above): each
-    /// part of it, cut across its widest image, is farther than `tol` from the curve (`F` along
-    /// the axes, or [`Self::strip_far`]) or Krawczyk's image of it misses it. `false` past
+    /// The box about the path of the feet of `ts` near `c`: [`Self::foot_path`]'s, not hulled
+    /// with `c`, which the path past a side may lie clear of.
+    fn path_past(&self, job: &Job, c: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
+        let hint = c.map(Ivl::mid);
+        let [a, b, z] = [ts.lo, ts.mid(), ts.hi].map(|at| self.newton_foot(job, at, hint));
+        let ([au, av], [bu, bv], [zu, zv]) = (a?, b?, z?);
+        let [cu, cv] = c;
+        let about = |a: f64, b: f64, z: f64, c: Ivl| {
+            let (lo, hi) = (a.min(b).min(z), a.max(b).max(z));
+            // the path half as wide again each way, and room where it stands still
+            let pad = 0.5 * (hi - lo) + 0.125 * width(c);
+            Ivl::new(lo - pad, hi + pad)
+        };
+        Some([about(au, bu, zu, cu), about(av, bv, zv, cv)]).filter(finite)
+    }
+
+    /// [`Self::strips`] for one strip past a side of `axis` (`below` it, or above): each part of
+    /// it, cut across its widest image, is farther than `tol` from the curve (`F` along the axes,
+    /// or [`Self::strip_far`]), or Krawczyk's image of it misses it, or it lies in the box of
+    /// `foot`, the one foot there. Whether that foot may lie in the strip; `None` past
     /// [`STRIP_BOXES`] parts.
-    fn strip_empty(&self, job: &Job, side: (ParamAxis, bool), strip: [Ivl; 2], ts: Ivl) -> bool {
+    fn strip(
+        &self,
+        job: &Job,
+        side: (ParamAxis, bool),
+        strip: [Ivl; 2],
+        ts: Ivl,
+        foot: Option<([Ivl; 2], [Ivl; 2])>,
+    ) -> Option<bool> {
+        let mut met = false;
         let mut stack = vec![strip];
         for _ in 0..STRIP_BOXES {
             let Some(part) = stack.pop() else {
-                return true;
+                return Some(met);
             };
+            if let Some((_, k)) = foot.filter(|(y, _)| within(&part, y)) {
+                met |= meets(&k, &part);
+                continue;
+            }
             let [u, v] = part;
-            let Some(e) = self.system(job, &[u, v, ts]) else {
-                return false;
-            };
+            let e = self.system(job, &[u, v, ts])?;
             if e.f.iter().any(|f| f.lo > self.tol || f.hi < -self.tol)
                 || self.strip_far(job, side, part, ts, &e)
                 || self
@@ -2286,18 +2328,16 @@ impl<'a> Search<'a> {
             } else {
                 halves(v).map(|h| h.map(|v| [u, v]))
             };
-            let Some(halves) = halves else {
-                return false;
-            };
-            stack.extend(halves);
+            stack.extend(halves?);
         }
-        stack.is_empty()
+        stack.is_empty().then_some(met)
     }
 
     /// Whether the patch over `strip` is proved farther than `tol` from the curve over `ts`,
-    /// read along `m`, its partial across the side less that one's part along it: `F . m` by its mean-value form from the
-    /// strip's edge at the side, as [`Self::clear_of`] reads it along the normal. The patch
-    /// leaves that edge along `m`, so a strip wider than it is far off is clear at once.
+    /// read along `m`, its partial across the side less that one's part along it: `F . m` by its
+    /// mean-value form from the strip's edge at the side, as [`Self::clear_of`] reads it along
+    /// the normal. The patch leaves that edge along `m`, so a strip wider than it is far off is
+    /// clear at once.
     fn strip_far(
         &self,
         job: &Job,
