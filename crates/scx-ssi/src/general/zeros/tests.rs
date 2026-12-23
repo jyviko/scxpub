@@ -1269,3 +1269,125 @@ fn a_graph_that_crosses_a_side_beside_both_its_corners_is_two_arcs() {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+/// A field in each of its eight readings: turned over in value, its second parameter run
+/// backwards, its parameters exchanged. The row `c[i]` runs along the second parameter.
+fn readings(c: &[Vec<f64>], err: f64) -> Vec<(String, [bool; 2], Bounded)> {
+    let mut out = Vec::new();
+    for (negated, back, swapped) in (0..8_u8).map(|k| (k & 1 > 0, k & 2 > 0, k & 4 > 0)) {
+        let mut rows = c.to_vec();
+        for r in &mut rows {
+            if negated {
+                for x in r.iter_mut() {
+                    *x = -*x;
+                }
+            }
+            if back {
+                r.reverse();
+            }
+        }
+        if swapped {
+            rows = (0..rows[0].len())
+                .map(|j| rows.iter().map(|r| r[j]).collect())
+                .collect();
+        }
+        let f = Bernstein2::new(rows.len() - 1, rows[0].len() - 1, rows.concat()).unwrap();
+        out.push((
+            format!("negated {negated} back {back} swapped {swapped}"),
+            [back, swapped],
+            Bounded { f, err },
+        ));
+    }
+    out
+}
+
+/// What [`trace_zeros`] makes of `f` over the unit square of the plane at 1e-5: each chain's
+/// points, read as (along, off the side) of [`readings`]' first reading.
+fn unit_chains(f: Bounded, [back, swapped]: [bool; 2]) -> Result<Vec<Vec<[f64; 2]>>, Stall> {
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let got = trace_zeros(
+        &flat_square(),
+        &over,
+        [(over, f)],
+        Length::from_mm(1e-5),
+        &mut Budget::new(200_000),
+        &Stop::new(),
+    )
+    .unwrap()?;
+    let read = |p: Point2| {
+        let (a, b) = if swapped { (p.y, p.x) } else { (p.x, p.y) };
+        [a, if back { 1.0 - b } else { b }]
+    };
+    Ok(got
+        .iter()
+        .map(|c| c.verts.iter().map(|v| read(v.0)).collect())
+        .collect())
+}
+
+/// Holds that `chain` ([`unit_chains`]) is the section `v = k u (1 - u)`, from corner to corner.
+fn on_the_section(chain: &[[f64; 2]], k: f64, within: f64) {
+    let ends = [chain[0], chain[chain.len() - 1]].map(|p| p[0]);
+    assert_eq!([ends[0].min(ends[1]), ends[0].max(ends[1])], [0.0, 1.0]);
+    for &[u, v] in chain {
+        assert!((v - k * u * (1.0 - u)).abs() <= within, "{u} {v}");
+    }
+    assert!(chain.iter().any(|p| (p[0] - 0.5).abs() < 0.26), "{chain:?}");
+}
+
+/// A section from one corner of the square to the next, 40 tolerances deep, whose side is far
+/// smaller than the field across the square (row PF7363, review 1228O):
+/// `2^-30 v + C v^8 - 2^-39 u (1 - u)`, exact, rising in `v`, so `v = 2^-9 u (1 - u)` to 1e-20.
+/// The side's `2^-41` is under the rounding of the whole field from `C = 16` on, and was read
+/// as crossed nowhere. Each reading gives the one chain, whole, or from `C = 256` on is refused
+/// where it lies.
+#[test]
+fn a_shallow_side_of_a_steep_field_keeps_its_section() {
+    // 2^-30 and 2^-40
+    let small = 1.0 / f64::from(1_u32 << 30);
+    let dip = small / 1024.0;
+    for power in 0..=10 {
+        let c = f64::from(1_u32 << power);
+        let rows: Vec<Vec<f64>> = [0.0, -dip, 0.0]
+            .iter()
+            .map(|x| {
+                (0..=8_u8)
+                    .map(|k| x + small * f64::from(k) / 8.0 + if k == 8 { c } else { 0.0 })
+                    .collect()
+            })
+            .collect();
+        for (name, how, f) in readings(&rows, 0.0) {
+            match unit_chains(f, how) {
+                Ok(chains) => {
+                    assert_eq!(chains.len(), 1, "C {c} {name}: {chains:?}");
+                    on_the_section(&chains[0], 2.0 * dip / small, 1e-14);
+                }
+                // From here on the rounding at the far side leaves the side unread.
+                Err(at) => assert!(c > 128.0, "C {c} {name}: {at:?}"),
+            }
+        }
+    }
+}
+
+/// The same with an error stated on the field (review 1228O's second control), a third, a
+/// fifth and a twelfth of the coefficient that dips: `m v - 4 k e u (1 - u)`, `e` the error.
+/// The section's place is known to `e / m`, from 1e-4: ten tolerances and more. Whatever is
+/// answered, it is not that there is no section: refused where it lies at a third, the chain
+/// at the others.
+#[test]
+fn a_side_under_the_fields_error_is_not_read_as_empty() {
+    for (rise, err) in [(1.0, 1e-4), (1e-8, 1e-12), (1e-9, 1e-13)] {
+        for times in [3.0, 5.0, 12.0] {
+            let dip = 2.0 * times * err;
+            let rows = [0.0, -dip, 0.0].map(|x| vec![x, x + rise]);
+            for (name, how, f) in readings(&rows, err) {
+                match unit_chains(f, how) {
+                    Ok(chains) => {
+                        assert_eq!(chains.len(), 1, "{rise:e} {times} {name}: {chains:?}");
+                        on_the_section(&chains[0], 2.0 * dip / rise, 1e-14);
+                    }
+                    Err(at) => assert!(times < 5.0, "{rise:e} {times} {name}: {at:?}"),
+                }
+            }
+        }
+    }
+}

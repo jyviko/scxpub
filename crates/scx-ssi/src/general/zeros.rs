@@ -2500,6 +2500,10 @@ impl<R: Rules> Cell<'_, R> {
         // (PF7363: a rail zero at both its knots and under the other surface between them, its
         // section inside the square from the one knot to the other, was read as crossed
         // nowhere). Not read, so the square is split, which puts a signed grid point between.
+        // Nor is it read where the field between may have the other sign and a curve it
+        // would hold is not proved within the window of the edge ([`EdgeLine::keeps_sign`]): the
+        // rounding here is of the whole field's size, and an edge far smaller than the field
+        // across the square is under it all along.
         let at_end = |k: usize, c: Option<&f64>| {
             near_end.get(k) == Some(&true) || c.is_some_and(|c| c.abs() <= 4.0 * err)
         };
@@ -2523,15 +2527,161 @@ impl<R: Rules> Cell<'_, R> {
         {
             return None;
         }
+        let (from, to) = (at_end(0, e.first()), at_end(1, e.last()));
+        if (from && to) || (!roots.isolated && (from || to)) {
+            // The segment's length in `g`'s unit square over its length in the cell's.
+            let per_cell = (gb - ga) / (fb - fa);
+            let line = EdgeLine {
+                g,
+                horizontal,
+                at: c,
+                along: [ga, gb],
+                e: &e,
+                reach: self.window_across(horizontal) * per_cell,
+                w,
+            };
+            // Up to a kept root's own window, past which its sign is the end's.
+            let first = local.first().map_or(1.0, |x| x - w);
+            let last = local.last().map_or(0.0, |x| x + w);
+            if (from && !line.keeps_sign(ends[0], [w, first.min(1.0 - w)]))
+                || (to && !line.keeps_sign(ends[1], [last.max(w), 1.0 - w]))
+            {
+                return None;
+            }
+        }
         Some(local.into_iter().map(|x| lerp(fa, fb, x)).collect())
+    }
+
+    /// The window a root is taken at a segment's end within, a quarter of the coincidence in
+    /// space, across a segment (`horizontal`: along `u`), in the cell's unit square.
+    fn window_across(&self, horizontal: bool) -> f64 {
+        let (jac, len) = if horizontal {
+            (self.j.get(1), self.uv.y_length())
+        } else {
+            (self.j.first(), self.uv.x_length())
+        };
+        let across = jac.map_or(f64::INFINITY, |j| j * len);
+        if across > 0.0 {
+            (0.25 * self.tol / across).min(1.0)
+        } else {
+            1.0
+        }
+    }
+}
+
+/// A segment of a grid line whose roots at its ends are to be dropped ([`Cell::crossings`]).
+struct EdgeLine<'a> {
+    /// The field, and the line and the segment in its unit square.
+    g: &'a Bounded,
+    horizontal: bool,
+    at: f64,
+    along: [f64; 2],
+    /// The field on the segment: Bernstein coefficients over it.
+    e: &'a [f64],
+    /// The window across the line, in the field's unit square, and along the segment, in the
+    /// segment's own.
+    reach: f64,
+    w: f64,
+}
+
+impl EdgeLine<'_> {
+    /// The most pieces [`Self::keeps_sign`] reads: past them the stretch is not proved.
+    const PIECES: usize = 64;
+
+    /// Whether the stretch `[a, b]` of the segment hides no curve: each piece of it, halved
+    /// down to the window, either has the sign `positive` past the field's error, or has
+    /// every zero near it within the window across the line. The second: the field is at most
+    /// `d` past zero to the other sign on the piece, and leaves the line at a rate signed and
+    /// at least `m` all over the window's strip beside it, so it is back at zero within
+    /// `d / m`. An empty stretch hides none.
+    ///
+    /// The error is the field's own and the rounding at the size of the field's values on the
+    /// line, by de Casteljau on the coefficients' magnitudes there, not at the size of its
+    /// values across the square: on a side of the square, exact but for the restriction.
+    fn keeps_sign(&self, positive: bool, [a, b]: [f64; 2]) -> bool {
+        if a >= b {
+            return true;
+        }
+        let (du, dv) = self.g.f.degrees();
+        let rounding = gamma(12 * (du + dv) + 6);
+        let abs = |c: Vec<f64>| -> Vec<f64> { c.into_iter().map(f64::abs).collect() };
+        // The coefficients across the line, one list per coefficient along it.
+        let across = |g: &Bounded| -> Vec<Vec<f64>> {
+            let (du, dv) = g.f.degrees();
+            if self.horizontal {
+                (0..=du).map(|i| row(&g.f, i)).collect()
+            } else {
+                (0..=dv).map(|j| column(&g.f, j)).collect()
+            }
+        };
+        let size = across(self.g)
+            .into_iter()
+            .map(|c| eval1(&abs(c), self.at))
+            .fold(0.0_f64, f64::max);
+        let err = up(self.g.err + rounding * size);
+        // The rate off the line over the strip: its least and greatest coefficients along it.
+        let rate = if self.horizontal {
+            self.g.deriv_v()
+        } else {
+            self.g.deriv_u()
+        };
+        let (c0, c1) = (
+            (self.at - self.reach).max(0.0),
+            (self.at + self.reach).min(1.0),
+        );
+        let (mut low, mut high, mut most) = (Vec::new(), Vec::new(), 0.0_f64);
+        for c in across(&rate) {
+            let strip = restrict1(&c, c0, c1);
+            low.push(strip.iter().copied().fold(f64::INFINITY, f64::min));
+            high.push(strip.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+            most = restrict1(&abs(c), c0, c1).into_iter().fold(most, f64::max);
+        }
+        let rate_err = up(rate.err + rounding * most);
+        let least = |x0: f64, x1: f64| {
+            let [ga, gb] = self.along;
+            let on = |c: &[f64]| restrict1(c, lerp(ga, gb, x0), lerp(ga, gb, x1));
+            let up_by = on(&low).into_iter().fold(f64::INFINITY, f64::min);
+            let down_by = on(&high).into_iter().fold(f64::NEG_INFINITY, f64::max);
+            up_by.max(-down_by) - rate_err
+        };
+        let mut pieces = vec![(a, b)];
+        let mut read = 0;
+        while let Some((x0, x1)) = pieces.pop() {
+            read += 1;
+            if read > Self::PIECES {
+                return false;
+            }
+            let mut p = restrict1(self.e, x0, x1);
+            if !positive {
+                for x in &mut p {
+                    *x = -*x;
+                }
+            }
+            let lo = p.iter().copied().fold(f64::INFINITY, f64::min);
+            if lo > err {
+                continue;
+            }
+            let past = up((-lo).max(0.0) + err);
+            let m = least(x0, x1);
+            if m > 0.0 && (Ivl::from(m) * Ivl::from(self.reach)).lo >= past {
+                continue;
+            }
+            let other = |x: Option<&f64>| x.is_some_and(|x| *x < -err);
+            if other(p.first()) || other(p.last()) || x1 - x0 <= self.w {
+                return false;
+            }
+            let mid = 0.5 * (x0 + x1);
+            pieces.push((mid, x1));
+            pieces.push((x0, mid));
+        }
+        true
     }
 }
 
 /// Whether the polynomial `e` (Bernstein coefficients over the unit segment, each within
 /// `err`) has the sign opposite to `positive`, past its rounding, at one of its degree's equal
-/// steps strictly between `a` and `b`, a stretch longer than `w` it has no kept root in. A
-/// polynomial with neither sign past the rounding at the ends and those steps is of the
-/// rounding's size all along the stretch.
+/// steps strictly between `a` and `b`, a stretch longer than `w` it has no kept root in. That
+/// none is found proves nothing of the stretch: [`EdgeLine::keeps_sign`] does.
 fn turned(e: &[f64], positive: bool, a: f64, b: f64, w: f64, err: f64) -> bool {
     let n = e.len().saturating_sub(1);
     b - a > w
@@ -2943,7 +3093,9 @@ impl<R: Rules> Cell<'_, R> {
                         split.extend(ks);
                         continue;
                     }
-                    Ring::Empty if blind && rimmed => continue,
+                    // The curves lost are within the group's box: only one within the
+                    // tolerance is dropped.
+                    Ring::Empty if blind && rimmed && !wide => continue,
                     Ring::Empty | Ring::Refused if blind => return Ok(Err(bbox)),
                     // No ring to read: the proved node's own read stands.
                     Ring::Empty | Ring::Refused => {}
@@ -3074,7 +3226,9 @@ impl<R: Rules> Cell<'_, R> {
         let [s0, s1, t0, t1] = q.grid();
         // An edge on the rim whose crossings are not decided (the node on it, a double
         // zero there) has none taken: a branch that leaves through it ends at the node,
-        // which is on the rim within the group's box.
+        // which is on the rim within the group's box. So does a section that leaves the edge
+        // and comes back to it: the square is within half the tolerance, and a group that
+        // reads no crossing at all is dropped only within the tolerance ([`Self::node_arcs`]).
         let on = self.on_rim([s0, s1, t0, t1]);
         let or_rim = |e: Option<Vec<Crossing>>, k: usize| match e {
             None if on.get(k) == Some(&true) => Some(Vec::new()),
