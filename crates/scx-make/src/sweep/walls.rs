@@ -3445,20 +3445,29 @@ fn turns(
             } else {
                 None
             };
-            // places made one lie this far from it, the resolution or not; a vertex on every
-            // axis it turns about has one place
+            // places made one lie this far from it, the resolution or not. Only a vertex on every
+            // axis it turns about has one place: two sections' places equal to rounding do not
+            // tell, for between them it turns on its circle, whatever was collapsed.
             let mut one = true;
+            let mut round = 0.0_f64;
             let mut axes = Vec::with_capacity(b - a);
             for k in a..b {
                 if let Some(&Run::Arc { foot, axis, .. }) = runs.get(k % n) {
-                    one &= in_place::on_line(place(k)?, q, foot, axis);
+                    if !in_place::on_line(place(k)?, q, foot, axis) {
+                        one = false;
+                        let reach = in_place::ring_reach(place(k)?, q, (foot, axis), point)
+                            .ok_or(MakeError::Defect(Defect::Interval))?;
+                        round = round.max(reach);
+                    }
                     axes.push(axis);
                 }
             }
-            let moved = (removed.is_some() && !one)
-                .then(|| in_place::Moved::new(&axes, about.is_some(), legs));
+            let moved = (!one).then(|| in_place::Moved::new(&axes, about.is_some(), legs));
             let said = acc > zone || moved.is_some();
-            out.insert((a, j), (point, said.then_some(acc), removed, moved));
+            out.insert(
+                (a, j),
+                (point, said.then_some(acc.max(round)), removed, moved),
+            );
         }
     }
     Ok((out, snaps))

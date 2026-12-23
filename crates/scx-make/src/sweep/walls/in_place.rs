@@ -92,6 +92,28 @@ pub(super) fn on_line(place: &Place, q: Point2, foot: Point3, axis: Vec3) -> boo
         .all(|(p, q, r, s)| p.mul(q).sub(&r.mul(s)).sign() == 0)
 }
 
+/// An upper bound on how far the circle the profile's point `q` in the section `place` turns on
+/// about the line through `foot` along `axis` reaches from `point`: its centre's distance and its
+/// radius, enclosed. Not zero where it is a circle at all.
+pub(super) fn ring_reach(
+    place: &Place,
+    q: Point2,
+    (foot, axis): (Point3, Vec3),
+    point: Point3,
+) -> Option<f64> {
+    let v = |v: Vec3| v.map(Ivl::from);
+    let (foot, a) = (foot.map(Ivl::from), v(axis));
+    let w = (place.at.map(Ivl::from) - foot)
+        + v(place.ex) * Ivl::from(q.x)
+        + v(place.ey) * Ivl::from(q.y);
+    let dot = |a: Vec3<Ivl>, b: Vec3<Ivl>| a.x * b.x + a.y * b.y + a.z * b.z;
+    let size = |d: Vec3<Ivl>| (d.x.square() + d.y.square() + d.z.square()).sqrt();
+    let centre = a * (dot(w, a) / dot(a, a));
+    let to = point.map(Ivl::from) - foot;
+    let reach = (size(w - centre) + size(to - centre)).hi;
+    reach.is_finite().then_some(reach)
+}
+
 impl Build<'_, '_> {
     /// Where outer vertex `j` in section `k` moved, if it did.
     fn moved(&self, k: usize, j: usize) -> Result<Option<Moved>, MakeError> {
