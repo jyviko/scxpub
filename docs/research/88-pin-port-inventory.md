@@ -152866,11 +152866,13 @@ chamfers at one level (both sets of placings) are right or wrong as on main.
     joined to the corner that strip stayed in the body (8 unions the check could not decide).
   - 5 to 4.5 over 2 (8, `VertexNotManifold`): the edge crosses the wall 2.4e-5 below or more and passes the top edge 5e-6 beside it. They do not meet there; no point is made of them.
 - **Against main now**, by volume, contract and no finding, and by a clean Full check: none lost of 10,656 (the 6,336, the 1,440 and 2,880 more near the crossing lines).
-- **What stays without a body or a right one** (PF7400), by volume and validity 1,897: 1,432 errors (360 refusals by name, 1,072 defects of the operation) and 465 bodies outside the tolerance, by 5.7e-6 mm3 at most, 459 of them with
+- **What stays without a body or a right one** (PF7400), by volume and validity 1,881: 1,408 errors (362 refusals by name, 1,046 defects of the operation) and 473 bodies outside the tolerance, by 5.7e-6 mm3 at most, 467 of them with
   a part named as taken out. All with a chamfer but 4: those are thin common parts at a flare, refused by name.
+  Four of the 473 have the right volume on main in a body with an edge of four fins; here they are valid and 5.2e-8 mm3 off (5 to 4.5 over 2, sunk 1e-5, the rod ending at 0.9 of the closing).
+  34 bodies are flagged, all of them on main too (46 there).
 - **Tests.** `seam_in_lens::the_lens_closes_past_a_45_degree_chamfer`, `_a_flat_chamfer`, `_a_steep_chamfer`: the 720 and the seam at 0.9, 900 operations, the Full
   check on all but the deeper unions. What a row may leave open, take out or measure coarsely is named for that row; no finding is allowed. `a_lens_past_a_rim_ends_where_the_other_wall_or_the_flare_does`;
-  `a_rod_that_ends_where_the_lens_closes_joins_clean` (12 of the 24, both orders);
+  `a_rod_that_ends_where_the_lens_closes_joins_clean` (the 24);
   scx-ssi `quadrics::a_chamfer_past_a_rim_that_closes_a_lens_is_no_touch`.
 - sampled: none. retries: none. No pin function was ported.
 - **Cost**, a debug build, 12 operations deep past any lens (M instructions, before and after): chamfered rods against longer plain ones 1,358.05 and
