@@ -76,11 +76,9 @@ fn structure(data: &str) -> ProductStructure {
     read(&file(data)).unwrap_or_else(|e| panic!("{}", e.one_line()))
 }
 
-fn refused(data: &str) -> P21Error {
-    match read(&file(data)) {
-        Ok(s) => panic!("read: {s:?}"),
-        Err(e) => e,
-    }
+/// What the structure of `data` leaves out.
+fn left_out(data: &str) -> Vec<P21Error> {
+    structure(data).left_out
 }
 
 /// The application contexts and a body: #8, #9, the solid #101 'Cube' (its shell #100 empty:
@@ -171,9 +169,9 @@ fn a_part() {
                 entity: 50,
                 id: "design".into(),
                 description: String::new(),
-                formation: 53,
+                formation: Some(53),
                 revision: String::new(),
-                product: 0,
+                product: Some(0),
                 shapes: vec![1],
             }],
             representations: vec![
@@ -230,6 +228,8 @@ fn a_part() {
                 }],
                 curve: Vec::new(),
             }],
+            placing: Vec::new(),
+            left_out: Vec::new(),
         }
     );
 }
@@ -329,7 +329,11 @@ fn an_assembly_with_a_shared_sub_assembly() {
         .collect();
     assert_eq!(
         shapes,
-        [(50, 0, vec![0]), (70, 1, vec![1]), (90, 2, vec![2])]
+        [
+            (50, Some(0), vec![0]),
+            (70, Some(1), vec![1]),
+            (90, Some(2), vec![2])
+        ]
     );
     assert_eq!(s.roots, [0]);
     let occ: Vec<_> = s
@@ -797,9 +801,10 @@ fn assembly_cycles_are_cut_where_they_are_met() {
     );
 }
 
-/// What is refused, with the instance at fault and its typed cause.
+/// A record that cannot be read is left out, named with the instance at fault and its typed
+/// cause, and the rest is read: the solid's representation in every case, both definitions.
 #[test]
-fn refusals_say_why() {
+fn broken_records_are_left_out_and_say_why() {
     let two = || {
         let mut t = String::from(BASE);
         t += &product(50, "A");
@@ -807,14 +812,19 @@ fn refusals_say_why() {
         t
     };
     let missing_child = two() + "#90=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#999,$);\n";
-    assert_eq!(
-        refused(&missing_child),
-        within(&[90], at(999, EntityCause::Missing))
-    );
+    let s = structure(&missing_child);
+    assert_eq!(s.left_out, [within(&[90], at(999, EntityCause::Missing))]);
+    assert!(s.occurrences.is_empty());
+    assert_eq!((s.definitions.len(), s.roots), (2, vec![0, 1]));
+    // One whose parent is missing makes its child no root: nothing says where it belongs.
+    let missing_parent = two() + "#90=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#999,#50,$);\n";
+    let s = structure(&missing_parent);
+    assert_eq!(s.left_out, [within(&[90], at(999, EntityCause::Missing))]);
+    assert_eq!((s.occurrences.len(), s.roots), (0, vec![1]));
     let not_a_definition = two() + "#90=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#51,$);\n";
     assert_eq!(
-        refused(&not_a_definition),
-        within(
+        left_out(&not_a_definition),
+        [within(
             &[90],
             at(
                 51,
@@ -823,27 +833,53 @@ fn refusals_say_why() {
                     found: "PRODUCT".into(),
                 }
             )
-        )
+        )]
     );
     let missing_product = String::from(BASE)
         + "#53=PRODUCT_DEFINITION_FORMATION('','',#51);\n#50=PRODUCT_DEFINITION('design','',#53,#8);\n";
-    assert_eq!(refused(&missing_product), at(51, EntityCause::Missing));
+    // The definition is kept, without a product.
+    let s = structure(&missing_product);
+    assert_eq!(s.left_out, [within(&[50], at(51, EntityCause::Missing))]);
+    assert_eq!(
+        (s.definitions[0].formation, s.definitions[0].product),
+        (Some(53), None)
+    );
+    let missing_formation = String::from(BASE) + "#50=PRODUCT_DEFINITION('design','',#53,#8);\n";
+    let s = structure(&missing_formation);
+    assert_eq!(s.left_out, [within(&[50], at(53, EntityCause::Missing))]);
+    assert_eq!(
+        (s.definitions[0].formation, s.definitions[0].product),
+        (None, None)
+    );
     let missing_rep = two() + "#61=SHAPE_DEFINITION_REPRESENTATION(#54,#999);\n";
-    assert_eq!(refused(&missing_rep), at(999, EntityCause::Missing));
+    assert_eq!(
+        left_out(&missing_rep),
+        [within(&[61], at(999, EntityCause::Missing))]
+    );
     let not_a_rep = two() + "#61=SHAPE_DEFINITION_REPRESENTATION(#54,#101);\n";
     assert_eq!(
-        refused(&not_a_rep),
-        at(
-            101,
-            EntityCause::WrongType {
-                expected: "a representation",
-                found: "MANIFOLD_SOLID_BREP".into(),
-            }
-        )
+        left_out(&not_a_rep),
+        [within(
+            &[61],
+            at(
+                101,
+                EntityCause::WrongType {
+                    expected: "a representation",
+                    found: "MANIFOLD_SOLID_BREP".into(),
+                }
+            )
+        )]
     );
     let missing_item = two()
         + "#60=SHAPE_REPRESENTATION('',(#101,#999),$);\n#61=SHAPE_DEFINITION_REPRESENTATION(#54,#60);\n";
-    assert_eq!(refused(&missing_item), at(999, EntityCause::Missing));
+    let s = structure(&missing_item);
+    assert_eq!(s.left_out, [within(&[60], at(999, EntityCause::Missing))]);
+    let items: Vec<u64> = s.representations[0]
+        .items
+        .iter()
+        .map(|i| i.entity)
+        .collect();
+    assert_eq!(items, [101]);
     let mapped = |rest: &str| {
         two()
             + "#60=SHAPE_REPRESENTATION('',(#110),#20);\n#61=SHAPE_DEFINITION_REPRESENTATION(#54,#60);\n#110=MAPPED_ITEM('',#111,#112);\n#112=AXIS2_PLACEMENT_3D('',#113,$,$);\n#113=CARTESIAN_POINT('',(0.,0.,0.));\n"
@@ -929,14 +965,14 @@ fn refusals_say_why() {
     );
     let styled = |rest: &str| two() + rest;
     assert_eq!(
-        refused(&styled("#170=STYLED_ITEM('',(),#999);\n")),
-        within(&[170], at(999, EntityCause::Missing))
+        left_out(&styled("#170=STYLED_ITEM('',(),#999);\n")),
+        [within(&[170], at(999, EntityCause::Missing))]
     );
     assert_eq!(
-        refused(&styled(
+        left_out(&styled(
             "#170=STYLED_ITEM('',(#171),#101);\n#171=PRESENTATION_STYLE_ASSIGNMENT((#172));\n#172=SURFACE_STYLE_USAGE(.BOTH.,#173);\n#173=SURFACE_SIDE_STYLE('',(#174));\n#174=SURFACE_STYLE_RENDERING(.NORMAL_SHADING.,#175);\n#175=COLOUR_RGB('',1.,$,0.);\n"
         )),
-        within(
+        [within(
             &[170],
             at(
                 175,
@@ -945,14 +981,33 @@ fn refusals_say_why() {
                     expected: "a number smaller than 1e9 in size",
                 }
             )
-        )
+        )]
     );
     let placed = two()
         + "#60=SHAPE_REPRESENTATION('',(),$);\n#80=SHAPE_REPRESENTATION('',(),$);\n#90=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#70,$);\n#91=PRODUCT_DEFINITION_SHAPE('','',#90);\n#93=(REPRESENTATION_RELATIONSHIP('','',#60,#80)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#92)SHAPE_REPRESENTATION_RELATIONSHIP());\n#94=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#93,#91);\n";
+    // The relationship, and with it the placement it gives: the occurrence stays, unplaced.
+    let s = structure(&placed);
     assert_eq!(
-        refused(&placed),
-        within(&[93], at(92, EntityCause::Missing))
+        s.left_out,
+        [
+            within(&[93], at(92, EntityCause::Missing)),
+            within(&[94, 93], at(92, EntityCause::Missing)),
+        ]
     );
+    assert!(s.links.is_empty());
+    assert!(s.occurrences[0].placements.is_empty());
+    // A property of nothing, and the shape that hangs on it.
+    let property = two()
+        + "#60=SHAPE_REPRESENTATION('',(#101),$);\n#61=SHAPE_DEFINITION_REPRESENTATION(#62,#60);\n#62=PRODUCT_DEFINITION_SHAPE('','',#999);\n";
+    let s = structure(&property);
+    assert_eq!(
+        s.left_out,
+        [
+            within(&[61, 62], at(999, EntityCause::Missing)),
+            within(&[62], at(999, EntityCause::Missing)),
+        ]
+    );
+    assert_eq!(s.representations[0].items[0].entity, 101);
 }
 
 /// An `ITEM_DEFINED_TRANSFORMATION` written with its items the other way round from the

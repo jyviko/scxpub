@@ -33,6 +33,9 @@
 // (row PF5012): `Graph` and its nesting checks are gone (a cycle or a too deep assembly is cut
 // where `instances` expands it, which gives `Expanded` with what it left out), and a mapped
 // item that cannot be read is `ItemKind::Unread` (new: `mapped_representation`).
+// Every other record that cannot be read is left out and named too (row PF7478, the pin's
+// kernel `index`, which skips it unsaid): `Faults` (new) and `ProductStructure::left_out`;
+// `index_of` became `Faults::needed`, and a definition's formation and product are optional.
 //! The product structure of a STEP file as plain data: the products and their definitions
 //! (ISO 10303-41), the shape representations with their items and contexts (ISO 10303-43),
 //! the relationships between representations with or without a transformation and the
@@ -52,14 +55,15 @@
 //! entity id order. Bodies and the items a style colours are referred to by their entity ids:
 //! their topology is read elsewhere.
 //!
-//! Input is hostile: every reference the structure follows must exist and be of the expected
-//! kind, except that a mapped item whose map, origin or target cannot be read is kept as
-//! [`ItemKind::Unread`] with its fault. An assembly that cycles or nests past
+//! Input is hostile: a record with a reference that does not exist or is not of the expected
+//! kind is left out and named in [`ProductStructure::left_out`], one behaviour for every
+//! record of the structure and its styles, and the rest is read; a mapped item whose map,
+//! origin or target cannot be read is kept as [`ItemKind::Unread`] with its fault. An assembly that cycles or nests past
 //! [`MAX_ASSEMBLY_DEPTH`] is cut where it is expanded ([`ProductStructure::instances`]), which
 //! also stops past [`MAX_VISITS`] instances; what is cut is listed with its fault, the rest
 //! is kept (as the pin's walk, which leaves out and goes on). Reading is linear in the file: a sub-assembly
 //! shared at every level is read once, and only its expansion grows with its uses. Nothing is
-//! pre-allocated from a count in the file, and every refusal is a typed [`P21Error`] naming
+//! pre-allocated from a count in the file, and every fault is a typed [`P21Error`] naming
 //! the instance at fault, never a panic.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -101,6 +105,17 @@ pub struct ProductStructure {
     pub roots: Vec<usize>,
     /// Every styled item.
     pub styles: Vec<StyledItem>,
+    /// The links (indices into [`Self::links`], ascending) that place a component: those a
+    /// `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` names, but for one that says it is of something
+    /// other than an occurrence (a part's own shape). Such a link does not say its two
+    /// representations are one shape, whether or not the occurrence it is for could be read.
+    pub placing: Vec<usize>,
+    /// What the file gets wrong, in the order of the records at fault: a record left out
+    /// (a relationship, an occurrence, a shape or placement of one, a styled item), an item a
+    /// representation lists that is not in the file, or a definition kept without its product.
+    /// Each is the fault within that record ([`P21Error::Within`]). The rest is read, as the
+    /// pin's kernel walk does (`step_in/mod.rs`, `index`, which passes over them unsaid).
+    pub left_out: Vec<P21Error>,
 }
 
 /// `PRODUCT`.
@@ -126,12 +141,14 @@ pub struct Definition {
     pub id: String,
     /// Its `description` (empty when `$`).
     pub description: String,
-    /// The `PRODUCT_DEFINITION_FORMATION` it defines (entity id).
-    pub formation: u64,
+    /// The `PRODUCT_DEFINITION_FORMATION` it defines (entity id); `None` where the file has
+    /// none, which [`ProductStructure::left_out`] says.
+    pub formation: Option<u64>,
     /// That formation's `id`, the product's revision (empty when `$`).
     pub revision: String,
-    /// The product of that formation (index into [`ProductStructure::products`]).
-    pub product: usize,
+    /// The product of that formation (index into [`ProductStructure::products`]); `None` where
+    /// the file has none, which [`ProductStructure::left_out`] says.
+    pub product: Option<usize>,
     /// The representations a `SHAPE_DEFINITION_REPRESENTATION` gives its shape (indices into
     /// [`ProductStructure::representations`]), in the order of those entities.
     pub shapes: Vec<usize>,
@@ -476,9 +493,9 @@ pub fn representation_params(e: &Instance) -> Option<&[Param]> {
     }
 }
 
-/// [`representation_params`] of `#id`, or its refusal.
+/// [`representation_params`] of `#id`, whose items are a list, or its refusal.
 fn representation_of(id: u64, e: &Instance) -> Result<&[Param]> {
-    representation_params(e).ok_or_else(|| {
+    let p = representation_params(e).ok_or_else(|| {
         P21Error::entity(
             id,
             EntityCause::WrongType {
@@ -486,7 +503,15 @@ fn representation_of(id: u64, e: &Instance) -> Result<&[Param]> {
                 found: e.name().to_owned(),
             },
         )
-    })
+    })?;
+    refs(id, p, 1).map(|_| p)
+}
+
+/// Parameter `index` of `#id`'s record `p`: a representation of the file.
+fn representation_ref(ex: &Exchange, id: u64, p: &[Param], index: usize) -> Result<u64> {
+    let rep = reference(id, p, index)?;
+    representation_of(rep, entity(ex, rep)?)?;
+    Ok(rep)
 }
 
 /// The kind of body an entity type names, if it is one a representation lists as a body.
@@ -845,14 +870,33 @@ fn styled_item(ex: &Exchange, id: u64, e: &Instance) -> Result<Option<StyledItem
     Ok(Some(out))
 }
 
-/// Index of `#id` in an id → index map, or the refusal of `#id` where `what` was needed.
-fn index_of(
-    ex: &Exchange,
-    map: &BTreeMap<u64, usize>,
-    id: u64,
-    what: &'static str,
-) -> Result<usize> {
-    map.get(&id).copied().ok_or_else(|| not_a(ex, id, what))
+/// The records that could not be read, each with its fault within it.
+#[derive(Default)]
+struct Faults(BTreeMap<u64, P21Error>);
+
+impl Faults {
+    /// The value read, or `None` and the fault kept for record `#id` (its first).
+    fn keep<T>(&mut self, id: u64, read: Result<T>) -> Option<T> {
+        read.map_err(|e| self.0.entry(id).or_insert_with(|| e.within(id)))
+            .ok()
+    }
+
+    /// The value `map` holds for `#id`, or why there is none: its own fault where it was left
+    /// out, else [`not_a`] `what`.
+    fn needed<T: Copy>(
+        &self,
+        ex: &Exchange,
+        map: &BTreeMap<u64, T>,
+        id: u64,
+        what: &'static str,
+    ) -> Result<T> {
+        map.get(&id).copied().ok_or_else(|| {
+            self.0
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| not_a(ex, id, what))
+        })
+    }
 }
 
 /// The map (`REPRESENTATION_MAP`) mapped item `#item` uses and the representation it maps,
@@ -863,9 +907,14 @@ fn mapped_representation(ex: &Exchange, item: u64, ie: &Instance) -> Result<(u64
     if me.name() != "REPRESENTATION_MAP" {
         return Err(not_a(ex, map, "REPRESENTATION_MAP"));
     }
-    let rep = reference(map, me.params(), 1)?;
-    representation_of(rep, entity(ex, rep)?)?;
-    Ok((map, rep))
+    Ok((map, representation_ref(ex, map, me.params(), 1)?))
+}
+
+/// The context representation `#rep` names, if it names one.
+fn context_id(ex: &Exchange, rep: u64) -> Option<u64> {
+    representation_params(ex.get(rep)?)?
+        .get(2)
+        .and_then(Param::as_ref_id)
 }
 
 /// The transformation of relationship `#id` between `rep_1` and `rep_2` (indices into
@@ -923,15 +972,16 @@ fn transformation(
 
 /// Reads the product structure of `ex`.
 ///
+/// A record that cannot be read is left out and named in [`ProductStructure::left_out`] (its
+/// reference is missing or of the wrong kind, a parameter is of the wrong kind, a placement is
+/// one the geometry reader refuses or is in a context without a single length unit), never the
+/// whole structure. A mapped item's fault is kept on the item ([`ItemKind::Unread`]); an
+/// assembly's cycle or depth is met by [`ProductStructure::instances`]. A definition whose
+/// parent alone is missing is no root: nothing says where it belongs, so no root reaches it.
+///
 /// # Errors
 ///
-/// [`P21Error`] naming the instance at fault: a reference the structure follows that is
-/// missing or of the wrong kind ([`EntityCause::Missing`], [`EntityCause::WrongType`]), a
-/// parameter of the wrong kind ([`EntityCause::BadParam`]), a placement the geometry reader
-/// refuses, or a placement or transformation operator in a context without a single length
-/// unit ([`EntityCause::Units`]). A mapped item's fault is kept on the item
-/// ([`ItemKind::Unread`]); an assembly's cycle or depth is met by
-/// [`ProductStructure::instances`].
+/// None today: every fault met is a record's own.
 pub fn read(ex: &Exchange) -> Result<ProductStructure> {
     read_assuming(ex, None)
 }
@@ -949,14 +999,17 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     // Shape aspects of definitions: PRODUCT_DEFINITION_SHAPE / PROPERTY_DEFINITION → what it
     // defines.
     let mut pds: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut sdrs: Vec<(u64, u64)> = Vec::new(); // (PDS, rep)
+    let mut sdrs: Vec<(u64, u64)> = Vec::new(); // (SDR, PDS)
     let mut cdsrs: Vec<(u64, u64, u64)> = Vec::new(); // (CDSR, relationship, PDS)
+    // The relationships that place a component ([`ProductStructure::placing`]).
+    let mut placing: BTreeSet<u64> = BTreeSet::new();
     let mut occurrence_ids: Vec<u64> = Vec::new();
     let mut definition_ids: Vec<u64> = Vec::new();
-    let mut link_ids: Vec<u64> = Vec::new();
+    let mut link_ids: Vec<(u64, [u64; 2])> = Vec::new(); // (relationship, its representations)
     // Representations to read: those listing a body here, more as they are reached.
     let mut pending: Vec<u64> = Vec::new();
     let mut products: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut faults = Faults::default();
     for (id, e) in all.iter() {
         let p = e.params();
         match e.name() {
@@ -973,21 +1026,35 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                 definition_ids.push(id);
             }
             "PRODUCT_DEFINITION_SHAPE" | "PROPERTY_DEFINITION" => {
-                pds.insert(id, reference(id, p, 2)?);
+                let of = reference(id, p, 2).and_then(|of| entity(ex, of).map(|_| of));
+                if let Some(of) = faults.keep(id, of) {
+                    pds.insert(id, of);
+                }
             }
             "SHAPE_DEFINITION_REPRESENTATION" => {
-                sdrs.push((reference(id, p, 0)?, reference(id, p, 1)?));
+                if let Some(d) = faults.keep(id, reference(id, p, 0)) {
+                    sdrs.push((id, d));
+                }
             }
             "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => {
-                cdsrs.push((id, reference(id, p, 0)?, reference(id, p, 1)?));
+                let rel = reference(id, p, 0);
+                let of = reference(id, p, 1);
+                if let (Ok(rel), Err(_)) = (&rel, &of) {
+                    // What it places is not said, but it is a placement.
+                    placing.insert(*rel);
+                }
+                cdsrs.extend(faults.keep(id, rel.and_then(|rel| Ok((id, rel, of?)))));
             }
             n if occurrence_kind(n).is_some() => occurrence_ids.push(id),
             _ => {}
         }
         if let Some(l) = link_params(e) {
-            link_ids.push(id);
-            pending.push(reference(id, l.reps, 2)?);
-            pending.push(reference(id, l.reps, 3)?);
+            let reps = representation_ref(ex, id, l.reps, 2)
+                .and_then(|r1| Ok([r1, representation_ref(ex, id, l.reps, 3)?]));
+            if let Some(reps) = faults.keep(id, reps) {
+                link_ids.push((id, reps));
+                pending.extend(reps);
+            }
         }
         if let Some(items) = representation_params(e)
             .and_then(|rp| rp.get(1))
@@ -1004,46 +1071,69 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     // Definitions and their products.
     let mut definitions: BTreeMap<u64, usize> = BTreeMap::new();
     for id in definition_ids {
-        let p = entity(ex, id)?.params();
-        let formation = reference(id, p, 2)?;
-        let formation_params = entity(ex, formation)?.params();
-        let of_product = reference(formation, formation_params, 2)?;
+        let Some(e) = ex.get(id) else { continue };
+        let p = e.params();
+        // A definition whose product cannot be read is still a part: it is kept without one.
+        let formation = faults.keep(
+            id,
+            reference(id, p, 2).and_then(|f| Ok((f, entity(ex, f)?.params()))),
+        );
+        let product = formation.and_then(|(f, params)| {
+            let product =
+                reference(f, params, 2).and_then(|of| faults.needed(ex, &products, of, "PRODUCT"));
+            faults.keep(id, product)
+        });
         definitions.insert(id, out.definitions.len());
         out.definitions.push(Definition {
             entity: id,
             id: text(p.first()),
             description: text(p.get(1)),
-            formation,
-            revision: text(formation_params.first()),
-            product: index_of(ex, &products, of_product, "PRODUCT")?,
+            formation: formation.map(|(f, _)| f),
+            revision: text(formation.and_then(|(_, params)| params.first())),
+            product,
             shapes: Vec::new(),
         });
     }
     // Shapes of definitions: SHAPE_DEFINITION_REPRESENTATION of a PRODUCT_DEFINITION_SHAPE of a
     // PRODUCT_DEFINITION (one of anything else, a shape aspect's, is not the product's shape).
     let mut shapes: Vec<(usize, u64)> = Vec::new();
-    for &(d, rep) in &sdrs {
-        let of = *pds.get(&d).ok_or_else(|| not_a(ex, d, PROPERTY))?;
-        if let Some(&def) = definitions.get(&of) {
+    for &(id, d) in &sdrs {
+        let shape = || {
+            let of = faults.needed(ex, &pds, d, PROPERTY)?;
+            let Some(&def) = definitions.get(&of) else {
+                return Ok(None);
+            };
+            let rep = representation_ref(ex, id, entity(ex, id)?.params(), 1)?;
+            Ok(Some((def, rep)))
+        };
+        let shape = shape();
+        if let Some((def, rep)) = faults.keep(id, shape).flatten() {
             shapes.push((def, rep));
             pending.push(rep);
         }
     }
     // Every representation reached, and the maps its mapped items use.
     let mut reps: BTreeSet<u64> = BTreeSet::new();
-    let mut maps: BTreeSet<u64> = BTreeSet::new();
+    let mut maps: BTreeMap<u64, u64> = BTreeMap::new(); // map → the representation it maps
     while let Some(r) = pending.pop() {
         if !reps.insert(r) {
             continue;
         }
-        let rp = representation_of(r, entity(ex, r)?)?;
-        for item in refs(r, rp, 1)? {
-            let ie = entity(ex, item)?;
+        // Every one pending was checked to be a representation where it was named, or lists a body.
+        let Some(items) = ex
+            .get(r)
+            .and_then(representation_params)
+            .and_then(|p| refs(r, p, 1).ok())
+        else {
+            continue;
+        };
+        for item in items {
+            let Some(ie) = ex.get(item) else { continue };
             // A mapped item whose map cannot be read is left out below ([`ItemKind::Unread`]).
             if ie.name() == "MAPPED_ITEM"
                 && let Ok((map, rep)) = mapped_representation(ex, item, ie)
             {
-                maps.insert(map);
+                maps.insert(map, rep);
                 pending.push(rep);
             }
         }
@@ -1062,16 +1152,14 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     // whose origin cannot be read is not kept: its mapped items are left out with its fault.
     let mut map_index: BTreeMap<u64, usize> = BTreeMap::new();
     let mut unread_maps: BTreeMap<u64, P21Error> = BTreeMap::new();
-    for &m in &maps {
-        let p = entity(ex, m)?.params();
-        let rep = reference(m, p, 1)?;
-        let representation = index_of(ex, &rep_index, rep, "a representation")?;
-        let ctx = context_of(
-            representation_of(rep, entity(ex, rep)?)?
-                .get(2)
-                .and_then(Param::as_ref_id),
-        );
-        match frame(ex, reference(m, p, 0)?, frame_units(&ctx, assume)) {
+    for (&m, &rep) in &maps {
+        let (Some(e), Some(&representation)) = (ex.get(m), rep_index.get(&rep)) else {
+            continue;
+        };
+        let ctx = context_of(context_id(ex, rep));
+        let origin = reference(m, e.params(), 0)
+            .and_then(|origin| frame(ex, origin, frame_units(&ctx, assume)));
+        match origin {
             Ok(origin) => {
                 map_index.insert(m, out.maps.len());
                 out.maps.push(RepresentationMap {
@@ -1085,14 +1173,19 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             }
         }
     }
+    // Items a representation lists that are not in the file.
+    let mut no_items: Vec<P21Error> = Vec::new();
     for &r in &reps {
-        let e = entity(ex, r)?;
-        let rp = representation_of(r, e)?;
-        let context = rp.get(2).and_then(Param::as_ref_id);
+        let Some(e) = ex.get(r) else { continue };
+        let rp = representation_params(e).unwrap_or_default();
+        let context = context_id(ex, r);
         let ctx = context_of(context);
         let mut items = Vec::new();
-        for item in refs(r, rp, 1)? {
-            let ie = entity(ex, item)?;
+        for item in refs(r, rp, 1).into_iter().flatten() {
+            let Some(ie) = ex.get(item) else {
+                no_items.push(P21Error::entity(item, EntityCause::Missing).within(r));
+                continue;
+            };
             let kind = if let Some(b) = body_kind(ie.name()) {
                 ItemKind::Body(b)
             } else if ie.name() == "MAPPED_ITEM" {
@@ -1102,7 +1195,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                         return Err(e.clone());
                     }
                     Ok(ItemKind::Mapped {
-                        map: index_of(ex, &map_index, map, "REPRESENTATION_MAP")?,
+                        map: faults.needed(ex, &map_index, map, "REPRESENTATION_MAP")?,
                         target: frame(
                             ex,
                             reference(item, ie.params(), 2)?,
@@ -1130,31 +1223,24 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         });
     }
     for &(def, rep) in &shapes {
-        let r = index_of(ex, &rep_index, rep, "a representation")?;
-        if let Some(d) = out.definitions.get_mut(def) {
+        if let (Some(d), Some(&r)) = (out.definitions.get_mut(def), rep_index.get(&rep)) {
             d.shapes.push(r);
         }
     }
     // Relationships between representations.
     let mut links: BTreeMap<u64, usize> = BTreeMap::new();
-    for id in link_ids {
-        let Some(l) = link_params(entity(ex, id)?) else {
+    for (id, [r1, r2]) in link_ids {
+        let (Some(l), Some(&rep_1), Some(&rep_2)) = (
+            ex.get(id).and_then(link_params),
+            rep_index.get(&r1),
+            rep_index.get(&r2),
+        ) else {
             continue;
         };
-        let rep_1 = index_of(
-            ex,
-            &rep_index,
-            reference(id, l.reps, 2)?,
-            "a representation",
-        )?;
-        let rep_2 = index_of(
-            ex,
-            &rep_index,
-            reference(id, l.reps, 3)?,
-            "a representation",
-        )?;
-        let transformation = transformation(ex, &out, id, (rep_1, rep_2), l.operator, assume)
-            .map_err(|e| e.within(id))?;
+        let transformation = transformation(ex, &out, id, (rep_1, rep_2), l.operator, assume);
+        let Some(transformation) = faults.keep(id, transformation) else {
+            continue;
+        };
         links.insert(id, out.links.len());
         out.links.push(Link {
             entity: id,
@@ -1165,14 +1251,30 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     }
     // Assembly occurrences and their placements.
     let mut occurrences: BTreeMap<u64, usize> = BTreeMap::new();
+    // Definitions an occurrence uses, one left out for its parent among them.
+    let mut used = vec![false; out.definitions.len()];
     for id in occurrence_ids {
-        let e = entity(ex, id)?;
+        let Some(e) = ex.get(id) else { continue };
         let p = e.params();
         let Some(kind) = occurrence_kind(e.name()) else {
             continue;
         };
-        let parent = reference(id, p, 3)?;
-        let child = reference(id, p, 4)?;
+        let definition = |index: usize| {
+            faults.needed(
+                ex,
+                &definitions,
+                reference(id, p, index)?,
+                "PRODUCT_DEFINITION",
+            )
+        };
+        let (parent, child) = (definition(3), definition(4));
+        if let Some(u) = child.as_ref().ok().and_then(|&c| used.get_mut(c)) {
+            *u = true;
+        }
+        let ends = parent.and_then(|parent| Ok((parent, child?)));
+        let Some((parent, child)) = faults.keep(id, ends) else {
+            continue;
+        };
         occurrences.insert(id, out.occurrences.len());
         out.occurrences.push(Occurrence {
             entity: id,
@@ -1180,36 +1282,47 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             id: text(p.first()),
             name: text(p.get(1)),
             description: text(p.get(2)),
-            parent: index_of(ex, &definitions, parent, "PRODUCT_DEFINITION")
-                .map_err(|e| e.within(id))?,
-            child: index_of(ex, &definitions, child, "PRODUCT_DEFINITION")
-                .map_err(|e| e.within(id))?,
+            parent,
+            child,
             reference_designator: p.get(5).and_then(Param::as_str).map(str::to_string),
             placements: Vec::new(),
         });
     }
-    for &(_, rel, d) in &cdsrs {
-        let link = index_of(ex, &links, rel, "a representation relationship")?;
-        let of = *pds.get(&d).ok_or_else(|| not_a(ex, d, PROPERTY))?;
+    for &(id, rel, d) in &cdsrs {
+        // Kept apart from whether the occurrence was read: one left out must not turn its
+        // placement into a link that joins two products' shapes.
+        let occurs = pds
+            .get(&d)
+            .and_then(|&of| ex.get(of))
+            .is_none_or(|e| occurrence_kind(e.name()).is_some());
+        if occurs {
+            placing.insert(rel);
+        }
+        let placed = || {
+            let of = faults.needed(ex, &pds, d, PROPERTY)?;
+            let link = faults.needed(ex, &links, rel, "a representation relationship")?;
+            Ok((of, link))
+        };
+        let placed = placed();
         // One for anything but an occurrence (a file may give a part's own shape this way)
         // places nothing; its relationship is a link like any other.
-        if let Some(o) = occurrences
-            .get(&of)
-            .and_then(|&o| out.occurrences.get_mut(o))
+        if let Some((of, link)) = faults.keep(id, placed)
+            && let Some(o) = occurrences
+                .get(&of)
+                .and_then(|&o| out.occurrences.get_mut(o))
         {
             o.placements.push(link);
         }
     }
-    // Which definitions are used: an assembly that cycles or nests too deep is bounded where
+    // The roots are the definitions nothing uses: an assembly that cycles or nests too deep is bounded where
     // it is expanded ([`ProductStructure::instances`]), and a chain of mapped items where its
     // bodies are walked, each leaving out what it cannot reach, as the pin's walk does
     // (kernel `step_in/mod.rs`, `node` and `rep_bodies`): never the whole structure.
-    let mut used = vec![false; out.definitions.len()];
-    for o in &out.occurrences {
-        if let Some(u) = used.get_mut(o.child) {
-            *u = true;
-        }
-    }
+    out.placing = placing
+        .iter()
+        .filter_map(|rel| links.get(rel).copied())
+        .collect();
+    out.placing.sort_unstable();
     out.roots = used
         .iter()
         .enumerate()
@@ -1218,10 +1331,12 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         .collect();
     // Styles.
     for (id, e) in all.iter() {
-        if let Some(s) = styled_item(ex, id, e).map_err(|e| e.within(id))? {
-            out.styles.push(s);
-        }
+        out.styles
+            .extend(faults.keep(id, styled_item(ex, id, e)).flatten());
     }
+    out.left_out = no_items;
+    out.left_out.extend(faults.0.into_values());
+    out.left_out.sort_by_key(P21Error::id);
     Ok(out)
 }
 

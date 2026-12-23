@@ -150346,3 +150346,20 @@ sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured
   the bridge; three ends in a row in four spacings, wide records and ends off their vertices, each in every order of operands and edges.
 - sampled: none. retries: none. slow-downs: for operands with wires only, 9,000 to 22,000 instructions a wire (the union of a block and 4,000 wires: 1.3 times
   main's where they are clear of it, 1.2 times where they go through it), in proportion to the wires.
+
+## PF7478 as built (2026-12-23, area-step-orphan-usage): a broken record of the product structure is left out and named
+
+- Before: a `NEXT_ASSEMBLY_USAGE_OCCURRENCE` naming a product definition the file does not have refused the whole product structure, so the file came in without names, colours or placements, or not at all in a reader that
+  needs the structure.
+- Now every record of that family that names a missing or wrong entity is left out by itself: definitions' shapes and properties, shape representations and their items, context-dependent representations, representation
+  relationships, occurrences and styled items. `ProductStructure::left_out` holds the reason of each, sorted by record. The rest is read, and the solids come in.
+- The import's report names each (`ImportWarning::RecordLeftOut`), and the products that no top-level product reaches (`ImportWarning::ProductsNotReached`: their record ids, the first one's name, and whether some are components
+  of one another).
+- The pin: `kernel-solidcore` `step_in::index` and `node` skip such a record without a word, and `products_no_root_reaches` says what was not reached; its other reader, `solidcore-record` `step/product.rs`, refuses. scx takes the first
+  one's result and names the record too.
+- A relationship that a `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` names places a component, whether or not its occurrence could be read (`ProductStructure::placing`); only one said to be of something else, a part's own shape,
+  joins two representations into one shape. Otherwise an occurrence left out would turn its placement into such a link and put the orphan's solid in another product.
+- A child of an occurrence whose parent is missing counts as used: it is not made a top-level product, as in the pin.
+- Tests: scx-p21 `broken_records_are_left_out_and_say_why`; scx-step `a_placement_link_of_a_broken_usage_joins_no_shapes`, `a_definition_without_its_product_is_named_and_the_solids_are_read`, and the pin's `an_orphan_chain_is_not_called_a_cycle`,
+  `a_cycle_no_top_level_product_reaches_is_said`, `a_cycle_under_a_top_level_product_is_not_called_unreachable`.
+- sampled: none. retries: none.

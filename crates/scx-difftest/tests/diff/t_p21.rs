@@ -842,6 +842,9 @@ struct Corpus {
     part42: Tally,
     part42_refused: usize,
     products: Tally,
+    /// Product structures scx reads with broken records left out and the pin's record reader
+    /// refuses whole (PF7478).
+    products_partial: usize,
     /// The pin's unit defects (research 74 §23): where the file leaves a unit out, or lists two,
     /// or states several uncertainties, scx says so and the pin reads mm / rad / the last one.
     pin_units: PinUnits,
@@ -985,20 +988,53 @@ fn kind(n: &str) -> Option<Kind> {
     }
 }
 
-/// scx's product structure as text in the pin's shape, with each representation's context
-/// written as the pin reads it (a missing unit as the pin's default). `Err(true)`:
-/// refused for want of a length unit, which the pin reads in millimetres; `Err(false)`: any
-/// other refusal. `Ok((text, comparable))`: `comparable` is false where the pin's reading of a
-/// context is its defect with no value to compare (conflicting units, several uncertainties).
-fn product_x(ex: &x::Exchange, n: &mut PinUnits) -> Result<(String, bool), bool> {
-    let ps = x::product::read(ex).map_err(|e| format!("{e:?}").contains("Units("))?;
-    let mut text = format!("{ps:?}");
-    // The formation's id (the revision) is scx's own field (PF6089): the pin's definition has
+/// scx's product read against the pin's record reader.
+enum ProductRead {
+    /// Refused for want of a length unit, which the pin reads in millimetres.
+    NoUnit,
+    /// Any other refusal.
+    Refused,
+    /// Read with broken records left out and named (PF7478).
+    Partial,
+    /// The structure as text in the pin's shape, each representation's context written as the
+    /// pin reads it (a missing unit as the pin's default); `comparable` is false where the
+    /// pin's reading of a context is its defect with no value to compare (conflicting units,
+    /// several uncertainties).
+    Whole { text: String, comparable: bool },
+}
+
+fn product_x(
+    read: &Result<x::product::ProductStructure, x::P21Error>,
+    n: &mut PinUnits,
+) -> ProductRead {
+    let ps = match read {
+        Ok(ps) => ps,
+        Err(e) if format!("{e:?}").contains("Units(") => return ProductRead::NoUnit,
+        Err(_) => return ProductRead::Refused,
+    };
+    if !ps.left_out.is_empty() {
+        return ProductRead::Partial;
+    }
+    // scx's own last two fields, which the pin's structure has not: only those at the end, as a
+    // product may have any name.
+    let text = format!("{ps:?}");
+    let own = format!(", placing: {:?}, left_out: [] }}", ps.placing);
+    let mut text = match text.strip_suffix(&own) {
+        Some(shared) => format!("{shared} }}"),
+        None => panic!("ProductStructure no longer ends in `placing` and `left_out`"),
+    };
+    // Every definition has its formation and product here, the pin's plain fields. The formation's id (the revision) is scx's own field (PF6089): the pin's definition has
     // none, so it is left out of the text compared.
     for d in &ps.definitions {
+        let (Some(formation), Some(product)) = (d.formation, d.product) else {
+            return ProductRead::Partial;
+        };
         text = text.replace(
-            &format!("formation: {}, revision: {:?}, ", d.formation, d.revision),
-            &format!("formation: {}, ", d.formation),
+            &format!(
+                "formation: Some({formation}), revision: {:?}, product: Some({product}), ",
+                d.revision
+            ),
+            &format!("formation: {formation}, product: {product}, "),
         );
     }
     let mut comparable = true;
@@ -1013,7 +1049,7 @@ fn product_x(ex: &x::Exchange, n: &mut PinUnits) -> Result<(String, bool), bool>
         );
         text = text.replace(&format!("{:?}", r.units), &pin_form);
     }
-    Ok((text, comparable))
+    ProductRead::Whole { text, comparable }
 }
 
 fn compare_file(name: &str, text: &str, c: &mut Corpus) {
@@ -1137,25 +1173,34 @@ fn compare_file(name: &str, text: &str, c: &mut Corpus) {
         }
     }
     // The contexts' own tally counts the pin's unit defects; these reads are not counted again.
-    let a = product_x(ex, &mut PinUnits::default());
-    if a != product_x(ex, &mut PinUnits::default()) {
+    let read = x::product::read(ex);
+    // The whole structure, what was left out and in which order among it.
+    if format!("{read:?}") != format!("{:?}", x::product::read(ex)) {
         c.products.unstable.push(name.to_owned());
     }
     let b = &p.product;
-    match &a {
-        // Refused for want of a length unit where the pin reads in millimetres: its defect.
-        Err(true) if b.is_ok() => c.pin_units.refused += 1,
-        Ok((_, false)) => {}
-        _ => {
-            let a = a.map(|x| x.0).map_err(|_| ());
-            let ha = hash_text(&a);
-            c.products.take(ha == *b, false, || {
-                let cut =
-                    |r: &Result<String, ()>| format!("{r:?}").chars().take(400).collect::<String>();
-                format!("{name}: product: scx {}\n  pin hash {b:?}", cut(&a))
-            });
+    let a = match product_x(&read, &mut PinUnits::default()) {
+        // Its defect.
+        ProductRead::NoUnit if b.is_ok() => {
+            c.pin_units.refused += 1;
+            return;
         }
-    }
+        // Meant to differ: it says nothing of what scx kept, which scx-step's own tests do.
+        ProductRead::Partial if b.is_err() => {
+            c.products_partial += 1;
+            return;
+        }
+        ProductRead::Whole {
+            comparable: false, ..
+        } => return,
+        ProductRead::Whole { text, .. } => Ok(text),
+        ProductRead::NoUnit | ProductRead::Refused | ProductRead::Partial => Err(()),
+    };
+    let ha = hash_text(&a);
+    c.products.take(ha == *b, false, || {
+        let cut = |r: &Result<String, ()>| format!("{r:?}").chars().take(400).collect::<String>();
+        format!("{name}: product: scx {}\n  pin hash {b:?}", cut(&a))
+    });
 }
 
 /// One instance's records, fingerprinted.
@@ -1227,6 +1272,10 @@ fn p21_corpus() {
     println!(
         "difftest t_p21::corpus_part42: {} reads refused by both readers",
         c.part42_refused
+    );
+    println!(
+        "difftest t_p21::corpus_products: {} read with broken records left out where the pin refuses",
+        c.products_partial
     );
     for (name, t) in &all {
         assert!(
