@@ -517,6 +517,38 @@ fn a_round_rim_to_a_square_one_is_four_faces() {
     assert!((vol(&s) - want).abs() < room, "{} against {want}", vol(&s));
 }
 
+/// The same split with a crown, held to G2 and G3: on the round side the blend still repeats the
+/// wall (straight up the axis, no bend across) at every station, between them and across the
+/// edges where the faces meet, and leaves it equally fast either side of those.
+#[test]
+fn a_crown_and_a_high_order_hold_across_a_smooth_split() {
+    let low = cylinder(&upright(0.0, 0.0, 0.0), mm(20.0), mm(20.0), &doc())
+        .unwrap()
+        .body;
+    let high = boxed(0.0, 0.0, 40.0, 24.0, 20.0);
+    let (rl, rh) = (ring(&low, 20.0), ring(&high, 40.0));
+    for order in [EndOrder::G2, EndOrder::G3] {
+        let (sl, sh) = (side(&low, &rl, order), side(&high, &rh, order));
+        let out = with_cx(|cx| blend_between(&sl, &sh, [0.7, 0.2], 41, cx)).unwrap();
+        assert_eq!(out.faces.len(), 4);
+        neighbours_share_their_edges(&out);
+        for (k, f) in out.faces.iter().enumerate() {
+            for i in 0..=40 {
+                let [_, su, _, suu] = jet(f, 0.0, f64::from(i) / 40.0);
+                let off = (su.x.abs() + su.y.abs()) / su.z;
+                let bent = (suu.x.abs() + suu.y.abs()) / su.dot(su);
+                assert!(off < 1e-9 && bent < 1e-9, "{order:?}: {off} {bent}");
+            }
+            let [_, su, ..] = jet(f, 0.0, 1.0);
+            let [_, next, ..] = jet(&out.faces[(k + 1) % 4], 0.0, 0.0);
+            assert!(
+                (su - next).length() < 1e-12 * su.length(),
+                "{su:?} {next:?}"
+            );
+        }
+    }
+}
+
 /// A triangle's rim to a square's: three corners pair in order at the least summed distance,
 /// and the fourth stands against a point inside a side of the triangle.
 #[test]
