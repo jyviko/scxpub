@@ -515,7 +515,7 @@ fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
             let made = k.origins(v).is_some();
             assert!(once(u.vertex(v).is_some(), gone, made), "{what}: {v:?}");
         }
-        comes_from_where_it_lies(&what, tilt == 0.0, (&body, &rim), u, c);
+        comes_from_where_it_lies(&what, (tilt == 0.0, s), (&body, &rim), u, c);
     }
 }
 
@@ -526,7 +526,7 @@ fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
 /// bevels), and the torus's own seams, which each wall's part keeps a copy of, are among them.
 fn comes_from_where_it_lies(
     what: &str,
-    mirrored: bool,
+    (mirrored, s): (bool, f64),
     (body, rim): (&Brep, &[EdgeId]),
     u: &Brep,
     c: &Changes,
@@ -572,6 +572,38 @@ fn comes_from_where_it_lies(
             .flat_map(|f| f.uses().map(|x| x.edge().id()).collect::<Vec<_>>())
             .collect::<Vec<_>>()
     };
+    // where an edge of the slit torus crosses the walls' planes
+    let meets_walls = |e: EdgeId| {
+        let edge = body.edge(e).unwrap();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Vec::new();
+        };
+        let at = |i: f64| curve.point(interval.min() + interval.length() * i / 512.0);
+        let mut met = Vec::new();
+        for f in body.faces() {
+            let Surface::Plane(w) = f.surface() else {
+                continue;
+            };
+            let side = |p: Point3| (p - w.frame().origin()).dot(Vec3::from(w.frame().z()));
+            for i in 0..512 {
+                let (mut lo, mut hi) = (f64::from(i), f64::from(i + 1));
+                let first = side(at(lo));
+                if first * side(at(hi)) > 0.0 {
+                    continue;
+                }
+                for _ in 0..50 {
+                    let k = 0.5 * (lo + hi);
+                    if first * side(at(k)) > 0.0 {
+                        lo = k;
+                    } else {
+                        hi = k;
+                    }
+                }
+                met.push(at(hi));
+            }
+        }
+        met
+    };
     let lies = |x: Entity, points: &[Point3], o: Origin| {
         if o == Origin::Free {
             // the bisector's trim cuts with blocks, whose edges and corners come of nothing in
@@ -604,15 +636,13 @@ fn comes_from_where_it_lies(
                 x => x == Entity::Edge(b),
             })
         };
-        // or `e` runs into the rim, and `x` carries it on across a bevel from there
-        let ends = |e: EdgeId| {
-            let e = body.edge(e).unwrap();
-            [e.start().id(), e.end().id()]
-        };
-        let into_rim = rim
-            .iter()
-            .any(|&r| ends(r).iter().any(|v| ends(e).contains(v)));
-        let across = into_rim && rim.iter().any(|&r| on_bevel(r));
+        // or `e` runs into a wall's whole rim, asked or below the groove, and `x` crosses the
+        // bevel from there: no point of it is further than the chamfer from where `e` meets the
+        // wall's plane
+        let across = rim.iter().any(|&r| on_bevel(r))
+            && meets_walls(e)
+                .iter()
+                .any(|&q| points.iter().all(|&p| (p - q).length() <= s + 2e-5));
         let named = if rim.contains(&e) {
             on_bevel(e)
         } else {
