@@ -151115,3 +151115,48 @@ A closed surface is a face between two void regions: nothing inside is solid. Th
   scx-surface `a_row_of_one_point_with_rounded_products_still_owes_its_side`; scx-difftest `t_rounded_pole_boolean` (the two recorded bodies, cut in two along each axis).
 - Slow-downs: each piece on such a row is asked again short of it (a ball with two such poles: 586 pieces, 578 before) and each strip enclosed once. A surface with no such row costs what it did.
 - sampled: none. retries: none. Pin route: none, the pin proves no side.
+
+## PF6541 slice 2 and PF6657 as built (12-22, area-emboss-wide-7, -8, -12): a profile covers the part of the face that is there
+- Rule (Brett, D105): raised and sunk alike, an opening under a profile stays open through the added height, and past the
+  face's end the profile is cut off there. The same on a cylinder and on a flat face. Each profile and each face that cuts it off
+  is named by `WarningKind::ProfileClipped`, with a point of the cut.
+- How: the slab (PF6779, above) ends where the wall does, and each side of it, and each hole carried on through it, is labelled with the wall's edges it stands along; for text sunk past an edge, with the
+  edge that ends the way down. The profile's prism met with it is the covered part. What cut a piece off is read from lineage: `emboss/clip.rs` follows each face of a piece back
+  through the Booleans (`scx_brep::carry`); one from a side of the slab is a cut. A side flush with the wall's end is the profile's own.
+- Which faces a cut is named by (`emboss/rims.rs`): one side of the slab can stand along several edges with another face across each (a bore in two halves, a block's side in two faces). It is ruled, by the
+  wall's normals or along the bore, so the rulings at the edges' ends part it, one stretch an edge. The cut's own boundary is halved, with a bound on its derivative, until each piece is clear of
+  those rulings or within the resolution of one; a face is named where a piece is in its stretch, at the middle of the longest. The stretches are named to the resolution, in plain floating point, not
+  certified: one no longer than it past a ruling is not named, and one the numbers cannot part is `Unsettled`. A cut along one face is not searched. One warning a profile and face.
+  Text that ends over a chamfer it is sunk through is not cut off.
+- Gone: the five-point fit on a cylinder (centroid and box corners). A profile is `NotFitting` when no part of the face is under it
+  (a leaning prism that meets the body only above or below the face too), or when it is wider than the rod, its floor or its cap.
+  Each is refused as `Missed { profile, at, why }`: `Off`, proved clear of the face by more than the resolution; `Sliver`, touching it or left no wider than the
+  resolution, which cannot be told apart; `Wide`. `at` is the prism's point nearest the wall (`scx_bodyq::faces_contact`), or the
+  profile's furthest across.
+- A gap whose bracket holds the resolution is `Unsettled`, with the point, and a search that ran out of work or was stopped is `Interrupted`, with the point it had reached and what ended it: neither is a miss.
+- On the exact wrap (`wrap/outline.rs::lies`) the wall repeats every turn, so a profile is looked for on each whole turn that its own extent and the outline's allow, each profile by itself. It is off a
+  partial wall only when on all of them its boundary is clear of every edge and the wall is not inside it. It is `CrossesEdge` where it meets an edge or holds the wall; `Unsettled` where the halvings or
+  the turns looked at (256) run out, or its place is too large a number to read to the resolution. Profiles on two turns are `OtherTurn`: one bend takes one turn, and text longer than the way round would
+  land on itself. The pin looks at five turns, for the first profile alone. A window in the wall is
+  read on the turn of the outline it is in (`on_one_turn`, the pin's rule).
+- Each part of a piece is asked for the wall under it before the parts are joined (`clip::landed`): the slab starts at the wall, so a part that stands on the wall has a patch of the slab's start for a
+  face, read from the labels with no Boolean. A leaning prism can pass a hole's far side over or under the face alone; that part is not built. `under::on_top` asks another question, of sunk text
+  only: which layers of the body inside the piece belong to the top.
+- Every part an opening leaves is kept on a plane or a cylinder, which a prism meets once. On other faces a piece in several
+  parts is still `PatchChoice`.
+- Refused with the profile and the place (`EmbossCause::Unattached`): a part that touches the rest along a line.
+- A flat wall is the picked face and the faces in one plane with it across shared edges (`slab::flat_wall`), as a cylinder's wall is every face on it. A neighbour, held as a plane or as a net, is in the
+  plane by a bound on its whole face's height over it (`face_range_along`), not by readings along its edges. The way down past an edge starts from all of that wall.
+  The slab of a flat wall in several faces is its outline on the plane, sunk or raised (`slab::outlined`, the slab of text sunk past an edge too): two planes 1e-7 apart have no crease `thicken` can meet.
+- On a curved wall text sunk past an edge with a leaning neighbour names that neighbour: its floor ends there.
+- Set aside: reading the cover from the wall's edges against the profile (`footprint::cover`). It decides the same thing
+  a second time, costs with the wall's edges, and refuses where it cannot settle a case the Boolean builds.
+- pin (784a872481, not run on a later one): raised over an opening it plugged it, a letter wholly in one was reported built, and on a flat face it refused every
+  profile the face was not whole under. Docs/12 `emboss-bridges-an-opening-in-a-wall`,
+  `emboss-letter-in-an-opening-reported-built`, `emboss-refused-over-a-flat-face-s-opening-or-edge`.
+- sampled: none new. retries: none. slow-downs: a miss is located by one search more; no Boolean more for a profile that is cut off.
+- Cost, 1e9 instructions, the emboss alone, release, `Proofs::Sample` (Prove), raised, against PF6779 without this slice. Not cut off: the same to 0.1 %, a disc on a rod's wall in 2, 64 and 256 faces 1.074, 1.469, 4.221
+  (2.578, 3.457, 6.482), four letters over holes 3.704 (8.561). Cut off by a rod's end, refused before: one letter 3 x 4 0.0478 (0.0453), whole 0.0430 (0.0403); four 0.1155 (0.1092), whole 0.0863 (0.0798).
+  A disc of radius 10 on a flat side in 1, 16 and 64 faces: 0.143, 0.217, 0.459 (0.140, 0.205, 0.418); in several it was refused before. Sunk within 3 % of these on the flat side and at the end. The pin was not run.
+- A profile's side that just meets an opening's rim leaves the solid touching itself at one point (a sketch leaning 30 degrees, sunk). It is
+  built, the full check finds `VertexNotManifold` there and nothing else, and `WarningKind::Pinched` says where. solidcore at 784a872481 built the same.
