@@ -598,7 +598,8 @@ fn moved_as_given(
     let clear = match swept(body, &sweeps, by, map.as_ref(), cx)? {
         Swept::Made(done) => return Ok(*done),
         Swept::Clear => true,
-        Swept::Unread => false,
+        // The whole body moved as one stands to itself as it did.
+        Swept::Unread => rigid && with.len() == body.faces().len(),
     };
     // What the reading cost is the plain move's to report.
     let read = cx.scratch.take_unreported(since);
