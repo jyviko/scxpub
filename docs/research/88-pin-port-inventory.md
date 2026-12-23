@@ -152469,8 +152469,17 @@ sampled: none new. retries: none. splits: none.
   strip. The volumes are the same.
 - Tests: `straight_tip` (rod and ball, both tips, both slopes, six operations, Prove and Sample: Full clean, volume by integration,
   a vertex at each crossing); `classify::tests` for `ball_gap` on a cap and on the rest of its ball.
-- Costs (instructions:u, release, op alone, Sample; radius 10, lean 0.1, the falling edge; main -> this), union, subtract, intersect:
-  rod `2e-5` 5.8, 5.7, 5.7 M -> 9.0, 9.6, 8.7 M; rod `5e-5` 10.9, 11.5, 10.6 M -> 8.8, 9.5, 8.5 M; ball, both tips, refused ->
-  16.4 to 19.1 M; a rod or a ball through a block within 0.1 %.
+- Costs (M instructions:u, release, op alone, Sample; radius 10, lean 0.1, the falling edge; main at 93dd666901; the pin's twins on
+  the same host):
+
+  | | main | this | pin |
+  |---|---|---|---|
+  | rod, tip `2e-5`: union, subtract, intersect | 5.8, 5.7, 5.7 (the last wrong) | 9.0, 9.6, 8.7 | 36.4, 35.4, 35.1 |
+  | rod, tip `5e-5` | 10.9, 11.5, 10.6 | 8.8, 9.5, 8.5 | 36.5, 35.6, 35.2 |
+  | ball, both tips | refused | 16.4 to 19.1 | 188.4 to 191.1 |
+  | a rod or a ball through a block | | within 0.1 % | |
+
 - Not covered: a strip between a ball and a cylinder or another ball, or on a cone or a torus, is still read as two places.
+- slow-downs: the rod at `2e-5`, up to 1.69 times main in Sample and 1.80 times in Prove: the edge's second read at the corner and
+  the faces cut at the added crossing.
 - sampled: none new. retries: none. pin-shape: none.
