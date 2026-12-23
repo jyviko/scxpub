@@ -6,11 +6,10 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{Tool, split_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin};
@@ -93,7 +92,12 @@ fn wrong(b: &Brep, open: &[FaceId], t: f64, want: f64, faces: usize) -> Option<S
         && report.class == Class::Solid
         && (v - want).abs() < 1e-9 * want
         && made.faces().count() == faces;
-    (!good).then(|| format!("volume {v} for {want}, {} faces for {faces}, {report:?}", made.faces().count()))
+    (!good).then(|| {
+        format!(
+            "volume {v} for {want}, {} faces for {faces}, {report:?}",
+            made.faces().count()
+        )
+    })
 }
 
 /// Cut below where the wall's inside meets the ball a ring of the flat is left with a ring of the
