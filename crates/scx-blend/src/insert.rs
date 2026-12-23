@@ -2045,6 +2045,19 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    let done = blend_unplaced(body, asks, opts, cx)?;
+    // a cavity or a loose solid the blend took or filled whole (row `PF7378`)
+    crate::nested::placed(body, &done, cx)?;
+    Ok(done)
+}
+
+/// [`blend_with`] before the shells it left alone are asked for their place.
+fn blend_unplaced(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     if let [ask] = asks
         && ask.edges.len() > 1
         && body.resolution() == cx.doc.resolution()

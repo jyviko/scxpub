@@ -150054,3 +150054,16 @@ generator stands in another half plane. `same_surface` and the closed forms took
 - Tests: scx-make `tests/turned_spindles.rs`, scx-ssi `analytic/twin_tests.rs`, scx-surface `same.rs`; case lab `spindles`, with the new
   script functions `revolved` and `turned`.
 - sampled: none. retries: none. No pin function was ported.
+## PF7378 as built (2026-12-23): a cavity or a loose solid a blend takes whole is refused by its place
+
+- Fault: the room check reads faces that cross and loops left outside. A closed shell wholly in what a round takes meets neither, and stayed as
+  it was: a 10 cube with a cavity 0.4 x 2 x 0.4 behind an edge rounded 7 came out as 894.525100065 with a cavity in the air (894.565100065
+  with a loose block in it) for 894.845100065. A loose solid under a concave fill was left inside the material the same way.
+- `scx-blend` `nested.rs`, asked in `blend_with` of the finished blend: one point of each connected piece of the boundary, certified off the
+  blended one, must lie on the side of it that the body's regions record. Else `BreaksThrough`, with the size at which the round reaches it
+  where the closed form reads its walls. A piece with no point certified is refused too.
+- Only pieces whose box meets the box of what the blend changed are asked: what a blend takes or fills has its farthest points there.
+- Review 1223T asked for this check. It is no operation checking its own result: it decides a refusal that the room check cannot see.
+- Not proved: that the pieces do not cross, which is the room check's.
+- Tests: `swallowed_shells.rs`. sampled: none. retries: none. slow-downs: on a body of more than one piece, joining them and reading their
+  boxes, and a point classified for each piece met (`// perf:`).

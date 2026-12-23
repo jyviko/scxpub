@@ -469,6 +469,7 @@ mod still_ball;
 mod strip_below_resolution;
 mod strip_step;
 mod sub_reach;
+mod swallowed_shells;
 mod swept_rounded_block;
 mod swept_turn;
 mod tab_ring_mitre;
