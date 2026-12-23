@@ -237,8 +237,7 @@ point ball_14_nurbs
   expect match
 
 point ball_14_round
-  note R 14, round 1: past 0.343 neighbouring rings cross. scx cuts the rounds where they meet, a sharp line (decision D97), 7665.846738 (tests/ext.rs); the pin refuses. A ball rolled along that line too would give 7658.471586, not what is wanted. Known, a measured failure: scx has the right body with 5 edges and vertices too many, each round's own seam ending where nothing needs a vertex (PF7211).
-  row PF7211
+  note R 14, round 1: past 0.343 neighbouring rings cross. scx cuts the rounds where they meet, a sharp line (decision D97), 7665.846738 (tests/ext.rs); the pin refuses. A ball rolled along that line too would give 7658.471586, not what is wanted. Each round has one seam, ending at a corner: 48 edges, 30 vertices.
   mode sample
   param R 14.0
   param blend round
@@ -249,8 +248,7 @@ point ball_14_round
   param y 0.0
   param z 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":2144.7128663895983,"edges":53,"faces":20,"outcome":"differs","rank":2,"vertices":35,"volume":7665.846737603824}
+  expect ahead
 
 point ball_14_round_nurbs
   note NURBS twin of ball_14_round: R 14, round 1: past 0.343 neighbouring rings cross; both kernels refuse. Owed: the rounds cut where they meet, a sharp line (decision D97), 7665.846738 (tests/ext.rs). A ball rolled along that line too would give 7658.471586, not what is wanted.
@@ -1172,8 +1170,7 @@ point offset_xyz_far_round_nurbs
   expect match
 
 point corners_collide
-  note Brett's report 20261221T234156Z-7f462d85: the cube edges left between the triangles are 2.56 long and the rounds from their two ends use them up. scx rounds each circle whole, meeting in sharp creases: 7720.732413 mm3 (by integration); the pin refuses. Known, a measured failure: 6 edges and vertices too many, at the rounds' own seams (PF7211).
-  row PF7211
+  note Brett's report 20261221T234156Z-7f462d85: the cube edges left between the triangles are 2.56 long and the rounds from their two ends use them up. scx rounds each circle whole, meeting in sharp creases: 7720.732413 mm3 (by integration); the pin refuses. Each round has one seam, ending at a corner: 48 edges, 30 vertices.
   mode sample
   param R 14.2
   param blend round
@@ -1184,8 +1181,7 @@ point corners_collide
   param y 0.0
   param z 0.0
   pin {"area":null,"kind":"pin","name":"ContinuesInto","node":3,"outcome":"ContinuesInto","rank":0,"volume":null}
-  expect known
-  scx {"area":2171.26033804957,"edges":54,"faces":20,"outcome":"differs","rank":2,"vertices":36,"volume":7720.73241335469}
+  expect ahead
 
 point corners_collide_nurbs
   note NURBS twin of corners_collide: Brett's report 20261221T234156Z-7f462d85: the cube edges left between the triangles are 2.56 long and the rounds from their two ends use them up. scx rounds each circle whole, the rounds meeting in sharp creases where the unpicked edges were: 7720.732413 mm3 (by integration); the pin refuses.
@@ -1301,8 +1297,7 @@ point caps_seam_chamfer_nurbs
   equivalence required the images are the same faces, so the blend is one solid: scx builds it from the analytic faces and does not read the images' arcs and sphere as circles and a ball; the pin refuses both ways
 
 point caps_seam_round
-  note R 14.6, round 1.5: the rounds use up the cube edges between the circles, 7820.743212 (by integration); the pin refuses. Known, a measured failure: scx has the right body with 6 edges and vertices too many, each round's own seam ending where nothing needs a vertex (PF7211).
-  row PF7211
+  note R 14.6, round 1.5: the rounds use up the cube edges between the circles, 7820.743212 (by integration); the pin refuses. Each round has one seam, ending at a corner: 48 edges, 30 vertices.
   mode sample
   param R 14.6
   param blend round
@@ -1313,8 +1308,7 @@ point caps_seam_round
   param y 0.0
   param z 0.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":2235.486026429007,"edges":54,"faces":20,"outcome":"differs","rank":2,"vertices":36,"volume":7820.743212290112}
+  expect ahead
 
 point caps_seam_round_nurbs
   note NURBS twin of caps_seam_round: R 14.6, round 1.5: the rounds use up the cube edges between the circles, 7820.743212 (by integration); the pin refuses.

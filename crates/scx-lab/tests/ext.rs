@@ -22,28 +22,13 @@ fn text(s: &str) -> Value {
 /// The volume and face count of the shown body under Sample, which must be built and clean
 /// (rank 4, or 3 owing only sampled bounds).
 fn built(source: &str, point: &[(&str, Value)]) -> (f64, usize) {
-    built_missing(source, point, &[])
-}
-
-/// [`built`], the case's own expectations missed exactly those named in `missed` (an open
-/// row's, given where it is called): with any, the body must still have no finding, nothing
-/// undecided and no warning.
-fn built_missing(source: &str, point: &[(&str, Value)], missed: &[&str]) -> (f64, usize) {
     let case = load(source, &at(point)).unwrap_or_else(|e| unreachable!("{e}"));
     let r = run(&case, &[Mode::Sample]);
     let m = r.modes.first().unwrap_or_else(|| unreachable!("one mode"));
-    if missed.is_empty() {
-        assert!(
-            m.outcome.rank == 4 || (m.outcome.rank == 3 && m.warnings.is_empty()),
-            "{m:?}"
-        );
-    } else {
-        assert_eq!(m.unmet, missed, "{m:?}");
-        assert!(
-            m.findings.is_empty() && m.undecided == 0 && m.warnings.is_empty(),
-            "{m:?}"
-        );
-    }
+    assert!(
+        m.outcome.rank == 4 || (m.outcome.rank == 3 && m.warnings.is_empty()),
+        "{m:?}"
+    );
     let v = m.volume.unwrap_or_else(|| unreachable!("{m:?}")).0;
     let faces = m
         .counts
@@ -542,17 +527,9 @@ fn box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line() {
                 continue;
             }
             let want = sharp_blend(r, s, "round");
-            // off the touch the case has the derived counts, and each round's own seam still
-            // cuts an edge in two (row PF7211)
-            let missed: &[&str] = if r > touch {
-                &["3: 54 edges, expected 48", "3: 36 vertices, expected 30"]
-            } else {
-                &[]
-            };
-            let (v, faces) = built_missing(
+            let (v, faces) = built(
                 BOX_SPHERE_CAP,
                 &[("R", Value::Num(r)), ("s", Value::Num(s))],
-                missed,
             );
             assert!((v - want).abs() <= 1e-6, "R {r} s {s}: {v} {want}");
             assert_eq!(faces, 20, "R {r} s {s}");
