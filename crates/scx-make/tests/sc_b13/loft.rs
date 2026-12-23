@@ -959,6 +959,69 @@ fn a_loft_to_a_point_that_thins_to_nothing_on_the_way_is_refused() {
     assert!(volume(&b.body) > 0.0);
 }
 
+/// A rectangle, a thin section above it and a point: by the heights the width goes through 0 between
+/// the section and the point, so the solid would be inside out from there on. Where the section's
+/// two ends differ, no slice is thin when it turns over, and the loft is refused all the same
+/// (PF6872). By height the half width is `5 L0 + w L1` over the heights 0, 10 and 12, below 0 near
+/// the point for `w = 0.05` and above it all the way for `w = 1.5`, whose volume is that of the
+/// product of the two half widths.
+#[test]
+fn a_loft_that_turns_over_on_its_way_to_the_point_is_refused() {
+    use scx_make::loft::{LoftError, LoftRefusal};
+    let made = |x: f64, a: f64, w: f64, e: f64| {
+        let at = |z: f64| frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let thin = [[-a, -w - e], [a, e - w], [a, w - e], [-a, w + e]];
+        let sections = [
+            Section::new(at(0.0), super::rect([-10.0, -5.0], [10.0, 5.0])),
+            Section::new(at(10.0), poly(&thin)),
+        ];
+        let to = scx_num::vector3d::Point3::new(x, 0.0, 12.0);
+        with_cx(|cx| loft_to_point(&sections, to, LoftEnd::Free, cx))
+    };
+    let wide = [10.0, 1.0].into_iter();
+    for (a, e) in wide.flat_map(|a| [4.4840e-6, 6.0534e-6, 1.2171e-4, 1.0e-2].map(|e| (a, e))) {
+        match made(40.0, a, 0.05, e) {
+            Err(scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::TurnsOver { at }))) => {
+                assert!(at > 0.8 && at < 1.0, "{e}: {at}");
+            }
+            other => panic!("{a} {e}: {other:?}"),
+        }
+    }
+    // With the point overhead or near it the skin keeps the chord lengths, whose slices are level
+    // too, and a section ten times as wide turns over as well.
+    for (x, w, e) in [0.0, 5.0]
+        .into_iter()
+        .flat_map(|x| [0.05, 0.5].map(|w| (x, w)))
+        .flat_map(|(x, w)| [4.4840e-6, 1.2171e-4].map(|e| (x, w, e)))
+    {
+        match made(x, 10.0, w, e) {
+            Err(scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::TurnsOver {
+                ..
+            }))) => {}
+            other => panic!("{x} {w} {e}: {other:?}"),
+        }
+        assert!(made(x, 10.0, 1.5, e).is_ok(), "{x} {e}");
+    }
+    for e in [0.0, 1.0e-2] {
+        let b = made(40.0, 10.0, 1.5, e).unwrap();
+        // 4 a(z) b(z), a and b through (10, 10, 0) and (5, 1.5, 0) at 0, 10 and 12
+        let through = |[p, q]: [f64; 2], z: f64| {
+            p * (z - 10.0) * (z - 12.0) / 120.0 - q * z * (z - 12.0) / 20.0
+        };
+        let area = |z: f64| 4.0 * through([10.0, 10.0], z) * through([5.0, 1.5], z);
+        // of degree 4: Simpson's rule on many parts
+        let n = 2000;
+        let h = 12.0 / f64::from(n);
+        let want: f64 = (0..n)
+            .map(|i| {
+                let z = f64::from(i) * h;
+                (area(z) + 4.0 * area(z + 0.5 * h) + area(z + h)) * h / 6.0
+            })
+            .sum();
+        assert!((volume(&b.body) - want).abs() < 1e-6, "{e}: {want}");
+    }
+}
+
 /// An L is seen whole from no point near its middle, so a loft to a point that goes by height
 /// owes that its slices are free of themselves (PF6872). A circle's owes that they are apart: its
 /// stored rows are level but for rounding, which is no proof. A rectangle's is proved.

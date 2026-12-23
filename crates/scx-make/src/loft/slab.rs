@@ -39,7 +39,8 @@
 //! point whose skin is proved to ([`sinks`]) has no last section to leave by a chord. It is at
 //! the heights instead, however far out they reach: there no two rows are at one height. Placed
 //! so it may still thin to nothing on the way, to a segment or a point, and is then refused
-//! ([`LoftRefusal::Pinched`]). Where neither that nor that its slices are clear of themselves
+//! ([`LoftRefusal::Pinched`]), as is one whose slices turn over ([`LoftRefusal::TurnsOver`]). Where
+//! neither that nor that its slices are clear of themselves
 //! ([`apart`]) is proved, the loft is built and owes [`Owed::HeightSlices`]. A skin that is not
 //! proved to cross itself stays at the chord lengths, as the pin's always does
 //! (`bug:loft-walls-cross-between-sections`).
@@ -77,7 +78,7 @@ use scx_surface::Surface;
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::leave::sound;
-use super::slices::{apart, pinched, sinks};
+use super::slices::{Fault, apart, faulty, sinks};
 
 /// The angle (radians) below which two sections' planes are parallel: the pin's `EFF_ZERO_DEG`,
 /// `1e-4` degrees.
@@ -158,9 +159,12 @@ pub(super) fn skinned(
     if to_point && sinks(&chords.surface, (slab.origin, slab.n), zone) {
         let owed = if apart(&level.surface, slab.n) {
             None
-        } else if let Some(pinch) = pinched(&level.surface, zone) {
+        } else if let Some(fault) = faulty(&level.surface, Some(slab.n), zone) {
             // A neck of one point is refused too: the writer has no vertex to put there yet.
-            return Err(LoftError::Refused(LoftRefusal::Pinched { at: pinch.at }));
+            return Err(LoftError::Refused(match fault {
+                Fault::Pinched(pinch) => LoftRefusal::Pinched { at: pinch.at },
+                Fault::TurnsOver(at) => LoftRefusal::TurnsOver { at },
+            }));
         } else {
             Some(Owed::HeightSlices)
         };

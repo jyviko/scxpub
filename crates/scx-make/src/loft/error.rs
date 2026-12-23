@@ -457,6 +457,12 @@ pub enum LoftRefusal {
         /// Where across the sections, in the skin's parameter.
         at: f64,
     },
+    /// A solid loft through level sections turns over on the way: the area its slices go round
+    /// changes sign, so its wall crosses itself and is inside out from there on (PF6872).
+    TurnsOver {
+        /// About where across the sections, in the skin's parameter.
+        at: f64,
+    },
     /// Two neighbouring walls of a solid loft change places along the rail they share, so they
     /// would cross beside it (PF6872).
     WallsCross {
@@ -831,6 +837,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::BackThroughEnd) => "loft_back_through_end",
             Self::Refused(LoftRefusal::BackOnCap { .. }) => "loft_back_on_cap",
             Self::Refused(LoftRefusal::Pinched { .. }) => "loft_pinched",
+            Self::Refused(LoftRefusal::TurnsOver { .. }) => "loft_turns_over",
             Self::Refused(LoftRefusal::WallsCross { .. }) => "loft_walls_cross",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
@@ -1148,6 +1155,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::Pinched { at }) => write!(
                 f,
                 "the loft would thin to nothing between its ends, at v = {at}"
+            ),
+            Self::Refused(LoftRefusal::TurnsOver { at }) => write!(
+                f,
+                "the loft would turn inside out between its sections, at v = {at}"
             ),
             Self::Refused(LoftRefusal::WallsCross { at: [u, v] }) => write!(
                 f,

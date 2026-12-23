@@ -4,7 +4,7 @@
 //!
 //! - **Pinched.** A slice no wider than the zone across some line, all of it within half the zone
 //!   of that line, between the ends and clear of both, is a place where the loft has no thickness
-//!   ([`pinched`]). Where the slice is longer than that it is
+//!   ([`faulty`]). Where the slice is longer than that it is
 //!   a segment, which the closed curve runs along there and back: two parts of the wall meet all
 //!   along it ([`Pinch::along`]), whichever way round the slices beside it run. Between level
 //!   sections it is a point instead where it is scaled through 0 both ways: a neck, with the wall
@@ -13,6 +13,12 @@
 //!   back, a slice before the turn and one after it are two closed curves at one height; where
 //!   one of them is both inside and outside the other, and all of it at that height, the wall
 //!   crosses itself ([`sinks`]).
+//! - **Turned over.** Between level sections every slice is one closed curve in its level, as the
+//!   skin is one closed net, and it changes continuously with the parameter across, so the area it
+//!   goes round does too. Where that is proved positive at one parameter and negative at another,
+//!   some slice between the two goes round none, so it is no simple closed curve: the wall crosses
+//!   itself there or has no thickness, however wide the slice is ([`turned_over`]). A neck of one
+//!   point keeps its sign.
 //! - **Apart.** Where one coordinate is a height that every slice has whole, and it rises from the
 //!   first slice to the last, no two share a point, and one whose points turn one way, once, about a
 //!   point inside it does not cross itself ([`apart`]). Then the wall is embedded. The height is read
@@ -36,7 +42,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::{bezier_spans, split};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
 use super::crossing::{cross, dot, length, less, line, parts};
 use super::grid::mean;
@@ -68,7 +74,7 @@ fn lines(skin: &NurbsSurface<3>) -> Option<Vec<NurbsCurve<3>>> {
     (0..count).map(|c| line(skin, across, c)).collect()
 }
 
-/// A slice with no width ([`pinched`]).
+/// A slice with no width ([`faulty`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Pinch {
     /// Where across the sections it is, in the skin's parameter.
@@ -78,12 +84,25 @@ pub(super) struct Pinch {
     pub(super) along: bool,
 }
 
-/// Where between the ends of `skin` across its sections a whole slice is proved within half of
+/// What is proved wrong with the slices of a skin between its ends ([`faulty`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Fault {
+    /// One has no width.
+    Pinched(Pinch),
+    /// They turn over, about at this parameter across the sections ([`turned_over`]).
+    TurnsOver(f64),
+}
+
+/// What is proved wrong with the slices of `skin` between its ends: a pinch along a segment before
+/// all else, then slices that turn over, where `level` is the unit normal of level sections, then a
+/// neck of one point.
+///
+/// A pinch is a whole slice proved within half of
 /// `zone` of a line, so no wider than `zone` across it, with a gap wider than that between it and
 /// all of either end.
 // perf: the control lines read at `PARTS` places a span; the halving only where the slices
 // change sides (PF6872).
-pub(super) fn pinched(skin: &NurbsSurface<3>, zone: f64) -> Option<Pinch> {
+pub(super) fn faulty(skin: &NurbsSurface<3>, level: Option<Vec3>, zone: f64) -> Option<Fault> {
     let lines = lines(skin)?;
     let dom = skin.domain();
     let ring = |v: f64| -> Option<Vec<Point3>> {
@@ -114,9 +133,11 @@ pub(super) fn pinched(skin: &NurbsSurface<3>, zone: f64) -> Option<Pinch> {
     };
     let mut from = places.next()?;
     let mut before = ring(from)?;
+    let (mut over, mut neck) = (false, None);
     for v in places {
         let here = ring(v)?;
         if turned(&before, &here) {
+            over = true;
             let mut to = v;
             loop {
                 let mid = f64::midpoint(from, to);
@@ -132,15 +153,102 @@ pub(super) fn pinched(skin: &NurbsSurface<3>, zone: f64) -> Option<Pinch> {
             let slice = at(from);
             let ends = [dom.y_min(), dom.y_max()];
             if thin(&slice, 0.5 * zone) && ends.into_iter().all(|end| gap(&slice, &at(end), zone)) {
-                return Some(Pinch {
+                let pinch = Fault::Pinched(Pinch {
                     at: from,
                     along: long(skin, from, zone),
                 });
+                if matches!(pinch, Fault::Pinched(p) if p.along) {
+                    return Some(pinch);
+                }
+                neck = neck.or(Some(pinch));
             }
         }
         (from, before) = (v, here);
     }
-    None
+    let n = level.filter(|_| over);
+    n.and_then(|n| turned_over(skin, n, zone))
+        .map(Fault::TurnsOver)
+        .or(neck)
+}
+
+/// Where between level sections of unit normal `n` the slices of `s` are proved to turn over: the
+/// area one goes round is positive about `n` at one height and negative at another, so between them
+/// is one that goes round none (the [module](self)'s rule). `None` where a row of the net is not
+/// level to `zone`: seen along `n`, two points of a slice that lie over each other are then one.
+// perf: the control lines read at `PARTS` places a span; the partials along the sections, at
+// `4 ROUND` parts of each span, of two slices only where the control lines' areas change sign.
+fn turned_over(s: &NurbsSurface<3>, n: Vec3, zone: f64) -> Option<f64> {
+    let lines = lines(s)?;
+    let level = |j: usize| {
+        let row = lines.iter().filter_map(|c| c.points().get(j));
+        let [lo, hi] = row.fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], &p| {
+            let h = Vec3::from(p).dot(n);
+            [lo.min(h), hi.max(h)]
+        });
+        // Half the zone, whose other half has room for the rounding.
+        hi - lo <= 0.5 * zone
+    };
+    if !(0..s.points().ncols()).all(level) {
+        return None;
+    }
+    let round = |v: f64| -> Option<f64> {
+        let at = |c: &NurbsCurve<3>| c.point(v, Approach::Above).ok().map(Point3::from_array);
+        let ring: Option<Vec<Point3>> = lines.iter().map(at).collect();
+        ring.map(|r| area(&r).dot(n))
+    };
+    let mut ends = s.knots(ParamAxis::V).to_vec();
+    ends.dedup();
+    let places: Vec<(f64, f64)> = ends
+        .windows(2)
+        .flat_map(|w| parts(w, PARTS))
+        .map(|v| round(v).map(|a| (v, a)))
+        .collect::<Option<_>>()?;
+    let most = places.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let least = places.iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
+    if !(most.1 > 0.0 && least.1 < 0.0) {
+        return None;
+    }
+    if !(enclosed(s, most.0, n)?.lo > 0.0 && enclosed(s, least.0, n)?.hi < 0.0) {
+        return None;
+    }
+    // About where, for the refusal.
+    let (mut from, mut to) = (most.0, least.0);
+    loop {
+        let mid = f64::midpoint(from, to);
+        if mid <= from.min(to) || mid >= from.max(to) {
+            return Some(from);
+        }
+        if round(mid)? > 0.0 {
+            from = mid;
+        } else {
+            to = mid;
+        }
+    }
+}
+
+/// Twice the area the closed slice of `s` at `v` goes round about `n`, enclosed: the integral of
+/// `(S - c) x Su . n` along it, `c` its first point, each part's length times its values there.
+fn enclosed(s: &NurbsSurface<3>, v: f64, n: Vec3) -> Option<Ivl> {
+    let at = Ivl::from(v);
+    let c = s.point_over([Ivl::from(s.domain().x_min()), at], [Approach::Above; 2]);
+    let way = n.to_array().map(Ivl::from);
+    let mut us = s.knots(ParamAxis::U).to_vec();
+    us.dedup();
+    us.windows(2)
+        .flat_map(|w| parts(w, 4 * ROUND))
+        .collect::<Vec<_>>()
+        .windows(2)
+        .try_fold(Ivl::from(0.0), |sum, w| {
+            let &[lo, hi] = w else { return Some(sum) };
+            if lo >= hi {
+                return Some(sum);
+            }
+            let jet = s
+                .partials_over::<1>([Ivl::new(lo, hi), at], 0, About::Middle)
+                .ok()?;
+            let turn = dot(cross(less(jet.point(), c), jet.get(1, 0)?), way);
+            Some(sum + turn * (Ivl::from(hi) - Ivl::from(lo)))
+        })
 }
 
 /// Twice the area vector of the closed polygon `ring`.
@@ -541,7 +649,7 @@ impl Part {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
@@ -585,6 +693,48 @@ mod tests {
     ];
 
     #[test]
+    fn a_slice_that_turns_over_is_found_however_wide() {
+        // The half widths at the ends go through 0 on the way, not both at one height.
+        let leaning = |e: f64| {
+            let ring = [
+                [-1.0, -1.0 - e],
+                [1.0, -1.0 + e],
+                [1.0, 1.0 - e],
+                [-1.0, 1.0 + e],
+            ];
+            skin(
+                &ring,
+                [
+                    [1.0, 1.0, 0.0, 0.0],
+                    [1.0, -1.0, 0.0, 1.0],
+                    [0.0, 0.0, 3.0, 2.0],
+                ],
+            )
+        };
+        for e in [0.0, 1.0e-6, 1.0e-2] {
+            let at = turned_over(&leaning(e), UP, ZONE).unwrap();
+            // (1 - v)^2 = 2 v (1 - v)
+            assert!((at - 1.0 / 3.0).abs() < 1.0e-9, "{e}: {at}");
+        }
+        // scaled through 0 both ways: a neck, the wall facing out on both sides
+        let neck = [
+            [1.0, 1.0, 0.0, 0.0],
+            [-1.0, -1.0, 0.0, 1.0],
+            [0.0, 0.0, 3.0, 2.0],
+        ];
+        assert_eq!(turned_over(&skin(&SQUARE, neck), UP, ZONE), None);
+        let shrinks = [
+            [1.0, 1.0, 0.0, 0.0],
+            [0.6, 0.7, 9.0, 1.0],
+            [0.0, 0.0, 3.0, 2.0],
+        ];
+        assert_eq!(turned_over(&skin(&SQUARE, shrinks), UP, ZONE), None);
+        // slices that lean are not read
+        let across = Vec3::new(0.0, 0.6, 0.8);
+        assert_eq!(turned_over(&leaning(0.0), across, ZONE), None);
+    }
+
+    #[test]
     fn slices_are_apart_where_they_shrink_to_the_point_alone() {
         let to_point = [
             [1.0, 1.0, 0.0, 0.0],
@@ -593,11 +743,11 @@ mod tests {
         ];
         let s = skin(&SQUARE, to_point);
         assert!(apart(&s, UP));
-        assert_eq!(pinched(&s, ZONE), None);
+        assert_eq!(faulty(&s, Some(UP), ZONE), None);
         // the shape is not proved, and nothing is wrong with it
         let s = skin(&HOOK, to_point);
         assert!(!apart(&s, UP));
-        assert_eq!(pinched(&s, ZONE), None);
+        assert_eq!(faulty(&s, Some(UP), ZONE), None);
         // back down on the way
         let s = skin(
             &SQUARE,
@@ -635,7 +785,9 @@ mod tests {
             for ring in [&SQUARE[..], &HOOK] {
                 let s = skin(ring, rows);
                 assert!(!apart(&s, UP));
-                let pinch = pinched(&s, ZONE).unwrap();
+                let Some(Fault::Pinched(pinch)) = faulty(&s, Some(UP), ZONE) else {
+                    panic!("not pinched")
+                };
                 assert!((pinch.at - 125.0 / 141.0).abs() < 1.0e-9, "{pinch:?}");
                 assert_eq!(pinch.along, along, "{pinch:?}");
             }

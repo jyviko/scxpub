@@ -38,7 +38,7 @@ use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::mean;
 use super::lies_back::CapPlane;
 use super::slab::inside;
-use super::slices::pinched;
+use super::slices::{Fault, faulty};
 use super::touches::{Meets, meets};
 
 /// How many parts of each stretch between two of the skin's own places are looked at, along the
@@ -55,6 +55,7 @@ const NEARER: usize = 12;
 
 /// Refuses the solid loft `plan` whose skin is proved to cross an end face
 /// ([`LoftRefusal::BackThroughEnd`]), to shrink to a segment between them ([`LoftRefusal::Pinched`]),
+/// to turn inside out between level sections ([`LoftRefusal::TurnsOver`]),
 /// or to have neighbouring walls that cross at the rail they share
 /// ([`LoftRefusal::WallsCross`]); the [module](self) has the rules.
 // perf: the heights of the skin's inner control points over each end plane, and three curves
@@ -81,8 +82,17 @@ pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<(), LoftEr
         }
     }
     stop.check().map_err(LoftError::Stopped)?;
-    if let Some(pinch) = pinched(skin, zone).filter(|p| p.along) {
-        return Err(LoftError::Refused(LoftRefusal::Pinched { at: pinch.at }));
+    // The first section's level; a skin whose rows are not level in it is not read for turning over.
+    let level = plan.placed.first().map(|on| on.n);
+    match faulty(skin, level, zone) {
+        Some(Fault::Pinched(pinch)) if pinch.along => {
+            return Err(LoftError::Refused(LoftRefusal::Pinched { at: pinch.at }));
+        }
+        Some(Fault::TurnsOver(at)) => {
+            return Err(LoftError::Refused(LoftRefusal::TurnsOver { at }));
+        }
+        // A neck of one point is built, the wall facing out on both sides.
+        Some(Fault::Pinched(_)) | None => {}
     }
     match swapped(skin, &plan.cuts(skin).us, zone) {
         Some(at) => Err(LoftError::Refused(LoftRefusal::WallsCross { at })),
