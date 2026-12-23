@@ -663,7 +663,7 @@ impl Along {
         body: &Brep,
         ends: [scx_brep::VertexId; 2],
         curve: &Curve,
-        interval: scx_num::extent1d::Extent1d,
+        interval: Extent1d,
         faces: [FaceId; 2],
     ) -> Option<Self> {
         let zone = body.resolution().zone().mm();
@@ -759,7 +759,7 @@ fn widest(
     edge: scx_brep::EdgeId,
     ends: [scx_brep::VertexId; 2],
     curve: &Curve,
-    interval: scx_num::extent1d::Extent1d,
+    interval: Extent1d,
     a: Point3,
     footbox: Extent3d,
 ) -> Option<Size> {
@@ -789,11 +789,11 @@ fn widest(
             for p in corners(footbox) {
                 let w = p - o;
                 let (u, v) = (w.dot(x), sign * w.dot(y));
-                if scx_num::fmath::hypot(u, v) <= 0.0 {
+                if fmath::hypot(u, v) <= 0.0 {
                     angles.clear();
                     break;
                 }
-                angles.push(scx_num::fmath::atan2(v, u));
+                angles.push(fmath::atan2(v, u));
             }
             angles.sort_by(f64::total_cmp);
             // the least arc holding every angle: the circle less its widest gap
@@ -915,7 +915,7 @@ impl LawWidth {
         edge: scx_brep::EdgeId,
         ends: [scx_brep::VertexId; 2],
         curve: &Curve,
-        interval: scx_num::extent1d::Extent1d,
+        interval: Extent1d,
         dir: Vec3,
         contact: &crate::trace::Contact,
         a: Point3,
@@ -928,7 +928,7 @@ impl LawWidth {
         };
         let feet = contact.station.feet();
         let (b0, b1) = (into(*feet.first()?)?, into(*feet.get(1)?)?);
-        let wedge = scx_num::fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
+        let wedge = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
         // the band runs from `a` along `dir`
         let length = (curve.point(interval.max()) - a).dot(dir);
         if length.is_nan() || length <= 0.0 {
@@ -944,7 +944,7 @@ impl LawWidth {
         edge: scx_brep::EdgeId,
         ends: [scx_brep::VertexId; 2],
         curve: &Curve,
-        interval: scx_num::extent1d::Extent1d,
+        interval: Extent1d,
         a: Point3,
         wedge: f64,
     ) -> Option<Self> {
@@ -1159,7 +1159,7 @@ impl Band {
     /// axes). Along a unit direction `u` the ellipse spans `c·u ± sqrt((a x·u)² + (b y·u)²)`
     /// exactly; about a rim's axis it lies within its longer semi-axis of its centre.
     fn ellipse(&self, c: Point3, (x, a): (Vec3, f64), (y, b): (Vec3, f64), reach: &mut Reach) {
-        let half = |u: Vec3| scx_num::fmath::hypot(a * x.dot(u), b * y.dot(u));
+        let half = |u: Vec3| fmath::hypot(a * x.dot(u), b * y.dot(u));
         match self {
             Self::Slabs { at, slabs, .. } => {
                 for ((u, _), span) in slabs.iter().zip(reach.0.iter_mut()) {
@@ -1490,7 +1490,7 @@ fn footprint(
 /// `u uᵀ + v vᵀ`, the semi-axes the roots of its eigenvalues.
 fn elliptic_spans(
     n: &scx_nurbs::NurbsCurve<3>,
-    interval: &scx_num::extent1d::Extent1d,
+    interval: &Extent1d,
     local: &impl Fn(Point3) -> Point2,
 ) -> Option<Vec<Segment>> {
     let (dom, w) = (n.domain(), n.weights()?);
