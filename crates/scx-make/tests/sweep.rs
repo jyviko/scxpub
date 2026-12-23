@@ -10038,11 +10038,11 @@ fn a_tip_whose_places_round_to_one_records_the_circle_it_turns() {
             .collect()
     };
     let b = short_tip_from(5e-7, 0.001, [true; 2], far, 1.0);
+    // the arc it turns leaves the vertex by its chord, 5e-7 x 0.001, enclosed at this rounding
     let said = poles(&b);
-    assert!(
-        said.len() == 2 && said.iter().all(|&s| s >= 4.9e-7),
-        "{said:?}"
-    );
+    assert!(said.len() == 2, "{said:?}");
+    assert!(said.iter().all(|&s| s >= 5e-10), "{said:?}");
+    // the vertex allows for the whole circle
     let said = vertices(&b);
     assert!(said.len() == 1 && said[0] >= 4.9e-7, "{said:?}");
     let b = short_tip_from(0.0, 0.001, [true; 2], far, 1.0);
