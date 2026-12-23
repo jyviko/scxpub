@@ -243,3 +243,75 @@ fn a_net_turning_along_v_is_read_with_its_normal_reversed() {
     ));
     assert!(!same(&sheet, true, &sheet, true, 1e-6));
 }
+
+/// A revolution about `z` of a quadratic net in the `x`, `z` plane.
+fn turned(knots: Vec<f64>, pts: &[[f64; 2]]) -> (NurbsCurve<3>, Surface) {
+    let ends = (knots[0], knots[knots.len() - 1]);
+    let pts = pts.iter().map(|&[x, z]| [x, 0.0, z]).collect();
+    let c = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), pts, None).unwrap();
+    let r = Revolution::new(
+        &Curve::Nurbs(Arc::new(c.clone())),
+        scx_num::extent1d::Extent1d::new(ends.0, ends.1).unwrap(),
+        Point3::from_array(O),
+        Vec3::from_array(Z),
+    )
+    .unwrap();
+    (
+        c,
+        Surface::Procedural(Arc::new(Procedural::new(r).unwrap())),
+    )
+}
+
+/// PF7361: one net on knots less than 1e-12 apart, four of them within a stretch of 9e-13: the
+/// bulge there reaches 29 from the axis on the one and 25.6 on the other. Two surfaces.
+#[test]
+fn knots_a_little_apart_in_a_short_stretch_are_two_surfaces() {
+    let pts = [
+        [20.0, 0.0],
+        [20.0, 5.0],
+        [20.0, 10.0],
+        [30.0, 15.0],
+        [20.0, 20.0],
+        [20.0, 25.0],
+        [20.0, 30.0],
+    ];
+    let with = |at: [f64; 4]| {
+        let mut knots = vec![0.0; 3];
+        knots.extend(at.map(|k| 0.5 + k * 1e-13));
+        knots.extend([1.0; 3]);
+        turned(knots, &pts)
+    };
+    let (ca, a) = with([0.0, 4.0, 5.0, 9.0]);
+    let (cb, b) = with([0.0, 1.0, 8.0, 9.0]);
+    let bulge = |c: &NurbsCurve<3>| {
+        let at = 0.5 + 4.5e-13;
+        c.point(at, scx_nurbs::Approach::Above).unwrap()[0]
+    };
+    assert!(
+        bulge(&ca) > 28.5 && bulge(&cb) < 26.0,
+        "{} {}",
+        bulge(&ca),
+        bulge(&cb)
+    );
+    let zone = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for (a, b) in [(&a, &b), (&b, &a)] {
+        let budget = &mut Budget::new(100_000);
+        let said = same_revolution(a, true, b, true, zone, budget, &Stop::new());
+        assert!(!matches!(said, Ok(true)), "{said:?}");
+    }
+}
+
+/// Knots a rounding apart, as one net carried to another range has them, are still read as one
+/// from the nets, with no search.
+#[test]
+fn knots_a_rounding_apart_are_one_surface_at_once() {
+    let pts = [[20.0, 0.0], [24.0, 10.0], [22.0, 20.0], [20.0, 30.0]];
+    let on = |to: f64| {
+        let knots = [0.0, 0.0, 0.0, 1.0 / 3.0, 1.0, 1.0, 1.0];
+        turned(knots.map(|k| 0.1 + k * to).to_vec(), &pts).1
+    };
+    let zone = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let budget = &mut Budget::new(0);
+    let said = same_revolution(&on(1.0), true, &on(7.3), true, zone, budget, &Stop::new());
+    assert!(matches!(said, Ok(true)), "{said:?}");
+}
