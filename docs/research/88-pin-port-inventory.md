@@ -150151,3 +150151,9 @@ approximation tolerance stays apart; the crease's band comes from the crease in 
 - Cost, instructions of the round alone in M, main then this (Prove; Sample), and the pin's: plain box R7 3.88, 3.91; 3.02, 3.02; pin 32.4.
   One cavity missed R5 4.06, 4.40; 2.89, 3.24; pin 124.4. Eight missed R5 7.89, 8.70; 4.76, 5.58; pin 353.6. 64 cavities out of reach R1
   29.56, 34.07; 10.86, 15.37; pin 3459.1: the whole boxes of a box's faces hold every cavity in it, so each is asked.
+
+## PF7475 as built (12-23): a chain takes a curve that turns a half turn, in halves
+- Case: a degree 5 profile that leaves its axis square to it and ends square to it, turned. Its tangent turns exactly a half turn, which `Polycurve::new` refused; the pin turns it.
+- Now: `drawn::halve_turning` halves such a segment, the rule `Region::drawn` already had, and both call it: one place. The pieces are of one given segment, so they sweep one wall (PF6690). `Region::new` still refuses, as it takes pieces as given.
+- Tests: scx-offset `a_turned_spline_leaving_and_ending_square_to_its_axis_is_offset` (one face, its pole on the axis, `A(d) + A(-d) = 2 A + 4 angle d^2`), scx-planar `a_chain_holds_a_curve_turning_a_half_turn_in_halves`.
+- PF7215 (the pin's route for the profile as given) is not started. sampled: none. retries: none.
