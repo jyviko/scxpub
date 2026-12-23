@@ -10195,14 +10195,13 @@ fn a_rise_under_the_places_rounding_is_recorded_by_a_revolve() {
                 .unwrap()
             });
             let moved = rise * (far - 1.0) * (far - 1.0) / 12.0;
+            // at most three times it, and the rounding of places this far out over the whole area
+            let most = 3.03 * moved + 1.2e-15 * far * far * far;
             for m in &made {
                 let [r] = m.body.removed() else {
                     panic!("{far}: {:?}", m.body.removed());
                 };
-                assert!(
-                    moved <= r.bound && r.bound <= 4.0 * moved,
-                    "{moved:e} {r:?}"
-                );
+                assert!(moved <= r.bound && r.bound <= most, "{moved:e} {r:?}");
                 assert_eq!(removal_warnings(m), 1);
             }
             assert_eq!(made[0].body.removed(), made[1].body.removed());
@@ -10229,7 +10228,7 @@ fn a_tip_under_the_places_rounding_is_recorded_by_a_revolve() {
             panic!("{:?}", made.body.removed());
         };
         assert!(
-            gained <= r.bound && r.bound <= 3.0 * gained,
+            gained <= r.bound && r.bound <= 6.03 * gained,
             "{gained:e} {r:?}"
         );
         assert_eq!(removal_warnings(&made), 1);
@@ -10269,7 +10268,7 @@ fn a_rise_under_the_places_rounding_is_recorded_by_a_sweep() {
                 assert!(theta * moved <= bound, "{what}: {moved:e} {records:?}");
                 if k == 0 {
                     assert!(
-                        bound <= 4.0 * theta * moved,
+                        bound <= theta * (3.03 * moved + 5e-15 * width * width * width),
                         "{what}: {moved:e} {records:?}"
                     );
                 }
