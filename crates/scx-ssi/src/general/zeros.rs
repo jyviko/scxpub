@@ -2223,11 +2223,20 @@ struct Memo {
     /// The edges of the node squares ([`Class::Node`]) of the assembly being read, by line.
     /// Such a square is within half the tolerance, so the two ends of a segment of its edge
     /// are one place within it, and the field about it is near its rounding on every side: no
-    /// split proves more. The segment is taken as read, though a curve is not proved off it. A curve that leaves such an edge and comes back to it is in the
-    /// square on the one side of it or on the other, so it is dropped only between two squares
-    /// within the tolerance: the node square, and a graph square beside it that is split
-    /// until its box is ([`Cell::square_arcs`]). The branches that leave the group elsewhere
-    /// are the group's to judge ([`Cell::undecided`], [`Cell::node_arcs`]).
+    /// split proves more. The segment is taken as read, though no curve is proved off it.
+    ///
+    /// What that can lose, and where it lies. A curve lost at a segment crosses it twice. It
+    /// is on the one side in a node square, on the other in a node square or in a graph square
+    /// whose box is within the tolerance ([`Cell::square_arcs`]), and a graph square's other
+    /// edges are read only where proved. So every point of a lost piece is within one
+    /// tolerance of the box of a node group, and where it runs through several squares its two
+    /// tracks cross each segment between them, at most half the tolerance apart. Its length is
+    /// not bounded by the tolerance, but the answer's own bound holds it, to one tolerance:
+    /// - a group with a node: its chords state the box's diagonal ([`Cell::node_arcs`]), at
+    ///   most the tolerance and twice the rounding's floor, or, where the rules prove the node
+    ///   of a wider box, the reach they prove it with, which holds the box;
+    /// - a group on the rim that reads no crossing and is dropped: the piece is within that
+    ///   first width, and one tolerance, of the rim.
     node_edges: BTreeMap<(bool, u64), Vec<[u64; 2]>>,
     /// The corners, as grid points, of the squares whose zero set is a span of the rim
     /// ([`Class::Rim`], [`Class::Corner`]): a traced chain continues the rim run there.

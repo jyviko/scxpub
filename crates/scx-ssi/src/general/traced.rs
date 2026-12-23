@@ -17,7 +17,9 @@ use crate::analytic::{Contact, Overlap};
 /// Where two surfaces meet within their extents, traced by the general method: curves,
 /// the points where their ends meet, and isolated points, each in a fixed order (module
 /// docs). All four empty is a proof that the surfaces do not meet within the extents
-/// (pairs are dropped only by proof), final as the closed forms' `Empty` is.
+/// (pairs are dropped only by proof), final as the closed forms' `Empty` is, but for a
+/// meeting that stays within a few tolerances of an extent's side, its curves within half the
+/// tolerance of each other: the field path drops one there (`zeros`' node groups on the rim).
 ///
 /// Non-exhaustive: later rows may add fields.
 #[derive(Clone, Debug, PartialEq, Default)]
