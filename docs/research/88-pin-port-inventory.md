@@ -152816,7 +152816,8 @@ was missed: the strip cut beside each rim before the pair is traced took the edg
   surface's height from an interval evaluation at the middle of the box. What is not enclosed is not proved, and the edge stays open.
 - The way along an edge is cut at shares of it, and the whole way ends at the edge's own end parameter: `from + (to - from)` rounds, and over
   `[-1, 2^-54]` it is 0, short of all the edge does past 0. A share is held between the two ends. Where no number is left to cut at, the
-  edge stays open.
+  edge stays open. The same end was made again where a corner reads the run of an edge in its ball (`cross/corner.rs`, `leaving`): an edge back in
+  the ball in what was left out had a run. It is asked to its own end there too, and neighbouring numbers are not halved without end.
 - An edge not proved to leave is undecided, but where it is proved to come nearer again at a point clear of the vertex.
 - The pairs with no shared vertex keep the faces' distance (PF6524), flat pairs their planes (PF6386), closed forms their own answer.
 

@@ -746,8 +746,14 @@ fn leaving(
         return None;
     }
     // The parameter, measured from the vertex's end, where each piece starts; the last piece
-    // ends at the other end.
-    let from_end = |x: f64| if at_start { t0 + x } else { t1 - x };
+    // ends at the other end itself, which `t0 + (t1 - t0)` rounds past or short of (row `PF6988`:
+    // over `[-1, 2^-54]` it is 0, and a return after it was not seen).
+    let from_end = |x: f64| match at_start {
+        true if x >= span => t1,
+        true => (t0 + x).min(t1),
+        false if x >= span => t0,
+        false => (t1 - x).max(t0),
+    };
     let mut cuts = vec![0.0];
     let mut len = first;
     while let Some(&last) = cuts.last()
@@ -776,7 +782,12 @@ fn leaving(
         && let (Some(&x0), Some(&x1)) = (cuts.get(pieces - 1), cuts.last())
         && x1 - x0 > finest
     {
-        cuts.insert(pieces, 0.5 * (x0 + x1));
+        let m = 0.5 * (x0 + x1);
+        // Neighbouring numbers are not cut: the run takes every piece.
+        if m <= x0 || m >= x1 {
+            break;
+        }
+        cuts.insert(pieces, m);
         pieces += 1;
         run = (0..pieces).take_while(|&k| near(&cuts, k)).count();
     }
@@ -800,6 +811,10 @@ fn leaving(
                 return false;
             }
             let m = 0.5 * (y0 + y1);
+            // Neighbouring numbers are not cut: the piece is not proved past `r`.
+            if m <= y0 || m >= y1 {
+                return false;
+            }
             stack.push((y0, m));
             stack.push((m, y1));
         }
@@ -810,9 +825,9 @@ fn leaving(
     }
     let reach = *cuts.get(run)?;
     let (a, b) = if at_start {
-        (t0, t0 + reach)
+        (t0, from_end(reach))
     } else {
-        (t1 - reach, t1)
+        (from_end(reach), t1)
     };
     // The run's directions, piece by piece (row `PF2939`): one box of the derivative over a
     // run along which the edge turns holds every direction between its turned ends and far
@@ -7570,6 +7585,36 @@ mod tests {
         }
         let back = Extent1d::new(t0, t0 + core::f64::consts::TAU - 0.001).unwrap();
         assert!(leaving(&c, back, true, v, r).is_none());
+    }
+
+    /// Row PF6988: an edge over `[-1, hi]` that leaves the ball before 0 and is back at the vertex
+    /// between 0 and `hi` has no run there, though `hi` is 2^-54 and `-1 + (hi - -1)` is 0; one that
+    /// goes on out has one. From its start, and from its end with its knots reflected.
+    #[test]
+    fn an_edge_that_comes_back_past_its_rounded_length_has_no_run() {
+        use scx_num::extent1d::Extent1d;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let v = Point3::new(0.0, 0.0, 3.0);
+        for hi in [fmath::powi(2.0, -54), 1.0] {
+            for at_start in [true, false] {
+                let of = |third: [f64; 3]| {
+                    let mut knots = vec![-1.0, -1.0, 0.0, 0.5 * hi, hi, hi];
+                    let mut points = vec![[0.0, 0.0, 3.0], [0.2, 0.2, 3.1], third, [0.4, 0.4, 3.1]];
+                    let mut over = Extent1d::new(-1.0, hi).unwrap();
+                    if !at_start {
+                        knots.reverse();
+                        knots.iter_mut().for_each(|t| *t = -*t);
+                        points.reverse();
+                        over = Extent1d::new(-hi, 1.0).unwrap();
+                    }
+                    let knots = KnotVector::new(1, knots).unwrap();
+                    let c = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+                    leaving(&c, over, at_start, v, 0.01)
+                };
+                assert!(of([0.0, 0.0, 3.0]).is_none(), "{hi} {at_start}");
+                assert!(of([0.3, 0.3, 3.1]).is_some(), "{hi} {at_start}");
+            }
+        }
     }
 
     #[test]

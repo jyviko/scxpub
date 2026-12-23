@@ -507,22 +507,25 @@ impl Rim<'_, '_> {
             while f < end {
                 let next = if f + step >= end { end } else { f + step };
                 let (s, t) = (at(f), at(next));
-                // Shares apart at one parameter have no edge between them. A share that a step does not
-                // change is no step: the way on from it cannot be cut finer, and is not proved.
+                // Shares apart at one parameter have no edge between them.
                 if next > f && (s == t || self.leaves(q, from, s, t)?) {
                     f = next;
                     continue;
                 }
-                let near = self.near(s, t, self.against(2.0 * self.allowed))?;
-                if near.gap.lower() > 2.0 * self.allowed {
-                    return Ok(Way::Gone(if next >= 1.0 {
-                        Edge::Clear
-                    } else {
-                        self.whole(t, to)?
-                    }));
+                // A share that a step does not change has nothing to ask, and the way on from it cannot
+                // be cut finer: it is not proved.
+                if s != t {
+                    let near = self.near(s, t, self.against(2.0 * self.allowed))?;
+                    if near.gap.lower() > 2.0 * self.allowed {
+                        return Ok(Way::Gone(if t == to {
+                            Edge::Clear
+                        } else {
+                            self.whole(t, to)?
+                        }));
+                    }
                 }
                 step *= 0.5;
-                if step < least {
+                if s == t || step < least {
                     return Ok(Way::Gone(
                         self.capped(|r| r.comes_back(at(first), from, to))?,
                     ));
