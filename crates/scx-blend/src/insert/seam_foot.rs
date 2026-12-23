@@ -12,7 +12,9 @@
 //! goes: the strip with its faces, and a stretch of kept wall there needs no seam, as the strip
 //! parts it from the rest. The seam is not moved, and the blend is not split at it.
 
-use super::{BlendFace, EdgeId, FaceId, FaceRail, Insert, InsertError, Point3, VertexId, spend};
+use super::{
+    BlendFace, EdgeId, FaceId, FaceRail, FacingCrest, Insert, InsertError, Point3, VertexId, spend,
+};
 use scx_brep::seam::{
     Bound, Contacts, Found, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges,
 };
@@ -86,7 +88,7 @@ impl Insert<'_> {
     pub(super) fn foot_cuts(
         &self,
         all: &[Vec<BlendFace>],
-        facing: &[(VertexId, EdgeId, VertexId)],
+        facing: &[FacingCrest],
         budget: &mut Budget,
     ) -> Result<Vec<FootCut>, InsertError> {
         let mut links: Vec<Link<'_>> = Vec::new();
