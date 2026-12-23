@@ -148982,4 +148982,7 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
 - Cost, the round alone (instructions:u, release; the pin's on another machine): 5.9 rounded 0.5, 6.6G under Sample and 76.9G under Prove, the
   pin 80.4G; 5.5 rounded 1, 5.3G and 53.7G, the pin 144.4G; the reported one, 4.6G and 57.3G, the pin refuses. At lean 90, where the plan has
   no overflow and the route is not entered: 5.5 rounded 1, 1.9G, the pin 31.1G.
+- A plan the route declines (lean 63.5 rounded 1.5, optimized build with debug assertions, one core): a small hole at the neck, found by the
+  edges' enclosures, 0.38G more; a roof 1 over the top face, found by the fill's Booleans, 0.44G more. The refusal after it costs 385G with
+  or without the route.
 - Pin route: `trim_at_creases` builds the one-contact case for unequal bores and refuses the rest. Not ported: one construction covers both.
