@@ -1002,3 +1002,5 @@ point slot_mouth_seam_on_floor_nurbs
   param wall plain
   pin {"area":1973.6170571875439,"edges":34,"faces":14,"outcome":"valid","rank":4,"vertices":22,"volume":5915.4307860183235}
   expect match
+  twin scx PF6041 patches right=both
+  equivalence required the bodies match face for face (16 faces each); the patch count differs only because the comparison does not read two faces of the NURBS body as one surface where it does the analytic ones (PF6041), not because either body differs
