@@ -34,11 +34,12 @@
 //! where the two rims meet: on the lines. The rim and the chamfer are apart, and so are the
 //! chamfer's own edges and corners and the wall, as a seam is.
 //!
-//! Where the other wall runs on past the rim (PF7021), the lens closes on the chamfer and that wall,
-//! in one curve from the one line to the other. The chamfer's corner on the rim is apart from the
-//! wall, off the lines as it is; the chamfer's own edges cross the wall where that curve does. At a
-//! depth of exactly the resolution the two are as near as a touch all over the lens, and are told to
-//! cross ([`OwnCrossings::close_the_lens`]).
+//! Where the other wall runs on past the rim (PF7021), the lens goes on between the chamfer and that
+//! wall. It closes in one curve from the one line to the other, unless the wall ends before that or a
+//! flare widens it: then two curves run on from the lines to that end. The chamfer's corner on the rim
+//! is apart from the wall, off the lines as it is; the chamfer's own edges cross the wall on that curve,
+//! or nowhere where the wall ends first. At a depth of exactly the resolution the two are as near as a
+//! touch all over the lens, and are told to cross ([`OwnCrossings::close_the_lens`]).
 
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,10 +87,11 @@ pub(crate) struct OwnCrossings {
 }
 
 /// Where an edge of a chamfer past a wall's rim crosses the other wall, which runs on past that rim.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Leaving {
-    /// The face of the other wall it crosses.
-    wall: FaceId,
+    /// The pieces of the rim at the other wall's end, on the side the edge leaves to, that bound the
+    /// face it crosses: nothing here is said of that face's seams or of its other rim.
+    rim: Vec<EdgeId>,
     /// The one place of the crossing: its own point, or the corner the edge starts at.
     at: Point3,
     /// Whether it is a place of its own though within reach of that corner: it is within reach of the
@@ -352,31 +354,33 @@ impl OwnCrossings {
         self.rims.get(&(side, e)).is_some_and(|x| x.contains(&f))
     }
 
-    /// Whether the lens two walls cross in closes past a rim on `f` of `a` and `g` of `b`: they meet in
-    /// one curve over its width, from the one line of the walls to the other. At the rim the lens is as
-    /// deep as the walls', no thinner than the resolution, so the two cross, however near they stand
-    /// inside the curve, and are never a touch.
+    /// Whether `f` of `a` and `g` of `b` are what is past a rim and the other wall, where that runs on
+    /// past the rim: the two are to be intersected and clipped to their faces. At the rim the lens is as
+    /// deep as the walls', no thinner than the resolution, so where the two meet they cross, however near
+    /// they stand, and are never a touch. Not how they meet: past a chamfer in one curve from the one line
+    /// of the walls to the other where the wall is long enough, in two pieces of it, one from each line,
+    /// where the wall ends before the lens closes, and past a flare, where the lens widens, in two curves
+    /// that end with the flare or the wall.
     pub(crate) fn close_the_lens(&self, f: FaceId, g: FaceId) -> bool {
         self.closing.contains(&(f, g))
     }
 
-    /// Whether the edge `e` of `side`, at `p`, is off the rim that bounds `faces` of the other side: it
-    /// leaves a rim of its own wall into a chamfer, crosses the wall that rim is the end of at a place
-    /// `reach` or more from here, and passes the rim beside it. The two are near each other here and
-    /// meet nowhere: a point made of them would hold the lens's end shut at one place.
+    /// Whether the edge `e` of `side`, at `p`, is off the other side's edge `piece`, a piece of the rim a
+    /// wall ends at: `e` leaves a rim of its own wall into a chamfer, crosses the wall that ends at
+    /// `piece` past `reach` from here or from that rim, and passes the rim beside it. The two are near
+    /// each other here and meet nowhere: a point made of them would hold the lens's end shut at one
+    /// place. Any other edge of that wall, a seam `e` crosses it on, is not passed.
     pub(crate) fn passes_the_end(
         &self,
         side: Side,
         e: EdgeId,
         p: Point3,
         reach: f64,
-        faces: impl IntoIterator<Item = FaceId>,
+        piece: EdgeId,
     ) -> bool {
         self.leaving.get(&(side, e)).is_some_and(|x| {
-            faces.into_iter().any(|f| {
-                x.iter()
-                    .any(|x| x.wall == f && !(x.end && x.at.distance(p) <= reach))
-            })
+            x.iter()
+                .any(|x| x.rim.contains(&piece) && !(x.end && x.at.distance(p) <= reach))
         })
     }
 
@@ -927,9 +931,16 @@ impl<'a> Walls<'a> {
                         );
                     } else {
                         let end = if up { high } else { low };
+                        let at_end = |e: &Edge<'_>| {
+                            matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. }
+                                if level((c.frame().origin() - o).dot(z), end))
+                        };
                         for e in at.edges().filter(|e| leaves(*e, own)) {
                             for h in wall {
-                                let x = self.leaving(ops, e, at, (*h, end), budget, stop)?;
+                                let rim = h.uses().map(scx_brep::Use::edge).filter(at_end);
+                                let rim = rim.map(|e| e.id()).collect();
+                                let to = (*h, end, rim);
+                                let x = self.leaving(ops, e, at, to, budget, stop)?;
                                 out.leaving.extend(x.map(|x| (side, e.id(), x)));
                             }
                         }
@@ -941,13 +952,13 @@ impl<'a> Walls<'a> {
     }
 
     /// Where the edge `e`, which leaves a rim at `corner`, crosses the face `wall` of the other wall,
-    /// whose end is at the height `end`; `None` where it crosses it nowhere or more than once.
+    /// whose end is at the height `end`, on the pieces `rim`; `None` where it crosses it nowhere or more than once.
     fn leaving(
         &self,
         ops: Operands<'_>,
         e: Edge<'_>,
         corner: Vertex<'_>,
-        (wall, end): (Face<'_>, f64),
+        (wall, end, rim): (Face<'_>, f64, Vec<EdgeId>),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Leaving>, BooleanError> {
@@ -995,21 +1006,21 @@ impl<'a> Walls<'a> {
             return Ok(None);
         }
         // how far a point is from the rim at the other wall's end
-        let rim = |p: Point3| {
+        let off_rim = |p: Point3| {
             let out = off(c, c.frame().origin(), p) - c.radius().mm();
             fmath::hypot(out, height(p) - end)
         };
-        let (back, on) = (p.distance(corner), rim(*p));
+        let (back, on) = (p.distance(corner), off_rim(*p));
         // Within reach of both, two places apart: at the end. From here to where the curve the two faces
         // meet in reaches that rim, the wall between is thinner than the resolution: joined to the
         // corner, all of that strip would stay in the body.
-        let own = back > self.reach || (on <= self.reach && rim(corner) > self.reach);
+        let own = back > self.reach || (on <= self.reach && off_rim(corner) > self.reach);
         let at = if own { *p } else { corner };
         Ok(Some(Leaving {
-            wall: wall.id(),
+            rim,
             at,
             own: own && back <= self.reach,
-            end: rim(at) <= self.reach,
+            end: off_rim(at) <= self.reach,
         }))
     }
 

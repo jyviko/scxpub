@@ -4603,11 +4603,8 @@ fn on_face(
                 // PF7021: a chamfer's edge that crosses the other wall elsewhere passes the rim at
                 // that wall's end beside it.
                 if let Near::Edges(list) = &mut near {
-                    list.retain(|x| {
-                        let rim = ops.of(fside).edge(x.0);
-                        let walls = rim.iter().flat_map(|r| r.fins()).map(|fin| fin.face);
-                        !touched.apart().passes_the_end(side, e, point, x.3, walls)
-                    });
+                    let apart = touched.apart();
+                    list.retain(|x| !apart.passes_the_end(side, e, point, x.3, x.0));
                 }
                 let mut own_ball = false;
                 if let Near::Edges(list) = &mut near {
