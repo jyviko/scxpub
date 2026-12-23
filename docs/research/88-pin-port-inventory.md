@@ -150557,9 +150557,17 @@ SolidCraft's small wrap on a rod, made face by face, changed the rod's volume by
   them do (`face::close_corner`, on `closure::{FaceRail, EdgeRail}`), and state what they round, near or far (`closure::fan_rounding`): each point's own error (the surface's or the curve's
   evaluation, the pcurve's point, the move, the subtraction of the reference), carried through each triangle's area vector as `|a| B + |b| A + A B` and through the lever, for every component.
   At x = 2^30 a corner 2^-24 by 1e-5 read as no triangle at all: 2.98e-13 lost, 4.2e-15 stated.
-- Which reading a face takes is decided once, before its integral (`face::Near`). Only the frames' origins and the control points move, each by one subtraction whose rounding is counted;
+- A rational rail or net is moved by its stored numerators `w P` (`NurbsCurve::less`, `NurbsSurface::less`), not by its control points, which formed `w P` again and lost the rounding it
+  is stored with: at x = 2^30 + 2^-22 with weight 3 the rail stands a third of 2^-22 past its control point, a corner of 4e-13 read as nothing. What the move rounds is carried into the
+  strips, the fans and the face's own integral, there in the point and, over the knot gaps, in the first partials (`face::Polygon::moved`). A net whose move rounds is now moved all the
+  same, where it was read in the world before.
+- A fan's point on the face is as far off as the far side of the surface's box over every place its pcurve's end may be (`FaceRail::point`, on `Surface::box_over_whole_arcs`): the partials at the
+  one place read could be another span's.
+- Which reading a face takes is decided once, before its integral (`face::Near`). Only the frames' origins and the control points move, what each rounds counted;
   axes and sizes keep their bits. A line's point now rounds at its origin's size where that is the larger.
-- Cost: one move of the surface a face, of the curve a use and two more a corner, only far out, and the fan's error at every closed corner; not measured.
+- Cost, instructions for one body's mass at 1e-6, every use loose by 1e-6, before the row and after: a cylinder of 4 walls 15.8 to 17.3 million (the same at 1e7), a torus of 16 faces
+  49.8 to 55.7, a prism of 203 sides 185 to 257 (183.7 to 255.8 at 1e7); with nets for surfaces at 1e7, 57.7 to 61.3, 79.6 to 92.0 and 669 to 805. Most of it is the fan's error, at every
+  corner closed, near or far. A body with no recorded gap closes no corner and pays nothing.
 - sampled: none. retries: none. splits: none.
 
 

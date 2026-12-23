@@ -39,7 +39,6 @@ use scx_curve::{Curve, Curve2, OnChart};
 use scx_num::cert::Owed;
 use scx_num::frame::Sense;
 use scx_num::jet::CurveJet;
-use scx_num::math::Affine;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -505,8 +504,10 @@ fn net_of(surface: &Surface) -> Option<&NurbsSurface<3>> {
 /// `c` is the middle of the net's extent truncated to a multiple of `4 s`, `s` the least
 /// power of two at least that extent, as the general intersector's local frame (74 §85.2):
 /// each coordinate is then within a few `s` of a multiple of `s` no smaller than its own
-/// last place, so the move is exact. It is checked, not assumed: every moved coordinate's
-/// two-sum error is zero, or there is no move.
+/// last place, so a polynomial net's move is exact as a rule. A rational net's is not:
+/// its surface is that of its stored numerators `w P`, which are moved themselves
+/// ([`NurbsSurface::less`]), not formed again from the moved points (that is another surface, by
+/// the world's rounding of `w P`: PF7347). What the move rounds is carried, whichever net it is.
 struct Local {
     /// The local origin, in the world.
     c: Vec3,
@@ -514,13 +515,15 @@ struct Local {
     net: Surface,
     /// Its largest moved control-point coordinate: what its points round at.
     far: f64,
+    /// How far at most a point of it lies from its exact place.
+    off: f64,
 }
 
 impl Local {
     /// The local frame of a face on `surface` with reference `reference`: a NURBS surface or
     /// a blend's face read as its net (74 §89.2). `None` for every other kind, for a net
     /// within [`LOCAL_REACH`] times its extent of the origin (in place: its world points are
-    /// already of its size) and where the move would not be exact.
+    /// already of its size) and where the reference would not move exactly.
     fn of(surface: &Surface, reference: Point3) -> Option<Self> {
         let net = net_of(surface)?;
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -551,31 +554,29 @@ impl Local {
         if c == [0.0; 3] || !c.iter().all(|x| x.is_finite()) {
             return None;
         }
-        let d = [-c[0], -c[1], -c[2]];
-        let exact = |p: [f64; 3], q: [f64; 3]| {
-            p.iter()
-                .zip(&q)
-                .zip(&d)
-                .all(|((x, y), d)| *y == *x + d && two_sum_error(*x, *d, *y) == 0.0)
-        };
-        // The face's reference moves with it, exactly too.
+        // The face's reference moves with it, exactly.
         let r = [reference.x, reference.y, reference.z];
-        if !exact(r, [r[0] + d[0], r[1] + d[1], r[2] + d[2]]) {
+        if !r.iter().zip(&c).all(|(x, c)| {
+            let y = x - c;
+            y.is_finite() && two_sum_error(*x, -c, y) == 0.0
+        }) {
             return None;
         }
-        let c = Vec3::new(c[0], c[1], c[2]);
-        let moved = net.transformed(&Affine::translation(-c)).ok()?;
-        let mut far = 0.0_f64;
-        for (p, q) in net.points().points().iter().zip(moved.points().points()) {
-            if !exact(*p, *q) {
-                return None;
-            }
-            far = q.iter().fold(far, |m, y| larger(y.abs(), m));
+        let (moved, off) = net.less(c).ok()?;
+        if !off.is_finite() {
+            return None;
         }
+        let far = moved
+            .points()
+            .points()
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |m, y| larger(y.abs(), m));
         Some(Self {
-            c,
+            c: Vec3::new(c[0], c[1], c[2]),
             net: Surface::Nurbs(Arc::new(moved)),
             far,
+            off,
         })
     }
 
@@ -624,8 +625,8 @@ impl Near {
     fn rail<'a>(&'a self, surface: &'a Surface, shift: Vec3) -> FaceRail<'a> {
         let still = Vec3::new(0.0, 0.0, 0.0);
         let read = match (&self.net, &self.surface) {
-            // exact, both ([`Local::of`] checks them)
-            (Some(l), _) => Some((&l.net, shift - l.c, still)),
+            // the reference moves exactly ([`Local::of`] checks it)
+            (Some(l), _) => Some((&l.net, shift - l.c, Vec3::new(l.off, l.off, l.off))),
             (None, Some((s, off))) => Some((s, still, *off)),
             (None, None) => None,
         };
@@ -1259,8 +1260,9 @@ impl Polygon {
         })
     }
 
-    /// The bound along `axis` over the spans `[lo, hi]` meets.
-    fn along(self, net: &NurbsSurface<3>, axis: ParamAxis, (lo, hi): (f64, f64)) -> f64 {
+    /// The most `Σ |N'_i|` along `axis` is over the spans `[lo, hi]` meets: `2 p / g`, `g` their
+    /// least gap; zero where it meets none.
+    fn reach(net: &NurbsSurface<3>, axis: ParamAxis, (lo, hi): (f64, f64)) -> f64 {
         let p = net.degree(axis);
         let knots = net.knots(axis);
         if p == 0 {
@@ -1285,12 +1287,35 @@ impl Polygon {
         if gap == f64::INFINITY {
             return 0.0;
         }
-        let reach = 2.0 * p as f64 / gap;
+        2.0 * p as f64 / gap
+    }
+
+    /// The bound along `axis` over the spans `range` meets.
+    fn along(self, net: &NurbsSurface<3>, axis: ParamAxis, range: (f64, f64)) -> f64 {
+        let reach = Self::reach(net, axis, range);
+        if reach == 0.0 {
+            return 0.0;
+        }
         let bound = match self.rational {
             Some((a, b, least)) => reach * a * b / least,
             None => reach * self.size,
         };
         self.g * bound
+    }
+
+    /// How far the first derivative along `axis` moves over the spans `range` meets, each point
+    /// the control points stand for (`P`, or `w P` over `w`) off by up to `off` per axis.
+    ///
+    /// The surface moves by `D`, the net's own mean of those errors `e`: `|D| <= off`. So its
+    /// derivative `Σ N'_i N_j e_ij` is at most `off Σ |N'_i|`, and a rational net's,
+    /// `Σ N'_i N_j w_ij (e_ij - D) / w`, at most `2 off Σ |N'_i|` times the largest weight over
+    /// the least.
+    fn moved(self, net: &NurbsSurface<3>, axis: ParamAxis, range: (f64, f64), off: f64) -> f64 {
+        if off == 0.0 {
+            return 0.0;
+        }
+        let weights = self.rational.map_or(1.0, |(_, b, _)| 2.0 * b);
+        off * Self::reach(net, axis, range) * weights
     }
 }
 
@@ -1363,6 +1388,8 @@ pub(crate) enum Terms {
         rounds: u32,
         du: f64,
         dv: f64,
+        /// How far a point of it lies from its exact place, the net moved ([`Local`]).
+        off: f64,
     },
     /// A kind this crate does not know: the point's largest axis, on every axis.
     Unknown,
@@ -1417,6 +1444,7 @@ impl Terms {
             rounds,
             du: 0.0,
             dv: 0.0,
+            off: 0.0,
         }
     }
 
@@ -1424,12 +1452,41 @@ impl Terms {
     /// over `[u_lo, u_hi] x [v_lo, v_hi]` ([`polygon_rounding`]); other terms as they are.
     fn with_polygon(self, net: &NurbsSurface<3>, u: (f64, f64), v: (f64, f64)) -> Self {
         match self {
-            Self::Hull { size, rounds, .. } => Self::Hull {
+            Self::Hull {
+                size, rounds, off, ..
+            } => Self::Hull {
                 size,
                 rounds,
                 du: polygon_rounding(net, ParamAxis::U, u),
                 dv: polygon_rounding(net, ParamAxis::V, v),
+                off,
             },
+            terms => terms,
+        }
+    }
+
+    /// A moved net's terms ([`Terms::with_polygon`]) with its move's rounding `off` in its point
+    /// and, by [`Polygon::moved`], in its first derivatives over the same spans.
+    fn with_move(self, net: &NurbsSurface<3>, u: (f64, f64), v: (f64, f64), by: f64) -> Self {
+        match self {
+            Self::Hull {
+                size,
+                rounds,
+                du,
+                dv,
+                off,
+            } => {
+                let slope = |axis, over| {
+                    Polygon::of(net).map_or(f64::INFINITY, |p| p.moved(net, axis, over, by))
+                };
+                Self::Hull {
+                    size,
+                    rounds,
+                    du: du + slope(ParamAxis::U, u),
+                    dv: dv + slope(ParamAxis::V, v),
+                    off: off + by,
+                }
+            }
             terms => terms,
         }
     }
@@ -1438,12 +1495,17 @@ impl Terms {
     fn with_du(self, du: f64) -> Self {
         match self {
             Self::Hull {
-                size, rounds, dv, ..
+                size,
+                rounds,
+                dv,
+                off,
+                ..
             } => Self::Hull {
                 size,
                 rounds,
                 du,
                 dv,
+                off,
             },
             terms => terms,
         }
@@ -1478,10 +1540,12 @@ impl Terms {
                 rounds,
                 du,
                 dv,
+                off,
             } => {
                 let g = gamma(rounds);
                 let s = abs3(s);
-                let point = Vec3::new(size.x.max(s.x), size.y.max(s.y), size.z.max(s.z)) * g;
+                let point = Vec3::new(size.x.max(s.x), size.y.max(s.y), size.z.max(s.z)) * g
+                    + Vec3::new(off, off, off);
                 let (a, b) = ((max_abs(su) * g).max(du), (max_abs(sv) * g).max(dv));
                 (point, Some((Vec3::new(a, a, a), Vec3::new(b, b, b))))
             }
@@ -1708,8 +1772,8 @@ const ANY_FIRST_WORK: u64 = 50 * FIRST_WORK;
 /// coordinates allow never reaches the second attempt and its result is the same bits as
 /// without it.
 ///
-/// A net face far out ([`LOCAL_REACH`]) is first moved to its own origin ([`Local`]),
-/// exactly, and the test is made on the moved coordinates: it then integrates as it does in
+/// A net face far out ([`LOCAL_REACH`]) is first moved to its own origin ([`Local`]), what
+/// that rounds stated, and the test is made on the moved coordinates: it then integrates as it does in
 /// place (74 `MR1t` as built). Every other face is evaluated where it is, as before.
 ///
 /// Where the outer rule still gives up, or takes more work than any face that converges
@@ -1945,7 +2009,8 @@ fn attempt(
     for (d, s) in density.iter_mut().zip(&scale) {
         *d = s / uv_area;
     }
-    // About `c`, the reference is `reference - c`, exact ([`Local::of`] checks it).
+    // About `c`, the reference is `reference - c`, exact ([`Local::of`] checks it); what the net's
+    // own move rounds is in its terms ([`Terms::with_move`]).
     let (evaluated, origin) = match local {
         Some(l) => (&l.net, Point3::new(0.0, 0.0, 0.0) + l.c),
         None => (surface, Point3::new(0.0, 0.0, 0.0)),
@@ -1968,7 +2033,11 @@ fn attempt(
     let terms = match (local, in_place) {
         (Some(_), _) => net_of(evaluated).map_or_else(
             || Terms::of(evaluated),
-            |n| Terms::hull(n).with_polygon(n, (u_lo, u_hi), (v_lo, v_hi)),
+            |n| {
+                let (u, v) = ((u_lo, u_hi), (v_lo, v_hi));
+                let off = local.map_or(0.0, |l| l.off);
+                Terms::hull(n).with_polygon(n, u, v).with_move(n, u, v, off)
+            },
         ),
         (None, Some(n)) => Terms::hull(n).with_polygon(n, (u_lo, u_hi), (v_lo, v_hi)),
         (None, None) => Terms::of(evaluated),

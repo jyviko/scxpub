@@ -33,11 +33,12 @@
 use std::borrow::Cow;
 
 use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs::Approach;
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use crate::face::{EVAL_ROUNDINGS, POINT_ROUNDINGS, Terms, abs3, two_sum_error};
@@ -195,18 +196,12 @@ fn edge_about(edge: &Curve, reference: Vec3) -> Option<(Curve, Vec3)> {
             (moved.into(), off)
         }
         Curve::Nurbs(c) => {
-            // A point is a convex combination of the control points, so it moves by no more
-            // than the one that rounds most.
-            let mut most: Vec3 = Vec3::new(0.0, 0.0, 0.0);
-            let mut points = Vec::with_capacity(c.points().len());
-            for p in c.points() {
-                let (q, off) = less(Vec3::from(*p), reference);
-                most = Vec3::new(most.x.max(off.x), most.y.max(off.y), most.z.max(off.z));
-                points.push(q.to_array());
+            // its stored numerators moved, not its points ([`NurbsCurve::less`])
+            let (moved, off) = c.less(reference.to_array()).ok()?;
+            if !off.is_finite() {
+                return None;
             }
-            let weights = c.weights().map(<[f64]>::to_vec);
-            let moved = NurbsCurve::new(c.knot_vector().clone(), points, weights).ok()?;
-            (moved.into(), most)
+            (moved.into(), Vec3::new(off, off, off))
         }
         _ => return None,
     })
@@ -217,8 +212,7 @@ pub(crate) struct FaceRail<'a> {
     /// The surface read, and the reference still to be subtracted from its points.
     surface: &'a Surface,
     reference: Vec3,
-    /// What its points round at as read, and how far the move rounded them per axis.
-    terms: Terms,
+    /// How far the move rounded its points per axis.
     off: Vec3,
     /// What the face's own surface rounds at, in the world, where the reference is `whole`.
     world: Terms,
@@ -238,7 +232,6 @@ impl<'a> FaceRail<'a> {
         Self {
             surface,
             reference,
-            terms: read.map_or(world, |(s, ..)| Terms::of(s)),
             off,
             world,
             whole,
@@ -247,15 +240,25 @@ impl<'a> FaceRail<'a> {
 
     /// The point at `uv` about the face's reference, and per axis how far it is from the exact
     /// one, `uv` itself off by up to `duv`.
+    ///
+    /// The exact point lies in the box of the surface over every place `uv` may be
+    /// ([`Surface::box_over_whole_arcs`]), so it is no farther off than that box's far side. The partials
+    /// at `uv` would not say it: over a knot, a hair's breadth away, they are another span's.
     pub(crate) fn point(&self, uv: Point2, duv: f64) -> Result<(Vec3, Vec3), Fail> {
-        let j = self.surface.jet::<1>(uv, [Approach::Above; 2]);
-        let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
-            return Err(Fail::NotFinite);
-        };
-        let s = self.surface.point(uv) - ORIGIN;
-        let (p, sub) = less(s, self.reference);
-        let (at, _) = self.terms.rounding(s, su, sv);
-        Ok((p, at + (abs3(su) + abs3(sv)) * duv + self.off + sub))
+        let s = self.surface.point(uv);
+        let (lo, hi) = (|x: f64| (x - duv).next_down(), |x: f64| (x + duv).next_up());
+        let held = Extent2d::from_bounds(lo(uv.x), lo(uv.y), hi(uv.x), hi(uv.y))
+            .and_then(|uv| self.surface.box_over_whole_arcs(uv))
+            .ok_or(Fail::NotFinite)?;
+        let (min, max) = (held.min(), held.max());
+        let far = |x: f64, lo: f64, hi: f64| (x - lo).max(hi - x).max(0.0).next_up();
+        let at = Vec3::new(
+            far(s.x, min.x, max.x),
+            far(s.y, min.y, max.y),
+            far(s.z, min.z, max.z),
+        );
+        let (p, sub) = less(s - ORIGIN, self.reference);
+        Ok((p, at + self.off + sub))
     }
 }
 
@@ -389,7 +392,8 @@ fn ruled_rounding(
 ///
 /// With `rounding`, also the value's rounding from the two points' ([`ruled_rounding`]) and the
 /// reference's subtraction. It is stated for the rails in the world whichever way they are
-/// read: the world's rounding is the floor of what a far face's closure claims.
+/// read, their moves' roundings added: the world's rounding is the floor of what a far face's
+/// closure claims.
 ///
 /// Returns the strip's width there, which the records promise is within its `tol`.
 pub(crate) fn strip_at(
@@ -414,7 +418,7 @@ pub(crate) fn strip_at(
         let s = j.point() + (face.whole - face.reference);
         let (at, _) = face.world.rounding(s, su, sv);
         let on = edge.world.rounding(e.point + (edge.whole - edge.reference));
-        let d = at + on + (abs3(p) + abs3(c)) * gamma(1);
+        let d = at + on + face.off + edge.off + (abs3(p) + abs3(c)) * gamma(1);
         ruled_rounding(set, (p, dp), (c, de * sign), d, r);
     }
     Ok((c - p).length())
