@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Two nearly equal cylinders whose axes are not parallel (row PF7179): radii and axes apart by
-//! no more than two tolerances together ([`Pair::alike`]; past it the general method traces
+//! no more than two tolerances together ([`Pair::of`]; past it the general method traces
 //! the pair). Their section as one explicit curve per branch, from axes square to each other
 //! down to axes a hair of an angle apart. The equal pair whose axes meet ([`super::quadric`]) and the
 //! tangent tee ([`super::nodal`]), whose branches cross, are asked first.
@@ -27,9 +27,9 @@
 //! and `|y'|`, so no arc folds in its own parameter.
 //!
 //! **Where the branches pass each other.** The walls' tangent planes agree nearest at `x = +-
-//! r_a`, `y = 0`: there the section is `s (p^2 - q^2) = G` to second order in square coordinates
-//! `p`, `q` of the wall, so the branches pass `2 sqrt(|G| / s)` apart ([`Pair::necks`], which
-//! allows for `d` bending `G`). Radii `1e-7` apart at `3.4e-4` rad pass 0.08 mm apart: two
+//! r_a`, `y = 0`. The section is `s (p^2 - q^2) = G` in square coordinates `p`, `q` of the plane of
+//! `y` and `z`, so the branches pass `2 sqrt(|G| / s)` apart ([`Pair::necks`] bounds it from below,
+//! `d` bending `G`; [`Pair::node`] bounds from above how far the crossing lines stand from them). Radii `1e-7` apart at `3.4e-4` rad pass 0.08 mm apart: two
 //! branches, not a node. A pair whose neck is within the tolerance is not taken here.
 //!
 //! **Fitted and proved.** An arc is halved in its parameter; a part whose heights lie outside
@@ -51,6 +51,7 @@ use std::sync::Arc;
 
 use scx_algo::bernstein::{RootLimits, bernstein_roots, binomial};
 use scx_curve::Curve;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::units::Length;
@@ -62,7 +63,7 @@ use scx_surface::Closed;
 use super::Contact::Transversal;
 use super::clip::Clip;
 use super::coaxial::{Form, Revolution};
-use super::nodal::triple;
+use super::nodal::{cross_e, dot_e, triple};
 use super::{Intersection, IntersectionCurve};
 
 /// The deepest halving of an arc: its parameter's last bit.
@@ -78,6 +79,10 @@ const SHARE: f64 = 1.0 / 16.0;
 /// (`general::march`): a cubic's end curvature is off by 0.57 of the turn squared, and a blend
 /// along the curve reads it.
 const TURN: f64 = 0.12;
+
+/// The rounding of a value built from others by a few sums and products, as a share of their
+/// sizes.
+const ROUND: f64 = 64.0 * f64::EPSILON;
 
 /// The share of its neighbour's length under which a clipped end is joined to it. The joined cubic
 /// stands off by the fourth power of its length: `1.004` times as far.
@@ -100,8 +105,12 @@ pub(super) struct Pair {
     versed: f64,
     /// The heights `z` within which both extents lie.
     window: [f64; 2],
-    /// The rounding of a point in space.
+    /// How far a point's place in space may be off by rounding: the frame's own place and axes,
+    /// the cubic's cuts and the spline's joints.
     rounding: f64,
+    /// How far a point of the bisecting planes' sections may be off by the roundings of the
+    /// planes' normals and of the axes' nearest point, each over `s`.
+    tilt: f64,
 }
 
 /// One arc of the section (module docs): on `a`'s angle with the sign of `y'`, or on `b`'s
@@ -154,8 +163,17 @@ struct Run {
 }
 
 impl Pair {
-    /// `None` unless both are cylinders and their axes' directions differ.
-    pub(super) fn of(ra: &Revolution, rb: &Revolution) -> Option<Self> {
+    /// The pair where both are cylinders whose axes' directions differ and whose walls, where they
+    /// run alike (`x = +-r_a`, `y = 0`), stand within two tolerances of each other,
+    /// `r_b - r_a + d` at most: the pairs taken here. `None` for any other.
+    ///
+    /// The general method tells branches that pass each other from a node by proving the walls
+    /// apart between them, and proves two walls apart only past `tol + shift + delta`
+    /// (`general::field`: the coincidence and the roundings of the form and the net), so within
+    /// one tolerance it halves without end. The second is room for a cell to be proved over. A
+    /// choice of method, not a proof that the branches part: at one neck the walls may touch
+    /// however large the sum is (`d = r_b - r_a`).
+    pub(super) fn of(ra: &Revolution, rb: &Revolution, tol: f64) -> Option<Self> {
         let (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) = (ra.form, rb.form) else {
             return None;
         };
@@ -164,49 +182,67 @@ impl Pair {
         } else {
             (rb, ra, [r2, r1])
         };
-        // The normal and the axes' distance along it are read from the exact products: at
-        // `s = 1e-5` their rounding would move the distance by `eps |o_b - o_a| / s`.
-        let (axb, t) = triple([(a.axes.o, a.axes.z), (b.axes.o, b.axes.z)]);
-        let [wx, wy, wz] = axb.map(|x| x.enclosure().mid());
+        let (za, zb) = (a.axes.z, b.axes.z);
+        // Read once each from exact products. At `s = 1e-5` a rounding of the normal would move the
+        // axes' distance by `eps |o_b - o_a| / s`; near a right angle a cosine taken from the
+        // sine is lost whole: `1e-8` off square it moves a wall of 2000 by 2e-5.
+        let read = |x: &Expansion| x.enclosure().mid();
+        let (axb, t) = triple([(a.axes.o, za), (b.axes.o, zb)]);
+        let [wx, wy, wz] = [&axb[0], &axb[1], &axb[2]].map(read);
         let w = Vec3::new(wx, wy, wz);
-        let ww = w.dot(w);
-        if ww.is_nan() || ww <= 0.0 {
+        let len = w.length();
+        if len.is_nan() || len <= 0.0 {
             return None;
         }
-        let len = ww.sqrt();
-        let (za, zb) = (a.axes.z / a.axes.z.length(), b.axes.z / b.axes.z.length());
-        let s = (len / (a.axes.z.length() * b.axes.z.length())).min(1.0);
-        let c = ((1.0 - s) * (1.0 + s)).sqrt();
-        let t = t.enclosure().mid();
-        let n = w / len * if t < 0.0 { -1.0 } else { 1.0 };
+        let d = read(&t).abs() / len;
+        if (r[1] - r[0]) + d > 2.0 * tol {
+            return None;
+        }
+        let zb_e = [zb.x, zb.y, zb.z].map(Expansion::of);
+        let dot_ab = dot_e(&[za.x, za.y, za.z].map(Expansion::of), &zb_e);
+        let along = read(&dot_ab).abs();
+        // `|z_a| |z_b|`: the frames' axes are units to a rounding only.
+        let whole = (len * len + along * along).sqrt();
+        let (s, c) = (len / whole, along / whole);
+        let turn = f64::from(t.sign());
+        let n = w / if turn < 0.0 { -len } else { len };
         let y = za.cross(n);
         let y = y / y.length();
-        let lean = if zb.dot(za) < 0.0 { -zb } else { zb };
-        let z = if lean.dot(y) > 0.0 { -za } else { za };
-        let between = b.axes.o - a.axes.o;
-        let o = a.axes.o + a.axes.z * (between.dot(b.axes.z.cross(w)) / ww);
+        // `y' = c y + s z` is square to `b`'s axis, turned along `a`'s, where that leans against `y`.
+        // `y . z_b` has the sign of `-t`: `z_a x (z_a x z_b) . z_b = (z_a . z_b)^2 - z_a^2 z_b^2`.
+        let leans = (turn < 0.0) == (dot_ab.sign() >= 0);
+        let z = za / if leans { -za.length() } else { za.length() };
+        // The foot on `a`'s axis, `(o_b - o_a) . (z_b x w) / w^2` along it.
+        let between = [
+            Expansion::difference(b.axes.o.x, a.axes.o.x),
+            Expansion::difference(b.axes.o.y, a.axes.o.y),
+            Expansion::difference(b.axes.o.z, a.axes.o.z),
+        ];
+        let foot = dot_e(&between, &cross_e(&zb_e, &axb)).quotient(&dot_e(&axb, &axb));
+        let o = a.axes.o + za * foot;
         // Heights: `a`'s extent, and `b`'s, whose point at the height `h` on its axis stands
         // within `r_b s` of `c h` off the foot.
         let ends = |x: &Revolution, slack: f64| {
             let [h0, h1] = x.heights.map(|h| (x.axes.o + x.axes.z * h - o).dot(z));
             [h0.min(h1) - slack, h0.max(h1) + slack]
         };
-        let rounding = 16.0 * f64::EPSILON * (o.to_vec().length() + a.reach + b.reach);
         let far = |[h0, h1]: [f64; 2]| h0.abs().max(h1.abs());
         let [a0, a1] = ends(a, 0.0);
         let [b0, b1] = ends(b, r[1] * s);
         let window = [a0.max(b0), a1.min(b1)];
-        let rounding = rounding + 16.0 * f64::EPSILON * far(window);
+        let places = [o, a.axes.o, b.axes.o].map(|p| p.to_vec().length());
+        let size = places.iter().sum::<f64>() + a.reach + b.reach + far(window);
         Some(Self {
             o,
             axes: [n, y, z],
             r,
-            d: t.abs() / len,
+            d,
             s,
             c,
             versed: s * s / (1.0 + c),
             window,
-            rounding,
+            rounding: ROUND * size,
+            tilt: ROUND * ((b.axes.o - a.axes.o).length() + a.reach + b.reach) / s,
         })
     }
 
@@ -216,30 +252,61 @@ impl Pair {
         (rb - ra) * (rb + ra) + self.d * (2.0 * x - self.d)
     }
 
-    /// At least how far apart the branches pass each other at `x = r_a` and at `x = -r_a`:
-    /// there `x = +-(r_a - y^2 / 2 r_a)` adds `-+ d y^2 / r_a` to the form `s (p^2 - q^2)`,
-    /// whose greatest coefficient is so at most `s + d / r_a`.
+    /// At least how far apart the branches pass each other on the walls' halves about `x = r_a`
+    /// and about `x = -r_a`: a proof that they part, never that they meet ([`Self::node`]).
+    ///
+    /// Let `g` be `|G|` where the section comes nearest the neck (`x = r_a`; `x = -r_a`, or
+    /// `d - r_b` where `b`'s wall stands inside there). `G` falls off from it by at most `k y^2`, `k =
+    /// 2 d / r_a` (`y'` for `y` on `b`), as `r - |x| <= y^2 / r` on a half. So `(s + k) p^2 >= g + (s
+    /// - k) q^2` with the `p`, `q` of the module docs, and where `k <= s` the branches stand on either
+    /// side of `|p| < sqrt(g / (s + k))`. For any `k <= 1`, `y'^2 >= g`, and they differ in its sign.
     fn necks(&self) -> [f64; 2] {
-        let [ra, _] = self.r;
-        [ra, -ra].map(|x| 2.0 * (self.gap(x).abs() / (self.s + self.d / ra)).sqrt())
+        let [ra, rb] = self.r;
+        let k = 2.0 * self.d / ra;
+        let over = if k <= self.s { self.s + k } else { 1.0 };
+        let low = self.gap(-ra);
+        let low = if low < 0.0 {
+            self.gap(self.d - rb).min(0.0)
+        } else {
+            low
+        };
+        [self.gap(ra), low].map(|g| {
+            if k <= 1.0 {
+                2.0 * (g.abs() / over).sqrt()
+            } else {
+                0.0
+            }
+        })
     }
 
-    /// How far the bisecting planes' ellipses ([`super::quadric`]) may stand from the section
-    /// where it is two curves crossing at both necks: `None` where the branches pass each
-    /// other farther apart than the tolerance. At a neck `w` wide the section is a hyperbola
-    /// whose asymptotes, the ellipses, stand within `w / 2` of it, the crossing point too.
+    /// How far the bisecting planes' ellipses ([`super::quadric`]) may stand from the section, and
+    /// the section from them, where that is within the tolerance and the branches are not proved
+    /// farther apart than it ([`Self::necks`]): the pair is then read as crossing in two nodes.
     ///
-    /// Radii and axes apart by no more than the rounding of the inputs are equal (a rod of 3 and
-    /// one of `3 + 4e-14`), and nothing is stated: which way the branches join there is no property
-    /// of the pair the caller has.
+    /// The ellipses are `y' = +-y` on either wall. `y'^2 - y^2 = s (p^2 - q^2)` with `p`, `q` square
+    /// coordinates of the plane of `y` and `z` (its eigenvalues have the sum `c^2 + s^2 - 1 = 0` and
+    /// the product `-s^2`). Let `m >= |G|` over both walls and `h = sqrt(m / s)`. From a point
+    /// of an ellipse, `|p| = |q|`, moving the one of them that `G`'s sign asks for outward by at most `h`
+    /// takes `s (p^2 - q^2)` past `+-m`, so past `G` wherever the wall takes `x`; from a point of the
+    /// section, inward by at most `h` makes them equal. Followed on the wall the way is longer by
+    /// `1 / cos` of the wall's angle from the neck: at most 1.0002 where `|y| <= 2 r_a / 128`, which holds
+    /// from `|y| <= r_a / 128` where `h <= r_a / 128`. Past that, along the ruling, `|sqrt(y^2 +- G) -
+    /// |y|| / s <= m / (s |y|) = h^2 / |y| <= h`.
+    ///
+    /// Zero, and nothing stated, for equal radii on axes that meet, whose section the ellipses are.
+    /// Radii that differ by a rounding are not that: `1e-12` apart at a sine of `4.5e-4` the
+    /// branches pass 2.3e-4 apart, wherever the pair stands.
     pub(super) fn node(&self, tol: f64) -> Option<f64> {
         let [ra, rb] = self.r;
-        if (rb - ra) + self.d <= self.rounding {
-            return Some(0.0);
-        }
         let [n0, n1] = self.necks();
-        let wide = n0.max(n1);
-        (wide <= tol).then_some(0.5 * wide)
+        let m = (rb - ra) * (rb + ra) + self.d * (2.0 * rb + 3.0 * self.d);
+        let h = (m / self.s).sqrt();
+        // The planes are read from the axes' sum and difference, whose rounding tilts them.
+        let near = 1.0005 * h + self.tilt + self.rounding;
+        if n0.max(n1) > tol || h > ra / 128.0 || near.is_nan() || near > tol {
+            return None;
+        }
+        Some(if m > 0.0 { near } else { 0.0 })
     }
 
     /// Whether the branches cross, within the tolerance, at one neck and pass each other at the
@@ -247,19 +314,6 @@ impl Pair {
     pub(super) fn touches(&self, tol: f64) -> bool {
         let [n0, n1] = self.necks();
         (n0 <= tol) != (n1 <= tol)
-    }
-
-    /// Whether the walls, where they run alike (`x = +-r_a`, `y = 0`), stand within two
-    /// tolerances of each other, `r_b - r_a + d` at most: the pairs taken here.
-    ///
-    /// The general method tells branches that pass each other from a node by proving the walls
-    /// apart between them, and proves two walls apart only past `tol + shift + delta`
-    /// (`general::field`: the coincidence and the roundings of the form and the net). At a neck the walls stand no
-    /// farther apart than `r_b - r_a + d`, so at one tolerance it halves without end, and
-    /// past two a cell over which their distance changes by a whole tolerance is proved.
-    pub(super) fn alike(&self, tol: f64) -> bool {
-        let [ra, rb] = self.r;
-        (rb - ra) + self.d <= 2.0 * tol + self.rounding
     }
 
     /// `y'`, `y` and `x` to the point of the section with its tangent. The tangent is
@@ -369,7 +423,9 @@ impl Pair {
         } else {
             (least * least - g[1], most * most - g[0])
         };
-        let (low, high) = (low.max(0.0).sqrt(), high.max(0.0).sqrt());
+        // The squares' own rounding, which a root near zero would take to its half power.
+        let blur = ROUND * (most * most + g[0].abs().max(g[1].abs()));
+        let (low, high) = ((low - blur).max(0.0).sqrt(), (high + blur).max(0.0).sqrt());
         let root = if on.sign > 0.0 {
             [low, high]
         } else {
@@ -380,13 +436,14 @@ impl Pair {
             (yb[0] - self.c * y[1]) / self.s,
             (yb[1] - self.c * y[0]) / self.s,
         );
-        let slack = 16.0 * f64::EPSILON * (ra + rb + self.d) / self.s + self.rounding;
+        let slack = ROUND * (ra + rb + self.d) / self.s + self.rounding;
         let [w0, w1] = self.window;
         z0 - slack > w1 || z1 + slack < w0
     }
 
     /// The proof of the module docs for one cubic in the pair's axes: how far it may stand
-    /// from the section.
+    /// from the section of the two walls as given, its place in space and the roundings of the
+    /// pair's own sizes included.
     fn proved(&self, q: &[[f64; 3]; 4]) -> Option<f64> {
         let [ra, rb] = self.r;
         let [x, y, z] = [0, 1, 2].map(|k: usize| q.map(|p| p.get(k).copied().unwrap_or(f64::NAN)));
@@ -408,9 +465,11 @@ impl Pair {
         // `D`, `G` taken into the sextics' coefficients (degree 0 and `x` raised by a constant).
         let gx = times(&x, &[1.0, 1.0, 1.0, 1.0]);
         let part = times(&apart, &sum);
-        let round = 32.0
-            * f64::EPSILON
-            * (largest(&apart) * largest(&sum)
+        // `y' - y` is a difference: its rounding is its terms', not its own (square to each other the
+        // terms are the radius, however near `y` and `y'` are).
+        let terms = self.s * largest(&z) + self.versed * largest(&y);
+        let round = ROUND
+            * (terms * (terms + 2.0 * largest(&y))
                 + (rb - ra) * (rb + ra)
                 + self.d * (2.0 * largest(&x) + self.d));
         let level = part
@@ -452,12 +511,16 @@ impl Pair {
             .fold(0.0, f64::max)
             / ra
             + 2.0 * e / ra;
-        let k = rate - g * lean - 2.0 * self.s * e;
+        // The slope's own rounding.
+        let blur = ROUND * (self.d + terms + self.s * (terms + largest(&y)));
+        let k = rate - g * lean - 2.0 * self.s * e - blur;
         let start = level + g * e + self.s * e * e;
         let reach = 2.0 * start / k;
         // The gradient over the run, `2 s` its greatest rate of change.
         let bend = 2.0 * self.s + (g + 2.0 * self.s * (e + reach)) / ra;
-        (k > 0.0 && 2.0 * bend * reach <= k).then_some(e + reach + self.rounding)
+        // A cubic may run past the window: its own far point's place in space.
+        let placed = self.rounding + ROUND * q.iter().map(|p| norm(*p)).fold(0.0, f64::max);
+        (k > 0.0 && 2.0 * bend * reach <= k).then_some(e + reach + placed)
     }
 
     /// The point `l` of the pair's axes in space.

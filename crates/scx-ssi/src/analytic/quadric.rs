@@ -747,29 +747,24 @@ fn inscribed(rev: &Revolution, o: Point3) -> Option<(f64, Polar)> {
     }
 }
 
-/// Two cylinders whose axes are not parallel: where their branches cross, within the
-/// tolerance in space or the rounding of the inputs ([`crossing::Pair::node`]), the bisecting
-/// planes' ellipses, else the section itself ([`crossing`]). Decided by where the branches run,
+/// Two cylinders whose axes are not parallel: where the bisecting planes' ellipses are proved
+/// within the tolerance of the section ([`crossing::Pair::node`]), those, crossing in two nodes, else the section itself ([`crossing`]). Decided by where the branches run,
 /// not by how near the two are to equal: radii `1e-7` apart on axes `3.4e-4` rad apart pass
 /// each other 0.08 mm apart, and cut as if they crossed a face there had two sides (PF7179).
-/// Walls that part by more than the marcher reads as touching ([`crossing::Pair::alike`]) are
-/// the general method's.
+/// Pairs that are not nearly equal ([`crossing::Pair::of`]) are the general method's.
 fn cylinders(
     (a, ae): (&Surface, &Extent2d),
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
     tol: f64,
 ) -> Closed<Intersection> {
-    let Some(pair) = crossing::Pair::of(ra, rb) else {
+    let Some(pair) = crossing::Pair::of(ra, rb, tol) else {
         return Closed::General;
     };
-    if !pair.alike(tol) {
-        return Closed::General;
-    }
     // Owed: the lobes of a node at one side alone. The section's proof has no rate at a node, and
     // `nodal`'s near tee takes the radii's difference only well past the opening. Read as two
     // nodes, the pair builds where the other neck is short beside what it bounds, and is refused
-    // on nearly one axis.
+    // on nearly one axis. Nothing bounds how far these ellipses stand from the section.
     if pair.touches(tol) {
         return miller_goldman((a, ae), [ra, rb], clip, tol);
     }

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
-use scx_check::Finding;
+use scx_check::{Finding, Undecided};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -27,7 +27,7 @@ use scx_surface::Surface;
 use scx_testkit::bodies::made::cylinder;
 
 /// `lean`, `dr`, the union's volume, the common part's, and how good the two are.
-const TRUTH: [[f64; 5]; 22] = [
+const TRUTH: [[f64; 5]; 23] = [
     [0.0045, 1e-9, 567.673_807_034, 563.299_548_635, 5e-7],
     [0.0045, 1e-7, 567.673_825_736, 563.299_567_256, 5e-7],
     [0.0045, 1e-5, 567.675_697_665, 563.301_427_545, 5e-7],
@@ -37,6 +37,8 @@ const TRUTH: [[f64; 5]; 22] = [
     [4.5e-4, 1e-5, 565.707_591_465, 565.269_533_744, 5e-8],
     [4.5e-4, 1e-3, 565.953_958_015, 565.396_451_227, 5e-8],
     [4.5e-4, 1e-10, 565.705_692_128, 565.267_663_202, 5e-8],
+    // Within a point's rounding at x = 2000; from the two above, the volume's rate in `dr` 187 and 188.
+    [4.5e-4, 1e-12, 565.705_692_110, 565.267_663_184, 5e-8],
     [4.5e-5, 1e-7, 565.508_600_978, 565.464_792_013, 5e-9],
     [4.5e-5, 1e-5, 565.510_566_973, 565.466_558_237, 5e-9],
     [4.5e-5, 1e-3, 565.864_971_323, 565.485_437_920, 5e-9],
@@ -120,16 +122,52 @@ fn pinch(body: &Brep, f: &Finding, [lean, dr]: [f64; 2], x: f64) -> bool {
 /// tolerances, so traced, and were open before the closed form too.
 const CROSS_OPEN: [[f64; 2]; 2] = [[0.0045, 1e-3], [4.5e-4, 1e-3]];
 
-/// How many undecided `FacesCross` the body of `op` on the pair may have.
-fn crosses_open(pair: [f64; 2], op: BooleanOp, proofs: Proofs) -> usize {
+/// A rod's wall, or its end below or above, the thicker rod's `big`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    Wall { big: bool },
+    End { big: bool, up: bool },
+}
+
+/// Which part of the rods the face is, by its surface.
+fn part(body: &Brep, f: FaceId, [lean, _]: [f64; 2], x: f64) -> Part {
+    let face = body.face(f).unwrap();
+    match face.surface() {
+        Surface::Cylinder(c) => Part::Wall {
+            big: c.radius().mm() > 3.0,
+        },
+        Surface::Plane(p) => {
+            let (o, n) = (p.frame().origin() - Point3::new(x, 0.0, 0.0), p.frame().z());
+            let near = |turn: f64| {
+                let z = Vec3::new(lean.sin() * turn.cos(), lean.sin() * turn.sin(), lean.cos());
+                (n.as_vec().cross(z)).length()
+            };
+            Part::End {
+                big: near(FRAC_PI_4) < near(0.0),
+                up: o.z > 0.0,
+            }
+        }
+        other => panic!("no part of a rod: {other:?}"),
+    }
+}
+
+/// The undecided `FacesCross` the body of `op` on the pair may have, by the parts of the two
+/// faces: a rod's wall and an end of the other.
+fn crosses_open(pair: [f64; 2], op: BooleanOp, proofs: Proofs) -> Vec<[Part; 2]> {
     let listed = CROSS_OPEN.contains(&pair) && op == BooleanOp::Union && proofs == Proofs::Prove;
-    if listed { 2 } else { 0 }
+    if listed {
+        [false, true]
+            .map(|up| [Part::Wall { big: true }, Part::End { big: false, up }])
+            .into()
+    } else {
+        Vec::new()
+    }
 }
 
 /// What the check leaves open on these bodies, none of it a fault found: a rim within exactly
 /// the resolution of the other wall where `dr` is the resolution; the order round an edge of two
 /// walls under 1e-4 rad apart; and, proving, its own search of the walls a hair apart.
-/// `FacesCross` is counted by [`crosses_open`].
+/// `FacesCross` is named by [`crosses_open`].
 fn open(undecided: &str, dr: f64, proofs: Proofs) -> bool {
     let is = |kind: &str| undecided.starts_with(&format!("undecided {kind} "));
     (is("EdgeOffFace") && dr == 1e-5 && undecided.contains("AtAllowance"))
@@ -165,6 +203,20 @@ fn wrong(
         Ok(f) => f,
         Err(e) => return Some(format!("{tag}: check {}", short(format!("{e:?}")))),
     };
+    // Each undecided crossing by its two parts, in order.
+    let mut crossings: Vec<[Part; 2]> = found
+        .undecided
+        .iter()
+        .filter_map(|u| match u {
+            Undecided::FacesCross { a, b, .. } => {
+                let mut two = [*a, *b].map(|f| part(&body, f, [lean, dr], x));
+                two.sort();
+                Some(two)
+            }
+            _ => None,
+        })
+        .collect();
+    crossings.sort();
     let mut full: Vec<String> = found
         .list
         .iter()
@@ -179,10 +231,11 @@ fn wrong(
         )
         .map(|f| f.chars().take(200).collect())
         .collect();
-    let crossing = |f: &String| f.starts_with("undecided FacesCross ");
-    let allowed = crosses_open([lean, dr], op, proofs);
-    if full.iter().filter(|f| crossing(f)).count() <= allowed {
-        full.retain(|f| !crossing(f));
+    // None missing either: a list that no longer holds is out of date.
+    if crossings == crosses_open([lean, dr], op, proofs) {
+        full.retain(|f| !f.starts_with("undecided FacesCross "));
+    } else {
+        full.push(format!("open crossings {crossings:?}"));
     }
     let v = scx_mass::volume(
         &body,
@@ -224,7 +277,7 @@ fn all(x: f64, proofs: Proofs, net: bool) {
         .collect();
     assert!(
         wrong.is_empty(),
-        "{} of 51:\n{}",
+        "{} of 69:\n{}",
         wrong.len(),
         wrong.join("\n")
     );

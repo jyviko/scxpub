@@ -12,6 +12,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cylinder, Surface};
 
+use super::{Pair, Stretch};
+use crate::analytic::coaxial::Revolution;
 use crate::analytic::{Intersection, IntersectionCurve, intersect};
 
 /// A cylinder of radius `r` and half length `h` about the unit axis `z` through `o`.
@@ -125,6 +127,15 @@ fn holds(tag: &str, a: &Rod, b: &Rod, found: &[IntersectionCurve]) {
             let ((_, na), (_, nb)) = (a.off(p), b.off(p));
             let sine = na.cross(nb).length();
             let off = from_section(a, b, p);
+            // Each wall by itself, by its own plain distance: no step of this file's between.
+            for k in [a, b] {
+                let wall = k.off(p).0.abs();
+                assert!(
+                    wall <= c.near.mm() + 64.0 * f64::EPSILON * far,
+                    "{tag} at {t}: {wall:e} off a wall, past {:?}",
+                    c.near
+                );
+            }
             let rounding = 64.0 * f64::EPSILON * far / sine;
             assert!(
                 off <= c.near.mm() + rounding,
@@ -325,6 +336,130 @@ fn a_side_through_a_joint_leaves_no_stub() {
                 for [a, b] in [[p[0], p[1]], [p[k - 2], p[k - 1]]] {
                     let gap = Point3::from_array(a).distance(Point3::from_array(b));
                     assert!(gap > 1e-4, "{tag}: an end cubic {gap:e} long");
+                }
+            }
+        }
+    }
+}
+
+/// Axes a hair off square, either way: the cosine, `1e-8`, is not lost beside the sine. Taken from the
+/// sine it was zero, and the curves of rods of 2000 stood 2e-5 off the second wall and said 6.25e-7.
+#[test]
+fn rods_a_hair_off_square_keep_their_lean() {
+    for r in [100.0, 2000.0] {
+        for (tilt, way) in [(1e-8, 1.0), (-1e-8, 1.0), (1e-8, -1.0), (-1e-8, -1.0)] {
+            let rod = |z, r| Rod {
+                o: Point3::ORIGIN,
+                z,
+                r,
+                h: 2.0 * r,
+            };
+            let a = rod(Vec3::Z, r);
+            let b = rod(Vec3::new(1.0, 0.0, tilt) * way, r + 1e-5);
+            let tag = format!("r {r} tilt {tilt:e} way {way}");
+            for (p, q) in [(a, b), (b, a)] {
+                let found = curves(&tag, &p, &q);
+                holds(&tag, &p, &q, &found);
+                assert_eq!(found.len(), 2, "{tag}");
+                assert!(found.iter().all(closed), "{tag}");
+            }
+        }
+    }
+}
+
+/// The part of the section dropped as outside the extents is, by the walls' own equations: on rods
+/// of 2000 tilted `1e-8` off square the points at `|Y| = r / 2` stand at `sqrt((1 + tilt^2) (r_b^2 -
+/// Y^2)) +- 1.7e-5`, and an end between the two keeps half of them.
+#[test]
+fn a_part_is_dropped_only_past_the_end() {
+    let (r, big, tilt) = (2000.0, 2000.0 + 1e-5, 1e-8);
+    let (across, along) = (0.5 * r, r * 0.75_f64.sqrt());
+    let mid = ((1.0 + tilt * tilt) * (big * big - across * across)).sqrt();
+    let whole = |rod: &Rod| {
+        let (s, e) = rod.surface();
+        Revolution::of(&s, &e).unwrap()
+    };
+    for tilt in [tilt, -tilt] {
+        for past in [1e-7, -1e-7] {
+            let a = Rod {
+                o: Point3::ORIGIN,
+                z: Vec3::Z,
+                r,
+                h: mid - tilt.abs() * along + past,
+            };
+            let b = Rod {
+                o: Point3::ORIGIN,
+                z: Vec3::new(1.0, 0.0, tilt),
+                r: big,
+                h: 2.0 * r,
+            };
+            let pair = Pair::of(&whole(&a), &whole(&b), 1e-5).unwrap();
+            let turn = core::f64::consts::FRAC_PI_3;
+            let dropped = [1.0, 2.0, 4.0, 5.0]
+                .iter()
+                .flat_map(|k| [1.0, -1.0].map(|sign| (k * turn, sign)))
+                .filter(|&(t, sign)| {
+                    let on = Stretch {
+                        on_a: true,
+                        sign,
+                        t: [t, t],
+                    };
+                    pair.outside(&on, t, t)
+                })
+                .count();
+            let want = if past > 0.0 { 4 } else { 8 };
+            assert_eq!(dropped, want, "tilt {tilt:e} past {past:e}");
+        }
+    }
+}
+
+/// Radii that differ by less than a point's rounding far out are not equal: the branches pass
+/// `2 sqrt((r_b^2 - r_a^2) / s)` apart, 2.3e-4 for `1e-12` at a sine of `4.5e-4`, and the section is
+/// two branches at `x = 2000` as at `x = 0`.
+#[test]
+fn a_radius_apart_by_a_rounding_is_no_node_where_the_branches_part() {
+    for x in [0.0, 2000.0] {
+        let o = Point3::new(x, 0.0, 0.0);
+        for lean in [4.5e-4, -4.5e-4] {
+            for dr in [1e-12, 4e-14] {
+                let a = Rod::new(o, 0.0, 0.0, 3.0, 10.0);
+                let b = Rod::new(o, lean, 0.0, 3.0 + dr, 10.0);
+                let tag = format!("x {x} lean {lean} dr {dr:e}");
+                for (p, q) in [(a, b), (b, a)] {
+                    let found = curves(&tag, &p, &q);
+                    holds(&tag, &p, &q, &found);
+                    assert_eq!(found.len(), 2, "{tag}");
+                }
+            }
+        }
+    }
+}
+
+/// A node's curves state at least how far they stand from the section. From the node to the nearest
+/// branch is `sqrt((r_b^2 - r_a^2) / s)`: `4.9e-7` for radii `4e-14` apart on square axes, not
+/// nothing. Equal radii on axes that meet cross in the ellipses themselves.
+#[test]
+fn a_node_states_how_far_its_curves_stand_from_the_branches() {
+    for x in [0.0, 2000.0] {
+        let o = Point3::new(x, 0.0, 0.0);
+        for lean in [core::f64::consts::FRAC_PI_2, 0.3] {
+            for dr in [0.0, 4e-14, 1e-13, 1e-12] {
+                let a = Rod::new(o, 0.0, 0.0, 3.0, 20.0);
+                let b = Rod::new(o, lean, 0.0, 3.0 + dr, 20.0);
+                let s = a.z.cross(b.z).length();
+                let least = ((b.r - a.r) * (b.r + a.r) / s).sqrt();
+                let tag = format!("x {x} lean {lean} dr {dr:e}");
+                for (p, q) in [(a, b), (b, a)] {
+                    let answer = solve(&p, &q);
+                    let Some(Intersection::Pieces { curves, points }) = answer.as_solved() else {
+                        panic!("{tag}: {answer:?}")
+                    };
+                    assert_eq!(points.len(), 2, "{tag}");
+                    for c in curves {
+                        let near = c.near.mm();
+                        assert!(near >= least, "{tag}: {near:e} under {least:e}");
+                        assert!(near <= 1.001 * least + 1e-9, "{tag}: {near:e}");
+                    }
                 }
             }
         }
