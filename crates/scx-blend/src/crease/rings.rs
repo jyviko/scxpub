@@ -132,23 +132,36 @@ struct RunOf {
     walls: Vec<FaceId>,
 }
 
-/// The body less the region of every picked circle, where a picked circle's round uses up an
-/// unpicked straight edge between two of its arcs, or two circles touch or their rounds cross
-/// over the ball between them (module docs); `None`
-/// where neither is so or the plan is not of this class.
-///
-/// # Errors
-///
-/// [`InsertError::Unrolled`] with [`RollWhy::RunsInto`] where the round would run on into an
-/// arc that is not picked, and the crease trim's own refusals ([`take`]);
-/// [`InsertError::Crease`] where a region or a Boolean does not finish.
-pub(crate) fn rings(
+/// The circles of a plan whose rounds meet ([`meeting`]).
+struct Rings {
+    circles: Vec<Circle1>,
+    /// Every meeting, with why it is refused where it is.
+    met: Vec<(Overflow, Option<RollWhy>)>,
+    /// The plane faces each circle's round may reach over the ball, by the circle's place.
+    reached: Vec<Vec<FaceId>>,
+}
+
+/// Whether [`rings`] answers for `plan`: its circles' rounds meet, so the picks are one blend
+/// whichever asks they come from, and none goes before another.
+pub(crate) fn rings_meet(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<Creased>, InsertError> {
+) -> Result<bool, InsertError> {
+    Ok(meeting(body, plan, asks, budget, cx)?.is_some())
+}
+
+/// The circles of `plan` where a round uses up a straight edge between two arcs, or two circles
+/// touch or their rounds cross; `None` where none does or the plan is not of the class.
+fn meeting(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Rings>, InsertError> {
     let zone = cx.doc.resolution().zone().mm();
     let tol = cx.doc.resolution().approx().mm();
     // perf: one section read a circle, on every plan of two or more ball rims, before the
@@ -209,6 +222,39 @@ pub(crate) fn rings(
             return Ok(None);
         }
     }
+    Ok(Some(Rings {
+        circles,
+        met,
+        reached,
+    }))
+}
+
+/// The body less the region of every picked circle, where a picked circle's round uses up an
+/// unpicked straight edge between two of its arcs, or two circles touch or their rounds cross
+/// over the ball between them (module docs); `None`
+/// where neither is so or the plan is not of this class.
+///
+/// # Errors
+///
+/// [`InsertError::Unrolled`] with [`RollWhy::RunsInto`] where the round would run on into an
+/// arc that is not picked, and the crease trim's own refusals ([`take`]);
+/// [`InsertError::Crease`] where a region or a Boolean does not finish.
+pub(crate) fn rings(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Creased>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let Some(Rings {
+        circles,
+        met,
+        reached,
+    }) = meeting(body, plan, asks, budget, cx)?
+    else {
+        return Ok(None);
+    };
     let mut first = None;
     for (overflow, why) in met {
         if let Some(why) = why {

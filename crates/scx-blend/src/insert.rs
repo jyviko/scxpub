@@ -9810,6 +9810,13 @@ fn overflow_first(
     if !first.contains(&true) || (!first.contains(&false) && carried.is_empty()) {
         return Ok(None);
     }
+    // row PF7338: chamfers of a ball's whole rim circles that run into each other are taken away
+    // together at any sizes ([`crate::crease::rings`]), also where the wider one's foot is over a
+    // flat beside it: cut first, it would leave the other's circle broken where they cross
+    // perf: PF7338: on a plan about to be split only, one section read an arc of a ball's rims
+    if crate::crease::rings_meet(body, plan, asks, budget, cx)? {
+        return Ok(None);
+    }
     // row PF1438 (the pin's `coupled`, #13757): a round mitred to one that goes first goes
     // first with it, through every pair
     let pairs = mitred_asks(body, plan, asks, budget, cx.stop).map_err(InsertError::Plan)?;
