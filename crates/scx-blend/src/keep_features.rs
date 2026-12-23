@@ -149,7 +149,7 @@ use scx_surface::Surface;
 use crate::corner::BlendOptions;
 use crate::edge_reach::{Found, Framed, Piece};
 use crate::flat::line_of;
-use crate::insert::{blend_with, reported};
+use crate::insert::{blend_step, reported};
 use crate::plan::{Bend, Character};
 use crate::retried::Retried;
 use crate::{BlendAsk, Blended, InsertError, MadeFace, Size, TraceError};
@@ -2395,7 +2395,7 @@ fn swept_along(n: &scx_nurbs_surface::NurbsSurface<3>, along: impl Fn(Vec3) -> b
 ///
 /// # Errors
 ///
-/// [`InsertError::Kept`] where a step does not finish, and [`blend_with`]'s errors of the body
+/// [`InsertError::Kept`] where a step does not finish, and [`blend_step`]'s errors of the body
 /// without the features.
 pub(crate) fn blend_kept(
     body: &Brep,
@@ -2416,7 +2416,7 @@ pub(crate) fn blend_kept(
         done,
         mut made,
         mut fills,
-    } = blend_with(&deleted.body, asks, opts, cx)?;
+    } = blend_step(&deleted.body, asks, opts, cx)?;
     let mut work = done.report.work;
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
     let mut at = done.body;

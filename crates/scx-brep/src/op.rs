@@ -1272,6 +1272,25 @@ pub enum WarningKind {
         /// How far the end moved, at most.
         by: Mm,
     },
+    /// A chamfer or round took a stretch out of an edge nobody picked and so parted what is left
+    /// of it into separate pieces (row `PF6853`, ruling D109: a blend that breaks out through an
+    /// edge is built). One for each stretch; the entity is the edge of the result before it,
+    /// along the edge cut. The edge is read through seams' vertices and splits. One taken away
+    /// whole, shortened to one of its ends, or closed and left as one arc (a hole's rim a round
+    /// runs over) is not named.
+    BlendCutEdge {
+        /// The edge cut, an edge of the body as given.
+        edge: EdgeId,
+        /// Where it stops on either side of the stretch, x, y and z, in the order it runs:
+        /// vertices of the result.
+        at: [[Mm; 3]; 2],
+    },
+    /// The operation's budget ran out while its finished blend was read for edges it cuts in two
+    /// ([`WarningKind::BlendCutEdge`]): the blend is complete, and whether it parts an edge nobody
+    /// picked is not known (row `PF6853`). One for the operation; the entity is the edge of the
+    /// body as given the read had come to, which may be gone from the result. It and the edges
+    /// after it were not checked; what was found before it is named as usual.
+    BlendCutsUnread,
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
     /// The entity was identified with one of the other operand within coincidence.

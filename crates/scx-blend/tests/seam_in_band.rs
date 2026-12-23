@@ -402,7 +402,9 @@ fn the_seam_test_spends_the_blend_s_own_limit() {
             .with_budget(limit);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        blend_with(&b, &asks, &BlendOptions::default(), &mut cx).map(|m| m.done.report.work)
+        // the blend alone: the read after it for cut edges refuses nothing (row PF6853)
+        scx_blend::blend_step(&b, &asks, &BlendOptions::default(), &mut cx)
+            .map(|m| m.done.report.work)
     };
     let work = run(u64::MAX).unwrap();
     assert_eq!(run(work).ok(), Some(work));
