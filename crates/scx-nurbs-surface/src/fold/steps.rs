@@ -35,7 +35,7 @@ use scx_num::vector3d::Vec3;
 use super::curved::{CLEAR, Cone, crossed, narrow};
 use super::local::blossomed;
 use super::planar::charge;
-use crate::{NurbsSurface, ParamAxis, Result};
+use crate::{Net, NurbsSurface, ParamAxis, Result};
 
 /// The most halvings of a span along the parameter the weights change along.
 const HALVINGS: u32 = 2;
@@ -339,7 +339,7 @@ impl NurbsSurface<3> {
                 .unwrap_or_else(|| self.points())
                 .points(),
             points: self.points().points(),
-            stored_weights: self.weights().map(|w| w.points()),
+            stored_weights: self.weights().map(Net::points),
             weights,
             more,
             nothing,
