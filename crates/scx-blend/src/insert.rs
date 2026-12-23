@@ -13151,7 +13151,7 @@ fn into_material(
     // a rail off its face from the start whose band runs over a wall's foot (row PF5527)
     let (owed, unread) = off_into_material(body, plan, asks, wall_foot, budget, cx)?;
     for u in unread {
-        unread_foot(body, plan, asks, u, budget, cx)?;
+        unread_foot(body, plan, asks, &u, budget, cx)?;
     }
     // the pin's zero angular tolerance: the least angle the reading takes (its band is open
     // at zero); a smooth crossing is passed over before it is read
@@ -13307,7 +13307,7 @@ fn off_into_material(
                     edge,
                     face,
                     foot: g.id(),
-                    band,
+                    band: band.clone(),
                 });
                 continue;
             }
@@ -13348,7 +13348,7 @@ fn unread_foot(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    u: UnreadFoot,
+    u: &UnreadFoot,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(), InsertError> {
@@ -13367,7 +13367,7 @@ fn unread_foot(
     let tol = cx.doc.resolution().approx().mm();
     let d = cx.fork_decision(
         scx_num::cert::DecisionSite::WallFoot,
-        (&u, &mut *budget),
+        (u, &mut *budget),
         |cx, (u, budget)| {
             let (Some(foot), Some(from)) = (body.edge(u.foot), body.edge(u.edge)) else {
                 return Ok(None);
@@ -13383,7 +13383,7 @@ fn unread_foot(
                 return Ok(None);
             };
             let foot = (curve, *interval);
-            let clear = if let Some(band) = u.band {
+            let clear = if let Some(band) = &u.band {
                 band.clear(foot, tol, budget, cx.stop)?
             } else if let Some(reach) = reach_on(body, u.edge, u.face, ask, budget, cx.stop)? {
                 stands_off(foot, (from, *along), reach + 2.0 * tol, budget, cx.stop)?
@@ -13400,7 +13400,7 @@ fn unread_foot(
         face,
         foot,
         ..
-    } = u;
+    } = *u;
     match cx.settle(d, None) {
         Some(false) => Ok(()),
         Some(true) => Err(InsertError::IntoMaterial {
@@ -13872,7 +13872,7 @@ impl WallBand {
                     into,
                     length,
                     back,
-                    law,
+                    ref law,
                 } => {
                     let (s, y) = (along(&x, start, dir), along(&x, start, into));
                     if s.hi <= tol || s.lo >= length - tol || y.hi <= tol {
@@ -13881,7 +13881,7 @@ impl WallBand {
                     // a law's greatest setback over the span the piece lies along
                     let back = match law {
                         Some((width, from, dir)) => {
-                            let s = along(&x, from, dir);
+                            let s = along(&x, *from, *dir);
                             width
                                 .greatest([s.lo.clamp(0.0, length), s.hi.clamp(0.0, length)])
                                 .unwrap_or(back)
