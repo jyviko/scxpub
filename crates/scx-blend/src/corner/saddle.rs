@@ -37,8 +37,11 @@
 //! first pass's round whole (a plate rounded all round, `r_top + r_bot >= H`), except an odd
 //! edge of one overflowing corner (above), whose round the second pass takes whole. An odd edge's
 //! other end must be a saddle corner of the same edge or carry no other asked edge, and no odd
-//! edge may be a pair edge elsewhere. A corner that fails any of these is not a saddle corner
-//! and keeps its route.
+//! edge may be a pair edge elsewhere. Where one end is a saddle corner of one convexity, or a
+//! mixed one past the fold, the other may be a mixed corner below the fold (row `PF7198`; the
+//! pin leaves the first to its setback, which is not the torus): the passes roll the ball round
+//! the odd round there at any `R`, and only the one pass has a fold. A corner that fails any of
+//! these is not a saddle corner and keeps its route.
 //!
 //! Decided from the plan and the body before anything is built. Work: one pass over the plan's
 //! corners, three directions and two lengths each.
@@ -762,6 +765,9 @@ struct Candidate {
     /// An equal-radius convex corner whose ball reaches the odd edge's far cliff end (the
     /// pin's `overflows_odd`): the second pass takes the odd round whole on purpose.
     overflows: bool,
+    /// A mixed corner below the fold, which the one pass builds too: taken only with another
+    /// saddle corner on its odd edge (row `PF7198`).
+    below_fold: bool,
 }
 
 /// The saddle passes of `asks` planned as `plan` on `body` (module docs); `None` where no
@@ -805,6 +811,13 @@ pub(crate) fn saddle(
     if candidates.is_empty() {
         return Ok(None);
     }
+    // a corner below the fold needs no passes of its own (row PF7198)
+    let needed: Vec<EdgeId> = candidates
+        .iter()
+        .filter(|c| !c.below_fold)
+        .map(|c| c.corner.odd)
+        .collect();
+    candidates.retain(|c| needed.contains(&c.corner.odd));
     // an odd edge's other end is a saddle corner of the same edge or has no other asked edge
     let mut odd: Vec<EdgeId> = Vec::new();
     for c in &candidates {
@@ -825,8 +838,18 @@ pub(crate) fn saddle(
         })
     });
     // nor a pair edge of another corner, whose pair is not itself first
+    let crossed = |c: &Candidate| c.corner.pair.iter().any(|p| odd.contains(p));
+    // an edge taken with a corner below the fold keeps both its corners or neither
+    let parted: Vec<EdgeId> = candidates
+        .iter()
+        .map(|c| c.corner.odd)
+        .filter(|&o| {
+            let mut on = candidates.iter().filter(|c| c.corner.odd == o);
+            on.clone().any(|c| c.below_fold) && on.any(crossed)
+        })
+        .collect();
     candidates
-        .retain(|c| odd.contains(&c.corner.odd) && !c.corner.pair.iter().any(|p| odd.contains(p)));
+        .retain(|c| odd.contains(&c.corner.odd) && !crossed(c) && !parted.contains(&c.corner.odd));
     // room along each edge for every corner on it, summed
     let length = |e: EdgeId| {
         body.edge(e).and_then(|edge| {
@@ -1068,13 +1091,11 @@ fn candidate(
     if !(sin_t > HALF_WEDGE && cos_t > HALF_WEDGE) {
         return None;
     }
-    // both convexities: only at or past the fold
-    if mixed {
+    // both convexities: at or past the fold, or with the odd edge's other corner
+    let below_fold = mixed && {
         let fold = r * sin_t / (1.0 - sin_t);
-        if !(big_r >= fold * (1.0 - FOLD_MARGIN)) {
-            return None;
-        }
-    }
+        !(big_r >= fold * (1.0 - FOLD_MARGIN))
+    };
     let setback = if square {
         [big_r * cos_t / sin_t; 2]
     } else {
@@ -1103,6 +1124,7 @@ fn candidate(
         },
         setback,
         overflows,
+        below_fold,
     })
 }
 

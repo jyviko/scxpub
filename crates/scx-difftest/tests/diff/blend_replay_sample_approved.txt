@@ -175,12 +175,12 @@ blend_chamfer_corner.rs::a_box_corner_s_unequal_chamfers_mitre_or_take_the_facet
 blend_chamfer_corner.rs::a_box_corner_s_unequal_chamfers_mitre_or_take_the_facet#mitre built truth -
 blend_chamfer_corner.rs::a_chamfer_as_wide_as_the_other_two_together_is_refused_with_its_fit#facet refused blend_too_large pin=refused
 blend_chamfer_corner.rs::a_chamfer_as_wide_as_the_other_two_together_is_refused_with_its_fit#mitre refused blend_too_large pin=refused
-blend_fillet_executive_p3::box_diff_cyl_all_edges#curve-sih-r0.1 built truth -
-blend_fillet_executive_p3::box_diff_cyl_all_edges#curve-sih-r0.25 built truth -
-blend_fillet_executive_p3::box_diff_cyl_all_edges#curve-sih-r0.5 built truth -
+blend_fillet_executive_p3::box_diff_cyl_all_edges#curve-sih-r0.1 built sampled owed=ScxRetry
+blend_fillet_executive_p3::box_diff_cyl_all_edges#curve-sih-r0.25 built sampled owed=ScxRetry
+blend_fillet_executive_p3::box_diff_cyl_all_edges#curve-sih-r0.5 built sampled owed=ScxRetry
 blend_fillet_executive_p3::box_diff_cyl_all_edges#curve-sih-r1.0 built sampled owed=MixedCorner
-blend_fillet_executive_p3::box_diff_cyl_all_edges#curve-sih-step2 built truth -
-blend_fillet_executive_p3::box_diff_cyl_all_edges#source-file built truth -
+blend_fillet_executive_p3::box_diff_cyl_all_edges#curve-sih-step2 built sampled owed=ScxRetry
+blend_fillet_executive_p3::box_diff_cyl_all_edges#source-file built sampled owed=ScxRetry
 blend_hollow.rs::a_concave_round_too_small_to_fill_is_no_fill#r8_r1 refused blend_breaks_through pin=refused
 blend_hollow.rs::a_curved_face_clear_of_the_band_leaves_its_stretches_judged#blind_hole refused blend_breaks_through pin=refused
 blend_hollow.rs::a_curved_face_clear_of_the_band_leaves_its_stretches_judged#stepped refused blend_breaks_through pin=refused

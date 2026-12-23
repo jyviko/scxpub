@@ -148538,14 +148538,14 @@ face a net 689 M and 800 M (+16%); a block and a cavity of nets, no change.
   volume (a sphere's floor, `K` 1: 862.708378 against the pin's 862.733400). Which of those volumes is the rolled ball's was not worked out.
 - The rounds that go first are grouped a bend at a time. A group that holds another rolled corner's pair edge is refused `Shared`: it
   would have to go after that corner's odd round.
-- **Not here (row PF7198):** `insert::passes` still picks one order for every Mixed corner of a plan. A post's foot is rounded about its
-  sharp uprights where a notch anywhere on the body takes the plan off the one call: 1.2268 mm^3 too full, clean.
+- **Left to row PF7198** (below): `insert::passes` picked one order for every Mixed corner of a plan.
 - **Volumes derived again** by an integral written apart from the kernel (flux through the top, the canal and the floor inside the contact trace; 16 and 24
   points agree to 1e-9): plate leaning 8497.354192302, sphere 12 upright 7635.681111748 and leaning 7634.364101743, sphere 10 4587.667633062, half disc on a
   wall 1668.069744392. It gives the closed form of the upright plate and the two cylinder truths.
 - A second pass's refusal names the request's own ask (`asks_as_given`), then the asked edge its piece came from (`TraceError::on`).
 
-
+"Bends both ways" (PF6158) means two resolved principal curvature magnitudes, a sphere's included. Independent groups may go first
+together; a group containing another corner's pair may not.
 
 ## PF6994 as built (2026-12-23): repin c27, Boolean and primitives
 
@@ -150187,3 +150187,54 @@ approximation tolerance stays apart; the crease's band comes from the crease in 
 
 - Tests: scx-make `sc_coped_distance`, scx-bodyq `nearest_rims`. sampled: prove+sample. retries: none; the least from the other face's surface is found first, and the
   one on the face alone where that one's foot is off it. slow-downs: Sample, 1.0 to 3.3 times, above.
+
+## PF7198 as built (12-23): rounds of both bends in one blend, each group in its own order
+
+A 40 x 40 x 5 slab with a notch through it and a 6 x 6 x 8 post, all rounded 1 in one blend, came out 1.2268 mm3 too full (7784.240562
+for 7783.013723) and passed the Full check. An L-shaped boss alone did too: 1.5335 at 1, 12.2684 at 2.
+
+- Cause: `insert::passes` chose once for the whole plan whether the concave rounds go first. A notch's corner (a concave upright, two
+  convex top edges) wants that, a post's foot (a convex upright, two concave foot edges) does not. The one notch turned it for the
+  post, whose foot was rounded about its still sharp uprights.
+- The pin has no order: one call builds every round and `SmFilletCorner::Create` fills each corner by its own patch.
+- Now (`mixed_order`): chains that meet at a corner are a group, and each group is decided from its own corners. Filled corners alone:
+  one call. Wrapped ones alone: concave first, as before. Both: in parts, in the order the wrapped corners ask. Where that runs in a
+  circle (the L boss and pocket): one call with every corner filled, the pin's route. A circle through a corner that is not the
+  pin's concave N x N corner would be refused before anything is built, `blend_mixed_order`; no body tried reaches it.
+- Lost: round uprights with a chamfered foot or top or both, on the L boss and pocket at 1, six bodies. Main built them 0.26 to 2.80
+  mm3 too full against the closed form, the foot cut about sharp uprights; now `concave_nxn_mate` refuses the corner of one round and
+  two chamfers, as it does on a post alone. The pin's call takes one kind of blend, so it cannot be asked.
+- Set aside: the concave uprights, the convex rounds, then the foot around the finished uprights. With one radius everywhere the
+  foot's ball has the radius of the finished concave upright, and its round there shrinks to a point.
+- `mixed::concave_nxn`: at 2 the two top rails at the boss's concave corner run on 6 past it, to the boss's far rims. Such a leave
+  (row `PT67h`) put the corner on the pin's fill, 0.276 short, though its sides lie on the ring torus. The torus is now taken there.
+- An upright of another size than a loop takes both its corners along where one of them needs the saddle passes (`corner::saddle`), decided from
+  the plan. Past the pin's rule, and why: the pin (and main) lets an edge go first only if both its corners ask it, and a mixed corner
+  below the fold (`R < 2.414 r` at a right angle) does not, as the one pass builds that corner alone. Then the edge's other corner, of
+  one bend and unequal sizes, falls to the setback fill, where the corner is exactly a torus, or `PF102`'s tight corner under a larger loop. The passes roll
+  the ball about the upright's round at any `R`; only the one pass has a fold. The L boss, uprights 2, foot and top 1, closed form
+  8837.133336: main 8842.772391, with the groups alone 8837.559275, the pin 8835.429579, all clean.
+  They keep a concave odd edge's group (`PF6158`) elsewhere on the body out of the first pass only: the second plans it again, with its
+  own two.
+- An arc the plan bridges (`PF102`) is on no chain, and the split by pass read the chains alone: it was dropped, and its corner left
+  sharp, clean. It goes with the rounds beside it now. The L boss, uprights and foot 1, top 2, 0.8497 too full by it; main refuses that.
+- A two-pass blend whose second pass wraps a round about an arc of its own was refused `blend_full` ("an id table is full"): the face's
+  edge is that arc, in neither the asked body nor the body between. It is named by the asked edge its chain in the second plan holds.
+- The check: the wrong body is a valid solid, closed and manifold. It keeps short sharp edges where the uprights were asked rounded,
+  and the check is not told what was asked. No check gap.
+- Twins: a net's feet are rolled in two passes (`PF6656`). The L boss's twin is refused `Shared`: its uprights hang together with
+  its top edges, the pair at the concave upright. Main refused it too.
+  A net's corner of one bend and unlike sizes stays the setback's fill, as before: the saddle passes read stored planes only. A lone
+  post's twin, uprights 2 and top 1, is 1.7038 short, on main the same; its foot is right. Open: `PF7351`.
+- Tests: `pass_order.rs`, closed forms by Pappus, planes and twins. Both odd bends in separate groups of one request (a ball with a
+  post and a pocket) against each alone, in both ask orders; a group that holds another corner's pair, refused `Shared`.
+  Sixteen sets of unlike sizes on the boss, the pocket (four refused by name, as on main) and a lone post, uprights larger and smaller than the loops, where the corner of
+  one bend is `PF102`'s tight one.
+- Case lab: `both_bends_round`.
+- sampled: none new. retries: `PT67f`'s, older, now for the group of the wrap and not the plan, and recorded as `ScxRetry`.
+  Five blend replay results of `box_diff_cyl_all_edges` (`curve-sih-r0.1`, `r0.25`, `r0.5`, `step2`, `source-file`) go from "built truth" to
+  "built sampled owed=ScxRetry" by that record, under Prove and Sample: the restart was on main, unrecorded. Their volumes meet the pin's as before.
+  slow-downs: a blend of the size kind above takes two passes for one; a wrap in a second pass plans that pass once more.
+  `instructions:u`, the blend alone, Sample / Prove, main then here, then the pin: L boss 2/1/1 66.1 / 66.6 G, 0.167 / 0.184, pin 241; lone
+  post 2/1/1 0.670 / 52.2, 0.110 / 0.122, pin 163. So the two passes cost less. Slower, where main's body was wrong: the L boss at 1
+  0.455 / 0.671 to 0.938 / 77.6, pin 2.56; the post beside a notch 0.324 / 0.503 to 0.646 / 52.0, pin 0.547. Prove's part is not profiled.

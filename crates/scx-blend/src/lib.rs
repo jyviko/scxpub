@@ -137,6 +137,7 @@ mod leave;
 mod made_merge;
 mod meridian;
 mod mixed;
+mod mixed_order;
 mod narrow_end;
 mod narrowing;
 mod nested;
