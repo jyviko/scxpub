@@ -1979,8 +1979,6 @@ mod tests {
         }
     }
 
-    /// A fold cut away by the trims does not count, and a budget that runs out is an error and no
-    /// answer.
     /// A net of degree 2 both ways, `at` its points row by row.
     fn quadratic(at: [[[f64; 3]; 3]; 3]) -> NurbsSurface<3> {
         let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
@@ -2058,6 +2056,8 @@ mod tests {
         assert_eq!(asked(&turning), CurvedFold::NotFound);
     }
 
+    /// A fold cut away by the trims does not count, and a budget that runs out is an error and no
+    /// answer.
     #[test]
     fn the_trims_and_the_budget_hold() {
         let sheet = lean(2.0, 1e-3);
