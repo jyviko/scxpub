@@ -215,8 +215,9 @@ mod tests {
         let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
         let off = |s: Surface| {
             let (mut b, stop) = (Budget::unlimited(), Stop::new());
-            // the net is not read: any fit will do
-            let o = Offset::new(s, Length::from_mm(0.5), unit, 10.0, &mut b, &stop).unwrap();
+            // the net is not read: it covers a part of the sheet clear of the knots
+            let part = Extent2d::from_bounds(0.0, 0.0, 0.2, 1.0).unwrap();
+            let o = Offset::new(s, Length::from_mm(0.5), part, 1.0, &mut b, &stop).unwrap();
             Procedural::new(o).unwrap()
         };
         let one = off(base);

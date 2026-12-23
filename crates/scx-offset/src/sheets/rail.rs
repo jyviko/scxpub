@@ -110,7 +110,11 @@ struct OnOffset<'a> {
 impl OnOffset<'_> {
     /// The uv at `t`, on the surface.
     fn uv<T: Trig>(&self, t: T) -> [T; 2] {
-        let p = self.pcurve.point_over(t);
+        self.carried(self.pcurve.point_over(t))
+    }
+
+    /// The source's uv `p` on the surface.
+    fn carried<T: Trig>(&self, p: Point2<T>) -> [T; 2] {
         let [[a, b], [c, d]] = self.map;
         let u = p.x * T::lift(a) + p.y * T::lift(b) + T::lift(self.shift[0]);
         let v = p.x * T::lift(c) + p.y * T::lift(d) + T::lift(self.shift[1]);
@@ -122,6 +126,46 @@ impl OnOffset<'_> {
             _ => x,
         };
         [hold(u, self.held[0]), hold(v, self.held[1])]
+    }
+
+    /// A box round the rail's uv. The pcurve is read by its control hull
+    /// ([`Curve2::enclose_over`]), which a rational curve's positive weights keep finite where the
+    /// evaluator's quotient over the whole range is not (review 1229V). A part whose box is not
+    /// finite, or is wider than one `period` where the surface repeats, is halved: the box is then
+    /// at most a period wider than the rail, and the copies of the surface it meets are the
+    /// rail's own turns. Every part read is one unit of the budget.
+    ///
+    /// # Errors
+    ///
+    /// [`FitError::SourceNotFinite`] where a part with no room to be halved has no such box; the
+    /// budget and the stop flag.
+    fn reach(
+        &self,
+        period: [Option<f64>; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Extent2d, FitError> {
+        let [pu, pv] = period;
+        let fits = |x: Ivl, p: Option<f64>| x.is_finite() && p.is_none_or(|p| x.hi - x.lo <= p);
+        let mut all: Option<[Ivl; 2]> = None;
+        let mut todo = vec![(self.over.min(), self.over.max())];
+        while let Some((a, b)) = todo.pop() {
+            stop.check()?;
+            budget.charge(1)?;
+            let [u, v] = self.carried(self.pcurve.enclose_over(a, b));
+            if fits(u, pu) && fits(v, pv) {
+                all = Some(all.map_or([u, v], |[x, y]| [x.hull(u), y.hull(v)]));
+                continue;
+            }
+            let m = a + 0.5 * (b - a);
+            if !(a < m && m < b) {
+                return Err(FitError::SourceNotFinite { t: a });
+            }
+            todo.push((m, b));
+            todo.push((a, m));
+        }
+        all.and_then(|[u, v]| Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi))
+            .ok_or_else(|| FitError::SourceNotFinite { t: self.over.min() })
     }
 }
 
@@ -252,9 +296,9 @@ pub(super) fn image(
             })
         },
     };
-    let [u, v] = source.uv(Ivl::new(over.min(), over.max()));
-    let along = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)
-        .ok_or_else(|| Rail::Fit(FitError::SourceNotFinite { t: over.min() }))?;
+    let domain = surface.domain();
+    let period = [domain.u.period(), domain.v.period()];
+    let along = source.reach(period, budget, stop).map_err(Rail::Fit)?;
     source.corners = procedural.smoothness(along).below(1);
     breaks.extend(corner_cuts(&moved, over, &source.corners));
     breaks.sort_by(f64::total_cmp);
@@ -664,6 +708,67 @@ mod tests {
             run(&revolved(), &UvMap::shifting(0.0, 0.1), &circle).err(),
             Some(Rail::Unmapped)
         );
+    }
+
+    /// Review 1229V: a short rational pcurve on one quarter of the turn, whose weights enclosed over
+    /// the whole range by the evaluator hold zero. The rail is built, within its bound, as it is
+    /// without weights.
+    #[test]
+    fn a_rail_along_a_rational_curve_is_built() {
+        let s = revolved();
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.1, 0.1], [0.12, 0.5], [0.14, 0.9]];
+        for weights in [None, Some(vec![1.0, 0.75, 1.0])] {
+            let n = NurbsCurve::new(kv.clone(), pts.clone(), weights.clone()).unwrap();
+            let p = Curve2::Nurbs(Arc::new(n));
+            let made = run(&s, &UvMap::IDENTITY, &p).unwrap();
+            let bound = made.recorded.as_ref().unwrap().acc.length().mm();
+            if weights.is_some() {
+                assert!((6.03e-7..6.04e-7).contains(&bound), "{bound}");
+            }
+            for i in 0..=1000 {
+                let t = f64::from(i) / 1000.0;
+                let far = s.point(p.point(t)).distance(made.curve.point(t));
+                assert!(far <= bound, "t {t}: {far} past {bound}");
+            }
+        }
+    }
+
+    /// The same with a middle point a million turns off, at a weight that keeps the rail within a
+    /// quarter of the turn: the box read for the surface's lines is the rail's, not the control
+    /// points', and few parts are read for it.
+    #[test]
+    fn a_rail_s_reach_is_its_own_not_its_control_points() {
+        let s = revolved();
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.1, 0.1], [1e6, 0.5], [0.14, 0.9]];
+        let n = NurbsCurve::new(kv, pts, Some(vec![1.0, 1e-7, 1.0])).unwrap();
+        let p = Curve2::Nurbs(Arc::new(n));
+        let Surface::Procedural(q) = &s else {
+            unreachable!()
+        };
+        let map = UvMap::IDENTITY;
+        let rail = OnOffset {
+            surface: q,
+            pcurve: &p,
+            map: map.matrix(),
+            shift: map.offset(),
+            over: unit(),
+            breaks: Vec::new(),
+            held: [None, Some((0.0, 1.0))],
+            iso: false,
+            corners: Smoothness::default(),
+        };
+        let mut budget = Budget::new(200);
+        let r = rail
+            .reach([Some(1.0), None], &mut budget, &Stop::new())
+            .unwrap();
+        // u is at most 0.14 + 1e6 1e-7 / 2, and the box a turn wider at most
+        assert!(r.x_min() >= -1.0 && r.x_max() <= 1.2, "{r:?}");
+        for i in 0..=100 {
+            let u = p.point(f64::from(i) / 100.0).x;
+            assert!(r.x_min() <= u && u <= r.x_max(), "{u}");
+        }
     }
 
     /// PF1147: a rail once round a revolution reads each point on its own quarter arc. The

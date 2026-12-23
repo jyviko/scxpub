@@ -150622,6 +150622,9 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
   is, from the knots' multiplicities alone, through in-volume, nested and flipped offsets and the generators' knots.
 - `CurveFn::joined`: every piece of the certificate asks its source what it is known to be inside. The rail answers from
   the piece's own uv enclosure, so no crossing is missed by rounding, for any pcurve either way.
+- The lines are looked for in a box round the rail's uv, read from the pcurve's control hull and halved, under the budget
+  and the stop, where a part is not finite or wider than a period: a rational pcurve's quotient over its whole range can be
+  infinite though every piece of it is short (review 1229V).
 - `vector_bound_lipschitz`: a piece with a corner in it is bounded by its ends and `h / 4` times the width of its
   slopes, which holds any number of jumps of any size. Where the offset itself may jump (a crease of the base) the piece
   is bounded by its direct enclosure alone.
@@ -150629,6 +150632,7 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
 - The gap read from a finished body (`pcurve_edge_gap`) reads an offset through its net, cut at the net's knots, and is
   not affected.
 - Tests: `a_rail_s_bound_holds_across_a_jump_of_the_base_s_curvature` (the offset worked out by hand),
-  `an_offset_is_one_derivative_less_smooth_than_its_base`, `a_corner_is_held_by_its_slopes_width`.
+  `an_offset_is_one_derivative_less_smooth_than_its_base`, `a_corner_is_held_by_its_slopes_width`,
+  `a_rail_along_a_rational_curve_is_built`, `a_rail_s_reach_is_its_own_not_its_control_points`.
 - sampled: none. retries: none. slow-downs: a rail across such a knot takes the fits its true distance asks for; a rail
   that crosses none reads its base's knots once. No pin function was ported (the pin samples the rail's distance).
