@@ -149818,8 +149818,6 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
   | the same leaning out 0.3, chamfer 5 / round 5 | 100 / 42.920 | 11.605951 / 2.032133 | 11.605963 / 2.032135 |
 - The lens: each foot edge is an arc of an ellipse, and the footprint was read by the whole ellipse, which runs past the edge. It is read by the arc now (`reaches`, `edge_reach::Framed::of`). The lug: a net's box dips below the face it
   stands on; whether the face does is read by its edges and by where it can be level (`edges_hold_above`, `level_below`).
-- **Why the Full check was undecided on the leaning lugs:** the carried side is a longer record of the same net, and the Boolean merges faces on equal records only, so the wall was left as two faces with an edge at the foot, and the check
-  could not tell where one net meets itself. They are merged now (`made_merge::carried_sides`): the two nets are compared by their control points on the shorter one's domain (`run_on`, 2.6e-13 mm apart here). One face fewer, all clean.
 - `side_strip`: one side against itself, where neighbouring end tangents run together. Height strictly monotone down the side and every normal within a right angle of one level direction, so each section is a graph; else pieces apart along an
   axis. Certified enclosures, halved up to a cap; what is left is refused. Every column is proved to run from the foot to the blend's own depth, nothing let off at either end; the sides are carried 1/8 past it, so what the proof does not
   read is cut away. A side runs on over its seam only where its net's two end rows are the same points and weights exactly and the side takes the net's whole length, no less and no more (`joined`); end rows that agree to a tolerance may cross on the way down; a side cropped short of
@@ -149830,11 +149828,14 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
   is linear in the angle's unit vector, so with components read `e` off the point is at most `2 e (R + 2 r)` above the least there is, and a floor nearer to its height than that is not told. A lowest point in the face with the read one outside it has the face's boundary between them within that rise, and the edges are
   read as well (`lowest_point`). R 10000, r 2.5, 1e-7 off the normal, 60 degrees each way: the middle dips 0.00025 under the plane with every edge above it, and is found.
 - Limits, refused by name: sides are carried 9/8 of the depth, so sides that meet between the blend and that depth are refused unless the meeting is read in closed form; a turned spline side (a procedural surface) has no continuation.
-- Limits of the Boolean, refused by name (`KeepError::Boolean`), found on a boss with a closed spline outline whose sides narrow to its foot: the outline cut inside one smooth curve (the body and the carried boss share
-  that wall, `EdgeSurface`), and a chamfer whose own line runs through the outline's joints (`AfterFoot(Build)`), the last with upright sides too (only `KeepError::Boolean` is held there). Meeting the carried boss with the body less its boss, grown by a slab above the support, would leave no wall shared by both.
-- Neither limit takes a right body away. On 48 calls (that boss, lean -0.05 to 0.15, drawn or cut, chamfer 4 and 5, round 5 and 9, three modes each) main leaves nothing under the boss at 4 and 5, in silence and Full clean, where 0.76 to 8.17
+- A limit of the Boolean, refused by name (`KeepError::Boolean`), found on a boss with a closed spline outline: a chamfer whose own line runs through the outline's joints, with
+  upright sides too (row PF7358).
+- That limit takes no right body away. On 48 calls (that boss, lean -0.05 to 0.15, drawn or cut, chamfer 4 and 5, round 5 and 9, three modes each) main leaves nothing under the boss at 4 and 5, in silence and Full clean, where 0.76 to 8.17
   belongs, and refuses round 9 (`Consumed`). The pin (0711cd35e3) refuses 4 and 5 where the sides lean and goes straight down at 9. With the sides upright main leaves nothing either;
   here chamfer 4 and rounds 5 and 9 keep the column's 1.198789, 0.827642 and 18.676427, and the pin builds those and the chamfer of 5.
+- **What the carried boss meets (row PF7357):** the part less its bosses, grown by a block above the support that holds the boss (`boss_and_under`). The block hides nothing of the carried boss, and the two share no wall; a bore that ends on the support, filled for the carrying, is cut out again after. Meeting the part with
+  its boss on, they shared every wall: a wall came back as two faces with an edge at the foot, to be merged after, and an outline cut inside one smooth curve was refused (`EdgeSurface`). Now each wall is one face from the start,
+  wherever the drawing cut the outline. Where the part keeps cuts too, its bosses alone are deleted for this (`without_bosses`).
 - Not covered: a cut through the part under a concave round reads its walls upright over the foot's width.
 - sampled: none added. retries: none.
 ## PF7242 as built (2026-12-23, area-tee-facing-2): sheets that run on smoothly across an edge of three or more face one way
