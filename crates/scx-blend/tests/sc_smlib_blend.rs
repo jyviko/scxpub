@@ -66,6 +66,29 @@ fn a_round_loses_its_corner_and_its_face_comes_from_the_edge() {
     assert_eq!(from_edges[0].1.as_slice(), [Origin::Edge(e)]);
 }
 
+/// SolidCraft `crates/smlib/src/core/blend_tests.rs::the_body_stays_as_it_was`: a 30 x 20 x 10
+/// block whose top front edge is rounded 2 is never changed by it (its faces, edges, vertices
+/// and volume), while the round is there in the result. Under a name of its own: scx-boolean's
+/// tests of `split` and `split_faces` have SolidCraft's.
+#[test]
+fn a_blended_body_stays_as_it_was() {
+    let b = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let before = b.clone();
+    let e = edge_at(&b, p3(15.0, 0.0, 10.0));
+    let r = blended(&b, &[round_ask(vec![e], 2.0)]).unwrap().done.body;
+    let taken = QUARTER * 4.0 * 30.0;
+    assert!(
+        (vol(&r) - (6000.0 - taken)).abs() < 1e-9 * 6000.0,
+        "{}",
+        vol(&r)
+    );
+    let counts = |b: &Brep| (b.faces().count(), b.edges().count(), b.vertices().count());
+    assert_eq!(counts(&b), (6, 12, 8));
+    assert!((vol(&b) - 6000.0).abs() < 1e-12 * 6000.0, "{}", vol(&b));
+    let record = |b: &Brep| scx_record::encode(b).unwrap();
+    assert!(record(&b) == record(&before), "its record");
+}
+
 /// SolidCraft `blend_smlib.rs::a_pick_where_a_bosss_seam_meets_its_base_takes_the_base_circle`:
 /// a boss joined onto a block; a pick anywhere on its base circle, where its side's seam
 /// starts among them, takes the circle (an edge lying in z = 20).

@@ -8,8 +8,8 @@
 //!   square or tangent (each arc running on into the next).
 //! - `kernel-solidcore/src/boundary_network.rs::arcs_past_a_quarter_turn_build_on_their_circle`:
 //!   arcs of 180 and 270 degrees, lofted and patched between two heights, lie on the faces
-//!   built through them, and the patches on their cylinder. (The pin's loft between a sheet's
-//!   two arc edges is the app's sheet extrude; its loft step is the first case.)
+//!   built through them, and the patches on their cylinder; so does the loft between the two
+//!   arc edges of the sheet extruded from the 270 degree arc.
 //! - `kernel-solidcore/src/bridge_tests.rs::a_blend_between_offset_strips_is_the_cubic_hermite_strip`:
 //!   the G1 blend between two parallel straight rims is the cubic Bezier that leaves each top
 //!   face along it at a third of the chord, at every station; its normal is the faces' along
@@ -33,7 +33,7 @@ use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve};
-use scx_make::{EndOrder, PatchSide};
+use scx_make::{EndOrder, PatchSide, Span, extrude_sheet};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -43,6 +43,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_planar::{Polycurve, Segment};
 use scx_surface::Surface;
 use scx_surfacing::bridge::{
     BoundaryCurve, BridgeError, Bridged, ChainSide, CurveSource, blend_between, boundary_surface,
@@ -430,6 +431,36 @@ fn arcs_past_a_quarter_turn_build_on_their_circle() {
         on_cylinder(&patch, f);
         clean_sheet(&patch, &format!("patch {sweep}"));
     }
+    let end = |sweep: f64| Point2::new(r * fmath::cos(sweep), r * fmath::sin(sweep));
+    let three = Segment::arc(
+        Point2::new(0.0, 0.0),
+        end(0.0),
+        end(1.5 * PI),
+        Sense::Forward,
+    );
+    let profile = Polycurve::new(vec![three], doc().resolution()).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(200.0));
+    let wall = extrude_sheet(
+        &profile,
+        &Frame::WORLD,
+        span,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let rim = |z: f64| BoundaryCurve {
+        source: CurveSource::Edge {
+            body: wall.clone(),
+            edge: edge_through(&wall, p(end(0.75 * PI).x, end(0.75 * PI).y, z)),
+        },
+        order: EndOrder::G0,
+        strength: 1.0,
+    };
+    let (edged, f) = network(&[rim(0.0), rim(200.0)], &[]);
+    on_face(&edged, 1.5 * PI, 0.0);
+    on_face(&edged, 1.5 * PI, 200.0);
+    on_cylinder(&edged, f);
+    clean_sheet(&edged, "between the sheet's edges");
 }
 
 fn at(out: &Bridged, u: f64, w: f64) -> Point3 {

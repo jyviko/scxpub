@@ -361,6 +361,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`slant-run-out-far-past-vertex-fails`](#slant-run-out-far-past-vertex-fails): a round whose rail ends on its side edge's line far past the vertex fails, though nearer ends build.
 - [`cone-wall-round-curves-fail-check`](#cone-wall-round-curves-fail-check): a round along a cone's ruling whose rail leaves the cone is built at the right volume but fails the pin's own check.
 - [`meridian-crossing-turned-into-a-folded-surface`](#meridian-crossing-turned-into-a-folded-surface): an edge turned about an axis whose distance and height together come back to an earlier pair is swept into a surface that passes through itself.
+- [`closed-shell-past-a-closing-crest-refused`](#closed-shell-past-a-closing-crest-refused): a prism with a narrow arched crest, shelled closed by a wall thick enough that the crest's offset closes to nothing, is refused `EdgeVanishes`, though the cavity is a plain prism.
 - [`g2-block-shell-inside-its-curvature-refused`](#g2-block-shell-inside-its-curvature-refused): a convex block rounded G2 and r1 along its top, shelled inward by less than its least radius of curvature, is refused `Collapses`.
 - [`self-crossing-outline-extruded`](#self-crossing-outline-extruded): an outline whose cubic crosses its closing line twice is extruded as drawn, its lobe counted negative, where scx refuses it as crossing itself.
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
@@ -3035,6 +3036,7 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Seen: pin ba1011fe0d. A refusal by solidcore, listed because scx answers differently on purpose.
 - Also (row PF3011): #18563's part (the block cut by the sphere, `crates/scx-blend/tests/bands_past_end.rs`) drilled r 0.1 at (29, 15.6), its `x = 30` top edge rounded 1 and the drill's top rim 0.05 in one ask. The round's rail `x = 29` runs through the drill past the edge's end and crosses the rim's rail. Truth: the two single rounds' intersection, 59819.533745902001 (the part and the round alone from the pin's #18563 closed form less the drill, the rim alone by Pappus, what both take off, 4.400877e-5, by quadrature). solidcore: `NoRoom` (probe at ba1011fe0d; it builds each alone at scx's volumes, 59819.534076637217 and 59826.190379379877). scx: builds it Full-clean in either order, 59819.533745902016 (`a_rim_whose_rail_crosses_a_rounds_rail_past_its_edges_end_is_crease_trimmed`). A rolling ball on the round's cylinder would take 4.103018e-4 off the round alone (59819.533666335), where the ridge takes 3.307e-4; the ridge is this entry's answer, as for the other inputs.
 - Also (row PF3120): the same part with the rim and the round asked where the round's rail only crosses the rim's rail or touches the drill (r 0.9 with the drill at x = 29, r 1 at x = 28.9, r 0.85 at 29, both drill places y 15.6 and 15.3). solidcore: `NoRoom` in both orders (probe at ba1011fe0d; each round alone builds). scx: builds the two single rounds' intersection, Full clean, within 1e-11 of a quadrature truth (`a_rim_whose_rail_crosses_a_rounds_rail_builds_whether_or_not_the_rail_runs_through_the_drill`); before the row scx refused these too (`BandsCross`). The #21345 roof with a cap 4 wide at R3 and R4 likewise (the pin `BandsOverlap`): the mitred body, at its closed form (`roof_cap.rs`).
+- Also (SolidCraft #15984): a 42.2 x 30.2 plate 4 thick with R4 corners and two 3.2 square holes, one centred 4.1 from both sides of a corner, its outline and the holes' top edges chamfered 0.8 together. The corner hole's mitre reaches 0.8 √2 along the diagonal, the outline 0.8 in from the arc, and the two meet at (4 - 1.5 √2) / (1 + √2) = 0.77817. Truth: each chamfer's own closed form, what both take taken once (integrated). solidcore: refuses, naming 0.7781 as the largest that fits (SolidCraft's test at 6fc7c8262c asserts it). scx: builds the ridge within 2e-6 mm3 of the truth (`chamfering_a_plate_and_a_hole_by_its_round_corner_too_far_names_the_largest_that_fits`, `crates/scx-blend/tests/sc_blend_fit.rs`); both build 0.778.
 
 ### `thread-end-beside-crease-faces-cross`
 
@@ -3898,6 +3900,16 @@ Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_turned_top_offset_past_a_boss_t
 - scx: builds both as Solids with 8 faces and 12 vertices at the truth to 1e-9, through the draft and through `replace_faces` with the same plane (ledger-local-3 slice 1). Main refused the draft `LoopCrossesItself`. With the boss's seam inside the region past the end, scx builds the same (the seam turned clear of it first, PF2012, ledger-local-3 slice 2); before, it refused `GapDoesNotClose`.
 
 Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses`, `a_side_leant_past_a_boss_end_over_its_seam_builds_as_with_the_seam_below`.
+
+### `closed-shell-past-a-closing-crest-refused`
+
+**A prism with a narrow arched crest, shelled closed by a wall thick enough that the crest's offset closes to nothing, is refused, though what is left inside is a plain triangular prism.**
+- Input: a prism 30 long whose section is a base 20 wide on y = 0 rising in straight flanks to (1, 10) and (-1, 10), joined by an arc of radius 20 about (0, 10 - √399) (SolidCraft #18239's S0711 in small); shelled with no face open, a wall of 3.
+- Truth: the section is convex, so the cavity is what lies 3 or more inside. The crest's offset shortens by about 0.89 of the wall and is gone past about 2.25; at 3 the moved flanks 10 x + 9 y = 100 - 3 √181 and its mirror meet at y = 6.6266, inside the moved crest's circle, whose top is at 7.0250. The cavity is the triangle of the moved base and flanks, area 11.836807, over 24: the shell is 3016.917373.
+- solidcore (6fc7c8262c, asserted by SolidCraft's own test): refuses `EdgeVanishes`, naming a wall of 1.5 as one that builds.
+- scx: builds 3 and 1.5, Full clean, to 1e-9 of the closed forms.
+- Evidence: scx-offset `tests/sc_b11_shells.rs` `a_closed_shell_whose_crest_closes_says_an_edge_closes_to_nothing`.
+- Row: none (scx right).
 
 ### `g2-block-shell-inside-its-curvature-refused`
 
