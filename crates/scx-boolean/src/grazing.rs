@@ -44,12 +44,13 @@ use scx_brep::seam::plane_crossings_at;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::tol::{coincidence_reach_3d, rounding_of_copies};
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
@@ -80,6 +81,10 @@ const COVER_TRIES: usize = 4;
 /// The most uv boxes one point's distance from the tool is read in ([`clear`]), of [`BOXES`]: a
 /// point not told by then is no witness, and the search goes on to the next.
 const NEAR_BOXES: usize = 256;
+
+/// The most parts of one edge its distance from a point is read in ([`near_edge`]): one not told
+/// far by then counts as near.
+const EDGE_PARTS: usize = 256;
 
 /// The even steps a walk is read again at, where its doubled ones passed over a cut.
 const ACROSS: u32 = 24;
@@ -183,7 +188,8 @@ impl<'a> Sheet<'a> {
         Ok(best)
     }
 
-    /// Adds to `patch` the faces over its joins that come within `near` of `p`; whether any.
+    /// Adds to `patch` the faces over its joins, but for the joins proved farther than `near`
+    /// from `p`; whether any.
     fn widen(
         &self,
         patch: &mut Patch,
@@ -199,7 +205,8 @@ impl<'a> Sheet<'a> {
                     continue;
                 }
                 let edge = self.body.edge(e).ok_or_else(defect)?;
-                if near_edge(edge, self.side, p, near, budget, stop)? {
+                let near = round_up(near + self.spare(edge));
+                if near_edge(edge, p, near, budget, stop)? {
                     more.push(g);
                 }
             }
@@ -208,27 +215,81 @@ impl<'a> Sheet<'a> {
         patch.0.extend(more);
         Ok(grew)
     }
+
+    /// How far the faces at `edge` may meet from its curve and end points: the records of the
+    /// edge, of its images on them and of its ends, and the resolution, rounded up.
+    fn spare(&self, edge: Edge<'_>) -> f64 {
+        let mm = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
+        let worst = |a: f64, r: Option<&Recorded>| a.max(mm(r));
+        let images = edge.uses().fold(0.0, |a, u| worst(a, u.bound()));
+        let ends = worst(mm(edge.start().accuracy()), edge.end().accuracy());
+        [images, ends, self.body.resolution().zone().mm()]
+            .into_iter()
+            .fold(mm(edge.accuracy()), |a, b| round_up(a + b))
+    }
 }
 
-/// Whether `edge` comes within `near` of `p`.
+/// The distance of `p` from the points of a box, enclosed.
+fn apart([x, y, z]: [Ivl; 3], p: Point3) -> Ivl {
+    let along = |a: Ivl, p: f64| (a - Ivl::from(p)).square();
+    (along(x, p.x) + along(y, p.y) + along(z, p.z)).sqrt()
+}
+
+/// [`apart`] of a box as `box_over` gives it.
+fn apart_of(b: &Extent3d, p: Point3) -> Ivl {
+    let (lo, hi) = (b.min(), b.max());
+    let sides = [
+        Ivl::new(lo.x, hi.x),
+        Ivl::new(lo.y, hi.y),
+        Ivl::new(lo.z, hi.z),
+    ];
+    apart(sides, p)
+}
+
+/// Whether `edge`, its curve or an end point, is not proved farther than `near` from `p`: its
+/// interval halved until each part's box is, the nearer half first. A part whose middle is
+/// within `near`, or that is not told in [`EDGE_PARTS`], makes it near. Not by
+/// [`edge_foot`](crate::geom::edge_foot), which leaves a foot near an end to that end's vertex:
+/// the vertex may stand off the curve by its record.
 fn near_edge(
     edge: Edge<'_>,
-    side: Side,
     p: Point3,
     near: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    if edge
-        .bounding_box()
-        .is_some_and(|b| b.min_distance_to_point(p) > near)
-    {
-        return Ok(false);
-    }
-    Ok([edge.start().point(), edge.end().point()]
+    let from = |q: Point3| apart([q.x, q.y, q.z].map(Ivl::from), p).lo;
+    if [edge.start().point(), edge.end().point()]
         .into_iter()
-        .any(|v| v.distance(p) <= near)
-        || edge_foot(edge, side, p, near, budget, stop)?.is_some_and(|f| f.distance <= near))
+        .any(|v| from(v) <= near)
+    {
+        return Ok(true);
+    }
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(false);
+    };
+    let part = |a: f64, b: f64| {
+        let q = curve.enclose_over(a, b);
+        (apart([q.x, q.y, q.z], p).lo, a, b)
+    };
+    let mut open = vec![part(interval.min(), interval.max())];
+    for _ in 0..EDGE_PARTS {
+        let Some((far, a, b)) = open.pop() else {
+            return Ok(false);
+        };
+        stop.check()?;
+        budget.charge(1)?;
+        if far > near {
+            continue;
+        }
+        let m = 0.5 * (a + b);
+        if !(a < m && m < b) || from(curve.point(m)) <= near {
+            return Ok(true);
+        }
+        let (x, y) = (part(a, m), part(m, b));
+        open.extend(if x.0 < y.0 { [y, x] } else { [x, y] });
+    }
+    Ok(!open.is_empty())
 }
 
 /// The faces of a sheet a cut is read against: the one it lies on, and those past the joins
@@ -813,30 +874,39 @@ impl Against<'_> {
     /// Whether the sheet is proved to have no point within the reach of `p`, which stands `h`
     /// from one of its faces along one line. That line's own reading says nothing of the sheet
     /// beside it, which may rise to `p` there. Read are the faces beside the cut and those over
-    /// joins within twice `h` of `p`, as a walk's step takes them ([`Sheet::widen`]).
-    /// `seen` counts the boxes read.
+    /// joins not proved farther than twice `h` from `p`, as a walk's step takes them
+    /// ([`Sheet::widen`]). `p` is within `off` of the point meant ([`rounding_at`]), and every
+    /// distance is held past that too. `seen` counts the boxes read.
     fn clear(
         &self,
         p: Point3,
+        off: f64,
         h: f64,
         seen: &mut usize,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, BooleanError> {
         let mut patch = Patch(self.by.clone());
-        while self
-            .from
-            .widen(&mut patch, p, 2.0 * h.abs(), budget, stop)?
-        {}
+        let near = round_up(2.0 * h.abs() + off);
+        while self.from.widen(&mut patch, p, near, budget, stop)? {}
+        let reach = round_up(self.reach + off);
         let last = *seen + NEAR_BOXES;
         for &f in &patch.0 {
             let face = self.from.face(f)?;
-            if !clear_of(face, p, self.reach, (seen, last), budget, stop)? {
+            if !clear_of(face, p, reach, (seen, last), budget, stop)? {
                 return Ok(false);
             }
         }
         Ok(true)
     }
+}
+
+/// How far `p`, evaluated at `uv` of `s`, may be from the point there; infinite where that
+/// cannot be enclosed.
+fn rounding_at(s: &Surface, uv: Point2, p: Point3) -> f64 {
+    Extent2d::from_point(uv)
+        .and_then(|b| s.box_over(b))
+        .map_or(f64::INFINITY, |b| apart_of(&b, p).hi)
 }
 
 /// Whether `face` is proved to have no point within `reach` of `p`: its uv box halved until each
@@ -864,9 +934,7 @@ fn clear_of(
         if *seen > last {
             return Ok(false);
         }
-        if s.box_over(b)
-            .is_some_and(|x| x.min_distance_to_point(p) > reach)
-        {
+        if s.box_over(b).is_some_and(|x| apart_of(&x, p).lo > reach) {
             continue;
         }
         let mid = b.mid();
@@ -938,14 +1006,9 @@ fn off_face(
     let Some(bx) = face.surface().box_over(b) else {
         return Ok(false);
     };
-    let far = bx.max_distance_to_point(p);
+    let far = apart_of(&bx, p).hi;
     for u in face.uses() {
-        let e: Edge<'_> = u.edge();
-        if [e.start().point(), e.end().point()]
-            .into_iter()
-            .any(|v| v.distance(p) <= far)
-            || edge_foot(e, Side::A, p, far, budget, stop)?.is_some_and(|f| f.distance <= far)
-        {
+        if near_edge(u.edge(), p, far, budget, stop)? {
             return Ok(false);
         }
     }
@@ -992,7 +1055,7 @@ fn bound(
         {
             let p = s.point(mid);
             if than.band.min_distance_to_point(p) <= 0.0
-                && than.clear(p, h.mag(), &mut seen, budget, stop)?
+                && than.clear(p, rounding_at(s, mid, p), h.mag(), &mut seen, budget, stop)?
             {
                 return Ok(Bound::Past(p, None));
             }
@@ -1115,7 +1178,14 @@ fn bound_beside(
                     .rev()
                     .find_map(|&on| x.heights(&point, Some(on)))
                 && than.beyond(got.heights)
-                && than.clear(p, got.heights.mag(), &mut seen, budget, stop)?
+                && than.clear(
+                    p,
+                    rounding_at(s, mid, p),
+                    got.heights.mag(),
+                    &mut seen,
+                    budget,
+                    stop,
+                )?
             {
                 return Ok(Bound::Past(p, Some(x.foot)));
             }
@@ -2356,7 +2426,7 @@ mod tests {
             let up = x.height.unwrap() * past;
             assert!(up > 1.09 * reach, "{up:e}");
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            assert!(!than.clear(p, up, &mut 0, &mut budget, &stop).unwrap());
+            assert!(!than.clear(p, 0.0, up, &mut 0, &mut budget, &stop).unwrap());
             for start in [-10.0, 10.0] {
                 let at = Point2::new(start, 0.5);
                 let cut = |_: &mut Budget| Ok(Some([at, at]));
@@ -2371,6 +2441,12 @@ mod tests {
 
     /// Flat strips over y in +-1 along the polyline `xz`, joined, their normals up from +x.
     fn strips(xz: &[[f64; 2]]) -> Brep {
+        strips_over(xz, [-1.0, 1.0], None)
+    }
+
+    /// [`strips`] over `ys`; with `gap`, the cross edge at that corner is a straight quadratic
+    /// that starts that much later than its first vertex, which records it.
+    fn strips_over(xz: &[[f64; 2]], ys: [f64; 2], gap: Option<(usize, f64)>) -> Brep {
         use scx_brep::{Draft, EdgeGeom, FaceRecord, RegionId, ShellRecord, VertexRecord};
         let doc = scx_brep::Document::default();
         let mut draft = Draft::new();
@@ -2379,10 +2455,18 @@ mod tests {
             .unwrap();
         let at: Vec<_> = xz
             .iter()
-            .map(|&[x, z]| {
-                [-1.0, 1.0].map(|y| {
-                    let p = Point3::new(x, y, z);
-                    (p, draft.add_vertex(VertexRecord::new(p)).unwrap())
+            .enumerate()
+            .map(|(i, &[x, z])| {
+                [0, 1].map(|k| {
+                    let p = Point3::new(x, ys[k], z);
+                    let mut v = VertexRecord::new(p);
+                    if let Some((_, g)) = gap.filter(|&(at, _)| at == i && k == 0) {
+                        v.accuracy = Some(std::sync::Arc::new(Recorded {
+                            acc: Accuracy::new(Length::from_mm(g)).unwrap(),
+                            basis: scx_num::cert::Basis::Stated,
+                        }));
+                    }
+                    (p, draft.add_vertex(v).unwrap())
                 })
             })
             .collect();
@@ -2393,7 +2477,21 @@ mod tests {
             };
             draft.add_edge(EdgeGeom::new(shape, [a, b])).unwrap()
         };
-        let joins: Vec<_> = at.iter().map(|&[p, q]| line(p, q)).collect();
+        let mut joins: Vec<_> = at.iter().map(|&[p, q]| line(p, q)).collect();
+        if let Some((i, g)) = gap {
+            let [(p, a), (q, b)] = at[i];
+            let p = p + Vec3::Y * g;
+            let mid = p + (q - p) * 0.5;
+            let points = [p, mid, q].map(|p| [p.x, p.y, p.z]).to_vec();
+            let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+            let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
+            let net = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+            let shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(std::sync::Arc::new(net)),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            joins[i] = draft.add_edge(EdgeGeom::new(shape, [a, b])).unwrap();
+        }
         let sides: Vec<_> = at
             .windows(2)
             .map(|w| [0, 1].map(|k| line(w[0][k], w[1][k])))
@@ -2448,9 +2546,89 @@ mod tests {
             (0.6, 2.06, true),
         ] {
             let p = Point3::new(x, 0.0, z);
-            let got = than.clear(p, z, &mut 0, &mut budget, &stop).unwrap();
+            let got = than.clear(p, 0.0, z, &mut 0, &mut budget, &stop).unwrap();
             assert_eq!(got, clear, "{x} {z}");
         }
+    }
+
+    /// A join whose curve starts short of its vertex, by a recorded gap, is as near as its curve:
+    /// the foot is beside the curve's start and the vertex farther than twice the height, yet
+    /// the face over the join folds back to 0.6 from the point (row PF6666, review 1236O).
+    #[test]
+    fn a_join_short_of_its_vertex_is_near_by_its_curve() {
+        for (join, start, gap, clear) in [
+            // The foot and the start are 2.178 and 2.180 off, the vertex 2.235; the limit is 2.2.
+            (1.88, -0.1, 0.4, false),
+            // 2.19977, 2.19998 and 2.20001.
+            (1.905, -0.03, 0.002, false),
+            // Farther than the limit and the gap: another part of the sheet, not read.
+            (2.7, -0.1, 0.4, true),
+        ] {
+            let xz = [[-60.0, 0.0], [join, 0.0], [0.6, 1.05]];
+            let body = strips_over(&xz, [start - gap, 5.0], Some((1, gap)));
+            let sheet = Sheet::new(&body, Side::B);
+            let low = body
+                .faces()
+                .find(|f| f.bounding_box().unwrap().max().z < 0.5)
+                .unwrap();
+            let by = BTreeSet::from([low.id()]);
+            let band = body.bounding_box().unwrap();
+            let than = Against {
+                from: &sheet,
+                by: &by,
+                past: 1.0,
+                reach: 1.0,
+                band: &band,
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let p = Point3::new(0.0, 0.0, 1.1);
+            let got = than.clear(p, 0.0, 1.1, &mut 0, &mut budget, &stop);
+            assert_eq!(got.unwrap(), clear, "{join} {gap}");
+        }
+    }
+
+    /// A box that crosses a face's boundary beside such a start, its middle outside, holds points
+    /// of the face; one short of the boundary does not.
+    #[test]
+    fn a_box_over_a_join_short_of_its_vertex_is_on_the_face() {
+        let xz = [[-60.0, 0.0], [1.88, 0.0]];
+        let body = strips_over(&xz, [-0.5, 5.0], Some((1, 0.4)));
+        let face = body.faces().next().unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        for (x, half, off) in [(0.1, 0.15, false), (0.3, 0.15, true)] {
+            let near = Point3::new(1.88 + x, 0.0, 0.0);
+            let (mid, ..) = surface_foot(face, Side::A, near, &mut budget, &stop).unwrap();
+            let b = Extent2d::from_bounds(mid.x - half, mid.y - half, mid.x + half, mid.y + half);
+            let got = off_face(face, b.unwrap(), &mut budget, &stop).unwrap();
+            assert_eq!(got, off, "{x}");
+        }
+    }
+
+    /// The rounding a point is evaluated with counts against it: clear with none, not with as
+    /// much as it stands past the reach.
+    #[test]
+    fn a_points_own_rounding_counts_in_its_clearance() {
+        let body = strips(&[[-60.0, 0.0], [60.0, 0.0]]);
+        let sheet = Sheet::new(&body, Side::B);
+        let by = BTreeSet::from([body.faces().next().unwrap().id()]);
+        let band = body.bounding_box().unwrap();
+        let than = Against {
+            from: &sheet,
+            by: &by,
+            past: 1.0,
+            reach: 1.0,
+            band: &band,
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let p = Point3::new(0.0, 0.0, 1.0 + 1e-9);
+        for (off, clear) in [(0.0, true), (2e-9, false)] {
+            let got = than.clear(p, off, p.z, &mut 0, &mut budget, &stop);
+            assert_eq!(got.unwrap(), clear, "{off:e}");
+        }
+        let s = body.faces().next().unwrap().surface();
+        let uv = Point2::new(0.1, 0.3);
+        let off = rounding_at(s, uv, s.point(uv));
+        assert!(off > 0.0 && off < 1e-12, "{off:e}");
     }
 
     /// A cut's place on a face is its foot where that is inside, and the edge's own image where it
