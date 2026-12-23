@@ -2218,13 +2218,16 @@ struct Memo {
     segments: BTreeMap<(bool, u64, u64, u64), Segment>,
     /// The segments read with both their end roots dropped and no proof that a curve does not
     /// leave the one end and come back at the other ([`EdgeLine::keeps_sign`]): unread, but
-    /// for a node square's ([`Memo::node_edges`]).
+    /// for a node square's, read by a square within the tolerance ([`Memo::node_edges`]).
     unproved: BTreeSet<(bool, u64, u64, u64)>,
     /// The edges of the node squares ([`Class::Node`]) of the assembly being read, by line.
     /// Such a square is within half the tolerance, so the two ends of a segment of its edge
     /// are one place within it, and the field about it is near its rounding on every side: no
-    /// split proves more. What leaves its edges unread is the group's to judge
-    /// ([`Cell::undecided`], [`Cell::node_arcs`]).
+    /// split proves more. A curve that leaves such an edge and comes back to it is in the
+    /// square on the one side of it or on the other, so it is dropped only between two squares
+    /// within the tolerance: the node square, and a graph square beside it that is split
+    /// until its box is ([`Cell::square_arcs`]). The branches that leave the group elsewhere
+    /// are the group's to judge ([`Cell::undecided`], [`Cell::node_arcs`]).
     node_edges: BTreeMap<(bool, u64), Vec<[u64; 2]>>,
     /// The corners, as grid points, of the squares whose zero set is a span of the rim
     /// ([`Class::Rim`], [`Class::Corner`]): a traced chain continues the rim run there.
@@ -2255,14 +2258,16 @@ impl Memo {
         }
     }
 
-    /// Whether the segment `key` as read is to be taken ([`Memo::unproved`]).
-    fn takes(&self, key: (bool, u64, u64, u64)) -> bool {
+    /// Whether the segment `key` as read is to be taken ([`Memo::unproved`]) by a square,
+    /// `small` where its box is within the tolerance.
+    fn takes(&self, key: (bool, u64, u64, u64), small: bool) -> bool {
         let (horizontal, line, a, b) = key;
         !self.unproved.contains(&key)
-            || self
-                .node_edges
-                .get(&(horizontal, line))
-                .is_some_and(|e| e.iter().any(|&[x, y]| x <= a && b <= y))
+            || small
+                && self
+                    .node_edges
+                    .get(&(horizontal, line))
+                    .is_some_and(|e| e.iter().any(|&[x, y]| x <= a && b <= y))
     }
 
     /// Takes the corners of `q`, a square whose zero set is a span of the rim
@@ -2341,11 +2346,18 @@ impl<R: Rules> Cell<'_, R> {
         x
     }
 
-    /// The crossings of the segment `[a, b]` of the line `line` (grid units), along it.
-    fn segment(&self, memo: &mut Memo, horizontal: bool, line: u64, a: u64, b: u64) -> Segment {
+    /// The crossings of the segment `[a, b]` of the line `line` (grid units), along it, read
+    /// for a square whose box is within the tolerance (`small`) or not ([`Memo::takes`]).
+    fn segment(
+        &self,
+        memo: &mut Memo,
+        horizontal: bool,
+        [line, a, b]: [u64; 3],
+        small: bool,
+    ) -> Segment {
         let key = (horizontal, line, a, b);
         if let Some(s) = memo.segments.get(&key) {
-            return s.clone().filter(|_| memo.takes(key));
+            return s.clone().filter(|_| memo.takes(key, small));
         }
         let ends = if horizontal {
             [self.sign(memo, a, line), self.sign(memo, b, line)]
@@ -2386,7 +2398,7 @@ impl<R: Rules> Cell<'_, R> {
         if !proved {
             memo.unproved.insert(key);
         }
-        out.filter(|_| memo.takes(key))
+        out.filter(|_| memo.takes(key, small))
     }
 
     /// Whether the grid point at `end` along the line `line` (grid units; horizontal: `t =
@@ -2853,15 +2865,15 @@ impl<R: Rules> Cell<'_, R> {
         cuts
     }
 
-    /// The crossings of one square's edge `[a, b]` on `line`, in order along it.
+    /// The crossings of one square's edge `[a, b]` on `line`, in order along it; `small` as
+    /// [`Self::segment`] takes it.
     fn edge(
         &self,
         memo: &mut Memo,
         cuts: &BTreeMap<(bool, u64), Vec<u64>>,
         horizontal: bool,
-        line: u64,
-        a: u64,
-        b: u64,
+        [line, a, b]: [u64; 3],
+        small: bool,
     ) -> Option<Vec<Crossing>> {
         let points = cuts.get(&(horizontal, line))?;
         // `points` is sorted and deduplicated ([`Self::cuts`]): the stops strictly inside
@@ -2876,7 +2888,7 @@ impl<R: Rules> Cell<'_, R> {
         let mut out = Vec::new();
         for w in stops.windows(2) {
             let (&x, &y) = (w.first()?, w.last()?);
-            let found = self.segment(memo, horizontal, line, x, y)?;
+            let found = self.segment(memo, horizontal, [line, x, y], small)?;
             let c = line as f64 / SCALE;
             for (index, along) in found.into_iter().enumerate() {
                 out.push(Crossing {
@@ -2919,7 +2931,11 @@ impl<R: Rules> Cell<'_, R> {
         let mut spans = Vec::with_capacity(graph.len());
         for (k, (q, over_s)) in graph.iter().enumerate() {
             let start = arcs.len();
-            match self.square_arcs(q, *over_s, memo, &cuts) {
+            let small = match boxes.get(k) {
+                Some(Some(b)) => diagonal(b),
+                _ => self.size(q),
+            } <= self.tol;
+            match self.square_arcs(q, *over_s, small, memo, &cuts) {
                 Some(found) => {
                     for a in &found {
                         for (key, uv) in a
@@ -3291,10 +3307,10 @@ impl<R: Rules> Cell<'_, R> {
             e => e,
         };
         let found = [
-            or_rim(self.edge(memo, cuts, true, t0, s0, s1), 2)?,
-            or_rim(self.edge(memo, cuts, true, t1, s0, s1), 3)?,
-            or_rim(self.edge(memo, cuts, false, s0, t0, t1), 0)?,
-            or_rim(self.edge(memo, cuts, false, s1, t0, t1), 1)?,
+            or_rim(self.edge(memo, cuts, true, [t0, s0, s1], true), 2)?,
+            or_rim(self.edge(memo, cuts, true, [t1, s0, s1], true), 3)?,
+            or_rim(self.edge(memo, cuts, false, [s0, t0, t1], true), 0)?,
+            or_rim(self.edge(memo, cuts, false, [s1, t0, t1], true), 1)?,
         ];
         Some(found.into_iter().flatten().collect())
     }
@@ -3467,7 +3483,7 @@ impl<R: Rules> Cell<'_, R> {
                     && !at_read(horizontal, line, a)
                     && !at_read(horizontal, line, b)
                     && self
-                        .segment(memo, horizontal, line, a, b)
+                        .segment(memo, horizontal, [line, a, b], true)
                         .is_some_and(|c| c.is_empty())
                     && squares
                         .get(k)
@@ -3563,20 +3579,22 @@ impl<R: Rules> Cell<'_, R> {
     }
 
     /// The arcs of one graph square (module docs), or `None` when its crossings do not
-    /// make a graph (it is split).
+    /// make a graph (it is split). `small`: its box is within the tolerance. Until it is, an
+    /// edge shared with a node square is read only where it is proved ([`Memo::node_edges`]).
     fn square_arcs(
         &self,
         q: &Square,
         over_s: bool,
+        small: bool,
         memo: &mut Memo,
         cuts: &BTreeMap<(bool, u64), Vec<u64>>,
     ) -> Option<Vec<ArcOut>> {
         let [s0, s1, t0, t1] = q.grid();
         let (h0, h1, v0, v1) = (
-            self.edge(memo, cuts, true, t0, s0, s1)?,
-            self.edge(memo, cuts, true, t1, s0, s1)?,
-            self.edge(memo, cuts, false, s0, t0, t1)?,
-            self.edge(memo, cuts, false, s1, t0, t1)?,
+            self.edge(memo, cuts, true, [t0, s0, s1], small)?,
+            self.edge(memo, cuts, true, [t1, s0, s1], small)?,
+            self.edge(memo, cuts, false, [s0, t0, t1], small)?,
+            self.edge(memo, cuts, false, [s1, t0, t1], small)?,
         );
         // The graph is read over `s` where `g_t` is strictly signed ([`Self::classify`]).
         // Where `g_s` is strictly signed too, a crossing on the bottom or top edge taken at a
@@ -4318,6 +4336,7 @@ impl Trace {
                 self.boxes = keep_boxes;
                 // The segments the split squares cut change: decide them again.
                 self.memo.segments.clear();
+                self.memo.unproved.clear();
             }
         }
         Ok(None)

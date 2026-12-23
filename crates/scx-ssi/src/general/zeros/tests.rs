@@ -1391,3 +1391,51 @@ fn a_side_under_the_fields_error_is_not_read_as_empty() {
         }
     }
 }
+
+/// A section that leaves the edge it shares with a node square and comes back to it, under
+/// the field's error between: the square beside the node square reads the edge only once its
+/// own box is within the tolerance, and is split until then; nothing is read of an edge no
+/// node square has (row PF7363).
+#[test]
+fn an_unproved_node_edge_is_read_only_within_the_tolerance() {
+    use scx_num::vector3d::Point3;
+
+    let surface = flat_square();
+    let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let (net, j, d2) = cell_bounds(&surface, &uv).unwrap();
+    let plain = Plain::<false> {
+        floor: 1e-5 / 64.0,
+        surface: &surface,
+    };
+    let err = 1e-4;
+    let rows = [0.0, -6.0 * err, 0.0].map(|x| vec![x, x + 1.0]);
+    for (name, _, g) in readings(&rows, err) {
+        let cell = Cell {
+            id: 0,
+            uv,
+            tol: 1e-5,
+            bar: 1e-5,
+            g,
+            j,
+            d2,
+            net: net.clone(),
+            rim: [false; 4],
+            rules: &plain,
+        };
+        let square = Trace::new(&cell, None).todo.swap_remove(0);
+        let over_s = !name.ends_with("swapped true");
+        let cuts = Cell::<Plain<'_, false>>::cuts([&square].into_iter());
+        let read = |nodes: &[(Square, Extent3d)], small| {
+            let mut memo = Memo::default();
+            memo.set_nodes(nodes);
+            cell.square_arcs(&square, over_s, small, &mut memo, &cuts)
+                .map(|arcs| arcs.len())
+        };
+        let b =
+            Extent3d::from_corners(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)).unwrap();
+        let nodes = [(square.clone(), b)];
+        assert_eq!(read(&[], true), None, "{name}");
+        assert_eq!(read(&nodes, false), None, "{name}");
+        assert_eq!(read(&nodes, true), Some(0), "{name}");
+    }
+}
