@@ -152115,3 +152115,43 @@ where it is (Brett's D108 read for direct moves of a solid: 13500 on the 30 x 20
 move (`EdgeVanishes`, docs/12 `tread-raised-past-the-upper-top-refused`). A support pulled back into the stock is unchanged here.
 
 sampled: none. retries: none.
+
+
+
+
+## PF6003 as built (12-23, area-lab-net-chamfer-1): both rims of a slit chamfered on net walls
+
+- Case: the case lab's `slit_in_block` `run_on_nurbs` and `run_on_prove_nurbs`: a 60 x 20 x 10 block, a slit 3 wide and 4 deep 2 from its
+  side face, both rims chamfered 3, past the 2 mm wall; every face its NURBS image, geometry promotion off. scx refused `blend_unrolled`;
+  the pin builds the truth, 10770.
+- Cause: the crease trim reads a chamfer's faces as planes; a net gives none (`NotPlane`). `cone_wall`, which traces the sheet on the nets
+  themselves, was open to rounds only and took one edge.
+- The pin: `FilletSession::bound_open_fillet_ends` bounds each edge's sheet at the end faces, `trim_at_creases` cuts all of them at the body's
+  creases in one pass. It reads the walls with `plane_of`.
+- Now: a chamfer of one open straight edge beside a net wall, by distances, goes to `cone_wall` (`crease::lone_chamfer`). Not a
+  leave past a flat end face, which runs out there, and not a fill.
+- `cone_wall` makes one region `W` an edge (`tool`), all on the body as it stands, and takes them away one Boolean each (`take`), their
+  changes composed. More than one is taken only where their boxes are proved more than the zone apart; otherwise the refusal stands.
+- Each cut is held to the crease trim's checks: something left, in no more pieces, no other air opened (`room::opened`).
+- The distances are proved kept (`keeps_distances`), on every chamfer that comes this way (an edge asked beside the net rim and apart from it is blended on its own): the trace takes
+  fixed offsets read at the edge's middle, whose feet land short of the distances where a face bends across the edge or the wedge turns along
+  it. The feet built are read, not the offsets: the edge and the rail, enclosed over their whole lengths, stand the distance asked apart within
+  the tolerance. How much longer than that gap the wall's section can be is bounded by the most the wall's normal leans, over the whole
+  net as the body holds it and as it is continued (its two derivatives enclosed on every knot rectangle), and by the edge's own turn. Control points in a thin slab
+  do not bound it: 128 ramps `2^-20` high and `1e-5` wide add 5.8e-6 to the section inside the rounding of coordinates at `2^27`. The rail is enclosed along the wall's normal too, from its own curve: its recorded allowance is the whole tolerance and says
+  nothing of where it stands. Anything else is refused. On a wall of radius 20 the offsets took 46 mm3 too little (rows `PF5465`, `PF7463`).
+- A lone edge that comes into `cone_wall` by a cone wall, or by its own curve that a rail left, is not held to it: it keeps the answer it
+  had. More than one edge is held, whichever way it comes.
+- `continued_net` grows each parameter by its own size. By the larger of the two, an arc 0.2 long beside a 60 mm edge was run on by 60, where
+  its weights vanish.
+- Mapping: `bound_open_fillet_ends`, `trim_at_creases` -> `scx_blend::cone_wall` (partial: regions proved apart, one Boolean each).
+- Tests: scx-blend `net_slit_chamfer.rs`, both proof modes, Full clean, against closed forms: both rims, either rim, a hollow end face, a rim
+  with another edge at another size, two unequal distances, a rail that leaves past a flat end face; refused: a boss in a region's way,
+  regions that meet, a wall that bends, a ruled wall that twists 11 degrees, a net rim asked by an angle. A wall that bulges
+  `1e-6` is built, at home and 100 m off; 1 km off it is refused, as the bound on the rounding of a cubic net carried past its face
+  (`extended_ruled_bounded`) is 1.04e-5 there, past the tolerance, whatever the wall's shape. An edge asked by an angle
+  beside a net rim keeps its angle, in either order.
+- slow-downs: the slit on nets, op only, release, instructions:u best of 3 on one core: 968 M Sample, 996 M Prove, against the pin's
+  503 M (1.9x), before the lean's bound and the rebase; main refused it after 95 M and 126 M. On `cone_wall.rs`'s wedge at 0.4, chamfer 1.5 and round 1.5 cost main's to 1 M.
+- sampled: none new. retries: none. Not built, still refused on nets: `hole_tangent_wall` `three_walls_gaps_round_nurbs` and
+  `slit_in_block` `blind_knife_edge_nurbs`. The `wedge_dimple_notch` nets are row `PF7438`.

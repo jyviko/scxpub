@@ -681,7 +681,8 @@ pub(crate) fn crease_stopped(
             {
                 return crate::crease_sheet::sheet_trim(body, asks, budget, cx)?.ok_or(e);
             }
-            return crate::cone_wall::cone_wall(body, plan, asks, fold, budget, cx)?.ok_or(e);
+            return crate::cone_wall::cone_wall(body, plan, asks, fold, false, budget, cx)?
+                .ok_or(e);
         }
         // a wall no closed form takes (PF1302): the same region from the traced sheet, with no
         // fold decided up front (a fold on or short of the edge leaves the trace short of its
@@ -692,7 +693,11 @@ pub(crate) fn crease_stopped(
                 ..
             },
         ) => {
-            return crate::cone_wall::cone_wall(body, plan, asks, None, budget, cx)?.ok_or(e);
+            // a chamfer beside a net is held to its distances (row PF6003); one on a cone wall
+            // came this way before it, and keeps the pin's fixed offsets
+            let held = !matches!(&e, InsertError::Unrolled { why: RollWhy::TracedWall { face }, .. }
+                if body.face(*face).is_some_and(|f| matches!(f.surface(), Surface::Cone(_))));
+            return crate::cone_wall::cone_wall(body, plan, asks, None, held, budget, cx)?.ok_or(e);
         }
         Err(e) => return Err(e),
     };
@@ -2017,6 +2022,35 @@ struct Cuts {
     near: Option<usize>,
 }
 
+/// Whether `planned` is a chamfer of one open straight edge and `face`, which its section
+/// found no plane, a NURBS wall ([`crate::cone_wall`] traces it on itself).
+fn lone_chamfer(
+    body: &Brep,
+    planned: &crate::Planned,
+    ask: &BlendAsk,
+    face: FaceId,
+    tol: f64,
+) -> bool {
+    let [link] = planned.chain().links() else {
+        return false;
+    };
+    let straight = body.edge(link.sole()).is_some_and(|e| match e.shape() {
+        EdgeShape::Curve { curve, interval } => line_of(curve, *interval, tol).is_some(),
+        EdgeShape::Collapsed => false,
+    });
+    straight
+        && !planned.chain().is_closed()
+        && ask.section == Section::Chord
+        // distances along the faces, which `cone_wall` proves kept; an angle's or offsets' are not
+        && matches!(
+            ask.size,
+            Size::Chamfer(crate::Chamfer::Equal(_) | crate::Chamfer::Distances { .. })
+        )
+        && body
+            .face(face)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+}
+
 /// Every check of the crease trim's rounds and end cuts, entered by `overflow`: no region yet.
 fn cut_rounds(
     body: &Brep,
@@ -2093,6 +2127,16 @@ fn cut_rounds(
                 cx,
             )? {
                 Ok(r) => r,
+                // a chamfer beside a net wall on an open chain of one straight
+                // edge (row PF6003): the traced sheet's, as a round's there
+                // ([`RollWhy::TracedWall`]). Not where a leave past its planar end face runs
+                // out there instead ([`beyond_refused`] reads this refusal), nor on a chain of
+                // more links, whose own trims take it (row PF6115)
+                Err(RollWhy::NotPlane { face })
+                    if !beyond && !fill && lone_chamfer(body, planned, ask, face, tol) =>
+                {
+                    return Err(refuse(RollWhy::TracedWall { face }));
+                }
                 Err(why) => return Err(refuse(why)),
             };
             // a leave past its planar end face of a turned round on a sphere wall (row PF6220):

@@ -14021,7 +14021,8 @@ fn once(
         // its retry with the concave-overflow trim off judges a rail off its face (row PF4500,
         // as below), else the crease trim's for a curved edge, given at once
         if let Some(edge) = off_curved(body, plan, asks, &overflow) {
-            let Some(made) = crate::cone_wall::cone_wall(body, plan, asks, None, budget, cx)?
+            let Some(made) =
+                crate::cone_wall::cone_wall(body, plan, asks, None, false, budget, cx)?
             else {
                 if let Some(refused) = off_retried(body, plan, asks, &overflow, budget, cx)? {
                     return Err(refused);
