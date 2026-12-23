@@ -854,15 +854,29 @@ impl Work<'_, '_> {
             return Ok(None);
         }
         let old = |f: FaceId| body.face(f).and_then(|x| self.support(x.surface(), at));
-        let (Some(o0), Some(o1)) = (old(f0), old(f1)) else {
+        let (Some(mut o0), Some(mut o1)) = (old(f0), old(f1)) else {
             return Ok(None);
         };
-        let (Some(n0), Some(n1)) = (
+        let (Some(mut n0), Some(mut n1)) = (
             self.support(self.surface_of(f0)?, at),
             self.support(self.surface_of(f1)?, at),
         ) else {
             return Ok(None);
         };
+        // A wall passed on an open round is proved tangent to it there: the round is read by the
+        // wall's own plane through the edge, not by a tangent plane a hair turned from it, whose
+        // agreement over the distance to the wall's frame would hang on where that frame is.
+        if arc.is_none() {
+            let beside = |own: (Point3, Vec3), wall: (Point3, Vec3)| {
+                let way = if own.1.dot(wall.1) < 0.0 { -1.0 } else { 1.0 };
+                (at[0], wall.1 * way)
+            };
+            if self.passes_over(f0, f1, at) {
+                (o1, n1) = (beside(o1, o0), beside(n1, n0));
+            } else if self.passes_over(f1, f0, at) {
+                (o0, n0) = (beside(o0, o1), beside(n0, n1));
+            }
+        }
         // One plane before, two parallel planes apart after.
         if !self.one_plane(o0, o1, at) || !self.apart(n0, n1, at) {
             return Ok(None);

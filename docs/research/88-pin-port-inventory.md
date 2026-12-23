@@ -151624,6 +151624,10 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   square or neither, each square end clear of the other wall. An
   edge covers the stretch between the two heights its use ends at, each checked against the line's own end and the gap found taken off, and only where the line follows the axis and the use runs along it; the pcurve's control hull, which can
   reach three times as far, only says where the boundary may stand between. Another piece of the round's cylinder, offset about the axis, goes no way. Any other curved wall that moves, or one that faces the round over part of its length, proves nothing.
+- A wall proved passed ends square by its own plane through the edge (`Work::straight`), not by the round's tangent plane there: a corner drawn as a conic
+  1e-6 off the circle of 5 is held as a cylinder whose tangent planes stand 4.8e-7 off the walls, and the two planes were compared over the distance to the
+  wall's frame too, so one wall got its step and the other ran on through it (16 x 14, 30 long, wall 2: 3307.91 for 3162.54, a sound solid). A wall passed
+  and left without a step for any other reason is refused (`Work::passed_have_steps`).
 - The opening jumps there from two strips' gap to the whole round. The result says so: `WarningKind::RoundOpenedAcross` on each face asked open.
 - The pieces of a split round are one face first (`shell::one_opening`, spheres before, cylinders now), so a split decides nothing.
 - `shell` declares every asked face that any route left whole (`declared_openings`), also where the result holds the pieces of a split face as one, asked open
@@ -151641,6 +151645,6 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Open: a corner's ball asked open alone is refused (`TopologyChanges`); the pin builds it, `pi / 6 (r^3 - (r - t)^3)` less than the closed shell. The round as a net is
   refused where the walls pass each other, and built where they do not.
 - Tests: `shell_open_round.rs` (rounds of 30, 60 and 90 degrees at 0.985 and 1.015 of the thickness and at 2, each with six places of the seam; a round cut back
-  over half its length, a far wall with one half open, a round running into a rod of 20: right where the walls reach the round, else refused; a flat in two parts opened at either); `across.rs` (a middle
+  over half its length, a far wall with one half open, a round running into a rod of 20: right where the walls reach the round, else refused; a flat in two parts opened at either); a corner on a conic up to 1e-3 off the circle: built 1e-6 off, right or refused farther off; `across.rs` (a middle
   third against the whole length, its pcurve a line and a cubic whose hull is the whole length); `shell.rs` (each half and each of nine tiles left whole, and opened, the middle tiles 10 and 1.5e-5 wide; a tile left in pieces; a wall that ends at the narrow tile).
   Sampled: none. Retries: none. Cost: one surface comparison per open face and face of the result, and for an open face with a rim one point placed on the result, up to 18 more where that one is not told; not measured.

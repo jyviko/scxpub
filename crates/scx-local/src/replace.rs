@@ -3118,6 +3118,7 @@ impl Work<'_, '_> {
         // Edges between faces of one plane moved apart along it: a wall each ([`step`]),
         // whose ends the step places.
         let steps = self.steps(&changed)?;
+        self.passed_have_steps(&changed, &steps)?;
         let fixed: BTreeSet<VertexId> = steps.iter().flat_map(step::Step::vertices).collect();
         let mut placing: BTreeMap<VertexId, Placing> = BTreeMap::new();
         for &v in &moved {

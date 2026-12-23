@@ -30,7 +30,9 @@
 
 use core::f64::consts::TAU;
 
-use scx_brep::{EdgeShape, FaceId, UseGeom};
+use std::collections::BTreeSet;
+
+use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
@@ -39,8 +41,10 @@ use scx_num::frame::Sense;
 use scx_num::vector3d::{Point3, sqrt};
 use scx_surface::{Cylinder, Surface};
 
-use super::Work;
 use super::flip::plane;
+use super::step::Step;
+use super::{GapCause, Work, absent, gap};
+use crate::error::LocalError;
 
 /// How the side of a round moves along one of its rulings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -95,6 +99,15 @@ struct Run {
     angle: f64,
     grows: bool,
     stretch: Stretch,
+}
+
+/// The ends of `e` on its line, as it runs; `None` where it is not straight.
+fn line_ends(e: &Edge<'_>) -> Option<[Point3; 2]> {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    let line = curve.as_line()?;
+    Some([line.point(interval.min()), line.point(interval.max())])
 }
 
 /// The straight edge with the ends `ends`, used by a face of the cylinder `c` along `curve` over
@@ -344,6 +357,37 @@ fn way(work: &Work<'_, '_>, c: &Cylinder, wall: FaceId, ends: [Point3; 2]) -> Wa
 }
 
 impl Work<'_, '_> {
+    /// Refuses a wall that the walls across an open round pass, where no step ends it square: run on
+    /// to the round it would stand through the wall that does end there (row `PF7356`; a cylinder
+    /// a millionth off the round's own edges gave one wall of the two its step).
+    // perf: the round read once more for each straight edge beside it without a step.
+    pub(super) fn passed_have_steps(
+        &self,
+        changed: &BTreeSet<EdgeId>,
+        steps: &[Step],
+    ) -> Result<(), LocalError> {
+        for &e in changed {
+            if steps.iter().any(|s| s.edge == e) {
+                continue;
+            }
+            let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+            let Some(at) = line_ends(&edge) else {
+                continue;
+            };
+            let fins: Vec<FaceId> = edge.fins().map(|fin| fin.face).collect();
+            let [a, b] = fins[..] else {
+                continue;
+            };
+            for (open, wall) in [(a, b), (b, a)] {
+                if self.new.contains_key(&wall) && self.passes_over(wall, open, at) {
+                    let cause = GapCause::EdgeVanishes { edge: e };
+                    return Err(gap(vec![wall, open], cause).into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the plane `wall`, moved in beside a shell's open cylinder round `open` it was
     /// tangent to along `at`, is passed there by the walls across the round, so that it ends
     /// square where the round begins (module docs).

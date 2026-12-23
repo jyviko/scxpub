@@ -213,9 +213,9 @@ fn a_block_open_at_a_round_whole_or_split_cuts_its_walls_square() {
                 &format!("split {at:?}, wall {t}"),
                 &shelled(&b, &rounds(&b), t),
                 want,
-                // Six sides outside, six in the cavity, where the two walls end square two,
-                // and what is left of the round over the two end walls, in as many pieces as it.
-                Some(if at.is_some() { 18 } else { 16 }),
+                // Six sides outside, six in the cavity, where the two walls end square two, and
+                // what is left of the round over each end wall, in one piece however it was split.
+                Some(16),
             );
         }
     }
@@ -654,6 +654,111 @@ fn a_block_open_at_one_part_of_its_split_top_opens_that_part() {
             2000.0 - 18.0 * 8.0 * 8.0 - long * 8.0,
             None,
         );
+    }
+    table.done();
+}
+
+fn class(b: &Brep, scope: Scope) -> Class {
+    with_cx(|cx| scx_check::check(b, cx, scope)).unwrap().class
+}
+
+/// A block with a corner rounded by a conic tangent to both sides, off the circle of 5 by
+/// `delta` at its middle.
+fn conic_block(delta: f64) -> Brep {
+    let at = |x: f64, y: f64| Point2::new(x, y);
+    // the middle at the distance `5 + delta` from the centre: (5 + 10 w) / (2 + 2 w) root 2
+    let m = (5.0 + delta) / 2.0_f64.sqrt();
+    let w = (5.0 - 2.0 * m) / (2.0 * m - 10.0);
+    prism(vec![
+        Segment::line(at(0.0, 0.0), at(16.0, 0.0)),
+        Segment::line(at(16.0, 0.0), at(16.0, 9.0)),
+        Segment::Conic {
+            start: at(16.0, 9.0),
+            apex: at(16.0, 14.0),
+            end: at(11.0, 14.0),
+            weight: w,
+        },
+        Segment::line(at(11.0, 14.0), at(0.0, 14.0)),
+        Segment::line(at(0.0, 14.0), at(0.0, 0.0)),
+    ])
+}
+
+/// The part of that round's corner square the cavity reaches inside walls of `t`, and the whole.
+fn conic_corner(delta: f64, t: f64) -> (f64, f64) {
+    let m = (5.0 + delta) / 2.0_f64.sqrt();
+    let w = (5.0 - 2.0 * m) / (2.0 * m - 10.0);
+    let p = |s: f64| {
+        let r = 1.0 - s;
+        let d = r * r + 2.0 * w * r * s + s * s;
+        (
+            5.0 * (r * r + 2.0 * w * r * s) / d,
+            5.0 * (s * s + 2.0 * w * r * s) / d,
+        )
+    };
+    // half of the sector from the axis between two parameters
+    let sector = |a: f64, b: f64| {
+        let n = 20_000;
+        let mut sum = 0.0;
+        for k in 0..n {
+            let q = |i: i32| p(a + (b - a) * f64::from(i) / f64::from(n));
+            let ((x0, y0), (x1, y1)) = (q(k), q(k + 1));
+            sum += 0.5 * (x0 * y1 - x1 * y0);
+        }
+        sum
+    };
+    let whole = sector(0.0, 1.0);
+    let d = 5.0 - t;
+    if d <= m {
+        return (whole, whole);
+    }
+    let (mut lo, mut hi) = (0.0, 0.5);
+    for _ in 0..200 {
+        let s = 0.5 * (lo + hi);
+        if p(s).0 > d { lo = s } else { hi = s }
+    }
+    let (x, y) = p(lo);
+    (x * y + 2.0 * sector(lo, 0.5), whole)
+}
+
+/// The round a hair off a circle's: a face held as a cylinder with edges up to 1e-6 off it, or a net
+/// farther off. Built right a millionth off, and right or refused farther off: the cylinder a
+/// millionth off gave one wall its square end and ran the other on, 3307.91 for 3162.54 at wall 2,
+/// as the other wall's frame stood farther from the round.
+#[test]
+fn a_round_a_hair_off_its_cylinder_opens_right_or_not_at_all() {
+    let mut table = Table::default();
+    for delta in [
+        -1e-6, 1e-6, 1.2e-6, 1.5e-6, 2e-6, 3e-6, 5e-6, 1e-4, -1e-3, 1e-3,
+    ] {
+        let b = conic_block(delta);
+        let open = on(&b, |s| !matches!(s, Surface::Plane(_)));
+        assert_eq!(open.len(), 1);
+        for t in [1.0, 1.46, 1.47, 1.5, 2.0, 3.0, 4.0, 4.5] {
+            let (part, whole) = conic_corner(delta, t);
+            let d = 5.0 - t;
+            let inside = (16.0 - 2.0 * t) * (14.0 - 2.0 * t) - d * d + part;
+            let want = 30.0 * (16.0 * 14.0 - 25.0 + whole) - (30.0 - 2.0 * t) * inside;
+            let made = shelled(&b, &open, t);
+            println!(
+                "off {delta}, wall {t}: {:?} for {want}",
+                made.as_ref().map(vol)
+            );
+            // A millionth off, the shell is built at every wall.
+            if delta.abs() < 1.1e-6 && made.is_err() {
+                table
+                    .0
+                    .push(format!("off {delta}, wall {t}: {:?}", made.as_ref().err()));
+            }
+            if let Ok(made) = made {
+                let v = vol(&made);
+                // the face stands up to 1e-6 off its edges, and the sums over 20000 chords
+                if class(&made, Scope::Full) != Class::Solid || (v - want).abs() > 1e-4 {
+                    table
+                        .0
+                        .push(format!("off {delta}, wall {t}: {v} for {want}"));
+                }
+            }
+        }
     }
     table.done();
 }
