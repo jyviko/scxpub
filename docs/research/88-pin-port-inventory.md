@@ -150472,3 +150472,15 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
 - Now: `drawn::halve_turning` halves such a segment, the rule `Region::drawn` already had, and both call it: one place. The pieces are of one given segment, so they sweep one wall (PF6690). `Region::new` still refuses, as it takes pieces as given.
 - Tests: scx-offset `a_turned_spline_leaving_and_ending_square_to_its_axis_is_offset` (one face, its pole on the axis, `A(d) + A(-d) = 2 A + 4 angle d^2`), scx-planar `a_chain_holds_a_curve_turning_a_half_turn_in_halves`.
 - PF7215 (the pin's route for the profile as given) is not started. sampled: none. retries: none.
+
+
+## PF7361 as built (12-23): one generator's net on knots a little apart
+
+- `same_revolution` read two generators' nets as one curve with knots up to 1e-12 apart, bounding what that does by `degree * gap * span` (the pin's rule). Over a
+  stretch between knots no longer than the gap the curve depends on the stretches' ratios, so two surfaces 3 mm apart were called one (docs/12
+  `pin-same-revolution-knots-in-a-short-stretch`).
+- The bound is now `16 degree (gap / least stretch) (greatest weight / least) span`, derived at `same_control_net`, with the normalising's rounding in the gap
+  and the least stretch taken from the knots as stored (review 1227D: between ends at 2^58 four knots about 0 all normalise to 0.5);
+  equal knot vectors have none. There is no allowance of its own for the knots. What it does not prove goes to `Curve::proved_together`, as before.
+- Knots a rounding apart (one net carried to another range) are still read as one with no search.
+- sampled: none. retries: none. splits: none.

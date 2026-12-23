@@ -6856,3 +6856,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - An outside cylinder across the pull is asked for its ruling against the pull at one station. Input: the rod of radius 4 and length 20 about (10, 0), axis z, pulled along x, cut back to x = 7 but for its last 3 mm. Truth: the ruling x = 6 is on the face there. solidcore: `Free` (`FacesBack` uncut).
 - scx (PF5712): the first is `Overhang` and the second `FacesBack`, each with a point: scx-boolean `tests/pull_side.rs` `a_ceiling_only_partly_over_a_floor_is_an_overhang`, `a_rod_faces_back_where_its_lowest_ruling_is_on_the_face`.
 - The first is stated in its documentation as a limit. Row: none (scx right). Seen: pin 6fc7c8262c, run on both bodies.
+
+
+### `pin-same-revolution-knots-in-a-short-stretch`
+
+**solidcore's reading of two surfaces of revolution as one from their generators' nets lets knots differ by 1e-12, which over a stretch no longer than that is a different surface.**
+- Input: the points (20, 0), (20, 5), (20, 10), (30, 15), (20, 20), (20, 25), (20, 30) in the half plane, degree 2, turned about z; between the ends 0 and 1 the knots 0.5 + (0, 4, 5, 9) 1e-13 on the one, 0.5 + (0, 1, 8, 9) 1e-13 on the other.
+- Truth: the bulge reaches 29.0 from the axis on the first and 25.6 on the second, so the surfaces are millimetres apart.
+- solidcore (pin 6fc7c8262c): `query/same_surface.rs` `same_meridian_control_net` bounds what the knots do by `degree * gap * span`, here 6e-12, so one surface at 1e-5. Read in the source, not run.
+- scx (row PF7361): carried the rule until then; the bound now holds the gap against the least stretch and the weights' spread, and what it does not prove goes to the certified comparison of the two curves.
+- Row: none. Evidence: crates/scx-surface/tests/same_revolution.rs `knots_a_little_apart_in_a_short_stretch_are_two_surfaces`.
