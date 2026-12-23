@@ -110,3 +110,33 @@ fn a_rod_cut_by_a_leaning_plane_has_its_whole_rim_chamfered_at_the_size_asked() 
         }
     }
 }
+
+/// The same rim at the sizes and leans a slit rod's walls ask (row `PF7095` builds a closing
+/// groove's bevels from it): a wall leaning 5 degrees, square to the rod and turned 15 degrees
+/// about the vertical, which on a round rod is one lean of `acos(cos 5 cos 15)`. The truth is
+/// the D59 sections' own integral along the rim (64 and 128 stations agree to 1e-9), not a
+/// recorded answer; each miss is bounded as [`TOL`] is, by the size, the zone and the rim.
+#[test]
+fn a_leaning_rims_chamfer_holds_a_large_size_and_a_turned_wall() {
+    let turned = fmath::acos(fmath::cos(5.0_f64.to_radians()) * fmath::cos(15.0_f64.to_radians()))
+        .to_degrees();
+    for (half, size, want) in [
+        (5.0, 1.5, 67.164_526_405),
+        (turned, 0.3, 2.802_327_400),
+        (turned, 1.5, 67.330_252_453),
+    ] {
+        let (body, rim) = cut_rod([0.0, 1.0, 0.0], half);
+        assert_eq!(rim.len(), 1, "half {half}: one rim edge");
+        let whole = vol(&body);
+        let out = chamfer(&body, &rim, size).unwrap();
+        sound(&format!("half {half} size {size}"), &out);
+        let removed = whole - vol(&out);
+        // the rim is an ellipse no longer than a circle of its long half-axis
+        let longest = 2.0 * PI * R / fmath::cos(half.to_radians());
+        let tol = size * 1e-5 * longest;
+        assert!(
+            (removed - want).abs() < tol,
+            "half {half} size {size}: removed {removed}, D59 {want}, allowed {tol}"
+        );
+    }
+}
