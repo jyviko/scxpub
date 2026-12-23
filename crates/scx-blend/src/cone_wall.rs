@@ -53,7 +53,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::blend::{Blend, Section, Size as BlendSize};
+use scx_surface::blend::{Blend, Section};
 use scx_surface::{Closed, Plane, Surface};
 
 use crate::carry_on::{stopped, stops};
@@ -61,8 +61,8 @@ use crate::crease_trim::{Creased, Cut, end_plane};
 use crate::geom::Off;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, closed_region};
 use crate::{
-    Bend, BlendAsk, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan, PlanError, Planned,
-    Rib,
+    Bend, BlendAsk, Chamfer, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan, PlanError,
+    Planned, Rib, Size,
 };
 
 /// Where centres fold back past an end, how far the march runs on past that end, as a share
@@ -89,6 +89,10 @@ struct Tool {
 /// Boolean stage that does not read one yet. Nothing is tried again: each `None` is the one
 /// answer.
 ///
+/// `held`: every chamfer must be proved to keep the distances asked ([`keeps_distances`]), an edge
+/// beside no net too. Asked by the entry that takes net walls (row `PF6003`); the entries a cone
+/// wall or a curved edge come by keep the pin's fixed offsets, as before it.
+///
 /// **More than one edge** (row `PF6003`, two rims of a slit chamfered at once): every region is
 /// made on `body` as it stands, so they are taken only where no two come within the zone of
 /// each other (their boxes, more than the zone apart): what one takes away then changes
@@ -103,6 +107,7 @@ pub(crate) fn cone_wall(
     plan: &Plan,
     asks: &[BlendAsk],
     fold: Option<(f64, Point3)>,
+    held: bool,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
@@ -115,7 +120,7 @@ pub(crate) fn cone_wall(
     let mut tools: Vec<Tool> = Vec::with_capacity(chains.len());
     let zone = cx.doc.resolution().zone().mm();
     for planned in chains {
-        let Some(made) = tool(body, planned, asks, fold, budget, cx)? else {
+        let Some(made) = tool(body, planned, asks, fold, held, budget, cx)? else {
             return Ok(None);
         };
         let apart = |t: &Tool| {
@@ -223,6 +228,7 @@ fn tool(
     planned: &Planned,
     asks: &[BlendAsk],
     fold: Option<(f64, Point3)>,
+    held: bool,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Tool>, InsertError> {
@@ -470,11 +476,13 @@ fn tool(
     let Some(on_nets) = net_pcurves(&pieces, &sections, budget, cx.stop)? else {
         return Ok(None);
     };
-    if ask.section == Section::Chord
-        && !supports.iter().any(|s| matches!(s, Surface::Cone(_)))
-        && !keeps_distances(&pieces, &on_nets, run.blend().size(), ask.size.scale().mm())
-    {
-        return Ok(None);
+    if held && ask.section == Section::Chord {
+        let edge_off = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        let kept = asked_distances(&ask.size, run.faces())
+            .is_some_and(|asked| keeps_distances(&pieces, edge_off, asked));
+        if !kept {
+            return Ok(None);
+        }
     }
     let Some(written) = write(&pieces, sections, &on_nets) else {
         return Ok(None);
@@ -995,79 +1003,130 @@ fn net_pcurves(
     Ok(Some(out))
 }
 
-/// Whether a chamfer beside a net wall, traced at the fixed offsets `offsets` read at the edge's
-/// middle, is proved to keep its distances along both faces, `d` the larger, to the tolerance
-/// (ruling D59): where a face bends across the edge those offsets' feet land short of them,
-/// which only a chamfer held from the edge keeps (row `PF5465`), so it is not built here.
-///
-/// The faces' normals are enclosed over the strip from the edge to the rail, in uv grown by its
-/// own size: within an angle `f` of the normals at the strips' middles, which make the angle
-/// `w`. Over a reach of `2 d` a face then stands no more than `2 d tan f` off its plane there.
-/// So the point the offsets `r` place moves by no more than `2 (2 d tan f + r f^2) / sin w`,
-/// its foot by `r sin f` more, and the way along the face is longer than the straight one by no
-/// more than `2 d f^2`.
-fn keeps_distances(p: &Pieces<'_>, on_nets: &OnNets, offsets: BlendSize, d: f64) -> bool {
-    let (mut normals, mut worst) = (Vec::with_capacity(2), 0.0_f64);
-    for ((s, rail), net) in p.supports.iter().zip(p.rails).zip(on_nets) {
-        let read = match (s, net) {
-            (Surface::Plane(q), _) => Some((q.frame().z().into(), 0.0)),
-            (_, Some([edge, ..])) => (|| {
-                let o = rail.over();
-                let line = edge.enclose_over(p.along.1.min(), p.along.1.max());
-                let foot = rail.on_support().enclose_over(o.min(), o.max());
-                let (x, y) = (line.x.hull(foot.x), line.y.hull(foot.y));
-                let strip = Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)?;
-                let size = Vec2::new(strip.x_interval().length(), strip.y_interval().length());
-                let grown = strip.expanded_vec(size)?;
-                let grown = match s {
-                    Surface::Nurbs(n) => grown.intersect(n.domain())?,
-                    _ => grown,
-                };
-                let mid = Point2::new(strip.x_interval().mid(), strip.y_interval().mid());
-                let n: Vec3 = s.normal(mid, [Approach::Above; 2])?.into();
-                Some((n, turn_from(s.normal_direction_over(grown)?, n)?))
-            })(),
-            _ => None,
-        };
-        let Some((n, turn)) = read else {
-            return false;
-        };
-        normals.push(n);
-        worst = worst.max(turn);
+/// The distances the chamfer asks along the two `faces`, in their order; `None` for a size that
+/// is not asked as distances (an angle, offsets).
+fn asked_distances(size: &Size, faces: [FaceId; 2]) -> Option<[f64; 2]> {
+    match size {
+        Size::Chamfer(Chamfer::Equal(d)) => Some([d.mm(); 2]),
+        Size::Chamfer(Chamfer::Distances {
+            first,
+            second,
+            along,
+        }) => {
+            let k = faces.iter().position(|f| f == along)?;
+            let (first, second) = (first.mm(), second.mm());
+            Some(if k == 0 {
+                [first, second]
+            } else {
+                [second, first]
+            })
+        }
+        _ => None,
     }
-    let &[a, b] = normals.as_slice() else {
-        return false;
-    };
-    let r = offsets.length().mm();
-    // `worst` is a tangent, no less than its angle and its sine
-    let moved = 2.0 * (2.0 * d * worst + r * worst * worst) / a.cross(b).length()
-        + r * worst
-        + 2.0 * d * worst * worst;
-    scx_num::certified::above(p.tol, moved)
 }
 
-/// The tangent of the largest angle between the unit vector `n` and a direction in the box
-/// `held`; `None` where one may stand a quarter turn off it.
-fn turn_from(held: Vec3<Ivl>, n: Vec3) -> Option<f64> {
-    let [nx, ny, nz] = [n.x, n.y, n.z].map(Ivl::from);
-    let along = held.x * nx + held.y * ny + held.z * nz;
-    let off = [
-        held.y * nz - held.z * ny,
-        held.z * nx - held.x * nz,
-        held.x * ny - held.y * nx,
-    ]
-    .map(|c| c.lo.abs().max(c.hi.abs()));
-    let across = off.iter().fold(0.0_f64, |m, c| m + c);
-    // either way round: a normal's sense says nothing here
-    let least = if along.lo > 0.0 {
-        along.lo
-    } else if along.hi < 0.0 {
-        -along.hi
-    } else {
-        return None;
+/// Whether a chamfer traced at fixed offsets, read at the edge's middle, is proved to keep the
+/// distances `asked` along both its faces within the tolerance (ruling D59). Where a wall bends
+/// across the edge those offsets' feet stand off them, which only a chamfer held from the edge
+/// keeps (rows `PF5465`, `PF7463`); it is not built here.
+///
+/// The feet built are read, not the offsets they were made from:
+/// - each wall is a plane or a net whose control points lie in one plane, to the rounding of
+///   their coordinates. The net is then in that plane (its weights are positive: the convex
+///   hull), and its section square to a straight edge is a straight segment of `W`'s support
+///   face, whose sides are the edge and the rail: the distance along the wall is the straight
+///   one;
+/// - the edge and the rail are enclosed along the direction in the plane square to the edge,
+///   each over its whole length, so the distance between them holds at every station;
+/// - the rail's record off the wall, the edge's and the tolerant line's own spread widen it.
+///
+/// Any other wall is not proved.
+fn keeps_distances(p: &Pieces<'_>, edge_off: f64, asked: [f64; 2]) -> bool {
+    let (line, over) = (&p.along.0, p.along.1);
+    let run = line.point(over.max()) - line.point(over.min());
+    let Some(u) = run.normalize() else {
+        return false;
     };
-    let t = across / least;
-    t.is_finite().then_some(t)
+    p.supports
+        .iter()
+        .zip(p.rails)
+        .zip(p.off)
+        .zip(asked)
+        .all(|(((s, rail), off), d)| {
+            let (Some(n), Some(off)) = (flat_normal(s), off) else {
+                return false;
+            };
+            let Some(m) = n.cross(u).normalize() else {
+                return false;
+            };
+            // from the edge's own start, so the products round at the size of the part's reach
+            let at = line.point(over.min());
+            let (Some(edge), Some(foot)) = (
+                spread(line, over, at, m),
+                spread(rail.curve(), rail.over(), at, m),
+            ) else {
+                return false;
+            };
+            let gap = foot - edge;
+            // the wall's side of the edge: either way along `m`
+            let (lo, hi) = if gap.lo > 0.0 {
+                (gap.lo, gap.hi)
+            } else {
+                (-gap.hi, -gap.lo)
+            };
+            let slack = off + edge_off;
+            scx_num::certified::above(p.tol, (Ivl::from(hi) + slack - d).hi)
+                && scx_num::certified::above(p.tol, (Ivl::from(d) + slack - lo).hi)
+        })
+}
+
+/// The unit normal of the plane `s` lies in: a plane's, or that of a net whose control points
+/// all lie in one plane to the rounding of their coordinates. `None` for any other surface.
+fn flat_normal(s: &Surface) -> Option<Vec3> {
+    let net = match s {
+        Surface::Plane(q) => return Some(q.frame().z().into()),
+        Surface::Nurbs(net) => net,
+        _ => return None,
+    };
+    let d = net.domain();
+    let mid = Point2::new(d.x_interval().mid(), d.y_interval().mid());
+    let n: Vec3 = s.normal(mid, [Approach::Above; 2])?.into();
+    let on = s.point(mid);
+    let far = net
+        .points()
+        .points()
+        .iter()
+        .map(|q| Point3::from(*q).to_vec().length())
+        .fold(on.to_vec().length(), f64::max);
+    // the coordinates' rounding, and that of the normal and the products read with them
+    let room = 64.0 * f64::EPSILON * (far + net_size(net));
+    net.points()
+        .points()
+        .iter()
+        .all(|q| (Point3::from(*q) - on).dot(n).abs() <= room)
+        .then_some(n)
+}
+
+/// How far from `at` along `m` the curve `c` runs over `over`: a line by its ends, a NURBS curve
+/// by its control points, whose hull holds it. `None` for a curve of another kind.
+fn spread(c: &Curve, over: Extent1d, at: Point3, m: Vec3) -> Option<Ivl> {
+    let along = |q: Point3| {
+        let v = q - at;
+        Ivl::from(v.x) * Ivl::from(m.x)
+            + Ivl::from(v.y) * Ivl::from(m.y)
+            + Ivl::from(v.z) * Ivl::from(m.z)
+    };
+    let ends = [over.min(), over.max()].map(|t| along(c.point(t)));
+    let whole = ends[0].hull(ends[1]);
+    match c {
+        Curve::Line(_) => Some(whole),
+        Curve::Nurbs(n) => Some(
+            n.points()
+                .iter()
+                .fold(whole, |h, q| h.hull(along(Point3::from(*q)))),
+        ),
+        _ => None,
+    }
 }
 
 /// The diagonal of the box about `n`'s control points: how far any section of its spans

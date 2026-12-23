@@ -681,7 +681,8 @@ pub(crate) fn crease_stopped(
             {
                 return crate::crease_sheet::sheet_trim(body, asks, budget, cx)?.ok_or(e);
             }
-            return crate::cone_wall::cone_wall(body, plan, asks, fold, budget, cx)?.ok_or(e);
+            return crate::cone_wall::cone_wall(body, plan, asks, fold, false, budget, cx)?
+                .ok_or(e);
         }
         // a wall no closed form takes (PF1302): the same region from the traced sheet, with no
         // fold decided up front (a fold on or short of the edge leaves the trace short of its
@@ -692,7 +693,7 @@ pub(crate) fn crease_stopped(
                 ..
             },
         ) => {
-            return crate::cone_wall::cone_wall(body, plan, asks, None, budget, cx)?.ok_or(e);
+            return crate::cone_wall::cone_wall(body, plan, asks, None, true, budget, cx)?.ok_or(e);
         }
         Err(e) => return Err(e),
     };
@@ -2018,7 +2019,7 @@ struct Cuts {
 }
 
 /// Whether `planned` is a chamfer of one open straight edge and `face`, which its section
-/// found no plane, a NURBS or procedural wall ([`crate::cone_wall`] traces it on itself).
+/// found no plane, a NURBS wall ([`crate::cone_wall`] traces it on itself).
 fn lone_chamfer(
     body: &Brep,
     planned: &crate::Planned,
@@ -2043,7 +2044,7 @@ fn lone_chamfer(
         )
         && body
             .face(face)
-            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)))
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
 }
 
 /// Every check of the crease trim's rounds and end cuts, entered by `overflow`: no region yet.
@@ -2122,7 +2123,7 @@ fn cut_rounds(
                 cx,
             )? {
                 Ok(r) => r,
-                // a chamfer beside a net or procedural wall on an open chain of one straight
+                // a chamfer beside a net wall on an open chain of one straight
                 // edge (row PF6003): the traced sheet's, as a round's there
                 // ([`RollWhy::TracedWall`]). Not where a leave past its planar end face runs
                 // out there instead ([`beyond_refused`] reads this refusal), nor on a chain of

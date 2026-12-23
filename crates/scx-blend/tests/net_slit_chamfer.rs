@@ -16,11 +16,14 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
+use scx_make::loft::{Loft, Section as Profile, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
@@ -360,6 +363,151 @@ fn a_rail_that_leaves_past_a_flat_end_face_beside_a_net_runs_out_there() {
             325.0 - 6.25,
             proofs,
             "beside a net",
+        );
+    }
+}
+
+/// The rim at `RIMS[k]` chamfered `top` along the top face and `wall` down the slit's wall.
+fn two_distances(body: &Brep, k: usize, top: f64, wall: f64) -> BlendAsk {
+    let e = rim(body, RIMS[k]);
+    let up = body
+        .edge(e)
+        .unwrap()
+        .fins()
+        .map(|f| f.face)
+        .find(|f| {
+            let face = body.face(*f).unwrap();
+            let q = face.surface().point(face.uv_box().unwrap().mid());
+            (q.z - HIGH).abs() < 1e-9
+        })
+        .unwrap();
+    BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(Chamfer::Distances {
+            first: mm(top),
+            second: mm(wall),
+            along: up,
+        }),
+        section: Section::Chord,
+    }
+}
+
+/// Two distances are each kept along their own face, whichever is the longer: a triangle of legs
+/// 3 and 2, less off the near rim what stands past the side face, a third of it each way.
+#[test]
+fn two_distances_past_the_thin_wall_are_kept_each_on_its_face() {
+    let body = all_nets(&slit());
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (k, top, wall, faces, off) in [
+            // past y = 0 stand legs 1 and 2 / 3
+            (0, 3.0, 2.0, 10, 60.0 * (3.0 - 1.0 / 3.0)),
+            (1, 3.0, 2.0, 11, 180.0),
+            (1, 2.0, 3.0, 11, 180.0),
+        ] {
+            let name = format!("{proofs:?} rim {k} {top} by {wall}");
+            let ask = two_distances(&body, k, top, wall);
+            let got = within(proofs, |cx| blend(&body, &[ask], cx));
+            let got = got.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            holds(&got.done.body, faces, 11_280.0 - off, proofs, &name);
+        }
+    }
+}
+
+/// A net rim's chamfer sends every edge asked with it to the traced cuts, so each is held to its
+/// distances there. One asked by an angle is not proved to keep any: refused, in either order.
+#[test]
+fn a_chamfer_by_an_angle_asked_with_a_net_rim_is_refused_in_either_order() {
+    let body = all_nets(&slit());
+    let far = body
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), interval.max()].into_iter().all(|t| {
+                    let q = curve.point(t);
+                    (q.y - 20.0).abs() < 1e-9 && q.z.abs() < 1e-9
+                })
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect::<Vec<_>>();
+    assert_eq!(far.len(), 1);
+    let along = body.edge(far[0]).unwrap().fins().next().unwrap().face;
+    let near = BlendAsk {
+        edges: vec![rim(&body, RIMS[0])],
+        size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
+        section: Section::Chord,
+    };
+    let angled = BlendAsk {
+        edges: far,
+        size: Size::Chamfer(Chamfer::DistanceAngle {
+            distance: mm(1.0),
+            angle: 0.5,
+            along,
+        }),
+        section: Section::Chord,
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for asks in [
+            [near.clone(), angled.clone()],
+            [angled.clone(), near.clone()],
+        ] {
+            let got = within(proofs, |cx| blend(&body, &asks, cx));
+            assert!(
+                matches!(got, Err(InsertError::Unrolled { .. })),
+                "{proofs:?}: {:?}",
+                got.map(|b| b.done.body.faces().count())
+            );
+        }
+    }
+}
+
+/// A wall ruled from one end to the other, its section straight at every station and turning 11
+/// degrees along the straight edge, 90 to the top halfway. Offsets read halfway put the feet a
+/// few tenths off the 3 asked at the ends, so it is refused, though every section is straight.
+#[test]
+fn a_chamfer_whose_net_wall_twists_along_the_rim_is_refused() {
+    let level = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    let outline = |foot: f64| {
+        let p =
+            [(10.0, 0.0), (foot, 0.0), (20.0, 20.0), (18.0, 20.0)].map(|(x, y)| Point2::new(x, y));
+        (0..4)
+            .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let body = within(Proofs::Prove, |cx| {
+        loft(
+            &[
+                Profile::new(level(0.0), outline(18.0)),
+                Profile::new(level(LONG), outline(22.0)),
+            ],
+            &Loft::new(),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let body = all_nets(&body);
+    let e = body
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()]
+                .iter()
+                .all(|v| (v.point().x - 20.0).abs() < 1e-9 && (v.point().y - 20.0).abs() < 1e-9)
+        })
+        .map(scx_brep::Edge::id)
+        .unwrap();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let ask = BlendAsk {
+            edges: vec![e],
+            size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
+            section: Section::Chord,
+        };
+        let got = within(proofs, |cx| blend(&body, &[ask], cx));
+        assert!(
+            matches!(got, Err(InsertError::Unrolled { .. })),
+            "{proofs:?}: {:?}",
+            got.map(|b| b.done.body.faces().count())
         );
     }
 }
