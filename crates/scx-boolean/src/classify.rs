@@ -1917,7 +1917,7 @@ fn strips(
                 let (Some(sa), Some(sb)) = (ops.a.face(ga), ops.b.face(gb)) else {
                     continue;
                 };
-                // One of the two a cylinder, or both planes, read before the edges: no other
+                // One of the two a cylinder, or one a plane, read before the edges: no other
                 // pair is a strip.
                 let read = match (sa.surface(), sb.surface()) {
                     (Surface::Cylinder(c), s @ (Surface::Cylinder(_) | Surface::Plane(_))) => {
@@ -1932,6 +1932,8 @@ fn strips(
                         continue;
                     }
                     (Surface::Plane(p), Surface::Plane(q)) => Read::Flat(pa, p, q),
+                    (s, to @ Surface::Plane(_)) => Read::Bent(s, pa, to),
+                    (to @ Surface::Plane(_), s) => Read::Bent(s, pb, to),
                     _ => continue,
                 };
                 if edges(pa) != edges(pb) {
@@ -1946,6 +1948,10 @@ fn strips(
                         .face(piece)
                         .and_then(|f| strip_gap(walk, &f.uv_enclosure()?, to)),
                     Read::Flat(piece, own, to) => flat_gap(&m.draft, piece, own, to),
+                    Read::Bent(s, piece, to) => m
+                        .draft
+                        .face(piece)
+                        .and_then(|f| bent_gap(s, f.uv_enclosure()?, to)),
                 };
                 let Some((gap, with)) = gap else {
                     continue;
@@ -1984,10 +1990,24 @@ type StripPairs = BTreeSet<(FaceId, FaceId, bool)>;
 type ApartPairs = BTreeSet<([FaceId; 2], usize)>;
 
 /// How a pair of pieces is read as a strip: a cylinder's piece against a plane or a
-/// cylinder, or a plane's piece against a plane.
+/// cylinder, a plane's piece against a plane, or a piece of any other surface against a plane.
 enum Read<'a> {
     Wall(&'a Cylinder, FaceId, &'a Surface),
     Flat(FaceId, &'a Plane, &'a Plane),
+    Bent(&'a Surface, FaceId, &'a Surface),
+}
+
+/// The farthest any point of `s` over `uv` lies from the plane `to`, certified ([`plane_far`]),
+/// and whether their normals agree at the middle. The pin's `face_gap_to_plane` (#17118, and
+/// #25632 for a spline patch and a revolution), which bounds the net cut to the face's extent.
+fn bent_gap(s: &Surface, uv: Extent2d, to: &Surface) -> Option<(f64, bool)> {
+    let far = plane_far(s, uv, to)?;
+    let mid = uv.mid();
+    let along = s.normal(mid, [Approach::Above; 2])?;
+    let Surface::Plane(plane) = to else {
+        return None;
+    };
+    Some((far, along.dot(*plane.frame().z()) > 0.0))
 }
 
 /// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`,
