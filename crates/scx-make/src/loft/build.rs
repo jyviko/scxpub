@@ -83,7 +83,7 @@ use scx_surface::{creased_at, net_turns_back};
 use super::connect::SectionPoint;
 use super::crossing::{crossing, named, turned_round};
 use super::draft::DraftEnd;
-use super::error::{End, LoftDefect, LoftError, LoftRefusal};
+use super::error::{Crossed, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
     Cap, Cells, Flat, Grid, Points, cap_face, finish_solid, met_columns, snapped_met,
 };
@@ -513,7 +513,11 @@ fn uncapped_within(
     let skin = &plan.plain.surface;
     let us = plan.cuts(skin).us;
     if let Some(at) = turned_round(skin, &us, zone) {
-        return Err(LoftError::Refused(LoftRefusal::WallsCross { at }).into());
+        return Err(LoftError::Refused(LoftRefusal::WallsCross {
+            at,
+            how: Crossed::Walls,
+        })
+        .into());
     }
     made(&plan, cx).map_err(|e| named(e, skin, &us, zone))
 }

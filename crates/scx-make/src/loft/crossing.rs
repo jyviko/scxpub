@@ -12,7 +12,7 @@
 //!   rail the angle goes through 0, not through a half turn: beside the rail the one wall is
 //!   above the other before that place and below it after, so between the two they cross
 //!   ([`LoftRefusal::WallsCross`]).
-//! - **A straight wall that turns round**, with both its neighbours to one side of it: they cross
+//! - **A straight wall that turns round**, its two neighbours proved to go through each other
 //!   beside it ([`LoftRefusal::WallsCross`], [`super::reverse`]).
 //! - **Shrunk to a segment.** A whole slice across the loft is within the zone of a line, clear of
 //!   both ends and longer than a point. The closed curve runs along it there and back, so two parts
@@ -36,7 +36,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::build::Plan;
-use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::error::{Crossed, LoftDefect, LoftError, LoftRefusal};
 use super::grid::mean;
 use super::lies_back::CapPlane;
 use super::reverse::{narrowed, reversed};
@@ -101,7 +101,10 @@ pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<(), LoftEr
     let us = plan.cuts(skin).us;
     let on = rails(skin, &us);
     match swapped(skin, &us, &on, zone).or_else(|| reversed(skin, &us, &on, zone)) {
-        Some(at) => Err(LoftError::Refused(LoftRefusal::WallsCross { at })),
+        Some(at) => Err(LoftError::Refused(LoftRefusal::WallsCross {
+            at,
+            how: Crossed::Walls,
+        })),
         None => Ok(()),
     }
 }
@@ -199,8 +202,8 @@ pub(super) fn parts(w: &[f64], count: u32) -> impl Iterator<Item = f64> + use<> 
     (0..count).map(move |i| a + (b - a) * f64::from(i) / f64::from(count))
 }
 
-/// The place on `skin`, of the rails `us`, at which a straight wall turns round so that the walls
-/// beside it cross ([`super::reverse`]).
+/// The place on `skin`, of the rails `us`, at which the walls beside a straight one that turns round
+/// are proved to cross ([`super::reverse`]).
 pub(super) fn turned_round(skin: &NurbsSurface<3>, us: &[f64], zone: f64) -> Option<[f64; 2]> {
     reversed(skin, us, &rails(skin, us), zone)
 }
@@ -213,7 +216,11 @@ pub(super) fn named(e: MakeError, skin: &NurbsSurface<3>, us: &[f64], zone: f64)
         return e;
     };
     match narrowed(skin, us, &rails(skin, us), u, zone) {
-        Some(at) => LoftError::Refused(LoftRefusal::WallsCross { at }).into(),
+        Some(at) => LoftError::Refused(LoftRefusal::WallsCross {
+            at,
+            how: Crossed::Width,
+        })
+        .into(),
         None => e,
     }
 }

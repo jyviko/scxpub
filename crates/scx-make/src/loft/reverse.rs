@@ -5,41 +5,39 @@
 //!
 //! Let the wall lie along one direction `d` in every slice across the skin, so that its rails `a`
 //! and `b` differ by a multiple of `d` only, its signed width `(b - a) . d`. Seen along `d` the
-//! two rails are one curve `q(v)`. The wall beyond either rail leaves `q` toward its first control
-//! line `c` off the wall's line: the ones before it lie on `q`, so `c` leads. The triple
-//! product of `q'`, `d` and that way tells the side of `q`. Where it has no zero and one sign for
-//! both walls all along `[v0, v1]`, both walls are graphs over the same strip beside `q`, their
-//! heights along `d`. The difference of the two heights tends to the width on `q`, so where the
-//! width is positive at `v0` and negative at `v1` it is 0 between them along every line of the
-//! strip near enough to `q`: the walls cross there. Where the two leave to opposite sides, as at a
-//! step whose corner moves past the wall below it, they never meet beside `q` and nothing is wrong.
+//! two rails are one curve, and walls that leave it to one side are the one beyond the other where
+//! the width is positive and before it where it is negative: they cross beside the rails, near
+//! where the width is 0. Where the two leave to opposite sides, as at a step whose corner moves
+//! past the wall below it, they never meet there and nothing is wrong.
 //!
-//! Unlike the pin, which reads a wall along a coordinate axis at 32 places, this reads any
-//! direction, and asks for both walls' sides between the two places too, not at them only.
-//! Samples say where to look; the widths and sides are interval enclosures, the straightness is
-//! read on the control points up to their rounding.
+//! That only says where to look, for no stored wall is straight but for rounding, and what rounding
+//! hides may keep the walls apart. The loft is refused for one place where the two walls beside
+//! the straight one are proved to go through each other ([`super::pierce`]).
+//!
+//! Unlike the pin, which reads a wall along a coordinate axis at 32 places and proves nothing,
+//! this reads any direction, and the width where it is least too.
 
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::crossing::{cross, dot, length, less, line, parts};
+use super::crossing::{dot, less, line, parts};
+use super::pierce::Pair;
 use super::touches::{Meets, turns};
 
 /// How many parts of each span across the sections a wall's width is read in, besides the places
 /// where it is least or most.
 const PARTS: u32 = 16;
-/// How often a stretch is halved to prove both walls on one side all along it.
-const HALVED: u32 = 4;
-/// How often the stretch is halved toward the turn while that is not proved.
-const NEARER: usize = 12;
-/// The rounding of a control point's reading, over the net's reach, with room to spare.
+/// How often the stretch in which a width changes sign is halved, at most.
+const HALVED: u32 = 40;
+/// The rounding of a control point's reading, over the net's reach, with room to spare. Only which
+/// walls are looked at depends on it.
 const ROUNDING: f64 = 1.0e-12;
 
-/// The place on `skin` at which a straight wall is proved to turn round with both its neighbours
-/// to one side of it. `us` are the rails, the first and the last being one, and `on` the control
-/// line on each. Walls in one line with each other are read as one.
+/// The place on `skin` at which the neighbours of a straight wall that turns round are proved to
+/// cross. `us` are the rails, the first and the last being one, and `on` the control line on each.
+/// Walls in one line with each other are read as one.
 pub(super) fn reversed(
     skin: &NurbsSurface<3>,
     us: &[f64],
@@ -79,39 +77,37 @@ pub(super) fn reversed(
         let (Some(Some([a, _])), Some(Some([_, b]))) = (walls.get(j), walls.get(last)) else {
             continue;
         };
-        let (Some(Some([p, q])), Some(Some([r, s]))) = (walls.get(before), walls.get(after)) else {
-            continue;
-        };
-        // The first control line of each wall beside this one that is off its line.
-        let net = &net;
-        let off = |from: usize| move |c: &usize| net.off(from, *c, d) > net.noise;
-        let (back, on) = ((*p..=*q).rev().find(off(*q)), (*r..=*s).find(off(*r)));
-        let (Some(back), Some(on)) = (back, on) else {
-            continue;
-        };
-        let turn = Turn {
-            wall: Width {
-                rails: [net.lines.get(*a)?, net.lines.get(*b)?],
-                d,
-            },
-            leaves: [net.lines.get(back)?, net.lines.get(on)?],
-            noise: net.noise,
+        let wall = Width {
+            rails: [net.lines.get(*a)?, net.lines.get(*b)?],
+            d,
         };
         // perf: only a wall some of whose control widths are negative and some positive is searched:
         // the width is a mean of them, of positive weights. Searching every
         // straight wall made a loft through 64 sections cost three times as much.
-        if !turn.wall.may_turn() {
+        if !wall.may_turn() {
             continue;
         }
-        if let Some(v) = turn.place(zone) {
-            return Some([us.get(j).copied()?, v]);
+        let beside = Pair {
+            walls: [
+                [us.get(before + 1).copied()?, us.get(before).copied()?],
+                [us.get(after).copied()?, us.get(after + 1).copied()?],
+            ],
+            d,
+        };
+        let crossed = wall
+            .reversals(zone)
+            .into_iter()
+            .find_map(|turn| beside.crossed(skin, &turn, zone));
+        if crossed.is_some() {
+            return crossed;
         }
     }
     None
 }
 
-/// Where the straight wall of `skin` from the rail `u` on is proved to have a width that goes
-/// through 0, whatever is beside it.
+/// Where the straight wall of `skin` from the rail `u` on turns round, whatever is beside it: its
+/// width along itself is proved past `zone` one way and then the other, and the place is near where
+/// it is 0 between them.
 pub(super) fn narrowed(
     skin: &NurbsSurface<3>,
     us: &[f64],
@@ -125,15 +121,7 @@ pub(super) fn narrowed(
     let d = net.straight([a, b])?;
     let rails = [net.lines.get(a)?, net.lines.get(b)?];
     let wall = Width { rails, d };
-    let signs = wall
-        .places()
-        .into_iter()
-        .filter_map(|v| Some((v, wall.clear(v, zone)?)));
-    let signs: Vec<(f64, bool)> = signs.collect();
-    signs.windows(2).find_map(|w| match *w {
-        [(p, x), (q, y)] if x != y => Some([u, f64::midpoint(p, q)]),
-        _ => None,
-    })
+    wall.reversals(zone).first().map(|turn| [u, turn.v])
 }
 
 /// A skin's control lines across the sections.
@@ -164,20 +152,24 @@ impl Net {
         })
     }
 
-    /// The most that control line `c` differs from line `a` square to `d`; infinite where their
-    /// weights do not go alike, so that equal control points are not equal lines.
+    /// The most that control line `c` differs from line `a` square to `d`, their stored weighted
+    /// points over `a`'s weights; infinite where the weights do not go alike, so that equal
+    /// control points are not equal lines.
     fn off(&self, a: usize, c: usize, d: Vec3) -> f64 {
         let (Some(p), Some(q)) = (self.lines.get(a), self.lines.get(c)) else {
             return f64::INFINITY;
         };
-        if !alike(p.weights(), q.weights()) {
-            return f64::INFINITY;
-        }
-        p.points()
-            .iter()
-            .zip(q.points())
-            .map(|(&p, &q)| {
-                (Point3::from_array(q) - Point3::from_array(p))
+        let at = |w: Option<&[f64]>, i: usize| w.and_then(|w| w.get(i).copied()).unwrap_or(1.0);
+        let ratio = |i: usize| at(q.weights(), i) / at(p.weights(), i);
+        let first = ratio(0);
+        let points = p.points().iter().zip(q.points()).enumerate();
+        points
+            .map(|(i, (&p, &q))| {
+                let r = ratio(i) / first;
+                if (r - 1.0).abs() > ROUNDING {
+                    return f64::INFINITY;
+                }
+                (Vec3::from_array(q) * r - Vec3::from_array(p))
                     .cross(d)
                     .length()
             })
@@ -199,15 +191,6 @@ impl Net {
             .all(|c| self.off(a, c, d) <= self.noise)
             .then_some(d)
     }
-}
-
-/// Whether two lines' weights are one the other's multiple, up to rounding.
-fn alike(p: Option<&[f64]>, q: Option<&[f64]>) -> bool {
-    let at = |w: Option<&[f64]>, i: usize| w.map_or(Some(1.0), |w| w.get(i).copied());
-    let count = p.map_or(0, <[f64]>::len).max(q.map_or(0, <[f64]>::len));
-    let ratio = |i: usize| Some(at(q, i)? / at(p, i)?);
-    let Some(first) = ratio(0) else { return true };
-    (0..count).all(|i| ratio(i).is_some_and(|r| (r - first).abs() <= ROUNDING * first))
 }
 
 /// A straight wall's rails across the sections, and the one direction from the one to the other.
@@ -271,80 +254,241 @@ impl Width<'_> {
         places.sort_by(f64::total_cmp);
         places
     }
-}
 
-/// A straight wall and the lines its neighbours leave its rails toward.
-struct Turn<'a> {
-    wall: Width<'a>,
-    leaves: [&'a NurbsCurve<3>; 2],
-    noise: f64,
-}
-
-impl Turn<'_> {
-    /// The side of the wall's line, seen along it, that both neighbours are proved to leave to all
-    /// along `v`, a stretch of one span.
-    fn side(&self, v: Ivl, halvings: u32) -> Option<bool> {
-        let d = self.wall.d.to_array().map(Ivl::from);
-        let sides = [0, 1].map(|k| {
-            let (rail, to) = (self.wall.rails.get(k)?, self.leaves.get(k)?);
-            let (p, [t]) = rail.jet_over::<Ivl, 1>(v, Approach::Above);
-            let det = dot(cross(t, d), less(to.point_over(v, Approach::Above), p));
-            let least = (length(t) * Ivl::from(self.noise)).hi;
-            (det.lo > least)
-                .then_some(true)
-                .or_else(|| (det.hi < -least).then_some(false))
-        });
-        if let [Some(a), Some(b)] = sides {
-            return (a == b).then_some(a);
-        }
-        let mid = v.mid();
-        let [a, b] = halvings
-            .checked_sub(1)
-            .map(|h| [Ivl::new(v.lo, mid), Ivl::new(mid, v.hi)].map(|half| self.side(half, h)))?;
-        a.filter(|_| a == b)
+    /// The width at `v` as a number.
+    fn about(&self, v: f64) -> f64 {
+        let [a, b] = self
+            .rails
+            .map(|c| Point3::from_array(c.point_over(v, Approach::Above)));
+        (b - a).dot(self.d)
     }
 
-    /// [`side`](Self::side) along `[from, to]`, across the knots in it.
-    fn along(&self, knots: &[f64], [from, to]: [f64; 2]) -> bool {
-        let inner = knots.iter().copied().filter(|&k| from < k && k < to);
-        let ends: Vec<f64> = core::iter::once(from)
-            .chain(inner)
-            .chain(core::iter::once(to))
-            .collect();
-        let mut sides = ends.windows(2).map(|w| match *w {
-            [a, b] => self.side(Ivl::new(a, b), HALVED),
-            _ => None,
-        });
-        let first = sides.next().flatten();
-        first.is_some() && sides.all(|s| s == first)
-    }
-
-    /// Where the wall is proved to turn round, wider than `zone` either side of the turn.
-    fn place(&self, zone: f64) -> Option<f64> {
-        let knots = self.wall.knots();
-        let mut last: Option<(f64, bool)> = None;
-        for v in self.wall.places() {
-            let Some(way) = self.wall.clear(v, zone) else {
+    /// About where the width goes through 0, between two places it is proved past `zone` at, one way
+    /// and the other, and the widths there.
+    fn reversals(&self, zone: f64) -> Vec<Reversal> {
+        // perf: read as a number everywhere, and proved only where it is widest between two zeros.
+        let mut widest: Vec<(f64, f64)> = Vec::new();
+        for v in self.places() {
+            let w = self.about(v);
+            if w.abs() <= zone {
                 continue;
-            };
-            if let Some((mut from, was)) = last
-                && was != way
-            {
-                let mut to = v;
-                for _ in 0..NEARER {
-                    if self.along(&knots, [from, to]) {
-                        return Some(f64::midpoint(from, to));
-                    }
-                    let mid = f64::midpoint(from, to);
-                    match self.wall.clear(mid, zone) {
-                        Some(w) if w == was => from = mid,
-                        Some(_) => to = mid,
-                        None => break,
+            }
+            match widest.last_mut() {
+                Some(last) if (last.1 > 0.0) == (w > 0.0) => {
+                    if w.abs() > last.1.abs() {
+                        *last = (v, w);
                     }
                 }
+                _ => widest.push((v, w)),
             }
-            last = Some((v, way));
         }
-        None
+        let zero = |[(mut from, was), (mut to, _)]: [(f64, f64); 2]| {
+            for _ in 0..HALVED {
+                let mid = f64::midpoint(from, to);
+                let w = self.about(mid);
+                if w == 0.0 {
+                    return mid;
+                }
+                if (w > 0.0) == (was > 0.0) {
+                    from = mid;
+                } else {
+                    to = mid;
+                }
+            }
+            f64::midpoint(from, to)
+        };
+        let turned = widest.windows(2).filter_map(|w| match *w {
+            [p, q] if self.clear(p.0, zone)? != self.clear(q.0, zone)? => Some(Reversal {
+                v: zero([p, q]),
+                widths: [p.1.min(q.1), p.1.max(q.1)],
+            }),
+            _ => None,
+        });
+        turned.collect()
+    }
+}
+
+/// A straight wall's turn: about where its width is 0, and its widest either way beside that.
+pub(super) struct Reversal {
+    pub(super) v: f64,
+    pub(super) widths: [f64; 2],
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net as Grid;
+
+    use super::*;
+
+    const ZONE: f64 = 1.0e-5;
+    /// A Bezier of degree 2 across the sections, and two that meet at a half in a corner.
+    const ONE: &[f64] = &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    const TWO: &[f64] = &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+
+    /// The place found on a skin straight along its sections between the corners of a ring, each
+    /// given by its control points `(x, y)` across them, 5 apart along z from `z`. Every row is a
+    /// rail but those of `inner`; `weights` holds the rows' weights where they are not 1.
+    fn placed(
+        across: &[f64],
+        z: f64,
+        ring: &[Vec<[f64; 2]>],
+        inner: &[usize],
+        weights: Option<&[Vec<f64>]>,
+    ) -> Option<[f64; 2]> {
+        let rows = ring.len() + 1;
+        let end = f64::from(u32::try_from(rows - 1).unwrap());
+        let mut along = vec![0.0];
+        along.extend((0_u32..).take(rows).map(f64::from));
+        along.push(end);
+        let closed = || ring.iter().chain(ring.first());
+        let points: Vec<[f64; 3]> = closed()
+            .flat_map(|row| {
+                (0_u32..)
+                    .zip(row)
+                    .map(|(k, &[x, y])| [x, y, z + 5.0 * f64::from(k)])
+            })
+            .collect();
+        let cols = ring[0].len();
+        let weights = weights.map(|w| {
+            let all = w.iter().chain(w.first()).flatten().copied().collect();
+            Grid::new(rows, cols, all).unwrap()
+        });
+        let skin = NurbsSurface::new(
+            KnotVector::new(1, along).unwrap(),
+            KnotVector::new(2, across.to_vec()).unwrap(),
+            Grid::new(rows, cols, points).unwrap(),
+            weights,
+        )
+        .unwrap();
+        let on: Vec<Option<usize>> = (0..rows).filter(|c| !inner.contains(c)).map(Some).collect();
+        let us: Vec<f64> = on
+            .iter()
+            .map(|c| f64::from(u32::try_from(c.unwrap()).unwrap()))
+            .collect();
+        reversed(&skin, &us, &on, ZONE)
+    }
+
+    /// `left`, `a`, `b`, `right` and a top at y = 3: `a` stays on the z axis, `b` goes over `w` and
+    /// `h`, and the walls beside the bottom leave it by `(-2, 1)` and `(2, side)`.
+    fn funnel(w: [f64; 3], h: [f64; 3], side: f64) -> Vec<Vec<[f64; 2]>> {
+        let row = |f: &dyn Fn(f64, f64) -> [f64; 2]| {
+            w.iter().zip(h).map(|(&w, h)| f(w, h)).collect::<Vec<_>>()
+        };
+        vec![
+            row(&|_, _| [-2.0, 1.0]),
+            row(&|_, _| [0.0, 0.0]),
+            row(&|w, h| [w, h]),
+            row(&|w, h| [w + 2.0, h + side]),
+            row(&|w, _| [w + 2.0, 3.0]),
+            row(&|_, _| [-2.0, 3.0]),
+        ]
+    }
+
+    /// `(3 - 4 v)^2 - less`, as control widths.
+    fn dips(less: f64) -> [f64; 3] {
+        [9.0 - less, -3.0 - less, 1.0 - less]
+    }
+
+    /// Climbing by 0.0006 along the loft, `b` is above `a`: at every height `y` the right wall is
+    /// right of the left one by `w + 4 y - 2 h >= w + 2 h`, never less than 0.0006999, though `w`
+    /// itself goes to -0.0002. Far out along z the climb is less than a control point's rounding is
+    /// taken for, and the bottom reads as straight.
+    #[test]
+    fn walls_kept_apart_by_less_than_the_rounding_do_not_cross() {
+        let climbs = [0.0, 0.0003, 0.0006];
+        for z in [0.0, 1.0e9] {
+            assert_eq!(
+                placed(ONE, z, &funnel(dips(2e-4), climbs, 1.0), &[], None),
+                None
+            );
+        }
+    }
+
+    /// With no climb the same walls cross, up to a height of 0.00005. So they do with the climb
+    /// where the bottom is a whole unit turned round: at `y = h` the right wall is `w + 2 h` from
+    /// the left one, which is below 0.
+    #[test]
+    fn walls_that_cross_are_found_far_out_too() {
+        for z in [0.0, 1.0e9] {
+            let at = placed(ONE, z, &funnel(dips(2e-4), [0.0; 3], 1.0), &[], None);
+            let [u, v] = at.unwrap();
+            // They cross at the height `y = -w / 4`, and the wall is 1 high over 1 in u.
+            let slope = 3.0 - 4.0 * v;
+            let w = slope * slope - 2e-4;
+            assert!((u - 2.0 + 0.25 * w).abs() < 1e-7, "{z}: {u} {v}");
+        }
+        let climbs = [0.0, 0.0003, 0.0006];
+        assert!(placed(ONE, 1.0e9, &funnel(dips(1.0), climbs, 1.0), &[], None).is_some());
+    }
+
+    /// The right wall leaves downward: the two never meet beside the bottom.
+    #[test]
+    fn walls_to_opposite_sides_do_not_cross() {
+        for (z, less) in [(0.0, 2e-4), (0.0, 1.0), (1.0e9, 2e-4), (1.0e9, 1.0)] {
+            let ring = funnel(dips(less), [0.0; 3], -1.0);
+            assert_eq!(placed(ONE, z, &ring, &[], None), None, "{z} {less}");
+        }
+    }
+
+    /// The left wall leaves by a control line 0.1 out and 0.0005 below the bottom, which reads as
+    /// on it far out, and only then goes up: above the bottom it is left of -0.1 everywhere.
+    #[test]
+    fn a_control_line_passed_over_still_leads_the_wall() {
+        let mut ring = funnel(dips(2e-4), [0.0; 3], 1.0);
+        ring.insert(1, vec![[-0.1, -5.0e-4]; 3]);
+        assert_eq!(placed(ONE, 1.0e9, &ring, &[1], None), None);
+        // Turned round by more than the 0.1, the right wall does go through it.
+        let mut ring = funnel(dips(1.0), [0.0; 3], 1.0);
+        ring.insert(1, vec![[-0.1, -5.0e-4]; 3]);
+        assert!(placed(ONE, 1.0e9, &ring, &[1], None).is_some());
+    }
+
+    /// A slot of upright walls that turns round at a corner of its rails: at every height the walls
+    /// cross there and nowhere else. Where the right wall turns from up to down there, or from down
+    /// to up, the two are to one side of the bottom on one side of the corner only, and meet in the
+    /// one point of it.
+    #[test]
+    fn a_turn_at_a_repeated_knot_crosses_only_with_both_walls_to_one_side() {
+        let w = [4.0, 2.0, 0.0, -0.5, -1.0];
+        let slot = |up: [f64; 5]| {
+            let right = w.iter().zip(up).map(|(&w, y)| [w, y]).collect();
+            vec![
+                vec![[0.0, 1.0]; 5],
+                vec![[0.0, 0.0]; 5],
+                w.map(|w| [w, 0.0]).to_vec(),
+                right,
+                w.map(|w| [w + 9.0, 3.0]).to_vec(),
+                vec![[-9.0, 3.0]; 5],
+            ]
+        };
+        let [_, v] = placed(TWO, 0.0, &slot([1.0; 5]), &[], None).unwrap();
+        assert!((v - 0.5).abs() < 1e-9, "{v}");
+        for up in [[1.0, 0.5, 0.0, -0.5, -1.0], [-1.0, -0.5, 0.0, 0.5, 1.0]] {
+            assert_eq!(placed(TWO, 0.0, &slot(up), &[], None), None, "{up:?}");
+        }
+    }
+
+    /// Rails of the same heights 0, 1, 0 as control points but of other weights are different
+    /// curves: `b` is 0.27 above `a` where the bottom turns round, and the walls stay apart. With
+    /// weights in one ratio they are one curve seen along the bottom, and the walls cross.
+    #[test]
+    fn equal_control_points_of_other_weights_are_not_one_line() {
+        // Over the weights 1, 3, 1 the width is `((3 - 4 v)^2 - 0.0002) / w(v)`.
+        let [p, q, r] = dips(2e-4);
+        let mut ring = funnel([p, q / 3.0, r], [0.0; 3], 1.0);
+        for row in &mut ring {
+            row[1][1] += 1.0;
+        }
+        let (even, bent) = (vec![1.0; 3], vec![1.0, 3.0, 1.0]);
+        let twice = vec![2.0, 6.0, 2.0];
+        let of = |a: &Vec<f64>, b: &Vec<f64>| -> Vec<Vec<f64>> {
+            [a, a, b, b, b, a].map(Clone::clone).to_vec()
+        };
+        let at = |w: Vec<Vec<f64>>| placed(ONE, 0.0, &ring, &[], Some(&w));
+        assert_eq!(at(of(&even, &bent)), None);
+        assert!(at(of(&bent, &twice)).is_some());
     }
 }
