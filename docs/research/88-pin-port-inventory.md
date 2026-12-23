@@ -151610,3 +151610,28 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Left refused by name, with main's body wrong: the quarter disc under Prove (a rail step not enclosed, `Rail`), and at uprights from 1.2 up to
   the limit (`NoCrossing` on the short piece left under Sample, `Rail` under Prove); the pin refuses those from 1.2 too.
 - sampled: none new; the traces are the plan's own. retries: none. slow-downs: the net corners now take two blends.
+
+## PF7439 as built (2026-12-23)
+
+A pipe's corner is refused no more where its end circle touches the next bend beside the corner.
+
+- **The case.** SolidCraft's bent path ends in an arc that leaves the line before it at 43 degrees. At the side points of that corner's
+  mitre the line's end circle runs within reach of the bend's torus for a stretch, and the solver places the one touch of the stretch
+  2.6e-5 mm along the circle from the corner. The touch was kept as a point of its own, so the circle was cut where the bend's own copy of it
+  is not, and no piece matched (`CornerJoin`, `Nurbs`, `AfterFoot`), at d 52.2 and 55.9.
+- **The rule** (`parting_from_the_corner`, scx-boolean `points.rs`). A tangent hit on two edges that cross at a vertex is the vertex's touch where the
+  one edge's distance to the other is proved to grow from the vertex to the hit and as far again past it, but for a start within the
+  vertex's own coincidence. With `B` the gap at the vertex, `E`, `G` boxes holding every direction of the two over that stretch and `s` the step
+  along `g`, it asks `(e . E) (g . B) - (g . E) (e . B) + s ((g . G) (e . E) - (g . E) (e . G)) > 0` for every choice from the boxes.
+  Not proved, the hit stays its own point.
+- **The gap counts** (t2, 1234W). The factor of `s` alone is the same for two lines that meet at the vertex and for two a gap apart there that
+  meet at the hit: 0.05 radians, 8.7 resolutions along, 0.43 apart at the vertex. Those keep both points.
+- **The place on the other edge** is looked for over a stretch that must hold the hit's. At each of its ends the edge is proved to near the first
+  one going in, so the nearest place is not that end, or the distance to that end is held to grow too.
+- **A test changed its answer.** Two straight edges 0.05 radians apart with a tangent hit 8.7 resolutions along wanted two points and now
+  want one: two lines from one corner meet once. PF983's shape, an arc that crosses at the corner and runs parallel to the edge at the hit, keeps
+  its two points in a test of its own, and PF983's four bodies are as they were.
+- The pin's `is_same_edge_face_crossing` leaves tangent ends out; it builds d 52.2 at the same volume, 704,376.1712.
+- Tests: scx-boolean `touch`; scx-make `pipe_rim_touch`: the corner alone at seven sizes, its seam two ways, and the whole path at 52.2 and
+  55.9, each against an integral made without the kernel and a clean check.
+- sampled: none. retries: none. slow-downs: two enclosures, and four points, only for a tangent hit whose angle is not proved smaller at the vertex; not measured.
