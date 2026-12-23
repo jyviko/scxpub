@@ -1975,6 +1975,7 @@ pub fn faces_under(
     stop: &Stop,
 ) -> Result<Vec<BlendFace>, GeomError> {
     let nets = NetPlan {
+        stations: &[],
         turned: &[],
         proofs,
     };
@@ -2127,6 +2128,11 @@ pub(crate) struct NetPlan<'a> {
     /// (`crease_ring`, row PF3782): how many arcs cross, and between which rails, picks the
     /// round's topology.
     pub(crate) turned: &'a [EdgeId],
+    /// Spine parameters where the net of each run in `turned` is the exact section
+    /// ([`Run::stations`]), beside those its ends ask for: the caller meets the net there
+    /// with a face it is near tangent to, where the net's distance from the round, small as it
+    /// is, moves the meeting far (`crease_ring`, row PF3782). One outside the run is not read.
+    pub(crate) stations: &'a [f64],
     /// The caller's proofs, for every other run.
     pub(crate) proofs: Proofs,
 }
@@ -2135,6 +2141,7 @@ impl NetPlan<'_> {
     /// Every net proved and fitted to the allowance: for callers that read the faces'
     /// bounds to decide.
     pub(crate) const PROVED: NetPlan<'static> = NetPlan {
+        stations: &[],
         turned: &[],
         proofs: Proofs::Prove,
     };
@@ -2206,6 +2213,13 @@ pub(crate) fn chain_faces(
         for t in cap_stations(run, &r, tol) {
             if !stations.contains(&t) {
                 stations.push(t);
+            }
+        }
+        if net == NetBy::Turn {
+            for &t in nets.stations {
+                if !stations.contains(&t) {
+                    stations.push(t);
+                }
             }
         }
         let mut contacts = Vec::new();
@@ -14232,6 +14246,7 @@ mod tests {
         let (turn, other) = (EdgeId::from_raw(2), EdgeId::from_raw(3));
         for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
             let nets = NetPlan {
+                stations: &[],
                 turned: &[turn],
                 proofs,
             };

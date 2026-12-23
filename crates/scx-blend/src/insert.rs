@@ -13840,6 +13840,7 @@ fn once_routed(
         }
     }
     let nets = crate::geom::NetPlan {
+        stations: &[],
         turned: &turned,
         proofs: cx.settings.proofs,
     };

@@ -149408,6 +149408,21 @@ Prove and Defer keep the certified net; Sample takes the pin's sampled fit on th
   volume, unmarked and the same body; Sample within 1.055e-5 mm³, an estimate for regressions (the fit's
   tolerance over the round's area) and not a bound.
 
+### The net is exact where the creases end (2026-12-23, after gate 1228)
+
+Gate 1228 refused `pt-45445d632c949c75#0` (pin #17016, a boss's foot round on a six-section loft)
+under Sample, which main built on the certified net. The sampled net is within its 5e-6 mm, but
+each crease ends where the rail crosses an edge, nearly tangent to it, so on that net the crease
+beside face 12 met the edge 2e-3 mm from the rail and 5.7e-4 mm off it, and the ring refused it
+(`NotExact`). Row PF2811 has the same effect at a mitre's vertex and the same cure: the net is the
+exact section there (`Run::stations`). The ring now asks for one at every place either rail crosses
+an edge of its face (`rail_crossings`), in every mode. The plan's leaves are not enough: they stop
+at the first crossing each way, and this rail also comes back across both edges. Each crossing is
+solved on the ball's own stations, since a knot line 2.4e-9 beside the corner left the pair
+`Unresolved`. No allowance is wider and Sample still builds on the sampled net.
+Tests: `scx-blend::loft_boss_foot_round` (Prove and Sample, the pin's volume),
+`crease_ring::tests::every_place_a_rail_crosses_an_edge_is_found`.
+
 ## PF6026 as built (12-23, area-lab-net-end-1): a round as wide as its wall ends on net end faces
 
 - Case: the case lab's `hole_rim_over_round` `rounded_nurbs`: a 50 x 50 x 10 block's top edge rounded 10, a hole through, every face its
