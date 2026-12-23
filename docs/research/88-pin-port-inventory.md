@@ -152850,13 +152850,22 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   did. Two rims or more settle each other: each must have the next on its left.
 - The sphere is then turned about its centre to put its upper pole inside a rim, the first that leaves the seam a clear angle. Where none does (a C-shaped rim) the axis stays and the face gets a meridian clear of the rims.
 - A rim through the sphere's own pole is split there by the pole pass, as before; on the turned sphere it no longer passes a pole. The turned axis is the seat every such face gets, not a way round the pole.
-- A revolution closed at both poles (a squashed ball) cut flat beside its axis gets its seam on the first quarter line clear of the cuts. The half of the revolved conic such a face lies on is read from the flat disk beside a rim
-  (`Reading::pierced_half`, scx's own: the pin keeps the revolution as written, scx names its half first).
+- A revolution closed at both poles (a squashed ball) cut flat beside its axis gets its seam on the first quarter line clear of the cuts. The half of the revolved conic such a face lies on is named first
+  (PF7600 and PF7601 below).
 - Where the face beside a lone rim is right itself and runs the rim the same way as the sphere's face, the rim is what is wrong: it is turned and noted (`Note::TurnedFace`), so a domed peg keeps its dome.
 - Decided on enclosures: turns and signed areas over the Bezier pieces of 16 parts of each edge, with the most each is off by (`about::sweep`). An answer inside that bound settles nothing and the face stays as read.
 - Tests: `outside/tests.rs`, the pin's three assembler tests (`a_sphere_face_between_rims_alone_...`, `a_wall_the_right_way_round_...` with its 16 walls, `a_sphere_face_round_a_c_shaped_rim_...`); in `sc_b17_step.rs` the pin's
   `a_ball_with_holes_written_without_a_seam_imports_whole`, `a_revolved_ellipse_cut_flat_...` and `a_domed_peg_...`, and beyond them a hole over the pole, a hole and a cut whose rims pass through it, a hole right through, half a
   ball split through its poles and the ball of `126 pi`. All volumes and areas are closed forms.
-- Still refused (`EitherHalf`): a round hole in the side of a squashed ball, and a squashed ball cut by a plane tilted to its axis. No flat disk square to the axis, or beside a rim off it, says which half of the conic the face
-  is on.
+- sampled: none. retries: none.
+
+## PF7600, PF7601 as built (2026-12-23, area-step-seamless-ball): a squashed ball with a round hole in its side, or cut by a leaning plane
+
+- A whole ellipse turned about its own axis covers its ellipsoid twice, with opposite normals, so a face on it is on one half or the other. `Reading::enclosed_half` proves which: the shell's other faces are each on a plane, a
+  cylinder or a cone (inside the hull of their edges and tip) or on the same surface; where every edge is inside the ellipsoid, which is convex, so is the solid, and the face's outward normal is the ellipsoid's own.
+- It asks no rim which way it runs and takes any number of them, so it also covers the flat cuts beside the axis of PF7477.
+- Not the pin's rule: `revolution_of` takes the half the ellipse's parameter starts on, and reads these same solids as the piece cut away where the file starts the ellipse on the other side
+  (bug:step-squashed-ball-half-by-where-its-ellipse-starts).
+- Still refused (`EitherHalf`): a shell that reaches past the ellipsoid (a dimple or a bowl in a block), or with a face on another kind of surface (a rounded rim).
+- Tests, in `sc_b17_step.rs`: the hole (against its integral) and the cut at four angles (closed form), with the ellipse started on either side; a bowl with a flat floor, never read as the ball.
 - sampled: none. retries: none.

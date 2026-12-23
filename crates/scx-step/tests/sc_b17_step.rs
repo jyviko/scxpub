@@ -16,7 +16,7 @@
 )]
 
 use std::collections::BTreeMap;
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_bodyq::{PointClass, classify_point};
@@ -1404,6 +1404,230 @@ fn a_revolved_ellipse_cut_flat_and_written_without_a_seam_imports_whole() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The ball of radius 5 squashed to 3/5 along z, its ellipse turned whole about z, written in
+/// `w`: the half its faces are on is for them to say. The ellipse's parameter starts at x = 5,
+/// or at x = -5 where `far`: one curve, run one way, so one surface.
+fn squashed_ball(w: &mut E, far: bool) -> usize {
+    let start = if far { -1.0 } else { 1.0 };
+    let a = w.axis([0.0; 3], [0.0, -1.0, 0.0], [start, 0.0, 0.0]);
+    let profile = w.add(format!("ELLIPSE('',#{a},5.,3.)"));
+    let o = w.pt([0.0; 3]);
+    let z = w.dir([0.0, 0.0, 1.0]);
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    w.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"))
+}
+
+/// A blind round hole in the side of a squashed ball (row PF7600): its rim is on no plane and
+/// the wall beside it is round. The hole has radius 1, along x to a floor at x = 2; it takes
+/// the integral over its disk of `5 sqrt(1 - y^2/25 - z^2/9) - 2` from the ball's `100 pi`,
+/// 305.0354915 left (a sum over rings here; an independent quadrature agrees to ten digits).
+/// The rim is the periodic cubic through 128 of its points, so off the true one by about
+/// `(2 pi / 128)^4`.
+#[test]
+fn a_squashed_ball_with_a_round_hole_in_its_side_imports_whole() {
+    const N: usize = 128;
+    const RINGS: u32 = 2000;
+    let x_at = |y: f64, z: f64| 5.0 * (1.0 - y * y / 25.0 - z * z / 9.0).sqrt();
+    let on: Vec<V> = (0..N)
+        .map(|i| {
+            let (z, y) = fmath::sin_cos(TAU * i as f64 / N as f64);
+            [x_at(y, z), y, z]
+        })
+        .collect();
+    // The control points of the periodic cubic through them: `(c- + 4 c + c+) / 6` each.
+    let mut c = on.clone();
+    for _ in 0..80 {
+        c = (0..N)
+            .map(|i| {
+                let (a, b) = (c[(i + N - 1) % N], c[(i + 1) % N]);
+                core::array::from_fn(|k| (6.0 * on[i][k] - a[k] - b[k]) / 4.0)
+            })
+            .collect();
+    }
+    let mix = |a: V, b: V, s: f64| -> V { core::array::from_fn(|k| a[k] * (1.0 - s) + b[k] * s) };
+    let mut net = vec![on[0], mix(c[0], c[1], 1.0 / 3.0)];
+    net.extend(&c[1..]);
+    net.extend([mix(c[N - 1], c[0], 2.0 / 3.0), on[0]]);
+
+    let file = |far: bool| {
+        let mut w = E::default();
+        let ball = squashed_ball(&mut w, far);
+        let list = |v: Vec<String>| v.join(",");
+        let points = list(net.iter().map(|&p| format!("#{}", w.pt(p))).collect());
+        let knots = list(
+            (0..=N)
+                .map(|i| format!("{:?}", i as f64 / N as f64))
+                .collect(),
+        );
+        let times = list(
+            (0..=N)
+                .map(|i| if i % N == 0 { "4" } else { "1" }.into())
+                .collect(),
+        );
+        let rim = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',3,({points}),.UNSPECIFIED.,.T.,.F.,({times}),({knots}),.UNSPECIFIED.)"
+    ));
+        let v = w.vertex(on[0]);
+        let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{rim},.T.)"));
+        let a = w.axis([2.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let foot = w.add(format!("CIRCLE('',#{a},1.)"));
+        let v = w.vertex([2.0, 1.0, 0.0]);
+        let foot = w.add(format!("EDGE_CURVE('',#{v},#{v},#{foot},.T.)"));
+        let wall = w.add(format!("CYLINDRICAL_SURFACE('',#{a},1.)"));
+        let plane = w.add(format!("PLANE('',#{a})"));
+        let hole = w.bound(&[(rim, false)], false, true);
+        let (upper, lower) = (
+            w.bound(&[(rim, true)], false, true),
+            w.bound(&[(foot, false)], false, true),
+        );
+        let floor = w.bound(&[(foot, true)], false, true);
+        let faces = [
+            w.face(&[hole], ball, true),
+            w.face(&[upper, lower], wall, false),
+            w.face(&[floor], plane, true),
+        ];
+        w.solid(&faces, 1e-6)
+    };
+    let mut taken = 0.0;
+    for i in 0..RINGS {
+        let r = (f64::from(i) + 0.5) / f64::from(RINGS);
+        for j in 0..64 {
+            let (z, y) = fmath::sin_cos(TAU * (f64::from(j) + 0.5) / 64.0);
+            taken += (x_at(r * y, r * z) - 2.0) * r;
+        }
+    }
+    let volume = 100.0 * PI - taken * TAU / 64.0 / f64::from(RINGS);
+    assert!((volume - 305.035_491_5).abs() < 1e-6, "{volume}");
+    for far in [false, true] {
+        let b = whole_solid(&file(far)).unwrap_or_else(|e| panic!("far {far}: {e}"));
+        assert_eq!(b.faces().len(), 3);
+        assert!(
+            rel(vol(&b), volume) < 1e-6,
+            "far {far}: {} of {volume}",
+            vol(&b)
+        );
+    }
+}
+
+/// A squashed ball cut by a plane through (0, 0, 1) that leans on its axis (row PF7601), on the
+/// side the plane's normal points from. Stretched back to the ball of radius 5, the plane is at
+/// some h from its centre, so what is left is 3/5 of the ball less the cap past h,
+/// `pi (5 - h)^2 (10 + h) / 3`: 222.4121009 at 20 degrees.
+#[test]
+fn a_squashed_ball_cut_by_a_leaning_plane_imports_whole() {
+    let mut failed = Vec::new();
+    for (degrees, far) in [
+        (5.0_f64, false),
+        (20.0, false),
+        (20.0, true),
+        (50.0, true),
+        (85.0, false),
+    ] {
+        let (nx, nz) = fmath::sin_cos(degrees.to_radians());
+        let l = nx.hypot(0.6 * nz);
+        let (ux, uz) = (nx / l, 0.6 * nz / l);
+        // The plane is `n . p = nz`: at h = nz / l from the centre in the ball.
+        let h = nz / l;
+        let r = (25.0 - h * h).sqrt();
+        let at = [h * ux, 0.0, 0.6 * h * uz];
+        let short = r * uz.hypot(0.6 * ux);
+        let mut w = E::default();
+        let ball = squashed_ball(&mut w, far);
+        // Its longer axis is along y, square to the lean.
+        let a = w.axis(at, [nx, 0.0, nz], [0.0, 1.0, 0.0]);
+        let rim = w.add(format!("ELLIPSE('',#{a},{r:?},{short:?})"));
+        let v = w.vertex([at[0], r, at[2]]);
+        let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{rim},.T.)"));
+        let plane = w.add(format!("PLANE('',#{a})"));
+        let (inner, disc) = (
+            w.bound(&[(rim, false)], false, true),
+            w.bound(&[(rim, true)], false, true),
+        );
+        let faces = [w.face(&[inner], ball, true), w.face(&[disc], plane, true)];
+        let volume = 0.6 * PI * (500.0 - (5.0 - h) * (5.0 - h) * (10.0 + h)) / 3.0;
+        match whole_solid(&w.solid(&faces, 1e-7)) {
+            Ok(b) if b.faces().len() == 2 && rel(vol(&b), volume) < 1e-6 => {}
+            Ok(b) => failed.push(format!(
+                "{degrees}, far {far}: volume {} of {volume}",
+                vol(&b)
+            )),
+            Err(e) => failed.push(format!("{degrees}, far {far}: {e}")),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A block with a bowl in its top, the squashed ball's side between planes at 3 on either side
+/// of its centre, the lower the bowl's flat floor. The floor's face looks into the bowl, and the
+/// bowl's wall goes the way it looks: the wall read as if the ball were the solid would be on
+/// the wrong half. Nothing in the file says the half outright, so the bowl may be refused, but
+/// built it is the block's `13 x 20 x 20` less `0.6 x 132 pi`.
+#[test]
+fn a_bowl_with_a_flat_floor_is_never_read_as_the_ball() {
+    let mut w = E::default();
+    let ball = squashed_ball(&mut w, false);
+    let mut rim = |w: &mut E, x: f64| {
+        let a = w.axis([x, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let e = w.add(format!("ELLIPSE('',#{a},4.,2.4)"));
+        let v = w.vertex([x, 4.0, 0.0]);
+        let e = w.add(format!("EDGE_CURVE('',#{v},#{v},#{e},.T.)"));
+        (e, w.add(format!("PLANE('',#{a})")))
+    };
+    let ((mouth, top), (foot, floor)) = (rim(&mut w, 3.0), rim(&mut w, -3.0));
+    // The block's corners: x at -10 and 3, y and z at 10 either way.
+    let corner = |k: usize| {
+        let s = |bit: usize| if k & bit == 0 { -10.0 } else { 10.0 };
+        [if k & 1 == 0 { -10.0 } else { 3.0 }, s(2), s(4)]
+    };
+    let vs: Vec<usize> = (0..8).map(|k| w.vertex(corner(k))).collect();
+    let mut edges = BTreeMap::new();
+    let mut side = |w: &mut E, ring: [usize; 4]| -> Vec<(usize, bool)> {
+        (0..4)
+            .map(|i| {
+                let (p, q) = (ring[i], ring[(i + 1) % 4]);
+                let (lo, hi) = (p.min(q), p.max(q));
+                let e = *edges
+                    .entry((lo, hi))
+                    .or_insert_with(|| w.line_edge((vs[lo], corner(lo)), (vs[hi], corner(hi))));
+                (e, p == lo)
+            })
+            .collect()
+    };
+    let mut faces = Vec::new();
+    // Each side's corners anticlockwise from outside, and its normal; the top last.
+    for (ring, n, x) in [
+        ([0, 4, 6, 2], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ([0, 1, 5, 4], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        ([2, 6, 7, 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        ([0, 2, 3, 1], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+        ([4, 5, 7, 6], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+    ] {
+        let l = side(&mut w, ring);
+        let a = w.axis(corner(ring[0]), n, x);
+        let plane = w.add(format!("PLANE('',#{a})"));
+        let l = w.bound(&l, true, true);
+        faces.push(w.face(&[l], plane, true));
+    }
+    let l = side(&mut w, [1, 3, 7, 5]);
+    let (outer, hole) = (
+        w.bound(&l, true, true),
+        w.bound(&[(mouth, false)], false, true),
+    );
+    faces.push(w.face(&[outer, hole], top, true));
+    let disc = w.bound(&[(foot, true)], false, true);
+    faces.push(w.face(&[disc], floor, true));
+    let (upper, lower) = (
+        w.bound(&[(mouth, true)], false, true),
+        w.bound(&[(foot, false)], false, true),
+    );
+    faces.push(w.face(&[upper, lower], ball, false));
+    let volume = 5200.0 - 0.6 * 132.0 * PI;
+    match whole_solid(&w.solid(&faces, 1e-7)) {
+        Ok(b) => assert!(rel(vol(&b), volume) < 1e-6, "{} of {volume}", vol(&b)),
+        Err(e) => assert!(e.contains("EitherHalf"), "{e}"),
+    }
 }
 
 /// SolidCraft's
