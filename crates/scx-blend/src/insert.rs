@@ -9003,6 +9003,17 @@ enum Strip {
     Pair([EdgeId; 2]),
 }
 
+/// An edge of a strip [`Insert::take_strip`] takes, as the blend will hold it.
+#[derive(Debug, Clone)]
+struct StripPiece {
+    edge: EdgeId,
+    /// Its pcurve on the blend, over the edge's own interval `over`.
+    pcurve: Curve2,
+    over: Extent1d,
+    /// The proved bound of the pcurve's lift from the edge.
+    lift: f64,
+}
+
 /// How a rail and an old edge stand over the run between two marks ([`runs_as_one`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum RestRun {
@@ -26235,16 +26246,19 @@ impl Insert<'_> {
     }
 
     /// Row `PF6353`: where `face` (record `rec`) is a strip [`Insert::take_strip`] gives to the
-    /// round or chamfer, no wider than the zone ([`Insert::unresolved`]), the rail it lies beside and the rest of its loop; `None`
-    /// for any other face. [`Insert::rest_on_edges`] asks it too: such a face is all strip, and
-    /// is taken whole. The width of one it left for that is not asked again: a rail of the face
-    /// across may have cut the edge the others lie along since, and its pieces are no wider.
+    /// round or chamfer, proved no wider than the zone ([`Insert::unresolved`]), the rail it lies
+    /// beside and the rest of its loop, each edge with the pcurve the blend will store for it and
+    /// that lift's proved bound ([`crate::strip::lift_on`]); `None` for any other face, one with an
+    /// edge of no such lift among them. [`Insert::rest_on_edges`] asks it before it leaves such a
+    /// face whole, so one whose lift is not proved is cut as any face is. The width of one it left
+    /// is not asked again: a rail of the face across may have cut the edge the others lie along
+    /// since, and its pieces are no wider. The lifts are, of the pieces as they are.
     fn strip_of(
         &self,
         face: FaceId,
         rec: &FaceRecord,
         budget: &mut Budget,
-    ) -> Result<Option<(StripRail, Vec<EdgeId>)>, InsertError> {
+    ) -> Result<Option<(StripRail, Vec<StripPiece>)>, InsertError> {
         let [l] = rec.loops.as_slice() else {
             return Ok(None);
         };
@@ -26289,7 +26303,35 @@ impl Insert<'_> {
         if !along_one {
             return Ok(None);
         }
-        Ok(Some((rail, chain)))
+        let bad = || InsertError::Loop { face };
+        let surface = &self.draft.face(blend).ok_or_else(bad)?.record().surface;
+        let mut pieces = Vec::with_capacity(chain.len());
+        for q in chain {
+            let Some(EdgeShape::Curve { curve, interval }) =
+                self.draft.edge(q).and_then(scx_brep::Edge::shape)
+            else {
+                return Err(bad());
+            };
+            let Some((pcurve, lift)) = crate::strip::lift_on(
+                (curve, *interval),
+                surface,
+                rail.smooth,
+                self.res,
+                |budget| self.off_surface(curve, *interval, surface, budget),
+                budget,
+                self.stop,
+            )?
+            else {
+                return Ok(None);
+            };
+            pieces.push(StripPiece {
+                edge: q,
+                pcurve,
+                over: *interval,
+                lift,
+            });
+        }
+        Ok(Some((rail, pieces)))
     }
 
     /// The edges of `face` that [`Insert::consume`] takes out of its loops, each as short as a
@@ -26458,51 +26500,26 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
         let bad = InsertError::Loop { face };
-        let Some((rail, chain)) = self.strip_of(face, rec, budget)? else {
+        // every lift is proved before anything goes
+        let Some((rail, pieces)) = self.strip_of(face, rec, budget)? else {
             return Ok(false);
         };
         let (p, blend) = (rail.rail, rail.blend);
-        let surface = self
-            .draft
-            .face(blend)
-            .ok_or_else(|| bad.clone())?
-            .record()
-            .surface
-            .clone();
-        // the lift each use will store, proved within the zone of its edge before anything goes
-        let mut pieces = Vec::with_capacity(chain.len());
-        let mut lifts = Vec::with_capacity(chain.len());
-        for &q in &chain {
-            let Some(EdgeShape::Curve { curve, interval }) =
-                self.draft.edge(q).map(|e| e.geometry().shape.clone())
-            else {
-                return Err(bad);
-            };
-            let lift = crate::strip::lift_on(
-                (&curve, interval),
-                &surface,
-                rail.smooth,
-                self.res,
-                |budget| self.off_surface(&curve, interval, &surface, budget),
-                budget,
-                self.stop,
-            )?;
-            let Some((pc, off)) = lift else {
-                return Ok(false);
-            };
-            pieces.push((q, pc, interval));
-            lifts.push((q, off));
-        }
+        let lifts: Vec<(EdgeId, f64)> = pieces.iter().map(|x| (x.edge, x.lift)).collect();
+        let uses: Vec<(EdgeId, Curve2, Extent1d)> = pieces
+            .into_iter()
+            .map(|x| (x.edge, x.pcurve, x.over))
+            .collect();
         let ends = self.draft.edge(p).ok_or_else(|| bad.clone())?.ends();
         self.draft.remove_face(face).ok_or_else(|| bad.clone())?;
         self.gone.push(face);
-        self.splice_rib(blend, p, &pieces)?;
+        self.splice_rib(blend, p, &uses)?;
         self.draft.remove_edge(p);
         for &(q, off) in &lifts {
             self.bound_at_least(blend, q, off)?;
         }
         touched.push(blend);
-        new_edges.extend(chain);
+        new_edges.extend(lifts.iter().map(|x| x.0));
         self.stripped.push(Stripped {
             rail,
             chain: lifts,

@@ -90,12 +90,9 @@ fn proved(gap: Result<Bracket, GapError>) -> Result<Option<Bracket>, InsertError
     Ok(b.upper().is_finite().then_some(b))
 }
 
-/// Whether the edge `of` is not told from the curve of `from` at the zone: its certified one-sided
-/// distance is not proved past `zone` and [`NEAR`] of it more, the share at which a gap about the
-/// zone is told no finer, by the Full check too. A wider strip is a face. That share is
-/// wider than it need be (row `PF7133`, open): it is there for the error of the crossings the edges
-/// end at. In a part 4096 along its edge, beside a rail one zone in, an arc's stored end is 3.3e-9
-/// past its true crossing and so 5e-12 past the zone.
+/// Whether the edge `of` is not told from the curve of `from` at the zone: its one-sided distance is
+/// proved no more than `zone`. One proved past it, or left straddling it, is a face's edge: the
+/// search's width is no part of the zone.
 pub(crate) fn unresolved(
     (of, over): (&Curve, Extent1d),
     (from, along): (&Curve, Extent1d),
@@ -103,11 +100,9 @@ pub(crate) fn unresolved(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
-    let most = zone.mm() * (1.0 + NEAR);
-    let gap = curve_curve_gap(of, &over, from, &along, Aim::near(most), budget, stop);
-    // a bracket left straddling is no wider than the aim's width; one from a search cut short is
-    // not proved
-    Ok(proved(gap)?.is_some_and(|b| b.lower() <= most && b.upper() <= most * (1.0 + 2.0 * NEAR)))
+    let zone = zone.mm();
+    let gap = curve_curve_gap(of, &over, from, &along, Aim::near(zone), budget, stop);
+    Ok(proved(gap)?.is_some_and(|b| b.upper() <= zone))
 }
 
 /// The proved upper bound of how far `pc`'s lift on `surface` stands from `curve` at its own
@@ -144,6 +139,10 @@ pub(crate) fn lift_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Curve2, f64)>, InsertError> {
+    #[cfg(test)]
+    if tests::REFUSED.with(|r| r.get().is_some_and(|n| r.replace(Some(n + 1)).is_some())) {
+        return Ok(None);
+    }
     let zone = res.zone();
     let form = if smooth {
         pcurve_of(curve, surface, over, res)
@@ -278,31 +277,123 @@ mod tests {
     }
 
     /// A strip 1.5e-5 wide is a face although a bevel at 30 degrees stands off its far edge by
-    /// 7.5e-6 only, within the zone, and so is one a hundredth past the zone; one 9e-6 wide, or the
-    /// zone and a crossing's error, is not told from its rail.
+    /// 7.5e-6 only, within the zone. So is one past the zone by a rounding of a far crossing
+    /// (5e-12), which no search tells from the zone: not proved within it is not within it. The
+    /// same width reads the same with the far edge split, though each piece is then its own
+    /// search. One 9e-6 wide is not told from its rail.
     #[test]
     fn a_strip_wider_than_the_zone_is_kept_however_near_the_bevel_is() {
         let res = Resolution::default();
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let line = |y: f64| Curve::Line(Line::new(Point3::new(0.0, y, 0.0), Vec3::X).unwrap());
-        let over = Extent1d::new(0.0, 10.0).unwrap();
+        let span = |a, b| Extent1d::new(a, b).unwrap();
+        let over = span(0.0, 10.0);
         let (s, c) = (fmath::sin(PI / 6.0), fmath::cos(PI / 6.0));
         let bevel = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -s, c), Vec3::X).unwrap();
         let bevel = Surface::Plane(Plane::new(bevel));
         for (w, gone) in [
             (9e-6, true),
-            (1e-5 + 5e-12, true),
+            (1e-5 + 5e-12, false),
+            (1.0005e-5, false),
             (1.01e-5, false),
             (1.5e-5, false),
         ] {
             let (rail, far) = (line(0.0), line(w));
-            let told = unresolved((&far, over), (&rail, over), res.zone(), &mut budget, &stop);
-            assert_eq!(told.unwrap(), gone, "{w:e}");
+            for piece in [over, span(0.0, 3.7), span(3.7, 3.8), span(3.8, 10.0)] {
+                let zone = res.zone();
+                let told = unresolved((&far, piece), (&rail, over), zone, &mut budget, &stop);
+                assert_eq!(told.unwrap(), gone, "{w:e} over {piece:?}");
+            }
             let none = |_: &mut Budget| -> Result<f64, InsertError> { unreachable!("a line") };
             let made = lift_on((&far, over), &bevel, false, res, none, &mut budget, &stop);
             let (_, lift) = made.unwrap().unwrap();
             assert!((lift - w * s).abs() <= NEAR * res.approx().mm(), "{lift:e}");
         }
+    }
+
+    std::thread_local! {
+        /// Set, no lift is proved ([`lift_on`]), and how many were asked is counted.
+        pub(super) static REFUSED: core::cell::Cell<Option<usize>> =
+            const { core::cell::Cell::new(None) };
+    }
+
+    /// A strip narrow enough whose lift is not proved is cut as a face is: asked before either way
+    /// it is left whole for the round or chamfer is settled, all of it (its short sides longer
+    /// than a collapse, 9.5e-6) or what is left once they have gone (5e-6). The part is a column's
+    /// side run down onto a round of 9 ([`crate`]'s `runon_inclusive`), and the body keeps the
+    /// strip and its volume.
+    #[test]
+    fn a_strip_with_no_proved_lift_is_cut_as_a_face_before_it_is_left_whole() {
+        use crate::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::Brep;
+        use scx_num::cert::Proofs;
+        use scx_surface::blend::Section;
+
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let block = |at: [f64; 3], size: [f64; 3]| {
+            let at = Point3::new(at[0], at[1], at[2]);
+            let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            made::block(&frame, size.map(mm), &doc).unwrap().body
+        };
+        let edge = |b: &Brep, at: Point3| {
+            let on = |e: &scx_brep::Edge<'_>| {
+                let [p, q] = [e.start().point(), e.end().point()];
+                ((p - at).length() + (q - at).length() - (p - q).length()).abs() < 1e-9
+            };
+            b.edges().find(on).unwrap().id()
+        };
+        let blended = |b: &Brep, e: EdgeId, size: Size, section| {
+            let ask = BlendAsk {
+                edges: vec![e],
+                size,
+                section,
+            };
+            let settings = scx_brep::op::Settings::new().with_proofs(Proofs::Sample);
+            let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+            let trace = scx_brep::op::NoTrace;
+            let mut cx = scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+            blend_with(b, &[ask], &BlendOptions::default(), &mut cx).map(|m| m.done.body)
+        };
+        let cube = block([0.0; 3], [20.0; 3]);
+        let front = edge(&cube, Point3::new(10.0, 0.0, 20.0));
+        let cube = blended(&cube, front, Size::Radius(mm(9.0)), Section::Circle).unwrap();
+        let column = block([0.0, 0.0, 10.0], [10.0, 10.0, 20.0]);
+        let part = {
+            let settings = scx_brep::op::Settings::new();
+            let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+            let trace = scx_brep::op::NoTrace;
+            let mut cx = scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+            boolean(&cube, &column, BooleanOp::Union, &mut cx)
+                .unwrap()
+                .body
+        };
+        let e = edge(&part, Point3::new(10.0, 10.0, 25.0));
+        let mut wrong = Vec::new();
+        for d in [10.0 - 9.5e-6, 10.0 - 5e-6] {
+            let sizes = [
+                (Size::Radius(mm(d)), Section::Circle),
+                (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord),
+            ];
+            for (size, section) in sizes {
+                let taken = blended(&part, e, size.clone(), section).unwrap();
+                REFUSED.set(Some(0));
+                let kept = blended(&part, e, size, section);
+                let asked = REFUSED.replace(None).unwrap();
+                let case = format!("{section:?} {d}");
+                match kept {
+                    Ok(kept) => {
+                        let faces = [&taken, &kept].map(|b| b.faces().count());
+                        if asked == 0 || faces[1] != faces[0] + 1 {
+                            wrong.push(format!("{case}: asked {asked}, faces {faces:?}"));
+                        }
+                    }
+                    Err(x) => wrong.push(format!("{case}: asked {asked}, {x:?}")),
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// An edge along both faces is carried on; one that turns off either, however little past
