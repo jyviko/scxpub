@@ -152133,6 +152133,8 @@ A pipe's corner is refused no more where its end circle touches the next bend be
   188628 | 30845 | not run; one spline with 1000 knots in the zone 158.2 M | 4.87 M | not run. 500, 1000 and 2000 small legs in one run: 5.36 M,
   10.69 M and 21.36 M, linear. `intersect_curve` itself, before and with this change: a straight cut 7108 and 7227, a V of splines 24685 and 25085, a
   rational circle 75417 and 76497.
+  Since 12-23 the two laws at a joint are compared once, not in each of four walks: a side between two rounds 188766 -> 108848, a rim with a
+  piece in the zone 109786 -> 95709, the others within 0.1 %. Of the 1000 knots, one law throughout, 158 M stay: a third is `length_bracket` of each span.
   One route, no Prove or Sample arm.
 - **A length from below** is summed downwards wherever it runs on (`law.rs` `down_by`, zero stays zero), as each chord's own margin bounds no number of additions.
 - **Counted**, the loops of the case lab's plane faces against their body's other planes, two counts that are not one: 4757 questions on 124 bodies,
