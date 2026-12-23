@@ -3,7 +3,10 @@
 //! selected end beyond the entire requested section before cutting.
 use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Surface};
 use crate::OffsetDefect;
-use scx_brep::{FaceSide, Origin, Origins, PartError, op::Report};
+use scx_brep::{
+    Entity, FaceSide, Origin, Origins, PartError,
+    op::{Removed, Report, Warning, WarningKind},
+};
 use std::collections::BTreeSet;
 
 mod flat;
@@ -292,7 +295,7 @@ pub(super) fn recess(
         return Ok(None);
     };
     let behind = plane.frame().z().as_vec().dot(n) > 0.;
-    let stock = if matches!(event, Some(flat::Event::Shorten | flat::Event::Gone)) {
+    let stock = if matches!(event, Some(flat::Event::Shorten | flat::Event::Gone(_))) {
         // Rejoin the wall before cutting. The original plane would
         // truncate the new section on the outward stroke.
         let mut healed = super::stage(
@@ -308,7 +311,10 @@ pub(super) fn recess(
             },
             |v| Some(&v.report),
         )?;
-        if matches!(event, Some(flat::Event::Gone)) {
+        if let Some(flat::Event::Gone(left)) = event {
+            if let Some(left) = left {
+                healed = without(healed, id, left, cx)?;
+            }
             cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
             healed.report = Report {
                 work: budget.used(),
@@ -325,6 +331,29 @@ pub(super) fn recess(
         )
     };
     section(stock, id, target, behind, cx, budget)
+}
+
+/// `healed` with the segment under the resolution that the moved flat
+/// `id` would still cut, recorded on the body and named in the report.
+fn without(
+    mut healed: Done<Moved>,
+    id: FaceId,
+    left: Removed,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    // perf: only here, one edit that touches no entity.
+    let mut draft = healed.body.edit();
+    draft.note_removed(left);
+    healed.body = draft
+        .finish(cx.doc)
+        .map_err(|u| OffsetError::Defect(OffsetDefect::Finish(u.cause)))?
+        .0;
+    healed.report.warnings.push(Warning {
+        entity: Entity::Face(id),
+        kind: WarningKind::FeatureRemoved { how: left.how },
+    });
+    healed.report.warnings.sort();
+    Ok(healed)
 }
 
 fn crosses(

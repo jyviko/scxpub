@@ -103,3 +103,145 @@ fn oblique_flat_can_cross_either_end_and_return() {
         }
     }
 }
+
+fn in_both(f: impl Fn(&mut Cx<'_>)) {
+    use scx_brep::op::{NoTrace, Proofs, Settings};
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (doc, stop) = (Document::default(), Stop::new());
+        let mut scratch = Scratch::new();
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace));
+    }
+}
+
+/// `b` less the material past the plane at `h` from the origin, whose
+/// normal turns by `degrees` from X toward `up`.
+fn flat(b: &Brep, degrees: f64, up: Vec3, h: f64, cx: &mut Cx<'_>) -> Brep {
+    let a = degrees.to_radians();
+    let n = Vec3::X * scx_num::fmath::cos(a) + up * scx_num::fmath::sin(a);
+    let x = Vec3::X.cross(up);
+    let at = Frame::new(Point3::ORIGIN + n * h - x * 40. - n.cross(x) * 40., n, x).unwrap();
+    let tool = scx_make::block(&at, [mm(80.), mm(80.), mm(30.)], cx)
+        .unwrap()
+        .body;
+    scx_boolean::boolean(b, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body
+}
+
+fn at_x(b: &Brep) -> FaceId {
+    b.faces()
+        .find(|g| matches!(g.surface(), Surface::Plane(t) if t.frame().z().as_vec().x.abs() > 0.99))
+        .unwrap()
+        .id()
+}
+
+/// PF7648. The segment left at tangency is judged at the resolution, 1e-5: above it the flat
+/// stays, at or below it the wall is whole and the result says what it left out, and past
+/// tangency there is nothing to say.
+#[test]
+fn a_flat_within_the_resolution_of_tangency_is_gone_and_said() {
+    use scx_brep::{
+        Entity,
+        op::{Removal, WarningKind},
+    };
+    in_both(|cx| {
+        for s in [0., -0.04, 0.04] {
+            let (b, id) = bar(s, cx);
+            let last = 11. * (1. - s * s).sqrt() - 10.5 + 8.5 * f64::abs(s);
+            for (left, kept) in [(2e-5, true), (1.1e-5, true), (1e-5, false), (5e-6, false)] {
+                let made =
+                    direct::move_faces(&b, &[id], Motion::Offset(mm(last - left)), cx).unwrap();
+                assert_eq!(made.changes.faces.kept(id).len(), usize::from(kept));
+                let off = (valid(&made.body, cx) - volume(s, last - left)).abs();
+                let gone: Vec<_> = made
+                    .report
+                    .warnings
+                    .iter()
+                    .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
+                    .collect();
+                if kept {
+                    assert!(off < 1e-8 && gone.is_empty() && made.body.removed().is_empty());
+                    continue;
+                }
+                assert_eq!(gone.len(), 1);
+                assert_eq!(gone[0].entity, Entity::Face(id));
+                let [r] = made.body.removed() else { panic!() };
+                assert_eq!(r.how, Removal::Closed);
+                assert!(off <= r.bound + 1e-8 && r.bound <= r.area * 1.01e-5);
+            }
+            for past in [0., 1e-5, 0.3] {
+                let made =
+                    direct::move_faces(&b, &[id], Motion::Offset(mm(last + past)), cx).unwrap();
+                assert!((valid(&made.body, cx) - volume(s, last)).abs() < 1e-8);
+                assert!(made.changes.faces.kept(id).is_empty());
+                assert!(made.body.removed().is_empty() && made.report.warnings.is_empty());
+            }
+        }
+    });
+}
+
+/// PF7648. A chord is lost at the first end, and found again, one resolution and less to either
+/// side of the rim: the plane asked for cuts the bar at each.
+#[test]
+fn a_chord_passes_the_rim_within_the_resolution_either_way() {
+    in_both(|cx| {
+        for s in [-0.04, 0.04] {
+            let (b, id) = bar(s, cx);
+            let first = 11. * f64::sqrt(1. - s * s) - 10.5 - 8.5 * f64::abs(s);
+            let out = direct::move_faces(&b, &[id], Motion::Offset(mm(0.5)), cx).unwrap();
+            let there = out.changes.faces.kept(id)[0];
+            for e in [-2e-5, -1e-5, -5e-6, -1e-9, 0., 1e-9, 5e-6, 1e-5, 2e-5] {
+                let d = first + e;
+                for (from, face, by) in [(&b, id, d), (&out.body, there, d - 0.5)] {
+                    let made = direct::move_faces(from, &[face], Motion::Offset(mm(by)), cx)
+                        .unwrap_or_else(|x| panic!("{s} {e} {by}: {x:?}"));
+                    assert!((valid(&made.body, cx) - volume(s, d)).abs() < 1e-8);
+                    assert_eq!(made.changes.faces.kept(face).len(), 1);
+                }
+            }
+        }
+    });
+}
+
+/// PF7648. Two flats 34.7 degrees apart are clear of each other on this bar (each takes
+/// 2 acos(10.5 / 11) = 34.684 degrees) and the moved one goes at tangency. What the
+/// route does not take, a tilted end, a step and a bore, is right or refused: the same move cut
+/// afresh gives the volume.
+#[test]
+fn a_flat_clear_of_the_next_goes_and_other_stock_is_never_wrong() {
+    use scx_boolean::BooleanOp;
+    in_both(|cx| {
+        let post = |r: f64, z: f64, l: f64, cx: &mut Cx<'_>| {
+            scx_make::cylinder(&frame(0., 0., z), mm(r), mm(l), cx)
+                .unwrap()
+                .body
+        };
+        let plain = post(11., -8.5, 17., cx);
+        let two = flat(&plain, 34.7, Vec3::Y, 10.5, cx);
+        let b = flat(&two, 0., Vec3::Y, 10.5, cx);
+        let moved = direct::move_faces(&b, &[at_x(&b)], Motion::Offset(mm(0.5)), cx).unwrap();
+        assert!((valid(&moved.body, cx) - valid(&two, cx)).abs() < 1e-8);
+        assert_eq!(moved.body.faces().count(), 4);
+
+        let (wide, thin) = (post(14., 8.5, 5., cx), post(4., -10., 20., cx));
+        let stepped = scx_boolean::boolean(&plain, &wide, BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let bored = scx_boolean::boolean(&plain, &thin, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let tilted = flat(&plain, 84., Vec3::Z, 7., cx);
+        for (name, stock) in [("stepped", stepped), ("bored", bored), ("tilted", tilted)] {
+            let b = flat(&stock, 0., Vec3::Y, 10.5, cx);
+            for (d, builds) in [(0.3, true), (0.5, false), (0.8, false), (-0.3, true)] {
+                let asked = direct::move_faces(&b, &[at_x(&b)], Motion::Offset(mm(d)), cx);
+                assert!(asked.is_ok() || !builds, "{name} {d}: {asked:?}");
+                if let Ok(made) = asked {
+                    let want = valid(&flat(&stock, 0., Vec3::Y, 10.5 + d, cx), cx);
+                    assert!((valid(&made.body, cx) - want).abs() < 1e-8, "{name} {d}");
+                }
+            }
+        }
+    });
+}

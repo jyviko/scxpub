@@ -5,10 +5,13 @@
 
 use super::{Brep, FaceId, FaceSide, Surface};
 use crate::thin::outward_plane;
+use scx_brep::op::{Removal, Removed};
 use scx_num::vector3d::{Point3, Vec3};
 
 pub(super) enum Event {
-    Gone,
+    /// No chord is left. Where the plane still cuts the wall, by no more
+    /// than the resolution anywhere, the segment it leaves out.
+    Gone(Option<Removed>),
     Shorten,
     Extend,
 }
@@ -81,21 +84,27 @@ pub(super) fn event(
     let [Some(a), Some(z)] = caps else {
         return None;
     };
-    let mut gone = true;
+    // The height of the segment left at the higher end.
+    let mut left = f64::NEG_INFINITY;
+    // The resolution, with the roundoff of a height read as a difference
+    // of coordinates: a move by all but one resolution lands on it.
+    let far = [p, a.1, z.1].map(|x| x.to_vec().length());
+    let round = EPS * (r + far.into_iter().fold(0., f64::max));
+    let near = zone + round;
     let mut change = false;
-    // Permit roundoff in the cap support comparison, never a modelling
-    // tolerance of travel before contact.
-    let noise = (EPS * r).min(zone * 1e-6);
     for (cap, x) in [a, z] {
         let h = (x - p).dot(n) + span;
         if !h.is_finite() || h - d.min(0.) >= span {
             return None;
         }
-        gone &= h - d <= noise;
+        left = left.max(h - d);
+        // A chord within the resolution of the rim closes on itself in the
+        // local edit. The section reads the requested plane at either
+        // side of it, so this choice moves no geometry.
         change |= if d > 0. {
-            ends.contains(&cap) && h - d <= noise
+            ends.contains(&cap) && h - d <= near
         } else {
-            !ends.contains(&cap) && h - d >= -noise
+            !ends.contains(&cap) && h - d >= -near
         };
     }
     if !change {
@@ -121,8 +130,22 @@ pub(super) fn event(
     }
     Some(if d < 0. {
         Event::Extend
-    } else if gone {
-        Event::Gone
+    } else if left <= near {
+        // Permit roundoff in the cap support comparison. A segment above
+        // it is material the result adds: its record says so.
+        Event::Gone((left > round.min(zone * 1e-6)).then(|| {
+            // Its depth in the disk, and the chord there: the segment lies
+            // in their rectangle at every station.
+            let tilt = axis.cross(n).length();
+            let depth = left / tilt;
+            let chord = 2. * (depth * (2. * r - depth)).sqrt();
+            let length = (z.1 - a.1).length();
+            Removed {
+                how: Removal::Closed,
+                area: chord * length / tilt,
+                bound: chord * depth * length,
+            }
+        }))
     } else {
         Event::Shorten
     })
