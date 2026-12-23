@@ -504,7 +504,7 @@ fn a_shrinking_round_section_is_carried_almost_to_its_apex() {
     refused(
         "shrinking to a point over the blend",
         |x| shrinking(x, 2.0),
-        &[(8.0, false)],
+        &[(8.5, false)],
     );
 }
 
