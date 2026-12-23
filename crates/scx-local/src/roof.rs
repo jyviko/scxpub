@@ -512,13 +512,17 @@ impl Skel {
 
     /// Ends the arcs of loop `lp` on the top, at height `top`, and whether they can: only a loop
     /// that is points and ridges there at the contact tolerance `reach` (module docs). Every place
-    /// is settled before a node is written, and none by the corner the loop starts at.
+    /// is settled before a node is written, and none by the corner the loop starts at. A place
+    /// within `reach` of another loop's, its nodes from `since` on, is not ended either: the two
+    /// would be one point of the top where the front had split under it, with a ridge running up
+    /// to each.
     fn ends_on_top(
         &mut self,
         lp: &[Wv],
         top: f64,
         reach: f64,
         near: f64,
+        since: usize,
         stop: &Stop,
     ) -> Result<bool, Halt> {
         let k = lp.len();
@@ -621,6 +625,14 @@ impl Skel {
                 return Ok(false);
             }
         }
+        let others = self.nodes.get(since..).unwrap_or_default();
+        self.work += (others.len() * at.len()) as u64;
+        if at
+            .values()
+            .any(|&p| others.iter().any(|q| dist(p, [q[0], q[1]]) <= reach))
+        {
+            return Ok(false);
+        }
         // The nodes, the corners' arcs and the ridges.
         let mut node: BTreeMap<usize, usize> = BTreeMap::new();
         for (&x, q) in &at {
@@ -666,8 +678,9 @@ impl Skel {
                 if !self.thin(&loops, top, reach)? {
                     return Ok(false);
                 }
+                let since = self.nodes.len();
                 for lp in &loops {
-                    if !self.ends_on_top(lp, top, reach, near, stop)? {
+                    if !self.ends_on_top(lp, top, reach, near, since, stop)? {
                         return Ok(false);
                     }
                 }
@@ -1091,15 +1104,13 @@ mod tests {
     const Z: f64 = 1e-5;
     const TOP: f64 = 20.0;
 
-    /// Whether the front of the prism closes by its top, 20 high, its sides leaning in at 45
-    /// degrees and `top` (counter-clockwise, in zones) what they leave of it, the loop started
-    /// at `first`; and the places it ends at there, in zones.
-    fn closes(top: &[P2], first: usize) -> (bool, Vec<P2>) {
-        let n = top.len();
-        let at = |i: usize| top[(first + i) % n].map(|x| x * Z);
-        let lines: Vec<Ln> = (0..n)
-            .map(|i| {
-                let (p, q) = (at(i), at(i + 1));
+    /// The front whose sides lean in at 45 degrees and run on the top, 20 high, along these lines,
+    /// each from a point of it (in zones) to another, the floor on its left.
+    fn front(sides: &[(P2, P2)]) -> Skel {
+        let lines = sides
+            .iter()
+            .map(|&(p, q)| {
+                let (p, q) = (p.map(|x| x * Z), q.map(|x| x * Z));
                 let t = sub(q, p).map(|x| x / dist(p, q));
                 let inward = [-t[1], t[0]];
                 Ln {
@@ -1109,13 +1120,43 @@ mod tests {
                 }
             })
             .collect();
-        let mut sk = Skel {
+        Skel {
             lines,
             nodes: Vec::new(),
             pieces: BTreeMap::new(),
             tol: Z,
             work: 0,
-        };
+        }
+    }
+
+    /// Whether these loops of sides, all left at the top, are ended there, and how many places
+    /// they end at and where those near the middle are, in zones.
+    fn ended(loops: &[Vec<(P2, P2)>]) -> (bool, usize, Vec<P2>) {
+        let mut sk = front(&loops.concat());
+        let mut out = 0;
+        let all = loops.iter().all(|lp| {
+            let on: Vec<Wv> = (out..out + lp.len())
+                .map(|out| Wv { out, node: 0 })
+                .collect();
+            out += lp.len();
+            sk.ends_on_top(&on, TOP, Z, 0.5 * Z, 0, &Stop::new())
+                .ok()
+                .unwrap()
+        });
+        let near = sk.nodes.iter().map(|q| [q[0] / Z, q[1] / Z]);
+        let near = near.filter(|q| dist(*q, [0.0, 0.0]) < 10.0).collect();
+        (all, sk.nodes.len(), near)
+    }
+
+    /// Whether the front of the prism closes by its top, 20 high, its sides leaning in at 45
+    /// degrees and `top` (counter-clockwise, in zones) what they leave of it, the loop started
+    /// at `first`; and the places it ends at there, in zones.
+    fn closes(top: &[P2], first: usize) -> (bool, Vec<P2>) {
+        let n = top.len();
+        let sides: Vec<(P2, P2)> = (0..n)
+            .map(|i| (top[(first + i) % n], top[(first + i + 1) % n]))
+            .collect();
+        let mut sk = front(&sides);
         for i in 0..n {
             let [x, y] = sk.meet((i + n - 1) % n, i, 0.0).ok().unwrap().unwrap();
             sk.nodes.push([x, y, 0.0]);
@@ -1217,6 +1258,91 @@ mod tests {
         for first in 0..6 {
             let (closed, ends) = closes(&top, first);
             assert!(closed && ends.len() == 3, "from {first}: {ends:?}");
+        }
+    }
+
+    /// A bar with an arm up and back from x = 0 and one down and on from `x`, 30 degrees off it,
+    /// all with sides that meet on the top: each arm's ridge ends on the bar in a piece of its
+    /// own. 0.9 zones apart the two ends are one place, between both, from every start; 1.5
+    /// apart they are two. (Such a front has an event of its own less than a zone under the top,
+    /// so this asks for the top alone.)
+    #[test]
+    fn ridge_ends_of_two_pieces_within_the_resolution_are_one() {
+        let (l, w) = (1000.0, 1e-6);
+        let along = [0.75f64.sqrt(), -0.5];
+        let off = [w * 0.5, w * 0.75f64.sqrt()];
+        for (x, middles) in [(0.9, vec![0.45]), (1.5, vec![0.0, 1.5])] {
+            let down = [x + l * along[0], l * along[1]];
+            let up = [-l * along[0], w - l * along[1]];
+            let plus = |p: P2, q: P2| [p[0] + q[0], p[1] + q[1]];
+            let sides = [
+                ([-l, 0.0], [0.0, 0.0]),
+                ([x, 0.0], down),
+                (down, plus(down, off)),
+                (plus(down, off), plus([x, 0.0], off)),
+                ([x + 1.0, 0.0], [l, 0.0]),
+                ([l, 0.0], [l, w]),
+                ([l, w], [1.0, w]),
+                ([0.0, w], up),
+                (up, sub(up, off)),
+                (sub(up, off), sub([0.0, w], off)),
+                ([-1.0, w], [-l, w]),
+                ([-l, w], [-l, 0.0]),
+            ];
+            for first in 0..sides.len() {
+                let mut sides = sides.to_vec();
+                sides.rotate_left(first);
+                let (ended, n, mut on) = ended(&[sides]);
+                on.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                assert!(ended, "{x} from {first}");
+                assert_eq!(n, 4 + middles.len(), "{x} from {first}: {on:?}");
+                assert_eq!(on.len(), middles.len(), "{x} from {first}: {on:?}");
+                for (e, m) in on.iter().zip(&middles) {
+                    assert!(dist(*e, [*m, 0.0]) < 1e-5, "{x} from {first}: {on:?}");
+                }
+            }
+        }
+    }
+
+    /// A bar with an arm up 0.9 zones from its end: the stub's two ends are one place, which the
+    /// arm and the rest of the bar end at too.
+    #[test]
+    fn a_stub_shorter_than_the_resolution_is_the_other_ridges_end() {
+        let (x, l, w) = (0.9, 1000.0, 1e-6);
+        let top = [
+            [0.0, 0.0],
+            [l, 0.0],
+            [l, w],
+            [x + w, w],
+            [x + w, l],
+            [x, l],
+            [x, w],
+            [0.0, w],
+        ];
+        assert_ends(&top, &[[0.45, 0.0], [x, l], [l, 0.0]]);
+    }
+
+    /// Two bars in line on the top, the loops of a front that split under it. With their ends 0.9
+    /// zones apart the top is left to the replacement, whichever comes first and from every start,
+    /// no node of one taken for the other's; at 1.5 they are two ridges.
+    #[test]
+    fn ridge_ends_of_two_loops_within_the_resolution_are_not_ended() {
+        let (l, w) = (1000.0, 1e-6);
+        let bar = |x0: f64, x1: f64, first: usize| -> Vec<(P2, P2)> {
+            let at = [[x0, 0.0], [x1, 0.0], [x1, w], [x0, w]];
+            (0..4)
+                .map(|i| (at[(first + i) % 4], at[(first + i + 1) % 4]))
+                .collect()
+        };
+        for (gap, roof) in [(0.9, false), (1.5, true)] {
+            for first in 0..4 {
+                let (a, b) = (bar(-l, 0.0, first), bar(gap, l, first));
+                for loops in [[a.clone(), b.clone()], [b, a]] {
+                    let (ended, n, on) = ended(&loops);
+                    assert_eq!(ended, roof, "{gap} from {first}: {on:?}");
+                    assert!(!roof || n == 4, "{gap} from {first}: {n}");
+                }
+            }
         }
     }
 }

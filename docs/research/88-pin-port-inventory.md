@@ -150506,7 +150506,8 @@ The pin's own tests of the seven changes, as geometry checks: `scx-offset/tests/
   if each corner joined lies within that tolerance of the place it is given (a regular heptagon's need not) and that place within the
   approximation tolerance of the drafted planes. All its places are settled before a node is written: neighbours are one, then any two whose
   middles are within the tolerance, at the middle of all their corners, so the start of the loop does not count (a triangle on a base of 0.9
-  with its tip 0.92 off is a point from each). The route is now chosen from
+  with its tip 0.92 off is a point from each). That holds across the pieces of one
+  loop; places of two loops that near are left to the replacement. The route is now chosen from
   the drafted planes before the replacement is built; it used to be asked after the replacement's refusal.
 - **#36366 at 3.5 mm.** The seat passes the well and meets the underside. The band check read the cone's offset by the face's old radii and
   gave up past the old rim's apex (2 sqrt 2 mm), so the well's wall was not taken out first. It reads the closed form now, as the join does.
