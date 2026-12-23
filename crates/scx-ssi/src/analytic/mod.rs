@@ -93,6 +93,8 @@
 //! lines when they lie within the tolerance of the true ellipse over the extent's height,
 //! a cone's near-parabolic ellipse or hyperbola is a parabola when it lies within the
 //! tolerance of it over the extent's height.
+//! Two crossing cylinders' ellipses are kept as they are (`section::cylinder_exact`, PF7179): what those curves
+//! state is their distance from the section, and a simpler curve's own is not in it.
 //!
 //! One rule decides tangency, here and in the coaxial sections: two crossings whose surfaces
 //! part by no more than the tolerance between them (a cap, a lens or a strip no deeper than
