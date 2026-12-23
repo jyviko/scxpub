@@ -21,6 +21,8 @@
 //! `BO31b`): where the face's own trace drops it as a cut that dangles, the face passes
 //! beside it, which is where the section's surfaces part (clause (b): no edge of four fins).
 
+use std::collections::BTreeMap;
+
 use scx_brep::{EdgeId, EdgeShape, VertexId};
 use scx_curve::circle_gap::distance_range;
 use scx_curve::proximity::NearBy;
@@ -69,18 +71,25 @@ impl Build<'_> {
         // also join the two ends of a short lying piece at the chain's end (TvcMountC: the
         // `7.4e-5` piece beside the next edge's first `8.3e-5`); folded there first, it would
         // leave the rest of the chain as a cut that ends off the long piece's end, a sliver.
+        //
+        // `was`: each piece's record before any fold, over both passes and every face the
+        // piece lies on. A fold widens the record on the draft to what it proved; were the
+        // next section held to that, a chain cleared at a wider reach would pay for a section
+        // that stands past its own (PF6930).
+        let mut was = BTreeMap::new();
         for chains in [true, false] {
-            self.doubled_pass(ff, chains, budget, stop)?;
+            self.doubled_pass(ff, chains, &mut was, budget, stop)?;
         }
         Ok(())
     }
 
     /// One pass of [`Self::doubled`]: the chains of two or more sections (`chains`), or the
-    /// single sections.
+    /// single sections, each held to its piece's record in `was`.
     fn doubled_pass(
         &mut self,
         ff: &FaceFace,
         chains: bool,
+        was: &mut BTreeMap<EdgeId, Option<Accuracy>>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), BooleanError> {
@@ -110,7 +119,7 @@ impl Build<'_> {
             // The crossing sections of the face that also cut a face beside the piece's own
             // edge, with their ends. A tangent one is a contact along its line, which the
             // build keeps as a slit (`BO31b`).
-            let found: Vec<(EdgeId, [VertexId; 2])> = self
+            let mut found: Vec<(EdgeId, [VertexId; 2])> = self
                 .cut
                 .get(&on)
                 .into_iter()
@@ -130,12 +139,6 @@ impl Build<'_> {
                     Some((s, self.geometry(s)?.ends))
                 })
                 .collect();
-            let Some(chain) = self.chain(&found, ends) else {
-                continue;
-            };
-            if (chain.len() > 1) != chains {
-                continue;
-            }
             let Some(kg) = self.geometry(p.edge) else {
                 continue;
             };
@@ -147,53 +150,64 @@ impl Build<'_> {
                 continue;
             };
             let (kc, kt) = (kc.clone(), *kt);
-            let ka = recorded(kg.accuracy.as_deref());
-            // Every piece of the chain within coincidence of the piece, each bound kept.
-            let mut bounds = Vec::with_capacity(chain.len());
-            for &s in &chain {
-                let Some(sg) = self.geometry(s) else { break };
-                let EdgeShape::Curve {
-                    curve: sc,
-                    interval: st,
-                } = &sg.shape
-                else {
-                    break;
-                };
-                let sa = recorded(sg.accuracy.as_deref());
-                let reach = self.ops.coincidence(ka, sa);
-                // The stretch ending at a vertex the section shares with the piece (coordinator
-                // ruling for PF3671, the triangle bound): the section's end lies within its
-                // own gap and the vertex's record of the vertex (stage 5's reach pass widens
-                // the vertex, not the section, to hold an end standing off it: PF3406, so the
-                // section's record alone no longer holds the end), and the piece's end within
-                // the piece's, so the section's end lies within the sum of the piece's end, a
-                // point of the piece. A ball of that sum about the piece's end holds that
-                // stretch, its points within the sum of the piece. A lens whose largest
-                // distance is at such an end (the section's gap is that distance) proves no
-                // less than its own gap otherwise. The rest of the section still proves within
-                // `reach`.
-                let (balls, ends_bound) = self.end_balls(&kc, kt, kg.ends, sg.ends, add(ka, sa));
-                let d = near(&kc, kt, sc, *st, reach, &balls, ends_bound, budget, stop).map_err(
-                    |e| match e {
-                        CurveError::Exhausted(x) => BooleanError::of_budget(x),
-                        CurveError::Stopped => BooleanError::Cancelled,
-                        _ => nurbs_at(l.edge, l.side, NurbsSite::CurveSearch),
-                    },
-                )?;
-                match d {
-                    Some(d) => bounds.push(d),
-                    None => break,
+            let (now, kends) = (recorded(kg.accuracy.as_deref()), kg.ends);
+            // No fold reaches the piece before its first look here, so that is its record.
+            let ka = *was.entry(p.edge).or_insert(now);
+            let mut held = now.map_or(0.0, |a| a.length().mm());
+            // Each face beside the piece's edge may cut the face along it (a bar's ridge on a
+            // wall: both of its slopes, PF6930): every section, and every
+            // unambiguous chain, that joins the ends is read, against the piece's record as it
+            // was before any fold. Two chains out of one end are ambiguous: neither is read.
+            while let Some(chain) = self.chain(&found, ends) {
+                found.retain(|(s, _)| !chain.contains(s));
+                if (chain.len() > 1) != chains {
+                    continue;
                 }
+                // Every piece of the chain within coincidence of the piece, each bound kept.
+                let mut bounds = Vec::with_capacity(chain.len());
+                for &s in &chain {
+                    let Some(sg) = self.geometry(s) else { break };
+                    let EdgeShape::Curve {
+                        curve: sc,
+                        interval: st,
+                    } = &sg.shape
+                    else {
+                        break;
+                    };
+                    let sa = recorded(sg.accuracy.as_deref());
+                    let reach = self.ops.coincidence(ka, sa);
+                    // The stretch ending at a vertex the section shares with the piece (coordinator
+                    // ruling for PF3671, the triangle bound): the section's end lies within its
+                    // own gap and the vertex's record of the vertex (stage 5's reach pass widens
+                    // the vertex, not the section, to hold an end standing off it: PF3406, so the
+                    // section's record alone no longer holds the end), and the piece's end within
+                    // the piece's, so the section's end lies within the sum of the piece's end, a
+                    // point of the piece. A ball of that sum about the piece's end holds that
+                    // stretch, its points within the sum of the piece. A lens whose largest
+                    // distance is at such an end (the section's gap is that distance) proves no
+                    // less than its own gap otherwise. The rest of the section still proves within
+                    // `reach`.
+                    let (balls, ends_bound) = self.end_balls(&kc, kt, kends, sg.ends, add(ka, sa));
+                    let d = near(&kc, kt, sc, *st, reach, &balls, ends_bound, budget, stop)
+                        .map_err(|e| match e {
+                            CurveError::Exhausted(x) => BooleanError::of_budget(x),
+                            CurveError::Stopped => BooleanError::Cancelled,
+                            _ => nurbs_at(l.edge, l.side, NurbsSite::CurveSearch),
+                        })?;
+                    match d {
+                        Some(d) => bounds.push(d),
+                        None => break,
+                    }
+                }
+                if bounds.len() != chain.len() {
+                    continue;
+                }
+                held = bounds.iter().copied().fold(held, f64::max);
+                for &s in &chain {
+                    self.fold(s, p.edge)?;
+                }
+                record_gap(&mut self.draft, p.edge, held)?;
             }
-            if bounds.len() != chain.len() {
-                continue;
-            }
-            let had = ka.map_or(0.0, |a| a.length().mm());
-            let d = bounds.iter().copied().fold(had, f64::max);
-            for &s in &chain {
-                self.fold(s, p.edge)?;
-            }
-            record_gap(&mut self.draft, p.edge, d)?;
         }
         Ok(())
     }
@@ -731,5 +745,154 @@ mod tests {
         // One section joining the ends is the chain alone.
         let one = [(s1, [v0, v1]), (s2, [v2, v1]), (s4, [v2, v0])];
         assert_eq!(b.chain(&one, ends), Some(vec![s4]));
+    }
+
+    /// The coincidence distance of the default document, mm.
+    const ZONE: f64 = 1e-5;
+
+    /// A section beside a piece, for [`folds`].
+    struct Beside {
+        /// Which of the other operand's faces it cuts, and the piece lies on.
+        face: usize,
+        /// How far its middle stands off the piece, and its own record.
+        bow: f64,
+        held: f64,
+        /// Whether it is cut in two at its middle, where an operand's edge ends.
+        chain: bool,
+    }
+
+    /// Runs [`Build::doubled`] on one edge of a unit cube, its record empty, lying on faces
+    /// of another with the sections `all` beside it, each two straight runs that meet at its
+    /// middle. Says which folded, and the edge's record after.
+    fn folds(all: &[Beside]) -> (Vec<bool>, Option<f64>) {
+        use scx_brep::{Document, EdgeGeom, EdgeId, EdgeShape, VertexRecord};
+        use scx_num::cert::Proofs;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Vec3;
+        use scx_ssi::analytic::Contact;
+        use scx_testkit::bodies::made::block;
+
+        use crate::faceface::{FaceFace, Lying, Section};
+        use crate::geom::{Operands, Side, recorded};
+        use crate::imprint::{Build, Piece, measured};
+
+        let doc = Document::default();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let unit = || block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap().body;
+        let (a, other) = (unit(), unit());
+        let mut b = Build::new(Operands { a: &a, b: &other }, doc, Proofs::Prove);
+        let edge = a.edges().next().unwrap();
+        let (keep, ends) = (edge.id(), edge.ends());
+        let EdgeShape::Curve { interval: t, .. } = edge.shape() else {
+            panic!("a cube's edge is a line");
+        };
+        let own = edge.fins().next().unwrap().face;
+        let faces: Vec<_> = other.faces().map(scx_brep::Face::id).collect();
+        let piece = |edge, ends| Piece {
+            edge,
+            reversed: false,
+            shared: false,
+            t: None,
+            ends,
+        };
+        b.edges.insert((Side::A, keep), vec![piece(keep, ends)]);
+
+        let [p, q] = ends.map(|v| a.vertex(v).unwrap().point());
+        let across = (q - p).make_unit_ortho_vectors(None).unwrap()[1].as_vec();
+        let mut ff = FaceFace::default();
+        let mut made: Vec<Vec<EdgeId>> = Vec::new();
+        for x in all {
+            let mid = p + (q - p) * 0.5 + across * x.bow;
+            let runs = if x.chain {
+                let v = b.draft.add_vertex(VertexRecord::new(mid)).unwrap();
+                // where an edge of the other operand ends
+                let at = (Side::B, EdgeId::from_raw(1000 + made.len() as u32));
+                b.edges.insert(at, vec![piece(at.1, [v, v])]);
+                vec![
+                    (line(p, mid), 0.5, [ends[0], v]),
+                    (line(mid, q), 0.5, [v, ends[1]]),
+                ]
+            } else {
+                let net = [p, mid, q].map(|p| [p.x, p.y, p.z]).to_vec();
+                let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+                let bent = NurbsCurve::new(knots, net, None).unwrap();
+                vec![(Curve::Nurbs(Arc::new(bent)), 1.0, ends)]
+            };
+            let mut ids = Vec::new();
+            for (curve, to, ends) in runs {
+                // a line runs by its length, half the edge's to rounding
+                let interval = Extent1d::new(0.0, to).unwrap();
+                let shape = EdgeShape::Curve {
+                    curve: curve.clone(),
+                    interval,
+                };
+                let mut g = EdgeGeom::new(shape, ends);
+                g.accuracy = measured(x.held);
+                let e = b.draft.add_edge(g).unwrap();
+                b.sections.push(e);
+                for at in [(Side::A, own), (Side::B, faces[x.face])] {
+                    let cut = b.cut.entry(at).or_default();
+                    cut.push(e);
+                    cut.sort_unstable();
+                }
+                ff.sections.push(Section {
+                    faces: [own, faces[x.face]],
+                    curve,
+                    t: interval,
+                    contact: Contact::Transversal,
+                    ends: None,
+                    pcurves: [None, None],
+                    stated: None,
+                    gaps: [None, None],
+                    near: Length::from_mm(0.0),
+                    sampled: None,
+                });
+                ids.push(e);
+            }
+            made.push(ids);
+            if !ff.lying.iter().any(|l| l.face == faces[x.face]) {
+                ff.lying.push(Lying {
+                    side: Side::A,
+                    edge: keep,
+                    face: faces[x.face],
+                    t: *t,
+                    along: None,
+                    ends: [0, 1],
+                });
+            }
+        }
+        b.doubled(&ff, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        let gone = |ids: &Vec<EdgeId>| ids.iter().all(|&e| b.draft.edge(e).is_none());
+        let kept = b.geometry(keep).unwrap().accuracy.as_deref();
+        let kept = recorded(kept).map(|x| x.length().mm());
+        (made.iter().map(gone).collect(), kept)
+    }
+
+    /// What a fold writes to the piece does not pay for the next (PF6930 review). A chain
+    /// recorded at two zones folds, 1.8 off the edge; the section straight between the edge's
+    /// ends, 1.5 off it and recorded at none, stands past the one zone the two reach. So on
+    /// one face, where the chain goes in the pass before, and on two, in one pass.
+    #[test]
+    fn a_fold_s_record_does_not_widen_the_reach_of_the_next() {
+        let near = |a: Option<f64>, z: f64| (a.unwrap() - z * ZONE).abs() < 1e-3 * ZONE;
+        let beside = |face, bow: f64, held: f64, chain| Beside {
+            face,
+            bow: bow * ZONE,
+            held: held * ZONE,
+            chain,
+        };
+        for (chain, face) in [(true, 0), (true, 1), (false, 1)] {
+            let wide = beside(0, 1.8, 2.0, chain);
+            let (gone, held) = folds(&[wide, beside(face, 1.5, 0.0, false)]);
+            assert_eq!(gone, [true, false], "chain {chain} face {face}");
+            assert!(near(held, 1.8), "{held:?}");
+            // within its own zone it folds too, and the record keeps the wider of the two
+            let wide = beside(0, 1.8, 2.0, chain);
+            let (gone, held) = folds(&[wide, beside(face, 0.9, 0.0, false)]);
+            assert_eq!(gone, [true, true], "chain {chain} face {face}");
+            assert!(near(held, 1.8), "{held:?}");
+        }
     }
 }

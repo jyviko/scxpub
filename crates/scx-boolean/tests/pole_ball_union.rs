@@ -11,7 +11,7 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -163,7 +163,7 @@ fn a_ball_with_its_pole_joins_the_ball_below_a_floor() {
 /// The cylinder's, cone's and torus's analogue (PF763's slice 2): a body's wall holed by a
 /// level rod in each of four directions (one of them across the wall's seam), joined to the
 /// body below a floor that fills the hole wholly (rod below the floor) or half (rod on it).
-/// Every union builds in both orders, checks clean, and is the two terms less their common
+/// Every union builds in both orders, checks clean in full, and is the two terms less their common
 /// part, so `seam_through` stays a sphere's: these walls' seams already run whole.
 #[test]
 fn a_wall_holed_across_its_seam_joins_the_body_below_a_floor() {
@@ -221,6 +221,14 @@ fn a_wall_holed_across_its_seam_joins_the_body_below_a_floor() {
                         "{name} rod at {rz} along {d:?}: union {got}, terms {want}"
                     );
                     assert_eq!(u.regions().filter(|r| r.is_solid()).count(), 1);
+                    // PF6930: the seam pieces beside the hole's half left as slits in the wall
+                    let mut plain = PlainCx::new();
+                    let r = scx_check::check(&u, &mut plain.cx(&doc), scx_check::Scope::Full);
+                    let r = r.unwrap();
+                    assert!(
+                        r.list.is_empty() && r.undecided.is_empty(),
+                        "{name} rod at {rz} along {d:?}: {r:?}"
+                    );
                 }
             }
         }
