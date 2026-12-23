@@ -21,9 +21,10 @@
 //!
 //! `H_w` is cut as a slab ([`Wall::cut`]), not whole: a half-space also cuts the torus's far
 //! side, and where both walls' do the union would not bring that back. The slab is as wide as
-//! the wall's whole rim ([`Wall::read`]) and deep enough to hold all the other wall's chamfer
-//! takes off, so that what one part gives back is never what the other took. It leaves the
-//! part only through the wall and its back, never its sides, which is asked of the cut.
+//! the wall's whole rim ([`Wall::read`]) and by the groove deep enough to hold all the other
+//! wall's chamfer takes off, so that what one part gives back is never what the other took
+//! ([`Wall::slab`]). The part leaves it only through the wall and its back, never its sides,
+//! which is asked of the cut.
 //!
 //! What changed is one edit of the part: each wall's cut and chamfer in turn, the two joined
 //! through the union ([`scx_brep::Changes::reunite`]).
@@ -53,11 +54,13 @@ use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Operand, Origin, Tracked,
     VertexId,
 };
-use scx_make::{MakeError, block};
+use scx_make::{MakeError, Span, block, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 use super::{
@@ -88,7 +91,7 @@ pub(super) fn option_f(
     };
     let zone = body.resolution().zone().mm();
     let tips = g.tips.map(|v| body.vertex(v).map(scx_brep::Vertex::point));
-    let [Some(t0), Some(_)] = tips else {
+    let [Some(t0), Some(t1)] = tips else {
         return Ok(None);
     };
     let [(w0, rim0), (w1, rim1)] = &g.walls;
@@ -142,6 +145,7 @@ pub(super) fn option_f(
             body,
             &host,
             (t0, axis),
+            (t1 - t0, if side == n { a1 } else { a0 }),
             (at, accuracy(body, rim_edge)),
             reach,
             &mut budget,
@@ -158,14 +162,14 @@ pub(super) fn option_f(
     let Some(s) = crate::rim_cone::one_distance(asks, opts) else {
         return Ok(None);
     };
-    let [Some(d0), Some(d1)] = [w0.depth_to(w1, s), w1.depth_to(w0, s)] else {
-        return Err(refused(GrooveTipError::RimLoop(None), tip, cx));
+    let [Some(d0), Some(d1)] = [w0.slab(w1, s), w1.slab(w0, s)] else {
+        return Err(refused(GrooveTipError::SlabSide, tip, cx));
     };
     let mut cuts = Vec::with_capacity(2);
     let mut made_by = Vec::with_capacity(2);
-    for ((wall, side, rim), deep) in walls.iter().zip([d0, d1]) {
+    for ((wall, side, rim), slab) in walls.iter().zip([d0, d1]) {
         let cut = wall
-            .cut(body, &host, deep, &mut budget, cx)
+            .cut(body, &host, &slab, &mut budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
         let whole = BlendAsk {
             edges: cut.rim,
@@ -188,7 +192,9 @@ pub(super) fn option_f(
             })
             .collect();
         made_by.push((*side, *rim, surfaces));
-        cuts.push(cut.done.kind().then(chamfered.done));
+        let mut chamfered = chamfered.done;
+        from_rims(&cut.done.changes, &mut chamfered.changes);
+        cuts.push(cut.done.kind().then(chamfered));
     }
     let [one, other]: [Done<_>; 2] = match cuts.try_into() {
         Ok(two) => two,
@@ -263,19 +269,43 @@ pub(super) fn option_f(
     )))
 }
 
-/// One wall of the groove: its plane, and the box in it of its whole rim on the host.
+/// One wall of the groove: its plane, and its whole rim on the host cut by it alone.
 struct Wall {
-    /// The plane's frame: its origin at the groove's tip, z into the groove's air.
+    /// The plane's frame: its origin at the groove's tip, x along the root, y into the other
+    /// wall's material (the way the rim runs on below the root), z into the groove's air.
     frame: Frame,
-    /// The whole rim's box in the frame's x and y.
-    across: [[f64; 2]; 2],
-    /// The whole rim's edges' curves, each in pieces' boxes: centres and half sizes.
-    pieces: Vec<(Point3, Vec3)>,
-    /// How far the host runs out across the wall's plane for each length it goes into the air:
-    /// the steepest along the whole rim.
-    lean: f64,
+    /// The whole rim's edges' curves in pieces.
+    pieces: Vec<Piece>,
     /// A point of the groove's rim and how near it is good to.
     on_rim: (Point3, f64),
+}
+
+/// A piece of a rim: a box holding it, by its centre and half sizes, and how far the host runs
+/// out across the wall's plane there for each length it goes into the air.
+struct Piece {
+    at: Point3,
+    half: Vec3,
+    lean: Vec3,
+}
+
+impl Piece {
+    /// The piece's range along `dir` from `from`.
+    fn along(&self, from: Point3, dir: Vec3) -> [f64; 2] {
+        let at = (self.at - from).dot(dir);
+        let h = &self.half;
+        let r = h.x * dir.x.abs() + h.y * dir.y.abs() + h.z * dir.z.abs();
+        [at - r, at + r]
+    }
+}
+
+/// A slab on one wall's air side ([`Wall::slab`]), in the wall's frame: over `x`, from `lo` to
+/// `hi` in y, `deep` up to `k` and from there down to nothing at `hi`.
+struct Slab {
+    x: [f64; 2],
+    lo: f64,
+    k: f64,
+    hi: f64,
+    deep: f64,
 }
 
 /// The part cut by one wall's slab, and the wall's whole rim on it.
@@ -289,8 +319,9 @@ struct Cut {
 const PIECES: u32 = 64;
 
 impl Wall {
-    /// The wall through `at` with its normal `axis` into its material, its whole rim read on
-    /// `body` cut by the wall's half-space alone.
+    /// The wall through `at` with its normal `axis` into its material, the root along `root` and
+    /// the other wall's material on the side of `other`; its whole rim read on `body` cut by the
+    /// wall's half-space alone.
     ///
     /// # Errors
     ///
@@ -299,6 +330,7 @@ impl Wall {
         body: &Brep,
         host: &Surface,
         (at, axis): (Point3, Vec3),
+        (root, other): (Vec3, Vec3),
         on_rim: (Point3, f64),
         reach: f64,
         budget: &mut Budget,
@@ -309,8 +341,13 @@ impl Wall {
         let zone = body.resolution().zone().mm();
         let loops = wall_loops(&alone, at, axis, zone);
         let rim = rim_loop(&alone, &loops, host, on_rim, budget, cx.stop)?;
-        let hint = if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
-        let frame = Frame::new(at, -axis, hint).ok_or(GrooveTipError::RimLoop(None))?;
+        // y is z cross x: the root taken the way that sends it into the other wall's material
+        let x = if (-axis).cross(root).dot(other) > 0.0 {
+            root
+        } else {
+            -root
+        };
+        let frame = Frame::new(at, -axis, x).ok_or(GrooveTipError::RimLoop(None))?;
         let mut pieces = Vec::new();
         for e in rim {
             let edge = alone.edge(e).ok_or(GrooveTipError::RimLoop(None))?;
@@ -329,83 +366,136 @@ impl Wall {
                 let b = curve.enclose_over(lo, hi);
                 let mid = |v: scx_num::interval::Ivl| 0.5 * (v.lo + v.hi);
                 let half = |v: scx_num::interval::Ivl| 0.5 * (v.hi - v.lo) + within;
-                pieces.push((
-                    Point3::new(mid(b.x), mid(b.y), mid(b.z)),
-                    Vec3::new(half(b.x), half(b.y), half(b.z)),
-                ));
+                let at = Point3::new(mid(b.x), mid(b.y), mid(b.z));
+                let g = off_host(host, at).ok_or(GrooveTipError::RimLoop(None))?;
+                let up = g.dot(-axis);
+                let level = g + axis * up;
+                pieces.push(Piece {
+                    at,
+                    half: Vec3::new(half(b.x), half(b.y), half(b.z)),
+                    lean: level * (-up / level.dot(level)),
+                });
             }
         }
-        let mut wall = Self {
+        Ok(Self {
             frame,
-            across: [[0.0; 2]; 2],
             pieces,
-            lean: 0.0,
             on_rim,
+        })
+    }
+
+    /// This wall's slab for a chamfer `s`. It holds all that the chamfer of `other`'s whole rim
+    /// takes off on this wall's air side (nothing of it lies further than `s` from that rim), so
+    /// that what this wall's part gives back is never what the other's took; and all of this
+    /// wall's whole rim, by [`super::MARGIN`] of its size and as far as the host leans out over
+    /// the slab's depth there.
+    ///
+    /// The depth is needed by the groove alone. Below it the host may run on nearly along the
+    /// wall and never leave a slab of one depth (a torus's slit at 45 degrees turned 15), so the
+    /// slab thins from the groove down to nothing past the rim's end. `None` where no such slab
+    /// is finite.
+    fn slab(&self, other: &Self, s: f64) -> Option<Slab> {
+        let f = &self.frame;
+        let [x, y, z] = [f.x(), f.y(), f.z()].map(Vec3::from);
+        let hull = |a: [f64; 2], b: [f64; 2]| [a[0].min(b[0]), a[1].max(b[1])];
+        let none = [f64::INFINITY, f64::NEG_INFINITY];
+        let (mut over, mut down) = (none, none);
+        for p in &self.pieces {
+            over = hull(over, p.along(f.origin(), x));
+            down = hull(down, p.along(f.origin(), y));
+        }
+        let margin = [over, down].map(|[a, b]| super::MARGIN * (b - a));
+        // where the slab holds the other chamfer: y's far end and the depth there
+        let mut needs: Vec<[f64; 2]> = Vec::new();
+        for p in &other.pieces {
+            let [_, top] = p.along(f.origin(), z);
+            if top + s > 0.0 {
+                let grown = |d: Vec3| {
+                    let [a, b] = p.along(f.origin(), d);
+                    [a - s, b + s]
+                };
+                over = hull(over, grown(x));
+                let at = grown(y);
+                down = hull(down, at);
+                needs.push([at[1], (top + s) * (1.0 + super::MARGIN)]);
+            }
+        }
+        let hi = down[1] + margin[1];
+        let deep = needs.iter().fold(0.0, |d: f64, n| d.max(n[1]));
+        // the slope from `hi` passes over every need: it reaches `deep` at the furthest
+        let k = needs
+            .iter()
+            .map(|[w, h]| hi - (hi - w) * deep / h)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let depth = |y: f64| deep * ((hi - y) / (hi - k)).min(1.0);
+        for p in &self.pieces {
+            let ([x0, x1], [y0, y1]) = (p.along(f.origin(), x), p.along(f.origin(), y));
+            let out = p.lean * (depth(y0) * (1.0 + super::MARGIN));
+            over = hull(over, [x0 + out.dot(x), x1 + out.dot(x)]);
+            down = hull(down, [y0 + out.dot(y), y1]);
+        }
+        let slab = Slab {
+            x: [over[0] - margin[0], over[1] + margin[0]],
+            lo: down[0] - margin[1],
+            k,
+            hi,
+            deep,
         };
-        for (c, _) in &wall.pieces {
-            let g = off_host(host, *c).ok_or(GrooveTipError::RimLoop(None))?;
-            let up = g.dot(-axis);
-            wall.lean = wall.lean.max(up.abs() / (g + axis * up).length());
-        }
-        let range = |d: Vec3| wall.extent(at, d).ok_or(GrooveTipError::RimLoop(None));
-        wall.across = [range(frame.x().into())?, range(frame.y().into())?];
-        Ok(wall)
+        let finite = [slab.x[0], slab.x[1], slab.lo, k, hi, deep]
+            .iter()
+            .all(|v| v.is_finite());
+        (finite && slab.lo < k && k < hi && deep > 0.0).then_some(slab)
     }
 
-    /// The range of the whole rim along `dir` from `from`; `None` where it is not finite.
-    fn extent(&self, from: Point3, dir: Vec3) -> Option<[f64; 2]> {
-        let mut out = [f64::INFINITY, f64::NEG_INFINITY];
-        for (c, h) in &self.pieces {
-            let at = (*c - from).dot(dir);
-            let r = h.x * dir.x.abs() + h.y * dir.y.abs() + h.z * dir.z.abs();
-            out = [out[0].min(at - r), out[1].max(at + r)];
-        }
-        (out[0].is_finite() && out[1].is_finite()).then_some(out)
-    }
-
-    /// How deep this wall's slab goes to hold all that the chamfer `s` of `other`'s whole rim
-    /// takes off on this wall's air side: nothing of it lies further than `s` from that rim.
-    fn depth_to(&self, other: &Self, s: f64) -> Option<f64> {
-        let z = Vec3::from(self.frame.z());
-        let [_, far] = other.extent(self.frame.origin(), z)?;
-        Some((far.max(0.0) + s) + super::MARGIN * s)
-    }
-
-    /// `body` less this wall's slab, `deep` into the groove's air, and the wall's whole rim on
-    /// it. The slab runs past the rim's box as far as the host leans out over its depth, and by
-    /// [`super::MARGIN`] of both.
+    /// `body` less this wall's `slab`, and the wall's whole rim on it.
     ///
     /// # Errors
     ///
-    /// The block's, the Boolean's, [`rim_loop`]'s, and [`GrooveTipError::SlabSide`] where the
+    /// The extrusion's, the Boolean's, [`rim_loop`]'s, and [`GrooveTipError::SlabSide`] where the
     /// part runs out through the slab's sides, or the slab cuts the host a second time (its far
     /// side, which the other wall's slab could take too).
     fn cut(
         &self,
         body: &Brep,
         host: &Surface,
-        deep: f64,
+        slab: &Slab,
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Cut, GrooveTipError> {
         let defect = || GrooveTipError::Tool(MakeError::Defect(scx_make::Defect::PlaneFrame));
         let f = &self.frame;
-        let (x, y, z) = (Vec3::from(f.x()), Vec3::from(f.y()), Vec3::from(f.z()));
-        let [[x0, x1], [y0, y1]] = self.across;
-        let out = self.lean * deep * (1.0 + super::MARGIN);
-        let [mx, my] = [x1 - x0, y1 - y0].map(|w| super::MARGIN * w + out);
-        let corner = f.origin() + x * (x0 - mx) + y * (y0 - my);
-        let frame = Frame::new(corner, z, x).ok_or_else(defect)?;
-        let size = [(x1 - x0) + 2.0 * mx, (y1 - y0) + 2.0 * my, deep].map(Length::from_mm);
-        let slab = cx
-            .metered(budget, |cx| block(&frame, size, cx))
+        let [x, y, z] = [f.x(), f.y(), f.z()].map(Vec3::from);
+        // the section in (y, z), run along x
+        let across = Frame::new(f.origin(), x, y).ok_or_else(defect)?;
+        let [a, b, c, d] = [
+            (slab.lo, 0.0),
+            (slab.hi, 0.0),
+            (slab.k, slab.deep),
+            (slab.lo, slab.deep),
+        ]
+        .map(|(y, z)| Point2::new(y, z));
+        let section = vec![
+            Segment::line(a, b),
+            Segment::line(b, c),
+            Segment::line(c, d),
+            Segment::line(d, a),
+        ];
+        let span = Span::new(Length::from_mm(slab.x[0]), Length::from_mm(slab.x[1]));
+        let resolution = cx.doc.resolution();
+        let tool = cx
+            .metered(budget, |cx| {
+                let region = Region::new(section, Vec::new(), resolution)?;
+                extrude(&region, &across, span, cx)
+            })
             .map_err(GrooveTipError::Tool)?
             .body;
-        let mut done = booled(body, &slab, BooleanOp::Subtract, budget, cx)?;
-        let sides: Vec<Origin> = slab
+        let mut done = booled(body, &tool, BooleanOp::Subtract, budget, cx)?;
+        // the ends along the root and the side above it stand square to the wall; the thinning
+        // back does not
+        let sides: Vec<Origin> = tool
             .faces()
             .filter(|f| match f.surface() {
-                Surface::Plane(p) => Vec3::from(p.frame().z()).dot(z).abs() < 0.5,
+                Surface::Plane(p) => Vec3::from(p.frame().z()).dot(z).abs() <= SAME_AXIS,
                 _ => true,
             })
             .map(|f| Origin::Operand(Operand::from_raw(1), Entity::Face(f.id())))
@@ -460,6 +550,21 @@ fn off_host(host: &Surface, p: Point3) -> Option<Vec3> {
         _ => return None,
     };
     g.normalized().map(scx_num::vector3d::UnitVec3::as_vec)
+}
+
+/// `chamfer`'s made faces from the part's own rim edges alone. The rim the slab adds to a wall is
+/// an edge of the host ([`Origin::Face`] in `cut`), and a bevel along it is no piece of the host.
+fn from_rims(cut: &Changes, chamfer: &mut Changes) {
+    let added = |o: &Origin| match o {
+        Origin::Edge(e) => cut
+            .edges
+            .origins(*e)
+            .is_some_and(|from| !from.iter().any(|x| matches!(x, Origin::Edge(_)))),
+        _ => false,
+    };
+    for (_, from) in &mut chamfer.faces.created {
+        *from = scx_brep::Origins::new(from.iter().copied().filter(|o| !added(o)).collect());
+    }
 }
 
 /// Whether `made`'s distances are held at every station along its edge.
