@@ -33,8 +33,6 @@ use crate::Surface;
 
 /// The pin's bound on `1 - |a . b|` for two axes read as parallel.
 const PARALLEL: f64 = 1e-9;
-/// The pin's bound on two normalised knot vectors read as one in the control-net check.
-const SAME_KNOTS: f64 = 1e-12;
 
 /// Whether `a` and `b` are one surface of revolution within `within`, with one outward
 /// side: `a_out` (`b_out`) when the face's outward side is along its surface's natural
@@ -240,8 +238,22 @@ impl Meridian {
 type Net = (Vec<f64>, Vec<(Vec3, f64)>);
 
 /// The pin's `same_meridian_control_net`: the two nets' knots, normalised to `[0, 1]` (one
-/// reversed where the meridians run against each other), within [`SAME_KNOTS`], and their
-/// points and weight ratios close enough that the curves are within `tol`.
+/// reversed where the meridians run against each other), and their points and weight ratios
+/// close enough that the curves are within `tol`.
+///
+/// The pin allows knots `1e-12` apart and bounds what they do by `degree * gap * span`
+/// (docs/12 `pin-same-revolution-knots-in-a-short-stretch`): over a stretch between knots no
+/// longer than that the curve depends on the gaps' ratios, and its shape changes by the size
+/// of the net. Here, with `d` the most two knots differ, `h` the least stretch that is not
+/// empty, `p` the degree and `W` the greatest weight over the least:
+/// - Points are paired at one place of one stretch. Each of de Boor's `p` steps mixes
+///   neighbours by a ratio `(t - x) / (y - x)`, `y - x >= h`, which the knots move by at most
+///   `4 d / h`. So the points' basis values, not negative and of sum 1, move by at most
+///   `8 p d / h` in all, and once weighted by at most `16 p d W / h`.
+/// - The curve's point is the control points' mean by those, all within `span` of the first
+///   one, so it moves by at most `16 p d W span / h`.
+///
+/// A stretch empty in one net alone is no longer than `d` in the other: `h <= d`.
 fn same_control_net(a: &NurbsCurve<3>, b: &NurbsCurve<3>, same_dir: bool, tol: f64) -> bool {
     let unpack = |c: &NurbsCurve<3>| -> Option<Net> {
         let k = c.knots();
@@ -272,14 +284,21 @@ fn same_control_net(a: &NurbsCurve<3>, b: &NurbsCurve<3>, same_dir: bool, tol: f
     if ka.len() != kb.len() || pa.len() != pb.len() || pa.is_empty() {
         return false;
     }
-    let knot_gap = ka
-        .iter()
-        .zip(&kb)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0.0_f64, f64::max);
-    if !(knot_gap.is_finite() && knot_gap <= SAME_KNOTS) {
-        return false;
-    }
+    // One knot vector is read alike in both; else the normalising rounds too.
+    let knot_gap = if same_dir && a.knots() == b.knots() {
+        0.0
+    } else {
+        let gap = ka.iter().zip(&kb).map(|(x, y)| (x - y).abs());
+        gap.fold(0.0_f64, f64::max) + 8.0 * f64::EPSILON
+    };
+    let stretch = [&ka, &kb]
+        .into_iter()
+        .flat_map(|k| k.windows(2))
+        .filter_map(|w| match w {
+            [x, y] if y > x => Some(y - x),
+            _ => None,
+        })
+        .fold(1.0_f64, f64::min);
     let (Some(&(p0, wa0)), Some(&(_, wb0))) = (pa.first(), pb.first()) else {
         return false;
     };
@@ -287,18 +306,21 @@ fn same_control_net(a: &NurbsCurve<3>, b: &NurbsCurve<3>, same_dir: bool, tol: f
         return false;
     }
     let (mut pt_gap, mut weight_gap, mut span) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let (mut light, mut heavy) = (f64::INFINITY, 0.0_f64);
     for (&(p, wa), &(q, wb)) in pa.iter().zip(&pb) {
         let (ra, rb) = (wa / wa0, wb / wb0);
         let least = ra.min(rb);
         if !(least.is_finite() && least > 0.0) {
             return false;
         }
+        (light, heavy) = (light.min(least), heavy.max(ra.max(rb)));
         pt_gap = pt_gap.max((p - q).length());
         weight_gap = weight_gap.max((ra - rb).abs() / least);
         span = span.max((p - p0).length()).max((q - p0).length());
     }
     #[allow(clippy::cast_precision_loss)]
     let degree = ka.len().saturating_sub(pa.len() + 1).max(1) as f64;
-    let param = span * (2.0 * weight_gap + degree * knot_gap);
+    let knots = 16.0 * degree * (knot_gap / stretch) * (heavy / light);
+    let param = span * (2.0 * weight_gap + knots);
     param.is_finite() && pt_gap.is_finite() && pt_gap + param <= tol
 }

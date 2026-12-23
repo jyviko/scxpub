@@ -6812,3 +6812,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF7103): `Hyperbola::corner`, `Parabola::corner` are the closed forms, right to rounding at any distance. Before, scx intersected the tangents by their dot products, which squares the loss: up to 116 mm off at the origin.
 - Evidence: scx-curve `tests/nurbs_form.rs` `an_open_conic_s_form_is_the_conic_over_the_whole_arc`.
 - Row: none (scx right). Seen: pin 6fc7c8262c.
+
+
+
+### `pin-same-revolution-knots-in-a-short-stretch`
+
+**solidcore's reading of two surfaces of revolution as one from their generators' nets lets knots differ by 1e-12, which over a stretch no longer than that is a different surface.**
+- Input: the points (20, 0), (20, 5), (20, 10), (30, 15), (20, 20), (20, 25), (20, 30) in the half plane, degree 2, turned about z; between the ends 0 and 1 the knots 0.5 + (0, 4, 5, 9) 1e-13 on the one, 0.5 + (0, 1, 8, 9) 1e-13 on the other.
+- Truth: the bulge reaches 29.0 from the axis on the first and 25.6 on the second, so the surfaces are millimetres apart.
+- solidcore (pin 6fc7c8262c): `query/same_surface.rs` `same_meridian_control_net` bounds what the knots do by `degree * gap * span`, here 6e-12, so one surface at 1e-5. Read in the source, not run.
+- scx (row PF7361): carried the rule until then; the bound now holds the gap against the least stretch and the weights' spread, and what it does not prove goes to the certified comparison of the two curves.
+- Row: none. Evidence: crates/scx-surface/tests/same_revolution.rs `knots_a_little_apart_in_a_short_stretch_are_two_surfaces`.

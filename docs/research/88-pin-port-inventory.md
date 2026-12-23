@@ -150091,3 +150091,14 @@ After review (t2 1225Q): the wall's axis is read where it meets the flat, wherev
 normal by more than the tolerance over the height built in keeps the corners' path; the scope is checked before a size is refused; a setback, turn or
 corner style keeps the corners' path; the joined rim records the whole move of every join, common ends included, and a piece moved further than the
 approximation tolerance stays apart; the crease's band comes from the crease in the changes, and each band names the ask its edge is in.
+
+
+## PF7361 as built (12-23): one generator's net on knots a little apart
+
+- `same_revolution` read two generators' nets as one curve with knots up to 1e-12 apart, bounding what that does by `degree * gap * span` (the pin's rule). Over a
+  stretch between knots no longer than the gap the curve depends on the stretches' ratios, so two surfaces 3 mm apart were called one (docs/12
+  `pin-same-revolution-knots-in-a-short-stretch`).
+- The bound is now `16 degree (gap / least stretch) (greatest weight / least) span`, derived at `same_control_net`, with the normalising's rounding in the gap;
+  equal knot vectors have none. There is no allowance of its own for the knots. What it does not prove goes to `Curve::proved_together`, as before.
+- Knots a rounding apart (one net carried to another range) are still read as one with no search.
+- sampled: none. retries: none. splits: none.
