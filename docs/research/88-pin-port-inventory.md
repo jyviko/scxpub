@@ -161557,3 +161557,19 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+
+
+## PF7507 as built (12-23): a march crosses the seam before a crossing node, not the whole period to it
+
+- Fault: a walk that came within a step of a crossing node or a touch end was joined to it by one span, with the end's own uv. Where a
+  seam lay between the two, that uv was on the other side of the period (u 0.99 to 0), so the span ran the whole period back and could
+  not be certified: `ssi_pair`, `Uncertified`.
+- Fix (scx-ssi `general/march.rs`, `end_uv_from`): the end is taken at the copy the walk's own velocity leads to. Where that copy lies
+  past a seam the end is not joined yet; an ordinary step meets the seam, the run is cut there as at any seam, and the walk comes to the
+  end from the seam's other side. The same in Prove and Sample. An end on the seam is taken on the side the walk comes from.
+- 116 seam settings of the three spindles in both modes, 232 joins: 176 have the volume 3764.929775500 and 6 faces, 56 are refused, none
+  is wrong. Of the row's four settings x, y, z at 359, 1, 0 and 3, 2, 1 build in both modes and 1, 2, 3 in Prove.
+- Still refused, not traced: 48 in the first union, 44 of them `pcurve_loop_winds` (0.1, 0, 0 in both modes; 1, 2, 3 in Sample), and 8
+  in the second, `Stalled`, all in Prove with a seam 0.001 to 0.01 degrees from a touch.
+- Tests: scx-make `axes_spindles` `spindles_join_with_a_seam_beside_a_crossing`. sampled: none. retries: none.
