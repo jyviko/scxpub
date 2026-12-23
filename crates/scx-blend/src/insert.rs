@@ -16751,8 +16751,8 @@ impl Insert<'_> {
         // (two surfaces crossing nearly tangent beside the vertex, row PF4052): the turn is
         // cut off as its own edge, on its own parameter, so its tolerance scales with its own
         // box; the rest keeps the rib's parameter. Each piece keeps the rib's record.
-        // perf: two radius readings per marched rib; the check's searches only on a rib whose
-        // end reads below the tolerance
+        // perf: a radius scan per marched rib (16 readings a span); the check's searches only on
+        // a rib that reads below the tolerance somewhere
         for id in core::mem::take(&mut self.bendable) {
             let Some(e) = self.draft.edge(id) else {
                 continue;

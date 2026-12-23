@@ -31,12 +31,14 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::tol::within_contact_tol;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 /// The largest turn of a closing chord's pieces ([`close`]), in radians: 0.9 degree, so the
@@ -220,6 +222,42 @@ impl State {
         }
         let d = d * (1.0 / len);
         Some(if d.dot(along) < 0.0 { d * -1.0 } else { d })
+    }
+
+    /// The rates here, along `c` and along `v`, of the first surface's height along `n` less the
+    /// second's.
+    fn rise(&self, [c, v, n]: [Vec3; 3]) -> Option<[f64; 2]> {
+        let one = |e: Eval| {
+            let k = unit(e.su.cross(e.sv))?;
+            let up = k.dot(n);
+            (up.abs() > 0.5).then(|| [-k.dot(c) / up, -k.dot(v) / up])
+        };
+        let [a, b] = self.at;
+        let ([ac, av], [bc, bv]) = (one(a)?, one(b)?);
+        Some([ac - bc, av - bv])
+    }
+
+    /// The axes `[c, v, n]` the cut from here to `to` is read in ([`Branch`]): `n` the first
+    /// surface's normal here, `v` along the smaller of the two ends' [`Self::rise`]s, `c` across
+    /// both, on `to`'s side.
+    fn cut_axes(&self, to: &Self) -> Option<[Vec3; 3]> {
+        let chord = to.p - self.p;
+        let [a, _] = self.at;
+        let n = unit(a.su.cross(a.sv))?;
+        let x = unit(chord - n * chord.dot(n))?;
+        let y = n.cross(x);
+        let rise = |st: &Self| {
+            let [p, q] = st.rise([x, y, n])?;
+            Some(x * p + y * q)
+        };
+        let (here, there) = (rise(self)?, rise(to)?);
+        let v = unit(if here.length() <= there.length() {
+            here
+        } else {
+            there
+        })?;
+        let c = v.cross(n);
+        Some([if c.dot(chord) < 0.0 { c * -1.0 } else { c }, v, n])
     }
 }
 
@@ -681,7 +719,8 @@ pub(crate) fn between(
     let start = pair.state(uv0).ok_or(Miss::Declined)?;
     let fin = pair.state(uv1).ok_or(Miss::Declined)?;
     // A tangent end (row `BL7s`) has no direction: the march runs from the other end
-    // toward it and closes on it (see [`march`]); two tangent ends decline.
+    // toward it and closes on it (see [`march`]); two tangent ends decline (an end face's
+    // caller asks [`chord_between`] for those the cut is proved to join).
     match (start.tangent(chord), fin.tangent(chord)) {
         (Some(t0), Some(t1)) => {
             // the ends corrected, each inside the domains or just past a side of one, within
@@ -734,6 +773,659 @@ pub(crate) fn between(
         }
         (None, None) => Err(Miss::Declined),
     }
+}
+
+/// The rib of an end face between two ends that are both tangent ends to the march, where the
+/// surfaces do cross at each, at an angle under the march's thousandth of a radian (row
+/// `PF6164`: a wall round's end beside the wall's seam with a cone `1e-4` rad off it, and the
+/// cone's generator crossing the round `9e-5` mm on), and where the cut is proved one branch
+/// from the one end to the other ([`Branch::of`]).
+///
+/// It is their chord where the whole of it is proved within the tolerance of that branch
+/// ([`Branch::off`]). A branch that bows farther (a parabola, its bow a quarter of its run along
+/// the lean) is taken in cubic spans through places on it, along its own tangents, each proved
+/// so too: as few of 1, 2, 4 .. [`MOST_SPANS`] as hold. That the rib is the one crossing, within
+/// the tolerance, is proved in every mode; how far it stands off each surface is read at
+/// stations, the caller's record.
+///
+/// # Errors
+///
+/// [`Miss::Exhausted`]; [`Miss::Declined`] where the ends are not such a pair or no such rib is
+/// proved.
+pub(crate) fn chord_between(
+    a: &Surface,
+    b: &Surface,
+    dom: [Option<Extent2d>; 2],
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+    reach: f64,
+    budget: &mut Budget,
+) -> Result<Marched, Miss> {
+    let pair = Pair {
+        s: [a, b],
+        dom,
+        tol,
+    };
+    let [first, last] = near_tangent_ends(&pair, ends, reach).ok_or(Miss::Declined)?;
+    budget.charge(1)?;
+    let branch = Branch::of(&pair, &first, &last).ok_or(Miss::Declined)?;
+    if let Some(m) = branch.chord(&pair, &first, &last) {
+        return Ok(m);
+    }
+    let mut n = 1;
+    while n <= MOST_SPANS {
+        budget.charge(u64::from(n))?;
+        if let Some(m) = branch.spans(&pair, &first, &last, n) {
+            return Ok(m);
+        }
+        n *= 2;
+    }
+    Err(Miss::Declined)
+}
+
+/// The most spans [`chord_between`] takes a bowed branch in: a cubic through a parabola's ends
+/// along its tangents is off it by the fourth power of its length, so 16 cut the first's
+/// distance by 65536; a cut not held then is not this short crossing.
+const MOST_SPANS: u32 = 16;
+
+/// `ends` where both are tangent ends to the march and the surfaces cross at each.
+fn near_tangent_ends(
+    pair: &Pair<'_>,
+    ends: [(Point3, [Point2; 2]); 2],
+    reach: f64,
+) -> Option<[State; 2]> {
+    let [(p0, uv0), (p1, uv1)] = ends;
+    let len = (p1 - p0).length();
+    if len.is_nan() || len <= pair.tol {
+        return None;
+    }
+    let (start, fin) = (pair.state(uv0)?, pair.state(uv1)?);
+    if start.tangent(p1 - p0).is_some() || fin.tangent(p1 - p0).is_some() {
+        return None;
+    }
+    let first = touching(pair, start, p0, reach).ok()?;
+    let last = touching(pair, fin, p1, reach).ok()?;
+    let along = last.p - first.p;
+    first.direction(along, EFF_ZERO_SQRT)?;
+    last.direction(along, EFF_ZERO_SQRT)?;
+    // the far end's parameters on the start's turn of a periodic surface, as [`close`]'s
+    let (ua, a) = pair.foot(0, first.uv[0], last.p)?;
+    let (ub, b) = pair.foot(1, first.uv[1], last.p)?;
+    let last = State {
+        uv: [ua, ub],
+        p: last.p,
+        at: [a, b],
+    };
+    Some([first, last])
+}
+
+/// Where a state lies in a [`Branch`]'s axes, enclosed.
+struct Place {
+    c: Ivl,
+    v: Ivl,
+    /// Its two feet along `c` and `v`.
+    feet: [[Ivl; 2]; 2],
+    /// The most a foot of it stands off it along the rectangle.
+    beside: f64,
+    /// The most a foot stands off it along the heights.
+    high: f64,
+    /// The most its two feet stand off each other along the heights.
+    apart: f64,
+}
+
+impl Place {
+    fn of(pair: &Pair<'_>, st: &State, from: Point3, [c, v, n]: [Vec3; 3]) -> Option<Self> {
+        let less = |[lo, hi]: [Point3; 2], p: Point3| {
+            Vec3::new(
+                Ivl::new(lo.x, hi.x).sub_ulp(Ivl::from(p.x)),
+                Ivl::new(lo.y, hi.y).sub_ulp(Ivl::from(p.y)),
+                Ivl::new(lo.z, hi.z).sub_ulp(Ivl::from(p.z)),
+            )
+        };
+        // the feet's places enclosed: a zone for rounding would swamp a cut this flat
+        let foot = |k: usize| {
+            let uv = *st.uv.get(k)?;
+            let at = pair.s.get(k)?.box_over(Extent2d::from_corners(uv, uv)?)?;
+            Some(less([at.min(), at.max()], st.p))
+        };
+        let (a, b) = (foot(0)?, foot(1)?);
+        let beside = |x| {
+            Ivl::from(dot(x, c).mag())
+                .add_ulp(Ivl::from(dot(x, v).mag()))
+                .hi
+        };
+        let (ha, hb) = (dot(a, n), dot(b, n));
+        let to = less([st.p; 2], from);
+        let (to_c, to_v) = (dot(to, c), dot(to, v));
+        let along = |x| [to_c.add_ulp(dot(x, c)), to_v.add_ulp(dot(x, v))];
+        let out = Self {
+            c: to_c,
+            v: to_v,
+            feet: [along(a), along(b)],
+            beside: beside(a).max(beside(b)),
+            high: ha.mag().max(hb.mag()),
+            apart: ha.sub_ulp(hb).mag(),
+        };
+        (out.c.is_finite() && out.v.is_finite()).then_some(out)
+    }
+}
+
+/// One branch of the two surfaces' cut, proved to run from one end to the other over the whole
+/// span, by enclosures, no stations.
+///
+/// Each surface is shown to be a graph of heights along the first's normal `n` over a rectangle
+/// `R` across it ([`Graph::over`]), and `g` is the one's height less the other's: the cut over
+/// `R` is where `g = 0`. `R`'s side `v` runs along `g`'s gradient at the end where that is the
+/// smaller, its side `c` across: a near-tangent cut may leave that end straight across the
+/// chord (a parabola's vertex, where the other surface leans along a round's ruling), and over
+/// `c` it still runs one way. `R` spans the ends' places along `c`, a length `L`, and along `v`,
+/// `m` past each.
+///
+/// Let `g_v >= k > 0` over `R` (or the same negated), `-a <= g_c <= b`, and `|g| <= e` at the ends.
+/// From an end, up to `R`'s far side at the end's own place and along that side by `x`, `g` is at
+/// least `k m - e` less `a x` from the one end or `b (L - x)` from the other, whichever way the
+/// ends stand along `v`; so nowhere on that side under `k m - e - L a b / (a + b)`, and the near side
+/// has the same negated. Where that is above zero, `g` has opposite signs on the two sides and
+/// one zero between them at every place along `c`: the cut over `R` is one curve from end to
+/// end. Two separate cuts side by side (a plane through two generators of a cylinder, a hair
+/// under its crest) have opposite gradients, and are never joined.
+struct Branch {
+    axes: [Vec3; 3],
+    /// The first end, the axes' origin.
+    from: Point3,
+    graphs: [Graph; 2],
+    /// `k`.
+    clear: Ivl,
+    /// `R` between the ends, along `c` and along `v`.
+    inner: [Ivl; 2],
+    /// `R` with a margin past `inner`, from a surface's first foot: where its graph is proved.
+    sides: [Ivl; 2],
+    /// The first end's feet, along `c` and `v`.
+    start: [[Ivl; 2]; 2],
+    /// The most a length in space is over its root sum of squares along the axes.
+    skew: Ivl,
+}
+
+impl Branch {
+    fn of(pair: &Pair<'_>, first: &State, last: &State) -> Option<Self> {
+        let axes = first.cut_axes(last)?;
+        let skew = skew(axes)?;
+        let place = |st| Place::of(pair, st, first.p, axes);
+        let (start, end) = (place(first)?, place(last)?);
+        let beside = start.beside.max(end.beside);
+        let apart = start.apart.max(end.apart);
+        let (len, up) = (end.c, end.v);
+        if beside.is_nan() || len.lo.is_nan() || len.lo <= 4.0 * beside {
+            return None;
+        }
+        // the reach past the ends that the gradients at the ends ask for, four times over; what
+        // it proves is read after
+        let ([p, q], [r, s]) = (first.rise(axes)?, last.rise(axes)?);
+        let least = q.abs().min(s.abs());
+        // the gradient along `c` changes by `r - p` from end to end, and the box is grown past
+        // them
+        let past = 0.5 * (r - p).abs();
+        let back = lost(past + 0.0_f64.max(-p).max(-r), past + 0.0_f64.max(p).max(r));
+        let m = 4.0 * (apart + back * len.hi + 4.0 * beside * (q.abs().max(s.abs()) + 1.0)) / least;
+        if !(m.is_finite() && m > 0.0) {
+            return None;
+        }
+        // rounded out, so no less than `m` past either end
+        let inner = [
+            Ivl::new(0.0, len.hi),
+            Ivl::new(0.0_f64.min(up.lo), 0.0_f64.max(up.hi)).add_ulp(Ivl::new(-m, m)),
+        ];
+        // a place and its foot each stand off the first foot's by up to `2 beside` more, and as
+        // much again for a foot between the ends that stands farther off its place
+        let margin = Ivl::new(-4.0 * beside, 4.0 * beside);
+        let sides = inner.map(|x| x.add_ulp(margin));
+        let graph = |k| Graph::over(pair, k, [first, last], axes, sides);
+        let graphs = [graph(0)?, graph(1)?];
+        let [a, b] = &graphs;
+        let along = a.slope[0].sub_ulp(b.slope[0]);
+        let clear = Ivl::from(a.slope[1].sub_ulp(b.slope[1]).mig());
+        let (down, on) = (0.0_f64.max(-along.lo), 0.0_f64.max(along.hi));
+        let most = off(&graphs, beside, apart)
+            .add_ulp(Ivl::from(lost(down, on)).mul_ulp(Ivl::from(len.hi)));
+        (clear.mul_ulp(Ivl::from(m)).lo > most.hi).then_some(Self {
+            axes,
+            from: first.p,
+            graphs,
+            clear,
+            inner,
+            sides,
+            start: start.feet,
+            skew,
+        })
+    }
+
+    /// Whether both feet of `st`, at `at`, are proved on the two graphs, and the graphs' rates
+    /// cover the way from each foot to `at`: the foot's parameters lie in the box the graph was
+    /// proved over, on that lift, and it and `at` project into the rectangle it covers. The box
+    /// maps one to one onto the plane and meets every place of the rectangle, so the foot is
+    /// that place's one point of the graph. A second sheet's foot with the same projection (a
+    /// cylinder's far side) is outside the box.
+    fn on_graphs(&self, st: &State, at: &Place) -> bool {
+        let inside = |x: [Ivl; 2], from: [Ivl; 2]| {
+            x.into_iter()
+                .zip(from)
+                .zip(self.sides)
+                .all(|((x, from), side)| {
+                    let d = x.sub_ulp(from);
+                    d.lo >= side.lo && d.hi <= side.hi
+                })
+        };
+        self.graphs
+            .iter()
+            .zip(st.uv)
+            .zip(at.feet)
+            .zip(self.start)
+            .all(|(((g, uv), foot), from)| {
+                g.uv.contains_point(uv, 0.0) && inside(foot, from) && inside([at.c, at.v], from)
+            })
+    }
+
+    /// The most the straight piece from `a` to `b`, places on `R`, stands off the branch, in
+    /// space.
+    ///
+    /// Over the piece's run in `R`, `g` is no more than its ends' plus an eighth of its second
+    /// derivative along the whole run ([`Graph::bend`]). By `g_v >= k` the branch is within
+    /// that over `k` along `v`, at the same place along `c`. The height there is the piece's but
+    /// for the first surface's own sag over the run, its foot's height off the piece's ends,
+    /// and its slope over the step along `v`. Both places are [`Self::on_graphs`].
+    fn off(&self, a: &Place, b: &Place) -> Option<Ivl> {
+        let within = |p: &Place| {
+            let [c, v] = self.inner;
+            p.c.lo >= c.lo && p.c.hi <= c.hi && p.v.lo >= v.lo && p.v.hi <= v.hi
+        };
+        if !(within(a) && within(b)) {
+            return None;
+        }
+        let run = [b.c.sub_ulp(a.c), b.v.sub_ulp(a.v)];
+        let [s, t] = &self.graphs;
+        let (bs, bt) = (s.bend(self.axes, run)?, t.bend(self.axes, run)?);
+        let sag = |x: Ivl| Ivl::from(x.mag()).mul_ulp(Ivl::from(0.125));
+        let beside = a.beside.max(b.beside);
+        let g = off(&self.graphs, beside, a.apart.max(b.apart)).add_ulp(sag(bs.sub_ulp(bt)));
+        let step = g.div_ulp(self.clear);
+        let height = Ivl::from(a.high.max(b.high))
+            .add_ulp(Ivl::from(beside).mul_ulp(s.steep()))
+            .add_ulp(sag(bs))
+            .add_ulp(Ivl::from(s.slope[1].mag()).mul_ulp(step));
+        let most = step.add_ulp(height).mul_ulp(self.skew);
+        most.is_finite().then_some(most)
+    }
+
+    /// Whether the whole of `m`, the rib through `states`, is proved within the tolerance of the
+    /// branch: each span's Bezier points stand off its chord's by no less than the span does,
+    /// and the chord off the branch by [`Self::off`].
+    fn holds(&self, pair: &Pair<'_>, states: &[State], m: &Marched) -> Option<bool> {
+        let Curve::Nurbs(curve) = &m.curve else {
+            return None;
+        };
+        let places = states
+            .iter()
+            .map(|st| Place::of(pair, st, self.from, self.axes))
+            .collect::<Option<Vec<_>>>()?;
+        if !states
+            .iter()
+            .zip(&places)
+            .all(|(st, at)| self.on_graphs(st, at))
+        {
+            return Some(false);
+        }
+        let mut knots: Vec<f64> = curve.knots().to_vec();
+        knots.dedup();
+        if knots.len() != states.len() {
+            return Some(false);
+        }
+        for ((ps, sts), over) in places
+            .windows(2)
+            .zip(states.windows(2))
+            .zip(knots.windows(2))
+        {
+            let ([a, b], [sa, sb], [lo, hi]) = (ps, sts, over) else {
+                return None;
+            };
+            // the branch runs one way along `c`, and so must its rib
+            if b.c.lo <= a.c.hi {
+                return Some(false);
+            }
+            let points = curve.bezier_points(*lo, *hi)?;
+            let last = points.len().checked_sub(1)?;
+            let mut stray: f64 = 0.0;
+            for (i, x) in points.iter().enumerate() {
+                let f = Ivl::from(i as f64).div_ulp(Ivl::from(last as f64));
+                let mut sum = Ivl::from(0.0);
+                for ((x, p), q) in x
+                    .iter()
+                    .zip([sa.p.x, sa.p.y, sa.p.z])
+                    .zip([sb.p.x, sb.p.y, sb.p.z])
+                {
+                    let run = Ivl::from(q).sub_ulp(Ivl::from(p));
+                    let d = x.sub_ulp(Ivl::from(p)).sub_ulp(run.mul_ulp(f));
+                    sum = sum.add_ulp(d.mul_ulp(d));
+                }
+                stray = stray.max(Ivl::new(0.0, sum.hi).sqrt_ulp().hi);
+            }
+            let most = self.off(a, b)?.add_ulp(Ivl::from(stray));
+            if most.hi.is_nan() || most.hi > pair.tol {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
+    /// The straight rib from `first` to `last`, where it holds.
+    fn chord(&self, pair: &Pair<'_>, first: &State, last: &State) -> Option<Marched> {
+        let run = close_in(pair, first, last, 1, None)?;
+        let mut rib = Rib {
+            states: vec![*first],
+            leads: Vec::new(),
+            gap: 0.0,
+            retried: false,
+        };
+        rib.close_with(*first, run)?;
+        let m = cubic_rib(&rib, true)?;
+        self.holds(pair, &rib.states, &m)?.then_some(m)
+    }
+
+    /// The rib of `n` cubic spans through places on the branch equal runs apart along `c`, along
+    /// its tangents there, where it holds.
+    fn spans(&self, pair: &Pair<'_>, first: &State, last: &State, n: u32) -> Option<Marched> {
+        let [c, ..] = self.axes;
+        let lead = |st: &State| Rate::along(st, st.direction(c, EFF_ZERO_SQRT)?);
+        let mut rib = Rib {
+            states: vec![*first],
+            leads: Vec::new(),
+            gap: 0.0,
+            retried: false,
+        };
+        let mut from = lead(first)?;
+        for i in 1..=n {
+            let st = if i == n {
+                *last
+            } else {
+                let f = f64::from(i) / f64::from(n);
+                let guess = [0, 1].map(|k: usize| {
+                    let (a, b) = (first.uv.get(k), last.uv.get(k));
+                    a.zip(b).map(|(a, b)| a.lerp(*b, f))
+                });
+                let [Some(ua), Some(ub)] = guess else {
+                    return None;
+                };
+                pair.correct([ua, ub], first.p.lerp(last.p, f), c)?
+            };
+            let to = lead(&st)?;
+            rib.push(st, [from, to], 0.0);
+            from = to;
+        }
+        let mut m = cubic_rib(&rib, true)?;
+        let (Curve::Nurbs(curve), [Curve2::Nurbs(on_a), Curve2::Nurbs(on_b)]) = (&m.curve, &m.on)
+        else {
+            return None;
+        };
+        m.gap = pair.apart(curve, [on_a, on_b], (m.over.min(), m.over.max()), None)?;
+        if m.gap.is_nan() || m.gap > pair.tol {
+            return None;
+        }
+        self.holds(pair, &rib.states, &m)?.then_some(m)
+    }
+}
+
+/// The most a vector's length is over the root sum of squares of its products with `axes`. Where
+/// the axes' products with each other are off the unit matrix's by rows of at most `d` in sum,
+/// the squares sum to no less than `1 - d` of the length's square, and `1 / sqrt(1 - d)` is no
+/// more than `1 + d` for `d` up to a half. `None` past it.
+fn skew(axes: [Vec3; 3]) -> Option<Ivl> {
+    let mut most = 0.0_f64;
+    for (i, a) in axes.iter().enumerate() {
+        let a = Vec3::new(Ivl::from(a.x), Ivl::from(a.y), Ivl::from(a.z));
+        let mut row = Ivl::from(0.0);
+        for (j, b) in axes.iter().enumerate() {
+            let unit = Ivl::from(if i == j { 1.0 } else { 0.0 });
+            row = row.add_ulp(Ivl::from(dot(a, *b).sub_ulp(unit).mag()));
+        }
+        if row.hi.is_nan() || row.hi > 0.5 {
+            return None;
+        }
+        most = most.max(row.hi);
+    }
+    Some(Ivl::from(1.0).add_ulp(Ivl::from(most)))
+}
+
+/// `a b / (a + b)` for `a` and `b` not negative, rounded up.
+fn lost(a: f64, b: f64) -> f64 {
+    if a > 0.0 && b > 0.0 {
+        let (x, y) = (Ivl::from(a), Ivl::from(b));
+        x.mul_ulp(y).div_ulp(x.add_ulp(y)).hi.min(a).min(b)
+    } else {
+        0.0
+    }
+}
+
+/// The most the two heights differ at a place whose feet stand `beside` off it along the
+/// rectangle and `apart` from each other along the heights.
+fn off([a, b]: &[Graph; 2], beside: f64, apart: f64) -> Ivl {
+    Ivl::from(apart).add_ulp(Ivl::from(beside).mul_ulp(a.steep().add_ulp(b.steep())))
+}
+
+/// A surface proved a graph of heights over a rectangle, and its rates there.
+struct Graph {
+    /// The parameter box it is proved over, holding the rectangle's every place once.
+    uv: Extent2d,
+    /// The height's rates along the rectangle's two sides, over all of it.
+    slope: [Ivl; 2],
+    /// The rates of the places along the rectangle's two sides, by the parameters.
+    map: [[Ivl; 2]; 2],
+    /// The second partials (`uu`, `uv`, `vv`), where they are enclosed.
+    second: Option<[Vec3<Ivl>; 3]>,
+}
+
+impl Graph {
+    /// Surface `k` as heights along `n` over the rectangle `sides`, along `c` and `v` from
+    /// `ends[0]`, its reach past the ends more than their feet stand off them: `None` where not
+    /// proved.
+    ///
+    /// Over a parameter box holding both feet the map `P` onto the rectangle's plane has its
+    /// rates enclosed, their determinant clear of zero: `P` is then one to one on the box
+    /// (the mean-value form of `P(x) - P(y)`). Following a straight path in the rectangle from
+    /// the first foot, the parameters move by the inverse rates times the path, enclosed; that
+    /// stays inside the box, so the path is followed to its end, and every place of the
+    /// rectangle is met once in the box.
+    fn over(
+        pair: &Pair<'_>,
+        k: usize,
+        ends: [&State; 2],
+        [c, v, n]: [Vec3; 3],
+        sides: [Ivl; 2],
+    ) -> Option<Self> {
+        let s = pair.s.get(k)?;
+        let (from, to) = (*ends[0].uv.get(k)?, *ends[1].uv.get(k)?);
+        let at = ends[0].at.get(k)?;
+        let point = |d: Vec3| [Ivl::from(at.su.dot(d)), Ivl::from(at.sv.dot(d))];
+        // the box the rates at the first foot ask for, half as wide again and holding the
+        // other foot
+        let grown = |x: f64, d: Ivl, y: f64| {
+            let h = 0.25 * (d.hi - d.lo);
+            ((x + d.lo - h).min(y - h), (x + d.hi + h).max(y + h))
+        };
+        let [du, dv] = moved([point(c), point(v)], sides)?;
+        let (u0, u1) = grown(from.x, du, to.x);
+        let (v0, v1) = grown(from.y, dv, to.y);
+        let uv = Extent2d::from_corners(Point2::new(u0, v0), Point2::new(u1, v1))?;
+        // a bounded surface past its side has no one formula here
+        if let Some(Some(d)) = pair.dom.get(k)
+            && !(u0 >= d.x_min() && u1 <= d.x_max() && v0 >= d.y_min() && v1 <= d.y_max())
+        {
+            return None;
+        }
+        let partials = Partials::over(s, uv)?;
+        let rates = |d: Vec3| partials.along(d);
+        let map = [rates(c)?, rates(v)?];
+        let [du, dv] = moved(map, sides)?;
+        let holds = |x: f64, d: Ivl, lo: f64, hi: f64| {
+            let to = Ivl::from(x).add_ulp(d);
+            to.lo > lo && to.hi < hi
+        };
+        if !(holds(from.x, du, u0, u1) && holds(from.y, dv, v0, v1)) {
+            return None;
+        }
+        // the rectangle's places are in the box the moves reach, no wider than the one they were
+        // proved in: the rates are read again there
+        let reached = |x: f64, d: Ivl, y: f64| {
+            let to = Ivl::from(x).add_ulp(d);
+            (to.lo.min(y), to.hi.max(y))
+        };
+        let ((u0, u1), (v0, v1)) = (reached(from.x, du, to.x), reached(from.y, dv, to.y));
+        let uv = Extent2d::from_corners(Point2::new(u0, v0), Point2::new(u1, v1))?;
+        let partials = Partials::over(s, uv)?;
+        let rates = |d: Vec3| partials.along(d);
+        let map = [rates(c)?, rates(v)?];
+        // the height's rates along the parameters, by the inverse rates of the map
+        let [[cu, cv], [vu, vv]] = map;
+        let det = cu.mul_ulp(vv).sub_ulp(cv.mul_ulp(vu));
+        let [nu, nv] = rates(n)?;
+        let slope = [
+            nu.mul_ulp(vv).sub_ulp(nv.mul_ulp(vu)).div_ulp(det),
+            nv.mul_ulp(cu).sub_ulp(nu.mul_ulp(cv)).div_ulp(det),
+        ];
+        slope.iter().all(|x| x.is_finite()).then_some(Self {
+            uv,
+            slope,
+            map,
+            second: partials.second(),
+        })
+    }
+
+    /// The height's second derivative along a straight run of the rectangle, by the share of the
+    /// whole `run`, over the rectangle: `None` where the second partials are not enclosed.
+    ///
+    /// The parameters `w` over the run move at the inverse rates times it, and the place at a
+    /// constant rate. `n - h_c c - h_v v` is across both partials, so along it `S(w)''` has
+    /// nothing of `w''`: it is `S_ww [w', w']` there, and with no second derivative along `c` or
+    /// `v`, it is the height's.
+    fn bend(&self, [c, v, n]: [Vec3; 3], run: [Ivl; 2]) -> Option<Ivl> {
+        let [uu, uv, vv] = self.second?;
+        let [du, dv] = moved(self.map, run)?;
+        let [hc, hv] = self.slope;
+        let on = |x: Vec3<Ivl>| {
+            dot(x, n)
+                .sub_ulp(dot(x, c).mul_ulp(hc))
+                .sub_ulp(dot(x, v).mul_ulp(hv))
+        };
+        let cross = du.mul_ulp(dv).mul_ulp(Ivl::from(2.0));
+        Some(
+            on(uu)
+                .mul_ulp(du.mul_ulp(du))
+                .add_ulp(on(uv).mul_ulp(cross))
+                .add_ulp(on(vv).mul_ulp(dv.mul_ulp(dv))),
+        )
+    }
+
+    /// The most the height changes for a unit moved in the rectangle's plane, over the two
+    /// sides' sum.
+    fn steep(&self) -> Ivl {
+        Ivl::from(self.slope[0].mag()).add_ulp(Ivl::from(self.slope[1].mag()))
+    }
+}
+
+/// A surface's two partials over a parameter box, enclosed.
+// one at a time, on the stack: a box for the larger would only add an allocation
+#[allow(clippy::large_enum_variant)]
+enum Partials<'s> {
+    /// About the box's middle: the partials there, the second partials over the box, and the
+    /// half sides. Its width is first order in the box, with no more than the turn itself.
+    Middle {
+        at: [Vec3<Ivl>; 2],
+        second: [Vec3<Ivl>; 3],
+        half: [Ivl; 2],
+    },
+    /// Over the box as the surface's form gives them: a net with a knot inside (its partials
+    /// may jump there) and a surface with no second partials enclosed.
+    Whole(scx_surface::AlongForm<'s>),
+}
+
+impl<'s> Partials<'s> {
+    fn over(s: &'s Surface, uv: Extent2d) -> Option<Self> {
+        let knot = |axis, lo, hi| {
+            matches!(s, Surface::Nurbs(_))
+                && s.piece_breaks(axis, lo, hi).is_none_or(|k| !k.is_empty())
+        };
+        let mid = uv.mid();
+        if !knot(ParamAxis::U, uv.x_min(), uv.x_max())
+            && !knot(ParamAxis::V, uv.y_min(), uv.y_max())
+            && let Some(over) = s.jet_over(uv)
+            && let Some(at) = Extent2d::from_corners(mid, mid).and_then(|m| s.jet_over(m))
+        {
+            let half = |m: f64, lo: f64, hi: f64| {
+                let h = Ivl::from(hi)
+                    .sub_ulp(Ivl::from(m))
+                    .hull(Ivl::from(m).sub_ulp(Ivl::from(lo)))
+                    .mag();
+                Ivl::new(-h, h)
+            };
+            return Some(Self::Middle {
+                at: [at.su, at.sv],
+                second: [over.suu, over.suv, over.svv],
+                half: [
+                    half(mid.x, uv.x_min(), uv.x_max()),
+                    half(mid.y, uv.y_min(), uv.y_max()),
+                ],
+            });
+        }
+        s.along_form(uv).map(Self::Whole)
+    }
+
+    fn second(&self) -> Option<[Vec3<Ivl>; 3]> {
+        match self {
+            Self::Middle { second, .. } => Some(*second),
+            Self::Whole(_) => None,
+        }
+    }
+
+    /// The rates of `dir . S` along the two parameters over the box.
+    fn along(&self, dir: Vec3) -> Option<[Ivl; 2]> {
+        let dot = |x| dot(x, dir);
+        match self {
+            Self::Whole(f) => f.along(dir).map(|a| [a.du, a.dv]),
+            Self::Middle {
+                at: [su, sv],
+                second: [suu, suv, svv],
+                half: [hu, hv],
+            } => {
+                let (uu, ub, bb) = (dot(*suu), dot(*suv), dot(*svv));
+                let rate =
+                    |m, a: Ivl, b: Ivl| dot(m).add_ulp(a.mul_ulp(*hu)).add_ulp(b.mul_ulp(*hv));
+                Some([rate(*su, uu, ub), rate(*sv, ub, bb)])
+            }
+        }
+    }
+}
+
+/// The parameters' moves for a move of `sides` in a plane the map with rates `[[cu, cv],
+/// [vu, vv]]` goes onto: `None` where the rates' determinant is not clear of zero.
+fn moved([[cu, cv], [vu, vv]]: [[Ivl; 2]; 2], [c, v]: [Ivl; 2]) -> Option<[Ivl; 2]> {
+    let det = cu.mul_ulp(vv).sub_ulp(cv.mul_ulp(vu));
+    if !(det.is_finite() && det.mig() > 0.0) {
+        return None;
+    }
+    let out = [
+        vv.mul_ulp(c).sub_ulp(cv.mul_ulp(v)).div_ulp(det),
+        cu.mul_ulp(v).sub_ulp(vu.mul_ulp(c)).div_ulp(det),
+    ];
+    out.iter().all(|x| x.is_finite()).then_some(out)
+}
+
+fn dot(x: Vec3<Ivl>, d: Vec3) -> Ivl {
+    x.x.mul_ulp(Ivl::from(d.x))
+        .add_ulp(x.y.mul_ulp(Ivl::from(d.y)))
+        .add_ulp(x.z.mul_ulp(Ivl::from(d.z)))
+}
+
+fn unit(v: Vec3) -> Option<Vec3> {
+    let l = v.length();
+    (l > 0.0 && l.is_finite()).then(|| v * (1.0 / l))
 }
 
 /// An end of a rib the caller has ruled one place with the end surface though the two
@@ -2769,6 +3461,7 @@ mod tests {
     use super::*;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
+    use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::{Cone, Cylinder, Plane, Sphere, Torus};
 
     const TOL: f64 = 5e-7;
@@ -3231,6 +3924,214 @@ mod tests {
         assert_eq!(got.err(), Some(Miss::Declined));
     }
 
+    /// Row PF6164: a plane through a point of a cylinder (radius 3), leaning `1e-4` rad along
+    /// its axis from the tangent plane there, crosses it in `z = y^2 / 6e-4`. From that point
+    /// to the one at `y = 9e-5` the surfaces cross at `1e-4` rad, under the march's tangent
+    /// angle at both ends. The rib is the chord: on both surfaces, and the cut nowhere farther
+    /// from it than its `z` run's quarter, `3.4e-6`, within the tolerance.
+    #[test]
+    fn a_short_rib_between_two_near_tangent_ends_is_its_chord() {
+        let a = cylinder(3.0);
+        let b = plane(Point3::new(3.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 1e-4));
+        let on_cut = |y: f64| {
+            let x = (9.0 - y * y).sqrt();
+            Point3::new(x, y, y * y / (3.0 + x) / 1e-4)
+        };
+        let (p, q) = (on_cut(0.0), on_cut(9e-5));
+        let tol = 5e-6;
+        let ends = [feet(&a, &b, p), feet(&a, &b, q)];
+        let (dom, budget) = ([None, None], &mut Budget::new(1_000_000));
+        let got = chord_between(&a, &b, dom, ends, tol, 1e-6, budget).unwrap();
+        // the march itself still declines two tangent ends
+        let march = between(&a, &b, dom, ends, tol, 1e-6, None, budget, &Stop::new());
+        assert_eq!(march.err(), Some(Miss::Declined));
+        assert!(got.tangent_end && got.gap < 1e-8, "{got:?}");
+        let at = |f: f64| {
+            got.curve
+                .point(got.over.min() + (got.over.max() - got.over.min()) * f)
+        };
+        assert!((at(0.0) - p).length() < 1e-9 && (at(1.0) - q).length() < 1e-9);
+        for f in [0.25, 0.5, 0.75] {
+            let x = at(f);
+            assert!((x - on_cut(x.y)).length() < 3.5e-6, "{x:?}");
+        }
+    }
+
+    /// A cut that bows farther than the tolerance from its ends' chord is not that chord: the
+    /// test above to `y = 3e-4`, where the cut runs `1.5e-4` up the axis and the chord stands
+    /// 3.75e-5 off it halfway, though within 4e-9 of both surfaces. The rib follows the cut, and
+    /// so crosses a rail lying between the two where the cut does: the ring `z = 5.625e-5`
+    /// round the cylinder at `y = 1.837e-4`, the chord at 1.125e-4. Each way along.
+    #[test]
+    fn a_short_rib_follows_a_cut_that_bows_off_its_chord() {
+        let a = cylinder(3.0);
+        let lean = 1e-4;
+        let b = plane(Point3::new(3.0, 0.0, 0.0), Vec3::new(1.0, 0.0, lean));
+        let on_cut = |y: f64| {
+            let x = (9.0 - y * y).sqrt();
+            Point3::new(x, y, y * y / (3.0 + x) / lean)
+        };
+        let (p, q) = (on_cut(0.0), on_cut(3e-4));
+        let tol = 5e-6;
+        for ends in [[p, q], [q, p]] {
+            let feet = ends.map(|p| feet(&a, &b, p));
+            let budget = &mut Budget::new(1_000_000);
+            let got = chord_between(&a, &b, [None, None], feet, tol, 1e-6, budget).unwrap();
+            assert!(got.tangent_end && got.gap < 1e-7, "{got:?}");
+            let at = |f: f64| {
+                got.curve
+                    .point(got.over.min() + (got.over.max() - got.over.min()) * f)
+            };
+            assert!((at(0.0) - ends[0]).length() < 1e-9 && (at(1.0) - ends[1]).length() < 1e-9);
+            let mut across = Vec::new();
+            for i in 0..1000 {
+                let (x, next) = (at(f64::from(i) / 1000.0), at(f64::from(i + 1) / 1000.0));
+                assert!((x - on_cut(x.y)).length() <= tol, "{i}: {x:?}");
+                let ring = 5.625e-5;
+                if (x.z < ring) != (next.z < ring) {
+                    across.push(x.y);
+                }
+            }
+            let [y] = across[..] else {
+                panic!("crosses the ring {across:?}")
+            };
+            assert!((y - (6.0 * lean * 5.625e-5_f64).sqrt()).abs() < tol, "{y}");
+        }
+    }
+
+    /// A rib is held to the sheets its branch was proved on. One net carries two flat walls,
+    /// `x = 3 - 1e-4 z` and, folded back, its mirror image `x = 1e-4 z - 3`: each cuts the
+    /// radius 3 cylinder in `z = y^2 / 6e-4`. On the `+x` wall from `y = 0` to `1e-4` the rib
+    /// through the cut's point halfway holds. That point's mirror image is on both surfaces too,
+    /// its two feet together, and has the same place across the first normal, 6 off in height:
+    /// a rib through it is not held.
+    #[test]
+    fn a_rib_through_a_second_sheet_is_not_held() {
+        let (a, lean) = (cylinder(3.0), 1e-4_f64);
+        let row = |side: f64, y: f64| [-1.0, 1.0].map(|z| [side * (3.0 - lean * z), y, z]);
+        let points = [
+            row(1.0, -1.0),
+            row(1.0, 1.0),
+            row(-1.0, 1.0),
+            row(-1.0, -1.0),
+        ]
+        .concat();
+        let b = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(4, 2, points).unwrap(),
+                None,
+            )
+            .unwrap(),
+        ));
+        let pair = Pair {
+            s: [&a, &b],
+            dom: [None, None],
+            tol: 5e-6,
+        };
+        let on = |side: f64, y: f64| {
+            let x = (9.0 - y * y).sqrt();
+            let p = Point3::new(side * x, y, y * y / (3.0 + x) / lean);
+            pair.state(feet(&a, &b, p).1).unwrap()
+        };
+        let (first, last) = (on(1.0, 0.0), on(1.0, 1e-4));
+        let branch = Branch::of(&pair, &first, &last).unwrap();
+        let held = |mid: State| {
+            let mut rib = Rib {
+                states: vec![first],
+                leads: Vec::new(),
+                gap: 0.0,
+                retried: false,
+            };
+            rib.close_with(first, vec![(mid, 0.0), (last, 0.0)])
+                .unwrap();
+            let m = cubic_rib(&rib, true).unwrap();
+            branch.holds(&pair, &rib.states, &m)
+        };
+        assert_eq!(held(on(1.0, 5e-5)), Some(true));
+        let far = on(-1.0, 5e-5);
+        assert!((far.at[0].p - far.at[1].p).length() < 1e-12 && far.p.x < -2.9);
+        assert_eq!(held(far), Some(false));
+    }
+
+    /// The chord's proof reads places, not a zone for them: with the cylinder and the plane of
+    /// the test above moved by 2000 and the lean 2e-5 rad, the cut's branch from the foot to
+    /// `y = 4e-5` is proved as at the origin.
+    #[test]
+    fn a_flat_cut_is_proved_one_branch_far_from_the_origin() {
+        for far in [0.0, 2000.0] {
+            let frame = Frame::new(
+                Point3::new(far, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            );
+            let a = Surface::Cylinder(
+                Cylinder::new(frame.unwrap(), Length::from_mm(3.0), Sense::Forward).unwrap(),
+            );
+            let lean = 2e-5;
+            let b = plane(Point3::new(far + 3.0, 0.0, 0.0), Vec3::new(1.0, 0.0, lean));
+            let on_cut = |y: f64| {
+                let x = (9.0 - y * y).sqrt();
+                Point3::new(far + x, y, y * y / (3.0 + x) / lean)
+            };
+            let ends = [feet(&a, &b, on_cut(0.0)), feet(&a, &b, on_cut(4e-5))];
+            let budget = &mut Budget::new(1_000_000);
+            let got = chord_between(&a, &b, [None, None], ends, 5e-6, 1e-6, budget);
+            assert!(got.is_ok(), "{far}");
+        }
+    }
+
+    /// A cut that two near-tangent crossings do not share is never bridged, though the chord
+    /// between them lies on both surfaces within the tolerance: the plane `x = sqrt(9 - h^2)`
+    /// (`h` = 3e-4) cuts the radius 3 cylinder in two generators, `y = -h` and `y = h`. The
+    /// surfaces cross at each at `1e-4` rad, and the chord across (6e-4 long, 1.5e-8 off the
+    /// cylinder) stands `h` from either in its middle. So too along a slant between them, from
+    /// one generator to a point up the other. Along one generator the cut is the chord.
+    #[test]
+    fn a_chord_between_two_separate_cuts_is_declined() {
+        let h = 3e-4_f64;
+        let x = (9.0 - h * h).sqrt();
+        let a = cylinder(3.0);
+        let b = plane(Point3::new(x, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let budget = &mut Budget::new(1_000_000);
+        let mut ask = |p: Point3, q: Point3| {
+            let ends = [feet(&a, &b, p), feet(&a, &b, q)];
+            let dom = [None, None];
+            let march = between(&a, &b, dom, ends, 5e-6, 1e-6, None, budget, &Stop::new());
+            assert_eq!(march.err(), Some(Miss::Declined));
+            let chord = chord_between(&a, &b, dom, ends, 5e-6, 1e-6, budget);
+            chord.map(|m| m.gap)
+        };
+        for z in [0.0, 1e-4, 6e-4, 6e-3, 1.0] {
+            let got = ask(Point3::new(x, -h, 0.0), Point3::new(x, h, z));
+            assert_eq!(got.err(), Some(Miss::Declined), "{z}");
+        }
+        let got = ask(Point3::new(x, h, 0.0), Point3::new(x, h, 6e-4));
+        assert!(got.is_ok_and(|gap| gap < 1e-9));
+    }
+
+    /// An end off the cut is not joined to it, though its feet are within the tolerance of each
+    /// other: the plane leaning `1e-4` rad through the radius 3 cylinder's ruling at its foot cuts
+    /// it in `z = y^2 / (6 lean)`. A place on the cylinder `6e-4` up at `y` = 1e-4 stands 5.8e-8
+    /// off the plane and 5.8e-4 from the cut (1.7e-5 up there). The place on the cut is joined.
+    #[test]
+    fn an_end_off_a_flat_cut_is_not_joined_to_it() {
+        let lean = 1e-4;
+        let a = cylinder(3.0);
+        let b = plane(Point3::new(3.0, 0.0, 0.0), Vec3::new(1.0, 0.0, lean));
+        let y = 1e-4_f64;
+        let x = (9.0 - y * y).sqrt();
+        let joined = |z: f64| {
+            let foot = feet(&a, &b, Point3::new(3.0, 0.0, 0.0));
+            let ends = [foot, feet(&a, &b, Point3::new(x, y, z))];
+            let budget = &mut Budget::new(1_000_000);
+            chord_between(&a, &b, [None, None], ends, 5e-6, 1e-6, budget).is_ok()
+        };
+        assert!(joined(y * y / (3.0 + x) / lean));
+        assert!(!joined(6e-4));
+    }
+
     /// Both ends tangent and no rib between them: along a ruling where the plane touches the
     /// cylinder, the surfaces do not turn apart anywhere; and where a cylinder across touches
     /// the first twice, the normals are parallel at both ends and the cut between them is a
@@ -3638,9 +4539,9 @@ mod tests {
             k.extend(vec![1.0; n]);
             KnotVector::new(n - 1, k).unwrap()
         };
-        let w = w.map(|w| scx_nurbs_surface::Net::new(rows, cols, w).unwrap());
-        let pts = scx_nurbs_surface::Net::new(rows, cols, pts).unwrap();
-        let n = scx_nurbs_surface::NurbsSurface::new(knots(rows), knots(cols), pts, w).unwrap();
+        let w = w.map(|w| Net::new(rows, cols, w).unwrap());
+        let pts = Net::new(rows, cols, pts).unwrap();
+        let n = NurbsSurface::new(knots(rows), knots(cols), pts, w).unwrap();
         Surface::Nurbs(Arc::new(n))
     }
 

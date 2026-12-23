@@ -7,7 +7,7 @@ use scx_lab::case::Value;
 use scx_lab::run::{Mode, ModeReport, run, shown_body};
 use scx_lab::taper::{Piece, Profile};
 use scx_lab::{Point, load};
-use scx_num::fmath;
+use scx_num::{Basis, Claim, Owed, fmath};
 
 const CASE: &str = include_str!("../cases/tapered_stadium.rhai");
 const PI: f64 = core::f64::consts::PI;
@@ -253,8 +253,7 @@ fn the_waist_is_the_stadium_without_its_discs() {
 /// Q = (c + d) n + s u, s = s0 sqrt(1 - 2 d / (R - c)), x = 0.000955255305 at o = 1e-3 and
 /// 5 degrees. At that offset and at 7.46e-5 and 15 degrees, before Fillet1: the break's
 /// generator runs up the boss from Q, both its ends on Q's generator to 1e-7 mm, and only one
-/// vertex lies within 1e-3 of Q (no stray break beside the joint). After Fillet1 (at 5e-4 in
-/// place of 1e-3, PF6164) the generator, extended down to the round, on Q's to the zone, and
+/// vertex lies within 1e-3 of Q (no stray break beside the joint). After Fillet1 the generator, extended down to the round, on Q's to the zone, and
 /// no stray vertex at Q. The face gates met.
 #[test]
 fn the_raised_halves_break_where_the_drafted_line_meets_the_top() {
@@ -287,16 +286,7 @@ fn the_raised_halves_break_where_the_drafted_line_meets_the_top() {
             let q = q_at(o, s);
             assert!((q[0] - 0.000_955_255_305).abs() < 1e-12, "{q:?}");
         }
-        // Fillet1 at o >= 9e-4 (5 degrees) on this body is invalid (FacesCross; before the Q
-        // split a blend_trim defect), and the round's end on the break drifts off it with
-        // the offset (2.6e-6 mm at 7.46e-5 and 15 degrees, 1.01e-5 at 8e-4): a round bug of
-        // its own, PF6164. After Fillet1 the check runs at 5e-4 instead.
-        let rounds = if o == 1e-3 {
-            vec![("none", o), ("on", 5e-4)]
-        } else {
-            vec![("none", o), ("on", o)]
-        };
-        for (fillet1, o) in rounds {
+        for fillet1 in ["none", "on"] {
             let s = s0_at(o) * (1.0 - 2.0 * d / (r0 - c_at(o))).sqrt();
             let q = q_at(o, s);
             let point = at(&[
@@ -359,17 +349,48 @@ fn the_raised_halves_break_where_the_drafted_line_meets_the_top() {
     }
 }
 
-/// PF6164: Fillet1 on the merged body with raised halves, past the 5e-4 control. Target: at
-/// o = 8e-4 and 1e-3 (5 degrees) the rounded body is clean (today 1e-3 is invalid, two
-/// faces crossing, from 9e-4 on) and the break's generator, extended down the end cone to
-/// the round, keeps both ends on Q's generator to the zone (today 1.01e-5 mm off at 8e-4,
-/// before the crossing appears; 2.6e-6 at 7.46e-5 and 15 degrees).
+/// PF6164: Fillet1 (radius 3) on the merged body with raised halves. The round takes the
+/// break's foot Q, so the break's generator runs on down the end cone to the round. At the
+/// round's lower end A it passes beside A on the cone, `h` off the wall's plane, and there the
+/// round is tangent to the wall and leaves it by `s^2 / 2r`: generator and round cross at
+/// `s = sqrt(2 r h)` up the wall, 8.824e-5 mm in height at `o = 1e-3` and 5 degrees, 1.040e-4
+/// at 7. At every offset and draft, in both modes: a clean body of 11 faces (the unrounded
+/// body's 10 and the round), and the generator ends at that crossing, on Q's generator. Only
+/// where it passes A within the blend's tolerance (5e-6; 3.8e-6 at `o = 3e-4` and 5 degrees) it
+/// ends at A. So too with the body 2000 along x, where the round's cut turns at its knee just
+/// past its first station and not at it (PF7001).
+/// Before, it ended at A up to four tolerances off, and wherever `h` was under 1e-9: the body
+/// crossed itself at 5 degrees from `o = 8.2e-4`, at 15 from 5e-4.
 #[test]
-#[ignore = "PF6164: Fillet1 on raised halves drifts off the break, then crosses faces from o = 9e-4"]
 fn fillet1_on_the_raised_halves_keeps_the_break_on_its_generator_at_any_offset() {
     let (r0, l, h): (f64, f64, f64) = (10.0, 30.0, 10.0);
-    let d = h * fmath::tan(5.0 * PI / 180.0);
-    for o in [8e-4_f64, 1e-3] {
+    let points = [
+        (3e-4_f64, 5.0, 0.0),
+        (5e-4, 5.0, 0.0),
+        (8e-4, 5.0, 0.0),
+        (8.2e-4, 5.0, 0.0),
+        (8.5e-4, 5.0, 0.0),
+        (9e-4, 5.0, 0.0),
+        (1e-3, 5.0, 0.0),
+        (1e-3, 7.0, 0.0),
+        (5e-4, 15.0, 0.0),
+        (1e-3, 15.0, 0.0),
+        (3e-4, 7.0, 0.0),
+        (8e-4, 5.0, 2000.0),
+        (1e-3, 5.0, 2000.0),
+        (1e-3, 7.0, 2000.0),
+        (8e-4, 15.0, 2000.0),
+    ];
+    // the case with every part moved by 2000 along x
+    let far = CASE
+        .replace("frame([0.0, 0.0, 0.0]", "frame([2000.0, 0.0, 0.0]")
+        .replace("frame([0.0, 0.0, H]", "frame([2000.0, 0.0, H]")
+        .replace("meeting(body, [L,", "meeting(body, [2000.0 + L,");
+    for ((o, draft, x), mode) in points
+        .into_iter()
+        .flat_map(|p| [Mode::Prove, Mode::Sample].map(|m| (p, m)))
+    {
+        let d = h * fmath::tan(draft * PI / 180.0);
         let p = [o, -((r0 - o) * (r0 + o)).sqrt()];
         let (ux, uy) = (l - p[0], -r0 - p[1]);
         let ul = fmath::hypot(ux, uy);
@@ -382,15 +403,34 @@ fn fillet1_on_the_raised_halves_keeps_the_break_on_its_generator_at_any_offset()
         let point = at(&[
             ("rise", Value::Num(10.0)),
             ("offset", Value::Num(o)),
+            ("draft", Value::Num(draft)),
             ("cones", Value::Text("above".into())),
             ("discs", Value::Text("halves".into())),
             ("fillet1", Value::Text("on".into())),
         ]);
-        let m = sample(CASE, &point);
-        assert!(m.not_made.is_none() && m.unmet.is_empty(), "{o}: {m:?}");
-        let case = load(CASE, &point).unwrap_or_default();
-        let body = shown_body(&case, Mode::Sample).unwrap();
-        let angle = |v: scx_num::vector3d::Point3| fmath::atan2(v.y, v.x);
+        let source = if x == 0.0 { CASE } else { far.as_str() };
+        let case = load(source, &point).unwrap_or_default();
+        let m = run(&case, &[mode]).modes.into_iter().next().unwrap();
+        assert!(
+            m.not_made.is_none() && m.unmet.is_empty(),
+            "{o} {draft} {x}: {m:?}"
+        );
+        let body = shown_body(&case, mode).unwrap();
+        assert_eq!(body.faces().count(), 11, "{o} {draft} {x}");
+        let angle = |v: scx_num::vector3d::Point3| fmath::atan2(v.y, v.x - x);
+        // A's height, and the generator's point there off the wall
+        let radius = 3.0;
+        let (sin, cos) = (
+            fmath::sin(draft * PI / 180.0),
+            fmath::cos(draft * PI / 180.0),
+        );
+        let foot = h - radius * cos * cos / (1.0 + sin);
+        let slope = sin / cos;
+        let rho = r0 - foot * slope;
+        let off_wall =
+            (rho * (n[0] * fmath::cos(want) + n[1] * fmath::sin(want)) - (c + foot * slope)).abs()
+                * cos;
+        let crossing = foot + (2.0 * radius * off_wall).sqrt() * cos;
         let up = body
             .edges()
             .find(|e| {
@@ -398,15 +438,43 @@ fn fillet1_on_the_raised_halves_keeps_the_break_on_its_generator_at_any_offset()
                 let hi = if a.z > b.z { a } else { b };
                 (hi.z - (h + 10.0)).abs() < 1e-6
                     && (angle(hi) - want).abs() < 1e-3
-                    && fmath::hypot(hi.x, hi.y) < r0
+                    && fmath::hypot(hi.x - x, hi.y) < r0
             })
-            .unwrap_or_else(|| panic!("{o}: no break up the boss"));
-        for e in [up.start().point(), up.end().point()] {
-            let off = (angle(e) - want).abs() * fmath::hypot(e.x, e.y);
+            .unwrap_or_else(|| panic!("{o} {draft} {x}: no break up the boss"));
+        let (a, b) = (up.start().point(), up.end().point());
+        let (lo, hi) = if a.z < b.z { (a, b) } else { (b, a) };
+        let off =
+            |e: scx_num::vector3d::Point3| (angle(e) - want).abs() * fmath::hypot(e.x - x, e.y);
+        assert!(off(hi) < 1e-7, "{o} {draft} {x}: top {hi:?}");
+        if (o, draft) == (3e-4, 5.0) {
             assert!(
-                off < 1e-5,
-                "{o}: break end {e:?} {off} mm off Q's generator"
+                off(lo) < 5.1e-6 && (lo.z - foot).abs() < 1e-6,
+                "{o} {draft} {x} {mode:?}: end {lo:?}, {} off Q's generator, A at {foot}",
+                off(lo)
             );
+        } else {
+            assert!(
+                off(lo) < 1e-7 && (lo.z - crossing).abs() < 1e-6,
+                "{o} {draft} {x} {mode:?}: end {lo:?}, {} off Q's generator, crossing at {crossing}",
+                off(lo)
+            );
+            // the cut from A to that crossing, a chord where the cut bows no farther from it
+            // than the tolerance: on both surfaces, proved so in Prove and owed so in Sample
+            let chord = body
+                .edges()
+                .filter(|e| e.id() != up.id())
+                .find(|e| {
+                    let ends = [e.start().point(), e.end().point()];
+                    ends.contains(&lo) && ends.iter().any(|p| (p.z - foot).abs() < 1e-6)
+                })
+                .unwrap_or_else(|| panic!("{o} {draft} {x}: no cut from A"));
+            let basis = chord.accuracy().map(|r| r.basis);
+            let as_owed = match (mode, basis) {
+                (Mode::Prove, Some(Basis::Certified(c))) => c.claim == Claim::CurveOnSurfaces,
+                (_, Some(Basis::Deferred { owed })) => owed == Owed::RibOnSurfaces,
+                _ => false,
+            };
+            assert!(as_owed, "{o} {draft} {x} {mode:?}: {basis:?}");
         }
     }
 }
