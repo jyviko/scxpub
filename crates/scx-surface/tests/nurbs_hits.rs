@@ -2836,6 +2836,52 @@ fn a_curve_past_a_side_of_a_round_wall_is_hit_where_it_is_near_it() {
     }
 }
 
+/// Along a side of a round wall, then off it at a steep last span, on a parameter interval far
+/// from 0: the overlap ends no farther from the wall than a 64th past `tol`, whichever way the
+/// curve runs. The ends were placed to a 64th and a pad of some roundings of `t`, 1.4e-8 at
+/// `t = 1e6`, nearly a 64th more (review of row PF2812).
+#[test]
+fn an_overlap_ends_within_a_64th_of_the_tolerance_at_any_parameter() {
+    let r = 1.0;
+    let (face, to) = quarter(r);
+    for start in [0.0, 1.0e6, 1.0e6 + 1.0 / 3.0, -3.0e6, 7.7e6] {
+        for (rise, off) in [
+            (1.0, 0.0),
+            (0.83, 0.5),
+            (1.37, 0.5),
+            (-0.7, 0.3),
+            (9.0, 0.0),
+        ] {
+            let x = -off * TOL;
+            let mut p = vec![
+                [x, r, 0.2],
+                [x, r, 0.45],
+                [x, r, 0.7],
+                [x, r + 0.05 * rise, 0.7],
+                [x, r + 0.1 * rise, 0.7],
+            ];
+            // the last span is 0.1 of the parameter long, so its slope is `rise`
+            let (ends, cut) = ([start, start + 1.1], [start + 1.0, start + 0.1]);
+            for (back, cut) in [false, true].into_iter().zip(cut) {
+                let [a, b] = ends;
+                let k = KnotVector::new(2, vec![a, a, a, cut, cut, b, b, b]).unwrap();
+                let c: Curve = NurbsCurve::new(k, p.clone(), None).unwrap().into();
+                let ce = Extent1d::new(a, b).unwrap();
+                let say = format!("from {start}, rise {rise}, {off} off, back {back}");
+                hit_as_near(&(c.clone(), ce), &face, &to, &say);
+                let got = hits(&c, &ce, &face.0, &face.1).unwrap();
+                let [[lo, hi]] = stretches(&got)[..] else {
+                    panic!("{say}: {got:?}");
+                };
+                // all of the part along the side
+                let (from, till) = if back { (cut, b) } else { (a, cut) };
+                assert!(lo <= from && till <= hi, "{say}: {got:?}");
+                p.reverse();
+            }
+        }
+    }
+}
+
 /// A line in the plane of a round wall's bottom edge, tangent to that edge at the wall's
 /// corner: within `tol` of the wall from `sqrt(2 r tol)` before the corner to the corner, and
 /// off it past there. It reads the same whichever way the last bits of its height fall, and
