@@ -1693,16 +1693,25 @@ fn an_operand_taken_apart_carries_its_records_once() {
     let a = union(&x, &p3);
     assert_eq!(a.regions().filter(|r| r.is_solid()).count(), 2);
     let turn = in_turn(&[&x, &blk, &p3]);
-    let bound = |b: &Brep| b.removed().iter().map(|r| r.bound).sum::<f64>();
+    // The areas: a record's bound counts what the walls beside its film add, and which walls are
+    // beside it goes with the order (PF7541), a pin touching the film's rod along its rim or not.
+    let area = |b: &Brep| b.removed().iter().map(|r| r.area).sum::<f64>();
+    let zone = doc.resolution().zone().mm();
     for (what, body) in [("A u blk", union(&a, &blk)), ("blk u A", union(&blk, &a))] {
         assert_joined(&body, volume(&turn), what);
         assert_eq!(body.removed().len(), turn.removed().len(), "{what}");
         assert!(
-            (bound(&body) - bound(&turn)).abs() <= 1e-3 * bound(&turn),
-            "{what}: bound {} against {}",
-            bound(&body),
-            bound(&turn)
+            (area(&body) - area(&turn)).abs() <= 1e-3 * area(&turn),
+            "{what}: area {} against {}",
+            area(&body),
+            area(&turn)
         );
+        for r in body.removed().iter().chain(turn.removed()) {
+            assert!(
+                r.bound >= r.area * zone && r.bound <= 20.0 * r.area * zone,
+                "{what}: {r:?}"
+            );
+        }
     }
 }
 

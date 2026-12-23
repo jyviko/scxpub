@@ -822,6 +822,10 @@ fn selected(
         let area = face.uv_box().map_or(f64::INFINITY, |b| {
             crate::removed::area_over(face.surface(), b)
         });
+        let rim = face
+            .uv_box()
+            .and_then(|b| crate::footprint::box_rim(face.surface(), b))
+            .unwrap_or(0.0);
         let faces = match side {
             Side::A => [of, g],
             Side::B => [g, of],
@@ -831,6 +835,7 @@ fn selected(
             of_a: side == Side::A,
             at,
             area,
+            rim,
         });
     }
     // PF2819: each lens at a touch or tangent line the selection leaves out, with the pieces
@@ -1313,7 +1318,7 @@ fn selected(
         m.draft.note_removed(Removed {
             how: film.how,
             area: film.area,
-            bound: film.area * ops.a.resolution().zone().mm(),
+            bound: film.volume,
         });
         filmed.insert(film.faces);
     }
@@ -1373,7 +1378,7 @@ fn selected(
             m.draft.note_removed(Removed {
                 how: Removal::Closed,
                 area: dent.area,
-                bound: dent.area * zone,
+                bound: dent.volume,
             });
         }
     }

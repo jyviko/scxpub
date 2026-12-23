@@ -1853,7 +1853,9 @@ pub struct Removed {
     pub area: f64,
     /// An upper bound on the volume it held or left (mm³): its area times the most its
     /// sides stood apart, at most the resolution (`area x resolution`, the ruling's (d)),
-    /// more only where a collapse's edges reached further. 0 for [`Removal::Rounded`], whose
+    /// more only where a collapse's edges reached further, or where the walls beside a film
+    /// lean and carry it wider across its thickness than the face its area is read on
+    /// (PF7541). 0 for [`Removal::Rounded`], whose
     /// result is exact.
     pub bound: f64,
 }

@@ -28,7 +28,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{Region, Segment, Span, block, extrude};
+use scx_testkit::bodies::made::{Region, Segment, Span, block, cone, extrude, sphere_cap};
 
 fn at(c: [f64; 3]) -> Frame {
     Frame::new(Point3::new(c[0], c[1], c[2]), Vec3::Z, Vec3::X).unwrap()
@@ -88,7 +88,13 @@ fn one(done: &Done<NoItems>, how: Removal, area: f64, volume: f64, exact: f64, t
         "{tag}: area {} against {area}",
         r.area
     );
-    assert!((r.bound - r.area * zone).abs() <= 1e-15 * r.bound, "{tag}");
+    // The area times the zone, and what a wall leaning by a film's own tilt adds (PF7541).
+    let least = r.area * zone;
+    assert!(
+        r.bound >= least && r.bound <= least * (1.0 + 1e-9),
+        "{tag}: bound {} against {least}",
+        r.bound
+    );
     assert!(
         (volume - exact).abs() <= r.bound,
         "{tag}: volume {volume} against {exact}, bound {}",
@@ -210,6 +216,114 @@ fn a_tilted_top_within_the_zone_opens_the_film_and_records_it() {
             v,
             500.0 - 48.0,
             &format!("{t0} {t1}"),
+        );
+    }
+}
+
+/// The one record of `done` covers `gone`, an upper bound on what was left out, and says no
+/// more than `most` times it.
+#[track_caller]
+fn covers(done: &Done<NoItems>, how: Removal, gone: f64, most: f64, tag: &str) {
+    let [r] = done.body.removed() else {
+        panic!("{tag}: removed {:?}", done.body.removed());
+    };
+    assert_eq!(r.how, how, "{tag}");
+    assert!(
+        r.bound >= gone && r.bound <= gone * most,
+        "{tag}: bound {} against {gone}",
+        r.bound
+    );
+}
+
+/// The thicknesses asked below: half the resolution, one unit under it, itself and one over.
+fn thin() -> [f64; 4] {
+    let zone = Document::default().resolution().zone().mm();
+    [0.5 * zone, zone.next_down(), zone, zone.next_up()]
+}
+
+/// PF7541: the walls beside a film lean, so it is wider on one side than on the other, and the
+/// record covers the whole of it whichever side its area is read on. A pocket 10 deep whose
+/// sides lean by `lean` each, its floor `g` over a plate's underside: the web is 40 wide at the
+/// floor and `40 + 2 lean g` at the underside, so it holds less than ten times the wider of
+/// them times `g`.
+#[test]
+fn a_film_between_leaning_walls_is_bounded_over_its_whole_footprint() {
+    let plate = boxed([0.0; 3], [60.0, 50.0, 20.0]);
+    let side = Frame::new(
+        Point3::new(0.0, 30.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::X,
+    )
+    .unwrap();
+    for g in thin() {
+        for lean in [-0.25, 0.0, 0.25, 0.4] {
+            let up = 20.0 - g;
+            let tool = prism(
+                &[
+                    [10.0, g],
+                    [50.0, g],
+                    [50.0 - lean * up, 20.0],
+                    [10.0 + lean * up, 20.0],
+                ],
+                &side,
+                [0.0, 10.0],
+            );
+            let done = run(&plate, &tool, BooleanOp::Subtract);
+            let tag = format!("web {g} lean {lean}");
+            let wide = (40.0 + 2.0 * f64::max(lean, 0.0) * g).next_up();
+            let gone = ((10.0 * wide).next_up() * g).next_up();
+            let zone = thin()[2];
+            covers(
+                &done,
+                Removal::Opened,
+                gone,
+                (zone / g).max(1.0) * (1.0 + 1e-5),
+                &tag,
+            );
+        }
+    }
+}
+
+/// PF7541: the same for a gap closed under a post, and for walls that are round: a cone's, and
+/// a ball's, which leans less the farther it goes.
+#[test]
+fn a_film_between_round_walls_is_bounded_over_its_whole_footprint() {
+    use core::f64::consts::PI;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let base = boxed([-20.0, -20.0, -10.0], [40.0, 40.0, 10.0]);
+    let zone = thin()[2];
+    for g in thin() {
+        let most = (zone / g).max(1.0) * (1.0 + 1e-4);
+        for [low, high] in [[5.0, 3.0], [3.0, 5.0], [4.0, 4.0]] {
+            let post = cone(&at([0.0, 0.0, g]), [mm(low), mm(high)], mm(8.0), &doc)
+                .unwrap()
+                .body;
+            let done = run(&base, &post, BooleanOp::Union);
+            // The post's wall carried down to the base: a frustum no wider than its wider end.
+            let foot = low + (low - high) / 8.0 * g;
+            let wide = f64::max(low, foot) * (1.0 + 1e-15);
+            let tag = format!("gap {g} post {low} {high}");
+            covers(
+                &done,
+                Removal::Closed,
+                PI * wide * wide * g * (1.0 + 1e-15),
+                most * 4.0 / PI,
+                &tag,
+            );
+        }
+        // A ball of 5 cut 3 over its centre: 4 across there, and wider toward the centre.
+        let up = Frame::new(Point3::new(0.0, 0.0, g - 3.0), Vec3::X, Vec3::Y).unwrap();
+        let dome = sphere_cap(&up, mm(5.0), mm(3.0), &doc).unwrap().body;
+        let done = run(&base, &dome, BooleanOp::Union);
+        let wide = 25.0 - (3.0 - g) * (3.0 - g);
+        let gone = PI * wide * g * (1.0 + 1e-15);
+        covers(
+            &done,
+            Removal::Closed,
+            gone,
+            most * 4.0 / PI,
+            &format!("gap {g} dome"),
         );
     }
 }
