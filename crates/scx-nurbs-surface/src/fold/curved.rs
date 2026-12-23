@@ -2092,7 +2092,10 @@ mod tests {
             [[0.0; 3], [0.5, 0.25, 0.0], [1.0, 0.5, 0.0]],
             [[-0.5, 0.0, 0.0], [0.25, 0.5, 0.15], [1.0, 1.0, 0.3]],
         ]);
-        assert_eq!(asked(&still), CurvedFold::NotFound);
+        // at once: with that coefficient left in, it is cut down to the zone (15,000 units)
+        let mut few = Budget::new(1_000);
+        let got = still.curved_fold(ZONE, &mut |_| TrimSide::Inside, &Stop::new(), &mut few);
+        assert_eq!(got.unwrap(), CurvedFold::NotFound);
     }
 
     /// A fold cut away by the trims does not count, and a budget that runs out is an error and no
