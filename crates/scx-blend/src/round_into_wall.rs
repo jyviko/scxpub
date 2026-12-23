@@ -3068,8 +3068,7 @@ pub(crate) fn blend_into_walls(
     };
     let tol = cx.doc.resolution().approx().mm();
     let (flat, first) = match crate::flat::flatten(body, &with, tol, cx) {
-        Ok(Some(flat)) => flat,
-        Ok(None) => return Ok(None),
+        Ok(flat) => flat,
         Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
             return Ok(None);
         }
