@@ -22,6 +22,8 @@ use std::collections::BTreeMap;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::frame::AXIS_TOLERANCE;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -100,12 +102,45 @@ impl Groove {
         })
     }
 
-    /// The size up to which a ball fits between the sphere and the tube, touching both: its
-    /// diameter is the widest gap there, `sqrt(major^2 + h^2) + minor - R` with the sphere's
-    /// centre at height `h` over the tube's circle.
+    /// The size up to which a ball fits between the sphere and the tube, touching both, the
+    /// sphere's centre read as on the axis at height `h` over the tube's circle: its diameter is
+    /// the widest gap there, `sqrt(major^2 + h^2) + minor - R`. For the size a refusal names;
+    /// [`Self::holds_none`] is the proof that a size is too large.
     pub(crate) fn widest(&self) -> f64 {
         let h = (self.ball.0 - self.centre).dot(self.axis);
         0.5 * (scx_num::fmath::hypot(self.major, h) + self.minor - self.ball.1)
+    }
+
+    /// Whether no ball of radius `r` touches both the sphere and the tube from between them, each
+    /// surface within `off` in all of the face it is read for. Its centre is `R + r` from the
+    /// sphere's and `minor - r` from a point of the tube's circle, so `2 r <= reach + minor - R`
+    /// with `reach` the most between the sphere's centre and that circle:
+    /// `hypot(major + d, h)` for a centre `d` off the axis ([`Self::on`] takes one within its
+    /// tolerance), rounded up.
+    fn holds_none(&self, r: f64, off: f64) -> bool {
+        let of = |v: [f64; 3]| v.map(Ivl::from);
+        let sum = |v: [Ivl; 3]| v.into_iter().fold(Ivl::from(0.0), Ivl::add_ulp);
+        let (c, o) = (self.ball.0, self.centre);
+        let (c, o, k) = (
+            of([c.x, c.y, c.z]),
+            of([o.x, o.y, o.z]),
+            of(self.axis.to_array()),
+        );
+        let w: [Ivl; 3] = std::array::from_fn(|i| c[i].sub_ulp(o[i]));
+        let h = sum(std::array::from_fn(|i| w[i].mul_ulp(k[i])));
+        let d = sum(std::array::from_fn(|i| {
+            w[i].sub_ulp(k[i].mul_ulp(h)).square()
+        }))
+        .sqrt_ulp();
+        let out = Ivl::from(self.major).add_ulp(d);
+        // axes within `T` of unit and square lengthen it by at most `3 T` of itself
+        let axes = Ivl::from(1.0).add_ulp(Ivl::from(4.0 * AXIS_TOLERANCE));
+        let reach = out.square().add_ulp(h.square()).sqrt_ulp().mul_ulp(axes);
+        let most = reach
+            .add_ulp(self.minor.into())
+            .sub_ulp(self.ball.1.into())
+            .add_ulp(off.into());
+        most.is_finite() && 2.0 * r > most.hi
     }
 
     /// Whether the void beside `edge` is the groove, inside the tube and outside the sphere: a
@@ -224,8 +259,9 @@ impl Groove {
 
 /// Where every one of `chains` (each with its ask and whether it is concave) runs in a groove,
 /// the round's edge and wall at each no ball of its size touches with the sphere
-/// ([`Groove::widest`]): it is off its wall from the start, which a march would only find by
-/// failing. `None` elsewhere.
+/// ([`Groove::holds_none`]): it is off its wall from the start, which a march would only find by
+/// failing. `None` elsewhere. `read` gives a face's surface as read and how far that is at most
+/// from the face's own.
 ///
 /// # Errors
 ///
@@ -233,7 +269,7 @@ impl Groove {
 pub(crate) fn too_wide(
     body: &Brep,
     chains: &[(&Chain, Option<&BlendAsk>, bool)],
-    read: impl Fn(FaceId, &Surface) -> Surface,
+    read: impl Fn(FaceId, &Surface) -> (Surface, f64),
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -241,18 +277,24 @@ pub(crate) fn too_wide(
     let mut out = Vec::with_capacity(chains.len());
     for (chain, ask, concave) in chains {
         let groove = concave
-            .then(|| Groove::on(body, chain, &read, tol))
+            .then(|| Groove::on(body, chain, |f, own| read(f, own).0, tol))
             .flatten();
         let (Some(g), Some(link)) = (groove, chain.links().first()) else {
             return Ok(vec![None; chains.len()]);
         };
+        let off = body.edge(link.edge()).map_or(f64::INFINITY, |e| {
+            let of = |f: FaceId| body.face(f).map(|x| read(f, x.surface()).1);
+            e.fins()
+                .map(|f| of(f.face).unwrap_or(f64::INFINITY))
+                .fold(0.0, |a, b| scx_num::interval::round_up(a + b))
+        });
         let size = ask.filter(|a| a.section == Section::Circle);
         let wide = match size.map(|a| &a.size) {
-            Some(crate::Size::Radius(r)) => r.mm() > g.widest(),
+            Some(crate::Size::Radius(r)) => g.holds_none(r.mm(), off),
             _ => false,
         };
-        let off = wide && g.is_void(body, link.edge(), budget, stop)?;
-        out.push(off.then_some((link.edge(), g.face)));
+        let none = wide && g.is_void(body, link.edge(), budget, stop)?;
+        out.push(none.then_some((link.edge(), g.face)));
     }
     Ok(out)
 }
@@ -265,4 +307,41 @@ pub(crate) fn takes(body: &Brep, plan: &Plan, tol: f64) -> bool {
             .chains()
             .iter()
             .all(|c| c.bend() == Bend::Concave && Groove::of(body, plan, c, tol).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The groove 12/5 with a sphere R 10 whose centre is `d` off the axis.
+    fn groove(d: f64) -> Groove {
+        Groove {
+            face: FaceId::from_raw(0),
+            centre: Point3::ORIGIN,
+            axis: Vec3::Z,
+            major: 12.0,
+            minor: 5.0,
+            ball: (Point3::new(d, 0.0, 0.0), 10.0),
+            up: 1.0,
+        }
+    }
+
+    /// The widest ball is `(12 + d + 5 - 10) / 2`, on the side the sphere is moved from.
+    #[test]
+    fn a_ball_held_beside_a_displaced_sphere_is_not_ruled_out() {
+        assert!(!groove(0.0).holds_none(3.5, 0.0), "touches both");
+        assert!(groove(0.0).holds_none(3.5 + 1e-12, 0.0));
+        let d = 1e-5;
+        let r = 3.5 + 0.4 * d;
+        assert!(!groove(d).holds_none(r, 0.0));
+        // and there is room for it: from the tube's far side at x = -17 to the sphere's
+        assert!((d - 10.0) - (-17.0) > 2.0 * r);
+        assert!(groove(d).holds_none(3.5 + 0.6 * d, 0.0));
+        assert!(
+            !groove(d).holds_none(3.5 + 0.6 * d, 0.3 * d),
+            "within the reading"
+        );
+        assert!(!groove(d).holds_none(4.0, f64::INFINITY));
+        assert!(!groove(d).holds_none(f64::NAN, 0.0));
+    }
 }

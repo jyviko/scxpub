@@ -70,6 +70,7 @@ use crate::groove_net::{Flat, OnRim, OnRing, RimNet, Rolling};
 use crate::groove_rim::Groove;
 use crate::{BlendAsk, InsertError, Plan, RollWhy, TraceError};
 
+mod apart;
 mod corner_crease;
 mod used_up;
 
@@ -2003,13 +2004,14 @@ impl Work<'_, '_, '_> {
         let bad = self.bad;
         let bad = || bad.clone();
         let Curve::Circle(c) = curve else {
-            // the foot of the round across the groove, or its seam on the sphere: clear of the
-            // rail where their heights are
-            let clear = match (heights(curve, axis), heights(&rail.curve, axis)) {
-                (Some(a), Some(b)) => a[1] < b[0] || b[1] < a[0],
-                _ => false,
+            // the foot of the round across the groove, or its seam on the sphere: proved clear
+            // of the rail by their heights, by more than a crossing is taken within below
+            let within = scx_num::interval::round_up(rail.gap + self.tol);
+            return if apart::apart([curve, &rail.curve], axis, within) {
+                Ok(Vec::new())
+            } else {
+                Err(bad())
             };
-            return if clear { Ok(Vec::new()) } else { Err(bad()) };
         };
         let mut out = Vec::new();
         for (s, point) in self.meets(&rail.curve, rail.over, *c.frame(), reach)? {
@@ -2459,25 +2461,6 @@ impl Work<'_, '_, '_> {
         Ok(Extent1d::new(a.min(b), a.max(b))
             .filter(|_| a != b)
             .map(|o| (o, a < b)))
-    }
-}
-
-/// The least and greatest heights along `axis` a curve is held between: a NURBS curve by its
-/// control points, its weights being above 0, a circle by its frame.
-fn heights(curve: &Curve, axis: Vec3) -> Option<[f64; 2]> {
-    let at = |p: Point3| (p - Point3::ORIGIN).dot(axis);
-    match curve {
-        Curve::Nurbs(n) => {
-            let mut all = n.points().iter().map(|&[x, y, z]| at(Point3::new(x, y, z)));
-            let first = all.next()?;
-            Some(all.fold([first; 2], |[a, b], h| [a.min(h), b.max(h)]))
-        }
-        Curve::Circle(c) => {
-            let lean = Vec3::from(c.frame().z()).cross(axis).length() * c.radius().mm();
-            let h = at(c.frame().origin());
-            Some([h - lean, h + lean])
-        }
-        _ => None,
     }
 }
 

@@ -3408,7 +3408,10 @@ fn plan_body(
             (chain, ask, bend_of.get(first) == Some(&Bend::Concave))
         })
         .collect();
-    let read = |f: FaceId, own: &Surface| analytic.get(&f).map_or(own, StandIn::surface).clone();
+    let read = |f: FaceId, own: &Surface| match analytic.get(&f) {
+        Some(s) => (s.surface().clone(), s.within().length().mm()),
+        None => (own.clone(), 0.0),
+    };
     let too_wide = crate::groove_rim::too_wide(body, &of, read, tolerance.mm(), budget, stop)
         .map_err(|cause| PlanError::trace(0, cause))?;
     for ((first, edges, mut chain), wide) in built.into_iter().zip(too_wide) {
