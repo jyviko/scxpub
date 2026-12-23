@@ -150346,3 +150346,26 @@ sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured
   the bridge; three ends in a row in four spacings, wide records and ends off their vertices, each in every order of operands and edges.
 - sampled: none. retries: none. slow-downs: for operands with wires only, 9,000 to 22,000 instructions a wire (the union of a block and 4,000 wires: 1.3 times
   main's where they are clear of it, 1.2 times where they go through it), in proportion to the wires.
+
+## PF6170 as built (12-23, area-near-pairs-4b): the least distance along a coped rim, proved
+
+- Case: SolidCraft's `a_coped_t_with_a_gap_stands_off`. Where the nearest points run along a whole rim every pair of parts there is as near
+  as the next, so a bound that closes only as parts shrink splits the whole rim to the asked width: the coped T ran out of 2M units.
+- Kept, all in the Prove arm (`scx-bodyq` `contact`), each for a pair it closes or cheapens (instructions of a call, test build):
+  - a NURBS edge beside a cylinder is bounded by its certified distance from the axis (`cylinder::curve_radii`): the coped T and the
+    leaning cope close, and do not without it;
+  - witnesses that gain nothing are passed over (`Turns`): coped T 82.9G to 8.6G, rod in a coaxial bore 4.6G to 3.4G;
+  - an edge whose box is farther than a point already found is not asked for its foot (`onto`): coped T 52,255 units to 42,839;
+- `band` is widened by the edge's recorded distance from the face: it was too narrow by that before (soundness; no cost measured).
+- Dropped from area-near-pairs-2, as they closed no measured pair and made ordinary ones dearer: a first witness where two surfaces face
+  each other (ball on block 12.3M to 13.0M), a plane cap in the ball that holds it (parallel rods 19.6M to 23.9M; with the first it
+  had a rod along a plate at 15.2M, now 23.9M).
+- Dropped, `splits_first`, which cut the edge and not the cylinder's cell where the bound was the edge's distance from the axis: on a rim
+  that lies on the cylinder that distance is the same for every piece, so the bound stood at 6.4e-11 while the piece went down to 2e-12,
+  to the work limit (scx-offset `a_ring_projection_s_band_of_two_lumps_on_a_tube_is_sound`, over 900 s).
+- Cost of a call, Prove, main | now, one machine: blocks 9.13M | 9.14M; ball on block 12.26M | 12.26M; skew rod by block 42.2M | 40.2M;
+  skew rod over plate 113.4M | 108.5M; rod along a plate 24.6M | 23.8M; parallel rods 19.53M | 19.56M; coaxial bore 4.58G | 3.37G; coped T
+  out of 2M units at 85.9G | 8.57G, [1.99999986, 1.99999994]; leaning cope out at 369G | 47.1G, [1.99949999, 1.99950003].
+- Not cured: two rods of radius 5000 at 2e7 from the origin, 1e-5 to 0.5 apart, still run out of work (row PF7349). Reading round parts from where
+  they are to each other did not close them on its own, and no other pair needed it, so it was dropped.
+- Tests: scx-make `near_pairs`. sampled: none added. retries: none. slow-downs: blocks and parallel rods 0.1%, Prove.

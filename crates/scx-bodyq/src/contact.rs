@@ -28,7 +28,10 @@
 //! piece), which closes in second order as the parts shrink; for a cell of a sphere or
 //! cylinder, the other part's least reach along the normal less the radius; and for two
 //! round parts (a cylinder or sphere cell, a circle piece) the gap between their axes or
-//! centres less their radii; and the gap between the certified ranges along the line of the
+//! centres less their radii; for a spline edge beside a cylinder, the certified range of its
+//! distance from the axis (`contact/cylinder.rs`), exact along the rims of a coped tube, where
+//! the others close only as the parts shrink all along it (PF6170); and the gap between the
+//! certified ranges along the line of the
 //! nearest pair of points found so far, asked when a pair is made and again when it comes up
 //! (the pin's `pair_lower` along the witness's `axis`). The bracket's lower end is the least
 //! lower bound still on the heap.
@@ -42,7 +45,8 @@
 //! is rounded up. Alternating projections crawl where the boundaries are tangent, so when
 //! a move is nearly as long as the one before it, or the moves shrink by a growing ratio
 //! (slower than linear), a line search along it (doubling, then a golden section) takes
-//! the step instead.
+//! the step instead. A witness is passed over where the last ones
+//! between the same two faces or edges gained nothing (`Turns`).
 //!
 //! **Interiors.** With the boundaries apart, a point of each solid shell of either body
 //! classified in the other decides (inside the other's material is an overlap; no shell
@@ -115,6 +119,9 @@ const LINE_STEPS: usize = 40;
 
 /// The golden section's ratio, `(sqrt 5 - 1) / 2`.
 const GOLD: f64 = 0.618_033_988_749_894_9;
+
+/// The share of the bracket a witness must take off to count as a gain ([`Turns`]).
+const GAIN: f64 = 1.0 / 64.0;
 
 /// The relative rounding allowed for on a coordinate or a distance: a few ulps.
 const ROUND: f64 = 8.0 * f64::EPSILON;
@@ -1278,7 +1285,9 @@ fn band_gap(r: &Part<'_>, x: &Part<'_>) -> Option<f64> {
 /// The least and greatest distance from the line through `o` along the unit `d` of a point
 /// of part `x` in box `xb`: its box's ([`axis_reach`]), narrowed by `x`'s own band about its
 /// own axis ([`band`]) moved onto this one ([`axis_spread`]: exact for one axis, as a coil
-/// about a post), and for a plane cell by its face's edges (the distance from a line is
+/// about a post), for a piece of a NURBS edge by its curve's certified range of distances
+/// ([`cylinder::curve_radii`]: tight on a rim cut by a cylinder about this axis, which no
+/// box of it is, PF6170), and for a plane cell by its face's edges (the distance from a line is
 /// convex, so over a plane face it is greatest on the face's boundary).
 fn part_reach(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f64)> {
     let (mut m0, mut m1) = axis_reach(xb, o, d)?;
@@ -1286,6 +1295,12 @@ fn part_reach(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f
         let e = axis_spread(xb, ox, dx, o, d);
         m0 = m0.max(s0 - e);
         m1 = m1.min(s1 + e);
+    }
+    if let Part::Piece(e) = x
+        && let Some((s0, s1)) = cylinder::curve_radii(e, xb, o, d)
+    {
+        m0 = m0.max(s0);
+        m1 = m1.min(s1);
     }
     if let Part::Cell(c) = x
         && let Surface::Plane(_) = c.face.surface()
@@ -1330,8 +1345,8 @@ fn axis_spread(b: &Extent3d, oa: Point3, da: Vec3, ob: Point3, db: Vec3) -> f64 
 
 /// The axis (a point, a unit direction) and the band of distances from it that every point
 /// of `part` keeps: a cell's of its face ([`face_band`]), an edge piece's the narrowest of
-/// its faces' over their whole uv boxes. `None` for a node, a probe, or a part on no such
-/// face.
+/// its faces' over their whole uv boxes, each widened by how far the edge
+/// may lie off it. `None` for a node, a probe, or a part on no such face.
 fn band(part: &Part<'_>) -> Option<(Point3, Vec3, f64, f64)> {
     match part {
         Part::Cell(c) => face_band(c.face, c.uv),
@@ -1348,7 +1363,10 @@ fn band(part: &Part<'_>) -> Option<(Point3, Vec3, f64, f64)> {
             .uses()
             .filter_map(|u| {
                 let f = u.face();
-                face_band(f, f.uv_box()?)
+                let (o, d, r0, r1) = face_band(f, f.uv_box()?)?;
+                // the edge's curve is off the face by up to the use's recorded bound
+                let off = u.bound().map_or(0.0, |b| b.acc.length().mm());
+                Some((o, d, (r0 - off).max(0.0), r1 + off))
             })
             .min_by(|a, b| (a.3 - a.2).total_cmp(&(b.3 - b.2))),
         _ => None,
@@ -1592,6 +1610,12 @@ fn onto(
     }
     let mut best: Option<(f64, Spot)> = None;
     for u in face.uses() {
+        // an edge whose box is farther than a point already found holds no nearer one
+        if let (Some((d, _)), Some(b)) = (best, u.edge().bounding_box())
+            && b.min_distance_to_point(p) > d
+        {
+            continue;
+        }
         let Some(foot) = onto_edge(u.edge(), p, None, ends, budget, stop)? else {
             continue;
         };
@@ -2091,6 +2115,8 @@ fn search<'a>(
     // each body's cells' sides, kept for the search
     let (mut sides_a, mut sides_b) = (Sides::default(), Sides::default());
     let mut ends = [Ends::default(), Ends::default()];
+    // how the witnesses between each two faces or edges have fared
+    let mut turns: BTreeMap<[Option<Entity>; 2], Turns> = BTreeMap::new();
     let reached = |heap: &BinaryHeap<Pair<'a>>, best: &Best, stuck: f64| {
         let floor = heap
             .peek()
@@ -2152,16 +2178,27 @@ fn search<'a>(
         let step = (|| -> Result<(), BodyqError> {
             stop.check()?;
             budget.charge(1)?;
-            let mut seen = |best: &mut Best, budget: &mut Budget| {
-                if matches!(top.a, Part::Node(_)) || matches!(top.b, Part::Node(_)) {
-                    return Ok(());
-                }
-                witness(&top.a, &top.b, best, &mut ends, budget, stop)
-            };
+            // looks for a witness, unless it is one to pass over (`Turns`) and `last` is not said:
+            // that no part of this pair comes after it to be looked at instead
+            let mut seen =
+                |last: bool, best: &mut Best, budget: &mut Budget| -> Result<(), BodyqError> {
+                    if matches!(top.a, Part::Node(_)) || matches!(top.b, Part::Node(_)) {
+                        return Ok(());
+                    }
+                    let turn = turns.entry([source(&top.a), source(&top.b)]).or_default();
+                    if !turn.due() && !last {
+                        return Ok(());
+                    }
+                    let before = best.upper;
+                    witness(&top.a, &top.b, best, &mut ends, budget, stop)?;
+                    // (an infinite `before` is always a gain, a NaN never)
+                    turn.ran(before - best.upper > GAIN * (before - top.lower));
+                    Ok(())
+                };
             // the first witness of all comes before the split: the pairs are dropped against it
             let first = best.witness.is_none();
             if first {
-                seen(&mut best, budget)?;
+                seen(true, &mut best, budget)?;
             }
             // split the larger part; a cell that cannot be cut gives way to the other
             let bigger_a = top.a.bx().max_length() >= top.b.bx().max_length();
@@ -2189,12 +2226,12 @@ fn search<'a>(
                 // aside holds nothing a witness could decide by, so none is looked for: walls a
                 // constant distance apart are popped mostly at the size their parts part at
                 if open && !first {
-                    seen(&mut best, budget)?;
+                    seen(false, &mut best, budget)?;
                 }
                 return Ok(());
             }
             if !first {
-                seen(&mut best, budget)?;
+                seen(true, &mut best, budget)?;
             }
             stuck = stuck.min(top.lower);
             Ok(())
@@ -2205,6 +2242,47 @@ fn search<'a>(
             let now = reached(&heap, &best, stuck.min(top.lower)).unwrap_or(now);
             return Err(cut(e, now));
         }
+    }
+}
+
+/// When the next witness between two faces or edges is due ([`search`]). A witness that gains
+/// nothing leaves the bracket as it was, and where the least gap holds along a whole line or
+/// face every pair after the first is such a one: a tube coped round another ran 4 500
+/// witnesses for 150 projections each after its first had the answer (PF6170). So after the
+/// `m`th witness in a row without a gain the next `m` pairs of the same two are split
+/// without one, and a gain starts the count again. `n` pairs that gain nothing run about
+/// `sqrt(2 n)` witnesses. The upper end only comes later for it, never wrong.
+#[derive(Default)]
+struct Turns {
+    /// The witnesses in a row that gained nothing.
+    missed: u32,
+    /// The pairs still to pass over.
+    skip: u32,
+}
+
+impl Turns {
+    /// Whether this pair runs a witness; counts it passed over if not.
+    fn due(&mut self) -> bool {
+        let due = self.skip == 0;
+        self.skip = self.skip.saturating_sub(1);
+        due
+    }
+
+    /// Notes a witness that ran and whether it gained.
+    fn ran(&mut self, gained: bool) {
+        self.missed = if gained { 0 } else { self.missed + 1 };
+        self.skip = self.missed;
+    }
+}
+
+/// The face or edge a cell or piece is of; `None` for a node and a probe.
+fn source(p: &Part<'_>) -> Option<Entity> {
+    match p {
+        Part::Cell(c) => Some(Entity::Face(c.face.id())),
+        Part::Piece(Piece {
+            of: Of::Edge(e), ..
+        }) => Some(Entity::Edge(e.id())),
+        _ => None,
     }
 }
 

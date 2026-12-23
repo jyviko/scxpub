@@ -233,6 +233,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Solver, boxes and queries**
 
+- [`distance-along-a-leaning-cope-reads-far`](#distance-along-a-leaning-cope-reads-far): the distance from a tube to a cope whose gap changes by 1e-3 along its end is read 4.7e-5 too far.
 - [`global-solver-reads-wrong-objects`](#global-solver-reads-wrong-objects): the global solver's maximum, ray and parameter answers are wrong for some set-ups.
 - [`point-before-voxel-grid-goes-to-last-cell`](#point-before-voxel-grid-goes-to-last-cell): a point just before a voxel grid is put in its last cell, not its first.
 - [`distance-to-skew-box-assumes-square`](#distance-to-skew-box-assumes-square): the distance from a point to a skewed box is wrong.
@@ -2487,8 +2488,8 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Input: a tube of radii 20 and 17 along x, 400 long; the same tube along y from its middle, 100 long, its end cut by the cylinder of radius 22 about the first tube's axis turned by the slope 2.5e-5 in the plane of the two axes about their meeting point. `body_distance` (SolidCraft's adapter over solidcore) between the two.
 - Truth: 22 sqrt(1 + s^2) - 20 s - 20 = 1.999500007 for the slope s = 2.5e-5: the cut cylinder's height over the first tube's top at the end's low side, 20 from the second tube's axis.
 - solidcore (4ea5c83307): 1.999546647651, marked exact; the same at x = 1800. Its alternating projections move toward the low side by a small share of what is left each round and stop on the way.
-- scx: its Sample arm, the same method, read 2.0005, the end's high side, until PF7091: it now walks the rims to the low side. Prove runs out of work on this pair (row PF6170).
-- Evidence: `crates/scx-make/tests/sc_coped_distance.rs`, `a_leaning_cope_is_nearest_at_its_low_side_from_any_seed`.
+- scx: its Sample arm, the same method, read 2.0005, the end's high side, until PF7091: it now walks the rims to the low side. Prove brackets it in [1.99949999, 1.99950003] (row PF6170).
+- Evidence: `crates/scx-make/tests/sc_coped_distance.rs`, `a_leaning_cope_is_nearest_at_its_low_side_from_any_seed`; `near_pairs.rs`, `a_cope_that_leans_is_nearest_at_its_low_end`.
 - Row: PF7091 (scx, done). Seen: pin 4ea5c83307.
 
 ### `distance-to-skew-box-assumes-square`
