@@ -151513,6 +151513,11 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
   branch, node, grazed corner or touch. The sampled search (`settled` with `search`) refuses `Unresolved` at the first that is
   not, in place of PF6719's test, which saw only an answer with nothing in it at all. `searched` turns that into no answer, so the
   front door's error is the certified trace's own refusal, with that one's place and not the lost start's.
+- **A rim start on a crossing node.** Solved exactly, a start may land on the node, where no walk can step off it, so it reads as
+  lost. Such a start is classified as the survey's refusals are (`touch_end`): a proved crossing is an end the branches arrive at,
+  and one no branch reaches refuses the answer. Without this three cases main builds were refused (rounds of 0.25 at the touch and of 1
+  at R 14, the short curves at 0.05).
+- With it the round of 0.75 at the touch builds under Sample, refused before: 7716.203484217, the integral's volume.
 - Only a positive match counts, there and where a place found by the search is passed over for a curve already found: a distance
   that decides nothing is a refusal, not a match. `on_branch` asks every branch before it says so, as another may hold the point.
 - `Rule::at_starts`: an arc may end at a rim where no seed is only in a march seeded at the pin's start points, that search and
@@ -151529,4 +151534,5 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
   that is found; a branch whose distance decides nothing), `general/tests.rs`
   `a_search_that_lands_on_no_start_owes_its_empty_answer`.
 
-sampled: none new. retries: none. slow-downs: each fruitless start is measured against every branch, in the search only, on the shared budget.
+sampled: none new. retries: none. slow-downs: each fruitless start is measured against every branch, and a start's foot on each
+surface and the node's proof where they are tangent, in the search only, on the shared budget.
