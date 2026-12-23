@@ -436,7 +436,7 @@
 //! crossing. So where an ask names a shared piece of two analytic surfaces proved apart in
 //! direction over it (`Surface::normal_cone_over`, each over its part beside the other's image),
 //! and that part is no wider, one way across, than the strip at the angle proved, it is asked once
-//! more, at `t = allowed sin(theta) / 8`: the same method on the same pair and boxes, with the
+//! more, at `t = w sin(theta) / 8`, `w` the allowance or that part's width, the less: the same method on the same pair and boxes, with the
 //! same budget, at more resolution. The sine and the width are what sets that off and no more. A
 //! part narrow one way may still leave the strip the other way, and surfaces apart in direction
 //! need not cross in the ask, so the finer answer is read as any is: a curve is followed along
@@ -3302,10 +3302,12 @@ fn refined(first: Traced, finer: Result<Traced, SsiError>) -> (Result<Traced, Ss
 
 /// The resolution an ask of two analytic surfaces that named a shared piece is asked again at
 /// (module doc, "Narrow asks across a crossing"): one at which the strip about a curve they
-/// cross in that lies within it of both is a quarter of the allowance across. `None` where no
+/// cross in that lies within it of both is a quarter of the allowance across, or of the part of
+/// the ask beside the other surface where that is narrower: a face a few microns wide whose edges
+/// record a wide accuracy lies whole in the strip at any share of its allowance. `None` where no
 /// angle is proved between the surfaces over the ask, where the parts beside each other's images
-/// are wider both ways than the allowance's strip at that angle, and where the resolution would
-/// be under the rounding of the points. The angle and the width only choose which asks are worth
+/// are wider both ways than the allowance's strip at that angle, and where the allowance's own
+/// share would be under the rounding of the points. The angle and the width only choose which asks are worth
 /// a finer one: they do not prove that the ask lies in the strip, nor that the surfaces cross in it.
 // perf: on each ask that names a shared piece of analytic surfaces, the speeds over its boxes, at
 // most `CELLS` box enclosures a face, and two normal cones.
@@ -3335,7 +3337,6 @@ fn crossing_tolerance(
         Some((du * (e.x_max() - e.x_min())).min(dv * (e.y_max() - e.y_min())))
     };
     let width = across(s[0], ea)?.min(across(s[1], eb)?);
-    let t = allowed * sine / 8.0;
     let size = [ba, bb]
         .iter()
         .flat_map(|x| {
@@ -3349,10 +3350,14 @@ fn crossing_tolerance(
             ]
         })
         .fold(0.0_f64, |m, c| m.max(c.abs()));
-    if width * sine > 2.0 * allowed || t <= rounding_of_copies(size).mm() {
+    let floor = rounding_of_copies(size).mm();
+    if width * sine > 2.0 * allowed || allowed * sine / 8.0 <= floor {
         return None;
     }
-    Resolution::new(Length::from_mm(t))
+    // a part narrower still is asked at the rounding: what that does not settle stays open
+    Resolution::new(Length::from_mm(
+        (allowed.min(width) * sine / 8.0).max(floor),
+    ))
 }
 
 /// The part of `s` over `e` that may lie within `by` of the box `near`: the hull of the cells
@@ -8121,6 +8126,20 @@ mod tests {
             let want = allowed * sine / 8.0;
             assert!(t <= want && t > 0.9 * want, "{high:e}: {t:e} for {want:e}");
         }
+        // narrower than the allowance: a quarter of its own width
+        let t = told(&cone, &other, [1e-5, 1e-6], allowed)
+            .unwrap()
+            .zone()
+            .mm();
+        let want = 2e-6 * sine / 8.0;
+        assert!(t > 0.9 * want && t < 1.1 * want, "{t:e} for {want:e}");
+        // next to no width: the rounding of the points, and still asked
+        let t = told(&cone, &other, [1e-5, 1e-12], allowed)
+            .unwrap()
+            .zone()
+            .mm();
+        let floor = rounding_of_copies(5.0).mm();
+        assert!(t > 0.5 * floor && t < 4.0 * floor, "{t:e} for {floor:e}");
         // wide both ways, and all of it within the reach: wider than the strip, `2 allowed / sin`
         assert!(told(&cone, &other, [5e-4; 2], 1e-3).is_none());
         // one surface to a tenth of the allowance, and a touch along a line
