@@ -1378,8 +1378,8 @@ impl Straight {
 /// may be too coarse for that where another's are not. The common point is the first line's;
 /// another line's may be off by what the two lines' ends are off their curves, and the zone.
 ///
-/// Places are taken from the segment's end of lower index up, so the answer does not hang on the
-/// order of the lines.
+/// Places are taken from the segment's end of lower index up, and every line reads the one answer.
+/// The common point is the first line's, so near the zone the answer may hang on which is first.
 fn straight_places(
     body: &Brep,
     wire: &Mesh,
