@@ -7,11 +7,12 @@
 
 use core::f64::consts::FRAC_PI_2;
 
-use scx_bodyq::{BodyqError, BodyqRefusal, Catch, Pull, PullFacts};
+use scx_bodyq::{BodyqError, BodyqRefusal, Catch, NormalsPast, Pull, PullFacts};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -325,4 +326,52 @@ fn faces_in_the_parting_plane_look_one_way_or_the_other() {
         ..p
     };
     assert_eq!(refused(&below), no(BodyqRefusal::Tolerance));
+}
+
+/// The pin's `normals_past_an_angle_on_a_holed_block` (#36095): pulled along z, past a quarter
+/// turn and 0.01 degrees, a point of the bottom is found off the hole (the middle of its box is
+/// in the hole); the top, the sides and the hole's wall are nowhere past it. A bore across the
+/// pull leans back on part of its wall. A pull of any length is one; none, an angle outside a
+/// half turn and a face the body does not have are refused.
+#[test]
+fn normals_past_an_angle_on_a_holed_block() {
+    let b = less(&base(), &cylinder([0.0, 0.0, -15.0], Z, 3.0, 30.0));
+    let ids: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    let angle = FRAC_PI_2 + 0.01_f64.to_radians();
+    let ask = |ids: &[FaceId], d: Vec3, angle: f64| {
+        scx_bodyq::normals_past(&b, ids, d, angle, &mut Budget::unlimited(), &Stop::new())
+    };
+    for d in [Z, Z * 1e-160] {
+        let past = ask(&ids, d, angle).unwrap();
+        for (id, p) in ids.iter().zip(&past) {
+            if planes_at(&b, Z, -10.0).contains(id) {
+                let NormalsPast::Somewhere { point, .. } = p else {
+                    panic!("the bottom: {p:?}")
+                };
+                assert!((point.z + 10.0).abs() < 1e-9 && fmath::hypot(point.x, point.y) > 3.0);
+            } else {
+                assert_eq!(*p, NormalsPast::Nowhere, "{id:?}");
+            }
+        }
+    }
+    let past = ask(&ids, X, angle).unwrap();
+    for (f, p) in b.faces().zip(&past) {
+        if matches!(f.surface(), Surface::Cylinder(_)) {
+            // the material is outside the bore, so its normals look at the axis
+            let NormalsPast::Somewhere { point, .. } = p else {
+                panic!("the bore: {p:?}")
+            };
+            assert!(point.x > 0.0, "{point:?}");
+        }
+    }
+    let no = |r| Err(BodyqError::Refused(r));
+    assert_eq!(ask(&ids, X * 0.0, angle), no(BodyqRefusal::NoDirection));
+    let nan = Vec3::new(f64::NAN, 0.0, 1.0);
+    assert_eq!(ask(&ids, nan, angle), no(BodyqRefusal::NotFinite));
+    assert_eq!(ask(&ids, Z, 4.0), no(BodyqRefusal::Tolerance));
+    let absent = [FaceId::from_raw(9999)];
+    assert!(matches!(
+        ask(&absent, Z, angle),
+        Err(BodyqError::Refused(BodyqRefusal::NoEntity { .. }))
+    ));
 }

@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0. Ported in idea from solidcore's `query/pull_side.rs`; the
 // overhang search and the ruling test are new.
 //! Facts about each face of a body against a pull and the plane square to it that the pull
-//! starts from (a parting plane): [`pull_side_facts`] and [`faces_on_pull_plane`]. What to do
+//! starts from (a parting plane): [`pull_side_facts`] and [`faces_on_pull_plane`]; and whether a
+//! face's normals turn past an angle from it anywhere ([`normals_past`]). What to do
 //! with a face, its name and every draft threshold are the caller's; its surface is
 //! [`face_surface`](crate::face_surface)'s.
 //!
@@ -26,10 +27,10 @@
 //!   is the proof that nothing is under the face, to the body's coincidence. A search that ends
 //!   at neither within [`PAIRS`] is [`Catch::Undecided`].
 
-use core::f64::consts::FRAC_PI_2;
+use core::f64::consts::{FRAC_PI_2, PI};
 use std::collections::{BTreeSet, VecDeque};
 
-use scx_brep::{Brep, EdgeId, Face, FaceId, FaceSide, UvSide};
+use scx_brep::{Brep, EdgeId, Entity, Face, FaceId, FaceSide, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
@@ -37,7 +38,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Cylinder, Plane, Surface, SurfaceError};
+use scx_surface::{Cylinder, NormalPast, Plane, Surface, SurfaceError, Trim};
 
 use crate::comb::Running;
 use crate::error::{BodyqError, BodyqRefusal};
@@ -138,6 +139,83 @@ pub struct OnPullPlane {
     /// Whether its outward normal looks along the pull (`Some(true)`) or against it; `None`
     /// for a face with material on both sides or neither.
     pub along: Option<bool>,
+}
+
+/// Whether a face's outward normals turn more than an angle from a pull.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NormalsPast {
+    /// They do about `point`, a point strictly inside the face, and all over a piece of it there.
+    Somewhere {
+        /// The surface parameters.
+        uv: Point2,
+        /// The point.
+        point: Point3,
+    },
+    /// Nowhere on the face.
+    Nowhere,
+    /// Neither is proved ([`NormalPast::Unknown`]), or the face has no outward side.
+    Unknown,
+}
+
+/// The face's trim, as [`Surface::normal_past_over`] asks it.
+struct Sides<'a>(scx_brep::CellSides<'a>);
+
+impl Trim for Sides<'_> {
+    fn is_off(&mut self, cell: Extent2d) -> bool {
+        self.0.side_of(cell) == Some(UvSide::Outside)
+    }
+    fn is_inside(&mut self, uv: Point2) -> bool {
+        self.0.side_of_point(uv) == Some(UvSide::Inside)
+    }
+}
+
+/// Whether the outward normals of each of `faces` turn more than `angle` (radians, within
+/// `0..=PI`) from `direction` (of any length) anywhere on the trimmed face, in order: the pin's
+/// `normals_past` (#36095).
+///
+/// # Errors
+///
+/// Refused for a face the body does not have, a direction not finite or of no length, or an
+/// `angle` outside a half turn; Exhausted or Cancelled.
+pub fn normals_past(
+    body: &Brep,
+    faces: &[FaceId],
+    direction: Vec3,
+    angle: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<NormalsPast>, BodyqError> {
+    let d = unit3(direction)?;
+    if !(0.0..=PI).contains(&finite(angle)?) {
+        return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
+    }
+    let of = |id: &FaceId| {
+        body.face(*id)
+            .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+                entity: Entity::Face(*id),
+            }))
+    };
+    let faces = faces.iter().map(of).collect::<Result<Vec<_>, _>>()?;
+    let mut out = Vec::with_capacity(faces.len());
+    for f in faces {
+        let (Some(o), Some(uv)) = (outward(f), f.uv_box()) else {
+            out.push(NormalsPast::Unknown);
+            continue;
+        };
+        let s = f.surface();
+        let found = s
+            .normal_past_over(uv, d * o, angle, &mut Sides(f.cell_sides()), budget, stop)
+            .map_err(|e| BodyqError::of_surface(e, f.id()))?;
+        out.push(match found {
+            NormalPast::Somewhere(uv) => NormalsPast::Somewhere {
+                uv,
+                point: s.point(uv),
+            },
+            NormalPast::Nowhere => NormalsPast::Nowhere,
+            NormalPast::Unknown => NormalsPast::Unknown,
+        });
+    }
+    Ok(out)
 }
 
 /// A checked pull: its direction unit.
