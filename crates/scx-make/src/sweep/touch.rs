@@ -361,11 +361,35 @@ impl Swept {
         height.is_nan() || height > touch
     }
 
+    /// What a section off square to its arc may stand over the heights [`Swept::reaches`] reads.
+    /// The frames let it lean by `1e-8`; a point `b` along the unit tangent `t` and `a` out from
+    /// the axis along the unit `e` goes round at `hypot(a, b)`, over `a` by at most `b^2 / 2 a`,
+    /// and by at most `b` where the section comes to the axis. `None` where it has no bound.
+    fn leaning(
+        &self,
+        outer: &[Segment],
+        t: &V,
+        (e, radius): (&V, &Fine),
+        unit: f64,
+    ) -> Option<Fine> {
+        let back = |v: &V| v.times(&Fine::of(-1.0));
+        let b = self
+            .axes
+            .reach(outer, t)?
+            .most(self.axes.reach(outer, &back(t))?);
+        let least = radius.sub(&self.axes.reach(outer, &back(e))?);
+        if least.get() <= f64::EPSILON * unit {
+            return Some(b);
+        }
+        Some(b.mul(&b).over(&least.add(&least)))
+    }
+
     /// Whether the sweep goes past the plane through `at` with the unit normal `n` by more than
     /// a touch.
     ///
     /// A line's sweep is furthest at one of its two ends' planes ([`Swept::past`]). Round an arc
-    /// the section stands square to the path, so it holds the axis' direction, and its height at
+    /// the section stands square to the path ([`Swept::leaning`] for what it is off), so it holds
+    /// the axis' direction, and its height at
     /// a turn is its reach along a direction that is linear in the cosine of the turn from the
     /// plane's normal: convex in that cosine, whatever the section, and so greatest where the
     /// cosine is, at the arc's ends or where the turn passes the normal or its opposite. The
@@ -417,6 +441,7 @@ impl Swept {
                     return false;
                 };
                 let radius = arm.dot(&e);
+                let lean = self.leaning(outer, &t0, (&e, &radius), unit);
                 [1.0, -1.0].into_iter().any(|side| {
                     let up = up.times(&Fine::of(side));
                     let phi = fmath::atan2(up.dot(&t0).get(), up.dot(&e).get());
@@ -430,7 +455,9 @@ impl Swept {
                             .add(&ahead.times(&v.dot(&t0)))
                     });
                     let out = middle.add(&along).add(&up.times(&radius));
-                    Self::over(&axes, outer, &out, (n, n), unit)
+                    lean.is_none_or(|by| {
+                        Self::over(&axes, outer, &out.add(&n.times(&by)), (n, n), unit)
+                    })
                 })
             }
             Piece::Helix { .. } => true,
@@ -727,6 +754,36 @@ mod tests {
                     "start {past} {shift:?}"
                 );
             }
+        }
+    }
+
+    /// A section leaning `1e-8` off square, as the frames let it: a touch between the bend's ends
+    /// stays one, and where the section comes to the bend's axis what the lean may add is kept.
+    #[test]
+    fn a_leaning_section_s_touch_is_told_from_its_lean() {
+        let (sin, cos) = fmath::sin_cos(1e-8);
+        let n = unit(1.0, 1.0, 0.0);
+        let half = Vec3::new(1.0, 1.0, 0.0) * (0.5 * SQRT_2);
+        let bend = Swept {
+            piece: Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: UnitVec3::Z,
+                start: Point3::new(100.0, 0.0, 0.0),
+                angle: FRAC_PI_2,
+            },
+            axes: axes(Vec3::new(cos, sin, 0.0), Vec3::Z),
+            ends: [unit(0.0, 1.0, 0.0), unit(-1.0, 0.0, 0.0)],
+        };
+        for (r, past, reaches) in [
+            (20.0, 1e-9, true),
+            (20.0, 0.0, false),
+            (20.0, -1e-9, false),
+            // to the axis: a lean of 1e-6 is allowed for, and no more
+            (100.0, -1e-7, true),
+            (100.0, -1e-5, false),
+        ] {
+            let at = Point3::ORIGIN + half * (100.0 + r - past);
+            assert_eq!(bend.reaches(&disc(r), at, &n), reaches, "{r} {past}");
         }
     }
 
