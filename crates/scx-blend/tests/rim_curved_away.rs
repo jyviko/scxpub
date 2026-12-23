@@ -14,7 +14,9 @@
 //! rim bends by a radius of `14^2 / 12` = 16.3 at the crest, wider than every size here, so the
 //! feet there do not fold.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::sync::Arc;
 
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, Size, TraceError, blend_with,
@@ -31,6 +33,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{Boundary, Net, NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -260,17 +263,14 @@ fn a_foot_turned_past_the_wall_is_no_way_round_the_refusal() {
     }
 }
 
-/// Row `PF6850`: a plate with half a ball of radius 10 cut out of it, or standing on it, whose rim
-/// runs through both poles of the ball's own frame, chamfered by 1, on its own faces and on their
-/// NURBS image, whose net has no partials at a pole to walk the section by; with nets promoted to
-/// closed forms and with them kept.
+/// A plate with half a ball of radius 10 cut out of it, or standing on it, whose rim runs through
+/// both poles of the ball's own frame, and its volume with the rim chamfered by 1.
 ///
 /// Truth: the foot on the ball is an arc of 1 from the rim, at the angle 0.1; the foot on the plate
 /// at the radius 11. All is of revolution about the plate's normal, so the wedge is the frustum of
 /// radii 11 and `10 cos 0.1` and height `h = 10 sin 0.1` less the ball's slice of that height: taken
 /// from the plate round the pocket, added to it round the dome.
-#[test]
-fn a_rim_through_a_poles_net_is_chamfered_at_its_sections_volume() {
+fn half_ball(op: BooleanOp) -> (Brep, f64) {
     let doc = Document::default();
     let at = |o: Point3| Frame::new(o, Vec3::Z, Vec3::X).unwrap();
     let ball = scx_make::sphere(&at(Point3::ORIGIN), mm(10.0), &mut PlainCx::new().cx(&doc))
@@ -288,29 +288,52 @@ fn a_rim_through_a_poles_net_is_chamfered_at_its_sections_volume() {
     let slice = pi * (100.0 * h - h * h * h / 3.0);
     let wedge = pi * h / 3.0 * (121.0 + 11.0 * r + r * r) - slice;
     let half = 2000.0 * pi / 3.0;
-    for (op, want) in [
-        (BooleanOp::Subtract, 32_000.0 - half - wedge),
-        (BooleanOp::Union, 32_000.0 + half + wedge),
-    ] {
-        let own = boolean(&plate, &ball, op, &mut PlainCx::new().cx(&doc))
-            .unwrap()
-            .body;
+    let want = if op == BooleanOp::Subtract {
+        32_000.0 - half - wedge
+    } else {
+        32_000.0 + half + wedge
+    };
+    let body = boolean(&plate, &ball, op, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    (body, want)
+}
+
+/// The edges of [`half_ball`]'s rim.
+fn ball_rim(body: &Brep) -> Vec<EdgeId> {
+    body.edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            (0..=4).all(|k| {
+                let q = curve.point(interval.min() + interval.length() * f64::from(k) / 4.0);
+                q.y.abs() < 1e-9 && (fmath::hypot(q.x, q.z) - 10.0).abs() < 1e-6
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// How far [`half_ball`]'s chamfer on nets may be off in volume, a regression allowance and not a
+/// bound: its face is fitted, and is allowed the resolution's fit accuracy (5e-6) times the cone's
+/// area, 4.77e-4.
+fn fitted() -> f64 {
+    let (h, r) = (10.0 * fmath::sin(0.1), 10.0 * fmath::cos(0.1));
+    let cone = std::f64::consts::PI * (11.0 + r) * fmath::hypot(11.0 - r, h);
+    Document::default().resolution().approx().mm() * cone
+}
+
+/// Row `PF6850`: [`half_ball`]'s rim chamfered by 1, on the body's own faces and on their NURBS
+/// image, whose net has no partials at a pole to walk the section by; with nets promoted to closed
+/// forms and with them kept.
+#[test]
+fn a_rim_through_a_poles_net_is_chamfered_at_its_sections_volume() {
+    for op in [BooleanOp::Subtract, BooleanOp::Union] {
+        let (own, want) = half_ball(op);
         let twin = scx_bodyq::nurbs_twin(&own, &[]).unwrap().body;
         for (body, name) in [(&own, "own"), (&twin, "nurbs")] {
-            let rim: Vec<EdgeId> = body
-                .edges()
-                .filter(|e| {
-                    let EdgeShape::Curve { curve, interval } = e.shape() else {
-                        return false;
-                    };
-                    (0..=4).all(|k| {
-                        let q =
-                            curve.point(interval.min() + interval.length() * f64::from(k) / 4.0);
-                        q.y.abs() < 1e-9 && (fmath::hypot(q.x, q.z) - 10.0).abs() < 1e-6
-                    })
-                })
-                .map(scx_brep::Edge::id)
-                .collect();
+            let rim = ball_rim(body);
             for (proofs, kept) in [
                 (Proofs::Sample, false),
                 (Proofs::Prove, false),
@@ -326,12 +349,76 @@ fn a_rim_through_a_poles_net_is_chamfered_at_its_sections_volume() {
                 assert_eq!(report.class, Class::Solid, "{what} {report:?}");
                 assert!(report.is_clean(), "{what} {report:?}");
                 let v = vol(&made);
-                // a regression allowance, not a bound: on nets the chamfer's face is fitted, and is
-                // allowed the resolution's fit accuracy (5e-6) times the cone's area, 4.77e-4
-                let cone = pi * (11.0 + r) * fmath::hypot(11.0 - r, h);
-                let fitted = doc.resolution().approx().mm() * cone;
-                let allowed = if name == "own" { 1e-5 } else { fitted };
+                let allowed = if name == "own" { 1e-5 } else { fitted() };
                 assert!((v - want).abs() < allowed, "{what}: {v} {want} {allowed}");
+            }
+        }
+    }
+}
+
+/// `net` as an import may give it: at each side that is one point, the second stored product
+/// `w P` moved by a unit in the last place of the pole's distance along `axis`.
+fn moved_poles(net: &NurbsSurface<3>, axis: usize, way: f64) -> NurbsSurface<3> {
+    let (weighted, weights) = (net.weighted_points().unwrap(), net.weights().unwrap());
+    let (rows, cols) = (weighted.nrows(), weighted.ncols());
+    let mut stored = weighted.points().to_vec();
+    let mut poles = 0;
+    for (side, at) in [
+        (Boundary::UMin, 1),
+        (Boundary::UMax, (rows - 1) * cols + 1),
+        (Boundary::VMin, cols),
+        (Boundary::VMax, 2 * cols - 1),
+    ] {
+        if net.boundary_collapsed(side, 0.0).unwrap() {
+            stored[at][axis] += way * (10.0_f64.next_up() - 10.0);
+            poles += 1;
+        }
+    }
+    assert_eq!(poles, 2);
+    let knots = |axis| net.knot_vector(axis).clone();
+    NurbsSurface::from_homogeneous(
+        knots(ParamAxis::U),
+        knots(ParamAxis::V),
+        Net::new(rows, cols, stored).unwrap(),
+        weights.clone(),
+    )
+    .unwrap()
+}
+
+/// [`half_ball`] on nets whose poles' stored rows are a unit in the last place off one point, either
+/// way. At a pole the rim runs along `x`, so a row moved along `x` leaves the section's plane as it
+/// was, and one moved along `y` or `z` does not. The chamfer is the ball's to the fit.
+#[test]
+fn a_rim_through_a_pole_moved_by_a_rounding_is_chamfered_at_its_sections_volume() {
+    for op in [BooleanOp::Subtract, BooleanOp::Union] {
+        let (own, want) = half_ball(op);
+        let twin = scx_bodyq::nurbs_twin(&own, &[]).unwrap().body;
+        for (axis, way) in [0, 1, 2].into_iter().flat_map(|a| [(a, 1.0), (a, -1.0)]) {
+            let mut draft = twin.edit();
+            let mut changed = 0;
+            for face in own.faces() {
+                if matches!(face.surface(), Surface::Sphere(_)) {
+                    let record = draft.face_mut(face.id()).unwrap();
+                    let Surface::Nurbs(net) = &record.surface else {
+                        panic!("the ball's twin is a net");
+                    };
+                    record.surface = Surface::Nurbs(Arc::new(moved_poles(net, axis, way)));
+                    changed += 1;
+                }
+            }
+            assert!(changed > 0);
+            let (body, _) = draft.finish(&Document::default()).unwrap();
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("{op:?} axis {axis} way {way} {proofs:?}");
+                let settings = Settings::new()
+                    .with_proofs(proofs)
+                    .with_geometry_promotion_disabled(true);
+                let (made, report) = chamfered_under(&body, &ball_rim(&body), 1.0, &settings)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_eq!(report.class, Class::Solid, "{what} {report:?}");
+                assert!(report.is_clean(), "{what} {report:?}");
+                let v = vol(&made);
+                assert!((v - want).abs() < fitted(), "{what}: {v} {want}");
             }
         }
     }
