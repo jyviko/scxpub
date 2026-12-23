@@ -1583,7 +1583,7 @@ fn joined_rim(d: &Draft, e: EdgeId) -> (Extent1d, f64) {
         let Basis::Certified(c) = r.basis else {
             panic!("{r:?}")
         };
-        assert_eq!(c.claim, scx_num::cert::Claim::CurveToIntersection);
+        assert_eq!(c.claim, Claim::CurveToIntersection);
         assert_eq!(c.bound, r.acc.length());
         c.bound.mm()
     });
