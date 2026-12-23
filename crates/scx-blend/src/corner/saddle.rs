@@ -196,9 +196,10 @@ enum Read {
 /// far end; the second pass rounds what the first left of the whole run.
 ///
 /// **A concave odd edge** (row `PF6158`) keeps conditions of its own ([`foretold`]): the floor bends
-/// both ways, and the odd rounds' setbacks, read off their traces, leave room on every pair run. They are taken only together, where every such corner meets them and the plan
-/// has no corner of another kind and none of the saddle passes'; else each of them keeps its own
-/// route, as a corner of another kind.
+/// both ways, and the odd rounds' setbacks, read off their traces, leave room on every pair run.
+/// They are taken only together, where every such corner meets them and the plan has no corner of
+/// another kind and none of the saddle passes'; else each of them keeps its own route, as a corner
+/// of another kind.
 ///
 /// `held` are the vertices the saddle passes ([`saddle`]) take: they need nothing here. `None`
 /// where no corner needs the two passes. Work: topology, three directions a corner; for a concave
