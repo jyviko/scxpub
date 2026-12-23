@@ -3,11 +3,11 @@
 //! `PF7282`): the uprights are concave, the cut curves convex, the floor bends both ways, and
 //! the hole's plan sets how much of each cut curve the uprights' rounds leave.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_blend::{BlendAsk, InsertError, RollRefusedWhy, Size};
+use scx_blend::{BlendAsk, InsertError, Size};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
@@ -125,13 +125,53 @@ fn a_hole_s_twin_is_the_rolling_ball_s() {
     }
 }
 
-/// Uprights whose rounds leave no room on a cut curve between them are refused by that name, in
-/// both forms and modes, never handed to the one pass: just past `3 sqrt(2) - 3`, 1.242641, where
-/// the arc's round and the corner's meet on the quarter disc's arms (the pin names that size),
-/// and past half the rectangle's width, 1.2.
+/// The box of `torus_box_corner` leaning 0.02 (a sine): its uprights lean on the floor, and each
+/// one's two rails end at unlike stations. The two modes and forms agree with the pin's nets
+/// (7543.105628 and 7578.078934) to 1e-8 of them; main's analytic bodies are the same, and its
+/// nets were refused `trace_roll_on`.
 #[test]
-fn uprights_that_leave_a_curve_no_room_are_refused_by_name() {
-    for (plan, k) in [(quarter(), 1.2427), (rect([20.4, -2.5], [22.8, 2.5]), 1.3)] {
+fn a_leaning_box_s_corners_are_rolled_in_either_form() {
+    let b = holed(rect([-16.0, -16.0], [16.0, 16.0]), 0.02);
+    for (r, pin) in [(1.0, 7_543.105_627_610), (0.5, 7_578.078_933_900)] {
+        for (nets, proofs) in [
+            (false, Proofs::Sample),
+            (true, Proofs::Sample),
+            (false, Proofs::Prove),
+        ] {
+            let v = vol(&rounded(&b, nets, proofs, [r, r]).unwrap());
+            assert!(
+                (v - pin).abs() < 1e-8 * pin,
+                "{r} {nets} {proofs:?}: {v} against {pin}"
+            );
+        }
+    }
+}
+
+/// What the traces the choice was read off owe stays on the result, though both passes trace
+/// again: noted on the body under Sample, and nothing under Prove, whose traces are proved.
+#[test]
+fn a_sampled_choice_is_noted_on_the_body() {
+    let b = holed(rect([-16.0, -16.0], [16.0, 16.0]), 0.0);
+    let owes = |proofs| {
+        let out = rounded(&b, false, proofs, [1.0, 1.0]).unwrap();
+        out.noted()
+            .iter()
+            .any(|n| format!("{n:?}").contains("LeaveCross"))
+    };
+    assert!(owes(Proofs::Sample));
+    assert!(!owes(Proofs::Prove));
+}
+
+/// Uprights whose rounds leave no room on a cut curve between them are refused naming the
+/// largest that do, in both forms and modes, never handed to the one pass: just past
+/// `3 sqrt(2) - 3`, where the arc's round and the corner's meet on the quarter disc's arms (the
+/// pin names it too), and past half the rectangle's width.
+#[test]
+fn uprights_that_leave_a_curve_no_room_are_refused_with_the_size_that_fits() {
+    for (plan, k, truth) in [
+        (quarter(), 1.2427, 3.0 * 2.0_f64.sqrt() - 3.0),
+        (rect([20.4, -2.5], [22.8, 2.5]), 1.3, 1.2),
+    ] {
         let b = holed(plan, 0.0);
         for (nets, proofs) in [
             (false, Proofs::Sample),
@@ -139,16 +179,10 @@ fn uprights_that_leave_a_curve_no_room_are_refused_by_name() {
             (false, Proofs::Prove),
         ] {
             let e = rounded(&b, nets, proofs, [0.5, k]).unwrap_err();
-            assert!(
-                matches!(
-                    e,
-                    InsertError::RollRefused {
-                        why: RollRefusedWhy::NoRoom,
-                        ..
-                    }
-                ),
-                "{k} {nets} {proofs:?}: {e:?}"
-            );
+            let InsertError::TooLarge { fits, .. } = e else {
+                panic!("{k} {nets} {proofs:?}: {e:?}");
+            };
+            assert!((fits - truth).abs() < 1e-3, "{k} {nets} {proofs:?}: {fits}");
         }
     }
 }

@@ -11559,6 +11559,9 @@ fn saddle_passes(
     let first = cx
         .metered(&mut left, |cx| blend_once(body, &lead, opts, cx))
         .map_err(|e| asks_as_given(e, &lead_places))?;
+    if let Some((vertex, why)) = saddle.doubt {
+        return Err(InsertError::RollRefused { vertex, why });
+    }
     if saddle.rolled {
         room_left(body, &first.done, saddle)?;
     }

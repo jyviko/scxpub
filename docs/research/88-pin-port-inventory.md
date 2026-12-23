@@ -151416,7 +151416,7 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   uncertainty never admits a corner, and the fit's error between the ends counts for nothing. A rail ending on another trim, or a contact, is
   no crossing. No side is recognized as a plane, so stored planes and nets are one answer.
 - Where such corners are the plan's only ones and the room is not established, the blend is refused `RollRefused` (`NoRoom`, `NoArc`) and
-  the one pass is not tried: on a torus less a quarter-disc prism (radius 3, uprights 1, curves 0.5) it closed clean at 9811.692948 for
+  the one pass is not tried. The odd rounds are asked alone first, so a size too large is refused with the one that fits, as before. On a torus less a quarter-disc prism (radius 3, uprights 1, curves 0.5) it closed clean at 9811.692948 for
   9812.236741. Beside a corner of another kind they keep their own route (PF7279).
 - What the plan's traces owe (`SampledTrace`, the exits' marks, a crossing's) is recorded on the result by the choice itself, since each
   pass traces again.
@@ -151428,6 +151428,9 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   both forms and 5774.620559591 under Prove on the analytic body, against 5774.620559589 by an integral apart from the kernel; at 0.5
   5846.810239187 and 5846.810236950, against 5846.810236950. Its nets under Prove are refused at a knot line (`trace_rail`).
 - Upright and one curve on the nets is refused `blend_corner_solve` (`ThreeTwo`) as before; the pin builds it (7584.672036, 7587.729961).
+- Open, the disc cut off at 2.6 of 3 on the analytic body: at the ball's volume (9601.831490 at uprights 0.5, 9601.969086 at 1; truths
+  9601.831492 and 9601.969088), but the check names an internal pole (and at 1 a crease) on the rounds beside the arc wall. Main's body was
+  clean and 0.0023 and 0.0045 off. Its twin is right and clean.
 - Left refused, with main's body wrong: the quarter disc on the analytic body (`Apart`, a second-pass corner on the arc wall; Prove `EndSliver`)
   and at uprights from 1.2 up to the limit in both forms (`NoCrossing` on the short piece left); the pin refuses those from 1.2 too.
 - sampled: none new; the traces are the plan's own. retries: none. slow-downs: the net corners now take two blends.

@@ -130,6 +130,10 @@ pub(crate) struct Saddle {
     /// What the traces the choice was read off owe, for the result to record: the passes trace
     /// again, so their faces' own marks do not speak of the choice (row `PF7282`).
     pub(crate) owed: Vec<Owed>,
+    /// A corner of a concave odd edge not known to be rolled, and why (row `PF7282`): nothing is
+    /// built. The odd rounds are asked alone first, whose own refusal names a size that fits;
+    /// where they build, this is the refusal.
+    pub(crate) doubt: Option<(VertexId, RollRefusedWhy)>,
 }
 
 /// A corner of one round and two of one radius that bend the other way, read for [`rolled`].
@@ -263,6 +267,7 @@ pub(crate) fn rolled(
         }
     }
     // the corners of a concave odd edge go together or not at all
+    let mut doubt = None;
     if elsewhere.is_empty() && held.is_empty() {
         let room = ROOM * body.resolution().approx().mm();
         for c in &found {
@@ -274,10 +279,8 @@ pub(crate) fn rolled(
                 }
                 Some(Ok(_)) => continue,
             };
-            return Err(InsertError::RollRefused {
-                vertex: c.corner.vertex,
-                why,
-            });
+            doubt = Some((c.corner.vertex, why));
+            break;
         }
     } else {
         for c in found.extract_if(.., |c| c.ends.is_some()) {
@@ -347,6 +350,7 @@ pub(crate) fn rolled(
     }
     Ok(Some(Saddle {
         first,
+        doubt,
         owed,
         corners: found.into_iter().map(|c| c.corner).collect(),
         rolled: true,
@@ -988,6 +992,7 @@ pub(crate) fn saddle(
         corners: candidates.into_iter().map(|c| c.corner).collect(),
         rolled: false,
         owed: Vec::new(),
+        doubt: None,
     }))
 }
 
