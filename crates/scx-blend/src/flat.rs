@@ -52,7 +52,7 @@ use scx_surface::{
     Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize, recognize_kinds,
 };
 
-use crate::{CornerRoute, InsertError, Plan, SetbackWhy};
+use crate::{Corner, CornerRoute, InsertError, Plan, SetbackWhy};
 
 /// The start and unit direction of the line `curve` lies on over `interval`, within `tol`
 /// ([`Curve::line_within`]).
@@ -719,13 +719,22 @@ fn cliff_refused(route: &CornerRoute) -> bool {
     )
 }
 
+/// Whether `corner` is a convex N x N corner put on its planes where its faces are proved ones
+/// (row `PF6552`). Two ridges crossing ([`crate::mixed::convex_nxn::crossing_class`]) are not:
+/// they are set back on the nets themselves, promotion on or off (row `PF6266`).
+fn convex_on_planes(body: &Brep, plan: &Plan, corner: &Corner, route: &CornerRoute) -> bool {
+    *route == CornerRoute::ConvexNxN
+        && !crate::mixed::convex_nxn::crossing_class(body, plan, corner)
+}
+
 /// NURBS faces to put on their planes, and the corner they are asked for by.
 pub(crate) struct CornerFlats {
     /// The first corner whose faces are among them, in the plan's order.
     pub vertex: VertexId,
     /// Whether a turn of two net rounds that builds on its nets
-    /// ([`crate::corner::turns_on_nets`]) is among the corners whose faces these are: the planes
-    /// replace that route, and it is not tried after them.
+    /// ([`crate::corner::turns_on_nets`]), or a convex N x N corner ([`convex_on_planes`], row
+    /// `PF6552`), is among the corners whose faces these are: the planes replace that route, and
+    /// it is not tried after them.
     pub replaces: bool,
     /// Each face with its plane.
     pub with: OnPlanes,
@@ -733,8 +742,9 @@ pub(crate) struct CornerFlats {
 
 /// The NURBS faces, each with its plane, at the corners of `plan` that `routes` send to the
 /// setback as `NotPlanar` or refuse as a turn ([`flattens`]), or turn on two nets
-/// ([`crate::corner::turns_on_nets`]), where every round at the corner is a line edge between planes once
-/// its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
+/// ([`crate::corner::turns_on_nets`]), or that are convex N x N ([`convex_on_planes`]), or whose
+/// crowded end the free cap would close on its nets ([`crate::free_cap::crowded_nets`], row
+/// `PF6955`), where every round at the corner is a line edge between planes once its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
 /// ([`Flats::plane`]). A corner with a face or edge that is not so proved adds nothing, so
 /// its refusal stands; a corner with no NURBS face adds nothing (it is refused for another
 /// reason). With them come the NURBS planes at those rounds' ends ([`Flats::at_ends`]). At a
@@ -762,15 +772,18 @@ pub(crate) fn corner_flats<R>(
     let mut with: BTreeMap<FaceId, Plane> = BTreeMap::new();
     let mut edges = BTreeSet::new();
     for (corner, (_, route)) in plan.corners().iter().zip(routes) {
-        let builds = !flattens(route);
-        if builds && !crate::corner::turns_on_nets(body, plan, asks, corner, route) {
+        // a corner with a route of its own on its nets, which the planes replace
+        let replaces = convex_on_planes(body, plan, corner, route)
+            || crate::corner::turns_on_nets(body, plan, asks, corner, route);
+        // a crowded end is its caller's to leave to the planes (row `PF6955`)
+        if !replaces && !flattens(route) && !crate::free_cap::crowded_nets(body, corner) {
             continue;
         }
         if cliff_refused(route) {
             let mut own = BTreeMap::new();
             flats.at_vertex(body, corner.vertex(), &mut own, budget, cx)?;
             if !own.is_empty() {
-                from.push((corner.vertex(), builds));
+                from.push((corner.vertex(), replaces));
                 with.extend(own);
             }
             continue;
@@ -804,7 +817,7 @@ pub(crate) fn corner_flats<R>(
         }
         if all {
             if !found.is_empty() {
-                from.push((corner.vertex(), builds));
+                from.push((corner.vertex(), replaces));
             }
             with.extend(found);
             edges.extend(corner.blended());
@@ -815,7 +828,7 @@ pub(crate) fn corner_flats<R>(
     }
     Ok(from.first().map(|&(vertex, _)| CornerFlats {
         vertex,
-        replaces: from.iter().any(|&(_, builds)| builds),
+        replaces: from.iter().any(|&(_, replaces)| replaces),
         with: surfaces(with),
     }))
 }
@@ -1115,7 +1128,7 @@ mod tests {
             let mut budget = Budget::unlimited();
             let tol = doc.resolution().approx();
             let plan = crate::plan(&body, &asks, tol, &mut budget, &stop).unwrap();
-            let flat = |c: &crate::Corner| {
+            let flat = |c: &Corner| {
                 let faces: BTreeSet<FaceId> = c
                     .blended()
                     .iter()
