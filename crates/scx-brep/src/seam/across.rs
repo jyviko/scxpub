@@ -348,8 +348,8 @@ pub(super) fn turned_edges(
 /// Every piece is read against every other edge of the face: one the loops cross is cut at
 /// each crossing, a crossing at a vertex of the loop or at a vertex between two pieces
 /// included, and a piece wholly inside a hole goes with it. `None`: crossed nowhere, which is
-/// proved, or true of the loops as their pcurves write them, and then owes what the second answer
-/// names or what the bounds of those edges owe already.
+/// proved, or true of the loops as their pcurves write them. The second answer is what the places of
+/// the cuts owe: nothing without a cut.
 ///
 /// # Errors
 ///
@@ -509,8 +509,8 @@ struct Reading<'a> {
     zone: f64,
     /// What the readings so far owe, each once.
     owed: Vec<Owed>,
-    /// The edges read within a sampled bound, and what each bound owes. Those bounds stand in the body
-    /// and say so themselves: only a cut placed by one owes it again.
+    /// The edges whose meetings with the seam are not proved, and what each owes: its bound's debt, or
+    /// the wall's speed. Only a cut placed by one owes it.
     debts: Vec<(EdgeId, Owed)>,
 }
 
@@ -682,26 +682,25 @@ impl Reading<'_> {
             Met::Contacts(c) => c,
             Met::Undecided(Undecided {
                 unproved: Some(p), ..
-            }) if (debt.is_some() && sampled)
-                || p.owed.is_some()
-                || matches!(rail.gap, Bound::Proved(g) if g <= self.zone) =>
-            {
-                let as_pcurve = p.as_pcurve;
+            }) => {
                 let found = match p.found {
                     Found::Miss => Contacts::NONE,
                     Found::Contacts(c) => c,
                 };
-                // Within the gap the edge could still cross. The face's loops are written by their
-                // pcurves: where those cross nowhere the seam stays whole, and what the reading owes
-                // is named. Where they do cross, the places are not known well enough to cut.
-                // A gap within the zone hides nothing the body tells apart.
-                if as_pcurve && !(found.events.is_empty() && found.along.is_empty()) {
-                    return Err(self.undecided(seam, edge));
+                // Within its gap the edge could still cross. The face's loops are written by their
+                // pcurves: where those cross nowhere the seam stays whole, and nothing is placed by the
+                // reading, so it owes nothing: the edge's own bound stands in the body as it was.
+                if !(found.events.is_empty() && found.along.is_empty()) {
+                    // Where the pcurve crosses but the curve may not, the place is not known well enough
+                    // to cut, nor where what the answer rests on has no name.
+                    let bound = debt.filter(|_| matches!(rail.gap, Bound::Sampled(_)));
+                    let owes = [bound, p.owed];
+                    if p.as_pcurve || owes.iter().all(Option::is_none) {
+                        return Err(self.undecided(seam, edge));
+                    }
+                    let owes = owes.into_iter().flatten().map(|o| (edge, o));
+                    self.debts.extend(owes);
                 }
-                if let Some(d) = debt.filter(|_| matches!(rail.gap, Bound::Sampled(_))) {
-                    self.debts.push((edge, d));
-                }
-                self.owe(p.owed);
                 found
             }
             Met::Undecided(_) => return Err(self.undecided(seam, edge)),

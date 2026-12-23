@@ -3840,7 +3840,7 @@ pub(crate) fn blend_as(
 /// on the faces the blend made or changed, decided from the geometry, whole seams and seams
 /// other features have split alike. A face with nothing across its seam is left as it is; one
 /// where that is not decided is refused. An edge whose pcurve crosses nowhere, and which only its
-/// gap could take across, leaves the seam whole, and says so where the gap is more than the resolution. The pin refuses
+/// gap could take across, leaves the seam whole. The pin refuses
 /// the cone's, sphere's and torus's cases (it turns cylinders' seams only); scx builds them
 /// with the seam cut, as for a cylinder.
 ///
