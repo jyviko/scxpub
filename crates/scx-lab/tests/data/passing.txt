@@ -88,6 +88,8 @@ doubt slanted_cut chamfer_pair_seam_y_nurbs
 doubt sphere_box chamfer_junction_nurbs
 doubt sphere_box edges_all_seam_15_nurbs
 doubt sphere_box edges_all_seam_20_nurbs
+doubt spindles axes_chamfered
+doubt spindles axes_chamfered_nurbs
 doubt torus_box_corner fold_15_75_r_1_5
 doubt torus_box_corner fold_16_25_r_1
 doubt torus_box_corner fold_16_25_r_1_25
@@ -138,6 +140,12 @@ pin post_cross_cut_seam ring_seam_87
 pin post_cross_cut_seam ring_seam_88
 pin post_cross_cut_seam ring_seam_93
 pin post_cross_cut_seam ring_seam_95
+pin spindles axes_seams_30_60_45
+pin spindles axes_seams_30_60_45_nurbs
+pin spindles axes_seams_30_60_90
+pin spindles axes_seams_30_60_90_nurbs
+pin spindles axes_seams_at_crossings
+pin spindles axes_seams_at_crossings_nurbs
 pin spindles one_tilt_0_1
 pin spindles one_tilt_0_1_nurbs
 pin spindles star_made_45
@@ -336,6 +344,8 @@ scx sphere_box seam_off_corner_nurbs
 scx sphere_box seam_turned2_short_nurbs
 scx sphere_box seam_turned_past_nurbs
 scx sphere_box slab_both_no_room
+scx spindles axes_rounded
+scx spindles axes_rounded_nurbs
 scx tapered_stadium fillet1_raised_1e_3_nurbs
 scx tapered_stadium pieces
 scx torus_groove_rim after_rim_round_0_501
