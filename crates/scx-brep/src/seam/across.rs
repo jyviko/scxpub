@@ -17,10 +17,16 @@
 //! circle from pole to pole on that half-plane, and a crossing is taken where it lies on the
 //! meridian's arc (strictly between the poles, as every crossing is strictly inside the
 //! seam).
+//!
+//! A torus, or a closed B-spline face, has a seam each way round (row `PF7314`), each a closed
+//! planar curve through the one vertex both share: [`plan_planar`] counts the crossings with
+//! the seam's own plane and takes those on the seam. The plane also meets the face on the
+//! torus's other side, where a crossing is none of the seam's.
 
 use core::f64::consts::TAU;
 
-use scx_curve::Curve;
+use scx_curve::{Curve, Inversion};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -32,7 +38,7 @@ use scx_surface::Surface;
 use super::SeamError;
 use crate::draft::Draft;
 use crate::id::{EdgeId, FaceId, VertexId};
-use crate::record::{EdgeShape, EdgeUse, LoopRecord};
+use crate::record::{EdgeShape, EdgeUse, LoopRecord, UseGeom};
 
 /// Halvings of an edge's interval before a crossing count is given up.
 const HALVINGS: u32 = 24;
@@ -40,6 +46,10 @@ const HALVINGS: u32 = 24;
 const STRETCHES: usize = 4096;
 /// Bisection steps for one proved crossing.
 const ROOT_STEPS: u32 = 120;
+/// Work for one crossing's foot on a closed seam; out of it, the crossing is not decided.
+const FOOT_WORK: u64 = 1 << 16;
+/// Within this many reaches of a closed seam a crossing off it is not told from one on it.
+const FEW: f64 = 16.0;
 
 /// Where `curve` over `over` crosses the ruling half-plane of `frame`: the plane through the
 /// axis square to `y`, on the side of `x`, farther than `reach` from the axis. Each crossing
@@ -410,19 +420,34 @@ pub(super) fn plan(
             }
         }
     }
+    let holes = paired(cuts, outer, left > 0.0, |lo, hi| {
+        hi.s - lo.s > 2.0 * s_reach
+    })?;
+    Some(Across { seam, outer, holes })
+}
+
+/// The holes of the crossings `cuts` (each with its loop and whether the loop leaves the seam
+/// toward its plane's normal there): one hole per pair along the seam, not the seam's own loop
+/// `outer`, crossed nowhere else, its cuts `apart`; the loop leaves the lower cut toward the
+/// forward use's side (`left`: the normal's), so its run from there is the forward use's.
+/// `None` where they do not pair so, or there is none.
+fn paired(
+    mut cuts: Vec<(Cut, usize, bool)>,
+    outer: usize,
+    left: bool,
+    apart: impl Fn(&Cut, &Cut) -> bool,
+) -> Option<Vec<Hole>> {
     cuts.sort_by(|a, b| a.0.s.total_cmp(&b.0.s));
     if !cuts.len().is_multiple_of(2) {
         return None;
     }
     let mut holes: Vec<Hole> = Vec::with_capacity(cuts.len() / 2);
     for [(lo, lp, heads), (hi, lp_hi, _)] in cuts.as_chunks::<2>().0 {
-        // One hole per pair, crossed nowhere else; the loop leaves the lower cut toward the
-        // forward use's side, so its run from there is the forward use's.
         if lp != lp_hi
             || *lp == outer
             || holes.iter().any(|h| h.lp == *lp)
-            || *heads != (left > 0.0)
-            || hi.s - lo.s <= 2.0 * s_reach
+            || *heads != left
+            || !apart(lo, hi)
         {
             return None;
         }
@@ -431,9 +456,153 @@ pub(super) fn plan(
             cuts: [*lo, *hi],
         });
     }
-    if holes.is_empty() {
+    (!holes.is_empty()).then_some(holes)
+}
+
+/// The plane a closed seam runs in: a circle's own, or a B-spline's whose control points (of
+/// positive weights, so they hold the curve) all stand within `reach` of one plane. `None`
+/// for a straight or a twisted seam.
+fn plane_of(seam: &Curve, reach: f64) -> Option<(Point3, Vec3)> {
+    match seam {
+        Curve::Circle(c) => Some((c.frame().origin(), c.frame().z().as_vec())),
+        Curve::Nurbs(n) => {
+            if n.weights().is_some_and(|w| w.iter().any(|&w| w <= 0.0)) {
+                return None;
+            }
+            let at: Vec<Point3> = n
+                .points()
+                .iter()
+                .map(|&[x, y, z]| Point3::new(x, y, z))
+                .collect();
+            let o = *at.first()?;
+            // the plane's normal by the polygon's area, about its first point
+            let area = at.windows(2).fold(Vec3::ZERO, |s, w| match w {
+                [a, b] => s + (*a - o).cross(*b - o),
+                _ => s,
+            });
+            let normal = area.normalized()?.as_vec();
+            at.iter()
+                .all(|p| (*p - o).dot(normal).abs() <= reach)
+                .then_some((o, normal))
+        }
+        _ => None,
+    }
+}
+
+/// [`plan`] of a closed planar seam `seam` of `face`, a torus or a closed B-spline (module
+/// docs), as the draft holds it. `skip` are the edges that end where the seam does (the face's
+/// other seam), which meet it there alone.
+pub(super) fn plan_planar(
+    draft: &Draft,
+    face: FaceId,
+    seam: EdgeId,
+    skip: &[EdgeId],
+    zone: f64,
+) -> Option<Across> {
+    let reach_of = |id: EdgeId| {
+        draft
+            .edge(id)
+            .and_then(|e| e.accuracy().map(|a| a.acc.length().mm()))
+            .map_or(zone, |a| a.max(zone))
+    };
+    let seam_reach = reach_of(seam);
+    let EdgeShape::Curve {
+        curve: seam_curve,
+        interval,
+    } = draft.edge(seam)?.shape()?
+    else {
+        return None;
+    };
+    let (at, n) = plane_of(seam_curve, seam_reach)?;
+    let seam_ends = [interval.min(), interval.max()].map(|t| seam_curve.point(t));
+    let rec = draft.face(face)?.record();
+    let (outer, forward) = rec.loops.iter().enumerate().find_map(|(i, l)| {
+        let u = l
+            .uses
+            .iter()
+            .find(|u| u.edge == seam && u.sense == Sense::Forward)?;
+        Some((i, u))
+    })?;
+    // The side of the forward seam use the face lies on, along `n`, at the seam's middle.
+    let UseGeom::Pcurve { curve: on, .. } = &forward.geom else {
+        return None;
+    };
+    let side = [Approach::Above; 2];
+    let sm = interval.mid();
+    let normal = rec.surface.normal(on.point(sm), side)?.as_vec();
+    let left = normal
+        .cross(seam_curve.jet::<1>(sm, Approach::Above).d[0])
+        .dot(n);
+    if left == 0.0 {
         return None;
     }
+    let mut cuts: Vec<(Cut, usize, bool)> = Vec::new();
+    let mut seen: Vec<EdgeId> = Vec::new();
+    for (lp, l) in rec.loops.iter().enumerate() {
+        for u in &l.uses {
+            if u.edge == seam || skip.contains(&u.edge) {
+                continue;
+            }
+            if seen.contains(&u.edge) {
+                // An edge used twice by the face: no hole edge.
+                if cuts.iter().any(|(c, _, _)| c.edge == u.edge) {
+                    return None;
+                }
+                continue;
+            }
+            seen.push(u.edge);
+            let EdgeShape::Curve {
+                curve,
+                interval: iv,
+            } = draft.edge(u.edge)?.shape()?
+            else {
+                continue;
+            };
+            let reach = reach_of(u.edge);
+            let ends = [curve.point(iv.min()), curve.point(iv.max())];
+            for (t, rising) in plane_crossings_at(curve, *iv, at, n, |_| false)? {
+                let p = curve.point(t);
+                let (mut budget, stop) = (Budget::new(FOOT_WORK), Stop::new());
+                let foot = match seam_curve
+                    .invert_within(p, Some(interval), &mut budget, &stop)
+                    .ok()?
+                {
+                    Inversion::Inside(f) | Inversion::Outside(f) => f,
+                };
+                let near = reach.max(seam_reach);
+                if foot.distance > near {
+                    // On the face and in the plane but off the seam: the plane's cut of the
+                    // face elsewhere, or the seam past this piece's end; not told apart from
+                    // the seam within a few reaches.
+                    if foot.distance <= FEW * near {
+                        return None;
+                    }
+                    continue;
+                }
+                // Strictly inside the edge and the seam.
+                if ends
+                    .iter()
+                    .chain(&seam_ends)
+                    .any(|q| (*q - p).length() <= near)
+                {
+                    return None;
+                }
+                let heads = rising == (u.sense == Sense::Forward);
+                cuts.push((
+                    Cut {
+                        edge: u.edge,
+                        t,
+                        s: foot.at,
+                    },
+                    lp,
+                    heads,
+                ));
+            }
+        }
+    }
+    let holes = paired(cuts, outer, left > 0.0, |lo, hi| {
+        (seam_curve.point(lo.s) - seam_curve.point(hi.s)).length() > 2.0 * seam_reach
+    })?;
     Some(Across { seam, outer, holes })
 }
 
@@ -528,8 +697,10 @@ pub(super) fn write(draft: &mut Draft, face: FaceId, a: &Across) -> Result<(), S
         .iter()
         .find(|u| u.edge == a.seam)
         .ok_or_else(shape)?;
+    // each piece's own use, which holds its part of the seam's pcurve
     let piece_use = |e: EdgeId, sense: Sense| {
-        let mut u = template.clone();
+        let own = |u: &&EdgeUse| u.edge == e && u.sense == sense;
+        let mut u = outer.uses.iter().find(own).unwrap_or(template).clone();
         u.edge = e;
         u.sense = sense;
         u

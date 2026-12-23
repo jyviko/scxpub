@@ -3378,7 +3378,8 @@ pub(crate) fn blend_as(
     .and_then(|done| seams_across(done, cx))
 }
 
-/// `blended` with each cylinder's, cone's or sphere's own seam that the blend's band ran across cut
+/// `blended` with each cylinder's, cone's, sphere's, torus's or closed B-spline's own seam that
+/// the blend's band ran across cut
 /// across the hole the band left (row `PF2138`, [`scx_brep::seam::cut_across_holes`]): the
 /// pin turns a cylinder's seam out of the band before the blend and back after
 /// (solidcore#3459, `seam_turns_off_chain` and `seams_back`), and its turn back cuts the
@@ -3395,7 +3396,7 @@ pub(crate) fn blend_as(
 fn seams_across(blended: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
     let body = &blended.done.body;
     let faces = &blended.done.changes.faces;
-    let cylinders: Vec<FaceId> = faces
+    let closed: Vec<FaceId> = faces
         .created
         .iter()
         .map(|(f, _)| *f)
@@ -3404,18 +3405,23 @@ fn seams_across(blended: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
             body.face(f).is_some_and(|x| {
                 matches!(
                     x.surface(),
-                    Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+                    Surface::Cylinder(_)
+                        | Surface::Cone(_)
+                        | Surface::Sphere(_)
+                        | Surface::Torus(_)
+                        | Surface::Nurbs(_)
                 ) && x.record().loops.len() >= 2
             })
         })
         .collect();
-    if cylinders.is_empty() {
+    if closed.is_empty() {
         return Ok(blended);
     }
     let mut draft = body.edit();
     let mut cut = false;
-    // perf: one certified crossing count per edge of each such face (PF2138)
-    for f in cylinders {
+    // perf: one certified crossing count per edge of each such face (PF2138), and on a torus or
+    // a B-spline face per seam (PF7314); a face with no edge used twice counts none
+    for f in closed {
         let done = scx_brep::seam::cut_across_holes(&mut draft, f, cx.doc);
         cut |= match scx_brep::seam::or_left(done, cx.trace) {
             // a seam with no one angle is left across the hole, as one whose crossings are

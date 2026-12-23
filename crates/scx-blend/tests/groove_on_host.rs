@@ -39,6 +39,11 @@ use crate::sc::{frame, mm, sound, vol, with_cx};
 /// whose root runs along y at height `z_a`, each wall leaning `half` degrees from vertical, cut
 /// under `proofs`.
 fn grooved(torus: bool, z_a: f64, half: f64, proofs: Proofs) -> Brep {
+    grooved_turned(torus, z_a, half, 0.0, proofs)
+}
+
+/// [`grooved`] with the groove turned `tilt` degrees about z.
+fn grooved_turned(torus: bool, z_a: f64, half: f64, tilt: f64, proofs: Proofs) -> Brep {
     let host = with_cx(|cx| {
         if torus {
             let f = frame([0.0, -35.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]);
@@ -49,9 +54,12 @@ fn grooved(torus: bool, z_a: f64, half: f64, proofs: Proofs) -> Brep {
         }
     });
     let (sn, c) = fmath::sin_cos(half.to_radians());
+    let (st, ct) = fmath::sin_cos(tilt.to_radians());
+    let turned = |v: [f64; 3]| [ct * v[0] - st * v[1], st * v[0] + ct * v[1], v[2]];
     let wall = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
+        let at = frame(turned(o), turned(z), turned(x));
         with_cx(|cx| {
-            scx_make::block(&frame(o, z, x), [mm(40.0), mm(30.0), mm(40.0)], cx)
+            scx_make::block(&at, [mm(40.0), mm(30.0), mm(40.0)], cx)
                 .unwrap()
                 .body
         })
@@ -257,4 +265,77 @@ fn a_slit_torus_is_chamfered_at_option_f_under_prove() {
     torus_at_option_f(6.15, 5.0, 1.41, Proofs::Prove, 69019.201669);
     torus_at_option_f(6.15, 5.0, 1.42, Proofs::Prove, 69018.243199);
     torus_at_option_f(6.15, 5.0, 1.5, Proofs::Prove, 69010.15243);
+}
+
+/// The volumes of the torus slit turned `tilt` about z with both rims chamfered `s`: `(tilt, s,
+/// volume)`, zA 6.15, half 5. Each wall's whole rim is chamfered on the torus cut by that wall
+/// alone and the two cuts are joined, integrated on rays across the slit.
+const TURNED: [(f64, f64, f64); 12] = [
+    (2.0, 0.6, 69_067.430_207),
+    (2.0, 0.9, 69_055.539_616),
+    (2.0, 1.2, 69_036.954_375),
+    (2.0, 1.41, f64::NAN),
+    (2.0, 1.412_966, f64::NAN),
+    (2.0, 1.5, f64::NAN),
+    (15.0, 0.6, f64::NAN),
+    (15.0, 0.9, f64::NAN),
+    (15.0, 1.2, f64::NAN),
+    (15.0, 1.41, f64::NAN),
+    (15.0, 1.412_966, f64::NAN),
+    (15.0, 1.5, f64::NAN),
+];
+
+/// Row `PF7314`: at these sizes each rail runs on round the tube past the torus's outer circle,
+/// the seam of its tube angle, which the slit does not reach. The seam is cut where the two
+/// rails cross it, its piece between them gone: the circle was left whole, a face whose edges
+/// cross. Each chamfer stays one face: a support's seam does not split a blend.
+fn a_turned_slit(cut: Proofs, proofs: Proofs, twin: bool) {
+    let mut failed = Vec::new();
+    for (tilt, s, want) in TURNED {
+        let what = format!("tilt {tilt} s {s} {proofs:?}, cut under {cut:?}, nurbs {twin}");
+        let body = grooved_turned(true, 6.15, 5.0, tilt, cut);
+        // the twin keeps every id
+        let picked = rims(&body);
+        let body = if twin {
+            scx_bodyq::nurbs_twin(&body, &[]).unwrap().body
+        } else {
+            body
+        };
+        let (out, _) = match chamfer_under(&body, &picked, s, proofs) {
+            Ok(out) => out,
+            Err(e) => {
+                failed.push(format!("{what}: {e:?}"));
+                continue;
+            }
+        };
+        let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
+        if !report.is_clean() || report.class != scx_check::Class::Solid {
+            failed.push(format!("{what}: {:?} {:?}", report.class, report.list));
+        }
+        let tol = 4.0 * PI * 10.0 * s * 1e-5 / fmath::cos(5.0_f64.to_radians()) + 1e-4;
+        let got = vol(&out);
+        if !((got - want).abs() < tol) {
+            failed.push(format!("{what}: {got}, truth {want} (within {tol})"));
+        }
+        // two faces per wall: the wall's and its chamfer's
+        if out.faces().len() != 5 {
+            failed.push(format!("{what}: {} faces", out.faces().len()));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_sampled() {
+    a_turned_slit(Proofs::Sample, Proofs::Sample, false);
+}
+
+#[test]
+fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_proved() {
+    a_turned_slit(Proofs::Prove, Proofs::Prove, false);
+}
+
+#[test]
+fn a_turned_slit_s_chamfers_cut_the_seam_of_the_torus_s_nurbs_twin() {
+    a_turned_slit(Proofs::Sample, Proofs::Sample, true);
 }

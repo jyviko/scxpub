@@ -813,6 +813,52 @@ impl Draft {
         self.set_uses(face, written)
     }
 
+    /// The pcurves `face`'s uses hold, each kept but for whole periods: every loop is placed
+    /// again so that each use starts where the one before ends, as [`Draft::write_pcurves`]
+    /// places the ones it writes. For a face whose loops were joined or cut with their pcurves'
+    /// restrictions in hand (a seam cut across a hole, [`crate::seam::cut_across_holes`]), where
+    /// a rail's pcurve is a fit with no exact form to write again. All or nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`PcurveWriteError::Absent`] for a face or an edge the draft does not hold,
+    /// [`PcurveWriteError::NeedsFit`] for a use at a point, which has no pcurve to keep, and those
+    /// of the placing.
+    pub(crate) fn place_pcurves(
+        &mut self,
+        face: FaceId,
+        doc: &Document,
+    ) -> Result<(), PcurveWriteError> {
+        let res = doc.resolution();
+        let view = self.face(face).ok_or_else(|| Absent {
+            entity: face.into(),
+        })?;
+        let rec = view.record();
+        let mut out = Vec::with_capacity(rec.loops.len());
+        for (lp, l) in rec.loops.iter().enumerate() {
+            let mut items = Vec::with_capacity(l.uses.len());
+            for u in &l.uses {
+                let edge = self.edge(u.edge).ok_or_else(|| Absent {
+                    entity: u.edge.into(),
+                })?;
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    return Err(PcurveWriteError::NeedsFit { edge: u.edge });
+                };
+                let kind = Kind::Curve {
+                    pc: curve.clone(),
+                    interval: *interval,
+                    projected: false,
+                    bound: u.bound.clone(),
+                    proof: None,
+                };
+                items.push(Item::new(&edge, u.sense, kind, res.zone().mm()));
+            }
+            out.push(place_items(self, &rec.surface, lp, &items, res)?);
+        }
+        let written = placed(&rec.surface, out)?;
+        self.set_uses(face, written)
+    }
+
     /// `face`'s surface and its loops' edges and senses, for a writer.
     fn face_uses(&self, face: FaceId) -> Result<FaceUses, PcurveWriteError> {
         let view = self.face(face).ok_or_else(|| Absent {

@@ -3222,8 +3222,12 @@ pub fn turn_back(
 /// face's edges that end where the seam does) meet it only at its ends. A split keeps each
 /// use's pcurve as the restriction of the one it had, so the faces across the holes keep
 /// theirs; the face's own are written again on its surface. `false`, the draft unchanged,
-/// where the face is not a cylinder, cone or sphere with a seam and a hole the seam crosses
-/// so decided.
+/// where the face has no seam and hole the seam crosses so decided.
+///
+/// A torus's two seams, and a closed B-spline face's, are each cut so too (row `PF7314`: a
+/// chamfer's rail run round a torus's tube across its outer circle left the circle whole, a
+/// face whose edges cross). Their uses keep the pcurves they had, restricted, as a rail's on
+/// such a face is a fit; only whole periods move.
 ///
 /// # Errors
 ///
@@ -3239,6 +3243,9 @@ pub fn cut_across_holes(
     let Some(f) = draft.face(face) else {
         return Ok(false);
     };
+    if matches!(f.surface(), Surface::Torus(_) | Surface::Nurbs(_)) {
+        return cut_closed_across_holes(draft, face, doc);
+    }
     let rec = f.record();
     if !matches!(
         f.surface(),
@@ -3298,6 +3305,57 @@ pub fn cut_across_holes(
         .map_err(|cause| SeamError::Pcurves { face, cause })?;
     *draft = next;
     Ok(true)
+}
+
+/// [`cut_across_holes`] of a face closed both ways or one, each of its seams in turn: every
+/// edge the face uses twice ([`across::plan_planar`]).
+fn cut_closed_across_holes(
+    draft: &mut Draft,
+    face: FaceId,
+    doc: &Document,
+) -> Result<bool, SeamError> {
+    let zone = doc.resolution().zone().mm();
+    let uses = |d: &Draft| -> Vec<EdgeId> {
+        d.face(face).map_or_else(Vec::new, |f| {
+            let loops = &f.record().loops;
+            loops.iter().flat_map(|l| &l.uses).map(|u| u.edge).collect()
+        })
+    };
+    let first = uses(draft);
+    let mut seams: Vec<EdgeId> = first
+        .iter()
+        .copied()
+        .filter(|&e| first.iter().filter(|&&x| x == e).count() == 2)
+        .collect();
+    seams.sort_unstable();
+    seams.dedup();
+    let mut next = draft.clone();
+    let mut cut = false;
+    for seam in seams {
+        let Some(ends) = next.edge(seam).map(|e| e.ends()) else {
+            continue;
+        };
+        let skip: Vec<EdgeId> = uses(&next)
+            .into_iter()
+            .filter(|&e| {
+                e != seam
+                    && next
+                        .edge(e)
+                        .is_some_and(|x| x.ends().iter().any(|v| ends.contains(v)))
+            })
+            .collect();
+        let Some(a) = across::plan_planar(&next, face, seam, &skip, zone) else {
+            continue;
+        };
+        across::write(&mut next, face, &a)?;
+        next.place_pcurves(face, doc)
+            .map_err(|cause| SeamError::Pcurves { face, cause })?;
+        cut = true;
+    }
+    if cut {
+        *draft = next;
+    }
+    Ok(cut)
 }
 
 impl crate::Located for SeamError {
