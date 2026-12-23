@@ -321,7 +321,7 @@ pub(super) fn recess(
         }
     }
     let lift = match event {
-        Some(flat::Event::Lift(end)) => Some(end),
+        Some(flat::Event::Lift(end) | flat::Event::Clear(end, ..)) => Some(end),
         _ => None,
     };
     let remove = lift.unwrap_or(id);
@@ -369,6 +369,18 @@ pub(super) fn recess(
         let [picked] = kept.as_slice() else {
             return Err(super::topology(&[id]));
         };
+        // An end that goes altogether needs to travel no further than
+        // clear of the other plane.
+        let (target, left) = match event {
+            Some(flat::Event::Clear(_, by, left)) => (
+                face.surface()
+                    .transformed(&scx_num::math::Affine::translation(n * by))
+                    .map_err(|_| super::topology(&[id]))?
+                    .0,
+                left,
+            ),
+            _ => (target.clone(), None),
+        };
         let moved = super::stage(
             cx,
             &mut budget,
@@ -383,7 +395,7 @@ pub(super) fn recess(
             |v| Some(&v.report),
         )?;
         let cap = b.face(remove).ok_or_else(|| super::topology(&[id]))?;
-        return section(
+        let made = section(
             stock.then(moved),
             remove,
             cap.surface(),
@@ -391,7 +403,11 @@ pub(super) fn recess(
             None,
             cx,
             budget,
-        );
+        )?;
+        return match (made, left) {
+            (Some(made), Some(left)) => without(made, id, left, cx).map(Some),
+            (made, _) => Ok(made),
+        };
     }
     section(stock, id, target, behind, Some(request), cx, budget)
 }

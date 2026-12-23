@@ -465,3 +465,139 @@ fn either_top_plane_can_pass_the_side_chord_and_return() {
     assert_eq!(next.changes.faces.kept(picked).len(), 1);
     assert_eq!(next.changes.faces.kept(fixed).len(), 1);
 }
+
+/// A plane end at 8.5 and one tilted by 0.04 in X over it, with two side flats. The ridge between
+/// the ends lies past the Y flat's chord.
+fn two_ends(ridge: f64, cx: &mut Cx<'_>) -> Brep {
+    let post = scx_make::cylinder(&frame(0., 0., -8.5), mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let up = scx_num::fmath::atan2(1., 0.04).to_degrees();
+    let b = flat(&post, up, Vec3::Z, ridge, cx);
+    let b = flat(&b, 0., Vec3::Y, 10.5, cx);
+    flat(&b, 90., Vec3::Y, 10.375, cx)
+}
+
+/// The plane face across `n` on its side of the origin.
+fn facing(b: &Brep, n: Vec3) -> FaceId {
+    b.faces()
+        .find(|g| {
+            matches!(g.surface(), Surface::Plane(t)
+                if t.frame().z().as_vec().cross(n).length() < 1e-9
+                    && (t.frame().origin() - Point3::ORIGIN).dot(n) > 0.)
+        })
+        .unwrap()
+        .id()
+}
+
+/// PF7659. The square end rises past the Y flat's chord, across it, and out of the solid. Volumes
+/// are integrals of the cut disk along the bar, not a kernel's.
+#[test]
+fn a_square_end_rises_across_a_side_chord_until_it_is_gone() {
+    in_both(|cx| {
+        let b = two_ends(8.85, cx);
+        assert!((valid(&b, cx) - 6372.392894715).abs() < 1e-6);
+        let id = facing(&b, Vec3::Z);
+        let gone = 0.797_077_170_263_337_5;
+        let bare = 6507.642154212;
+        for (d, want, stays) in [
+            (0.3, 6460.602297059, true),
+            (0.7, 6506.746054712, true),
+            (gone, bare, false),
+            (1.3, bare, false),
+            (2.5, bare, false),
+        ] {
+            let made = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx)
+                .unwrap_or_else(|e| panic!("{d}: {e:?}"));
+            no_tool(&made.changes);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+            assert_eq!(made.changes.faces.kept(id).len(), usize::from(stays));
+            // The offset that just clears the solid is not a double: what may be left at the
+            // nearest one is said, however little.
+            assert!(d == gone || made.body.removed().is_empty());
+            assert_eq!(made.body.removed().len(), made.report.warnings.len());
+            assert!(made.body.removed().iter().all(|r| r.bound < 1e-18));
+        }
+        // A last piece under the resolution goes too, and is said.
+        let made = direct::move_faces(&b, &[id], Motion::Offset(mm(gone - 5e-6)), cx).unwrap();
+        assert!(made.changes.faces.kept(id).is_empty());
+        let [r] = made.body.removed() else { panic!() };
+        let off = (valid(&made.body, cx) - bare).abs();
+        assert!(off < 1e-8 && r.bound > 0. && r.bound <= r.area * 1.01e-5);
+        assert_eq!(made.report.warnings.len(), 1);
+    });
+}
+
+/// PF7659. The square end goes, or stays, at the same offset when the bar stands far off across
+/// its axis, where no measured length changes.
+#[test]
+fn a_square_end_goes_at_the_same_offset_far_from_the_origin() {
+    in_both(|cx| {
+        let near = two_ends(8.85, cx);
+        let mut draft = near.edit();
+        draft
+            .transform(&Affine::translation(Vec3::Y * 2e5), cx.doc)
+            .unwrap();
+        let far = draft.finish(cx.doc).unwrap().0;
+        let gone = 0.797_077_170_263_337_5;
+        for (left, stays) in [(1.0001e-5, true), (0.9999e-5, false)] {
+            for b in [&near, &far] {
+                let id = facing(b, Vec3::Z);
+                let made = direct::move_faces(b, &[id], Motion::Offset(mm(gone - left)), cx)
+                    .unwrap_or_else(|e| panic!("{left}: {e:?}"));
+                assert_eq!(made.changes.faces.kept(id).len(), usize::from(stays));
+                assert_eq!(made.body.removed().len(), usize::from(!stays));
+                assert_eq!(made.report.warnings.len(), usize::from(!stays));
+                assert!((valid(&made.body, cx) - 6507.642154212).abs() < 1e-6);
+            }
+        }
+    });
+}
+
+/// PF7659. The tilted end comes down across the same chord, and back.
+#[test]
+fn a_tilted_end_falls_across_a_side_chord_and_returns() {
+    in_both(|cx| {
+        let b = two_ends(8.85, cx);
+        let l = f64::sqrt(1. + 0.04 * 0.04);
+        let id = facing(&b, Vec3::new(0.04 / l, 0., 1. / l));
+        for (d, want) in [(-0.5, 6306.204783800), (-0.9, 6169.986515251)] {
+            let made = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx).unwrap();
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+            let there = made.changes.faces.kept(id)[0];
+            if d == -0.5 {
+                let back =
+                    direct::move_faces(&made.body, &[there], Motion::Offset(mm(-d)), cx).unwrap();
+                assert!((valid(&back.body, cx) - 6372.392894715).abs() < 1e-6);
+            }
+        }
+    });
+}
+
+/// PF7659. A groove makes the stock not convex. A flat clear of it, short of one end, still grows
+/// back over that end; a move the route does not take is right or refused.
+#[test]
+fn a_grooved_bar_is_right_or_refused() {
+    in_both(|cx| {
+        let post = scx_make::cylinder(&frame(0., 0., -8.5), mm(11.), mm(17.), cx)
+            .unwrap()
+            .body;
+        let q = 0.5_f64.sqrt();
+        let at = Frame::new(Point3::new(-10., 0., -20.), Vec3::Z, Vec3::new(-q, q, 0.)).unwrap();
+        let tool = scx_make::block(&at, [mm(40.); 3], cx).unwrap().body;
+        let stock = scx_boolean::boolean(&post, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let tilt = scx_num::fmath::atan2(0.04, 1.).to_degrees();
+        let b = flat(&stock, tilt, Vec3::Z, 10.9, cx);
+        let id = at_x(&b);
+        for (d, builds) in [(-0.1, true), (-0.4, true), (0.2, true), (0.6, true)] {
+            let asked = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx);
+            assert!(asked.is_ok() || !builds, "{d}: {asked:?}");
+            if let Ok(made) = asked {
+                let want = valid(&flat(&stock, tilt, Vec3::Z, 10.9 + d, cx), cx);
+                assert!((valid(&made.body, cx) - want).abs() < 1e-8, "{d}");
+            }
+        }
+    });
+}

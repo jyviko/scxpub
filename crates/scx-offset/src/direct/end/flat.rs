@@ -18,7 +18,12 @@ pub(super) enum Event {
     Gone(Option<Removed>),
     Shorten,
     Inward,
+    /// The picked end moves on the stock without this other end, which
+    /// is then cut again where it was.
     Lift(FaceId),
+    /// As `Lift`, and nothing of the picked end is left, as in `Gone`.
+    /// The travel that takes it just clear of the other end.
+    Clear(FaceId, f64, Option<Removed>),
 }
 
 const EPS: f64 = 64. * f64::EPSILON;
@@ -60,7 +65,6 @@ pub(super) fn event(
     let c = cylinder?;
     let axis = c.frame().z().as_vec();
     let r = c.radius().mm();
-    let o = c.frame().origin();
     let wall = Wall::new(c.frame(), r);
     let (p, n) = from;
     let zone = b.resolution().zone().mm();
@@ -68,7 +72,12 @@ pub(super) fn event(
     if ends.is_empty() {
         return None;
     }
-    let noise = (EPS * r).min(zone * 1e-6);
+    // The roundoff of a stored vertex read against a plane. It chooses
+    // between routes and takes nothing away.
+    let round = |xs: &[Point3]| {
+        let far = xs.iter().map(|x| x.to_vec().length());
+        EPS * (r + far.fold(0., f64::max))
+    };
     let mut caps = [None; 2];
     for g in b.faces() {
         tick()?;
@@ -80,9 +89,6 @@ pub(super) fn event(
                     && g.shell(FaceSide::Back).region().is_solid() == (s.sense().sign() > 0.) => {}
             Surface::Plane(_) if g.loops().len() == 1 => {
                 let (q, m) = outward_plane(g)?;
-                if d < 0. {
-                    continue;
-                }
                 if m.cross(axis).length() <= EPS {
                     let end = caps.get_mut(usize::from(m.dot(axis) > 0.))?;
                     if end.replace((g.id(), (q, m))).is_some() {
@@ -93,15 +99,16 @@ pub(super) fn event(
             _ => return None,
         }
     }
-    if d < 0. {
-        return inward(b, id, p, n, d, noise, tick);
+    if d < 0. && inward(b, id, p, n, d, round(&[p]), tick).is_some() {
+        return Some(Event::Inward);
     }
     let [Some(a), Some(z)] = caps else {
         return None;
     };
     let up = if n.dot(axis) > 0. { z.0 } else { a.0 };
+    let round = round(&[p, a.1.0, z.1.0]);
     if ends.len() > 2 || ends.iter().any(|&e| e != a.0 && e != z.0) {
-        return lift(b, id, up, d, (o, r), tick);
+        return lift(b, id, up, d, (&wall, to), round, tick);
     }
     if span <= zone {
         return None;
@@ -125,18 +132,22 @@ pub(super) fn event(
         // reads the plane asked for there, so the choice moves no geometry.
         // Half the resolution: a whole one off the rim the local edit holds,
         // and an edge the section joins would lie at the full allowance.
-        change |= ends.contains(&cap) && h.mid() <= 0.5 * zone;
+        change |= if d > 0. {
+            ends.contains(&cap) && h.mid() <= 0.5 * zone
+        } else {
+            !ends.contains(&cap) && h.mid() >= -0.5 * zone
+        };
     }
     // Gone at both ends within the resolution is an event wherever the
     // chord that goes last still stands. All of the enclosure is within
     // it: where the rounding reaches past, the flat stays.
     let gone = d > 0. && left.hi <= zone;
     if !change && !gone {
-        return lift(b, id, up, d, (o, r), tick);
+        return lift(b, id, up, d, (&wall, to), round, tick);
     }
     // Other flats must miss the entire swept segment. A point cut
     // by both planes would exceed the disk's support in their summed
-    // direction. Prove separation at both ends of the original cut.
+    // direction. Prove separation at both ends for the deeper cut.
     for g in b.faces() {
         tick()?;
         if [id, a.0, z.0].contains(&g.id()) {
@@ -157,7 +168,9 @@ pub(super) fn event(
             }
         }
     }
-    Some(if gone {
+    Some(if d < 0. {
+        Event::Inward
+    } else if gone {
         // Silent only where the plane is known to touch the wall or miss
         // it. Anything else is material the result adds, or may add: its
         // record says so, from above.
@@ -185,9 +198,9 @@ fn inward(
     p: Point3,
     n: Vec3,
     d: f64,
-    noise: f64,
+    round: f64,
     tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<Event> {
+) -> Option<()> {
     let zone = b.resolution().zone().mm();
     let mut hit = false;
     let mut kept = false;
@@ -218,14 +231,13 @@ fn inward(
             (e.start().point() - p).dot(n),
             (e.end().point() - p).dot(n),
         ] {
-            hit |= h < -zone && h - d >= -noise;
+            hit |= h < -zone && h - d >= -round;
         }
     }
     if !hit || !kept {
         return None;
     }
-    convex(b, tick)?;
-    Some(Event::Inward)
+    convex(b, tick)
 }
 
 fn convex(b: &Brep, tick: &mut dyn FnMut() -> Option<()>) -> Option<()> {
@@ -256,14 +268,15 @@ fn lift(
     id: FaceId,
     up: FaceId,
     d: f64,
-    disk: (Point3, f64),
+    (wall, to): (&Wall, Side),
+    round: f64,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Event> {
     let face = b.face(id)?;
     let (_, axis) = outward_plane(b.face(up)?)?;
-    let (p, n) = outward_plane(face)?;
+    let (_, n) = outward_plane(face)?;
     let zone = b.resolution().zone().mm();
-    if n.dot(axis) <= n.cross(axis).length() {
+    if d <= 0. || n.dot(axis) <= n.cross(axis).length() {
         return None;
     }
     let mut other = None;
@@ -289,15 +302,13 @@ fn lift(
         return None;
     }
     let shift = axis * (d / n.dot(axis));
-    let (o, r) = disk;
-    let noise = (EPS * r).min(zone * 1e-6);
-    let mut passed = false;
+    // A chord the picked end holds whole, or in part beside the other
+    // end, or the vertex where it meets a chord the other holds whole.
+    let mut whole = false;
     let mut shared = false;
-    // At a tip one plane owns the full chord. The other meets
-    // the side only at this vertex, with no common edge yet.
     let mut tip = false;
-    for v in seam {
-        let mut wall = false;
+    for v in &seam {
+        let mut round_wall = false;
         let mut side = false;
         for e in v.edges() {
             tick()?;
@@ -306,39 +317,60 @@ fn lift(
             }
             for fin in e.fins() {
                 let g = b.face(fin.face)?;
-                wall |= matches!(g.surface(), Surface::Cylinder(_));
+                round_wall |= matches!(g.surface(), Surface::Cylinder(_));
                 side |= outward_plane(g).is_some_and(|(_, w)| w.dot(axis).abs() <= EPS);
             }
         }
-        tip |= wall && side;
+        tip |= round_wall && side;
     }
-    for pair in ends {
+    for pair in &ends {
         tick()?;
-        if pair.iter().any(|v| {
+        let at_seam = pair.iter().any(|v| seam.iter().any(|w| w.id() == v.id()));
+        let passed = pair.iter().any(|v| {
             let h = (v.point() - q).dot(m);
-            h < -zone && h + shift.dot(m) >= -noise
-        }) {
-            passed = true;
-            shared |= pair.iter().any(|v| seam.iter().any(|w| w.id() == v.id()));
-        }
+            h < -zone && h + shift.dot(m) >= -round
+        });
+        shared |= passed && at_seam && !tip;
+        whole |= if tip { at_seam } else { passed && !at_seam };
     }
-    if !passed && !tip {
+    if !whole && !shared && !tip {
         return None;
     }
     convex(b, tick)?;
-    // On the partner plane the component of n along m is
-    // constant. Bound the remaining radial term on the disk.
-    let x = o + axis * ((q - o).dot(m) / axis.dot(m));
-    let radial = n - m * (n.dot(axis) / m.dot(axis));
-    let limit = (x - p).dot(n) + r * radial.length();
-    // When both planes already own part of this chord, the
-    // oblique cut ends on the side. Lift that cut to recover
-    // the complete chord of the square end. Lifting the square
-    // end instead can leave two continuations of the side loop.
-    let oblique = if id == up { partner } else { id };
-    let remove = if shared && !tip { oblique } else { up };
-    if limit <= d && (id == up || remove == id) {
-        return Some(Event::Gone(None));
+    // What the plane asked for leaves of the partner's section of the
+    // wall, enclosed: it goes only where all of that is within the
+    // resolution.
+    let [left, _] = wall.height((q, m), to);
+    if !left.is_finite() {
+        return None;
     }
-    Some(Event::Lift(remove))
+    // An end that holds none of the chord can go, and leaves the other
+    // its whole loop. Where both hold a part, the square end takes the
+    // chord whole again when the oblique cut goes.
+    let oblique = if id == up { partner } else { id };
+    let end = if shared {
+        oblique
+    } else if whole {
+        partner
+    } else {
+        id
+    };
+    if left.hi > zone {
+        return Some(Event::Lift(end));
+    }
+    let clear = d + left.hi + 2. * zone;
+    // Silent only where the plane is known to touch the section or miss it.
+    let left = (left.hi > 0.).then(|| {
+        let [area, bound] = wall.wedge(left, (q, m), to.1);
+        Removed {
+            how: Removal::Closed,
+            area,
+            bound,
+        }
+    });
+    Some(if end == id {
+        Event::Gone(left)
+    } else {
+        Event::Clear(end, clear, left)
+    })
 }
