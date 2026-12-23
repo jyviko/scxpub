@@ -106382,13 +106382,15 @@ sampled site added or changed). pin-shape: none. solidcore bugs: none.
   bounds must be edge loops (a `VERTEX_LOOP` stands on a pole of the file's placement, and
   moving the poles strands it: `sc_b17` ball with holes), and a sphere already on the axis is
   left as it is (the pin re-places it on the rim's x, same poles).
-- **PF3210** (`scx-surface procedural.rs::joined_poles`, from `build`): the cause was the
+- **PF3210** (`scx-surface procedural.rs::net_poles` and `join_poles`, from `build`): the cause was the
   writer's side, not the reader's. A revolution's net turned the generator's end control
   point to every row in f64; an end on the axis only to within rounding gave copies spread by
   2e-11 at 2e5 mm, so the written B_SPLINE_SURFACE had a side that is nearly but not one point,
   and the read-back carried `NearlySingular`. Each pole column now takes its first row's
   point where every copy is within the pole's own test (`Revolution::poles`,
   `1e-9 (1 + |d|)`); the net's certified bound against the exact net holds the move.
+  Whether a column is a pole, and its point, are read on the net of the whole turn; a net of
+  a part of the turn takes both from there (PF7160).
 
 Tests: un-ignored `periodic_knot_tube_faces_import_and_mesh` and
 `periodic_knot_tubes_in_one_open_shell_read_and_mesh` (PF3207),
@@ -150360,7 +150362,9 @@ corners, all 16; rp 9, 10, 12, 30; r 0.2; Sample), all refused before and all bu
   the end. The net covers the whole box. Only while the angles both ends' arcs are off the definition by at the same uv
   (`Arcs::run_on_angle`) are together at most four roundings: the length allowed past a break grows with the parameter, and 2^27 turns
   from zero it moved a point 2.5e-5 mm at a radius of 1e6 (review 1225P). Past that the quarter arcs stay. A range a whole turn long keeps its spans, so that its ends still close. A pole at an end
-  of the generator stays one point of the net. A sweep, a drafted wall, an offset and an in-volume surface have no exact net and
+  of the generator stays one point of the net, the whole net's: a box of a part of the turn, built anew, does not decide it again.
+  Its few rows of a rim 0.0006 mm round the axis at a height of 1e6 are within the pole's reach of each other, and joined they moved
+  the rim 4.6e-4 mm (review 1227H). A sweep, a drafted wall, an offset and an in-volume surface have no exact net and
   are not reached.
 - A NURBS surface from outside with such a span of its own is not mended: the round is still refused there.
 - Against the derived volumes the twins are at most 2.8e-5 off (rp 12, roots), as the walls' own form.

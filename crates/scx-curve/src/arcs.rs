@@ -760,6 +760,12 @@ impl Arcs {
     /// Taking `tau` affinely to `x` instead moves it by at most `c` anywhere, and the angle
     /// `2 atan(tau)` by at most `2 c / (1 + T^2)`: `0.83 (d / span)^2`. Past the break the arc's
     /// own formula is behind `cos_sin` by as much, and the shift ahead, so they do not add.
+    ///
+    /// The larger slope of `2 atan` near the arc's middle does not add to it: `tau` moves there by
+    /// the part `(tau + T) / (2 T) <= (1 + tau^2) / (1 + T^2)` of `c` for the high end, and by
+    /// the mirrored part for the low end. With both ends run on, each is taken against the other's
+    /// end where it now is, and the arc's extra length in `tau` (at most `2 T` times
+    /// [`NEAR_ARC_PART`], and its `c`) stays well within the same inequality.
     #[must_use]
     pub fn run_on_angle(self, d: f64) -> f64 {
         if d <= 0.0 {

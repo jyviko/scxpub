@@ -668,8 +668,9 @@ fn arc_controls<T: Ring>(o: Point3<T>, a: Vec3, b: Vec3, range: Extent1d) -> Con
 const ARC_PAD: f64 = 16.0 * f64::EPSILON;
 
 /// The most, in radians, the arcs of a net run on past their breaks may be off the definition at
-/// the same parameter, both ends together ([`Arcs::runs_on`]): four roundings of a unit circle's
-/// point, which evaluating the arc has of its own.
+/// the same parameter, along one direction, both ends of it together ([`Arcs::runs_on`]). It is
+/// an allowance for that angle alone, given to each direction by itself; the rounding of
+/// evaluating the arc comes on top of it.
 const SAME_UV: f64 = 4.0 * f64::EPSILON;
 
 impl Profile {
@@ -1915,39 +1916,55 @@ fn net_data<T: Trig>(
 }
 
 /// Each pole of revolution `r` ([`Revolution::poles`]: an end of the generator on the axis)
-/// made one point of its net `f`: the column of that end, every turned copy of the end's
-/// control point, takes its first row's point (row PF3210). Turned in `f64`, an end that is on
-/// the axis only to within rounding gives copies spread by that rounding (2e-11 at 2e5 mm), a
-/// net whose side is nearly but not one point, which a reader of the net (a STEP file of
-/// the body) takes for a nearly singular side. The copies' spread is within the pole's own
-/// test of the first ([`Revolution::poles`]), so no point moves past it, and the gap from the
-/// exact net that [`build`] bounds holds the move. A column whose copies are further apart
-/// (a generator whose first control point is not its end) is left as it is.
-/// `range` is the net's own along the generator.
-fn joined_poles(r: &Revolution, range: Extent1d, f: &mut NetData<f64>) {
+/// with the one point its net has there: the first of the end's column in `held`, the net over
+/// the whole turn and generator (row PF3210). Turned in `f64`, an end that is on the axis only
+/// to within rounding gives copies spread by that rounding (2e-11 at 2e5 mm), a net whose side
+/// is nearly but not one point, which a reader of the net (a STEP file of the body) takes for a
+/// nearly singular side. An end whose copies are further apart than the pole's own test of the
+/// first is no pole of the net: a rim just inside [`Revolution::poles`]' reach, whose opposite
+/// copies are twice its radius apart, or a generator whose first control point is not its end.
+///
+/// Only the whole column decides: over a part of the turn a rim's copies are nearer each other
+/// than its size (review 1227H), and joining them would move its points.
+fn net_poles(r: &Revolution, held: &NetData<f64>) -> Vec<(f64, Point3)> {
+    let (range, cols) = (r.profile.range, held.cols);
+    let one = |pole: &Pole| {
+        let col = end_column(pole.v, range, cols)?;
+        let first = *held.pts.get(col)?;
+        let reach = 1e-9 * (1.0 + (first - r.origin).length());
+        held.pts
+            .chunks(cols.max(1))
+            .filter_map(|row| row.get(col))
+            .all(|p| (*p - first).length() <= reach)
+            .then_some((pole.v, first))
+    };
+    r.poles().iter().filter_map(one).collect()
+}
+
+/// The column of a net of `cols` columns over `range` along the generator that is its end `v`.
+fn end_column(v: f64, range: Extent1d, cols: usize) -> Option<usize> {
+    if v == range.min() {
+        Some(0)
+    } else if v == range.max() {
+        cols.checked_sub(1)
+    } else {
+        None
+    }
+}
+
+/// Makes each of `poles` ([`net_poles`]) that ends `range`, the net `f`'s own along the
+/// generator, its one point in every row of `f`. The rows are turned copies of that end, within
+/// the pole's test of its point, and the gap from the exact net that [`build`] bounds holds the
+/// move.
+fn join_poles(poles: &[(f64, Point3)], range: Extent1d, f: &mut NetData<f64>) {
     let cols = f.cols;
-    for pole in r.poles() {
-        let col = if pole.v == range.min() {
-            Some(0)
-        } else if pole.v == range.max() {
-            cols.checked_sub(1)
-        } else {
-            None
-        };
-        let Some(first) = col.and_then(|c| f.pts.get(c).copied()) else {
+    for &(v, at) in poles {
+        let Some(col) = end_column(v, range, cols) else {
             continue;
         };
-        let reach = 1e-9 * (1.0 + (first - r.origin).length());
-        let rows = || {
-            f.pts
-                .chunks(cols.max(1))
-                .filter_map(|row| col.and_then(|c| row.get(c)))
-        };
-        if rows().all(|p| (*p - first).length() <= reach) {
-            for row in f.pts.chunks_mut(cols.max(1)) {
-                if let Some(p) = col.and_then(|c| row.get_mut(c)) {
-                    *p = first;
-                }
+        for row in f.pts.chunks_mut(cols.max(1)) {
+            if let Some(p) = row.get_mut(col) {
+                *p = at;
             }
         }
     }
@@ -1978,10 +1995,20 @@ fn build(
     }
     let mut f = net_data::<f64>(def, FRAC_1_SQRT_2, uq, vq);
     if let Definition::Revolution(r) = def {
-        match vq {
-            None => joined_poles(r, r.profile.range, &mut f),
-            Some(Cover::Range(over)) => joined_poles(r, over, &mut f),
-            Some(Cover::Quarters(..)) => {}
+        let over = match vq {
+            None => Some(r.profile.range),
+            Some(Cover::Range(over)) => Some(over),
+            Some(Cover::Quarters(..)) => None,
+        };
+        if let Some(over) = over {
+            let poles = if uq.is_none() && vq.is_none() {
+                net_poles(r, &f)
+            } else if r.poles().is_empty() {
+                Vec::new()
+            } else {
+                net_poles(r, &net_data::<f64>(def, FRAC_1_SQRT_2, None, None))
+            };
+            join_poles(&poles, over, &mut f);
         }
     }
     let x = net_data::<Ivl>(def, Ivl::from(0.5).sqrt(), uq, vq);
@@ -4549,6 +4576,78 @@ mod tests {
                     let p = Point3::from_array(n.point(uv.to_array(), ABOVE).unwrap());
                     assert!(near(p, s.point(uv), 1e-13 * scale(&s)), "{lo}..{hi} {uv:?}");
                 }
+            }
+        }
+    }
+
+    /// A rim 0.0006 mm round the axis at a height of 1e6 is within the reach of
+    /// [`Revolution::poles`], but its opposite points are not within it of each other: the whole
+    /// net keeps it open, and so does a box of a part of the turn, though its few rows are that
+    /// near each other (review 1227H: joined, they were 4.6e-4 mm off). At either end of the
+    /// generator, from zero and from a later break, cut from the whole net and built anew.
+    #[test]
+    fn a_box_of_a_turn_makes_no_pole_the_whole_turn_has_not() {
+        let rim = Point3::new(0.0006, 0.0, 1e6);
+        let top = Point3::new(2.0, 0.0, 1e6 + 1.0);
+        let past = 6.7e-16;
+        let turns = [
+            (0.0, 0.25),
+            (0.0, 0.25 + past),
+            (0.25 - past, 0.5),
+            (0.5, 0.75 + past),
+            (0.9, 1.1),
+        ];
+        for (g, v) in [(line(rim, top), 0.0), (line(top, rim), 1.0)] {
+            let s = rev(&g, ext(0.0, 1.0));
+            for (lo, hi) in turns {
+                let b = Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+                let n = s.to_nurbs(&b).unwrap();
+                for i in 0..=16 {
+                    let uv = Point2::new((lo + (hi - lo) * f64::from(i) / 16.0).min(hi), v);
+                    let p = Point3::from_array(n.point(uv.to_array(), ABOVE).unwrap());
+                    assert!(near(p, s.point(uv), 1e-13 * scale(&s)), "{lo}..{hi} {uv:?}");
+                }
+            }
+        }
+    }
+
+    /// A true pole, on the axis to within rounding, is the same one point in the net of every box
+    /// built anew, whichever part of the turn it covers and at either end of the generator. A box
+    /// cut out of quarter arcs has it to the rounding of the cut's own knot insertions.
+    #[test]
+    fn a_pole_is_one_point_and_the_same_in_every_box() {
+        let f = Frame::new(
+            Point3::new(3e4, 1e5, -2e4),
+            Vec3::new(0.2, 1.0, 0.1),
+            Vec3::X,
+        )
+        .unwrap();
+        let g = Curve::Circle(Circle::new(f, Length::from_mm(7.0), Sense::Forward).unwrap());
+        let half = ext(0.0, core::f64::consts::PI);
+        let r = Revolution::new(&g, half, f.origin(), f.x().as_vec()).unwrap();
+        let s = Procedural::new(r).unwrap();
+        let ParamDomain::Bounded(d) = s.domain().v else {
+            unreachable!()
+        };
+        let column = |u: (f64, f64), last: bool| -> Vec<[f64; 3]> {
+            let b = Extent2d::from_bounds(u.0, d.min(), u.1, d.max()).unwrap();
+            let n = s.to_nurbs(&b).unwrap();
+            let at = |r: &[[f64; 3]]| if last { r.last() } else { r.first() }.copied();
+            n.points().rows().filter_map(at).collect()
+        };
+        for last in [false, true] {
+            let whole = column((0.0, 1.0), last);
+            let pole = whole[0];
+            for (u, cut) in [
+                ((0.0, 1.0), 0.0),
+                ((0.0, 0.25 + 6.7e-16), 0.0),
+                ((0.25 - 6.7e-16, 0.5), 0.0),
+                ((0.5, 0.75 + 6.7e-16), 0.0),
+                ((0.9, 1.1), 4.0 * f64::EPSILON * scale(&s)),
+            ] {
+                let points = column(u, last);
+                let near = |p: &[f64; 3]| p.iter().zip(&pole).all(|(a, b)| (a - b).abs() <= cut);
+                assert!(points.iter().all(near), "{u:?} {points:?}");
             }
         }
     }
