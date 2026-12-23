@@ -1,4 +1,4 @@
-# pin 0711cd35e30b0694b45a8c231c66a4ec02447339 driver d7323f3f575e5a1f
+# pin bce254529d8210d0415ab8e32fc9e29b6aade6bb driver d7323f3f575e5a1f
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok

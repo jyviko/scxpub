@@ -18533,3 +18533,28 @@ The pin moves from SolidCraft 6fc7c8262c to 0711cd35e3, whose `solidcore/` is th
 - Four others move by at most 3e-11 of themselves. The 65 answers marked wrong (PF7275) keep their mark: 64 are the same to the last digit, and `torus_box_corner` `fold_17_r_0_25` moves in the last digit of its area. One new mark: `drafted_f2_9` (133723.205993 for 133729.367626), so 66.
 
 **Tests.** 416 `#[test]` functions under `solidcore/` (342 added, 67 changed, 7 removed) and 900 in SolidCraft outside it (650 added, 241 changed, 9 removed), 697 of them app only.
+
+## repin-c29 as built (pin bce254529d, 12-23)
+
+The pin moves from SolidCraft 0711cd35e3 to bce254529d, whose `solidcore/` is the public mirror at d774bf7150 (tree 0a1781e36f). 62 first-parent PRs touch `solidcore/` in the range (+18221/-1515).
+
+**Rows.** P: PF7408 shell and offset; PF7409 #35559, tangent pinches; PF7411 Booleans; PF7412 #36088, a prism carried by a frame; PF7413 the other sweeps and lofts; PF7414 mesh; PF7415 STEP; PF7416 new API; PF7417 #34326, hatch lines; PF7418 number guards; PF7420 the SolidCraft tests of no group. B: PF7410, the other blends (#34223's round of 8 first). Q: PF7419, 16 speed PRs to measure. No scx code: #37102, #35236, #35145.
+
+**Where the pin and scx differ on purpose.**
+- #34223 turns a cylinder's seam out of a blend's band. scx does not take the turn: a support's seam is crossed where it lies.
+- #36506 lets a chamfer keep the far edge, and SolidCraft's new chamfers roll past it. scx keeps its default; PF7410 takes what stands on the strip staying standing.
+- #36398 is SolidCraft's `between_faces` on `solid.fillet`: the edges two adjacent faces share, saved as edges. It is not a round between two faces with a radius of its own (PF7334).
+
+**Cases run on scx** (the tests' default mode), now `crates/scx-offset/tests/repin_c29.rs`.
+- #36891: a pocket's floor turned past a closed hollow. The seven inputs whose floor cannot close are refused; the three that can meet the closed form, Full clean.
+- #36851: a 60000 x 40000 x 25000 block rounded 5000 and hollowed to walls of 3000 meets the closed form with its corner at 0, 10 and 1000, Full clean.
+
+**Cases.** `sync-pin-cases` adds two, `25632-square-spline-flare` and `25632-synthetic-spline-flare` (#30405): a tool with spline walls whose rim lies in the plate's face, cut from the plate. The pin builds both. scx refuses both in both modes, as an unported meeting of two surfaces (`ssi_pair`): PF7411.
+
+**Re-record.** `record --all` at the new pin. One call flips: `17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6` was refused as too large and is built (#34223) at 29812.2478, the closed form scx is held to in `crates/scx-blend/tests/knife_tip_loop.rs`. The pin now refuses the IGES entities with a NaN weight (#35741), as scx does. 11 other answers move in their last digits (nine hatch families, one round, one section's volume).
+
+**A c28 leftover.** `pt-34d9b975e8e893d6#0` is refused as unsupported in both modes (PF7327); its two rows said too large.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 177 bodies changed (31 ported rows turn partial; the others are noted), 200 rows added, 9 gone.
+
+**Tests.** 150 `#[test]` functions under `solidcore/` (129 added, 20 changed, 1 removed) and 535 in SolidCraft outside it (386 added, 145 changed, 4 removed), 445 of them app only.
