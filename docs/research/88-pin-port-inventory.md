@@ -153473,3 +153473,26 @@ chamfers at one level (both sets of placings) are right or wrong as on main.
 - sampled: none. retries: none. No pin function was ported.
 - **Cost**, a debug build, 12 operations deep past any lens (M instructions, before and after, on the branch's earlier base, without the 12-24 rule for the pieces of the rim): chamfered rods against longer plain ones 1,358.05 and
   1,358.13; two chamfered 680.85 and 680.94; plain rods 205.68 and 205.78 (+0.05%). The thin lenses themselves were not measured, nor the pin.
+
+## PF7688 as built (2026-12-24): a rim's rounds come off through several broken-out holes
+
+- **The case.** Acid test 7, stage 6: a cone drafted to 18 degrees, six holes broken out through its rim, the rim and the holes' edges at
+  the top rounded 0.5, shelled 2 with the bottom open. Refused `GapDoesNotClose`, `NotEnclosed`; without the rounds, or with one hole
+  whose seam lies outside the rim, it built.
+- **Why.** The wall is over the rounds' radius, so they are taken off the cavity's source (`drop`) and `delete_faces` closes the gap as a
+  band between the top and the sides. The band took each side once, and no edge off the gap inside a side's stretch. Here the cone is met
+  in six stretches, and five holes' own seams end inside their walls' stretches.
+- **The pin** takes no round off. `do_extended_offset` offsets every face as itself and mates the neighbours of a collapsed face across it
+  (`edgeuse_across_collapsed_face`, `mate_edges_across_with_marked`): the two rails become one edge. The cavity is the same body: a round
+  of radius `r` lies in its supports' corner, where no ball of the wall's radius `t >= r` inside the body reaches, so the body with its
+  rounds and the body without them have one offset by `t` (`crates/scx-offset/src/drop.rs`).
+- **Here** (`band`, closed form, scx-local `delete.rs`): a side may take several stretches, and its own seam inside a stretch is a spoke
+  there, run on along its line to the top like any other; it is not moved. The new edges of one side are shown to share no more than their
+  ends over their whole length: on one section curve by their parameter ranges, on two by their boxes (`Stretch`). The top's new loop is
+  read as a region once built. What is not shown is refused by the name the gap had.
+- **Open: walls that are nets.** The drum with its walls alone made nets shells without its rounds (one hole and two) and is refused with
+  them: `NotEnclosed` where a hole's seam lies inside the rim, and with two holes; a loop open by one turn of the wall (`LoopOpen`) with
+  one hole whose seam lies outside. Cause not found. With every face a net, two holes: `MixedLoops`, and `FacesUndecided` without rounds.
+- **Open.** Two holes that run into each other lose their rounds, but their shell is refused `EndsPassed`, with or without rounds.
+- tests: `crates/scx-offset/tests/rim_through_holes.rs`, both modes. sampled: none new. retries: none. slow-downs: a side met more than
+  once has each pair of its new edges compared.
