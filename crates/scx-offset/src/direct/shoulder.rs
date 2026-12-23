@@ -4,8 +4,9 @@
 //!
 //! A support that grows the solid sweeps its own footprint the whole
 //! way: past the contact the tread it met, which nobody picked, stays
-//! where it is (row PF7508, ruling D108: each picked face moves exactly
-//! the distance asked). The body is united with that prism once.
+//! where it is (row PF7508; what ruling D108 says of growing a sheet,
+//! read for direct moves of a solid). The body is united with that
+//! prism once.
 //!
 //! A support pulled back into the stock recedes with the *whole* joined
 //! area. Between successive levels the side surfaces are invariant. Use

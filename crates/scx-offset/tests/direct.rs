@@ -1887,7 +1887,7 @@ fn a_blind_bore_can_leave_a_lower_tread_after_reload() {
 /// A positive offset grows a lower landing. At the top of the block the
 /// two are one face. Past it the landing goes on alone, over its own
 /// footprint, and the block's top stays at 10: nobody picked it (row
-/// PF7508, ruling D108).
+/// PF7508).
 #[test]
 fn growing_a_landing_leaves_the_block_top_where_it_is() {
     use scx_boolean::{BooleanOp, boolean};

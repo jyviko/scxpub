@@ -393,6 +393,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-wide-dimple-rounds-refused`](#pin-wide-dimple-rounds-refused): the rounds of a dimple's curves with a notch, wide enough to run over the dimple's rim, are refused at a pin that follows one that built them right.
 - [`breakout-round-on-nurbs-faces-refused`](#breakout-round-on-nurbs-faces-refused): the edges where a hole breaks out through a rounded corner, rounded, are refused when the faces are exact NURBS.
 - [`chamfers-meeting-past-a-short-side-leave-a-stub`](#chamfers-meeting-past-a-short-side-leave-a-stub): two top chamfers of a prism that meet past a short side between them leave a stub, or are refused for room.
+- [`tread-raised-past-the-upper-top-refused`](#tread-raised-past-the-upper-top-refused): a step's tread raised past the top beside it is refused, though the body is a plain step the other way up.
 
 ## Wrong solids
 
@@ -7031,3 +7032,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF7282): 9812.236741061 on the analytic body under Sample, and right on the NURBS form; under Prove the analytic body is refused by name.
 - Evidence: `crates/scx-blend/tests/torus_hole_corner.rs`.
 - Row: none (scx right). Seen: pin 0711cd35e3.
+
+### `tread-raised-past-the-upper-top-refused`
+
+**A step's tread raised past the top beside it is refused, though only the picked tread moves and the body is a plain step the other way up.**
+- Input: a 30 x 20 x 20 block with the half x < 15 cut down to z = 10; that tread raised by 15, moved or offset.
+- Truth: the tread stands at 25 over its own footprint and the top beside it stays at 20: 15 x 20 x 25 + 15 x 20 x 20 = 13500, 8 faces.
+- solidcore (0711cd35e3, the application's fixes on, run): raised 5 and 10 it builds 10500 and 12000; raised 15 both `transform_face` and `offset_faces` refuse, "an edge of its offset closes to nothing".
+- scx (PF7508): 13500 by `scx_offset::direct::move_faces` and `offset_faces`. `scx_local::move_faces` refuses it too for now (PF7500).
+- Row: none. Evidence: crates/scx-offset/tests/direct.rs `a_tread_raised_past_the_upper_top_leaves_it`.
