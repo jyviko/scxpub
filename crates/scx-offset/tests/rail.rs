@@ -252,8 +252,8 @@ fn replacing_a_sector_wall_keeps_its_major_arc() {
 }
 
 #[test]
-fn an_open_round_must_touch_both_walls_even_in_a_group() {
-    use scx_offset::{BlendWhy, OffsetError, OffsetUnsupported, direct::replace_faces};
+fn an_open_round_turned_with_its_wall_stays_tangent() {
+    use scx_offset::direct::replace_faces;
 
     let doc = Document::default();
     let mut scratch = PlainCx::new();
@@ -307,19 +307,75 @@ fn an_open_round_must_touch_both_walls_even_in_a_group() {
             }
         }
         assert_eq!(count, 2);
+    }
+}
 
-        // Both motions preserve the top contact. One changes the distance
-        // to the fixed wall, the other tilts the axis into that wall.
-        for motion in [
-            translate(-V::Y * 0.03),
-            Affine::rotation(P::new(-10., -6., 10.), V::Z, 0.001).unwrap(),
-        ] {
-            let mut bad = request(&motion, &translate(V::X * 0.));
-            if reverse {
-                bad.reverse();
-            }
-            assert!(matches!(replace_faces(&body, &bad, cx),
-                Err(OffsetError::Unsupported(OffsetUnsupported::Blend{face,why:BlendWhy::Supports})) if face==round.id()));
+/// The section left of a 20 mm square, less what an arc of 4 mm takes from its corner when the
+/// arc stands `out` past the wall: the arc meets the top at its crest and is cut by the wall.
+fn cut_section(out: f64) -> f64 {
+    let (r, x) = (4., 4. - out);
+    let under = 0.5 * (x * (r * r - x * x).sqrt() + r * r * fmath::asin(x / r));
+    400. - (r * x - under)
+}
+
+/// A round put where it no longer touches a wall goes there: the wall cuts it, or a step closes
+/// the gap. solidcore's `transform_face` of the one face gives the same volumes.
+#[test]
+fn an_open_round_goes_where_it_is_put_and_leaves_a_sharp_edge() {
+    use scx_offset::direct::replace_faces;
+
+    let doc = Document::default();
+    let mut scratch = PlainCx::new();
+    let cx = &mut scratch.cx(&doc);
+    let body = rounded(1., false, cx);
+    let round = body.face(cylinder(&body)).unwrap();
+    let top = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z > 0.99))
+        .unwrap();
+    let at = |v| Affine::from_axes(V::X, V::Y, V::Z, P::ORIGIN + v);
+    // The round's move, the top's, the volume and the faces. Over the round left behind, the
+    // raised top is a slab 16 mm by 20 mm on the old top, ending in a wall above the old rail.
+    let cases = [
+        (V::Y * -0.03, 0., 20. * cut_section(0.03), 7),
+        (V::Y * -1., 0., 20. * cut_section(1.), 7),
+        (V::Z * 0.03, 0., 20. * cut_section(0.03), 7),
+        (V::Z * 0., 0.03, 20. * (cut_section(0.) + 16. * 0.03), 8),
+    ];
+    for (by, lift, volume, faces) in cases {
+        let mut with = [
+            (round.id(), round.surface().transformed(&at(by)).unwrap().0),
+            (
+                top.id(),
+                top.surface().transformed(&at(V::Z * lift)).unwrap().0,
+            ),
+        ];
+        for _ in 0..2 {
+            with.reverse();
+            let done = replace_faces(&body, &with, cx).unwrap();
+            let check = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
+            assert!(check.is_clean() && check.class == scx_check::Class::Solid);
+            assert_eq!(done.body.faces().count(), faces);
+            let got = scx_mass::volume(
+                &done.body,
+                scx_mass::RelAccuracy::new(1e-12).unwrap(),
+                &mut scx_brep::op::Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            assert!((got - volume).abs() < 1e-8, "{by:?} {lift}: {got} {volume}");
+            // Every corner of the step's wall stands above the old rail.
+            let step = done.body.faces().any(|f| {
+                f.uses().all(|u| {
+                    [u.edge().start(), u.edge().end()].iter().all(|v| {
+                        let p = v.point();
+                        (p.y + 6.).abs() < 1e-9 && (p.z - 10.015).abs() < 0.015 + 1e-9
+                    })
+                })
+            });
+            assert_eq!(step, lift > 0.);
         }
     }
 }
