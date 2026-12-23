@@ -2320,26 +2320,26 @@ fn square_circle_closed_form(
     let f = circle.frame();
     let rad = circle.radius().mm();
     let about = About::new(kind, axes);
-    let across = |v: [Ivl; 3]| {
-        about.radii.map(|w| {
-            let w = vec3(w);
-            (v[0] * w[0] + v[1] * w[1] + v[2] * w[2]).mul_ulp(about.unit)
-        })
+    // One ulp outward for each step and none for an exact zero or one: along an axis of space
+    // the third coordinate, zero, then widens nothing.
+    let dot = |a: [Ivl; 3], b: [Ivl; 3]| {
+        let [x, y, z] = each(a, b, Ivl::mul_ulp);
+        x.add_ulp(y).add_ulp(z)
     };
+    let across = |v: [Ivl; 3]| about.radii.map(|w| dot(v, vec3(w)).mul_ulp(about.unit));
     let rel = |p: Point3<Ivl>| {
         across([
-            p.x - Ivl::from(axes.o.x),
-            p.y - Ivl::from(axes.o.y),
-            p.z - Ivl::from(axes.o.z),
+            p.x.sub_ulp(Ivl::from(axes.o.x)),
+            p.y.sub_ulp(Ivl::from(axes.o.y)),
+            p.z.sub_ulp(Ivl::from(axes.o.z)),
         ])
     };
-    let lift = |w: Vec3, k: f64| [w.x, w.y, w.z].map(|x| Ivl::from(x) * Ivl::from(k));
+    let lift = |w: Vec3, k: f64| [w.x, w.y, w.z].map(|x| Ivl::from(x).mul_ulp(Ivl::from(k)));
     let q = f.origin();
     let c = rel(Point3::new(Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z)));
     let u = across(lift(f.x().as_vec(), rad));
     let v = across(lift(f.y().as_vec(), rad * circle.sense().sign()));
-    let dot = |a: [Ivl; 3], b: [Ivl; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let rr = Ivl::from(rad) * Ivl::from(rad);
+    let rr = Ivl::from(rad).mul_ulp(Ivl::from(rad));
     let delta = (dot(u, u) - rr).mag() + (dot(v, v) - rr).mag() + 2.0 * dot(u, v).mag();
     let delta = round_up(delta * (1.0 + f64::EPSILON));
     let delta = Ivl::new(-delta, delta);
