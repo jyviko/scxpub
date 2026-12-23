@@ -16,18 +16,20 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{asin, cos, sin};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, OffsetError, Shelled, shell};
+use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
-use scx_surface::{Plane, Surface};
+use scx_surface::{Cylinder, Plane, Surface};
 
 /// Seams at +X, and where an app puts them.
 const SEAMS: [f64; 2] = [0.0, 0.6131];
@@ -403,4 +405,225 @@ fn an_opening_not_made_is_never_given_back_closed() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A prism 30 high on a section with one round of `r = 5` turning by `turn`: the bottom along
+/// +x, the round, a side `long` on, and back. Its sides' corners have the turns the inset's area
+/// needs, all convex. `seam` turns the round's own frame.
+fn wedge(turn: f64, long: f64, seam: f64) -> (Brep, FaceId) {
+    let (c, s) = (cos(turn), sin(turn));
+    let at = |a: f64, b: f64| Point2::new(a, b);
+    let (centre, end) = (at(16.0, 5.0), at(16.0 + 5.0 * s, 5.0 - 5.0 * c));
+    let tip = at(end.x + long * c, end.y + long * s);
+    let sides = vec![
+        Segment::line(at(0.0, 0.0), at(16.0, 0.0)),
+        Segment::arc(centre, at(16.0, 0.0), end, Sense::Forward),
+        Segment::line(end, tip),
+        Segment::line(tip, at(0.0, tip.y)),
+        Segment::line(at(0.0, tip.y), at(0.0, 0.0)),
+    ];
+    let b = prism(sides);
+    let f = rounds(&b)[0];
+    (reseamed(&b, f, seam), f)
+}
+
+fn prism(sides: Vec<Segment>) -> Brep {
+    let doc = Document::default();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    with_cx(|cx| {
+        scx_make::extrude(
+            &region,
+            &about([0.0; 3], 0.0),
+            scx_make::Span::new(mm(0.0), mm(30.0)),
+            cx,
+        )
+    })
+    .unwrap()
+    .body
+}
+
+/// `b` with the cylinder of its face `f` on a frame whose x axis is `seam` radians on.
+fn reseamed(b: &Brep, f: FaceId, seam: f64) -> Brep {
+    let Surface::Cylinder(c) = b.face(f).unwrap().surface() else {
+        panic!("{f:?} is no cylinder");
+    };
+    let (x, y) = (c.frame().x().as_vec(), c.frame().y().as_vec());
+    let to = Frame::new(
+        c.frame().origin(),
+        c.frame().z().as_vec(),
+        x * cos(seam) + y * sin(seam),
+    )
+    .unwrap();
+    let (doc, mut draft) = (Document::default(), b.edit());
+    draft.face_mut(f).unwrap().surface =
+        Surface::Cylinder(Cylinder::new(to, c.radius(), c.sense()).unwrap());
+    draft.write_pcurves(f, &doc).unwrap();
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The faces of `done`'s warnings that a round went all the way across.
+fn across(done: &Done<Shelled>) -> Vec<FaceId> {
+    done.report
+        .warnings
+        .iter()
+        .filter(|w| w.kind == WarningKind::RoundOpenedAcross)
+        .filter_map(|w| match w.entity {
+            Entity::Face(f) => Some(f),
+            _ => None,
+        })
+        .collect()
+}
+
+fn told(b: &Brep, open: &[FaceId], t: f64) -> Result<Done<Shelled>, OffsetError> {
+    with_cx(|cx| shell(b, open, mm(-t), Join::Extend, cx))
+}
+
+/// A round of 30, 60 and 90 degrees, its walls just under and just over the thickness where they
+/// meet before it, `5 (1 - cos(turn / 2))`, wherever its seam stands: at either ruling, short of
+/// them, and inside the round. Under it the round keeps a strip at each wall; over it the
+/// opening is the whole round, and said to be.
+#[test]
+fn a_round_opens_across_from_the_same_wall_wherever_its_seam_is() {
+    let mut table = Table::default();
+    for (degrees, long) in [(30.0_f64, 24.0), (60.0, 16.0), (90.0, 12.0)] {
+        let turn = degrees.to_radians();
+        let half = scx_num::fmath::tan(0.5 * turn);
+        let limit = 5.0 * (1.0 - cos(0.5 * turn));
+        // The section with its corner sharp: area, girth, and the sum of tan(turn / 2).
+        let corner = 16.0 + 5.0 * half;
+        let side = long + 5.0 * half;
+        let (x, y) = (corner + side * cos(turn), side * sin(turn));
+        let area = 0.5 * (corner + x) * y;
+        let girth = corner + side + x + y;
+        let turns = half + scx_num::fmath::tan(0.5 * (PI - turn)) + 2.0;
+        let solid = 30.0 * (area - 25.0 * (half - 0.5 * turn));
+        for seam in [0.0, 0.5 * turn, turn, -0.4, 0.3 * turn, 2.0] {
+            let (b, f) = wedge(turn, long, seam);
+            for t in [0.985 * limit, 1.015 * limit, 2.0] {
+                let d = 5.0 - t;
+                let sharp = area - girth * t + turns * t * t;
+                let way = scx_num::fmath::acos(d / 5.0);
+                let inside = if t > limit {
+                    sharp + 12.5 * turn - d * d * half
+                } else {
+                    sharp - d * d * (half - scx_num::fmath::tan(way)) + 12.5 * (turn - 2.0 * way)
+                };
+                let what = format!("{degrees} degrees, seam {seam}, wall {t}");
+                let made = told(&b, &[f], t);
+                if let Ok(done) = &made {
+                    let said = across(done);
+                    if said != if t > limit { vec![f] } else { vec![] } {
+                        table.0.push(format!("{what}: said of {said:?}"));
+                    }
+                }
+                let want = solid - (30.0 - 2.0 * t) * inside;
+                table.case(&what, &made.map(|d| d.body), want, None);
+            }
+        }
+    }
+    table.done();
+}
+
+/// Each piece asked open of a split round is said to be open all the way across, and none under
+/// the thickness or where no wall is left beside the round.
+#[test]
+fn a_round_open_across_is_said_of_each_piece() {
+    let whole = rounded_block();
+    let at = 9.0 + 5.0 * 0.5_f64.sqrt();
+    let b = split(&whole, &rounds(&whole), [0.0, 0.0, at], [0.0, 0.0, 1.0]);
+    let halves = rounds(&b);
+    assert_eq!(halves.len(), 2);
+    assert_eq!(across(&told(&b, &halves, 1.4).unwrap()), []);
+    assert_eq!(across(&told(&b, &halves, 1.5).unwrap()), halves);
+    let round = rounds(&whole);
+    let mut open = round.clone();
+    open.extend(flat(&whole, [0.0, 0.0, 14.0], [0.0, 0.0, 1.0]));
+    open.extend(flat(&whole, [0.0, -8.0, 0.0], [0.0, 1.0, 0.0]));
+    assert_eq!(open.len(), 3);
+    assert_eq!(across(&told(&whole, &open, 2.0).unwrap()), []);
+}
+
+/// Where the walls across the round do not face each other over its whole length, or one of them
+/// is curved and moves, nothing is proved of them. Thin walls run on to the round as ever; past
+/// that the shell is refused, never given back shut or half open.
+#[test]
+fn a_round_whose_walls_do_not_face_each_other_all_along_is_never_wrong() {
+    let (quarter, f) = wedge(0.5 * PI, 12.0, 0.0);
+    let z = 0.5 * 30.0;
+    // The far wall set back 1 over half the length: the round is cut there, at an angle.
+    let cut = op(
+        &quarter,
+        &block([20.0, -1.0, -1.0], [5.0, 30.0, z + 1.0]),
+        BooleanOp::Subtract,
+    );
+    // The far wall in two faces, one of them open too.
+    let far = flat(&quarter, [21.0, 10.0, 0.0], [1.0, 0.0, 0.0]);
+    let parted = split(&quarter, &far, [0.0, 0.0, z], [0.0, 0.0, 1.0]);
+    let part = flat(&parted, [21.0, 10.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(part.len(), 2);
+    // The round running on into a rod's wall of 20 through 30 degrees.
+    let (c, s) = (cos(PI / 3.0), sin(PI / 3.0));
+    let at = |a: f64, b: f64| Point2::new(a, b);
+    let meet = at(16.0 + 5.0 * s, 5.0 - 5.0 * c);
+    let big = at(meet.x - 20.0 * s, meet.y + 20.0 * c);
+    let high = at(big.x + 20.0, big.y);
+    let curved = prism(vec![
+        Segment::line(at(0.0, 0.0), at(16.0, 0.0)),
+        Segment::arc(at(16.0, 5.0), at(16.0, 0.0), meet, Sense::Forward),
+        Segment::arc(big, meet, high, Sense::Forward),
+        Segment::line(high, at(0.0, high.y)),
+        Segment::line(at(0.0, high.y), at(0.0, 0.0)),
+    ]);
+    let small = on(
+        &curved,
+        |s| matches!(s, Surface::Cylinder(c) if c.radius().mm() < 6.0),
+    );
+    assert_eq!(small.len(), 1);
+    // Under the thickness the walls run on to the round. The cavity then holds, over the closed
+    // one, the part of the ring from 4.5 to 5 about the round's axis inside both walls: here as
+    // a sum over the angle from the bottom's ruling, `wall` giving the far wall's distance.
+    let ring = |turn: f64, wall: &dyn Fn(f64) -> f64| {
+        let n = 200_000;
+        let step = turn / f64::from(n);
+        let part = |i: i32| {
+            let a = (f64::from(i) + 0.5) * step;
+            let out = wall(a).min(4.5 / cos(a)).min(5.0);
+            0.5 * (out * out - 4.5 * 4.5).max(0.0)
+        };
+        (0..n).map(part).sum::<f64>() * step
+    };
+    let past = ring(PI / 3.0, &|a| {
+        let b = PI / 3.0 - a;
+        (19.5 * 19.5 - 225.0 * sin(b) * sin(b)).sqrt() - 15.0 * cos(b)
+    });
+    let upper = ring(0.5 * PI, &|a| 4.5 / sin(a));
+    // The set back half's wall stands 3.5 from the axis.
+    let lower = ring(0.5 * PI, &|a| 3.5 / sin(a));
+    assert_eq!(rounds(&quarter), [f]);
+    let round = |b: &Brep| rounds(b)[0];
+    let mut table = Table::default();
+    for (what, b, open, more) in [
+        // the set back half's cavity reaches 0.5 up past the ledge between the two
+        (
+            "cut",
+            &cut,
+            vec![round(&cut)],
+            Some(15.0 * lower + 14.0 * upper),
+        ),
+        ("parted", &parted, vec![round(&parted), part[0]], None),
+        ("curved", &curved, small, Some(29.0 * past)),
+    ] {
+        for t in [0.5, 1.0, 1.4, 1.5, 2.0, 3.0, 4.0, 5.0] {
+            let made = shelled(b, &open, t);
+            match more {
+                Some(more) if t < 1.0 => {
+                    let closed = vol(&shelled(b, &[], t).unwrap());
+                    table.case(&format!("{what}, wall {t}"), &made, closed - more, None);
+                }
+                _ if made.is_ok() => table.0.push(format!("{what}, wall {t}: built")),
+                _ => {}
+            }
+        }
+    }
+    table.done();
 }

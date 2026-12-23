@@ -151616,15 +151616,23 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Fault: a round asked open beside moved walls was read as a blend that follows them: taken off, and made again on the cavity's walls at `r - t`. The
   cavity then had a wall where the opening was asked, and the closed shell came back without a word (30 x 16 x 14, an edge rounded 5: 2769.03 at wall 1.5).
 - An open face is never carried (`blends::found`): it stays where it is, and the walls beside it are joined to it.
-- Walls that meet each other before either reaches the round (from `r (1 - 1 / sqrt 2)` for a quarter round between equal walls) end square where the
-  round begins (`step::passes_over`): each wall's plane meets the round's cylinder at the angle `acos(d / r)`, so the two have passed each other where their
-  travels add up to the round's width. Read from the input's planes, before anything is built. Thinner walls run on to the round, as in the pin.
+- Walls that meet each other before either reaches the round (from `r (1 - cos(a / 2))` for a round of angle `a` between equal walls, `r (1 - 1 / sqrt 2)`
+  for a quarter) end square where the round begins (`replace/across.rs`, `Work::passes_over`): a wall's plane, now `d` from the axis, meets the round's
+  cylinder `acos(d / r)` round from its ruling, and the two have passed each other where these add up to the round between the rulings. True angles, taken
+  from the ruling into the face; the cylinder's `u` runs by rational quarters and gives an arc's length only over whole ones. Thinner walls run on to the
+  round, as in the pin. Taken only where proved: rulings across the whole length of each wall's edge, nothing of the boundary between, both walls ending
+  square or neither, each square end clear of the other wall. Another piece of the round's cylinder, offset about the axis, goes no way. Any other curved wall that moves, or one that faces the round over part of its length, proves nothing.
+- The opening jumps there from two strips' gap to the whole round. The result says so: `WarningKind::RoundOpenedAcross` on each face asked open.
 - The pieces of a split round are one face first (`shell::one_opening`, spheres before, cylinders now), so a split decides nothing.
-- `shell` declares every asked face that any route left whole (`declared_openings`). A wall on that face's own offset, which nothing else accounts for, is an
-  opening lost: refused (`ShellWhy::OpeningLost`). Else the other walls closed the cavity on the way (a ball cut near its pole, the barrel at walls 11 and 12, a rib
-  as thin as two walls): the body is right, the pin's too, and the face is named by a new warning, `NotHonoured::ShellSealed`; before, nothing said so.
+- `shell` declares every asked face that any route left whole (`declared_openings`), also where the result holds the pieces of a split face as one. A wall
+  on that face's own offset, which nothing else accounts for, is an opening lost: refused (`ShellWhy::OpeningLost`). No wall there: the other walls closed
+  the cavity on the way (a ball cut near its pole, the barrel at walls 11 and 12, a rib as thin as two walls); the body is right, the pin's too, and the face
+  is named, `NotHonoured::ShellSealed`. Where the other half of a flat was to have a wall there too, a point inside the asked face says whether one stands
+  behind it. Where neither is shown (a face on a net, or a wall where a face of the body lies) it is named with no cause claimed,
+  `NotHonoured::ShellNotOpened`.
 - The pin (0711cd35e3, run 12-23): refuses the whole round from wall 1.5 (`EdgeVanishes`), builds it split at 12.5355 as scx does, and split at 11 gives another
   body at 1.5 and 2 (`bug:round-opening-turns-on-its-split`). At one half of the round, and with the flats beside it open, the same volumes as scx.
 - Open: a corner's ball asked open alone is refused (`TopologyChanges`); the pin builds it, `pi / 6 (r^3 - (r - t)^3)` less than the closed shell. The round as a net is
   refused where the walls pass each other, and built where they do not.
-- Tests: `shell_open_round.rs`. Sampled: none. Retries: none. Cost: one surface comparison per open face and face of the result; not measured.
+- Tests: `shell_open_round.rs` (rounds of 30, 60 and 90 degrees at 0.985 and 1.015 of the thickness and at 2, each with six places of the seam; a round cut back
+  over half its length, a far wall with one half open, a round running into a rod of 20: right where the walls reach the round, else refused). Sampled: none. Retries: none. Cost: one surface comparison per open face and face of the result; not measured.

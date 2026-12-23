@@ -142,7 +142,7 @@
 //!   close as an ellipse arc's do, up the wall's rulings in the side.
 //!
 //! - Or the edge is where a wall runs tangent into a shell's open cylinder round, and the walls
-//!   on the round's two sides meet each other before either reaches it ([`Work::passes_over`],
+//!   on the round's two sides meet each other before either reaches it (`super::across`,
 //!   row `PF7356`): the plane moved in and the round's tangent plane at the edge are parallel and
 //!   apart, and the wall between them ends the shell square where the round begins.
 //!
@@ -159,7 +159,6 @@ use scx_brep::{
 use scx_curve::{Circle, Curve, CurveError, Ellipse, Line};
 use scx_num::budget::Exhausted;
 use scx_num::extent1d::Extent1d;
-use scx_num::fmath::acos;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -1555,83 +1554,35 @@ impl Work<'_, '_> {
         }
     }
 
-    /// Whether the plane `wall`, moved in beside a shell's open cylinder round `open` it was
-    /// tangent to along `at`, has no crossing of its own left on the round: its new plane meets
-    /// the round's cylinder a way in from `at`, and there the wall across the round has come in
-    /// as far or farther from the other side. The two walls then meet each other before either
-    /// reaches the round, and the cavity they close would leave the round shut; each ends square
-    /// where the round begins instead, one wall thick (row `PF7356`; the pin builds this for a
-    /// round split in two and refuses the whole one, solidcraft#33991).
-    ///
-    /// Closed form: a plane parallel to the axis at the distance `d` from it meets the cylinder
-    /// at the angle `acos(d / r)` from the foot of the axis on it, so a plane moved from `d0` to
-    /// `d1` carries its line round by the difference. Read against each ruling of the round that
-    /// faces `at` across it over a common length.
-    fn passes_over(&self, wall: FaceId, open: FaceId, at: [Point3; 2]) -> bool {
-        if !self.open.contains(&open) {
-            return false;
-        }
-        let Some(face) = self.body.face(open) else {
-            return false;
-        };
-        let Surface::Cylinder(c) = face.surface() else {
-            return false;
-        };
-        let (o, z, r) = (c.frame().origin(), *c.frame().z(), c.radius().mm());
-        // How far round the cylinder a moved plane's line on it comes in, as an arc length.
-        let travel = |f: FaceId| -> f64 {
-            let (Some(Surface::Plane(old)), Some(Surface::Plane(new))) = (
-                self.body.face(f).map(scx_brep::Face::surface),
-                self.new.get(&f),
-            ) else {
-                return 0.0;
-            };
-            let off = |p: &Plane| ((o - p.frame().origin()).dot(*p.frame().z()).abs() / r).min(1.0);
-            r * (acos(off(new)) - acos(off(old)))
-        };
-        let own = travel(wall);
-        if own <= self.tol {
-            return false;
-        }
-        // The round's rulings: where round it each lies in the face's own parameters, the
-        // stretch of the axis it covers, and the face across it.
-        let rulings: Vec<(f64, [f64; 2], FaceId)> = face
-            .uses()
-            .filter_map(|u| {
-                let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
-                    return None;
-                };
-                let ends = [curve.point(interval.min()), curve.point(interval.max())];
-                let run = ends[1] - ends[0];
-                if !matches!(curve, Curve::Line(_)) || z.cross(run).length() > self.tol {
-                    return None;
-                }
-                let UseGeom::Pcurve { curve, interval } = u.geom() else {
-                    return None;
-                };
-                let across = u.edge().fins().map(|fin| fin.face).find(|&f| f != open)?;
-                let (a, b) = ((ends[0] - o).dot(z), (ends[1] - o).dot(z));
-                Some((curve.point(interval.mid()).x, [a.min(b), a.max(b)], across))
-            })
-            .collect();
-        let (a, b) = ((at[0] - o).dot(z), (at[1] - o).dot(z));
-        let over = [a.min(b), a.max(b)];
-        let Some(&(from, ..)) = rulings
+    /// The shell's open rounds that go all the way across at one of `steps`: a wall beside the
+    /// round ends square where it begins, passed there by the wall across
+    /// ([`Work::passes_over`]).
+    pub(super) fn opened_across(&self, steps: &[Step]) -> BTreeSet<FaceId> {
+        steps
             .iter()
-            .find(|(_, s, f)| *f == wall && (s[0] - over[0]).abs() <= self.tol)
-        else {
-            return false;
-        };
-        rulings.iter().any(|&(to, s, f)| {
-            (to - from).abs() > self.tol
-                && s[0].max(over[0]) < s[1].min(over[1])
-                && own + travel(f) >= (to - from).abs() - self.tol
-        })
+            .filter(|s| matches!(s.kind, Kind::Open(..)))
+            .filter_map(|s| {
+                let edge = self.body.edge(s.edge)?;
+                let EdgeShape::Curve {
+                    curve: curve @ Curve::Line(_),
+                    interval,
+                } = edge.shape()
+                else {
+                    return None;
+                };
+                let at = [curve.point(interval.min()), curve.point(interval.max())];
+                let [a, b] = s.faces;
+                [(a, b), (b, a)]
+                    .into_iter()
+                    .find(|&(wall, open)| self.passes_over(wall, open, at))
+                    .map(|(_, open)| open)
+            })
+            .collect()
     }
 
     /// Whether the cylinders `a` and `b` share their axis (parallel over their reach, and
     /// `b`'s origin on `a`'s axis).
-    fn coaxial(&self, a: &Cylinder, b: &Cylinder) -> bool {
+    pub(super) fn coaxial(&self, a: &Cylinder, b: &Cylinder) -> bool {
         let (o, z) = (a.frame().origin(), *a.frame().z());
         let off = b.frame().origin() - o;
         let reach = a.radius().mm() + b.radius().mm() + off.length();
@@ -1639,7 +1590,7 @@ impl Work<'_, '_> {
     }
 
     /// Whether the cylinders `a` and `b` are one cylinder: coaxial, of one radius and sense.
-    fn one_cylinder(&self, a: &Cylinder, b: &Cylinder) -> bool {
+    pub(super) fn one_cylinder(&self, a: &Cylinder, b: &Cylinder) -> bool {
         self.coaxial(a, b)
             && (a.radius().mm() - b.radius().mm()).abs() <= self.tol
             && a.sense() == b.sense()
