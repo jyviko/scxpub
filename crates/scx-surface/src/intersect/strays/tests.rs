@@ -575,6 +575,16 @@ fn a_line_past_a_large_thin_torus_is_decided() {
                     })
                     .collect();
                 assert_eq!(kinds, hit, "{big} {along:?} {off}");
+                // Each stands on the wall, or at its nearest place: not where the rounded equation
+                // is zero, 1e-3 off.
+                for h in &read {
+                    let CurveSurfaceHit::Point { point, .. } = h else {
+                        panic!("{h:?}")
+                    };
+                    let out = fmath::hypot(point.x, point.y) - big;
+                    let d = (fmath::hypot(out, point.z) - 0.01).abs();
+                    assert!(d <= q, "{big} {along:?} {off}: {d}");
+                }
             }
         }
     }

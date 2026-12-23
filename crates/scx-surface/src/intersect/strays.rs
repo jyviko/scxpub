@@ -201,6 +201,18 @@ pub(super) fn part_strays(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), SurfaceError> {
+    if matches!(target.shape, Shape::Torus { .. }) {
+        // A torus's equation is a difference of fourth powers: of radii 1e6 and 0.01 it is 4e8 in the
+        // middle of the tube, and rounds by as much, so its roots stand up to 3e-3 off the wall.
+        // Such a place is no contact. The distance rounds by the place's own size alone, and the
+        // stretches beside it are read by cells, which find the wall where it is.
+        for e in events
+            .iter_mut()
+            .filter(|e| e.kind == Kind::Root && e.distance > tol)
+        {
+            (e.kind, e.near) = (Kind::Probe, false);
+        }
+    }
     let (Some(first), Some(last)) = (events.first(), events.last()) else {
         return Ok(());
     };
@@ -356,8 +368,8 @@ fn approach(c: &Curve, target: &Target, (t, kind): (f64, Kind), home: f64, tol: 
 
 /// The nearest place of each near run of `c` between `a` and `b` at `to`, one of them far, that holds
 /// neither: a turn, or a root where the far places beside it are one inside the surface and one
-/// outside. (The equation has a root there, lost in its rounding: a torus's of large radius has
-/// terms of its fourth power.)
+/// outside. (The equation's root there was misplaced by its rounding, and is dropped in
+/// [`part_strays`]: a torus of a large radius.)
 ///
 /// # Errors
 ///
