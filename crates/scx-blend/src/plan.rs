@@ -1851,7 +1851,7 @@ fn past_the_cap(
     l: &Leave,
     v: VertexId,
     size: (f64, Reach),
-    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, &[FaceId]),
+    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, Earlier<'_>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<bool>, PlanError> {
@@ -1965,7 +1965,7 @@ fn ends_on_end_faces(
     l: &Leave,
     v: VertexId,
     size: f64,
-    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, &[FaceId]),
+    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, Earlier<'_>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<bool>, PlanError> {
@@ -2110,7 +2110,7 @@ fn section_end(
     l: &Leave,
     v: VertexId,
     size: f64,
-    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, &[FaceId]),
+    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, Earlier<'_>),
     rims: &crate::closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -2242,7 +2242,7 @@ fn at_smooth_end(
     e: EdgeId,
     v: VertexId,
     size: (f64, Reach),
-    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, &[FaceId]),
+    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, Earlier<'_>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<bool>, PlanError> {
@@ -2642,9 +2642,29 @@ pub struct Plan {
     /// Row `PF6638`: what held back the plan across seams this one was kept over
     /// (`insert.rs` `across_seams`).
     seams_held: Option<crate::overflow::SeamsHeld>,
+    /// Row `PF7628`: the ends that meet a chamfer of another pass ([`Earlier::ends`]).
+    meets: Vec<(EdgeId, VertexId)>,
+}
+
+/// What a pass of one blend meets of the blend's other passes: there the two are the corner
+/// of one blend, never an End with its own cap between them.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Earlier<'a> {
+    /// The faces an earlier pass made (row `PF2368`).
+    pub(crate) faces: &'a [FaceId],
+    /// The ends, an asked edge at a vertex, where the edge's band meets the band of another
+    /// asked chamfer across an edge not asked ([`crate::crossing_ends`], row `PF7628`). The
+    /// chamfer is cut on its end face's plane there: it neither runs on past a narrow end face
+    /// ([`crate::narrow_end`]) nor stops at a smooth vertex ([`EndKind::AtSmooth`]).
+    pub(crate) ends: &'a [(EdgeId, VertexId)],
 }
 
 impl Plan {
+    /// Whether `e`'s end at `v` meets a chamfer of another pass ([`Earlier::ends`]).
+    pub(crate) fn meets(&self, e: EdgeId, v: VertexId) -> bool {
+        self.meets.contains(&(e, v))
+    }
+
     /// The ledge class of the round of `e` ending at `v` ([`crate::free_cap::ledges`]).
     pub(crate) fn ledge(&self, v: VertexId, e: EdgeId) -> crate::free_cap::Ledge {
         self.ledges
@@ -2873,7 +2893,7 @@ pub fn plan(
         false,
         TracePast::No,
         None,
-        [&[], &[]],
+        (Earlier::default(), &[]),
         Proofs::Prove,
     )
     .0
@@ -2903,15 +2923,16 @@ pub fn plan_under(
         false,
         TracePast::No,
         None,
-        [&[], &[]],
+        (Earlier::default(), &[]),
         proofs,
     )
     .0
 }
 
 /// [`plan`] for a later pass of one blend (row `PF2368`, the pin's `overflow_first` second
-/// pass, `Pass::earlier`): `earlier` are the faces the earlier pass made, whose edges no
+/// pass, `Pass::earlier`): `earlier` holds the faces the earlier pass made, whose edges no
 /// asked edge ends at smoothly into ([`at_smooth`]): the rounds meet as one blend's corner.
+/// So do the ends it holds (row `PF7628`).
 ///
 /// # Errors
 ///
@@ -2919,7 +2940,7 @@ pub fn plan_under(
 pub(crate) fn plan_after(
     body: &Brep,
     asks: &[BlendAsk],
-    earlier: &[FaceId],
+    earlier: Earlier<'_>,
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
@@ -2935,7 +2956,7 @@ pub(crate) fn plan_after(
         false,
         TracePast::No,
         None,
-        [earlier, &[]],
+        (earlier, &[]),
         proofs,
     )
     .0
@@ -2969,7 +2990,7 @@ pub(crate) fn plan_beside(
         false,
         TracePast::No,
         None,
-        [&[], laid],
+        (Earlier::default(), laid),
         proofs,
     )
     .0
@@ -2996,7 +3017,7 @@ pub(crate) fn plan_past(
         false,
         TracePast::Off,
         None,
-        [&[], &[]],
+        (Earlier::default(), &[]),
         proofs,
     )
     .0
@@ -3023,7 +3044,7 @@ pub(crate) fn plan_walls(
         false,
         TracePast::Beside(base),
         None,
-        [&[], &[]],
+        (Earlier::default(), &[]),
         proofs,
     )
     .0
@@ -3053,7 +3074,7 @@ pub(crate) fn plan_continuing(
         false,
         TracePast::Faces(faces, to),
         None,
-        [&[], &[]],
+        (Earlier::default(), &[]),
         proofs,
     )
     .0
@@ -3128,7 +3149,7 @@ pub fn plan_across_seams(
         true,
         TracePast::No,
         None,
-        [&[], &[]],
+        (Earlier::default(), &[]),
         Proofs::Prove,
     )
     .0
@@ -3156,7 +3177,7 @@ pub(crate) fn plan_across_seams_after(
         true,
         TracePast::No,
         Some(before),
-        [&[], &[]],
+        (Earlier::default(), &[]),
         proofs,
     )
     .0
@@ -3192,7 +3213,7 @@ pub(crate) fn plan_run_out(
         before.on_neighbours(),
         TracePast::No,
         Some(before),
-        [&[], &[]],
+        (Earlier::default(), &[]),
         proofs,
     )
     .0
@@ -3209,7 +3230,7 @@ fn plan_ends(
     neighbours: bool,
     past: TracePast,
     before: Option<&Plan>,
-    [earlier, laid]: [&[FaceId]; 2],
+    (earlier, laid): (Earlier<'_>, &[FaceId]),
     proofs: Proofs,
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
@@ -3223,7 +3244,7 @@ fn plan_ends(
         neighbours,
         past,
         before,
-        [earlier, laid],
+        (earlier, laid),
         proofs,
         &mut tried,
     );
@@ -3243,7 +3264,7 @@ fn plan_body(
     neighbours: bool,
     past: TracePast,
     before: Option<&Plan>,
-    [earlier, laid]: [&[FaceId]; 2],
+    (earlier, laid): (Earlier<'_>, &[FaceId]),
     proofs: Proofs,
     tried: &mut bool,
 ) -> Result<Plan, PlanError> {
@@ -4461,6 +4482,7 @@ fn plan_body(
         retried,
         ledges: Vec::new(),
         seams_held: None,
+        meets: earlier.ends.to_vec(),
     };
     // the ledge classes read once, from the plan's own caps (row PF6272)
     plan.ledges = crate::free_cap::ledges(body, &plan, budget, stop).map_err(|e| match e {
@@ -4567,8 +4589,8 @@ struct Ctx<'a> {
     across: &'a BTreeSet<VertexId>,
     asks: &'a [BlendAsk],
     ask_of: &'a BTreeMap<EdgeId, usize>,
-    /// The faces an earlier pass of the same blend made ([`plan_after`]).
-    earlier: &'a [FaceId],
+    /// What the asks meet of the same blend's other passes ([`plan_after`]).
+    earlier: Earlier<'a>,
     /// The approximation tolerance, mm.
     tolerance: f64,
 }
@@ -5479,10 +5501,14 @@ fn at_smooth(
     e: EdgeId,
     others: &[EdgeId],
     (size, reach): (f64, Reach),
-    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, &[FaceId]),
+    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, Earlier<'_>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Option<EdgeId>>, PlanError> {
+    // an end that meets another asked chamfer is the corner of both, on its end face (row PF7628)
+    if earlier.ends.contains(&(e, v)) {
+        return Ok(Retried::clean(None));
+    }
     let Some(&mine) = bend_of.get(&e) else {
         return Ok(Retried::clean(None));
     };
@@ -5492,10 +5518,10 @@ fn at_smooth(
         // first, row PF2368) is the other round of one blend: the two meet as the corner of
         // both, never with an End and its cap between them (the pin's `continuing_edges`,
         // `earlier_pass_faces`, the fork's 9822462)
-        if !earlier.is_empty()
+        if !earlier.faces.is_empty()
             && body
                 .edge(o)
-                .is_some_and(|x| x.fins().any(|f| earlier.contains(&f.face)))
+                .is_some_and(|x| x.fins().any(|f| earlier.faces.contains(&f.face)))
         {
             continue;
         }

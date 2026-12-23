@@ -389,6 +389,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`area-misses-fold-beside-a-rim`](#area-misses-fold-beside-a-rim): the area of a flat spline face that folds over its own rim leaves out the fold.
 - [`pin-wide-dimple-rounds-refused`](#pin-wide-dimple-rounds-refused): the rounds of a dimple's curves with a notch, wide enough to run over the dimple's rim, are refused at a pin that follows one that built them right.
 - [`breakout-round-on-nurbs-faces-refused`](#breakout-round-on-nurbs-faces-refused): the edges where a hole breaks out through a rounded corner, rounded, are refused when the faces are exact NURBS.
+- [`chamfers-meeting-past-a-short-side-leave-a-stub`](#chamfers-meeting-past-a-short-side-leave-a-stub): two top chamfers of a prism that meet past a short side between them leave a stub, or are refused for room.
 
 ## Wrong solids
 
@@ -6987,3 +6988,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (784a872481): not fitting, all of them, both ways.
 - scx: builds each, the hole open, with a warning naming what cut the profile off (scx-plastic `emboss.rs::a_flat_face_s_openings_and_edges_cut_a_profile_as_a_wall_s_do`).
 - Row: none (scx right, PF6657). Seen: pin 784a872481 only; not run on a later pin.
+
+### `chamfers-meeting-past-a-short-side-leave-a-stub`
+
+**Two top edges of a convex prism, chamfered together, one band passing the whole short side between them: solidcore leaves material above the other chamfer's plane, or refuses.**
+
+- Input: prisms 10 high over the anticlockwise polygons below, two top edges chamfered (equal distances) in one call, sides numbered from the first corner. (a) `(8.3, 5.1) (-5.7, 7.5) (-5.6, -7.6) (-4.8, -8) (-4.1, -8.3) (4.7, -8.1)`, sides 2 and 4 by 2.5. (b) `(-1.7, 7.6) (-8.2, 4.4) (6.5, -5.9) (6.8, -5.6) (9.4, -2.7) (9.7, -1.9)`, sides 2 and 4 by 3. (c) `(0, 0) (0.3, 4.8) (-0.6, 9.7) (-2.6, 14.3) (-1.2, -4.5)`, sides 0 and 2 by 1.8.
+- Truth: the prism less the two chamfers' half-spaces, integrated in closed form over the base: (a) 1743.619134, (b) 934.391073, (c) 234.446507.
+- solidcore: (a) 1743.714544, (b) 939.551028, (c) refused `NoRoom` (it builds 1.3).
+- scx: the closed form, in either order (row PF7628): each chamfer is told which of its ends meet the other and is cut on its end face's plane there.
+- Evidence: `crates/scx-blend/tests/crossing_passes.rs`; a probe of the pin with SolidCraft's fixes on (12-23).
