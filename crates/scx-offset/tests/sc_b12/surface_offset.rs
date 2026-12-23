@@ -267,3 +267,55 @@ fn a_sheet_kinked_a_hair_offsets_face_by_face() {
     let report = with_cx(|cx| scx_check::check(body, cx, scx_check::Scope::Full).unwrap());
     assert!(report.is_clean(), "{report:?}");
 }
+/// The Bezier of degree 5 through `first`, (-10, 4), (-5, 6), (5, 6), (10, 4), (10, 2) turned
+/// about the x axis by `angle`: `revolve_open`'s y axis is the turn's, so the profile is put
+/// there with its height across it.
+fn turned_spline(first: (f64, f64), angle: f64) -> scx_brep::Brep {
+    let pts = [
+        first,
+        (-10.0, 4.0),
+        (-5.0, 6.0),
+        (5.0, 6.0),
+        (10.0, 4.0),
+        (10.0, 2.0),
+    ];
+    let controls: Vec<Point2> = pts.iter().map(|&(x, y)| p2(y, x)).collect();
+    let turn = if angle >= TAU {
+        scx_make::Turn::Full
+    } else {
+        scx_make::Turn::Partial {
+            from: 0.0,
+            to: angle,
+        }
+    };
+    with_cx(|cx| {
+        let seg = Segment::bezier(&controls).unwrap();
+        let c = Polycurve::new(vec![seg], cx.doc.resolution()).unwrap();
+        scx_make::revolve_open(&c, &[], &at([0.0; 3]), turn, cx)
+            .unwrap_or_else(|e| panic!("turned {angle}: {e}"))
+            .body
+    })
+}
+
+/// `offset_a_spline_revolved_from_a_smooth_pole` and `.._past_a_quarter_turn` (#28775, #28776).
+#[test]
+fn a_turned_spline_leaving_and_ending_square_to_its_axis_is_offset() {
+    for (y0, angles) in [(0.0, [PI / 2.0, PI, TAU]), (2.0, [2.0 * PI / 3.0, PI, TAU])] {
+        for angle in angles {
+            let b = turned_spline((-10.0, y0), angle);
+            eprintln!("turned {y0} {angle}: {:?}", counts(&b));
+            assert_eq!(b.faces().len(), 1);
+            for d in [0.5, -0.5] {
+                let out = with_cx(|cx| offset_sheets(&b, &[(all_faces(&b)[0], mm(d))], 0.01, cx));
+                match out {
+                    Ok(o) => eprintln!(
+                        "  {d}: {:?} {:?}",
+                        counts(&o.done.body),
+                        reach_box(&o.done.body)
+                    ),
+                    Err(e) => eprintln!("  {d}: {e}"),
+                }
+            }
+        }
+    }
+}
