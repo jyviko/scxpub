@@ -151321,7 +151321,7 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
 - Corners where the normal vanishes: a side drawn to a point, a corner in the middle of a straight side, two sides that leave a corner
   along one line. The coefficients of the normal that vanish are left out, the control points moved by 5e-5 zones at most and that counted.
 - Waves over a plane: the room is read along the direction the net is thinnest along as well, and across a knot of full multiplicity by how
-  far the partials jump there.
+  far the partials jump there. Height 4 over a half wave of 6 is clear in 6,508 units; height 16 over the same, sound too, ends undecided.
 - Census: the two searches on every stored body (4,875 files, 7,452 bodies): 7,822 curved and 523 planar NURBS faces, none a fold, none undecided.
 - Found: nine of the ten folds of the tests' family. `bent`, c 0.5, s 1.6 ends undecided at the limit, and so do three sound sheets of
   that family (lean 5e-3 s 2, 0.02 s 2 and 3) whose two sides lie within half a zone of each other beside the turn.

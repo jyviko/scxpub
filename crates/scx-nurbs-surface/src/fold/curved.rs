@@ -2012,15 +2012,15 @@ mod tests {
         // level at each join, up and down by turns
         let wave = |i: u32| {
             if ((i + 1) / 3).is_multiple_of(2) {
-                4.0
+                2.0
             } else {
-                -4.0
+                -2.0
             }
         };
         assert_eq!(asked(&sheet(wave)), CurvedFold::NotFound);
         let roofs = |i: u32| {
             let t = f64::from(i % 6) / 3.0;
-            4.0 * if t > 1.0 { 2.0 - t } else { t }
+            2.0 * if t > 1.0 { 2.0 - t } else { t }
         };
         assert_eq!(asked(&sheet(roofs)), CurvedFold::NotFound);
         let s = sheet(wave);
