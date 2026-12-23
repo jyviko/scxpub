@@ -1849,8 +1849,9 @@ fn upright(body: &Brep, w: FaceId, up: Vec3, tilt: f64) -> bool {
 
 /// The least depth below `frame`'s plane at which a boss's sides `walls`, carried on below its
 /// foot `rims`, come together, of those read in closed form: a cone's apex, a sphere's lowest
-/// point, and a straight foot edge whose two corners, each running on along the straight side
-/// edge that leaves it, meet.
+/// point, a ring torus's turn, a straight foot edge whose two corners, each running on along the
+/// straight side edge that leaves it, meet, and the lowest point of a circle or an ellipse that
+/// two sides cross along.
 fn sides_meet(
     body: &Brep,
     walls: &BTreeSet<FaceId>,
@@ -1901,7 +1902,31 @@ fn sides_meet(
         let closing = (run(a.id())? - run(b.id())?).dot(span);
         (closing > 0.0).then(|| span.dot(span) / closing)
     });
-    ends.chain(edges).filter(|h| *h > 0.0).reduce(f64::min)
+    // two sides that cross along a conic part company at its lowest point: their corner goes no
+    // further down (a lens of two crossing cylinders shrinks to nothing there)
+    let turns = rims
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .flat_map(|e| [e.start().id(), e.end().id()])
+        .filter_map(|v| body.vertex(v))
+        .flat_map(|v| v.edges().map(|e| e.id()).collect::<Vec<_>>())
+        .filter(|e| !rims.contains(e))
+        .filter_map(|e| {
+            let EdgeShape::Curve { curve, .. } = body.edge(e)?.shape() else {
+                return None;
+            };
+            let (f, a, b) = match curve {
+                Curve::Ellipse(c) => (c.frame(), c.semi_x().mm(), c.semi_y().mm()),
+                Curve::Circle(c) => (c.frame(), c.radius().mm(), c.radius().mm()),
+                _ => return None,
+            };
+            let (x, y): (Vec3, Vec3) = (f.x().into(), f.y().into());
+            Some(depth(f.origin()) + fmath::hypot(a * x.dot(up), b * y.dot(up)))
+        });
+    ends.chain(edges)
+        .chain(turns)
+        .filter(|h| *h > 0.0)
+        .reduce(f64::min)
 }
 
 /// Where a boss's faces lie to the plane it stands on.
