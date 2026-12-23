@@ -463,8 +463,9 @@ pub enum LoftRefusal {
         /// About where across the sections, in the skin's parameter.
         at: f64,
     },
-    /// Two neighbouring walls of a solid loft change places along the rail they share, so they
-    /// would cross beside it (PF6872).
+    /// Two walls of a solid loft would cross between the sections: neighbours that change places
+    /// along the rail they share (PF6872), or the walls either side of a straight one that turns
+    /// round, its width passing through 0 (PF7471).
     WallsCross {
         /// Where on the skin: the rail along the sections, and across them.
         at: [f64; 2],
@@ -1162,7 +1163,7 @@ impl fmt::Display for LoftError {
             ),
             Self::Refused(LoftRefusal::WallsCross { at: [u, v] }) => write!(
                 f,
-                "two neighbouring walls of the loft would cross beside the rail they share, at u = {u}, v = {v}"
+                "the loft walls cross between sections, at u = {u}, v = {v}"
             ),
             Self::Refused(LoftRefusal::InsideOut) => write!(
                 f,

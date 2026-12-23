@@ -34,6 +34,7 @@ mod nurbs;
 mod pair;
 mod points;
 mod rails;
+mod reverse;
 mod runs;
 mod section;
 mod sheet;
