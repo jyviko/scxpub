@@ -1090,7 +1090,8 @@ fn across(surface: &Surface, uv: Point2) -> Vec3 {
 /// differ by a rounding or not at all: a cut made on the box of both stands on the side's own
 /// surface and owes nothing. One made on another continuation has its edge and its use on the
 /// side charged at least the side's bound from the exact one, and each body here has one
-/// (before, its edge was charged and its use still said it lay on the side exactly).
+/// (before, its edge was charged and its use still said it lay on the side exactly). Both its
+/// uses then say what its edge does: what its march read, on that basis, and the growth.
 /// Every cut lies as near the side as its use says, one with no bound to rounding. The other
 /// edge past an end is the shallower round's rail, along which that round is tangent to the
 /// side: it is no cut of the side, and holds its own edge's accuracy.
@@ -1157,7 +1158,18 @@ fn ribs_hold_their_sides_growth(body: &Brep, out: &Brep, what: &str) {
                 for (n, b) in past.iter_mut().zip(beyond) {
                     *n += i32::from(b);
                 }
-                charged += i32::from(acc >= more && bound >= more);
+                if acc >= more && bound >= more {
+                    charged += 1;
+                    // the cut was marched: what was read of its images is on its edge, and both
+                    // uses say as much, on the same basis, and not the growth alone as proved
+                    let rec = edge.accuracy().unwrap();
+                    assert!(acc > more, "{what}: the march read no gap");
+                    for u in [used, round] {
+                        let had = u.bound().unwrap();
+                        assert_eq!(had.acc, rec.acc, "{what}: {had:?}, {rec:?}");
+                        assert_eq!(had.basis, rec.basis, "{what}");
+                    }
+                }
             }
             let holds = if cut { bound.min(acc) } else { acc };
             for k in 0..=64 {

@@ -15292,9 +15292,8 @@ struct Insert<'a> {
     /// recorded on its uses once the faces are written (row `PF1562`).
     stood: Vec<(EdgeId, f64)>,
     /// Each cut whose face took on another continuation than its own, with no distance noted in
-    /// `stood` or `held`, and how much farther its uses may be for it
-    /// ([`Insert::charge_grown`]).
-    run_past: Vec<(EdgeId, f64)>,
+    /// `stood` or `held`, and what its uses are charged for it ([`Insert::charge_grown`]).
+    run_past: Vec<(EdgeId, RunPast)>,
     /// Each standoff rib's edge with its sampled record ([`Rib::standoff`]), recorded on its
     /// uses once the faces are written.
     held: Vec<(EdgeId, Arc<Recorded>)>,
@@ -16284,7 +16283,11 @@ impl Insert<'_> {
             ribs.push(chain_ribs);
         }
         self.charge_grown()?;
-        self.one_sheets(budget)?;
+        let used_off: Vec<_> = side_cuts
+            .iter()
+            .filter_map(|&(id, _, _, [_, on_face])| Some((id, on_face?)))
+            .collect();
+        self.one_sheets(&used_off, budget)?;
         // row PF4403: each rail end moved onto another link's Join section records its gap
         for v in std::mem::take(&mut self.joined_ends) {
             budget.charge(1)?;
@@ -16906,8 +16909,8 @@ impl Insert<'_> {
         for (id, rec) in core::mem::take(&mut self.held) {
             self.bound_all(id, &rec)?;
         }
-        for (id, more) in core::mem::take(&mut self.run_past) {
-            self.stands_further(id, more)?;
+        for (id, past) in core::mem::take(&mut self.run_past) {
+            stands_further(self.draft, id, &past)?;
         }
         // row PF6353: past the records just made, which this adds to
         for (rail, chain, ends) in core::mem::take(&mut self.stripped) {
@@ -21470,7 +21473,7 @@ impl Insert<'_> {
             self.held.push((step, rec));
         }
         let more = self.run_past.iter().filter(|p| p.0 == rib);
-        let more: Vec<_> = more.map(|&(_, more)| (step, more)).collect();
+        let more: Vec<_> = more.map(|(_, past)| (step, past.clone())).collect();
         self.run_past.extend(more);
         self.stepped.push((rib, step));
         // the step face takes the rib's piece in the gap the spoke would have closed
@@ -22167,40 +22170,6 @@ impl Insert<'_> {
         Ok(())
     }
 
-    /// Adds `more` to the bound of every use of edge `id`, one with none read as exact.
-    fn stands_further(&mut self, id: EdgeId, more: f64) -> Result<(), InsertError> {
-        let Some(e) = self.draft.edge(id) else {
-            // an edge a later step replaced or removed has no uses to bound
-            return Ok(());
-        };
-        let mut faces: Vec<FaceId> = e.uses().flatten().map(|u| u.face().id()).collect();
-        faces.sort_unstable();
-        faces.dedup();
-        for face in faces {
-            let unbounded = InsertError::Unbounded { edge: id, face };
-            let exact = certified(more).map_err(|Uncertified| unbounded.clone())?;
-            let whole = self
-                .draft
-                .edit_face(face, |rec| {
-                    let mut uses = rec.loops.iter_mut().flat_map(|l| &mut l.uses);
-                    uses.by_ref().filter(|u| u.edge == id).all(|u| {
-                        let sum = match u.bound.as_ref() {
-                            Some(had) => further(had, more),
-                            None => Some(Arc::clone(&exact)),
-                        };
-                        let whole = sum.is_some();
-                        u.bound = sum;
-                        whole
-                    })
-                })
-                .ok_or(InsertError::Loop { face })?;
-            if !whole {
-                return Err(unbounded);
-            }
-        }
-        Ok(())
-    }
-
     /// Records `bound` on `face`'s use of edge `id`.
     fn bound_use(
         &mut self,
@@ -22632,18 +22601,20 @@ impl Insert<'_> {
             let Some(edge) = self.draft.edge_mut(id) else {
                 continue;
             };
-            if let Some(rec) = edge.accuracy.as_ref() {
+            let made = edge.accuracy.clone();
+            if let Some(rec) = made.as_ref() {
                 let rec = further(rec, more).ok_or_else(|| unbounded.clone())?;
                 if traced && rec.acc.length().mm() > self.res.approx().mm() {
                     return Err(unbounded);
                 }
                 edge.accuracy = Some(rec);
             }
-            // no distance of its uses is noted yet to add this to, whether the edge has a
-            // record (a side's cut between two nets, row PF6495) or none (a closed form's, read
-            // as within the resolution): it is added to what each use says once all are said
+            // no distance of its uses is noted yet to add this to: it is added to what each use
+            // says once all are said, a use that says nothing taken to stand as far off as the
+            // cut was made. A side's marched cut (row PF6495) has that reading, its images'
+            // with it, on its edge alone; a closed form's has none and is exact
             if !traced && !self.held.iter().any(|h| h.0 == id) {
-                self.run_past.push((id, more));
+                self.run_past.push((id, RunPast { made, more }));
             }
         }
         Ok(())
@@ -22653,11 +22624,13 @@ impl Insert<'_> {
     /// one sheet, on the net it now has and over every rib cut on it, those a rail end took
     /// past the face too: that net was built for the ribs together, over a box none of them was
     /// cut in. Each rib stays within the body's resolution of it, read on the records
-    /// [`Self::charge_grown`] has carried to it. A face grown only to its rail ends (row
+    /// [`Self::charge_grown`] has carried to it and, for a cut whose use on its end face stood
+    /// off as it was made (`made`), on that distance and what it is charged together. A face
+    /// grown only to its rail ends (row
     /// `PT10c`) is not read.
     // perf: PF6102: on such a face only, at most 512 boxes to each question about a rib, and as
     // many cones of the continued net's normals
-    fn one_sheets(&self, budget: &mut Budget) -> Result<(), InsertError> {
+    fn one_sheets(&self, made: &[(EdgeId, f64)], budget: &mut Budget) -> Result<(), InsertError> {
         let zone = self.res.zone().mm();
         for (face, own, _) in &self.grown {
             let on = || self.on_grown.iter().filter(|r| r.face == *face);
@@ -22668,8 +22641,8 @@ impl Insert<'_> {
                 let edge = self.draft.edge(id);
                 edge.and_then(scx_brep::Edge::accuracy)
                     .is_none_or(|r| r.acc.length().mm() <= zone)
-                    && (self.stood.iter().chain(&self.run_past))
-                        .all(|&(e, off)| e != id || off <= zone)
+                    && self.stood.iter().all(|&(e, off)| e != id || off <= zone)
+                    && self.use_off(made, id) <= zone
             };
             let installed = self.draft.face(*face).map(|f| &f.record().surface);
             let held = match (own, installed) {
@@ -22700,6 +22673,16 @@ impl Insert<'_> {
             });
         }
         Ok(())
+    }
+
+    /// How far cut `id`'s use on its end face stands off, by what it was made with (`made`)
+    /// and all it is charged for the face's growth ([`Self::run_past`]).
+    fn use_off(&self, made: &[(EdgeId, f64)], id: EdgeId) -> f64 {
+        let made = made.iter().filter(|f| f.0 == id).map(|f| f.1);
+        let more = self.run_past.iter().filter(|p| p.0 == id);
+        more.fold(made.fold(0.0, f64::max), |off, (_, past)| {
+            round_up(off + past.more)
+        })
     }
 
     /// A bevel gap thinner than the resolution gone ([`SideGap::Gone`], row `PF4342` option
@@ -28051,6 +28034,50 @@ pub(crate) fn stand(stood: &mut Vec<(EdgeId, f64)>, id: EdgeId, off: f64) {
     }
 }
 
+/// What a cut's uses are charged for the continuation its face took on
+/// ([`Insert::charge_grown`]).
+#[derive(Debug, Clone)]
+struct RunPast {
+    /// The cut's own record as it was made, before the charge: how far its curve is from its
+    /// images on both surfaces, on the basis that was read. `None` where they are exact.
+    made: Option<Arc<Recorded>>,
+    /// How much farther the uses may be.
+    more: f64,
+}
+
+/// Adds `past` to the bound of every use of edge `id`: to its own where it has one, else to
+/// the cut's as it was made, on that basis; proved by the charge alone only where the cut was
+/// exact. An edge a later step replaced or removed has no uses to bound.
+fn stands_further(draft: &mut Draft, id: EdgeId, past: &RunPast) -> Result<(), InsertError> {
+    let Some(e) = draft.edge(id) else {
+        return Ok(());
+    };
+    let mut faces: Vec<FaceId> = e.uses().flatten().map(|u| u.face().id()).collect();
+    faces.sort_unstable();
+    faces.dedup();
+    for face in faces {
+        let unbounded = InsertError::Unbounded { edge: id, face };
+        let whole = draft
+            .edit_face(face, |rec| {
+                let mut uses = rec.loops.iter_mut().flat_map(|l| &mut l.uses);
+                uses.by_ref().filter(|u| u.edge == id).all(|u| {
+                    let sum = match u.bound.as_ref().or(past.made.as_ref()) {
+                        Some(had) => further(had, past.more),
+                        None => certified(past.more).ok(),
+                    };
+                    let whole = sum.is_some();
+                    u.bound = sum;
+                    whole
+                })
+            })
+            .ok_or(InsertError::Loop { face })?;
+        if !whole {
+            return Err(unbounded);
+        }
+    }
+    Ok(())
+}
+
 /// `rec` with its bound larger by `more`; `None` where that is no accuracy.
 fn further(rec: &Recorded, more: f64) -> Option<Arc<Recorded>> {
     let bound = Length::from_mm(round_up(rec.acc.length().mm() + more));
@@ -29560,6 +29587,132 @@ impl scx_brep::Located for SwallowedWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// Row `PF6495` (t2 1223Q): a curved cut whose images stand 1e-8 off it, as a march's fits do,
+    /// charged 1e-12 for its face's growth: both uses hold what was read of the march and the
+    /// growth, once, on the march's basis. The growth alone, proved, is what an exact cut's uses
+    /// say, and does not hold the gap measured here (the control). A use with a larger record of
+    /// its own keeps it, and is charged alike.
+    #[test]
+    fn a_marched_cut_s_uses_hold_its_images_gap_and_the_growth() {
+        use std::sync::Arc;
+
+        use super::{RunPast, stands_further};
+        use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
+        use scx_curve::Curve2;
+        use scx_num::cert::{Basis, Owed, Recorded};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::units::{Accuracy, Length};
+        use scx_nurbs::{KnotVector, NurbsCurve};
+
+        const OFF: f64 = 1e-8;
+        const MORE: f64 = 1e-12;
+        let doc = Document::default();
+        let (r, h) = (Length::from_mm(5.0), Length::from_mm(4.0));
+        let drum = scx_testkit::bodies::made::cylinder(&Frame::WORLD, r, h, &doc)
+            .unwrap()
+            .body;
+        let rim = drum
+            .edges()
+            .find(|e| {
+                let faces: Vec<_> = e.uses().map(|u| u.face().id()).collect();
+                faces.len() == 2 && faces[0] != faces[1]
+            })
+            .unwrap()
+            .id();
+        // each use's gap from the rim, read at 65 points
+        let gaps = |b: &Brep, id: EdgeId| -> Vec<f64> {
+            let e = b.edge(id).unwrap();
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                panic!("a collapsed rim")
+            };
+            let gap = |u: scx_brep::Use<'_>| {
+                let UseGeom::Pcurve { curve: on, .. } = &u.record().geom else {
+                    panic!("a point use")
+                };
+                (0..=64)
+                    .map(|k| interval.evaluate(f64::from(k) / 64.0))
+                    .map(|t| (u.face().surface().point(on.point(t)) - curve.point(t)).length())
+                    .fold(0.0, f64::max)
+            };
+            e.uses().map(gap).collect()
+        };
+        // both images fitted apart from the curve: polylines through points of the exact ones,
+        // moved by `OFF`, read at their own points
+        let mut draft = drum.edit();
+        let faces: Vec<_> = (drum.edge(rim).unwrap().uses())
+            .map(|u| u.face().id())
+            .collect();
+        for face in faces {
+            draft
+                .edit_face(face, |rec| {
+                    for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                        if u.edge != rim {
+                            continue;
+                        }
+                        if let UseGeom::Pcurve { curve, .. } = &mut u.geom {
+                            let EdgeShape::Curve { interval, .. } = drum.edge(rim).unwrap().shape()
+                            else {
+                                panic!("a collapsed rim")
+                            };
+                            let at: Vec<f64> = (0..=64)
+                                .map(|k| interval.evaluate(f64::from(k) / 64.0))
+                                .collect();
+                            let points = (at.iter().map(|&t| curve.point(t)))
+                                .map(|p| [p.x, p.y + OFF])
+                                .collect();
+                            let ends = Extent1d::new(at[0], at[64]).unwrap();
+                            let knots = [vec![ends.min()], at, vec![ends.max()]].concat();
+                            let knots = KnotVector::new(1, knots).unwrap();
+                            *curve = Curve2::Nurbs(Arc::new(
+                                NurbsCurve::new(knots, points, None).unwrap(),
+                            ));
+                        }
+                    }
+                })
+                .unwrap();
+        }
+        let made = Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1.5 * OFF)).unwrap(),
+            basis: Basis::Sampled {
+                owed: Owed::SideFaceTurn,
+            },
+        });
+        let bounds = |draft: &scx_brep::Draft| -> Vec<Arc<Recorded>> {
+            (draft.edge(rim).unwrap().uses().flatten())
+                .map(|u| u.record().bound.clone().unwrap())
+                .collect()
+        };
+        let charge = |made: &Option<Arc<Recorded>>, times: usize| {
+            let mut d = draft.clone();
+            for _ in 0..times {
+                let made = made.clone();
+                stands_further(&mut d, rim, &RunPast { made, more: MORE }).unwrap();
+            }
+            d
+        };
+        let marched = charge(&Some(Arc::clone(&made)), 1);
+        let seen = bounds(&marched);
+        assert_eq!(seen.len(), 2);
+        let body = marched.finish(&doc).unwrap().0;
+        for (gap, held) in gaps(&body, rim).into_iter().zip(&seen) {
+            let b = held.acc.length().mm();
+            assert!(gap > 0.9 * OFF, "the images were not moved: {gap:e}");
+            assert!(gap <= b, "{gap:e} over {b:e}");
+            assert!((b - (1.5 * OFF + MORE)).abs() < 1e-20, "{b:e}");
+            assert_eq!(held.basis, made.basis);
+        }
+        // the control: an exact cut's uses are proved to the growth alone, which here is false
+        for (gap, held) in gaps(&body, rim).into_iter().zip(bounds(&charge(&None, 1))) {
+            assert!(matches!(held.basis, Basis::Certified(_)), "{held:?}");
+            assert!(held.acc.length().mm() < gap);
+        }
+        // charged twice, the march is counted once
+        for held in bounds(&charge(&Some(made), 2)) {
+            assert!((held.acc.length().mm() - (1.5 * OFF + 2.0 * MORE)).abs() < 1e-20);
+        }
+    }
 
     /// Row PF6835 (t2 1222sV): a rail on a plane, run on past both ends of its curve's knots and off
     /// the plane by `high` between two of the nine samples it was called exact by. It is written on
