@@ -1450,7 +1450,8 @@ mod tests {
 
     /// What [`plan`] says of a unit cylinder's wall from 0 to 9, its seam at the angle 0, with a window
     /// of these corners `(angle, height)` and sides. The corner `shared` is the seam's lower vertex.
-    /// The loop runs the other way round where `back`.
+    /// The corners go round with the angle first growing, and the loop runs against them, as a hole's
+    /// does; its edges run with it where `back`, else against it.
     fn window(
         corners: &[[f64; 2]],
         sides: &[Side],
@@ -1518,6 +1519,9 @@ mod tests {
                 let mut p = vec![corners[i]];
                 p.extend(by);
                 p.push(corners[j]);
+                if back {
+                    p.reverse();
+                }
                 p
             };
             // Arcs between points on the wall 1e-3 apart in angle: 1.3e-7 off it.
@@ -1544,10 +1548,23 @@ mod tests {
             assert_eq!(m, uv.len(), "a corner of the curve for each of the pcurve");
             let over = [0.0, (m - 1) as f64];
             let curve = Curve::from(NurbsCurve::new(knots(m), points, None).unwrap());
-            let e = edge(&mut d, curve, over, [ids[i], ids[j]]);
+            let e = edge(
+                &mut d,
+                curve,
+                over,
+                if back {
+                    [ids[j], ids[i]]
+                } else {
+                    [ids[i], ids[j]]
+                },
+            );
             let mut u = EdgeUse::new(
                 e,
-                Sense::Forward,
+                if back {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                },
                 UseGeom::Pcurve {
                     curve: Curve2::Nurbs(Arc::new(NurbsCurve::new(knots(m), uv, None).unwrap())),
                     interval: Extent1d::new(over[0], over[1]).unwrap(),
@@ -1561,12 +1578,7 @@ mod tests {
             });
             uses.push(u);
         }
-        if back {
-            uses.reverse();
-            for u in &mut uses {
-                u.sense = Sense::Reversed;
-            }
-        }
+        uses.reverse();
         let wall = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
         let loops = vec![outer, LoopRecord::new(uses)];
         let face = d
@@ -1584,7 +1596,7 @@ mod tests {
     }
 
     /// A window whose lower edge is two edges that meet on the seam, one from either side: neither
-    /// crosses it between its ends, and their ends place the cut. It owes for both, either way round;
+    /// crosses it between its ends, and their ends place the cut. It owes for both, whichever way they run;
     /// where only the pcurves say on which side they come, it is not decided.
     #[test]
     fn a_cut_at_a_vertex_owes_for_the_ends_that_place_it() {
