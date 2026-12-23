@@ -4716,7 +4716,7 @@ impl<'a> Search<'a> {
     /// is proved within [`end_reach`] of the face: by `delta` there ([`Stretch::held`]), or by a
     /// point of the face proved that near it, the end's foot ([`Self::float_foot`]) or, where
     /// that is clamped to a side of the extent, the nearest point of the side's line
-    /// ([`Self::along_side`]). The feet are only where to measure: any point of the face that
+    /// ([`Self::slid_along`]). The feet are only where to measure: any point of the face that
     /// near is the proof.
     // perf: one float foot and one distance, for an end no `delta` holds.
     fn end_near(&self, run: &[Stretch], t: f64, at_lo: bool) -> bool {
@@ -4738,14 +4738,14 @@ impl<'a> Search<'a> {
         let Some(uv) = self.float_foot(t, [s.uv.x, s.uv.y]) else {
             return false;
         };
-        near(uv) || (0..2).any(|a| self.along_side(t, uv, a).is_some_and(near))
+        near(uv) || (0..2).any(|a| self.slid_along(t, uv, a).is_some_and(near))
     }
 
     /// The point nearest the curve's point at `t` on the side of the extent the foot `uv` is
     /// clamped to in the direction `a` (0 the `u`, 1 the `v`), by Newton along it. `None` where
     /// it is not clamped there. A Newton step off the side cut back to it is no step along it
     /// where the sides lean, so [`Self::float_foot`] may stop short of that point.
-    fn along_side(&self, t: f64, mut uv: [f64; 2], a: usize) -> Option<[f64; 2]> {
+    fn slid_along(&self, t: f64, mut uv: [f64; 2], a: usize) -> Option<[f64; 2]> {
         let at = *uv.get(a)?;
         let side = self.clip.get(a)?;
         if at != side.lo && at != side.hi {
@@ -5660,6 +5660,7 @@ mod tests {
                         crease: false,
                         foot: None,
                         ends: Some([about; 2]),
+                        held: [false; 2],
                     });
                     let got = s.answer(&mut Budget::unlimited());
                     if hit {
