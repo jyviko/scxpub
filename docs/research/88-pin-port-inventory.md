@@ -152823,6 +152823,14 @@ reported as a touch up to 0.5 from the corner: PF6758's hold takes lines, and th
 Not covered: an edge that runs along a curved face for a body's length and leaves it by a hundred-thousandth of a turn is left undecided,
 whether it comes back or not.
 
+Newly undecided: a void whose edge ends one and a half allowances under the skin, where only the second of the edge's two faces is bowed
+(by 1e-6, 0.05 or -0.05). Main found nothing there: no branch of that face with the skin was scored, and nothing asked the edge. The edge
+does leave all the way, but it ends within twice the allowance, so a point of the face beside that end could be within the allowance of the skin
+and is not proved to be no contact. With the first face bowed, or both, main reported those bodies as a touch; they are undecided too.
+
+The pairs are asked alike under Prove and Sample. The findings on every bowed body of the tests are asserted the same in both; a pair Prove
+leaves undecided is owed under Sample (`Owed::CrossPairs`, each of its faces in `Findings::unchecked`), as every unsettled pair is (PF4322).
+
 Tests: `shells_touch.rs` (bowed faces: the edge on the skin, half, one and a half, three and more allowances under it, and through the skin beside
 the corner), `cross/rims.rs` (an edge that comes back to the face, both ways along and in one piece or three), and the slid sphere belt in `sweep_selected.rs`, whose rims are tangent to the other face at the vertex. Sampled: none.
 Retries: none. perf: interval tests on an edge that leaves, a distance search or two where one does not. A check of the ten-faced void with
