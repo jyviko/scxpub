@@ -309,7 +309,9 @@ pub fn face_normal_angle(
     if front == back {
         return Err(BodyqError::Refused(BodyqRefusal::NoMaterialSide { face }));
     }
-    let Some(r) = f.uv_box() else {
+    // the uv box holds the pcurves' enclosures, which may pass the face's own ends: at an end
+    // square to the direction that would read as normals past it
+    let Some(r) = f.uv_enclosure().or_else(|| f.uv_box()) else {
         return Ok(None);
     };
     // the angle to the reversed normal is the angle to the reversed direction: exact

@@ -206,7 +206,7 @@ pub fn normals_past(
     let faces = faces.iter().map(of).collect::<Result<Vec<_>, _>>()?;
     let mut out = Vec::with_capacity(faces.len());
     for f in faces {
-        let (Some(o), Some(uv)) = (outward(f), f.uv_box()) else {
+        let (Some(o), Some(uv)) = (outward(f), f.uv_enclosure().or_else(|| f.uv_box())) else {
             out.push(NormalsPast::Unknown);
             continue;
         };
