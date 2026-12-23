@@ -2894,3 +2894,40 @@ fn a_line_along_a_side_to_the_corner_of_the_part_searched_is_decided() {
         "{got:?}"
     );
 }
+
+/// A flat patch leaning by its own width, its net crowded to one side: the corner at `(1, 2)` is
+/// an acute 45 degrees, its sides `x = 1` and `y = 1 + x`. A line across the corner has its
+/// nearest foot past `x = 1` alone, on the line of the other side, and the corner itself is the
+/// point of the patch nearest it: `a sqrt 2` off for a line through `(1 + a, 2 + a)` along
+/// `(1, -1)`. Read past the one side, whose line is only `a` off, a line 1.27 tolerances from
+/// the patch was left undecided (row PF7063). The patch turned half round reads alike.
+#[test]
+fn a_line_past_an_acute_corner_is_read_from_the_corner() {
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for turn in [1.0, -1.0] {
+        let mut pts = Vec::new();
+        for x in [0.0, 0.1, 1.0] {
+            for y in [0.0, 0.9, 1.0] {
+                pts.push([turn * (x - 1.0), turn * (y + x - 2.0), 0.0]);
+            }
+        }
+        let net = Net::new(3, 3, pts).unwrap();
+        let s = Surface::from(NurbsSurface::new(k(), k(), net, None).unwrap());
+        for (a, near) in [
+            (0.5, true),
+            (0.7, true),
+            (0.72, false),
+            (0.9, false),
+            (1.2, false),
+        ] {
+            for l in [0.01, 0.4] {
+                let m = turn * a * TOL;
+                let (c, ce) = straight([m - l, m + l, 0.0], [m + l, m - l, 0.0]);
+                let got = hits(&c, &ce, &s, &se)
+                    .unwrap_or_else(|e| panic!("turn {turn} a {a} l {l}: {e:?}"));
+                assert_eq!(!got.is_empty(), near, "turn {turn} a {a} l {l}: {got:?}");
+            }
+        }
+    }
+}
