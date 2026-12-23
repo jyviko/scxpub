@@ -17,15 +17,20 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, KeepError, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, InsertError, KeepError, Size,
+    blend, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, Origin};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use crate::sc::b3::{block, has_vertex, union};
 use crate::sc::{chain, cut, edges_at, extrude_in, frame, mm, polygon, sound, vol, with_cx};
 
 const MODES: [Proofs; 2] = [Proofs::Sample, Proofs::Prove];
@@ -111,6 +116,20 @@ fn run(
         section,
     };
     blend(b, &[ask], &mut cx)
+}
+
+/// Each of `edges` in an ask of its own, at the same round of `r`, under `opts`.
+fn apart(b: &Brep, edges: &[EdgeId], r: f64, opts: &BlendOptions) -> Result<Blended, InsertError> {
+    let (size, section) = ball(r);
+    let asks: Vec<BlendAsk> = edges
+        .iter()
+        .map(|&e| BlendAsk {
+            edges: vec![e],
+            size: size.clone(),
+            section,
+        })
+        .collect();
+    with_cx(|cx| blend_with(b, &asks, opts, cx))
 }
 
 fn ball(r: f64) -> (Size, Section) {
@@ -243,12 +262,113 @@ fn the_wall_edge_alone_keeps_its_end() {
             .faces()
             .filter(|f| {
                 matches!(f.surface(), Surface::Plane(p) if {
-                    let z: scx_num::vector3d::Vec3 = p.frame().z().into();
+                    let z: Vec3 = p.frame().z().into();
                     z.x.abs() > 0.1
                 })
             })
             .count();
         assert_eq!(caps, faces.unwrap_or(0), "{name}");
+    }
+}
+
+/// The square end at `h` 22, round 8: each of the band's two rails runs on to its own place on the
+/// plane through the corner square to the wall's edge, not both to one station of the ball's path.
+/// With `u` the sine of the azimuth the ball's centre stands `A / (1 - t k u)` from the axis.
+#[test]
+fn each_rail_ends_on_the_square_plane() {
+    let (h, t, r) = (22.0, 0.3_f64, 8.0);
+    let s = slanted(Post::Cone, h, t, 0.0);
+    let out = built("h 22 r 8", &s.body, s.rim(), ball(r), Proofs::Sample);
+    let k = fmath::tan(20f64.to_radians());
+    let (a, q) = ((1.0 + k * k).sqrt(), (1.0 + t * t).sqrt());
+    let (top, radius) = (25.0, 20.0 - 25.0 * k);
+    let high = h - top - r * q;
+    let reach = radius - r * a - k * high;
+    let y = (h - top) / t;
+    let corner = Vec3::new((radius * radius - y * y).sqrt(), y, 0.0);
+    let along = Vec3::new(0.0, t, 1.0).cross(Vec3::new(corner.x, corner.y, k * radius));
+    // from the flat's middle: the foot on the cut, then the foot on the wall
+    let foot = |on_wall: bool, angle: f64| {
+        let (c, u) = (fmath::cos(angle), fmath::sin(angle));
+        let out = reach / (1.0 - t * k * u);
+        let centre = Vec3::new(out * c, out * u, high - t * out * u);
+        let way = if on_wall {
+            Vec3::new(c, u, k) * (1.0 / a)
+        } else {
+            Vec3::new(0.0, t, 1.0) * (1.0 / q)
+        };
+        centre + way * r
+    };
+    for on_wall in [false, true] {
+        let (mut lo, mut hi) = (-core::f64::consts::FRAC_PI_2, 0.0);
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if (foot(on_wall, mid) - corner).dot(along) < 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let end = foot(on_wall, lo);
+        for x in [end.x, -end.x] {
+            let p = Point3::new(x, end.y, end.z + top);
+            assert!(
+                has_vertex(&out, p, 1e-5),
+                "wall {on_wall}: no vertex at {p:?}"
+            );
+        }
+    }
+}
+
+/// The ring is for the slanted cut alone. A tower beside the post that reaches over the flat
+/// comes into the prism that cuts the ring, so neither the ring nor its largest size answers; one
+/// that stays below the flat changes nothing.
+#[test]
+fn a_face_in_the_prism_keeps_the_corners_path() {
+    let s = slanted(Post::Cone, 25.0, 0.3, 0.0);
+    let beside = |top: f64| {
+        let foot = union(&s.body, &block([-19.0, -2.0, -5.0], [30.0, 2.0, 1.0]));
+        union(&foot, &block([24.0, -2.0, 0.0], [30.0, 2.0, top]))
+    };
+    let (low, high) = (beside(15.0), beside(35.0));
+    let edges = |b: &Brep| chain(b, &edges_at(b, &[s.wall, s.crease]));
+    let out = built("below", &low, edges(&low), ball(4.5), Proofs::Sample);
+    let taken = vol(&low) - vol(&out);
+    let alone = vol(&s.body) - 18_936.355_43;
+    assert!((taken - alone).abs() < 1e-3, "{taken}, not {alone}");
+    for r in [4.5, 17.0] {
+        let e = run(&high, edges(&high), ball(r), Proofs::Sample).map(|_| ());
+        assert!(
+            matches!(&e, Err(e) if !matches!(e, InsertError::WholeRim { .. })),
+            "{r}: {e:?}"
+        );
+        if r > 16.0 {
+            assert!(!format!("{e:?}").contains("at: Some"), "{e:?}");
+        }
+    }
+}
+
+/// A corner's style says how the two corners are built, and the ring has none: it stays on the
+/// corners' own path, its vertex a vertex of the body as given.
+#[test]
+fn a_corner_pick_keeps_the_corners_path() {
+    let s = slanted(Post::Cone, 25.0, 0.3, 0.0);
+    let crease = edges_at(&s.body, &[s.crease])[0];
+    let vertex = s.body.edge(crease).unwrap().start().id();
+    let opts = BlendOptions {
+        corner_at: vec![CornerAt {
+            vertex,
+            corner: CornerChoice::Setback,
+        }],
+        ..BlendOptions::default()
+    };
+    match apart(&s.body, &s.around(), 4.5, &opts) {
+        Err(InsertError::WholeRim { .. }) => panic!("the ring took a corner's pick"),
+        Err(_) => {}
+        Ok(made) => {
+            sound("setback", &made.done.body);
+            assert_ne!(made.fills.len(), 0, "the pick was dropped");
+        }
     }
 }
 
@@ -332,4 +452,41 @@ fn the_ring_keeps_its_names() {
     let kept = made.done.changes.faces.kept(old);
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert!(made.done.body.face(kept[0]).is_some());
+}
+
+/// The rim in two pieces (the wall's seam at 90 degrees, halfway up it) and the crease, each
+/// asked by itself: every band names an edge and the ask that edge is in, and the final changes
+/// say the crease's band comes from the crease and the ring from the rim.
+#[test]
+fn separate_asks_name_their_own_edges() {
+    let s = slanted(Post::Cone, 25.0, 0.3, 90.0);
+    let edges = s.around();
+    assert_eq!(edges.len(), 3);
+    let crease = edges_at(&s.body, &[s.crease])[0];
+    let made = apart(&s.body, &edges, 4.5, &BlendOptions::default()).unwrap();
+    sound("apart", &made.done.body);
+    near("apart", &made.done.body, 18_936.355_43, 1e-3);
+    let mut of_crease = 0;
+    for m in &made.made {
+        assert_eq!(edges[m.ask()], m.edge(), "{m:?}");
+        let from = made
+            .done
+            .changes
+            .faces
+            .created
+            .iter()
+            .find(|(f, _)| *f == m.face())
+            .map(|(_, from)| from)
+            .unwrap();
+        if m.edge() == crease {
+            of_crease += 1;
+            assert!(from.contains(Origin::Edge(crease)), "{from:?}");
+        } else {
+            let of_rim = edges
+                .iter()
+                .any(|e| *e != crease && from.contains(Origin::Edge(*e)));
+            assert!(of_rim, "{from:?}");
+        }
+    }
+    assert_ne!(of_crease, 0);
 }

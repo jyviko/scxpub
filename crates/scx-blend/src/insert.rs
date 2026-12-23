@@ -3939,7 +3939,7 @@ fn blend_asked(
     }
     // a slanted cut's rim whose band has swallowed its flat end face's own rim (row `PF7156`):
     // one ring in place of two corners, decided from closed forms
-    if let Some(found) = crate::whole_rim::ahead(body, asks, cx)? {
+    if let Some(found) = crate::whole_rim::ahead(body, asks, opts, cx)? {
         return crate::whole_rim::ring(body, asks, &found, opts, cx);
     }
     // the splits of one surface where asked edges meet, taken out (row `PF898`); the pin

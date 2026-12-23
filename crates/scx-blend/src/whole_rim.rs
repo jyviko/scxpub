@@ -17,7 +17,9 @@
 //! sine `u` (1 where `S` is lowest) is `A / (1 - t k u)`, and the wall's foot is at
 //! `H - t A u / (1 - t k u) + b k / a`. Its derivative in `u` is `-t A / (1 - t k u)^2`, so while
 //! `A > 0` and `|t k| < 1` it is highest at `u = -1`. That height is enclosed by intervals, the
-//! surfaces' places widened by the approximation tolerance; the ring is built only where the
+//! surfaces' places widened by the approximation tolerance and by how far the wall's axis wanders
+//! from `F`'s normal over the height the route builds in (more than the tolerance: not taken). The
+//! axis is read where it meets `F` ([`wall_of`]), wherever along it the wall's frame stands; the ring is built only where the
 //! whole enclosure lies below `F` by more than that tolerance. A straddling enclosure, the exact
 //! tangency among them, keeps the corners' own path.
 //!
@@ -39,6 +41,10 @@
 //! below it keeps its own cause, but a trace that reads the ball as too large there is refused as
 //! [`KeepError::Planes`], with no size.
 //!
+//! **Which asks.** The rim's edges may come in several asks of one size. A setback, a turn's or a
+//! corner's style asked at the two corners says how they are built, and the ring has none: such a
+//! blend keeps the corners' own path.
+//!
 //! **Left to the other paths:** an end where `F`'s rim continues the picked edge within the
 //! pin's fillet tangency and the crease is not picked (the square end of
 //! [`crate::EndKind::AtSmooth`]), at every size; the wall's edge alone at a size the arc's own
@@ -55,12 +61,15 @@ use std::sync::Arc;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Operand, Origin, VertexId,
+    Brep, Changes, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Operand, Origin, VertexId,
 };
+use scx_curve::Curve;
 use scx_make::{Span, extrude};
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
@@ -75,8 +84,8 @@ use crate::insert::{FitSite, blend_with, reported};
 use crate::keep_features::{KeepError, carry_made, operand_origins};
 use crate::plan::{Bend, Character, character, continues_at};
 use crate::{
-    BlendAsk, BlendOptions, Blended, Chamfer, InsertError, MadeBlend, MadeFace, PlanError,
-    TraceError,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerChoice, InsertError, MadeBlend, MadeFace,
+    PlanError, TraceError, TurnChoice,
 };
 use crate::{Planned, Size, Trace};
 
@@ -110,11 +119,25 @@ pub(crate) struct WholeRim {
     at: Point3,
     /// `y` on `F` toward `S`, square to the crease, and `z` out of `F`.
     axes: [Vec3; 2],
-    /// The axis at `F`, and the way to the wall's seam.
-    wall: (Point3, Vec3),
+    wall: Wall,
     form: Form,
     /// The ball along the rim.
     ball: Ivl,
+}
+
+/// The cylinder or cone the wall faces lie on, about `F`'s normal.
+#[derive(Debug, Clone, Copy)]
+struct Wall {
+    /// Where the axis meets `F`.
+    at: Point3,
+    /// The radius there.
+    radius: f64,
+    /// How much it narrows per mm out of `F`.
+    k: f64,
+    /// The way to the seam.
+    seam: Vec3,
+    /// A bound on the sine of the angle between the axis and `F`'s normal.
+    tilt: f64,
 }
 
 /// The closed form's numbers (module docs), lengths in mm.
@@ -133,6 +156,17 @@ struct Form {
 }
 
 impl Form {
+    /// Every length widened by `off`: the wall's axis stands off `F`'s normal by no more.
+    fn widened(self, off: f64) -> Self {
+        let by = Ivl::new(-off, off);
+        Self {
+            radius: self.radius + by,
+            h: self.h + by,
+            axis: self.axis + by,
+            ..self
+        }
+    }
+
     fn roots(&self) -> (Ivl, Ivl) {
         let one = Ivl::from(1.0);
         (
@@ -203,6 +237,11 @@ fn corners(b: Extent3d) -> [Point3; 8] {
     })
 }
 
+/// `p` from the origin.
+fn place(p: Point3) -> Vec3 {
+    Vec3::new(p.x, p.y, p.z)
+}
+
 /// `x` within `by` either way.
 fn about(x: f64, by: f64) -> Ivl {
     Ivl::from(x) + Ivl::new(-by, by)
@@ -231,11 +270,12 @@ fn size_of(asks: &[BlendAsk]) -> Option<&Size> {
 pub(crate) fn ahead(
     body: &Brep,
     asks: &[BlendAsk],
+    opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<WholeRim>, InsertError> {
     // perf: PF7156: topology and the faces' kinds only on any other blend; where the shape is
     // this one, a chamfer's picked edges planned once more (their trace), for the ball
-    let Some(size) = size_of(asks) else {
+    let Some(size) = size_of(asks).filter(|_| plain(opts)) else {
         return Ok(None);
     };
     let tolerance = cx.doc.resolution().approx();
@@ -261,27 +301,37 @@ pub(crate) fn ahead(
         return Ok(None);
     };
     found.ball = ball;
+    // how far the axis wanders from F's normal over all the route builds
+    let off = found.wall.tilt * found.reach(size).span();
+    if !(off <= tol) {
+        return Ok(None);
+    }
+    found.form = found.form.widened(off);
     let form = &found.form;
     if !((Ivl::from(1.0) - (form.t * form.k).square()).lo > 0.0) {
         return Ok(None);
     }
     let centre = form.centre(ball);
     let left = form.slant_foot(ball) - found.crease_foot(size);
-    if centre.hi <= 0.0 || (centre.lo > 0.0 && left.hi <= 0.0) {
-        let edge = found.rim.first().copied().unwrap_or(found.crease);
-        let Some((fits, at)) = found.largest(size) else {
-            return Ok(None);
-        };
-        // the size named leaves a strip of `S`
-        let fits = (fits - crate::plan::FIT_MARGIN * tol).max(0.0);
-        let site = Some(FitSite {
-            face: found.slant,
-            at: Some(at),
-        });
-        return Err(InsertError::too_large_at(edge, fits, site));
-    }
+    // the scope before any verdict, the refusal by size among them
+    let used_up = centre.hi <= 0.0 || (centre.lo > 0.0 && left.hi <= 0.0);
     let gone = centre.lo > 0.0 && form.wall_foot(ball).hi < -tol;
-    Ok((gone && found.alone(body, size)).then_some(found))
+    if !(used_up || gone) || !found.alone(body, size) {
+        return Ok(None);
+    }
+    if used_up {
+        return found.used_up(size, tol).map_or(Ok(None), Err);
+    }
+    Ok(Some(found))
+}
+
+/// Whether `opts` ask nothing of the rim's two corners: the ring has no corner to build so.
+fn plain(opts: &BlendOptions) -> bool {
+    opts.setbacks.is_empty()
+        && opts.edge_turns.is_empty()
+        && opts.corner_at.is_empty()
+        && opts.turn == TurnChoice::default()
+        && opts.corner == CornerChoice::default()
 }
 
 /// The shape, its ball not read yet: the topology, then the surfaces.
@@ -330,7 +380,8 @@ fn shape(body: &Brep, asks: &[BlendAsk], tol: f64) -> Option<WholeRim> {
         return None;
     };
     let (on, along) = line_of(curve, *interval, tol)?;
-    let (centre, radius, k, seam) = wall_of(body, &walls, f, tol)?;
+    let wall = wall_of(body, &walls, f, tol)?;
+    let (centre, radius, k) = (wall.at, wall.radius, wall.k);
     let y = Vec3::from(along.cross(f.out).normalized()?);
     let y = y * y.dot(s.out).signum();
     let (fall, rise) = (s.out.dot(y), s.out.dot(f.out));
@@ -350,7 +401,7 @@ fn shape(body: &Brep, asks: &[BlendAsk], tol: f64) -> Option<WholeRim> {
         crease,
         at,
         axes: [y, f.out],
-        wall: (centre, seam),
+        wall,
         form: Form {
             radius: about(radius, tol),
             k: about(k, turn * (1.0 + k * k)),
@@ -362,53 +413,67 @@ fn shape(body: &Brep, asks: &[BlendAsk], tol: f64) -> Option<WholeRim> {
     })
 }
 
-/// The one cylinder or cone about `f`'s normal the wall faces lie on: its axis at `f`, its radius
-/// there, how much it narrows per mm out of `f`, and the way to its seam.
-fn wall_of(
-    body: &Brep,
-    walls: &BTreeSet<FaceId>,
-    f: Flat,
-    tol: f64,
-) -> Option<(Point3, f64, f64, Vec3)> {
-    let mut wall: Option<(Point3, f64, f64, Vec3)> = None;
+/// The one cylinder or cone about `f`'s normal the wall faces lie on.
+fn wall_of(body: &Brep, walls: &BTreeSet<FaceId>, f: Flat, tol: f64) -> Option<Wall> {
+    let mut wall: Option<Wall> = None;
     for &w in walls {
-        let (origin, axis, radius, slope, seam) = match body.face(w)?.surface() {
-            Surface::Cylinder(c) => (
-                c.frame().origin(),
-                Vec3::from(c.frame().z()),
-                c.radius().mm(),
-                0.0,
-                Vec3::from(c.frame().x()),
-            ),
-            Surface::Cone(c) => (
-                c.frame().origin(),
-                Vec3::from(c.frame().z()) * c.sense().sign(),
-                c.radius().mm(),
-                c.slope(),
-                Vec3::from(c.frame().x()),
-            ),
-            _ => return None,
-        };
-        let k = -slope * axis.dot(f.out).signum();
-        let rise = (f.at - origin).dot(f.out);
-        let here = (origin + f.out * rise, radius - k * rise, k, seam);
-        // square to F within the tolerance over the wall's radius
-        if !(here.1 > tol && axis.cross(f.out).length() * here.1 <= tol) {
-            return None;
-        }
+        let here = wall_on(body.face(w)?.surface(), f, tol)?;
         match wall {
             None => wall = Some(here),
-            Some((o, r, k, _)) => {
-                let same = (o - here.0).length() <= tol
-                    && (r - here.1).abs() <= tol
-                    && (k - here.2).abs() * r <= tol;
+            Some(was) => {
+                let same = (was.at - here.at).length() <= tol
+                    && (was.radius - here.radius).abs() <= tol
+                    && (was.k - here.k).abs() * was.radius <= tol;
                 if !same {
                     return None;
                 }
+                wall = Some(Wall {
+                    tilt: was.tilt.max(here.tilt),
+                    ..was
+                });
             }
         }
     }
     wall
+}
+
+/// `s` about `f`'s normal, read where its own axis meets `f`'s plane: a frame carried along the
+/// axis is the same wall. `None` where it is no cylinder or cone, or where that place is not
+/// enclosed within `tol`.
+fn wall_on(s: &Surface, f: Flat, tol: f64) -> Option<Wall> {
+    let (frame, sign, radius, slope) = match s {
+        Surface::Cylinder(c) => (c.frame(), 1.0, c.radius().mm(), 0.0),
+        Surface::Cone(c) => (c.frame(), c.sense().sign(), c.radius().mm(), c.slope()),
+        _ => return None,
+    };
+    let lift = |v: Vec3| v.map(Ivl::from);
+    let axis = lift(Vec3::from(frame.z()) * sign);
+    let out = lift(f.out);
+    let from = frame.origin();
+    let to = lift(place(f.at)) - lift(place(from));
+    let across = axis.dot(out);
+    if !(across.mig() > 0.0) {
+        return None;
+    }
+    let tilt = (axis.cross(out).norm() / Ivl::from(across.mig())).hi;
+    // the signed way along the axis to F
+    let along = to.dot(out) / across;
+    let at = lift(place(from)) + axis * along;
+    let here = Ivl::from(radius) + Ivl::from(slope) * along;
+    let wide = [at.x, at.y, at.z, here]
+        .iter()
+        .map(|v| v.hi - v.lo)
+        .fold(0.0, f64::max);
+    if !(wide <= tol && here.lo > tol) {
+        return None;
+    }
+    Some(Wall {
+        at: Point3::new(at.x.mid(), at.y.mid(), at.z.mid()),
+        radius: here.mid(),
+        k: -slope * across.mid().signum(),
+        seam: Vec3::from(frame.x()),
+        tilt,
+    })
 }
 
 /// Whether the picked arc runs on at an end into the flat's own rim, where its band ends square
@@ -438,7 +503,27 @@ struct Reach {
     half: f64,
 }
 
+impl Reach {
+    /// The farthest the prism and the caps reach from the crease, added up.
+    fn span(&self) -> f64 {
+        self.far + self.near.x + self.near.y.abs() + self.top + self.setback + self.half
+    }
+}
+
 impl WholeRim {
+    /// The refusal of a size that uses `S` up, naming the largest that does not.
+    fn used_up(&self, size: &Size, tol: f64) -> Option<InsertError> {
+        let edge = self.rim.first().copied().unwrap_or(self.crease);
+        let (fits, at) = self.largest(size)?;
+        // the size named leaves a strip of `S`
+        let fits = (fits - crate::plan::FIT_MARGIN * tol).max(0.0);
+        let site = Some(FitSite {
+            face: self.slant,
+            at: Some(at),
+        });
+        Some(InsertError::too_large_at(edge, fits, site))
+    }
+
     /// The crease's band's setback along each face: 0 where the crease is not picked.
     fn setback(&self, size: &Size) -> f64 {
         match (self.asks.1, size) {
@@ -583,7 +668,9 @@ impl WholeRim {
     /// What the wall and `S` hold run on over `F`.
     fn cap(&self, reach: &Reach, cx: &mut Cx<'_>) -> Result<Brep, InsertError> {
         let (r, k, t) = (self.form.radius.mid(), self.form.k.mid(), self.form.t.mid());
-        let (centre, seam) = self.wall;
+        let Wall {
+            at: centre, seam, ..
+        } = self.wall;
         let up = Frame::new(centre, self.axes[1], seam).ok_or(InsertError::Full)?;
         // past where they close, short of a cone's apex
         let make = |e| self.refuse(KeepError::Make(e));
@@ -753,7 +840,9 @@ pub(crate) fn ring(
         .collect();
     parted.sort_unstable();
     parted.dedup();
-    let (whole_body, joined) = one_rim(&open.body, &parted, cx).ok_or(InsertError::Full)?;
+    let allowed = cx.doc.resolution().approx().mm();
+    let (whole_body, joined) =
+        one_rim(&open.body, &parted, allowed, cx).ok_or(InsertError::Full)?;
     let opened = opened.then(joined, &whole_body, |o| o);
     // the arc's own ball, not the size read again on the whole ellipse
     let size = match ask.size {
@@ -776,10 +865,14 @@ pub(crate) fn ring(
     } = blend_with(&whole_body, &[whole], opts, cx).map_err(|e| found.off_planes(e))?;
     work += done.report.work;
     for m in &mut made {
-        m.ask = rim_ask;
         if !found.rim.contains(&m.edge) {
             m.edge = found.rim.first().copied().unwrap_or(m.edge);
         }
+        // the rim's edges may be asked apart: each names the ask it is in
+        m.ask = asks
+            .iter()
+            .position(|a| a.edges.contains(&m.edge))
+            .unwrap_or(rim_ask);
     }
     let over = [
         Point2::new(reach.near.x, 0.0),
@@ -815,7 +908,11 @@ pub(crate) fn ring(
             .filter(|(p, os)| cut.body.face(*p).is_some() && os.contains(from))
             .map(|(p, _)| *p)
             .collect();
-        let mapped = free(cut.changes);
+        // the band stands for the crease, as the crease's own blend names it
+        let mapped = operand_origins(cut.changes, |e| match e {
+            Entity::Face(f) if f == face => vec![Origin::Edge(found.crease)],
+            _ => vec![Origin::Free],
+        });
         carry_made(&mut made, &mut fills, &mapped, &cut.body);
         for (face, blend) in band.into_iter().filter_map(|f| Some((f, blend.clone()?))) {
             made.push(MadeFace {
@@ -836,51 +933,153 @@ pub(crate) fn ring(
 /// `body` with each vertex of `parted` that ends two edges only taken out, the two joined into
 /// one. The body's own piece of the ellipse and the cap's come from two readings of the same wall
 /// and plane, apart by rounding, and neither records an accuracy: the joined edge records how far
-/// the kept curve lies from the other piece, a bound with no certificate. A vertex whose join is
-/// refused stays.
-fn one_rim(body: &Brep, parted: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+/// the kept curve stands from the two pieces ([`moved`]), a bound on the change and no
+/// certificate of the edge. A vertex whose join is refused, or moves a piece further than
+/// `allowed`, stays.
+fn one_rim(body: &Brep, parted: &[VertexId], allowed: f64, cx: &Cx<'_>) -> Option<(Brep, Changes)> {
     let mut draft = body.edit();
-    let record = |acc: Accuracy| {
-        Arc::new(Recorded {
-            acc,
-            basis: Basis::Unproven(Cert {
-                claim: Claim::CurveOnSurfaces,
-                bound: acc.length(),
-                method: Method::Interval,
-                reads: Reads::NONE,
-            }),
-        })
-    };
     let none = BTreeSet::new();
     for &v in parted {
         let pair: Vec<EdgeId> = body.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
         if pair.len() != 2 || draft.join_edges_at(v, &none).is_ok() {
             continue;
         }
-        let ends: Vec<EdgeId> = draft.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
-        let mut bare = Vec::with_capacity(2);
-        for &e in &ends {
-            let g = draft.edge_mut(e)?;
-            if g.accuracy.is_none() {
-                g.accuracy = Some(record(Accuracy::new(Length::from_mm(0.0))?));
-                bare.push(e);
-            }
-        }
-        match draft.join_curves_at(v, cx.doc) {
-            Ok(j) if bare.len() == ends.len() => {
-                let g = draft.edge_mut(j.survivor)?;
-                let acc = g.accuracy.as_ref()?.acc;
-                g.accuracy = Some(record(acc));
-            }
-            Ok(_) => {}
-            Err(_) => {
-                for e in bare {
-                    draft.edge_mut(e)?.accuracy = None;
-                }
-            }
+        if let Some(joined) = conics_joined(&draft, v, allowed, cx) {
+            draft = joined;
         }
     }
     draft.finish(cx.doc).ok()
+}
+
+/// `draft` with the two arcs of one circle or ellipse that meet at `v` as one edge, or `None`.
+///
+/// The edge's record is the larger of theirs and the whole move together, on what they owe (a
+/// sampled piece leaves the edge sampled). A piece with no record lies within the resolution,
+/// and takes a zero for the join alone, which refuses an edge with nowhere to record.
+fn conics_joined(draft: &Draft, v: VertexId, allowed: f64, cx: &Cx<'_>) -> Option<Draft> {
+    let mut out = draft.clone();
+    let ends: Vec<EdgeId> = draft.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
+    let mut pieces = Vec::with_capacity(2);
+    let mut was = 0.0_f64;
+    for &e in &ends {
+        let edge = draft.edge(e)?;
+        let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
+            return None;
+        };
+        // running into `v` first, then out of it
+        let into = edge.end().map(scx_brep::Vertex::id) == Some(v);
+        let arc = Arc3::of(curve, *interval)?;
+        pieces.push(if into == pieces.is_empty() {
+            arc
+        } else {
+            arc.reversed()
+        });
+        let record = &mut out.edge_mut(e)?.accuracy;
+        match record {
+            Some(r) => was = was.max(r.acc.length().mm()),
+            None => *record = Some(rim_record(0.0, None)?),
+        }
+    }
+    let [first, second] = <[Arc3; 2]>::try_from(pieces).ok()?;
+    let kept = out.join_curves_at(v, cx.doc).ok()?.survivor;
+    let edge = out.edge_mut(kept)?;
+    let EdgeShape::Curve { curve, interval } = &edge.shape else {
+        return None;
+    };
+    let whole = Arc3::of(curve, *interval)?;
+    let by = moved(&first, &second, &whole)
+        .into_iter()
+        .chain(moved(&first, &second, &whole.reversed()))
+        .reduce(f64::min)
+        .filter(|by| *by <= allowed)?;
+    let owes = edge.accuracy.as_ref().map(|r| r.basis);
+    edge.accuracy = Some(rim_record((was + by).next_up(), owes)?);
+    Some(out)
+}
+
+/// The record of a joined rim within `within`, on the debt `owes`; a certificate of a piece is
+/// none of the whole, so its own bound is written anew, unproved.
+fn rim_record(within: f64, owes: Option<Basis>) -> Option<Arc<Recorded>> {
+    let acc = Accuracy::new(Length::from_mm(within))?;
+    let basis = match owes {
+        None => Basis::Unproven(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: acc.length(),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+        Some(Basis::Certified(c) | Basis::Unproven(c)) => Basis::Unproven(Cert {
+            bound: acc.length(),
+            ..c
+        }),
+        Some(owed) => owed,
+    };
+    Some(Arc::new(Recorded { acc, basis }))
+}
+
+/// An arc `centre + x cos t + y sin t` over `over`.
+#[derive(Debug, Clone, Copy)]
+struct Arc3 {
+    centre: Vec3,
+    x: Vec3,
+    y: Vec3,
+    over: Extent1d,
+}
+
+impl Arc3 {
+    fn of(c: &Curve, over: Extent1d) -> Option<Self> {
+        let (frame, a, b, sense) = match c {
+            Curve::Circle(k) => (k.frame(), k.radius(), k.radius(), k.sense()),
+            Curve::Ellipse(k) => (k.frame(), k.semi_x(), k.semi_y(), k.sense()),
+            _ => return None,
+        };
+        Some(Self {
+            centre: place(frame.origin()),
+            x: Vec3::from(frame.x()) * a.mm(),
+            y: Vec3::from(frame.y()) * (b.mm() * sense.sign()),
+            over,
+        })
+    }
+
+    /// The same arc run the other way.
+    fn reversed(self) -> Self {
+        Self {
+            y: self.y * -1.0,
+            over: Extent1d::new(-self.over.max(), -self.over.min()).unwrap_or(self.over),
+            ..self
+        }
+    }
+
+    /// How far `self` stands from the piece of `other` its parameters reach when `by` is added
+    /// to them: the two differ by one centre, one cosine's vector and one sine's.
+    fn apart(&self, other: &Self, by: Ivl) -> f64 {
+        let lift = |v: Vec3| v.map(Ivl::from);
+        // the cosine and sine of `by`: within its half width and two roundings of its middle's
+        let (mid, half) = (by.mid(), 0.5 * (by.hi - by.lo) + 4.0 * f64::EPSILON);
+        let near = |c: f64| Ivl::from(c) + Ivl::new(-half, half);
+        let (cos, sin) = (near(fmath::cos(mid)), near(fmath::sin(mid)));
+        let (x, y) = (lift(other.x), lift(other.y));
+        let dx = x * cos + y * sin - lift(self.x);
+        let dy = y * cos - x * sin - lift(self.y);
+        let dc = lift(other.centre) - lift(self.centre);
+        (dc.norm() + (dx.norm_squared() + dy.norm_squared()).sqrt()).hi
+    }
+}
+
+/// The most any point of `first` or `second`, end to end, stands from the point of `whole` that
+/// takes its place, and any point of `whole` from one of theirs: `first` is laid from the start
+/// of `whole` and `second` up to its end, and what their turns leave over or count twice is
+/// added at its full length. `None` where nothing bounds it.
+fn moved(first: &Arc3, second: &Arc3, whole: &Arc3) -> Option<f64> {
+    let i = |x: f64| Ivl::from(x);
+    let turn = |a: &Arc3| i(a.over.max()) - i(a.over.min());
+    let from = i(whole.over.min()) - i(first.over.min());
+    let to = i(whole.over.max()) - i(second.over.max());
+    let left = (turn(whole) - turn(first) - turn(second)).mag();
+    let speed = whole.x.length().max(whole.y.length());
+    let by = first.apart(whole, from).max(second.apart(whole, to)) + left * speed;
+    let by = by * (1.0 + 4.0 * f64::EPSILON);
+    by.is_finite().then_some(by)
 }
 
 /// The one face of `body` that `face` became.
@@ -895,4 +1094,167 @@ fn descends(body: &Brep, changes: &Changes, face: FaceId) -> Option<FaceId> {
         .filter(|(p, os)| body.face(*p).is_some() && os.contains(Origin::Face(face)))
         .map(|(p, _)| *p);
     made.next().filter(|_| made.next().is_none())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod tests {
+    use scx_brep::op::PlainCx;
+    use scx_num::cert::Owed;
+    use scx_surface::Cylinder;
+
+    use super::*;
+
+    /// A wall's frame carried along its own axis is the same wall. The cylinder's axis leans 2e-7
+    /// from `F`'s normal through the origin; carried 2e6 mm, its frame's origin projected square
+    /// onto `F` lay 0.4 mm off, and a round of 8 that leaves 0.1741523 mm of the slanted face
+    /// (from the exact front section) read as one that uses it up.
+    #[test]
+    fn a_frame_carried_along_its_axis_is_the_same_wall() {
+        let lean = 2e-7_f64;
+        let axis = Vec3::new(0.0, -lean, (1.0 - lean * lean).sqrt());
+        let f = Flat {
+            at: Point3::new(0.0, 0.0, 0.0),
+            out: Vec3::new(0.0, 0.0, 1.0),
+        };
+        let (t, r) = (0.3_f64, 8.0_f64);
+        let q = (1.0 + t * t).sqrt();
+        for way in [0.0, 2e6, -2e6] {
+            let origin = Point3::new(0.0, 0.0, 0.0) + axis * way;
+            let frame = Frame::new(origin, axis, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            let s = Surface::Cylinder(
+                Cylinder::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap(),
+            );
+            let wall = wall_on(&s, f, 5e-7).unwrap();
+            assert!(wall.at.y.abs() < 1e-8, "{way}: {:?}", wall.at);
+            assert!((wall.tilt - lean).abs() < 1e-12, "{}", wall.tilt);
+            let form = Form {
+                radius: Ivl::from(wall.radius),
+                k: Ivl::from(wall.k),
+                t: Ivl::from(t),
+                h: Ivl::from(0.9),
+                axis: Ivl::from(wall.at.y - 3.0),
+            };
+            let left = form.slant_foot(Ivl::from(r)) - Ivl::from(r * t / ((1.0 + q) * q));
+            // the closed form's wall stands square: within the lean over its height
+            assert!((left.mid() - 0.174_152_3).abs() < 1e-5, "{way}: {left:?}");
+        }
+    }
+
+    /// The top rim of a cylinder in three pieces, the first and last moved by `d0` and `d2`, and
+    /// the edges left once the two cuts are joined.
+    fn joined(d0: Vec3, d2: Vec3, owes: Option<Basis>) -> (Brep, Vec<EdgeId>) {
+        let doc = scx_brep::Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let (o, z) = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let frame = Frame::new(o, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let mm = Length::from_mm;
+        let post = scx_make::cylinder(&frame, mm(10.0), mm(5.0), &mut cx)
+            .unwrap()
+            .body;
+        let high = |b: &Brep, e: EdgeId| {
+            let e = b.edge(e).unwrap();
+            matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. }
+                if (c.frame().origin().z - 5.0).abs() < 1e-5)
+        };
+        let rim = post
+            .edges()
+            .map(scx_brep::Edge::id)
+            .find(|e| high(&post, *e))
+            .unwrap();
+        let mut draft = post.edit();
+        let (v, second) = draft.split_edge(rim, 1.0).unwrap();
+        let (w, third) = draft.split_edge(second, 2.0).unwrap();
+        for (e, d) in [(rim, d0), (third, d2)] {
+            let g = draft.edge_mut(e).unwrap();
+            let EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } = &mut g.shape
+            else {
+                panic!("no circle")
+            };
+            let at = Frame::new(c.frame().origin() + d, z, Vec3::from(c.frame().x())).unwrap();
+            *c = scx_curve::Circle::new(at, c.radius(), c.sense()).unwrap();
+        }
+        if let Some(basis) = owes {
+            draft.edge_mut(rim).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(mm(1e-7)).unwrap(),
+                basis,
+            }));
+        }
+        let body = draft.finish(&doc).unwrap().0;
+        let out = one_rim(&body, &[v, w], 5e-7, &cx).unwrap().0;
+        let left = out
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|e| high(&out, *e))
+            .collect();
+        (out, left)
+    }
+
+    /// Two joins in turn, both moving: the one record covers both moves, its certificate the same
+    /// bound, and both faces keep their use. A sampled piece leaves the edge sampled.
+    #[test]
+    fn a_rim_of_three_pieces_records_both_moves() {
+        // the first join moves the second piece 1e-8, the second the first piece 3e-8
+        let (d0, d2) = (Vec3::new(1e-8, 0.0, 0.0), Vec3::new(-2e-8, 0.0, 0.0));
+        let both = 3e-8;
+        let (out, left) = joined(d0, d2, None);
+        assert_eq!(left.len(), 1);
+        let edge = out.edge(left[0]).unwrap();
+        assert_eq!(edge.fins().count(), 2);
+        let record = edge.accuracy().unwrap();
+        let acc = record.acc.length().mm();
+        // each join adds up the shift, the slip in angle it makes (its sine and cosine parts) and
+        // the turn that slip leaves over: at most 2 + sqrt(2) times the shift
+        let most = (1e-8 + both) * (2.0 + 2f64.sqrt());
+        assert!(acc >= both && acc < most, "{acc}");
+        assert!(
+            matches!(record.basis, Basis::Unproven(c) if c.bound == record.acc.length()),
+            "{record:?}"
+        );
+        let owed = Basis::Sampled {
+            owed: Owed::PinRetry,
+        };
+        let (out, left) = joined(d0, d2, Some(owed));
+        assert_eq!(left.len(), 1);
+        let record = out.edge(left[0]).unwrap().accuracy().unwrap();
+        assert_eq!(record.basis, owed);
+        assert!(record.acc.length().mm() >= 1e-7 + both, "{record:?}");
+    }
+
+    /// Pieces that together run past a whole turn, here by 2e-9 of a radian, close no ring: the
+    /// second join is refused and its vertex stays.
+    #[test]
+    fn a_ring_past_its_turn_stays_parted() {
+        let (_, left) = joined(Vec3::new(1e-8, 0.0, 0.0), Vec3::new(0.0, 2e-8, 0.0), None);
+        assert_eq!(left.len(), 2);
+    }
+
+    /// A piece further off than the approximation tolerance is not the same rim: its two ends stay
+    /// vertices, and the joins it is not in are made.
+    #[test]
+    fn a_piece_too_far_off_stays() {
+        let (_, left) = joined(Vec3::ZERO, Vec3::new(0.0, 0.0, 8e-7), None);
+        assert_eq!(left.len(), 2);
+    }
+
+    /// The whole change is bounded, the common ends with it: arcs of one circle whose ends at the
+    /// joint stand 5e-6 apart along it are moved by no less, though each lies on the other's circle.
+    #[test]
+    fn a_gap_along_the_circle_counts() {
+        let arc = |a: f64, b: f64| Arc3 {
+            centre: Vec3::ZERO,
+            x: Vec3::new(50.0, 0.0, 0.0),
+            y: Vec3::new(0.0, 50.0, 0.0),
+            over: Extent1d::new(a, b).unwrap(),
+        };
+        let gap = 1e-7;
+        let by = moved(&arc(0.0, 4.0), &arc(4.0 + gap, 5.0), &arc(0.0, 5.0)).unwrap();
+        assert!(by >= 50.0 * gap && by < 51.0 * gap, "{by}");
+        let by = moved(&arc(0.0, 4.0), &arc(4.0, 5.0), &arc(0.0, 5.0)).unwrap();
+        assert!(by < 1e-12, "{by}");
+    }
 }

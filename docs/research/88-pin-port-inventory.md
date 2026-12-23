@@ -149842,4 +149842,10 @@ on the wall ends at two corners on the flat. Chamfer 4.5 at h 25, t 0.3 (the lab
 Volumes against integrals apart from either kernel: within 0.0022 mm3 over h 22 to 27, t 0.1 to 0.8, the cylinder, both picks; at h 25 the same at 19 seams.
 Tests: `slanted_cut_flat_top`. Lab: `slanted_cut`, points `flat_left_*`. Pin route: none, the pin refuses every one of these points.
 
-sampled: none new. retries: none. slow-downs: none on a size that built; past the threshold a union, a blend and one or two cuts where it refused. pin-shape: none.
+sampled: none new. retries: none. slow-downs: a chamfer, and a round of the wall's edge alone, on this shape is planned once more for its ball before the route is
+chosen, on the sizes that built before too (not measured); past the threshold a union, a blend and one or two cuts where it refused. pin-shape: none.
+
+After review (t2 1225Q): the wall's axis is read where it meets the flat, wherever along it the frame stands, and a wall leaning from the flat's
+normal by more than the tolerance over the height built in keeps the corners' path; the scope is checked before a size is refused; a setback, turn or
+corner style keeps the corners' path; the joined rim records the whole move of every join, common ends included, and a piece moved further than the
+approximation tolerance stays apart; the crease's band comes from the crease in the changes, and each band names the ask its edge is in.
