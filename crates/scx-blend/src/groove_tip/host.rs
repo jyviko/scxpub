@@ -1221,7 +1221,7 @@ mod tests {
         assert!(holds(&host, square.plane(), &one, s, zone));
         assert!(drift(&host, square.plane(), s).unwrap() < 1e-12);
 
-        for (what, at, n, holds) in [
+        for (what, at, n, kept) in [
             (
                 "leaning 1e-9",
                 Point3::ORIGIN,
@@ -1251,7 +1251,7 @@ mod tests {
             let n = n.normalized().unwrap().as_vec();
             assert_eq!(
                 holds(&host, (at, n), &one, s, zone),
-                holds,
+                kept,
                 "{what}: {:?}",
                 drift(&host, (at, n), s)
             );
