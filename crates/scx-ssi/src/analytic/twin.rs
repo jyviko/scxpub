@@ -271,14 +271,18 @@ pub(super) fn one_turned(
         shift: t.shift,
         turns: true,
     };
-    let mut around = spans(angles(ae), angles(be), map, left / t.reach, f64::INFINITY)?;
-    // Copies an exact part of a turn apart overlap by a rounding beside their true pieces.
-    let width = |s: &Span1| s.a[1] - s.a[0];
-    if around.iter().any(|s| width(s) > ROUND_OFF_TURN) {
-        around.retain(|s| width(s) > ROUND_OFF_TURN);
+    let touch = left / t.reach;
+    let mut around = spans(angles(ae), angles(be), map, touch, f64::INFINITY)?;
+    // Copies an exact part of a turn apart overlap by a rounding beside their true pieces: a
+    // piece no wider than the tolerance is the end of a wide one that holds its place.
+    let wide = |s: &Span1| s.a[1] - s.a[0] > touch;
+    let full: Vec<Span1> = around.iter().copied().filter(wide).collect();
+    around.retain(|s| wide(s) || !full.iter().any(|f| f.holds(s.a[0], true, touch)));
+    if rows[0] >= rows[1] {
+        // the ends meet along a row: a place no wider than the tolerance on it is a corner only
+        around = full;
     }
-    if rows[0] >= rows[1] && around.iter().all(|s| width(s) <= ROUND_OFF_TURN) {
-        // a corner only
+    if around.is_empty() {
         return None;
     }
     // (a patch's own side to the bit)
@@ -298,18 +302,21 @@ pub(super) fn one_turned(
             .map(|(u, v)| Point2::new(u, v))
             .to_vec()
     };
-    let pieces = around
+    let pieces: Vec<Overlap> = around
         .iter()
         .map(|s| Overlap {
             on_a: corners(s.a.map(|t| u(ae, t)), rows),
             on_b: corners(s.b.map(|t| u(be, t)), v_b),
         })
         .collect();
-    Some(Intersection::Coincident(pieces))
+    // The twin's bound is on uv paired exactly; these are rounded, and a net may run far
+    // between two neighbouring parameters. Each vertex is held to the tolerance as it stands.
+    let one = |(p, q): (&Point2, &Point2)| (x.point(*p) - y.point(*q)).length() <= tol;
+    pieces
+        .iter()
+        .all(|p| p.on_a.iter().zip(&p.on_b).all(one))
+        .then_some(Intersection::Coincident(pieces))
 }
-
-/// Two turns' angles (radians) apart by no more than their arithmetic's rounding.
-const ROUND_OFF_TURN: f64 = 64.0 * f64::EPSILON;
 
 /// A sweep of a line by a screw: the screw, the generator's carrier `o + t d`.
 pub(super) fn screwed_line(p: &Procedural) -> Option<(&scx_surface::Screw, Point3, Vec3)> {

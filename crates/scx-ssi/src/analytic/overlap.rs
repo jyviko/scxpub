@@ -275,10 +275,21 @@ pub(super) struct Span1 {
     pub(super) b: [f64; 2],
 }
 
+impl Span1 {
+    /// Whether the first's value `x`, or it whole turns on where the coordinate `turns`, is
+    /// within `slack` of this piece.
+    pub(super) fn holds(&self, x: f64, turns: bool, slack: f64) -> bool {
+        let on = |x: f64| self.a[0] - slack <= x && x <= self.a[1] + slack;
+        on(x) || (turns && (on(x - TAU) || on(x + TAU)))
+    }
+}
+
 /// The pieces where the intervals `a` (the first's) and `b` (the second's) overlap under
-/// `m`: an exact overlap's pieces; else, where they are within `touch` of each other, a
-/// piece of no width at the gap; else none when they are more than `apart` apart, and
-/// `None` (undecided) between.
+/// `m`: an exact overlap's pieces, and a piece of no width at every other place they are
+/// within `touch` of each other (two arcs that make up a turn meet at both ends), but for one
+/// within `touch` of a piece already told, round the turn too: that is its own end. Where
+/// there is neither, none when they are more than `apart` apart, and `None` (undecided)
+/// between.
 pub(super) fn spans(
     a: [f64; 2],
     b: [f64; 2],
@@ -304,26 +315,31 @@ pub(super) fn spans(
         b: [at(lo, off), at(hi, off)],
     };
     let mut out = Vec::new();
-    let mut nearest: Option<(f64, f64, f64)> = None;
+    // (the gap, its middle, the turn)
+    let mut gaps: Vec<(f64, f64, f64)> = Vec::new();
     let mut k = k0;
     while k <= k1 {
         let off = k * TAU;
         let (lo, hi) = (a[0].max(c0 + off), a[1].min(c1 + off));
         if lo < hi {
             out.push(piece(lo, hi, off));
-        } else if nearest.is_none_or(|(g, _, _)| lo - hi < g) {
-            nearest = Some((lo - hi, 0.5 * (lo + hi), off));
+        } else {
+            gaps.push((lo - hi, 0.5 * (lo + hi), off));
         }
         k += 1.0;
+    }
+    // the nearest first: it stands for those beside it
+    gaps.sort_by(|p, q| p.0.total_cmp(&q.0));
+    for &(gap, mid, off) in &gaps {
+        let x = mid.clamp(a[0], a[1]);
+        if gap <= touch && !out.iter().any(|s| s.holds(x, m.turns, touch)) {
+            out.push(piece(x, x, off));
+        }
     }
     if !out.is_empty() {
         return Some(out);
     }
-    let (gap, mid, off) = nearest?;
-    if gap <= touch {
-        let x = mid.clamp(a[0], a[1]);
-        return Some(vec![piece(x, x, off)]);
-    }
+    let &(gap, _, _) = gaps.first()?;
     (gap > apart).then(Vec::new)
 }
 
