@@ -2447,7 +2447,7 @@ pub(crate) fn blend_kept(
             [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[a, b]| o + x * a + y * b + up * h)
         };
         let column_box = match over {
-            _ if sloped.is_some() => sloped.as_ref().and_then(|(b, _)| b.bounding_box()),
+            _ if sloped.is_some() => sloped.as_ref().and_then(|c| c.body.bounding_box()),
             None => Extent3d::hull(
                 corners(*footbox)
                     .into_iter()
@@ -2472,8 +2472,10 @@ pub(crate) fn blend_kept(
                 face: other.face,
             }));
         }
-        let (mut column, cap) = if let Some((boss, cap)) = sloped {
-            (boss, Some(cap))
+        let mut carried: Vec<(FaceId, Vec<FaceId>)> = Vec::new();
+        let (mut column, cap) = if let Some(c) = sloped {
+            carried = c.sides;
+            (c.body, Some(c.cap))
         } else {
             let region = Region::new(segs.clone(), Vec::new(), cx.doc.resolution())
                 .map_err(|e| refuse(f.support)(KeepError::Make(e.into())))?;
@@ -2529,6 +2531,13 @@ pub(crate) fn blend_kept(
             }
         }
         work += tool.report.work + step.report.work;
+        let sides: Vec<[Vec<FaceId>; 2]> = carried
+            .iter()
+            .map(|(w, added)| {
+                [tool.changes.faces.kept(*w), from_tool(&tool.changes, added)]
+                    .map(|fs| from_tool(&step.changes, &fs))
+            })
+            .collect();
         // the tool's entities stand for the body's they came from, where the round left them
         let of_tool = |e: Entity| -> Vec<Origin> {
             let created = match e {
@@ -2553,7 +2562,9 @@ pub(crate) fn blend_kept(
         let mapped = operand_origins(step.changes, of_tool);
         carry_made(&mut made, &mut fills, &mapped, &step.body);
         changes = changes.then(mapped, &step.body, |o| o);
-        at = step.body;
+        let mut budget = cx.budget();
+        (at, changes) =
+            crate::made_merge::carried_sides(step.body, changes, &sides, &mut budget, cx)?;
     }
     // the through cuts: the round less its fill in each cut's prism, `R0 \ (C \ B)`
     for f in &kept.features {
@@ -2774,10 +2785,18 @@ fn foot_filled(
     }
 }
 
+/// A boss with its foot moved down ([`carried_boss`]).
+struct Carried {
+    body: Brep,
+    /// The face it was cut off by.
+    cap: FaceId,
+    /// Each side by the input's id, with its faces here.
+    sides: Vec<(FaceId, Vec<FaceId>)>,
+}
+
 /// The boss with the sides `s` out of `alone` (the body's bosses, by the body's own ids), the
 /// face it was cut off by moved down so far that its sides, each on its own surface, run past
-/// `reach` below the foot, or to just short of where they come together: that body and the moved
-/// face.
+/// `reach` below the foot, or to just short of where they come together.
 fn carried_boss(
     alone: &Brep,
     s: &Slopes,
@@ -2785,7 +2804,7 @@ fn carried_boss(
     reach: f64,
     support: FaceId,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, FaceId), InsertError> {
+) -> Result<Carried, InsertError> {
     let refuse = |why| InsertError::Kept {
         face: support,
         cause: s.open(support, why),
@@ -2817,11 +2836,12 @@ fn carried_boss(
         .first()
         .copied()
         .ok_or_else(|| refuse(None))?;
-    let walls: Vec<FaceId> = s
+    let sides: Vec<(FaceId, Vec<FaceId>)> = s
         .walls
         .iter()
-        .flat_map(|&w| moved.changes.faces.kept(w))
+        .map(|&w| (w, moved.changes.faces.kept(w)))
         .collect();
+    let walls: Vec<FaceId> = sides.iter().flat_map(|(_, fs)| fs.clone()).collect();
     let zone = moved.body.resolution().zone().mm();
     let mut budget = cx.budget();
     for face in walls.iter().filter_map(|&w| moved.body.face(w)) {
@@ -2830,7 +2850,11 @@ fn carried_boss(
         }
     }
     match sides_clear(&moved.body, &walls, cx)? {
-        Clear::Yes => Ok((moved.body, cap)),
+        Clear::Yes => Ok(Carried {
+            body: moved.body,
+            cap,
+            sides,
+        }),
         Clear::Meet => Err(refuse(None)),
         Clear::Unsure => Err(unsure()),
     }
