@@ -35,8 +35,9 @@
 //   arch  one    chord 2  1030.365483313  10955.458799027  21259.113632154
 //   s     one    chord 2   716.110957975   7974.540429486  15135.650009232
 //
-// Known: PF7661 (the straight end of the contact line gets a face of its own), PF7660 (the join
-// on a curvature round, whose flat top touches the round with equal curvature, is refused).
+// Known: PF7661 (at radius 2 and 3 one straight end of the contact line gets a flat face of its
+// own, 9 faces for 8; at radius 1 none does), PF7660 (the join on a curvature round, whose flat
+// top touches the round with equal curvature, is refused).
 
 describe("spline_plate", "A plate with a spline side, its top edge rounded, the flat top's outline pulled up and joined");
 
