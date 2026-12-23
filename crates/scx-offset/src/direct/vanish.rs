@@ -803,7 +803,71 @@ fn common_cap(
     lid
 }
 
-/// Bound roundoff on both rails of the bevel. For a replacement,
+/// Where three planes meet, reckoned from the first one's point.
+/// Planes without one well-placed common point give none.
+fn corner(
+    (o, z): (Point3, Vec3),
+    (x, m): (Point3, Vec3),
+    (y, u): (Point3, Vec3),
+) -> Option<Point3> {
+    let along = m.cross(z);
+    let det = along.dot(u);
+    if det.abs() < 1e-6 {
+        return None;
+    }
+    Some(o + (z.cross(u) * (x - o).dot(m) + along * (y - o).dot(u)) / det)
+}
+
+/// The lid of the convex prism the bevels were cut from. Its corners
+/// are where the lid's plane meets each two actual walls.
+/// An upright may lean by a few rounding units. On a tall prism that
+/// moves its top by more than the zone, so no base corner is carried
+/// up along the lid's normal.
+struct Prism {
+    /// Each wall's two corners, over its ends in the base.
+    tops: BTreeMap<FaceId, [Point3; 2]>,
+    /// Every two of the lid's corners lie within this distance. The
+    /// base is as wide, up to the lean of the walls.
+    span: f64,
+}
+
+impl Prism {
+    /// From the walls in order round the base.
+    fn new(
+        body: &Brep,
+        lid: (Point3, Vec3),
+        walls: &[FaceId],
+        tick: &mut impl FnMut() -> Option<()>,
+    ) -> Option<Self> {
+        let mut before = outward_plane(body.face(*walls.last()?)?)?;
+        let mut corners = Vec::with_capacity(walls.len());
+        for &id in walls {
+            tick()?;
+            let wall = outward_plane(body.face(id)?)?;
+            corners.push(corner(before, wall, lid)?);
+            before = wall;
+        }
+        let first = *corners.first()?;
+        let reach = corners
+            .iter()
+            .map(|&q| (q - first).length())
+            .fold(0., f64::max);
+        let next = corners.iter().cycle().skip(1);
+        let tops = walls
+            .iter()
+            .zip(corners.iter().zip(next))
+            .map(|(&id, (&a, &b))| (id, [a, b]))
+            .collect();
+        Some(Self {
+            tops,
+            span: 2. * reach,
+        })
+    }
+}
+
+/// The bevel's destination must hold every corner of the restored
+/// prism, up to the roundoff of the contact and a small part of the
+/// zone for a tilt over the lid's whole length. For a replacement,
 /// evaluate its actual plane, including any residual tilt.
 fn reached_ridge(
     request: Request<'_>,
@@ -813,6 +877,7 @@ fn reached_ridge(
     at: f64,
     (top, up): (Point3, Vec3),
     wall: Vec3,
+    prism: &Prism,
     ends: &[Point3; 2],
     zone: f64,
     time: &mut Option<f64>,
@@ -837,10 +902,20 @@ fn reached_ridge(
     let scale = top.max_dimension() + p.max_dimension() + at;
     let noise = (eps * scale).min(zone * rate / 128.);
     for &end in ends {
-        let gap = ((end - q) + up * (top - end).dot(up)).dot(m) - shift;
+        let gap = (end - q).dot(m) - shift;
         if !gap.is_finite() || gap > noise {
             return None;
         }
+    }
+    // The prism lies under the lid and inside the wall, so only a
+    // tilt along their ridge can bring another corner further out.
+    let along = up.cross(wall);
+    let vv = along.dot(along);
+    if m.cross(wall).dot(along) <= eps * vv
+        || up.cross(m).dot(along) <= eps * vv
+        || m.dot(along).abs() * prism.span > zone * rate / 128. * vv.sqrt()
+    {
+        return None;
     }
     // The end panels can vanish as a group only at a
     // common time on the requested path.
@@ -918,6 +993,7 @@ fn prism_rim(
     }
 
     let mut boundary = BTreeMap::new();
+    let mut walls_round = Vec::new();
     for u in base.uses() {
         tick()?;
         if rims.contains(&u.edge().id()) {
@@ -933,7 +1009,9 @@ fn prism_rim(
         {
             return None;
         }
+        walls_round.push(k);
     }
+    let prism = Prism::new(body, (top, up), &walls_round, tick)?;
     let mut crosses_corner = false;
     let mut bridges = BTreeSet::new();
     let mut walls = BTreeSet::new();
@@ -958,7 +1036,7 @@ fn prism_rim(
                 if at_lid.replace(neighbours.len() - 1).is_some() {
                     return None;
                 }
-            } else if let Some(ends) = boundary.get(&k) {
+            } else if boundary.contains_key(&k) {
                 let wall = outward_plane(body.face(k)?)?;
                 let Some(at) = planar_meeting(p, n, (top, up), wall) else {
                     continue;
@@ -974,7 +1052,8 @@ fn prism_rim(
                     at,
                     (top, up),
                     wall.1,
-                    ends,
+                    &prism,
+                    prism.tops.get(&k)?,
                     zone,
                     &mut time,
                 )?;
@@ -1040,14 +1119,10 @@ fn prism_rim(
             _ => return None,
         };
         let wall_ends = boundary.get(&w)?;
+        let wall_tops = prism.tops.get(&w)?;
         let (x, m) = outward_plane(body.face(w)?)?;
-        let along = m.cross(z);
-        let det = along.dot(up);
-        if det.abs() < 1e-6 {
-            return None;
-        }
-        let q = o + (z.cross(up) * (x - o).dot(m) + along * (top - o).dot(up)) / det;
-        let mut corner = false;
+        let q = corner((o, z), (x, m), (top, up))?;
+        let mut shared = false;
         if cuts[1].is_none() && !f.uses().any(|u| (u.start().point() - q).length() <= zone) {
             return None;
         }
@@ -1068,12 +1143,13 @@ fn prism_rim(
             // wall beyond the finite prism.
             if *side != w && t.cross(m).length() > 1e-6 && (q - v).dot(t).abs() <= zone {
                 let ends = boundary.get(side)?;
-                corner |= wall_ends.iter().any(|&end| {
-                    ends.contains(&end) && ((q - end) - up * (top - end).dot(up)).length() <= zone
-                });
+                shared |= wall_ends
+                    .iter()
+                    .zip(wall_tops)
+                    .any(|(end, &top)| ends.contains(end) && (q - top).length() <= zone);
             }
         }
-        if !corner {
+        if !shared {
             return None;
         }
         bridges.insert(id);

@@ -1634,3 +1634,189 @@ fn a_lid_edge_whose_corner_a_flip_takes_does_not_pass_its_end() {
         }
     }
 }
+
+/// Two wide bevels of a prism 2^30 tall whose walls lean by about 2e-14, inside what counts as
+/// upright. The lean carries the ridges out by 2.3e-5, more than two zones, so a move that would
+/// reach the wall straight above its foot still leaves a bevel of that width.
+#[test]
+fn a_tall_leaning_wall_keeps_its_bevel_until_the_actual_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let h = f64::from(1 << 30);
+    let lean = 3. / f64::from(1 << 17);
+    let foot = 10. + lean * (1. - 2. / h);
+    let mut points = Vec::new();
+    for s in [1., -1.] {
+        for (x, y, z) in [
+            (10., -10., -h),
+            (10., 9., -h),
+            (9., 10., -h),
+            (8., -10., 0.),
+            (8., 10., 0.),
+            (9., 10., -1.),
+            (foot, 19. - foot, 8. - foot),
+            (foot, -10., 8. - foot),
+        ] {
+            points.push(Point3::new(s * x, y, z));
+        }
+    }
+    let mut loops = vec![
+        vec![3, 4, 12, 11],
+        vec![8, 9, 10, 2, 1, 0],
+        vec![2, 10, 13, 12, 4, 5],
+        vec![8, 0, 7, 3, 11, 15],
+    ];
+    for side in [vec![3, 7, 6, 5, 4], vec![0, 1, 6, 7], vec![1, 2, 5, 6]] {
+        loops.push(side.iter().map(|&i| i + 8).rev().collect());
+        loops.push(side);
+    }
+    let cut = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    assert!(lean > 2. * cut.resolution().zone().mm());
+    let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+    assert_eq!(ids.len(), 2);
+    for _ in 0..2 {
+        ids.reverse();
+        // Past the wall's foot, not at the wall's top.
+        let short = Motion::Offset(mm((2. + 1. / f64::from(1 << 20)) / 2f64.sqrt()));
+        let out = direct::move_faces(&cut, &ids, short, cx).unwrap();
+        assert_eq!(out.body.faces().filter(sloped).count(), 2);
+        assert_eq!(out.body.faces().len(), cut.faces().len());
+        for past in [0., 1e-3] {
+            let by = Motion::Offset(mm((2. + lean + past) / 2f64.sqrt()));
+            let out = direct::move_faces(&cut, &ids, by, cx).unwrap();
+            assert_eq!(out.body.faces().len(), cut.faces().len() - 2);
+            for (x, y) in [(10. + lean, -10.), (10. + lean, 9. - lean), (9., 10.)] {
+                for s in [1., -1.] {
+                    let q = Point3::new(s * x, y, 0.);
+                    assert!(
+                        out.body.vertices().any(|v| v.point().distance(q) < 1e-6),
+                        "{q:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Two broad bevels, each across two clipped corners of a prism 2e9 long. A target turned by
+/// 1.3e-14 passes the middle of its ridge and misses one end by more than the zone.
+#[test]
+fn a_long_broad_bevel_must_reach_its_whole_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let l = 1e9;
+    let mut points = Vec::new();
+    for (x, y) in [
+        (-l, 0.),
+        (l, 0.),
+        (l + 1., 1.),
+        (l + 1., 19.),
+        (l, 20.),
+        (-l, 20.),
+        (-l - 1., 19.),
+        (-l - 1., 1.),
+    ] {
+        points.push(Point3::new(x, y, -10.));
+    }
+    for (s, back) in [(1., false), (1., true), (-1., true), (-1., false)] {
+        for (x, y, z) in [(l + 1., 3., 10.), (l + 1., 1., 8.), (l, 0., 7.)] {
+            points.push(Point3::new(s * x, if back { 20. - y } else { y }, z));
+        }
+    }
+    let loops = vec![
+        vec![8, 11, 14, 17],
+        (0..8).rev().collect(),
+        vec![19, 10, 9, 8, 17, 18],
+        vec![13, 16, 15, 14, 11, 12],
+        vec![0, 1, 10, 19],
+        vec![4, 5, 16, 13],
+        vec![2, 3, 12, 11, 8, 9],
+        vec![6, 7, 18, 17, 14, 15],
+        vec![1, 2, 9, 10],
+        vec![3, 4, 13, 12],
+        vec![5, 6, 15, 16],
+        vec![7, 0, 19, 18],
+    ];
+    let cut = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+    assert_eq!(ids.len(), 2);
+    for _ in 0..2 {
+        ids.reverse();
+        for tilt in [0., 1.3e-14, -1.3e-14] {
+            let with: Vec<_> = ids
+                .iter()
+                .map(|&id| {
+                    let p = scx_bodyq::outward_plane(&cut, id).unwrap().outward;
+                    let front = p.y < 0.;
+                    let n = Vec3::new(if front { tilt } else { 0. }, p.y.signum(), 1.);
+                    let q = Point3::new(0., if front { 0. } else { 20. }, 10.);
+                    let frame = Frame::new(q, n, Vec3::X).unwrap();
+                    (id, Surface::Plane(scx_surface::Plane::new(frame)))
+                })
+                .collect();
+            let made = direct::replace_faces(&cut, &with, cx);
+            if tilt == 0. {
+                assert_eq!(made.unwrap().body.faces().len(), cut.faces().len() - 2);
+            } else if let Ok(made) = made {
+                assert!(made.body.faces().any(|f| sloped(&f)));
+            }
+        }
+    }
+}
+
+/// A bevel under an overhang, moved out past its corner until it reaches the overhang's front:
+/// both its short ends cross, and a face of four edges cannot lose both, so neither flips. The
+/// unchanged edge beside one of them meets its far end there. With or without that squeeze the
+/// crossed end stays crossed, so the replacement refuses; the move closes the bevel instead.
+#[test]
+fn a_blocked_flip_beside_a_met_edge_stays_refused() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let mut points = Vec::new();
+    for (y, front) in [(0., 0.5), (10., 3.)] {
+        for (x, z) in [
+            (0., -5.),
+            (0., -1.),
+            (-1., 0.),
+            (front, 0.),
+            (front, 3.),
+            (-5., 3.),
+            (-5., -5.),
+        ] {
+            points.push(Point3::new(x, y, z));
+        }
+    }
+    let mut loops = vec![(0..7).collect::<Vec<_>>(), (7..14).rev().collect()];
+    for i in 0..7 {
+        let j = (i + 1) % 7;
+        loops.push(vec![j, i, i + 7, j + 7]);
+    }
+    let cut = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    let want = 452.5;
+    assert!((valid(&cut, cx) - (want - 5.)).abs() < 1e-9);
+    let f = cut.faces().find(sloped).unwrap();
+    let id = f.id();
+    let travel = 1.5 / 2f64.sqrt();
+    let out = Vec3::new(1., 0., 1.) * (travel / 2f64.sqrt());
+    let target = f
+        .surface()
+        .transformed(&Affine::translation(out))
+        .unwrap()
+        .0;
+    let refused = scx_local::replace_faces(&cut, &[(id, target)], cx);
+    assert!(matches!(
+        refused,
+        Err(scx_local::LocalError::Refused(
+            scx_local::LocalRefusal::Replace(scx_local::ReplaceRefusal::GapDoesNotClose {
+                cause: scx_local::GapCause::EdgeVanishes { .. },
+                ..
+            })
+        ))
+    ));
+    let made = direct::move_faces(&cut, &[id], Motion::Offset(mm(travel)), cx).unwrap();
+    assert!((valid(&made.body, cx) - want).abs() < 1e-9);
+    assert_eq!(made.body.faces().len(), cut.faces().len() - 1);
+}
