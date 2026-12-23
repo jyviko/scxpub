@@ -152381,7 +152381,10 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
 
 - `NurbsCurve::with_knots_raised`'s insertion (`raise`) is one pass over the points: nothing after a knot moves. `bezier_spans`
   uses it (`runs_raised`), with the arithmetic of `insert_knot` in its order: the values are the same to the bit
-  (`raising_knots_in_place_is_inserting_them_one_by_one`).
+  (`raising_knots_in_place_is_inserting_them_one_by_one`). As first landed each knot also read a degree's worth of knots past
+  what was read already, and those were moved at every later one (3,009,000 for a cubic of 3000 knots each raised to three);
+  since 12-24 the degree's worth is counted from the knot: at most four entries move a knot, whatever the length
+  (`raising_the_knots_of_a_long_curve_moves_a_few_a_knot`).
 - `bend::Bound`: a caller that asks only whether a bend is under the limit gets the search to a quarter of the limit first; with
   twice the coarse gap to spare its answers are the coarse search's. A profile kept upright still reads the bound's value. An
   oblique sweep is held clear of itself by the same bounds: what the rough ones do not prove clear is read again with the sharp
