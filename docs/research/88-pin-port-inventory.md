@@ -152413,7 +152413,10 @@ sampled: none new. retries: none. splits: none.
     numbers summed exactly from the surface's origin on, the sine and cosine to `2^-150`, for a circle or ellipse against a plane, a
     sphere or a cylinder. Every other pair stays undecided there. The distance is the one in space from the plane, the centre or
     the axis: a frame keeps axes some roundings off unit and square, and coordinates along them read a point just past a ball as
-    within it (t2, 1231M). One budget unit per comparison. A second form took stage 2's reading of such an end as the
+    within it (t2, 1231M). The gap search, the ends' readings and the closed forms of a line and of a circle square to a
+    cylinder measure the same way (`gap::About`: from the origin and the stored `z` alone, its length divided out; a sphere in the
+    coordinates of space): `2^20` up a cylinder whose `x` leans `2^-51` along its axis, a window's ends were read 4.7e-10 too near
+    and it was called within (t2, 1233X). One budget unit per comparison. A second form took stage 2's reading of such an end as the
     answer. Review (t2, 1223W) moved a circle and its plane by `2^26`: an end `1.0001` reach off reads as `0.99987` in doubles
     there, and the window was called within.
     Found in review of a first form, which took the largest distance over the roots and turns `intersect_curve` isolates: those

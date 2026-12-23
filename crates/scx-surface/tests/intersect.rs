@@ -1576,6 +1576,95 @@ fn a_distance_is_read_in_space_whatever_the_frame_s_axes_measure() {
     }
 }
 
+/// The gap search, the closed forms and the readings at the ends measure in space too (review of
+/// PF7023, 1233X): up a cylinder's axis, a little past the allowance off its wall or a little
+/// within it, a circle through the axis's direction, one square to it and a line along it are
+/// never read on the wrong side of the allowance, whether the frame's `x` leans `2^-51` along the
+/// axis, either way, or not. Read along that `x`, `2^20` up, they stand 4.7e-10 nearer or farther.
+#[test]
+fn a_gap_is_read_in_space_whatever_the_frame_s_axes_measure() {
+    let q = 1e-5;
+    let one = Length::from_mm(1.0);
+    for lean in [0.0, -2.0 * f64::EPSILON, 2.0 * f64::EPSILON] {
+        let f = Frame::from_axes(Point3::ORIGIN, Vec3::new(1.0, 0.0, lean), Vec3::Z).unwrap();
+        let wall = Surface::Cylinder(Cylinder::new(f, one, Sense::Forward).unwrap());
+        for (up, off) in [(20, 1e-10), (20, -1e-10), (10, 1e-13), (10, -1e-13)] {
+            let (x, past) = (1.0 + q + off, off > 0.0);
+            let up = fmath::powi(2.0, up);
+            let at = Point3::new(x, 0.0, up);
+            let circle = |o: Point3, x: Vec3, z: Vec3| {
+                let f = Frame::from_axes(o, x, z).unwrap();
+                Curve::Circle(Circle::new(f, one, Sense::Forward).unwrap())
+            };
+            let arc = circle(at, Vec3::Z, Vec3::Y);
+            let square = circle(Point3::new(x - 1.0, 0.0, up), Vec3::X, Vec3::Z);
+            let line = Curve::Line(Line::new(at, Vec3::Z).unwrap());
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            for (c, lo, hi) in [
+                (&arc, -1e-5, 0.0),
+                (&square, -1e-5, 1e-5),
+                (&line, 0.0, 1.0),
+            ] {
+                let over = Extent1d::new(lo, hi).unwrap();
+                let aim = Aim::Width(1e-11);
+                let gap = curve_surface_gap(c, &over, &wall, aim, &mut budget, &stop).unwrap();
+                let read = gap.exceeds(q);
+                let at = format!("{lean:e} {off:e} {c:?}: {gap:?}");
+                assert_ne!(read, Some(!past), "{at}");
+                assert!(read.is_some() || off.abs() < 1e-11, "{at}");
+            }
+            let over = Extent1d::new(-1e-5, 0.0).unwrap();
+            let ends = curve_surface_end_gaps(&arc, &over, &wall, &mut budget, &stop).unwrap();
+            let [low, high] = ends.unwrap();
+            assert_eq!(low.exceeds(q), Some(false), "{lean:e} {off:e}: {low:?}");
+            assert_ne!(high.exceeds(q), Some(!past), "{lean:e} {off:e}: {high:?}");
+            assert_eq!(curve_point_past(&arc, 0.0, &wall, q), Some(past));
+        }
+    }
+}
+
+/// The bracket of an end holds the distance the exact comparison finds, whatever the frame's axes
+/// measure: frames along the axes of space and leaning, each axis some roundings off unit and
+/// square, the circle up to `2^20` along the axis.
+#[test]
+fn an_end_s_bracket_holds_its_distance_in_space_on_axes_off_square() {
+    let mut rng = Rng::new(7302);
+    let one = Length::from_mm(1.0);
+    let mut read = 0;
+    for i in 0..600 {
+        let lean = Vec3::new(rng.next_signed_unit(), rng.next_signed_unit(), 1.0);
+        let leaning = Frame::new(Point3::ORIGIN, lean, Vec3::X).unwrap();
+        let base = if i % 2 == 0 { Frame::WORLD } else { leaning };
+        let mut nudge = || {
+            let mut by = || 3.0 * f64::EPSILON * rng.next_signed_unit();
+            Vec3::new(by(), by(), by())
+        };
+        let (x, z) = (*base.x() + nudge(), *base.z() + nudge());
+        let Ok(f) = Frame::from_axes(Point3::ORIGIN, x, z) else {
+            continue;
+        };
+        let up = *f.z() * fmath::powi(2.0, 10 * (i % 3));
+        let mut near = || 1e-5 + 1e-2 * rng.next_f64();
+        let off = *f.x() * (1.0 + near());
+        let high = *f.z() * near();
+        let ball = Surface::Sphere(Sphere::new(f, one, Sense::Forward).unwrap());
+        let wall = Surface::Cylinder(Cylinder::new(f, one, Sense::Forward).unwrap());
+        let flat = Surface::Plane(Plane::new(f));
+        for (s, o) in [(ball, off), (wall, off + up), (flat, off + high)] {
+            let at = Frame::new(Point3::ORIGIN + o, *f.y(), *f.z()).unwrap();
+            let c = Curve::Circle(Circle::new(at, one, Sense::Forward).unwrap());
+            let over = Extent1d::new(0.3, 0.3 + 1e-4).unwrap();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let ends = curve_surface_end_gaps(&c, &over, &s, &mut budget, &stop).unwrap();
+            let Some([a, b]) = ends else { continue };
+            read += 1;
+            past_turns_once(&c, over.min(), &s, a, true);
+            past_turns_once(&c, over.max(), &s, b, true);
+        }
+    }
+    assert!(read > 1000, "{read}");
+}
+
 /// PF7023: [`curve_surface_end_gaps`] against the certified gap search, on random conics cut into
 /// eighths and planes, cylinders, spheres, cones and tori: where the largest distance is proved to
 /// be at an end, the larger end bracket and the search's meet; and each end's exact comparison

@@ -15131,6 +15131,37 @@ mod window_tests {
             }
         }
     }
+
+    /// PF7023 (t2 1233X): up the axis of a unit cylinder, an arc and a line a little past the
+    /// reach off its wall at one end leave it, and a little within the reach they do not, whether
+    /// the cylinder's `x` leans `2^-51` along its axis, either way, or not: read along that `x`,
+    /// `2^20` up, both are 4.7e-10 nearer or farther.
+    #[test]
+    fn a_window_is_read_in_space_whatever_the_frame_s_axes_measure() {
+        let one = Length::from_mm(1.0);
+        for lean in [0.0, -2.0 * f64::EPSILON, 2.0 * f64::EPSILON] {
+            let f = Frame::from_axes(Point3::ORIGIN, Vec3::new(1.0, 0.0, lean), Vec3::Z).unwrap();
+            let wall = Surface::Cylinder(Cylinder::new(f, one, Sense::Forward).unwrap());
+            for (up, off) in [(20, 1e-10), (20, -1e-10), (10, 1e-13), (10, -1e-13)] {
+                let want = off < 0.0;
+                let at = Point3::new(1.0 + REACH + off, 0.0, fmath::powi(2.0, up));
+                let f = Frame::from_axes(at, Vec3::Z, Vec3::Y).unwrap();
+                for (sense, over) in [
+                    (Sense::Forward, (-1e-5, 0.0)),
+                    (Sense::Reversed, (0.0, 1e-5)),
+                ] {
+                    let c = Curve::Circle(Circle::new(f, one, sense).unwrap());
+                    assert_eq!(within(&c, over, &wall), Ok(want), "{lean:e} {off:e}");
+                }
+                let line = Curve::Line(Line::new(at, Vec3::Z).unwrap());
+                assert_eq!(
+                    within(&line, (0.0, 1.0), &wall),
+                    Ok(want),
+                    "{lean:e} {off:e}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
