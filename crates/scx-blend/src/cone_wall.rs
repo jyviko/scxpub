@@ -1069,7 +1069,8 @@ fn keeps_distances(p: &Pieces<'_>, edge_off: f64, asked: [f64; 2]) -> bool {
 ///   `sqrt(1 + h^2 + (a + b h)^2)`. A thin slab about the wall would not do: a wall can go up and
 ///   down inside one any number of times.
 /// - The rail stands off the wall by less than the tolerance; the wall's point nearest it is
-///   off the rail's place along `m` by at most that times `x`.
+///   off the rail's place along `m` by at most that times `x`. So too for the edge, by how far it
+///   is off the wall.
 /// - The edge's record `edge_off` widens the distance.
 fn keeps_distance(
     wall: &Surface,
@@ -1095,7 +1096,7 @@ fn keeps_distance(
 
     let edge = course(edge, over, at, &frame)?;
     let foot = course(rail, rail_over, at, &frame)?;
-    let ([x, y], off) = lean(wall, foot.place, at, &frame)?;
+    let ([x, y], [off, edge_above]) = lean(wall, [foot.place, edge.place], at, &frame)?;
     let [a, b] = edge.turn;
     let one = Ivl::from(1.0);
     let room = one - b * y;
@@ -1113,10 +1114,11 @@ fn keeps_distance(
         (-gap.hi, -gap.lo)
     };
     let off = Ivl::from(off.mag());
-    let (slack, d) = (Ivl::from(edge_off) + off * x, Ivl::from(d));
+    let above = off + Ivl::from(edge_above.mag());
+    let (slack, d) = (Ivl::from(edge_off) + above * x, Ivl::from(d));
     Some(
         [
-            (Ivl::from(hi) * longer + slack - d).hi,
+            ((Ivl::from(hi) + slack) * longer - d).hi,
             (d + slack - Ivl::from(lo)).hi,
             off.hi,
         ]
@@ -1192,12 +1194,17 @@ fn course(c: &Curve, over: Extent1d, at: Point3, frame: &Axes) -> Option<Course>
 
 /// The most the normal of `wall` leans from the frame's third axis toward the second and toward
 /// the first, over the whole surface (infinite where it may stand square to that axis or turn
-/// over), and how far along the third axis a point at `foot` stands from the wall. `None` for a
+/// over), and how far along the third axis a point at each of `feet` stands from the wall. `None` for a
 /// kind other than a plane and a net.
 ///
 /// A net's normal is `A x B`, for `A` and `B` its two derivatives times its weight, each enclosed
 /// on every knot rectangle.
-fn lean(wall: &Surface, foot: Vec3<Ivl>, at: Point3, frame: &Axes) -> Option<([Ivl; 2], Ivl)> {
+fn lean(
+    wall: &Surface,
+    feet: [Vec3<Ivl>; 2],
+    at: Point3,
+    frame: &Axes,
+) -> Option<([Ivl; 2], [Ivl; 2])> {
     match wall {
         Surface::Plane(q) => {
             let f = q.frame();
@@ -1207,12 +1214,11 @@ fn lean(wall: &Surface, foot: Vec3<Ivl>, at: Point3, frame: &Axes) -> Option<([I
             if lean.z.mig() <= 0.0 {
                 return None;
             }
-            // the plane's height where the foot stands: `foot . normal = o . normal`
+            // the plane's height where a foot stands: `foot . normal = o . normal`
             let o = from(at, f.origin()).dot(normal);
-            let plane = (o - foot.x * lean.x - foot.y * lean.y) / lean.z;
             Some((
                 [ratio(lean.y, lean.z), ratio(lean.x, lean.z)],
-                foot.z - plane,
+                feet.map(|q| q.z - (o - q.x * lean.x - q.y * lean.y) / lean.z),
             ))
         }
         Surface::Nurbs(n) => {
@@ -1240,7 +1246,7 @@ fn lean(wall: &Surface, foot: Vec3<Ivl>, at: Point3, frame: &Axes) -> Option<([I
             if up.mig() <= 0.0 {
                 return None;
             }
-            Some(([x.hi, y.hi].map(Ivl::from), foot.z - height))
+            Some(([x.hi, y.hi].map(Ivl::from), feet.map(|q| q.z - height)))
         }
         _ => None,
     }
@@ -1254,8 +1260,9 @@ fn seen(v: Vec3<Ivl>, frame: &Axes) -> Vec3<Ivl> {
 /// A control point times its weight, and the weight.
 type Weighted = (Vec3<Ivl>, Ivl);
 
-/// `points` from `at` in `frame`, each times its weight; a rational net's from the products and weights it is evaluated by (`rational`),
-/// not from its points, which are those rounded. `None` where a weight is not positive.
+/// `points` from `at` in `frame`, each times its weight. A rational net's are read from the
+/// products and weights it is evaluated by (`rational`), not from its points, which are those
+/// rounded. `None` where a weight is not positive.
 fn homogeneous(
     points: &[[f64; 3]],
     rational: Option<(&[[f64; 3]], &[f64])>,
