@@ -227,8 +227,8 @@ pub(super) fn meets_near_sides_only(
 // sqrt((p^2 c/b) K D) by Cauchy-Schwarz, the B contribution at most
 // sqrt(L D). Along the iso-line towards the rim both upper bounds
 // persist: F_1 decreases and the spline of the nondecreasing B_i
-// cannot increase in that direction. A trim can interrupt the path,
-// For the far rows allow twice their bound, once at each endpoint. The first
+// cannot increase in that direction. A trim can interrupt the path, so
+// for the far rows allow twice their bound, once at each endpoint. The first
 // row moves along a fixed vector at fixed transverse parameter. Both its
 // coefficients N_1 lie in [0, F_1(t)] for t at the common point, so their
 // difference costs just one copy of the first bound.

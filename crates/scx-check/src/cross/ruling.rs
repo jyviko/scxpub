@@ -116,16 +116,6 @@ fn along_blend(
     best.is_finite().then(|| Ivl::from(best))
 }
 
-// The gap search can copy and sort both knot sequences before
-// its first stop check. Keep this optional setup bounded even on
-// unlimited calls. Longer traces use the interruptible derivative
-// proof below. This is a work cap, not a geometric tolerance.
-fn setup_cost(edge: usize, trim: usize) -> Option<u64> {
-    const MAX_KNOTS: usize = 4096;
-    let total = edge.checked_add(trim)?;
-    (total <= MAX_KNOTS).then_some(total as u64)
-}
-
 // A knot interval at a time, even on a boundary other than the
 // shared one. Keep just the accumulated range and this span's hull.
 // Include zero so the two ends record excursions from the plane.
@@ -304,6 +294,9 @@ pub(super) fn near_trim(
             .fold(0., f64::max)
             .min(cap)
     });
+    if target.is_some_and(|goal| goal <= 0.) {
+        return None;
+    }
     let mut gap = 0f64;
     // No recorded bound does not imply a zero gap. Measure every
     // use, including the shared trim. The gap enters twice, once
@@ -324,50 +317,36 @@ pub(super) fn near_trim(
         if on != interval {
             return None;
         }
-        // A placed blend is read as its exact net. Compare a rail
-        // with its boundary row or compose a traced trim over knot
-        // cells. Allow one search unit per edge knot before falling
-        // back to the derivative bound on the remaining budget.
-        if let (Some(goal), Curve::Nurbs(edge)) = (target, curve)
-            && goal > 0.
-            && let Some(work) = setup_cost(
-                edge.knots().len(),
-                match q {
-                    scx_curve::Curve2::Nurbs(trim) => trim.knots().len(),
-                    _ => 0,
-                },
-            )
-            && work <= budget.remaining()
-        {
-            let count = u64::try_from(edge.knots().len()).ok()?;
-            stop.check().ok()?;
+        // Decided by the wall: a placed blend is read as its exact net, whose
+        // rail is its boundary row and whose traced trim composes over the
+        // knot cells; a cylinder's image is bounded by its derivatives.
+        if let Some(goal) = target {
+            let trim = match q {
+                scx_curve::Curve2::Nurbs(trim) => trim.knots().len(),
+                _ => 0,
+            };
+            let edge = match curve {
+                Curve::Nurbs(edge) => edge.knots().len(),
+                _ => 0,
+            };
+            // The search sorts both knot sequences before its first unit.
+            let work = u64::try_from(edge.checked_add(trim)?).ok()?;
             budget.charge(work).ok()?;
-            let mut search = Budget::new(count.min(budget.remaining()));
-            let proved = scx_surface::pcurve_edge_gap(
-                surface,
-                q,
-                curve,
-                on,
-                scx_surface::Aim::near(goal),
-                &mut search,
-                stop,
-            );
-            budget.charge(search.used()).ok()?;
-            stop.check().ok()?;
-            if let Ok(bound) = proved
-                && bound.upper() <= goal
-                && bound.upper() < cap
-            {
-                gap = gap.max(bound.upper());
-                continue;
+            let aim = scx_surface::Aim::near(goal);
+            let bound =
+                scx_surface::pcurve_edge_gap(surface, q, curve, on, aim, budget, stop).ok()?;
+            if bound.upper() > goal {
+                return None;
             }
+            gap = gap.max(bound.upper());
+            continue;
         }
         gap = gap.max(super::band::image_gap(
             surface,
             q,
             curve,
             (on.min(), on.max()),
-            if blend { cap * 0.1 } else { cap },
+            cap,
             cap,
             || {
                 stop.check().ok()?;
@@ -428,14 +407,6 @@ mod tests {
         });
         assert!(matches!(result, Err(super::super::Halt::Cancelled)));
         assert_eq!(budget.used(), 2);
-    }
-
-    #[test]
-    fn knot_setup_includes_the_independent_trim() {
-        assert_eq!(setup_cost(8, 0), Some(8));
-        assert_eq!(setup_cost(8, 101), Some(109));
-        assert_eq!(setup_cost(8, 4096), None);
-        assert_eq!(setup_cost(usize::MAX, 8), None);
     }
 
     #[test]
