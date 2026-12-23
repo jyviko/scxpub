@@ -11,17 +11,19 @@
 //! other body or draft is the replacement's, and so is a prism whose ridges pass the top (the top
 //! survives, or splits) or whose front has no reading (two neighbouring sides in one plane): one
 //! route per case, and no refusal is asked again here. Sides that close exactly at the top (task
-//! `PF3214`: a 40 x 40 x 25 block's sides at `atan 0.8` meet in an apex on the top, a 60 x 40
-//! one's in a ridge along it) are this route's: the front's last event is at the top's height
-//! within the zone and leaves nothing, so the top has no area and goes. An event a little above
-//! the top is taken only where every point of the front left at the top lies within the zone of
-//! the event's ridge or apex in 3D, or where the front left at the top is itself one point or one
-//! ridge at the contact tolerance, its rounding included (pin #33076, `contact_reach`): a top
-//! 9.9e-6 wide has no edges to keep, however far over it the planes meet. The roof then ends on
-//! the top, at the middle of the corners that are one point there, and only where each of those
-//! corners lies within the same tolerance of that middle: corners each near the next can stand
-//! round a ring wider than it (a regular heptagon of sides 0.9 of it is 1.04 of it from middle to
-//! corner), and such a top is left to the replacement.
+//! `PF3214`: a 40 x 40 x 25 block's sides at `atan 0.8` meet in an apex on the top, a 60 x 40 one's
+//! in a ridge along it) are this route's: the front's last event is at the top's height within the
+//! zone and leaves nothing, so the top has no area and goes. An event a little above the top is
+//! taken only where every point of the front left at the top lies within the zone of the event's
+//! ridge or apex in 3D and no two of its sides stand further apart than the contact tolerance, its
+//! rounding included (a square top 10.1e-6 wide stays), or where the front left at the top is
+//! itself one point or one ridge at that tolerance (pin #33076, `contact_reach`): a top 9.9e-6 wide
+//! has no edges to keep, however far over it the planes meet. The roof then ends on the top, at the
+//! middle of the corners that are one point there, and only where each of those corners lies within
+//! the same tolerance of that middle: corners each near the next can stand round a ring wider than
+//! it (a regular heptagon of sides 0.9 of it is 1.04 of it from middle to corner), and such a top
+//! is left to the replacement. So is one whose middle stands further than the approximation
+//! tolerance from a drafted plane, on which its edges could not be written.
 //!
 //! **The roof.** With `d` the height over the floor, each drafted side is the line of its
 //! floor edge moved into the floor polygon by `s d` (`s` from its drafted plane: `tan theta`
@@ -114,7 +116,11 @@ struct Skel {
     /// While the front is closed on the top ([`Skel::closed_at`]): how far a vertex may stand
     /// from the node its arc ends at.
     allow: Option<f64>,
-    /// Whether a vertex stood further than `allow` from its node.
+    /// While it is closed there: how far that node may stand from the vertex's drafted planes,
+    /// the approximation tolerance, as an edge written on a face may.
+    near: f64,
+    /// Whether a vertex stood further than `allow` from its node, or the node than `near` from
+    /// a plane.
     strayed: bool,
 }
 
@@ -218,8 +224,14 @@ impl Skel {
         if let Some(allow) = self.allow {
             let at = self.meet(inl, v.out, d)?.ok_or(Halt::Unread)?;
             let q = self.nodes.get(node).ok_or_else(defect)?;
-            let off = dist(at, [q[0], q[1]]);
+            let q = [q[0], q[1]];
+            let off = dist(at, q);
             self.strayed |= off.is_nan() || off > allow;
+            for i in [inl, v.out] {
+                let l = self.line(i)?;
+                let off = (dot(l.n, q) - l.c - l.s * d).abs() / fmath::hypot(1.0, l.s);
+                self.strayed |= off.is_nan() || off > self.near;
+            }
         }
         self.piece(inl, v.node, node);
         self.piece(v.out, node, v.node);
@@ -567,7 +579,13 @@ impl Skel {
             // An event at the top's height, within the zone: the front must close there, the
             // top's last piece one ridge or apex (task `PF3214`).
             let at_top = h >= top - tol;
-            let past = h > top && !(h <= top + tol && self.within_zone(&loops, h, top)?);
+            // The front left at the top for an event over it is the event's ridge or apex only
+            // where no two of its sides stand further apart there than one point does: each has
+            // moved in by half of `reach` at most from the top to the event.
+            let mut thin = 2.0 * (h - top);
+            thin *= self.lines.iter().fold(0.0, |m: f64, l| m.max(l.s));
+            let past = h > top
+                && !(h <= top + tol && thin <= reach && self.within_zone(&loops, h, top)?);
             // A top that is itself a point or a ridge at the contact tolerance has no edges to
             // keep: the roof ends on it.
             if past && !self.closed_at(&loops, top, reach)? {
@@ -809,6 +827,7 @@ pub(crate) fn roof_draft(
         tol,
         work: 0,
         allow: None,
+        near: body.resolution().approx().mm(),
         strayed: false,
     };
     for i in 0..n {

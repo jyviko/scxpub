@@ -9,6 +9,7 @@ use core::f64::consts::{PI, SQRT_2};
 
 use scx_brep::{Brep, FaceId};
 use scx_check::{Class, Scope};
+use scx_local::LocalError;
 use scx_make::Turn;
 use scx_num::fmath::{acos, asin, cos, sin};
 use scx_num::vector3d::{Point3, UnitVec3};
@@ -563,14 +564,19 @@ fn a_heptagon_top_wider_than_the_resolution_does_not_end_in_a_point() {
         let want = 7.0 * (sin(half) / cos(half)) * (a * a * z - 0.5 * a * z * z + z * z * z / 12.0);
         (drafted(&b, &sides, [0.0; 3], 0.5_f64.atan()), want)
     };
-    // 0.45 / sin(pi / 7) of the side 0.9 is 1.037 resolutions, of 0.8 it is 0.922.
-    let (closed, want) = made(0.8e-5);
+    let (closed, want) = made(0.5e-5);
     assert_eq!(wrong(closed, want, 1e-9, Some(8)), None);
-    let (open, want) = made(0.9e-5);
-    match open {
-        Err(OffsetError::Local(_)) => {}
-        other => assert_eq!(wrong(other, want, 1e-9, Some(9)), None),
+    // A side of 0.8 puts the corners at 0.922, but the middle at 0.74 from the drafted planes
+    // (`0.4 / tan(pi / 7) cos(atan 0.5)`), past the half an edge may stand off its face.
+    for side in [0.8e-5, 0.9e-5] {
+        let (open, want) = made(side);
+        match open {
+            Err(OffsetError::Local(LocalError::Refused(_))) => {}
+            other => assert_eq!(wrong(other, want, 1e-9, Some(9)), None, "{side}"),
+        }
     }
+    let (open, want) = made(2.0e-5);
+    assert_eq!(wrong(open, want, 1e-9, Some(9)), None);
 }
 
 /// The pin's #36366 (`a_countersinks_seat_moves_past_its_apex_after_booleans`): a block
