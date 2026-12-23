@@ -151409,9 +151409,18 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   promotion off only between stored ones (PF6194). On nets the corner kept the one pass, whose cut curve's ball ran on onto the round
   already built on the upright, where no asked edge runs on (`trace_roll_on`). The smallest such request is one upright and the two curves
   at one of its ends. No net has a sliver span: the shortest is 0.15.
-- Now the odd round's setback is read off its trace, how far its two feet stand off the edge's end tangent at the vertex, with the rails'
-  bound. No side is recognized as a plane, so stored planes and nets are one answer. The floor still has to bend both ways, and such corners
-  are still taken all together or not at all (PF7279).
+- Now the test is one on offsets, and says so: each rail of the odd round must leave its side over the pair run beside it, at a crossing
+  the plan already holds (`Leave`: its own bound at that station, on the edge crossed), the two crossings more than ten tolerances apart,
+  and each run must keep more than ten tolerances of its own length from there to its far end or to the next corner's crossing (`run_left`,
+  chords along the run, so a run that curls back is read by its length and not by where its end stands). Every bound is taken off, so more
+  uncertainty never admits a corner, and the fit's error between the ends counts for nothing. A rail ending on another trim, or a contact, is
+  no crossing. No side is recognized as a plane, so stored planes and nets are one answer.
+- Where such corners are the plan's only ones and the room is not established, the blend is refused `RollRefused` (`NoRoom`, `NoArc`) and
+  the one pass is not tried: on a torus less a quarter-disc prism (radius 3, uprights 1, curves 0.5) it closed clean at 9811.692948 for
+  9812.236741. Beside a corner of another kind they keep their own route (PF7279).
+- What the plan's traces owe (`SampledTrace`, the exits' marks, a crossing's) is recorded on the result by the choice itself, since each
+  pass traces again.
+- The floor still has to bend both ways, and such corners are still taken all together or not at all (PF7279).
 - Every edge of the twin, promotion off, Sample: 7545.050630553 at 1 and 7579.967341296 at 0.5, 27 faces, clean (truths 7545.050625303 and
   7579.967341953; the pin's nets 7545.050633 and 7579.967353). Prove builds both (7545.050626568, 7579.967341482), its check leaving face
   pairs undecided.
@@ -151419,4 +151428,6 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   both forms and 5774.620559591 under Prove on the analytic body, against 5774.620559589 by an integral apart from the kernel; at 0.5
   5846.810239187 and 5846.810236950, against 5846.810236950. Its nets under Prove are refused at a knot line (`trace_rail`).
 - Upright and one curve on the nets is refused `blend_corner_solve` (`ThreeTwo`) as before; the pin builds it (7584.672036, 7587.729961).
+- Left refused, with main's body wrong: the quarter disc on the analytic body (`Apart`, a second-pass corner on the arc wall; Prove `EndSliver`)
+  and at uprights from 1.2 up to the limit in both forms (`NoCrossing` on the short piece left); the pin refuses those from 1.2 too.
 - sampled: none new; the traces are the plan's own. retries: none. slow-downs: the net corners now take two blends.
