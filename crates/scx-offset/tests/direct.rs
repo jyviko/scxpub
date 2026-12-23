@@ -18,6 +18,7 @@ use scx_offset::direct;
 use scx_surface::{Surface, blend::Section};
 
 mod post;
+mod stops;
 mod termination;
 
 fn mm(x: f64) -> Length {
