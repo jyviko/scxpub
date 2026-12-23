@@ -94,6 +94,9 @@
 //! boundary within the overlap divided by the absolute rate of change.
 //! It can leave through a side edge. Include the image gap both in the
 //! height range and on the way from that boundary to the edge in space.
+//! Two consecutive images need not meet: the join between them in uv is
+//! boundary too, and its whole image counts as such a gap. A seam is no
+//! edge to end at, so the walk must run along it, not across.
 //! A parallel ruling or an inconclusive bound leaves the pair undecided
 //! by this test (module `ruling`).
 //!
