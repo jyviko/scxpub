@@ -2,13 +2,15 @@
 //! Lone vertices and wires against a space about to be made material (row PF6547): one in the
 //! space, or one that may touch or cross its faces, leaves the space unfilled.
 //!
-//! A lone vertex is one point, classified against the space ([`classify_point`]). A wire is
-//! that at an end, and every part of its curve proved clear of the space's faces: a wire with
-//! both ends outside may cross the space between them. A part is enclosed in a ball, clear of a
-//! face where a certified lower bound of the centre's distance from it is more than the ball's
-//! radius and both records; a straight part is clear of a plane face too where both its ends
-//! lie past one side of the face's rectangle. A part not clear is halved. Nothing is sampled:
-//! what is not proved is [`NestingPending::Touching`].
+//! A lone vertex is one point, classified against the space ([`classify_point`]) within its own
+//! record. A wire is that at each of its ends, for a vertex may stand off the curve's end by
+//! both their records, and every part of its curve proved clear of the space's faces: a wire
+//! with both ends outside may cross the space between them. A part is enclosed in a ball, clear
+//! of a face where a certified lower bound of the centre's distance from it is more than the
+//! ball's radius and both records; a straight part is clear of a plane face too where both its
+//! ends lie past one side of the face's rectangle. A part not clear is halved. Every length is
+//! bounded on the side that proves less: radii and records from above, distances from below.
+//! Nothing is sampled: what is not proved is [`NestingPending::Touching`].
 
 use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_brep::need::reach;
@@ -55,11 +57,16 @@ impl Loose {
         out
     }
 
-    /// Its box in `body`, grown by its record.
+    /// Its box in `body`: a vertex's, grown by its record; a wire's, and both its end
+    /// vertices', each grown by its own, for a vertex may reach past the curve's box.
     pub(super) fn bounding_box(self, body: &Brep) -> Option<Extent3d> {
         match self {
             Self::Vertex(v) => body.vertex(v)?.bounding_box(),
-            Self::Wire(e) => body.edge(e)?.bounding_box(),
+            Self::Wire(e) => {
+                let edge = body.edge(e)?;
+                let (start, end) = (edge.start().bounding_box()?, edge.end().bounding_box()?);
+                Some(edge.bounding_box()?.union(start).union(end))
+            }
         }
     }
 }
@@ -101,24 +108,46 @@ struct Part {
     /// The centre and radius of a ball that holds it.
     centre: Point3,
     radius: f64,
-    /// The ends of a straight part.
-    ends: Option<[Point3; 2]>,
+    /// The ends of a straight part, enclosed.
+    ends: Option<[Point3<Ivl>; 2]>,
+}
+
+/// At least how far `p` is from the box `b`.
+pub(super) fn box_floor(b: &Extent3d, p: Point3) -> f64 {
+    let (lo, hi) = (b.min(), b.max());
+    [(lo.x, hi.x, p.x), (lo.y, hi.y, p.y), (lo.z, hi.z, p.z)]
+        .map(|(lo, hi, x)| {
+            // not below nought: where `x` is between them the axis adds nothing
+            let out = (Ivl::from(lo) - Ivl::from(x)).lo;
+            let out = out.max((Ivl::from(x) - Ivl::from(hi)).lo).max(0.0);
+            Ivl::from(out).square()
+        })
+        .into_iter()
+        .fold(Ivl::from(0.0), |s, d| s + d)
+        .sqrt()
+        .lo
+}
+
+/// At most how far a point of `at` is from `p`.
+fn farthest(at: &Point3<Ivl>, p: Point3) -> f64 {
+    [(at.x, p.x), (at.y, p.y), (at.z, p.z)]
+        .map(|(a, x)| Ivl::from((a - Ivl::from(x)).mag()).square())
+        .into_iter()
+        .fold(Ivl::from(0.0), |s, d| s + d)
+        .sqrt()
+        .hi
 }
 
 impl Part {
     /// `curve` over `[a, b]`; `None` where no finite ball is known.
     fn of(curve: &Curve, a: f64, b: f64) -> Option<Self> {
         let e = curve.enclose_over(a, b);
-        let bx = Extent3d::from_corners(
-            Point3::new(e.x.lo, e.y.lo, e.z.lo),
-            Point3::new(e.x.hi, e.y.hi, e.z.hi),
-        )?;
         let centre = Point3::new(e.x.mid(), e.y.mid(), e.z.mid());
-        let radius = round_up(bx.max_distance_to_point(centre));
+        let radius = farthest(&e, centre);
         radius.is_finite().then(|| Self {
             centre,
             radius,
-            ends: matches!(curve, Curve::Line(_)).then(|| [curve.point(a), curve.point(b)]),
+            ends: matches!(curve, Curve::Line(_)).then(|| [a, b].map(|t| curve.enclose_over(t, t))),
         })
     }
 
@@ -141,11 +170,9 @@ impl Part {
     }
 
     fn clear_of(&self, f: Face<'_, Finished>, by: f64, res: Resolution) -> bool {
-        let (p, ball) = (self.centre, self.radius + by);
+        let (p, ball) = (self.centre, round_up(self.radius + by));
         // the box is grown by the face's records already
-        if f.bounding_box()
-            .is_some_and(|b| b.min_distance_to_point(p) > round_up(ball))
-        {
+        if f.bounding_box().is_some_and(|b| box_floor(&b, p) > ball) {
             return true;
         }
         let zone = res.zone().mm();
@@ -162,7 +189,8 @@ impl Part {
         let (Surface::Plane(s), Some(uv)) = (surface, uv) else {
             return false;
         };
-        beside(s.frame(), &uv, &[p], want)
+        let at = Point3::new(Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z));
+        beside(s.frame(), &uv, &[at], want)
             || self
                 .ends
                 .is_some_and(|e| beside(s.frame(), &uv, &e, round_up(by + own)))
@@ -171,23 +199,28 @@ impl Part {
 
 /// Whether `points` all lie more than `by` past one side of the rectangle `uv` of the plane
 /// `f`, the plane's two sides among them: whatever is straight between them is then more than
-/// `by` from it. In intervals; the frame's axes are square and of unit length to rounding, far
-/// within the zone that is in `by`.
-fn beside(f: &Frame, uv: &Extent2d, points: &[Point3], by: f64) -> bool {
-    let o = f.origin();
-    let past = |axis: Vec3, lo: f64, hi: f64| {
-        let along = |p: &Point3| {
-            [(p.x, o.x, axis.x), (p.y, o.y, axis.y), (p.z, o.z, axis.z)]
-                .map(|(a, b, n)| (Ivl::from(a) - Ivl::from(b)) * Ivl::from(n))
-                .into_iter()
-                .fold(Ivl::from(0.0), |s, x| s + x)
-        };
-        points.iter().all(|p| (Ivl::from(lo) - along(p)).lo > by)
-            || points.iter().all(|p| (along(p) - Ivl::from(hi)).lo > by)
+/// `by` from it. For an axis `n` of the frame, a point `p` and any `q` of the rectangle,
+/// `(p - q) . n` is at most `|p - q| |n|`; it is enclosed as it stands, with the axes' own
+/// products, so nothing is taken of their being square or of unit length.
+fn beside(f: &Frame, uv: &Extent2d, points: &[Point3<Ivl>], by: f64) -> bool {
+    let dot = |a: [Ivl; 3], b: [Ivl; 3]| {
+        a.into_iter()
+            .zip(b)
+            .fold(Ivl::from(0.0), |s, (a, b)| s + a * b)
     };
-    past(*f.x(), uv.min().x, uv.max().x)
-        || past(*f.y(), uv.min().y, uv.max().y)
-        || past(f.z().as_vec(), 0.0, 0.0)
+    let axis = |n: Vec3| [n.x, n.y, n.z].map(Ivl::from);
+    let (o, x, y) = (f.origin(), axis(*f.x()), axis(*f.y()));
+    let u = Ivl::new(uv.min().x, uv.max().x);
+    let v = Ivl::new(uv.min().y, uv.max().y);
+    [x, y, axis(f.z().as_vec())].into_iter().any(|n| {
+        let held = u * dot(x, n) + v * dot(y, n);
+        let past = (Ivl::from(by) * dot(n, n).sqrt()).hi;
+        let along = |p: &Point3<Ivl>| {
+            let from = [(p.x, o.x), (p.y, o.y), (p.z, o.z)].map(|(p, o)| p - Ivl::from(o));
+            dot(from, n) - held
+        };
+        points.iter().all(|p| along(p).lo > past) || points.iter().all(|p| -along(p).hi > past)
+    })
 }
 
 /// Whether `curve` over `range` is proved more than `by` from every face of `alone`.
@@ -252,16 +285,19 @@ impl Build<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), StitchError> {
-        let v = match x {
-            Loose::Vertex(v) => v,
-            Loose::Wire(e) => body.edge(e).ok_or_else(lost)?.geometry().ends[0],
+        let [v, last] = match x {
+            Loose::Vertex(v) => [v, v],
+            Loose::Wire(e) => body.edge(e).ok_or_else(lost)?.geometry().ends,
         };
-        let side = side_of(alone, region, body, v, budget, stop)
-            .map_err(|e| self.nesting_error(e, self.name_loose(x), v))?;
-        match side {
-            Some(true) => return Err(self.loose_pending(x, NestingPending::Buried)),
-            None => return Err(self.loose_pending(x, NestingPending::Touching)),
-            Some(false) => {}
+        // each end within its own record: a vertex may stand off the curve's end
+        for v in core::iter::once(v).chain((last != v).then_some(last)) {
+            let side = side_of(alone, region, body, v, budget, stop)
+                .map_err(|e| self.nesting_error(e, self.name_loose(x), v))?;
+            match side {
+                Some(true) => return Err(self.loose_pending(x, NestingPending::Buried)),
+                None => return Err(self.loose_pending(x, NestingPending::Touching)),
+                Some(false) => {}
+            }
         }
         let Loose::Wire(e) = x else { return Ok(()) };
         let edge = body.edge(e).ok_or_else(lost)?;

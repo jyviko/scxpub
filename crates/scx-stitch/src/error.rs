@@ -302,8 +302,9 @@ pub enum NestingPending {
     /// non-manifold point).
     Unclear,
     /// Every vertex of the inner sheet lies on the outer one or is known too loosely to be off
-    /// it, or the containers do not nest: the sheets touch. Of a lone vertex or a wire beside
-    /// a space a sheet closes off: it is not proved clear of the space's faces.
+    /// it, or the containers do not nest: the sheets touch. Of a body, a lone vertex or a wire
+    /// beside a space a sheet closes off: it is not proved clear of the space's faces, which it
+    /// may touch or cross.
     Touching,
     /// A body, a lone vertex or a wire lies in the space a sheet closes off with a solid it is
     /// not joined to: made material, the space would bury it (row PF6547).

@@ -837,32 +837,161 @@ fn a_wire_clear_of_the_closed_space_lets_it_fill() {
     }
 }
 
-/// A free sheet stands 0.5 outside the space's wall. Its first corner is known to 1.2, too loosely
-/// to say so: the next one says it. With every corner so, nothing is proved and the space stays unfilled.
+/// A wire's vertices have records of their own, and may stand off its curve's ends. This one
+/// runs up to 0.01 off the wall. Its last vertex there, known to 0.1, may be in the space, and
+/// so may one 0.01 past the wall, which the curve's box does not reach; known to 0.001 it is
+/// outside. The same with the wire turned round.
 #[test]
-fn a_corner_known_too_loosely_is_no_witness_for_its_sheet() {
-    // at an angle the space's box holds the sheet's, so a corner is classified
-    let at = At::all()[1];
+fn a_wires_end_known_too_loosely_to_be_outside_leaves_the_space_unfilled() {
+    for at in At::all() {
+        let (far, near) = ([12.0, 4.0, 12.0], [10.01, 4.0, 12.0]);
+        for (vertex, accuracy, clear) in [
+            ([9.99, 4.0, 12.0], 0.1, false),
+            (near, 0.1, false),
+            (near, 0.001, true),
+        ] {
+            for turned in [false, true] {
+                let curve = if turned { [near, far] } else { [far, near] };
+                let [a, b] = curve.map(|p| at.point(p));
+                let solid = with_loose(&at.cube(), |d, shell| {
+                    let mut last = VertexRecord::new(at.point(vertex));
+                    last.accuracy = Some(recorded(accuracy));
+                    let last = d.add_vertex(last).unwrap();
+                    let first = d.add_vertex(VertexRecord::new(at.point(far))).unwrap();
+                    let shape = EdgeShape::Curve {
+                        curve: Curve::Line(Line::through(a, b).unwrap()),
+                        interval: Extent1d::new(0.0, 1.0).unwrap(),
+                    };
+                    let ends = if turned { [last, first] } else { [first, last] };
+                    shell
+                        .wires
+                        .push(d.add_edge(EdgeGeom::new(shape, ends)).unwrap());
+                });
+                loose_beside_the_cap(&at, &solid, clear);
+            }
+        }
+    }
+}
+
+/// `free` beside the cube and its cap: the space fills only where `free` is `clear` of it, and
+/// is refused by a face of `free` otherwise.
+#[track_caller]
+fn free_beside_the_cap(at: &At, free: &Brep, solid: bool, clear: bool) {
     let (cube, cap) = (at.cube(), at.cap(10.0));
-    let free = |all: bool| {
+    let own = if solid { vol(free) } else { 0.0 };
+    let mut sheets = refs(&cube, &cap);
+    sheets.push(free);
+    for _ in 0..2 {
+        sheets.reverse();
+        let s = sewn(&sheets, Want::Closed).unwrap();
+        assert_eq!(s.report.inside.len(), usize::from(clear));
+        let want = own + if clear { 1500.0 } else { 1000.0 };
+        let got = vol(&s.done.body);
+        assert!((got - want).abs() < 1e-9 * want, "{got} vs {want}");
+        // a free sheet is no part of a solid, wherever it lies
+        if !solid {
+            continue;
+        }
+        let got = sewn(&sheets, Want::Solid);
+        if clear {
+            assert_eq!(solids(&got.unwrap().done.body), 2);
+            continue;
+        }
+        let Err(StitchError::Unsupported(StitchUnsupported::Nesting {
+            operand,
+            why: NestingPending::Touching,
+            ..
+        })) = got
+        else {
+            panic!("{got:?}")
+        };
+        assert!(core::ptr::eq(sheets[operand.index()], free));
+    }
+}
+
+/// A free sheet runs through the space by two walls, every corner outside (t2's probe): no
+/// corner says that its middle is in the material (row PF7604). Beside a wall, over the top and
+/// round a corner it is clear.
+#[test]
+fn a_free_sheet_through_the_closed_space_leaves_it_unfilled() {
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    for at in At::all() {
+        for (free, clear) in [
+            (at.rect([-1.0, 3.0, 12.0], (x, 12.0), (y, 3.0)), false),
+            (at.rect([-1.0, 3.0, 15.01], (x, 12.0), (y, 3.0)), true),
+            (at.rect([-1.0, -0.01, 11.0], (x, 12.0), (z, 3.0)), true),
+            // laid on the wall it may touch, it is not proved clear
+            (at.rect([10.0, 3.0, 11.0], (y, 3.0), (z, 3.0)), false),
+        ] {
+            free_beside_the_cap(&at, &free, false, clear);
+        }
+    }
+}
+
+/// The same of a solid: a bar and a rod through the space, with no corner in it, and both
+/// beside it, the rod's box reaching into the space's where the axes are turned.
+#[test]
+fn a_free_solid_through_the_closed_space_leaves_it_unfilled() {
+    for at in At::all() {
+        let rod = |y: f64| {
+            let f = at.frame([-1.0, y, 12.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0]);
+            let (r, h) = (Length::from_mm(1.0), Length::from_mm(12.0));
+            scx_make::cylinder(&f, r, h, &mut PlainCx::new().cx(&doc()))
+                .unwrap()
+                .body
+        };
+        let bar = |y: f64| at.block([-1.0, y, 12.0], [12.0, 1.0, 1.0]);
+        for (free, clear) in [
+            (bar(4.0), false),
+            (bar(-1.01), true),
+            (rod(4.0), false),
+            (rod(-1.01), true),
+        ] {
+            free_beside_the_cap(&at, &free, true, clear);
+        }
+    }
+}
+
+/// A free sheet stands 0.5 outside the space's wall. With one corner known only to 1.2 the
+/// sheet may reach into the space, so it stays unfilled, as beside a lone vertex or a wire's
+/// end known no better; known to 0.01 it fills.
+#[test]
+fn a_free_sheet_with_a_corner_known_too_loosely_leaves_the_space_unfilled() {
+    for at in At::all() {
         let b = at.rect(
             [10.5, 3.0, 11.0],
             ([0.0, 1.0, 0.0], 3.0),
             ([0.0, 0.0, 1.0], 3.0),
         );
-        let mut d = b.edit();
-        for (i, v) in b.vertices().map(scx_brep::Vertex::id).enumerate() {
-            if all || i == 0 {
-                d.vertex_mut(v).unwrap().accuracy = Some(recorded(1.2));
-            }
+        for (accuracy, clear) in [(1.2, false), (0.01, true)] {
+            let mut d = b.edit();
+            let v = b.vertices().next().unwrap().id();
+            d.vertex_mut(v).unwrap().accuracy = Some(recorded(accuracy));
+            let free = d.finish(&doc()).unwrap().0;
+            free_beside_the_cap(&at, &free, false, clear);
         }
-        d.finish(&doc()).unwrap().0
-    };
-    for (all, fills) in [(false, true), (true, false)] {
-        let free = free(all);
-        let mut sheets = refs(&cube, &cap);
-        sheets.push(&free);
-        let s = sewn(&sheets, Want::Closed).unwrap();
-        assert_eq!(s.report.inside.len(), usize::from(fills));
+    }
+}
+
+/// Sheets alone: a closed cube of 3 stands 0.5 in from the wall of a closed cube of 10. Its
+/// first corner, known to 1.2, is no witness of where it lies; the next one says it is a cavity.
+#[test]
+fn a_corner_known_too_loosely_is_no_witness_for_its_sheet() {
+    let at = At::all()[1];
+    let mut six = at.hood([0.0; 3], [10.0; 3]);
+    six.push(at.rect([0.0; 3], ([1.0, 0.0, 0.0], 10.0), ([0.0, 1.0, 0.0], 10.0)));
+    let small = at.block([0.5, 3.5, 3.5], [3.0; 3]);
+    let within = small.regions().find(|r| r.is_solid()).unwrap().id();
+    let first = small.vertices().next().unwrap().id();
+    let mut d = small.edit();
+    d.region_mut(within).unwrap().solid = false;
+    d.vertex_mut(first).unwrap().accuracy = Some(recorded(1.2));
+    let sheet = d.finish(&doc()).unwrap().0;
+    let mut sheets = refs(&sheet, &six);
+    for _ in 0..2 {
+        sheets.reverse();
+        let b = sewn(&sheets, Want::Solid).unwrap().done.body;
+        assert!((vol(&b) - 973.0).abs() < 1e-7);
+        assert_eq!(solids(&b), 1);
     }
 }

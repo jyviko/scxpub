@@ -21,8 +21,9 @@
 //!
 //! The signs settle one connected set of faces. Between sets, a closed space is made material
 //! only where every other set, one with a space of its own to fill among them, is proved
-//! outside it: by boxes that do not meet, a vertex past the space's box, or one classified against the
-//! space (the sets' faces do not cross, so one point stands for the set). A set inside is
+//! outside it: by boxes that do not meet; else its faces are proved clear of the space's
+//! ([`skin`](super::skin)), and one point then stands for the set: a vertex past the space's
+//! box, or one classified against the space. A set inside is
 //! [`NestingPending::Buried`], and so is a lone vertex or a wire; one that may touch or cross
 //! the space's faces is [`NestingPending::Touching`] ([`loose`](super::loose)). An answer that cannot be proved is refused by its own name.
 //!
@@ -33,6 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_algo::box_tree::BoxTree;
+use scx_bodyq::BodyqError;
 use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin, RegionId, ShellId, ShellRecord,
@@ -44,6 +46,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 
 use super::loose::Loose;
+use super::skin::Skins;
 use super::{Plan, Unit, finish_defect, lost, not_solid, past, unit_alone};
 use crate::error::{NestingPending, SolidFault, StitchError, StitchUnsupported, too_large};
 use crate::report::Left;
@@ -401,8 +404,9 @@ impl Build<'_> {
     /// Refuses where another connected set of faces lies in a space of `closed`: made
     /// material, the space would bury it. The other sets are the free bodies and sheets, and
     /// the sets with a space of their own in `closed`. Every set whose box meets the space's is
-    /// classified, but one with a vertex past the space's box: a box is only an enclosure, so
-    /// one that reaches past the space's does not put its set outside. A lone vertex or a wire
+    /// proved clear of the space's faces first, and classified by a vertex, but one with a vertex
+    /// past the space's box: a box is only an enclosure, so one that reaches past the space's
+    /// does not put its set outside. A lone vertex or a wire
     /// of the outside is no set of faces: each is put outside on its own.
     fn nothing_held(
         &self,
@@ -445,19 +449,12 @@ impl Build<'_> {
             own.push(find(&mut set, s.set.index()));
             units.push(s.unit);
         }
-        let mut boxes: Vec<Extent3d> = Vec::with_capacity(units.len());
-        for u in &units {
-            let mut bx: Option<Extent3d> = None;
-            for &(f, _) in &u.faces {
-                let fb = body
-                    .face(f)
-                    .and_then(scx_brep::Face::bounding_box)
-                    .ok_or_else(|| self.face_query(f))?;
-                bx = Some(bx.map_or(fb, |b| b.union(fb)));
-            }
-            boxes.push(bx.ok_or_else(lost)?);
-        }
-        let tree = BoxTree::new(boxes.get(..others).ok_or_else(lost)?);
+        let skins = units
+            .iter()
+            .map(|u| Skins::of(body, u).map_err(|f| f.map_or_else(lost, |f| self.face_query(f))))
+            .collect::<Result<Vec<_>, _>>()?;
+        let boxes: Vec<Extent3d> = skins.iter().take(others).map(|s| s.bx).collect();
+        let tree = BoxTree::new(&boxes);
         let loose_boxes = loose
             .iter()
             .map(|&x| {
@@ -467,16 +464,39 @@ impl Build<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let loose_tree = BoxTree::new(&loose_boxes);
         let plan = Plan::trivial(units.len());
-        for ((k, outer), own) in boxes.iter().enumerate().skip(others).zip(own) {
+        for ((k, space), own) in skins.iter().enumerate().skip(others).zip(own) {
+            let outer = &space.bx;
+            let mut walls = None;
             let mut alone = None;
             for j in tree.overlapping(outer, 0.0) {
                 budget.charge(1)?;
-                if roots.get(j) == Some(&own)
-                    || past(body, units.get(j).ok_or_else(lost)?, outer, res)?
-                {
+                if roots.get(j) == Some(&own) {
                     continue;
                 }
                 cx.stop.check()?;
+                // One point tells the side of the whole set only where no face of it meets the
+                // space's.
+                let walls = walls.get_or_insert_with(|| space.tree());
+                let set = skins.get(j).ok_or_else(lost)?;
+                match set.not_clear(space, walls, body, budget, cx.stop) {
+                    Ok(None) => {}
+                    Ok(Some(f)) => {
+                        let (operand, face) = self.name_face(f);
+                        return Err(StitchError::Unsupported(StitchUnsupported::Nesting {
+                            operand,
+                            at: Entity::Face(face),
+                            why: NestingPending::Touching,
+                        }));
+                    }
+                    Err(BodyqError::Exhausted { limit }) => {
+                        return Err(StitchError::Exhausted { limit });
+                    }
+                    Err(BodyqError::Cancelled) => return Err(StitchError::Cancelled),
+                    Err(_) => return Err(lost()),
+                }
+                if past(body, units.get(j).ok_or_else(lost)?, outer, res)? {
+                    continue;
+                }
                 if alone.is_none() {
                     alone = Some(unit_alone(body, &units, k, &plan, *cx.doc)?);
                 }

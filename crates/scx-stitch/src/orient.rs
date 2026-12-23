@@ -44,6 +44,7 @@
 
 mod fill;
 mod loose;
+mod skin;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -340,7 +341,7 @@ impl Build<'_> {
     /// Whether unit `k` lies inside unit `outer`, by a vertex of `k` classified against
     /// `alone` (unit `outer` alone, `region` its solid). A vertex on `outer`, or whose record
     /// reaches it, gives way to the next. One point stands for the unit only as the two units'
-    /// faces do not cross, which valid sheets do not.
+    /// faces do not cross: a space to fill asks that first ([`skin`]), sheets alone do not.
     fn held(
         &self,
         alone: &Brep,
@@ -696,8 +697,7 @@ fn past(body: &Brep, u: &Unit, outer: &Extent3d, res: Resolution) -> Result<bool
         for use_ in face.record().loops.iter().flat_map(|l| &l.uses) {
             for v in body.edge(use_.edge).ok_or_else(lost)?.ends() {
                 let v = body.vertex(v).ok_or_else(lost)?;
-                if outer.min_distance_to_point(v.point()) > scx_brep::need::reach(v.accuracy(), res)
-                {
+                if loose::box_floor(outer, v.point()) > scx_brep::need::reach(v.accuracy(), res) {
                     return Ok(true);
                 }
             }
