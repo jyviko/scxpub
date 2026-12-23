@@ -148923,8 +148923,8 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
 - #34991. `loft_rails_to_point` takes `sections`, one or more, where it took one. Without rails, a loft through sections on to a point was built
   already, and refused where the point is not past the last one (`ApexNotAhead`); the pin's cases for it pass unchanged.
 - Not ported: `loft_row_params`, the pin's spacing of the sections by the mean of their walls' starts. scx keeps the chord lengths its plain
-  lofts have. On one cone or pyramid the two agree, and a cut in a drawn curve moves neither. Elsewhere, both run (release, pin 6fc7c8262c with
-  the app's fixes; volumes in mm3):
+  lofts have. On one cone or pyramid the two agree, and a cut in a drawn curve moves neither. Elsewhere a cut
+  can move both (`PF7220`). The two rules on such sections (release, pin 6fc7c8262c with the app's fixes; volumes in mm3):
 
   | sections, then the point | truth | pin | scx |
   |---|---|---|---|
