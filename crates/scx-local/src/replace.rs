@@ -148,6 +148,7 @@ mod continued;
 mod flip;
 mod kept;
 mod nodes;
+mod past_tangent;
 mod reach;
 #[cfg(test)]
 pub(crate) mod retry_tests;
@@ -188,7 +189,8 @@ pub enum GapCause {
         /// The face.
         face: FaceId,
     },
-    /// The new surfaces of the edge's two faces have no one curve through its new ends.
+    /// The new surfaces of the edge's two faces have no one curve through its new ends, or only
+    /// one past the tangent line of a shell's open face, where that face is not continued.
     NoCurve {
         /// The edge.
         edge: EdgeId,
@@ -3352,6 +3354,7 @@ impl Work<'_, '_> {
             };
             edges.insert(e, new);
         }
+        self.runs_past_tangent(&edges, &steps)?;
         dropped.extend(gone);
         if let Some(&face) = at_apex.first() {
             return Err(ReplaceRefusal::ConePastApex { face }.into());
