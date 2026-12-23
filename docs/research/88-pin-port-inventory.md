@@ -149730,3 +149730,20 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
   end asked no level finer keeps the even cut's points (`an_end_at_level_zero_keeps_the_even_points`).
 - A search over a stated sizing before anything is asked. The sizing and the cuts are both charged to the edge's share (`// perf:` at the site).
 - sampled: none. retries: none after a refusal. pin-shape: none. splits: none. solidcore bugs: none.
+
+## PF7096 as built (12-23): a sampled rail's gap is read at each bulge's peak
+
+- Case: the case lab's `hole_rim_over_round` `hx_11_chamfer_8_1_nurbs`: a hole's rim beside the round of a block's edge, chamfered 8.1, the
+  faces NURBS. Sample refused it `blend_too_large` (fits 4.57); the same body with its elementary faces builds the truth, 21619.443628.
+- Cause, a bound recorded below the gap it bounds: `geom::sampled_gap` read the rail's distance from its face at 65 even stations and at each
+  knot span's ends and middle. One bulge peaks off its span's middle: read 1.0186e-5, recorded 1.120e-5 with the pin's gain of 1.1, its
+  certified gap 1.30867e-5 to 1.30874e-5. The finish found 1.195e-5 at a station of its own (`PcurveOffEdge`), and `blend_turned` answered
+  that failure with a size.
+- Now: each bulge at least half as high as the highest is followed to its peak between the stations beside it, six steps of a third. Here it
+  reads 1.30828e-5. That is past the trace's reach, so the certified enclosure is recorded in its place.
+- What it proves: nothing. A bulge narrower than the stations is not seen, and one under half the highest is not followed. The read is still
+  at most the gap, so the records keep their sampled mark and the gain of 1.1.
+- A finish refused by `PcurveOffEdge` comes out as it is, `blend_finish`, with no size named: a bound read short is not a size.
+- Tests: scx-blend `a_bulge_that_peaks_off_its_spans_middle_is_read_at_its_peak`,
+  `a_use_past_its_recorded_bound_is_refused_as_it_is_and_names_no_size`; the lab point, now held to the truth.
+- sampled: no new site; `sampled_gap` reads more. retries: none.
