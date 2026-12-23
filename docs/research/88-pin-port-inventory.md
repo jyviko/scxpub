@@ -149365,3 +149365,56 @@ chords cross a hundredth or two from an end, and a cut there (the pin's `untangl
 - Open: SolidCraft's path at d 33.8, chords 0.005 and 0.004, is refused `Defect(Crack)` on edge 30, on main too. Beside the shared ends
   the two edges take each other's nodes, and a sliver there is wound the other way round.
 - sampled: none. retries: none new. slow-downs: none measured.
+## PF3782 as built (2026-12-23): the crease ring's round on the sampled net under Sample
+
+`crease_ring` (the round round a boss's foot whose rail runs off the other face, pin #17016 and PF6104)
+built its round on the certified net in every mode. The net's crossings with the faces beside it choose the
+round's loops (one arc, a pair across the seam, a dip, a far cut, or a refusal), so the net is a decision,
+as at a turn mitre: `geom::NetPlan` sends the run through the `TurnNet` fork (Owed 201, its scope extended).
+Prove and Defer keep the certified net; Sample takes the pin's sampled fit on the same certified trace.
+- Records under Sample: the creases' edges keep the branch's distance (from the crossing of the net with the
+  face; it is no bound to the exact round's crossing), their uses on the round the residual plus the net's
+  sampled gap, the rails' uses the net's sampled distance, all `Basis::Decided { TurnNet }`. The use on the
+  cut face keeps its certified residual. The operation is noted (`Cx::rest_pending`, then placed on the
+  round), so memos filled meanwhile and the report say so. An exact net is unmarked. A net kept because its
+  own proof did not close is refused as before.
+- sampled: `TurnNet`'s one fork (`Ctx::open_net`), arms prove+sample. retries: none. splits: none.
+- Tests: `lean_boss_round_past_rod_end` holds all three modes at thirteen leans, on both sides of both changes
+  of topology (29.869446, 30.312363), and the refusals between; Prove and Defer to 1e-9 mm³ of the derived
+  volume, unmarked and the same body; Sample within 1.055e-5 mm³, an estimate for regressions (the fit's
+  tolerance over the round's area) and not a bound.
+
+
+
+## PF6661 as built (12-22): law rounds at a turn of NURBS faces
+
+One linear law round a whole sharp loop built on planes and was refused on the same body's NURBS twin. Not PF6017's cause
+(a crowded crossing sent to the setback fill): here a plain turn of two rounds was sent there because its supports were
+no planes. No NURBS face is read as a plane; the turn takes the nets' mitre, as the pin's two-fillet mitre
+(`calc_nx2_vert_fillet_x_fillet`) meets its two fillet surfaces whatever they lie on.
+
+- `law_turn::takes`: two nets go by the tests two nets of one radius go by (`turn::closes`, `nets_side_turn`, `stepped`).
+- `geom`: a varying rolling ball may end at a turn on its net of touch circles, not only on the exact cone.
+- The knot lines the rails cross are PF6407's and PF6639's (`net/lines.rs`).
+- volumes: the integral over the top face of the deeper of the two cuts, with no kernel. For the balls it gives the
+  pin's figures on planes to every digit; for the cross-section round, `[1,2]` beside `[2,3]` gives 18.314741794, a
+  turn on planes that was refused and now builds.
+- left: two balls' laws of unlike radii at the turn (`[1,2]` beside `[2,3]`) still refuse `blend_mitre` on nets.
+  `stepped_mitre` cuts the side face on the kept net widened past its end, but marches the seam on the net as it is
+  (`march_rounds`). A touch circle leans along its edge, so the seam's end lies 0.00715 past that net's box (a
+  cross-section round's lies on it, and builds); the foot is held to the box and the march declines.
+- the smooth law 4 -> 6 -> 4 round the same loops builds too, on planes and on nets: 78508.542162 in the pocket and
+  100593.377806 off the box, the integral of the lowest ball over each point (its linear law gives the figures above).
+- `turn::sampled::two_point_mitre` (row PF6759): under Sample a mitre's pcurves are fitted on the two nets and stand off
+  its curve where the nets part. That distance was measured only where the rounds share one radius; two laws' mitre
+  recorded the trace's gap alone, an understated bound: of 66 mitres of laws (24 turns and 6 loops, on planes and nets)
+  37 stand farther off than was recorded, by 9% at worst (5.4047e-6 seen, 4.9610e-6 recorded). No wrong shape. It is
+  measured for every sampled mitre now, none of the 66 is understated, and both uses record it past the zone.
+- the pin has no call for laws on two edges at once. Asked in two steps on the block (a law and a constant in either
+  order, or two laws; both sections), scx removes the pin's volume to 1e-9 each time, on planes and on nets; `[1,2]`
+  and then constant 2 gives 13.313118843, the integral of the turn. Asked at once with the section square to the edge,
+  that turn builds on nets and is refused `blend_via_setback` on planes: one round is a cylinder and the other a net,
+  and no mitre takes the mixed pair yet.
+- sampled: no new site; the nets' mitres keep their own. retries: none new. slow-downs: one certified gap search on each
+  net for a sampled mitre of unlike or varying radii, 21 to 28 million instructions (planes `[1,2]` twice 121 to 142
+  million, nets' balls `[1,2]` twice 269 to 297 million; 9 to 18% of the operation).

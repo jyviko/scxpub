@@ -9,6 +9,8 @@
     clippy::panic
 )]
 
+use std::sync::Arc;
+
 use scx_blend::rolling_corner::RollingBallWhy;
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, CornerAt, CornerChoice, EdgeLaw, FillError, InsertError, Size,
@@ -19,10 +21,13 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
 use scx_testkit::bodies::made;
 
@@ -151,24 +156,36 @@ fn rolling_ball_laws_at_a_turn_mitre_as_the_pin_does() {
 }
 
 /// The cross-section round of the same laws (scx's own round, a circle of the law's radius
-/// in each plane across the edge, and a little larger than the ball's) mitres where its side
-/// rails leave the sharp edge at one point, two nets met by their intersection. Where they
-/// reach it apart, no mitre of nets is built: refused at the route as before, a zero end by
-/// the law before any trace (`size_law_not_positive`, as beside the radius), a positive one
-/// as the vertex blend's (`blend_via_setback`).
+/// in each plane across the edge, and a little larger than the ball's) mitres as two nets met
+/// by their intersection, whether its side rails leave the sharp edge at one point or apart
+/// (row `PF6661`: the deeper round's then cut by the other's side face). A zero end is refused
+/// by the law before any trace (`size_law_not_positive`, as beside the radius).
+///
+/// The volumes are the integral over the top face of the deeper of the two rounds' cuts, apart
+/// from the kernel: `(x, y)` from the vertex, the round along x cuts to the depth
+/// `a - sqrt(a^2 - (a - y)^2)` where `y < a = a(x)`, the round along y to the same of `b(y)`
+/// and `x` (Gauss, settled to 1e-9; the same integral of the balls' cones gives the pin's
+/// figures above to every digit).
 #[test]
-fn cross_section_laws_at_a_turn_mitre_where_their_side_rails_meet() {
-    let (body, out) = rounded(&[[1.0, 2.0], [1.0, 2.0]], LawRound::CrossSection);
-    let out = out.unwrap().done.body;
-    assert_eq!(class(&out), Class::Solid);
-    assert_eq!(out.faces().count(), 8);
-    let got = removed(&body, &out);
-    // larger than the balls' 9.8786, by the circles' lean over a ball's touch circle
-    assert!(got > 9.878_564_574 && got < 9.95, "{got}");
+fn cross_section_laws_at_a_turn_mitre_as_their_union() {
+    for (laws, want) in [
+        ([[1.0, 2.0], [1.0, 2.0]], 9.910_933_970),
+        ([[2.0, 1.0], [2.0, 1.0]], 9.301_825_427),
+        ([[1.0, 2.0], [2.0, 3.0]], 18.314_741_794),
+    ] {
+        let (body, out) = rounded(&laws, LawRound::CrossSection);
+        let out = out.unwrap_or_else(|e| panic!("{laws:?}: {e:?}")).done.body;
+        assert_eq!(class(&out), Class::Solid, "{laws:?}");
+        assert_eq!(out.faces().count(), 8, "{laws:?}");
+        let got = removed(&body, &out);
+        assert!(
+            (got - want).abs() <= 1e-6 * want,
+            "{laws:?}: removed {got}, the integral {want}"
+        );
+    }
     for (laws, name) in [
         ([[0.0, 2.0], [1.0, 2.0]], "trace_size"),
         ([[0.0, 2.0], [2.0, 2.0]], "trace_size"),
-        ([[1.0, 2.0], [2.0, 3.0]], "blend_via_setback"),
     ] {
         let (_, out) = rounded(&laws, LawRound::CrossSection);
         let err = out.unwrap_err();
@@ -336,7 +353,7 @@ fn three_variable_laws_ending_on_one_ball_are_its_sphere() {
         assert_eq!(out.faces().count(), 10, "{laws:?}");
         let spheres = out
             .faces()
-            .filter(|f| matches!(f.surface(), scx_surface::Surface::Sphere(s) if (s.radius().mm() - big).abs() < 1e-9))
+            .filter(|f| matches!(f.surface(), Surface::Sphere(s) if (s.radius().mm() - big).abs() < 1e-9))
             .count();
         assert_eq!(spheres, 1, "{laws:?}");
         let got = removed(&body, &out);
@@ -450,7 +467,7 @@ fn largest_seam_angle(body: &Brep) -> f64 {
             .map(|f| f.surface().clone())
             .collect();
         let [s0, s1] = faces.as_slice() else { continue };
-        let nurbs = |s: &scx_surface::Surface| matches!(s, scx_surface::Surface::Nurbs(_));
+        let nurbs = |s: &Surface| matches!(s, Surface::Nurbs(_));
         if nurbs(s0) == nurbs(s1) {
             continue;
         }
@@ -460,7 +477,7 @@ fn largest_seam_angle(body: &Brep) -> f64 {
         for k in 1..16 {
             let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 16.0;
             let p = curve.point(t);
-            let normal = |s: &scx_surface::Surface| {
+            let normal = |s: &Surface| {
                 let foot = s
                     .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
                     .unwrap();
@@ -508,7 +525,7 @@ fn three_variable_laws_with_end_balls_apart_meet_a_coons_corner() {
         assert_eq!(out.faces().count(), 10, "{laws:?}");
         let nurbs = out
             .faces()
-            .filter(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+            .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
             .count();
         assert_eq!(nurbs, 1, "{laws:?}");
         let got = removed(&body, &out);
@@ -532,7 +549,6 @@ fn three_variable_laws_with_end_balls_apart_meet_a_coons_corner() {
 /// `i` with that support, `r_i(s)` from leg `i`'s edge line at its station `s` (the block's
 /// faces are square, so the foot is `r` from the edge). The number of points read.
 fn rails_at_law(body: &Brep, laws: &[[f64; 2]; 3]) -> usize {
-    use scx_surface::Surface;
     // each leg: its direction from (0, 0, 10) and its supports' tests
     let dirs = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
     let mut n = 0;
@@ -726,7 +742,7 @@ fn the_rolling_ball_takes_laws_ending_on_one_ball() {
             assert_eq!(out.faces().count(), 10, "{laws:?} {i}");
             let spheres = out
                 .faces()
-                .filter(|f| matches!(f.surface(), scx_surface::Surface::Sphere(s) if (s.radius().mm() - big).abs() < 1e-9))
+                .filter(|f| matches!(f.surface(), Surface::Sphere(s) if (s.radius().mm() - big).abs() < 1e-9))
                 .count();
             assert_eq!(spheres, 1, "{laws:?} {i}");
         }
@@ -745,5 +761,250 @@ fn the_rolling_ball_takes_laws_ending_on_one_ball() {
                 other => panic!("{laws:?} {i}: {other:?}"),
             }
         }
+    }
+}
+
+/// How the block's faces are written in the turns on nets below.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Written {
+    /// Planes.
+    Planes,
+    /// Each face its exact NURBS image, degree 1 each way ([`scx_bodyq::nurbs_twin`]).
+    Nets,
+    /// The same images raised to degree 3 by 2, with a knot inserted each way: the same
+    /// planes by other nets.
+    Refined,
+    /// The images, with the face at `z = 10` (`true`) or at `y = 0` bowed outward by 0.05 at
+    /// its middle, its four edges kept: a support that is no plane.
+    Bowed(bool),
+}
+
+/// The block with its faces so written.
+fn written(how: Written) -> Brep {
+    let body = block();
+    if how == Written::Planes {
+        return body;
+    }
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let faces: Vec<_> = twin.faces().map(scx_brep::Face::id).collect();
+    let mut draft = twin.edit();
+    for id in faces {
+        let Surface::Nurbs(net) = &draft.face_mut(id).unwrap().surface else {
+            panic!("a face of the twin is no net");
+        };
+        let net = NurbsSurface::clone(net);
+        let mid = net.domain().mid();
+        let at = net.point([mid.x, mid.y], [Approach::Above; 2]).unwrap();
+        let new = match how {
+            Written::Refined => net
+                .elevate(ParamAxis::U, 2)
+                .and_then(|n| n.elevate(ParamAxis::V, 1))
+                .and_then(|n| n.insert_knot(ParamAxis::U, mid.x, 1))
+                .and_then(|n| n.insert_knot(ParamAxis::V, mid.y, 1))
+                .unwrap(),
+            Written::Bowed(top) if at[if top { 2 } else { 1 }] == if top { 10.0 } else { 0.0 } => {
+                let net = net
+                    .elevate(ParamAxis::U, 1)
+                    .and_then(|n| n.elevate(ParamAxis::V, 1))
+                    .unwrap();
+                let mut points = net.points().clone();
+                // the middle one of 3 by 3, which weighs 1/4 at the middle
+                let p = &mut points.row_mut(1).unwrap()[1];
+                if top {
+                    p[2] += 0.2;
+                } else {
+                    p[1] -= 0.2;
+                }
+                net.with_points(points).unwrap()
+            }
+            _ => continue,
+        };
+        draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(new));
+    }
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// The turn of `laws` on the block so `written`, no face promoted to its plane, in `proofs`.
+fn turned(
+    how: Written,
+    laws: [[f64; 2]; 2],
+    round: LawRound,
+    proofs: Proofs,
+) -> (Brep, Result<Blended, InsertError>) {
+    let body = written(how);
+    let (v0, edges) = corner(&body);
+    let asks: Vec<BlendAsk> = laws
+        .iter()
+        .zip(edges)
+        .map(|(&l, e)| BlendAsk {
+            edges: vec![e],
+            size: sized(l, v0, round),
+            section: Section::Circle,
+        })
+        .collect();
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(&body, &asks, &mut cx);
+    (body, out)
+}
+
+/// Two laws at a turn of a block whose faces are NURBS nets mitre as they do on its planes
+/// (row `PF6661`): a net is not read as the plane it happens to be, so the rounds are nets, the
+/// balls' of their touch circles, met by their intersection. The volumes are the integrals of
+/// [`cross_section_laws_at_a_turn_mitre_as_their_union`] and, for the balls, of their cones
+/// (`a + k^2 y - sqrt(2 (1 + k^2) a y - (1 - k^4) y^2)` deep, `k` the law's slope), which the
+/// pin's figures on planes agree with to every digit.
+#[test]
+fn laws_at_a_turn_of_nets_mitre_as_on_planes() {
+    for (laws, round, want) in [
+        (
+            [[1.0, 2.0], [1.0, 2.0]],
+            LawRound::RollingBall,
+            9.878_564_574,
+        ),
+        (
+            [[2.0, 1.0], [2.0, 1.0]],
+            LawRound::RollingBall,
+            9.272_291_350,
+        ),
+        (
+            [[1.0, 2.0], [2.0, 2.0]],
+            LawRound::RollingBall,
+            13.297_424_864,
+        ),
+        (
+            [[1.0, 2.0], [1.0, 2.0]],
+            LawRound::CrossSection,
+            9.910_933_970,
+        ),
+        (
+            [[1.0, 2.0], [2.0, 2.0]],
+            LawRound::CrossSection,
+            13.313_118_843,
+        ),
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (body, out) = turned(Written::Nets, laws, round, proofs);
+            let out = out
+                .unwrap_or_else(|e| panic!("{laws:?} {round:?} {proofs:?}: {e:?}"))
+                .done
+                .body;
+            assert_eq!(class(&out), Class::Solid, "{laws:?} {round:?} {proofs:?}");
+            assert_eq!(out.faces().count(), 8, "{laws:?} {round:?} {proofs:?}");
+            let got = removed(&body, &out);
+            assert!(
+                (got - want).abs() <= 1e-5 * want,
+                "{laws:?} {round:?} {proofs:?}: removed {got}, the integral {want}"
+            );
+        }
+    }
+}
+
+/// The same turns of balls on the block's planes written by finer nets, and with the top face
+/// bowed off its plane (row `PF6661`): a knot line the rails cross, an inserted knot or a face's
+/// old rim past which its net is ruled on, is no fold of the balls. The refined nets are the
+/// same planes, so the volumes are the integrals above. The bowed top's are the same integral
+/// with each ball's centre solved off the bowed face (`z = 10 + 0.8 u (1 - u) v (1 - v)`,
+/// `x = 10 u`, `y = 10 v`) and the cut at a point the drop to the highest ball over it (Gauss,
+/// settled to 1e-9; with no bow it gives 9.878564574 again).
+#[test]
+fn a_knot_line_under_a_law_round_is_no_fold() {
+    for (how, laws, want) in [
+        (Written::Refined, [[1.0, 2.0], [1.0, 2.0]], 9.878_564_574),
+        (Written::Refined, [[2.0, 1.0], [2.0, 1.0]], 9.272_291_350),
+        (
+            Written::Bowed(true),
+            [[1.0, 2.0], [1.0, 2.0]],
+            9.636_116_628,
+        ),
+        (
+            Written::Bowed(true),
+            [[2.0, 1.0], [2.0, 1.0]],
+            9.036_822_893,
+        ),
+    ] {
+        let (body, out) = turned(how, laws, LawRound::RollingBall, Proofs::Sample);
+        let out = out
+            .unwrap_or_else(|e| panic!("{how:?} {laws:?}: {e:?}"))
+            .done
+            .body;
+        assert_eq!(class(&out), Class::Solid, "{how:?} {laws:?}");
+        assert_eq!(out.faces().count(), 8, "{how:?} {laws:?}");
+        let got = removed(&body, &out);
+        assert!(
+            (got - want).abs() <= 1e-5 * want,
+            "{how:?} {laws:?}: removed {got}, the integral {want}"
+        );
+    }
+}
+
+/// The mitre of two law rounds' nets under Sample is traced between two points, its pcurves
+/// fitted on the two nets, and says how far they stand from it (row `PF6661`): the edge between
+/// the rounds is recorded at no less than the most either use is seen to stand off it.
+/// Before the distance was measured the turn of balls `[1, 2]` twice on nets recorded 3.4614e-6
+/// under 3.7372e-6 seen, and `[4, 1]` twice on planes 4.8493e-6 under 4.8496e-6.
+#[test]
+fn a_sampled_mitre_of_two_laws_records_how_far_its_uses_stand() {
+    let ball = LawRound::RollingBall;
+    let across = LawRound::CrossSection;
+    for (how, laws, round) in [
+        (Written::Planes, [[1.0, 2.0], [1.0, 2.0]], across),
+        (Written::Planes, [[2.0, 1.0], [2.0, 1.0]], across),
+        (Written::Planes, [[4.0, 1.0], [4.0, 1.0]], across),
+        (Written::Nets, [[1.0, 2.0], [1.0, 2.0]], ball),
+        (Written::Nets, [[2.0, 1.0], [2.0, 1.0]], ball),
+        (Written::Nets, [[1.0, 2.0], [2.0, 2.0]], ball),
+    ] {
+        let zone = Document::default().resolution().zone().mm();
+        let (_, out) = turned(how, laws, round, Proofs::Sample);
+        let out = out
+            .unwrap_or_else(|e| panic!("{how:?} {laws:?}: {e:?}"))
+            .done
+            .body;
+        assert_eq!(class(&out), Class::Solid, "{how:?} {laws:?}");
+        let mut mitres = 0;
+        for e in out.edges() {
+            let uses: Vec<_> = e.uses().collect();
+            let round = |s: &Surface| matches!(s, Surface::Procedural(_));
+            if !uses.iter().all(|u| round(u.face().surface())) {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                panic!("a mitre is a curve");
+            };
+            mitres += 1;
+            let recorded = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+            for u in uses {
+                let scx_brep::UseGeom::Pcurve { curve: image, .. } = u.geom() else {
+                    panic!("a mitre's use has a curve");
+                };
+                let seen = (0..=1024)
+                    .map(|k| {
+                        let t = interval.min() + interval.length() * f64::from(k) / 1024.0;
+                        (u.face().surface().point(image.point(t)) - curve.point(t)).length()
+                    })
+                    .fold(0.0, f64::max);
+                // the evaluation's own rounding, on coordinates up to 10
+                assert!(
+                    seen <= recorded + 1e-13,
+                    "{how:?} {laws:?}: a use stands {seen} off, {recorded} recorded, {:?}",
+                    u.bound()
+                );
+                let held = u.bound().map_or(0.0, |r| r.acc.length().mm());
+                assert!(
+                    seen <= held.max(zone),
+                    "{how:?} {laws:?}: a use stands {seen} off, {held} bound"
+                );
+            }
+        }
+        assert_eq!(mitres, 1, "{how:?} {laws:?}");
     }
 }

@@ -47,20 +47,28 @@ pub(crate) fn analytic_round(ask: &BlendAsk) -> bool {
         }
 }
 
-/// Whether `corner` is a turn of two circular rounds on line edges between planes, at a
-/// vertex of one other edge, at least one of the rounds sized by a radius law, that the
-/// mitre builds: both analytic ([`analytic_round`]; [`crate::turn::exact_mitre`], its side
-/// turn where the side rails reach the sharp edge apart), or two nets whose side rails leave
-/// at one point ([`crate::turn::closes`], [`crate::turn::net_mitre`]). Any other law turn is
-/// the vertex blend's, refused at the route as before.
+/// Whether `corner` is a turn of two circular rounds at a vertex of one other edge, at least
+/// one of the rounds sized by a radius law, that a mitre builds, whatever its supports:
+///
+/// - both analytic, on line edges between planes ([`analytic_round`];
+///   [`crate::turn::exact_mitre`], its side turn where the side rails reach the sharp edge
+///   apart);
+/// - two nets, by the tests the router reads for two nets of one radius each (row `PF6661`):
+///   their side rails leaving at one point ([`crate::turn::closes`],
+///   [`crate::turn::net_mitre`]); apart on a plane support
+///   ([`crate::turn::nets_side_turn`]); apart on any other, a NURBS face lying in a plane
+///   among them ([`crate::turn::stepped`]).
+///
+/// The nets' routes read the traced rails and the supports as they are, so they ask nothing of
+/// the supports' kind, as the pin's two-fillet mitre does not. Any other law turn is the
+/// vertex blend's, refused at the route as before.
 pub(crate) fn takes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
     let [a, b] = corner.blended() else {
         return false;
     };
     let round = |e| {
         ask_of(plan, asks, e).filter(|k| {
-            plane_round(body, e)
-                && k.section == Section::Circle
+            k.section == Section::Circle
                 && match &k.size {
                     Size::Radius(_) => true,
                     Size::Law(law) => law.measure() == Measure::Radius,
@@ -71,10 +79,16 @@ pub(crate) fn takes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner
     let (Some(x), Some(y)) = (round(*a), round(*b)) else {
         return false;
     };
+    let exact = [(a, x), (b, y)]
+        .iter()
+        .all(|(e, k)| plane_round(body, **e) && analytic_round(k));
     matches!(corner.kind(), CornerKind::Turn)
         && corner.others().len() == 1
         && [x, y].iter().any(|k| matches!(k.size, Size::Law(_)))
-        && ((analytic_round(x) && analytic_round(y)) || crate::turn::closes(body, plan, corner))
+        && (exact
+            || crate::turn::closes(body, plan, corner)
+            || crate::turn::nets_side_turn(body, plan, corner)
+            || crate::turn::stepped(body, plan, corner))
 }
 
 /// The section of the deeper round's cone `cone` by the shallower round's side plane `plane`

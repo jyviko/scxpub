@@ -333,6 +333,76 @@ fn one_law_round_a_loop_fills_the_cones_volume() {
     }
 }
 
+/// The same loops on the bodies' NURBS twins (row `PF6661`), in both modes: no face is read as
+/// the plane it lies in, so each round is the net of its balls' touch circles and each corner
+/// two nets' mitre, and the volume is the cones' integral as on the planes.
+#[test]
+fn one_law_round_a_loop_of_nurbs_faces_fills_the_same_volume() {
+    for (shape, stations, r1, want) in [
+        ("loop_in", "two", 6.0, 78_439.563_369),
+        ("loop_in", "three", 4.0, 78_436.591_805),
+        ("loop_out", "two", 6.0, 100_708.018_840),
+        ("loop_out", "three", 4.0, 100_711.053_310),
+    ] {
+        let case = load(
+            CASE,
+            &at(&[
+                ("shape", text(shape)),
+                ("loop_law", text("whole")),
+                ("stations", text(stations)),
+                ("nurbs", text("on")),
+                ("r0", Value::Num(4.0)),
+                ("r_mid", Value::Num(6.0)),
+                ("r1", Value::Num(r1)),
+            ]),
+        )
+        .unwrap_or_else(|e| unreachable!("{e}"));
+        for m in run(&case, &Mode::BOTH).modes {
+            assert!(clean(Some(&m)), "{shape} {stations} {r1}: {m:?}");
+            assert!(
+                m.volume.is_some_and(|(v, _)| (v - want).abs() < 1e-3),
+                "{shape} {stations} {r1}: want {want}: {m:?}"
+            );
+        }
+    }
+}
+
+/// The loops with the law smooth, 4 -> 6 -> 4 through one cubic, on planes and on their NURBS
+/// twins, in both modes (row `PF6661`). The volumes are apart from both kernels: over each
+/// point near the loop the round fills (or takes) the larger of its two edges' heights, each
+/// that of the lowest ball of the law over the point, `r(s) - sqrt(2 r(s) d - d^2 - (x - s)^2)`
+/// least over the stations `s`. Midpoint rule with 400, 800 and 1600 divisions each way,
+/// extrapolated (each step a quarter of the one before); the same integral of the linear law
+/// gives the two figures above to every digit.
+#[test]
+fn one_smooth_law_round_a_loop_fills_the_balls_volume() {
+    for (shape, want) in [("loop_in", 78_508.542_162), ("loop_out", 100_593.377_806)] {
+        for nurbs in ["off", "on"] {
+            let case = load(
+                CASE,
+                &at(&[
+                    ("shape", text(shape)),
+                    ("loop_law", text("whole")),
+                    ("stations", text("three")),
+                    ("law", text("smooth")),
+                    ("nurbs", text(nurbs)),
+                    ("r0", Value::Num(4.0)),
+                    ("r_mid", Value::Num(6.0)),
+                    ("r1", Value::Num(4.0)),
+                ]),
+            )
+            .unwrap_or_else(|e| unreachable!("{e}"));
+            for m in run(&case, &Mode::BOTH).modes {
+                assert!(clean(Some(&m)), "{shape} {nurbs}: {m:?}");
+                assert!(
+                    m.volume.is_some_and(|(v, _)| (v - want).abs() < 1e-3),
+                    "{shape} {nurbs}: want {want}: {m:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Simpson's rule on `[a, b]` in 400 steps.
 fn simpson(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
     let n = 400_u32;

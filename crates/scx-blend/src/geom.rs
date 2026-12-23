@@ -4055,13 +4055,17 @@ fn ready(
                         })
                     || (matches!(at, EndAt::Join(..))
                         && kind == Some(CornerKind::Join(JoinKind::Plain)))
-                    // a turn's mitre (row PF712) meets the exact cone as an analytic round,
-                    // and three cones ending on one ball meet its sphere (row PF1244,
-                    // [`crate::law_ball`]; the corner's route decided which)
+                    // a turn's mitre meets the exact cone as an analytic round (row PF712) and
+                    // the net of the touch circles as a net (row PF6661: the mitre reads the
+                    // two surfaces and their rails, no section across the edge); the corner's
+                    // route decided which ([`crate::law_turn::takes`])
+                    || (matches!(at, EndAt::Corner(..)) && kind == Some(CornerKind::Turn))
+                    // three cones ending on one ball meet its sphere (row PF1244,
+                    // [`crate::law_ball`])
                     || (matches!(at, EndAt::Corner(..))
                         && matches!(
                             kind,
-                            Some(CornerKind::Turn | CornerKind::Meet {
+                            Some(CornerKind::Meet {
                                 bend: Some(crate::plan::Bend::Convex)
                             })
                         )
