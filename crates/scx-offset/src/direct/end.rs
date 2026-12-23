@@ -206,6 +206,10 @@ fn section(
         return Err(super::topology(&[id]));
     }
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+    made.report = Report {
+        work: budget.used(),
+        ..made.report
+    };
     Ok(Some(made))
 }
 
@@ -295,22 +299,75 @@ pub(super) fn recess(
     })?;
     if event.is_none() {
         if d > 0. {
-            return cx.metered(&mut budget, |cx| {
+            let result = cx.metered(&mut budget, |cx| {
                 super::return_bevel::restore(b, id, p, n, d, request, cx)
-            });
+            })?;
+            return Ok(result.map(|mut made| {
+                made.report = Report {
+                    work: budget.used(),
+                    ..made.report
+                };
+                made
+            }));
         }
         if scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))?.is_none() {
             return Ok(None);
         }
     }
-    let stock = if matches!(event, Some(flat::Event::Shorten | flat::Event::Gone(_))) {
-        // Rejoin the wall before cutting. The original plane would
-        // truncate the new section on the outward stroke.
-        let mut healed = super::stage(
+    let lift = match event {
+        Some(flat::Event::Lift(up)) => Some(up),
+        _ => None,
+    };
+    let remove = lift.unwrap_or(id);
+    let stock =
+        if lift.is_some() || matches!(event, Some(flat::Event::Shorten | flat::Event::Gone(_))) {
+            // Rejoin the wall before cutting. The original plane would
+            // truncate the new section on the outward stroke.
+            let mut healed = super::stage(
+                cx,
+                &mut budget,
+                |cx| {
+                    scx_local::delete_faces(b, &[remove], cx)
+                        .map(Done::kind)
+                        .map_err(|e| match e {
+                            scx_local::LocalError::Stopped => OffsetError::Stopped,
+                            other => OffsetError::Local(other),
+                        })
+                },
+                |v| Some(&v.report),
+            )?;
+            if let Some(flat::Event::Gone(left)) = event {
+                if let Some(left) = left {
+                    healed = without(healed, id, left, cx)?;
+                }
+                cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
+                healed.report = Report {
+                    work: budget.used(),
+                    ..healed.report
+                };
+                return Ok(Some(healed));
+            }
+            healed
+        } else {
+            Done::new(
+                b.clone(),
+                scx_brep::Changes::default(),
+                Report::empty(budget.used()),
+            )
+        };
+    // The oblique plane was picked. Removing the square end
+    // reunites its chord on the axial side. Move the oblique
+    // support there and trim it back to the untouched square end.
+    if remove != id {
+        let kept = stock.changes.faces.kept(id);
+        let [picked] = kept.as_slice() else {
+            return Err(super::topology(&[id]));
+        };
+        let moved = super::stage(
             cx,
             &mut budget,
             |cx| {
-                scx_local::delete_faces(b, &[id], cx)
+                scx_local::replace_faces(&stock.body, &[(*picked, target.clone())], cx)
                     .map(Done::kind)
                     .map_err(|e| match e {
                         scx_local::LocalError::Stopped => OffsetError::Stopped,
@@ -319,25 +376,16 @@ pub(super) fn recess(
             },
             |v| Some(&v.report),
         )?;
-        if let Some(flat::Event::Gone(left)) = event {
-            if let Some(left) = left {
-                healed = without(healed, id, left, cx)?;
-            }
-            cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
-            healed.report = Report {
-                work: budget.used(),
-                ..healed.report
-            };
-            return Ok(Some(healed));
-        }
-        healed
-    } else {
-        Done::new(
-            b.clone(),
-            scx_brep::Changes::default(),
-            Report::empty(budget.used()),
-        )
-    };
+        let cap = b.face(remove).ok_or_else(|| super::topology(&[id]))?;
+        return section(
+            stock.then(moved),
+            remove,
+            cap.surface(),
+            cap.shell(FaceSide::Back).region().is_solid(),
+            cx,
+            budget,
+        );
+    }
     section(stock, id, target, behind, cx, budget)
 }
 

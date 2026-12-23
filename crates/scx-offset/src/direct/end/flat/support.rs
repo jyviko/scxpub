@@ -184,9 +184,16 @@ impl Wall {
     }
 
     /// Whether nothing of the bar at `cap` lies past both planes, by more than `clear`. A
-    /// point past both has `(y - p).n + (y - q).m >= 0`.
-    pub(super) fn apart(&self, cap: Side, (p, n): Side, (q, m): Side, clear: f64) -> bool {
-        let (n, m) = (stored(n), stored(m));
+    /// point past both has `(y - p).n u + (y - q).m v >= 0` for any weights `u, v > 0`.
+    pub(super) fn apart(
+        &self,
+        cap: Side,
+        (p, n): Side,
+        (q, m): Side,
+        [u, v]: [f64; 2],
+        clear: f64,
+    ) -> bool {
+        let (n, m) = (scaled(stored(n), u.into()), scaled(stored(m), v.into()));
         let [centre, rim] = self.top(cap, plus(n, m));
         let to = add(dot(between(p, self.o), n), dot(between(q, self.o), m));
         add(add(centre, rim), to).hi < -clear

@@ -7,6 +7,7 @@ use super::{Brep, FaceId, FaceSide, Surface};
 use crate::thin::outward_plane;
 use scx_brep::op::{Removal, Removed};
 use scx_num::interval::Ivl;
+use scx_num::vector3d::{Point3, Vec3};
 use support::{Side, Wall};
 
 mod support;
@@ -16,12 +17,14 @@ pub(super) enum Event {
     /// segment it still cuts, no higher than the resolution anywhere.
     Gone(Option<Removed>),
     Shorten,
-    Extend,
+    Inward,
+    Lift(FaceId),
 }
 
 const EPS: f64 = 64. * f64::EPSILON;
 
-/// Read only a single trimmed outer cylinder with two square ends.
+/// Read a single trimmed outer cylinder. Healing on an outward
+/// stroke also needs two square ends.
 /// At a cap centre x the last point in direction n is at signed height
 /// (x-p).n + r |axis x n|. Between the caps this bound is affine.
 /// The flat moves by d from the plane `from` to the plane `to`, and what
@@ -49,17 +52,23 @@ pub(super) fn event(
         let g = b.face(edge.fins().find(|f| f.face != id)?.face)?;
         match g.surface() {
             Surface::Cylinder(c) => cylinder = Some(c),
-            Surface::Plane(_) if ends.len() < 2 => ends.push(g.id()),
+            Surface::Plane(_) if ends.len() < 3 => ends.push(g.id()),
+            Surface::Plane(_) => {}
             _ => return None,
         }
     }
     let c = cylinder?;
     let axis = c.frame().z().as_vec();
-    let wall = Wall::new(c.frame(), c.radius().mm());
+    let r = c.radius().mm();
+    let o = c.frame().origin();
+    let wall = Wall::new(c.frame(), r);
+    let (p, n) = from;
     let zone = b.resolution().zone().mm();
-    if ends.is_empty() || c.radius().mm() * axis.cross(from.1).length() <= zone {
+    let span = r * axis.cross(n).length();
+    if ends.is_empty() {
         return None;
     }
+    let noise = (EPS * r).min(zone * 1e-6);
     let mut caps = [None; 2];
     for g in b.faces() {
         tick()?;
@@ -71,21 +80,32 @@ pub(super) fn event(
                     && g.shell(FaceSide::Back).region().is_solid() == (s.sense().sign() > 0.) => {}
             Surface::Plane(_) if g.loops().len() == 1 => {
                 let (q, m) = outward_plane(g)?;
+                if d < 0. {
+                    continue;
+                }
                 if m.cross(axis).length() <= EPS {
                     let end = caps.get_mut(usize::from(m.dot(axis) > 0.))?;
                     if end.replace((g.id(), (q, m))).is_some() {
                         return None;
                     }
-                } else if ends.contains(&g.id()) {
-                    return None;
                 }
             }
             _ => return None,
         }
     }
+    if d < 0. {
+        return inward(b, p, n, d, noise, tick);
+    }
     let [Some(a), Some(z)] = caps else {
         return None;
     };
+    if ends.len() > 2 || ends.iter().any(|&e| e != a.0 && e != z.0) {
+        let up = if n.dot(axis) > 0. { z.0 } else { a.0 };
+        return lift(b, id, up, d, (o, r), tick);
+    }
+    if span <= zone {
+        return None;
+    }
     // The height of the segment left at the higher end.
     // perf: the enclosures cost every move of a flat on a bar about
     // 49,000 instructions, 1.2% of a plain move.
@@ -105,11 +125,7 @@ pub(super) fn event(
         // reads the plane asked for there, so the choice moves no geometry.
         // Half the resolution: a whole one off the rim the local edit holds,
         // and an edge the section joins would lie at the full allowance.
-        change |= if d > 0. {
-            ends.contains(&cap) && h.mid() <= 0.5 * zone
-        } else {
-            !ends.contains(&cap) && h.mid() >= -0.5 * zone
-        };
+        change |= ends.contains(&cap) && h.mid() <= 0.5 * zone;
     }
     // Gone at both ends within the resolution is an event wherever the
     // chord that goes last still stands. All of the enclosure is within
@@ -120,23 +136,28 @@ pub(super) fn event(
     }
     // Other flats must miss the entire swept segment. A point cut
     // by both planes would exceed the disk's support in their summed
-    // direction. Prove separation at both ends for the deeper cut.
+    // direction. Prove separation at both ends of the original cut.
     for g in b.faces() {
         tick()?;
         if [id, a.0, z.0].contains(&g.id()) {
             continue;
         }
-        if let Some(other) = outward_plane(g)
-            && ![a.1, z.1]
-                .into_iter()
-                .all(|end| wall.apart(end, deep, other, zone))
-        {
-            return None;
+        if let Some(other) = outward_plane(g) {
+            // A near-axial flat has a shorter projection into the
+            // section. Also test the direction bisecting the projected
+            // normals. Cross multiply to avoid dividing by a small sine.
+            let separate = |u: f64, v: f64| {
+                [a.1, z.1]
+                    .into_iter()
+                    .all(|end| wall.apart(end, deep, other, [u, v], zone))
+            };
+            let m = other.1;
+            if !separate(1., 1.) && !separate(axis.cross(m).length(), axis.cross(n).length()) {
+                return None;
+            }
         }
     }
-    Some(if d < 0. {
-        Event::Extend
-    } else if gone {
+    Some(if gone {
         // Silent only where the plane is known to touch the wall or miss
         // it. Anything else is material the result adds, or may add: its
         // record says so, from above.
@@ -151,4 +172,129 @@ pub(super) fn event(
     } else {
         Event::Shorten
     })
+}
+
+/// A plane crossing a vertex or an extremum on a rim cannot in
+/// general keep its old neighbours. On convex stock the new solid
+/// is precisely the portion behind the translated support. Convexity
+/// is constant along each regular plane/plane or plane/cylinder edge:
+/// the normals are never parallel on a transverse section.
+fn inward(
+    b: &Brep,
+    p: Point3,
+    n: Vec3,
+    d: f64,
+    noise: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Event> {
+    let zone = b.resolution().zone().mm();
+    let mut hit = false;
+    let mut kept = false;
+    for e in b.edges() {
+        tick()?;
+        if e.fins().len() != 2 {
+            return None;
+        }
+        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        let (low, high) = scx_curve::circle_gap::distance_range(curve, *interval, p, n)?;
+        if high > zone {
+            return None;
+        }
+        kept |= low < d - zone;
+        for h in [
+            low,
+            high,
+            (e.start().point() - p).dot(n),
+            (e.end().point() - p).dot(n),
+        ] {
+            hit |= h < -zone && h - d >= -noise;
+        }
+    }
+    if !hit || !kept {
+        return None;
+    }
+    convex(b, tick)?;
+    Some(Event::Inward)
+}
+
+fn convex(b: &Brep, tick: &mut dyn FnMut() -> Option<()>) -> Option<()> {
+    for e in b.edges() {
+        tick()?;
+        // Both uses of a periodic seam belong to the same face.
+        if e.fins().len() != 2 {
+            return None;
+        }
+        let mut fins = e.fins();
+        if fins.next()?.face == fins.next()?.face {
+            continue;
+        }
+        if scx_bodyq::convex_mid(b, e.id(), scx_num::math::EFF_ZERO_RAD).ok()?
+            != scx_bodyq::Convexity::Convex
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
+/// A second end plane clips a chord off the square end. A side
+/// parallel to the axis meets one end first, then the other, as
+/// the end moves out. Test its actual chord at the new station.
+fn lift(
+    b: &Brep,
+    id: FaceId,
+    up: FaceId,
+    d: f64,
+    disk: (Point3, f64),
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Event> {
+    let face = b.face(id)?;
+    let (_, axis) = outward_plane(b.face(up)?)?;
+    let (p, n) = outward_plane(face)?;
+    let zone = b.resolution().zone().mm();
+    if n.dot(axis) <= n.cross(axis).length() {
+        return None;
+    }
+    let mut other = None;
+    let mut ends = Vec::new();
+    for u in face.uses() {
+        tick()?;
+        let e = u.edge();
+        let g = b.face(e.fins().find(|f| f.face != id)?.face)?;
+        if let Some((q, m)) = outward_plane(g) {
+            if m.dot(axis).abs() <= EPS {
+                ends.extend([e.start().point(), e.end().point()]);
+            } else if m.dot(axis) > m.cross(axis).length()
+                && other.replace((g.id(), q, m)).is_some()
+            {
+                return None;
+            }
+        }
+    }
+    let (partner, q, m) = other?;
+    if id != up && partner != up {
+        return None;
+    }
+    let shift = axis * (d / n.dot(axis));
+    let mut passed = false;
+    for x in ends {
+        tick()?;
+        passed |= (x - q).dot(m) < -zone && (x + shift - q).dot(m) > zone;
+    }
+    if !passed {
+        return None;
+    }
+    convex(b, tick)?;
+    // On the partner plane the component of n along m is
+    // constant. Bound the remaining radial term on the disk.
+    let (o, r) = disk;
+    let x = o + axis * ((q - o).dot(m) / axis.dot(m));
+    let radial = n - m * (n.dot(axis) / m.dot(axis));
+    let limit = (x - p).dot(n) + r * radial.length();
+    if id == up && limit <= d {
+        return Some(Event::Gone(None));
+    }
+    Some(Event::Lift(up))
 }
