@@ -2023,7 +2023,7 @@ fn ball_gap(
     let foot = centre + normal * height;
     let size = centre.to_vec().length() + plane.frame().origin().to_vec().length() + r;
     // The ball's piece on the foot's side of the centre.
-    let along = Surface::Sphere(ball.clone()).range_along(normal, cap.uv_enclosure()?)?;
+    let along = Surface::Sphere(*ball).range_along(normal, cap.uv_enclosure()?)?;
     let middle = centre.to_vec().dot(normal);
     let slack = gamma(32) * size;
     let near = if height > 0.0 {
