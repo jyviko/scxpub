@@ -355,3 +355,35 @@ fn a_lost_top_with_two_equal_ridges_is_said_on_one() {
     assert!((x - 5.0).abs() < 1e-9 || (x - 35.0).abs() < 1e-9, "{x}");
     assert!(y > 5.0 && y < 25.0, "{y}");
 }
+
+/// An L with arms 10 wide drafted at 45 degrees: its ridge turns at (5, 5), from (35, 5) round
+/// to (5, 35), all 5 up. The place is the middle of one of the two halves, not of the three
+/// points, (15, 15), which is over the L's notch. Exactly 5 high the top is used up; 50 high
+/// it is missed.
+#[test]
+fn a_lost_top_over_a_ridge_that_turns_is_shown_on_it() {
+    let l = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 10.0],
+        [10.0, 10.0],
+        [10.0, 40.0],
+        [0.0, 40.0],
+    ];
+    for high in [5.0, 50.0] {
+        let (b, sides) = prism(&l, high);
+        let done = draft(&b, &sides, 45.0 * DEG).unwrap();
+        let [w] = done.report.warnings[..] else {
+            panic!("{:?}", done.report.warnings)
+        };
+        let at = match w.kind {
+            WarningKind::FaceUsedUp { at, .. } if high == 5.0 => at,
+            WarningKind::EndedShort { at, .. } if high == 50.0 => at,
+            _ => panic!("{high}: {w:?}"),
+        };
+        let [x, y, z] = at.map(Mm::mm);
+        close(z, 5.0);
+        let on = |x: f64, y: f64| (x - 20.0).abs() < 1e-9 && (y - 5.0).abs() < 1e-9;
+        assert!(on(x, y) || on(y, x), "{high}: {at:?}");
+    }
+}

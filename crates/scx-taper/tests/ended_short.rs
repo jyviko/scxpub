@@ -9,9 +9,9 @@ use scx_brep::op::{Ended, Mm, Outcome, PlainCx, WarningKind};
 use scx_brep::{Brep, Document, Entity};
 use scx_make::Made;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Corner, Region, Segment};
 use scx_taper::{Span, Taper, TaperFaces, extrude, extrude_footed};
@@ -33,7 +33,16 @@ fn frame() -> Frame {
 
 fn taper(outer: &[[f64; 2]], holes: &[&[[f64; 2]]], span: [f64; 2], deg: f64) -> Made<TaperFaces> {
     let holes = holes.iter().map(|h| poly(h)).collect();
-    let region = Region::new(poly(outer), holes, doc().resolution()).unwrap();
+    tapered(poly(outer), holes, span, deg)
+}
+
+fn tapered(
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    span: [f64; 2],
+    deg: f64,
+) -> Made<TaperFaces> {
+    let region = Region::new(outer, holes, doc().resolution()).unwrap();
     extrude(
         &region,
         &frame(),
@@ -66,7 +75,16 @@ fn said(made: &impl Outcome) -> Vec<([f64; 3], f64, f64, Ended)> {
                 panic!("{w:?}")
             };
             let at = at.map(Mm::mm);
-            assert!((body.vertex(v).unwrap().point().z - at[2]).abs() < 1e-9);
+            // where the walls meet, which is the place itself or level with it on its ridge
+            let p = body.vertex(v).unwrap().point();
+            assert!((p.z - at[2]).abs() < 1e-9);
+            assert!(
+                body.edges().any(|e| {
+                    let [a, b] = e.ends().map(|v| body.vertex(v).unwrap().point());
+                    (a.z - at[2]).abs() < 1e-9 && (b.z - at[2]).abs() < 1e-9 && (a == p || b == p)
+                }) || p.distance(Point3::new(at[0], at[1], at[2])) < 1e-9,
+                "{p:?} is not on the place {at:?}"
+            );
             (at, reached.unwrap().mm(), asked.mm(), what)
         })
         .collect()
@@ -208,4 +226,165 @@ fn a_footed_taper_counts_from_its_start() {
     .unwrap();
     let h = 10.0 + 200.0 / (50.0 * tan20());
     one(&said(&made), [5.0, 5.0, h], h, 50.0, Ended::Part);
+}
+
+/// Two 20 x 20 pads joined by a neck 4 wide that turns a corner at (40, 10). It closes at
+/// 2 / tan 20 along (18, 10) (40, 10) (40, 32): each end stands on a pad, the corner on
+/// neither, and the end splits in two caps.
+#[test]
+fn a_bent_neck_is_no_end() {
+    let pts = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 8.0],
+        [42.0, 8.0],
+        [42.0, 30.0],
+        [50.0, 30.0],
+        [50.0, 50.0],
+        [30.0, 50.0],
+        [30.0, 30.0],
+        [38.0, 30.0],
+        [38.0, 12.0],
+        [20.0, 12.0],
+        [20.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let made = taper(&pts, &[], [0.0, 10.0], 20.0);
+    assert_eq!(made.faces.ends.len(), 2);
+    assert_eq!(said(&made), []);
+}
+
+/// The straight neck of `a_neck_that_splits_the_end_is_no_end` with a joint along each side,
+/// at x = 24 and at x = 26: where a side is cut is no end of the neck.
+#[test]
+fn a_straight_neck_cut_at_a_joint_is_no_end() {
+    let pts = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 8.0],
+        [24.0, 8.0],
+        [30.0, 8.0],
+        [30.0, 0.0],
+        [50.0, 0.0],
+        [50.0, 20.0],
+        [30.0, 20.0],
+        [30.0, 12.0],
+        [26.0, 12.0],
+        [20.0, 12.0],
+        [20.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let made = taper(&pts, &[], [0.0, 10.0], 20.0);
+    assert_eq!(made.faces.ends.len(), 2);
+    assert_eq!(said(&made), []);
+}
+
+/// The bent neck without its second pad is one arm, shown on the longer of its two ridges,
+/// (18, 10) to (40, 10), and not between them.
+#[test]
+fn a_bent_arm_is_one_end_on_its_ridge() {
+    let pts = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 8.0],
+        [42.0, 8.0],
+        [42.0, 24.0],
+        [38.0, 24.0],
+        [38.0, 12.0],
+        [20.0, 12.0],
+        [20.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let made = taper(&pts, &[], [0.0, 10.0], 20.0);
+    let h = 2.0 / tan20();
+    assert_eq!(made.faces.ends.len(), 1);
+    one(&said(&made), [29.0, 10.0, h], h, 10.0, Ended::Arm);
+}
+
+/// A tray 40 x 40 with walls 4 thick on three sides and 20 on the fourth: the three close at
+/// 2 / tan 20, along one ridge that leaves the thick wall and comes back to it. It splits
+/// nothing: the one end left has lost them. Shown on the longest side, at (20, 2).
+#[test]
+fn walls_from_a_part_back_to_itself_are_an_end() {
+    let outer = [[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]];
+    let hole = [[4.0, 4.0], [36.0, 4.0], [36.0, 20.0], [4.0, 20.0]];
+    let made = taper(&outer, &[&hole], [0.0, 10.0], 20.0);
+    let h = 2.0 / tan20();
+    assert_eq!(made.faces.ends.len(), 1);
+    one(&said(&made), [20.0, 2.0, h], h, 10.0, Ended::Arm);
+}
+
+/// A 4 x 4 hole through a disc of radius 20 drafted outward: the disc's ring has no joint,
+/// and the vertex named is still the hole's point, x and y too.
+#[test]
+fn a_hole_that_closes_in_a_disc_names_its_own_point() {
+    let disc = vec![Segment::circle(Point2::ORIGIN, 20.0, Sense::Forward)];
+    let hole = poly(&[[5.0, -2.0], [9.0, -2.0], [9.0, 2.0], [5.0, 2.0]]);
+    let made = tapered(disc, vec![hole], [0.0, 20.0], -20.0);
+    let h = 2.0 / tan20();
+    one(&said(&made), [7.0, 0.0, h], h, 20.0, Ended::Opening);
+    let Entity::Vertex(v) = made.warnings()[0].entity else {
+        panic!("{:?}", made.warnings())
+    };
+    let p = made.body().vertex(v).unwrap().point();
+    assert!(p.distance(Point3::new(7.0, 0.0, h)) < 1e-9, "{p:?}");
+}
+
+/// A ring 4 thick between radii 18 and 22, through a 33 x 20 pad at its right: the ring
+/// closes at 2 / tan 20 on the circle of radius 20, over 313 degrees from the pad's top round
+/// to its bottom. Its middle is at (-20, 0), past a semicircle from either end.
+#[test]
+fn a_ring_past_a_semicircle_ends_on_its_arc() {
+    let arc = |r: f64, sense: Sense| {
+        let x = (r * r - 100.0).sqrt();
+        let (top, bottom) = (Point2::new(x, 10.0), Point2::new(x, -10.0));
+        let (from, to) = match sense {
+            Sense::Forward => (top, bottom),
+            Sense::Reversed => (bottom, top),
+        };
+        Segment::arc(Point2::ORIGIN, from, to, sense)
+    };
+    let line = |a: Point2, b: Point2| Segment::line(a, b);
+    let at = Point2::new;
+    let big = arc(22.0, Sense::Forward);
+    let outer = vec![
+        big,
+        line(big.end(), at(45.0, -10.0)),
+        line(at(45.0, -10.0), at(45.0, 10.0)),
+        line(at(45.0, 10.0), big.start()),
+    ];
+    let small = arc(18.0, Sense::Reversed);
+    let hole = vec![
+        small,
+        line(small.end(), at(12.0, 10.0)),
+        line(at(12.0, 10.0), at(12.0, -10.0)),
+        line(at(12.0, -10.0), small.start()),
+    ];
+    let made = tapered(outer, vec![hole], [0.0, 10.0], 20.0);
+    let h = 2.0 / tan20();
+    assert_eq!(made.faces.ends.len(), 1);
+    one(&said(&made), [-20.0, 0.0, h], h, 10.0, Ended::Arm);
+}
+
+/// An ellipse 20 x 12 at 5 degrees, on the route that searches no event: it gets to the end
+/// asked for and says nothing. Asked past where it would close, it is refused, not short.
+#[test]
+fn an_ellipse_reaches_its_end_or_is_refused() {
+    let major = Vec2::new(10.0, 0.0);
+    let (e, w) = (Point2::new(10.0, 0.0), Point2::new(-10.0, 0.0));
+    let half = |a, b| Segment::ellipse(Point2::ORIGIN, major, 0.6, [a, b], Sense::Forward);
+    let region = Region::new(vec![half(e, w), half(w, e)], vec![], doc().resolution()).unwrap();
+    let made = |height: f64| {
+        extrude(
+            &region,
+            &frame(),
+            Span::new(Length::ZERO, Length::from_mm(height)),
+            Taper::new(5f64.to_radians(), Corner::Extend),
+            &mut PlainCx::new().cx(&doc()),
+        )
+    };
+    let short = made(10.0).unwrap();
+    assert_eq!(short.faces.ends.len(), 1);
+    assert_eq!(said(&short), []);
+    assert!(made(100.0).is_err());
 }
