@@ -55,6 +55,7 @@ fn out<'a>(ns: &'a Surface, ne: &'a Extent2d, fs: &'a Surface, fe: &'a Extent2d)
         tol: 1e-5,
         rule: super::Rule::CERTIFIED,
         margined: std::sync::OnceLock::new(),
+        unsettled: std::sync::OnceLock::new(),
     }
 }
 

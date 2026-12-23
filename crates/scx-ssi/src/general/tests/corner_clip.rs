@@ -98,3 +98,66 @@ fn a_wall_across_a_sharp_corner_meets_it_however_short_the_stretch() {
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
+
+/// What the two share: branches, touches, coincident pieces; and whether the answer owes a proof.
+fn asked(a: &Surface, b: &Surface) -> ([usize; 3], bool) {
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let (mut budget, stop) = (Budget::new(400_000), Stop::new());
+    let t = intersect(
+        a,
+        &whole,
+        b,
+        &whole,
+        [Accuracy::ZERO; 2],
+        Resolution::new(Length::from_mm(1e-5)).unwrap(),
+        Length::from_mm(1e-6),
+        &mut budget,
+        &stop,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let n = [t.branches.len(), t.touches.len(), t.coincident.len()];
+    (n, t.owed.is_some())
+}
+
+/// A wall through the corner itself, its place a number both hold exactly, touches the patch
+/// there: one point.
+#[test]
+fn a_wall_through_a_sharp_corner_touches_it() {
+    for x0 in [0.0, 1000.0] {
+        for lean in [0.5, 2.0] {
+            let p = skewed(x0, lean);
+            let w = wall(x0 + 2.0, lean - 3.0, lean + 4.0, 0.0);
+            assert_eq!(asked(&p, &w), ([0, 1, 0], false), "{x0} {lean}");
+            assert_eq!(asked(&w, &p), ([0, 1, 0], false), "{x0} {lean} swapped");
+        }
+    }
+}
+
+/// A wall almost along a square patch's side, that passes its corner a little way off and stays
+/// clear of the side: nothing is shared, and it is proved (no stretch of the wall's line is as
+/// short as it is near, so distance alone does not show it).
+#[test]
+fn a_wall_that_runs_close_along_a_side_past_the_corner_is_settled() {
+    let p = net(
+        [2, 2],
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ],
+    );
+    for off in [1e-3, 3e-5] {
+        for slope in [1e-1, 1e-3, 1e-5] {
+            let at = |x: f64| [x, 1.0 + off + slope * x];
+            let ([x0, y0], [x1, y1]) = (at(-4.0), at(5.0));
+            let w = net(
+                [2, 2],
+                vec![[x0, y0, -1.0], [x0, y0, 1.0], [x1, y1, -1.0], [x1, y1, 1.0]],
+            );
+            // The line runs into the square's own span of x above the side: past it all along.
+            assert_eq!(asked(&p, &w), ([0; 3], false), "{off} {slope}");
+            assert_eq!(asked(&w, &p), ([0; 3], false), "{off} {slope} swapped");
+        }
+    }
+}

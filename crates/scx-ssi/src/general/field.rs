@@ -2159,6 +2159,9 @@ struct Out<'a> {
     /// Whether a foot past the field side's extent was read inside by the pin's margin
     /// ([`trace_margin`], the sampled arm only): the answer owes `Owed::TraceMargin`.
     margined: std::sync::OnceLock<()>,
+    /// Set where a span past the face's corner was left unsettled ([`nearest_cross`]): the
+    /// answer owes `Owed::CornerPass`.
+    unsettled: std::sync::OnceLock<()>,
 }
 
 /// The part of a NURBS field side `fs` over its extent `fe` alone, where the rest of the net may
@@ -2684,7 +2687,8 @@ const CROSS_TRIES: usize = 63;
 /// it is searched too (row PF7608).
 /// Over a plane or a net a point inside is searched by distance ([`nearest_cross`]). Over any
 /// other kind its points are tried at dyadic places, coarsest first, until one is inside, and a
-/// stretch between two of those places is missed. The vertex found lies on the chord, so it keeps the chord's ends' bound plus the sag, as [`Out::clip`]'s
+/// stretch between two of those places is missed (row PF7664).
+/// The vertex found lies on the chord, so it keeps the chord's ends' bound plus the sag, as [`Out::clip`]'s
 /// bisection points do, and the runs then clip either side of it as usual. A span with no
 /// inside point found stays dropped, as before. Added work: none on a span with an end
 /// inside or with its ends' feet on one side.
@@ -2742,16 +2746,28 @@ fn crossed(
 const NEAREST_TRIES: usize = 128;
 
 /// A vertex inside the face on the span between `ends`, both outside, over a plane or a net: the
-/// stretch that may come nearest the face is halved until a point is inside or no stretch can
-/// reach it (row PF7608: a wall over the sharp corner of a net for 9e-6 mm of its 10).
+/// stretch that may come nearest the face is halved until a point is inside or every stretch is
+/// proved to miss it (row PF7608: a wall over the sharp corner of a net for 9e-6 mm of its 10).
 ///
-/// A stretch from `x` to `y` stays off the face where their distances from it have more than the
-/// chord's length between them: a point of the chord is at least half the excess from the face,
-/// and the net side strays from the chord by [`chord_net`] at most. The distance is to the face
-/// itself: a plane's extent, by the point clamped into it, or the net's foot. So `None` says that
-/// the span misses the face, but where the search stops at [`NEAREST_TRIES`]: a span that passes
-/// the face's corner within rounding, dropped as a point.
-/// perf: a foot a halving. A span past the corner by `d` stops after about `log2(length / d)`.
+/// A stretch from `x` to `y` is proved to miss the face in one of two ways. The net side strays
+/// from the chord by [`chord_net`] at most, which both allow for.
+///
+/// - By distance: `x` and `y` are farther from the face, together, than the chord is long
+///   ([`face_gap`], a proved lower bound).
+/// - By a plane ([`parted`]): the plane through the foot of one of them, square to the way there,
+///   has the whole face on one side and the stretch on the other. A line that runs along a side
+///   of the face a little way off is far longer than it is distant, and is settled so at once.
+///
+/// A stretch halved down to one parameter passes the face within rounding, at its corner: where
+/// its end is on the face to rounding, that end is the vertex (its run is one point, a touch).
+/// Else, or where a stretch is still open after [`NEAREST_TRIES`], the span is not settled: it is
+/// taken to miss the face, as before, and the answer owes [`Owed::CornerPass`], under either rule.
+/// perf: a foot a halving, and two planes against the face's control points for a stretch that
+/// distance leaves open.
+///
+/// # Errors
+///
+/// What [`Out::place`] gives.
 fn nearest_cross(
     out: &Out<'_>,
     ends: [Placed; 2],
@@ -2760,37 +2776,114 @@ fn nearest_cross(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Placed>, SsiError> {
-    let off = |v: &Placed| match out.fs {
-        Surface::Plane(_) => (v.p - out.fs.point(v.q)).length(),
-        _ => v.residual,
-    };
+    let hull = face_hull(out.fs, out.fe);
     // How far a stretch reaches past the face, at the most: below 0 it holds no point of it.
     let reach = |x: &Placed, y: &Placed| {
+        let stray = chord_net(x.uv, y.uv, d2);
         let size = x.p.max_dimension().max(y.p.max_dimension());
-        let long = (y.p - x.p).length() + 2.0 * chord_net(x.uv, y.uv, d2);
-        long * (1.0 + gamma(8)) + gamma(64) * size - off(x) - off(y)
+        let long = up((y.p - x.p).length() + 2.0 * stray + gamma(64) * size);
+        let past = up(long - below(face_gap(out, x) + face_gap(out, y)));
+        let missed = past < 0.0
+            || hull
+                .as_deref()
+                .is_some_and(|h| [x, y].iter().any(|v| parted(out.fs, h, v, [x, y], stray)));
+        (!missed).then_some(past)
     };
-    let mut open = vec![(reach(&ends[0], &ends[1]), ends)];
+    // A point the span comes to within rounding of the face, or is left open at.
+    let mut closest: Option<Placed> = None;
+    let mut open: Vec<(f64, [Placed; 2])> = Vec::new();
+    open.extend(reach(&ends[0], &ends[1]).map(|r| (r, ends)));
     for _ in 0..NEAREST_TRIES {
-        open.retain(|(r, _)| *r >= 0.0);
         let Some(k) = (0..open.len()).max_by(|&i, &j| {
             let at = |k: usize| open.get(k).map_or(f64::NEG_INFINITY, |s| s.0);
             at(i).total_cmp(&at(j))
         }) else {
-            return Ok(None);
+            break;
         };
         let (_, [x, y]) = open.swap_remove(k);
         let m = x.uv + (y.uv - x.uv) * 0.5;
         if m == x.uv || m == y.uv {
+            for v in [x, y] {
+                if closest.is_none_or(|c| v.residual < c.residual) {
+                    closest = Some(v);
+                }
+            }
             continue;
         }
         let p = out.place(m, err, budget, stop)?;
         if p.inside {
             return Ok(Some(p));
         }
-        open.extend([[x, p], [p, y]].map(|s| (reach(&s[0], &s[1]), s)));
+        open.extend(
+            [[x, p], [p, y]]
+                .into_iter()
+                .filter_map(|s| reach(&s[0], &s[1]).map(|r| (r, s))),
+        );
     }
+    let left = open.first().map(|(_, [x, _])| *x);
+    let Some(v) = closest.or(left) else {
+        return Ok(None);
+    };
+    let off = up((v.p - out.fs.point(v.q)).length());
+    if off <= gamma(64) * v.p.max_dimension() {
+        return Ok(Some(Placed {
+            inside: true,
+            past: 0,
+            err,
+            ..v
+        }));
+    }
+    out.unsettled.get_or_init(|| ());
     Ok(None)
+}
+
+/// A proved lower bound on the distance from `v` to the face, a plane's extent or a net: a
+/// plane's, to the point clamped into the extent, its nearest, less the rounding; a net's,
+/// [`Placed::apart`].
+fn face_gap(out: &Out<'_>, v: &Placed) -> f64 {
+    match out.fs {
+        Surface::Plane(_) => {
+            below((v.p - out.fs.point(v.q)).length() - up(gamma(64) * v.p.max_dimension()))
+        }
+        _ => v.apart,
+    }
+}
+
+/// Points whose convex hull holds the face `fs` over `fe`, but for rounding: a net's control
+/// points there (its weights are positive), a plane's four corners. `None` for any other kind and
+/// a net that is not cut there.
+fn face_hull(fs: &Surface, fe: &Extent2d) -> Option<Vec<Point3>> {
+    match fs {
+        Surface::Plane(_) => {
+            let (lo, hi) = (fe.min(), fe.max());
+            let corners = [lo, Point2::new(hi.x, lo.y), hi, Point2::new(lo.x, hi.y)];
+            Some(corners.iter().map(|q| fs.point(*q)).collect())
+        }
+        Surface::Nurbs(_) => {
+            let n = fs.to_nurbs(fe).ok()?;
+            let at = |p: &[f64; 3]| Point3::new(p[0], p[1], p[2]);
+            Some(n.points().points().iter().map(at).collect())
+        }
+        _ => None,
+    }
+}
+
+/// Whether the plane through the foot of `v`, square to the way from there to `v`, is proved to
+/// part the face from the stretch between `ends`, which strays from its chord by `stray` at most:
+/// every point of `hull` ([`face_hull`]) is less far along that way than both ends, by more than
+/// the straying and the rounding of the points.
+fn parted(fs: &Surface, hull: &[Point3], v: &Placed, ends: [&Placed; 2], stray: f64) -> bool {
+    let foot = fs.point(v.q);
+    let way = v.p - foot;
+    let along = |p: Point3| way.dot(p - foot);
+    let face = hull.iter().map(|c| along(*c)).fold(0.0, f64::max);
+    let near = along(ends[0].p).min(along(ends[1].p));
+    let size = hull
+        .iter()
+        .chain([&ends[0].p, &ends[1].p])
+        .map(|p| p.max_dimension())
+        .fold(0.0, f64::max);
+    near - face > up(way.length() * (stray + gamma(64) * size) * (1.0 + gamma(16)))
 }
 
 /// How many halvings [`slab_cross`] takes at most: past them the span's parameter is
@@ -6511,6 +6604,7 @@ pub(super) fn traced(
         tol,
         rule,
         margined: std::sync::OnceLock::new(),
+        unsettled: std::sync::OnceLock::new(),
     };
     // A contact at a net pole a traced arc runs to is that arc's end (row PF4788).
     // Kept as marks: `touched` holds places in `near`.
@@ -6944,12 +7038,13 @@ pub(super) fn traced(
             if nside == 0 { o } else { o.turned() }
         })
         .collect();
-    if out.margined.get().is_some() {
-        traced.owed = Some(
-            traced
-                .owed
-                .map_or(Owed::TraceMargin, |o| o.min(Owed::TraceMargin)),
-        );
+    for (set, owed) in [
+        (&out.margined, Owed::TraceMargin),
+        (&out.unsettled, Owed::CornerPass),
+    ] {
+        if set.get().is_some() {
+            traced.owed = Some(traced.owed.map_or(owed, |o| o.min(owed)));
+        }
     }
     Ok(traced)
 }
