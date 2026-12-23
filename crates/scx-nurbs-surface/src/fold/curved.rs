@@ -56,10 +56,10 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::eft::less_product;
 use scx_num::extent2d::Extent2d;
-use scx_num::fmath::{acos, asin, cos, sin};
+use scx_num::fmath::{acos, asin, cos, hypot, sin};
 use scx_num::matrix::Matrix;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use super::cell::{Cell, components};
 use super::local::Place;
@@ -176,8 +176,8 @@ impl Cone {
 
 /// The cone of the values of a form with the coefficients `c`, each within `err` of its own,
 /// `None` where one may point away from the others or have no direction.
-fn cone(c: impl Iterator<Item = Vec3> + Clone, err: f64) -> Option<Cone> {
-    let units = || c.clone().filter_map(Vec3::normalized).map(|v| v.as_vec());
+fn cone(c: &(impl Iterator<Item = Vec3> + Clone), err: f64) -> Option<Cone> {
+    let units = || c.clone().filter_map(Vec3::normalized).map(UnitVec3::as_vec);
     let mean = units()
         .fold(Vec3::ZERO, |s, v| s + v)
         .normalized()?
@@ -396,7 +396,7 @@ fn normals(cell: &Cell, zone: f64) -> Option<Cone> {
                 && !zeros.iter().any(|z| z.has(*k, du, dv))
         };
         let held = (0..c.len()).filter(on);
-        cone(held.filter_map(|k| c.get(k).copied()), err)
+        cone(&held.filter_map(|k| c.get(k).copied()), err)
     };
     let all = of(p, &[]);
     if narrow(&[all]) {
@@ -559,17 +559,15 @@ fn drawn_to_a_point(cell: &Cell, zone: f64) -> Option<((ParamAxis, bool), Vec3)>
         let w = w.and_then(|w| w.get(k)).copied().unwrap_or(1.0);
         points.get(k).map(|&p| p / w)
     };
-    let sides = [ParamAxis::U, ParamAxis::V]
+    let mut sides = [ParamAxis::U, ParamAxis::V]
         .into_iter()
         .flat_map(|a| [(a, false), (a, true)]);
-    sides
-        .filter_map(|side| {
-            let mut on = (0..points.len()).filter(|&k| on_side(k, du, dv, side));
-            let first = at(on.next()?)?;
-            on.all(|k| at(k).is_some_and(|p| (p - first).length() + err / least < NOTHING * zone))
-                .then_some((side, first))
-        })
-        .next()
+    sides.find_map(|side| {
+        let mut on = (0..points.len()).filter(|&k| on_side(k, du, dv, side));
+        let first = at(on.next()?)?;
+        on.all(|k| at(k).is_some_and(|p| (p - first).length() + err / least < NOTHING * zone))
+            .then_some((side, first))
+    })
 }
 
 /// The forms of a cell about `at`, which its `side` is drawn to, that side's values 0.
@@ -681,7 +679,7 @@ impl Bends {
             let over = square.f.coefficients();
             let most = c.iter().map(|c| c.length()).fold(0.0, f64::max);
             let low = square.f.min_coefficient() - square.err;
-            if !(low > 0.0) {
+            if low.is_nan() || low <= 0.0 {
                 return None;
             }
             // of forms of one degree, the quotient is a mean of the coefficients' own
@@ -743,7 +741,7 @@ fn room(bends: &[Option<Bends>], zone: f64) -> Room {
     // the parameters are measured by how fast the image goes along them
     let (ku, kv) = (u.most(), v.most());
     let (a, b) = (u.middle() / ku, v.middle() / kv);
-    let off = (u.radius() / ku).hypot(v.radius() / kv);
+    let off = hypot(u.radius() / ku, v.radius() / kv);
     // the lesser singular value of the two columns
     let (aa, bb, cross) = (a.length_squared(), b.length_squared(), a.cross(b).length());
     let greater =
@@ -826,6 +824,13 @@ fn holds_none(
     Ok(narrow(&cones))
 }
 
+/// The cells numbered `held` of `round`.
+fn cells<'a>(held: &[usize], round: &'a [(Key, Rc<Made>)]) -> Vec<&'a Rc<Made>> {
+    held.iter()
+        .filter_map(|&i| round.get(i).map(|c| &c.1))
+        .collect()
+}
+
 /// The work of a cell's reduced normal past that of its forms: with weights it is a product of
 /// products of them, which pass the rest of a cell's work from degree 4 on.
 fn product_work(s: &NurbsSurface<3>) -> usize {
@@ -834,6 +839,11 @@ fn product_work(s: &NurbsSurface<3>) -> usize {
         Some(_) => (n * n / 16).saturating_sub(n),
         None => 0,
     }
+}
+
+/// Of two values, one for each parameter, that of the other than the one numbered `axis` first.
+fn across([u, v]: [f64; 2], axis: usize) -> [f64; 2] {
+    if axis == 0 { [v, u] } else { [u, v] }
 }
 
 /// How the normal turns over a cell, read at its middle and the middles of its sides (computed:
@@ -869,7 +879,8 @@ impl Bearing {
                     *p = a.as_vec();
                 }
                 *turn += acos(a.as_vec().dot(b.as_vec()).clamp(-1.0, 1.0));
-                let r = bend(n, m.0, (0.5 - ASIDE) * step, l[1 - axis].max(m.1[1 - axis]));
+                let ([l, _], [k, _]) = (across(l, axis), across(m.1, axis));
+                let r = bend(n, m.0, (0.5 - ASIDE) * step, l.max(k));
                 if r < radius {
                     radius = r;
                 }
@@ -937,7 +948,8 @@ impl Made {
         let ends = [[[a, 0.5], [b, 0.5]], [[0.5, a], [0.5, b]]];
         for (axis, [a, b]) in ends.into_iter().enumerate() {
             let (first, last) = (slope.at(a[0], a[1]).0, slope.at(b[0], b[1]).0);
-            if !(first.dot(last) < 0.0) {
+            let along = first.dot(last);
+            if along.is_nan() || along >= 0.0 {
                 continue;
             }
             let (mut lo, mut hi) = (ASIDE, 1.0 - ASIDE);
@@ -954,7 +966,8 @@ impl Made {
                 let step = (hi - lo) * slope.size.get(axis)?;
                 // seen to bend step by step
                 if a.dot(b) > 0.0 {
-                    return (bend(a, b, step, l[1 - axis]) < 0.125 * zone).then(|| place(m));
+                    let [l, _] = across(l, axis);
+                    return (bend(a, b, step, l) < 0.125 * zone).then(|| place(m));
                 }
             }
             return Some(place(lo));
@@ -972,9 +985,9 @@ fn between(cells: &[Cell], n: Vec3) -> Option<Vec3> {
         let area = (at(1.0, 0.5) - at(0.0, 0.5)).cross(at(0.5, 1.0) - at(0.5, 0.0));
         let [along, others] = &mut sheets;
         let sheet = if area.dot(n) > 0.0 { along } else { others };
-        *sheet = *sheet + area;
+        *sheet += area;
     }
-    let [a, b] = sheets.map(|s| s.normalized());
+    let [a, b] = sheets.map(Vec3::normalized);
     Some((a?.as_vec() - b?.as_vec()).normalized()?.as_vec())
 }
 
@@ -988,7 +1001,7 @@ fn against(cells: &[Rc<Made>]) -> Option<Vec3> {
 /// The least cosine between two normals of `cells`, and the difference of the two.
 fn opposed<'a>(cells: impl Iterator<Item = &'a Made>) -> Option<(f64, Vec3)> {
     let all: Vec<Vec3> = cells
-        .filter_map(|c| c.bearing())
+        .filter_map(Made::bearing)
         .flat_map(|b| b.normals)
         .collect();
     let mut found = (f64::INFINITY, Vec3::ZERO);
@@ -1061,7 +1074,7 @@ impl Cloud {
             }
         }
         let (_, axes) = m.compute_3x3_eigen_vectors().ok()?;
-        let [x, y, z] = axes.map(|a| a.normalized().map(|a| a.as_vec()));
+        let [x, y, z] = axes.map(|a| a.normalized().map(UnitVec3::as_vec));
         Some([x?, y?, z?])
     }
 
@@ -1424,7 +1437,8 @@ impl Search<'_> {
                 each.all(|(a, x)| a.0 <= x + small.0 && x - small.0 <= a.1)
             })
             .collect::<Vec<_>>();
-        let said = self.laid(&round, &own, &near, SLAB_PIECES[0], side, budget)?;
+        let [few, _] = SLAB_PIECES;
+        let said = self.laid(&round, &own, &near, few, side, budget)?;
         Ok(match said {
             Said::Folds(at) => Some(at),
             Said::Shallow { .. } | Said::Open => None,
@@ -1538,11 +1552,6 @@ impl Search<'_> {
                 let held = round.iter().enumerate().filter(at);
                 held.map(|(i, _)| i).collect()
             };
-            fn cells<'a>(held: &[usize], round: &'a [(Key, Rc<Made>)]) -> Vec<&'a Rc<Made>> {
-                held.iter()
-                    .filter_map(|&i| round.get(i).map(|c| &c.1))
-                    .collect()
-            }
             let zone = self.zone;
             charge(budget, round.len())?;
             let products = product_work(self.surface);
@@ -1631,7 +1640,8 @@ impl Search<'_> {
                     continue;
                 }
                 let last = again == ASKED_AGAIN || most < LONGER * self.zone;
-                let pieces = SLAB_PIECES[usize::from(last)];
+                let [few, most] = SLAB_PIECES;
+                let pieces = if last { most } else { few };
                 let said = self.about_the_turn(key, &round, pieces, side, budget)?;
                 match said {
                     Said::Folds(at) => return Ok(CurvedFold::Folds(at)),
@@ -1647,10 +1657,9 @@ impl Search<'_> {
                 && round
                     .first()
                     .is_some_and(|c| c.1.bearing().is_some_and(|b| b.radius < 0.25 * self.zone))
+                && let Some(at) = self.probed(key, side, budget)?
             {
-                if let Some(at) = self.probed(key, side, budget)? {
-                    return Ok(CurvedFold::Folds(at));
-                }
+                return Ok(CurvedFold::Folds(at));
             }
             let axis = halving(&round, n, self.zone);
             let [lu, lv] = key.0;
