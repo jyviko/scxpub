@@ -155540,8 +155540,10 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   net or a torus near it, and where a wall near it leans a box test per face of both operands (`// perf:`). Not measured.
 - Replaced (t2 1234X): a first rule widened the shared area by the walls' drift along its rim and charged each corner by a reach. It missed a rod that
   comes into the film over new lengths as the height changes, and a curved corner's path, longer than its box and in two branches. Both are tests in
-  `footprint/tests.rs`, against counted volumes. The new bound is looser where a wall is much longer than the film beside it. No body depends on it: only the record,
+  `footprint/tests.rs`, against counted volumes. The rod's whole Boolean leaves its film out as a lens, on another record, which holds the counted
+  volume (`removed_features.rs`, `a_rod_that_gains_length_*`). The new bound is looser where a wall is much longer than the film beside it. No body depends on it: only the record,
   the mass report and warnings read it.
+- Still stated too small, as before: films on a cone, a torus or a net (the footprint is the shared area alone), until PF7597.
 - Not in the bound: past its trim, a wall read by cells (a net, a torus, a wall crossing a rod) that closes a gap.
 
 ## PF7269 as built (12-23): a hollow or a loose lump a moved face passes whole

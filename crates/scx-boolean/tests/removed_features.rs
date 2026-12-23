@@ -52,6 +52,16 @@ fn volume(b: &Brep) -> f64 {
     .value
 }
 
+/// `a op b` where nothing is left: no body to hold to the contract.
+fn nothing_left(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
+    assert_eq!(done.body.faces().count(), 0, "{op:?}");
+    done
+}
+
 /// `a op b`, held to the contract.
 fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
     let doc = Document::default();
@@ -532,5 +542,48 @@ fn boolean_all_warns_every_gap_its_steps_close() {
             (v - exact).abs() <= 1e-9 * exact,
             "composed {g}: {v} against {exact}"
         );
+    }
+}
+
+/// t2's rod (1234X) in the whole operation: a unit rod that rises 1e-7 for each unit of its
+/// length, under zero only up to x = 0.1, and a plate whose top is at 9e-6. What they share is
+/// under the resolution all along, and lies under the rod up to x = 90. It goes, and the record
+/// holds all of it, counted by columns between the rod's bottom and the plate's top.
+#[test]
+fn a_rod_that_gains_length_across_a_film_is_recorded_whole() {
+    let (a, top): (f64, f64) = (1e-7, 9e-6);
+    let up = (1.0 + a * a).sqrt();
+    let axis = Frame::new(
+        Point3::new(0.0, 0.0, up - 0.1 * a),
+        Vec3::new(1.0 / up, 0.0, a / up),
+        Vec3::Y,
+    )
+    .unwrap();
+    let mm = Length::from_mm;
+    let rod = cone(&axis, [mm(1.0); 2], mm(100.0), &Document::default())
+        .unwrap()
+        .body;
+    let (nx, ny, wide) = (1000_u32, 400_u32, 0.005);
+    let (dx, dy) = (100.0 / f64::from(nx), 2.0 * wide / f64::from(ny));
+    let mut counted = 0.0;
+    for i in 0..nx {
+        for j in 0..ny {
+            let x = (f64::from(i) + 0.5) * dx;
+            let y = (f64::from(j) + 0.5) * dy - wide;
+            let bottom = a * (x - 0.1) + up * (1.0 - (1.0 - y * y).sqrt());
+            counted += (top - bottom).max(0.0) * dx * dy;
+        }
+    }
+    assert!(counted > 2.925e-7, "{counted}");
+    let below = boxed([-10.0, -10.0, -5.0], [120.0, 20.0, 5.0]);
+    let plate = boxed([-10.0, -10.0, -5.0], [120.0, 20.0, 5.0 + top]);
+    // Its foot, thinner than the resolution, is trimmed off first.
+    let foot = run(&rod, &below, BooleanOp::Subtract).body;
+    for (body, tag) in [(&rod, "whole"), (&foot, "trimmed")] {
+        let gone = nothing_left(body, &plate, BooleanOp::Intersect);
+        covers(&gone, Removal::Opened, counted, 40.0, tag);
+        let left = run(body, &plate, BooleanOp::Subtract);
+        assert_eq!(left.body.faces().count(), 3, "{tag}");
+        covers(&left, Removal::Closed, counted, 40.0, tag);
     }
 }
