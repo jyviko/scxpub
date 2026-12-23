@@ -4820,6 +4820,32 @@ enum CornerVolume {
     Ball { truth: f64, pin: f64 },
 }
 
+/// The edges of the faces of `done` whose surface is `T`: within `1e-9` of it by `off` at nine
+/// points of the face's parameter box, wherever its fitted edges lie.
+fn edges_of(done: &Brep, off: &dyn Fn(Point3) -> f64) -> Vec<(scx_curve::Curve, f64, f64)> {
+    let on = |f: scx_brep::Face<'_>| {
+        f.uv_box().is_some_and(|uv| {
+            (0..9).all(|i| {
+                let part = |j: i32| 0.1 + 0.4 * f64::from(j);
+                let at = Point2::new(
+                    uv.x_min() + uv.x_length() * part(i % 3),
+                    uv.y_min() + uv.y_length() * part(i / 3),
+                );
+                off(f.surface().point(at)) < 1e-9
+            })
+        })
+    };
+    done.edges()
+        .filter(|e| e.uses().any(|u| on(u.face())))
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                Some((curve.clone(), interval.min(), interval.max()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Row `PF1664`: a concave N x N corner on a curved `T` as the pin builds it: `done` is a
 /// solid with no findings and the volume `want` asserts (the corner face's interior is not
 /// the pin's), and the side on `T` (the one B-spline edge near the corner whose points
@@ -4865,11 +4891,6 @@ fn on_curved_t_near(
                 (v - truth).abs() <= within,
                 "{at}: {v} against the ball's {truth} (the pin's {pin})"
             );
-            // a deferred round's edge on `T` is its fit, not within the 1e-9 asked below;
-            // scx-blend's `odd_edge` holds these bodies to the Full check in both modes
-            if crate::proofs::proofs().defers() {
-                return;
-            }
         }
     }
     // the edges on T within `within`: the side within 1e-9, a rail within the accuracy of
@@ -4887,7 +4908,15 @@ fn on_curved_t_near(
             })
             .collect()
     };
-    let (on_side, rails) = (on_t(1e-9), on_t(1e-6));
+    // a deferred round's edge on `T` is its fit, not within 1e-9 of it: `T`'s edges are then the
+    // ones its own face uses
+    let fitted = matches!(want, CornerVolume::Ball { .. }) && crate::proofs::proofs().defers();
+    let (on_side, rails) = if fitted {
+        let edges = edges_of(done, off);
+        (edges.clone(), edges)
+    } else {
+        (on_t(1e-9), on_t(1e-6))
+    };
     let sides: Vec<_> = on_side
         .iter()
         .filter(|(c, a, z)| {
@@ -6259,6 +6288,70 @@ fn a_concave_nxn_corner_on_an_offset_face_matches_the_pins_volume() {
     }
 }
 
+/// The largest angle between the two faces of an edge of `done` with an end where `near` holds,
+/// at 99 points of each, and how many such edges there are: the joins of a corner that is no one
+/// face, among themselves and to their neighbours, along each to its other end (row `PF7279`).
+fn joins(done: &Brep, near: &dyn Fn(Point3) -> bool) -> (f64, usize) {
+    let (mut worst, mut edges) = (0.0_f64, 0);
+    for e in done.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let at = |i: i32| {
+            curve.point(interval.min() + (interval.max() - interval.min()) * f64::from(i) / 100.0)
+        };
+        if !near(at(0)) && !near(at(100)) {
+            continue;
+        }
+        edges += 1;
+        for i in 1..=99 {
+            let p = at(i);
+            let n: Vec<Vec3> = e
+                .uses()
+                .map(|u| {
+                    let face = u.face();
+                    let s = face.surface();
+                    let uv = s
+                        .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                        .unwrap()
+                        .into_foot()
+                        .at;
+                    s.normal(uv, [scx_nurbs::Approach::Below; 2])
+                        .unwrap()
+                        .as_vec()
+                })
+                .collect();
+            assert_eq!(n.len(), 2, "an edge of two faces at {p:?}");
+            worst = worst.max(n[0].cross(n[1]).length().min(1.0).asin());
+        }
+    }
+    (worst, edges)
+}
+
+/// [`joins`] of the rolled corner on the twisted wall, where `near` holds: smooth to `1e-6` rad
+/// (measured 1.4e-7), and to `1e-4` under Sample, whose rounds are fits (1.0e-5). The pin's fill
+/// kinks by 2.7e-4 and 4.4e-4 there (docs/12 `concave-nxn-fitted-t-fill-seam`).
+fn smooth_joins(done: &Brep, at: &str, near: &dyn Fn(Point3) -> bool) {
+    let (worst, edges) = joins(done, near);
+    let within = if crate::proofs::proofs().defers() {
+        1e-4
+    } else {
+        1e-6
+    };
+    assert!(edges >= 9, "{at}: {edges} edges at the corner");
+    assert!(worst < within, "{at}: seam angle {worst:.3e}");
+}
+
+/// How near its truth a rolled body on the twisted wall is asked to be, as a share of it: under
+/// Sample a round's fit moves the body by its tolerance over the strip (3e-5 mm3).
+fn rolled_share() -> f64 {
+    if crate::proofs::proofs().defers() {
+        3e-5 / 850.0
+    } else {
+        1e-9
+    }
+}
+
 /// The `Full` check lists nothing on `done`: every face, seam and pair of the rolled corner, which
 /// has no one corner face to look at (row `PF7279`).
 fn nothing_found_in_full(done: &Brep, at: &str) {
@@ -6279,8 +6372,10 @@ fn a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1() {
         0.5,
     )
     .unwrap_or_else(|e| panic!("sweep 1.0: {e}"));
-    clean_solid_near(&done, "sweep 1.0", 899.296_316_285, 1e-9);
+    clean_solid_near(&done, "sweep 1.0", 899.296_316_285, rolled_share());
     no_trim_findings(&done, "sweep 1.0");
+    let near = |p: Point3| p.x > 2.0 && (0.0..3.5).contains(&p.y) && (-1.0..2.5).contains(&p.z);
+    smooth_joins(&done, "sweep 1.0", &near);
 }
 
 /// Row `PF2526`: the twisted sweep `T` with `K` 0.3. The pin builds 898.330385663955 (valid;
@@ -6298,9 +6393,11 @@ fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
         0.5,
     )
     .unwrap_or_else(|e| panic!("sweep 0.3: {e}"));
-    clean_solid_near(&done, "sweep 0.3", 898.332_177_987, 1e-9);
+    clean_solid_near(&done, "sweep 0.3", 898.332_177_987, rolled_share());
     no_trim_findings(&done, "sweep 0.3");
     nothing_found_in_full(&done, "sweep 0.3");
+    let near = |p: Point3| p.x > 2.0 && (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
+    smooth_joins(&done, "sweep 0.3", &near);
 }
 
 /// Row `PF2527`: `PT67h` on a procedural `T`, every edge of the twisted-sweep L-step
@@ -6319,8 +6416,11 @@ fn pf2527_the_pt67h_fill_on_a_twisted_sweep_face_builds() {
     for (r, scx) in [(1.0, 880.472_933_195), (1.5, 851.851_669_073)] {
         let done =
             curved_side(&blk, &side, r, r).unwrap_or_else(|e| panic!("PT67h sweep {r}: {e}"));
-        clean_solid_near(&done, &format!("PT67h sweep {r}"), scx, 1e-9);
+        clean_solid_near(&done, &format!("PT67h sweep {r}"), scx, rolled_share());
         nothing_found_in_full(&done, &format!("PT67h sweep {r}"));
+        let near =
+            |p: Point3| p.x > 2.0 && (-1.0..3.5).contains(&p.y) && (-2.0..2.0).contains(&p.z);
+        smooth_joins(&done, &format!("PT67h sweep {r}"), &near);
     }
 }
 
