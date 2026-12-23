@@ -308,3 +308,65 @@ fn a_curve_back_beside_its_start_does_not_place_two_runs() {
         assert!(!is(vec![then(2, &small, back)]), "{back}");
     }
 }
+
+/// Two vertices stand in order only within their own two bounds, whatever stands between or
+/// beside them (review of PF7015: a loosely known vertex a little ahead took the place of a tight
+/// one, and the next tight one, 1.2e-5 behind the first where the two allow 2e-6, passed). A
+/// vertex 7e-6 aside of a crossing is known to 1.7e-5, one on it to 1e-6.
+#[test]
+fn vertices_are_in_order_within_their_own_two_bounds() {
+    let flat = patch(2, &[0.0; 4]);
+    // z = 2 (x - 1/4).
+    let slope = patch(2, &[-0.5, -0.5, 1.5, 1.5]);
+    let own = answer(&slope, &flat, &whole());
+    assert_eq!(own.branches.len(), 1);
+    let (tight, loose) = (0.0, 7e-6);
+    for (middle, placed) in [
+        // the reviewed run: the first and the last of the three are out of order
+        (
+            vec![(0.5, tight), (0.500_001, loose), (0.499_988, tight)],
+            false,
+        ),
+        // the same, the loose one well ahead or behind both
+        (vec![(0.5, tight), (0.6, loose), (0.499_988, tight)], false),
+        (
+            vec![(0.5, tight), (0.499_99, loose), (0.499_988, tight)],
+            false,
+        ),
+        // a loose vertex and a tight one, 1.2e-5 back and 2e-5 back
+        (vec![(0.500_012, loose), (0.5, tight)], true),
+        (vec![(0.500_012, tight), (0.5, loose)], true),
+        (vec![(0.500_02, loose), (0.5, tight)], false),
+        (vec![(0.500_02, tight), (0.5, loose)], false),
+        // two loose ones, 3e-5 and 4e-5 back
+        (vec![(0.500_03, loose), (0.5, loose)], true),
+        (vec![(0.500_04, loose), (0.5, loose)], false),
+        // two tight ones on either side of a loose one, in order
+        (
+            vec![(0.5, tight), (0.499_99, loose), (0.500_001, tight)],
+            true,
+        ),
+    ] {
+        for back in [false, true] {
+            let mut points: Vec<_> = [(0.0, tight)]
+                .into_iter()
+                .chain(middle.iter().copied())
+                .chain([(1.0, tight)])
+                .map(|(y, off)| {
+                    let uv = Point2::new(0.25 + off, y);
+                    ([uv, uv], slope.point(uv))
+                })
+                .collect();
+            if back {
+                points.reverse();
+            }
+            let run = FormRun {
+                points,
+                closed: false,
+                cut: true,
+            };
+            let got = held(&slope, &flat, vec![run], Traced::default(), &own);
+            assert_eq!(got, placed, "{middle:?} {back}");
+        }
+    }
+}
