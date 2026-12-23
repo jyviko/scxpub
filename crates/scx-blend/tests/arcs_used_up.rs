@@ -893,7 +893,20 @@ fn rounds_that_only_just_cross_meet_in_a_sharp_line() {
         &[
             (13.4, 1.8, 7_384.160_500_041, 8),
             (13.4, 1.81, 7_383.899_902_663, 8),
+            (13.4, 1.83, 7_383.373_264_205, 8),
             (13.4, 1.85, 7_382.839_344_065, 8),
+        ],
+    );
+}
+
+/// Sizes a little further past it (row PF6453).
+#[test]
+fn rounds_a_little_past_the_first_crossing_meet_in_a_sharp_line() {
+    all_six(
+        round,
+        &[
+            (13.4, 2.1, 7_375.542_309_077, 8),
+            (13.4, 2.2, 7_372.295_872_868, 8),
         ],
     );
 }
