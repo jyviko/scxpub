@@ -151614,6 +151614,7 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 
 
 
+
 ## PF6003 as built (12-23, area-lab-net-chamfer-1): both rims of a slit chamfered on net walls
 
 - Case: the case lab's `slit_in_block` `run_on_nurbs` and `run_on_prove_nurbs`: a 60 x 20 x 10 block, a slit 3 wide and 4 deep 2 from its
@@ -151643,5 +151644,5 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   regions that meet, a wall that bends, a ruled wall that twists, an angle asked beside a net rim in either order.
 - slow-downs: the slit on nets, op only, release, instructions:u best of 3 on one core: 968 M Sample, 996 M Prove, against the pin's
   503 M (1.9x); main refused it after 95 M and 126 M. On `cone_wall.rs`'s wedge at 0.4, chamfer 1.5 and round 1.5 cost main's to 1 M.
-- sampled: none new. retries: none. Not built, still refused on nets: `hole_rim_over_round` `through_9_nurbs`, `hole_tangent_wall`
-  `three_walls_gaps_round_nurbs` and `slit_in_block` `blind_knife_edge_nurbs`. The `wedge_dimple_notch` nets are row `PF7438`.
+- sampled: none new. retries: none. Not built, still refused on nets: `hole_tangent_wall` `three_walls_gaps_round_nurbs` and
+  `slit_in_block` `blind_knife_edge_nurbs`. The `wedge_dimple_notch` nets are row `PF7438`.
