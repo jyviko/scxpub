@@ -9039,7 +9039,23 @@ impl Ctx<'_> {
                 Surface::Procedural(_)
             )
         };
-        if let Some((s, g)) = past.as_ref().filter(|(s, _)| !net || procedural(s)) {
+        // So is a net round's rib there with one rail end a tangent end (row PF7162): it leaves
+        // that end round a knee as tight as the angle, which the trace keeps whole or stalls
+        // before, and which the march from that end closes on, as on the exact surfaces
+        let marched = match &past {
+            None => false,
+            Some((s, _)) if !net || procedural(s) => true,
+            Some((s, _)) => {
+                let fs = s.as_ref().unwrap_or_else(|| face.surface());
+                self.rib_feet(surface, re, fs, p, budget)?
+                    .and_then(|(dom, ends)| {
+                        let tol = self.res.approx().mm();
+                        crate::rib_march::tangent_end(surface, fs, dom, ends, tol)
+                    })
+                    .is_some()
+            }
+        };
+        if let Some((s, g)) = past.as_ref().filter(|_| marched) {
             let (edge, face) = (self.sole(), f);
             let past = Some((s.as_ref(), *g));
             return self
