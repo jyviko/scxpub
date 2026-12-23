@@ -16,6 +16,7 @@ use scx_p21::exchange::{Instance, Param, Record as P21Record};
 use scx_surface::Surface;
 
 use super::error::PmiCause;
+use super::topology::Named;
 use super::{WriteError, geometry, p42, r, refs, s};
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Qualifier,
@@ -138,6 +139,42 @@ pub(crate) fn write(
         out.counts(pmi).map_err(|e| e.into_write(fail))?;
     }
     Ok(out.done)
+}
+
+/// The edges and vertices of the part's body `body` that `pmi` is on. The writer gives each an
+/// entity to refer to even where it is a whole sphere's seam or that seam's end, which it
+/// otherwise leaves out.
+pub(crate) fn named(pmi: &Pmi<On>, body: usize) -> Named {
+    let measured = pmi.dimensions.iter().flat_map(|d| match &d.measured {
+        Measured::Size { items, .. } => items.iter().collect::<Vec<_>>(),
+        Measured::Pattern { features, .. } => features.iter().flatten().collect(),
+        Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
+            from.iter().chain(to).collect()
+        }
+    });
+    let targets = pmi.targets.iter().flat_map(|t| match &t.kind {
+        TargetKind::Placed { on, .. } | TargetKind::Area(on) | TargetKind::Curve(on) => on,
+    });
+    let mut frames: Vec<&Tolerance<On>> = pmi.tolerances.iter().collect();
+    let mut toleranced = Vec::new();
+    while let Some(t) = frames.pop() {
+        toleranced.extend(&t.items);
+        frames.extend(&t.lower);
+    }
+    let datums = pmi.datums.iter().flat_map(|d| &d.items);
+    let mut out = Named::default();
+    for on in datums.chain(measured).chain(targets).chain(toleranced) {
+        match on.item {
+            Item::Edge(e) if on.body == body => {
+                out.edges.insert(e);
+            }
+            Item::Vertex(v) if on.body == body => {
+                out.vertices.insert(v);
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// A record's refusal, or the exchange's.
