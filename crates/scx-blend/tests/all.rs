@@ -449,6 +449,7 @@ mod sphere_box_foot_chamfer;
 mod sphere_box_seam_corner;
 mod sphere_box_upright_chamfer;
 mod sphere_cliff;
+mod sphere_corner_volume;
 mod sphere_cut_mesh;
 mod sphere_flat_chain;
 mod sphere_rim_beside_seam;
