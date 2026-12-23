@@ -15282,9 +15282,7 @@ fn once_routed(
                 if corner::plane_chamfers(&all, *v) {
                     corner::apex(body, &mut all, *v, reach, res).map_err(solve)?;
                 } else {
-                    crate::turn::curved_apex(
-                        body, plan, &mut all, *v, reach, res, budget, cx.stop,
-                    )
+                    crate::turn::curved_apex(body, plan, &mut all, *v, reach, res, budget, cx.stop)
                         .map_err(solve)?;
                 }
             }
