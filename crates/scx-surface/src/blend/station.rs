@@ -838,8 +838,8 @@ fn leaving(surface: &Surface, c: Vec3, d: Vec3, seed: Point2) -> Option<Leaving>
             err: 8.0 * eps / len,
         });
     }
-    let mut budget = scx_num::budget::Budget::unlimited();
-    let stop = scx_num::budget::Stop::new();
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
     let at = surface
         .point_near(Point3::ORIGIN + c, seed, &mut budget, &stop)
         .ok()??;
@@ -1368,8 +1368,8 @@ fn seam_crossing(
     let Some((x, s_at)) = seam_met(lead, s, t, c, d, uv)? else {
         return Some(Crossing::Own);
     };
-    let mut budget = scx_num::budget::Budget::unlimited();
-    let stop = scx_num::budget::Stop::new();
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
     let x_uv = lead
         .surface
         .point_near(x, lead.seed, &mut budget, &stop)
@@ -1575,8 +1575,8 @@ fn led_slope(
     let at_x = tangent(lead, x_uv)?;
     let at_x = if at_x.dot(out) < 0.0 { -at_x } else { at_x };
     // `s`'s own sense at the seam, read once against the lead's forward tangent there
-    let mut budget = scx_num::budget::Budget::unlimited();
-    let stop = scx_num::budget::Stop::new();
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
     let x_on_s = s.point_near(x, uv, &mut budget, &stop).ok()??;
     let sense = tangent(s, x_on_s)?.dot(at_x);
     if !(sense != 0.0 && sense.is_finite()) {
