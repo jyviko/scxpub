@@ -7,6 +7,7 @@ point cut_only
   param blend none
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
@@ -21,6 +22,7 @@ point cut_only_nurbs
   param blend none
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
@@ -35,6 +37,7 @@ point seam_on_cut
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
@@ -49,6 +52,7 @@ point seam_on_cut_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
@@ -63,6 +67,7 @@ point seam_90
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 90.0
@@ -77,6 +82,7 @@ point seam_90_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 90.0
@@ -93,6 +99,7 @@ point seam_180
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 180.0
@@ -107,6 +114,7 @@ point seam_180_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 180.0
@@ -122,6 +130,7 @@ point chamfer_1
   param blend chamfer
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 1.0
   param rc 10.0
   param seam 0.0
@@ -140,6 +149,7 @@ point chamfer_1_nurbs
   param blend chamfer
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 1.0
   param rc 10.0
   param seam 0.0
@@ -161,6 +171,7 @@ point chamfer_1_seam_180
   param blend chamfer
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 1.0
   param rc 10.0
   param seam 180.0
@@ -178,6 +189,7 @@ point chamfer_1_seam_180_nurbs
   param blend chamfer
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 1.0
   param rc 10.0
   param seam 180.0
@@ -195,6 +207,7 @@ point seam_100
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 100.0
@@ -210,6 +223,7 @@ point seam_100_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 100.0
@@ -227,6 +241,7 @@ point seam_260
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 260.0
@@ -242,6 +257,7 @@ point seam_260_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 260.0
@@ -259,6 +275,7 @@ point ring_seam_0
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
@@ -273,6 +290,7 @@ point ring_seam_0_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 0.0
@@ -288,6 +306,7 @@ point ring_seam_83
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 83.0
@@ -304,6 +323,7 @@ point ring_seam_83_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 83.0
@@ -322,6 +342,7 @@ point ring_seam_84
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 84.0
@@ -338,6 +359,7 @@ point ring_seam_84_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 84.0
@@ -356,6 +378,7 @@ point ring_seam_85
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 85.0
@@ -372,6 +395,7 @@ point ring_seam_85_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 85.0
@@ -390,6 +414,7 @@ point ring_seam_86
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 86.0
@@ -406,6 +431,7 @@ point ring_seam_86_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 86.0
@@ -424,6 +450,7 @@ point ring_seam_87
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 87.0
@@ -440,6 +467,7 @@ point ring_seam_87_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 87.0
@@ -458,6 +486,7 @@ point ring_seam_88
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 88.0
@@ -474,6 +503,7 @@ point ring_seam_88_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 88.0
@@ -492,6 +522,7 @@ point ring_seam_91
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 91.0
@@ -508,6 +539,7 @@ point ring_seam_91_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 91.0
@@ -524,6 +556,7 @@ point ring_seam_93
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 93.0
@@ -540,6 +573,7 @@ point ring_seam_93_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 93.0
@@ -558,6 +592,7 @@ point ring_seam_95
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 95.0
@@ -574,6 +609,7 @@ point ring_seam_95_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 95.0
@@ -592,6 +628,7 @@ point ring_seam_98
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 98.0
@@ -608,6 +645,7 @@ point ring_seam_98_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 98.0
@@ -624,6 +662,7 @@ point ring_seam_100
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 100.0
@@ -640,6 +679,7 @@ point ring_seam_100_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 100.0
@@ -656,6 +696,7 @@ point ring_seam_101
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 101.0
@@ -672,6 +713,7 @@ point ring_seam_101_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 101.0
@@ -687,6 +729,7 @@ point ring_seam_180
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 180.0
@@ -701,6 +744,7 @@ point ring_seam_180_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 180.0
@@ -715,6 +759,7 @@ point ring_seam_265
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 265.0
@@ -730,6 +775,7 @@ point ring_seam_265_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 265.0
@@ -748,6 +794,7 @@ point ring_seam_272
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 272.0
@@ -764,6 +811,7 @@ point ring_seam_272_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 272.0
@@ -782,6 +830,7 @@ point ring_seam_274
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 274.0
@@ -798,6 +847,7 @@ point ring_seam_274_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 274.0
@@ -816,6 +866,7 @@ point ring_seam_276
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 276.0
@@ -832,6 +883,7 @@ point ring_seam_276_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 276.0
@@ -850,6 +902,7 @@ point ring_seam_277
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 277.0
@@ -866,6 +919,7 @@ point ring_seam_277_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 2.0
   param rc 10.0
   param seam 277.0
@@ -878,20 +932,19 @@ point ring_seam_277_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_90_5_r1_45
-  note Four slots round the wall, the round 1.45, the seam at 90.5 degrees. scx turns the seam further into the band. Recorded: scx builds an invalid body, 18 faces, 4268.4047; the pin builds, 18 faces, 4268.4047.
-  row PF7144
+  note Four slots round the wall, the round 1.45, the seam at 90.5 degrees. The rail crosses the seam twice and the stretch above goes. Recorded: scx builds, 18 faces, 4268.4047; the pin builds, 18 faces, 4268.4047.
   mode sample
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 1.45
   param rc 10.0
   param seam 90.5
   param tool cylinder
   param wall ring
   pin {"area":1877.8849443957697,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4268.404742393502}
-  expect known
-  scx {"area":1877.8853752071802,"edges":39,"faces":18,"outcome":"invalid","rank":1,"vertices":26,"volume":4268.404742697746}
+  expect match
 
 point ring_seam_90_5_r1_45_nurbs
   note NURBS twin of ring_seam_90_5_r1_45: Four slots round the wall, the round 1.45, the seam at 90.5 degrees. Recorded: scx refuses blend_mitre; the pin refuses BlendFailed.
@@ -900,6 +953,7 @@ point ring_seam_90_5_r1_45_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 1.45
   param rc 10.0
   param seam 90.5
@@ -913,20 +967,19 @@ point ring_seam_90_5_r1_45_nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid
 
 point ring_seam_90_5_r1_5
-  note Four slots round the wall, the round 1.5, the seam at 90.5 degrees. scx turns the seam further into the band. Recorded: scx builds an invalid body, 18 faces, 4265.6977; the pin builds, 18 faces, 4265.6977.
-  row PF7144
+  note Four slots round the wall, the round 1.5, the seam at 90.5 degrees. The rail crosses the seam twice and the stretch above goes. Recorded: scx builds, 18 faces, 4265.6977; the pin builds, 18 faces, 4265.6977.
   mode sample
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 1.5
   param rc 10.0
   param seam 90.5
   param tool cylinder
   param wall ring
   pin {"area":1875.9325070375621,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4265.697746756311}
-  expect known
-  scx {"area":1875.9329402951278,"edges":39,"faces":18,"outcome":"invalid","rank":1,"vertices":26,"volume":4265.697746932547}
+  expect match
 
 point ring_seam_90_5_r1_5_nurbs
   note NURBS twin of ring_seam_90_5_r1_5: Four slots round the wall, the round 1.5, the seam at 90.5 degrees. Recorded: scx refuses blend_mitre; the pin refuses BlendFailed.
@@ -935,6 +988,7 @@ point ring_seam_90_5_r1_5_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 1.5
   param rc 10.0
   param seam 90.5
@@ -953,6 +1007,7 @@ point slot_mouth
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 1.0
   param rc 10.0
   param seam 45.0
@@ -967,6 +1022,7 @@ point slot_mouth_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 1.0
   param rc 10.0
   param seam 45.0
@@ -981,6 +1037,7 @@ point slot_mouth_seam_on_floor
   param blend round
   param nurbs off
   param off 10.0
+  param opening cross_cut
   param r 1.0
   param rc 10.0
   param seam 0.0
@@ -995,6 +1052,7 @@ point slot_mouth_seam_on_floor_nurbs
   param blend round
   param nurbs on
   param off 10.0
+  param opening cross_cut
   param r 1.0
   param rc 10.0
   param seam 0.0
@@ -1004,3 +1062,35 @@ point slot_mouth_seam_on_floor_nurbs
   expect match
   twin scx PF6041 patches right=both
   equivalence required the bodies match face for face (16 faces each); the patch count differs only because the comparison does not read two faces of the NURBS body as one surface where it does the analytic ones (PF6041), not because either body differs
+
+point bore_seam_split
+  note A bore's mouth rounded 1, the band across the post's seam at 14 degrees, which a second bore has cut in two (PF7087: scx returned the seam uncut, LoopsCross).
+  mode sample
+  param blend round
+  param nurbs off
+  param off 10.0
+  param opening two_bores
+  param r 1.0
+  param rc 10.0
+  param seam 14.0
+  param tool cylinder
+  param wall plain
+  pin {"area":1976.5976203818304,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":6188.5590690447425}
+  expect match
+
+point bore_seam_split_nurbs
+  note NURBS twin of bore_seam_split: A bore's mouth rounded 1, the band across the post's seam at 14 degrees, which a second bore has cut in two (PF7087: scx returned the seam uncut, LoopsCross).
+  mode sample
+  param blend round
+  param nurbs on
+  param off 10.0
+  param opening two_bores
+  param r 1.0
+  param rc 10.0
+  param seam 14.0
+  param tool cylinder
+  param wall plain
+  pin {"area":null,"kind":"pin","name":"Status","node":5,"outcome":"Status","rank":0,"volume":null}
+  expect ahead
+  twin pin seam-in-band-of-chain-status verdict right=analytic
+  equivalence required the analytic and the NURBS post are the same solid, so the rounded body is the same, 6188.559069

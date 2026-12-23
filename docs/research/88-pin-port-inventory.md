@@ -151672,3 +151672,46 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - slow-downs: only where a lens is found, 1e-6 deep, Sample (Prove): ring in a plate 5.712 to 6.211, 1.09x (1.09x), pin
   158.0; ring in its bore 7.246 to 7.865, 1.09x (1.07x), pin 36.9; cone 1.245 to 1.964, 1.58x (1.39x), pin 15.2.
 - An exact touch, or a gap, leaves no record. A lens 1e-12 deep is recorded, for a rod (PF6251) as for a ring or a cone.
+
+## PF7087, PF7166 as built (2026-12-23)
+
+- Cause: `scx_brep::seam::cut_across_holes` read only the first edge a face uses twice as its seam. Where another
+  feature had split the seam, the rail's crossings lay on another piece, the plan answered "not decided", and
+  `scx_blend::insert::seams_across` returned the body with its seam uncut (`LoopsCross`). Tori were left out altogether.
+- The read (`seam/read.rs`): a seam's piece is a line of the wall's chart, so a curve meets it at the roots of one coordinate
+  of its pcurve less the line's value, in every period. They are isolated one by one from enclosures of the coordinate
+  and its first two derivatives; none are made one because they stand close. Two are one place only where the pcurve's
+  recorded bound does not tell them apart: that is a touch. A stretch with no enclosure (a stored curve round the axis) is
+  cut until it has one. A vertex decides once: a crossing is an end's own only where the end stands on it, and at a pole
+  the seam's vertex decides. The curve need not be in a draft.
+- A loose rail is measured again over a short window about the seam. The stretch beside the window was read in a band as wide
+  as the wall's lowest speed over all of it, up to twice the window's own, and could report a touch at the window's edge
+  beside a true crossing. A stretch in the band is now cut until that speed keeps 0.9 of its most, so its band stays inside the window's margin.
+- The plan (`seam/across.rs`) reads every piece of the seam (`seam_edges`) against every other edge of the face. The side of the
+  face each loop crosses with says which stretches stay. A crossing at a vertex between two pieces belongs to the one it
+  leaves in the face; a crossing at a vertex of the rail is taken where its two edges run on opposite sides.
+- Which stretches stay (ruled 12-23). A stretch of seam whose two ends both lie on both loops cannot be kept on one face, so it is
+  left out; every stretch with one loop on both sides stays, and the seam keeps its place. The two ends decide it, before
+  anything is finished: no two loops of a face share a vertex (ISO 10303-42, the pin's face test 39). It arises where an
+  edge crosses the seam and comes back, and the wall past it is whole without the stretch. An end of the seam that
+  goes with it on a rim was a vertex of the rim for the seam alone, and the rim's two edges are one again
+  (`chain::join_inner`). Counts and volume are then the pin's (18 faces, 39 edges, 26 vertices, seam at 90.5 degrees).
+- A touch (PF7166, a rail tangent to a torus's equator) joins the loop to the seam's use on the touched side; the seam is
+  cut there and no piece goes. The pin builds the same 9 edges.
+- Walls: every periodic wall with a seam along a line of its chart. A slanted seam is read only for curves clear of it or met
+  at its ends.
+- Not reached: a seam that already ends on the blended rim, its whole piece up to the torus corner inside the round, is
+  refused before this step where the blend re-ends that piece (`blend_trim`, row PF7267).
+- The reading is of the chart. Before a cut is planned, the loop's point and the seam's are also compared in space, against
+  the seam's reach and the edge's (or vertex's) own record; farther apart is not decided.
+- What is not decided is refused, `blend_seam_undecided`: an edge along the seam, a stretch whose enclosure does not close, and
+  a cut that would part the face (a rail across both of a torus's seams with their corner just outside it).
+- `scx_blend::room`'s check for a loop left outside its face no longer asks a seam's edges: it read a torus's seam loop by the
+  seams' corner, and refused a round about the corner (`blend_consumed`). A slit is still asked.
+- `turn_back` uses the same plan; there an undecided crossing keeps the turned seam, a valid body.
+- A whole seam on a NURBS wall is still refused before this step (`geom_rail_at_seam`, `BL45c`), as on main.
+- sampled: the speed of a wall with no enclosure of its partials, at five points a box, owed as `SeamWallSpeed` (86); a pcurve
+  whose bound was sampled leaves the reading unproved. retries: none.
+- slow-downs: a few more cuts a rail near the seam; a copy of the draft for each stretch left out.
+- Tests: `seam::read`'s own; scx-blend `tests/split_seam.rs`, volumes integrated from the walls' equations; the lab case
+  `post_cross_cut_seam`, option `opening`.

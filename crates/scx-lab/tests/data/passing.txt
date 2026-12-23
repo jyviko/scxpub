@@ -137,8 +137,6 @@ pin post_cross_cut_seam ring_seam_85
 pin post_cross_cut_seam ring_seam_86
 pin post_cross_cut_seam ring_seam_87
 pin post_cross_cut_seam ring_seam_88
-pin post_cross_cut_seam ring_seam_90_5_r1_45
-pin post_cross_cut_seam ring_seam_90_5_r1_5
 pin post_cross_cut_seam ring_seam_93
 pin post_cross_cut_seam ring_seam_95
 pin slit_in_block run_on_nurbs
@@ -289,6 +287,7 @@ scx hole_tangent_wall corner_side_gap1_chamfer_3
 scx hole_tangent_wall gap1_chamfer_3
 scx hole_tangent_wall round_2
 scx hole_tangent_wall three_walls_gaps_round
+scx post_cross_cut_seam bore_seam_split_nurbs
 scx post_cross_cut_seam seam_100
 scx post_cross_cut_seam seam_260
 scx post_cross_cut_seam seam_90_nurbs
