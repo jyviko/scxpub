@@ -150530,8 +150530,11 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
   were one at z 2^31.
 - A link built on the first one's form keeps its own rails. How far the form moved is recorded on the rails' uses (`BlendFace::moved`). Links not
   shown to be one are left on their own forms.
-- **Lab twins** (`points.rs` `twin_compare`). Where two clean bodies differ only in a count the case expects, the other dimensions are still compared, and
-  two rows can each own some of one kernel's dimensions. So PF6008's chamfers show beside PF7235's faces.
+- **Lab twins** (`points.rs` `twin_compare`). Two bodies that pass their check are compared in faces, volume and shape even where a count the case
+  expects tells them apart, and a body that fails its check is told from one that only misses the case's count. Two rows can each own some
+  of one kernel's dimensions. So PF6008's chamfers show beside PF7235's faces.
+- The four NURBS rounds of `box_sphere_cap` that keep two faces (PF7235) are listed as points only the pin passes at: they miss the count the case
+  expects, and the pin's 16-face bodies are held to no such count.
 - Tests: `curve_join::tests` (the review's two cases in both orders), `heal.rs` (real joins: the edge's and use's records), `groups::tests`,
-  `rim_across_seam.rs` `links_whose_forms_are_not_shown_one_keep_their_own_bands`.
+  `rim_across_seam.rs` `links_whose_forms_are_not_shown_one_keep_their_own_bands`, `points::tests::a_count_apart_hides_no_volume_or_check_apart`.
 - sampled: none. retries: none. splits: none.
