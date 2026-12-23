@@ -150,7 +150,7 @@ pub(super) fn part_strays(
         if !(a.near && b.near && a.t < to) {
             continue;
         }
-        if square.is_some_and(|q| q.farthest_at_ends(c, target, [a.t, b.t], tol)) {
+        if square.is_some_and(|q| q.farthest_at_ends(c, target, [a.t, to], tol)) {
             continue;
         }
         // (The other two are read by their gradient, to first order: no such bound.)
@@ -373,17 +373,42 @@ impl Square {
         }
     }
 
-    /// Whether the circle is no farther from the surface anywhere between two neighbouring events
-    /// than at the farther of them. `F` is monotone between them, so `rho` is, and the distance
-    /// falls to the surface and rises from it as `rho` grows. (On a cone `|rho - W|` at one
-    /// height; on the revolved skew line `|F|` over its gradient, both functions of `rho`.)
-    /// Inside a torus's tube it is largest over the tube's middle, `rho = big`: there it is
-    /// `small - |z|`.
+    /// Whether the circle is no farther from the surface anywhere on `ends` than at the farther
+    /// of the two. `rho` is monotone between its two turns, whose places are known, and the
+    /// distance at one height falls to the surface and rises from it as `rho` grows. (On a cone
+    /// `|rho - W|` over the cosine, or the distance from the apex; on the revolved skew line `|F|`
+    /// over its gradient.) Inside a torus's tube it is largest over the tube's middle,
+    /// `rho = big`: there it is `small - |z|`.
     fn farthest_at_ends(&self, c: &Curve, target: &Target, ends: [f64; 2], tol: f64) -> bool {
+        /// A turn this near an end is the end: `rho` is flat there, so it differs by under a
+        /// rounding of the radius.
+        const AT_TURN: f64 = 1e-8;
+        let Curve::Circle(k) = c else {
+            return false;
+        };
+        let place = |t: f64| {
+            let (x, y, _) = target.axes.local(c.point(t));
+            (x, y)
+        };
+        let (cx, cy, _) = target.axes.local(k.frame().origin());
+        let along = |t: f64| {
+            let (x, y) = place(t);
+            (x - cx) * cx + (y - cy) * cy
+        };
+        // Where the circle points straight out from the axis; the other turn is opposite.
+        let out = fmath::atan2(along(FRAC_PI_2), along(0.0));
+        let [a, b] = ends;
+        let next = out + ((a + AT_TURN - out) / PI).ceil() * PI;
+        if next.is_nan() || next < b - AT_TURN {
+            return false;
+        }
         let Shape::Torus { big, small } = target.shape else {
             return true;
         };
-        let [a, b] = ends.map(|t| rho_at(c, target, t) - big);
+        let [a, b] = ends.map(|t| {
+            let (x, y) = place(t);
+            fmath::hypot(x, y) - big
+        });
         a * b > 0.0 || small - self.z.abs() <= tol
     }
 }

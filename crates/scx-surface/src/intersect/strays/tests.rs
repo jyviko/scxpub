@@ -590,9 +590,6 @@ fn a_circle_about_the_axis_is_near_all_round_or_nowhere() {
 /// A circle's centre, normal and radius, by how far past the surface it goes.
 type Ring<'a> = dyn Fn(f64) -> (Point3, Vec3, f64) + 'a;
 
-/// A circle's centre, normal and radius, by how far past the surface it goes.
-type Ring<'a> = dyn Fn(f64) -> (Point3, Vec3, f64) + 'a;
-
 /// The seam of a ball on a cone's axis, `off` larger than the ball inscribed: it goes `off` past
 /// the wall at its farthest place on either side. A touch on each up to the tolerance, two
 /// crossings past it, and one of the two at it, to the last bits, and never undecided. So too a
