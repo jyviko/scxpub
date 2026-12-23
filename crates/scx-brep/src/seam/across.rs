@@ -1461,7 +1461,7 @@ mod tests {
         let mut d = Draft::new();
         let turn = core::f64::consts::TAU;
         let ends = [0.0, 9.0].map(|z| d.add_vertex(VertexRecord::new(on([0.0, z]))).unwrap());
-        let mut edge = |d: &mut Draft, curve: Curve, over: [f64; 2], ends: [VertexId; 2]| {
+        let edge = |d: &mut Draft, curve: Curve, over: [f64; 2], ends: [VertexId; 2]| {
             let interval = Extent1d::new(over[0], over[1]).unwrap();
             let shape = EdgeShape::Curve { curve, interval };
             d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
