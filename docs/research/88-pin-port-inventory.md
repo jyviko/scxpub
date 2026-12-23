@@ -152409,8 +152409,11 @@ sampled: none new. retries: none. splits: none.
     search. Both are enclosures. The case: a drill's wall `1e-5` from a cut ball's rim vertex (`pt-ae1aa2213971605e#0`, the pin's
     `a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it`). The new crossing on the ball's seam gives a window up to that
     vertex, which stands at the reach to the last digit; the search ended at [9.99999985e-6, 1.000000015e-5] undecided, and the body
-    owed `ScxRetry`. No enclosure decides a tie. It counts as within only at an edge's own end, on a window so proved, where
-    stage 2 read that end as a contact of the face; at a turn or any other end it stays undecided.
+    owed `ScxRetry`. An end whose bracket holds the reach is now compared exactly (`scx_surface::curve_point_past`): the stored
+    numbers summed exactly from the surface's origin on, the sine and cosine to `2^-150`, for a circle or ellipse against a plane, a
+    sphere or a cylinder. Every other pair stays undecided there. A second form took stage 2's reading of such an end as the
+    answer. Review (t2, 1223W) moved a circle and its plane by `2^26`: an end `1.0001` reach off reads as `0.99987` in doubles
+    there, and the window was called within.
     Found in review of a first form, which took the largest distance over the roots and turns `intersect_curve` isolates: those
     are merged by parameter, so on a line `2^-14` long at `2^36` the far end was lost and a window leaving the plane by 6.6e-5
     was called within 1e-5.
@@ -152422,7 +152425,8 @@ sampled: none new. retries: none. splits: none.
 - Tests: `bowed_tip` (6 leans, tips and places, 3 operations, both orders, a NURBS twin of either body, Prove and Sample:
   volume by hand, the pin's counts, Full clean); `tests::corner_cut`;
   `intersect::a_largest_distance_proved_at_an_end_is_the_search_s` (random pieces against the gap search);
-  `window_tests` in `faceface` (the narrow line both ways and from two origins, a bulge between two near ends, a tie at each end);
+  `window_tests` in `faceface` (the narrow line both ways and from two origins, a bulge between two near ends, an end at the
+  reach to the last digit on either side of it, an end `1e-4` of the reach from it at `0`, `2^26` and `-2^40`);
   the grazing drill's test also asks that nothing owes `ScxRetry`.
 - Kept beside the added crossing, PF3718's own rule fails 72 of `bowed_tip`'s 144 runs (`Defect(Trace)` in those read), so its
   expectation could not stand.
