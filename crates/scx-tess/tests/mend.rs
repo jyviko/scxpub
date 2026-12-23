@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::op::Scratch;
 use scx_brep::{
@@ -1011,5 +1012,49 @@ fn a_thin_bridge_between_round_openings_needs_shorter_shared_chords() {
         };
         sound(&shown, chord, area, volume);
         sound(&mesh(&b, &spec).unwrap(), chord, area, volume);
+    }
+}
+
+/// `b` with its spheres as their exact NURBS form in the same `uv`.
+fn spheres_as_nurbs(b: &Brep) -> Brep {
+    let mut d = b.edit();
+    let mut swapped = 0;
+    for f in b.faces() {
+        if let Surface::Sphere(_) = f.surface() {
+            let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+            d.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(net));
+            swapped += 1;
+        }
+    }
+    assert_eq!(swapped, 1);
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// The two openings' body and its NURBS twin under every proof mode of the display plan, the
+/// sampled display mesh and the strict one, shaped and not: no face is left out or filled
+/// leniently, and each mesh is closed, unfolded and holds the body's area and volume.
+#[test]
+fn the_bridge_between_round_openings_meshes_in_every_mode_and_as_nurbs() {
+    use scx_num::cert::Proofs;
+    let own = read(include_str!("data/neighbouring_round_openings.txt"));
+    let (area, volume) = measure(&own);
+    let twin = spheres_as_nurbs(&own);
+    for (form, b) in [("own", &own), ("twin", &twin)] {
+        for chord in [0.05, 0.02] {
+            let flat = TessSpec::new(mm(chord), b.resolution()).unwrap();
+            for s in [flat.clone(), flat.with_min_angle(0.2).unwrap()] {
+                let mut unlimited = Budget::unlimited();
+                for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+                    let (p, stats) =
+                        scx_tess::display_plan(b, &s, proofs, &mut unlimited, &Stop::new())
+                            .unwrap();
+                    let at = format!("{form} {chord} {proofs:?}");
+                    assert!(stats.unmeshed.is_empty(), "{at}: {stats:?}");
+                    assert!(stats.lenient.is_empty(), "{at}: {stats:?}");
+                    sound(p.mesh(), chord, area, volume);
+                }
+                sound(&mesh(b, &s).unwrap(), chord, area, volume);
+            }
+        }
     }
 }
