@@ -154358,7 +154358,7 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
 
 **Not told here.** Main answers one coincident region of a tiny window in up to nine pieces; that is as it was.
 
-**Tests** (`general/tests/tiny_windows.rs`, all six red on main): `sheets_that_cross_at_an_angle_in_a_small_window_are_no_coincident_piece`,
+**Tests** (`general/tests/tiny_windows.rs`; red on main, but for the one of sheets that lie together, which holds what was right): `sheets_that_cross_at_an_angle_in_a_small_window_are_no_coincident_piece`,
 `a_strip_that_reaches_the_coincidence_at_an_angle_is_a_crossing`, `half_a_degree_tells_a_piece_from_a_crossing`,
 `sheets_that_pass_at_an_angle_in_a_small_window_are_no_coincident_piece`, `sheets_that_lie_together_in_a_small_window_are_coincident`,
 `a_loft_s_strips_beside_a_pleat_are_no_coincident_piece`.
