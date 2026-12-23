@@ -1234,7 +1234,8 @@ fn a_stair_whose_riser_overhangs_the_wall_still_refuses_its_corner() {
 }
 
 /// The pin's `an_oversized_ledge_chain_keeps_its_refusal`: the chain at 12, past the riser's
-/// height and the slab's length.
+/// height and the slab's length, is too large, with the size that fits, as the pin says it.
+/// Row `PF7374`: that size and those under it build, at the closed form's volume.
 #[test]
 fn an_oversized_ledge_chain_keeps_its_refusal() {
     let b = stair_twin();
@@ -1243,17 +1244,17 @@ fn an_oversized_ledge_chain_keeps_its_refusal() {
         edge_at(&first, [5.0, 0.0, 0.0]),
         edge_at(&first, arc_middle()),
     ];
-    let got = round(&first, chain, 12.0).map(|b| vol(&b));
+    let got = round(&first, chain.clone(), 12.0).map(|b| vol(&b));
     assert!(
-        matches!(
-            got,
-            Err(InsertError::Unrolled {
-                why: scx_blend::RollWhy::Concave,
-                ..
-            })
-        ),
+        matches!(got, Err(InsertError::TooLarge { fits, .. }) if fits == 9.99),
         "{got:?}"
     );
+    for r in [5.0, 9.0, 9.99] {
+        let made = round(&first, chain.clone(), r).unwrap();
+        sound(&format!("chain {r}"), &made);
+        let want = rolled_volume(1.0, r);
+        assert!(rel(vol(&made), want) < 1e-9, "{r}: {} {want}", vol(&made));
+    }
 }
 
 /// The pin's `a_ledge_chain_whose_arc_overflows_away_from_the_cliff_keeps_its_refusal`: the

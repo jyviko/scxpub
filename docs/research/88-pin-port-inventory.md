@@ -150907,12 +150907,14 @@ touches the edge's own two faces only near one end, and scx, which looked at the
 
 - **Where a link starts** (`trace.rs`, `started_on_its_own`). A link whose middle is off its own faces, or has no ball there, is tried on them
   at the pin's 16 cuts of its range, from the middle outward (`sides_wholly_off`, `tangent_rollover.rs`), before it goes onto a neighbour. In
-  place of the quarter stations there and of a second probe in `run`.
+  place of the quarter stations there and of a second probe in `run`. Where the plain trace before started the link elsewhere, it is kept from there: started afresh beside a
+  link that trace had moved to their shared section, it was not moved with it (`Rib`, #23831's chamfers over the fold).
 - **What the stations do not prove** (`own_stretch_start`). A ball off at every station may touch between two. The run on the neighbour settles it:
   its rail's exits are read all along (proved under Prove). Where it never leaves the neighbour the swap stands; where it leaves back over the seam, the
   link starts in that stretch on its own faces, marched a second time. No case found reaches that second march.
 - **A concave chain on its own faces across seams is built** (`insert.rs`, `across_seams`). Row PF5771's guard, kept for PF5830's peg, is gone, and
-  with it `SeamsHeld::Concave`: the peg at 9 and 10 has solidcore's ten faces. Leaves past a planar end face run out there as before, also where no run lies on a
+  with it `SeamsHeld::Concave`: the peg at 9 and 10 has solidcore's ten faces, and the ledge chain of `pin_move_pm1_8c` (r 1 first, then the concave edge and its arc), refused
+  at every size tried from 5 to 12, builds to 9.99 at the closed form's volume and is too large past it, as solidcore says (`pt-34d9b975e8e893d6#0`). Leaves past a planar end face run out there as before, also where no run lies on a
   neighbour (`Plan::across`).
 - **A step cut until it no longer moves** past the rail's exit is a stall, as the march's other stalls are, and a stall past an unsettled crossing leaves the plan
   to the one across seams.

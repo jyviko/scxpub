@@ -1273,16 +1273,22 @@ impl Trace {
     /// `centred` says, traces again as it is here when it starts at `first` (`None` for the
     /// link's middle): [`Self::across_seams`]'s reason, link by link.
     fn same_across_seams(&self, edge: EdgeId, centred: bool, first: Option<f64>) -> Option<&Run> {
-        let started = self.restarted.iter().find(|(e, _)| *e == edge);
         // beside a still ball (row `PF896`) a link's end is set by the ball's run: traced again
         let still = self
             .runs
             .iter()
             .any(|r| r.closed().is_some_and(|c| c.still.is_some()));
-        if still || self.centred != centred || started.map(|&(_, t)| t) != first {
+        if still || self.centred != centred || self.started_at(edge) != first {
             return None;
         }
         self.runs.iter().find(|r| r.covers(edge))
+    }
+
+    /// Row `PF7374`: the station the link of `edge` was started from, where off its middle.
+    fn started_at(&self, edge: EdgeId) -> Option<f64> {
+        self.restarted
+            .iter()
+            .find_map(|&(e, t)| (e == edge).then_some(t))
     }
 
     /// Row `PF2602`: the edge and the face its middle's foot is off, for a chain of one open
@@ -1971,6 +1977,7 @@ fn trace_links(
     let mut kept = vec![false; n];
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
         let same = |first| before.and_then(|b| b.same_across_seams(link.sole(), centred, first));
+        let was = before.and_then(|b| b.started_at(link.sole()));
         let (joins, beside) = link_context(body, chain, k, link)?;
         if let Some(r) = same(None) {
             *off |= off_own(body, r);
@@ -2021,7 +2028,7 @@ fn trace_links(
                 across_of(k, link, joins, beside),
             )
         };
-        let begun = match started::<Whole, _>(&ask, n, tv, same, budget) {
+        let begun = match started::<Whole, _>(&ask, n, tv, was, same, budget) {
             Ok(b) => b,
             // a link waiting before this one refuses first, as where it was traced alone
             Err(e) => return Err(first_waiting(&waiting, e)),
@@ -3434,13 +3441,15 @@ enum Begun<O> {
 /// end, an end running out past the body's outline) starts where they are on (row `PT15e`):
 /// its first station is tried toward each join in turn, the march then reaching the end as
 /// from the middle, and at each join last, in closed form only. `same` gives the trace
-/// before's run where that started the link at the station given; `tv` is the edge's
+/// before's run where that started the link at the station given, `was` the station it
+/// started this link from, off its middle; `tv` is the edge's
 /// parameter range. A join whose start waits ([`LinkAsk::waits`]) is not tried here, but by
 /// [`started_at_join`] once the link across it is traced.
 fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     ask: &LinkAsk<'_, '_>,
     n: usize,
     tv: [f64; 2],
+    was: Option<f64>,
     same: S,
     budget: &mut Budget,
 ) -> Result<Begun<R::Out>, TraceError> {
@@ -3460,7 +3469,7 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
                     && ask.past.is_empty()
                     && matches!(outside, TraceError::Station { .. })) =>
         {
-            match started_on_its_own::<R, _>(ask, &outside, tv, &same, budget)? {
+            match started_on_its_own::<R, _>(ask, &outside, tv, was, &same, budget)? {
                 Some(s) => return Ok(Begun::Started(s)),
                 // perf: the middle's station is solved again, for the swap
                 None if ask.neighbours => ask.run::<R>(None, [None; 2], budget),
@@ -3551,10 +3560,14 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
 /// twisted notch's cap round, on the notch's bottom round beside the join and on the wall past
 /// it. A route chosen from the geometry at the stations, not a retry. A foot off a face split
 /// at a join ([`split_at_join`]) is on the same surface across the split: no roll, the swap's.
+/// Where the trace before started the link at `was`, it is taken as that trace left it: its
+/// joints are moved there already, and a run started afresh beside a link kept from it would
+/// not be moved to the section they share.
 fn started_on_its_own<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     ask: &LinkAsk<'_, '_>,
     outside: &TraceError,
     tv: [f64; 2],
+    was: Option<f64>,
     same: S,
     budget: &mut Budget,
 ) -> Result<Option<Started<R::Out>>, TraceError> {
@@ -3565,8 +3578,13 @@ fn started_on_its_own<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     if off.is_some_and(|f| split_at_join(ask.body, f, ask.joins)) {
         return Ok(None);
     }
+    let stations: Vec<f64> = was
+        .filter(|&t| tv[0] < t && t < tv[1])
+        .into_iter()
+        .chain(inner_stations(tv))
+        .collect();
     own_face_start(
-        &inner_stations(tv),
+        &stations,
         budget,
         |t, b| {
             b.charge(1)?;
@@ -3746,7 +3764,7 @@ pub(crate) fn first_link_off(
     };
     let (_, tv) = curve_of(body, ask.e)?;
     let none = |_: Option<f64>| -> Option<&Run> { None };
-    let off = match started::<FirstStation, _>(&ask, chain.links().len(), tv, none, budget) {
+    let off = match started::<FirstStation, _>(&ask, chain.links().len(), tv, None, none, budget) {
         Err(TraceError::StartsOutside { edge, face })
         | Ok(Begun::Waits(TraceError::StartsOutside { edge, face })) => Some((edge, face)),
         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
