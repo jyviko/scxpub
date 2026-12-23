@@ -497,7 +497,9 @@ fn one_plane_beside(
         let least = piece.weight.f.min_coefficient() - piece.weight.err;
         let slab = (height.f.max_abs_coefficient() + height.err) / least;
         let lean = (tol - slopes.off(slab)) / run;
-        if !(least > 0.0 && lean > 0.0) || !slopes.hold(&piece.normals, lean, budget, stop)? {
+        // nor where one is no number
+        let room = least > 0.0 && lean > 0.0;
+        if !room || !slopes.hold(&piece.normals, lean, budget, stop)? {
             return Ok(false);
         }
     }
