@@ -154056,3 +154056,22 @@ Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges cha
 - Tests: `round_on_split_top` (the pin's `a_rounded_top_moved_down_into_a_bore_keeps_its_round`, two bores added, the nets).
 
 sampled: none. retries: none.
+
+## PF7396, PF7529, PF7610 as built (2026-12-23): where a railed loft's wires are, and a tube's walls
+
+The case is a dish: four level squares at `z = rise (k/3)^3`, each corner 10 mm from the corner below, a polyline rail up the corners.
+
+- PF7396: the plain loft's middle stands still at the first section, and the loft was refused `Shrinks`. A section with no direction of
+  its own takes the nearest section's, decided up front (`direction_at`). Sections that share one middle have none and stay refused.
+- PF7529: a station's parameter was the mean of its neighbours', the plain loft's to the end, so the corner edge ran as `v^3` along a straight
+  rail and Full found it. Once a rail asks for a station every wire is at its way along the rails: arc length from the first section over
+  the whole, the mean of the rails (`Ways`). The pin spaces its wires afresh each round by chord length. On the dish the two give the
+  same figures (volume 6.1576 and 6.1580 mm3 more than before at rise 0.5, 10 wires each).
+- The number and places of the stations decide the volume, not the spacing. With 10 wires every station stood before a section, none
+  behind, and the volume was 6.95 mm3 over 1320.00. A span refined on one side of a wire where a rail turns a corner is now refined on
+  the other (`beside_corners`): 16 wires, 2.50 over (solidcore 2.19).
+- PF7610: a section drawn as one curve was written as two walls, cut at the middle of the curve, so a square's other corners lay inside
+  them (Crease, and Kink on the caps' edges). A tube is cut where its skin creases, as the section loft's walls are (`creases`). A rail
+  that stands on the seam no longer moves it. Corners the sections share a rounding apart are one knot (`on_shared_knots`).
+- Volumes, mm3 off the three frustums, rises 0.5, 0.9, 5: scx +2.50, +1.01, +0.43; solidcore +2.19, +1.10, +0.23.
+- Left: `loft_rails_space` turns no loft round, so the dish given top first as one curve a section is refused `InsideOut`, as before.

@@ -19,8 +19,9 @@
 // so the solid is three frustums stacked,
 //   V = sum over k of dz (A(k) + A(k+1) + sqrt(A(k) A(k+1))) / 3, A = (2 h)^2:
 // 1320.001268 at rise 0.5, 2375.066214 at 0.9, 12965.669411 at 5. A smooth skin rounds the two
-// rims between the frustums within the loft's tolerance (1e-4 of its size, some 9e-3 mm), so
-// each kernel's volume is off it by at most that over the walls.
+// rims between the frustums: the loft holds the rails, polylines that turn there, within its
+// tolerance (1e-4 of its size, some 9e-3 mm), and the volume comes out a little off (scx 2.50 mm3
+// at rise 0.5, solidcore 2.19).
 //
 // Counts: each side makes one wall and two caps close them, 6 faces, 12 edges, however a
 // section is drawn: one nurbs curve round it is cut at the square's corners.
