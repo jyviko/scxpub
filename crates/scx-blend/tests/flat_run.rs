@@ -125,13 +125,15 @@ fn outline(n: u32, big: f64, r: f64) -> f64 {
 }
 
 /// What rounds of `r` on `m` neighbouring corners of it leave: the polygon less the corners'
-/// cuts, with what two neighbours both take given back once.
+/// cuts, with what two neighbours both take given back once. All `n` corners close the ring, so
+/// there are `n` such pairs, and `m - 1` otherwise.
 fn partly(n: u32, big: f64, r: f64, m: u32) -> f64 {
     let (a, all) = (PI / f64::from(n), f64::from(n));
     let whole = 0.5 * all * big * big * fmath::sin(2.0 * a);
     let cut = r * r * (fmath::sin(a) / fmath::cos(a) - a);
     let both = (outline(n, big, r) - whole + all * cut) / all;
-    whole - f64::from(m) * cut + f64::from(m - 1) * both
+    let pairs = if m == n { n } else { m - 1 };
+    whole - f64::from(m) * cut + f64::from(pairs) * both
 }
 
 /// The uprights at the first `m` corners of `pts`, in a prism 5 high.
