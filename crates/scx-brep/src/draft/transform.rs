@@ -332,7 +332,9 @@ fn gamma(n: f64) -> f64 {
 ///   linear part is within `√35 S k < 6 S k` of the similarity built. That is `6 S k` per unit
 ///   of distance from the frame's origin, and 0 where the columns are square and of one length
 ///   exactly (a quarter turn written as a signed permutation, a power-of-two scale, a mirror in a
-///   world plane), not for a turn whose sines and cosines are rounded.
+///   world plane), not for a turn whose sines and cosines are rounded. A turn keeps the sizes
+///   and uv as they were ([`Affine::keeps_sizes`], row PF7245), its `k` within `S / 2` of one:
+///   less than `S` more per unit of size, so `7 S k`.
 /// - **Scale.** The largest stretch is within `3 S` of `k` for such a map (the Gram matrix's
 ///   eigenvalues, Gershgorin), and `k` is within `S` of the scale used where it is snapped to
 ///   one, so `grow (1 + 6 S)` bounds it; `k (1 + γ_4)` where the columns are exact, `k` as it is
@@ -352,10 +354,13 @@ impl Rounding {
                 .all(|q| p.dot(*q) == 0.0 && p.dot(*p) == q.dot(*q))
         });
         let norm = axes.iter().map(|v| v.dot(*v)).sum::<f64>().sqrt() * (1.0 + gamma(4.0));
-        let (drift, scale) = if exact {
-            (0.0, mean_length(&axes) * (1.0 + gamma(4.0)))
+        let k = mean_length(&axes);
+        let keeps = a.keeps_sizes();
+        let (drift, scale) = if exact && !(keeps && k != 1.0) {
+            (0.0, k * (1.0 + gamma(4.0)))
         } else {
-            (6.0 * SIMILAR * grow, grow * (1.0 + 6.0 * SIMILAR))
+            let edits = if keeps { 7.0 } else { 6.0 };
+            (edits * SIMILAR * grow, grow * (1.0 + 6.0 * SIMILAR))
         };
         Self {
             lin: drift + gamma(4.0) * norm,

@@ -124,6 +124,11 @@ impl Default for Affine {
 /// The operation name of the refusals of the maps built from their numbers.
 const OP_MAPS: &str = "math::Affine";
 
+/// How far the mean length of a turn's columns may be from one by its entries' rounding: over
+/// 200,000 turns of [`Affine::rotation`] it is at most two roundings, of two composed three, of
+/// four composed four.
+const TURN_ROUNDINGS: f64 = 4.0 * f64::EPSILON;
+
 impl Affine {
     // ---- Constructors ----
 
@@ -462,6 +467,38 @@ impl Affine {
             && a.dot(b).abs() < axis_tol
             && b.dot(c).abs() < axis_tol
             && c.dot(a).abs() < axis_tol
+    }
+
+    /// Not upstream: whether the map keeps every size, as a turn or a mirror whose entries were
+    /// rounded does (row PF7245). The one decision for all that moves by a map: the curves, the
+    /// surfaces and the body's records read it here, from the map alone, so all of them scale or
+    /// none does.
+    ///
+    /// The axes' images are square and of one length to 16 roundings, as every edit takes a
+    /// similarity, and their mean length is within [`TURN_ROUNDINGS`] of one. A map along the
+    /// axes (one entry in each image) has nothing rounded in it: its scale is as written, and only
+    /// one of exactly 1 keeps sizes. A scale that small composed with a turn cannot be told from
+    /// the turn's rounding and is taken as that.
+    #[must_use]
+    pub fn keeps_sizes(&self) -> bool {
+        let entries = |v: &Vec3| [v.x, v.y, v.z];
+        let along = |v: &Vec3| entries(v).iter().filter(|&&x| x != 0.0).count() == 1;
+        let close = 16.0 * f64::EPSILON;
+        let similar = self.axes.iter().enumerate().all(|(i, p)| {
+            self.axes.iter().skip(i + 1).all(|q| {
+                let (pp, qq, pq) = (p.dot(*p), q.dot(*q), p.dot(*q));
+                (pp - qq).abs() <= close * (pp + qq) && pq.abs() <= close * (pp + qq)
+            })
+        });
+        if !similar {
+            return false;
+        }
+        if self.axes.iter().all(along) {
+            let one = |x: f64| x == 0.0 || x.abs() == 1.0;
+            return self.axes.iter().flat_map(entries).all(one);
+        }
+        let mean = self.axes.iter().map(|v| v.length()).sum::<f64>() / 3.0;
+        (mean - 1.0).abs() <= TURN_ROUNDINGS
     }
 
     /// Not upstream: the orientation-preserving 2D map induced on an orthonormal plane frame.
@@ -2899,6 +2936,39 @@ mod tests {
         for noise in [-1.0, f64::INFINITY, f64::NAN] {
             assert_eq!(axis_squared_frame(Vec3::X, Vec3::Y, noise), None);
         }
+    }
+
+    /// A turn, a mirror and a few of them composed keep sizes; a scale written along the axes is
+    /// that scale however small, and a scaled turn is one past the turn's own rounding.
+    #[test]
+    fn a_turn_keeps_sizes_and_a_scale_does_not() {
+        let o = Point3::ORIGIN;
+        let turn = |i: u32| {
+            let t = f64::from(i);
+            let axis = Vec3::new(
+                crate::fmath::sin(1.7 * t),
+                crate::fmath::cos(2.3 * t),
+                crate::fmath::sin(0.9 * t) + 0.2,
+            );
+            Affine::rotation(o, axis, 0.063 * t + 0.1).unwrap()
+        };
+        let scale = |n: f64| Affine::uniform_scaling(o, 1.0 + n * f64::EPSILON).unwrap();
+        assert!(Affine::IDENTITY.keeps_sizes());
+        assert!(Affine::uniform_scaling(o, -1.0).unwrap().keeps_sizes());
+        let flip = Affine::reflection(o, Vec3::new(1.0, 2.0, 3.0)).unwrap();
+        for i in 0..2000 {
+            let a = turn(i);
+            assert!(a.keeps_sizes(), "turn {i}");
+            assert!((flip * a).keeps_sizes(), "mirrored turn {i}");
+            assert!((turn(i + 7) * a).keeps_sizes(), "two turns {i}");
+            assert!(!(a * scale(12.0)).keeps_sizes(), "scaled turn {i}");
+        }
+        for n in [-16.0, -0.5, 1.0, 2.0, 4.0, 12.0, 16.0, 17.0, 1e6] {
+            assert!(!scale(n).keeps_sizes(), "{n}");
+        }
+        let shear = Affine::from_axes(Vec3::X, Vec3::new(1e-9, 1.0, 0.0), Vec3::Z, o);
+        assert!(!shear.keeps_sizes());
+        assert!(!Affine::from_axes(Vec3::X * f64::NAN, Vec3::Y, Vec3::Z, o).keeps_sizes());
     }
 
     #[test]
