@@ -2957,7 +2957,9 @@ fn a_crevice_past_a_lone_bends_axis_thinner_than_the_resolution_is_closed() {
 /// (`s = sin(pi / 4)`), under the zone up to `zone (1 + s) / 2 s` (`1.207e-5`): gone
 /// (`Removal::Opened`, warned), the body the near side (`pi / 2 x 3 (6 - e)^2`) within the
 /// record's bound of the truth. Measured by the slab `e sin(pi / 2) = e` these stood from the
-/// zone. Past it the fin stands, the body the truth.
+/// zone. Past it the fin stands, the body the truth. The far frame's bend axis is read off two
+/// placed points, so it is square to the section's sides only to their rounding: each side turned
+/// records that (`Collapsed`, under 1e-8 mm3, PF7446), beside the fin.
 #[test]
 fn a_fin_past_a_lone_quarter_bends_axis_under_the_zone_by_its_ball_is_gone() {
     let far = Frame::new(
@@ -3002,10 +3004,16 @@ fn a_fin_past_a_lone_quarter_bends_axis_under_the_zone_by_its_ball_is_gone() {
                 let r1 = 6.0 - e;
                 let truth = theta * 3.0 * (r1 * r1 + e * e);
                 let standing = sector_ball(e, theta) >= 1e-5;
+                let (sides, fins): (Vec<_>, Vec<_>) = (m.body.removed().iter().copied())
+                    .partition(|r| r.how == scx_brep::op::Removal::Collapsed);
+                assert!(sides.iter().all(|r| r.bound < 1e-8), "{what}: {sides:?}");
+                if frame.origin() == Point3::ORIGIN {
+                    assert!(sides.is_empty(), "{what}: {sides:?}");
+                }
                 // a standing fin in the far frame is the check-gap class (PF3487), and at rho
                 // 0.5, e 1.21e-5 its volume refuses (`EstimateMissed`, PF4179): not read here
                 if standing && frame.origin() != Point3::ORIGIN {
-                    assert!(m.body.removed().is_empty(), "{what}");
+                    assert!(fins.is_empty() && sides.len() <= 4, "{what}: {sides:?}");
                     continue;
                 }
                 let mass = measure_to(&m.body, 1e-12).unwrap_or_else(|x| panic!("{what}: {x:?}"));
@@ -3017,12 +3025,21 @@ fn a_fin_past_a_lone_quarter_bends_axis_under_the_zone_by_its_ball_is_gone() {
                         mass.volume
                     );
                 } else {
-                    assert_recorded(
-                        &m.body,
-                        &m.faces,
-                        truth,
-                        scx_brep::op::Removal::Opened,
-                        &what,
+                    assert_full(&m.body, &what);
+                    let bad = violations(&m.body.edit(), Tolerance::default());
+                    assert!(bad.is_empty(), "{what}: {bad:?}");
+                    assert!(
+                        matches!(fins[..], [r] if r.how == scx_brep::op::Removal::Opened)
+                            && sides.len() <= 2,
+                        "{what}: {fins:?} {sides:?}"
+                    );
+                    assert_warned_per_record(&m.body, &m.faces.warnings, &what);
+                    let off = (mass.volume - truth).abs();
+                    // the fin's own record holds it, the sides' only their rounding
+                    assert!(
+                        off <= mass.removed + mass.error.volume,
+                        "{what}: off {off:e} of {:e}",
+                        mass.removed
                     );
                     // the near side exactly in the plain frame; in the far one the placement's
                     // rounding moves the volume by about 2e-9 (as for a standing fin there, on

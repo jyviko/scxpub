@@ -150741,7 +150741,8 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
   about it, exactly). A bend made of its two sides' revolutions reads the same drawn segments (`bent::Drawn`), as its pieces' numbers carry the
   rounding of the turn and the cut; an end the cut made is the segment's own point on the axis and moves nothing. Not proved square: the
   record holds the rise and its rounding, however small, with its warning. So a section whose axis is neither of its frame's own and off by
-  rounding (a path of several bends in a skew frame) carries records of rounding size.
+  rounding (a path of several bends in a skew frame) carries records of rounding size. So does a bend whose axis the caller derived from rounded places: 1.4e-9 mm3 a
+  side at 2900 mm from the origin (`a_fin_past_a_lone_quarter_bends_axis_under_the_zone_by_its_ball_is_gone`, whose far frame now expects them).
 - `Mass::removed` sums these bounds, so the volume states it; the volume itself stays off by the formula above.
 - Also recorded: a revolved tip within the resolution of the axis, put on it (`flat_side::onto_axis`). 3e-6 off it gained 1.5e-6 mm3 unsaid.
   Straight sides only: an arc's or a spline's end put there is still not recorded.
