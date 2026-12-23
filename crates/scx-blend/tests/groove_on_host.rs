@@ -662,7 +662,11 @@ fn comes_from_where_it_lies(
                 // whatever edge of the slit torus it is a piece of is named
                 for old in body.edges().map(scx_brep::Edge::id) {
                     if points.iter().all(|&p| near(p, old) < 1e-6) {
-                        assert!(from.contains(Origin::Edge(old)), "{what}: {e:?} of {old:?}");
+                        assert!(
+                            from.contains(Origin::Edge(old)),
+                            "{what}: {e:?} at {points:?} lies on {old:?}, which became {:?}, and comes from {from:?}",
+                            c.edges.kept(old)
+                        );
                     }
                 }
             }
