@@ -1746,11 +1746,11 @@ fn feature(
         .into_iter()
         .map(|c| (c - o).dot(up).abs())
         .fold(footbox.max_length(), f64::max);
+    let tilt = zone / reach.max(zone);
     let leaning = own
         && (segs.is_none()
-            || !walls
-                .iter()
-                .all(|&w| upright(body, w, up, zone / reach.max(zone))));
+            || !walls.iter().all(|&w| upright(body, w, up, tilt))
+            || corners_lean(body, &rims, up, tilt));
     let within = faces
         .iter()
         .all(|&f| inside_column(body, f, &walls, up, &frame, reach, zone));
@@ -1847,6 +1847,44 @@ fn upright(body: &Brep, w: FaceId, up: Vec3, tilt: f64) -> bool {
     })
 }
 
+/// Whether a straight side edge at a corner of a boss's foot `rims` leans from `up` by more than
+/// `tilt`: two walls that meet at a small angle, each upright to it, cross along a line that may
+/// lean many times as far, and the boss's tip with it.
+fn corners_lean(body: &Brep, rims: &BTreeSet<scx_brep::EdgeId>, up: Vec3, tilt: f64) -> bool {
+    side_edges(body, rims)
+        .filter_map(|e| body.edge(e))
+        .any(|e| {
+            let straight = matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            );
+            let d = e.end().point() - e.start().point();
+            straight && d.cross(up).length() > tilt * d.length()
+        })
+}
+
+/// The edges that leave the corners of a boss's foot `rims`.
+fn side_edges(
+    body: &Brep,
+    rims: &BTreeSet<scx_brep::EdgeId>,
+) -> impl Iterator<Item = scx_brep::EdgeId> {
+    let corners: BTreeSet<_> = rims
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .flat_map(|e| [e.start().id(), e.end().id()])
+        .collect();
+    let leaving: BTreeSet<_> = corners
+        .into_iter()
+        .filter_map(|v| body.vertex(v))
+        .flat_map(|v| v.edges().map(|e| e.id()).collect::<Vec<_>>())
+        .filter(|e| !rims.contains(e))
+        .collect();
+    leaving.into_iter()
+}
+
 /// The least depth below `frame`'s plane at which a boss's sides `walls`, carried on below its
 /// foot `rims`, come together, of those read in closed form: a cone's apex, a sphere's lowest
 /// point, a ring torus's turn, a straight foot edge whose two corners, each running on along the
@@ -1904,25 +1942,18 @@ fn sides_meet(
     });
     // two sides that cross along a conic part company at its lowest point: their corner goes no
     // further down (a lens of two crossing cylinders shrinks to nothing there)
-    let turns = rims
-        .iter()
-        .filter_map(|&e| body.edge(e))
-        .flat_map(|e| [e.start().id(), e.end().id()])
-        .filter_map(|v| body.vertex(v))
-        .flat_map(|v| v.edges().map(|e| e.id()).collect::<Vec<_>>())
-        .filter(|e| !rims.contains(e))
-        .filter_map(|e| {
-            let EdgeShape::Curve { curve, .. } = body.edge(e)?.shape() else {
-                return None;
-            };
-            let (f, a, b) = match curve {
-                Curve::Ellipse(c) => (c.frame(), c.semi_x().mm(), c.semi_y().mm()),
-                Curve::Circle(c) => (c.frame(), c.radius().mm(), c.radius().mm()),
-                _ => return None,
-            };
-            let (x, y): (Vec3, Vec3) = (f.x().into(), f.y().into());
-            Some(depth(f.origin()) + fmath::hypot(a * x.dot(up), b * y.dot(up)))
-        });
+    let turns = side_edges(body, rims).filter_map(|e| {
+        let EdgeShape::Curve { curve, .. } = body.edge(e)?.shape() else {
+            return None;
+        };
+        let (f, a, b) = match curve {
+            Curve::Ellipse(c) => (c.frame(), c.semi_x().mm(), c.semi_y().mm()),
+            Curve::Circle(c) => (c.frame(), c.radius().mm(), c.radius().mm()),
+            _ => return None,
+        };
+        let (x, y): (Vec3, Vec3) = (f.x().into(), f.y().into());
+        Some(depth(f.origin()) + fmath::hypot(a * x.dot(up), b * y.dot(up)))
+    });
     ends.chain(edges)
         .chain(turns)
         .filter(|h| *h > 0.0)

@@ -1,5 +1,9 @@
 // Written for solidcorex. Apache-2.0.
-//! A free boss's curved sides carried on below its foot (rows `PF6778`, `PF7036`).
+//! Row `PF7036` (Brett, D113): under a blend stopped on the walls, a boss's curved sides go on below
+//! its foot, each on its own surface: a ball's, a ring torus's, a net's, and past a net's end along
+//! its end tangents. What stays under the boss is what lies inside them. Every volume here is
+//! against the integral of the boss's section over the depth, written from the drawing; each body is
+//! blended in both modes, at the origin and 2000 along the edge.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -9,67 +13,123 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::Brep;
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, InsertError, KeepError, Size, WallFoot, blend_with,
+};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_make::loft::{Loft, Section as LoftSection, loft};
+use scx_num::budget::Stop;
+use scx_planar::Segment;
+use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 use crate::sc::{
-    arc, block, chamfer, circle, common, cut, cylinder, edge_at, extrude_in, frame, kept_below,
-    line, polygon, rect, revolve_in, round, union, vol, with_cx,
+    Where, arc, block, classify, common, cylinder, edge_at, ellipse_within, extrude_in, frame,
+    kept_below, line, mm, p2, polygon, revolve_in, sound, union, vol, with_cx,
 };
 
-fn show(what: &str, b: &Brep, at: [f64; 3], d: f64, within: impl Fn(f64, f64) -> f64 + Copy) {
-    let e = edge_at(b, at);
-    let len = 40.0;
-    let was = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full).unwrap());
-    eprintln!("P {what} before: clean {}", was.is_clean());
-    for f in b.faces() {
-        let segs = f.loops().map(|l| l.uses().count()).collect::<Vec<_>>();
-        if segs.len() > 1 {
-            for u in f.loops().flat_map(|l| l.uses().collect::<Vec<_>>()) {
-                if let scx_brep::EdgeShape::Curve { curve, .. } = u.edge().shape() {
-                    eprintln!("P {what} rim {segs:?} {:.300}", format!("{curve:?}"));
-                }
-            }
-        }
-    }
-    for (how, got, whole, rolled) in [
-        ("chamfer", chamfer(b, &[e], d), len / 2.0 * d * d, false),
-        (
-            "round",
-            round(b, &[e], d),
-            len * d * d * (1.0 - PI / 4.0),
-            true,
-        ),
-    ] {
-        match got {
-            Err(why) => eprintln!("P {what} {how} {d}: REFUSED {}", {
-                let s = format!("{why:?}");
-                s.chars().take(260).collect::<String>()
-            }),
-            Ok(got) => {
-                let r = with_cx(|cx| scx_check::check(&got, cx, scx_check::Scope::Full).unwrap());
-                if !r.is_clean() {
-                    eprintln!(
-                        "P {what} {how} {d} finds {:.700}",
-                        format!("{:?} {:?}", r.list, r.undecided)
-                    );
-                }
-                let left = whole - (vol(b) - vol(&got));
-                let solids = got.regions().filter(|r| r.is_solid()).count();
-                eprintln!(
-                    "P {what} {how} {d}: left {left:.6} want {:.6} clean {} solids {solids} faces {}",
-                    kept_below(rolled, d, within),
-                    r.is_clean(),
-                    got.faces().count()
-                );
+/// The block the bosses stand on, 40 along the edge at y 0, z 14, from `x`.
+fn base(x: f64) -> Brep {
+    block([x, 0.0, 0.0], [40.0, 30.0, 14.0])
+}
+
+/// The part of `tool` from the block's top up to `h` over it.
+fn above(tool: &Brep, x: f64, h: f64) -> Brep {
+    common(tool, &block([x, -20.0, 14.0], [40.0, 60.0, h]))
+}
+
+/// The front top edge of `b` blended by `d`, stopped on the walls.
+fn stopped(
+    b: &Brep,
+    x: f64,
+    (d, rolled): (f64, bool),
+    settings: Settings,
+) -> Result<Brep, InsertError> {
+    let (size, section) = if rolled {
+        (Size::Radius(mm(d)), Section::Circle)
+    } else {
+        (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord)
+    };
+    let ask = BlendAsk {
+        edges: vec![edge_at(b, [x + 2.0, 0.0, 14.0])],
+        size,
+        section,
+    };
+    let opts = BlendOptions {
+        wall_foot: WallFoot::Stop,
+        ..BlendOptions::default()
+    };
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &[ask], &opts, &mut cx).map(|x| x.done.body)
+}
+
+/// Both modes, nets read as the surfaces they are proved to be, and as nets alone.
+fn modes() -> [Settings; 3] {
+    let of = |p| Settings::new().with_proofs(p);
+    [
+        of(Proofs::Sample),
+        of(Proofs::Prove),
+        of(Proofs::Sample).with_geometry_promotion_disabled(true),
+    ]
+}
+
+/// Each blend of `sizes` (size, whether a round) of the boss `made(x)` builds and leaves under it
+/// what `within(t, y)` holds, its section `t` below the foot cut at `y`, to `tol`.
+fn leaves(
+    what: &str,
+    made: impl Fn(f64) -> Brep,
+    sizes: &[(f64, bool)],
+    tol: f64,
+    within: impl Fn(f64, f64) -> f64 + Copy,
+) {
+    for x in [0.0, 2000.0] {
+        let b = union(&base(x), &made(x));
+        for &(d, rolled) in sizes {
+            let whole = if rolled {
+                40.0 * d * d * (1.0 - PI / 4.0)
+            } else {
+                20.0 * d * d
+            };
+            let want = kept_below(rolled, d, within);
+            assert!(want > 1e-3, "{what} {d}: nothing to keep");
+            for (k, settings) in modes().into_iter().enumerate() {
+                let name = format!("{what} at {x}, {d}, round {rolled}, mode {k}");
+                let got = stopped(&b, x, (d, rolled), settings)
+                    .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                sound(&name, &got);
+                let left = whole - (vol(&b) - vol(&got));
+                assert!((left - want).abs() < tol, "{name}: {left} against {want}");
             }
         }
     }
 }
 
-/// Area over x of the strips `y0..y1` of `span(x)`, y cut to `0..to`.
+/// Each blend of `sizes` is refused by the boss's sides, never cut under it.
+fn refused(what: &str, made: impl Fn(f64) -> Brep, sizes: &[(f64, bool)]) {
+    for x in [0.0, 2000.0] {
+        let b = union(&base(x), &made(x));
+        for &(d, rolled) in sizes {
+            for settings in modes() {
+                match stopped(&b, x, (d, rolled), settings) {
+                    Err(InsertError::Kept {
+                        cause:
+                            KeepError::SidesDoNotClose { sides, .. }
+                            | KeepError::SidesNotTold { sides, .. },
+                        ..
+                    }) => assert!(!sides.is_empty()),
+                    other => panic!("{what} at {x}, {d}: {:?}", other.map(|b| vol(&b))),
+                }
+            }
+        }
+    }
+}
+
+/// The area over `xs` of what lies in `y` from `0` to `to` and in `span(x)`.
 fn strips(xs: [f64; 2], to: f64, span: impl Fn(f64) -> [f64; 2]) -> f64 {
     let n = 400;
-    let (c, h) = ((xs[0] + xs[1]) / 2.0, (xs[1] - xs[0]) / 2.0);
+    let (c, h) = (0.5 * (xs[0] + xs[1]), 0.5 * (xs[1] - xs[0]));
     let w = PI / f64::from(n);
     (0..n)
         .map(|i| {
@@ -80,580 +140,357 @@ fn strips(xs: [f64; 2], to: f64, span: impl Fn(f64) -> [f64; 2]) -> f64 {
         .sum()
 }
 
+/// A solid turned about the upright axis over (20, 6), its drawing's height 0 at `h` over the top and
+/// its heights running down.
+fn turned(x: f64, h: f64, outline: Vec<Segment>) -> Brep {
+    let f = frame([x + 20.0, 6.0, 14.0 + h], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    above(&revolve_in(&f, outline), x, 20.0)
+}
+
+fn ball(x: f64, h: f64) -> Brep {
+    let half = arc([0.0, 0.0], 4.0, -PI / 2.0, PI);
+    turned(x, h, vec![half, line([0.0, 4.0], [0.0, -4.0])])
+}
+
+/// A disc rounded by a ring torus, its tube r 2.5 at 3 from the axis, or with a groove of it, its
+/// tube at 5.
+fn ring(x: f64, h: f64, groove: bool) -> Brep {
+    let (big, sweep) = if groove { (5.0, -PI) } else { (3.0, PI) };
+    turned(
+        x,
+        h,
+        vec![
+            line([0.0, -2.5], [big, -2.5]),
+            arc([big, 0.0], 2.5, -PI / 2.0, sweep),
+            line([big, 2.5], [0.0, 2.5]),
+            line([0.0, 2.5], [0.0, -2.5]),
+        ],
+    )
+}
+
+/// A ball's side goes on to its lowest point, above the foot's plane or below it, and a ring torus's
+/// to where its tube turns up.
 #[test]
-fn probe_meet() {
-    let base = block([0.0; 3], [40.0, 30.0, 14.0]);
-    let s = 0.5_f64;
-    // a lens between two cylinders whose sides close 3 below the foot
+fn a_ball_s_and_a_ring_s_sides_go_on_below_the_foot() {
+    for (h, sizes) in [
+        (2.0, &[(5.0, false), (5.0, true), (10.0, true)][..]),
+        (-2.0, &[(5.0, true), (10.0, false)]),
+    ] {
+        let disc = move |t: f64, y: f64| {
+            let r2 = (16.0 - (h + t) * (h + t)).max(1e-18);
+            ellipse_within(6.0, [r2.sqrt(); 2], y)
+        };
+        leaves("ball", |x| ball(x, h), sizes, 1e-5, disc);
+    }
+    let disc = |t: f64, y: f64| {
+        let r2 = (6.25 - (t - 1.5) * (t - 1.5)).max(0.0);
+        ellipse_within(6.0, [3.0 + r2.sqrt(); 2], y)
+    };
+    let sizes = [(4.0, false), (8.0, true)];
+    leaves("ring", |x| ring(x, -1.5, false), &sizes, 1e-5, disc);
+    let waist = |t: f64, y: f64| {
+        let r2 = (6.25 - (t - 1.5) * (t - 1.5)).max(0.0);
+        ellipse_within(6.0, [5.0 - r2.sqrt(); 2], y)
+    };
+    let sizes = [(5.0, false), (5.0, true)];
+    leaves("groove", |x| ring(x, -1.5, true), &sizes, 1e-5, waist);
+}
+
+/// A side whose surface ends above the blend is no side to stop on there: a ball whose lowest point,
+/// and a ring whose lowest circle, the chamfer reaches.
+#[test]
+fn a_side_that_ends_before_the_blend_is_refused() {
+    refused("ball", |x| ball(x, 2.0), &[(8.0, false)]);
+    refused("ring", |x| ring(x, 1.5, false), &[(4.0, false)]);
+}
+
+/// The cylinder r 5 whose axis leans `s` in `y` for each 1 up, over `y` `at` at the foot.
+fn leaning(x: f64, at: f64, s: f64) -> Brep {
     let l = (1.0 + s * s).sqrt();
-    let a = cylinder(
-        [20.0, 7.5 + 4.0 * s, 10.0],
-        [0.0, -s / l, 1.0 / l],
-        5.0,
-        16.0 * l,
-    );
-    let b = cylinder(
-        [20.0, 0.5 - 4.0 * s, 10.0],
+    cylinder(
+        [x + 20.0, at - 4.0 * s, 10.0],
         [0.0, s / l, 1.0 / l],
         5.0,
         16.0 * l,
-    );
-    let slab = block([0.0, -20.0, 14.0], [40.0, 60.0, 4.0]);
-    let boss = common(&common(&a, &b), &slab);
-    let body = union(&base, &boss);
-    let lens = move |t: f64, y: f64| {
-        strips([15.0, 25.0], y, |x| {
-            let h = (25.0 - (x - 20.0) * (x - 20.0)).max(0.0).sqrt() * l;
-            [7.5 + s * t - h, 0.5 - s * t + h]
-        })
-    };
-    // the foot's half width is 5 l - 3.5
-    for d in [5.0, 6.0, 7.0, 8.0, 9.0, 10.0] {
-        show("lens", &body, [2.0, 0.0, 14.0], d, lens);
-    }
-    // a D: the front cylinder with an upright flat back at 5.5
-    let boss = common(&a, &block([0.0, -20.0, 14.0], [40.0, 25.5, 4.0]));
-    let body = union(&base, &boss);
-    let dee = move |t: f64, y: f64| {
-        strips([15.0, 25.0], y, |x| {
-            let h = (25.0 - (x - 20.0) * (x - 20.0)).max(0.0).sqrt() * l;
-            [7.5 + s * t - h, 5.5]
-        })
-    };
-    for d in [5.0, 7.0, 9.0, 10.0] {
-        show("dee", &body, [2.0, 0.0, 14.0], d, dee);
-    }
-    // a waist between two leaning cylinders taken out of a box
-    let front = cylinder(
-        [20.0, 0.5 + 6.0 * s, 8.0],
-        [0.0, -s / l, 1.0 / l],
-        2.5,
-        16.0,
-    );
-    let back = cylinder([20.0, 9.5 - 6.0 * s, 8.0], [0.0, s / l, 1.0 / l], 2.5, 16.0);
-    let boss = cut(
-        &cut(&block([14.0, 2.0, 14.0], [12.0, 6.0, 4.0]), &front),
-        &back,
-    );
-    let body = union(&base, &boss);
-    let waist = move |t: f64, y: f64| {
-        strips([14.0, 26.0], y, |_| [2.0, 8.0])
-            - strips([17.5, 22.5], y, |x| {
-                let h = (6.25 - (x - 20.0) * (x - 20.0)).max(0.0).sqrt() * l;
-                [
-                    (0.5 + s * t - h).max(2.0),
-                    (0.5 + s * t + h).clamp(2.0, 8.0),
-                ]
-            })
-            - strips([17.5, 22.5], y, |x| {
-                let h = (6.25 - (x - 20.0) * (x - 20.0)).max(0.0).sqrt() * l;
-                [
-                    (9.5 - s * t - h).clamp(2.0, 8.0),
-                    (9.5 - s * t + h).min(8.0),
-                ]
-            })
-    };
-    for d in [5.0, 6.0, 7.0, 8.0, 10.0] {
-        show("waist", &body, [2.0, 0.0, 14.0], d, waist);
-    }
-    // the same by two leaning notches of planes, their tips 3 apart at the foot
-    let notch = |y: f64, back: f64| {
-        let f = frame(
-            [20.0, y - 6.0 * s * back, 8.0],
-            [0.0, s * back / l, 1.0 / l],
-            [1.0, 0.0, 0.0],
-        );
-        // x is x; y is across, one over l of it seen square
-        extrude_in(
-            &f,
-            polygon(&if back > 0.0 {
-                vec![[0.0, 0.0], [6.0, 6.0], [-6.0, 6.0]]
-            } else {
-                vec![[0.0, 0.0], [-6.0, -6.0], [6.0, -6.0]]
-            }),
-            vec![],
-            0.0,
-            18.0,
+    )
+}
+
+/// How far the section of [`leaning`] runs in `y` from its middle, `u` along the edge from it.
+fn half_width(u: f64) -> f64 {
+    ((25.0 - u * u).max(0.0) * 1.25).sqrt()
+}
+
+/// A lens of two cylinders that lean apart by 1 in 2 each, its foot two arcs of ellipses each of
+/// which runs past the edge if drawn whole. It closes 4.18 below its foot, clear of the blend. Before,
+/// nothing was left under it.
+#[test]
+fn a_lens_of_two_leaning_cylinders_keeps_what_lies_under_it() {
+    let made = |x| {
+        above(
+            &common(&leaning(x, 7.5, -0.5), &leaning(x, 0.5, 0.5)),
+            x,
+            4.0,
         )
     };
-    let boss = cut(
-        &cut(
-            &block([14.0, 2.0, 14.0], [12.0, 6.0, 4.0]),
-            &notch(3.5, -1.0),
-        ),
-        &notch(6.5, 1.0),
-    );
-    let body = union(&base, &boss);
-    let vees = move |t: f64, y: f64| {
-        strips([14.0, 20.0], y, |x| {
-            let g = (20.0 - x).abs() * l;
-            [(3.5 + s * t - g).max(2.0), (6.5 - s * t + g).min(8.0)]
-        }) * 2.0
+    let within = |t: f64, y: f64| {
+        strips([-5.0, 5.0], y, |u| {
+            [7.5 + 0.5 * t - half_width(u), 0.5 - 0.5 * t + half_width(u)]
+        })
     };
-    for d in [5.0, 6.0, 7.0, 8.0, 10.0] {
-        show("vees", &body, [2.0, 0.0, 14.0], d, vees);
-    }
+    let sizes = [(5.0, false), (6.0, false), (5.0, true), (6.0, true)];
+    leaves("lens", made, &sizes, 1e-4, within);
 }
 
+/// A leaning cylinder with a flat upright back closes 7.18 below its foot, clear of the blend.
 #[test]
-fn probe_gap() {
-    let base = block([0.0; 3], [40.0, 30.0, 14.0]);
-    for (slot, name) in [
-        ([10.0, 3.0, 9.0, 20.0, 5.0, 2.0], "wide 9..11"),
-        ([10.0, 3.0, 9.0, 20.0, 1.0, 2.0], "narrow 9..11"),
-    ] {
-        let part = cut(
-            &base,
-            &block([slot[0], slot[1], slot[2]], [slot[3], slot[4], slot[5]]),
-        );
-        for lean in [0.0, 0.01, 0.1] {
-            let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-            let side = polygon(&[
-                [2.5, 14.0],
-                [6.5, 14.0],
-                [6.5 + 4.0 * lean, 18.0],
-                [2.5 + 4.0 * lean, 18.0],
-            ]);
-            let body = union(&part, &extrude_in(&f, side, vec![], 15.0, 25.0));
-            let inside = move |t: f64, y: f64| {
-                let near: f64 = 2.5 - lean * t;
-                10.0 * (y.min(6.5 - lean * t) - near.max(0.0)).max(0.0)
-            };
-            for d in [7.0, 10.0, 12.0] {
-                show(
-                    &format!("slot {name} lean {lean}"),
-                    &body,
-                    [2.0, 0.0, 14.0],
-                    d,
-                    inside,
-                );
-            }
-        }
-    }
-    // a tube whose bore's floor lies at the foot
-    for lean in [0.0, 0.1] {
-        let l = (1.0_f64 + lean * lean).sqrt();
-        let whole = |r: f64, z: f64| {
-            let c = cylinder(
-                [20.0, 5.0 - 6.0 * lean, 8.0],
-                [0.0, lean / l, 1.0 / l],
-                r,
-                16.0,
-            );
-            common(&c, &block([0.0, -20.0, z], [40.0, 60.0, 4.0]))
-        };
-        let body = union(&base, &cut(&whole(3.0, 14.0), &whole(2.0, 14.0)));
-        let inside = move |t: f64, y: f64| {
-            strips([17.0, 23.0], y, |x| {
-                let h = (9.0 - (x - 20.0) * (x - 20.0)).max(0.0).sqrt() * l;
-                [5.0 - lean * t - h, 5.0 - lean * t + h]
-            })
-        };
-        for d in [5.0, 9.0] {
-            show(&format!("tube {lean}"), &body, [2.0, 0.0, 14.0], d, inside);
-        }
-    }
+fn a_half_round_boss_that_closes_clear_of_the_blend_keeps_what_lies_under_it() {
+    let back = |x| block([x, -20.0, 14.0], [40.0, 25.5, 4.0]);
+    let made = |x| common(&leaning(x, 7.5, -0.5), &back(x));
+    let within = |t: f64, y: f64| strips([-5.0, 5.0], y, |u| [7.5 + 0.5 * t - half_width(u), 5.5]);
+    leaves(
+        "half round",
+        made,
+        &[(5.0, false), (7.0, false), (9.0, true)],
+        1e-4,
+        within,
+    );
 }
 
-#[test]
-fn probe_round_sides() {
-    let base = block([0.0; 3], [40.0, 30.0, 14.0]);
-    let keep = block([0.0, -20.0, 14.0], [40.0, 60.0, 20.0]);
-    // a ball with its centre `h` above the top
-    for h in [2.0, -2.0] {
-        let f = frame([20.0, 6.0, 14.0 + h], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
-        let ball = revolve_in(
-            &f,
-            vec![
-                arc([0.0, 0.0], 4.0, -PI / 2.0, PI),
-                line([0.0, 4.0], [0.0, -4.0]),
-            ],
-        );
-        let body = union(&base, &common(&ball, &keep));
-        let inside = move |t: f64, y: f64| {
-            let r2 = 16.0 - (h + t) * (h + t);
-            if r2 <= 0.0 {
-                return 0.0;
-            }
-            crate::sc::ellipse_within(6.0, [r2.sqrt(); 2], y)
-        };
-        for d in [5.0, 8.0, 10.0] {
-            show(&format!("ball {h}"), &body, [2.0, 0.0, 14.0], d, inside);
-        }
-    }
-    // a torus side: bulging (tube centre 2 out, r 2.5, h above) and a waist
-    for h in [1.5, -1.5] {
-        let f = frame([20.0, 6.0, 14.0 + h], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
-        let ring = revolve_in(
-            &f,
-            vec![
-                line([0.0, -2.5], [3.0, -2.5]),
-                arc([3.0, 0.0], 2.5, -PI / 2.0, PI),
-                line([3.0, 2.5], [0.0, 2.5]),
-                line([0.0, 2.5], [0.0, -2.5]),
-            ],
-        );
-        let body = union(&base, &common(&ring, &keep));
-        let inside = move |t: f64, y: f64| {
-            let r2 = 6.25 - (h + t) * (h + t);
-            if r2 <= 0.0 {
-                return 0.0;
-            }
-            crate::sc::ellipse_within(6.0, [3.0 + r2.sqrt(); 2], y)
-        };
-        for d in [4.0, 8.0, 10.0] {
-            show(&format!("torus {h}"), &body, [2.0, 0.0, 14.0], d, inside);
-        }
-        let waist = revolve_in(
-            &f,
-            vec![
-                line([0.0, -2.5], [5.0, -2.5]),
-                arc([5.0, 0.0], 2.5, -PI / 2.0, -PI),
-                line([5.0, 2.5], [0.0, 2.5]),
-                line([0.0, 2.5], [0.0, -2.5]),
-            ],
-        );
-        let body = union(&base, &common(&waist, &keep));
-        let inside = move |t: f64, y: f64| {
-            let r2 = 6.25 - (h + t) * (h + t);
-            if r2 <= 0.0 {
-                return 0.0;
-            }
-            crate::sc::ellipse_within(6.0, [5.0 - r2.sqrt(); 2], y)
-        };
-        for d in [5.0, 8.0] {
-            show(&format!("neck {h}"), &body, [2.0, 0.0, 14.0], d, inside);
-        }
-    }
-    let _ = (circle, rect);
+/// A lug whose front is a spline wall, swept straight along an axis leaning `lean` back for each 1 up.
+fn wavy(x: f64, lean: f64) -> Brep {
+    let l = (1.0 + lean * lean).sqrt();
+    let f = frame(
+        [x + 20.0, 5.5 - 6.0 * lean, 8.0],
+        [0.0, lean / l, 1.0 / l],
+        [1.0, 0.0, 0.0],
+    );
+    let outline = vec![
+        Segment::cubic(p2(-4.0, -2.0), p2(-2.0, -5.0), p2(2.0, 0.0), p2(4.0, -2.0)),
+        line([4.0, -2.0], [4.0, 2.5]),
+        line([4.0, 2.5], [-4.0, 2.5]),
+        line([-4.0, 2.5], [-4.0, -2.0]),
+    ];
+    above(&extrude_in(&f, outline, vec![], 0.0, 20.0), x, 4.0)
 }
 
+/// Before, the whole strip under the lug's width stayed: 100 under a chamfer of 5, where 21.55 lie
+/// inside the lug.
 #[test]
-fn probe_round_nurbs() {
-    let base = block([0.0; 3], [40.0, 30.0, 14.0]);
-    let above = block([0.0, -20.0, 14.0], [40.0, 60.0, 4.0]);
-    // a wavy profile swept straight along a leaning axis
-    for lean in [0.0, 0.3, -0.3] {
-        let l = (1.0_f64 + lean * lean).sqrt();
-        let from = [20.0, 5.5 - 6.0 * lean, 8.0];
-        let f = frame(from, [0.0, lean / l, 1.0 / l], [1.0, 0.0, 0.0]);
-        let p = scx_num::vector2d::Point2::new;
-        let bulge =
-            scx_planar::Segment::cubic(p(-4.0, -2.0), p(-2.0, -5.0), p(2.0, 0.0), p(4.0, -2.0));
-        let outline = vec![
-            bulge,
-            line([4.0, -2.0], [4.0, 2.5]),
-            line([4.0, 2.5], [-4.0, 2.5]),
-            line([-4.0, 2.5], [-4.0, -2.0]),
-        ];
-        let boss = common(&extrude_in(&f, outline, vec![], 0.0, 20.0), &above);
-        for face in boss.faces() {
-            eprintln!("P face {:.60}", format!("{:?}", face.surface()));
-        }
-        let body = union(&base, &boss);
-        let inside = move |t: f64, y: f64| {
-            let n = 400;
+fn a_leaning_spline_wall_goes_on_below_the_foot() {
+    for lean in [0.3, -0.3_f64] {
+        let l = (1.0 + lean * lean).sqrt();
+        let within = move |t: f64, y: f64| {
+            let n = 2000;
+            let mid = 5.5 - lean * t;
             (0..n)
                 .map(|i| {
                     let u = (f64::from(i) + 0.5) / f64::from(n);
-                    let (a, b, c, d) = (
-                        (1.0 - u).powi(3),
-                        3.0 * u * (1.0 - u).powi(2),
-                        3.0 * u * u * (1.0 - u),
-                        u.powi(3),
-                    );
-                    let dx =
-                        3.0 * ((1.0 - u).powi(2) * 2.0 + 2.0 * u * (1.0 - u) * 4.0 + u * u * 2.0);
-                    let v = (-2.0 * a - 5.0 * b - 2.0 * d + 0.0 * c) * l;
-                    let mid = 5.5 - lean * t;
-                    (y.min(mid + 2.5 * l) - (mid + v).max(0.0)).max(0.0) * dx / f64::from(n)
+                    let w = 1.0 - u;
+                    let dx = 6.0 * w * w + 24.0 * u * w + 6.0 * u * u;
+                    let v = -2.0 * w * w * w - 15.0 * u * w * w - 2.0 * u * u * u;
+                    (y.min(mid + 2.5 * l) - (mid + v * l).max(0.0)).max(0.0) * dx / f64::from(n)
                 })
                 .sum()
         };
-        for d in [5.0, 9.0] {
-            show(&format!("wavy {lean}"), &body, [2.0, 0.0, 14.0], d, inside);
-        }
+        let sizes = [(5.0, false), (5.0, true), (9.0, false), (9.0, true)];
+        leaves("wavy", |x| wavy(x, lean), &sizes, 2e-4, within);
     }
 }
 
-/// `b`'s front top edge blended with Stop asked, under `proofs`.
-fn stopped(
-    b: &Brep,
-    d: f64,
-    rolled: bool,
-    scale: f64,
-    proofs: scx_brep::op::Proofs,
-    promotes: bool,
-) -> Result<Brep, scx_blend::InsertError> {
-    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-    let e = edge_at(b, [2.0 * scale, 0.0, 14.0 * scale]);
-    let (size, section) = if rolled {
-        (
-            scx_blend::Size::Radius(crate::sc::mm(d * scale)),
-            scx_surface::blend::Section::Circle,
-        )
-    } else {
-        (
-            scx_blend::Size::Chamfer(scx_blend::Chamfer::Equal(crate::sc::mm(d * scale))),
-            scx_surface::blend::Section::Chord,
-        )
-    };
-    let ask = scx_blend::BlendAsk {
-        edges: vec![e],
-        size,
-        section,
-    };
-    let opts = scx_blend::BlendOptions {
-        wall_foot: scx_blend::WallFoot::Stop,
-        ..scx_blend::BlendOptions::default()
-    };
-    let doc = scx_brep::Document::default();
-    let settings = Settings::new()
-        .with_proofs(proofs)
-        .with_geometry_promotion_disabled(!promotes);
-    let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_blend::blend_with(b, &[ask], &opts, &mut cx).map(|x| x.done.body)
+/// A lug 10 along the edge, `y` 7 at its back, its front the cubic of heights `z0` to 18 with the
+/// controls `c` for `y`, evenly spaced, so `y` is a cubic of the height.
+fn bowed(x: f64, z0: f64, c: [f64; 4]) -> Brep {
+    let f = frame([x, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let up = (18.0 - z0) / 3.0;
+    let outline = vec![
+        Segment::cubic(
+            p2(c[0], z0),
+            p2(c[1], z0 + up),
+            p2(c[2], z0 + 2.0 * up),
+            p2(c[3], 18.0),
+        ),
+        line([c[3], 18.0], [7.0, 18.0]),
+        line([7.0, 18.0], [7.0, z0]),
+        line([7.0, z0], [c[0], z0]),
+    ];
+    above(&extrude_in(&f, outline, vec![], 15.0, 25.0), x, 4.0)
 }
 
-fn both(what: &str, b: &Brep, d: f64, within: impl Fn(f64, f64) -> f64 + Copy) {
-    use scx_brep::op::Proofs;
-    for rolled in [false, true] {
-        let whole = if rolled {
-            40.0 * d * d * (1.0 - PI / 4.0)
-        } else {
-            20.0 * d * d
-        };
-        let want = kept_below(rolled, d, within);
-        for (proofs, promotes) in [
-            (Proofs::Sample, true),
-            (Proofs::Prove, true),
-            (Proofs::Sample, false),
-        ] {
-            let name = format!("{what} rolled {rolled} {d} {proofs:?} promotes {promotes}");
-            match stopped(b, d, rolled, 1.0, proofs, promotes) {
-                Err(why) => {
-                    let s: String = format!("{why:?}").chars().take(200).collect();
-                    eprintln!("Q {name}: REFUSED {s}");
-                }
-                Ok(got) => {
-                    let r =
-                        with_cx(|cx| scx_check::check(&got, cx, scx_check::Scope::Full).unwrap());
-                    let left = whole - (vol(b) - vol(&got));
-                    let why: String = if r.is_clean() {
-                        "clean".into()
-                    } else {
-                        format!("{:?} {:?}", r.list, r.undecided)
-                            .chars()
-                            .take(500)
-                            .collect()
-                    };
-                    eprintln!("Q {name}: left {left:.7} want {want:.7} {why}");
-                }
-            }
-        }
-    }
-}
-
-/// A profile of `y` and height drawn 15..25 along the edge.
-fn lug(outline: Vec<scx_planar::Segment>) -> Brep {
-    let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-    extrude_in(&f, outline, vec![], 15.0, 25.0)
-}
-
+/// A front that bows on the way up and is no plane, cylinder, cone, ball or torus. Where its net ends
+/// at the foot it goes on along its end tangent; where the net was cut in its middle, by the block's
+/// top, it goes on on the net first, and along the end tangent only past its end 6 down.
 #[test]
-fn probe_more_bowed() {
-    let base = block([0.0; 3], [40.0, 30.0, 14.0]);
-    let p = scx_num::vector2d::Point2::new;
-    let slab = block([0.0, -20.0, 14.0], [40.0, 60.0, 4.0]);
-    // the front bows, its net ending at the foot; heights even, so y is a cubic of the height
+fn a_bowed_wall_goes_on_its_own_net_and_then_along_its_end_tangent() {
+    let sizes = [(5.0, false), (5.0, true), (9.0, false), (9.0, true)];
+    let slab = |y: f64, front: f64| 10.0 * (y.min(7.0) - front.max(0.0)).max(0.0);
+
     let c = [3.0, 3.5, 3.2, 2.5];
-    let boss = lug(vec![
-        scx_planar::Segment::cubic(
-            p(c[0], 14.0),
-            p(c[1], 14.0 + 4.0 / 3.0),
-            p(c[2], 14.0 + 8.0 / 3.0),
-            p(c[3], 18.0),
-        ),
-        line([2.5, 18.0], [7.0, 18.0]),
-        line([7.0, 18.0], [7.0, 14.0]),
-        line([7.0, 14.0], [3.0, 14.0]),
-    ]);
-    let body = union(&base, &boss);
-    let slope = 3.0 * (c[1] - c[0]) / 4.0;
-    let inside = move |t: f64, y: f64| 10.0 * (y.min(7.0) - (3.0 - slope * t).max(0.0)).max(0.0);
-    for d in [5.0, 9.0] {
-        both("bowed end", &body, d, inside);
-    }
-    // the same kind of front drawn from 6 under the foot
+    let made = |x| bowed(x, 14.0, c);
+    let end = |t: f64, y: f64| slab(y, 3.0 - 0.375 * t);
+    leaves("bowed from the foot", made, &sizes, 1e-6, end);
+
     let c = [1.0, 2.0, 4.0, 3.0];
-    let tall = lug(vec![
-        scx_planar::Segment::cubic(
-            p(c[0], 8.0),
-            p(c[1], 8.0 + 10.0 / 3.0),
-            p(c[2], 8.0 + 20.0 / 3.0),
-            p(c[3], 18.0),
-        ),
-        line([3.0, 18.0], [7.0, 18.0]),
-        line([7.0, 18.0], [7.0, 8.0]),
-        line([7.0, 8.0], [1.0, 8.0]),
-    ]);
-    let body = union(&base, &common(&tall, &slab));
-    let at = move |z: f64| {
-        let u = (z - 8.0) / 10.0;
-        if u < 0.0 {
-            return c[0] + 3.0 * (c[1] - c[0]) * u;
-        }
+    let made = |x| bowed(x, 8.0, c);
+    let front = move |t: f64| {
+        let u = (6.0 - t) / 10.0;
         let w = 1.0 - u;
-        c[0] * w * w * w + 3.0 * c[1] * u * w * w + 3.0 * c[2] * u * u * w + c[3] * u * u * u
+        if u < 0.0 {
+            1.0 + 3.0 * u
+        } else {
+            w * w * w + 6.0 * u * w * w + 12.0 * u * u * w + 3.0 * u * u * u
+        }
     };
-    let inside = move |t: f64, y: f64| 10.0 * (y.min(7.0) - at(14.0 - t).max(0.0)).max(0.0);
-    for d in [5.0, 9.0] {
-        both("bowed cut", &body, d, inside);
-    }
+    leaves("bowed and cut", made, &sizes, 1e-6, |t, y| {
+        slab(y, front(t))
+    });
 }
 
-#[test]
-fn probe_more_fan() {
-    use scx_make::loft::{Loft, Section, loft};
-    let base = block([0.0; 3], [40.0, 30.0, 14.0]);
-    let p = scx_num::vector2d::Point2::new;
-    // a closed spline outline about (20, 5) grown by `g` over the boss's 4
+/// A boss whose closed spline outline about (20, 5) is `1 + 4 g` as large 4 up as at its foot, ruled
+/// between the two, drawn from one end of its long axis or, `moved`, from inside one of its curves.
+fn fan(x: f64, g: f64, moved: bool) -> Brep {
+    let at = |z: f64| frame([x, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let ring = |k: f64| {
-        let q = |x: f64, y: f64| p(20.0 + k * x, 5.0 + k * y);
-        vec![
-            scx_planar::Segment::cubic(q(3.0, 0.0), q(3.0, 2.5), q(-3.0, 3.5), q(-3.0, 0.0)),
-            scx_planar::Segment::cubic(q(-3.0, 0.0), q(-3.0, -3.0), q(3.0, -2.0), q(3.0, 0.0)),
-        ]
-    };
-    for g in [0.6, 1.2] {
-        let at = |z: f64| frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-        let boss = with_cx(|cx| {
-            loft(
-                &[
-                    Section::new(at(14.0), ring(1.0)),
-                    Section::new(at(18.0), ring(1.0 + g)),
-                ],
-                &Loft::new(),
-                cx,
-            )
-            .unwrap()
-            .body
-        });
-        for f in boss.faces() {
-            eprintln!("Q fan {g} face {:.60}", format!("{:?}", f.surface()));
+        let q = |p: [f64; 2]| p2(20.0 + k * p[0], 5.0 + k * p[1]);
+        let mut parts: Vec<[[f64; 2]; 4]> = OUTLINE.to_vec();
+        if moved {
+            let [first, rest] = split(OUTLINE[0], 0.3);
+            parts = vec![rest, OUTLINE[1], first];
         }
-        let body = union(&base, &boss);
-        let inside = move |t: f64, y: f64| {
-            let k = 1.0 - g * t / 4.0;
-            if k <= 0.0 {
-                return 0.0;
-            }
-            // Green's theorem over the outline cut at y, by its pieces between crossings
-            let top = (y - 5.0) / k;
-            let bez = |a: [f64; 4], u: f64| {
-                let w = 1.0 - u;
-                a[0] * w * w * w
-                    + 3.0 * a[1] * u * w * w
-                    + 3.0 * a[2] * u * u * w
-                    + a[3] * u * u * u
-            };
-            let n = 1500;
-            let mut area = 0.0;
-            for (xs, ys) in [
-                ([3.0, 3.0, -3.0, -3.0], [0.0, 2.5, 3.5, 0.0]),
-                ([-3.0, -3.0, 3.0, 3.0], [0.0, -3.0, -2.0, 0.0]),
-            ] {
-                for i in 0..n {
-                    let (u0, u1) = (f64::from(i) / f64::from(n), f64::from(i + 1) / f64::from(n));
-                    let (y0, y1) = (bez(ys, u0).min(top), bez(ys, u1).min(top));
-                    area -= 0.5 * (y0 + y1) * (bez(xs, u1) - bez(xs, u0));
-                }
-            }
-            (area * k * k).max(0.0)
-        };
-        for d in [3.0, 5.0, 6.0] {
-            both(&format!("fan {g}"), &body, d, inside);
+        parts
+            .into_iter()
+            .map(|c| Segment::cubic(q(c[0]), q(c[1]), q(c[2]), q(c[3])))
+            .collect::<Vec<_>>()
+    };
+    let sections = [
+        LoftSection::new(at(14.0), ring(1.0)),
+        LoftSection::new(at(18.0), ring(1.0 + 4.0 * g)),
+    ];
+    with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body)
+}
+
+const OUTLINE: [[[f64; 2]; 4]; 2] = [
+    [[3.0, 0.0], [3.0, 2.5], [-3.0, 3.5], [-3.0, 0.0]],
+    [[-3.0, 0.0], [-3.0, -3.0], [3.0, -2.0], [3.0, 0.0]],
+];
+
+/// The Bezier cubic `c` cut at `t`.
+fn split(c: [[f64; 2]; 4], t: f64) -> [[[f64; 2]; 4]; 2] {
+    let mix = |a: [f64; 2], b: [f64; 2]| [0, 1].map(|i| a[i] + t * (b[i] - a[i]));
+    let (a, b, d) = (mix(c[0], c[1]), mix(c[1], c[2]), mix(c[2], c[3]));
+    let (e, f) = (mix(a, b), mix(b, d));
+    let m = mix(e, f);
+    [[c[0], a, e, m], [m, f, d, c[3]]]
+}
+
+/// The area of the outline of [`fan`], `k` times as large, below `y`.
+fn outline_below(k: f64, y: f64) -> f64 {
+    let bez = |c: &[[f64; 2]; 4], i: usize, u: f64| {
+        let w = 1.0 - u;
+        c[0][i] * w * w * w
+            + 3.0 * c[1][i] * u * w * w
+            + 3.0 * c[2][i] * u * u * w
+            + c[3][i] * u * u * u
+    };
+    let (n, top) = (2000, (y - 5.0) / k);
+    let mut area = 0.0;
+    for c in &OUTLINE {
+        for i in 0..n {
+            let (u, v) = (f64::from(i) / f64::from(n), f64::from(i + 1) / f64::from(n));
+            let (y0, y1) = (bez(c, 1, u).min(top), bez(c, 1, v).min(top));
+            area -= 0.5 * (y0 + y1) * (bez(c, 0, v) - bez(c, 0, u));
         }
     }
-    // a vase: a spline turned about an upright axis, going on as the cone its end tangent turns
-    let f = frame([20.0, 5.0, 14.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
-    let q = |r: f64, z: f64| [r, z];
-    let c = [3.0, 3.4, 2.6, 2.0];
-    for up in [1.0, -1.0] {
-        let boss = revolve_in(
-            &f,
+    area * k * k
+}
+
+/// The end tangents of a boss that narrows to its foot run together. Those that meet 6.67 down, just
+/// past what a chamfer of 5 needs, carry it, wherever the outline starts; those that meet 3.33 down,
+/// above the blend, are refused.
+#[test]
+fn end_tangents_that_run_together_carry_a_boss_until_they_meet() {
+    let within = |t: f64, y: f64| outline_below(1.0 - 0.15 * t, y);
+    for moved in [false, true] {
+        let made = |x| fan(x, 0.15, moved);
+        leaves("fan", made, &[(5.0, false), (5.0, true)], 1e-3, within);
+    }
+    refused(
+        "fan that meets",
+        |x| fan(x, 0.3, false),
+        &[(5.0, false), (6.0, true)],
+    );
+}
+
+/// A side with no continuation of its own yet, a turned spline kept as its definition, is refused by
+/// name, not cut under.
+#[test]
+fn a_turned_spline_side_is_refused_by_name() {
+    let made = |x| {
+        turned(
+            x,
+            0.0,
             vec![
-                line(q(0.0, 0.0), q(c[0], 0.0)),
-                scx_planar::Segment::cubic(
-                    p(c[0], 0.0),
-                    p(c[1], up * 4.0 / 3.0),
-                    p(c[2], up * 8.0 / 3.0),
-                    p(c[3], up * 4.0),
-                ),
-                line(q(c[3], up * 4.0), q(0.0, up * 4.0)),
-                line(q(0.0, up * 4.0), q(0.0, 0.0)),
+                line([0.0, 0.0], [3.0, 0.0]),
+                Segment::cubic(p2(3.0, 0.0), p2(3.4, -1.4), p2(2.6, -2.7), p2(2.0, -4.0)),
+                line([2.0, -4.0], [0.0, -4.0]),
+                line([0.0, -4.0], [0.0, 0.0]),
             ],
+        )
+    };
+    let procedural = made(0.0)
+        .faces()
+        .any(|f| matches!(f.surface(), Surface::Procedural(_)));
+    assert!(procedural, "no turned spline in this case");
+    refused("vase", made, &[(5.0, false), (5.0, true)]);
+}
+
+/// A post 40 high between two walls 1 in 100 to each side of its middle, each leaning 2e-7 out for
+/// each 1 up: 8e-6 over the post, under the zone, so each passes for upright. Their common edge leans
+/// a hundred times as far, 8e-4 over the post. The tip at the top stays, and below the foot the post
+/// ends where the walls meet.
+#[test]
+fn a_thin_tip_between_two_nearly_upright_walls_is_not_cut_off() {
+    let tilt = 2e-7;
+    // the wall y = 3 -+ (0.01 u + tilt h), u from x 20, h from the foot: the prism of its material side
+    let side = |x: f64, s: f64| {
+        let (along, up) = ([1.0, 0.01 * s, 0.0], [0.0, tilt * s, 1.0]);
+        let out = [
+            along[1] * up[2] - along[2] * up[1],
+            along[2] * up[0] - along[0] * up[2],
+            along[0] * up[1] - along[1] * up[0],
+        ];
+        let f = frame([x + 20.0, 3.0, 14.0], out, along);
+        let sheet = polygon(&[[-30.0, -30.0], [30.0, -30.0], [30.0, 60.0], [-30.0, 60.0]]);
+        let (lo, hi) = if s > 0.0 { (-9.0, 0.0) } else { (0.0, 9.0) };
+        let near = extrude_in(&f, sheet.clone(), vec![], lo, hi);
+        // the side that holds the line behind the tip
+        if classify(&near, [x + 28.0, 3.0, 20.0]) == Where::Inside {
+            near
+        } else {
+            extrude_in(&f, sheet, vec![], -hi, -lo)
+        }
+    };
+    for x in [0.0, 2000.0] {
+        let wedge = common(
+            &common(&side(x, 1.0), &side(x, -1.0)),
+            &block([x + 5.0, 0.0, 14.0], [25.0, 10.0, 40.0]),
         );
-        if !boss.bounding_box().is_some_and(|b| b.max().z > 15.0) {
-            continue;
-        }
-        for f in boss.faces() {
-            eprintln!("Q vase face {:.60}", format!("{:?}", f.surface()));
-        }
-        let body = union(&base, &boss);
-        let slope = 3.0 * (c[1] - c[0]) / 4.0;
-        let inside = move |t: f64, y: f64| {
-            crate::sc::ellipse_within(5.0, [(3.0 - slope * t).max(1e-9); 2], y)
+        let b = union(&base(x), &wedge);
+        let tip = |b: &Brep, z: f64| {
+            b.vertices()
+                .map(|v| v.point())
+                .filter(|p| (p.z - z).abs() < 1e-6 && (p.y - 3.0).abs() < 1e-4)
+                .map(|p| p.x - x - 20.0)
+                .reduce(f64::min)
         };
-        for d in [5.0, 8.0] {
-            both("vase", &body, d, inside);
+        let was = tip(&b, 54.0).expect("a tip at the top");
+        assert!((was + 8e-4).abs() < 1e-6, "{was}");
+        for settings in modes() {
+            let got = stopped(&b, x, (6.0, false), settings).unwrap();
+            sound("thin tip", &got);
+            assert_eq!(tip(&got, 54.0), Some(was));
+            // the chamfer's plane is 3 below the top where the walls' middle is
+            let low = tip(&got, 11.0).expect("a tip on the chamfer");
+            assert!((low - 6e-5).abs() < 2e-6, "{low}");
         }
-    }
-}
-
-#[test]
-fn probe_more_acute() {
-    // two walls 0.01 to each side of a line, leaning 2e-7 for each 1 up, over a tall post
-    let base = block([-20.0, 0.0, 0.0], [40.0, 30.0, 14.0]);
-    let _ = &base;
-    let wedge = |z: f64| {
-        let tip = -2e-7 * z / 0.01;
-        [
-            [tip, 0.0],
-            [10.0, 0.01 * 10.0 + 2e-7 * z],
-            [10.0, -0.01 * 10.0 - 2e-7 * z],
-        ]
-    };
-    eprintln!("Q acute tips {:?} {:?}", wedge(0.0), wedge(40.0));
-}
-
-#[test]
-fn probe_more_known() {
-    let base = block([0.0; 3], [40.0, 30.0, 14.0]);
-    let s = 0.5_f64;
-    let l = (1.0 + s * s).sqrt();
-    let slab = block([0.0, -20.0, 14.0], [40.0, 60.0, 4.0]);
-    let a = cylinder(
-        [20.0, 7.5 + 4.0 * s, 10.0],
-        [0.0, -s / l, 1.0 / l],
-        5.0,
-        16.0 * l,
-    );
-    let b = cylinder(
-        [20.0, 0.5 - 4.0 * s, 10.0],
-        [0.0, s / l, 1.0 / l],
-        5.0,
-        16.0 * l,
-    );
-    let body = union(&base, &common(&common(&a, &b), &slab));
-    let lens = move |t: f64, y: f64| {
-        strips([15.0, 25.0], y, |x| {
-            let h = (25.0 - (x - 20.0) * (x - 20.0)).max(0.0).sqrt() * l;
-            [7.5 + s * t - h, 0.5 - s * t + h]
-        })
-    };
-    for d in [5.0, 6.0, 7.0] {
-        both("lens", &body, d, lens);
     }
 }
