@@ -14,7 +14,10 @@ use scx_brep::Brep;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_num::budget::Stop;
 use scx_num::fmath::{cos, sin};
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector3d::Vec3;
 use scx_offset::{Join, OffsetError, offset_faces};
+use scx_surface::{Cone, Plane, Surface};
 
 use crate::sc_b11::{cut, face_at, frame, mm, polygon, sound, vol, with_cx};
 
@@ -93,6 +96,170 @@ fn a_cone_top_raised_to_its_notchs_end_is_refused_with_the_limit() {
                 largest.mm()
             );
             assert!(e.to_string().ends_with(&limit), "{e}");
+        }
+    }
+}
+
+/// `body` with its top face's plane raised `d` and tilted by `lean` along y about x, and the
+/// cone's surface with its radius grown by `grow`, each new surface's normal turned over where
+/// `over` says; the cone asked first where `side_first`.
+fn top_and_side(body: &Brep, [d, lean, grow]: [f64; 3], over: [bool; 2], side_first: bool) -> Brep {
+    let top = face_at(body, [0.0, 0.0, 50.0]);
+    let up = if over[0] { -1.0 } else { 1.0 };
+    let o = scx_num::vector3d::Point3::new(0.0, 0.0, 50.0 + d);
+    let on = Frame::new(o, Vec3::new(0.0, -lean, 1.0) * up, Vec3::X).unwrap();
+    let mut with = vec![(top, Surface::Plane(Plane::new(on)))];
+    if grow != 0.0 {
+        let (side, c) = body
+            .faces()
+            .find_map(|f| match f.surface() {
+                Surface::Cone(c) => Some((f.id(), *c)),
+                _ => None,
+            })
+            .unwrap();
+        // Turned over: the axis and the half-angle negated, the same points.
+        let (sense, half) = match (c.sense(), over[1]) {
+            (s, false) => (s, c.half_angle()),
+            (Sense::Forward, true) => (Sense::Reversed, -c.half_angle()),
+            (Sense::Reversed, true) => (Sense::Forward, -c.half_angle()),
+        };
+        let grown = Cone::new(*c.frame(), mm(c.radius().mm() + grow), half, sense);
+        with.push((side, Surface::Cone(grown.unwrap())));
+    }
+    if side_first {
+        with.reverse();
+    }
+    with_cx(|cx| scx_local::replace_faces(body, &with, cx).map(|done| done.body))
+        .unwrap_or_else(|e| panic!("{d} {lean} {grow} {over:?} {side_first}: {e:?}"))
+}
+
+/// The cone's side moved with its top, the notch still reaching the raised rim: the arc's ends
+/// are read on the side's new surface, whichever is asked first and whichever way either new
+/// surface's normal points. The side in by 0.5 closes the notch at z = 52.333, out by 0.5 at
+/// 55.667 (`24.5 - 0.3 z` and `25.5 - 0.3 z` at 8.8). The volumes are the frustum less the lens
+/// integral, as [`truth`].
+#[test]
+fn a_cone_top_rises_with_its_side_whatever_the_order_and_the_normals() {
+    for seam in [195.0, 240.0, 270.0, 345.0] {
+        let body = notched_cone(seam);
+        for (d, grow, want) in [
+            (2.3, -0.5, 48_909.728_054_157_8),
+            (5.6, 0.5, 55_432.368_720_880_9),
+        ] {
+            for side_first in [false, true] {
+                for over in [[false, false], [false, true], [true, false], [true, true]] {
+                    let case = format!("seam {seam}, top {d}, side {grow}, {side_first} {over:?}");
+                    let made = top_and_side(&body, [d, 0.0, grow], over, side_first);
+                    sound(&case, &made);
+                    assert_eq!(made.faces().count(), body.faces().count(), "{case}");
+                    let got = vol(&made);
+                    assert!((got - want).abs() < 1e-5, "{case}: {got}, want {want}");
+                }
+            }
+        }
+    }
+}
+
+/// The top raised 2 and tilted 0.01 along y: it cuts the wall in an ellipse, which the rim's
+/// reader does not take, and the old placement stands. A seam that stays on the arc left (from
+/// 215 to 325 degrees) builds as it did. The volume is the height integral over the cone's disc
+/// less that over the notch's.
+#[test]
+fn a_tilted_cone_top_keeps_the_seam_where_it_was() {
+    for seam in [240.0, 270.0, 300.0] {
+        let body = notched_cone(seam);
+        let made = top_and_side(&body, [2.0, 0.01, 0.0], [false; 2], false);
+        let case = format!("seam {seam}");
+        sound(&case, &made);
+        let (got, want) = (vol(&made), 51_597.863_020_2);
+        assert!((got - want).abs() < 1e-5, "{case}: {got}, want {want}");
+    }
+}
+
+/// Two cones r 25 to 10 over 50 base to base, a groove r 1.2 cut the whole way along the line
+/// x = 0, y = 10: its wall's seam ends on an arc of either rim, and both ends are moved out 3.9.
+/// The seam takes one place, clear of what both arcs lose. Twice the frustum less its lens
+/// integral, as [`truth`].
+#[test]
+fn a_seam_on_two_moved_rims_goes_where_both_arcs_run() {
+    for seam in [195.0, 225.0, 270.0, 345.0] {
+        let spindle = with_cx(|cx| {
+            let profile = polygon(&[
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [25.0, 50.0],
+                [10.0, 100.0],
+                [0.0, 100.0],
+            ]);
+            let region = scx_planar::Region::new(profile, Vec::new(), cx.doc.resolution()).unwrap();
+            let on = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+            scx_make::revolve(&region, &on, scx_make::Turn::Full, cx)
+                .unwrap()
+                .body
+        });
+        let a = f64::to_radians(seam);
+        let on = frame([0.0, 10.0, -1.0], [0.0, 0.0, 1.0], [cos(a), sin(a), 0.0]);
+        let tool = with_cx(|cx| {
+            scx_make::cylinder(&on, mm(1.2), mm(102.0), cx)
+                .unwrap()
+                .body
+        });
+        let body = cut(&spindle, &tool);
+        let ends = [100.0, 0.0].map(|z| face_at(&body, [0.0, 0.0, z]));
+        for asks in [ends, [ends[1], ends[0]]] {
+            let asks = asks.map(|f| (f, mm(3.9)));
+            let made = with_cx(|cx| offset_faces(&body, &asks, Join::Extend, cx).map(|d| d.body));
+            let made = made.unwrap_or_else(|e| panic!("seam {seam}: {e:?}"));
+            sound(&format!("seam {seam}"), &made);
+            assert_eq!(made.faces().count(), body.faces().count());
+            let (got, want) = (vol(&made), 103_824.837_789_597_8);
+            assert!((got - want).abs() < 1e-5, "seam {seam}: {got}, want {want}");
+        }
+    }
+}
+
+/// The top and the side both offset by one distance, as SolidCraft asks it: in by 0.5 and 1 the
+/// pin builds these volumes too; in by 1.5, the notch closing 0.28 above the top, and out by 1 it
+/// refuses. The side's radius changes by `d sqrt(1.09)`. By the same integral.
+#[test]
+fn a_cones_top_and_side_offset_together_keep_the_notch() {
+    for seam in [0.0, 195.0, 270.0] {
+        let body = notched_cone(seam);
+        let faces = [
+            face_at(&body, [0.0, 0.0, 50.0]),
+            face_at(&body, [0.0, -17.5, 25.0]),
+        ];
+        for (d, want) in [
+            (-0.5, 48_044.822_457_794_4),
+            (-1.0, 45_192.846_513_141_4),
+            (-1.5, 42_451.581_717_145_4),
+            (1.0, 57_285.449_093_906_2),
+        ] {
+            let asks = faces.map(|f| (f, mm(d)));
+            let case = format!("seam {seam}, both {d}");
+            let made = with_cx(|cx| offset_faces(&body, &asks, Join::Extend, cx).map(|d| d.body));
+            let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &made);
+            assert!((vol(&made) - want).abs() < 1e-5, "{case}: {}", vol(&made));
+        }
+    }
+}
+
+/// The side alone offset in by 0.5 and 1: the top stands, and its rim's arc in the notch narrows
+/// from both ends all the same. By the same integral.
+#[test]
+fn a_cones_side_moved_in_alone_keeps_the_notch() {
+    for seam in [0.0, 195.0, 270.0, 345.0] {
+        let body = notched_cone(seam);
+        let side = face_at(&body, [0.0, -17.5, 25.0]);
+        for (d, want) in [(-0.5, 48_187.591_149_843), (-1.0, 45_453.039_970_724)] {
+            let case = format!("seam {seam}, side {d}");
+            let made = with_cx(|cx| {
+                offset_faces(&body, &[(side, mm(d))], Join::Extend, cx).map(|d| d.body)
+            });
+            let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &made);
+            assert!((vol(&made) - want).abs() < 1e-5, "{case}: {}", vol(&made));
         }
     }
 }

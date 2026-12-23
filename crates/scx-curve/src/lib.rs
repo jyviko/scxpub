@@ -123,7 +123,7 @@ pub use places::Place;
 pub use point_solve::{DropTo, Dropped, Pick, PointAnswer, PointQuery};
 pub use pole_spans::collapse_pole_spans;
 pub use projected::{ProjectedCurve, Projection, ProjectionError};
-pub use property::{Extreme, Measure, Property, PropertyError, Zero};
+pub use property::{Extreme, Measure, Property, PropertyError, Zero, enclosure_units};
 pub use sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
 pub use shape_check::{
     BOUNDED_SCALE_PARTS, COSINE_TOL, EndSupport, INNER_POLE_ZONE, ShapeCheck, ShapeTest,
