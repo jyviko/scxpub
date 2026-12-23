@@ -155725,6 +155725,7 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   `|c x s| / |s| R / (R + r)`, `c` the ball's centre at the mitre and `s` the box's point on the seam: 9.0003e-6, 9.0351e-6 and 9.0002e-6 mm. In two of these tests the rail's end was owed, and is not any more.
 - Tests: `sphere_box_seam_exit.rs` (every band of angles, the mirror image, 2000 mm out, Prove), `seam_stays.rs`.
 - sampled: none new; an undecided read owes `RailEnd`, as the search it replaces did. retries: none. splits: none. slow-downs: one gap search for a closed-form rail on a net read against a seam, one for a crossing beside a mitre.
+- Not on NURBS images: refused at 15, 20, 25, 60 and 285 degrees, as on main (5b4f230ebd), built at 0, 5, 14 and 45 (rows PF7311, PF7559).
 - Open: a rail that only touches the seam is no way out and is passed over, with nothing recorded. No case of a true touch on a kept face was built or looked for (PF7166 joins the loop to the seam there, in the cut).
 - Costs, the example run whole (make, blend, volume), Sample, release, one core, G instructions, main 4a0e72727e then this (counts of a shared core, good to about 2%; this holds PF7072 and PF7073 too): 0 degrees 2.200, 2.234;
   25 degrees 2.714, 2.800; 45 degrees 3.092, 3.138. Refused before and built now: 15 degrees 3.819, 2.640; 20 degrees 4.120, 2.818; 285 degrees 3.828, 2.565. Not measured: Prove, the op alone. solidcore refuses.
