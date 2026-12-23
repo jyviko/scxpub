@@ -3001,9 +3001,25 @@ fn a_deferred_nets_gap_is_proved_once_and_charged_every_time() {
             matches!(spent, Err(SurfaceError::Exhausted(_))),
             "{spent:?}"
         );
+        let stopped = || {
+            let stop = Stop::new();
+            stop.set();
+            let mut budget = Budget::unlimited();
+            let asked = p.proved_gap(&mut budget, &stop);
+            assert_eq!(asked, Err(SurfaceError::Stopped));
+            assert_eq!(budget.used(), 0);
+        };
+        stopped();
 
         let mut budget = Budget::unlimited();
         let gap = p.proved_gap(&mut budget, &Stop::new()).unwrap();
+        // a set stop is met with the proof kept too, and so is a budget short of its work
+        stopped();
+        let spent = p.proved_gap(&mut Budget::new(1), &Stop::new());
+        assert!(
+            matches!(spent, Err(SurfaceError::Exhausted(_))),
+            "{spent:?}"
+        );
         let apart = grid(boxed(0.23, 0.23, 0.32, 0.32), 40)
             .into_iter()
             .map(|uv| {
