@@ -538,8 +538,8 @@ fn comes_from_where_it_lies(what: &str, body: &Brep, rim: &[EdgeId], u: &Brep, c
                 .dot(Vec3::from(s.frame().z()))
                 .abs(),
             Surface::Torus(_) => {
-                let across = p.x.hypot(p.y + 35.0) - 35.0;
-                (across.hypot(p.z) - 10.0).abs()
+                let across = fmath::hypot(p.x, p.y + 35.0) - 35.0;
+                (fmath::hypot(across, p.z) - 10.0).abs()
             }
             s => panic!("{what}: {s:?}"),
         },

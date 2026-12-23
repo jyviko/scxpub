@@ -252,10 +252,13 @@ struct Trimmed {
     done: Done<scx_boolean::NoItems>,
     /// What the walls' chamfers said, on what its entities became.
     said: Vec<Warning>,
-    /// A wall's side of the bisector, its first asked rim edge, and the surfaces its whole-rim
-    /// chamfer made.
-    made_by: Vec<(Vec3, Option<EdgeId>, Vec<(Surface, crate::MadeBlend)>)>,
+    /// The two walls' bevels.
+    made_by: Vec<Bevel>,
 }
+
+/// A wall's side of the bisector, its first asked rim edge, and the surfaces its whole-rim chamfer
+/// made.
+type Bevel = (Vec3, Option<EdgeId>, Vec<(Surface, crate::MadeBlend)>);
 
 impl Slit<'_> {
     /// The two bevels trimmed on the bisector, which mirrors the host: each is the other's image,
@@ -768,7 +771,8 @@ fn drift(host: &Surface, (at, n): (Point3, Vec3), s: f64) -> Option<f64> {
     let off = h * (major + minor) / minor + h;
     let (lo, hi) = ((d - off).max(-1.0), (d + off).min(1.0));
     let offset = |q: f64| ((1.0 + q) / (1.0 - q)).sqrt();
-    let square = 1.0 - lo.abs().max(hi.abs()).powi(2);
+    let most = lo.abs().max(hi.abs());
+    let square = 1.0 - most * most;
     let bend = h * h / square * (1.0 / minor + 1.0 / (major - minor));
     Some(s * (offset(hi) / offset(lo) - 1.0) + s * s * bend)
 }
@@ -1123,11 +1127,11 @@ mod tests {
         for _ in 0..80 {
             let k = 0.5 * (lo + hi);
             let p = on(k);
-            let across = p.x.hypot(p.y + 35.0) - 35.0;
-            if across.hypot(p.z) < 10.0 {
-                lo = k
+            let across = scx_num::fmath::hypot(p.x, p.y + 35.0) - 35.0;
+            if scx_num::fmath::hypot(across, p.z) < 10.0 {
+                lo = k;
             } else {
-                hi = k
+                hi = k;
             }
         }
         wall(ring, root, axis, Vec3::Y, on(lo))
