@@ -135,6 +135,7 @@ impl scx_brep::Located for ReplaceUnsupported {
             Self::Undecided { vertex } | Self::NodeRunPastLimit { vertex } => vertex.loci(),
             Self::ClosedTraced { edge }
             | Self::KeptEdgeUnproved { edge }
+            | Self::EdgeMoves { edge }
             | Self::Collapsed { edge }
             | Self::NonManifold { edge } => edge.loci(),
         }
@@ -343,6 +344,12 @@ pub enum ReplaceUnsupported {
     /// [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the resolution's zone
     /// of each of its faces' surfaces (row PF3009).
     KeptEdgeUnproved {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// An edge that must stay where it is (a face written on another form of the same surface)
+    /// would leave its curve past the tolerance on the new surface (row PF7233).
+    EdgeMoves {
         /// The edge.
         edge: EdgeId,
     },

@@ -1326,11 +1326,9 @@ pub(crate) fn carry_on(
     };
     let tol = cx.doc.resolution().approx().mm();
     let (flat, first) = match crate::flat::flatten(body, &with, tol, cx) {
-        Ok(Some(flat)) => flat,
+        Ok(flat) => flat,
         // a vertex would move past the tolerance, or an edge that is no line would be met again
-        // (`flatten` keeps lines only: the groove's top face beside its curved chamfer is
-        // left, PF1926): the blend's refusal stands
-        Ok(None) => return Ok(None),
+        // (`flatten` keeps lines and circles only): the blend's refusal stands
         Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
             return Ok(None);
         }

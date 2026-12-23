@@ -568,8 +568,9 @@ pub enum InsertError {
         cause: crate::split_back::BackError,
     },
     /// Putting the NURBS faces proved planes at a corner (row `BL60`) or at an edge's end (row
-    /// `PF835`) on their planes was stopped or failed. A replacement the local operation
-    /// refuses or does not support is not this: the blend's own refusal stands.
+    /// `PF835`) on their planes was stopped or failed. A replacement by planes alone the local
+    /// operation refuses or does not support is not this: the blend's own refusal stands. One
+    /// with a wall put on its cylinder or sphere (row `PF7233`) is, whatever the cause.
     Flatten {
         /// The corner's vertex (the first such corner, in plan order) or the edge's end.
         vertex: VertexId,
@@ -1696,7 +1697,7 @@ impl fmt::Display for InsertError {
             ),
             Self::Flatten { cause, .. } => write!(
                 f,
-                "the NURBS planes at the corner at the vertex are not put on their planes: {cause} (row BL60)"
+                "the NURBS faces at the corner at the vertex are not put on their planes, cylinders or spheres: {cause} (row BL60)"
             ),
             Self::Unbounded { .. } => {
                 write!(f, "the rail of the edge on the face has no certified bound")
@@ -4004,7 +4005,7 @@ fn blend_asked(
     if !nets.is_empty() {
         let tol = cx.doc.resolution().approx().mm();
         match crate::flat::flatten(body, &nets, tol, cx) {
-            Ok(Some((flat, first))) => {
+            Ok((flat, first)) => {
                 let Blended { done, made, fills } = blend_asked(&flat, asks, opts, pass, cx)?;
                 let changes = first.then(done.changes, &done.body, |o| o);
                 return Ok(Blended::new(
@@ -4016,7 +4017,7 @@ fn blend_asked(
             Err(e) if crate::carry_on::stops(e.kind()) => {
                 return Err(crate::carry_on::stopped(e.kind(), cx));
             }
-            Ok(None) | Err(_) => {}
+            Err(_) => {}
         }
     }
     // two picked edges of a narrow flat that are one corner, rounded as one across it (row
@@ -9411,12 +9412,16 @@ fn is_beyond(plan: &Plan, o: &Overflow) -> bool {
     matches!(o, Overflow::Leaves { chain, run, leave } if plan.beyond(*chain, *run, leave))
 }
 
-/// The blend of `asks` on `body` with the faces of `with` on their planes ([`crate::flat`]),
-/// asked for by the corner `vertex`; `None` where `with` is empty or that pass cannot finish
-/// (a refusal, or a corner of the flat body that does not close), so the caller answers as it
-/// did without it. A spent budget or a stop is answered as it is, and so is the flat body's
-/// refusal where `replaces`, the planes standing for a corner's nets that have a route of their
-/// own ([`crate::flat::CornerFlats`]): that route is not tried after it.
+/// The blend of `asks` on `body` with the faces of `with` on their planes, cylinders and spheres
+/// ([`crate::flat`]), asked for by the corner `vertex`.
+///
+/// `None` where `with` is empty, or holds planes alone and that pass cannot finish (a refusal,
+/// or a corner of the flat body that does not close): the caller answers as it did without it.
+/// With a wall among them (rows `PF7233`, `PF7241`) that pass is the answer, its refusal too:
+/// the turn or rim that asked is one whose own route on the net is known to leave the wall, or
+/// to be refused, so it does not stand in for a failed edit. A spent budget or a stop is
+/// answered as it is, and so is that pass's refusal where `replaces`, the planes standing for a
+/// corner's nets that have a route of their own ([`crate::flat::CornerFlats`]).
 fn flattened(
     body: &Brep,
     asks: &[BlendAsk],
@@ -9433,11 +9438,13 @@ fn flattened(
         return Ok(None);
     }
     let tol = cx.doc.resolution().approx().mm();
+    let walls = with.iter().any(|(_, s)| !matches!(s, Surface::Plane(_)));
     let (flat, first) = match crate::flat::flatten(body, with, tol, cx) {
-        Ok(Some(flat)) => flat,
-        Ok(None) => return Ok(None),
+        Ok(flat) => flat,
         // the caller did not ask for the planes: where they do not fit, its refusal stands
-        Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
+        Err(cause)
+            if !walls && matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) =>
+        {
             return Ok(None);
         }
         Err(cause) => {
@@ -9450,7 +9457,7 @@ fn flattened(
     match on_edited(&flat, first, asks, opts, cx, budget) {
         Ok(made) => Ok(Some(made)),
         Err(e)
-            if !replaces
+            if !(walls || *replaces)
                 && (e.kind() == ErrorKind::Unsupported
                     || matches!(e, InsertError::CornerSolve { .. })) =>
         {
@@ -30644,6 +30651,117 @@ mod tests {
         let net = Surface::Nurbs(Arc::new(net));
         assert!(!unread(&net, &on, span(0.0, 1.0), true));
         assert!(unread(&net, &on, whole, true));
+    }
+
+    /// The slot of PF7233 on its NURBS twin (a post of 10, 20 high, less a slot 6 wide from its
+    /// axis out, its floor at 14), with its wall's face and the edges of the mouth `on` takes by
+    /// their middle.
+    fn slot_twin(on: impl Fn(Point3) -> bool) -> (Brep, scx_brep::FaceId, Vec<scx_brep::EdgeId>) {
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_brep::{Document, EdgeShape};
+        use scx_num::budget::Stop;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Vec3;
+        use scx_surface::Surface;
+
+        let mm = Length::from_mm;
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let c = 0.5_f64.sqrt();
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(c, c, 0.0)).unwrap();
+        let post = scx_make::cylinder(&f, mm(10.0), mm(20.0), cx).unwrap().body;
+        let f = Frame::new(Point3::new(0.0, -3.0, 14.0), Vec3::Z, Vec3::X).unwrap();
+        let slot = scx_make::block(&f, [mm(40.0), mm(6.0), mm(20.0)], cx).unwrap();
+        let op = scx_boolean::BooleanOp::Subtract;
+        let post = scx_boolean::boolean(&post, &slot.body, op, cx)
+            .unwrap()
+            .body;
+        let wall = post
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let twin = scx_bodyq::nurbs_twin(&post, &[]).unwrap().body;
+        let edges = twin
+            .edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => on(curve.point(interval.mid())),
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        (twin, wall, edges)
+    }
+
+    /// Row PF7233: once the slot's wall is chosen to be put on its cylinder, a failed edit is the
+    /// blend's answer, with its cause and place: never "no candidate", after which the blend on
+    /// the nets would answer.
+    #[test]
+    fn a_failed_wall_edit_is_the_blends_answer() {
+        use super::*;
+        use scx_brep::Document;
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_num::budget::Stop;
+        use scx_num::frame::Frame;
+
+        let mm = Length::from_mm;
+        let mouth = |q: Point3| q.x > 9.0 && q.y.abs() < 3.1 && q.z > 13.9 && q.z < 19.9;
+        let (twin, wall, edges) = slot_twin(mouth);
+        let vertex = twin.edge(edges[0]).unwrap().start().id();
+        // the floor's arc and the uprights by `size`, the wall put on a cylinder of `r`
+        let run = |r: f64, size: f64, settings: &Settings, stop: &Stop| {
+            let asks = [BlendAsk {
+                edges: edges.clone(),
+                size: Size::Radius(mm(size)),
+                section: Section::Circle,
+            }];
+            let c = 0.5_f64.sqrt();
+            let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(c, c, 0.0)).unwrap();
+            let s = scx_surface::Cylinder::new(f, mm(r), Sense::Forward).unwrap();
+            // `replaces` off: the wall alone has to make its refusal the answer
+            let with = crate::flat::CornerFlats {
+                vertex,
+                replaces: false,
+                with: vec![(wall, Surface::Cylinder(s))],
+            };
+            let (doc, mut scratch) = (Document::default(), Scratch::new());
+            let cx = &mut Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
+            let (opts, budget) = (BlendOptions::default(), cx.budget());
+            flattened(&twin, &asks, &with, &opts, &budget, cx)
+        };
+        let (free, go) = (Settings::new(), Stop::new());
+        assert!(matches!(run(10.0, 1.0, &free, &go), Ok(Some(_))));
+
+        // the write: the wall's edges are 0.01 off a cylinder of 10.01
+        let off = run(10.01, 1.0, &free, &go);
+        assert!(
+            matches!(&off, Err(e @ InsertError::Flatten { .. }) if e.kind() == ErrorKind::Defect),
+            "{off:?}"
+        );
+        // the corner on the edited wall: rounds of 2.9 and 3.5 in a slot 6 wide. The second is
+        // unsupported, which with planes alone is no candidate
+        let trim = run(10.0, 2.9, &free, &go);
+        assert!(matches!(trim, Err(InsertError::Trim { .. })), "{trim:?}");
+        let plan = run(10.0, 3.5, &free, &go);
+        assert!(
+            matches!(&plan, Err(e @ InsertError::Plan(_)) if e.kind() == ErrorKind::Unsupported),
+            "{plan:?}"
+        );
+        // spent budget and a stop
+        let spent = run(10.0, 1.0, &Settings::new().with_budget(1), &go);
+        assert!(
+            matches!(&spent, Err(e) if e.kind() == ErrorKind::Exhausted),
+            "{spent:?}"
+        );
+        let stop = Stop::new();
+        stop.set();
+        let stopped = run(10.0, 1.0, &free, &stop);
+        assert!(
+            matches!(&stopped, Err(e) if e.kind() == ErrorKind::Cancelled),
+            "{stopped:?}"
+        );
     }
 
     /// Row PF6115 (t2 1222aU): the gate to the sheet trim takes the crease's refusal of a face that

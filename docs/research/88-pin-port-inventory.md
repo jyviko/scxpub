@@ -151218,6 +151218,9 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
 - Now the shape is read beside NURBS faces too (`line_rounds_on_nets`) and the corner is `NotPlanar`: with promotion on it goes on its planes and is
   their torus. With promotion off, or on a face that is no plane, it is refused `ViaSetback`, `NotPlanar` (`corner::fill_of_another_corner`), as is
   any ball corner of such rounds that no net route takes. A setback asked, by a distance or by the style, is filled as beside planes.
+- Controls (review 1233F): the torus body's volume is derived, 63304.770746994. A top with straight borders and its middle pole raised is refused
+  under Auto with promotion on and off; a setback asked there is refused by the fill (`FlatOffFace`). By the style the twin's fill is
+  the planes', 63286.238686. By distances of 12 the twin is filled, 63274.531868, where the planes are refused (`AtEnd`): open.
 - Left, row PF7426: the mitre of a short round about an L's inside corner on nets (one edge 3, `r` 4), refused `blend_mitre`: the rounds touch at the
   corner's foot, a contact not traced. Planes and promoted twins give 34252.353936, an integral with no kernel. Two chamfer twins, the L's mixed
   corner and all its edges, were refused `blend_mitre` when last run and were not run again.
@@ -151403,3 +151406,29 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   By the numbers alone: `a_rise_under_the_places_rounding_is_recorded_by_a_revolve` and `_by_a_sweep`,
   `a_tip_under_the_places_rounding_is_recorded_by_a_revolve`, `a_side_drawn_square_to_a_bends_axis_records_nothing_in_any_frame`.
 - sampled: none. retries: none. splits: none added. solidcore bugs: the one above.
+
+
+## PF7233 and PF7241 as built (2026-12-23): a NURBS wall proved a cylinder or a ball is blended as one
+
+- PF7233, the slot's mouth on the post's NURBS twin. `flat::corner_flats` put the planes at a corner on planes, and `flatten` then gave the whole
+  body up: the post's top rim, a circle beside the wall, was traced again and was not the curve it had been. The back's two corners were filled
+  by a patch (5916.083, the truth 5915.471934) until the nets were given their swept turn (PF7014). Lines and circles proved to stay on the new surface are now kept, in closed form (`stays_on`).
+- The floor's round beside an upright's is a turn of two nets on the post's wall (`turn::stepped`). On main before PF7014 it left the floor's corner 0.081 past the slot's
+  wall and recorded that as the edge's accuracy, hence the stated volume error of 0.26. A wall is now put on its cylinder for the blend
+  (`Flats::wall`, `put_on`) where every edge is proved to stay on it, and the closed forms take the turn. On a wall that is no cylinder the
+  two-net turn is as it was.
+- A net is put on a plane, cylinder or sphere only with its side proved: nothing owed by the recognition and no rounded pole (`sided`). Beside a
+  rounded pole the net can be turned over in a strip no sample meets, S = (u(v - e), v, 1) being the plane's example.
+- PF7241, a ball pocket's rim chamfered past the plate's side. The analytic part was right (62.128810801, docs/12
+  `chamfer-section-chord-setback`). Its twin is refused `blend_unrolled`, as before: the products w P stored for a ball's pole round apart, so
+  the pole is a rounded one although the points given for it are one point. Row PF7505 is to keep how a net was given. A ball whose products are
+  exact is put on its sphere. Other walls keep the traced sheet (PF6115).
+- Once a wall is chosen, a failed edit is the blend's refusal, with its cause and its edge (`InsertError::Flatten`, or the corner's own error), and
+  a stop or a spent budget ends the blend. Planes alone, which nobody asked for, still give way to the nets where they do not fit.
+- The faces put on a plane, cylinder or sphere stay so in the result, as the planes did before (BL60).
+- With geometry promotion disabled no wall is put on anything, so these forms do not reach the slot's mouth there: that is the swept turn on the
+  nets themselves, which gives the same volume (PF7014).
+- Beyond the pin, which reads a planar B-spline face as its plane (`plane_of`) and no wall as its cylinder. Pin-shape: the route is chosen from the
+  plan before anything is built. Sampled: none. Retries: none.
+- Cost of the slot's mouth on the twin with promotion on, against main before PF7014 (not measured again since), best of 7, wall clock, on a shared machine, before | now: Sample 539 ms | 50 ms, Prove
+  1292 ms | 150 ms. The analytic post is unchanged at 13 ms and 8 ms. slow-downs: none seen.
