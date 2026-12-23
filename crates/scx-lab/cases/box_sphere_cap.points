@@ -431,7 +431,7 @@ point caps_cross_round_nurbs
   scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point caps_cross_ball_gone
-  note R 14.1, chamfer 2.5: past 2.438 nothing is left of the ball and three chamfers meet at each corner; the pin refuses.
+  note R 14.1, chamfer 2.5: past 2.438 nothing is left of the ball and three chamfers meet at each corner: 7125.115510 (by integration); the pin refuses.
   row PF7129
   mode sample
   param R 14.1
@@ -446,7 +446,7 @@ point caps_cross_ball_gone
   expect ahead
 
 point caps_cross_ball_gone_nurbs
-  note NURBS twin of caps_cross_ball_gone: R 14.1, chamfer 2.5: past 2.438 nothing is left of the ball and three chamfers meet at each corner; the pin refuses.
+  note NURBS twin of caps_cross_ball_gone: R 14.1, chamfer 2.5: past 2.438 nothing is left of the ball and three chamfers meet at each corner: 7125.115510 (by integration); the pin refuses.
   row PF6508
   mode sample
   param R 14.1
