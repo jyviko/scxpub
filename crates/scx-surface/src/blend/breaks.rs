@@ -226,6 +226,18 @@ pub(super) fn one_sided<T>(
     }
 }
 
+/// The part of the tolerance two breaks of a spine stand apart by at most to be one break: what
+/// a sampled row between them would be off by is less than that times the turn there.
+const ONE_BREAK: f64 = 0.01;
+
+/// Whether the spine's points at `a` and `b` are one break to a sampled trace or net
+/// ([`ONE_BREAK`]).
+pub(super) fn one_break(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
+    a == b
+        || ((b - a).abs() <= tolerance * (1.0 + a.abs().max(b.abs()))
+            && (spine.point(a) - spine.point(b)).length() <= ONE_BREAK * tolerance)
+}
+
 /// Whether the spine's second derivative is one value at `t`: at an interior knot of degree
 /// `p` and multiplicity `m` the derivatives up to the `p - m`th are. The feet are a function
 /// of the spine's point and tangent, so their derivative along it is then one value too.
@@ -449,6 +461,28 @@ impl Blend {
         } else {
             inside.next_back()
         }
+    }
+
+    /// [`Blend::turning_knot_between`], a knot that is one break with `from` passed over: a span
+    /// from it to the knot would be a sliver, its slopes the rounding of its feet (row `PF1992`).
+    #[must_use]
+    pub fn turning_knot_ahead(&self, from: f64, to: f64, tolerance: f64) -> Option<f64> {
+        let ahead = |k: &f64| {
+            !turns_smoothly(self.spine(), *k) && !one_break(self.spine(), from, *k, tolerance)
+        };
+        let mut inside = spine_knots(self.spine(), from.min(to), from.max(to));
+        if from <= to {
+            inside.find(ahead)
+        } else {
+            inside.rfind(ahead)
+        }
+    }
+
+    /// Whether the spine's points at `a` and `b` are one break to a sampled trace within
+    /// `tolerance`.
+    #[must_use]
+    pub fn one_spine_break(&self, a: f64, b: f64, tolerance: f64) -> bool {
+        one_break(self.spine(), a, b, tolerance)
     }
 
     /// Whether the feet's derivative along the spine is one value at `t`, so that a rail's

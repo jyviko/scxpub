@@ -3094,6 +3094,26 @@ fn a_station_beside_a_cut_is_that_cut() {
     assert_eq!(kept(&[1.2, 1.9]), cuts);
 }
 
+/// Row PF1992: two breaks of the spine a rounding apart (an edge's end beside a knot of its curve)
+/// are one to a sampled net, the first of them, or the run's end where they stand beside it.
+#[test]
+fn two_breaks_a_rounding_apart_are_one() {
+    let b = square(1.0, Section::Circle, bent(1.0));
+    let kept = |mut cuts: Vec<f64>| {
+        super::one_break(b.spine(), &mut cuts, 1e-5);
+        cuts
+    };
+    let near = 1.5 + 8e-10;
+    assert_eq!(kept(vec![1.2, 1.5, near, 1.8]), [1.2, 1.5, 1.8]);
+    assert_eq!(
+        kept(vec![1.2, 1.2 + 8e-10, 1.5, 1.8 - 8e-10, 1.8]),
+        [1.2, 1.5, 1.8]
+    );
+    // 1.1e-5 mm along the circle of radius 11: two breaks
+    let clear = vec![1.2, 1.5, 1.5 + 1e-6, 1.8];
+    assert_eq!(kept(clear.clone()), clear);
+}
+
 /// Row PF2482 (research 99 §9.1a option (b), §9.2): under `Proofs::Defer` a net is the pin's
 /// sampled fit, as [`Blend::to_nurbs_sampled`] builds it, but every span says it is
 /// [`Undecided::Deferred`], not parity debt: [`BlendNet::sampled`] gives nothing and

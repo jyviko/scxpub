@@ -3742,7 +3742,11 @@ impl Blend {
             return Err(NetError::ContactNeedsExact { fit, order });
         }
         let mut memo = SectionMemo::new();
-        let (cuts, held) = stationed(self.spine(), cuts(self.spine(), along), stations, tolerance);
+        let mut cuts = cuts(self.spine(), along);
+        if how.samples() {
+            one_break(self.spine(), &mut cuts, tolerance);
+        }
+        let (cuts, held) = stationed(self.spine(), cuts, stations, tolerance);
         let mut layout = self.layout();
         if layout == Layout::Arc && wide_angle(self, &cuts) {
             layout = Layout::TwoArcs;
@@ -3879,7 +3883,11 @@ impl Blend {
         let mut laid: Vec<Vec<Knot>> = regions
             .iter()
             .map(|(b, run)| {
-                let (cuts, h) = stationed(b.spine(), cuts(b.spine(), *run), stations, tolerance);
+                let mut cuts = cuts(b.spine(), *run);
+                if how.samples() {
+                    one_break(b.spine(), &mut cuts, tolerance);
+                }
+                let (cuts, h) = stationed(b.spine(), cuts, stations, tolerance);
                 held.extend(h);
                 cuts.iter()
                     .map(|&t| knot(b, layout, t, &mut memo, how))
@@ -4251,6 +4259,29 @@ fn cuts(spine: &Spine, along: Extent1d) -> Vec<f64> {
     out.extend(breaks::net_breaks(spine, t0, t1));
     out.push(t1);
     out
+}
+
+/// `cuts` (in order) with each break that stands on the one before it, or on the run's end, left
+/// out ([`breaks::one_break`]): an edge cut from a curve ends a rounding off a knot of that
+/// curve, and the row pair there bounds a span no control point could shape (row `PF1992`: a slit
+/// torus's rim, knots 8.2e-9 and 1.8e-14 apart, on which two chamfers' cut was not certified).
+/// Only where the net is sampled: a certified span may not hold a knot of the spine.
+fn one_break(spine: &Spine, cuts: &mut Vec<f64>, tolerance: f64) {
+    let Some(&end) = cuts.last() else {
+        return;
+    };
+    cuts.dedup_by(|t, kept| breaks::one_break(spine, *kept, *t, tolerance));
+    // the run's end is the one kept
+    if cuts.len() > 1
+        && cuts
+            .last()
+            .is_some_and(|&t| breaks::one_break(spine, t, end, tolerance))
+    {
+        cuts.pop();
+        cuts.push(end);
+    } else if cuts.last() != Some(&end) {
+        cuts.push(end);
+    }
 }
 
 /// The shortest span, per unit of `1 + |t|` of the spine parameter, a station may leave

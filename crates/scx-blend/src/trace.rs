@@ -5035,6 +5035,10 @@ fn fatal(cause: TraceError) -> Result<(), TraceError> {
     }
 }
 
+/// How much farther than the trace's run past an open end a held chamfer's spine is followed
+/// there: the run is counted in the spine's parameter at the speed it has at the end.
+const RUN_ROOM: f64 = 1.25;
+
 /// How far past an open end the trace runs (3D, before the spine's speed and the caps), given
 /// WR-609's reach `reach` (`2 d_hi + r_hi`) and the first-order estimate `crossing` of where
 /// the rail meets the other blend's at the pin's concave corner there
@@ -5821,11 +5825,25 @@ fn run<R: Reach>(
         // an edge that closes on itself has no end to run past
         let closed = body.edge(e).is_none_or(|x| x.start().id() == x.end().id());
         let open = joins.map(|j| j.is_none() && !closed);
-        // as far as the trace may run there (`limit` below), and a foot's distance more: past the
-        // curve its last cubic goes on, off the walls (a slit's two chamfers of 1.41, met half
-        // way round its host's tube, stood 2.8e-3 off their distance)
-        let far = [(to_crossing[0], vertices[0]), (to_crossing[1], vertices[1])]
-            .map(|(crossing, v)| search_reach(reach, crossing).max(to_side(v)) + d_hi);
+        // as far as the trace may run there (`limit` below, or where it is asked on to, `on`), and
+        // a foot's distance more: past the curve its last cubic goes on, off the walls (a slit's
+        // two chamfers of 1.41, met half way round its host's tube, stood 2.8e-3 off their
+        // distance). The trace's run is a parameter, the curve's a length: [`RUN_ROOM`] more for
+        // what the spine's speed changes on the way
+        let far: [f64; 2] = core::array::from_fn(|i| {
+            let pick = |x: [f64; 2]| x.get(i).copied().unwrap_or(0.0);
+            let (t, side) = if i == 0 {
+                (ta, Approach::Above)
+            } else {
+                (tb, Approach::Below)
+            };
+            let own = search_reach(reach, pick(to_crossing));
+            let own = vertices.get(i).map_or(own, |&v| own.max(to_side(v)));
+            let asked = on.get(i).copied().flatten().map_or(0.0, |o| {
+                (o - t).abs() * spine.jet::<1>(t, side).d[0].length()
+            });
+            RUN_ROOM * own.max(asked) + d_hi
+        });
         met_past(
             body,
             e,
@@ -13491,7 +13509,14 @@ impl<'a> Tracer<'a> {
             limit
         };
         let knot = if turning {
-            self.blend.turning_knot_between(t0, ahead)
+            // a knot a rounding from the limit is met there
+            self.blend.turning_knot_ahead(t0, ahead, self.tol).map(|k| {
+                if self.blend.one_spine_break(k, limit, self.tol) {
+                    limit
+                } else {
+                    k
+                }
+            })
         } else {
             self.blend.spine_knot_between(t0, ahead)
         };

@@ -75,6 +75,10 @@ const PROBE: f64 = 1.0 / 1024.0;
 /// by ([`Blend::rail_knot_sampled`]).
 const SAMPLED_STEP: f64 = 1.0 / 1_048_576.0;
 
+/// The tolerance [`Blend::side_dx`] takes a spine's knot beside its node as the node's by
+/// ([`Blend::turning_knot_ahead`]): the default approximation tolerance, in mm.
+const SIDE_ROOM: f64 = 1e-5;
+
 /// Where across a span a sampled rail span solves the station it measures its deviation
 /// against ([`Blend::rail_span_sampled`]).
 const SAMPLED_AT: [f64; 3] = [0.25, 0.5, 0.75];
@@ -2275,7 +2279,8 @@ impl Blend {
         };
         let d = SAMPLED_STEP * (1.0 + t.abs());
         // looked for past the farther probe, which so is short of it
-        let end = self.turning_knot_between(t, t + 3.0 * s * d);
+        // (one a rounding from `t` is the turn at `t` itself)
+        let end = self.turning_knot_ahead(t, t + 3.0 * s * d, SIDE_ROOM);
         let step = end.map_or(d, |k| d.min((k - t).abs() / 3.0));
         let (u1, u2) = (t + s * step, t + 2.0 * s * step);
         let before = |a: f64, b: f64| s * (b - a) > 0.0;
