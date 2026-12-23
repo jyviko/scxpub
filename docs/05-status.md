@@ -1084,6 +1084,13 @@ place leaves that table in the change that does.
 - Sites: 1: `scx-brep/src/seam/read.rs (read)`
 - Cases: none
 
+### `WallColumnOrder`
+
+- Proof owed: the distances compared by bounds over the whole foot, or a route that builds in either order. Twin: scx-blend::low_step_chamfers::a_low_step_s_rounds_and_mixed_blends_follow_the_same_rule
+- Pin method: none (no pin twin)
+- Sites: 1: `scx-blend/src/round_into_wall.rs (all_into_walls)`
+- Cases: none
+
 ## Deferred proofs and sample sites (research 99, 105)
 
 Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decisions `Proofs::Sample` takes by the pin's samples; not parity debt, and not counted above. The kinds above (class `pending`) are where Prove is still softened.

@@ -234,25 +234,28 @@ fn is_the_wall_s(e: &InsertError) -> bool {
     )
 }
 
-/// `ask` of the edge at `at` on `body` and its net twin, under Prove and Sample, stops on the
-/// wall (`takes`) or is refused as the wall's: never anything else.
-fn stops_or_is_refused(
+/// `ask` of the edge at `at` on `body` and its net twin is refused for the wall: by Prove, which
+/// does not show the foot clear, and by Sample, whose stations find it in the band.
+fn is_refused_for_the_wall(
     what: &str,
     body: &Brep,
     at: [f64; 3],
     ask: impl Fn(&Brep, EdgeId) -> BlendAsk,
-    truth: f64,
 ) {
     let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
     for (form, b) in [("as made", body), ("net", &net)] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            match takes(b, ask(b, edge_at(b, at)), proofs) {
-                Ok(took) => assert!(
-                    (took - truth).abs() < 1e-6,
-                    "{what}, {form}, {proofs:?}: {took}, not {truth}"
-                ),
-                Err(e) => assert!(is_the_wall_s(&e), "{what}, {form}, {proofs:?}: {e:?}"),
-            }
+            let got = takes(b, ask(b, edge_at(b, at)), proofs);
+            let named = match (&got, proofs) {
+                (Err(InsertError::Unrolled { why, .. }), Proofs::Prove) => {
+                    matches!(why, RollWhy::WallFoot { .. })
+                }
+                (Err(InsertError::IntoMaterial { .. } | InsertError::TooLarge { .. }), p) => {
+                    p == Proofs::Sample
+                }
+                _ => false,
+            };
+            assert!(named, "{what}, {form}, {proofs:?}: {got:?}");
         }
     }
 }
@@ -284,10 +287,7 @@ fn long_step(ends: f64, apex: f64) -> Brep {
 /// The wedge's edge runs either way along x.
 #[test]
 fn a_wall_in_a_sharp_edge_s_wide_band_is_judged() {
-    let deep = 1.0 / scx_num::fmath::tan(15.0 * PI / 180.0);
     let low = 30.0 * scx_num::fmath::tan(PI / 6.0);
-    let kept = 2.0 * simpson(|s| round_past(deep - 3.375 - s * s / 7200.0), 0.0, 30.0);
-    let truth = 60.0 * (deep - 75.0 * PI / 180.0) - kept;
     for x in [1.0, -1.0] {
         let f = frame([0.0; 3], [x, 0.0, 0.0], [0.0, 1.0, 0.0]);
         // the frame's y is z times the sense of x
@@ -303,21 +303,16 @@ fn a_wall_in_a_sharp_edge_s_wide_band_is_judged() {
             size: Size::Radius(mm(1.0)),
             section: Section::Circle,
         };
-        stops_or_is_refused(&format!("wedge along {x}"), &body, FRONT, ask, truth);
+        is_refused_for_the_wall(&format!("wedge along {x}"), &body, FRONT, ask);
     }
 }
 
 /// A chamfer 1 down the front and 4 back on the top, by its distance and angle on the front: its
 /// other setback is four times the one it names. The step's foot at `y = 3.7 + s^2 / 4500`, in
-/// the band, keeps `(4 - y)^2 / 8` past it.
+/// the band, stands before the cut's far side.
 #[test]
 fn a_wall_in_a_distance_angle_chamfer_s_far_band_is_judged() {
     let body = union(&slab(), &long_step(3.9, 3.5));
-    let past = |s: f64| {
-        let left = 0.3 - s * s / 4500.0;
-        left * left / 8.0
-    };
-    let truth = 120.0 - 2.0 * simpson(past, 0.0, 30.0);
     let ask = |b: &Brep, e| {
         let front = b
             .edge(e)
@@ -340,7 +335,7 @@ fn a_wall_in_a_distance_angle_chamfer_s_far_band_is_judged() {
             section: Section::Chord,
         }
     };
-    stops_or_is_refused("distance and angle", &body, FRONT, ask, truth);
+    is_refused_for_the_wall("distance and angle", &body, FRONT, ask);
 }
 
 /// A tongue 0.75 wide and 30 long whose top runs on into a wider pad past the picked edge's end:

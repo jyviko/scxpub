@@ -31951,7 +31951,8 @@ mod tests {
     /// normal, both ways round. The material's angle at its end ruling is 60 degrees, not 120: a
     /// round of 1 reaches `sqrt(3)` over it, not `1 / sqrt(3)`, so a foot 1 in from the edge does
     /// not stand clear of it, and one past `sqrt(3)` does. The step standing there is never cut
-    /// under: the round, its flat net read as a plane or not, takes what lies before it or is refused.
+    /// under: the round takes what lies before it where the flat net is read as a plane, and is
+    /// refused for the wall's foot where it is not.
     #[test]
     fn a_flat_patch_is_read_on_its_own_side_not_its_corners() {
         use super::{Budget, Curve, Extent1d, InsertError, Point3, RollWhy, Stop, Vec3};
@@ -32009,8 +32010,12 @@ mod tests {
                 let (mut scratch, stop) = (Scratch::new(), Stop::new());
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
                 let opts = super::BlendOptions::default();
-                match super::blend_with(&body, &[round_of(edge, 1.0)], &opts, &mut cx) {
-                    Ok(made) => {
+                let got = super::blend_with(&body, &[round_of(edge, 1.0)], &opts, &mut cx);
+                // read as a plane, the net is put on it and the round goes into the wall; not
+                // read so, the route has no wall to take and the judgement of the foot stands:
+                // in the band by Sample's stations, by Prove only not shown clear
+                match (bare, proofs, got) {
+                    (false, _, Ok(made)) => {
                         let vol = |b: &Brep| {
                             let rel = scx_mass::RelAccuracy::new(1e-12).unwrap();
                             let (mut scratch, mut all) = (Scratch::new(), Budget::unlimited());
@@ -32023,17 +32028,19 @@ mod tests {
                             "{proofs:?}: {took}, not {takes}"
                         );
                     }
-                    Err(e) => assert!(
-                        matches!(
-                            e,
-                            InsertError::IntoMaterial { .. }
-                                | InsertError::Unrolled {
-                                    why: RollWhy::WallFoot { .. },
-                                    ..
-                                }
-                        ),
-                        "{proofs:?}, promotion off {bare}: {e:?}"
-                    ),
+                    (true, Proofs::Sample, Err(InsertError::IntoMaterial { .. }))
+                    | (
+                        true,
+                        Proofs::Prove,
+                        Err(InsertError::Unrolled {
+                            why: RollWhy::WallFoot { .. },
+                            ..
+                        }),
+                    ) => {}
+                    (_, _, got) => {
+                        let got = got.map(|_| "built");
+                        panic!("{proofs:?}, promotion off {bare}: {got:?}")
+                    }
                 }
             }
         }

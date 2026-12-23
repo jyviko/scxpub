@@ -151674,6 +151674,7 @@ the step's own top edge stands too low over the face to leave one.
   (`RunOutWhy::Blend` for the one on the part without the walls); only a refusal or a case not supported is no plan. Main took a defect of
   the blend on the part without the walls for a refusal.
 - Not held: two rounds of 1 at h 1.2 are still refused `TooLarge` (0.5), as before.
-- sampled: the order of columns that compete, by 17 points of each foot; each pick is cut the same in any order. retries: the second plan, only after the first gives nothing. slow-downs: that plan, and where a pick stands so its
+- sampled: the order of columns that compete, by 17 points of each foot (`Owed::WallColumnOrder`, 92, pending). It decides whether the route builds, not what: with the
+  faces taken the other way round, a round case on a low step was not built, and every body that was built had the closed form. retries: the second plan, only after the first gives nothing. slow-downs: that plan, and where a pick stands so its
   own blend; not measured.
 

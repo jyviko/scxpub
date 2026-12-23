@@ -3184,6 +3184,7 @@ fn all_into_walls(
         Route::PinRetry => at_end.is_none_or(|v| meets_end(c, v)),
     };
     let mut stood: Vec<EdgeId> = Vec::new();
+    let mut competed = false;
     if stand {
         // the picks on `c`'s own face the blend into its wall is of
         let on = |c: &WallColumn, stood: &[EdgeId]| -> Vec<EdgeId> {
@@ -3199,6 +3200,7 @@ fn all_into_walls(
         let mut order = Vec::with_capacity(first.len() + others.len());
         for (rank, group) in [first, others].into_iter().enumerate() {
             let alone = group.len() < 2;
+            competed |= !alone;
             for c in group {
                 let mut near = f64::INFINITY;
                 // perf: PF6819: read only where columns compete: 17 inversions of each foot on
@@ -3738,6 +3740,13 @@ fn all_into_walls(
     if route == Route::PinRetry {
         for m in &faces {
             cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
+        }
+    }
+    // columns that competed were ordered by distances read at points of their feet
+    if competed {
+        for m in &faces {
+            let at = Some(Entity::Face(m.face));
+            cx.scratch.owe(Owed::WallColumnOrder, at);
         }
     }
     let warnings = settle(&mut out, cx.scratch, mark);

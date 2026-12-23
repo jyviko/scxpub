@@ -113,9 +113,7 @@ fn round_over(g: f64) -> f64 {
     g - (circle(1.0) - circle(c))
 }
 
-/// Rounds of 1 on both, and a chamfer in front of a round: the rule is not the chamfer's. The
-/// two rounds on a step 1.2 high are still refused in one order or both, the front one named
-/// too large at 0.5 (row PF6819, open): never anything but the truth or that.
+/// Rounds of 1 on both, and a chamfer in front of a round: the rule is not the chamfer's.
 #[test]
 fn a_low_step_s_rounds_and_mixed_blends_follow_the_same_rule() {
     let quarter = 1.0 - PI / 4.0;
@@ -123,25 +121,9 @@ fn a_low_step_s_rounds_and_mixed_blends_follow_the_same_rule() {
         let body = step(0.5, h);
         let at = [[L / 2.0, 0.0, 0.0], [L / 2.0, 0.5, h]];
         let takes = L * (round_over(0.5) + quarter);
-        if h > 1.5 {
-            both_take(&format!("rounds h {h}"), &body, at, takes, |b, e| {
-                round(b, e, 1.0)
-            });
-        } else {
-            let [a, b] = at.map(|p| edge_at(&body, p));
-            for edges in [[a, b], [b, a]] {
-                match round(&body, &edges, 1.0) {
-                    Ok(out) => {
-                        let took = vol(&body) - vol(&out);
-                        assert!((took - takes).abs() < 1e-7, "h {h}: {took}, not {takes}");
-                    }
-                    Err(e) => assert!(
-                        matches!(e, scx_blend::InsertError::TooLarge { .. }),
-                        "h {h}: {e:?}"
-                    ),
-                }
-            }
-        }
+        both_take(&format!("rounds h {h}"), &body, at, takes, |b, e| {
+            round(b, e, 1.0)
+        });
         let front = edge_at(&body, at[0]);
         let mixed = |b: &Brep, edges: &[scx_brep::EdgeId]| {
             let asks: Vec<BlendAsk> = edges
