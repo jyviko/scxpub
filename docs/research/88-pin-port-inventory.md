@@ -150630,3 +150630,23 @@ Tests: `scx-offset` `sc_repin_c28_offset` and `ball_strip`, `scx-surface` `an_in
   stop or a spent budget in the edges' proof is passed on.
 
 sampled: none. retries: none.
+
+
+## PF7558 as built (12-23): the round over a tighter corner is the rolled ball
+
+- A round of `R` past a corner cylinder of `r < R` is, in the corner, the ball of `r`: it touches the two flanks and rolls along the crease of their axes'
+  planes, a quarter ellipse. The pin's patch (#17346, row PF102) has that surface's border and another inside: a biquadratic net, off the ball by 1.4e-4 mm3 at
+  `R` 0.5 `r` 0.3 and by up to 0.13 mm in a wedge that turns 150 degrees (docs/12 `pin-tight-corner-not-a-ball`).
+- `Tight::rolled` is the ball's own band as an exact rational net of degree (2, 6): across, the ball's circle between its two contacts; along, the turn `a`
+  about the flanks' axes in the seams' own parameter, over `D = (1 - s)^2 + sqrt 2 s (1 - s) + s^2`. The border curves are the pin's, on the net's sides pointwise.
+- It holds for every `0 < r < R` with no switch between forms: next to `r = R` it is the ball, next to `r = 0` the flanks' mitre. It nowhere folds or cuts into
+  itself: with `u` the unit direction to a contact, `u . (C(a') - C(a)) = (R - r) cos(phi) (cos(a' - a) - 1) / q`, never above 0, `q` the length of `u_1 + u_2` over 2, so no later ball covers an earlier contact.
+- Its offset by `d` is the band of the ball `r + d` on the same way, so a shell's corners are the same form with `R + d`, `r + d`. At `d = -r` the band is
+  the crease itself and has no area.
+- Who takes it: a circular round (`Profile::Ball`), alone. An equal chamfer keeps the pin's cone, which is exact for its chord. Conic, curvature-continuous and
+  unequal sections are never bridged (`plan.rs`, the bridges' section match), as before. Corners held as unmarked nets are not bridged either: PF7566.
+- Truths: `scx_testkit::tight_corner` integrates the space the ball leaves in the corner; slices of that space, made apart from any patch, agree. 23 corpus calls
+  carry outside volumes in `t_fillets` TRUTHS.
+- sampled: none. retries: none. splits: none.
+- Tests: scx-blend `tight::tests::the_patch_is_the_rolled_ball`, `volume_under_the_patch`, `tests/tight_ball.rs`; scx-testkit `tight_corner`; scx-offset
+  `shell_tight_corner`.
