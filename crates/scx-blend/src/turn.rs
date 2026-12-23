@@ -309,6 +309,21 @@ pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     net.faces().get(1 - j).and_then(|f| body.face(*f)).is_some()
 }
 
+/// The NURBS wall two nets' stepped turn at `corner` shares (row `PF7233`): both runs nets,
+/// their side rails leaving apart across the one sharp edge ([`stepped`]). `None` for any other
+/// turn.
+pub(crate) fn nets_on_a_wall(body: &Brep, plan: &Plan, corner: &Corner) -> Option<FaceId> {
+    let s = sides(body, plan, corner)?;
+    let [shared, other] = s.shared;
+    (shared == other
+        && s.exact.iter().all(Option::is_none)
+        && body
+            .face(shared)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        && stepped(body, plan, corner))
+    .then_some(shared)
+}
+
 /// Which of the supports `a` and which of `b` lie on one surface ([`on_one`]): the only such
 /// pair, else `None`.
 fn one_surface(body: &Brep, a: [FaceId; 2], b: [FaceId; 2]) -> Option<[usize; 2]> {
