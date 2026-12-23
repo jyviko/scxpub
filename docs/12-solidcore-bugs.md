@@ -160,6 +160,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`ray-along-box-never-leaves`](#ray-along-box-never-leaves): a line running along a box but outside it is said never to leave it.
 - [`crossing-of-a-large-box-lost`](#crossing-of-a-large-box-lost): a line through a single point of a large box is said to miss it.
 - [`plane-saddle-node-extra-curves`](#plane-saddle-node-extra-curves): a plane through a NURBS saddle's node answers six curves, one of them 0.37 off both surfaces, with or without a knot line through the node.
+- [`pin-chamfer-on-nurbs-faces-cuts-short`](#pin-chamfer-on-nurbs-faces-cuts-short): the chamfered rim of a dimple and notch on exact NURBS faces is built valid with up to 12.7 mm³ too little cut away, where the plain faces build it right.
 - [`pin-edge-between-two-rounds-past-its-resolution`](#pin-edge-between-two-rounds-past-its-resolution): the edge where the two rounds of a cut corner meet leaves both by up to 2.4e-5, past the 1e-5 the body is built to.
 
 **Hidden lines**
@@ -6756,6 +6757,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, Prove and Sample, `scx-lab-pin run`): builds the valid solid, volume 136137.166941154, area 18542.477453442; on the plane faces 18542.477796077.
 - scx (PF6447): the same solid, Full clean, area 18542.477796068 under Prove and 18542.477796206 under Sample.
 - Row: none (scx right). Seen: pin 784a872481.
+
+### `pin-chamfer-on-nurbs-faces-cuts-short`
+
+**A chamfer round a dimple and notch in a wedge, on the exact NURBS faces, is built "valid" and cuts away too little: 1.85 mm³ short of 13.06 at chamfer 1, 12.69 of 49.08 at chamfer 2.**
+- Input (case-lab `wedge_dimple_notch`, points `chamfer_1`, `wide_chamfer_1_5` and `wide_chamfer_2`, Sample, with `nurbs on`): the wedge less its dimple and notch, every face its exact NURBS form, all the dimple's and notch's break curves chamfered 1 (dimple radius 10), 1.5 and 2 (dimple radius 9.2).
+- Truth (each foot along its face's arc, ruling D59): chamfer 1 by integration of the removed sections, two quadrature levels agreeing: 2815.788591268 unblended, 2802.733343973 chamfered, or 2802.727689328 with the pin's own straight-line feet. The two wide ones are the case lab's recorded truths, 2879.667013 and 2857.499337 to 0.003, from 2906.582345293 unblended (their notes give the method).
+- solidcore (pin 0711cd35e3, Sample): valid, with the same face and edge counts as on the plain faces, but 2804.585664106, 2885.307219545 and 2870.192895629. On the plain faces it has 2802.727689328, 2879.636550086 and 2857.404669165, its straight-line feet ([`chamfer-section-chord-setback`](#chamfer-section-chord-setback)); that law moves chamfer 1 by 0.006, not by 1.85. The case lab's comparison of the pin's two bodies finds places proved 0.13 mm apart at 1.5 and 0.24 mm at 2. Where in the pin the feet go wrong was not traced. Its rounds on the same NURBS faces have the right volume.
+- scx: on the plain faces 2802.733343973, 2879.666639900 and 2857.498621172. On the NURBS faces it refuses (`blend_unrolled`, row PF6003).
+- Not measured: the three break curves alone (`curves_chamfer`) on the NURBS faces, where the pin gives no volume and its area is 0.38 mm² above its own on the plain faces.
+- Row: none for the pin's answer; PF6003 for scx's refusal. Seen: pin 0711cd35e3.
 
 ### `pin-edge-between-two-rounds-past-its-resolution`
 
