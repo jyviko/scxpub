@@ -6917,3 +6917,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin bce254529d): `NoRoom`. It builds the analytic form (71388.233025), and built both at 0711cd35e3. The change behind it was not traced.
 - scx: builds both forms.
 - Row: none (scx right). Seen: pin bce254529d.
+### `pin-prism-rounds-past-the-inner-circle-refused-in-gaps`
+
+**A prism's uprights rounded past its inner circle build at some sizes and are refused at others, naming the inner circle, though every size between has a body.**
+- Input: a regular prism 5 high, every upright rounded by one ask: a hexagon 10 from its centre at 8.7, 15 and 17; a pentagon 7.7 from its centre at 12.
+- Truth: each round alone, neighbours trimmed where they cross: 1176.984603068, 969.205983772, 899.490411587 and 403.403090158 mm3 (closed form; the band of each round lies on its own two faces up to 17.320 and 12.460).
+- solidcore: `TooLarge`, naming 8.660254 and 6.229431. It builds the hexagon at 9, 10 and 12 and the pentagon from 6.25 to 10 at the same closed form, so the size it names is no limit.
+- scx (PF7483): builds each at its closed form, Full clean.
+- Evidence: scx-blend `tests/flat_run.rs` `a_prism_s_uprights_rounded_past_its_inner_circle_meet_with_no_flat_left` (8.7 and 12; 15 and 17 by a probe).
+- Row: none (scx right). Seen: pin 0711cd35e3.

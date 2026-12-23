@@ -42472,7 +42472,7 @@ solidcore::blend::fillet_executive::session::with_open_chains_one_offset	solidco
 solidcore::blend::fillet_executive::session::with_open_chains_one_offset::<Restore as Drop>::drop	solidcore-blend	blend/fillet_executive/session.rs	150	4	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5758
 solidcore::blend::fillet_executive::session::open_chains_one_offset	solidcore-blend	blend/fillet_executive/session.rs	160	3	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5758
 solidcore::blend::fillet_executive::session::note_open_chain_stationwise	solidcore-blend	blend/fillet_executive/session.rs	165	3	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5758
-solidcore::blend::run_out::plan_past_swallowed_edges	solidcore-blend	blend/run_out.rs	454	112	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5757
+solidcore::blend::run_out::plan_past_swallowed_edges	solidcore-blend	blend/run_out.rs	454	112	blend	partial	scx_blend::flat_corner::each_alone		PI-ledger	PF7483: the runs of overlapped flats, each round alone (A cap B by the tie's carry, not by prisms); a short edge swallowed between two mitres is not read here
 solidcore::blend::run_out::swallows	solidcore-blend	blend/run_out.rs	720	26	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5757
 solidcore::blend::run_out::line_crossing	solidcore-blend	blend/run_out.rs	784	8	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5757
 solidcore::blend::run_out::chains	solidcore-blend	blend/run_out.rs	795	31	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5757
@@ -43515,8 +43515,8 @@ solidcore::blend::blend_corner::setback::finish_cylindrical_fill	solidcore-blend
 solidcore::blend::blend_corner::setback::fill_refused	solidcore-blend	blend/blend_corner/setback.rs	3517	7	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::blend::blend_corner::setback::fill_cylindrical_setback	solidcore-blend	blend/blend_corner/setback.rs	3528	70	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::blend::blend_corner::setback::finish_setback_fill	solidcore-blend	blend/blend_corner/setback.rs	3927	208	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
-solidcore::blend::consume::plan	solidcore-blend	blend/consume.rs	47	46	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
-solidcore::blend::consume::is_swallowed	solidcore-blend	blend/consume.rs	99	26	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
+solidcore::blend::consume::plan	solidcore-blend	blend/consume.rs	47	46	blend	replaced	scx_blend::flat_corner::find		PI-ledger	PF3962, PF7484: decided from closed forms before anything is built; rounds only where an end edge is asked too
+solidcore::blend::consume::is_swallowed	solidcore-blend	blend/consume.rs	99	26	blend	replaced	scx_blend::flat_corner::flat_at		PI-ledger	PF7484: the ball clear of the flat, instead of a filter and a test of the result
 solidcore::blend::feature_executive::UnusedEdges::new	solidcore-blend	blend/feature_executive.rs	3032	19	local	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::blend::feature_executive::UnusedEdges::is_empty	solidcore-blend	blend/feature_executive.rs	3052	3	local	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::blend::feature_executive::UnusedEdges::contains	solidcore-blend	blend/feature_executive.rs	3056	3	local	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
@@ -43539,9 +43539,9 @@ solidcore::blend::pinched_wall::rail_reach	solidcore-blend	blend/pinched_wall.rs
 solidcore::blend::pinched_wall::exact_section	solidcore-blend	blend/pinched_wall.rs	461	26	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::blend::pinched_wall::run_on_at	solidcore-blend	blend/pinched_wall.rs	493	56	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::blend::pinched_wall::plan_with	solidcore-blend	blend/pinched_wall.rs	553	109	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
-solidcore::blend::run_out::beyond_corner	solidcore-blend	blend/run_out.rs	589	39	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
-solidcore::blend::run_out::onto_faces_beyond	solidcore-blend	blend/run_out.rs	636	78	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
-solidcore::blend::run_out::swallowed_strips	solidcore-blend	blend/run_out.rs	751	29	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
+solidcore::blend::run_out::beyond_corner	solidcore-blend	blend/run_out.rs	589	39	blend	replaced	scx_blend::flat_corner::each_alone		PI-ledger	PF7483: the faces past a flat make a convex corner
+solidcore::blend::run_out::onto_faces_beyond	solidcore-blend	blend/run_out.rs	636	78	blend	replaced	scx_blend::flat_corner::flat_at		PI-ledger	PF3962: one round of the corner the faces past the flat make
+solidcore::blend::run_out::swallowed_strips	solidcore-blend	blend/run_out.rs	751	29	blend	replaced	scx_blend::flat_corner::Run		PI-ledger	PF7483: the flats in a row whose bands overlap
 solidcore::sweep::loft_rails::Rail::new	solidcore-sweep	sweep/loft_rails.rs	2141	3	make	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::sweep::screw::section_seam	solidcore-sweep	sweep/screw.rs	2017	160	make	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::sweep::stations::spline_derivatives	solidcore-sweep	sweep/stations.rs	1197	10	make	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
@@ -43550,7 +43550,7 @@ solidcore::sweep::stations::spline_length	solidcore-sweep	sweep/stations.rs	1260
 solidcore::sweep::stations::spline_plane_roots	solidcore-sweep	sweep/stations.rs	1266	48	make	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::sweep::stations::check_spline	solidcore-sweep	sweep/stations.rs	1315	86	make	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::sweep::stations::spline_at	solidcore-sweep	sweep/stations.rs	1402	87	make	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
-solidcore_ops::blend::consume::blend_consuming_faces	solidcore-ops	blend/consume.rs	43	145	ops	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
+solidcore_ops::blend::consume::blend_consuming_faces	solidcore-ops	blend/consume.rs	43	145	ops	replaced	scx_blend::insert::flat_corner		PI-ledger	PF7484: the flat deleted, the corner blended
 solidcore_ops::blend::ConcaveTrim::splitting	solidcore-ops	blend.rs	1408	4	ops	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore_ops::measure::reach_to	solidcore-ops	measure.rs	901	11	ops	ported	scx_surface::ruled_strip::reach_to	JUDGED	PI-ledger	PF6412 (#32982): whole; a point that is not finite or a normal of no length is None, which starts the search at the longest strip
 solidcore_ops::mid_joint::sides_on_line	solidcore-ops	mid_joint.rs	196	12	ops	ported	scx_bodyq::mid_joint::polygon_sides_on_line	JUDGED	PI-ledger	PF6411 12-22: whole; within the coincidence given; the kernel fn itself is the public API

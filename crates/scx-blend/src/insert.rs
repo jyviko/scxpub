@@ -3977,6 +3977,27 @@ fn blend_asked(
     // a radius law on a closed edge that ends at another radius than it starts at, refused
     // before the edges are prepared (the pin's `refuse_law_ends_apart`)
     crate::law_split::ends_apart(body, asks)?;
+    // where picked edges' bands overlap on nets that are planes, those are put on their planes
+    // first (row PF7483); where they do not fit, the picks are read on the nets as given
+    let nets = crate::flat_corner::nets(body, asks, &mut cx.budget(), cx)?;
+    if !nets.is_empty() {
+        let tol = cx.doc.resolution().approx().mm();
+        match crate::flat::flatten(body, &nets, tol, cx) {
+            Ok(Some((flat, first))) => {
+                let Blended { done, made, fills } = blend_asked(&flat, asks, opts, pass, cx)?;
+                let changes = first.then(done.changes, &done.body, |o| o);
+                return Ok(Blended::new(
+                    Done::new(done.body, changes, done.report),
+                    made,
+                    fills,
+                ));
+            }
+            Err(e) if crate::carry_on::stops(e.kind()) => {
+                return Err(crate::carry_on::stopped(e.kind(), cx));
+            }
+            Ok(None) | Err(_) => {}
+        }
+    }
     // two picked edges of a narrow flat that are one corner, rounded as one across it (row
     // `PF3962`), decided from closed forms before anything is read
     if let Some(found) = crate::flat_corner::find(body, asks, opts, cx.doc.resolution()) {
@@ -7796,6 +7817,10 @@ fn past_ties(
         if !ties(body, asks, a, b, m.site.face, tol, budget, cx.stop)? {
             return Ok(Some(*m));
         }
+        // a run of flats is carried whole after its first round, in no order (row PF7483)
+        if crate::flat_corner::each_alone(body, asks, m.site.face, [a, b], tol) {
+            continue;
+        }
         let (lead, follow) = match (place(a), place(b)) {
             (Some(i), Some(j)) if j < i => (b, a),
             _ => (a, b),
@@ -7892,7 +7917,9 @@ fn ties(
     if (sa.0 - sb.0).abs() > tol || (sa.1 - sb.1).abs() > tol {
         return Ok(false);
     }
-    if !other_faces_parallel(body, faces_a, faces_b, f, long, tol) {
+    if !other_faces_parallel(body, faces_a, faces_b, f, long, tol)
+        && !crate::flat_corner::each_alone(body, asks, f, [a, b], tol)
+    {
         return Ok(false);
     }
     let convex = |e: EdgeId, size: f64, budget: &mut Budget| {
@@ -8059,7 +8086,7 @@ fn tied_chamfers(
 /// apart ([`other_faces_parallel`]). Closed form: a few dot products per pair of edges.
 fn could_tie(body: &Brep, asks: &[BlendAsk], tol: f64) -> bool {
     use scx_surface::blend::Section;
-    let edges: Vec<(f64, [FaceId; 2], Vec3)> = asks
+    let edges: Vec<(EdgeId, f64, [FaceId; 2], Vec3)> = asks
         .iter()
         .filter(|a| a.section == Section::Chord)
         .filter_map(|a| match a.size {
@@ -8070,11 +8097,11 @@ fn could_tie(body: &Brep, asks: &[BlendAsk], tol: f64) -> bool {
         .filter_map(|(d, e)| {
             let edge = body.edge(e)?;
             let (p, q) = (edge.start().point(), edge.end().point());
-            Some((d, crate::tight::faces_of(body, e)?, q - p))
+            Some((e, d, crate::tight::faces_of(body, e)?, q - p))
         })
         .collect();
-    edges.iter().enumerate().any(|(k, &(d, fa, u))| {
-        edges.iter().skip(k + 1).any(|&(e, fb, v)| {
+    edges.iter().enumerate().any(|(k, &(x, d, fa, u))| {
+        edges.iter().skip(k + 1).any(|&(y, e, fb, v)| {
             let long = u.length().max(v.length());
             (d - e).abs() <= tol
                 && fa.iter().filter(|f| fb.contains(f)).any(|&f| {
@@ -8083,7 +8110,8 @@ fn could_tie(body: &Brep, asks: &[BlendAsk], tol: f64) -> bool {
                         Some(Surface::Plane(_))
                     ) && u.normalized().zip(v.normalized()).is_some_and(|(a, b)| {
                         Vec3::from(a).cross(Vec3::from(b)).length() * long <= tol
-                    }) && other_faces_parallel(body, fa, fb, f, long, tol)
+                    }) && (other_faces_parallel(body, fa, fb, f, long, tol)
+                        || crate::flat_corner::each_alone(body, asks, f, [x, y], tol))
                 })
         })
     })
@@ -10488,7 +10516,10 @@ struct Crossing {
 ///
 /// An equal pair ties only where the two bands' other faces face apart, parallel
 /// ([`other_faces_parallel`]); where they meet at an angle one corner round tangent to both is
-/// what is meant (row `PF3962`), and the plan is left as it is.
+/// what is meant (row `PF3962`), and the plan is left as it is. Where such flats follow one
+/// another and no one corner takes them all ([`crate::flat_corner::each_alone`], row `PF7483`:
+/// a pentagon's uprights past its inner circle, no flat left between them), every round stands
+/// alone too: the first of the run goes first and all the others are carried.
 ///
 /// Equal chord chamfers (setbacks within `tol`, row `PF3953`, ruled by the owner 12-14) cross
 /// as equal rounds do and build `A ∩ B` the same way, a sharp ridge where the two chamfer planes
@@ -10663,6 +10694,8 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
         .collect();
     let mut out = Crossing::default();
     let mut follow = Vec::new();
+    // the pairs crossing on a run of flats (row PF7483)
+    let mut runs: Vec<[usize; 2]> = Vec::new();
     for (k, a) in bands.iter().enumerate() {
         for b in bands.iter().skip(k + 1) {
             let Some((f, n)) =
@@ -10710,14 +10743,18 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
             // side by side over both edges' whole length: where the crossing ends inside the
             // face (the #871 part's window edge beside the top's side, 4.1 of 7.1 and 10) the
             // rounds build together, their crease ended there, as on main
-            let tie = (sa.0 - sb.0).abs() <= tol
+            let beside = (sa.0 - sb.0).abs() <= tol
                 && (sa.1 - sb.1).abs() <= tol
-                && [a, b].iter().all(|x| x.off.iter().all(|&g| g == f))
-                && other_faces_parallel(body, a.faces, b.faces, f, long, tol);
+                && [a, b].iter().all(|x| x.off.iter().all(|&g| g == f));
+            let tie = beside && other_faces_parallel(body, a.faces, b.faces, f, long, tol);
             if (a.size - b.size).abs() <= tol {
                 if tie {
                     out.tie_leads.push(a.chain);
                     out.carried.push(b.chain);
+                } else if beside
+                    && crate::flat_corner::each_alone(body, asks, f, [a.edge, b.edge], tol)
+                {
+                    runs.push([a.chain, b.chain]);
                 }
                 continue;
             }
@@ -10755,6 +10792,26 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
                 // the larger goes first and the smaller is carried, `A ∩ B`
                 out.tie_leads.push(big.chain);
                 out.carried.push(small.chain);
+            }
+        }
+    }
+    // row PF7483: of the chains a run of flats joins, the first in plan order goes first and
+    // every other is carried: `A ∩ B` of them all, whichever way round the run is read
+    let mut led: Vec<usize> = (0..plan.chains().len()).collect();
+    for _ in 0..runs.len() {
+        for &[a, b] in &runs {
+            if let (Some(&x), Some(&y)) = (led.get(a), led.get(b)) {
+                for l in led.iter_mut().filter(|l| **l == x || **l == y) {
+                    *l = x.min(y);
+                }
+            }
+        }
+    }
+    for (chain, &lead) in led.iter().enumerate() {
+        if chain != lead {
+            out.carried.push(chain);
+            if !out.tie_leads.contains(&lead) {
+                out.tie_leads.push(lead);
             }
         }
     }
