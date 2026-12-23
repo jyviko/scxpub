@@ -1774,7 +1774,10 @@ impl Assembler<'_> {
             .into_iter()
             .flat_map(|f| f.loops.iter().flatten().copied())
             .collect();
-        if !self.patch_beside(fi, &mine, |g| matches!(g, Surface::Torus(_))) {
+        if !self.patch_beside(fi, &mine, |g| match g {
+            Surface::Torus(t) => Some(t.sense() == torus.sense()),
+            _ => None,
+        }) {
             return Ok(None);
         }
         let (major, minor) = (torus.major().mm(), torus.minor().mm());
