@@ -1174,11 +1174,6 @@ impl Build<'_> {
                 marks,
             });
         }
-        // The faces the pairs connect are turned one way first: an edge of more than two fins
-        // has no parity to read, so the sheets it joins keep the way each faces.
-        if !crowds.is_empty() && !self.own {
-            self.face_one_way(doc)?;
-        }
         for c in &crowds {
             stop.check()?;
             let (&lead, rest) = c
