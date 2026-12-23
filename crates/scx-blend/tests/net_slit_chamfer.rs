@@ -11,7 +11,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
-use scx_bodyq::nurbs_twin;
+use scx_bodyq::{nurbs_twin, nurbs_twin_of};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -312,5 +312,54 @@ fn a_rim_is_chamfered_with_another_edge_at_another_size() {
             let got = both(d).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             holds(&got.done.body, 11, 11_040.0 - 30.0 * d * d, proofs, &name);
         }
+    }
+}
+
+/// A rail that leaves the edge's face past its planar end face runs out at that face, as on
+/// planes, and is not made a region of its own: a slab 1 thick standing off a plate 1 thick,
+/// their fronts one face, a net. The slab's lower front edge is chamfered 0.5; the rail on the
+/// front runs on over the plate and off its far side, past the plate's face the edge ends on.
+#[test]
+fn a_rail_that_leaves_past_a_flat_end_face_beside_a_net_runs_out_there() {
+    let body = combine(
+        &block([-1.0, 0.0, 0.0], [0.0, 5.0, 15.0]),
+        &block([0.0, 0.0, 9.0], [50.0, 5.0, 10.0]),
+        BooleanOp::Union,
+    );
+    let e = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let q = curve.point(interval.mid());
+                (q - Point3::new(25.0, 0.0, 9.0)).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .unwrap();
+    let sides: Vec<_> = body.edge(e).unwrap().fins().map(|f| f.face).collect();
+    let front: Vec<_> = sides
+        .into_iter()
+        .filter(|f| body.face(*f).unwrap().uses().count() > 4)
+        .collect();
+    assert_eq!(front.len(), 1);
+    let body = nurbs_twin_of(&body, &front).unwrap().body;
+    let faces = body.faces().count();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let ask = BlendAsk {
+            edges: vec![e],
+            size: Size::Chamfer(Chamfer::Equal(mm(0.5))),
+            section: Section::Chord,
+        };
+        let got = within(proofs, |cx| blend(&body, &[ask], cx));
+        let got = got.unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        // the plate 75, the slab 250, less 50 of a right triangle of legs 0.5
+        holds(
+            &got.done.body,
+            faces + 1,
+            325.0 - 6.25,
+            proofs,
+            "beside a net",
+        );
     }
 }
