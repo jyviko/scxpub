@@ -150136,4 +150136,6 @@ for 7783.013723) and passed the Full check. An L-shaped boss alone did too: 1.53
   one bend is `PF102`'s tight one.
 - Case lab: `both_bends_round`.
 - sampled: none new. retries: `PT67f`'s, older, now for the group of the wrap and not the plan, and recorded as `ScxRetry`.
+  Five blend replay results of `box_diff_cyl_all_edges` (`curve-sih-r0.1`, `r0.25`, `r0.5`, `step2`, `source-file`) go from "built truth" to
+  "built sampled owed=ScxRetry" by that record, under Prove and Sample: the restart was on main, unrecorded. Their volumes meet the pin's as before.
   slow-downs: a blend of the size kind above takes two passes for one; a wrap in a second pass plans that pass once more. Not measured.
