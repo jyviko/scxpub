@@ -821,6 +821,13 @@ pub enum InsertError {
         /// The link vertex.
         vertex: VertexId,
     },
+    /// Rounds of both bends that hang together, whose corners ask for orders that run in a
+    /// circle, one of the corners not the pin's concave N x N corner, which one call would fill
+    /// (row `PF7198`). Decided from the plan before anything is built.
+    MixedOrder {
+        /// The first such corner.
+        vertex: VertexId,
+    },
     /// A round ending on two end faces (row `BL14h`) is cut there, and the pass does not
     /// finish: `cause` is the pass's own refusal (an overflow, a crossing, a corner), kept
     /// so the refusal names what stopped it.
@@ -1187,6 +1194,7 @@ impl InsertError {
             | Self::Crowded { .. }
             | Self::ViaSetback { .. }
             | Self::WrapSeam { .. }
+            | Self::MixedOrder { .. }
             | Self::Consumed { .. }
             | Self::Ring { .. }
             | Self::Strip { .. }
@@ -1308,6 +1316,7 @@ impl InsertError {
             Self::Crowded { .. } => "blend_crowded",
             Self::ViaSetback { .. } => "blend_via_setback",
             Self::WrapSeam { .. } => "blend_wrap_seam",
+            Self::MixedOrder { .. } => "blend_mixed_order",
             Self::EndFaces { .. } => "blend_end_faces",
             Self::Swallowed { .. } => "blend_swallowed",
             Self::OverOpening { .. } => "blend_over_opening",
@@ -1534,6 +1543,11 @@ impl fmt::Display for InsertError {
             Self::ViaSetback { event, why, .. } => write!(
                 f,
                 "the corner at the vertex is {event}, for the vertex blend: {why}, a hole the fill does not take yet (row BL14g)"
+            ),
+            Self::MixedOrder { .. } => write!(
+                f,
+                "rounds of both convexities hang together and no order of them is right at \
+                 every corner, the one at the vertex included (row PF7198)"
             ),
             Self::WrapSeam { .. } => write!(
                 f,
@@ -2003,11 +2017,12 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// RD14, RD15) is noted on the operation, and the result records it owing
 /// [`Owed::PinRetry`] (`scx_brep::op::record_owed`), its warnings joined to the report's.
 ///
-/// Where rounds of both convexities meet and every such corner is the pin's concave N x N
-/// corner (every edge at the vertex blended, [`CornerRoute::ConcaveNxN`]) with at most one
-/// convex round, the blend is one pass, as the pin's one call (row `PF1712`). At any other
-/// such corner
-/// ([`CornerEvent::Mixed`], row `BL11`) the blend is
+/// Where rounds of both convexities meet, each connected group of rounds is built in the
+/// order its own corners ask (`mixed_order`, row `PF7198`). A group whose every such corner is
+/// the pin's concave N x N corner (every edge at the vertex blended,
+/// [`CornerRoute::ConcaveNxN`]) with at most one convex round is one pass, as the pin's one
+/// call (row `PF1712`). A group whose every such corner is another
+/// ([`CornerEvent::Mixed`], row `BL11`) is
 /// two passes: the concave edges of `asks` on `body`, then the convex ones on that body, each
 /// pass's corners of one convexity; the changes are the two passes' composed
 /// ([`Changes::then`]), and each [`MadeFace`] names the chain and the ask of the plan of
@@ -2028,7 +2043,8 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Crowded`], a wrap's link whose seam leaves its section plane
 ///   ([`InsertError::WrapSeam`], row `PT67f`) unless every Mixed corner is the pin's concave
 ///   N x N corner, blended in one pass (row `PT67g'a`) and built by its corner
-///   ([`CornerRoute::ConcaveNxN`], rows `PT67g'b1`, `PT67g'b2`), and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
+///   ([`CornerRoute::ConcaveNxN`], rows `PT67g'b1`, `PT67g'b2`), a group with corners of
+///   both kinds that no order takes ([`InsertError::MixedOrder`]), and a [`InsertError::Geom`] of [`GeomError::NeedsFitter`],
 ///   [`GeomError::RibNeedsGeneral`] or [`GeomError::RibTrace`]. A pass with a round ending
 ///   on two end faces (row `BL14h`) that cannot finish answers [`InsertError::EndFaces`],
 ///   the pass's own refusal its cause. A corner
@@ -11471,15 +11487,44 @@ fn saddle_passes(
             &then.done.changes,
             &then.done.body,
         );
+        // the second pass's own plan, read only where it wrapped a round around an arc of its
+        // own (row BL32): that face keeps the arc, an edge of neither this body nor the asked
+        // one, and is named by the asked edge its chain there runs on from (row PF7198)
+        let wraps = |m: &MadeFace| {
+            origin.iter().all(|(piece, _, _)| *piece != m.edge) && chain_of(m.edge).is_err()
+        };
+        let within = if then.made.iter().any(wraps) {
+            Some(cx.metered(&mut left, |cx| {
+                let mut budget = cx.budget();
+                let tolerance = cx.doc.resolution().approx();
+                let plan =
+                    checked_plan(&done.body, &second, &opts, &[], tolerance, cx, &mut budget);
+                cx.scratch.note_charged(budget.used());
+                plan
+            })?)
+        } else {
+            None
+        };
         for mut m in then.made {
-            match origin.iter().find(|(piece, _, _)| *piece == m.edge) {
-                Some(&(_, asked, i)) => {
-                    m.edge = asked;
-                    m.ask = i;
-                    m.chain = chain_of(asked)?;
-                    made.push(m);
-                }
-                None => made.push(named(m, &places)?),
+            if let Some(&(_, asked, i)) = origin.iter().find(|(piece, _, _)| *piece == m.edge) {
+                m.edge = asked;
+                m.ask = i;
+                m.chain = chain_of(asked)?;
+                made.push(m);
+            } else if let Some(within) = within.as_ref().filter(|_| wraps(&m)) {
+                let &(_, asked, i) = within
+                    .chains()
+                    .get(m.chain)
+                    .and_then(|c| {
+                        let mut links = c.chain().links().iter();
+                        links.find_map(|l| origin.iter().find(|(piece, _, _)| l.covers(*piece)))
+                    })
+                    .ok_or(InsertError::Full)?;
+                m.ask = i;
+                m.chain = chain_of(asked)?;
+                made.push(m);
+            } else {
+                made.push(named(m, &places)?);
             }
         }
         fills.extend(then.fills);
@@ -11980,18 +12025,29 @@ fn passes(
             });
         }
     }
-    // the pin's concave N x N corner (`SmFilletCorner::Create`'s `ConcaveNByN`, row PF1712):
-    // where every Mixed corner is one whose two alike rounds are concave, the pin blends
-    // every round in its one call and fills each such corner with its patch; chosen up front
-    // from the plan, never after a refusal. Also two convex rounds about a concave chamfer
-    // (row PF2421), or of two radii about a concave round (row PF2424). A Mixed corner that is not the pin's
-    // concave N x N corner (`one_pass` gives `None`) keeps BL11's passes, where BL32 wraps
-    // the convex round around the concave one (its closed-form truth)
-    if (concave_pair_corners(plan, routes)
-        || chamfered_concave_corners(plan, asks, routes)
-        || rounded_k_corners(plan, asks, routes))
-        && let Some(routes) = one_pass(plan, asks, routes)
-    {
+    mixed_passes(body, plan, routes, asks, opts, cx, budget, &[])
+}
+
+/// [`passes`] at a plan with Mixed corners: each connected group of chains in the order its own
+/// corners ask ([`crate::mixed_order`], row `PF7198`), chosen up front from the plan. The
+/// corners of `forced` are filled where they can be: a wrap the second pass could not take (row
+/// `PT67f`), the one second try here ([`Owed::ScxRetry`]).
+#[allow(clippy::too_many_arguments)]
+fn mixed_passes(
+    body: &Brep,
+    plan: &Plan,
+    routes: &[(VertexId, CornerRoute)],
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    forced: &[VertexId],
+) -> Result<Blended, InsertError> {
+    let tolerance = cx.doc.resolution().approx();
+    let order = crate::mixed_order::order(plan, asks, routes, forced)
+        .map_err(|vertex| InsertError::MixedOrder { vertex })?;
+    if order.count() == 1 {
+        let routes = filled(routes, &order);
         let (out, changes, made, fills) = once(body, plan, asks, &routes, opts, budget, cx)?;
         return Ok(Blended::new(
             {
@@ -12002,46 +12058,49 @@ fn passes(
             fills,
         ));
     }
-    // a mixed corner (row BL11): the concave rounds first, then the convex ones on that
-    // body, so each pass's corners are of one convexity; the edges kept their ids
-    let (concave, convex) = split_by_bend(plan, asks);
-    let convex_edges: Vec<EdgeId> = convex
+    // the convex rounds of a later pass, for the first pass's tangent cliffs
+    let convex_edges: Vec<EdgeId> = plan
+        .chains()
         .iter()
-        .flat_map(|a| a.edges.iter().copied())
+        .filter(|c| c.bend() == Bend::Convex)
+        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::sole))
+        .filter(|&e| order.pass_of(plan, e) != Some(0))
         .collect();
-    let mut passes = Vec::with_capacity(2);
+    let mut passes = Vec::with_capacity(order.count());
     let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
     // the 3x2 corners split across the passes (row PF2005): the asked vertex's point and
     // the corner's two rounds
     let mut split_3x2: Vec<(Point3, [EdgeId; 2])> = Vec::new();
     let mut at = body.clone();
-    for part in [concave, convex] {
+    for pass in 0..order.count() {
+        let mut part = order.asks_in(plan, asks, pass);
         if part.is_empty() {
             continue;
         }
-        let mut part = part;
         let mut p =
             crate::plan::plan_under(&at, &part, tolerance, budget, cx.stop, cx.settings.proofs)
                 .map_err(InsertError::Plan)?;
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
         let found = wraps(body, &p, &part);
         if !found.is_empty() {
-            // row PT67f: a link the wrap's rib cannot take is refused before the pass is drawn
-            if let Some(vertex) = off_section(&at, &part, &found, tolerance.mm()) {
+            // row PT67f: a link the wrap's rib cannot take is found before the second pass is drawn
+            if let Some((vertex, asked)) = off_section(&at, &part, &found, tolerance.mm()) {
                 // the pin blends every round in one pass, each such corner its concave
-                // N x N corner (row PT67g'a); a Mixed corner of another kind stays refused
-                let routes =
-                    one_pass(plan, asks, routes).ok_or(InsertError::WrapSeam { vertex })?;
-                let (out, changes, made, fills) =
-                    once(body, plan, asks, &routes, opts, budget, cx)?;
-                return Ok(Blended::new(
-                    {
-                        let report = reported(&out, budget.used());
-                        Done::new(out, changes, report)
-                    },
-                    made,
-                    fills,
-                ));
+                // N x N corner (row PT67g'a): so the group of that round, the others in
+                // their own order; a Mixed corner of another kind stays refused
+                let again = order.group_corners(plan, asked);
+                if again.iter().all(|v| forced.contains(v)) || !fillable(plan, asks, routes, &again)
+                {
+                    return Err(InsertError::WrapSeam { vertex });
+                }
+                let forced = [forced, &again].concat();
+                // Owed::ScxRetry (row PT67f, no pin twin): the seam is read on the first pass's
+                // body, so the group is built again in one call after that pass was drawn. To
+                // go, the seam's plane must be decided from the asked body
+                let mark = cx.scratch.owed_mark();
+                cx.scratch.owe(Owed::ScxRetry, None);
+                return mixed_passes(body, plan, routes, asks, opts, cx, budget, &forced)
+                    .map(|b| settled(b, cx, mark));
             }
             for &(ask, arc, asked) in &found {
                 if let Some(a) = part.get_mut(ask) {
@@ -12058,7 +12117,11 @@ fn passes(
         // (decided from the routes and the asked body, never after a pass)
         if passes.is_empty() {
             for (vertex, edges) in routes.iter().filter_map(|(v, r)| match r {
-                CornerRoute::ThreeTwo { edges } => Some((*v, *edges)),
+                CornerRoute::ThreeTwo { edges: [a, b] }
+                    if order.pass_of(plan, *a) != order.pass_of(plan, *b) =>
+                {
+                    Some((*v, [*a, *b]))
+                }
                 _ => None,
             }) {
                 let solve = |cause| match cause {
@@ -12117,7 +12180,7 @@ fn passes(
                 }
             }
         }
-        let r = route(&at, &p, &part, opts);
+        let r = filled(&route(&at, &p, &part, opts), &order);
         if let Some((vertex, _)) = r
             .iter()
             .find(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
@@ -12276,8 +12339,8 @@ fn wraps(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Vec<(usize, EdgeId, Edg
 }
 
 /// The first end of a wrapped arc of `found` ([`wraps`]) on `at`, the concave pass's body,
-/// whose seam leaves the section plane there (row `PT67f`); `None` where every link's does
-/// not.
+/// whose seam leaves the section plane there (row `PT67f`), with the asked edge the arc runs
+/// on from; `None` where every link's does not.
 ///
 /// The wrap cuts its rib at each link vertex in the plane through it normal to the asked
 /// chain's tangent there, between the two supports the convex rounds share and swap. The rails
@@ -12293,9 +12356,9 @@ fn off_section(
     asks: &[BlendAsk],
     found: &[(usize, EdgeId, EdgeId)],
     tol: f64,
-) -> Option<VertexId> {
+) -> Option<(VertexId, EdgeId)> {
     let asked = |x: EdgeId| asks.iter().any(|a| a.edges.contains(&x));
-    for &(_, arc, _) in found {
+    for &(_, arc, from) in found {
         let Some(edge) = at.edge(arc) else {
             continue;
         };
@@ -12326,109 +12389,47 @@ fn off_section(
                     .any(|t| (curve.point(t) - o).dot(*normal).abs() > tol)
             });
             if leaves {
-                return Some(v);
+                return Some((v, from));
             }
         }
     }
     None
 }
 
-/// Whether at every Mixed corner of `plan` at most one blended edge is convex (row `PF1712`):
-/// at a concave N x N corner the two alike rounds are then the concave ones, and BL11's
-/// convex pass would end the convex round at a smooth vertex where no wrap (row `BL32`)
-/// can take it. Work: topology.
-fn concave_pair_corners(plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> bool {
-    plan.corners()
+/// `routes` with each Mixed corner `order` fills routed as the pin's concave N x N corner
+/// ([`CornerRoute::ConcaveNxN`]), built in one call with its rounds.
+fn filled(
+    routes: &[(VertexId, CornerRoute)],
+    order: &crate::mixed_order::Order,
+) -> Vec<(VertexId, CornerRoute)> {
+    routes
         .iter()
-        .zip(routes)
-        .filter(|(_, (_, r))| *r == CornerRoute::Built(CornerEvent::Mixed))
-        .all(|(c, _)| {
-            c.blended()
-                .iter()
-                .filter(|&&e| corner::bend_of(plan, e) == Some(Bend::Convex))
-                .count()
-                <= 1
+        .map(|(v, r)| {
+            let fills = *r == CornerRoute::Built(CornerEvent::Mixed) && order.fills(*v);
+            (
+                *v,
+                if fills {
+                    CornerRoute::ConcaveNxN
+                } else {
+                    r.clone()
+                },
+            )
         })
+        .collect()
 }
 
-/// Whether some Mixed corner of `plan` has one concave blended edge, a chamfer, among convex
-/// rounds (row `PF2421`): BL11's convex pass wraps a convex round around the concave blend's
-/// tangent arc (row `BL32`), and a chamfer's sides are no such arc, so the pin's one call
-/// with its concave N x N corner takes it. Work: topology.
-fn chamfered_concave_corners(
+/// Whether every Mixed corner of `plan` at one of `vertices` is the pin's concave N x N corner.
+fn fillable(
     plan: &Plan,
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
+    vertices: &[VertexId],
 ) -> bool {
     plan.corners()
         .iter()
         .zip(routes)
-        .filter(|(_, (_, r))| *r == CornerRoute::Built(CornerEvent::Mixed))
-        .any(|(c, _)| {
-            let concave: Vec<EdgeId> = c
-                .blended()
-                .iter()
-                .copied()
-                .filter(|&e| corner::bend_of(plan, e) == Some(Bend::Concave))
-                .collect();
-            matches!(concave[..], [e] if corner::ask_of(plan, asks, e)
-                .is_some_and(|a| a.section == scx_surface::blend::Section::Chord))
-        })
-}
-
-/// Whether some Mixed corner of `plan` is two convex rounds of different radii and one
-/// concave round `K` (row `PF2424`): the pin's one call fills it as its concave N x N corner,
-/// decided up front from the plan and the asks. BL11's passes would end the larger convex
-/// round at the smooth vertex where its edge runs on into `K`'s arc, since BL32's wrap
-/// carries one radius around that arc. Convex rounds of one radius keep BL32's wrap, the
-/// closed-form truth the pin also builds (`mixed_wrap`'s L-block, brep-bench
-/// `l-block-end-mixed-corner`), which this corner's one pass misses at `r` 2. Work: topology.
-fn rounded_k_corners(plan: &Plan, asks: &[BlendAsk], routes: &[(VertexId, CornerRoute)]) -> bool {
-    plan.corners()
-        .iter()
-        .zip(routes)
-        .filter(|(_, (_, r))| *r == CornerRoute::Built(CornerEvent::Mixed))
-        .any(|(c, _)| {
-            let bends: Vec<Option<Bend>> = c
-                .blended()
-                .iter()
-                .map(|&e| corner::bend_of(plan, e))
-                .collect();
-            let convex: Vec<EdgeId> = c
-                .blended()
-                .iter()
-                .zip(&bends)
-                .filter(|(_, b)| **b == Some(Bend::Convex))
-                .map(|(&e, _)| e)
-                .collect();
-            c.blended().len() == 3
-                && c.blended()
-                    .iter()
-                    .all(|&e| corner::ball_round(plan, asks, e))
-                && convex.len() == 2
-                && bends.iter().filter(|b| **b == Some(Bend::Concave)).count() == 1
-                && !corner::equal_sizes(plan, asks, &convex)
-        })
-}
-
-/// `routes` with each Mixed corner of `plan` routed as the pin's concave N x N corner
-/// ([`CornerRoute::ConcaveNxN`]), for one pass of every round; `None` where a Mixed corner is
-/// not one.
-fn one_pass(
-    plan: &Plan,
-    asks: &[BlendAsk],
-    routes: &[(VertexId, CornerRoute)],
-) -> Option<Vec<(VertexId, CornerRoute)>> {
-    plan.corners()
-        .iter()
-        .zip(routes)
-        .map(|(c, (v, r))| match r {
-            CornerRoute::Built(CornerEvent::Mixed) => {
-                corner::concave_nxn(plan, asks, c).then_some((*v, CornerRoute::ConcaveNxN))
-            }
-            r => Some((*v, r.clone())),
-        })
-        .collect()
+        .filter(|(_, (v, r))| *r == CornerRoute::Built(CornerEvent::Mixed) && vertices.contains(v))
+        .all(|(c, _)| corner::concave_nxn(plan, asks, c))
 }
 
 /// Each planned corner's route ([`classify`]).
@@ -12442,33 +12443,6 @@ fn route(
         .iter()
         .map(|c| (c.vertex(), classify(body, plan, asks, c, opts)))
         .collect()
-}
-
-/// `asks` split into their concave edges and the rest, each part keeping its ask's size and
-/// section; an ask with no edge in a part is left out of it.
-fn split_by_bend(plan: &Plan, asks: &[BlendAsk]) -> (Vec<BlendAsk>, Vec<BlendAsk>) {
-    let (mut concave, mut convex) = (Vec::new(), Vec::new());
-    for (i, ask) in asks.iter().enumerate() {
-        let (mut cc, mut cx) = (Vec::new(), Vec::new());
-        for c in plan.chains().iter().filter(|c| c.ask() == i) {
-            let to = if c.bend() == Bend::Concave {
-                &mut cc
-            } else {
-                &mut cx
-            };
-            to.extend(c.chain().links().iter().map(crate::chain::Link::sole));
-        }
-        for (edges, to) in [(cc, &mut concave), (cx, &mut convex)] {
-            if !edges.is_empty() {
-                to.push(BlendAsk {
-                    edges,
-                    size: ask.size.clone(),
-                    section: ask.section,
-                });
-            }
-        }
-    }
-    (concave, convex)
 }
 
 /// The pin's `RoundIntoMaterial` (`rails_fit_their_faces_judged`, `is_concave_edge_at`,
@@ -29362,6 +29336,7 @@ impl scx_brep::Located for InsertError {
             Self::FaceClosesToPoint { vertex }
             | Self::Crowded { vertex }
             | Self::WrapSeam { vertex }
+            | Self::MixedOrder { vertex }
             | Self::Rib { vertex }
             | Self::NearStraight { vertex, .. }
             | Self::RollRefused { vertex, .. }
@@ -29519,6 +29494,7 @@ impl InsertError {
             | Self::FaceClosesToPoint { vertex }
             | Self::Crowded { vertex }
             | Self::WrapSeam { vertex }
+            | Self::MixedOrder { vertex }
             | Self::Rib { vertex }
             | Self::NearStraight { vertex, .. }
             | Self::CornerPick { vertex, .. }

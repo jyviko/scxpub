@@ -492,8 +492,8 @@ pub(crate) fn corner(
     // 86.7e9 instructions against 13.8e9 at cylinder 20, test profile against the pin's
     // release), mostly NURBS surface enclosures (`enclose::piece_in`, `homogeneous`) of the
     // refined fill; not yet traced to its caller
-    let pin_first = crate::overflow::leaves_past(body, plan, v)
-        || !crate::corner::equal_sizes(plan, asks, &[edge_of(a)?, edge_of(b)?]);
+    let one_size = crate::corner::equal_sizes(plan, asks, &[edge_of(a)?, edge_of(b)?]);
+    let past = crate::overflow::leaves_past(body, plan, v);
     // the corner's sides as the fill `pin` names takes them: their pcurves, their fields and
     // the side on `T`
     let lay = |all: &mut [Vec<BlendFace>], pin: bool| -> Result<Laid, CornerError> {
@@ -596,7 +596,9 @@ pub(crate) fn corner(
             .fold(0.0, f64::max)
         + fa.distance(tb).max(fb.distance(ta));
     // the one fill of the corner, named before any face is made (rows `PF2845`, `PF6158`):
-    // the pin's past the corner and for `A` and `B` of two sizes (`pin_first`); the kinked fill
+    // the pin's for `A` and `B` of two sizes; past the corner the ring torus where the sides lie
+    // on one, a rail's leave beyond the corner's face changing nothing there (row `PF7198`), else
+    // the pin's; the kinked fill
     // beside a chamfered `K`; the ring torus where the sides lie on one (row `PF2253`); the
     // exact G1 fill where the sides fit it. Its conditions are the first-order and twist equations
     // at the four corner points ([`exact_sides`]): where finite data are proved not to fit them
@@ -604,7 +606,7 @@ pub(crate) fn corner(
     // wall's corners at `K` 1.5, the drafted wall's at draft 0; the same in every mode) the corner
     // is the pin's own fill, which it builds every concave N x N corner with (`corner_blend_4` and
     // WR-547): its ribs Sampled ([`Owed::MixedCorner`])
-    let exact = if pin_first {
+    let exact = if !one_size || (past && chamfer) {
         None
     } else if chamfer {
         Some((lay(all, false)?, Filling::Kinked))
@@ -623,7 +625,11 @@ pub(crate) fn corner(
             Some((laid, Filling::Ring(t)))
         } else {
             asked.holds(false)?;
-            solvable(exact_sides(&laid, size))?.map(|q| (laid, Filling::Exact(Box::new(q))))
+            if past {
+                None
+            } else {
+                solvable(exact_sides(&laid, size))?.map(|q| (laid, Filling::Exact(Box::new(q))))
+            }
         }
     } else {
         None
