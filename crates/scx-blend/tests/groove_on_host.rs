@@ -624,9 +624,6 @@ fn comes_from_where_it_lies(
         if points.iter().all(|&p| off(p, o) < 2e-5) {
             return;
         }
-        let Origin::Edge(e) = o else {
-            panic!("{what}: {x:?} is not on {o:?}: {points:?}");
-        };
         let on_bevel = |r: EdgeId| {
             bevels(r).iter().any(|&b| match x {
                 Entity::Vertex(v) => {
@@ -636,17 +633,21 @@ fn comes_from_where_it_lies(
                 x => x == Entity::Edge(b),
             })
         };
-        // or `e` runs into a wall's whole rim, asked or below the groove, and `x` crosses the
-        // bevel from there: no point of it is further than the chamfer from where `e` meets the
-        // wall's plane
+        // or `x` crosses the bevel from where the edge `o` runs into a wall's whole rim, asked or
+        // below the groove, or from the vertex `o`: no point of it is further than the chamfer
+        // from there
+        let from = match o {
+            Origin::Edge(e) => meets_walls(e),
+            Origin::Vertex(v) => vec![body.vertex(v).unwrap().point()],
+            _ => Vec::new(),
+        };
         let across = rim.iter().any(|&r| on_bevel(r))
-            && meets_walls(e)
+            && from
                 .iter()
                 .any(|&q| points.iter().all(|&p| (p - q).length() <= s + 2e-5));
-        let named = if rim.contains(&e) {
-            on_bevel(e)
-        } else {
-            across
+        let named = match o {
+            Origin::Edge(e) if rim.contains(&e) => on_bevel(e),
+            _ => across,
         };
         assert!(named, "{what}: {x:?} is not on {o:?}: {points:?}");
     };
