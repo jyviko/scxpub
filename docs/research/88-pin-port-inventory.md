@@ -150418,7 +150418,9 @@ sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured
 ## PF5712 and PF7213 as built (12-23, area-pull-side-1 to -5): a face's facts against a pull
 
 Port of the pin's `query/pull_side.rs` and, for #36095, of `NetNormals::past`. The kernel gives
-the geometry of each face; the names (how it lies, its kind) and the thresholds are the
+the geometry of each face and how its surface lies against the pull (`Lie`, a class of the
+surface and no promise about the trimmed face; a cone is placed by its apex, as at the pin, by an
+exact comparison that does not build it); its kind is `face_surface`'s and the thresholds are the
 caller's.
 
 - **Normals.** `Surface::normal_angle_over` meets each piece of a cylinder, cone, sphere or
