@@ -694,7 +694,7 @@ struct Floors<'a> {
     drift: [f64; 2],
     /// The parting plane's height along the pull.
     base: Ivl,
-    floors: Vec<Floor<'a>>,
+    all: Vec<Floor<'a>>,
 }
 
 /// The overlap of two ranges; `None` where they are proved apart.
@@ -809,7 +809,7 @@ impl<'a> Floors<'a> {
             axes,
             drift,
             base,
-            floors: Vec::new(),
+            all: Vec::new(),
         };
         for (f, n) in faces.iter().zip(normals) {
             // a sheet's face bounds no material; one with every normal square to the pull or
@@ -819,7 +819,7 @@ impl<'a> Floors<'a> {
             }
             let uv = f.uv_enclosure();
             let ranges = out.of_face(body, *f, uv);
-            out.floors.push(Floor {
+            out.all.push(Floor {
                 face: *f,
                 uv,
                 ranges,
@@ -861,7 +861,7 @@ impl<'a> Floors<'a> {
         }
         let mut strips = Strips::default();
         let mut undecided = false;
-        for floor in &self.floors {
+        for floor in &self.all {
             if floor.face.id() == f.id() {
                 continue;
             }
