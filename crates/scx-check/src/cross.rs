@@ -2508,9 +2508,7 @@ fn pair<'n, 'b: 'n>(
             });
             return Ok(());
         }
-        let rest = bands.iter().fold(vec![ia_box], |boxes, (_, [band_a, _])| {
-            boxes.into_iter().flat_map(|bx| band_a.beyond(bx)).collect()
-        });
+        let rest = band::beyond_all(bands.iter().map(|(_, [s, _])| s), ia_box);
         // The box pairs asked: the first face's rest against the second's box, then each
         // band's pieces against the second face's box less that band (`asks`).
         let mut asked = asks::Asks::new(
