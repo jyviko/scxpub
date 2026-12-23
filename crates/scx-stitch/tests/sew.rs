@@ -32,8 +32,8 @@ use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{
-    StitchError, StitchRefusal, StitchUnsupported, Want, gather, merge_faces, open_edges, sew,
-    stitch,
+    SolidFault, StitchError, StitchRefusal, StitchUnsupported, Want, gather, merge_faces,
+    open_edges, sew, stitch,
 };
 use scx_surface::Plane;
 use scx_surface::Surface;
@@ -615,13 +615,19 @@ fn a_body_with_a_partition_sews_with_loose_sheets_and_keeps_it() {
     assert_eq!(counts(b)[3], p.vertices().count() + 8);
     assert_eq!(b.edges().filter(|e| e.fins().len() == 3).count(), 4);
     assert_eq!(b.regions().filter(|r| r.is_solid()).count(), 2);
-    // A solid is asked of a sheet to orient: the partitioned body is not one.
-    assert!(matches!(
-        with_cx(|cx| sew(&g, Want::Solid, cx)),
-        Err(StitchError::Unsupported(
-            StitchUnsupported::SolidOperand { .. }
-        ))
-    ));
+    // For a solid, the sheets' cube is the fault, joined to no solid: a face of it is named, not
+    // the partitioned body.
+    let got = with_cx(|cx| sew(&g, Want::Solid, cx));
+    let Err(StitchError::Refused(StitchRefusal::NotSolid {
+        at: Entity::Face(f),
+        why: SolidFault::Sheet,
+        ..
+    })) = got
+    else {
+        panic!("{got:?}");
+    };
+    let [front, back] = g.face(f).unwrap().record().sides;
+    assert_eq!(front, back, "a sheet's face");
 }
 
 /// The pin's `edges_of_three_faces_the_body_came_with_do_not_refuse_the_stitch` (row PF6547): a
