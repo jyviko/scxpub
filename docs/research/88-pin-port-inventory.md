@@ -153706,10 +153706,14 @@ sampled: none new. retries: none. pin-shape: none.
 - Unlike the pin, that reading is made at the foot of the curve's point (`foot_at`, tangent-plane steps with `t` held). The pin makes it where its
   minimizer stops; `closest_pair` here has no step at such a place or walks off to the cell's end, which left the seeds unread.
 - Where Newton met nothing, a closest pair is a new guess only when it is within the tolerance, as in the pin.
+- **A run's reading.** The pin's solver takes a point at its cell's wall within the tolerance as a root, where the clamped Newton found none. Beside a
+  shallow crossing just past the wall that is a second root, 2.6e-5 from the first where a thread's flank crosses a bore's rim; two roots are a run,
+  and a run was a touch, so the thread's vertex stood 8.4e-7 below the end face. The sides of the curve are now read at a run's nearest root as at a
+  lone one (`read_roots`): a crossing where they differ, a touch where they do not. One that reaches an end of the curve is a touch, as before.
 - Not ported: `classify_curve_surface_xsect_point`'s one more guess near a first root, in the curve search (the ray fire has it).
-- 32 seam settings of the three spindles, volume 3764.9297755 and 6 faces wherever built, none wrong:
+- 32 seam settings of the three spindles, volume 3764.9297755 wherever built, none wrong:
 
-  | | main 023f5d2128 | here |
+  | | main 0957a33507 | here |
   |---|---:|---:|
   | Sample | 12 | 28 |
   | Prove | 23 | 28 |
@@ -153717,5 +153721,7 @@ sampled: none new. retries: none. pin-shape: none.
   Nothing main builds is refused here. Prove's five are landing 1's. Refused in both modes, on main too: x, y, z at 1, 2, 3; 0.1, 0, 0;
   359, 1, 0; 3, 2, 1, where two seams stand within 3 degrees of a place the spindles touch (row PF7507).
 - Tests: `nurbs_hits::seeded` `a_solve_started_at_the_cells_end_comes_back_into_the_cell`,
-  `a_solve_started_between_two_shallow_crossings_finds_one` (the pin's own case); scx-make `axes_spindles.rs`; the point `axes_seams_30_60_45`.
+  `a_solve_started_between_two_shallow_crossings_finds_one` (the pin's own case), `a_crossing_with_a_root_beside_it_is_a_crossing`,
+  `two_roots_of_a_dip_under_the_tolerance_are_a_touch`; scx-make `thread_out_of_end.rs`, red without the reading; scx-make `axes_spindles.rs`; the points `axes_seams_30_60_45` and
+  `one_tilt_0_1`, a spindle and its copy leaning 0.1 mm, which now has the pin's 4 faces.
 - The ray fire uses the same solve. sampled: no new site (`CurveSurfaceSeeds`). retries: the pin's second solve and saddle seeds, inside one local solve.
