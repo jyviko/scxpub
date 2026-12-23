@@ -272,7 +272,8 @@ fn a_seam_left_in_place_at_the_mitre_is_read_by_the_turn() {
 
 /// Row `PF5806` (t2 review 1218zzEY): on the 0.5 x 14 box, round 0.1, the seam 9.0e-6 off the
 /// Turn's mitre at its rail end ends there, recorded so, no longer as an owed rail end
-/// (row `PF7074`): the vertex may still owe `RailBand`, of the rail that starts there. The band of the
+/// (row `PF7074`). That vertex, at (7.03824, -9.0e-6, 7.10374), is also the first of a rail whose
+/// `RailBand` is still owed (row `PF7568`); the owed rail end hid it. The band of the
 /// mitre's edge between the two rounds is laid on the rounds' trims (4.6e-6 and 5.4e-6 from
 /// it), not the vertex's record, and the pair is decided in either pick order. The record is
 /// kept.
