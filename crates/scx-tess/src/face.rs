@@ -24,7 +24,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface, SurfaceKind};
 use scx_tess_model::{EdgeIndex, FaceIndex};
 
-use crate::boundary::{Cut, Reach, faulty, hopeful, mendable, repair};
+use crate::boundary::{Cut, Reach, faulty, from_low, hopeful, mendable, repair};
 use crate::cdt::{CdtError, Lenient, Refine};
 use crate::chart::Chart;
 pub(crate) use crate::curved::Written;
@@ -32,6 +32,7 @@ use crate::curved::{
     Capping, CornerPole, Corners, Held, Lines, Points, Rules, SLACK, Split, TriCorners,
     curved_face, folds, gather, refine, side_folds, side_key,
 };
+use crate::edge::{place_of, station_slack};
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{Grid, Grids};
 use crate::guided::FaceGuides;
@@ -216,7 +217,8 @@ fn mend_edges(
     stop: &Stop,
 ) -> Result<Option<Wire>, TessError> {
     let line_of = lines_of(body, &on.0);
-    let put = |on: &mut Wire, cuts: &[Cut]| cut_edges(body, &mut on.0, &mut on.1, cuts).map(drop);
+    let put =
+        |on: &mut Wire, cuts: &[Cut]| cut_edges(body, &mut on.0, &mut on.1, cuts).map(|p| p.any);
     Ok(repair(
         body,
         Reach::of(spec),
@@ -1053,7 +1055,7 @@ fn rounds<T>(
             };
         }
         let halves = halves(&wire, &mut points.splits, &mut points.stations);
-        let moved = cut_edges(body, &mut wire, &mut params, &halves)?;
+        let put = cut_edges(body, &mut wire, &mut params, &halves)?;
         // Only the faces of the edges cut are meshed again (the pin's `again`); a cut keeps
         // each polyline's place and edge.
         parts.keep(
@@ -1062,10 +1064,11 @@ fn rounds<T>(
             &points,
             &wire.edges,
             halves.iter().map(|c| c.line),
-            &moved,
+            &put.moved,
             wire.positions.len(),
         );
-        cuts += 1;
+        // With nothing put in, another round would ask the same: what is left is named now.
+        cuts = if put.any { cuts + 1 } else { CUT_ROUNDS };
     }
 }
 
@@ -1119,6 +1122,7 @@ fn halves(wire: &Mesh, splits: &mut Vec<Split>, stations: &mut Vec<Split>) -> Ve
                     line,
                     segment,
                     at,
+                    place: from_low(split.ends, split.at),
                     vertex: None,
                 });
             }
@@ -1138,21 +1142,27 @@ fn halves(wire: &Mesh, splits: &mut Vec<Split>, stations: &mut Vec<Split>) -> Ve
 /// A cut at its segment's end makes that end, a sample, its vertex, wherever the sample is.
 ///
 /// Two straight edges with one segment between the same points (one runs back along the other)
-/// keep one: the first one's point is the other's too.
+/// keep one: a place asked of both ([`Cut::place`]) is put in on both, at the first one's point,
+/// or on neither ([`straight_places`]).
 ///
-/// Returns each old point's new index (`None` for a vertex, which keeps its own, and for a point
-/// on no polyline of a curve, which is dropped).
+/// A point of the curve that is a place the edge has already is not put in, by the rule of every
+/// other sample ([`crate::edge::place_of`]): at a vertex of the edge a second point would leave
+/// the faces beside it out (PF7205). A node named ([`Cut::vertex`]) is another polyline's, put
+/// in wherever it is.
 fn cut_edges(
     body: &Brep,
     wire: &mut Mesh,
     params: &mut [Vec<f64>],
     cuts: &[Cut],
-) -> Result<Vec<Option<u32>>, TessError> {
+) -> Result<Put, TessError> {
     let vertices = body.vertices().len();
+    let zone = body.resolution().zone().mm();
+    let mut any = false;
     let mut positions: Vec<Point3> = wire.positions.get(..vertices).unwrap_or_default().to_vec();
-    // The new index of each sample, and of each straight segment's cut by its ends and place.
+    // The new index of each sample.
     let mut moved: Vec<Option<u32>> = vec![None; wire.positions.len()];
-    let mut shared: BTreeMap<([u32; 2], u64), u32> = BTreeMap::new();
+    // The point of each place put into straight segments, and its index once it has one.
+    let mut shared = straight_places(body, wire, params, cuts, zone);
     // A sample a cut at its segment's end names (a touch at a node) is that node, of lower
     // index, so a chain of names ends.
     let mut named: BTreeMap<u32, u32> = BTreeMap::new();
@@ -1225,6 +1235,17 @@ fn cut_edges(
         let mut new_inner = Vec::with_capacity(inner.len());
         let last = line.points.len() - 1;
         let mut off: f64 = 0.0;
+        let near = cuts
+            .peek()
+            .filter(|c| c.line == at && !matches!(curve, Curve::Line(_)))
+            .map(|_| crate::edge::Beside {
+                slack: station_slack(curve, interval.min(), interval.max(), zone),
+                zone,
+            });
+        let place = |k: usize| {
+            let i = *line.points.get(k)?;
+            wire.positions.get(i as usize).copied()
+        };
         new_points.extend(line.points.first().copied());
         for k in 0..last {
             let (Some(&p), Some(&q), Some(&t), Some(&u)) = (
@@ -1235,35 +1256,59 @@ fn cut_edges(
             ) else {
                 return Err(lost());
             };
+            // The point last put into this segment, and its parameter.
+            let mut put: Option<(f64, Point3)> = None;
+            // The point of the curve last put into it.
+            let mut own: Option<u32> = None;
             while let Some(cut) = cuts.next_if(|c| (c.line, c.segment) == (at, k)) {
                 // At the segment's end: the end is the node named, put in below.
-                if cut.at >= 1.0 {
-                    off = off.max(cut.vertex.map_or(0.0, |v| v.1));
+                if let Some((_, d)) = cut.vertex.filter(|_| cut.at >= 1.0) {
+                    any = true;
+                    off = off.max(d);
                     continue;
                 }
                 let t = (1.0 - cut.at) * t + cut.at * u;
                 let i = if let Some((vertex, d)) = cut.vertex {
                     off = off.max(d);
+                    put = wire.positions.get(vertex as usize).map(|&p| (t, p));
                     match moved.get(vertex as usize).copied().flatten() {
                         Some(i) => i,
                         None => vertex,
                     }
                 } else {
-                    let place = if p < q { cut.at } else { 1.0 - cut.at };
-                    let key = ([p.min(q), p.max(q)], place.to_bits());
-                    let straight = matches!(curve, Curve::Line(_));
-                    match shared.get(&key) {
-                        Some(&i) if straight => i,
-                        _ => {
-                            let i = index(positions.len(), edge_id(edge))?;
-                            positions.push(curve.point(t));
-                            if straight {
-                                shared.insert(key, i);
-                            }
+                    let i = if matches!(curve, Curve::Line(_)) {
+                        let Some((here, i)) = shared.get_mut(&place_key([p, q], cut)) else {
+                            continue;
+                        };
+                        if let Some(i) = *i {
                             i
+                        } else {
+                            let new = index(positions.len(), edge_id(edge))?;
+                            positions.push(*here);
+                            *i = Some(new);
+                            new
                         }
+                    } else {
+                        let here = curve.point(t);
+                        let ends = [interval.min(), interval.max()];
+                        if near.is_some_and(|near| {
+                            put.is_some_and(|(s, q)| t - s <= near.slack || q == here)
+                                || place_of((t, here), ends, inner, place, near).is_some()
+                        }) {
+                            continue;
+                        }
+                        let i = index(positions.len(), edge_id(edge))?;
+                        positions.push(here);
+                        i
+                    };
+                    // Asked twice of this line, one place by its name.
+                    if own.replace(i) == Some(i) {
+                        continue;
                     }
+                    put = positions.get(i as usize).map(|&p| (t, p));
+                    i
                 };
+                any = true;
                 new_points.push(i);
                 new_inner.push(t);
             }
@@ -1294,7 +1339,136 @@ fn cut_edges(
         }
     }
     wire.positions = positions;
-    Ok(moved)
+    Ok(Put { moved, any })
+}
+
+/// The name of a cut's place on every straight edge with the segment `ends`.
+fn place_key([p, q]: [u32; 2], cut: &Cut) -> ([u32; 2], u64) {
+    ([p.min(q), p.max(q)], cut.place.to_bits())
+}
+
+/// A straight segment of a polyline that [`straight_places`] puts places into.
+struct Straight {
+    /// What it has so far, in order along it: the fraction, the parameter and the point.
+    has: Vec<(f64, f64, Point3)>,
+    /// How far its ends' points are from the curve's there.
+    gap: f64,
+}
+
+impl Straight {
+    /// Where among what it has the parameter `t` at fraction `at` goes, for the point `here`:
+    /// strictly between its neighbours' parameters, and past the zone of their points.
+    fn slot(&self, at: f64, t: f64, here: Point3, zone: f64) -> Option<usize> {
+        let k = self.has.partition_point(|h| h.0 < at);
+        let (before, after) = (self.has.get(k.checked_sub(1)?)?, self.has.get(k)?);
+        let clear = [before, after].iter().all(|h| {
+            let d = here - h.2;
+            d.dot(d) > zone * zone
+        });
+        (before.1 < t && t < after.1 && clear).then_some(k)
+    }
+}
+
+/// The places of `cuts` that are put into straight segments, each with its point (no index yet).
+///
+/// Straight edges back to back have one segment between the same points, each with parameters of
+/// its own. A place asked of several is put into all of them or none: each must have a parameter
+/// for it strictly between those either side, whose point is the common one, and the common point
+/// must be past the zone of the points either side. Far from its origin an edge's parameters
+/// may be too coarse for that where another's are not. The common point is the first line's;
+/// another line's may be off by what the two lines' ends are off their curves, and the zone.
+///
+/// Places are taken from the segment's end of lower index up, so the answer does not hang on the
+/// order of the lines.
+fn straight_places(
+    body: &Brep,
+    wire: &Mesh,
+    params: &[Vec<f64>],
+    cuts: &[Cut],
+    zone: f64,
+) -> BTreeMap<([u32; 2], u64), (Point3, Option<u32>)> {
+    let mut segments: Vec<Straight> = Vec::new();
+    // Each place's segments, with the fraction, the parameter and the curve's point on each.
+    let mut asked: BTreeMap<_, Vec<(usize, f64, f64, Point3)>> = BTreeMap::new();
+    for own in cuts.chunk_by(|a, b| (a.line, a.segment) == (b.line, b.segment)) {
+        let Some(&Cut { line, segment, .. }) = own.first() else {
+            continue;
+        };
+        let (Some(l), Some(inner)) = (wire.edges.get(line), params.get(line)) else {
+            continue;
+        };
+        let shape = body.edge(edge_id(l.edge)).map(scx_brep::Edge::shape);
+        let Some(EdgeShape::Curve {
+            curve: curve @ Curve::Line(_),
+            interval,
+        }) = shape
+        else {
+            continue;
+        };
+        let at = |k: usize| match k.checked_sub(1) {
+            None => interval.min(),
+            Some(k) => inner.get(k).copied().unwrap_or_else(|| interval.max()),
+        };
+        let point = |i: u32| wire.positions.get(i as usize).copied();
+        let Some(&[p, q]) = l.points.get(segment..segment + 2) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (point(p), point(q)) else {
+            continue;
+        };
+        let (t, u) = (at(segment), at(segment + 1));
+        let off = |t: f64, p: Point3| (curve.point(t) - p).length();
+        let mut has = vec![(0.0, t, a)];
+        for cut in own {
+            let s = (1.0 - cut.at) * t + cut.at * u;
+            if let Some((v, _)) = cut.vertex {
+                has.extend(point(v).filter(|_| cut.at < 1.0).map(|v| (cut.at, s, v)));
+                continue;
+            }
+            let to = asked.entry(place_key([p, q], cut)).or_default();
+            // Asked twice of this line, one place by its name.
+            if to.last().is_none_or(|l| l.0 != segments.len()) {
+                to.push((segments.len(), cut.at, s, curve.point(s)));
+            }
+        }
+        has.push((1.0, u, b));
+        segments.push(Straight {
+            has,
+            gap: off(t, a).max(off(u, b)),
+        });
+    }
+    let mut put = BTreeMap::new();
+    for (key, on) in asked {
+        let Some(&(first, .., here)) = on.first() else {
+            continue;
+        };
+        let gap = segments.get(first).map_or(0.0, |s| s.gap);
+        let slots: Option<Vec<usize>> = on
+            .iter()
+            .map(|&(i, at, t, own)| {
+                let s = segments.get(i)?;
+                let one = i == first || (own - here).length() <= zone + gap + s.gap;
+                s.slot(at, t, here, zone).filter(|_| one)
+            })
+            .collect();
+        let Some(slots) = slots else { continue };
+        for (&(i, at, t, _), k) in on.iter().zip(slots) {
+            if let Some(s) = segments.get_mut(i) {
+                s.has.insert(k, (at, t, here));
+            }
+        }
+        put.insert(key, (here, None));
+    }
+    put
+}
+
+/// What [`cut_edges`] did.
+struct Put {
+    /// Each old point's new index (`None` for a vertex, which keeps its own, and for a point on
+    /// no polyline of a curve, which is dropped).
+    moved: Vec<Option<u32>>,
+    /// Whether any cut was made: with none the polylines are as they were.
+    any: bool,
 }
 
 /// The index of the point after `count`, refused past what a mesh indexes.
@@ -2734,6 +2908,239 @@ mod tests {
                 cracks(&body, &bad, &ids),
                 Err(TessError::Defect(TessDefect::Crack { .. }))
             ));
+        }
+    }
+
+    /// A cut whose point is a place its edge has already is not made (PF7312): at an end's
+    /// vertex it would be a second point there, which no face triangulates, and leave both
+    /// faces of the edge out (PF7205's fault, by way of a mend). Anywhere else it is made.
+    #[test]
+    fn a_cut_at_a_place_the_edge_has_adds_no_point() {
+        let doc = scx_brep::Document::default();
+        let body = block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let spec = TessSpec::new(Length::from_mm(0.1), doc.resolution()).unwrap();
+        let mesh = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let zone = spec.resolution().zone().mm();
+        // The wireframe alone: a block's points are its vertices, its edges one segment each.
+        let bare = Mesh {
+            positions: mesh.positions[..body.vertices().len()].to_vec(),
+            edges: mesh.edges.clone(),
+            ..Mesh::default()
+        };
+        assert!(bare.edges.iter().all(|l| l.points.len() == 2));
+        let cut = |segment, at| Cut {
+            line: 0,
+            segment,
+            at,
+            place: at,
+            vertex: None,
+        };
+        // The inner points of edge 0 after each list of cuts, one after another.
+        let after = |rounds: &[&[Cut]]| -> Vec<Point3> {
+            let mut wire = bare.clone();
+            let mut params = vec![Vec::new(); wire.edges.len()];
+            for cuts in rounds {
+                cut_edges(&body, &mut wire, &mut params, cuts).unwrap();
+            }
+            let points = &wire.edges[0].points;
+            assert_eq!(params[0].len() + 2, points.len());
+            points[1..points.len() - 1]
+                .iter()
+                .map(|&i| wire.positions[i as usize])
+                .collect()
+        };
+        let near = 0.5 * zone / 10.0;
+        for at in [near, 1.0 - near] {
+            assert_eq!(after(&[&[cut(0, at)]]), [], "{at}");
+        }
+        // Past the zone of the vertex the point is one of its own.
+        assert_eq!(after(&[&[cut(0, 4.0 * near)]]).len(), 1);
+        let half = after(&[&[cut(0, 0.5)]]);
+        assert_eq!(half.len(), 1);
+        // Beside a sample, from either side, and beside a point just put in, by a rounding.
+        let ulp = f64::EPSILON;
+        assert_eq!(after(&[&[cut(0, 0.5)], &[cut(0, 1.0 - ulp)]]), half);
+        assert_eq!(after(&[&[cut(0, 0.5)], &[cut(1, ulp)]]), half);
+        assert_eq!(after(&[&[cut(0, 0.5), cut(0, 0.5 + ulp)]]), half);
+    }
+
+    /// Two straight edges along one segment, one each way, share every point put into it, in
+    /// either order of the two: also where two stations are one place but for a rounding, which
+    /// the turn round makes one number (0.1 and the next double are both 0.9 from the other end).
+    #[test]
+    fn two_edges_back_to_back_share_each_point_put_in() {
+        use scx_brep::{Draft, EdgeGeom, RegionId, ShellRecord, VertexRecord};
+        use scx_num::extent1d::Extent1d;
+
+        let doc = scx_brep::Document::default();
+        let ends = [Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 0.0, 0.0)];
+        let (near, next) = (0.5e-6, 0.1_f64.next_up());
+        assert_eq!((1.0_f64 - 0.1).to_bits(), (1.0 - next).to_bits());
+        for turned in [false, true] {
+            let mut draft = Draft::new();
+            let v = ends.map(|p| draft.add_vertex(VertexRecord::new(p)).unwrap());
+            let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+            for [a, b] in if turned {
+                [[1, 0], [0, 1]]
+            } else {
+                [[0, 1], [1, 0]]
+            } {
+                let line = scx_curve::Line::new(ends[a], ends[b] - ends[a]).unwrap();
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Line(line),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                let edge = draft.add_edge(EdgeGeom::new(shape, [v[a], v[b]])).unwrap();
+                shell.wires.push(edge);
+            }
+            draft.add_shell(shell).unwrap();
+            let (body, _) = draft.finish(&doc).unwrap();
+            let spec = TessSpec::new(Length::from_mm(0.1), doc.resolution()).unwrap();
+            let (bare, bare_params) = wire(
+                &body,
+                &spec,
+                &Grids::new(&body),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let sides: Vec<_> = bare.edges.iter().map(|l| l.points.clone()).collect();
+            let want = if turned {
+                [[1, 0], [0, 1]]
+            } else {
+                [[0, 1], [1, 0]]
+            };
+            assert_eq!(sides, want);
+            let after = |asked: &[([u32; 2], f64)]| {
+                let (mut wire, mut params) = (bare.clone(), bare_params.clone());
+                let mut stations: Vec<Split> =
+                    asked.iter().map(|&(ends, at)| Split { ends, at }).collect();
+                let cuts = halves(&wire, &mut Vec::new(), &mut stations);
+                cut_edges(&body, &mut wire, &mut params, &cuts).unwrap();
+                (wire, params)
+            };
+            for asked in [
+                &[([0, 1], 0.1)][..],
+                &[([0, 1], 0.1), ([0, 1], next)],
+                &[([0, 1], 0.1), ([1, 0], 0.9)],
+            ] {
+                let (wire, params) = after(asked);
+                assert_eq!(wire.positions.len(), 3, "{asked:?}");
+                for (line, inner) in wire.edges.iter().zip(&params) {
+                    assert_eq!(line.points[1..line.points.len() - 1], [2], "{asked:?}");
+                    assert_eq!(inner.len(), 1);
+                    assert!(0.0 < inner[0] && inner[0] < 1.0);
+                }
+            }
+            // Two places, in order along each.
+            let (wire, params) = after(&[([0, 1], 0.1), ([0, 1], 0.6)]);
+            assert_eq!(wire.positions.len(), 4);
+            let [a, b] = [0, 1].map(|k| wire.edges[k].points.clone());
+            assert_eq!(a, b.into_iter().rev().collect::<Vec<_>>());
+            assert!(params.iter().all(|p| p.len() == 2 && p[0] < p[1]));
+            // Two fractions of the line run from the upper end, one place by its name.
+            let line = usize::from(!turned);
+            let twice = [0.1, next].map(|at| Cut {
+                line,
+                segment: 0,
+                at,
+                place: from_low([1, 0], at),
+                vertex: None,
+            });
+            assert_eq!(twice[0].place.to_bits(), twice[1].place.to_bits());
+            let (mut wire, mut params) = (bare.clone(), bare_params.clone());
+            cut_edges(&body, &mut wire, &mut params, &twice).unwrap();
+            assert_eq!(wire.edges[line].points, [1, 2, 0]);
+            // At the ends alone neither changes.
+            let (wire, params) = after(&[([0, 1], near), ([1, 0], near)]);
+            assert_eq!(wire.positions.len(), 2);
+            assert_eq!(wire.edges, bare.edges);
+            assert_eq!(params, bare_params);
+        }
+    }
+
+    /// A place two straight edges share is put into both or neither: far from its origin an edge
+    /// has no parameter for a place that the other, near its own, has (PF7312). In either order
+    /// of the two.
+    #[test]
+    fn a_place_one_of_two_edges_has_no_parameter_for_is_put_into_neither() {
+        use scx_brep::{Draft, EdgeGeom, RegionId, ShellRecord, VertexRecord};
+        use scx_num::extent1d::Extent1d;
+
+        let doc = scx_brep::Document::default();
+        let far = scx_num::fmath::powi(2.0, 40);
+        let ends = [Point3::new(0.0, 0.0, 0.0), Point3::new(8.0, 0.0, 0.0)];
+        let x = Vec3::new(8.0, 0.0, 0.0);
+        // x = 8 t on [0, 1], and x = 8 (T + 1) - 8 t on [T, T + 1]: both exact at their ends.
+        let up = (ends[0], x, [0.0, 1.0], [0, 1]);
+        let down = (
+            Point3::new(8.0 * (far + 1.0), 0.0, 0.0),
+            -x,
+            [far, far + 1.0],
+            [1, 0],
+        );
+        // The steps of the parameters by T are 2^-12: a quarter of one is the end's own, one and
+        // a half is inside but another point, and an eighth of the edge is exact.
+        let step = scx_num::fmath::powi(2.0, -12);
+        let quarter = 0.25 * step;
+        assert_eq!(quarter * far + (1.0 - quarter) * (far + 1.0), far + 1.0);
+        for lines in [[up, down], [down, up]] {
+            let mut draft = Draft::new();
+            let v = ends.map(|p| draft.add_vertex(VertexRecord::new(p)).unwrap());
+            let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+            for (origin, along, [lo, hi], [a, b]) in lines {
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Line(scx_curve::Line::new(origin, along).unwrap()),
+                    interval: Extent1d::new(lo, hi).unwrap(),
+                };
+                let edge = draft.add_edge(EdgeGeom::new(shape, [v[a], v[b]])).unwrap();
+                shell.wires.push(edge);
+            }
+            draft.add_shell(shell).unwrap();
+            let (body, _) = draft.finish(&doc).unwrap();
+            let spec = TessSpec::new(Length::from_mm(0.1), doc.resolution()).unwrap();
+            let (bare, bare_params) = wire(
+                &body,
+                &spec,
+                &Grids::new(&body),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            for (line, (.., [a, b])) in bare.edges.iter().zip(lines) {
+                assert_eq!(line.points, [a, b].map(|i| u32::try_from(i).unwrap()));
+            }
+            let after = |asked: &[f64]| {
+                let (mut wire, mut params) = (bare.clone(), bare_params.clone());
+                let mut stations: Vec<Split> =
+                    asked.iter().map(|&at| Split { ends: [0, 1], at }).collect();
+                let cuts = halves(&wire, &mut Vec::new(), &mut stations);
+                let put = cut_edges(&body, &mut wire, &mut params, &cuts).unwrap();
+                (wire, params, put.any)
+            };
+            for at in [quarter, 1.5 * step] {
+                let (wire, params, any) = after(&[at]);
+                assert!(!any, "{at}");
+                assert_eq!(wire.positions, bare.positions);
+                assert_eq!(wire.edges, bare.edges);
+                assert_eq!(params, bare_params);
+            }
+            // What both have goes into both, beside one they do not, and beside a place that is
+            // the same parameter there.
+            for asked in [&[0.125][..], &[quarter, 0.125], &[0.125, 0.125 + quarter]] {
+                let (wire, params, any) = after(asked);
+                assert!(any);
+                assert_eq!(wire.positions[2..], [Point3::new(1.0, 0.0, 0.0)]);
+                for ((line, inner), (.., [lo, hi], [a, _])) in
+                    wire.edges.iter().zip(&params).zip(lines)
+                {
+                    assert_eq!(line.points[1..line.points.len() - 1], [2], "{asked:?}");
+                    let want = if a == 0 { lo + 0.125 } else { hi - 0.125 };
+                    assert_eq!(inner[..], [want]);
+                }
+            }
         }
     }
 
