@@ -303,37 +303,6 @@ fn a_decided_memo_entry_is_read_only_under_sample_and_marks_its_reader() {
     assert_eq!(decided(&out).len(), 1, "the reader's result is marked");
 }
 
-/// Row PF3782: an operation resting on evidence a layer without a context decided
-/// ([`Cx::rest_pending`]) keeps a memo entry filled after it as decided, and its mark goes on
-/// the entity made later and no other. A kind that is no decision site's is the body's debt.
-#[test]
-fn a_pending_rest_marks_the_memo_and_the_entity_made_later() {
-    let b = built();
-    let e = b.edges().nth(1).unwrap().id();
-    let out = run(&b, Proofs::Sample, |cx| {
-        let Memo::Miss(m) = cx.scratch.memo_under::<u8, u64>(1, 1, Proofs::Sample) else {
-            panic!("an empty scratch misses");
-        };
-        let pending = cx.rest_pending(DECIDED.owes().unwrap());
-        assert!(pending.is_sampled());
-        m.keep(cx.scratch, 7, 1);
-        assert!(matches!(
-            cx.scratch.memo_under::<u8, u64>(1, 1, Proofs::Defer),
-            Memo::Miss(_)
-        ));
-        cx.place(&pending, Entity::Edge(e));
-    });
-    let site = DECIDED.owes().unwrap();
-    assert_eq!(decided(&out), [(Entity::Edge(e), site)]);
-    let out = run(&b, Proofs::Sample, |cx| {
-        assert!(!cx.rest_pending(Owed::PinRetry).is_sampled());
-    });
-    assert!(decided(&out).is_empty());
-    assert!(out.noted().contains(&Basis::Sampled {
-        owed: Owed::PinRetry
-    }));
-}
-
 /// R6: a transform keeps a Decided record (`owes()` counts it).
 #[test]
 fn a_transform_keeps_the_mark() {

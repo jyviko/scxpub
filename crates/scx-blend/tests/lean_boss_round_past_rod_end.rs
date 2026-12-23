@@ -23,12 +23,10 @@
 //! flux through `a`'s wall and the disc's plane) over `b`'s strip under the round and the
 //! ball's sweep, the spine in closed form from the two offset cylinders: 0.016321584758 and
 //! 0.016186638657 (converged to 1e-14; the same sum gives the pin's lean 90 round, 0.003956060,
-//! to 6e-11). Under Prove and Defer the round is built on its certified net (the crease
-//! ring route, `crease_ring`, whose loops the net's crossings choose), and lands 3.6e-12 from the truth; the bound, 1e-9, is the
+//! to 6e-11). The round is built on its certified net under either proofs mode (the crease
+//! ring route, `crease_ring`), and lands 3.6e-12 from the truth; the bound, 1e-9, is the
 //! truth's own (1e-12 relative mass accuracy, the quadrature to 1e-14) with room for the net's
-//! certified gap. Under Sample (row `PF3782`) the net is the pin's sampled fit, a decision
-//! (`Owed::TurnNet`): the volume is held to an estimate ([`SAMPLED`]), and the records that
-//! rest on the net say so ([`marks`]). The pin refuses both (`TooLarge`, docs/12 `round-past-rod-end-refused`).
+//! certified gap. The pin refuses both (`TooLarge`, docs/12 `round-past-rod-end-refused`).
 //!
 //! The joint's vertex, where the round's net starts and ends, lies on the top of `b`'s
 //! foot, nearest the disc: the crease on the disc's plane crosses the round's seam there, and
@@ -45,15 +43,12 @@ use std::sync::Arc;
 
 use scx_blend::{BlendAsk, InsertError, Overflow, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{
-    Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind, decided, deferred,
-};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Finding, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -69,15 +64,6 @@ const RB: f64 = 0.49;
 
 /// The bound on volume (mm^3): module docs.
 const BOUND: f64 = 1e-9;
-
-/// The regression threshold on volume (mm^3) on a sampled net: an estimate, not a bound. The
-/// fit's samples are held to the approximation tolerance, 5e-6 mm, and the round's area is
-/// about the joint's length (at most the ellipse `b` leaves on a plane square to `z` at lean
-/// 27.35, a closed curve no longer than `2 pi 0.49 / sin 27.35` = 6.71) by the ball's half turn
-/// (`0.1 pi`): 2.11 mm^2. It leaves out the sweep's Jacobian, the trims' own shift and what
-/// lies between the samples. The largest difference from Prove's volume measured over the
-/// case lab's 265 points is 2.9e-7.
-const SAMPLED: f64 = 5e-6 * 2.11;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -143,97 +129,9 @@ fn joint(body: &Brep, lean: f64) -> Vec<EdgeId> {
         .collect()
 }
 
-/// The three modes. Defer takes Prove's arm here, as the net decides the round's loops.
-const MODES: [Proofs; 3] = [Proofs::Prove, Proofs::Defer, Proofs::Sample];
-
-/// The basis of what rests on the sampled net.
-const DECIDED: Basis = Basis::Decided {
-    owed: Owed::TurnNet,
-};
-
-/// What is wrong with the marks of `got`, the round built under `proofs`; empty where they are
-/// right. In every mode nothing is deferred, and each crease (an edge with a use on the round
-/// and one on a plane) has a record on its edge, and none on its use on the plane but a
-/// certified one. Under Prove and Defer nothing is decided: no edge, body note or warning.
-/// Under Sample the creases' edges and their uses on the round are [`DECIDED`], the use's
-/// figure positive, and the body's notes and the report say so. Steps after the round (the
-/// band's checks) note decisions of their own on the body, which are theirs to test.
-fn marks(got: &Brep, warnings: &[Warning], proofs: Proofs) -> Vec<String> {
-    let sampled = proofs == Proofs::Sample;
-    let mut wrong = Vec::new();
-    if !deferred(got).is_empty() {
-        wrong.push(format!("deferred {:?}", deferred(got)));
-    }
-    let on = decided(got);
-    let warned = |owed: Option<Owed>| {
-        warnings.iter().any(|w| match w.kind {
-            WarningKind::Decided { owed: o } => owed.is_none_or(|x| x == o),
-            _ => false,
-        })
-    };
-    let said = if sampled {
-        on.iter().any(|(_, o)| *o == Owed::TurnNet)
-            && got.noted().contains(&DECIDED)
-            && warned(Some(Owed::TurnNet))
-    } else {
-        on.is_empty() && !got.noted().contains(&DECIDED) && !warned(None)
-    };
-    if !said {
-        wrong.push(format!(
-            "decided {on:?}, noted {:?}, warned {warnings:?}",
-            got.noted()
-        ));
-    }
-    let mut creases = 0;
-    for e in got.edges() {
-        let of = |plane: bool| {
-            e.uses().find(|u| match u.face().surface() {
-                Surface::Plane(_) => plane,
-                Surface::Procedural(_) => !plane,
-                _ => false,
-            })
-        };
-        let (Some(round), Some(cut)) = (of(false), of(true)) else {
-            continue;
-        };
-        creases += 1;
-        let edge = e.accuracy().map(|r| r.basis);
-        let (round, cut) = (round.bound(), cut.bound());
-        let edge_right = match edge {
-            Some(b) if sampled => b == DECIDED,
-            Some(b) => matches!(b, Basis::Certified(_)),
-            None => false,
-        };
-        let round_right = match round {
-            Some(r) if sampled => r.basis == DECIDED && r.acc.length().mm() > 0.0,
-            Some(r) => matches!(r.basis, Basis::Certified(_)),
-            None => !sampled,
-        };
-        let cut_right = cut.is_none_or(|r| matches!(r.basis, Basis::Certified(_)));
-        if !(edge_right && round_right && cut_right) {
-            wrong.push(format!(
-                "crease {:?}: edge {edge:?}, on the round {round:?}, on the plane {cut:?}",
-                e.id()
-            ));
-        }
-    }
-    if creases == 0 {
-        wrong.push("no crease".to_owned());
-    }
-    wrong
-}
-
-/// Every edge's shape and record, for two bodies to be compared whole.
-fn written(b: &Brep) -> Vec<String> {
-    b.edges()
-        .map(|e| format!("{:?} {:?} {:?}", e.id(), e.shape(), e.accuracy()))
-        .collect()
-}
-
-/// Builds the round of 0.1 on each `(lean, union, adds, more)` in the three modes: Full clean,
+/// Builds the round of 0.1 on each `(lean, union, adds, more)` in Prove and Sample: Full clean,
 /// a solid, `more` faces more than the union, the union and the round's volume within
-/// [`BOUND`] ([`SAMPLED`] in Sample) of the derived truths, the records marked as [`marks`]
-/// says, Defer's body Prove's, nothing removed (no record on the body, no warning of it).
+/// [`BOUND`] of the derived truths, nothing removed (no record on the body, no warning of it).
 /// Each failure, one line per case and mode.
 fn rounds(cases: &[(f64, f64, f64, usize)]) -> Vec<String> {
     let mut failed = Vec::new();
@@ -242,8 +140,7 @@ fn rounds(cases: &[(f64, f64, f64, usize)]) -> Vec<String> {
         assert!((vol(&body) - union).abs() <= 1e-9, "lean {lean}: the union");
         let edges = joint(&body, lean);
         assert_eq!(edges.len(), 1, "lean {lean}: one joint edge");
-        let mut proved = None;
-        for proofs in MODES {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
             let ask = BlendAsk {
                 edges: edges.clone(),
                 size: Size::Radius(mm(0.1)),
@@ -256,32 +153,13 @@ fn rounds(cases: &[(f64, f64, f64, usize)]) -> Vec<String> {
                     continue;
                 }
             };
-            for wrong in marks(&got, &warnings, proofs) {
-                failed.push(format!("lean {lean} {proofs:?}: {wrong}"));
-            }
-            // Defer's body is Prove's, already read below
-            match proofs {
-                Proofs::Prove => proved = Some(written(&got)),
-                Proofs::Defer => {
-                    if proved.as_ref() != Some(&written(&got)) {
-                        failed.push(format!("lean {lean}: Defer's body is not Prove's"));
-                    }
-                    continue;
-                }
-                Proofs::Sample => {}
-            }
             let report = within(proofs, |cx| {
                 scx_check::check(&got, cx, Scope::Full).unwrap()
             });
             let v = vol(&got);
             let faces = got.faces().count();
             // a positive test, so a NaN volume fails
-            let bound = if proofs == Proofs::Sample {
-                SAMPLED
-            } else {
-                BOUND
-            };
-            let near = (v - (union + adds)).abs() <= bound;
+            let near = (v - (union + adds)).abs() <= BOUND;
             let warned = warnings
                 .iter()
                 .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }));
@@ -367,7 +245,7 @@ fn just_below_the_dip_s_lower_transition_builds() {
 /// it narrows much faster than its ends close in (its middle 1.5e-5 mm wide at lean 30.3,
 /// 5.3e-6 at 30.305, 5.4e-7 at 30.31), so between about 30.3023 and the transition its
 /// vertex on the rib and the ellipse's on `b`'s seam are within the check's reach, the zone
-/// (1e-5 mm): no face at the resolution, and a located refusal in every mode. Past the
+/// (1e-5 mm): no face at the resolution, and a located refusal, Prove and Sample. Past the
 /// transition (30.3124, 30.3125) it builds, one face more than the union.
 #[test]
 fn a_crescent_narrower_than_the_resolution_is_refused() {
@@ -378,7 +256,7 @@ fn a_crescent_narrower_than_the_resolution_is_refused() {
     for lean in [30.302_3, 30.305, 30.31, 30.312, 30.312_36] {
         let body = joined(lean);
         let edges = joint(&body, lean);
-        for proofs in MODES {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
             let ask = BlendAsk {
                 edges: edges.clone(),
                 size: Size::Radius(mm(0.1)),

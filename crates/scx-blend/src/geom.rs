@@ -2083,9 +2083,6 @@ pub(crate) struct NetPlan<'a> {
     /// intersector's). Under [`Proofs::Sample`] they are the pin's sampled fit, the solve
     /// deciding on them as the pin's does ([`NetBy::Turn`], the
     /// [`DecisionSite::TurnNet`](scx_num::cert::DecisionSite::TurnNet) fork, row PF3747).
-    /// The same holds of the run whose net a crease ring crosses with the faces beside it
-    /// (`crease_ring`, row PF3782): how many arcs cross, and between which rails, picks the
-    /// round's topology.
     pub(crate) turned: &'a [EdgeId],
     /// The caller's proofs, for every other run.
     pub(crate) proofs: Proofs,
@@ -4140,8 +4137,7 @@ enum NetBy {
     /// fit (research 80 `SE1j`).
     Fit,
     /// The run is at any other turn mitre, whose solve reads its net as a surface
-    /// (`corner::mitre`, rows PF2539, PF3747), or a crease ring's, whose loops are chosen by
-    /// the net's crossings (`crease_ring`, row PF3782): the certified net, or under
+    /// (`corner::mitre`, rows PF2539, PF3747): the certified net, or under
     /// [`Proofs::Sample`] the pin's sampled fit, through the
     /// [`DecisionSite::TurnNet`](scx_num::cert::DecisionSite::TurnNet) fork
     /// ([`Ctx::closing_net`]).
@@ -10249,8 +10245,7 @@ impl Ctx<'_> {
             Some(_) => self
                 .blend
                 .to_nurbs_sampled(open, joints, stations, tol, fit, budget, stop)?,
-            // a turn mitre's solve (rows PF2539, PF3747) or a crease ring's choice of loops
-            // (row PF3782) decides on this net: certified, or
+            // a turn mitre's solve decides on this net (rows PF2539, PF3747): certified, or
             // under Proofs::Sample the pin's sampled fit, the decisions then the pin's
             None if self.net == NetBy::Turn => {
                 let ask = NetAsk {
@@ -10291,7 +10286,7 @@ impl Ctx<'_> {
         // Decided, the basis its site's mark records
         let basis = match owed {
             Some(owed) => Some(owed.site().map_or(Basis::Sampled { owed }, Site::basis)),
-            // the sampled arm's net decided the mitre or the ring, unless it is the exact net (a revolved
+            // the sampled arm's net decided the mitre, unless it is the exact net (a revolved
             // or walled round), which both arms build alike (`Blend::to_nurbs_deferred`)
             None => net.deferred().map(|(_, basis)| decided.unwrap_or(basis)),
         };
