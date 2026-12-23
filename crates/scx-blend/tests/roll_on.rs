@@ -322,9 +322,11 @@ fn vol(b: &Brep) -> f64 {
 /// Two of the three edges alone end at a smooth vertex, the third edge running on from them.
 /// The cap square to the edge there is built where each of its new edges is on its support
 /// (row `PF939`): with the top's edge and the round's, the cap cuts the round's cylinder along
-/// its ruling. The top's rail crosses onto the round before the join, and the links meet at
-/// that crossing's section (row `PF1017`): the faces, edges and vertices are the pin's
-/// (10/22/14).
+/// its ruling. The top's rail crosses onto the round before the join. From there to the join
+/// the chamfer still stands square to the top's edge, its foot at its length along the round
+/// (row `PF1992`), so that stretch is a face of its own between the top's and the round's:
+/// 11 faces, 25 edges and 16 vertices. The pin meets the links at the crossing (10/22/14, row
+/// `PF1017`), its chamfer off its length there.
 #[test]
 fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
     for (lean, off) in [(4.0, 10.437_696_035), (0.1, 10.592_664_381)] {
@@ -341,7 +343,7 @@ fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
                 out.edges().count(),
                 out.vertices().count(),
             );
-            assert_eq!(counts, (10, 22, 14), "{lean} {which:?}");
+            assert_eq!(counts, (11, 25, 16), "{lean} {which:?}");
         }
     }
 }
