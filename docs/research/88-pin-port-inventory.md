@@ -150724,3 +150724,11 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
   them in both ask orders.
 - sampled: none new. retries: the same one, `ScxRetry`, now at `starts`: noted once, at the first restart, and settled from there
   (`two_restarts_leave_one_retry_on_the_result_and_none_pending`); at most one start for each group, as before.
+
+
+## PF5077 after review (12-23, area-joint-point-10): a plate's edge distance is public
+
+- `Plate::edge_distance` is public: `hole_fits` allows `HOLE_SLACK`, for a search of centres; a caller that holds the finished
+  plate to a strict clearance reads the distance itself. The computation is as before.
+- Test: `hole_centres_keep_their_distance` (a centre 5e-10 past the clearance fits, and its distance is below it).
+- sampled: none. retries: none. slow-downs: none.
