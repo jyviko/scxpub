@@ -648,7 +648,7 @@ fn a_lens_twice_the_coincidence_deep_is_built_at_every_scale() {
                                 }
                             }
                             other => {
-                                failed.push(format!("{at}: {other:?}").chars().take(400).collect())
+                                failed.push(format!("{at}: {other:?}").chars().take(400).collect());
                             }
                         }
                     }
