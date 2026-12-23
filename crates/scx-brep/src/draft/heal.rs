@@ -1837,7 +1837,7 @@ impl Draft {
         // or one arc on the other's record of the circle, the ends' gaps counted): that bound
         // is the joined edge's record (PF2139, PF7072)
         #[allow(clippy::float_cmp)] // the one value, or a sum with more in it
-        let certified = (joined.grown == joined.removed).then(|| match joined.curve {
+        let certified = (joined.grown == joined.removed).then_some(match joined.curve {
             Curve::Circle(_) | Curve::Ellipse(_) => Method::Interval,
             _ => Method::Bernstein,
         });
@@ -1913,11 +1913,16 @@ impl Draft {
             });
             return Ok(Some(Arc::new(Recorded { acc, basis })));
         };
-        let acc = of(k.acc.length().mm() + moved)?;
-        Ok(Some(Arc::new(Recorded {
-            acc,
-            basis: k.basis,
-        })))
+        let acc = of((k.acc.length().mm() + moved) * up)?;
+        let basis = match k.basis {
+            // a certificate stands for the sum where the move has one too
+            Basis::Certified(c) if certified.is_some() => Basis::Certified(Cert {
+                bound: acc.length(),
+                ..c
+            }),
+            other => other,
+        };
+        Ok(Some(Arc::new(Recorded { acc, basis })))
     }
 
     /// How far the edges `a` and `b` may stand from `faces` by their uses' records: the largest
