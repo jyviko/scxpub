@@ -47,16 +47,14 @@
 //! corners, three directions and two lengths each.
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::certified::gamma;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Surface, SurfaceError};
 
 use super::{away, ball_round, plane_round, same_radius, size_of};
-use crate::flat::Halt;
 use crate::insert::RollRefusedWhy;
 use crate::plan::{Bend, Plan};
 use crate::{BlendAsk, CornerKind, InsertError};
@@ -198,8 +196,7 @@ enum Read {
 /// far end; the second pass rounds what the first left of the whole run.
 ///
 /// **A concave odd edge** (row `PF6158`) keeps conditions of its own ([`foretold`]): the floor bends
-/// both ways, the odd edge is a line between proved planes, and the odd rounds' setbacks leave room
-/// on every pair run. They are taken only together, where every such corner meets them and the plan
+/// both ways, and the odd rounds' setbacks, read off their traces, leave room on every pair run. They are taken only together, where every such corner meets them and the plan
 /// has no corner of another kind and none of the saddle passes'; else each of them keeps its own
 /// route, as a corner of another kind.
 ///
@@ -218,7 +215,6 @@ pub(crate) fn rolled(
     asks: &[BlendAsk],
     opts: &crate::BlendOptions,
     held: &[VertexId],
-    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Saddle>, InsertError> {
@@ -235,17 +231,7 @@ pub(crate) fn rolled(
             continue;
         }
         let v = c.vertex();
-        let read = rolled_corner(
-            body,
-            plan,
-            asks,
-            opts,
-            c,
-            held.contains(&v),
-            promotes,
-            budget,
-            stop,
-        )?;
+        let read = rolled_corner(body, plan, asks, opts, c, held.contains(&v), budget, stop)?;
         match read {
             Read::Other => elsewhere.extend(c.blended()),
             Read::Corner(corner) => found.push(*corner),
@@ -337,7 +323,6 @@ fn rolled_corner(
     opts: &crate::BlendOptions,
     c: &crate::Corner,
     held: bool,
-    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Read, InsertError> {
@@ -417,12 +402,11 @@ fn rolled_corner(
         let at = Concave {
             vertex: v,
             odd,
-            sides: [sa, sb],
             floor,
             radii: [big_r, r],
             ends,
         };
-        let Some(room) = foretold(body, &at, promotes, budget, stop)? else {
+        let Some(room) = foretold(body, plan, &at, budget, stop)? else {
             return Ok(Read::Other);
         };
         Some(room)
@@ -445,8 +429,7 @@ fn rolled_corner(
 struct Concave {
     vertex: VertexId,
     odd: EdgeId,
-    /// The odd edge's faces, and the face the pair shares.
-    sides: [FaceId; 2],
+    /// The face the pair shares.
     floor: FaceId,
     /// The odd round's radius and the pair's.
     radii: [f64; 2],
@@ -465,12 +448,13 @@ fn run_end(body: &Brep, v: VertexId, run: &[EdgeId]) -> Option<Point3> {
 
 /// The conditions a corner of a concave odd edge is rolled under (row `PF6158`: a torus cut by
 /// a box), its odd round's setback along each pair edge and the runs' spans off the odd edge's
-/// line; `None` where they do not hold and the corner keeps its own route. The floor bends both
-/// ways at the vertex, read from its own geometry, so a face and its NURBS image are one answer;
-/// the odd edge is a line between two sides each proved a plane over its face, so the odd round
-/// leaves each along a line at its setback `R cot(phi / 2)` (`phi` the sides' wedge). With
-/// geometry promotion disabled (`promotes` false, row `PF6194`) the odd edge must be a stored
-/// line and the sides stored planes.
+/// end tangent; `None` where they do not hold and the corner keeps its own route. The floor bends
+/// both ways at the vertex, read from its own geometry. The setback is read off the odd round
+/// as the plan traced it (row `PF7282`): how far its feet on the two sides stand off the edge at
+/// its section at the vertex, the farther one, with the bound its rails are known to. Between
+/// planes that is `R cot(phi / 2)`, `phi` their wedge. No side is asked to be a plane and the edge
+/// is not asked to be a line, so nothing is recognized (row `PF6194`) and a face and its NURBS
+/// image are one answer.
 ///
 /// # Errors
 ///
@@ -478,73 +462,45 @@ fn run_end(body: &Brep, v: VertexId, run: &[EdgeId]) -> Option<Point3> {
 /// (scx's own defect).
 fn foretold(
     body: &Brep,
+    plan: &Plan,
     c: &Concave,
-    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, [f64; 2])>, InsertError> {
-    let resolution = body.resolution().approx();
     let ([big_r, r], [Some(end_a), Some(end_b)]) = (c.radii, c.ends) else {
         return Ok(None);
     };
-    let (Some(floor), Some(at), Some(acc)) = (
+    let (Some(floor), Some(at)) = (
         body.face(c.floor),
         body.vertex(c.vertex).map(scx_brep::Vertex::point),
-        Accuracy::new(resolution),
     ) else {
         return Ok(None);
     };
     let Some(k) = bends(floor.surface(), at, budget, stop)? else {
         return Ok(None);
     };
-    let line = || {
-        body.edge(c.odd).is_some_and(|x| {
-            matches!(
-                x.shape(),
-                scx_brep::EdgeShape::Curve {
-                    curve: Curve::Line(_),
-                    ..
-                }
-            )
-        })
-    };
-    if !bends_both_ways(k, r, resolution.mm()) || !(promotes || line()) {
+    if !bends_both_ways(k, r, body.resolution().approx().mm()) {
         return Ok(None);
     }
-    let Ok((dir, _)) = away(body, c.odd, c.vertex) else {
+    let Some(dir) = crate::runout::end_at(body, c.odd, c.vertex)
+        .and_then(|end| crate::cliff::leaving_at(body, c.odd, c.vertex, end))
+    else {
         return Ok(None);
     };
-    for side in c.sides {
-        let stored = || {
-            body.face(side)
-                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
-        };
-        if !promotes && !stored() {
-            return Ok(None);
-        }
-        match crate::flat::proved_plane(body, side, acc, budget, stop) {
-            Ok(Some(_)) => {}
-            Ok(None) => return Ok(None),
-            Err(Halt::Exhausted(x)) => return Err(x.into()),
-            Err(Halt::Stopped) => return Err(Stopped.into()),
-        }
-    }
-    let off = |end: Point3| -> Vec3 {
-        let w = end - at;
-        w - dir * w.dot(dir)
+    let off = |p: Point3| -> f64 {
+        let w = p - at;
+        (w - dir * w.dot(dir)).length()
     };
-    let (ua, ub) = (off(end_a), off(end_b));
-    let (la, lb) = (ua.length(), ub.length());
-    if !(la > 0.0 && lb > 0.0) {
+    let Some((run, _)) = crate::runout::run_at(plan, c.odd, c.vertex) else {
         return Ok(None);
-    }
-    // the half wedge from the sides' angle: cos phi = ua . ub
-    let cos_phi = (ua.dot(ub) / (la * lb)).clamp(-1.0, 1.0);
-    let (sin_h, cos_h) = (
-        ((1.0 - cos_phi) / 2.0).sqrt(),
-        ((1.0 + cos_phi) / 2.0).sqrt(),
-    );
-    Ok((sin_h > HALF_WEDGE && cos_h > HALF_WEDGE).then(|| (big_r * cos_h / sin_h, [la, lb])))
+    };
+    let [Some(f0), Some(f1)] = [0, 1].map(|j| crate::turn::foot_at(body, run, j, c.vertex, at))
+    else {
+        return Ok(None);
+    };
+    let setback = off(f0).max(off(f1)) + run.bound();
+    let cot = setback / big_r;
+    Ok((cot > HALF_WEDGE && cot * HALF_WEDGE < 1.0).then(|| (setback, [off(end_a), off(end_b)])))
 }
 
 /// The principal curvatures of `surface` at `p`'s foot on it

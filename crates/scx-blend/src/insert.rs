@@ -11501,16 +11501,7 @@ fn saddle_first(
     // times (a leaning post on stored planes, 8 times the pin), on nets less than the patch. A refusal
     // for want of room comes after the first pass. The decision reads the whole plan, whose edges each pass
     // traces again: a tenth of a net's blend
-    let rolled = corner::saddle::rolled(
-        body,
-        plan,
-        asks,
-        opts,
-        &held,
-        cx.promotes(),
-        budget,
-        cx.stop,
-    )?;
+    let rolled = corner::saddle::rolled(body, plan, asks, opts, &held, budget, cx.stop)?;
     let Some(saddle) = rolled.or(saddle) else {
         return Ok(None);
     };
