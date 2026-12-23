@@ -1753,6 +1753,7 @@ fn two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of() {
     let doc = Document::default();
     let (r, len) = (10.0, 8.0);
     let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let mut wrong = Vec::new();
     for d in [0.0, 2e-6, 9e-6, 1.1e-5, 3e-5, 1e-3] {
         // the tool runs past the target's ends, or ends with it
         for over in [0.0, 1.0] {
@@ -1772,20 +1773,23 @@ fn two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of() {
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
                 let got = split_sheet(target, tool, &mut cx);
                 if d <= 1e-5 {
-                    assert!(
-                        matches!(
-                            got,
-                            Err(BooleanError::Refused(BooleanRefusal::Trim(
-                                TrimRefusal::OnlyTouches
-                            )))
-                        ),
-                        "{name}: {:?}",
-                        got.map(|g| g.len())
-                    );
+                    if !matches!(
+                        got,
+                        Err(BooleanError::Refused(BooleanRefusal::Trim(
+                            TrimRefusal::OnlyTouches
+                        )))
+                    ) {
+                        wrong.push(format!("{name}: {:?}", got.map(|g| g.len())));
+                    }
                     continue;
                 }
-                let got: Vec<f64> = got.unwrap().iter().map(|p| area(&p.body)).collect();
-                assert_eq!(got.len(), 3, "{name}");
+                let got: Vec<f64> = match got {
+                    Ok(g) => g.iter().map(|p| area(&p.body)).collect(),
+                    Err(e) => {
+                        wrong.push(format!("{name}: {e:?}"));
+                        continue;
+                    }
+                };
                 let middle = got.iter().copied().fold(f64::INFINITY, f64::min);
                 let want = 2.0
                     * len
@@ -1795,13 +1799,13 @@ fn two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of() {
                         r * (1.0 - d / r).acos()
                     };
                 // the cut's place along the dip is the root of its 1e-8 rounding
-                assert!(
-                    (middle - want).abs() <= 1e-2 * want,
-                    "{name}: {middle}, want {want}"
-                );
+                if got.len() != 3 || (middle - want).abs() > 1e-2 * want {
+                    wrong.push(format!("{name}: {got:?}, the middle {want}"));
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A dip within the coincidence leaves the crossing beside it alone, both of them nets: the
