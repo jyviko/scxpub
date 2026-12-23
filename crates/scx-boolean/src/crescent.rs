@@ -15,7 +15,7 @@ use scx_num::consts::EPS_REL;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{Contact, SharedCrescent, SharedGenerator};
@@ -252,6 +252,38 @@ pub(crate) fn place_along(line: &SharedGenerator, p: Point3) -> (f64, f64) {
     (along, (w - line.d * along).length())
 }
 
+/// Where along `line`, from its `apex` along `d` as they are held, `w` from the apex is: enclosed.
+fn along_from(line: &SharedGenerator, w: Vec3<Ivl>) -> Ivl {
+    w.x.times_point(line.d.x) + w.y.times_point(line.d.y) + w.z.times_point(line.d.z)
+}
+
+/// Where the exact point of `curve` at `t` is along `line`: [`place_along`]'s first, enclosed. A
+/// rounded point far from the origin is on the wrong side of a place nearer it than its last digit.
+fn place_over(line: &SharedGenerator, curve: &Curve, t: f64) -> Ivl {
+    along_from(line, curve.point_about(Ivl::from(t), line.apex))
+}
+
+/// Where `curve` over `t` runs along `line`, by its ends' enclosed places.
+#[derive(Clone, Copy)]
+pub(crate) struct Run {
+    /// What it runs over for certain. Out of order where the two ends are not told apart: then it
+    /// holds nothing.
+    pub(crate) holds: [f64; 2],
+    /// No less than from one end to the other.
+    pub(crate) spans: [f64; 2],
+}
+
+impl Run {
+    pub(crate) fn of(line: &SharedGenerator, curve: &Curve, t: Extent1d) -> Self {
+        let [p, q] = [t.min(), t.max()].map(|t| place_over(line, curve, t));
+        let (p, q) = if p.mid() <= q.mid() { (p, q) } else { (q, p) };
+        Self {
+            holds: [p.hi, q.lo],
+            spans: [p.lo.min(q.lo), p.hi.max(q.hi)],
+        }
+    }
+}
+
 /// The points of a hull of `curve`'s piece over `t`, in order along it ([`Curve::hull_points`]),
 /// and how far each may stand from the exact one: the piece lies in their hull, and no plane
 /// meets it more often than their polygon. Not the control points of the piece's NURBS form: a
@@ -283,7 +315,12 @@ pub(crate) struct Along<'a> {
     curve: &'a Curve,
     /// Its parameters at its least and its most place along the generator.
     t: [f64; 2],
-    /// Those places.
+    /// Those places, enclosed.
+    at: [Ivl; 2],
+    /// How far it may run back along the generator between two of its points: the rounding of its
+    /// hull where that names more than its ends.
+    slip: f64,
+    /// All it may run over, `slip` past those places.
     run: [f64; 2],
     /// The way it stands off the generator, square to it: its end farther off's. Both walls keep
     /// within the slack of the plane through the generator along it, over the crescent.
@@ -291,78 +328,99 @@ pub(crate) struct Along<'a> {
 }
 
 impl<'a> Along<'a> {
-    /// `curve` over `t`, where it is proved to run along `line` one way: its control points do.
+    /// `curve` over `t`, where it is proved to run along `line` one way, but for a slip under the
+    /// rounding: its control points do. No curve of positive weights runs back along a direction
+    /// farther than its control points do.
     pub(crate) fn new(line: &'a SharedGenerator, curve: &'a Curve, t: Extent1d) -> Option<Self> {
         let (points, off) = hull(curve, t)?;
-        let at: Vec<f64> = points.iter().map(|&p| place_along(line, p).0).collect();
-        // Two pieces of the hull name their shared end twice, each to its rounding.
-        let (&first, &last) = (at.first()?, at.last()?);
-        let t = if first < last && at.is_sorted_by(|p, q| *q >= *p - 2.0 * off) {
-            [t.min(), t.max()]
-        } else if first > last && at.is_sorted_by(|p, q| *p >= *q - 2.0 * off) {
-            [t.max(), t.min()]
+        let near = Ivl::new(-off, off);
+        let at: Vec<Ivl> = points
+            .iter()
+            .map(|p| {
+                let from = |p: f64, a: f64| Ivl::from(p) + near - Ivl::from(a);
+                let w = Vec3::new(
+                    from(p.x, line.apex.x),
+                    from(p.y, line.apex.y),
+                    from(p.z, line.apex.z),
+                );
+                along_from(line, w)
+            })
+            .collect();
+        let (first, last) = (at.first()?, at.last()?);
+        let (t, slip) = if first.hi < last.lo {
+            ([t.min(), t.max()], runs_back(at.iter().copied())?)
+        } else if last.hi < first.lo {
+            ([t.max(), t.min()], runs_back(at.iter().rev().copied())?)
         } else {
             return None;
         };
-        let run = t.map(|t| place_along(line, curve.point(t)).0);
+        // Its two ends alone are a straight piece's, which runs back nowhere.
+        let slip = if at.len() == 2 { 0.0 } else { slip };
+        let at = t.map(|t| place_over(line, curve, t));
+        let run = [round_down(at[0].lo - slip), round_up(at[1].hi + slip)];
         let [p, q] = t.map(|t| across(line, curve.point(t)));
         let off = if p.length() < q.length() { q } else { p };
         Some(Self {
             line,
             curve,
             t,
+            at,
+            slip,
             run,
             off: *off.normalized()?,
         })
     }
 
-    /// Its parameter next to the place `at` along the generator, on the side of it `toward`: there
-    /// its place is read at `at` or before it, or at `at` or past it. The parameters may be too
-    /// coarse to hold `at` itself, and then it is the last on that side. The piece's end for a
-    /// place past it.
+    /// Its parameter next to the place `at` along the generator, on the side of it `toward`: all of
+    /// the piece before it, or all past it, is proved to be on that side of `at`. The search goes
+    /// by proposals and takes one only on that proof ([`place_over`], and what the piece may slip
+    /// back), so where the side is not told it stays at the last one shown. The piece's own end
+    /// where nothing past that is shown.
+    // perf: an enclosure for each proposal, two or three of them on a piece near straight.
     fn param(&self, at: f64, toward: Toward) -> f64 {
-        let [mut a, mut b] = self.t;
-        let [mut p, mut q] = self.run;
-        if at <= p {
-            return a;
-        }
-        if at >= q {
-            return b;
-        }
-        let close = 4.0 * f64::EPSILON * (p.abs() + q.abs());
-        // Aimed as far to the side asked as still counts as there: a place read on the other side
-        // of `at` is never the answer.
-        let aim = match toward {
-            Toward::Least => at - close,
-            Toward::Most => at + close,
+        let shown = |x: Ivl| match toward {
+            Toward::Least => round_up(x.hi + self.slip) <= at,
+            Toward::Most => round_down(x.lo - self.slip) >= at,
         };
-        // The place between, by the chord, and by halves each third time: the piece runs one way.
+        let ([first, last], [p, q]) = (self.t, self.at);
+        let ((mut safe, x), (mut other, y)) = match toward {
+            Toward::Least => ((first, p), (last, q)),
+            Toward::Most => ((last, q), (first, p)),
+        };
+        if shown(y) {
+            return other;
+        }
+        if !shown(x) {
+            return safe;
+        }
+        // Aimed as far to that side as the enclosures are wide, or few proposals would be shown.
+        let close = 4.0 * f64::EPSILON * (x.mag() + y.mag());
+        let wide = 0.5 * (x.hi - x.lo).max(y.hi - y.lo) + self.slip + close;
+        let aim = match toward {
+            Toward::Least => at - wide,
+            Toward::Most => at + wide,
+        };
+        let (mut p, mut q) = (x.mid(), y.mid());
+        // The place between, by the chord, and by halves each third time.
         for k in 0..192 {
-            let half = 0.5 * (a + b);
-            let chord = a + (b - a) * ((aim - p) / (q - p));
-            let inside = chord > a.min(b) && chord < a.max(b);
+            let half = 0.5 * (safe + other);
+            let chord = safe + (other - safe) * ((aim - p) / (q - p));
+            let inside = chord > safe.min(other) && chord < safe.max(other);
             let m = if k % 3 < 2 && inside { chord } else { half };
-            if m == a || m == b {
+            if m == safe || m == other {
                 break;
             }
-            let x = place_along(self.line, self.curve.point(m)).0;
-            let there = match toward {
-                Toward::Least => x <= at,
-                Toward::Most => x >= at,
-            };
-            if there && (x - aim).abs() <= close {
-                return m;
-            }
-            if x < at || (x <= at && toward == Toward::Least) {
-                (a, p) = (m, x);
+            let x = place_over(self.line, self.curve, m);
+            if shown(x) {
+                (safe, p) = (m, x.mid());
+                if (p - aim).abs() <= close {
+                    break;
+                }
             } else {
-                (b, q) = (m, x);
+                (other, q) = (m, x.mid());
             }
         }
-        match toward {
-            Toward::Least => a,
-            Toward::Most => b,
-        }
+        safe
     }
 
     /// Its parameters over the stretch `run` of the generator, at its least place and at its
@@ -387,7 +445,8 @@ impl<'a> Along<'a> {
     /// stretch is proved within `reach` of its point at that end, in space. Along the generator
     /// alone the two ends are only at least so far apart. A held stretch no longer than `reach` is
     /// no such end, so no chain of short ones lets more go than the first of them would.
-    // perf: the section is read only for a stretch no longer than `reach`.
+    // perf: the section is read only for a stretch no longer than `reach`, the last digits at an end
+    // of the piece among them.
     fn open(&self, held: &[[f64; 2]], reach: f64) -> Vec<[f64; 2]> {
         let held = joined(held.to_vec(), 0.0);
         let long = || held.iter().filter(|h| h.length() > reach);
@@ -400,8 +459,22 @@ impl<'a> Along<'a> {
                     return false;
                 }
                 let [s, t] = self.enclosing(run);
-                let end = self.curve.point(if first { s } else { t });
-                self.curve.stays_within(s, t, end, reach)
+                let end = if first { s } else { t };
+                let Some((ps, off)) =
+                    Extent1d::new(s.min(t), s.max(t)).and_then(|t| hull(self.curve, t))
+                else {
+                    return false;
+                };
+                // The hull's own point there. It and each other are `off` from the exact ones.
+                let end = if end <= s.min(t) {
+                    ps.first()
+                } else {
+                    ps.last()
+                };
+                end.is_some_and(|&end| {
+                    ps.iter()
+                        .all(|p| p.distance(end) * (1.0 + gamma(8)) + 2.0 * off <= reach)
+                })
             };
             !(before
                 .max_by(f64::total_cmp)
@@ -458,11 +531,10 @@ impl<'a> Along<'a> {
                     .all(|w| w.dot(self.off) >= off - reach && w.dot(square).abs() + off <= reach)
             })
         };
-        let [p, q] = [t.min(), t.max()].map(|t| place_along(self.line, curve.point(t)).0);
         within(self.line, curve, t, reach)
             && own_side(curve, t)
             && self
-                .over([p.min(q), p.max(q)])
+                .over(Run::of(self.line, curve, t).spans)
                 .is_none_or(|t| own_side(self.curve, t))
     }
 
@@ -505,6 +577,20 @@ impl<'a> Along<'a> {
     pub(crate) fn widest(&self, lean: f64, reach: f64) -> f64 {
         lean * self.line.wide.mm() + reach
     }
+}
+
+/// The most a place of `at` may be under one before it, each only as far known as its enclosure.
+/// `None` where one is for certain.
+fn runs_back(at: impl Iterator<Item = Ivl>) -> Option<f64> {
+    let (mut sure, mut most, mut back) = (f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0_f64);
+    for x in at {
+        if x.hi < sure {
+            return None;
+        }
+        back = back.max(round_up(most - x.lo));
+        (sure, most) = (sure.max(x.lo), most.max(x.hi));
+    }
+    Some(back)
 }
 
 /// How `p` stands off `line`, square to it.
@@ -632,11 +718,12 @@ pub(crate) fn along(
 mod tests {
     use scx_curve::{Curve, Line};
     use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_ssi::analytic::SharedGenerator;
 
-    use super::Along;
+    use super::{Along, Run};
 
     /// The generator along z from the origin, the crescent beside it `1.5e-3` wide.
     fn along_z() -> SharedGenerator {
@@ -707,7 +794,8 @@ mod tests {
     #[test]
     fn a_stretch_the_parameters_are_too_coarse_for_is_left_whole() {
         let gen_z = along_z();
-        let grain = 1.3e-4;
+        // A place's enclosure there is 1e-3 to either side.
+        let grain = 2.5e-3;
         for (curve, t) in both_ways([1e-3, 0.0], 1e12, 1.0) {
             let piece = Along::new(&gen_z, &curve, t).unwrap();
             for gap in [[0.500_01, 0.500_06], [0.500_13, 0.500_60]] {
@@ -728,6 +816,67 @@ mod tests {
             assert_eq!(places(&piece, &held).len(), 1);
             assert!(places(&piece, &[[-1.0, 2.0]]).is_empty());
             assert_eq!(places(&piece, &[]), [[0.0, 1.0]]);
+        }
+    }
+
+    /// PF6944: a stretch's ends are on their own sides of it in the exact line, not in its rounded
+    /// points. The parameters start at 2^38 and are 2^-14 apart, and three times one is rounded to a
+    /// multiple of 2^-13: the point read at 0.5 is the line's at 0.50006. The exact place is three
+    /// times the parameter's distance from the line's zero, and that distance is exact.
+    #[test]
+    fn a_stretch_keeps_what_the_rounded_points_misplace() {
+        let gen_z = along_z();
+        let a = fmath::powi(2.0, 38);
+        let step = fmath::powi(2.0, -14);
+        let ways = [
+            (line([1e-3, 0.0, -3.0 * a], [0.0, 0.0, 3.0]), a, 3.0),
+            (
+                line([1e-3, 0.0, 3.0 * (a + 1.0)], [0.0, 0.0, -3.0]),
+                a + 1.0,
+                -3.0,
+            ),
+        ];
+        for (curve, zero, speed) in ways {
+            let place = |t: f64| speed * (t - zero);
+            let over = |t: Extent1d| [t.min(), t.max()].map(place);
+            let piece = Along::new(&gen_z, &curve, Extent1d::new(a, a + 1.0).unwrap()).unwrap();
+            let left = piece.left(&[[-1.0, 0.500_01], [0.75, 4.0]], 1e-5).unwrap();
+            let [t] = left[..] else {
+                panic!("{left:?}");
+            };
+            let [p, q] = over(t);
+            let (p, q) = (p.min(q), p.max(q));
+            assert!(p <= 0.500_01 && q >= 0.75, "{p} {q}");
+            assert!(p > 0.499 && q < 0.751, "{p} {q}");
+            // A piece that ends an odd count of steps from the zero: its own end is read half a last
+            // digit off, and an edge to the place read there is not shown to reach it.
+            for k in [8191.0, 8193.0] {
+                let end = zero + speed.signum() * k * step;
+                let t = Extent1d::new(end.min(zero), end.max(zero)).unwrap();
+                let piece = Along::new(&gen_z, &curve, t).unwrap();
+                let (read, exact) = (curve.point(end).z, place(end));
+                let left = piece.left(&[[-1.0, read]], 1e-5).unwrap();
+                let most = left.iter().flat_map(|&t| over(t)).fold(0.0, f64::max);
+                assert_eq!(most, exact, "{k}: read {read}");
+            }
+        }
+    }
+
+    /// PF6944: an edge holds the section only as far as its exact ends go.
+    #[test]
+    fn an_edge_holds_no_more_than_it_runs_over() {
+        let gen_z = along_z();
+        let a = fmath::powi(2.0, 38);
+        let edge = line([1e-3, 0.0, -3.0 * a], [0.0, 0.0, 3.0]);
+        for k in 1..64 {
+            let k = f64::from(k);
+            let t = Extent1d::new(a, a + k * fmath::powi(2.0, -14)).unwrap();
+            let run = Run::of(&gen_z, &edge, t);
+            let end = 3.0 * k * fmath::powi(2.0, -14);
+            let [lo, hi] = run.holds;
+            assert!(lo >= 0.0 && hi <= end, "{k}: {lo} {hi}");
+            let [lo, hi] = run.spans;
+            assert!(lo <= 0.0 && hi >= end, "{k}: {lo} {hi}");
         }
     }
 

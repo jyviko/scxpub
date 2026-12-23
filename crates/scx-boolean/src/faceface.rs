@@ -7831,7 +7831,7 @@ fn uncarried_pieces(
         let (mut runs, mut ends) = (Vec::new(), Vec::new());
         for &(curve, t, at) in &held {
             if piece.beside(curve, t, reach) {
-                runs.push(run_of(line, curve, t));
+                runs.push(crate::crescent::Run::of(line, curve, t).holds);
                 ends.extend(at);
             }
         }
@@ -7857,12 +7857,6 @@ fn uncarried_pieces(
         }
     }
     Ok(kept)
-}
-
-/// Where `curve` over `t` runs along `line`, by its ends.
-fn run_of(line: &SharedGenerator, curve: &Curve, t: Extent1d) -> [f64; 2] {
-    let [p, q] = [t.min(), t.max()].map(|t| crate::crescent::place_along(line, curve.point(t)).0);
-    [p.min(q), p.max(q)]
 }
 
 /// The runs along the generator, into `runs`, that sides of the two faces show beside `piece` of
@@ -7927,8 +7921,9 @@ fn sides_across(
                 let Some(t) = Extent1d::new(from.min(until), from.max(until)) else {
                     continue;
                 };
-                let run = run_of(line, curve, t);
-                if !piece.beside(curve, t, reach) || run[1] - run[0] > most {
+                let run = crate::crescent::Run::of(line, curve, t);
+                let [lo, hi] = run.spans;
+                if !piece.beside(curve, t, reach) || hi - lo > most {
                     continue;
                 }
                 let mut at = vec![p];
@@ -7952,7 +7947,7 @@ fn sides_across(
                 if !alone || !proved_placed(ops, &inside, (curve, t), gap, &at, budget, stop)? {
                     continue;
                 }
-                runs.push(run);
+                runs.push(run.holds);
                 match first {
                     Some((j, _)) => ends.push(j),
                     None => leaves.extend(cross),

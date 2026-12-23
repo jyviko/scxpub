@@ -148990,8 +148990,12 @@ Row PF6944 (tier S). A cone and a rod turned a hair about a shared ruling cross 
   the stretch's far end, is proved within the coincidence of that point in space. The gap's length along the ruling is only a lower bound of that: a section
   leaning across the crescent goes 1e-4 in space over 5e-6 of the ruling. A run no longer than the coincidence is no such end, so a chain of short ones
   lets no more go than the long one's end does. The same decision tells whether a side is asked (`open_near`).
-- **Parameters** (`Along::param`): a stretch is given back by the parameters that enclose it, each cut read on its outer side, so parameters too coarse for
-  the stretch add to it and never take from it, whichever way the curve runs.
+- **Parameters** (`Along::param`): a stretch is given back by the parameters that enclose it. Each end moves in only on proof: the exact point's place along
+  the ruling, enclosed (`place_over`), is on the outer side of the cut. A rounded point is not proof: 2^38 from the origin one read at 0.5 is the line's at
+  0.50006. Chords and halves only propose; where the side is not told the end stays at the last one shown, or at the piece's own. So parameters too coarse for
+  a stretch add to it and never take from it, whichever way the curve runs. The piece's own ends, what an edge holds (`Run`) and the span of the
+  section read beside it go by the same enclosures: an edge holds the least it may run over, the section spans the most. The short gap above is asked over
+  the hull of the enclosing parameters, with its rounding.
 - **The edge's hull** is the closed form (`Curve::hull_points`), not the NURBS form's control points: a cone cut 1e-3 beside a ruling has a hyperbola so straight that `hyperbola_form` finds no corner for it over 2.46 mm (`Degenerate`, row PF7103), and the edge was then read as outside the crescent. Its stretch of the section was kept beside the edge and the union of the cone cut away over the middle ended in `Defect(Trace)`. The cone's edge that steps ended in `Defect(LooseSection)` for the same reason, in the order rod, cone.
 - **What stage 2 records**: in all 16 unions of the cut cone and the rod, one proved span on the cut edge over the whole piece, both ends on merged points. They build as before, one edge of four fins, as do a cut rod, both cut, and a cone cut away over the middle (two edges).
 - **Not built**: an edge in contact that steps nearer the crossing over the middle, on either body. The contact is one chain and the section is left out, as before this row; the build refuses `NonManifold` at the step (row PF7187; the pin refuses 28 of these 32 unions and loses the rod in 4, `bug:stepped-touch-union-loses-rod`).
