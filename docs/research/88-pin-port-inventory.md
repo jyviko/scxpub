@@ -150613,3 +150613,15 @@ under Prove and on the NURBS twin) and cut 10 at 1.5 (`trace_station`). Tried an
 both of its edge's own faces further along, started again there. It built cut 15 up to 1.5, and broke four `notch` tests and
 one of `chain_beside_a_window`: there the neighbour's start is the right one, and a rail started on the edge's own faces
 leaves over an edge the run-out does not take (`Unrolled`).
+
+## PF7473 as built (12-23): a closed surface is written to STEP and IGES, and no face is left out
+
+A closed surface is a face between two void regions: nothing inside is solid. The writers took solids and faces with the same shell on both sides, so a closed surface was in neither list, and the file had no face of it and no error.
+
+- **STEP** (`write::topology::pieces`): the faces of each such region are one `CLOSED_SHELL` in a `SHELL_BASED_SURFACE_MODEL` of their own, apart from any model of open shells, in a `MANIFOLD_SURFACE_SHAPE_REPRESENTATION`. No solid, no open shell. The pin writes the same (#35269).
+- **IGES**: a shell 514 of form 1 that no solid 186 holds. **CADIR** has no form for it: refused by name (`FaceLeftOut`), as is any face a writer would leave out.
+- What else was looked at: open sheets beside solids were written; a lid over a pocket (void on both sides, the pocket not closed by voids alone) was left out and is an open shell now; a solid floating in a closed surface keeps both; wires stay the named `WireOrVertex` refusal.
+- **Reading**: other programs write solids as closed-shell surface models, so the default stays a solid (PF3605). `ReadOptions::closed_models` set to `ClosedModels::Surfaces` reads a model of closed shells only as the surface. The pin decides this from the file's own preprocessor name and the saved design; here it is the caller's, who knows both.
+- **Which way a closed skin faces** where it is no region's whole shell (`inside`): a square bipyramid whose equator lies on a cube's walls parts the hollow in two, and the cube's ten faces share only the region outside, so they were written inward (-64 for 64). A region is outside the skin where a way leads there from the body's outside through none of its faces; each face has exactly one such side, or the body is refused (`NoOuterShell`). It holds in a larger hollow too. The tests read the written senses, since a reader turns a shell that is inside out.
+- What is promised is every face and every closed skin, not the same regions again. Two cells sharing a wall are two closed shells, each with the wall, in one model. A skin whose cells share walls among themselves, none of them a whole shell, is an open shell where three walls meet at an edge.
+- sampled: none added. retries: none.
