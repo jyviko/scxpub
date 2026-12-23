@@ -2906,9 +2906,11 @@ fn swept(
                             _ => axis,
                         };
                         let hulls = sweep_hulls(i, q, across, by_sides)?;
+                        // a hull under the zone into the cutter is not ruled out: the
+                        // section says whether it only touches
                         Ok(hulls
                             .into_iter()
-                            .any(|h| !prisms_apart(cut.clone(), h, -zone))
+                            .any(|h| !prisms_apart(cut.clone(), h, 0.0))
                             && crosses(i)?)
                     };
                     // the piece the run's own piece meets at its other end, in this run or past
