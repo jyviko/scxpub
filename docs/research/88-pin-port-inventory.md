@@ -151403,3 +151403,36 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   By the numbers alone: `a_rise_under_the_places_rounding_is_recorded_by_a_revolve` and `_by_a_sweep`,
   `a_tip_under_the_places_rounding_is_recorded_by_a_revolve`, `a_side_drawn_square_to_a_bends_axis_records_nothing_in_any_frame`.
 - sampled: none. retries: none. splits: none added. solidcore bugs: the one above.
+
+
+## PF7511, PF7512 as built (12-23, area-rib-state-2): two records that stated less than the body stands off
+
+The census of PF7370 measured each edge against its surfaces and its ends against their vertices. Two of its groups, each one a record; no
+curve, point or face changes.
+
+- **PF7511**, a vertex placed by a leave's Sample arm (`Owed::LeaveCross`). It recorded the leave's own distance from the edge crossed, or none
+  (written as `2.2e-16`), never its distance from the ends of the curves fitted later. `insert::leaves_measured` reads those ends and their
+  uses' images once the insert is done (`built_gap`, shared with PF1583's `remeasured`), and raises the record to it. The basis stays
+  Decided: a measured distance says nothing of where the crossing is.
+- **PF7512**, a rib `2.3e-6` off its cylinder that states `6.4e-9`. The march is right: its piece is within `6.4e-9`. The piece runs a side edge on, and
+  the two are joined (`Draft::join_curves_at`, PF994). The side edge, read from a file, has no record, which says within the resolution and not
+  exact; the join took the one record there was for the whole. It now counts the proved distance from its faces of each edge that states no
+  accuracy (`Recorded::stated`: no record, or a mark alone), by `Draft::over_unstated` (`pcurve_edge_gap` of its image, then
+  `curve_surface_gap`). The mark stays. Where both state none and the join moves nothing, the joined edge states none too.
+- Beside PF7072's rule on the same joins: that one counts what the edges' uses record, and only where the join moves the curve; this one searches
+  the distance of an edge that states none, moved or not. The larger of the two is taken, then the move is added.
+- **Inherited allowance:** where no search bounds that distance under the zone, the zone is taken and no warning is given. An edge that states no
+  accuracy was within the zone before the join, so the join allows nothing new. A distance proved to be over the zone is not cut to it: the
+  record takes the proved upper end, or the joint is left. Both are tested on a cubic `3e-5` off a plane: `join_curves_at` leaves it (`Why::Uses`,
+  no exact image), `join_curves_at_fitting` joins it and records `3.0007e-5`. No corpus body was found that does.
+- The rule of both: a record made for one piece is not the record of the whole it is joined into.
+- Open, not changed: (1) `join_edges_at`, the chains (two edges on one curve value) and a joined use's bound take the one record there is in the
+  same way (`heal::larger`), PF7577; the census has no case of it. (2) PF7592: two edges with no record at all, whose join moves the curve by a certified
+  amount (PF2139), record that amount alone, which does not cover a distance either had from its faces before.
+- Tests: `round_on_turned_seam::a_sampled_corner_records_how_far_its_edges_end_from_it`,
+  `heal::a_join_with_an_unrecorded_edge_records_how_far_that_one_stands_off_its_face`,
+  `heal::a_join_of_a_marked_edge_and_an_unrecorded_one_states_no_less_than_either_stands_off`,
+  `tube_across_crease::a_joint_run_on_by_a_march_records_how_far_the_whole_edge_stands_off`.
+- sampled: no new site. retries: none. slow-downs: a reading of the ends at each such vertex; one or two gap searches a face for each join of an
+  edge that states no accuracy with one that states less than the zone. Each search has its own budget, so many joins in one operation are not
+  bounded together.
