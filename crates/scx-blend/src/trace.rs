@@ -4455,6 +4455,9 @@ struct Sides<'a> {
     past: Arc<std::sync::Mutex<[Option<crate::wedge::PastEnd>; 2]>>,
     /// Whether the wedge along the edge itself is not proved kept ([`crate::wedge::keeps_side`]).
     edge_unproved: bool,
+    /// Whether the spine past the edge's start and end is the curve its walls were followed along
+    /// ([`met_past`]), so that a section there has to start on both walls.
+    followed: [bool; 2],
     /// The spans past the edge's ends taken with their wedge not proved kept
     /// ([`Tracer::held`]), by their parameters: a run owes the proof only where it keeps one.
     unproved: Arc<std::sync::Mutex<Vec<[f64; 2]>>>,
@@ -5810,6 +5813,7 @@ fn run<R: Reach>(
     // row PF1992: past an end where a wall of a held chamfer is ruled on, its spine is the
     // wall's own side there, the edge's tangent line; the edge's curve carried on leaves the
     // wall, and its sections would be held from a point off both faces
+    let mut followed = [false; 2];
     let mut spine = if held_asked.is_some() && matches!(at.size, DefSize::Chords(_)) {
         let ends = ruled_ends(
             body,
@@ -5844,7 +5848,8 @@ fn run<R: Reach>(
             });
             RUN_ROOM * own.max(asked) + d_hi
         });
-        met_past(
+        let own = [spine.before().is_empty(), spine.after().is_empty()];
+        let spine = met_past(
             body,
             e,
             spine,
@@ -5856,7 +5861,12 @@ fn run<R: Reach>(
             tol,
             budget,
             stop,
-        )?
+        )?;
+        followed = [
+            own[0] && !spine.before().is_empty(),
+            own[1] && !spine.after().is_empty(),
+        ];
+        spine
     } else {
         spine.clone()
     };
@@ -6017,6 +6027,7 @@ fn run<R: Reach>(
     let mut tracer = Tracer {
         sides: Sides {
             edge_unproved,
+            followed,
             ..Sides::default()
         },
         inward: [Vec2::default(); 2],
@@ -14087,14 +14098,14 @@ impl<'a> Tracer<'a> {
         let [ta, tb] = self.edge_t;
         // the stations hold their distances from the spine, so no bound of theirs sees a spine
         // that has left the walls: that is measured here, at three stations of the span (a
-        // sample). Not at an end whose curve is not the walls' (none was followed there,
-        // [`met_past`]: a wall's domain ends with the edge, a loft's crease at its corner):
-        // there is no wall to stand on, and the sections go on from the edge's own curve
+        // sample). Only where the spine is the curve the walls were followed along
+        // ([`met_past`]): not where none was (a wall's domain ends with the edge, a loft's
+        // crease at its corner: the sections go on from the edge's own curve), nor where the
+        // spine goes on along the next link's edge, which lies on the next link's walls and
+        // leaves these as the curvatures differ (two rims meeting in a seam, 1e-4 in 0.04)
         let spine = self.blend.spine();
-        let followed = |u: f64| {
-            (u < ta.min(tb) && !spine.before().is_empty())
-                || (u > ta.max(tb) && !spine.after().is_empty())
-        };
+        let [before, after] = self.sides.followed;
+        let followed = |u: f64| (u < ta.min(tb) && before) || (u > ta.max(tb) && after);
         let seeds = span.controls().map(|[p, ..]| p);
         for u in [lo, 0.5 * (lo + hi), hi] {
             if followed(u) {
