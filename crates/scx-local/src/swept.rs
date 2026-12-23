@@ -33,8 +33,9 @@
 //! rounding enclosed: only a gap surely above nothing and under the zone over all of the space
 //! is a web, and a space with any other ends where it was asked. Whether a gap may stand at all is
 //! read at the reach at which the Boolean and the full check call two faces one place, the zone and
-//! the rounding of the coordinates (PF7544, [`one_place`]): the Boolean closes and names one within
-//! it, and one past it is a wall. The web is a
+//! the rounding of the coordinates (PF7544, [`least_gap`]): the Boolean closes and names one within
+//! it, and one past it is a wall. A step between two faces that face one way is no gap, and stands
+//! from the zone on. The web is a
 //! [`WarningKind::FeatureRemoved`] and on the body's record with its area and thickness.
 //!
 //! **When.** A face not beside a moved one must reach into the slab between the plane and where
@@ -178,13 +179,28 @@ fn is_web(gaps: &[Ivl; 4], zone: f64) -> bool {
     gaps.iter().all(|g| g.lo > 0.0 && g.hi < zone)
 }
 
-/// The farthest apart the faces `f` and `g` may stand and still be one place to the Boolean and
-/// to the full check (PF7544): their coincidence reach, which is the zone and the rounding of
-/// coordinates up to `size`. A gap within it may not stand, so the Boolean is asked and closes it;
-/// one past it is a wall. The Boolean reads its reach at its operands' largest coordinate, and
-/// walls that lean may carry the faces a little past the boxes `size` is read from, so it is taken
-/// twice as large: where the Boolean then finds two places, the replacement is made.
-fn one_place(body: &Brep, f: FaceId, g: FaceId, size: f64) -> f64 {
+/// The height under which the moved face `f` may not stand off `g` (PF7544). Two flat faces whose
+/// outward sides face each other have a gap or a web between them, and the Boolean and the full
+/// check call them one place up to their coincidence reach, the zone and the rounding of coordinates
+/// up to `size`: one within it may not stand, so the Boolean is asked and closes it. Two that face
+/// one way have no more than a step between them, beside each other, which stands from the zone on,
+/// as do any others.
+///
+/// The Boolean reads its reach at its operands' largest coordinate, and walls that lean may carry
+/// the faces a little past the boxes `size` is read from, so it is taken twice as large: where the
+/// Boolean then finds two places, the replacement is made.
+fn least_gap(body: &Brep, f: FaceId, g: FaceId, size: f64) -> f64 {
+    let out = |f: FaceId| {
+        let Some(Surface::Plane(p)) = body.face(f).map(Face::surface) else {
+            return None;
+        };
+        let side = out_side(body, f).ok()??;
+        Some(p.frame().z().as_vec() * side)
+    };
+    let facing = matches!((out(f), out(g)), (Some(m), Some(n)) if m.dot(n) < 0.0);
+    if !facing {
+        return body.resolution().zone().mm();
+    }
     let acc = |f| {
         body.face(f)
             .and_then(Face::rim_accuracy)
@@ -488,14 +504,14 @@ fn in_turn<K>(
                     !moved.contains(&g) && !next.contains(&g) && !loose.contains(&g)
                 })
                 .filter(|g| {
-                    let on = one_place(body, *f, g.id(), size);
+                    let on = least_gap(body, *f, g.id(), size);
                     g.bounding_box().is_none_or(|b| comes_in(b, room, zone, on))
                 })
                 .map(Face::id),
         );
         for ((g, _), other) in with.iter().zip(&rooms) {
             if !next.contains(g)
-                && !other.are_disjoint(&room, one_place(body, *f, *g, size))
+                && !other.are_disjoint(&room, least_gap(body, *f, *g, size))
                 && passes(body, with, *f, *g, size) == Some(true)
             {
                 passed.extend([*f, *g]);
@@ -683,7 +699,7 @@ fn through<K>(
                 if gone.iter().any(|h| h.hi > 0.0)
                     && left
                         .iter()
-                        .any(|h| h.lo <= one_place(body, *f, g.id(), size))
+                        .any(|h| h.lo < least_gap(body, *f, g.id(), size))
                 {
                     met.insert(g.id());
                     // Landed on only where the web is surely one all over: a plane that may come to
@@ -736,7 +752,7 @@ fn through<K>(
             ways.get(g)
                 .copied()
                 .or_else(|| body.face(*g).and_then(Face::bounding_box))
-                .is_none_or(|b| !b.are_disjoint(&room, one_place(body, *f, *g, size)))
+                .is_none_or(|b| !b.are_disjoint(&room, least_gap(body, *f, *g, size)))
         }));
         spaces.push(s);
     }
@@ -974,7 +990,7 @@ fn read(a: &Brep, b: &Brep, op: BooleanOp, cx: &mut Cx<'_>) -> Result<Brep, Loca
 /// Whether the moved plane face `f` passes the moved plane of `g`, or comes onto it: `g`'s plane
 /// is not on one side of `f`'s over the whole of `f`, both before and after. Two that lie in one
 /// plane and stay in one are two floors, and do not. `None` where `g`'s plane has no one height
-/// over `f`. `size`: as [`one_place`]'s.
+/// over `f`. `size`: as [`least_gap`]'s.
 fn passes(
     body: &Brep,
     with: &[(FaceId, Surface)],
@@ -997,7 +1013,7 @@ fn passes(
     // The heights of `g`'s plane over `f`'s, before and after, one pair for each corner.
     // Heights over a plane are linear, so the corners of `f`'s box speak for all of it.
     let own = body.face(f)?.bounding_box()?;
-    let apart = one_place(body, f, g, size);
+    let apart = least_gap(body, f, g, size);
     let over: Vec<[Ivl; 2]> = if [f1, g0, g1]
         .iter()
         .all(|x| same_way(x.z().as_vec(), z) || same_way(x.z().as_vec(), -z))
@@ -1024,8 +1040,8 @@ fn passes(
     let all = |keep: &dyn Fn(&[Ivl; 2]) -> bool| over.iter().all(keep);
     let level = |h: Ivl| h.lo > -zone && h.hi < zone;
     Some(
-        !(all(&|[was, is]| was.lo > 0.0 && is.lo > apart)
-            || all(&|[was, is]| was.hi < 0.0 && is.hi < -apart)
+        !(all(&|[was, is]| was.lo > 0.0 && is.lo >= apart)
+            || all(&|[was, is]| was.hi < 0.0 && is.hi <= -apart)
             || all(&|&[was, is]| level(was) && level(is))),
     )
 }

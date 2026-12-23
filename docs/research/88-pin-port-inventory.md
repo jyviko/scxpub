@@ -156681,10 +156681,12 @@ A flat face moved to leave a gap over a parallel face was asked of the Boolean o
 check call two faces one place up to `coincidence_reach_3d`, the zone and the rounding of the coordinates about them. In between, from the
 zone to 1.07e-13 over it on a body 30 across, the gap stood and the body failed the full check (`FacesCross`).
 
-- `swept::one_place` reads that same reach, with both faces' rim accuracies. The sweep's readings of whether a face is met, passed or come
+- `swept::least_gap` reads that same reach, with both faces' rim accuracies, for two faces whose outward sides face each other. The sweep's readings of whether a face is met, passed or come
   onto use it (`through`, `in_turn`, `passes`). It is taken at twice the coordinates, as leaning walls may carry a face past the boxes read; the
   Boolean, asked, decides with its own reach, and where it changes nothing the plain move is made.
 - One behaviour: a gap within the reach is closed and named (`FeatureRemoved`, its volume on the record), one past it is a wall.
+- Two faces that face one way have a step beside them, not a gap: it stands from the zone on, as before, and passes the full check
+  (scx-offset `at_zone_edges.rs` `a_riser_the_zone_tall_to_one_ulp_builds_decided`; a first cut closed one an ulp over the zone, and that test caught it).
 - The pin (bce254529d, `transform_face_with`, both contracts) leaves the gap standing at every width tried: half the zone, the zone, 5e-14 to
   1e-12 over it and 3e-5; its check passes each. The zone's rule here is scx's own (a feature under the resolution goes, with a record).
 
