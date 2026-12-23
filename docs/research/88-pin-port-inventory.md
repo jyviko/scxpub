@@ -151620,7 +151620,9 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   round begins (`step::passes_over`): each wall's plane meets the round's cylinder at the angle `acos(d / r)`, so the two have passed each other where their
   travels add up to the round's width. Read from the input's planes, before anything is built. Thinner walls run on to the round, as in the pin.
 - The pieces of a split round are one face first (`shell::one_opening`, spheres before, cylinders now), so a split decides nothing.
-- `shell` refuses (`ShellWhy::OpeningLost`) any result, whatever route made it, that still holds an asked face with edges of its own only.
+- `shell` declares every asked face that any route left whole (`declared_openings`). A wall on that face's own offset, which nothing else accounts for, is an
+  opening lost: refused (`ShellWhy::OpeningLost`). Else the other walls closed the cavity on the way (a ball cut near its pole, the barrel at walls 11 and 12, a rib
+  as thin as two walls): the body is right, the pin's too, and the face is named by a new warning, `NotHonoured::ShellSealed`; before, nothing said so.
 - The pin (0711cd35e3, run 12-23): refuses the whole round from wall 1.5 (`EdgeVanishes`), builds it split at 12.5355 as scx does, and split at 11 gives another
   body at 1.5 and 2 (`bug:round-opening-turns-on-its-split`). At one half of the round, and with the flats beside it open, the same volumes as scx.
 - Open: a corner's ball asked open alone is refused (`TopologyChanges`); the pin builds it, `pi / 6 (r^3 - (r - t)^3)` less than the closed shell. The round as a net is

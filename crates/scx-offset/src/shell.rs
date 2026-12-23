@@ -194,6 +194,10 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// (row PF6299, `crate::terms::plane_pieces`): gone only where an upper bound on its largest
 /// ball, the elbows between its pieces included, is under half the zone (zzRN).
 ///
+/// An open face the cavity does not reach, the other walls closing it on the way, is named by a
+/// [`NotHonoured::ShellSealed`] warning, and a result walled where it was asked open is refused
+/// ([`ShellWhy::OpeningLost`]; row `PF7356`, [`declared_openings`]).
+///
 /// # Errors
 ///
 /// - [`OffsetError::Thickness`] for a thickness not finite or within the resolution of zero;
@@ -285,12 +289,7 @@ pub fn shell(
             hollowed_once_or_twice(body, open, thickness, join, cx)
         }
     }
-    .and_then(|done| match unopened(body, open, &done) {
-        Some(face) => Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
-            ShellWhy::OpeningLost { face },
-        ))),
-        None => Ok(done),
-    });
+    .and_then(|done| declared_openings(body, open, t, done, cx));
     // An inward shell refused otherwise is named by its cause where the pin finds one, in the
     // pin's order: no room shown for the wall (the pin's `shell_with`, its room test before
     // the build, `WallLeavesNoRoom`; [`no_room`], row `PF4924`), else a closed shell whose
@@ -341,20 +340,50 @@ pub fn shell(
     }
 }
 
-/// The first face of `open` that the shell `done` of `body` left as it was: a face of the
-/// result lies on its surface and every edge of that face runs along one of its own. An opened
-/// face goes, or keeps a zone with a rim of its own. Read on the result of every route, whatever
-/// made it, so that a shell sealed at a face asked open is refused
-/// ([`ShellWhy::OpeningLost`]), never given back as if it were opened (row `PF7356`). A face the
-/// result's report names as a pick not honoured is declared already.
+/// `done`, the shell of `body` by `t` open at `open`, with every asked face it did not open
+/// declared: no route gives back a body as if a face it left whole had been opened (row
+/// `PF7356`). A face the report names already is left to it.
 ///
-/// By geometry, not by the changes: outward, an id of the body's names the grown body's face,
-/// and the cavity's wall is a copy.
+/// Where the result holds a wall on the asked face's own offset ([`walled`]) the opening was
+/// lost, a wall made that nobody asked for, and the shell is refused
+/// ([`ShellWhy::OpeningLost`]). Otherwise the other faces' walls closed the cavity before the
+/// face, and the body is the right one: the face is named ([`NotHonoured::ShellSealed`]).
+///
+/// # Errors
+///
+/// [`ShellWhy::OpeningLost`].
+fn declared_openings(
+    body: &Brep,
+    open: &[FaceId],
+    t: f64,
+    mut done: Done<Shelled>,
+    cx: &Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
+    for face in unopened(body, open, &done) {
+        if walled(body, open, face, t, &done.body, cx) {
+            return Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                ShellWhy::OpeningLost { face },
+            )));
+        }
+        done.report.warnings.push(Warning {
+            entity: Entity::Face(face),
+            kind: WarningKind::PickNotHonoured {
+                why: NotHonoured::ShellSealed,
+            },
+        });
+    }
+    Ok(done)
+}
+
+/// The faces of `open` that the shell `done` of `body` left as they were: a face of the result
+/// lies on the asked one's surface and every edge of it runs along one of the asked one's own.
+/// An opened face goes, or keeps a zone with a rim of its own. By geometry, not by the changes:
+/// outward, an id of the body's names the grown body's face, and the cavity's wall is a copy.
 ///
 /// perf: one surface comparison per open face and face of the result; edges only where they
 /// are equal.
-fn unopened(body: &Brep, open: &[FaceId], done: &Done<Shelled>) -> Option<FaceId> {
-    let declared = |f: FaceId| {
+fn unopened(body: &Brep, open: &[FaceId], done: &Done<Shelled>) -> Vec<FaceId> {
+    let named = |f: FaceId| {
         done.report.warnings.iter().any(|w| {
             w.entity == Entity::Face(f) && matches!(w.kind, WarningKind::PickNotHonoured { .. })
         })
@@ -370,20 +399,56 @@ fn unopened(body: &Brep, open: &[FaceId], done: &Done<Shelled>) -> Option<FaceId
         (EdgeShape::Collapsed, EdgeShape::Collapsed) => true,
         _ => false,
     };
-    open.iter().copied().find(|&f| {
-        let Some(asked) = body.face(f) else {
-            return false;
-        };
-        !declared(f)
-            && done.body.faces().any(|left| {
-                left.surface() == asked.surface()
-                    && left.uses().all(|u| {
-                        asked
-                            .uses()
-                            .any(|own| along(u.edge().shape(), own.edge().shape()))
-                    })
-            })
-    })
+    let whole = |asked: scx_brep::Face<'_>| {
+        done.body.faces().any(|left| {
+            left.surface() == asked.surface()
+                && left.uses().all(|u| {
+                    asked
+                        .uses()
+                        .any(|own| along(u.edge().shape(), own.edge().shape()))
+                })
+        })
+    };
+    open.iter()
+        .copied()
+        .filter(|&f| !named(f) && body.face(f).is_some_and(whole))
+        .collect()
+}
+
+/// Whether `made`, the shell of `body` by `t`, holds a wall on the offset of its open face
+/// `face` that nothing else accounts for: no face of the body lies there, nor the offset of one
+/// that was to have a wall. Read for a plane, cylinder, cone, sphere or torus; a net's offset is
+/// fitted afresh by each call, so none is known again, and the face is named as sealed.
+fn walled(body: &Brep, open: &[FaceId], face: FaceId, t: f64, made: &Brep, cx: &Cx<'_>) -> bool {
+    let Some(over) = body.bounding_box() else {
+        return false;
+    };
+    let res = body.resolution();
+    let mut budget = cx.budget();
+    let mut offset = |f: scx_brep::Face<'_>| {
+        if matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
+            return None;
+        }
+        let along = Length::from_mm(t * crate::margin::outward_sign(f));
+        crate::surface::offset_over(
+            f.surface(),
+            along,
+            || f.uv_box(),
+            res.approx().mm(),
+            &mut budget,
+            cx.stop,
+        )
+        .ok()
+        .map(|o| o.surface)
+    };
+    let Some(wall) = body.face(face).and_then(&mut offset) else {
+        return false;
+    };
+    let there = |s: &Surface| scx_surface::same_surface(s, &wall, &over, res);
+    made.faces().any(|f| there(f.surface()))
+        && !body.faces().any(|f| {
+            there(f.surface()) || !open.contains(&f.id()) && offset(f).is_some_and(|s| there(&s))
+        })
 }
 
 /// [`OffsetError::NoRoom`] where the room test of an inward shell's `wall` (> 0) shows no
@@ -3118,5 +3183,35 @@ mod tests {
             unchanged(&made, &other.body, &Passed::Before(before), &copies),
             rest
         );
+    }
+
+    /// A closed shell handed to the check as the one open at a face is refused for a face with
+    /// a wall of its own behind it.
+    #[test]
+    fn a_closed_shell_is_refused_as_an_open_one() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mm = Length::from_mm;
+        let frame = Frame::new(
+            scx_num::vector3d::Point3::ORIGIN,
+            scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let body = scx_make::cylinder(&frame, mm(5.0), mm(10.0), cx)
+            .unwrap()
+            .body;
+        for face in body.faces().map(scx_brep::Face::id) {
+            let closed = shell(&body, &[], mm(-1.0), Join::Extend, cx).unwrap();
+            assert!(matches!(
+                declared_openings(&body, &[face], -1.0, closed, cx),
+                Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                    ShellWhy::OpeningLost { face: f }
+                ))) if f == face
+            ));
+            let open = shell(&body, &[face], mm(-1.0), Join::Extend, cx).unwrap();
+            assert!(open.report.warnings.is_empty());
+        }
     }
 }

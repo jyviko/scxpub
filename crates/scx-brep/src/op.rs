@@ -1453,6 +1453,10 @@ pub enum NotHonoured {
     /// flat, a set of no volume, so the body less it is the body, returned as it was (row
     /// `PF3129`, research 74 §93).
     ShellWallsMeet,
+    /// A shell's open face the cavity does not reach: the other faces' walls close it on the
+    /// way (a ball's round a flat cut near its pole, a rib as thin as two walls). The body is the
+    /// right one, a cavity sealed inside it, and the face is as it was (row `PF7356`).
+    ShellSealed,
     /// The pick (a face asked open) is not opened: the shell's whole cavity lies within the
     /// resolution of the axis of `face`, a wall whose size the wall leaves at most the
     /// resolution, so it is thinner than the resolution at every point and gone (the owner's
