@@ -3721,6 +3721,15 @@ pub(crate) fn refine(
                     capped = true;
                     break;
                 }
+                // The first mend can leave a repeated centroid on a
+                // sliver between disjoint trims. If the fold identified
+                // cuttable boundary chords, shorten those on both faces
+                // before declaring a cusp. The next wire must still
+                // pass the full sag and fold checks.
+                if unfolds > 0 && s.cut_folds && s.unresolved.is_empty() && !s.leaned.is_empty() {
+                    s.splits.append(&mut s.leaned);
+                    break 'mesh;
+                }
                 return Err(defect(TessDefect::Folded {
                     face: face_index(id),
                 }));
@@ -4137,6 +4146,7 @@ fn unfold(
     if folded.is_empty() {
         return Some(Unfold::None);
     }
+    s.leaned.clear();
     if first && drop_inner(s, leaning, &folded)? {
         return Some(Unfold::Moved);
     }
@@ -4148,7 +4158,6 @@ fn unfold(
         .collect();
     segments.sort_unstable();
     let mut cut = Vec::with_capacity(folded.len());
-    s.leaned.clear();
     for &k in &folded {
         let t = *leaning.get(k)?;
         let matched = strip_cuts(s, t, &segments, zone, chart)?;
