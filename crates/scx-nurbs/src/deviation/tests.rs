@@ -760,3 +760,99 @@ fn knots_further_apart_than_the_floating_range_are_refused() {
         assert!((11_999.999..6e4).contains(&d), "{d}");
     }
 }
+
+/// The sine of the angle between `a` and `b`.
+fn sine(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let c = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    let len = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    len(c) / (len(a) * len(b))
+}
+
+/// Row `PF7288` (t2 1236B): a straight line over knots `2^-100` apart, both weights one number.
+/// Weights of `2^-537` leave products of two weights at the bottom of the floating range, and the
+/// division by the knots' width magnified what they lost there: a direction half a radian off, stated good to
+/// 1e-14. Scaling the weights alike moves no point, so the direction is the line's, both ways.
+#[test]
+fn a_heading_does_not_change_with_the_scale_of_the_weights() {
+    let pow = |k: i32| scx_num::fmath::powi(2.0, k);
+    let h = pow(-100);
+    for w in [1.0, pow(-537), pow(500), pow(-1000)] {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, h, h]).unwrap();
+        let line = NurbsCurve::new(
+            knots,
+            vec![[0.0, 0.0, 0.0], [1.0, 0.5, 0.0]],
+            Some(vec![w; 2]),
+        )
+        .unwrap();
+        let back = line.reversed();
+        for (c, side, way) in [
+            (&line, Approach::Above, 1.0),
+            (&back, Approach::Below, -1.0),
+        ] {
+            let (unit, bound) = heading(c, 0.0, side).unwrap();
+            assert!(
+                way * unit[0] > 0.0 && bound <= 1e-13,
+                "{w:e}: {unit:?}, {bound:e}"
+            );
+            let off = sine(unit, [1.0, 0.5, 0.0]);
+            assert!(
+                off <= bound,
+                "{w:e}: {unit:?} is {off:e} off, stated {bound:e}"
+            );
+        }
+    }
+}
+
+/// Row `PF7288` (t2 1236B): the polynomial form of the same loss. Over knots `2^1000` apart a basis
+/// value divided by the width is a few of the least numbers, and the pole difference of `2^70` it
+/// multiplies magnifies its rounding to 1.6 % of the derivative: not read. A curve whose
+/// products stay normal is, however wide its knots.
+#[test]
+fn a_heading_out_of_the_normal_range_is_not_read() {
+    let pow = |k: i32| scx_num::fmath::powi(2.0, k);
+    let quadratic = |width: f64, far: f64| {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, width, width, width]).unwrap();
+        let points = vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, far, 0.0]];
+        NurbsCurve::new(knots, points, None).unwrap()
+    };
+    // at `sqrt(2) width / far` the derivative runs along `(1, sqrt(2), 0)` to `1 / far`
+    let at = |width: f64, far: f64| {
+        let t = core::f64::consts::SQRT_2 * (width / far);
+        heading(&quadratic(width, far), t, Approach::Above)
+    };
+    assert_eq!(at(pow(1000), pow(70)), None);
+    let (unit, bound) = at(pow(900), pow(70)).unwrap();
+    let off = sine(unit, [1.0, core::f64::consts::SQRT_2, 0.0]);
+    assert!(
+        off <= bound + 1e-15 && bound <= 1e-13,
+        "{unit:?}: {off:e}, {bound:e}"
+    );
+}
+
+/// Row `PF7288`: two rational curves whose weights are a few of the least numbers, 1/15 apart in the
+/// middle: read as stored, half a weight rounded to the other's and they passed for one curve. No
+/// power of two brings such weights near 1 in the floating range, so they are refused.
+#[test]
+fn weights_of_the_least_numbers_do_not_make_two_curves_one() {
+    let u = f64::from_bits(1);
+    let line = |knots: Vec<f64>, x: &[f64], w: &[f64], unit: f64| {
+        let points = x.iter().map(|&x| [x, 0.0, 0.0]).collect();
+        let weights = w.iter().map(|w| w * unit).collect();
+        NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, Some(weights)).unwrap()
+    };
+    let one = |unit| line(vec![0.0, 0.0, 1.0, 1.0], &[0.0, 1.0], &[3.0, 6.0], unit);
+    let two = |unit| {
+        let knots = vec![0.0, 0.0, 0.5, 1.0, 1.0];
+        line(knots, &[0.0, 0.6, 1.0], &[3.0, 5.0, 6.0], unit)
+    };
+    let apart = |unit| rounding_apart(&one(unit), &two(unit));
+    assert_eq!(apart(u), Err(DeviationError::WeightsLost));
+    assert_eq!(apart(1.0), Ok(None));
+    // weights that differ by a power of two alone are one curve
+    let d = rounding_apart(&one(1.0), &one(f64::MIN_POSITIVE)).unwrap();
+    assert!(d.is_some_and(|d| d <= 1e-13), "{d:?}");
+}

@@ -79,6 +79,7 @@
 //!   give its Bezier piece.
 
 use core::fmt;
+use std::borrow::Cow;
 
 use scx_num::certified::{UNIT, gamma};
 use scx_num::eft::{two_prod, two_sum};
@@ -329,8 +330,10 @@ pub fn distance_within<const D: usize>(
 /// coordinate* has among the control points the two pieces are read from, once for each piece. A
 /// curve far out along `x` lends its `y` and `z` nothing. `None` where some coordinate differs by
 /// more. The coordinates are the stored ones, not moved to a frame: homogeneous, with the weight,
-/// where either curve is rational, so equal ones are one curve. Rational curves that differ by a
-/// common factor of their homogeneous points are not found the same, nor are curves of two degrees.
+/// where either curve is rational, so equal ones are one curve; each curve's are first scaled by
+/// the power of two that brings its largest weight into `[1, 2)`, so that no weight is near the
+/// bottom of the floating range. Rational curves that differ by another common factor of their
+/// homogeneous points are not found the same, nor are curves of two degrees.
 ///
 /// With it `d`, `|a(t) - b(t)| <= d` at every parameter, every rounding included: in each
 /// coordinate the largest difference and both pieces' errors, `(dA + |b| dW) / W` of the
@@ -341,7 +344,7 @@ pub fn distance_within<const D: usize>(
 /// # Errors
 ///
 /// [`DeviationError::Domains`] for curves on different domains; [`DeviationError::WeightsLost`]
-/// (rational); [`DeviationError::BoundOverflows`].
+/// (rational; also for weights the scaling is not exact for); [`DeviationError::BoundOverflows`].
 pub fn rounding_apart<const D: usize>(a: &NurbsCurve<D>, b: &NurbsCurve<D>) -> Result<Option<f64>> {
     let (da, db) = (domain(a), domain(b));
     if da != db {
@@ -351,7 +354,7 @@ pub fn rounding_apart<const D: usize>(a: &NurbsCurve<D>, b: &NurbsCurve<D>) -> R
         return Ok(None);
     }
     let rational = a.is_rational() || b.is_rational();
-    let (na, nb) = (Net::stored(a, rational), Net::stored(b, rational));
+    let (na, nb) = (Net::stored(a, rational)?, Net::stored(b, rational)?);
     let read = 2.0 * level_error(a.degree(), 1.0);
     let grow = 1.0 + gamma(4 * FORM_UNITS);
     let mut most = 0.0_f64;
@@ -372,11 +375,13 @@ pub fn rounding_apart<const D: usize>(a: &NurbsCurve<D>, b: &NurbsCurve<D>) -> R
                 .into_iter()
                 .zip(of(&pb))
                 .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()));
-            let rounding = gap <= read * size;
+            // the least normal number covers what the combinations lose below the range
+            let error = read * size + f64::MIN_POSITIVE;
+            let rounding = gap <= error;
             if !rounding {
                 return Ok(None);
             }
-            off.push(((gap + read * size) * grow, size));
+            off.push(((gap + error) * grow, size));
         }
         let mut apart: Vec<f64> = off.iter().take(D).map(|o| o.0).collect();
         if let Some(&(dw, w)) = off.get(D) {
@@ -404,6 +409,12 @@ pub fn rounding_apart<const D: usize>(a: &NurbsCurve<D>, b: &NurbsCurve<D>) -> R
 /// points, `D(a, j) = A_a W_j - W_a A_j`, each `D` from exact products ([`cross`]). Every `M`,
 /// `N` and width is positive, so each term keeps its relative accuracy and only the terms'
 /// cancelling against each other counts: where they cancel to their rounding the bound is large.
+///
+/// That accuracy holds inside the normal range alone, and a later division by a small width
+/// magnifies what an earlier product lost below it. So the homogeneous points and weights are
+/// first scaled by the one power of two that brings the largest weight into `[1, 2)`
+/// ([`weights_near_one`]), which moves no point, and a product or quotient outside the normal
+/// range, but for one that is 0 by a factor, leaves the direction not read.
 #[must_use]
 pub fn heading<const D: usize>(
     curve: &NurbsCurve<D>,
@@ -411,10 +422,8 @@ pub fn heading<const D: usize>(
     side: Approach,
 ) -> Option<([f64; D], f64)> {
     let (kv, p) = (curve.knot_vector(), curve.degree());
-    let (knots, points) = (
-        curve.knots(),
-        curve.weighted_points().unwrap_or_else(|| curve.points()),
-    );
+    let scaled = Scaled::of(curve)?;
+    let (knots, points) = (curve.knots(), &*scaled.points);
     let span = kv.span(t, side).ok()?;
     let inside = *knots.get(span)? <= t && t <= *knots.get(span + 1)?;
     if !inside {
@@ -428,25 +437,25 @@ pub fn heading<const D: usize>(
     let mut size = [0.0_f64; D];
     let mut lost = [0.0_f64; D];
     for (k, m) in (first + 1..).zip(&lower) {
-        let c = m / (knots.get(k + p)? - knots.get(k)?);
+        let c = in_range(m / (knots.get(k + p)? - knots.get(k)?), *m == 0.0)?;
         let (at, before) = (points.get(k)?, points.get(k - 1)?);
-        let Some(w) = curve.weights() else {
+        let Some(w) = &scaled.weights else {
             for i in 0..D {
-                let d = c * (at.get(i)? - before.get(i)?);
+                let d = times(c, at.get(i)? - before.get(i)?)?;
                 *sum.get_mut(i)? += d;
                 *size.get_mut(i)? += d.abs();
             }
             continue;
         };
         for (j, n) in (first..).zip(&whole) {
-            let (pj, wj, f) = (points.get(j)?, *w.get(j)?, c * n);
+            let (pj, wj, f) = (points.get(j)?, *w.get(j)?, times(c, *n)?);
             for i in 0..D {
                 let x = *pj.get(i)?;
-                let (hi, e1) = cross(*at.get(i)?, wj, *w.get(k)?, x);
-                let (lo, e0) = cross(*before.get(i)?, wj, *w.get(k - 1)?, x);
-                *sum.get_mut(i)? += f * (hi - lo);
-                *size.get_mut(i)? += f * (hi.abs() + lo.abs());
-                *lost.get_mut(i)? += f * (e1 + e0);
+                let (hi, e1) = cross(*at.get(i)?, wj, *w.get(k)?, x)?;
+                let (lo, e0) = cross(*before.get(i)?, wj, *w.get(k - 1)?, x)?;
+                *sum.get_mut(i)? += times(f, hi - lo)?;
+                *size.get_mut(i)? += times(f, hi.abs() + lo.abs())?;
+                *lost.get_mut(i)? += times(f, e1 + e0)?;
             }
         }
     }
@@ -454,6 +463,7 @@ pub fn heading<const D: usize>(
     // products and the differences (a `cross` to `gamma_4`); then the sum over all the terms
     let units = 2 * BASIS_UNITS * p + (p + 1) * (p + 1) + 4 * FORM_UNITS;
     let mut off = [0.0_f64; D];
+    // the least normal number covers what this last product loses below the range
     for ((o, s), l) in off.iter_mut().zip(size).zip(lost) {
         *o = (gamma(units) * s + l) * (1.0 + gamma(2 * units)) + f64::MIN_POSITIVE;
     }
@@ -467,31 +477,97 @@ pub fn heading<const D: usize>(
 const BASIS_UNITS: usize = 6;
 
 /// The `degree + 1` basis functions of `degree` on `span` that are not 0 at `t`, inside the
-/// span: the pin's recurrence (Piegl and Tiller, A2.2), every term of it at least 0.
+/// span: the pin's recurrence (Piegl and Tiller, A2.2), every term of it at least 0. `None`
+/// where a term leaves the normal range ([`in_range`]).
 fn basis_values(knots: &[f64], span: usize, degree: usize, t: f64) -> Option<Vec<f64>> {
     let mut n = vec![1.0_f64];
     for d in 1..=degree {
         let mut next = vec![0.0_f64; d + 1];
         for (r, v) in n.iter().enumerate() {
             let (lo, hi) = (*knots.get(span + r + 1 - d)?, *knots.get(span + r + 1)?);
-            let part = v / (hi - lo);
-            *next.get_mut(r)? += (hi - t) * part;
-            *next.get_mut(r + 1)? += (t - lo) * part;
+            let part = in_range(v / (hi - lo), *v == 0.0)?;
+            *next.get_mut(r)? += times(hi - t, part)?;
+            *next.get_mut(r + 1)? += times(t - lo, part)?;
         }
         n = next;
     }
     Some(n)
 }
 
+/// `x`, a computed product or quotient, where it is within one rounding of the exact one: a
+/// normal number, or 0 where a factor is (`zero`). `None` for one that lost digits below the
+/// normal range or overflowed.
+fn in_range(x: f64, zero: bool) -> Option<f64> {
+    (x.is_normal() || (zero && x == 0.0)).then_some(x)
+}
+
+/// `a b` within one rounding ([`in_range`]).
+fn times(a: f64, b: f64) -> Option<f64> {
+    in_range(a * b, a == 0.0 || b == 0.0)
+}
+
+/// The least size of a product whose rounding error is a double too, so that [`two_prod`] is
+/// exact, and with room for that error's own rounding.
+const EXACT_PRODUCT: f64 = f64::MIN_POSITIVE / (UNIT * UNIT);
+
 /// `a w - v b` from the exact products, and a bound of its error beyond `gamma_4` of itself.
-fn cross(a: f64, w: f64, v: f64, b: f64) -> (f64, f64) {
-    let ((p, ep), (q, eq)) = (two_prod(a, w), two_prod(v, b));
+/// `None` where a product is not exact with its error ([`EXACT_PRODUCT`]).
+fn cross(a: f64, w: f64, v: f64, b: f64) -> Option<(f64, f64)> {
+    let exact = |x: f64, y: f64| {
+        let (p, e) = two_prod(x, y);
+        let held = x == 0.0 || y == 0.0 || (p.is_finite() && p.abs() >= EXACT_PRODUCT);
+        held.then_some((p, e))
+    };
+    let ((p, ep), (q, eq)) = (exact(a, w)?, exact(v, b)?);
     let (s, es) = two_sum(p, -q);
     // the three small parts are each at most a rounding of the products
-    (
+    Some((
         s + (es + (ep - eq)),
         16.0 * UNIT * UNIT * (p.abs() + q.abs()),
-    )
+    ))
+}
+
+/// A curve's stored points as its evaluation reads them: a polynomial curve's as they are, a
+/// rational one's homogeneous points and weights, all multiplied by the power of two that
+/// brings the largest weight into `[1, 2)`, which moves no point of the curve.
+struct Scaled<'a, const D: usize> {
+    points: Cow<'a, [[f64; D]]>,
+    weights: Option<Cow<'a, [f64]>>,
+}
+
+impl<'a, const D: usize> Scaled<'a, D> {
+    /// `None` where the scaling is not exact, or a stored homogeneous point lost digits below the
+    /// normal range.
+    fn of(c: &'a NurbsCurve<D>) -> Option<Self> {
+        let (Some(stored), Some(w)) = (c.weighted_points(), c.weights()) else {
+            return Some(Self {
+                points: Cow::Borrowed(c.points()),
+                weights: None,
+            });
+        };
+        let weights = weights_near_one(w)?;
+        // the power of two, exactly
+        let k = weights.first()? / w.first()?;
+        // a homogeneous coordinate below the normal range is no longer its point times its weight
+        let mut stored_points = stored.iter().flatten().zip(c.points().iter().flatten());
+        if !stored_points.all(|(x, p)| in_range(*x, *p == 0.0).is_some()) {
+            return None;
+        }
+        let points = if k == 1.0 {
+            Cow::Borrowed(stored)
+        } else {
+            let scaled: Vec<[f64; D]> = stored.iter().map(|p| p.map(|x| x * k)).collect();
+            let mut pairs = stored.iter().flatten().zip(scaled.iter().flatten());
+            if !pairs.all(|(x, y)| y.is_finite() && y / k == *x) {
+                return None;
+            }
+            Cow::Owned(scaled)
+        };
+        Some(Self {
+            points,
+            weights: Some(weights),
+        })
+    }
 }
 
 /// A number that no bound of [`distance`] for `a` and another (polynomial) curve, and no
@@ -624,26 +700,29 @@ impl<'a> Net<'a> {
         }
     }
 
-    /// The stored coordinates of `c` as they are: its points, or its homogeneous points with
-    /// their weights where `homogeneous`. For [`rounding_apart`], which reads no size here.
-    fn stored<const D: usize>(c: &'a NurbsCurve<D>, homogeneous: bool) -> Self {
-        let rows = c.weighted_points().unwrap_or_else(|| c.points());
-        let mut coords = Vec::with_capacity(rows.len() * (D + 1));
-        for (i, row) in rows.iter().enumerate() {
+    /// The stored coordinates of `c`, not moved: its points, or its homogeneous points with
+    /// their weights where `homogeneous`, scaled together ([`Scaled`]). For [`rounding_apart`],
+    /// which reads no size or weight here.
+    fn stored<const D: usize>(c: &'a NurbsCurve<D>, homogeneous: bool) -> Result<Self> {
+        let scaled = Scaled::of(c).ok_or(DeviationError::WeightsLost)?;
+        let mut coords = Vec::with_capacity(scaled.points.len() * (D + 1));
+        for (i, row) in scaled.points.iter().enumerate() {
             coords.extend_from_slice(row);
             if homogeneous {
-                coords.push(c.weights().and_then(|w| w.get(i)).copied().unwrap_or(1.0));
+                let w = scaled.weights.as_ref().and_then(|w| w.get(i));
+                coords.push(w.copied().unwrap_or(1.0));
             }
         }
-        Self {
+        Ok(Self {
             knots: c.knots(),
             degree: c.degree(),
             coords,
             dim: D + usize::from(homogeneous),
             size: 0.0,
+            weight: 0.0,
             reach: 0.0,
             moved: 0.0,
-        }
+        })
     }
 
     /// The points of `c`, moved.
