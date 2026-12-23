@@ -151,6 +151,7 @@ pub(crate) fn thin_at_contacts(
     // pin's seam a hair off its hole's) is still asked as a tangent line.
     let paired: BTreeSet<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
     let near = near_faces(ff);
+    let zone = ops.a.resolution().zone().mm();
     let lying = ff.lying.iter().enumerate().flat_map(|(li, l)| {
         let edge = ops.of(l.side).edge(l.edge);
         let line = edge.and_then(|e| match e.shape() {
@@ -240,6 +241,15 @@ pub(crate) fn thin_at_contacts(
                         scx_curve::Curve::Circle(c) => circle_spread(c, &[o, f]),
                         _ => line_spread(curve, l.t, at, &[o, f]),
                     },
+                    // PF6507: a ring torus's seam round its equator, on a wall about its axis (a
+                    // ring in a bore of its own radius); a bound past the zone proves nothing.
+                    (Some(o), Some(f)) if crate::removed::ringed(o, f) => match curve {
+                        scx_curve::Curve::Circle(c) => {
+                            let spread = circle_spread(c, &[o, f]);
+                            if spread < zone { spread } else { f64::INFINITY }
+                        }
+                        _ => line_spread(curve, l.t, at, &[o, f]),
+                    },
                     (Some(o), Some(f)) => line_spread(curve, l.t, at, &[o, f]),
                     _ => f64::INFINITY,
                 };
@@ -292,7 +302,6 @@ pub(crate) fn thin_at_contacts(
     let films: BTreeMap<[FaceId; 2], f64> =
         ff.coincident.iter().map(|c| (c.faces, c.film)).collect();
     let mut thin = Thin::default();
-    let zone = ops.a.resolution().zone().mm();
     let solid_kept = kept;
     // PF3319: how much a tangent section's wall may thicken along it past its middle, per
     // pair: two cylinders' surfaces along a line section part by at most the line's length
@@ -425,7 +434,7 @@ pub(crate) fn thin_at_contacts(
                     return Err(thinner(faces));
                 }
                 if walled {
-                    thin.pinch(faces);
+                    thin.pinch(faces, Seat::Other);
                     continue;
                 }
                 thin.lose(faces);
@@ -449,8 +458,12 @@ pub(crate) fn thin_at_contacts(
         } else {
             a.more
         };
+        let seat = match key {
+            (0, i, _) => Seat::Section(i),
+            (_, i, _) => Seat::Lying(i),
+        };
         if a.bound(more) < zone {
-            thin.pinch(a.faces);
+            thin.pinch(a.faces, seat);
         } else if a.mid_wall {
             let piece = match key {
                 (1, i, own) if !a.section && more.is_infinite() => ff.lying.get(i).zip(Some(own)),
@@ -460,7 +473,7 @@ pub(crate) fn thin_at_contacts(
                 lying_cap(ops, l, own, zone, rule, labels, budget, stop)
             });
             if cap < zone {
-                thin.pinch(a.faces);
+                thin.pinch(a.faces, seat);
             } else {
                 return Err(thinner(a.faces));
             }
@@ -483,7 +496,9 @@ pub(crate) fn thin_at_contacts(
             // four fins the build closes it into, named and recorded as at a tangent section.
             // A stem's corner edge on a weld tack's tip 1e-9 past the stem's end face is one
             // (PF3434): the sliver of the tip past that face is gone with its piece of the face.
-            Some((faces, Reading::Pinched { depth })) if depth < zone => thin.pinch(faces),
+            Some((faces, Reading::Pinched { depth })) if depth < zone => {
+                thin.pinch(faces, Seat::Other);
+            }
             Some((faces, _)) => return Err(thinner(faces)),
         }
         // The lump's depth is proved at the edge's ends (a line on a plane): gone only under
@@ -902,7 +917,8 @@ fn line_spread(
 /// own axis part by the same height all round it; each surface is that within its move
 /// onto the axis, its axis's offset from the circle's plus the turn of its direction (the
 /// chord `|z - n|`) times the reach from its foot to the circle: a sphere moves by its
-/// centre's offset alone. The wall's height changes by at most the two moves' sum each way,
+/// centre's offset alone, and a plane, turned square to the axis about where they meet, by the
+/// circle's radius times the sine between its normal and the axis. The wall's height changes by at most the two moves' sum each way,
 /// so twice it bounds the change round the circle. Infinite for any other surface.
 fn circle_spread(circle: &scx_curve::Circle, of: &[&Surface]) -> f64 {
     let (c, n) = (circle.frame().origin(), circle.frame().z().as_vec());
@@ -926,6 +942,8 @@ fn circle_spread(circle: &scx_curve::Circle, of: &[&Surface]) -> f64 {
             Surface::Torus(k) => {
                 axial(k.frame().origin(), k.frame().z().as_vec()).min(meridian_move(k, c, n, rho))
             }
+            // PF6507: a plane square to the axis (a ring torus sunk a hair into a plate).
+            Surface::Plane(k) => rho * k.frame().z().as_vec().cross(n).length(),
             _ => return f64::INFINITY,
         };
     }
@@ -2293,15 +2311,29 @@ pub(crate) struct Thin {
     /// Each pair (`a`'s face, then `b`'s) at whose tangent section a wall kept elsewhere,
     /// proved thinner than the resolution along it, is pinched to an edge of four fins: built
     /// so (D5), its pieces named and the result recording it (Brett 12-12 ruling (b),
-    /// PF3319).
-    pub(crate) pinched: Vec<[FaceId; 2]>,
+    /// PF3319), with every contact the wall was read at, each once.
+    pub(crate) pinched: Vec<([FaceId; 2], Vec<Seat>)>,
+}
+
+/// A contact of stage 4 a wall is pinched at, or a lens read along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seat {
+    /// A tangent section, by its place in [`FaceFace::sections`].
+    Section(usize),
+    /// A piece of an edge lying along the other side's face, by its place in
+    /// [`FaceFace::lying`].
+    Lying(usize),
+    /// Any other: a coincident pair's film, a corner's edge. No lens is read there.
+    Other,
 }
 
 impl Thin {
     /// A wall pinched at `faces`, recorded once (PF3319).
-    fn pinch(&mut self, faces: [FaceId; 2]) {
-        if !self.pinched.contains(&faces) {
-            self.pinched.push(faces);
+    fn pinch(&mut self, faces: [FaceId; 2], at: Seat) {
+        match self.pinched.iter_mut().find(|(f, _)| *f == faces) {
+            Some((_, seats)) if seats.contains(&at) => {}
+            Some((_, seats)) => seats.push(at),
+            None => self.pinched.push((faces, vec![at])),
         }
     }
 

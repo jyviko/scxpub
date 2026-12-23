@@ -1489,6 +1489,11 @@ fn selected(
     let films = thin.films;
     // PF2819: the guard passed, so each lens found above is left out of the result.
     let mut necks: Vec<(Removed, LinePiece, [FaceId; 2])> = Vec::new();
+    let walls_recorded: Vec<bool> = thin
+        .pinched
+        .iter()
+        .map(|(faces, seats)| crate::removed::walls_recorded(&lenses, *faces, seats))
+        .collect();
     for (lens, named) in lenses {
         // PF6251: a lens with no proved figure is named, and the result owes the figure.
         if lens.bound.is_none() {
@@ -1529,9 +1534,11 @@ fn selected(
     // pair's kept pieces beside the pinch are named and the result records it as the lost
     // pairs are, area at most the smaller face's, bound that times the zone.
     let zone = ops.a.resolution().zone().mm();
-    let lost = thin.lost.iter().map(|f| (f, false));
-    let pinched = thin.pinched.iter().map(|f| (f, true));
-    for (faces, pinch) in lost.chain(pinched) {
+    let lost = thin.lost.iter().map(|f| (f, false, false));
+    let pinched = (thin.pinched.iter())
+        .zip(&walls_recorded)
+        .map(|((f, _), &r)| (f, true, r));
+    for (faces, pinch, wall_recorded) in lost.chain(pinched) {
         let named = |p: &FaceId| warnings.iter().any(|w| w.entity == Entity::Face(*p));
         let pieces: Vec<FaceId> = [Side::A, Side::B]
             .into_iter()
@@ -1540,6 +1547,13 @@ fn selected(
             .filter(|p| kept.contains_key(p) == pinch)
             .collect();
         if !pieces.is_empty() && pieces.iter().all(named) {
+            continue;
+        }
+        // PF6507: no kept piece is pinched there, and the lens the wall was is recorded above
+        // with its own bound (a ring sunk a hair into a plate, a lump of it kept elsewhere).
+        // Only where each contact the wall was read at is such a lens's, with a proved figure:
+        // another is a wall of its own ([`crate::removed::walls_recorded`]).
+        if pieces.is_empty() && wall_recorded {
             continue;
         }
         // PF4210: the solid read lost between a wedge's faces is the wedge, recorded.

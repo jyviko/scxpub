@@ -6429,7 +6429,7 @@ fn dip_stretch(
 /// (`s = z . n`, `n` the plane's normal toward the circle's centre) and whose lowest point
 /// falls `g m t` (`m = M / r`, the sine of the normal's angle to the axis). So the section's
 /// lowest point stands at `s' t - d`, `s' = s - g m`, and no section past `T = d / s'` meets
-/// the plane; `s' <= 0` is the wall running on past it. The section's part past the plane is a
+/// the plane; `s' <= 0`, or `T` past the wall's far end, is the wall running on past it. The section's part past the plane is a
 /// segment at most `d / m` deep, its farthest point from the section's lowest point a chord
 /// end, `sqrt(2 (r + g t) depth)` away: at most the rim's chord times
 /// `sqrt(1 + max(g, 0) T / r)`. The section's lowest point lies `t sqrt(1 + g^2)` along the
@@ -6466,7 +6466,7 @@ fn touch_lens(
     let w = fmath::acos((1.0 - d / big_m).clamp(-1.0, 1.0));
     let chord = 2.0 * r * fmath::sin(0.5 * w);
     let axis = c.frame().z().as_vec();
-    let (z, slope, uv) = ed.fins().find_map(|fin| {
+    let (z, slope, uv, length) = ed.fins().find_map(|fin| {
         let g = ops.of(side).face(fin.face)?;
         // the wall's frame, its axis along `v`, and its radius and slope at `v`
         let (frame, sense, at, slope) = match g.surface() {
@@ -6481,8 +6481,9 @@ fn touch_lens(
             && z.cross(axis).length() * size <= reach
             && (off - z * v_c).length() <= reach;
         // the wall's side of the circle along the axis, from its uv box's heights
-        let v = g.uv_box()?.y_interval().mid();
-        coaxial.then_some((z, slope, v - v_c))
+        let v = g.uv_box()?.y_interval();
+        let length = (v.max() - v_c).abs().max((v.min() - v_c).abs());
+        coaxial.then_some((z, slope, v.mid() - v_c, length))
     })?;
     let (into, g) = if uv >= 0.0 { (z, slope) } else { (-z, -slope) };
     let s = into.dot(n) * hc.signum();
@@ -6491,6 +6492,12 @@ fn touch_lens(
         return None;
     }
     let deep = d / rise;
+    // PF6507: a wall whose far end still passes the plane there runs on past it, as one that
+    // rises by nothing does (a cone lying on its side along a generator, its rise the
+    // rounding of nothing, held a lens 3.6e10 wide at each end).
+    if deep >= length {
+        return None;
+    }
     let extent = deep * fmath::hypot(1.0, g) + chord * (1.0 + g.max(0.0) * deep / r).sqrt() + d;
     extent
         .is_finite()
