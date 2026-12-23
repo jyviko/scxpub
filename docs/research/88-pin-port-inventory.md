@@ -149673,8 +149673,8 @@ Tests and evidence only; no kernel code.
 
 - Two links, runs or blend faces are the same when their whole ordered span is, up to reversal (`same`), and exclude each other when any edge is common (`meets`). A blend face's history names every edge it is over. Each link still holds one edge, so no result changes.
 - Before a link may hold several edges: the readers that take a direction or an end from one edge (`wedge::measured`, `plan::beyond_the_end`, `insert::is_piece`, `after_chained`), closed runs' starting edge, and `sole()` in release builds.
-
-## PF6666 as built (12-23, area-lab-touch-depth-1): a dip between two nets is proved from the nets
+- sampled: none. retries: none.
+## PF6666 as built (12-23): a dip between two nets is proved from the nets
 
 - Case: the case lab's `trim_touch`, five NURBS twins: a round sheet resting on a flat one along a line, or 9e-6 past it (the coincidence is
   1e-5), trim and split. scx refused `touch_depth`, "how far the tool dips is not proved"; the same sheets as a cylinder and a plane were
@@ -149694,9 +149694,8 @@ Tests and evidence only; no kernel code.
 - The pin cuts there (docs/12 `trim-cuts-at-a-touch`): `trim_sheet` and `split_sheet` hand every common edge to `sheet_regions`, no depth
   asked. That is its fault, so nothing is ported.
 - Tests: scx-boolean `trim.rs`: `two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of`,
-  `a_dip_within_the_coincidence_leaves_the_crossing_beside_it`,
-  `a_depth_past_the_tools_own_end_is_refused_as_unproved`, `a_dip_is_read_from_the_face_not_from_its_nets_hidden_return`. The first three replace two tests that held the old refusal. Lab: the five points now
-  expect the refusal by name.
+  `a_dip_within_the_coincidence_leaves_the_crossing_beside_it`, `a_depth_past_the_tools_own_end_is_refused_as_unproved` (these for two that
+  held the old refusal), `a_dip_is_read_from_the_face_not_from_its_nets_hidden_return`. Lab: the five points now expect the refusal by name.
 - A point past the reach is read from the same sheet, so the foot on the whole net, which may be the part outside the face, does not decide it.
 - Cost, instructions of a whole lab run in G, release, main then this, Sample (Prove): `flat_touch_nurbs` 0.425, 0.430 (0.425, 0.430);
   `flat_touch_split_nurbs` 0.425, 0.430 (0.424, 0.430); `flat_dip_9e6_nurbs` 0.443, 0.535 (0.440, 0.534); `round_dip_9e6_nurbs` 0.400, 0.402
