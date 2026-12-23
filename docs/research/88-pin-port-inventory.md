@@ -152408,3 +152408,18 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   tangent: where the case is turned, and on nets with the drum's seam away from the crest. No defect is found. Main left the same pair of the
   torus undecided before this.
 - PF4983 (a round on a cylinder's top rim proved free of overhang) was the same width; its test runs again.
+
+## PF7564 as built (12-24): a join's angle on a face from a wide ring to a narrow one
+
+- **The case.** A G2 round of 9.99 on the rim of a cylinder of radius 10, on its NURBS image (13730#3): the round's face runs
+  from a ring of 10 to one of 0.01. The proof that the face turns back nowhere failed to certify the joint of two arcs, and the
+  Full check then reported the face as folded. The surface has no fold there: the partials on both sides of the joint agree.
+- **Why.** `certify_unfolded` halved the product of the two partials. The product's rounding bound is set by the wide ring and does
+  not shrink with the halving, so beside the narrow ring it stays above the product. `turn_acute` halves both partials at the same
+  parameter and forms the product on each piece, whose bound is then that piece's own. Only positive coefficients, less that bound,
+  certify a piece; the test at a piece's middle and the depth limit can only withhold. It takes about `log2(R / r)` halvings, 10
+  here; the limit is 16, a limit on work: past it the face is not certified, as before.
+- **What still fails:** a face whose one arc does turn back at the joint, and one whose narrow ring is no wider than the zone.
+- tests: `a_wide_ring_run_to_a_narrow_one_is_proved_unfolded_at_its_joints`.
+- slow-downs: a product per piece where one product was halved; a joint decided whole costs what it did.
+- sampled: none. retries: none. pin-shape: none.
