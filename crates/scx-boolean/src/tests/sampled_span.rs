@@ -463,6 +463,7 @@ fn a_refit_held_to_the_domain_keeps_its_image_in_the_zone() {
             TOL,
             None,
             true,
+            [false; 2],
             &mut Budget::unlimited(),
             &Stop::new(),
         )
@@ -555,6 +556,7 @@ fn a_strip_span_the_domain_moves_is_retraced() {
             TOL,
             None,
             held,
+            [false; 2],
             &mut Budget::unlimited(),
             &Stop::new(),
         )

@@ -26,7 +26,7 @@ use scx_surface::Surface;
 
 use super::local::Local;
 use super::rim_curves::{branch_reach, crossing_reach};
-use super::traced::{End, Ends, Node};
+use super::traced::{End, Ends, Node, NodeKind};
 use crate::analytic::Contact;
 use crate::error::SsiError;
 
@@ -59,6 +59,7 @@ pub fn refit(
         tol,
         None,
         false,
+        [false; 2],
         budget,
         stop,
     )
@@ -89,6 +90,18 @@ pub fn refit(
 /// span `walls` names whose own control points the clamp would move is not kept: its bound
 /// is of the pcurves as traced, so it is re-traced as any other, decided before any re-trace.
 ///
+/// An end `shared` names (its start first, [`shared_side_ends`]) is a node on a side both
+/// surfaces share, where they touch: every curve of the answer ends there. The crossing is a
+/// double root there, and Newton stops wherever the residual falls under its bar, up to the
+/// root of that bar away: on a loft's flat wall and a cone off its round end, from uv `1.6e-6`
+/// apart on the two, it stopped `3.1e-6` from the node on one body and `3.0e-4` on another
+/// whose cone's axis stands `5.5e-12` beside the loft's (row PF7191). Where the node is on both
+/// surfaces within the bar a solved end is held to and they touch at the end's own feet
+/// ([`feet`], [`touches`]), it is a solution as it stands and the end is the node, its direction
+/// the branch's own, owing `Owed::TangentContact`; else it is solved as any other end. The pin ends such a trace the same way: at the shared side's
+/// point, with the tangent it came with (`shared_boundary_end`,
+/// `intersect/surface_intersector/p3.rs`).
+///
 /// [`Certificate::walls`]: super::traced::Certificate::walls
 #[allow(clippy::too_many_arguments)]
 pub fn refit_keeping(
@@ -100,6 +113,7 @@ pub fn refit_keeping(
     tol: f64,
     pin: Option<&Licence<'_>>,
     held: bool,
+    shared: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
@@ -122,6 +136,7 @@ pub fn refit_keeping(
         tol,
         pin.is_some(),
         held,
+        shared,
         budget,
         stop,
     )
@@ -138,6 +153,7 @@ fn refit_within(
     tol: f64,
     pin: bool,
     hold: bool,
+    shared: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
@@ -174,6 +190,10 @@ fn refit_within(
                 &walled_t,
                 pin,
                 hold,
+                [
+                    shared[0] && from.0 == d.min() && from.1.is_none(),
+                    shared[1] && to.0 == d.max() && to.1.is_none(),
+                ],
                 budget,
                 stop,
             )?
@@ -574,7 +594,9 @@ fn ends_at(
 /// the strip's width. Not marked `tangent` for that: the normals are not parallel there.
 /// Sampled: the strip read at the end ([`crossing_reach`], `Owed::NetGap`). With `walls` (the
 /// end lies inside spans the branch's certificate proved against the walls) the end is in
-/// the strip whatever its reach (PF3776, ruling 12-13).
+/// the strip whatever its reach (PF3776, ruling 12-13). With `node` (an end of a crossing
+/// branch at a node on a side both surfaces share, [`refit_keeping`]) the point is the
+/// branch's own, not solved, where it lies on both surfaces within the bar and they touch there.
 #[allow(clippy::too_many_arguments)]
 fn onto(
     e: Ends3,
@@ -583,10 +605,11 @@ fn onto(
     tol: f64,
     chord: Option<Vec3>,
     side: Approach,
-    strip: bool,
-    walls: bool,
+    [strip, walls]: [bool; 2],
     pin: bool,
+    node: bool,
 ) -> Option<Ends3> {
+    let node = node && contact == Contact::Transversal;
     let v3 = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     let x0 = Point3::new(e.space.at[0], e.space.at[1], e.space.at[2]);
     let n = Vec3::from(v3(e.space.d1).normalized()?);
@@ -634,7 +657,21 @@ fn onto(
             uv,
         ));
     }
-    let steps = if touch.is_some() { 0 } else { ONTO_STEPS };
+    // A node on both surfaces is a solution already, of a system singular where they touch. Read
+    // at the end's own feet, not at the node's stored uv: the walls may read parallel at that and
+    // cross at a small angle here, where the solve is regular (`rod_into_thread`'s rods moved
+    // three microns down: the sine of their normals 7.5e-6; at a loft's node 3.5e-9).
+    if node
+        && let Some((at, residual)) = feet(x0, uv, surfaces).filter(|f| f.1 <= tol / 16.0)
+        && touches(at, surfaces) == Some(true)
+    {
+        let d1 = [
+            partials(surfaces[0], at[0]).map(|(_, u, v)| (u, v))?,
+            partials(surfaces[1], at[1]).map(|(_, u, v)| (u, v))?,
+        ];
+        settled = Some((x0, d1, residual, at));
+    }
+    let steps = if settled.is_some() { 0 } else { ONTO_STEPS };
     for step in 0..steps {
         let (pa, au, av) = partials(surfaces[0], uv[0])?;
         let (pb, bu, bv) = partials(surfaces[1], uv[1])?;
@@ -1046,6 +1083,30 @@ fn touching(
     within_bar
 }
 
+/// The feet of `p` on the two surfaces beside `uv`, and its larger distance from them: Gauss
+/// steps in each surface's own tangent plane, which settle at once for a point on it. `None`
+/// where a surface has no tangent plane there.
+fn feet(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> Option<([Point2; 2], f64)> {
+    let foot = |s: &Surface, mut q: Point2| {
+        for _ in 0..FOOT_STEPS {
+            let t = turn(s, q)?;
+            let (a, b, c) = (t.su.dot(t.su), t.su.dot(t.sv), t.sv.dot(t.sv));
+            let (det, d) = (a * c - b * b, p - t.p);
+            let (ru, rv) = (t.su.dot(d), t.sv.dot(d));
+            q = Point2::new(q.x + (c * ru - b * rv) / det, q.y + (a * rv - b * ru) / det);
+        }
+        let off = s.point(q).distance(p);
+        off.is_finite().then_some((q, off))
+    };
+    let ([a, b], [ua, ub]) = (surfaces, uv);
+    let ((qa, da), (qb, db)) = (foot(a, ua)?, foot(b, ub)?);
+    Some(([qa, qb], da.max(db)))
+}
+
+/// The Gauss steps [`feet`] takes: each squares the distance left for a point on the surface,
+/// and the guide starts within microns of it.
+const FOOT_STEPS: usize = 3;
+
 /// The share of the tolerance a step of [`touching`] moves its points by when it has settled.
 const CONTACT_STEP: f64 = 1e-3;
 
@@ -1163,6 +1224,7 @@ fn hermite_spans(
     walled: &[[f64; 2]],
     pin: bool,
     hold: bool,
+    shared: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Vec<Span3>, bool)>, SsiError> {
@@ -1182,12 +1244,14 @@ fn hermite_spans(
                 tol,
                 None,
                 side,
-                strip,
-                in_walls(t),
+                [strip, in_walls(t)],
                 pin,
+                false,
             )
         })
     };
+    // An end of the branch at a node on a side both surfaces share ([`refit_keeping`]).
+    let at_node = |t: f64| (shared[0] && t == lo) || (shared[1] && t == hi);
     // The branch's own ends take the guide's derivative from inside any speck span there
     // ([`inside_specks`], row `PF3473`).
     let solved_end = |t: f64, side: Approach| {
@@ -1206,9 +1270,9 @@ fn hermite_spans(
             tol,
             None,
             side,
-            strip,
-            in_walls(t),
+            [strip, in_walls(t)],
             pin,
+            at_node(t),
         )
     };
     // An end at a kept span ([`refit_keeping`]) is the traced point, not solved. Its residual
@@ -1249,9 +1313,9 @@ fn hermite_spans(
                 tol,
                 Some(c),
                 side,
-                strip,
-                in_walls(e.t),
+                [strip, in_walls(e.t)],
                 pin,
+                at_node(e.t),
             )
         })
     };
@@ -1679,6 +1743,22 @@ pub fn ends_at_touch(ends: &Ends, nodes: &[Node], surfaces: [&Surface; 2]) -> bo
         End::Node(k) => nodes
             .get(k)
             .is_some_and(|n| touches(n.uv, surfaces) == Some(true)),
+        End::Rim(_) => false,
+    })
+}
+
+/// Which ends of a branch with ends `ends` (its start, its end) are a node on a side both
+/// surfaces share ([`NodeKind::Stretch`]) where they touch ([`touches`]): the pin's junction of
+/// a trace with such a side (`shared_boundary_end`). [`refit_keeping`] keeps such an end.
+#[must_use]
+pub fn shared_side_ends(ends: &Ends, nodes: &[Node], surfaces: [&Surface; 2]) -> [bool; 2] {
+    let Ends::Open { start, end } = *ends else {
+        return [false; 2];
+    };
+    [start, end].map(|e| match e {
+        End::Node(k) => nodes
+            .get(k)
+            .is_some_and(|n| n.kind == NodeKind::Stretch && touches(n.uv, surfaces) == Some(true)),
         End::Rim(_) => false,
     })
 }
@@ -2584,5 +2664,103 @@ mod tests {
         assert_eq!(inside_specks(&c, 1.0 + 2e-9, Approach::Below, 1e-6), 1.0);
         let c = chain_along_x(&[0.0, 1e-9, 2e-9], 2e-9);
         assert_eq!(inside_specks(&c, 2e-9, Approach::Below, 1e-6), 1e-9);
+    }
+
+    /// A ball of radius 3 about the origin and a rod of radius `1 - thin` along z about (2, 0)
+    /// touch from inside at (3, 0, 0), where their one curve `(2 + cos t, sin t,
+    /// 2 sqrt(2) sin(t / 2))` crosses itself, its two arms not square to each other. The refit
+    /// of the arm from that node on, the node's end told as one where they touch.
+    fn refit_from_the_touch(thin: f64) -> Option<(NurbsCurve<3>, [Curve2; 2], Taken)> {
+        use scx_num::fmath::{cos, sin};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_surface::{Cylinder, Sphere};
+        let about = |x: f64| {
+            let (z, u) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            Frame::new(Point3::new(x, 0.0, 0.0), z, u).unwrap()
+        };
+        let a = Sphere::new(about(0.0), Length::from_mm(3.0), Sense::Forward).unwrap();
+        let b = Cylinder::new(about(2.0), Length::from_mm(1.0 - thin), Sense::Forward).unwrap();
+        let (a, b) = (Surface::Sphere(a), Surface::Cylinder(b));
+        // The point's foot on `s` and its velocity there along `t`.
+        let on = |s: &Surface, p: Point3, t: Vec3| {
+            let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+            let uv = s.chart_parameters(p, None, f64::INFINITY, budget, stop);
+            let uv = uv.unwrap().unwrap();
+            let j = s.jet::<1>(uv, [Approach::Above; 2]);
+            let (su, sv) = (j.get(1, 0).unwrap(), j.get(0, 1).unwrap());
+            Jet {
+                at: [uv.x, uv.y],
+                d1: [t.dot(su) / su.dot(su), t.dot(sv) / sv.dot(sv)],
+            }
+        };
+        let high = 2.0 * core::f64::consts::SQRT_2;
+        let at = |t: f64| {
+            let p = Point3::new(2.0 + cos(t), sin(t), high * sin(t / 2.0));
+            let d = Vec3::new(-sin(t), cos(t), high / 2.0 * cos(t / 2.0));
+            let space = Jet {
+                at: [p.x, p.y, p.z],
+                d1: [d.x, d.y, d.z],
+            };
+            (space, on(&a, p, d), on(&b, p, d))
+        };
+        let n = 32;
+        let h = 0.5 / f64::from(n);
+        let spans: Vec<Span3> = (0..n)
+            .map(|i| {
+                let (from, to) = (f64::from(i) * h, f64::from(i + 1) * h);
+                let ((p, pa, pb), (q, qa, qb)) = (at(from), at(to));
+                Span3 {
+                    from,
+                    to,
+                    space: hermite(&p, &q, h),
+                    uv: (hermite(&pa, &qa, h), hermite(&pb, &qb, h)),
+                    strip: false,
+                    walls: false,
+                    residual: [None; 2],
+                    pin_measure: false,
+                }
+            })
+            .collect();
+        let curve = chain(&spans, |s| s.space).unwrap();
+        let uv = [
+            chain(&spans, |s| s.uv.0).unwrap(),
+            chain(&spans, |s| s.uv.1).unwrap(),
+        ]
+        .map(|c| Curve2::Nurbs(Arc::new(c)));
+        refit_keeping(
+            &curve,
+            &uv,
+            Contact::Transversal,
+            &[],
+            [&a, &b],
+            5e-6,
+            None,
+            false,
+            [true, false],
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    /// Row PF7191: a branch's end at a node on both surfaces, where they touch, is the node to
+    /// the bit, and owes the tangent proof.
+    #[test]
+    fn an_end_at_a_shared_side_s_touch_is_the_node() {
+        let (curve, _, taken) = refit_from_the_touch(0.0).unwrap();
+        let [x, y, z] = curve.point(curve.domain().min(), Approach::Above).unwrap();
+        let off = Point3::new(x, y, z).distance(Point3::new(3.0, 0.0, 0.0));
+        assert!(off < 1e-12, "{off:e}");
+        assert!(taken.dev <= 5e-6, "{:e}", taken.dev);
+        assert_eq!(taken.owed, Owed::TangentContact);
+    }
+
+    /// The control: with the rod `2e-5` thinner, twice the resolution, the two do not
+    /// touch there and no curve of theirs starts at the node. Told that they do, the refit
+    /// still finds no end and gives nothing.
+    #[test]
+    fn an_end_said_to_be_a_node_where_the_surfaces_stand_apart_is_refused() {
+        assert!(refit_from_the_touch(2e-5).is_none());
     }
 }

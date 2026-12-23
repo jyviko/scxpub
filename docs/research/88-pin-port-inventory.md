@@ -149451,3 +149451,37 @@ Tests and evidence only; no kernel code.
 - Two links, runs or blend faces are the same when their whole ordered span is, up to reversal (`same`), and exclude each other when any edge is common (`meets`). A blend face's history names every edge it is over. Each link still holds one edge, so no result changes.
 - Before a link may hold several edges: the readers that take a direction or an end from one edge (`wedge::measured`, `plan::beyond_the_end`, `insert::is_piece`, `after_chained`), closed runs' starting edge, and `sole()` in release builds.
 - sampled: none. retries: none.
+## PF7191 as built (12-23): a re-trace keeps its end at a node on a side both surfaces share
+
+- Case: a loft from a circle (r 100) to a slot 600 x 80 lifted 300, and a cone tapered 6 degrees off the same circle (the pin's
+  `a_tapered_join_on_a_lofts_circular_end_is_one_body`, solidcore#3718). Under Sample the call SolidCraft makes was refused (`AfterFoot`,
+  a loose section), under Prove too (`SsiPair Nurbs/Cone Uncertified`).
+- Cause: each flat side wall of the loft holds the circle, as the cone does, and at two points of it the two surfaces touch. There their
+  second curve leaves the circle and climbs the wall. The march ends every curve at those points to the bit. The re-trace as Hermite spans
+  (PF4809, BO40) then solved each end as a crossing. At a touch the crossing is a double root: Newton's residual is under its bar over the
+  square root of that bar round the point, and it stops wherever it is there. The same end moved 3.1e-6 on one body and 3.0e-4 on another,
+  whose cone's axis reads back 5.5e-12 beside the loft's; so no distance told the ends to hold from the others (the earlier attempt).
+  On the wall's second curve it did not settle at all, the curve stayed as marched and was recorded at 2.3e-4 and 3.2e-4.
+- Fix: an end at a node on a side both surfaces share (`NodeKind::Stretch`), where they touch, is the node (`general::shared_side_ends`,
+  kept by `refit_keeping`), where that point lies on both surfaces within the bar `onto` holds a solved end to (a sixteenth of `tol`,
+  its feet on the two found by `feet`) and the two touch at those feet (`touches`, the bar `onto` reads for normals with no crossing
+  direction). It is a solution as it stands, of a system singular there; what sent the solve off was the two
+  pcurves' uv at the node, 1.6e-6 apart. The branch keeps its own direction. Any other end is solved as before.
+- Tried and dropped: solving the end as the surfaces' contact (`touching`). It moved the loft's ends by 1.1e-6 to 2.5e-6, one end of
+  `a_rod_moved_up_along_the_rim_reads_its_proven_stretch` by 5.6e-8 off the curves it shares that node with, and one of
+  `a_joined_run_past_a_bend_s_axis_builds_exact` by 1.1e-4 along a rim its walls are tangent on. No distance parts these. The node's
+  kind does: the last is a crossing's node, on no shared side. Also dropped: reading the touch at the node's record instead of the end.
+  On the four `rod_into_thread` `.._moved_three_microns_down_.._sampled` the walls read parallel at the node's stored uv but cross at the
+  end's own feet (sine of the normals 7.5e-6; 1.5e-9 to 3.5e-9 at the loft's ends): kept there, the edge was `Sharp`. That end is solved.
+- Pin: `shared_boundary_end` (`surface_intersector/p3.rs`, solidcore#3718) ends a trace that reaches a side both surfaces share at that
+  side's point, with the tangent it came with. The same rule here, at the re-trace, as scx's march has the node already.
+- Numbers, on one pair of bodies (scx's loft handed to the pin by STEP): Intersect pin 6151107.197766229, scx 6151107.197766230,
+  quadrature 6151107.197766226; Union pin and scx 16601016.13412132. The four climbing edges are now known to 4.84e-6.
+  The pin's test on its own loft gives another number because its loft's walls are another surface.
+- Tests: `scx-blend` `tapered_join` (the call, the whole circle, 2 m off the origin, on NURBS twins, and Prove's record), `scx-ssi`
+  `an_end_at_a_shared_side_s_touch_is_the_node` (a ball and a rod touching inside it, closed form) and its control, the rod 2e-5 thinner:
+  `an_end_said_to_be_a_node_where_the_surfaces_stand_apart_is_refused`.
+- Open: under Prove the cone off the whole, unsplit circle is refused as before (`EdgeSurface`), and the cut's Full check leaves pairs
+  undecided. A cone moved 3e-6 aside, its circle within the resolution of the loft's and not on it, is refused as before
+  (`AfterFoot`) and the pin builds it (Intersect 6151107.197766221); 1e-5 aside both refuse, 3e-5 aside both build.
+- sampled: no new site; `refit_keeping`'s ends owe `Owed::TangentContact`, as before. retries: none. splits: none. No pin function's state changes.
