@@ -152190,6 +152190,11 @@ plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe 
   framed square to its first tangent, so its section is not the drawn one carried there: each piece is asked with the drawn section and with the section squared at every corner its run may start at
   (`Route::sections`; which corners are cut is settled later), and before an open path's first corner with the drawn one alone (t2, 1233B: a later run's rim stood 5.7e-8 past the plane where the carried one stopped short). A section leaning on its path within the frames' 1e-8 is asked at both ends of an arc, and at a line's free end, as it stands: squared to the path it lost 1.6e-7 at a bend's free start (t2,
   1230P). Between an arc's ends, and for a point passing the normal just inside one, it is allowed what the lean can add (`leaning`).
+  **Round a closed path** (t2, 1234V) a run that no closing cut stops goes on through the first piece, and its section is what the way round has made of it: a path of right corners out of
+  one plane turns it by a quarter. The closing joint is a corner there by the path's own rule (`Path::alike`, by which the run is swept), and a place a run may start square at by the frames'
+  (`Route::of`); the two differ for a path read smooth for its profile's reach. Before, no turn was taken there, and the section passed over the start turned some other way. The hulls in front stood on the drawn section alone and
+  ruled such a run's pieces out: each piece is held as drawn and as a way round leaves it, and a profile's plane off its path (within the zone) is charged as well
+  (`a_mitre_is_asked_of_a_profile_off_its_path`: 4e-6 past the plane, ruled out before). A tilted chain is not on this route.
   On this path the touch is `d` = `50 sqrt 2` = 70.710678: mitred there (1,321,977.315), every swept point from the least past it (1,323,433.5). With the rounded first bend the
   plane leans by 2.3e-5 rad and the threshold is 70.712315; the slow test asks 70.7 and 70.73. It was the zone at first (`50 sqrt 2` + 2e-5): with exact arcs the
   mitre was then refused from about 1e-5 to 1.9e-5 past the touch, `SsiPair` `Unresolved` between the bend's torus and the mitre plane 5e-6 to 1e-5 into it, sizes main
