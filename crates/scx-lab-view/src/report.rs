@@ -50,7 +50,8 @@ pub struct Capture {
     /// The comparison with solidcore: both kernels' numbers as it gave them, or why there is
     /// none.
     pub comparison: Json,
-    /// How long each stage took to reach the screen, seconds.
+    /// How long each step itself took, seconds, named for its kernel
+    /// ([`crate::pin::TimingTable::took`]).
     pub timings: Vec<(String, f64)>,
 }
 

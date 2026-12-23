@@ -178,12 +178,10 @@ pub struct App {
     pin_pick: Option<Pick>,
     /// The last geometry generation handed out (both views draw from one count).
     generations: u64,
-    /// The frame's time (egui's, seconds), when the newest request was asked, and how long
-    /// each of its stages took to reach the screen: the per-edit timing, shown under the
-    /// view and logged (the console in the browser, stderr natively).
+    /// The frame's time (egui's, seconds) and when the newest request was asked: the moments
+    /// its stages reach the screen are logged from it (the console, stderr natively).
     now: f64,
     asked: f64,
-    timings: Vec<(String, f64)>,
     /// What scx's stages took where they ran, for the newest request (the details panel).
     scx_times: crate::pin::ScxTimes,
     /// scx's side of the newest request for the comparison (lab-one-build-1): pending, its
@@ -318,7 +316,6 @@ impl App {
             scx_times: crate::pin::ScxTimes::default(),
             gate: crate::pin::PinGate::default(),
             full_queued: false,
-            timings: Vec::new(),
             camera: Camera::framing([0.0; 3], 10.0),
             fit: true,
             faces: true,
@@ -634,18 +631,20 @@ impl App {
     fn start_full(&mut self) {
         self.full_queued = false;
         self.asked = self.now;
-        self.timings.clear();
         self.check_failed = None;
         self.checking = Some(Scope::Full);
         let req = self.request();
         self.runner.check(req, Scope::Full);
     }
 
-    /// Notes that a stage of the newest request reached the screen now.
-    fn timed(&mut self, stage: &str) {
+    /// Logs the moment a stage of the newest request reached the screen, counted from the
+    /// request: not how long it took, so shown and reported nowhere (PF7194).
+    fn timed(&self, stage: &str) {
         let dt = self.now - self.asked;
-        log(&format!("lab-timing seq={} {stage}={dt:.3}", self.seq));
-        self.timings.push((stage.to_string(), dt));
+        log(&format!(
+            "lab-timing seq={} {stage} on screen after {dt:.3}",
+            self.seq
+        ));
     }
 
     /// The current point or mode changed: a new request, built at once (row PF5901); `held`
@@ -658,7 +657,6 @@ impl App {
         }
         self.seq += 1;
         self.asked = self.now;
-        self.timings.clear();
         self.scx_times = crate::pin::ScxTimes::default();
         self.gate.input(self.seq);
         self.full_queued = false;
@@ -898,7 +896,7 @@ impl App {
             self.report.as_ref().map(|(s, r)| (*s, &**r)),
             scx_failed,
             comparison,
-            &self.timings,
+            &self.times().took(),
         );
         self.reporting = Some((capture, String::new()));
         self.report_note.clear();
@@ -2112,16 +2110,20 @@ impl App {
         );
     }
 
+    /// How long each step of the request shown took, by kernel.
+    fn times(&self) -> crate::pin::TimingTable {
+        crate::pin::timing_table(&self.scx_times, self.side(), cfg!(target_arch = "wasm32"))
+    }
+
     /// Each kernel's time for the request shown, measured where the work ran (PF5889): a
     /// row per stage, a column per kernel ([`crate::pin::timing_table`]), a dash where a kernel
     /// has no time for a stage; the times of no kernel's stage below it.
     fn timing_table(&self, ui: &mut egui::Ui) {
-        let t =
-            crate::pin::timing_table(&self.scx_times, self.side(), cfg!(target_arch = "wasm32"));
+        let t = self.times();
         if t.rows.is_empty() && t.other.is_empty() {
             return;
         }
-        egui::CollapsingHeader::new(RichText::new("timings (in-process)").strong())
+        egui::CollapsingHeader::new(RichText::new("how long each step took (in-process)").strong())
             .default_open(true)
             .show(ui, |ui| {
                 if !t.rows.is_empty() {
@@ -2334,15 +2336,11 @@ impl App {
             lines.insert(0, ("scx".to_string(), Color32::from_rgb(20, 20, 26)));
         }
         overlay(ui, rect, lines);
-        if !self.timings.is_empty() {
-            let t: Vec<String> = self
-                .timings
-                .iter()
-                .map(|(k, v)| format!("{k} {v:.2} s"))
-                .collect();
+        let took = self.times().lines();
+        if !took.is_empty() {
             let painter = ui.painter().with_clip_rect(whole);
             let galley = painter.layout_no_wrap(
-                format!("edit to screen: {}", t.join(", ")),
+                took.join("\n"),
                 egui::FontId::proportional(12.0),
                 Color32::from_rgb(60, 60, 70),
             );
