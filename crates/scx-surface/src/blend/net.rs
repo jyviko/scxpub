@@ -3273,6 +3273,10 @@ fn closing_controls(
     t: f64,
 ) -> Result<Vec<Hom<f64>>, NetError> {
     let no = NetError::Station(StationError::Undecided { t, residual: None });
+    if layout == Layout::Chord {
+        let feet = station::points_at(blend, c.at(t)).ok_or(no)?;
+        return Ok(feet.map(|f| hom(f, 1.0)).to_vec());
+    }
     let f = station::feet_at(blend, t, c.at(t)).ok_or(no)?;
     let [c1, c2] = f.centres;
     let [r1, _] = f.radii;

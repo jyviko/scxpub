@@ -1697,6 +1697,20 @@ pub(super) fn feet_at(blend: &Blend, t: f64, uv: [Point2; 2]) -> Option<Placed> 
     })
 }
 
+/// The feet's points at the parameters `uv`, nothing else of the section read: a chord's
+/// section is its two feet, and at the end of a piece that closes at a tangent point (row
+/// `PF1992`) they are one point, with no chord for a held length to be read along
+/// ([`feet_at`]). `None` where a jet is missing or a point is not finite.
+pub(super) fn points_at(blend: &Blend, uv: [Point2; 2]) -> Option<[Vec3; 2]> {
+    let [s1, s2] = blend.supports();
+    let [u1, u2] = uv;
+    let p = [
+        foot(&jet_at(s1.surface(), u1)?, s1.side().sign()).p,
+        foot(&jet_at(s2.surface(), u2)?, s2.side().sign()).p,
+    ];
+    p.iter().all(|&x| vec_finite(x)).then_some(p)
+}
+
 /// The feet [`feet_at`] reads.
 pub(super) struct Placed {
     /// The points.

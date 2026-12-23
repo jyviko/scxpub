@@ -2185,3 +2185,28 @@ fn the_length_to_a_foot_on_the_seam_is_none_of_the_round() {
     let chord = (foot - from).length();
     assert!(chord > 1e-7 && (len - chord).abs() < 1e-14, "{len} {chord}");
 }
+
+/// Row `PF1992`: where a held chamfer closes at a tangent end its section is its two feet, one
+/// point, with no chord for a held length to be read along: the section's own limit. There the
+/// feet stand on the edge exactly; a little before the end the points are the ones the whole
+/// section reads, and they run to the edge as the chord does.
+#[test]
+fn a_closed_chord_section_is_its_two_feet() {
+    let c = Vec3::new(1.0, 0.0, 0.0);
+    let reach = Vec3::new(0.99, -1.0, 0.0).length();
+    // the seed fraction 1 puts both feet at the asked distance, 0 on the edge
+    let (b, whole) = round_and_plane_blend(0.99, 1.57, 1.0, 1.0);
+    assert!((super::points_at(&b, whole).unwrap()[1] - c).length() > 0.99 * reach);
+    let (b, at_end) = round_and_plane_blend(0.99, 1.57, 1.0, 0.0);
+    assert!(super::feet_at(&b, 0.0, at_end).is_none());
+    for p in super::points_at(&b, at_end).unwrap() {
+        assert!((p - c).length() <= 1e-15, "{p:?}");
+    }
+    for short in [1e-3, 1e-6] {
+        let (b, near) = round_and_plane_blend(0.99, 1.57, 1.0, short);
+        let read = super::feet_at(&b, 0.0, near).unwrap().p;
+        assert_eq!(super::points_at(&b, near).unwrap(), read, "{short}");
+        let off = (read[1] - c).length() / reach;
+        assert!((off - short).abs() <= 1e-9, "{short}: {off}");
+    }
+}
