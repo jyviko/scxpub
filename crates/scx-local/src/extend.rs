@@ -71,6 +71,10 @@
 //! meeting it tangent, that face's continuing edge, each face grown alone as a one-face sheet
 //! is and the seams kept shared ([`ExtendRefusal::PickAcross`] across a crease not picked on
 //! both sides, [`ExtendRefusal::Parts`] where the grown faces do not meet again).
+//! So does a sheet with a NURBS or procedural face picked beside faces neither route takes. There a
+//! side runs on free past a corner where the face beside it cannot grow (its next edge carries
+//! another face), as it does on a sheet of planes: the corner stays, and the rest of the side is an
+//! edge of the grown face alone.
 //!
 //! A centre or pole reached, or passed, is refused ([`ExtendRefusal::PastCentre`]).
 //!
@@ -310,9 +314,8 @@ pub enum ExtendRefusal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExtendUnsupported {
-    /// The face is on a procedural surface, or on a NURBS surface beside faces other than
-    /// planes (or beside planes and other NURBS faces), with holes, or with more than one
-    /// edge picked: no distance across it is built (research 78, `LO8n` as built; a one-face
+    /// The face is on a procedural surface no net stands for, or on a NURBS surface with holes or
+    /// with more than one edge picked: no distance across it is built (research 78, `LO8n` as built; a one-face
     /// NURBS sheet grows by its surface's extension, the pin's `surface_grown`, and a sheet of
     /// NURBS faces that are the pieces of one surface by that surface's, the pin's
     /// `pieces_extended`).
@@ -480,7 +483,7 @@ pub fn extend_sheet(
         } else if wise || several_nurbs(sheet) {
             // perf: each grown face taken alone, as SolidCraft's `continued` takes it, a copy of
             // the sheet less its other faces per grown face.
-            let grow = grown(sheet, &picked, &mut x.seams, x.work.budget, stop)?;
+            let (grow, free) = grown(sheet, &picked, &mut x.seams, x.work.budget, stop)?;
             let mut alone: BTreeMap<FaceId, Brep> = BTreeMap::new();
             for &f in grow.keys() {
                 let others: Vec<FaceId> = sheet
@@ -490,7 +493,7 @@ pub fn extend_sheet(
                     .collect();
                 alone.insert(f, remove_faces(sheet, &others, cx)?.done.body);
             }
-            x.face_by_face(&grow, &alone, proofs, how)?
+            x.face_by_face(&grow, &free, &alone, proofs, how)?
         } else {
             x.by_kind(&picked, proofs, how)?
         };
@@ -2441,7 +2444,8 @@ fn corner_on(plan: &Plan, v: VertexId) -> Result<Point3, LocalError> {
 /// Whether a sheet of several faces grows face by face, as the pin's SolidCraft `continued`
 /// grows every sheet of several faces (each face alone by its kind's route): where a picked
 /// edge's face grows its trim within its surface ([`curved::trims_within`]: a curved face's
-/// edge with no closed-form curve at a distance, or a NURBS face trimmed within it), or a
+/// edge with no closed-form curve at a distance, or a NURBS face trimmed within it), is a free-form
+/// face among faces no other route grows it with ([`free_form_among`]), or a
 /// NURBS face is trimmed within its surface whatever is picked ([`curved::off_box`]), which
 /// no route by surface extension grows. Chosen up front from the geometry.
 fn face_wise(sheet: &Brep, picked: &BTreeSet<EdgeId>, band: f64) -> bool {
@@ -2455,7 +2459,32 @@ fn face_wise(sheet: &Brep, picked: &BTreeSet<EdgeId>, band: f64) -> bool {
                 .edge(e)
                 .and_then(|x| x.fins().next())
                 .and_then(|fin| sheet.face(fin.face))
-                .is_some_and(|f| curved::trims_within(f, e, band))
+                .is_some_and(|f| curved::trims_within(f, e, band) || free_form_among(sheet, f, e))
+        })
+}
+
+/// Whether `f`, a NURBS or procedural face of a sheet of several, grown past its edge `e`, stands
+/// among faces no other route grows it with: faces other than planes ([`Grow::nurbs`] takes one
+/// NURBS face and planes) that are not all NURBS ([`Grow::pieces`]), or a plane whose edge going
+/// on from the grown face's side is shared too (that plane cannot grow as a leg, and the side runs
+/// on free, [`free_side`]).
+fn free_form_among(sheet: &Brep, f: scx_brep::Face<'_>, e: EdgeId) -> bool {
+    if !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) || several_nurbs(sheet) {
+        return false;
+    }
+    !nurbs_and_planes(sheet)
+        || next_to(sheet, f.id(), e).is_ok_and(|sides| {
+            sides.into_iter().any(|(side, at)| {
+                let across = sheet.edge(side).into_iter().flat_map(|x| {
+                    x.fins()
+                        .map(|fin| fin.face)
+                        .filter(|&g| g != f.id())
+                        .collect::<Vec<_>>()
+                });
+                across
+                    .filter_map(|g| goes_on(sheet, g, side, at).ok().flatten())
+                    .any(|cont| sheet.edge(cont).is_some_and(|x| x.fins().len() > 1))
+            })
         })
 }
 
@@ -2918,9 +2947,11 @@ impl Grow<'_, '_> {
     /// [`ExtendUnsupported::NotSide`], as a one-face sheet with two picks is (SolidCraft
     /// extends such a face once per edge). Every face, edge and vertex is the one it was. All
     /// along, each face moves the distance itself and a corner may be a step ([`Grow::step`]).
+    /// A side of `free` runs on past its corner as the grown face's alone ([`Grow::leave_corner`]).
     fn face_by_face(
         &mut self,
         grow: &BTreeMap<FaceId, BTreeSet<EdgeId>>,
+        free: &[FreeSide],
         alone: &BTreeMap<FaceId, Brep>,
         proofs: Proofs,
         how: Continuation,
@@ -2954,10 +2985,13 @@ impl Grow<'_, '_> {
         // Which face's plan gave each seam's run-on, to check it on the other face.
         let mut seams: BTreeMap<EdgeId, FaceId> = BTreeMap::new();
         for (&face, &e) in &picks {
-            let (one, owed) = match made.remove(&face) {
+            let (mut one, owed) = match made.remove(&face) {
                 Some(grown) => grown,
                 None => self.alone_grown(alone, (face, e), self.d, proofs, how)?,
             };
+            for side in free.iter().filter(|x| x.face == face) {
+                self.leave_corner(side, e, &mut one)?;
+            }
             self.owed.extend(owed);
             for (v, p) in one.vertices {
                 match plan.vertices.get(&v) {
@@ -3009,6 +3043,69 @@ impl Grow<'_, '_> {
             }
         }
         Ok(plan)
+    }
+
+    /// The side `free` of a face grown alone past its edge `e` (`one`, its plan), left at the
+    /// corner the faces round it share: the side up to it is the edge it was, and what the grown
+    /// face runs on past it is one new edge of that face alone (the pin's `continued`, which sews
+    /// the lengthened side back split where the corner lies on it). A plan that adds its own piece
+    /// from the corner keeps it. [`ExtendRefusal::Parts`] where the side is not carried on from the
+    /// corner, or the grown surface no longer holds the side.
+    fn leave_corner(
+        &mut self,
+        free: &FreeSide,
+        e: EdgeId,
+        one: &mut Plan,
+    ) -> Result<(), LocalError> {
+        let &FreeSide { face, side, at } = free;
+        self.free.insert(face);
+        if one.added.iter().any(|a| a.at == at && a.edge == e) {
+            return Ok(());
+        }
+        let body = self.work.body;
+        let parts = || LocalError::from(ExtendRefusal::Parts(side));
+        let sv = body.edge(side).ok_or_else(|| absent(side.into()))?;
+        let EdgeShape::Curve {
+            curve: old,
+            interval: was,
+        } = &sv.geometry().shape
+        else {
+            return Err(parts());
+        };
+        let corner = body.vertex(at).ok_or_else(|| absent(at.into()))?.point();
+        let far = one.vertices.remove(&at).ok_or_else(parts)?;
+        let (curve, over) = one.edges.remove(&side).ok_or_else(parts)?;
+        let at_max = sv.ends()[1] == at;
+        let carry = Carry::of(
+            (&curve, over),
+            (old, *was),
+            at_max,
+            corner,
+            self.work.tol,
+            self.work.budget,
+            self.work.stop,
+        )?
+        .ok_or_else(parts)?;
+        if let Some(s) = one.surfaces.get(&face)
+            && scx_surface::pcurve_of(old, s, *was, self.work.res).is_err()
+        {
+            return Err(parts());
+        }
+        let from = if at_max {
+            carry.past.min()
+        } else {
+            carry.past.max()
+        };
+        let leg = carry.rest(from, far).ok_or_else(parts)?;
+        one.added.push(Added {
+            at,
+            to: far,
+            edge: e,
+            face,
+            slot: slot(body, face, side, e, at)?,
+            legs: vec![leg],
+        });
+        Ok(())
     }
 
     /// Face `face` of the sheet taken alone (`alone`, its ids kept) and grown `d` past its
@@ -3716,14 +3813,20 @@ impl Seams {
 /// past its continuing edge anyway. A side between more than two faces, one whose continuing
 /// edge is not a boundary edge of the outer loop across, or the only side of the face across
 /// is [`ExtendUnsupported::Vertex`] at their shared vertex.
+///
+/// With them the sides that run on free past a corner ([`free_side`]): the face across cannot grow
+/// there, so the grown one goes on alone. A second face grown past an edge ending at that corner
+/// is [`ExtendRefusal::CrossesAtCorner`].
+#[allow(clippy::type_complexity)]
 fn grown(
     body: &Brep,
     picked: &BTreeSet<EdgeId>,
     seams: &mut Seams,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<BTreeMap<FaceId, BTreeSet<EdgeId>>, LocalError> {
+) -> Result<(BTreeMap<FaceId, BTreeSet<EdgeId>>, Vec<FreeSide>), LocalError> {
     let mut grow: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
+    let mut free: Vec<FreeSide> = Vec::new();
     let mut todo: Vec<(EdgeId, FaceId)> = Vec::new();
     for &e in picked {
         let f = body
@@ -3755,6 +3858,10 @@ fn grown(
                 }
                 _ => return Err(ExtendUnsupported::Vertex(at).into()),
             };
+            if free_side(body, f, (side, at), seams, budget, stop)? {
+                free.push(FreeSide { face: f, side, at });
+                continue;
+            }
             let cont = continuing(body, g, side, at)?;
             let is_smooth = seams.smooth(body, side, budget, stop)?;
             if is_smooth {
@@ -3769,7 +3876,26 @@ fn grown(
             return Err(ExtendRefusal::PickAcross(cont).into());
         }
     }
-    Ok(grow)
+    for x in &free {
+        let others = grow.iter().filter(|(g, _)| **g != x.face);
+        for &e in others.flat_map(|(_, edges)| edges) {
+            let ends = body.edge(e).ok_or_else(|| absent(e.into()))?.ends();
+            if ends.contains(&x.at) {
+                return Err(ExtendRefusal::CrossesAtCorner(e).into());
+            }
+        }
+    }
+    Ok((grow, free))
+}
+
+/// A side of a grown face that runs on free past a corner of the face beside it.
+struct FreeSide {
+    /// The face that grows.
+    face: FaceId,
+    /// Its side, shared with the face beside it.
+    side: EdgeId,
+    /// The corner.
+    at: VertexId,
 }
 
 /// The faces `picked` grows and the edge each grows past, as [`grown`] walks them, refusing
@@ -3857,39 +3983,49 @@ fn runs_free(
         .face;
     let mut out = Vec::new();
     for (side, at) in next_to(body, f, e)? {
-        let sv = body.edge(side).ok_or_else(|| absent(side.into()))?;
-        let g = match sv.fins().map(|x| x.face).collect::<Vec<_>>().as_slice() {
-            [a, b] if a != b => {
-                if *a == f {
-                    *b
-                } else {
-                    *a
-                }
-            }
-            _ => continue,
-        };
-        let Some(cont) = goes_on(body, g, side, at)? else {
-            continue;
-        };
-        if body
-            .edge(cont)
-            .ok_or_else(|| absent(cont.into()))?
-            .fins()
-            .len()
-            == 1
-        {
-            continue;
-        }
-        if seams.smooth(body, side, budget, stop)? {
-            return Err(ExtendUnsupported::TangentPastCorner(side).into());
-        }
-        match past_corner(body, side, f, at, STRAIGHT).map_err(LocalDefect::Corner)? {
-            PastCorner::Leaves => out.push((at, side)),
-            PastCorner::Enters => return Err(ExtendRefusal::ReEntrant(side).into()),
-            PastCorner::Along => return Err(ExtendUnsupported::Along(side).into()),
+        if free_side(body, f, (side, at), seams, budget, stop)? {
+            out.push((at, side));
         }
     }
     Ok(out)
+}
+
+/// Whether the side `side` of face `f` runs on free past its corner `at` when `f` grows there
+/// ([`runs_free`], which says when, and what is refused).
+fn free_side(
+    body: &Brep,
+    f: FaceId,
+    (side, at): (EdgeId, VertexId),
+    seams: &mut Seams,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let sv = body.edge(side).ok_or_else(|| absent(side.into()))?;
+    let g = match sv.fins().map(|x| x.face).collect::<Vec<_>>().as_slice() {
+        [a, b] if a != b => {
+            if *a == f {
+                *b
+            } else {
+                *a
+            }
+        }
+        _ => return Ok(false),
+    };
+    let Some(cont) = goes_on(body, g, side, at)? else {
+        return Ok(false);
+    };
+    let next = body.edge(cont).ok_or_else(|| absent(cont.into()))?;
+    if next.fins().len() == 1 {
+        return Ok(false);
+    }
+    if seams.smooth(body, side, budget, stop)? {
+        return Err(ExtendUnsupported::TangentPastCorner(side).into());
+    }
+    match past_corner(body, side, f, at, STRAIGHT).map_err(LocalDefect::Corner)? {
+        PastCorner::Leaves => Ok(true),
+        PastCorner::Enters => Err(ExtendRefusal::ReEntrant(side).into()),
+        PastCorner::Along => Err(ExtendUnsupported::Along(side).into()),
+    }
 }
 
 /// The edge of face `g`'s outer loop that meets its side `side` at vertex `at`, whatever

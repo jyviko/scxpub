@@ -151308,3 +151308,23 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   `a_chamfers_record_is_the_stored_lift_and_not_the_distance_to_its_plane`, `a_strip_wider_than_the_zone_is_kept_however_near_the_bevel_is`,
   `an_arc_is_read_as_far_as_the_rail_it_ends_on`, `a_strip_with_no_proved_lift_is_refused_before_anything_is_cut`; `rail_rests_on_edge`
   `a_strip_not_told_from_the_zone_keeps_its_width`.
+
+## PF7487 as built (12-23): a net strip extends free past a corner of its sheet
+
+A strip on a spline edge, grown at its end where the sheet's next edge carries another strip, was refused
+`ExtendUnsupported::Surface`: only a sheet of plane faces let a side run on free (`Grow::run_free`), and a net among a plane and
+another net had no route at all.
+
+- Ported: `kernel-solidcore`'s `surface_extend::grown` and `continued`, their free sides, for `Grow::face_by_face`. `grown` now gives
+  the free sides beside the faces that grow (`free_side`, the test `runs_free` made, now one function for both routes), and refuses a
+  second face grown past an edge ending at the corner (`CrossesAtCorner`).
+- `Grow::leave_corner`: the face is grown alone, then its side is parted at the corner. The old edge and vertex stay as they were; what
+  runs on past them is one new edge of the grown face. The part before the corner is shown to be as long as the old side, and the old
+  side to lie on the grown surface, else `Parts`. The pin sews the grown face back and splits its side by distance.
+- `free_form_among` chooses this route up front, only for sheets every other route refused.
+- The grown face is checked against every other face of the result (`crosses_nothing_now`), one it shares no edge with too.
+- Tests (scx-surfacing `law`): `a_strip_extends_free_past_a_spline_corner`,
+  `a_net_strip_grown_free_does_not_cross_a_face_unnoticed`.
+- sampled: none new. What a surface's extension owes is carried to the result. A grown offset's net is fitted again and proved in either
+  mode, so its edges rest on a bound (`a_grown_offset_s_net_is_proved_in_either_mode`).
+- retries: none new. slow-downs: a face taken alone and an intersection for each other face, only where a side runs free.

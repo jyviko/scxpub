@@ -989,7 +989,7 @@ impl fmt::Display for ExtendRefusal {
 impl fmt::Display for ExtendUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Surface(_) => "a procedural face, or a NURBS face with holes, beside faces other than planes or with several picks, has no distance across it built",
+            Self::Surface(_) => "a face whose surface has no net to grow by, or a NURBS face with holes or several picks, has no distance across it built",
             Self::Curve(_) => "an edge's curves at the distance are not known in closed form on this face",
             Self::Neighbour(_) => "a NURBS neighbour edge would leave a curved surface",
             Self::Kinked(_) => "the picked edge turns at a corner within it: its offsets either side do not meet",
