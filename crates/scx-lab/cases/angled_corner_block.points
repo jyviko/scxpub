@@ -343,6 +343,7 @@ point rim_chamfer_0_25
   param side_size 2.0
   pin {"area":10406.623961662981,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71392.90743337483}
   expect match
+  wrong scx
 
 point rim_chamfer_0_25_nurbs
   note NURBS twin of rim_chamfer_0_25: The bore's rim chamfered 0.25. NOT a passing answer: scx removes 1.436135 where the truth is 0.371003 (the pin 0.371528); it only matches within the points' allowance of 7 mm3. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
@@ -362,6 +363,7 @@ point rim_chamfer_0_25_nurbs
   param side_size 2.0
   pin {"area":10406.62388670984,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71392.90743337473}
   expect match
+  wrong scx
 
 point rim_chamfer_0_5
   note The bore's rim chamfered 0.5: scx removes 6.253822 where the truth is 1.521704 (the pin 1.526278). Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
@@ -382,6 +384,7 @@ point rim_chamfer_0_5
   pin {"area":10405.863485417738,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":71391.75268307893}
   expect known
   scx {"area":10403.779363426394,"edges":37,"faces":15,"outcome":"warned","rank":3,"vertices":24,"volume":71387.02513958646}
+  wrong scx pin
 
 point rim_chamfer_0_5_nurbs
   note NURBS twin of rim_chamfer_0_5: the bore's rim chamfered 0.5. Here the pin refuses (BlendFailed). With nurbs off scx removes 6.253822 and the pin 1.526278, where the truth is 1.521704. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
@@ -402,6 +405,7 @@ point rim_chamfer_0_5_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":10403.779362156603,"edges":37,"faces":15,"outcome":"warned","rank":3,"vertices":24,"volume":71387.02513696752}
+  wrong scx
   twin pin chamfer-open-chain-one-offset verdict right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid; the pin refuses it with nurbs on
 
@@ -424,6 +428,7 @@ point rim_chamfer_1
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
   scx {"area":10398.85341651446,"edges":37,"faces":15,"outcome":"warned","rank":3,"vertices":24,"volume":71366.20855566587}
+  wrong scx
 
 point rim_chamfer_1_nurbs
   note NURBS twin of rim_chamfer_1: the bore's rim chamfered 1. Here scx refuses (blend_too_large) and so does the pin (TooLarge). With nurbs off scx removes 27.070406 where the truth is 6.388563, volume 71386.890398, and the pin refuses. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
@@ -465,6 +470,7 @@ point rim_chamfer_1_corner_10
   param side_size 2.0
   pin {"area":10433.874829938632,"edges":37,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":71454.22879706162}
   expect match
+  wrong scx pin
 
 point rim_chamfer_1_corner_10_nurbs
   note NURBS twin of rim_chamfer_1_corner_10: The corner rounded 10, the bore's rim chamfered 1. Both kernels are WRONG here, alike: the pin removes 4.558334 and scx 4.558606 where the truth is 8.785122, volume 71450.002010. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).
@@ -484,3 +490,4 @@ point rim_chamfer_1_corner_10_nurbs
   param side_size 2.0
   pin {"area":10433.874809306575,"edges":37,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":71454.22879706134}
   expect match
+  wrong scx pin

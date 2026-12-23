@@ -233,7 +233,8 @@ pub fn face_lines(face: scx_brep::Face<'_>, mesh_area: f64) -> Vec<String> {
     out
 }
 
-/// What an edge of `body` is: its curve and length, the faces it bounds and its end vertices.
+/// What an edge of `body` is: its curve and length, the faces it bounds (or the face whose
+/// seam it is) and its end vertices.
 #[must_use]
 pub fn edge_lines(edge: scx_brep::Edge<'_>, polyline: f64) -> Vec<String> {
     let mut out = match edge.shape() {
@@ -243,7 +244,11 @@ pub fn edge_lines(edge: scx_brep::Edge<'_>, polyline: f64) -> Vec<String> {
         EdgeShape::Collapsed => vec!["collapsed (no curve)".to_string()],
     };
     let faces: Vec<String> = edge.fins().map(|f| f.face.to_string()).collect();
-    out.push(format!("faces: {}", list(&faces)));
+    out.push(match faces.as_slice() {
+        // the face's own edge, where its surface closes on itself
+        [a, b] if a == b => format!("seam of {a}"),
+        _ => format!("faces: {}", list(&faces)),
+    });
     out.push(format!("from {} to {}", edge.start().id(), edge.end().id()));
     out
 }

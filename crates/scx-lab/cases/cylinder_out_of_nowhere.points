@@ -986,6 +986,7 @@ point drafted_f2_3
   pin_wrong pin-round-end-follows-nose-cylinder truth 134035.450234
   expect known
   scx {"area":17634.099112604454,"edges":18,"faces":8,"outcome":"warned","rank":3,"vertices":12,"volume":134035.37623572067}
+  wrong scx
 
 point drafted_f2_3_nurbs
   note NURBS twin of drafted_f2_3: the final operation's inputs exact NURBS first. scx blend_finish, the pin BlendFailed (at 040be9a512 it built 134035.366609). Should build drafted_f2_3's intended body, 134035.450234 (the nose's tangent-plane end).

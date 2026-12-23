@@ -17,6 +17,10 @@
 //! case shown. A click on a point within a double-click's time of its page opening is not
 //! taken: it is the second click of a double-click on the case (or the button), not a pick.
 //!
+//! Beside the filter box a choice ([`Passes`], PF7075) lists instead the test points of every
+//! case that only one kernel passes at ([`scx_lab::points::passing`]), or those where
+//! solidcore's body is in doubt and scx builds no right one, under their cases' names; the filter narrows that list too, and a click (or Enter) opens the point.
+//!
 //! # Previews
 //!
 //! A preview is drawn from the case's default body ([`crate::thumb`]), which costs a kernel
@@ -46,6 +50,79 @@ use std::sync::Arc;
 
 use egui::{Color32, RichText};
 
+/// Which cases the browser lists (PF7075): all, or the test points one kernel alone passes at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Passes {
+    /// Every case.
+    #[default]
+    All,
+    /// The points scx passes at and solidcore does not.
+    Scx,
+    /// The points solidcore passes at and scx does not.
+    Solidcore,
+    /// The points where solidcore's body is wrong or unjudged and scx builds no right one.
+    Doubt,
+}
+
+impl Passes {
+    /// The choices, in the order shown.
+    pub const EACH: [Self; 4] = [Self::All, Self::Scx, Self::Solidcore, Self::Doubt];
+
+    /// Its word in a link; `None` for all.
+    #[must_use]
+    pub const fn key(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Scx => Some("scx"),
+            Self::Solidcore => Some("solidcore"),
+            Self::Doubt => Some("doubt"),
+        }
+    }
+
+    /// The choice a link's word names; all for any other word.
+    #[must_use]
+    pub fn named(word: &str) -> Self {
+        Self::EACH
+            .into_iter()
+            .find(|p| p.key() == Some(word))
+            .unwrap_or_default()
+    }
+
+    /// Its label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Scx => "Only scx passes",
+            Self::Solidcore => "Only solidcore passes",
+            Self::Doubt => "Solidcore in doubt, scx fails",
+        }
+    }
+
+    /// The points of `card` it lists (indices into the case's points); none for all.
+    #[must_use]
+    pub fn of(self, card: &Card) -> &[usize] {
+        match self {
+            Self::All => &[],
+            Self::Scx => &card.scx_only,
+            Self::Solidcore => &card.pin_only,
+            Self::Doubt => &card.doubt,
+        }
+    }
+
+    /// How many test points it covers.
+    #[must_use]
+    pub fn count(self, cards: &[Card]) -> usize {
+        cards
+            .iter()
+            .map(|c| match self {
+                Self::All => c.points,
+                _ => self.of(c).len(),
+            })
+            .sum()
+    }
+}
+
 /// One card of the browser: a case as listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
@@ -62,6 +139,13 @@ pub struct Card {
     pub known: usize,
     /// The points scx is ahead of the pin on (`ahead`, and `truth` points: PF6093).
     pub ahead: usize,
+    /// The points scx alone passes at ([`scx_lab::points::passing`]), as indices in file order.
+    pub scx_only: Vec<usize>,
+    /// The points solidcore alone passes at.
+    pub pin_only: Vec<usize>,
+    /// The points solidcore's body is in doubt at and scx builds no right one
+    /// ([`scx_lab::points::missed`]).
+    pub doubt: Vec<usize>,
 }
 
 impl Card {
@@ -75,7 +159,16 @@ impl Card {
         };
         let list = crate::points::Points::load(points);
         let (mut known, mut ahead) = (0, 0);
-        for p in list.list() {
+        let (mut scx_only, mut pin_only, mut doubt) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, p) in list.list().iter().enumerate() {
+            if scx_lab::points::missed(p) == Some(scx_lab::points::Missed::Doubt) {
+                doubt.push(i);
+            }
+            match scx_lab::points::passing(p) {
+                scx_lab::points::Passing::Scx => scx_only.push(i),
+                scx_lab::points::Passing::Pin => pin_only.push(i),
+                _ => {}
+            }
             match p.expect {
                 scx_lab::points::Expect::Known(_) => known += 1,
                 // a truth the pin misses (PF6093): scx is ahead of the pin there too
@@ -92,6 +185,9 @@ impl Card {
             points: list.list().len(),
             known,
             ahead,
+            scx_only,
+            pin_only,
+            doubt,
         }
     }
 
@@ -99,16 +195,15 @@ impl Card {
     /// an underscore in the name counts as a space, so `two cyl` finds `two_cylinders`.
     #[must_use]
     pub fn matches(&self, query: &str) -> bool {
-        let hay = format!(
-            "{} {} {}",
-            self.name,
-            self.name.replace('_', " "),
-            self.about
+        holds(
+            &format!(
+                "{} {} {}",
+                self.name,
+                self.name.replace('_', " "),
+                self.about
+            ),
+            query,
         )
-        .to_lowercase();
-        query
-            .split_whitespace()
-            .all(|w| hay.contains(&w.to_lowercase()))
     }
 
     /// The marks under the description, in a few words: `12 points, 3 known, 1 ahead`, or
@@ -131,6 +226,14 @@ impl Card {
         }
         out
     }
+}
+
+/// Whether `text` holds every word of `query`, case aside.
+fn holds(text: &str, query: &str) -> bool {
+    let text = text.to_lowercase();
+    query
+        .split_whitespace()
+        .all(|w| text.contains(&w.to_lowercase()))
 }
 
 /// The first line of `text`, trimmed.
@@ -194,6 +297,30 @@ pub fn step(shown: &[usize], at: Option<usize>, m: Move, columns: usize) -> Opti
         }
     };
     shown.get(to).copied()
+}
+
+/// As [`step`], over `rows` of any length each (the grid of a list grouped by case): up and
+/// down keep the place in the row, or take the row's last where it is shorter.
+#[must_use]
+pub fn step_rows(rows: &[Vec<usize>], at: Option<usize>, m: Move) -> Option<usize> {
+    let flat: Vec<usize> = rows.iter().flatten().copied().collect();
+    let place = at.and_then(|a| {
+        rows.iter()
+            .enumerate()
+            .find_map(|(r, row)| Some((r, row.iter().position(|&s| s == a)?)))
+    });
+    let (Some((r, c)), Move::Up | Move::Down) = (place, m) else {
+        return step(&flat, at, m, 1);
+    };
+    let to = if m == Move::Up {
+        r.checked_sub(1)
+    } else {
+        Some(r + 1)
+    };
+    to.and_then(|r| rows.get(r))
+        .and_then(|row| row.get(c).or_else(|| row.last()))
+        .copied()
+        .or(at)
 }
 
 /// The card Enter opens: the marked one where it is shown, else the first shown.
@@ -427,6 +554,69 @@ impl Page {
     }
 }
 
+/// A test point of a list across cases ([`Passes`]).
+#[derive(Debug)]
+struct Listed {
+    /// Its case (a card index) and its place in the case's points.
+    case: usize,
+    point: usize,
+    tp: scx_lab::points::TestPoint,
+    /// Its picture's key, and its values as the case's page lists them.
+    key: String,
+    values: String,
+    /// What scx and solidcore did there.
+    did: [String; 2],
+}
+
+impl Listed {
+    /// The points `passes` lists, in the order of the cards.
+    fn all(
+        passes: Passes,
+        cards: &[Card],
+        list: &[crate::Offered],
+        points: &crate::PointsText,
+    ) -> Vec<Self> {
+        let mut out = Vec::new();
+        for (case, (card, (name, source))) in cards.iter().zip(list).enumerate() {
+            let wanted = passes.of(card);
+            if wanted.is_empty() {
+                continue;
+            }
+            let page = Page::of(case, source, points.get(&**name).map(|t| &**t), None);
+            for &point in wanted {
+                let Some(tp) = page.points.get(point) else {
+                    continue;
+                };
+                out.push(Self {
+                    case,
+                    point,
+                    key: point_key(&card.mark, tp),
+                    values: values_text(tp, &page.defaults),
+                    did: scx_lab::points::passing_text(tp),
+                    tp: tp.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Whether the point holds every word of `query` in its name, its note, what the kernels
+    /// did or its case's name or description.
+    fn matches(&self, card: &Card, query: &str) -> bool {
+        let name = format!("{} {}", card.name, self.tp.name);
+        let [scx, pin] = &self.did;
+        holds(
+            &format!(
+                "{name} {} {} {} scx {scx} solidcore {pin}",
+                name.replace('_', " "),
+                card.about,
+                self.tp.note
+            ),
+            query,
+        )
+    }
+}
+
 /// The browser's own state while open: the filter text, the card marked by the keys, whether
 /// the view should bring it into sight, and the case whose points are shown, if one is.
 #[derive(Debug, Default)]
@@ -441,6 +631,11 @@ pub struct Picker {
     shown: bool,
     /// The case whose test points are listed.
     page: Option<Page>,
+    /// Which cases or points are listed.
+    pub passes: Passes,
+    /// The points of the choice, made when first drawn; the one marked is `at_point`.
+    listed: Option<Vec<Listed>>,
+    at_point: Option<usize>,
 }
 
 impl Picker {
@@ -449,6 +644,15 @@ impl Picker {
     pub fn renewed(&mut self) {
         self.page = None;
         self.at = None;
+        self.listed = None;
+        self.at_point = None;
+    }
+
+    /// The browser listing `passes`.
+    #[must_use]
+    pub fn listing(mut self, passes: Passes) -> Self {
+        self.passes = passes;
+        self
     }
 
     /// The browser opened on the case `current` (marked, and brought into sight).
@@ -460,6 +664,9 @@ impl Picker {
             reveal: true,
             shown: false,
             page: None,
+            passes: Passes::All,
+            listed: None,
+            at_point: None,
         }
     }
 
@@ -598,6 +805,67 @@ pub fn ui(
             }
             return;
         }
+        ui.heading("Cases");
+        ui.horizontal_wrapped(|ui| {
+            let filter_box = ui.add(
+                egui::TextEdit::singleline(&mut state.query)
+                    .hint_text("filter by name or description")
+                    .desired_width((width - 430.0).max(200.0)),
+            );
+            if !state.shown {
+                filter_box.request_focus();
+                state.shown = true;
+            }
+            for p in Passes::EACH {
+                let label = format!("{} ({})", p.label(), p.count(cards));
+                let drawn = ui.selectable_label(state.passes == p, label).rect;
+                // its own id, so a test finds it wherever the row wraps
+                let r = ui
+                    .interact(drawn, passes_id(p), egui::Sense::click())
+                    .on_hover_text(match p {
+                        Passes::All => "every case, with the number of test points",
+                        Passes::Scx => {
+                            "the test points where scx builds the right body and solidcore \
+                             refuses or builds an invalid or wrong one"
+                        }
+                        Passes::Solidcore => {
+                            "the test points where solidcore builds the right body and scx \
+                             refuses or builds an invalid or wrong one"
+                        }
+                        Passes::Doubt => {
+                            "the test points where solidcore's body is wrong or nobody has \
+                             judged it, and scx refuses or builds an invalid or wrong one: \
+                             a body is due, so each is still scx's to build"
+                        }
+                    });
+                if r.clicked() && state.passes != p {
+                    state.passes = p;
+                    state.listed = None;
+                    state.at_point = None;
+                    state.reveal = true;
+                }
+            }
+        });
+        if state.passes != Passes::All {
+            let here = current.zip(current_point);
+            if let Some(o) = listed_ui(
+                ui,
+                ctx,
+                state,
+                cards,
+                list,
+                points,
+                here,
+                width,
+                max_h,
+                enter,
+                &keys_moved,
+                previews,
+            ) {
+                outcome = o;
+            }
+            return;
+        }
         let shown = filter(cards, &state.query);
         for m in &keys_moved {
             state.at = step(&shown, state.at, *m, cols);
@@ -606,23 +874,11 @@ pub fn ui(
         if enter && let Some(i) = chosen(&shown, state.at) {
             open_page = Some(i);
         }
-        ui.horizontal(|ui| {
-            ui.heading("Cases");
-            ui.label(
-                RichText::new(format!("{} of {}", shown.len(), cards.len()))
-                    .small()
-                    .weak(),
-            );
-        });
-        let filter_box = ui.add(
-            egui::TextEdit::singleline(&mut state.query)
-                .hint_text("filter by name or description")
-                .desired_width(f32::INFINITY),
+        ui.label(
+            RichText::new(format!("{} of {} cases", shown.len(), cards.len()))
+                .small()
+                .weak(),
         );
-        if !state.shown {
-            filter_box.request_focus();
-            state.shown = true;
-        }
         ui.label(
             RichText::new(
                 "a click shows a case's test points; arrows move, Enter shows, Esc closes",
@@ -687,6 +943,128 @@ pub fn ui(
         outcome = Outcome::Closed;
     }
     outcome
+}
+
+/// The list across cases of the points one kernel alone passes at: a heading for each case with
+/// a point left by the filter, then its points as cards (picture, name, what each kernel did).
+/// `here` is the case and point on screen. The point opened, if one was.
+#[allow(clippy::too_many_arguments)]
+fn listed_ui(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    state: &mut Picker,
+    cards: &[Card],
+    list: &[crate::Offered],
+    points: &crate::PointsText,
+    here: Option<(usize, usize)>,
+    width: f32,
+    max_h: f32,
+    enter: bool,
+    keys_moved: &[Move],
+    previews: &mut Previews,
+) -> Option<Outcome> {
+    let passes = state.passes;
+    let fresh = state.listed.is_none();
+    let listed = state
+        .listed
+        .get_or_insert_with(|| Listed::all(passes, cards, list, points));
+    if fresh {
+        // back on the point it was left at
+        state.at_point = listed.iter().position(|l| here == Some((l.case, l.point)));
+    }
+    let cols = (((width + GAP) / (POINT_CARD.x + GAP)) as usize).max(1);
+    // the points shown (each with its place in the list), by case, then in rows
+    let shown: Vec<(usize, &Listed)> = listed
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| {
+            cards
+                .get(l.case)
+                .is_some_and(|c| l.matches(c, &state.query))
+        })
+        .collect();
+    let groups: Vec<&[(usize, &Listed)]> = shown.chunk_by(|a, b| a.1.case == b.1.case).collect();
+    let rows: Vec<Vec<usize>> = groups
+        .iter()
+        .flat_map(|g| g.chunks(cols))
+        .map(|row| row.iter().map(|(k, _)| *k).collect())
+        .collect();
+    for m in keys_moved {
+        state.at_point = step_rows(&rows, state.at_point, *m);
+        state.reveal = true;
+    }
+    let mut out = None;
+    if enter {
+        out = shown
+            .iter()
+            .find(|(k, _)| state.at_point == Some(*k))
+            .or_else(|| shown.first())
+            .map(|(_, l)| Outcome::Point(l.case, l.point));
+    }
+    ui.label(
+        RichText::new(format!(
+            "{} of {} test points, in {} case{}; a click opens the point; arrows move, Enter opens, Esc closes",
+            shown.len(),
+            listed.len(),
+            groups.len(),
+            if groups.len() == 1 { "" } else { "s" }
+        ))
+        .small()
+        .weak(),
+    );
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical()
+        .id_salt("listed points")
+        .max_height(max_h)
+        .min_scrolled_height(max_h)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            if shown.is_empty() {
+                ui.label(RichText::new("no test point matches").italics());
+            }
+            ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
+            for g in &groups {
+                if let Some(card) = g.first().and_then(|(_, l)| cards.get(l.case)) {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&*card.name).strong());
+                        ui.label(RichText::new(g.len().to_string()).small().weak());
+                    });
+                }
+                for row in g.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        for &(k, l) in row {
+                            let [scx, pin] = &l.did;
+                            let good = |ok: bool| status_colour("", !ok);
+                            let r = point_ui(
+                                ui,
+                                listed_id(k),
+                                // a card out of sight asks for no picture
+                                |on| on.then(|| previews.slot(ctx, &l.key)),
+                                &l.tp,
+                                [
+                                    (format!("scx: {scx}"), good(passes == Passes::Scx)),
+                                    (
+                                        format!("solidcore: {pin}"),
+                                        good(passes == Passes::Solidcore),
+                                    ),
+                                ],
+                                &l.values,
+                                here == Some((l.case, l.point)),
+                                state.at_point == Some(k),
+                            );
+                            if r.clicked() {
+                                out = Some(Outcome::Point(l.case, l.point));
+                            }
+                            if state.reveal && state.at_point == Some(k) {
+                                r.scroll_to_me(None);
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    state.reveal = false;
+    out
 }
 
 /// What a case's page did this frame.
@@ -780,14 +1158,18 @@ fn page_ui(
                         };
                         let key = point_key(&mark, p);
                         let (status, known) = status_word(p);
+                        let values = values_text(p, &page.defaults);
+                        let weak = ui.visuals().weak_text_color();
                         let r = point_ui(
                             ui,
-                            j,
-                            previews.slot(ctx, &key),
+                            point_id(j),
+                            |_| Some(previews.slot(ctx, &key)),
                             p,
-                            &status,
-                            known,
-                            &values_text(p, &page.defaults),
+                            [
+                                (status.clone(), status_colour(&status, known)),
+                                (values.clone(), weak),
+                            ],
+                            &values,
                             current_point == Some(j),
                             page.at == Some(j),
                         );
@@ -824,6 +1206,18 @@ pub fn card_id(i: usize) -> egui::Id {
 #[must_use]
 pub fn point_id(j: usize) -> egui::Id {
     egui::Id::unique(("case browser point", j))
+}
+
+/// The id of point card `k` of a list across cases (its clicks).
+#[must_use]
+pub fn listed_id(k: usize) -> egui::Id {
+    egui::Id::unique(("case browser listed point", k))
+}
+
+/// The id of the choice `p` beside the filter box (its clicks).
+#[must_use]
+pub fn passes_id(p: Passes) -> egui::Id {
+    egui::Id::unique(("case browser passes", p.label()))
 }
 
 /// Paints `slot` into `pic`: the picture, or a placeholder saying why there is none.
@@ -974,22 +1368,22 @@ fn shown_tag(p: &egui::Painter, pic: egui::Rect, visuals: &egui::Visuals) {
     );
 }
 
-/// One test point card: the picture, the name, its standing and its values (the note and all
-/// values on hover).
+/// One test point card: the picture (`slot`, told whether the card is in sight), the name and
+/// two lines (its standing and values, or what each kernel did); the note and all values on
+/// hover.
 #[allow(clippy::too_many_arguments)]
-fn point_ui(
+fn point_ui<'s>(
     ui: &mut egui::Ui,
-    j: usize,
-    slot: &Slot,
+    id: egui::Id,
+    slot: impl FnOnce(bool) -> Option<&'s Slot>,
     tp: &scx_lab::points::TestPoint,
-    status: &str,
-    known: bool,
+    under: [(String, Color32); 2],
     values: &str,
     current: bool,
     marked: bool,
 ) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(POINT_CARD, egui::Sense::hover());
-    let r = ui.interact(rect, point_id(j), egui::Sense::click());
+    let r = ui.interact(rect, id, egui::Sense::click());
     let visuals = ui.visuals().clone();
     let p = ui.painter_at(rect);
     frame(&p, &r, &visuals, current, marked);
@@ -1000,7 +1394,10 @@ fn point_ui(
             crate::thumb::POINT_HEIGHT as f32,
         ),
     );
-    paint_slot(&p, pic, slot, &visuals);
+    if let Some(slot) = slot(ui.is_rect_visible(rect)) {
+        paint_slot(&p, pic, slot, &visuals);
+    }
+    let [second, third] = under;
     lines(
         ui,
         &p,
@@ -1013,16 +1410,8 @@ fn point_ui(
                 egui::FontId::proportional(12.5),
                 visuals.strong_text_color(),
             ),
-            (
-                status.to_string(),
-                egui::FontId::proportional(11.5),
-                status_colour(status, known),
-            ),
-            (
-                values.to_string(),
-                egui::FontId::proportional(11.0),
-                visuals.weak_text_color(),
-            ),
+            (second.0, egui::FontId::proportional(11.5), second.1),
+            (third.0, egui::FontId::proportional(11.0), third.1),
         ],
     );
     if current {
@@ -1052,6 +1441,9 @@ mod tests {
             points: 0,
             known: 0,
             ahead: 0,
+            scx_only: Vec::new(),
+            pin_only: Vec::new(),
+            doubt: Vec::new(),
         }
     }
 
@@ -1230,6 +1622,149 @@ mod tests {
         assert_eq!(d.batched_click(point, 0.24), Outcome::Open);
         // the same at 1.20: a pick
         assert_eq!(d.batched_click(point, 1.20), Outcome::Point(case, 0));
+    }
+
+    #[test]
+    fn a_choice_lists_its_points_and_a_click_opens_one() {
+        use scx_lab::points::{Missed, Passing, TestPoint, missed, passing};
+        type Rule = fn(&TestPoint) -> bool;
+        let rules: [(Passes, Rule); 3] = [
+            (Passes::Scx, |p| passing(p) == Passing::Scx),
+            (Passes::Solidcore, |p| passing(p) == Passing::Pin),
+            (Passes::Doubt, |p| missed(p) == Some(Missed::Doubt)),
+        ];
+        for (choice, one) in rules {
+            // the points of the published files, sorted by the lab's own rule
+            let mut d = Driven::new();
+            let mut want = Vec::new();
+            for (i, (name, _)) in d.list.iter().enumerate() {
+                let file = crate::points::Points::load(d.points.get(&**name).map(|t| &**t));
+                for (j, p) in file.list().iter().enumerate() {
+                    if one(p) {
+                        want.push((i, j, format!("{name} {}", p.name)));
+                    }
+                }
+            }
+            assert!(!want.is_empty());
+            assert_eq!(choice.count(&d.cards), want.len());
+            for _ in 0..3 {
+                d.frame(0.1, Vec::new());
+            }
+            let at = d.centre_of(passes_id(choice));
+            assert_eq!(d.click(at, 0.1, 0.05), [Outcome::Open, Outcome::Open]);
+            assert_eq!(d.state.passes, choice);
+            d.frame(0.1, Vec::new());
+            let listed = |d: &Driven| -> Vec<(usize, usize)> {
+                d.state
+                    .listed
+                    .as_ref()
+                    .map_or_else(Vec::new, |l| l.iter().map(|l| (l.case, l.point)).collect())
+            };
+            assert_eq!(
+                listed(&d),
+                want.iter().map(|w| (w.0, w.1)).collect::<Vec<_>>()
+            );
+            // a click opens the first
+            let first = d.centre_of(listed_id(0));
+            let open = Outcome::Point(want[0].0, want[0].1);
+            assert_eq!(d.click(first, 1.0, 0.05)[1], open);
+            // the text narrows the list: Enter opens the last point by its names
+            let last = want.last().expect("one");
+            d.state.query = last.2.clone();
+            let key = egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let Outcome::Point(i, j) = d.frame(0.1, vec![key]) else {
+                panic!("Enter opens a point");
+            };
+            assert_eq!(i, last.0);
+            assert!(want.iter().any(|w| (w.0, w.1) == (i, j)));
+        }
+    }
+
+    /// Whether each of the window's lists (only scx, only solidcore, in doubt) holds the point
+    /// `name` of `ramp_pinched_round`, over the published files with that case's replaced.
+    fn listed(text: Option<&str>, name: &str) -> [bool; 3] {
+        [Passes::Scx, Passes::Solidcore, Passes::Doubt].map(|choice| {
+            let mut d = Driven::new();
+            if let Some(t) = text {
+                d.points.insert("ramp_pinched_round".into(), t.into());
+                d.cards = cards(&d.list, &d.points);
+            }
+            for _ in 0..3 {
+                d.frame(0.1, Vec::new());
+            }
+            let at = d.centre_of(passes_id(choice));
+            d.click(at, 0.1, 0.05);
+            d.frame(0.1, Vec::new());
+            assert_eq!(d.state.passes, choice);
+            let file =
+                crate::points::Points::load(d.points.get("ramp_pinched_round").map(|t| &**t));
+            let l = d.state.listed.as_ref().expect("a list");
+            assert!(!l.is_empty());
+            l.iter().any(|l| {
+                &*d.list[l.case].0 == "ramp_pinched_round" && file.list()[l.point].name == name
+            })
+        })
+    }
+
+    #[test]
+    fn a_refreshed_body_nobody_has_judged_is_listed_as_in_doubt() {
+        use scx_lab::points::{PointFile, set_pin};
+        let text = Driven::new().points["ramp_pinched_round"].to_string();
+        let mut file = PointFile::parse(&text).expect("a points file");
+        assert_eq!(listed(None, "r6"), [false, false, true]);
+        // solidcore's body at r6 moves in a refresh, past what the integrals differ by
+        let p = file.points.iter_mut().find(|p| p.name == "r6").expect("r6");
+        let mut moved = p.pin.clone();
+        moved.volume = moved.volume.map(|v| v + 1.0);
+        assert!(set_pin(p, moved));
+        assert_eq!(listed(Some(&file.to_text()), "r6"), [false, false, true]);
+        // the control: with no judgement at all the same body is listed
+        let p = file.points.iter_mut().find(|p| p.name == "r6").expect("r6");
+        p.judged.clear();
+        assert_eq!(listed(Some(&file.to_text()), "r6"), [false, true, false]);
+    }
+
+    #[test]
+    fn a_truth_scx_reaches_with_a_shape_nobody_judged_is_in_no_list() {
+        use scx_lab::points::{Expect, Judged, Kernel, PointFile, Truth};
+        let text = Driven::new().points["ramp_pinched_round"].to_string();
+        let mut file = PointFile::parse(&text).expect("a points file");
+        let at = |f: &mut PointFile, judged: Option<Judged>| {
+            let p = f.points.iter_mut().find(|p| p.name == "r6").expect("r6");
+            // solidcore's volume there is off this truth by 1 mm3
+            p.expect = Expect::Truth(Truth {
+                volume: p.pin.volume.expect("a body") + 1.0,
+                tol: 0.001,
+                bug: "a-slug".to_string(),
+            });
+            p.judged = judged.map(|j| (Kernel::Scx, j)).into_iter().collect();
+            f.to_text()
+        };
+        let undecided = at(&mut file, Some(Judged::Undecided));
+        assert_eq!(listed(Some(&undecided), "r6"), [false; 3]);
+        // the control: with nothing against scx's body it is scx's alone
+        let judged = at(&mut file, None);
+        assert_eq!(listed(Some(&judged), "r6"), [true, false, false]);
+    }
+
+    #[test]
+    fn the_keys_move_through_rows_of_unequal_length() {
+        // two cases: 0 1 2 / 3, then 4 5
+        let rows = vec![vec![0, 1, 2], vec![3], vec![4, 5]];
+        assert_eq!(step_rows(&rows, None, Move::Down), Some(0));
+        assert_eq!(step_rows(&rows, Some(2), Move::On), Some(3));
+        assert_eq!(step_rows(&rows, Some(2), Move::Down), Some(3));
+        assert_eq!(step_rows(&rows, Some(3), Move::Down), Some(4));
+        assert_eq!(step_rows(&rows, Some(5), Move::Down), Some(5));
+        assert_eq!(step_rows(&rows, Some(5), Move::Up), Some(3));
+        assert_eq!(step_rows(&rows, Some(1), Move::Up), Some(1));
+        assert_eq!(step_rows(&[], Some(1), Move::Up), None);
     }
 
     #[test]

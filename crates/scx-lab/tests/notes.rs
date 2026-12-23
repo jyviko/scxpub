@@ -83,6 +83,7 @@ fn point(name: &str, w: &str, expect: &str, scx: Outcome, pin: Outcome) -> Point
         row: (expect == "known").then(|| "PF100".into()),
         expect: expect.into(),
         pin_wrong: None,
+        missed: None,
         scx: Some(scx),
         pin: Some(pin),
         error: None,
@@ -537,28 +538,44 @@ fn known_to_truth_is_a_fix_only_where_scx_moved() {
     assert!(refused.contains("(fixed: scx now builds"), "{refused}");
 }
 
-/// PF7275: where only the pin builds, its bodies known to be wrong are counted apart from scx's
-/// gaps; one where scx builds too is neither.
+/// PF7075: a mark on the pin's body moves a point scx has no body at from one figure to the
+/// other and leaves the total; only where nothing is to be built does it leave both.
 #[test]
-fn a_wrong_pin_body_is_not_counted_as_a_gap_of_scx() {
-    let no = || outcome(false, 0.0, 0, Some("blend: TooLarge"));
-    let yes = || outcome(true, 8.0, 7, None);
-    let wrong = |p: PointSnap| PointSnap {
-        pin_wrong: Some("a-slug".into()),
-        ..p
+fn a_mark_on_the_pins_body_does_not_lower_what_a_user_would_miss() {
+    const FILE: &str = r#"points 1
+pin 6fc7c8262c
+
+point gap
+  note scx refuses a body.
+  row PF100
+  mode sample
+  param w 2.0
+  param blend round
+  pin {"area":24.0,"edges":12,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":8.0}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_end_faces","node":1,"outcome":"blend_end_faces","rank":0,"volume":null}
+"#;
+    let of = |mark: &str| {
+        let text = format!("{FILE}{mark}");
+        let mut c = CaseSnap::read("cube_cut", SCRIPT, Some(&text));
+        assert_eq!(c.error, None);
+        for p in &mut c.points {
+            p.scx = Some(outcome(false, 0.0, 0, Some("blend: TooLarge")));
+            p.pin = Some(outcome(true, 8.0, 7, None));
+        }
+        let s = snap(1, vec![c], &[("PF100", "open")]);
+        assert_eq!(Snapshot::parse(&s.json().line()).as_ref(), Ok(&s));
+        entry(None, &s, &[]).results
     };
-    let points = vec![
-        point("gap", "1", "known", no(), yes()),
-        wrong(point("wrong", "2", "known", no(), yes())),
-        point("nothing", "3", "refused", no(), yes()),
-        wrong(point("both", "4", "known", yes(), yes())),
-        point("neither", "5", "known", no(), no()),
-    ];
-    let s = snap(1, vec![case(points)], &[("PF100", "open")]);
-    assert_eq!(Snapshot::parse(&s.json().line()).as_ref(), Ok(&s));
-    assert_eq!(
-        entry(None, &s, &[]).results,
-        "5 test points run: scx builds 1, the pin builds 4. Only the pin builds 3: 2 of those \
-         bodies are known to be wrong (docs/12), the other 1 are scx's gaps."
-    );
+    let run = "1 test points run: scx builds 0, the pin builds 1.";
+    let missed = |pin: usize, doubt: usize| {
+        format!(
+            "{run} Points a user would miss: 1. At {pin} of them only the pin builds a right \
+             body; at {doubt} its body is wrong or not judged and scx builds no right one."
+        )
+    };
+    assert_eq!(of(""), missed(1, 0));
+    assert_eq!(of("  pin_wrong a-slug truth 9.0\n"), missed(0, 1));
+    assert_eq!(of("  undecided pin\n"), missed(0, 1));
+    assert_eq!(of("  pin_wrong a-slug refuse\n"), run);
 }
