@@ -434,7 +434,8 @@ fn a_prism_whose_large_rounds_meet_is_offset_at_every_height() {
     let outline = 5.0 * (r * r * b - c * r * sin(b));
     let at = |t: f64, d: f64| [d * cos(t), d * sin(t)];
     // where neighbouring arcs meet: on the ray to the middle of the side between them
-    let reach = (r * r - (c * sin(a)).powi(2)).sqrt() - c * cos(a);
+    let off = c * sin(a);
+    let reach = (r * r - off * off).sqrt() - c * cos(a);
     let p = |q: [f64; 2]| Point2::new(q[0], q[1]);
     let arcs: Vec<Segment> = (0..5)
         .map(|i| {
