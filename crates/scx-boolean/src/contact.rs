@@ -24,6 +24,7 @@ use scx_curve::{Curve, Line, PairEquations, PropertyError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Mark, MarkSampled, Owed, Proofs, Site};
 use scx_num::domain::ParamDomain;
+use scx_num::eft;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -308,20 +309,27 @@ fn parameter_rounding(interval: Extent1d, t: f64) -> f64 {
 ///   told apart (from `2^54` a step is 4, and five turns are within eight roundings of one);
 /// - the curve goes no further than `within` over it, by its greatest speed there (from `2^30`
 ///   the rounding of a circle of radius 20 is `4e-5` long).
+///
+/// The excess is read from the two ends with what their difference rounds off: `[-2^-51, TAU]`
+/// is `TAU` long in doubles, and 2e-5 mm more than once round a circle of radius 1e11.
 fn once_round(curve: &Curve, interval: Extent1d, within: f64) -> Option<f64> {
     let period = curve.domain().period()?;
-    let excess = interval.length() - period;
+    let hi = interval.max();
+    let (length, rest) = eft::two_sum(hi, -interval.min());
+    // the first difference is exact for a length near the period, and the sum has the sign of
+    // the exact one
+    let excess = (length - period) + rest;
     if excess <= 0.0 {
         return Some(period);
     }
+    let excess = excess.next_up();
     let rounding = parameter_rounding(interval, period);
     if excess > rounding || rounding > 0.25 * period {
         return None;
     }
-    let hi = interval.max();
     let [d] = curve.enclose_jet_over((hi - excess).next_down(), hi).d;
-    let speed = d.x.mag() + d.y.mag() + d.z.mag();
-    (speed * excess <= within).then_some(period)
+    let speed = Ivl::from(d.x.mag()) + Ivl::from(d.y.mag()) + Ivl::from(d.z.mag());
+    ((speed * Ivl::from(excess)).hi <= within).then_some(period)
 }
 
 /// `t` moved by whole periods into `over`, widened by `slack`: the places there are, of the
@@ -5164,6 +5172,30 @@ mod parts_tests {
             super::span_holds(&pin, more, last, first, within),
             Some(true)
         );
+
+        // an excess that the length's own rounding takes away (1222zK)
+        let hidden = over(-scx_num::fmath::powi(2.0, -51), TAU);
+        assert!(hidden.length() <= TAU);
+        let (start, near_end) = (0.5 * hidden.min(), over(TAU - 0.01, TAU));
+        let beyond = TAU.next_up();
+        let wide = circle(1e11);
+        assert_eq!(super::once_round(&wide, hidden, within), None);
+        assert_eq!(
+            super::on_interval(&wide, hidden, beyond, within),
+            Some(beyond)
+        );
+        assert_eq!(
+            super::span_holds(&wide, hidden, near_end, start, within),
+            Some(false)
+        );
+        // it does not show at radius 2, and an edge of one period has none at any
+        assert_eq!(super::once_round(&pin, hidden, within), Some(TAU));
+        assert_eq!(super::on_interval(&pin, hidden, beyond, within), Some(TAU));
+        assert_eq!(
+            super::span_holds(&pin, hidden, near_end, start, within),
+            Some(true)
+        );
+        assert_eq!(super::once_round(&wide, over(0.0, TAU), within), Some(TAU));
 
         // five turns, within the rounding of one
         let lo = scx_num::fmath::powi(2.0, 54);

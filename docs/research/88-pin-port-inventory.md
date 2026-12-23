@@ -148971,7 +148971,8 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
 - An edge once round has one vertex at both ends: a turn within eight roundings of either end, inside or out, is that vertex, where its point stands
   within the caller's coincidence. The rounding of the turns fell on either side of an end by where the vertex stands (0.2 and 0.3, 1222rS).
 - **The rounding finds a place, the points decide it** (t2's 1222xL). An edge is once round only where what it is longer than the period by is within
-  the parameters' rounding, that rounding under a quarter turn, and the curve goes no further than the coincidence over it: at 2^30 the rounding of a
+  the parameters' rounding, that rounding under a quarter turn, and the curve goes no further than the coincidence over it. The excess is read with what the length's own
+  difference rounds off (1222zK: 2^-51 too much, 2e-5 mm at a radius of 1e11). At 2^30 the rounding of a
   circle of radius 20 is 4e-5 mm long, and at 2^54 five turns pass for one. A longer edge is read as on main. `span_holds` takes a turn of the edge's
   parameter only where the curve's point there is the edge's point (a million turns on, on a circle of radius 1e11, it is 25 mm off); where a turn is that near
   in number and none in place, the edge is refused by name (`LooseSpan`). A parameter inside its edge is kept to the bit, the upper end too.
