@@ -459,8 +459,20 @@ pub(super) fn plan(
         gone,
         left: Vec::new(),
     };
-    for d in core::mem::take(&mut reading.debts) {
-        reading.owe(Some(d));
+    // Only the edges cut, and those that meet at a vertex cut, placed the cuts.
+    for (e, d) in core::mem::take(&mut reading.debts) {
+        let ends = draft.edge(e).map(|x| x.ends());
+        let placed = across
+            .pieces
+            .iter()
+            .flat_map(|p| &p.cuts)
+            .any(|c| match c.by {
+                By::Edge(f, _) => e == f,
+                By::Vertex(v) => ends.is_some_and(|x| x.contains(&v)),
+            });
+        if placed {
+            reading.owe(Some(d));
+        }
     }
     Ok((Some(across), reading.owed))
 }
@@ -497,9 +509,9 @@ struct Reading<'a> {
     zone: f64,
     /// What the readings so far owe, each once.
     owed: Vec<Owed>,
-    /// What the bounds of the edges they rest on owe, each once. Those bounds stand in the body and
-    /// say so themselves: only a cut placed by them owes it again.
-    debts: Vec<Owed>,
+    /// The edges read within a sampled bound, and what each bound owes. Those bounds stand in the body
+    /// and say so themselves: only a cut placed by one owes it again.
+    debts: Vec<(EdgeId, Owed)>,
 }
 
 impl Reading<'_> {
@@ -632,6 +644,39 @@ impl Reading<'_> {
             rail.gap = Bound::Proved(proved.upper());
             met = self.read(seam, &rail, budget, stop)?;
         }
+        // A crossing read within a sampled bound is where the seam is cut: the bound is proved, and the
+        // place with it, before the cut owes for it.
+        // perf: one gap proof for each edge that crosses the seam and whose bound is sampled.
+        let crosses = matches!(
+            &met,
+            Met::Undecided(Undecided { unproved: Some(p), .. })
+                if matches!(&p.found, Found::Contacts(c) if !c.events.is_empty())
+        );
+        if sampled && debt.is_some() && crosses {
+            let aim = Aim::Width(self.zone);
+            // Half of what is left: where that is not enough the sampled bound is still there to read by.
+            let mut half = Budget::new(budget.remaining() / 2);
+            let gap = pcurve_edge_gap(self.wall, pcurve, curve, &interval, aim, &mut half, stop);
+            budget.record(half.used());
+            match gap {
+                Ok(proved) => {
+                    let given = rail.gap;
+                    rail.gap = Bound::Proved(proved.upper());
+                    let read = self.read(seam, &rail, budget, stop)?;
+                    if matches!(read, Met::Undecided(_)) {
+                        rail.gap = given;
+                    } else {
+                        met = read;
+                    }
+                }
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(self.unread(true)),
+                // Not proved: the sampled bound stands, and the cut owes for it.
+                Err(_) => {}
+            }
+        }
         let mut contacts = match met {
             Met::Miss => Contacts::NONE,
             Met::Contacts(c) => c,
@@ -653,10 +698,8 @@ impl Reading<'_> {
                 if as_pcurve && !(found.events.is_empty() && found.along.is_empty()) {
                     return Err(self.undecided(seam, edge));
                 }
-                if let Some(d) = debt.filter(|_| sampled)
-                    && !self.debts.contains(&d)
-                {
-                    self.debts.push(d);
+                if let Some(d) = debt.filter(|_| matches!(rail.gap, Bound::Sampled(_))) {
+                    self.debts.push((edge, d));
                 }
                 self.owe(p.owed);
                 found
