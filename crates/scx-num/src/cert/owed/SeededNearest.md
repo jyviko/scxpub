@@ -14,8 +14,10 @@ walked against the other face, and two edges near the seed along each other: the
 nine points of the edge and beside the seed, the least closed in on by golden sections
 (`contact/sampled/rims.rs`, row PF7091; SolidCraft has none, and reads a cope that leans 2.5e-5
 some 5e-5 too far), so that where the gap changes slowly along a rim the answer is its least and
-not where the rounds stopped. A valley narrower than an eighth of the edge and away from the seed
-is missed. A pair with a free-form face or
+not where the rounds stopped. The points read bound nothing between them: a walk ends early where
+its neighbours' chords or their equal readings make a nearer point unlikely, which is a guess, and a
+valley between two of them is missed, a wide one too where the edge's parameter runs unevenly along
+it. A pair with a free-form face or
 a cone is searched instead by moving both its points at once (`contact/sampled/joint.rs`, row
 PF6726, no pin method: the pin's rounds read too far there): half the squared distance is
 minimised over both features' parameters by damped Newton steps, at most 128 of them, from the
@@ -24,7 +26,7 @@ nearer than the nearest pair kept, the nearest boxes first, then the nearest box
 spans' order. That iteration may stall, or reach its cap, before even a local minimum (past a pole
 it looks along eight meridians only); the pair it ends at is kept as an upper bound like any
 other. The nearest kept pair is the witness and its distance the answer. A minimum no seed or
-span's middle leads to is missed, and an edge fitted to its faces has the rounds alone: a `d`
+span's middle leads to is missed: a `d`
 above 0 does not show that the bodies are clear of each other. Work that runs out and a stop end
 the search with the nearest pair kept so far, told apart. The bracket is `[0, d]`: the witness's
 points are boundary points, so `d` bounds the gap above; nothing is proved below it.

@@ -11,27 +11,32 @@
 //! and the least of them is closed in on by golden sections. Nothing here depends on how the
 //! rounds ended.
 //!
-//! A point of the walk is the edge's point put on the edge's own faces, not the edge's: a fitted
-//! edge lies off its faces within its record, and its nearest point would be the deepest place
-//! of the fit. Put on one face it still slides along that face by the fit; the rim itself is on
-//! all of them, so the face that reads farthest is taken. Where the least has its foot off the
-//! other face, a point with its foot off it counts as infinitely far, and the walk ends at that
-//! face's own boundary.
-//!
+//! A point of the walk is read where the edge's use puts it on a face (its pcurve there), not on
+//! the edge's curve: a fitted edge lies off its faces within its record, and its nearest point
+//! would be the deepest place of the fit. Read on one face it still slides along that face by the
+//! fit; the rim itself is on all of them, so of the asked faces that have the edge the one that
+//! reads farthest is taken. Such a point is on its face's own boundary, a real point of the edge.
+//! The other face's foot is a free one, its surface's: it counts only once it is asked whether it
+//! is on the face. Where the least has its foot off the other face, a point with its foot off it
+//! counts as infinitely far, and the walk ends at that face's own boundary.
 //!
 //! perf: every edge of a seeded face pair is walked unless its box is no nearer than the best pair:
 //! nine points, then the sections where they could still end nearer. 1.0 to 3.3 times the arm's
 //! instructions before on nine pairs, all fewer than the pin's rounds take (88, PF7091).
 //!
-//! The answer is a least distance among the points read, a local least of the edge: a second,
-//! narrower valley between two of the spread points is missed (`Owed::SeededNearest`).
+//! The answer is a least distance among the points read, no more. What lies between two of them is
+//! not bounded: a walk is given up where the neighbours' chords, or their equal readings, make a
+//! nearer point unlikely, and a valley between two of them is missed, a wide one too where the
+//! edge's parameter runs unevenly along it (`Owed::SeededNearest`).
 
 use core::ops::ControlFlow;
 
-use scx_brep::{Edge, EdgeShape, Entity};
+use scx_brep::{Edge, EdgeShape, Entity, FaceId, UseGeom};
+use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Licence;
 use scx_num::vector3d::Point3;
+use scx_surface::Surface;
 
 use super::super::{EDGE_STARTS, Ends, GOLD, ROUND, onto_edge_at};
 use super::{Feature, Hint, Near, SETTLED, on, project};
@@ -43,26 +48,26 @@ const SECTIONS: usize = 64;
 
 /// A point of the walk: the parameter, the distance (infinite where there is no pair), the pair.
 #[derive(Clone, Copy)]
-struct Step<'a> {
+struct Step {
     t: f64,
     far: f64,
-    pair: Option<Pair<'a>>,
+    pair: Option<Pair>,
 }
 
-/// A point of the walked edge, a face of it, and the point of the other feature.
-pub(super) type Pair<'a> = (Feature<'a>, Near, Near);
+/// A point of the walked edge and the point of the other feature.
+pub(super) type Pair = (Near, Near);
 
-/// Gives `take` the nearest pairs of `edge`, as points of its faces, and `other`: the least
+/// Gives `take` the nearest pairs of `edge`, as points of its faces among `asked`, and `other`: the least
 /// about the spread point nearest `other`, and about the edge's point nearest `seed`. `size` is
 /// the larger body's; a pair not nearer than `wanted` is of no use.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn walk<'a>(
+pub(super) fn walk(
     licence: &Licence<'_>,
-    edge: Edge<'a>,
+    (edge, asked): (Edge<'_>, &[FaceId]),
     other: Feature<'_>,
     seed: Point3,
     (size, wanted): (f64, f64),
-    take: &mut dyn FnMut(Pair<'a>) -> ControlFlow<()>,
+    take: &mut dyn FnMut(Pair) -> ControlFlow<()>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<ControlFlow<()>, BodyqError> {
@@ -70,33 +75,39 @@ pub(super) fn walk<'a>(
         return Ok(ControlFlow::Continue(()));
     };
     let (t0, t1) = (interval.min(), interval.max());
-    let mut owns: Vec<(Feature<'a>, Hint, Hint)> = Vec::new();
+    let mut owns: Vec<(FaceId, &Surface, &Curve2, Hint)> = Vec::new();
     for u in edge.uses() {
         let face = u.face();
-        if !owns
-            .iter()
-            .any(|(f, ..)| matches!(f, Feature::Face(g) if g.id() == face.id()))
+        if let UseGeom::Pcurve { curve, .. } = u.geom()
+            && asked.contains(&face.id())
+            && !owns.iter().any(|&(id, ..)| id == face.id())
         {
-            owns.push((Feature::Face(face), Hint::default(), Hint::default()));
+            owns.push((face.id(), face.surface(), curve, Hint::default()));
         }
     }
-    let mut read = |t: f64, budget: &mut Budget| -> Result<Step<'a>, BodyqError> {
+    let mut read = |t: f64, budget: &mut Budget| -> Result<Step, BodyqError> {
         stop.check()?;
         let mut step = Step {
             t,
             far: f64::INFINITY,
             pair: None,
         };
-        for (own, hint, hint_other) in &mut owns {
-            let Some(p) = project(licence, *own, curve.point(t), hint, budget, stop)? else {
+        for (_, surface, pcurve, hint) in &mut owns {
+            let point = surface.point(pcurve.point(t));
+            if !point.is_finite() {
+                continue;
+            }
+            let Some(q) = project(licence, other, point, hint, budget, stop)? else {
                 continue;
             };
-            let Some(q) = project(licence, other, p.point, hint_other, budget, stop)? else {
-                continue;
-            };
-            let far = p.point.distance(q.point);
+            let far = point.distance(q.point);
             if step.pair.is_none() || far > step.far {
-                (step.far, step.pair) = (far, Some((*own, p, q)));
+                let p = Near {
+                    point,
+                    entity: Entity::Edge(edge.id()),
+                    uv: None,
+                };
+                (step.far, step.pair) = (far, Some((p, q)));
             }
         }
         Ok(step)
@@ -104,8 +115,8 @@ pub(super) fn walk<'a>(
     // `step`, infinitely far if its foot is off the other face.
     // perf: whether a point is on a face with fitted rims is the dear part (a coped tube's end:
     // nine tenths of the walk), so it is asked only of a step nearer than what is compared.
-    let held = |step: Step<'a>| match step.pair {
-        Some((_, _, q)) if on(licence, other, q) => step,
+    let held = |step: Step| match step.pair {
+        Some((_, q)) if on(licence, other, q) => step,
         _ => Step {
             t: step.t,
             far: f64::INFINITY,
@@ -115,7 +126,11 @@ pub(super) fn walk<'a>(
     let near = onto_edge_at(edge, seed, None, &mut Ends::default(), budget, stop)?;
     let beside = near.and_then(|(_, t)| t).filter(|t| t0 < *t && *t < t1);
     let mut at: Vec<f64> = (0..=EDGE_STARTS)
-        .map(|k| t0 + (t1 - t0) * (k as f64 / EDGE_STARTS as f64))
+        .map(|k| match k {
+            // `t0 + (t1 - t0)` may round past the end
+            EDGE_STARTS => t1,
+            _ => t0 + (t1 - t0) * (k as f64 / EDGE_STARTS as f64),
+        })
         .chain(beside)
         .collect();
     at.sort_by(f64::total_cmp);
@@ -124,12 +139,12 @@ pub(super) fn walk<'a>(
         steps.push(read(t, budget)?);
     }
     let round = ROUND * (size + curve.point(t0).to_vec().length());
-    // Whether the walk about point `i` can give nothing nearer than `wanted`: the distance holds
-    // all along to both neighbours, or neither is as far off as it would have to fall (a
-    // distance changes by no more than the point moves, and an eighth of an edge is taken to
-    // stay within its own chord of its end).
+    // Whether the walk about point `i` is given up: it reads the same as both neighbours, or
+    // neither is as far off as the distance would have to fall to be of use. A guess, not a bound
+    // (`Owed::SeededNearest`): between two points read the edge may go farther than their chord,
+    // and the distance may fall between equal readings, in a valley of any width.
     // perf: this comes before any question of what is on the face, which costs far more.
-    let idle = |steps: &[Step<'a>], i: usize| {
+    let idle = |steps: &[Step], i: usize| {
         let Some(at) = steps.get(i) else { return true };
         let sides = [i.checked_sub(1), Some(i + 1)].map(|k| k.and_then(|k| steps.get(k)));
         let mut sides = sides.iter().flatten();
@@ -190,9 +205,9 @@ pub(super) fn walk<'a>(
             }
             let (mut lo, mut hi) = sides;
             for _ in 0..SECTIONS {
-                let reach = |s: &Step<'_>| curve.point(s.t).distance(curve.point(best.t));
-                // both sides as near as the best point, to a distance's rounding (a gap that
-                // holds all along), or no point between them near enough to be of use
+                let reach = |s: &Step| curve.point(s.t).distance(curve.point(best.t));
+                // both sides as near as the best point, to a distance's rounding, or neither
+                // farther off than the distance would have to fall: the same guess as `idle`
                 if (lo.far - best.far).abs().max((hi.far - best.far).abs()) <= round
                     || reach(&lo).max(reach(&hi)) <= best.far - wanted
                 {
@@ -225,18 +240,7 @@ pub(super) fn walk<'a>(
                 break;
             }
         }
-        // The point is the rim's own, so on its faces: beside the rim, rounding alone says
-        // which side of a face's loops it falls on (a leaning rod's end over a plate was found
-        // at 1.006 and dropped for the far end's 2.475).
-        let pair = found.map(|(own, p, q)| {
-            let rim = Near {
-                entity: Entity::Edge(edge.id()),
-                uv: None,
-                ..p
-            };
-            (own, rim, q)
-        });
-        if let Some(pair) = pair
+        if let Some(pair) = found
             && take(pair).is_break()
         {
             return Ok(ControlFlow::Break(()));

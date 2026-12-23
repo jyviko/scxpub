@@ -365,3 +365,64 @@ fn a_rod_leaning_over_a_plate_is_nearest_at_its_ends_rim() {
         assert!((d - want).abs() < 1e-9, "{what}: {d} against {want}");
     }
 }
+
+/// The coped tube asked by one face, its outer wall or its cope: the pair found is a point of that
+/// face, also where it is on the rim the two share, not one of the neighbour nobody asked about.
+#[test]
+fn a_rim_point_is_on_the_face_that_was_asked() {
+    let (h, v) = coped_t();
+    let cylinder = |b: &Brep, r: f64, along: usize| -> FaceId {
+        let on = |f: &scx_brep::Face<'_>| match f.surface() {
+            Surface::Cylinder(c) => {
+                let z = c.frame().z();
+                let z = [z.x, z.y, z.z];
+                (c.radius().mm() - r).abs() < 1e-12 && z[along].abs() > 0.5
+            }
+            _ => false,
+        };
+        b.faces().find(on).unwrap().id()
+    };
+    let to = cylinder(&h, 20.0, 0);
+    let all = seeds(&v, &h);
+    let chord = [CHORD, CHORD];
+    for (face, about, r) in [
+        (cylinder(&v, 20.0, 1), 1, 20.0),
+        (cylinder(&v, 22.0, 0), 0, 22.0),
+    ] {
+        let pairs: Vec<NearSeed> = all.iter().copied().filter(|s| s.a.0 == face).collect();
+        assert!(!pairs.is_empty());
+        let turned: Vec<NearSeed> = pairs.iter().map(|s| NearSeed { a: s.b, b: s.a }).collect();
+        let run = |a: &Brep, fa, b: &Brep, fb, pairs: &[NearSeed]| {
+            let mut budget = Budget::new(1 << 20);
+            let seeds = Seeds { pairs, chord };
+            let aim = Aim::Width(1e-7);
+            faces_nearest(
+                a,
+                &[fa],
+                b,
+                &[fb],
+                &seeds,
+                aim,
+                Proofs::Sample,
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap()
+            .settle_with(|_| {})
+            .witness
+            .unwrap()
+        };
+        let there = run(&v, face, &h, to, &pairs);
+        let back = run(&h, to, &v, face, &turned);
+        for (p, q) in [(there.a.point, there.b.point), (back.b.point, back.a.point)] {
+            // within the rim's record of the gap, and on the asked wall to rounding
+            assert!((p.distance(q) - 2.0).abs() < 1e-6, "{p:?} {q:?}");
+            let from = if about == 1 {
+                scx_num::fmath::hypot(p.x - 200.0, p.z)
+            } else {
+                scx_num::fmath::hypot(p.y, p.z)
+            };
+            assert!((from - r).abs() < 1e-11, "{p:?} on {r}: {from}");
+        }
+    }
+}

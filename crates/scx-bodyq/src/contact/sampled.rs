@@ -257,12 +257,11 @@ fn search(
                 // Two edges near the seed that run side by side: the first walked along the second.
                 if let (Feature::Edge(edge), Feature::Edge(_)) = (ka, kb) {
                     let wanted = best.map_or(f64::INFINITY, |(d, _)| d - contact);
-                    let mut take = |(own, p, q): rims::Pair<'_>| {
-                        keep(licence, (own, p), (kb, q), contact, best)
-                    };
+                    let mut take =
+                        |(p, q): rims::Pair| keep(licence, (ka, p), (kb, q), contact, best);
                     let end = rims::walk(
                         licence,
-                        edge,
+                        (edge, fa),
                         kb,
                         s.a.1,
                         (body_scale, wanted),
@@ -298,16 +297,17 @@ fn search(
                     continue;
                 }
                 let wanted = best.map_or(f64::INFINITY, |(d, _)| d - contact);
-                let mut take = |(own, p, q): rims::Pair<'_>| {
+                let rim = Feature::Edge(edge);
+                let mut take = |(p, q): rims::Pair| {
                     if first {
-                        keep(licence, (own, p), (to, q), contact, best)
+                        keep(licence, (rim, p), (to, q), contact, best)
                     } else {
-                        keep(licence, (to, q), (own, p), contact, best)
+                        keep(licence, (to, q), (rim, p), contact, best)
                     }
                 };
                 let end = rims::walk(
                     licence,
-                    edge,
+                    (edge, if first { fa } else { fb }),
                     to,
                     seed,
                     (body_scale, wanted),
@@ -393,7 +393,7 @@ fn features<'a>(
 }
 
 /// Whether `n`, a point of `f`'s surface or edge, is on `f`: a face point inside or near the
-/// face's loops, any edge point.
+/// face's loops, any edge point (one without a uv: only an edge's own points come without).
 fn on(_: &Licence<'_>, f: Feature<'_>, n: Near) -> bool {
     match (f, n.uv) {
         (Feature::Face(face), Some(uv)) => {
