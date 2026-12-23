@@ -923,11 +923,9 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 (BlendKind::Round, None) => {
                     (Size::Radius(mm(*size)), Section::Circle, edges.clone())
                 }
-                (BlendKind::Chord, _) => (
-                    Size::ChordWidth(mm(*size)),
-                    Section::Circle,
-                    edges.clone(),
-                ),
+                (BlendKind::Chord, _) => {
+                    (Size::ChordWidth(mm(*size)), Section::Circle, edges.clone())
+                }
                 (BlendKind::Curvature, _) => (
                     Size::Radius(mm(*size)),
                     Section::Smooth {

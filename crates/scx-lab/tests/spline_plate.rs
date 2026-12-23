@@ -2,8 +2,6 @@
 //! The plate with a spline side (PF7661): what `extruded`, the three rounds and `raised` build,
 //! by the volumes the case's header derives from the outline alone.
 
-use std::collections::BTreeMap;
-
 use scx_lab::case::Value;
 use scx_lab::run::{Mode, run};
 use scx_lab::{Point, load};
@@ -14,11 +12,11 @@ const CASE: &str = include_str!("../cases/spline_plate.rhai");
 /// surface within the zone, 1e-5; the round and the walls over its contact line are under 45 long
 /// and 14 across, 630 square mm, so a volume is within 6.3e-3 of the truth.
 fn holds(at: &[(&str, &str)], want: f64) {
-    let point: BTreeMap<String, Value> = at
+    let point: Point = at
         .iter()
         .map(|&(k, v)| (k.to_string(), Value::Text(v.to_string())))
         .collect();
-    let case = load(CASE, &Point::from(point)).unwrap_or_default();
+    let case = load(CASE, &point).unwrap_or_default();
     assert!(!case.nodes.is_empty(), "the script makes no shape");
     let modes = run(&case, &Mode::BOTH).modes;
     assert_eq!(modes.len(), 2);

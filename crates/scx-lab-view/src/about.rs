@@ -372,7 +372,11 @@ pub fn node_label(case: &Case, i: usize) -> String {
             )
         }
         Some(Node::Extruded(x)) => {
-            format!("extruded {}, h {}", profile_about(&x.profile), num(x.height))
+            format!(
+                "extruded {}, h {}",
+                profile_about(&x.profile),
+                num(x.height)
+            )
         }
         Some(Node::Raised(r)) => {
             format!("outline of node {} raised, h {}", r.body, num(r.height))

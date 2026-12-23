@@ -19,10 +19,10 @@
 use scx_brep::op::Cx;
 use scx_brep::{Brep, FaceId};
 use scx_make::Span;
-use scx_nurbs::bezier::bezier_spans;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::bezier::bezier_spans;
 use scx_planar::{Region, Seg2, SketchImage};
 use scx_surface::Surface;
 
@@ -112,10 +112,9 @@ pub fn outline(body: &Brep, r: &Raised, cx: &mut Cx<'_>) -> Result<Outline, &'st
     let mut curves = Vec::new();
     for u in l.uses() {
         let (points, far) = IMAGE_LIMITS;
-        let images =
-            scx_bodyq::projected_edge(body, u.edge().id(), &frame, points, far, cx)
-                .map_err(|_| UNREAD)?
-                .ok_or(UNREAD)?;
+        let images = scx_bodyq::projected_edge(body, u.edge().id(), &frame, points, far, cx)
+            .map_err(|_| UNREAD)?
+            .ok_or(UNREAD)?;
         let mut pieces = Vec::new();
         for image in &images {
             pieces.extend(pieces_of(image).ok_or(UNREAD)?);
@@ -166,12 +165,9 @@ fn pieces_of(image: &SketchImage) -> Option<Vec<Piece>> {
         SketchImage::Spline { curve, .. } if curve.weights().is_none() => bezier_spans(curve)?
             .iter()
             .map(|span| match span.as_slice() {
-                &[(start, _), (c1, _), (c2, _), (end, _)] => Some(Piece::Cubic {
-                    start,
-                    c1,
-                    c2,
-                    end,
-                }),
+                &[(start, _), (c1, _), (c2, _), (end, _)] => {
+                    Some(Piece::Cubic { start, c1, c2, end })
+                }
                 _ => None,
             })
             .collect(),
@@ -184,12 +180,7 @@ fn pieces_of(image: &SketchImage) -> Option<Vec<Piece>> {
 /// # Errors
 ///
 /// The region's and the extrusion's errors, by name.
-pub fn build(
-    o: &Outline,
-    height: f64,
-    node: usize,
-    cx: &mut Cx<'_>,
-) -> Result<Brep, NotMade> {
+pub fn build(o: &Outline, height: f64, node: usize, cx: &mut Cx<'_>) -> Result<Brep, NotMade> {
     let named = |kind: &str, name: &str| NotMade {
         node,
         kind: kind.to_string(),
