@@ -10939,6 +10939,8 @@ impl Ctx<'_> {
             rail_vs,
             sampled,
         } = self.net_rails(n, overs, budget)?;
+        // a cut across a seam of its end face is two cuts, as on an exact round (`on_round`)
+        let ends = self.across_end_seams(ends, &rails, budget)?;
         // an end whose one face's surface cuts a rail before the other face is reached, as on
         // a round (row PF823, PF820's on a net): judged on the net's exact form, that rail
         // then ends there

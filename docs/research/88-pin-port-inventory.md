@@ -151672,3 +151672,18 @@ start is on its own turn, a refusal where it is left a copy out.
 
 perf: one enclosure per rail on an unrolled support, halved only across an end of the copies.
 sampled: none new. retries: none. splits: none.
+
+## PF6613 as built (12-23, with PF6838): a net round's end across its end face's seam
+
+- Fault: a box on a ball, every edge rounded, the ball's own seam meeting the box's foot beside a corner, inside the setback of the upright edge's
+  round. The upright's end on the ball is cut by that seam. On the exact ball the cut was two cuts with the seam between them (`across_end_seams`,
+  PF2610). `on_shared`, the way of a round that is a net, did not ask, and the end was refused: `RibNeedsGeneral` at the upright on the ball's face.
+- Fix: `on_shared` asks `across_end_seams` before it looks for a rail cut short, as `on_round` does. No seam is moved, and one rule serves both kinds of round.
+- It needs PF7289. Without it the junction rail past the seam had a pcurve 0.0155 mm off on the 13 by 10 box.
+- Truths are the analytic bodies'. Six turns of the 6 mm box (45 degrees and -1e-3, 1e-6, 1e-4, 1e-3 and 1e-2 rad off it) and the 13 by 10 box, both modes, promotion on
+  and off: all build with no findings. The nets are within 2.4e-6 mm3 of the truth under Prove and 1.7e-5 under Sample, every pcurve within 3.9e-6 mm of its edge.
+- Faces: the analytic body has 27. Under Sample the nets have 27, and 28 past 45 degrees from 1e-4 on and on the 13 by 10 box: a strip of the junction round beside the
+  seam's corner is not joined to it (PF7118). Under Prove a like strip stands at each of the four corners, three of them away from the seam (31 faces, 29 on the 13 by 10 box, 26 at 1e-6).
+- Prove leaves one to six pairs undecided on a body, along the junction rounds' rails (PF6275).
+- Test: `a_net_s_seam_beside_a_box_corner_inside_the_setback_is_crossed_by_the_round`. Lab: `edges_all_seam_short_link_nurbs` and
+  `edges_all_seam_in_setback_wd_nurbs`, refused before, are held to the truth.
