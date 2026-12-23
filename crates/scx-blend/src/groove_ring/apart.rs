@@ -90,11 +90,11 @@ mod tests {
         one
     }
 
-    /// At the weight 2^-1060 the stored product 1.00003 w rounds to w: the curve runs at height
+    /// At the weight 2^-1060 (2^14 of the least subnormal) the stored product 1.00003 w rounds to w: the curve runs at height
     /// 1, where it crosses the rail, and not at its control points' 1.00003.
     #[test]
     fn a_crossing_the_control_points_hide_is_not_cleared() {
-        let w = 2f64.powi(-1000) * 2f64.powi(-60);
+        let w = f64::from_bits(1 << 14);
         let line = segment([[-1.0, 0.0, 1.00003], [1.0, 0.0, 1.00003]], Some([w; 2]));
         let rail = segment([[0.0, -1.0, 1.0], [0.0, 1.0, 1.0]], None);
         assert_eq!(line.point(0.5), Point3::new(0.0, 0.0, 1.0));
@@ -122,7 +122,7 @@ mod tests {
     /// A circle of radius 2 leaning by 0.3 reaches 2 sin 0.3 either side of its centre.
     #[test]
     fn a_leaning_circle_is_held_by_its_own_frame() {
-        let (sin, cos) = 0.3f64.sin_cos();
+        let (sin, cos) = scx_num::fmath::sin_cos(0.3);
         let frame = Frame::new(Point3::ORIGIN, Vec3::new(sin, 0.0, cos), Vec3::X).unwrap();
         let circle: Curve = Circle::new(frame, Length::from_mm(2.0), Sense::Forward)
             .unwrap()

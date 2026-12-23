@@ -118,20 +118,13 @@ impl Groove {
     /// `hypot(major + d, h)` for a centre `d` off the axis ([`Self::on`] takes one within its
     /// tolerance), rounded up.
     fn holds_none(&self, r: f64, off: f64) -> bool {
-        let of = |v: [f64; 3]| v.map(Ivl::from);
+        let (c, o, k) = (self.ball.0, self.centre, self.axis);
+        // per coordinate, from the tube's centre to the sphere's, and the axis
+        let w = [(c.x, o.x, k.x), (c.y, o.y, k.y), (c.z, o.z, k.z)]
+            .map(|(c, o, k)| (Ivl::from(c).sub_ulp(o.into()), Ivl::from(k)));
         let sum = |v: [Ivl; 3]| v.into_iter().fold(Ivl::from(0.0), Ivl::add_ulp);
-        let (c, o) = (self.ball.0, self.centre);
-        let (c, o, k) = (
-            of([c.x, c.y, c.z]),
-            of([o.x, o.y, o.z]),
-            of(self.axis.to_array()),
-        );
-        let w: [Ivl; 3] = std::array::from_fn(|i| c[i].sub_ulp(o[i]));
-        let h = sum(std::array::from_fn(|i| w[i].mul_ulp(k[i])));
-        let d = sum(std::array::from_fn(|i| {
-            w[i].sub_ulp(k[i].mul_ulp(h)).square()
-        }))
-        .sqrt_ulp();
+        let h = sum(w.map(|(w, k)| w.mul_ulp(k)));
+        let d = sum(w.map(|(w, k)| w.sub_ulp(k.mul_ulp(h)).square())).sqrt_ulp();
         let out = Ivl::from(self.major).add_ulp(d);
         // axes within `T` of unit and square lengthen it by at most `3 T` of itself
         let axes = Ivl::from(1.0).add_ulp(Ivl::from(4.0 * AXIS_TOLERANCE));
