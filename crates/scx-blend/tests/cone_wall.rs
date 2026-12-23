@@ -306,7 +306,7 @@ fn chamfers_on_the_cone_wall_take_their_held_volumes() {
     ] {
         let v = chamfered(turn, d).unwrap_or_else(|e| panic!("turn {turn} d {d}: {e:?}"));
         assert!(
-            (v - truth).abs() < HELD_WITHIN,
+            (v - truth).abs() < held_within(&Document::default()),
             "turn {turn} d {d}: {v} against {truth}"
         );
     }
@@ -394,9 +394,12 @@ const HELD_1: f64 = 110.972_551_265;
 const HELD_1_5: f64 = 103.758_522_655;
 const HELD_2: f64 = 93.573_467_447;
 /// The held chamfer is a net fitted to its sections within the document's resolution, and its
-/// volume is off by that fit: at resolutions 1e-5, 4e-6, 2e-6 and 1e-6 the chamfer 1 is 3.1e-6,
-/// 1.2e-6, 7.3e-7 and 4.6e-7 over, 1.5 is 3.5e-6, 2.1e-6, 1.3e-6 and 3.8e-7 over.
-const HELD_WITHIN: f64 = 5e-6;
+/// volume is off by that fit: within one resolution (mm3 per mm), at 1e-5 as at 4e-6, 2e-6 and
+/// 1e-6 (`a_held_chamfer_s_miss_on_the_cone_wall_shrinks_with_the_resolution`: 6.0e-6, 9.2e-7,
+/// 7.0e-7 and 3.8e-7 off for 1.5 at 0.2 rad, 5.5e-6, 2.5e-6, 8.3e-7 and 6.2e-7 for 2 at 0.4).
+fn held_within(doc: &Document) -> f64 {
+    doc.resolution().zone().mm()
+}
 
 /// The held chamfer's volume comes nearer its truth as the resolution its net is fitted to is made
 /// finer: at the sizes farthest off at 1e-5.
@@ -406,10 +409,12 @@ fn a_held_chamfer_s_miss_on_the_cone_wall_shrinks_with_the_resolution() {
     for (turn, d, truth) in [(0.2, 1.5, 45.754_628_545), (0.4, 2.0, HELD_2)] {
         for zone in [1e-5, 4e-6, 2e-6, 1e-6] {
             let res = Resolution::new(Length::from_mm(zone)).unwrap();
-            let v = chamfered_in(Document::with_resolution(res), turn, d);
+            let doc = Document::with_resolution(res);
+            let within = held_within(&doc);
+            let v = chamfered_in(doc, turn, d);
             let miss = v.as_ref().map(|v| v - truth);
             eprintln!("turn {turn} d {d} at {zone}: {miss:?}");
-            if !miss.as_ref().is_ok_and(|m| m.abs() < zone) {
+            if !miss.as_ref().is_ok_and(|m| m.abs() < within) {
                 out.push(format!("turn {turn} d {d} at {zone}: {miss:?}"));
             }
         }
@@ -476,7 +481,7 @@ fn a_blend_on_a_cone_wall_ruling_split_in_two_is_the_blend_on_the_whole_ruling()
         .unwrap()
         .value;
         let within = if section == Section::Chord {
-            HELD_WITHIN
+            held_within(&doc)
         } else {
             1e-7
         };
@@ -528,7 +533,7 @@ fn chamfers_leaving_a_split_ruling_build_the_whole_ruling_s() {
         .value;
         let whole = chamfered(0.4, d).unwrap();
         assert!(
-            (v - held).abs() < HELD_WITHIN,
+            (v - held).abs() < held_within(&doc),
             "d {d}: {v} against the held distances' {held}"
         );
         assert!(

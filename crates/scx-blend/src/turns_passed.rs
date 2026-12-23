@@ -89,10 +89,7 @@ pub(crate) fn uncrossed(
     v: VertexId,
     within: f64,
 ) -> Option<FaceId> {
-    let at_v = |f: &&BlendFace| {
-        body.edge(f.edge)
-            .is_some_and(|e| e.ends().contains(&v))
-    };
+    let at_v = |f: &&BlendFace| body.edge(f.edge).is_some_and(|e| e.ends().contains(&v));
     let faces: Vec<&BlendFace> = all.iter().flatten().filter(at_v).collect();
     for (i, fa) in faces.iter().enumerate() {
         for fb in faces.iter().skip(i + 1).filter(|f| f.edge != fa.edge) {

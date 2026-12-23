@@ -10,10 +10,17 @@
 //! made; where they overlap, by 0.004 or by only 0.0008, the call is refused.
 //!
 //! The volumes are worked out by hand and by quadrature, with no kernel output: the part
-//! without the window 4962.01269; the window 0.1; the chain's chamfer 0.44378, the material
-//! beyond the chord between the feet, its offset `0.4 tan(36.306 deg)` off the wall and off
-//! the slope, the round and the groove in turn, integrated on a 0.005 grid; the window's
-//! chamfer `0.4^2 / 2 * 0.2 = 0.016`. The whole is within 0.003.
+//! without the window 4962.01269; the window 0.1; the window's chamfer `0.4^2 / 2 * 0.2 =
+//! 0.016`; and what the chain's chamfer takes ([`REMOVED`]), each foot at its distance along its
+//! face in the plane square to the edge (rulings D59, D70 = B, row `PF1992`), the ends cut by the
+//! planes of the slot's back face and the block's front: each section's boundary in closed form,
+//! swept along the edge, the quadrature's error 2e-11 or less. The pin's chamfer is of one offset
+//! off both walls all along the chain, 0.44378 at 0.4, its feet off 0.4 where the walls' angle
+//! changes.
+//!
+//! By the distances the bands of two of the pin's four overlapping windows are apart: the chain's
+//! foot passes 0.0018 over the bevel at 1.75/5.1 and 0.0053 at 1.8/5.05; at 1.9/4.98 and
+//! 1.95/4.95 it stands 0.013 and 0.029 inside it.
 
 #![allow(
     clippy::unwrap_used,
@@ -34,6 +41,7 @@ use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -41,6 +49,16 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
+
+/// What the chain's chamfer `d` and the window's take together: `(d, removed)`.
+const REMOVED: [(f64, f64); 6] = [
+    (0.2274, 0.094_124_185),
+    (0.2312, 0.097_283_180),
+    (0.25, 0.113_672_240),
+    (0.3, 0.163_400_680),
+    (0.35, 0.222_017_538),
+    (0.4, 0.289_476_905),
+];
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -214,6 +232,28 @@ fn chamfered_in(
     d: f64,
     order: [usize; 4],
 ) -> Result<Brep, InsertError> {
+    chamfered_under(b, (s, top), d, order, Proofs::Prove)
+}
+
+/// `out` is `b` less the two chamfers of `d`: one solid whose lost volume is [`REMOVED`]'s, to
+/// the resolution over the chamfers' area (under 4 for the lengths here, 5 along the chain by a
+/// width under 0.7).
+fn takes_off(b: &Brep, out: &Brep, d: f64, what: &str) {
+    assert_eq!(class(out), Class::Solid, "{what}");
+    let (_, want) = REMOVED.iter().find(|r| r.0 == d).unwrap();
+    let removed = vol(b) - vol(out);
+    eprintln!("{what}: {:.3e} off", removed - want);
+    assert!((removed - want).abs() < 4e-5, "{what}: {removed}, {want}");
+}
+
+/// [`chamfered_in`] under `proofs`.
+fn chamfered_under(
+    b: &Brep,
+    (s, top): (f64, f64),
+    d: f64,
+    order: [usize; 4],
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
     let (a, _) = wall();
     let on = |t: f64| [BACK[0] + a[0] * t, BACK[1] + a[1] * t, top];
     // the chain's links: with the slope, with the round and with the groove
@@ -236,7 +276,14 @@ fn chamfered_in(
         turn: TurnChoice::Mitre,
         ..BlendOptions::default()
     };
-    with_cx(|cx| blend_with(b, &[ask], &opts, cx)).map(|x| x.done.body)
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &[ask], &opts, &mut cx).map(|x| x.done.body)
 }
 
 /// The four edges in every order. The planner walks a chain the way its first given link is
@@ -247,19 +294,26 @@ fn chamfered_in(
 /// link is read at its first station only). The answer is the same.
 #[test]
 fn a_chain_and_a_window_whose_bands_are_apart_are_chamfered_together_in_any_order() {
-    for (s, top) in [(1.65, 5.1), (1.85, 4.95)] {
+    for (s, top) in [(1.65, 5.1), (1.85, 4.95), (1.75, 5.1), (1.8, 5.05)] {
         let b = part(s, top);
         let sharp = vol(&b);
         assert!((sharp - 4961.91269).abs() < 1e-4, "{sharp}");
         for order in orders() {
             let out = chamfered_in(&b, s, top, 0.4, order).unwrap();
-            assert_eq!(class(&out), Class::Solid, "{s} {order:?}");
-            let v = vol(&out);
-            assert!((v - 4961.45291).abs() < 0.003, "{s} {top} {order:?}: {v}");
+            takes_off(&b, &out, 0.4, &format!("{s} {top} {order:?}"));
             // the blend's faces: the chain's in three, cut where its foot rolls over the
             // wall's seams (row PF2260), and one at the window; the pin's answer has as many
             // (27 faces, the 18823 s1p65-top5p1 and s1p85-top4p95 d0p4 cases)
             assert_eq!(out.faces().count(), b.faces().count() + 4, "{order:?}");
+        }
+        let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        for (body, on) in [(&b, "analytic"), (&nets, "nets")] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("{s} {top} {on} {proofs:?}");
+                let out = chamfered_under(body, (s, top), 0.4, [0, 1, 2, 3], proofs)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                takes_off(body, &out, 0.4, &what);
+            }
         }
     }
 }
@@ -270,7 +324,7 @@ fn a_chain_and_a_window_whose_bands_are_apart_are_chamfered_together_in_any_orde
 /// corner of it, as the pin refuses them ("no room", `NoRoomReason::BandsOverlap`).
 #[test]
 fn a_chain_and_a_window_whose_bands_overlap_are_refused_as_crossing_bands() {
-    for (s, top) in [(1.75, 5.1), (1.8, 5.05), (1.9, 4.98), (1.95, 4.95)] {
+    for (s, top) in [(1.9, 4.98), (1.95, 4.95)] {
         let b = part(s, top);
         let (a, _) = wall();
         let on = |t: f64| [BACK[0] + a[0] * t, BACK[1] + a[1] * t, top];
@@ -296,26 +350,21 @@ fn a_chain_and_a_window_whose_bands_overlap_are_refused_as_crossing_bands() {
 /// The pin's engine test `a_chamfer_whose_band_overlaps_a_chain_chamfer_is_refused_naming_a_size_that_builds`
 /// (row `TG60`): the four overlapping windows ask 0.4, which the pin refuses as too large,
 /// "the largest distance that fits is" `named`, with 0.35 < `named` < 0.4, and `named` builds.
-/// The windows' bands overlap by about 0.01, 3e-4, 0.016 and 0.029 on the wall at 0.4, so a
-/// smaller distance clears them. The truth here is the geometry: 0.35 builds, with the
-/// volume the two chamfers remove apart (the chain's 0.44378 at 0.4 grows with the square of
-/// the distance, so it is not checked; the sharp part's volume less the window's bevel stays
-/// below the part's), and where scx names a size it must build and a little more must not.
+/// By the distances (row `PF1992`) the last two windows' bands overlap at 0.4, so a smaller
+/// distance clears them: 0.35 builds beside each of the four, taking off [`REMOVED`]'s volume,
+/// and where scx names a size it must build and a little more must not.
 #[test]
 fn a_chamfer_whose_band_overlaps_a_chain_chamfer_builds_a_little_smaller() {
     for (s, top) in [(1.75, 5.1), (1.8, 5.05), (1.9, 4.98), (1.95, 4.95)] {
         let b = part(s, top);
-        let sharp = vol(&b);
         for order in orders() {
             let out = chamfered_in(&b, s, top, 0.35, order)
                 .unwrap_or_else(|e| panic!("{s} {top} {order:?}: 0.35: {e:?}"));
             assert_eq!(class(&out), Class::Solid, "{s} {top} {order:?}");
-            let removed = sharp - vol(&out);
-            // between nothing and what 0.4 takes at both bands (0.44378 + 0.016)
-            assert!(
-                removed > 0.0 && removed < 0.44378 + 0.016,
-                "{s} {top} {order:?}: {removed}"
-            );
+            takes_off(&b, &out, 0.35, &format!("{s} {top} {order:?}"));
+        }
+        if s < 1.85 {
+            continue;
         }
         let e = chamfered_in(&b, s, top, 0.4, [0, 1, 2, 3]).unwrap_err();
         // the pin names the size; where scx does, it builds and a little more is refused
@@ -718,28 +767,17 @@ fn across_seams_the_chain_is_planned_whole() {
 /// joined spine). At 0.3 the round's and the slope's links both leave their faces before
 /// their join, each rolling over onto the round, and their two pieces meet at the join's
 /// section (row `PF4478`; scx refused it, the pin builds it as one geometry for the chain).
-/// The removed volumes are the pin's (22ba5d37ce, the same call) within 2e-6.
+/// The removed volumes are the distances' ([`REMOVED`], row `PF1992`), not the pin's.
 #[test]
 fn the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds() {
     let (s, top) = (1.85, 5.1);
     let b = part(s, top);
-    let sharp = vol(&b);
-    for (d, pin) in [
-        (0.2274, 0.142_020_969),
-        (0.2312, 0.146_972_174),
-        (0.25, 0.172_787_415),
-        (0.3, 0.252_268_933),
-    ] {
+    for d in [0.2274, 0.2312, 0.25, 0.3] {
         for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
             let out = chamfered_in(&b, s, top, d, order).unwrap_or_else(|e| panic!("{d}: {e:?}"));
-            assert_eq!(class(&out), Class::Solid, "{d} {order:?}");
-            let removed = sharp - vol(&out);
+            takes_off(&b, &out, d, &format!("{d} {order:?}"));
             // the pin's 26 faces
             assert_eq!(out.faces().count(), 26, "{d} {order:?}");
-            assert!(
-                (removed - pin).abs() < 2e-6,
-                "{d} {order:?}: removed {removed}, the pin {pin}"
-            );
         }
     }
 }

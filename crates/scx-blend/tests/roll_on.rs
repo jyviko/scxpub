@@ -368,7 +368,10 @@ fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
             let got = vol(&body) - vol(&out);
             // held stations are sampled: the volume within the zone over the blend's faces
             let bound = out.resolution().zone().mm() * new_area(&body, &out);
-            assert!((got - off).abs() <= bound, "{lean} {which:?}: {got} {bound}");
+            assert!(
+                (got - off).abs() <= bound,
+                "{lean} {which:?}: {got} {bound}"
+            );
             only_the_law_is_sampled(&out, &format!("{lean} {which:?}"));
             let counts = (
                 out.faces().count(),
@@ -382,7 +385,10 @@ fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
             let near = (out.vertices())
                 .map(|v| (v.point() - foot).length())
                 .fold(f64::INFINITY, f64::min);
-            assert!(near <= 2e-5, "{lean} {which:?}: no corner at {foot:?}: {near}");
+            assert!(
+                near <= 2e-5,
+                "{lean} {which:?}: no corner at {foot:?}: {near}"
+            );
         }
     }
 }
@@ -409,7 +415,10 @@ fn a_join_meets_at_its_crossing_where_the_run_ends_on_a_cap() {
             let got = vol(&body) - vol(&out);
             // held stations are sampled: the volume within the zone over the blend's faces
             let bound = out.resolution().zone().mm() * new_area(&body, &out);
-            assert!((got - off).abs() <= bound, "{lean} {which:?}: {got} {bound}");
+            assert!(
+                (got - off).abs() <= bound,
+                "{lean} {which:?}: {got} {bound}"
+            );
             only_the_law_is_sampled(&out, &format!("{lean} {which:?}"));
             let counts = (
                 out.faces().count(),
@@ -541,7 +550,10 @@ fn a_cap_past_the_rails_smooth_crossing_rolls_on_over_the_top() {
             let got = vol(&body) - vol(&out);
             // held stations are sampled: the volume within the zone over the blend's faces
             let bound = out.resolution().zone().mm() * new_area(&body, &out);
-            assert!((got - off).abs() <= bound, "{lean} {which:?}: {got} {bound}");
+            assert!(
+                (got - off).abs() <= bound,
+                "{lean} {which:?}: {got} {bound}"
+            );
             only_the_law_is_sampled(&out, &format!("{lean} {which:?}"));
             let counts = (
                 out.faces().count(),

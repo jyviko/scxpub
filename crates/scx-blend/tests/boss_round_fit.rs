@@ -195,8 +195,7 @@ fn boss_chamfer_area(d: f64) -> f64 {
     let line = |a: (f64, f64), b: (f64, f64)| 0.5 * (a.0 * b.1 - b.0 * a.1);
     let (c, far) = ((-36.0, -65.0), (-36.0 + d, -65.0));
     // the boss's arc from the foot back to (-36, -90)
-    let arc = 0.5
-        * (rb * rb * a + bx * rb * fmath::sin(a) + by * rb * (fmath::cos(a) - 1.0));
+    let arc = 0.5 * (rb * rb * a + bx * rb * fmath::sin(a) + by * rb * (fmath::cos(a) - 1.0));
     (line(c, far) + line(far, on(a)) + arc + line(on(0.0), c)).abs()
 }
 
