@@ -880,6 +880,21 @@ impl Offset {
         crate::approximate::jet_of(&Source::new(self.def(), uv), uv)
     }
 
+    /// [`Offset::defining_jet`] of a net base's offset, for
+    /// [`Procedural::offset_jet_over`](crate::Procedural::offset_jet_over): `None` for any other
+    /// base, and for a box of no width on an inner break of the base, whose far side it would
+    /// not hold.
+    pub(crate) fn jet_beside(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
+        net_of(&self.base)?;
+        let src = Source::new(self.def(), self.over);
+        let (lo, hi) = (uv.min(), uv.max());
+        let on = |axis, a: f64, b: f64| a == b && src.breaks(axis).contains(&a);
+        if on(ParamAxis::U, lo.x, hi.x) || on(ParamAxis::V, lo.y, hi.y) {
+            return None;
+        }
+        self.defining_jet(uv)
+    }
+
     /// `S_u` and `S_v` over every `(u, v)` in `uv`, certified: the definition's first partials
     /// in a box jet (the base's second, through its normal) on each part of `uv` cut at the
     /// base's breaks (as [`Offset::defining_jet`] cuts it), the hull of the parts; `None`

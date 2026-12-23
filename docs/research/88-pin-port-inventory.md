@@ -150576,3 +150576,35 @@ intersector does not resolve that corner. On the other five of the eight round a
 nothing found; why these three differ was not traced, rounding is the guess. So it is no crossing of the trims seen here but a gap of the
 check: the corner where a band's cut meets a shared edge is not taken out of the asks, as a shared vertex is (`corner::hole`). The pairs at r 9.99 (z 9.955 and 9.986) and the turned lobe's (z 0.01 and 0.07) were not
 traced.
+
+
+
+
+
+
+## PF7151, second part, as built (12-23): the offset's time
+
+The time went into the rails: each edge's image on the offset is a cubic fitted within the aim, its bound proved
+by halving pieces, and a piece's enclosure read the net in its basis form about the world's origin.
+
+- `NurbsSurface::point_over` over a box takes its control points about the piece's first one, as the curve's does:
+  an enclosure no longer widens with the distance from the origin. Points are read as before.
+- A rail along one of the net's parameter lines is read by the net's Taylor form about the piece's middle
+  (`CurveFn::jet`, `Procedural::offset_jet_over`), whose second derivative narrows as the piece is halved, where
+  the basis form's keeps an excess. Any other rail is read as before.
+- Both are enclosures of the same curve: a rail's bound is proved as it was. The fitted knots may differ.
+
+Release, wall time, one run each, on two machines, so the ratios are rough:
+
+| offset | before | local origin | and the Taylor form | pin |
+|---|---|---|---|---|
+| x 0, 0.02 | 6.4 s | 4.1 s | 0.99 s | 1.1 s |
+| x 0, 0.5 | 14.8 s | 8.4 s | 1.36 s | 1.0 s |
+| x 2000, 0.02 | past 400 s | 4.3 s | 0.89 s | 1.4 s |
+| x 2000, 0.5 | not run | 6.3 s | 1.32 s | 2.5 s |
+
+- Tests: `a_blend_between_two_closed_rims_offsets_far_from_the_origin`,
+  `an_iso_rail_s_jet_holds_the_curve_and_narrows_with_the_piece`,
+  `enclosures_do_not_grow_with_the_distance_from_the_origin`.
+- sampled: none. retries: none. slow-downs: a subtraction for each coordinate of a box's control points, not
+  measured by itself.

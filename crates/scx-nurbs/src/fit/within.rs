@@ -151,6 +151,14 @@ pub trait CurveFn<const D: usize> {
     /// `C(t)`; over an interval (or a jet), an enclosure over it.
     fn eval<T: Trig>(&self, t: T) -> [T; D];
 
+    /// `C(t)` and its first two derivatives over `[a, b]`, between two neighbouring breaks, where
+    /// the curve has a closer enclosure of them than [`CurveFn::eval`] of a [`Jet2`] gives: a
+    /// Taylor form about the piece's middle, say, whose excess falls as the piece is halved.
+    /// `None`: they are read by `eval`.
+    fn jet(&self, _a: f64, _b: f64) -> Option<[Jet2; D]> {
+        None
+    }
+
     /// The curve as a B-spline, when it is one, for FT1's Bezier-hull bound.
     fn as_nurbs(&self) -> Option<&NurbsCurve<D>> {
         None
@@ -629,7 +637,8 @@ impl<S: CurveFn<D>, const D: usize> Source<'_, S, D> {
                 let [w] = fit_over(&h.weight, a, b);
                 fit_over(&h.numerator, a, b).map(|n| n / w)
             }
-            None => self.curve.eval(Jet2::variable(Ivl::new(a, b))),
+            None => (self.curve.jet(a, b))
+                .unwrap_or_else(|| self.curve.eval(Jet2::variable(Ivl::new(a, b)))),
         }
     }
 }

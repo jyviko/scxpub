@@ -27,8 +27,10 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
-use scx_num::trig::Trig;
+use scx_num::jet::Jet2;
+use scx_num::trig::{Ranged, Trig};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
@@ -90,6 +92,26 @@ struct OnOffset<'a> {
     /// The surface's bounded `u` and `v` ranges, the uv held in (`None` along a period or an
     /// open end).
     held: [Option<(f64, f64)>; 2],
+    /// Whether the pcurve is an iso line: its uv over a piece is a box of no width across it.
+    iso: bool,
+}
+
+impl OnOffset<'_> {
+    /// The uv at `t`, on the surface.
+    fn uv<T: Trig>(&self, t: T) -> [T; 2] {
+        let p = self.pcurve.point_over(t);
+        let [[a, b], [c, d]] = self.map;
+        let u = p.x * T::lift(a) + p.y * T::lift(b) + T::lift(self.shift[0]);
+        let v = p.x * T::lift(c) + p.y * T::lift(d) + T::lift(self.shift[1]);
+        // A face's pcurve lies in the surface's domain: an enclosure that passes a bounded end
+        // by its own rounding is cut back to it, so a pcurve ending on a pole's side is read
+        // on the pole's band (whose inner end holds the point), not past it.
+        let hold = |x: T, h: Option<(f64, f64)>| match h {
+            Some((lo, hi)) if x.ends().1 >= lo && x.ends().0 <= hi => x.clip(lo, hi),
+            _ => x,
+        };
+        [hold(u, self.held[0]), hold(v, self.held[1])]
+    }
 }
 
 impl CurveFn<3> for OnOffset<'_> {
@@ -102,18 +124,7 @@ impl CurveFn<3> for OnOffset<'_> {
     }
 
     fn eval<T: Trig>(&self, t: T) -> [T; 3] {
-        let p = self.pcurve.point_over(t);
-        let [[a, b], [c, d]] = self.map;
-        let u = p.x * T::lift(a) + p.y * T::lift(b) + T::lift(self.shift[0]);
-        let v = p.x * T::lift(c) + p.y * T::lift(d) + T::lift(self.shift[1]);
-        // A face's pcurve lies in the surface's domain: an enclosure that passes a bounded end
-        // by its own rounding is cut back to it, so a pcurve ending on a pole's side is read
-        // on the pole's band (whose inner end holds the point), not past it.
-        let hold = |x: T, h: Option<(f64, f64)>| match h {
-            Some((lo, hi)) if x.ends().1 >= lo && x.ends().0 <= hi => x.clip(lo, hi),
-            _ => x,
-        };
-        let (u, v) = (hold(u, self.held[0]), hold(v, self.held[1]));
+        let [u, v] = self.uv(t);
         // Each reading on the arcs its own middle is on (row `PF1147`): the breaks hold every
         // place the uv crosses from one arc to the next ([`cut_breaks`]), so an enclosure
         // between two breaks is on one arc in each direction, the one its middle picks.
@@ -123,6 +134,30 @@ impl CurveFn<3> for OnOffset<'_> {
         };
         let q = self.surface.eval(u, v, Point2::new(mid(u), mid(v)));
         [q.x, q.y, q.z]
+    }
+
+    // perf: an iso rail on a net's offset is read by the net's Taylor form, whose excess falls
+    // as a piece is halved: the basis form's halved 8 mm rims for seconds (row PF7151).
+    fn jet(&self, a: f64, b: f64) -> Option<[Jet2; 3]> {
+        if !self.iso {
+            return None;
+        }
+        let [u, v] = self.uv(Jet2::variable(Ivl::new(a, b)));
+        let uv = Extent2d::from_bounds(u.f.lo, v.f.lo, u.f.hi, v.f.hi)?;
+        let s = self.surface.offset_jet_over(uv)?;
+        let two = Ivl::from(2.0);
+        let d1 = s.su * u.d1 + s.sv * v.d1;
+        let d2 = s.suu * u.d1.sqr()
+            + s.suv * (two * u.d1 * v.d1)
+            + s.svv * v.d1.sqr()
+            + s.su * u.d2
+            + s.sv * v.d2;
+        let jet = |f, d1, d2| Jet2 { f, d1, d2 };
+        Some([
+            jet(s.p.x, d1.x, d2.x),
+            jet(s.p.y, d1.y, d2.y),
+            jet(s.p.z, d1.z, d2.z),
+        ])
     }
 }
 
@@ -183,6 +218,7 @@ pub(super) fn image(
         shift: map.offset(),
         over,
         breaks,
+        iso: matches!(&moved, Curve2::Line(l) if l.direction().x == 0.0 || l.direction().y == 0.0),
         held: {
             let d = surface.domain();
             [d.u, d.v].map(|p| match p {
@@ -315,11 +351,79 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use scx_curve::Line;
+    use scx_curve::{Line, Line2};
     use scx_num::frame::Frame;
     use scx_num::vector2d::Vec2;
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_surface::{Definition, Plane, Revolution};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Definition, Offset, Plane, Revolution};
+
+    /// The iso rail `v = 1/4` on a bent biquadratic patch's offset by 1/2, 2000 mm out: over
+    /// each piece the Taylor jet holds the curve's points, and the slopes and second differences
+    /// of its chords, which are values of its derivatives in the piece. Halving a piece halves
+    /// its second derivative's width at least nearly, which the basis form's does not.
+    #[test]
+    fn an_iso_rail_s_jet_holds_the_curve_and_narrows_with_the_piece() {
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut pts = Vec::new();
+        for (i, x) in [0.0, 5.0, 11.0].into_iter().enumerate() {
+            for (j, y) in [0.0, 4.0, 9.0].into_iter().enumerate() {
+                let z = [[0.0, 1.0, 0.5], [2.0, 3.0, 2.0], [0.0, 1.5, 1.0]][i][j];
+                pts.push([2000.0 + x, y, z]);
+            }
+        }
+        let n = NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+        let o = Offset::new(
+            Surface::Nurbs(Arc::new(n)),
+            Length::from_mm(0.5),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+            1e-3,
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        let surface = Procedural::new(o).unwrap();
+        let pcurve = Curve2::Line(Line2::new(Point2::new(0.0, 0.25), Vec2::new(1.0, 0.0)).unwrap());
+        let map = UvMap::IDENTITY;
+        let rail = OnOffset {
+            surface: &surface,
+            pcurve: &pcurve,
+            map: map.matrix(),
+            shift: map.offset(),
+            over: unit(),
+            breaks: Vec::new(),
+            held: [Some((0.0, 1.0)); 2],
+            iso: true,
+        };
+        let widest = |j: [Jet2; 3]| j.iter().fold(0.0_f64, |m, x| m.max(x.d2.hi - x.d2.lo));
+        let mut last = None;
+        for h in [0.125, 0.0625, 0.03125, 0.015_625] {
+            let (a, b) = (0.375, 0.375 + h);
+            let j = rail.jet(a, b).unwrap();
+            let at = |t: f64| rail.eval(t);
+            let near = 1e-6;
+            for i in 0..8_u8 {
+                let t = a + h * f64::from(i) / 8.0;
+                let s = h / 16.0;
+                let (p, q, r) = (at(t), at(t + s), at(t + 2.0 * s));
+                for c in 0..3 {
+                    let holds = |i: Ivl, x: f64| i.lo - near <= x && x <= i.hi + near;
+                    assert!(holds(j[c].f, p[c]), "{t}");
+                    assert!(holds(j[c].d1, (q[c] - p[c]) / s), "{t}");
+                    assert!(holds(j[c].d2, (r[c] - 2.0 * q[c] + p[c]) / (s * s)), "{t}");
+                }
+            }
+            let (own, basis) = (widest(j), widest(rail.eval(Jet2::variable(Ivl::new(a, b)))));
+            assert!(own < basis, "{h}: {own} against {basis}");
+            if let Some(last) = last {
+                assert!(own < 0.75 * last, "{h}: {own} after {last}");
+            }
+            last = Some(own);
+        }
+        // not an iso line: read as before
+        assert!(OnOffset { iso: false, ..rail }.jet(0.375, 0.5).is_none());
+    }
 
     /// The line at x = 2 from z = 0 to z = 1 revolved about z: a procedural cylinder, `u`
     /// the turn, `v` the height.
@@ -340,7 +444,7 @@ mod tests {
 
     /// The pcurve along the turn at height `h`, over `u` in [0, 1].
     fn across(h: f64) -> Curve2 {
-        Curve2::Line(scx_curve::Line2::new(Point2::new(0.0, h), Vec2::new(1.0, 0.0)).unwrap())
+        Curve2::Line(Line2::new(Point2::new(0.0, h), Vec2::new(1.0, 0.0)).unwrap())
     }
 
     fn unit() -> Extent1d {
