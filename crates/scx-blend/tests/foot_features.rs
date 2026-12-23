@@ -1,0 +1,296 @@
+// Written for solidcorex. Apache-2.0.
+//! A pin beside a wall whose foot is rounded or chamfered stands through the fill, whatever the
+//! blend's section (row `PF7468`).
+//!
+//! A block 20 x 30 x 12 with a wall 9 tall along its back; the concave edge at the wall's foot
+//! (y = -10, z = 12) is blended 2.5 wide, with a pin of radius 0.5 standing 6 over the block's top
+//! at 0.8 or 1.0 from the wall, wholly inside the strip the blend fills. A concave blend only adds
+//! material, so the pin stays and the blend adds its fill less the part of it the pin stands in:
+//! `fill - int_disc h`, with `h` the fill's height over the top.
+//!
+//! Solidcore's kernel drops the pin (docs/12 `concave-band-boss-lost`), so its rounds there are
+//! refused: constant ones since #33637, chord and curvature ones since #36692.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Chamfer, EdgeLaw, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::{Fullness, LawRound, Measure, Rho, Section, SmoothOrder};
+use scx_testkit::bodies::made;
+
+/// The conic's fullness.
+const RHO: f64 = 0.4;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn at(o: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn block(o: [f64; 3], size: [f64; 3]) -> Brep {
+    made::block(&at(o), size.map(mm), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn cylinder(o: [f64; 3], r: f64, h: f64) -> Brep {
+    made::cylinder(&at(o), mm(r), mm(h), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn op(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    boolean(a, b, op, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body
+}
+
+fn volume_of(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The block 20 x 30 x 12 with the wall 9 tall along its back.
+fn walled() -> Brep {
+    op(
+        &block([0.0, -30.0, 0.0], [20.0, 30.0, 12.0]),
+        &block([0.0, -10.0, 12.0], [20.0, 10.0, 9.0]),
+        BooleanOp::Union,
+    )
+}
+
+fn foot(b: &Brep) -> EdgeId {
+    let q = Point3::new(10.0, -10.0, 12.0);
+    b.edges()
+        .find(|e| matches!(e.shape(), EdgeShape::Curve { curve, interval } if (curve.point(interval.mid()) - q).length() < 0.1))
+        .unwrap()
+        .id()
+}
+
+fn asks(b: &Brep) -> Vec<(&'static str, BlendAsk)> {
+    let e = foot(b);
+    let from = b.edge(e).unwrap().ends()[0];
+    let law = |measure, a: f64, z: f64| {
+        Size::law(EdgeLaw::new(measure, LawRound::CrossSection, &[mm(a), mm(z)], from).unwrap())
+    };
+    let g2 = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let root = 2f64.sqrt();
+    [
+        ("radius", Size::Radius(mm(2.5)), Section::Circle),
+        (
+            "chord width",
+            Size::ChordWidth(mm(2.5 * root)),
+            Section::Circle,
+        ),
+        ("curvature", Size::Radius(mm(2.5)), g2),
+        (
+            "conic",
+            Size::Radius(mm(2.5)),
+            Section::Conic(Rho::new(RHO).unwrap()),
+        ),
+        (
+            "chamfer",
+            Size::Chamfer(Chamfer::Equal(mm(2.5))),
+            Section::Chord,
+        ),
+        (
+            "law radius",
+            law(Measure::Radius, 2.3, 2.7),
+            Section::Circle,
+        ),
+        (
+            "law chord",
+            law(Measure::ChordWidth, 2.3 * root, 2.7 * root),
+            Section::Circle,
+        ),
+        ("law curvature", law(Measure::Radius, 2.3, 2.7), g2),
+    ]
+    .into_iter()
+    .map(|(name, size, section)| {
+        (
+            name,
+            BlendAsk {
+                edges: vec![e],
+                size,
+                section,
+            },
+        )
+    })
+    .collect()
+}
+
+/// Simpson's rule over `n` (even) spans.
+fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
+    let h = (b - a) / f64::from(n);
+    let inner: f64 = (1..n)
+        .map(|i| if i % 2 == 1 { 4.0 } else { 2.0 } * f(a + f64::from(i) * h))
+        .sum();
+    h / 3.0 * (f(a) + inner + f(b))
+}
+
+/// The height of a circular round's fill of radius `r` at `t` from the wall.
+fn circle_height(r: f64, t: f64) -> f64 {
+    r - (r * r - (r - t) * (r - t)).sqrt()
+}
+
+/// The conic's point at `u` between its feet, `(from the wall, over the top)`: the rational
+/// quadratic from `(2.5, 0)` to `(0, 2.5)` about the corner, its middle weight
+/// `rho / (1 - rho)`.
+fn conic_at(u: f64) -> [f64; 2] {
+    let w = RHO / (1.0 - RHO);
+    let v = 1.0 - u;
+    let d = v * v + 2.0 * w * u * v + u * u;
+    [2.5 * v * v / d, 2.5 * u * u / d]
+}
+
+/// The height of the conic fill at `t` from the wall: `t` falls as `u` grows, so bisection
+/// finds the point.
+fn conic_height(t: f64) -> f64 {
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..60 {
+        let u = 0.5 * (lo + hi);
+        if conic_at(u)[0] > t { lo = u } else { hi = u }
+    }
+    conic_at(0.5 * (lo + hi))[1]
+}
+
+/// The conic section's area, what the curve and the two faces bound: swept from the corner, on
+/// which both faces lie, `1/2 int (x z' - z x') du`, and `x z' - z x' = 2.5^2 (2 u v) / d^2` for
+/// `x = 2.5 v^2 / d`, `z = 2.5 u^2 / d`.
+fn conic_area() -> f64 {
+    let w = RHO / (1.0 - RHO);
+    simpson(
+        |u| {
+            let v = 1.0 - u;
+            let d = v * v + 2.0 * w * u * v + u * u;
+            6.25 * u * v / (d * d)
+        },
+        0.0,
+        1.0,
+        2000,
+    )
+}
+
+/// `h(from the wall, along the edge)` over the pin's disc, `off` from the wall at the edge's
+/// middle, in the disc's polar coordinates (the angle's rule is the periodic one, exact to
+/// rounding for a smooth height).
+fn over_disc(off: f64, h: impl Fn(f64, f64) -> f64) -> f64 {
+    let turns = 128_u32;
+    simpson(
+        |s| {
+            let around: f64 = (0..turns)
+                .map(|j| {
+                    let a = 2.0 * PI * (f64::from(j) + 0.5) / f64::from(turns);
+                    h(off - s * fmath::sin(a), 10.0 + s * fmath::cos(a))
+                })
+                .sum();
+            s * around * 2.0 * PI / f64::from(turns)
+        },
+        0.0,
+        0.5,
+        128,
+    )
+}
+
+/// What the blend `kind` adds beside a pin `off` from the wall (`None`: no pin); `None` for a
+/// curvature-continuous section, whose height over the top has no closed form here.
+fn added(kind: &str, off: Option<f64>) -> Option<f64> {
+    let less = |h: &dyn Fn(f64, f64) -> f64| off.map_or(0.0, |off| over_disc(off, h));
+    let spandrel = 1.0 - PI / 4.0;
+    Some(match kind {
+        "radius" | "chord width" => 20.0 * spandrel * 6.25 - less(&|t, _| circle_height(2.5, t)),
+        "chamfer" => 20.0 * 3.125 - less(&|t, _| 2.5 - t),
+        "conic" => 20.0 * conic_area() - less(&|t, _| conic_height(t)),
+        // the mean of the radius's square from 2.3 to 2.7 is 2.5^2 + 0.4^2 / 12
+        "law radius" | "law chord" => {
+            20.0 * spandrel * (6.25 + 0.04 / 3.0) - less(&|t, x| circle_height(2.3 + 0.02 * x, t))
+        }
+        _ => return None,
+    })
+}
+
+/// What `ask` adds to `body`, and the result's faces: one solid that checks clean.
+fn blended(kind: &str, body: &Brep, ask: BlendAsk) -> (f64, usize) {
+    let doc = Document::default();
+    let out = blend(body, &[ask], &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|e| panic!("{kind}: {e:?}"))
+        .done
+        .body;
+    let report = scx_check::check(&out, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{kind}: {report:?}");
+    let solids = out.regions().filter(|r| r.is_solid()).count();
+    assert_eq!(solids, 1, "{kind}");
+    (volume_of(&out) - volume_of(body), out.faces().count())
+}
+
+/// How far an added volume may lie from its closed form: the pin's 1e-9 of the part's volume.
+const NEAR: f64 = 1e-9 * 9000.0;
+
+/// The pin stands through every kind of blend: two faces more than the blend alone (its side and
+/// its top), and the added volume its closed form. The two curvature-continuous kinds have none:
+/// there the pin stands in as much of the fill as a hole through the block, of the same circle,
+/// opens in it (another route: a cut taken from the fill, not a boss put back).
+#[test]
+fn a_pin_in_the_fill_stands_through_every_kind_of_blend() {
+    let bare = walled();
+    let alone: Vec<_> = asks(&bare)
+        .into_iter()
+        .map(|(kind, ask)| (kind, blended(kind, &bare, ask)))
+        .collect();
+    for (kind, (v, faces)) in &alone {
+        if let Some(want) = added(kind, None) {
+            assert!((v - want).abs() < NEAR, "{kind}: adds {v}, not {want}");
+        }
+        assert_eq!(*faces, 9, "{kind}");
+    }
+    for off in [0.8, 1.0] {
+        let pinned = op(
+            &bare,
+            &cylinder([10.0, -10.0 - off, 10.0], 0.5, 8.0),
+            BooleanOp::Union,
+        );
+        let drilled = op(
+            &bare,
+            &cylinder([10.0, -10.0 - off, -1.0], 0.5, 14.0),
+            BooleanOp::Subtract,
+        );
+        let holes = asks(&drilled);
+        for ((kind, ask), (_, hole)) in asks(&pinned).into_iter().zip(holes) {
+            let (v, faces) = blended(kind, &pinned, ask);
+            let want = added(kind, Some(off)).unwrap_or_else(|| blended(kind, &drilled, hole).0);
+            assert!(
+                (v - want).abs() < NEAR,
+                "{kind}, {off} from the wall: adds {v}, not {want}"
+            );
+            assert_eq!(faces, 11, "{kind}, {off} from the wall");
+        }
+    }
+}
