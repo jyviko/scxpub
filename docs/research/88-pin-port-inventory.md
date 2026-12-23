@@ -151505,3 +151505,31 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
   12-10 that stood until splits were built (PF3319). It is `..._parts_it_and_names_the_wall` now: two posts, clean, named, at the exact cut's volume.
 - Tests: scx-boolean `tilted_tangent_wall`. sampled: none added. retries: none. slow-downs: a corner read for a dropped flat piece beside a cylinder
   (`// perf:` in `build.rs`).
+
+## PF7287 as built, the witness (2026-12-23): a blend that fails at a ball's pole, named by what shows it
+
+Names only: nothing more builds. Case: a ball with a square post's upright out of its pole (joined or cut), the ball's seam at 0, 30, 90 and 200 degrees,
+six sets of the corner's edges, radii 2 and 4: 96 trials, 8 of which build, 88 not.
+
+- The failing step reads the pole before its draft or rail is dropped (`pole_fault.rs`, `PoleFault`: face, pole, `PoleLink`), and the blend is then
+  refused as `InsertError::AtPole` (`blend_at_pole`, Unsupported, its cause kept) where that pole is an end of an asked edge:
+  - `Over` (24 trials): `OutsideDomain`, the use's pcurve crosses the pole's line and its edge passes the pole within the zone. Edge, sense, parameter
+    there. One arc asked: the other, a great circle through the pole, is extended over it. The upright asked, the seam at 200: the seam is.
+  - `Within` (24): `LoopOpenInUv`, by one whole turn, with the pole shown inside the face (`held_inside`). Loop, position. The upright's round takes the
+    vertex at the pole away and leaves the pole inside the face, with no seam to it. Shown means all of: every other joint of every loop closes, and every
+    use starts and ends at its vertices, so the uses go once round the axis and their sense says which pole; no use comes to that pole, and a collapsed
+    use lies on the other pole's line and runs the way of the face; with a seam laid to the pole at the open joint the face covers all round the pole, and
+    each use that is no seam has the face on its left and not on its right, proved over every loop (`FaceRecord::contains_uv`). A chart copy put a turn
+    off opens two joints, and stays a defect.
+  - `Rail` (8): `CornerSolve`, the corner's contact on the ball runs through the pole (`CornerError::OverPole`). The rail's parameter.
+- The rest are refused before anything is drawn, as before: `Corner End(RunsOut)` 28, `MixedOfFourEdges` 4.
+- A defect that names the ball's face or the vertex on the pole with no such link keeps its kind, name and row; the pole is told beside it
+  (`InsertError::BesidePole`).
+- The face named is the one of the body asked that has a use the witness's face kept (same edge, curve and sense), else the only face of that ball on the
+  pole; `None` where two may be it.
+- Against the pin: it turns the sphere's seam off the corner first (`sphere_seam_turns_off_corners`), ruled out here (a seam or pole is never turned out
+  of the way).
+- Tests: `sphere_pole_named` (all 96 by case), `pole_fault::tests` (either order of two poles' picks; an empty loop, a pcurve off its edge, a use off the
+  chart and an open loop elsewhere on the ball; a corner fault of another cause at the vertex; a hemisphere with one use a turn off; a pole inside at
+  either end of the axis, beside an inner loop, and not with the outline or the inner loop taken the other way round; several faces of one ball on the pole).
+- sampled: none. retries: none. slow-downs: none (read only on a failure).

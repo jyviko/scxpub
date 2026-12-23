@@ -156,6 +156,7 @@ mod pinched_wall;
 mod plan;
 mod planar_bands;
 mod planar_fill;
+mod pole_fault;
 mod query;
 mod rail_apart;
 mod region_writer;
@@ -249,6 +250,7 @@ pub use plan::{
     plan_across_seams, plan_under,
 };
 pub use planar_fill::PlanarFillRefusal;
+pub use pole_fault::{DraftFault, PoleFault, PoleLink, PoleRail};
 pub use query::{SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains};
 pub use region_writer::RegionError;
 pub use rim_cone::{EndChamfered, RimConeError, ThreadEnd, chamfer_end_by_cone};

@@ -466,6 +466,7 @@ mod sphere_cliff;
 mod sphere_corner_volume;
 mod sphere_cut_mesh;
 mod sphere_flat_chain;
+mod sphere_pole_named;
 mod sphere_rim_beside_seam;
 mod sphere_rim_seam;
 mod spindle_round;

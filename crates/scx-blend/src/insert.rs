@@ -118,6 +118,7 @@ use crate::flat::Halt;
 use crate::geom::chain_faces;
 use crate::keep_features::KeepError;
 use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, SeamsHeld, plan_overflow};
+use crate::pole_fault::{DraftFault, PoleLink, unfinished};
 use crate::rail_apart::Beside;
 use crate::retried::Retried;
 use crate::rollover::cusp::Rolled;
@@ -1090,8 +1091,33 @@ pub enum InsertError {
         /// Its two side faces, `A` and `B`.
         sides: [FaceId; 2],
     },
-    /// The draft does not finish.
-    Finish(Box<FinishCause>),
+    /// The draft does not finish; and the pole of a ball's face it fails at, where the draft
+    /// shows it (row `PF7287`, [`crate::PoleFault`]).
+    Finish(Box<FinishCause>, Option<Box<DraftFault>>),
+    /// An asked edge ends on a pole of a ball's face, and the blend fails at that pole (row
+    /// `PF7287`): not built there yet.
+    AtPole {
+        /// The ball's face; `None` where two of its faces meet the pole and the failure does not
+        /// tell which.
+        face: Option<FaceId>,
+        /// The vertex on its pole.
+        vertex: VertexId,
+        /// How the failure meets the pole.
+        link: PoleLink,
+        /// How the build ended.
+        cause: Box<InsertError>,
+    },
+    /// The defect `cause`, of its kind and name, with a pole of a ball's face an asked edge
+    /// ends on told beside it: the failure names that face or vertex, but nothing shows that
+    /// the pole is why.
+    BesidePole {
+        /// The ball's face.
+        face: FaceId,
+        /// The vertex on its pole.
+        vertex: VertexId,
+        /// The defect.
+        cause: Box<InsertError>,
+    },
     /// An id table is full.
     Full,
     /// A lineage record is refused.
@@ -1250,13 +1276,14 @@ impl InsertError {
             // a corner style picked where it does not resolve (row PF5508)
             | Self::CornerPick { .. }
             | Self::SeamCrossed { .. }
+            | Self::AtPole { .. }
             | Self::SeamUnresolved { .. } => ErrorKind::Unsupported,
             Self::RollRefused { why, .. } => why.kind(),
             Self::RestUnsettled { gap: Err(e), .. } => e.kind(),
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
-            Self::EndFaces { cause, .. } => cause.kind(),
+            Self::EndFaces { cause, .. } | Self::BesidePole { cause, .. } => cause.kind(),
             Self::Swallowed { cause, .. } => cause.kind(),
             Self::OverOpening { cause, .. } => cause.kind(),
             Self::RunOutDefect { cause, .. } => cause.kind(),
@@ -1281,7 +1308,7 @@ impl InsertError {
             | Self::Rib { .. }
             | Self::Loop { .. }
             | Self::Side { .. }
-            | Self::Finish(_)
+            | Self::Finish(..)
             | Self::SeamAcross { .. }
             | Self::Full
             | Self::Lineage(_) => ErrorKind::Defect,
@@ -1361,7 +1388,9 @@ impl InsertError {
             Self::Loop { .. } => "blend_loop",
             Self::LoopSense { .. } => "blend_loop_sense",
             Self::Side { .. } => "blend_side",
-            Self::Finish(_) => "blend_finish",
+            Self::Finish(..) => "blend_finish",
+            Self::AtPole { .. } => "blend_at_pole",
+            Self::BesidePole { cause, .. } => cause.name(),
             Self::Full => "blend_full",
             Self::Lineage(_) => "blend_lineage",
             Self::Exhausted(_) => "blend_exhausted",
@@ -1425,6 +1454,8 @@ impl InsertError {
             } => None,
             Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14g"),
             Self::EndFaces { .. } => Some("BL14h"),
+            Self::AtPole { .. } => Some("PF7287"),
+            Self::BesidePole { cause, .. } => cause.row(),
             Self::Swallowed { .. } => Some("PF2798"),
             Self::OverOpening { .. } => Some("PF6211"),
             Self::CornerSolve {
@@ -1774,7 +1805,15 @@ impl fmt::Display for InsertError {
             Self::Rib { .. } => write!(f, "a rib at the vertex ends at no rail's end"),
             Self::Loop { .. } => write!(f, "a loop of the face does not close"),
             Self::Side { .. } => write!(f, "the side of the edge's face is not decided"),
-            Self::Finish(cause) => write!(f, "the blended draft is not a body: {cause}"),
+            Self::Finish(cause, _) => write!(f, "the blended draft is not a body: {cause}"),
+            Self::AtPole { .. } => write!(
+                f,
+                "an asked edge ends on a pole of a ball's face, where the blend is not built (row PF7287)"
+            ),
+            Self::BesidePole { cause, .. } => write!(
+                f,
+                "{cause} (an asked edge ends on a pole of a ball's face there)"
+            ),
             Self::Full => write!(f, "an id table is full"),
             Self::Lineage(cause) => write!(f, "{cause}"),
             Self::Exhausted(e) => write!(f, "{e}"),
@@ -2268,7 +2307,10 @@ fn ordinary(
     let doc = *cx.doc;
     let began = Began::now(cx);
     blend_given(body, asks, opts, cx)
-        .map_err(|refused| sized_refusal(body, asks, (opts, as_asked), refused, began, cx))
+        .map_err(|refused| {
+            let sized = sized_refusal(body, asks, (opts, as_asked), refused, began, cx);
+            crate::pole_fault::named(body, asks, sized)
+        })
         .and_then(|mut made| {
             made.done.body = cut_off_flat_corners(body, made.done.body, doc)?;
             Ok(made)
@@ -2340,7 +2382,7 @@ fn cut_off_flat_corners(
     draft
         .finish(&doc)
         .map(|(b, _)| b)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))
+        .map_err(unfinished(doc.resolution()))
 }
 
 /// Row `PF5638` (t2 1218zzB9b, 1218zzBO, PF1828): `net` restricted to `within` with the
@@ -3319,7 +3361,7 @@ fn fins_noted(
     }
     let (out, noted) = draft
         .finish(cx.doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+        .map_err(unfinished(cx.doc.resolution()))?;
     let changes = done.changes.then(noted, &out, |o| o);
     warnings.sort();
     warnings.dedup();
@@ -3887,7 +3929,7 @@ fn seams_across(blended: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
     }
     let (body, back) = draft
         .finish(cx.doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+        .map_err(unfinished(cx.doc.resolution()))?;
     let Blended { done, made, fills } = blended;
     let changes = done.changes.then(back, &body, |o| o);
     let report = reported(&body, done.report.work);
@@ -3913,7 +3955,7 @@ fn flat_corner(
     draft.note_removed(found.removed);
     let (healed, noted) = draft
         .finish(cx.doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+        .map_err(unfinished(cx.doc.resolution()))?;
     let Some(corner) = crate::flat_corner::corner_edge(&healed, found.sides) else {
         return Err(InsertError::FlatCornerNoEdge {
             face: found.flat,
@@ -5873,7 +5915,7 @@ fn blend_asks(
 /// bound was read short, which no other size answers, so it is refused as it is
 /// (`blend_finish`) and no fit is named.
 fn bound_read_short(e: &InsertError) -> bool {
-    matches!(e, InsertError::Finish(cause) if matches!(
+    matches!(e, InsertError::Finish(cause, _) if matches!(
         **cause,
         FinishCause::Geometry(GeometryCause::PcurveOffEdge { .. })
     ))
@@ -5938,7 +5980,7 @@ fn answered(
         Err(
             e @ (InsertError::Trim { .. }
             | InsertError::Rib { .. }
-            | InsertError::Finish(_)
+            | InsertError::Finish(..)
             | InsertError::Loop { .. }),
         ) => {
             // a blend whose rails run on across a support's own seam (research 80, `SE1h`)
@@ -14671,7 +14713,7 @@ fn once_routed(
     cx.stop.check()?;
     let (out, changes) = draft
         .finish(cx.doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+        .map_err(unfinished(cx.doc.resolution()))?;
     // blend faces on one surface across an edge become one (row PF2302, the pin's
     // `boolean_post_process` at the fillet's finish)
     let (out, changes) = crate::made_merge::merged(body, out, changes, &mut made, budget, cx)?;
@@ -30146,7 +30188,18 @@ impl scx_brep::Located for InsertError {
                 [face.loci(), cause.loci()].concat()
             }
             Self::FlatCornerNoEdge { face, sides } => [face.loci(), sides.loci()].concat(),
-            Self::Finish(c0) => c0.loci(),
+            Self::Finish(c0, _) => c0.loci(),
+            Self::AtPole {
+                face,
+                vertex,
+                cause,
+                ..
+            } => [face.loci(), vertex.loci(), cause.loci()].concat(),
+            Self::BesidePole {
+                face,
+                vertex,
+                cause,
+            } => [face.loci(), vertex.loci(), cause.loci()].concat(),
             Self::Lineage(c0) => c0.loci(),
             Self::TooLarge { edge, site, .. } => [edge.loci(), site.loci()].concat(),
             Self::OtherDocument
@@ -30202,6 +30255,8 @@ impl InsertError {
                 [face.loci(), edge.loci(), of.loci()].concat()
             }
             Self::StripLift { face, edge } => [face.loci(), edge.loci()].concat(),
+            Self::AtPole { face, vertex, .. } => [face.loci(), vertex.loci()].concat(),
+            Self::BesidePole { face, vertex, .. } => [face.loci(), vertex.loci()].concat(),
             Self::Kept { face, .. }
             | Self::CappedFoot { face, .. }
             | Self::WholeRim { face, .. }
@@ -30349,7 +30404,7 @@ mod tests {
         use scx_num::units::Length;
 
         let (face, edge, sense) = (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward);
-        let refused = |cause| InsertError::Finish(Box::new(FinishCause::Geometry(cause)));
+        let refused = |cause| InsertError::Finish(Box::new(FinishCause::Geometry(cause)), None);
         let short = refused(GeometryCause::PcurveOffEdge {
             face,
             edge,
@@ -30522,7 +30577,7 @@ mod tests {
         };
         let sense = Sense::Forward;
         let mut answer = |cause| {
-            let built = Err(InsertError::Finish(Box::new(FinishCause::Geometry(cause))));
+            let built = Err(InsertError::Finish(Box::new(FinishCause::Geometry(cause)), None));
             let asks = core::slice::from_ref(&ask);
             answered(built, &cube, asks, &BlendOptions::default(), &mut cx)
                 .unwrap_err()

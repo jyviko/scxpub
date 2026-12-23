@@ -62,6 +62,7 @@ use scx_surface::blend::Section;
 
 use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
 use crate::plan::{Character, character};
+use crate::pole_fault::unfinished;
 use crate::{BlendAsk, BlendOptions, Chain, Chamfer, Size, trace};
 
 /// The blend a run-out carries on (the pin's `RunOutKind`).
@@ -1155,7 +1156,7 @@ pub(crate) fn piece(within: &Brep, held: RegionId, cx: &mut Cx<'_>) -> Step {
     }
     match draft.finish(cx.doc) {
         Ok((piece, _)) => Ok(Some(piece)),
-        Err(e) => Err(InsertError::Finish(Box::new(e.cause))),
+        Err(e) => Err(unfinished(cx.doc.resolution())(e)),
     }
 }
 
@@ -1241,7 +1242,7 @@ fn slab_fill(p: &RunOut, slab: &Slab, behind: &Brep, cx: &mut Cx<'_>) -> Step {
     // the draft is this step's own: not finished, a defect
     let (moved, _) = draft
         .finish(cx.doc)
-        .map_err(|e| InsertError::Finish(Box::new(e.cause)))?;
+        .map_err(unfinished(cx.doc.resolution()))?;
     let Some(prism) = p.prism(cx)? else {
         return Ok(None);
     };
