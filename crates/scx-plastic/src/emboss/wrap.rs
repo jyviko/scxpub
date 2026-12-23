@@ -425,7 +425,6 @@ fn chosen_wall(
     tol: f64,
     near: &scx_bodyq::Near,
     qualify: bool,
-    cx: &Cx<'_>,
 ) -> Result<Found, EmbossError> {
     let wall = || fail(Stage::Params, EmbossCause::NoWall);
     let mut candidates: Vec<Wall> = body
@@ -741,7 +740,7 @@ pub fn emboss_cylinder(
     let mark = cx.scratch.owed_mark();
     check_params(e)?;
     let (tol, near) = tolerance(body, cx)?;
-    let Found::Wall(w, bounds, whole, read) = chosen_wall(body, e, tol, &near, false, cx)? else {
+    let Found::Wall(w, bounds, whole, read) = chosen_wall(body, e, tol, &near, false)? else {
         return Err(fail(Stage::Params, EmbossCause::NoWall));
     };
     let w = *w;
@@ -847,7 +846,7 @@ pub fn infer_cylinder_emboss(
     {
         return Ok(None);
     }
-    let (w, bounds, whole, read) = match chosen_wall(body, e, tol, &near, true, cx)? {
+    let (w, bounds, whole, read) = match chosen_wall(body, e, tol, &near, true)? {
         Found::Wall(w, b, s, o) => (w, b, s, o),
         Found::NoMatch => return Ok(None),
     };
