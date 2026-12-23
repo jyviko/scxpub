@@ -1649,6 +1649,8 @@ mod tests {
 
     /// 134 km out, where a coordinate's rounding is 3e-8.
     const FAR: f64 = 134_217_728.0;
+    /// `2^-20`.
+    const HIGH: f64 = 1.0 / 1_048_576.0;
 
     /// Row `PF6003`: 128 ramps of `2^-20` over `1e-5` stand in a slab thinner than the rounding of
     /// the coordinates that far out, and make the section at least `128 (hypot(1e-5, 2^-20) -
@@ -1657,7 +1659,7 @@ mod tests {
     fn a_wall_of_ramps_inside_the_allowance_is_not_flat() {
         for x0 in [0.0, FAR] {
             let (edge, over) = straight(x0);
-            let wall = ramped(x0, 128, 1e-5, 2f64.powi(-20));
+            let wall = ramped(x0, 128, 1e-5, HIGH);
             assert!(!three(&wall, &edge, over, x0), "from {x0}");
             assert!(
                 three(&ramped(x0, 128, 1e-5, 0.0), &edge, over, x0),
@@ -1672,7 +1674,7 @@ mod tests {
     fn a_near_plane_wall_moved_far_off_reads_as_it_does_at_home() {
         for x0 in [0.0, FAR] {
             let (edge, over) = straight(x0);
-            let wall = ramped(x0, 1, 0.5, 2f64.powi(-20));
+            let wall = ramped(x0, 1, 0.5, HIGH);
             assert!(three(&wall, &edge, over, x0), "from {x0}");
         }
     }
