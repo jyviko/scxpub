@@ -266,47 +266,47 @@ fn a_rail_that_leaves_the_plane_just_past_a_knot_leaves_one_curve() {
     }
 }
 
+/// The rail lies over the plane by up to `6e-7`, dips under it for `e` before its knot at 1,
+/// by a rounding's worth, and is on it at the knot; after the knot it follows the plane, or
+/// leaves it the same way, or ends. The crossing at `e` is taken at the knot or a hair before
+/// it, an arc of next to no length inside the run by the knot: one curve, and no touch in its
+/// middle (the reported groove's bevel, where the Boolean refused two).
 #[test]
-fn look() {
+fn a_rail_that_meets_the_plane_just_before_a_knot_leaves_one_curve_and_no_touch() {
     let s = 1.7e-5;
     for e in [1e-5, 5e-6, 1e-7, 1e-9, 0.0] {
-        // h = s t (e - t) (1.2 - t), t back from the knot at 1: under the plane for t < e
-        let q = [
-            0.0,
-            1.2 * e / 3.0,
-            (2.4 * e - 1.2 - e) / 3.0,
-            0.2 * (e - 1.0),
-        ];
-        let q = q.map(|x| s * x);
-        // power basis: 1.2 e t - (1.2 + e) t^2 + t^3
-        let _ = q;
-        let (c1, c2, c3) = (s * 1.2 * e, -s * (1.2 + e), s);
-        let up = [
+        // h = s t (e - t) (1.2 - t), t back from the knot
+        let (c1, c2, c3) = (1.2 * s * e, -s * (1.2 + e), s);
+        let away = [
             0.0,
             c1 / 4.0,
-            2.0 * c1 / 4.0 + c2 / 6.0,
-            3.0 * c1 / 4.0 + 3.0 * c2 / 6.0 + c3 / 4.0,
+            c1 / 2.0 + c2 / 6.0,
+            0.75 * c1 + 0.5 * c2 + 0.25 * c3,
             c1 + c2 + c3,
         ];
-        let mut back = up;
-        back.reverse();
+        let mut before = away;
+        before.reverse();
         let flat = [0.0, 3e-10, -3e-10, 3e-10, 0.0];
-        let over = TOUCHES.map(|h| -h);
-        for (name, rows) in [
-            ("flat", vec![back, flat]),
-            ("both", vec![back, up]),
-            ("one", vec![back]),
-            ("over", vec![over]),
-            ("over over", vec![over, over]),
+        for (spans, to) in [
+            (vec![before, flat], 2.0),
+            (vec![before, away], 1.0),
+            (vec![before], 1.0),
         ] {
             for first in [false, true] {
-                let r = std::panic::catch_unwind(|| feet(&rows, first));
-                let say = r.map(|r| {
-                    r.iter()
-                        .map(|r| format!("[{:.9} {:.9}]", r[0][0], r[512][0]))
-                        .collect::<String>()
-                });
-                eprintln!("LOOK {e:e} {name} {first}: {:?}", say.map_err(|_| "panic"));
+                // `branches` holds that there is no touch
+                let rows = feet(&spans, first);
+                assert_eq!(rows.len(), 1, "{e:e} {first}: {rows:?}");
+                let (start, end) = (rows[0][0][0], rows[0][512][0]);
+                assert!(start < 1.0 && end >= to, "{e:e} {first} {start} {end}");
+                for &[x, y] in &rows[0] {
+                    let t = (x - 1.0).abs();
+                    let off = if x > 1.0 && to > 1.0 {
+                        0.0
+                    } else {
+                        1.2 * s * t * t
+                    };
+                    assert!(y.abs() < SPAN && off / SLOPE < 2.0 * SPAN, "{x} {y}");
+                }
             }
         }
     }

@@ -1367,9 +1367,12 @@ enum Along {
     Edge(RimSpan),
     /// Along two edges meeting at a corner of the cell.
     Corner([RimSpan; 2]),
-    /// Along one edge, whose quotient off it is strictly signed on the edge itself, with the
-    /// strip it bounds there within the bar, but not signed over the whole square (another
-    /// zero lies across it): the quarters by the edge settle it as a [`RimSpan`] (row PF1861).
+    /// Along one edge, whose quotient off it is strictly signed on the edge itself, but which
+    /// is no span whole: another zero lies across the square (row PF1861), or the field strays
+    /// from the edge by more than the bar between its zeros there (row PF7189). The quarters
+    /// by the edge settle it: each a [`RimSpan`], or signed, or crossed once
+    /// ([`Cell::rim_settles`]). Also an edge zero at both its ends alone, which the grid's
+    /// signs cannot read until it is split.
     Settles,
     /// Along one edge, whose quotient off it crosses zero on the edge only at simple zeros
     /// more than the tolerance apart ([`crossed`]): at each, a zero leaves the rim into the
@@ -1974,8 +1977,26 @@ impl<R: Rules> Cell<'_, R> {
             };
             (!monotone(&g, k) && within).then_some(g)
         };
+        // An edge zero at both its ends, to the rounding, and past the margin between them (row
+        // PF7189: a rail on the other surface at its knots, off it between). The rail is by the
+        // other surface near each end, a run or a contact there, and no sign of the whole edge
+        // shows it. The parts by the ends do.
+        let blind = |k: usize| {
+            self.rim.get(k).copied().unwrap_or(false)
+                && on.get(k).copied().unwrap_or(false)
+                && edge(&q.g, k).is_some_and(|g| {
+                    let c = g.f.coefficients();
+                    let zero = |x: Option<&f64>| x.is_some_and(|x| x.abs() <= g.err);
+                    zero(c.first()) && zero(c.last()) && c.iter().any(|x| x.abs() > g.err)
+                })
+        };
         for k in 0..4 {
-            let Some(g) = along(k) else { continue };
+            let Some(g) = along(k) else {
+                if R::RIM && blind(k) {
+                    return Some(Ok(Along::Settles));
+                }
+                continue;
+            };
             if R::RIM {
                 if let Some(span) = self.rim_span(q, k) {
                     return Some(Ok(Along::Edge(span)));
@@ -1991,6 +2012,9 @@ impl<R: Rules> Cell<'_, R> {
                     return Some(Ok(Along::Corner(spans)));
                 }
                 if length(k).is_some_and(|l| crossed(&g, l, self.tol)) {
+                    if blind(k) {
+                        return Some(Ok(Along::Settles));
+                    }
                     continue;
                 }
                 if self.rim_settles(q, k) {
