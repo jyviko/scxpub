@@ -148981,7 +148981,7 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   Each of the three is a polynomial above zero on every span, its rounding counted. The depth is one for the side, chosen
   from the speeds the net leaves it at; there is no second try.
 - Weighted nets whose pole's stored row is a unit in the last place off one point, along each axis, both ways, pocket and dome:
-  before this row none of the twelve was chamfered; seven are now, at the closed form to the fit. Five are refused as before,
+  before this row none of the twelve was chamfered; six are now, at the closed form to the fit. Six are refused as before,
   by the edge's own reading (`chain::read`), which takes the partials' cross product for the normal wherever it is not exactly
   zero and at such a pole reads the rounding: `trace_knife_edge` or `trace_tangent_end`. Not part of this row.
 - Each span of the side is worked out as it is read, charged by the net's size, the stop polled; so is each halving.

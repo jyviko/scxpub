@@ -386,10 +386,10 @@ fn moved_poles(net: &NurbsSurface<3>, axis: usize, way: f64) -> NurbsSurface<3> 
 }
 
 /// [`half_ball`] on nets whose poles' stored rows are a unit in the last place off one point, either
-/// way. At a pole the rim runs along `x`, so a row moved along `x` leaves the section's plane as it
-/// was, and one moved along `y` or `z` does not. Where a chamfer is made it is the ball's to the fit.
+/// way. At a pole the rim runs along `x`, so a row moved along `y` or `z` stays in the section's plane,
+/// and one moved along `x` leaves it. Where a chamfer is made it is the ball's to the fit.
 ///
-/// Five of the twelve are refused before a section is read: the edge's own reading takes the net's
+/// Six of the twelve are refused before a section is read: the edge's own reading takes the net's
 /// normal at the pole, which the moved row turns, and finds no wedge there or a tangent end. That is
 /// a gap of that reading, and is held here as it is: no other refusal, and no wrong body.
 #[test]
