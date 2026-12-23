@@ -78,6 +78,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod apart;
+mod asked_rail;
 pub(crate) mod band_cut;
 mod blended_fans;
 mod capped_foot;

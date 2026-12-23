@@ -124,8 +124,6 @@ pin cone_flat_rim unblended_inside_nurbs
 pin cone_flat_rim unblended_touch_nurbs
 pin crossed_bores rb5_5_lean63_5_round1_nurbs
 pin crossed_bores rb5_9_lean63_5_round0_5_nurbs
-pin cylinder_out_of_nowhere f1_5_f2_30_nurbs
-pin cylinder_out_of_nowhere none_f2_30_nurbs
 pin hole_rim_over_round rounded_nurbs
 pin post_cross_cut_seam ring_seam_272
 pin post_cross_cut_seam ring_seam_274

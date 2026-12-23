@@ -5717,7 +5717,7 @@ fn run<R: Reach>(
     // end face, may take a face past the edge's vertex there (row `PF3272`, [`rest::rests`])
     let runs_to = lims.map(|t| spine.jet::<0>(t, Approach::Above).point);
     if law.is_none() {
-        let rest = rest::rests(&tracer, &reading, nears, rims, runs_to, budget, stop)?;
+        let rest = rest::rests(&tracer, asked, &reading, nears, rims, runs_to, budget, stop)?;
         if let Some(face) = rest.off.and_then(|k| reading.faces.get(k)) {
             return Err(TraceError::StartsOutside {
                 edge: e,

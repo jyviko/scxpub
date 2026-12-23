@@ -6713,3 +6713,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (row PF6936): builds s up to 1.5, Full clean; the Full check reports the fold (`FaceFolds`) from s = 1.51, where the top turns back by more than the zone.
 - Row: none for the refusal (scx right). Evidence: crates/scx-make/tests/face_folds.rs `a_fold_away_from_the_corners_is_found_past_the_zone`, crates/scx-local/tests/fold_in_plane.rs. Seen: pin 4ea5c83307.
 
+
+### `pin-round-on-nurbs-faces-area-short`
+
+**solidcore's area of a block rounded on its exact NURBS faces is 3.4e-4 short of the closed form, asked for 1e-10; its volume is right, and on the plane faces its area is too.**
+- Input (case-lab `cylinder_out_of_nowhere`, points `none_f2_30_nurbs` and `none_f2_30_prove_nurbs`; scx-blend `tests/rail_rests_on_edge.rs`): the block 100 x 40 x 40 less a notch y 0..10, z 20..40 along its length, every face its exact NURBS form; the notch wall's vertical edge at x = 100, 20 long, rounded 30.
+- Truth (closed form, `k = 1 - pi/4`): area `17600 + 300 pi = 18542.477796077`: the plane faces 17600 (the lip's top gains the `k r^2` the block's top loses), the round `(pi / 2) 30 x 20`; volume `140000 - 20 k 900 = 136137.166941154`.
+- solidcore (pin 784a872481, Prove and Sample, `scx-lab-pin run`): builds the valid solid, volume 136137.166941154, area 18542.477453442; on the plane faces 18542.477796077.
+- scx (PF6447): the same solid, Full clean, area 18542.477796068 under Prove and 18542.477796206 under Sample.
+- Row: none (scx right). Seen: pin 784a872481.
