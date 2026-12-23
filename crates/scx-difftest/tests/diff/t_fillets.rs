@@ -3127,20 +3127,30 @@ fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
 /// refused as off its support (`geom_rail_off`). The support is now unrolled across its
 /// period, the end a knot line the march crosses, and the rail lies on the surface. Both now
 /// reach the mixed corner at v8 and build there (row PF1683: the ribs' plane is the pin's and
-/// a marched rib is refitted on even spans), keeping scx's contract.
+/// a marched rib is refitted on even spans), keeping scx's contract. The extended round's rib is
+/// the straight line in its parameters (row PF7352, as the pin's here: its ends differ by under
+/// 1% of the domain), which puts the volumes on the pin's; a plane left them 0.02 and 0.008 off.
 #[test]
 fn a_rail_run_on_across_a_periodic_net_s_end_stays_on_it() {
     let dir = pt_corpus();
     if !dir.is_dir() {
         return;
     }
-    for key in ["pt-72731fcb88060fbd", "pt-7985d5007c939fb5"] {
+    for (key, pin) in [
+        ("pt-72731fcb88060fbd", 367_488.184_467),
+        ("pt-7985d5007c939fb5", 367_485.567_712),
+    ] {
         let cs = calls_in(&dir, |n| n.contains(key));
         let c = cs.first().expect("the case is in the pin tests' corpus");
         let land = scx_run(c);
         assert_eq!(land.category(), "built", "{key}: {}", land.why());
-        if let Land::Built { contract, .. } = &land {
+        if let Land::Built {
+            contract, volume, ..
+        } = &land
+        {
             assert!(contract.is_ok(), "{key}: {contract:?}");
+            let v = volume.as_ref().unwrap();
+            assert!((v - pin).abs() < 1e-3, "{key}: {v} against {pin}");
         }
     }
 }

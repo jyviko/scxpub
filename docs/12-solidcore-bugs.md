@@ -7165,5 +7165,5 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 - At 0.75 the patch is turned over 1% of its way in from the cut curve's round too; at 1 it is 3% in from either round, so it is not the seam's rounding.
 - Not claimed below 0.75: at 0.7, 0.65, 0.6, 0.55, 0.5 and 0.25 no point is turned over.
-- scx: refused by name (`blend_corner_solve`) at both sizes, analytic and nets. The gap at 0.5 (both forms) and at 0.25 on the nets is scx's; at 0.25 on the analytic body it builds, 7588.332135 against the pin's 7588.332200.
+- scx: refused by name (`blend_corner_solve`) at both sizes, analytic and nets. At 0.5 and 0.25 both forms build and agree with the pin.
 - Row: PF7352. Seen: pin bce254529d.

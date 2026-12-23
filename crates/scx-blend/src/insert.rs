@@ -15088,6 +15088,8 @@ fn once_routed(
     let reach = vertex_reach(tol, bound);
     let mut extra = Vec::new();
     let mut points = Vec::new();
+    // what a corner's side face, extended, owes (row PF7352)
+    let mut rests: Vec<Owed> = Vec::new();
     for (v, route) in routes {
         let solve = |cause| match cause {
             CornerError::NearStraight { sine, drift } => InsertError::NearStraight {
@@ -15192,7 +15194,8 @@ fn once_routed(
             CornerRoute::ThreeTwo { edges } => {
                 budget.charge(1)?;
                 let solved = crate::mixed::three_two::corner(
-                    body, plan, asks, &mut all, *v, *edges, tolerance, res, budget, cx.stop,
+                    body, plan, asks, &mut all, *v, *edges, tolerance, res, &mut rests, budget,
+                    cx.stop,
                 )
                 .map_err(solve)?;
                 extra.extend(solved.faces);
@@ -15203,7 +15206,8 @@ fn once_routed(
             CornerRoute::Built(CornerEvent::End(EndKind::OnRound { round })) => {
                 budget.charge(1)?;
                 let solved = crate::mixed::three_two::after(
-                    body, plan, &mut all, *v, *round, tolerance, res, budget, cx.stop,
+                    body, plan, asks, &mut all, *v, *round, tolerance, res, &mut rests, budget,
+                    cx.stop,
                 )
                 .map_err(solve)?;
                 extra.extend(solved.faces);
@@ -15361,7 +15365,7 @@ fn once_routed(
         splits: Vec::new(),
         gone: Vec::new(),
         railed: Vec::new(),
-        rests: Mutex::new(Vec::new()),
+        rests: Mutex::new(rests),
         at_zone: Vec::new(),
         pieces: Vec::new(),
         collapsed: Vec::new(),
