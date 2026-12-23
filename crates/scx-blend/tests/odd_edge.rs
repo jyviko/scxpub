@@ -10,10 +10,10 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, RollRefusedWhy, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
@@ -225,4 +225,94 @@ fn a_step_s_edge_rolls_off_a_torus_about_the_step_s_width() {
             (1.5, 838.183_098_114),
         ],
     );
+}
+
+/// The edges of `b` between points where `on` holds.
+fn edges_on(b: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| e.ends().iter().all(|v| on(b.vertex(*v).unwrap().point())))
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// A mixed plan (row `PF7279`): a slot 3 wide into a ball-shaped side, whose two foot edges
+/// share the side's edge between them, and far from it a notch in the block's other corner whose
+/// rounds are 0.5, 0.5 and 0.4, a corner of another kind. The slot's corners decide with their
+/// own group whatever the notch's does and whichever is asked first. Foot rounds of 1.2 and 1.4
+/// leave the shared edge 0.6 and 0.2: the rolled ball, its volume from outside the kernel (the
+/// integral of the highest ball over each point of the strip) and what the notch's rounds alone
+/// change. Of 1.49998 they leave 4e-5, under ten tolerances: refused at one of the slot's
+/// own corners on the side, for want of room.
+#[test]
+fn a_slot_s_corners_decide_apart_from_a_far_corner_of_another_kind() {
+    let eq = |a: f64, b: f64| (a - b).abs() < 1e-7;
+    let slot = bx([0.0, -1.5, 0.0], [30.0, 3.0, 12.0]);
+    let notch = bx([-7.0, -7.0, 3.0], [4.0; 3]);
+    let b = joined(&walled("sph20"), &slot, BooleanOp::Subtract);
+    let b = joined(&b, &notch, BooleanOp::Subtract);
+    let foot = |p: Point3| eq(p.y.abs(), 1.5) && eq(p.z, 0.0);
+    let feet: Vec<EdgeId> = [-1.5, 1.5]
+        .iter()
+        .flat_map(|&y| edges_on(&b, |p| foot(p) && eq(p.y, y)))
+        .collect();
+    let side = |p: Point3| p.x > 2.0 && p.z > -1e-7;
+    let mut rims = edges_on(&b, |p| side(p) && foot(p));
+    for y in [-1.5, 1.5] {
+        rims.extend(edges_on(&b, |p| side(p) && eq(p.y, y)));
+    }
+    assert_eq!((feet.len(), rims.len()), (2, 3));
+    let far = |p: Point3| p.x < -2.9 && p.y < -2.9 && p.z > 2.9;
+    let mut half = edges_on(&b, |p| far(p) && eq(p.x, -3.0) && eq(p.y, -3.0));
+    half.extend(edges_on(&b, |p| far(p) && eq(p.x, -3.0) && eq(p.z, 5.0)));
+    let odd = edges_on(&b, |p| far(p) && eq(p.y, -3.0) && eq(p.z, 5.0));
+    assert_eq!((half.len(), odd.len()), (2, 1));
+    let ask = |edges: &[EdgeId], r: f64| BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let remote = [ask(&half, 0.5), ask(&odd, 0.4)];
+    let corners: Vec<VertexId> = b
+        .vertices()
+        .filter(|v| foot(v.point()) && v.point().x > 2.0)
+        .map(scx_brep::Vertex::id)
+        .collect();
+    assert_eq!(corners.len(), 2);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        with(proofs, |cx| {
+            let o = BlendOptions::default();
+            let alone = blend_with(&b, &remote, &o, cx).unwrap().done.body;
+            let shift = vol(&alone) - vol(&b);
+            for (k, truth) in [
+                (1.2, Some(888.411_870_85)),
+                (1.4, Some(889.532_326_00)),
+                (1.499_98, None),
+            ] {
+                let mut asks = remote.to_vec();
+                asks.extend([ask(&rims, 0.5), ask(&feet, k)]);
+                for turned in [false, true] {
+                    let at = format!("K {k} {proofs:?} turned {turned}");
+                    match (blend_with(&b, &asks, &o, cx), truth) {
+                        (Ok(d), Some(truth)) => {
+                            // the notch takes a cube of 2 off the block
+                            let (v, want) = (vol(&d.done.body), truth - 8.0 + shift);
+                            assert!((v - want).abs() <= within(proofs), "{at}: {v} for {want}");
+                            let found =
+                                scx_check::check(&d.done.body, cx, scx_check::Scope::Full).unwrap();
+                            assert!(found.is_clean(), "{at}: {found:?}");
+                        }
+                        (
+                            Err(InsertError::RollRefused {
+                                vertex,
+                                why: RollRefusedWhy::NoRoom,
+                            }),
+                            None,
+                        ) => assert!(corners.contains(&vertex), "{at}: {vertex:?}"),
+                        (got, _) => panic!("{at}: {:?}", got.map(|d| vol(&d.done.body))),
+                    }
+                    asks.reverse();
+                }
+            }
+        });
+    }
 }
