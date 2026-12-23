@@ -150061,6 +150061,8 @@ generator stands in another half plane. `same_surface` and the closed forms took
 
 ## PF5712 and PF7213 as built (12-23, area-pull-side-1 to -4): a face's facts against a pull
 
+## PF5712 and PF7213 as built (12-23, area-pull-side-1 to -5): a face's facts against a pull
+
 Port of the pin's `query/pull_side.rs` and, for #36095, of `NetNormals::past`. The kernel gives
 the geometry of each face; the names (how it lies, its kind) and the thresholds are the
 caller's.
@@ -150107,6 +150109,12 @@ each):
   up to 4096 of them; all the strips of a face share one cap of 4096 cells. Past either the answer
   is `Undecided`. A turn on the list is a candidate: `FacesBack` needs the place read, moved to
   the face's end, within the coincidence of the true ruling with the turn's error counted.
+- That distance is the straight way between the two (`ruling_gap`, an interval), as a cylinder's
+  `u` runs at 0.9003 to 1.055 mm for one, by where on its quarter the ruling is. The fastest
+  gives a quick yes only. The turns are looked for over the most `u` a coincidence can span
+  (`FARTHEST`), so a wall 9.8e-6 mm beside its ruling faces back in every frame of its cylinder,
+  and one 1.1e-5 beside it in none; in between, where the interval holds the coincidence, the
+  strip decides or it is `Undecided`.
 - A length compared with the coincidence (heights apart, a strip, strips joined) is an upper bound
   of the difference of its ends, exact where the difference is a float. The square about a witness
   is rounded outward.
