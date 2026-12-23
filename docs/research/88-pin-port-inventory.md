@@ -152540,7 +152540,7 @@ sampled: none new. retries: none. splits: none.
   `NotHonoured::ShellNotOpened`.
 - The pin (0711cd35e3, run 12-23): refuses the whole round from wall 1.5 (`EdgeVanishes`), builds it split at 12.5355 as scx does, and split at 11 gives another
   body at 1.5 and 2 (`bug:round-opening-turns-on-its-split`). At one half of the round, and with the flats beside it open, the same volumes as scx.
-- Open: the round as a net is refused where the walls pass each other, and built where they do not. A corner's ball asked open alone: PF7517, below.
+- The round as a net: PF7518, below. A corner's ball asked open alone: PF7517, below.
 - Tests: `shell_open_round.rs` (rounds of 30, 60 and 90 degrees at 0.985 and 1.015 of the thickness and at 2, each with six places of the seam; a round cut back
   over half its length, a far wall with one half open, a round running into a rod of 20: right where the walls reach the round, else refused; a flat in two parts opened at either); a corner on a conic up to 1e-3 off the circle: built 1e-6 off, right or refused farther off; `across.rs` (a middle
   third against the whole length, its pcurve a line and a cubic whose hull is the whole length); `shell.rs` (each half and each of nine tiles left whole, and opened, the middle tiles 10 and 1.5e-5 wide; a tile left in pieces; a wall that ends at the narrow tile).
@@ -155514,3 +155514,34 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+
+
+
+
+## PF7518 as built (12-23): a shell open at a round held as a net
+
+- Fault: a 30 x 16 x 14 block with an edge rounded 5, stretched to twice its length, holds its round as a net. Shelled open at it, the walls that pass each other
+  before the round stopped where their planes cross the round's circle a second time, past its tangent lines, inside the block: 6092.42 for 6936.92 at wall 2.5,
+  6883.70 for 7953.81 at 3 (split in halves), 7559.30 for 8857.69 at 3.5, 8127.56 for 9653.08 at 4. The net, proved a cylinder, is continued as one
+  (`Work::widen`), so the second crossings were there to find.
+- Why the Full check passed it: the check asks whether a body is a sound solid, and this one is: its faces meet, nothing crosses, its volume is its own. It is
+  another body than the shell asked for, which only the operation knows. The arc's order did not tell either: between the two far crossings it runs the old way.
+- An open net is read as its cylinder where `recognize_kinds` proves every point of the face's box within the zone of one (`Work::read_open_rounds`), and then goes
+  PF7356's way: the walls end square where the round begins, and `RoundOpenedAcross` is said of each piece. Pieces of one cylinder are one round whatever holds them
+  (`Work::round_pieces`). No other net is read as a round. Its rulings are read from the edges' lines, their ends measured against the use's and the vertices',
+  since a stretched body states 2.4e-5 of every edge, wider than the tolerance the walls are matched within.
+- Main's guard stays (`Work::runs_past_tangent`, `replace/past_tangent.rs`): a wall that was tangent to an open net may not run off the face's own part of the surface (the pin's rule that a round is not continued past
+  its tangent line): refused as a gap that does not close. It catches the nets nothing proves to pass, and those that are not a cylinder: stretched across the axis by 1.0001 and split
+  in halves, the walls at 3, 3.5 and 4 gave 3788.52, 4147.09 and 4448.06 for 4264.14, 4710.57 and 5093.49 without it. Read at the new edge's ends and middle; it only refuses.
+- A wall set back over half the round's length: after that refusal the block is shelled before its cut and the grown cut taken from the cavity (`features`, scx's own retry,
+  recorded as before): 8302.48 at wall 2, its closed form, where it gave 7844.00.
+- Outward, open at the net round: built as the block of that length is (walls 0.5, 2, 6); it was refused.
+- The pin (bce254529d, run 12-23): right at walls 1 and 1.4, `EdgeVanishes` from 1.5 up, whole, split in halves and split at 11.
+- Open: the net round split at 11 is refused at walls 1 and 1.4, as before, where the pin builds it (3400.346516, 4662.127608): a wall's plane meets the round on the other piece's net,
+  and `shell::one_opening` joins pieces of one stored surface only (PF7670). An elliptic round whose walls pass each other is refused, where the pin builds it right
+  (PF7671); under thinner walls the pin cuts it square (`bug:elliptic-round-opening-cut-square`).
+- Tests: `shell_open_net_round.rs` (along the round every wall built, across it right or refused), `shell_open_round.rs` (`a_block_stretched_along_its_round_opens_at_it`,
+  `a_net_round_whose_walls_face_each_other_in_part_is_never_wrong`, `a_stretched_block_grown_open_at_its_round_is_as_the_long_one`). Sampled: none new. Retries: none new.
+  Cost: one recognition per open net face beside a straight edge that moves, and three feet per new edge between a wall and an open net it was tangent to: +0.03 per cent
+  (instructions, shell only, 2 to 20 open net rounds, measured on the commit before the rebase).
+- Control: with either wall's step dropped the edit is refused at that wall's edge, on a cylinder and on a net (`replace.rs::a_wall_passed_on_a_round_without_its_step_is_refused`).

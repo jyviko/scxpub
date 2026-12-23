@@ -27,24 +27,30 @@
 //!   turns or moves off) has an unknown way, and proves nothing. A side that stays goes no way,
 //!   nor does another piece of the round's cylinder, offset about its axis;
 //! - each square end stands clear of the other wall's inset.
+//!
+//! **A round held as a net** (row `PF7518`; a round stretched along its axis is written as one) is
+//! read as its cylinder where [`recognize_kinds`] proves every point of the face's box within the
+//! zone of one, a certified bound; no other net is read as a round. Its edges are read from their
+//! own curves and accuracies, as its uv is not the cylinder's. The open pieces of one cylinder
+//! are one round, whatever each is held as.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 
 use std::collections::BTreeSet;
 
-use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
-use scx_num::fmath::{acos, cos};
+use scx_num::fmath::{acos, atan2, cos};
 use scx_num::frame::Sense;
 use scx_num::vector3d::{Point3, sqrt};
-use scx_surface::{Cylinder, Surface};
+use scx_surface::{Cylinder, RecognizeKinds, Surface, recognize_kinds};
 
 use super::flip::plane;
 use super::step::Step;
-use super::{GapCause, Work, absent, gap};
-use crate::error::LocalError;
+use super::{GapCause, SIDES, Work, absent, gap};
+use crate::error::{LocalDefect, LocalError};
 
 /// How the side of a round moves along one of its rulings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -151,6 +157,138 @@ fn ruling(
     })
 }
 
+/// The accuracy `e` and its vertices state, in mm.
+fn stated(e: &Edge<'_>) -> f64 {
+    let of = |r: Option<&Recorded>| {
+        r.and_then(Recorded::stated)
+            .map_or(0.0, |a| a.length().mm())
+    };
+    of(e.accuracy())
+        .max(of(e.start().accuracy()))
+        .max(of(e.end().accuracy()))
+}
+
+/// `p` about the axis of `c`: its angle, its place along the axis and its distance from it.
+fn about(c: &Cylinder, p: Point3) -> (f64, f64, f64) {
+    let f = c.frame();
+    let q = p - f.origin();
+    let (x, y) = (q.dot(*f.x()), q.dot(*f.y()));
+    (atan2(y, x), q.dot(*f.z()), sqrt(x * x + y * y))
+}
+
+/// [`ruling`] for a use `u` of a face not held as the cylinder `c` itself but proved on it: read
+/// from the edge's line, on which the use lies within the edge's stated accuracy.
+fn ruling_by_line(
+    c: &Cylinder,
+    surface: &Surface,
+    u: &Use<'_>,
+    ends: [Point3; 2],
+    tol: f64,
+) -> Option<Run> {
+    let UseGeom::Pcurve { curve, interval } = u.geom() else {
+        return None;
+    };
+    let edge = u.edge();
+    let held = tol + stated(&edge);
+    let [(turn, a, near), (_, b, far)] = ends.map(|p| about(c, p));
+    let r = c.radius().mm();
+    if (ends[1] - ends[0]).cross(*c.frame().z()).length() > held
+        || (near - r).abs() > held
+        || (far - r).abs() > held
+    {
+        return None;
+    }
+    // Which way the use runs along the axis on the surface, and which way round the axis its left
+    // side lies: `S_u x S_v` out from the axis is the cylinder's own chart.
+    let at = |t: f64| surface.point(curve.point(t));
+    let own = [at(interval.min()), at(interval.max())];
+    let along = (own[1] - own[0]).dot(*c.frame().z());
+    if along.abs() <= held {
+        return None;
+    }
+    // Where the ruling ends is measured: its line's ends against the use's and the vertices, not
+    // taken as wide as the accuracy the edge states of its whole run.
+    let gap = |by: [Point3; 2]| ends[0].distance(by[0]).max(ends[1].distance(by[1]));
+    let slop = gap(own)
+        .min(gap([own[1], own[0]]))
+        .max(gap([edge.start().point(), edge.end().point()]));
+    if slop.is_nan() || slop > held {
+        return None;
+    }
+    let mid = curve.point(interval.mid());
+    let out = surface.point(mid) - c.frame().origin();
+    let out = out - *c.frame().z() * out.dot(*c.frame().z());
+    let front = surface.normal(mid, SIDES)?.dot(out) > 0.0;
+    Some(Run {
+        angle: turn,
+        grows: ((along > 0.0) != (u.sense() == Sense::Forward)) == front,
+        stretch: Stretch {
+            ends: [a.min(b), a.max(b)],
+            slop,
+        },
+    })
+}
+
+/// A box (angles about the axis of `c`, stretch along it) that holds the curve of the edge `e`,
+/// its angles widened by the accuracy it states: a line's or a NURBS curve's from its control
+/// points, whose hull holds it and which the axis sees within the angle they span; any other's,
+/// and one that may go half round, over a whole turn. Unbounded where nothing is known.
+fn edge_box(c: &Cylinder, e: &Edge<'_>) -> [[f64; 2]; 2] {
+    let all = [f64::NEG_INFINITY, f64::INFINITY];
+    let turn = [0.0, TAU];
+    let points: Vec<Point3> = match (e.shape(), line_ends(e)) {
+        (_, Some(ends)) => ends.to_vec(),
+        (
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(n),
+                interval,
+            },
+            _,
+        ) if n.domain().min() <= interval.min()
+            && interval.max() <= n.domain().max()
+            && n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) =>
+        {
+            n.points()
+                .iter()
+                .map(|p| Point3::new(p[0], p[1], p[2]))
+                .collect()
+        }
+        // A circle, as far along the axis as it leans.
+        (
+            EdgeShape::Curve {
+                curve: Curve::Circle(k),
+                ..
+            },
+            _,
+        ) => {
+            let at = about(c, k.frame().origin()).1;
+            let tilt = k.frame().z().cross(*c.frame().z()).length() * k.radius().mm();
+            return [turn, [at - tilt, at + tilt]];
+        }
+        _ => return [turn, all],
+    };
+    let slop = stated(e);
+    let (mut angles, mut over) = ([0.0_f64; 2], [f64::INFINITY, f64::NEG_INFINITY]);
+    let mut first = None;
+    let mut near = f64::INFINITY;
+    for p in points {
+        let (a, h, r) = about(c, p);
+        let from = *first.get_or_insert(a);
+        let by = (a - from + PI).rem_euclid(TAU) - PI;
+        angles = [angles[0].min(by), angles[1].max(by)];
+        over = [over[0].min(h), over[1].max(h)];
+        near = near.min(r);
+    }
+    let Some(from) = first else {
+        return [turn, all];
+    };
+    let wide = slop / c.radius().mm();
+    if angles[1] - angles[0] >= PI - 1e-6 || near <= slop {
+        return [turn, over];
+    }
+    [[from + angles[0] - wide, from + angles[1] + wide], over]
+}
+
 /// An open round's boundary: its rulings, and each other edge's box (angles, stretch along the
 /// axis).
 struct Round {
@@ -161,58 +299,52 @@ struct Round {
 }
 
 impl Round {
-    /// The boundary of `open`, a cylinder face; `None` for another.
+    /// The boundary of the round `open` is a piece of; `None` where it is not proved a cylinder.
     fn read(work: &Work<'_, '_>, open: FaceId) -> Option<Self> {
-        let face = work.body.face(open)?;
-        let Surface::Cylinder(c) = face.surface() else {
-            return None;
-        };
+        let c = work.open_round(open)?;
+        let pieces = work.round_pieces(open);
         let arcs = c.arcs();
         let (mut rulings, mut others) = (Vec::new(), Vec::new());
-        for u in face.uses() {
-            let mut across = u.edge().fins().map(|fin| fin.face).filter(|&f| f != open);
-            // A seam bounds nothing: the face is on both its sides.
-            let Some(wall) = across.next() else {
-                continue;
-            };
-            let UseGeom::Pcurve { curve, interval } = u.geom() else {
-                return None;
-            };
-            let near = curve.enclose_boxed_over(interval.min(), interval.max());
-            let over = [near.y.lo, near.y.hi];
-            let turn = [arcs.angle(near.x.lo), arcs.angle(near.x.hi)];
-            let ends = match u.edge().shape() {
-                EdgeShape::Curve {
-                    curve: Curve::Line(l),
-                    interval,
-                } => Some([l.point(interval.min()), l.point(interval.max())]),
-                _ => None,
-            };
-            let of = |r: Option<&Recorded>| {
-                r.and_then(Recorded::stated)
-                    .map_or(0.0, |a| a.length().mm())
-            };
-            let e = u.edge();
-            let stated = of(e.accuracy())
-                .max(of(e.start().accuracy()))
-                .max(of(e.end().accuracy()));
-            let run = ends.and_then(|ends| {
-                let run = ruling(c, ends, (curve, *interval, u.sense()), stated, work.tol)?;
-                Some((ends, run))
-            });
-            let (Some((ends, run)), None) = (run, across.next()) else {
-                others.push([turn, over]);
-                continue;
-            };
-            rulings.push(Ruling {
-                wall,
-                ends,
-                angle: run.angle,
-                grows: run.grows,
-                stretch: run.stretch,
-                hull: [turn, over],
-                way: way(work, c, wall, ends),
-            });
+        for &piece in &pieces {
+            let face = work.body.face(piece)?;
+            let own = matches!(face.surface(), Surface::Cylinder(own) if own == c);
+            for u in face.uses() {
+                let e = u.edge();
+                // A seam or a line between two pieces bounds nothing.
+                let mut across = e.fins().map(|fin| fin.face).filter(|f| !pieces.contains(f));
+                let Some(wall) = across.next() else {
+                    continue;
+                };
+                let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                    return None;
+                };
+                let ends = line_ends(&e);
+                let (hull, run) = if own {
+                    let near = curve.enclose_boxed_over(interval.min(), interval.max());
+                    let turn = [arcs.angle(near.x.lo), arcs.angle(near.x.hi)];
+                    let run = ends.and_then(|ends| {
+                        ruling(c, ends, (curve, *interval, u.sense()), stated(&e), work.tol)
+                    });
+                    ([turn, [near.y.lo, near.y.hi]], run)
+                } else {
+                    let run =
+                        ends.and_then(|ends| ruling_by_line(c, face.surface(), &u, ends, work.tol));
+                    (edge_box(c, &e), run)
+                };
+                let (Some(ends), Some(run), None) = (ends, run, across.next()) else {
+                    others.push(hull);
+                    continue;
+                };
+                rulings.push(Ruling {
+                    wall,
+                    ends,
+                    angle: run.angle,
+                    grows: run.grows,
+                    stretch: run.stretch,
+                    hull,
+                    way: way(work, c, wall, ends),
+                });
+            }
         }
         Some(Self {
             radius: c.radius().mm(),
@@ -357,6 +489,89 @@ fn way(work: &Work<'_, '_>, c: &Cylinder, wall: FaceId, ends: [Point3; 2]) -> Wa
 }
 
 impl Work<'_, '_> {
+    /// Reads the shell's open net faces beside the straight edges of `changed` as the cylinders
+    /// they are proved to be (module docs), into [`Work::rounds`].
+    pub(super) fn read_open_rounds(
+        &mut self,
+        changed: &BTreeSet<EdgeId>,
+    ) -> Result<(), LocalError> {
+        let body = self.body;
+        let mut nets = BTreeSet::new();
+        for &e in changed {
+            let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+            if line_ends(&edge).is_some() {
+                nets.extend(edge.fins().map(|fin| fin.face).filter(|&f| {
+                    self.open.contains(&f)
+                        && !self.new.contains_key(&f)
+                        && body
+                            .face(f)
+                            .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
+                }));
+            }
+        }
+        // perf: one recognition per open net face beside a straight edge that moves, on every
+        // such shell; [`Work::widen`] makes the same one to continue the face.
+        for f in nets {
+            let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+            let Some(over) = face.uv_box() else {
+                continue;
+            };
+            let found = recognize_kinds(
+                face.surface(),
+                &over,
+                self.res.zone_accuracy(),
+                RecognizeKinds::Cylinder,
+                self.budget,
+                self.stop,
+            )
+            .map_err(LocalDefect::Surface)?;
+            // What a stated exception left unread is no proof.
+            if let Some(found) = found
+                && found.owed.is_empty()
+                && let Surface::Cylinder(c) = found.surface
+            {
+                self.rounds.insert(f, c);
+            }
+        }
+        Ok(())
+    }
+
+    /// The cylinder the shell's open face `f` is, its own or the one its net is proved to be.
+    pub(super) fn open_round(&self, f: FaceId) -> Option<&Cylinder> {
+        if !self.open.contains(&f) {
+            return None;
+        }
+        self.rounds
+            .get(&f)
+            .or_else(|| match self.body.face(f)?.surface() {
+                Surface::Cylinder(c) => Some(c),
+                _ => None,
+            })
+    }
+
+    /// The open faces of the round `open` is a piece of: those on its cylinder that it reaches
+    /// across edges between them, itself first.
+    pub(super) fn round_pieces(&self, open: FaceId) -> Vec<FaceId> {
+        let mut out = vec![open];
+        let Some(c) = self.open_round(open) else {
+            return out;
+        };
+        let mut next = 0;
+        while let Some(face) = out.get(next).and_then(|&f| self.body.face(f)) {
+            next += 1;
+            for g in face
+                .uses()
+                .flat_map(|u| u.edge().fins().map(|fin| fin.face).collect::<Vec<_>>())
+            {
+                if !out.contains(&g) && self.open_round(g).is_some_and(|d| self.one_cylinder(c, d))
+                {
+                    out.push(g);
+                }
+            }
+        }
+        out
+    }
+
     /// Refuses a wall that the walls across an open round pass, where no step ends it square: run on
     /// to the round it would stand through the wall that does end there (row `PF7356`; a cylinder
     /// a millionth off the round's own edges gave one wall of the two its step).
@@ -446,7 +661,7 @@ mod tests {
     fn passed(middle: [f64; 2], cubic: [bool; 2], reversed: bool) -> [bool; 2] {
         let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
         let c = Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
-        let quarter = 2.5 * core::f64::consts::PI;
+        let quarter = 2.5 * PI;
         // The face runs from the ruling at 0 to the one a quarter on, on the left of its uses.
         let side = |face: u32, u: f64, [lo, hi]: [f64; 2], way: Way, cubic: bool| {
             let (over, sense) = (
@@ -485,7 +700,7 @@ mod tests {
                 rulings.push(side(face, quarter, rest, Way::Stays, false));
             }
         }
-        let turn = [0.0, 0.5 * core::f64::consts::PI];
+        let turn = [0.0, 0.5 * PI];
         let round = Round {
             radius: 5.0,
             tol: 1e-6,

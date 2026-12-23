@@ -1445,6 +1445,7 @@ fn replace_core(
         proposed: None,
         grown: None,
         riding: BTreeMap::new(),
+        rounds: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
@@ -2370,6 +2371,8 @@ pub(crate) struct Work<'a, 'b> {
     /// past the tolerance of a face the edge bounds, each with that edge, the face it crossed
     /// and those faces ([`Riding`]); the vertex keeps the edge's record (row PF6282).
     pub(crate) riding: BTreeMap<VertexId, Riding>,
+    /// The shell's open net faces proved to be cylinders ([`across`], row `PF7518`).
+    pub(crate) rounds: BTreeMap<FaceId, scx_surface::Cylinder>,
 }
 
 /// A vertex placed where an unchanged edge's recorded run crosses a face, standing past the
@@ -3189,6 +3192,7 @@ impl Work<'_, '_> {
         // face, or by a curve meeting a surface.
         // Edges between faces of one plane moved apart along it: a wall each ([`step`]),
         // whose ends the step places.
+        self.read_open_rounds(&changed)?;
         let steps = self.steps(&changed)?;
         self.passed_have_steps(&changed, &steps)?;
         let fixed: BTreeSet<VertexId> = steps.iter().flat_map(step::Step::vertices).collect();
@@ -7177,6 +7181,7 @@ mod reach_extent_tests {
             proposed: None,
             grown: None,
             riding: BTreeMap::new(),
+            rounds: BTreeMap::new(),
             noded: Vec::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
@@ -7322,6 +7327,7 @@ mod reach_extent_tests {
             proposed: None,
             grown: None,
             riding: BTreeMap::new(),
+            rounds: BTreeMap::new(),
             noded: Vec::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
