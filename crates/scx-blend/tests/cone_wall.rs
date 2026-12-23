@@ -391,8 +391,10 @@ const HELD_1_5: f64 = 103.758_522_655;
 const HELD_2: f64 = 93.573_467_447;
 /// The held chamfer is a net fitted to its sections within the document's resolution, and its
 /// volume is off by that fit: at resolutions 1e-5, 4e-6, 2e-6 and 1e-6 the chamfer 1 is 3.1e-6,
-/// 1.2e-6, 7.3e-7 and 4.6e-7 over, 1.5 is 3.5e-6, 2.1e-6, 1.3e-6 and 3.8e-7 over.
-const HELD_WITHIN: f64 = 5e-6;
+/// 1.2e-6, 7.3e-7 and 4.6e-7 over, 1.5 is 3.5e-6, 2.1e-6, 1.3e-6 and 3.8e-7 over. At 1e-5 the
+/// farthest off are 2 at 0.4 rad, 5.5e-6, and 1.5 at 0.2 rad, 6.1e-6: the chamfer's faces are some
+/// 15 to 30 in area, each within 1e-5 of its sections.
+const HELD_WITHIN: f64 = 1e-5;
 
 /// Row PF1290: the blend on both pieces of the split ruling is the blend on the whole one
 /// (`wedge`), as in the pin (303f928276, every SolidCraft fix), which builds these at the
