@@ -50,7 +50,7 @@ use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin,
     ShellId, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Curve2, CurveError, Line2, bezier_controls};
+use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Line2, bezier_controls};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -64,16 +64,19 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, Section, Side, Support};
 use scx_surface::{
-    Contact as Meets, CurveSurfaceHit, Definition, PcurveAim, PcurveFit, PcurveFitError, Plane,
-    Surface, SurfaceError, Torus, extend_by_margin, fit_pcurve, intersect_curve,
+    Cone, Contact as Meets, CurveSurfaceHit, Cylinder, Definition, PcurveAim, PcurveFit,
+    PcurveFitError, Plane, Surface, SurfaceError, Torus, extend_by_margin, fit_pcurve,
+    intersect_curve,
 };
 
 use crate::crease_trim::Creased;
 use crate::groove_net::{Flat, OnCurve, OnRim, OnRing, RimNet, RimSpan, Rolling};
 use crate::groove_rim::Groove;
 use crate::{BlendAsk, InsertError, Plan, RollWhy, TraceError};
+use chord::Asked;
 
 mod apart;
+mod chord;
 mod corner_crease;
 mod used_up;
 
@@ -246,7 +249,8 @@ struct OnRingAt {
 }
 
 /// The round in the half plane through the axis, `(rho, height)` from the tube circle's centre:
-/// the ball's centre and its feet on the wall and on the sphere.
+/// the ball's centre and its feet on the wall and on the sphere; or the chord between those feet,
+/// the centre then the point on both feet's normals.
 struct Meridian {
     centre: [f64; 2],
     wall: [f64; 2],
@@ -255,6 +259,16 @@ struct Meridian {
     sphere: (f64, f64),
     /// The edge rounded.
     edge: [f64; 2],
+    profile: Profile,
+}
+
+/// What a junction's section is between its feet.
+#[derive(Clone, Copy, Debug)]
+enum Profile {
+    /// The arc of the ball of this radius.
+    Ball(f64),
+    /// The chord, its centre these distances off the sphere and off the wall.
+    Chord([f64; 2]),
 }
 
 impl Meridian {
@@ -289,6 +303,7 @@ impl Meridian {
             ball: [c[0] * m, sh + (c[1] - sh) * m],
             sphere: (sh, big),
             edge: [(w - g.axis * h0).length(), h0],
+            profile: Profile::Ball(r),
         })
     }
 
@@ -299,10 +314,99 @@ impl Meridian {
         Torus::new(at, major, minor, Sense::Forward).ok()
     }
 
-    /// The angle about the round's tube circle at which `p` lies.
-    fn tube(&self, p: [f64; 2]) -> f64 {
-        let c = self.centre;
-        wrap(fmath::atan2(p[1] - c[1], p[0] - c[0]))
+    /// The chord's unit direction from the foot on the sphere to the one on the wall, and its
+    /// length; `None` where the two are one.
+    fn way(&self) -> Option<([f64; 2], f64)> {
+        let d = [self.wall[0] - self.ball[0], self.wall[1] - self.ball[1]];
+        let l = fmath::hypot(d[0], d[1]);
+        (l > 0.0).then(|| ([d[0] / l, d[1] / l], l))
+    }
+
+    /// The face's surface about the axis, its frame's x along `x`: the round's torus, or the
+    /// chord's cone, its heights from the foot on the sphere (a cylinder where the feet are as
+    /// far from the axis). `None` for a level chord, whose plane has no way round for a seam.
+    fn surface(&self, g: &Groove, x: Vec3) -> Option<Surface> {
+        if let Profile::Ball(r) = self.profile {
+            return self.torus(g, x, r).map(Surface::Torus);
+        }
+        let ([out, up], _) = self.way()?;
+        let at = Frame::new(g.centre + g.axis * self.ball[1], g.axis, x)?;
+        let radius = Length::from_mm(self.ball[0]);
+        if up == 0.0 {
+            return None;
+        }
+        if out == 0.0 {
+            let c = Cylinder::new(at, radius, Sense::Forward).ok()?;
+            return Some(Surface::Cylinder(c));
+        }
+        let half = fmath::atan(out / up);
+        let c = Cone::new(at, radius, half, Sense::Forward).ok()?;
+        Some(Surface::Cone(c))
+    }
+
+    /// Where `p` lies on the section, by [`Self::section`]'s parameter: the angle about the
+    /// round's tube circle, or the distance along the chord from the sphere.
+    fn along(&self, p: [f64; 2]) -> Option<f64> {
+        if let Profile::Ball(_) = self.profile {
+            let c = self.centre;
+            return Some(wrap(fmath::atan2(p[1] - c[1], p[0] - c[0])));
+        }
+        let (e, _) = self.way()?;
+        Some((p[0] - self.ball[0]) * e[0] + (p[1] - self.ball[1]) * e[1])
+    }
+
+    /// The section's curve in the half plane of the frame's x.
+    fn section(&self, g: &Groove, x: Vec3) -> Option<Curve> {
+        let at = |p: [f64; 2]| g.centre + g.axis * p[1] + x * p[0];
+        match self.profile {
+            Profile::Ball(r) => {
+                let y = g.axis.cross(x);
+                let frame = Frame::new(at(self.centre), y * -1.0, x)?;
+                let c = Circle::new(frame, Length::from_mm(r), Sense::Forward).ok()?;
+                Some(Curve::Circle(c))
+            }
+            Profile::Chord(_) => {
+                let (e, _) = self.way()?;
+                let line = Line::new(at(self.ball), x * e[0] + g.axis * e[1]).ok()?;
+                Some(Curve::Line(line))
+            }
+        }
+    }
+
+    /// The whole turn of the face's `surface` about the axis over the section's `vs`.
+    fn band(&self, surface: &Surface, vs: Extent1d) -> Option<Extent2d> {
+        if let Surface::Torus(t) = surface {
+            return band(t, vs);
+        }
+        let (e, _) = self.way()?;
+        let [a, b] = [vs.min() * e[1], vs.max() * e[1]];
+        Extent2d::from_bounds(0.0, a.min(b), 1.0, a.max(b))
+    }
+
+    /// The height at which the section, run on, is `rho` from the axis: the round's on its side
+    /// towards the wall.
+    fn height(&self, g: &Groove, rho: f64) -> Option<f64> {
+        match self.profile {
+            Profile::Ball(r) => {
+                let d = rho - self.centre[0];
+                let s = (r - d) * (r + d);
+                (s > 0.0).then(|| self.centre[1] + g.up * s.sqrt())
+            }
+            Profile::Chord(_) => {
+                let (e, _) = self.way()?;
+                (e[0] > 0.0).then(|| self.ball[1] + (rho - self.ball[0]) * e[1] / e[0])
+            }
+        }
+    }
+
+    /// How far any point of the section is at most from another.
+    fn reach(&self) -> f64 {
+        match self.profile {
+            Profile::Ball(r) => 2.0 * r,
+            Profile::Chord(_) => {
+                fmath::hypot(self.wall[0] - self.ball[0], self.wall[1] - self.ball[1])
+            }
+        }
     }
 
     /// The contact circle through `p`, whose face's meridian passes its plane again at radius
@@ -461,11 +565,10 @@ pub(crate) fn meets(
         else {
             continue;
         };
-        let size = asks.get(c.ask()).filter(|a| a.section == Section::Circle);
-        let Some(crate::size::Size::Radius(r)) = size.map(|a| &a.size) else {
+        let Some(asked) = asks.get(c.ask()).and_then(Asked::of) else {
             continue;
         };
-        let round = middle(body, first.sole()).and_then(|p| Meridian::of(&g, r.mm(), p));
+        let round = middle(body, first.sole()).and_then(|p| asked.meridian(&g, p));
         let Some(m) = round else { continue };
         let flats = flats(body, &g, tol, budget, cx)?;
         if flats.values().any(|f| f.reach(m.wall[0], one) == Some(0.0)) {
@@ -578,15 +681,26 @@ fn write_chains(
             .collect();
         let first = *edges.first().ok_or_else(|| bad.clone())?;
         let ask = asks.get(c.ask()).ok_or_else(|| bad.clone())?;
-        let crate::size::Size::Radius(r) = ask.size else {
+        let Some(asked) = Asked::of(ask) else {
             return Err(bad);
         };
-        let r = r.mm();
+        let r = asked.size();
+        // a chamfer keeps its size and is cut by the outer faces under either option
+        let chord = !matches!(asked, Asked::Round(_));
+        let past = if chord && past == PastWall::Keep {
+            PastWall::RollPast
+        } else {
+            past
+        };
+        let from = middle(body, first).ok_or_else(|| bad.clone())?;
         let groove = Groove::of(body, plan, c, tol).ok_or_else(|| bad.clone())?;
         // rolled past, any outer face is cut as it is, a NURBS one as stored, or refused by what
         // the cut does there ([`Work::creases`])
         let flats = flats(body, &groove, tol, budget, cx)?;
-        let (limit, corner) = groove.limit(body, &flats, tol).ok_or_else(|| bad.clone())?;
+        let to = |q| asked.to_wall(&groove, from, q);
+        let (limit, corner) = groove
+            .limit(body, &flats, tol, to)
+            .ok_or_else(|| bad.clone())?;
         let mut named = limit - crate::plan::FIT_MARGIN * tol;
         // near the corners and past them: where the strip of wall left at every one is within a
         // point's width the round ends on the rim or past it; else some wall stands
@@ -601,8 +715,12 @@ fn write_chains(
                 bad: &bad,
             };
             if let Some(rim) = w.rim(body, &groove, &flats, &edges)? {
-                let widest = groove.widest();
-                let m = middle(body, first).and_then(|p| Meridian::of(&groove, r, p));
+                let widest = match asked {
+                    Asked::Equal(_) => chord::farthest(&groove, flats.values(), from, one)
+                        .ok_or_else(|| bad.clone())?,
+                    Asked::Round(_) | Asked::BallChord(_) => groove.widest(),
+                };
+                let m = asked.meridian(&groove, from);
                 match w.wall_left(&groove, &rim, m.as_ref())? {
                     used_up::Left::None => {
                         let mut most = widest;
@@ -629,9 +747,8 @@ fn write_chains(
         let blend = if let Some(run) = c.trace().and_then(|t| t.runs().first()) {
             run.blend().clone()
         } else {
-            let from = middle(body, first).ok_or_else(|| bad.clone())?;
             // kept on a rim past which no ball touches the wall, the ball at a corner's own
-            let own = match (Meridian::of(&groove, r, from), &used_up) {
+            let own = match (asked.meridian(&groove, from), &used_up) {
                 (Some(m), _) => Some(m),
                 (None, Some(rim)) => rim.first().and_then(|s| {
                     let v = body.vertex(s.start())?.point();
@@ -659,7 +776,7 @@ fn write_chains(
             cx,
             bad: &bad,
         };
-        let m = Meridian::of(&groove, r, middle(body, first).ok_or_else(|| bad.clone())?);
+        let m = asked.meridian(&groove, from);
         let reached = |rounded: bool| {
             let mut of = flats.values().filter(|f| (f.lead > 0.0) == rounded);
             m.as_ref()
@@ -668,7 +785,7 @@ fn write_chains(
         // a rounded rim is rolled on under either option; beside a sharp one rolled past, no
         // one face holds the round
         let rounded = reached(true);
-        if rounded && past == PastWall::RollPast && reached(false) {
+        if rounded && (chord || (past == PastWall::RollPast && reached(false))) {
             return Err(concave(&bad));
         }
         // the rim kept where its outer face is not a flat one: on its stored curve, some wall
@@ -685,20 +802,24 @@ fn write_chains(
         if flats.is_empty() && past != PastWall::RollPast && stored.is_none() {
             return Err(concave(&bad));
         }
+        let whole = || m.as_ref().ok_or_else(|| bad.clone());
         // where the contacts only meet, nothing is rolled on: the round is whole, and the wall
         // in one face between each two of the points ([`Work::clip`])
         let faces = if let Some(rim) = &used_up {
             if past == PastWall::Keep {
                 w.keep_all(body, &groove, rim, &edges, r)?
             } else {
-                vec![(w.past_all(body, &groove, rim, &edges, r)?, None)]
+                vec![(w.past_all(body, &groove, rim, &edges, whole()?)?, None)]
             }
         } else if past == PastWall::RimGivesWay && rounded {
             w.merge(body, &groove, &flats, &edges, r)?
         } else if rounded || stored.is_some() || (past == PastWall::Keep && reached(false)) {
             w.keep(body, &groove, &flats, &edges, r, stored)?
         } else {
-            vec![(w.round(body, &groove, &flats, &edges, r, corner)?, None)]
+            vec![(
+                w.round(body, &groove, &flats, &edges, whole()?, corner)?,
+                None,
+            )]
         };
         for (face, rim) in faces {
             let blend = match rim {
@@ -756,28 +877,25 @@ impl Work<'_, '_, '_> {
         g: &Groove,
         flats: &BTreeMap<FaceId, Flat>,
         edges: &[EdgeId],
-        r: f64,
+        m: &Meridian,
         corner: Point3,
     ) -> Result<FaceId, InsertError> {
         let refused = self.bad;
         let bad = || refused.clone();
         let first = *edges.first().ok_or_else(bad)?;
-        let from = middle(body, first).ok_or_else(bad)?;
         let w = corner - g.centre;
         let x = crate::crease::unit(w - g.axis * w.dot(g.axis)).ok_or_else(bad)?;
-        let m = Meridian::of(g, r, from).ok_or_else(bad)?;
         let (on_wall, on_ball) = (m.wall, m.ball);
         let wall_at = m
             .contact(g, x, on_wall, 2.0 * g.major - on_wall[0])
             .ok_or_else(bad)?;
         let ball_at = m.contact(g, x, on_ball, -on_ball[0]).ok_or_else(bad)?;
         let ball_face = self.ball_face(body, g, first)?;
-        // the round's torus about the axis
-        let round = m.torus(g, x, r).ok_or_else(bad)?;
-        let torus = Surface::Torus(round);
-        // the section's angles, radians: the seam's circle runs in them, the torus's own
-        // parameters are turns
-        let (v_wall, v_ball) = (m.tube(on_wall), m.tube(on_ball));
+        // the round's torus about the axis, or the chamfer's cone
+        let torus = m.surface(g, x).ok_or_else(bad)?;
+        // by the seam's own parameter
+        let v_wall = m.along(on_wall).ok_or_else(bad)?;
+        let v_ball = m.along(on_ball).ok_or_else(bad)?;
 
         let sides_from = self.draft.face(g.face).ok_or_else(bad)?.record().clone();
         let wall = self.clip(g.face, edges, &wall_at, flats, &mut [], first)?;
@@ -786,21 +904,21 @@ impl Work<'_, '_, '_> {
         let creases = self.creases(
             body,
             &wall,
-            &torus,
-            band(&round, vs).ok_or_else(bad)?,
+            (&torus, m.reach()),
+            m.band(&torus, vs).ok_or_else(bad)?,
             g,
             first,
         )?;
         let a = wall.arcs.first().ok_or_else(bad)?;
         let sides = self.sides(&torus, &sides_from, a, first)?;
         let own = (m.wall, sides);
-        let id = self.ring(g, &m, x, r, [&wall, &ball], &creases, own, first)?;
+        let id = self.ring(g, m, x, [&wall, &ball], &creases, own, first)?;
         self.clear(edges.iter().chain(&wall.dropped).chain(&ball.dropped))?;
         Ok(id)
     }
 
-    /// The round's face, one band of its torus all the way round the axis, its seam at the
-    /// frame's `x`: the wall's circle where the wall stands and `creases` between, and the
+    /// The round's face, one band of its torus (a chamfer's, of its cone) all the way round the
+    /// axis, its seam at the frame's `x`: the wall's circle where the wall stands and `creases` between, and the
     /// sphere's circle. `top` is the seam's end off the sphere, `sides` the face's.
     #[allow(clippy::too_many_arguments)]
     fn ring(
@@ -808,7 +926,6 @@ impl Work<'_, '_, '_> {
         g: &Groove,
         m: &Meridian,
         x: Vec3,
-        r: f64,
         [wall, ball]: [&Clipped; 2],
         creases: &[(Arc1, EdgeUse)],
         (top, sides): ([f64; 2], [ShellId; 2]),
@@ -816,10 +933,9 @@ impl Work<'_, '_, '_> {
     ) -> Result<FaceId, InsertError> {
         let refused = self.bad;
         let bad = || refused.clone();
-        let c = m.centre;
-        let base = Frame::new(g.centre, g.axis, x).ok_or_else(bad)?;
-        let torus = Surface::Torus(m.torus(g, x, r).ok_or_else(bad)?);
-        let [v_wall, v_ball] = [top, m.ball].map(|p| m.tube(p));
+        let torus = m.surface(g, x).ok_or_else(bad)?;
+        let v_wall = m.along(top).ok_or_else(bad)?;
+        let v_ball = m.along(m.ball).ok_or_else(bad)?;
         let vs = Extent1d::new(v_wall.min(v_ball), v_wall.max(v_ball)).ok_or_else(bad)?;
         // the round's loop: the wall's circle and the creases counterclockwise, the seam, the
         // sphere's circle back, the seam back
@@ -853,15 +969,7 @@ impl Work<'_, '_, '_> {
             return Err(bad());
         }
         // the seam: the section at the frame's x
-        let y = Vec3::from(base.y());
-        let section = Curve::Circle(
-            Circle::new(
-                Frame::new(g.centre + g.axis * c[1] + x * c[0], y * -1.0, x).ok_or_else(bad)?,
-                Length::from_mm(r),
-                Sense::Forward,
-            )
-            .map_err(|_| bad())?,
-        );
+        let section = m.section(g, x).ok_or_else(bad)?;
         let from_wall = v_wall < v_ball;
         let ends = if from_wall {
             [wall.start, ball.start]
@@ -1207,7 +1315,7 @@ impl Work<'_, '_, '_> {
         let a = wall.arcs.first().ok_or_else(bad)?;
         let sides = self.sides(&torus, &wall_from, a, first)?;
         let own = (m.wall, sides);
-        let id = self.ring(g, &m, x, r, [&wall, &ball], &creases, own, first)?;
+        let id = self.ring(g, &m, x, [&wall, &ball], &creases, own, first)?;
         faces.insert(0, (id, None));
         let old = edges.iter().chain(&wall.dropped).chain(&ball.dropped);
         self.clear(old.chain(&gone))?;
@@ -2424,7 +2532,7 @@ impl Work<'_, '_, '_> {
         &mut self,
         body: &Brep,
         wall: &Clipped,
-        torus: &Surface,
+        (torus, reach): (&Surface, f64),
         band: Extent2d,
         g: &Groove,
         first: EdgeId,
@@ -2443,7 +2551,7 @@ impl Work<'_, '_, '_> {
                 let face = self.draft.face(f).ok_or_else(bad)?;
                 let rec = face.record();
                 let fbox = face.uv_box().ok_or_else(bad)?;
-                let (surface, fbox) = past_the_rim(&rec.surface, fbox, torus);
+                let (surface, fbox) = past_the_rim(&rec.surface, fbox, reach);
                 (surface, fbox, rec.loops.clone())
             };
             for l in &mut loops {
@@ -2936,14 +3044,10 @@ fn concave(bad: &InsertError) -> InsertError {
 }
 
 /// An outer face's surface over its box `fbox` and what lies past the box: the round's section
-/// with the face dips past the rim's piece, by less than the round's own size. A plane is cut
+/// with the face dips past the rim's piece, by less than `d`, the section's own size. A plane is cut
 /// on past its face as it is; a NURBS face is continued as the same surface on its own
 /// parameters ([`extend_by_margin`]), so its other uses stand.
-fn past_the_rim(surface: &Surface, fbox: Extent2d, torus: &Surface) -> (Surface, Extent2d) {
-    let Surface::Torus(t) = torus else {
-        return (surface.clone(), fbox);
-    };
-    let d = 2.0 * t.minor().mm();
+fn past_the_rim(surface: &Surface, fbox: Extent2d, d: f64) -> (Surface, Extent2d) {
     match surface {
         Surface::Plane(_) => {
             let wide = Extent2d::from_bounds(
@@ -3196,11 +3300,16 @@ fn rolled(
         return Ok(None);
     };
     let mut supports = Vec::with_capacity(2);
+    let mut offsets = Vec::with_capacity(2);
     for (f, side) in reading.faces.into_iter().zip(sides) {
         let Some(own) = body.face(f).map(scx_brep::Face::surface) else {
             return Ok(None);
         };
-        let foot = if f == g.face { m.wall } else { m.ball };
+        let wall = f == g.face;
+        let foot = if wall { m.wall } else { m.ball };
+        if let Profile::Chord([on_ball, on_wall]) = m.profile {
+            offsets.push(Length::from_mm(if wall { on_wall } else { on_ball }));
+        }
         let Some(rail) = Frame::new(
             g.centre + g.axis * foot[1],
             Vec3::from(c.frame().z()),
@@ -3232,7 +3341,10 @@ fn rolled(
     let Ok(supports) = <[Support; 2]>::try_from(supports) else {
         return Ok(None);
     };
-    let size = scx_surface::blend::Size::Constant(Length::from_mm(r));
+    let size = match offsets.as_slice() {
+        &[a, b] if a != b => scx_surface::blend::Size::Offsets([a, b]),
+        _ => scx_surface::blend::Size::Constant(Length::from_mm(r)),
+    };
     Ok(Blend::new(supports, curve.clone(), size, section).ok())
 }
 

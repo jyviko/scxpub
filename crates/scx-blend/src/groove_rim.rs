@@ -166,8 +166,16 @@ impl Groove {
         }))
     }
 
-    /// The largest round that touches the wall short of every corner of its rims, and the
-    /// corner it reaches; `None` where no corner bounds it. The corners are the wall's
+    /// `p`'s distance from the axis and its height over the tube's circle.
+    pub(crate) fn half(&self, p: Point3) -> [f64; 2] {
+        let w = p - self.centre;
+        let h = w.dot(self.axis);
+        [(w - self.axis * h).length(), h]
+    }
+
+    /// The largest size that touches the wall short of every corner of its rims, and the
+    /// corner it reaches, `to` the size whose foot on the wall is at a point ([`Self::touching`]
+    /// for a round); `None` where no corner bounds it. The corners are the wall's
     /// vertices, off the sphere, where its rim passes from one face to another (not where the
     /// wall's own seam ends on the rim).
     pub(crate) fn limit(
@@ -175,6 +183,7 @@ impl Groove {
         body: &Brep,
         flats: &BTreeMap<FaceId, Flat>,
         tol: f64,
+        to: impl Fn(Point3) -> Option<f64>,
     ) -> Option<(f64, Point3)> {
         let mut least: Option<(f64, Point3)> = None;
         for u in body.face(self.face)?.uses() {
@@ -184,7 +193,7 @@ impl Groove {
                 if !self.off_ball(q, tol) || !self.beside(q) || !self.corner(v, flats) {
                     continue;
                 }
-                if let Some(r) = self.touching(q)
+                if let Some(r) = to(q)
                     && least.is_none_or(|(l, _)| r < l)
                 {
                     least = Some((r, q));
@@ -201,7 +210,7 @@ impl Groove {
 
     /// The radius of the ball touching the wall at `q` and the sphere (module docs); `None`
     /// where none does.
-    fn touching(&self, q: Point3) -> Option<f64> {
+    pub(crate) fn touching(&self, q: Point3) -> Option<f64> {
         let (s, big) = self.ball;
         // towards the tube's circle: the groove is the void inside the tube
         let w = q - self.centre;

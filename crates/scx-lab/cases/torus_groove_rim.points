@@ -973,8 +973,8 @@ point junction_chamfer_1_005
   expect truth 6576.098945 tol 0.0001 bug chamfer-section-chord-setback
 
 point junction_chamfer_1_006
-  note The junction chamfer just past its largest size 1.0054365, the torus band's arc at the cube-face middles.
-  row PF6361
+  note The junction chamfer just past 1.0054365, the torus band's arc at the cube-face middles: it keeps its size and the cube's faces cut its cone. Truth 6576.161444 (two quadratures of the exact region, PF7062). The pin refuses.
+  row PF7062
   mode sample
   param blend none
   param jblend chamfer
@@ -990,7 +990,169 @@ point junction_chamfer_1_006
   param s 1.0
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point junction_chamfer_1_1
+  note The junction chamfer 1.1, wider than the wall at the middles of the cube's faces: it keeps its size and the cube's faces cut its cone, the rim dipping there. Truth 6582.290979 (two quadratures of the exact region, PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend chamfer
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.1
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point junction_chamfer_1_1_nurbs
+  note NURBS twin of junction_chamfer_1_1: The junction chamfer 1.1, wider than the wall at the middles of the cube's faces: it keeps its size and the cube's faces cut its cone, the rim dipping there. Truth 6582.290979 (two quadratures of the exact region, PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend chamfer
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.1
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point junction_chamfer_1_85
+  note The junction chamfer 1.85 (the case-lab report's size): it keeps its size and the cube's faces cut its cone, the rim dipping there. Truth 6642.807145 (two quadratures of the exact region, PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend chamfer
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.85
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point junction_chamfer_1_85_nurbs
+  note NURBS twin of junction_chamfer_1_85: The junction chamfer 1.85 (the case-lab report's size): it keeps its size and the cube's faces cut its cone, the rim dipping there. Truth 6642.807145 (two quadratures of the exact region, PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend chamfer
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.85
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point junction_chamfer_1_85_seam_80
+  note junction_chamfer_1_85 with the sphere's seam at 80 degrees, as in the case-lab report: the same body. Truth 6642.807145 (PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend chamfer
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.85
+  param rs 10.0
+  param s 1.0
+  param seam 80.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point junction_chamfer_1_85_seam_80_nurbs
+  note NURBS twin of junction_chamfer_1_85_seam_80: junction_chamfer_1_85 with the sphere's seam at 80 degrees, as in the case-lab report: the same body. Truth 6642.807145 (PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend chamfer
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.85
+  param rs 10.0
+  param s 1.0
+  param seam 80.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point junction_chamfer_2_1
+  note The junction chamfer 2.1, past the rim's corners (2.0562311), so no wall is left: the cube's faces and the cylinder cut its cone. Truth 6665.931675 (two quadratures of the exact region, PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend chamfer
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 2.1
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point junction_chamfer_2_1_nurbs
+  note NURBS twin of junction_chamfer_2_1: The junction chamfer 2.1, past the rim's corners (2.0562311), so no wall is left: the cube's faces and the cylinder cut its cone. Truth 6665.931675 (two quadratures of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend chamfer
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 2.1
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
   expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same chamfer must give the same body on both
 
 point lower_rim_chamfer
   note The lower rim chamfered 1 with the sphere in the groove (PF6575). truth=6516.026124 tol=2e-4 (D59 held at every station, the arcs mitred; derived twice). One station per flat arc: scx 1.318 over, the pin 1.734 over: docs/12 equal-chamfer-distance-held-at-one-station.
