@@ -377,6 +377,35 @@ impl Pair<'_> {
         None
     }
 
+    /// One step of a march: about `h` on from `cur` along its unit tangent `t` (its rate
+    /// `lead`), to the next state, its tangent as `tangent` reads it, its rate and the span's
+    /// gap. `None` where it does not hold: no such state, a turn over [`CLOSE_TURN`], a step far
+    /// from `h`, or a span off the cut by more than [`FIT`] of the tolerance.
+    fn stepped(
+        &self,
+        cur: &State,
+        lead: &Rate,
+        t: Vec3,
+        h: f64,
+        tangent: impl Fn(&State) -> Option<Vec3>,
+    ) -> Option<(State, Vec3, Rate, f64)> {
+        let ra = cur.at[0].rates(t)?;
+        let rb = cur.at[1].rates(t)?;
+        let guess = [
+            Point2::new(cur.uv[0].x + ra.x * h, cur.uv[0].y + ra.y * h),
+            Point2::new(cur.uv[1].x + rb.x * h, cur.uv[1].y + rb.y * h),
+        ];
+        let st = self.correct(guess, cur.p + t * h, t)?;
+        let tn = tangent(&st)?;
+        let step = (st.p - cur.p).length();
+        if !(t.dot(tn) > fmath::cos(CLOSE_TURN) && step <= 2.0 * h && step > 0.25 * h) {
+            return None;
+        }
+        let to = Rate::along(&st, tn)?;
+        let gap = self.span(cur, lead, &st, &to)?;
+        (gap <= FIT * self.tol).then_some((st, tn, to, gap))
+    }
+
     /// The parameters on surface `k` of `q`, and the surface there, found by Gauss-Newton from
     /// `guess`; `None` unless the point there is within the tolerance of `q` and inside the
     /// domain.
@@ -2410,6 +2439,73 @@ fn close_in(
     Some(out)
 }
 
+/// The curve `a` and `b` meet in run on from `from` (its point and its parameters on each), leaving
+/// it on the side of `along`, for `len` or as far as the surfaces go on crossing (inside `dom`
+/// where bounded): cubic spans on the chord's length, each kept as [`march`]'s are. With it how far it runs.
+/// `None` where it does not leave `from`: the surfaces touch there, or stand further than `tol` apart.
+///
+/// # Errors
+///
+/// [`Miss::Exhausted`] and [`Miss::Stopped`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn onward(
+    a: &Surface,
+    b: &Surface,
+    dom: [Option<Extent2d>; 2],
+    from: (Point3, [Point2; 2]),
+    along: Vec3,
+    len: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Marched>, Miss> {
+    let pair = Pair {
+        s: [a, b],
+        dom,
+        tol,
+    };
+    let Some(first) = pair
+        .state(from.1)
+        .and_then(|st| st.tangent(along))
+        .and_then(|t| pair.correct(from.1, from.0, t))
+        .filter(|st| (st.p - from.0).length() <= tol)
+    else {
+        return Ok(None);
+    };
+    let Some(mut t) = first.tangent(along) else {
+        return Ok(None);
+    };
+    let mut cur = first;
+    let mut h = len / 32.0;
+    let mut run = 0.0;
+    let mut rib = Rib {
+        states: vec![cur],
+        leads: Vec::new(),
+        gap: 0.0,
+        retried: false,
+    };
+    while run < len && h > tol && (rib.states.len() as u64) < STEPS {
+        budget.charge(1)?;
+        stop.check()?;
+        let next = Rate::along(&cur, t).and_then(|lead| {
+            let (st, tn, to, gap) = pair.stepped(&cur, &lead, t, h, |st| st.tangent(t))?;
+            Some((st, tn, [lead, to], gap))
+        });
+        if let Some((st, tn, leads, gap)) = next {
+            run += (st.p - cur.p).length();
+            rib.push(st, leads, gap);
+            cur = st;
+            t = tn;
+            h = (h * 1.5).min(len / 8.0);
+        } else {
+            h *= 0.5;
+        }
+    }
+    Ok((rib.states.len() > 1)
+        .then(|| cubic_rib(&rib, false))
+        .flatten())
+}
+
 /// How a march ends on its far point, chosen up front from the geometry there ([`between`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Land {
@@ -2499,33 +2595,19 @@ fn march(
             }
             _ => {}
         }
-        let next = (|| {
-            let ra = cur.at[0].rates(t)?;
-            let rb = cur.at[1].rates(t)?;
-            let guess = [
-                Point2::new(cur.uv[0].x + ra.x * h, cur.uv[0].y + ra.y * h),
-                Point2::new(cur.uv[1].x + rb.x * h, cur.uv[1].y + rb.y * h),
-            ];
-            let st = pair.correct(guess, cur.p + t * h, t)?;
-            // The normals may come within the tangent angle before the
-            // closing chord has turned toward the cut. Where that chord
-            // still turns too far, keep stepping along the corrected cut.
-            let tn = if land == Land::Close
-                && to_end.dot(t) > 0.0
-                && to_end.dot(t) <= to_end.length() * fmath::cos(CLOSE_TURN)
-            {
-                st.direction(t, EFF_ZERO_SQRT)?
+        // The normals may come within the tangent angle before the
+        // closing chord has turned toward the cut. Where that chord
+        // still turns too far, keep stepping along the corrected cut.
+        let turned_off = land == Land::Close
+            && to_end.dot(t) > 0.0
+            && to_end.dot(t) <= to_end.length() * fmath::cos(CLOSE_TURN);
+        let next = pair.stepped(&cur, &lead, t, h, |st| {
+            if turned_off {
+                st.direction(t, EFF_ZERO_SQRT)
             } else {
-                st.tangent(t)?
-            };
-            let step = (st.p - cur.p).length();
-            if !(t.dot(tn) > fmath::cos(CLOSE_TURN) && step <= 2.0 * h && step > 0.25 * h) {
-                return None;
+                st.tangent(t)
             }
-            let to = Rate::along(&st, tn)?;
-            let gap = pair.span(&cur, &lead, &st, &to)?;
-            (gap <= fit).then_some((st, tn, to, gap))
-        })();
+        });
         if let Some((st, tn, to, gap)) = next {
             run += (st.p - cur.p).length();
             rib.push(st, [lead, to], gap);

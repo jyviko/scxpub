@@ -5782,7 +5782,23 @@ fn run<R: Reach>(
             &spine,
             tol,
         );
-        straight_past(spine.clone(), [ta, tb], ends)
+        let spine = straight_past(spine.clone(), [ta, tb], ends);
+        // an edge that closes on itself has no end to run past
+        let closed = body.edge(e).is_none_or(|x| x.start().id() == x.end().id());
+        let open = joins.map(|j| j.is_none() && !closed);
+        let far = reach + d_hi;
+        met_past(
+            body,
+            e,
+            spine,
+            &supports,
+            [ta, tb],
+            open,
+            far,
+            tol,
+            budget,
+            stop,
+        )?
     } else {
         spine.clone()
     };
@@ -7376,6 +7392,104 @@ fn straight_past(spine: Spine, [ta, tb]: [f64; 2], ends: [bool; 2]) -> Spine {
         }
     }
     out
+}
+
+/// Row `PF1992`: `spine`, the fitted edge `e`'s curve over `[ta, tb]`, carried on past each end `open`
+/// by the curve its supports go on meeting in there. A held chamfer's sections are measured from
+/// the spine's point, so past the end it must stay on both walls; the fit's last cubic carried on
+/// leaves them as the fourth power of the length (a leaning joint's two chamfers met 2.0e-5 off
+/// their corner 0.07 past the ends of their edges). A line's or a conic's own curve goes on as
+/// the walls do, and an end already run on (the next link's edge, a ruled wall's tangent line)
+/// keeps that. It runs as far as the run may (`far`) and no less than the edge's own length,
+/// or to where the walls stop crossing; past that, and where they touch at the end, the curve
+/// is carried on as it was.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: PF1992, a march of some 10 to 40 steps an open end of each held chamfer on a fitted edge
+#[allow(clippy::too_many_arguments)]
+fn met_past(
+    body: &Brep,
+    e: EdgeId,
+    spine: Spine,
+    supports: &[Support],
+    [ta, tb]: [f64; 2],
+    open: [bool; 2],
+    far: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Spine, TraceError> {
+    let [a, b] = supports else {
+        return Ok(spine);
+    };
+    let (a, b) = (a.surface(), b.surface());
+    if !matches!(spine.own(), Curve::Nurbs(_))
+        || matches!((a, b), (Surface::Plane(_), Surface::Plane(_)))
+    {
+        return Ok(spine);
+    }
+    let gap = body.edge(e).map_or(tol, |x| accuracy(body, x)) + tol;
+    let dom = [a, b].map(|s| match s {
+        Surface::Nurbs(n) => Some(n.domain()),
+        _ => None,
+    });
+    let chord = spine.point(ta).distance(spine.point(0.5 * (ta + tb)))
+        + spine.point(tb).distance(spine.point(0.5 * (ta + tb)));
+    let mut out = spine;
+    for ((t, after), open) in [(ta, false), (tb, true)].into_iter().zip(open) {
+        let taken = if after { out.after() } else { out.before() };
+        if !open || !taken.is_empty() {
+            continue;
+        }
+        let side = if after {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let jet = out.jet::<1>(t, side);
+        let along = if after { jet.d[0] } else { -jet.d[0] };
+        let mut at = [Point2::ORIGIN; 2];
+        let mut known = true;
+        for (slot, s) in at.iter_mut().zip([a, b]) {
+            budget.charge(1)?;
+            match s.invert(jet.point, None, None, budget, stop) {
+                Ok(i) => *slot = i.foot().at,
+                Err(scx_surface::SurfaceError::Exhausted(x)) => {
+                    return Err(TraceError::Exhausted(x));
+                }
+                Err(scx_surface::SurfaceError::Stopped) => return Err(TraceError::Stopped),
+                Err(_) => known = false,
+            }
+        }
+        if !known {
+            continue;
+        }
+        let on = match crate::rib_march::onward(
+            a,
+            b,
+            dom,
+            (jet.point, at),
+            along,
+            far.max(chord),
+            tol,
+            budget,
+            stop,
+        ) {
+            Ok(Some(on)) => on,
+            Ok(None) | Err(crate::rib_march::Miss::Declined) => continue,
+            Err(crate::rib_march::Miss::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(crate::rib_march::Miss::Stopped) => return Err(TraceError::Stopped),
+        };
+        if let Ok(joined) = out
+            .clone()
+            .joined(after, t, on.curve, on.over.min(), true, gap)
+        {
+            out = joined.tangent_at_last_joint(after).0;
+        }
+    }
+    Ok(out)
 }
 
 /// Row `PF5521`: the sweep `p` (`surface`, of `face`, beside edge `e`) carried past its domain by its
