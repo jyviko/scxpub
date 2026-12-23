@@ -150500,7 +150500,7 @@ Tests: `scx-offset` `sc_repin_c28_offset` and `ball_strip`, `scx-surface` `an_in
 - #34118: what a ball leaves of a corner of planes is eliminated once the corner's inset ridge is in the inset ball (`strip/ball.rs`, the pin's
   `spherical_strip_rails`): the ball-trimmed block shelled closed past its corners (from 3.95) was refused and builds. Proved in rounded intervals; the far
   face of the same ball between the same planes stays. Only for material on the ball's own side: what the ball leaves on the other side of it at the corner has
-  the same planes, arcs and convex edges, and its ball grows. Only for edges stored as circles, whose middle parameter halves the arc; a spline's need not. A
+  the same planes, arcs and convex edges, and its ball grows. Only for edges stored as circles, whose middle parameter halves the arc; a spline's need not. Each half is measured to be at most half a turn: at angles near 2^53 the middle is rounded, and such an arc is not read. A
   stop or a spent budget in the edges' proof is passed on.
 
 sampled: none. retries: none.

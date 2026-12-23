@@ -24,21 +24,25 @@
 //!   planes leave on its far side: its cap arcs lie in the polar caps of the ridge's ends, and its
 //!   rails on the ridge's side of their circles. The arcs are read at their ends and middle, as
 //!   the pin reads them, and only where the edge is stored as a circle, whose parameter is its
-//!   angle: the middle halves the arc. Each side read is at most half the circle, so an arc with
-//!   those three points in it lies in it whole: a part out of it would be over half the circle
-//!   between two of them, and the arc more than its circle. Of a spline the middle parameter may
-//!   lie anywhere on the arc, so a face with such an edge is offset as any other.
+//!   angle, with at most half a turn from each point to the next. Each side read is at most half
+//!   the circle, so an arc with those three points in it lies in it whole: a part out of it would
+//!   be over half the circle between two of them. The two turns are measured and not taken from
+//!   the arc's length: far from zero the middle parameter is rounded off the middle. Of a spline
+//!   the middle parameter may lie anywhere on the arc, so a face with such an edge is offset as
+//!   any other.
 //!
 //! A rail may be split in several edges at vertices of two edges (the ball's seam); an end may
 //! not.
 
 use std::collections::BTreeSet;
+use std::f64::consts::PI;
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_local::TANGENT_ANGLE;
 use scx_num::budget::{Budget, Stop};
+use scx_num::eft::two_sum;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -183,8 +187,9 @@ fn runs(body: &Brep, p: FaceId, moved: &BTreeSet<FaceId>) -> Option<[Run; 4]> {
     <[Run; 4]>::try_from(runs).ok()
 }
 
-/// The middle and the two ends of an arc of a circle, at most the whole of it; `None` for an edge
-/// of any other shape, whose middle parameter need not halve it (module docs).
+/// The middle and the two ends of an arc of a circle, each end proved at most half a turn from
+/// the middle; `None` for an arc where that is not so, and for an edge of any other shape, whose
+/// middle parameter need not halve it (module docs).
 fn three(shape: &EdgeShape) -> Option<[Point3; 3]> {
     let EdgeShape::Curve {
         curve: curve @ Curve::Circle(_),
@@ -193,8 +198,17 @@ fn three(shape: &EdgeShape) -> Option<[Point3; 3]> {
     else {
         return None;
     };
-    (interval.length() <= core::f64::consts::TAU)
-        .then(|| [interval.mid(), interval.min(), interval.max()].map(|t| curve.point(t)))
+    let (mid, from, to) = (interval.mid(), interval.min(), interval.max());
+    (within_half_a_turn(from, mid) && within_half_a_turn(mid, to))
+        .then(|| [mid, from, to].map(|t| curve.point(t)))
+}
+
+/// Whether the angle `to` is at most half a turn past `from`, decided on their exact difference.
+fn within_half_a_turn(from: f64, to: f64) -> bool {
+    let (turn, rest) = two_sum(to, -from);
+    // `rest` is at most half the last place of `turn`, and the double PI is under half a
+    // turn: a `turn` under it is under half a turn whatever `rest` is
+    turn < PI || (turn == PI && rest <= 0.0)
 }
 
 /// Whether the material beside the sphere's face `p` lies on the side of the ball's centre: the
@@ -426,6 +440,37 @@ mod tests {
         assert!(three(&edge(spline, interval)).is_none());
         assert!(three(&edge(circle.clone(), over(7.0))).is_none());
         assert!(three(&EdgeShape::Collapsed).is_none());
+    }
+
+    /// Six radians from 2^53, where the doubles are two apart: the middle rounds to four past the
+    /// start, over half a turn. On the direction five radians past the start the three points all
+    /// read positive, and the arc between them, at two, negative. Four radians there, and half and
+    /// full turns at zero, are read.
+    #[test]
+    fn an_arc_whose_middle_is_rounded_past_half_a_turn_is_not_read() {
+        let circle =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let read = |from: f64, to: f64| {
+            let interval = Extent1d::new(from, to).unwrap();
+            three(&EdgeShape::Curve {
+                curve: circle.clone(),
+                interval,
+            })
+        };
+        let a = 9_007_199_254_740_992.0;
+        let (s, c) = scx_num::fmath::sin_cos(a);
+        let (s5, c5) = scx_num::fmath::sin_cos(5.0);
+        let ahead = Vec3::new(c * c5 - s * s5, s * c5 + c * s5, 0.0);
+        let along = |t: f64| (circle.point(t) - Point3::new(0.0, 0.0, 0.0)).dot(ahead);
+        let mid = Extent1d::new(a, a + 6.0).unwrap().mid();
+        assert_eq!(mid - a, 4.0);
+        assert!([a, mid, a + 6.0].into_iter().all(|t| along(t) > 0.2));
+        assert!(along(a + 2.0) < -0.9);
+        assert!(read(a, a + 6.0).is_none());
+        assert!(read(a, a + 4.0).is_some());
+        for (from, to) in [(0.0, PI), (-PI, 0.0), (0.0, 2.0 * PI), (-PI, PI)] {
+            assert!(read(from, to).is_some(), "{from} to {to}");
+        }
     }
 
     /// The pin's `spherical_strip_retains_when_large_coordinates_straddle_tolerance`: a corner
