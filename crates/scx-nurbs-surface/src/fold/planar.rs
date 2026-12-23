@@ -210,7 +210,7 @@ impl Piece {
             partial(p.deriv_u(), w.as_ref().map(Bounded::deriv_u))?.scale(pu),
             partial(p.deriv_v(), w.as_ref().map(Bounded::deriv_v))?.scale(pv),
         ];
-        j.is_finite().then(|| Self {
+        j.is_finite().then_some(Self {
             cell,
             j,
             partials,

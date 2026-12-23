@@ -67,7 +67,7 @@ impl Ways {
         if l > CLEAR * err {
             let u = d / l;
             self.units.push(u);
-            self.sum = self.sum + u;
+            self.sum += u;
             self.off = self.off.max(2.0 * err / l);
         } else {
             self.lost = true;
@@ -113,7 +113,11 @@ impl Line {
                     while let (Some(&a), Some(&b)) = (d.first(), d.last()) {
                         low.push(a);
                         high.push(b);
-                        d = d.windows(2).map(|w| (w[0] + w[1]) * 0.5).collect();
+                        d = d
+                            .iter()
+                            .zip(d.iter().skip(1))
+                            .map(|(&a, &b)| (a + b) * 0.5)
+                            .collect();
                     }
                     high.reverse();
                     [Self { points: low, err }, Self { points: high, err }]
@@ -219,14 +223,15 @@ impl Read<'_> {
                 let mut ways = [Ways::default(), Ways::default()];
                 let w = w.as_ref().and_then(|w| w.get(k));
                 let size = line.points.iter().map(|p| p.length()).fold(0.0, f64::max);
-                for (i, ab) in line.points.windows(2).enumerate() {
+                let steps = line.points.iter().zip(line.points.iter().skip(1));
+                for (i, (&a, &b)) in steps.enumerate() {
                     let (d, err) = match w {
-                        None => (ab[1] - ab[0], 2.0 * line.err + gamma(2) * 2.0 * size),
+                        None => (b - a, 2.0 * line.err + gamma(2) * 2.0 * size),
                         Some(w) => {
                             let (c, e) = (w.points.get(i)?.x, w.points.get(i + 1)?.x);
                             let most = c.max(e) + w.err;
                             (
-                                ab[1] * c - ab[0] * e,
+                                b * c - a * e,
                                 2.0 * (most * line.err + w.err * size + gamma(4) * most * size),
                             )
                         }
@@ -292,18 +297,17 @@ impl NurbsSurface<3> {
         } else {
             ParamAxis::V
         };
-        let (along, weights, spread) = match self.weights() {
-            None => (few, None, 0.0),
-            Some(_) => {
-                let [first, second] = match few {
-                    ParamAxis::U => [ParamAxis::U, ParamAxis::V],
-                    ParamAxis::V => [ParamAxis::V, ParamAxis::U],
-                };
-                let of = |axis| one(axis).map(|(w, spread)| (axis, Some(w), spread));
-                match of(first).or_else(|| of(second)) {
-                    Some(found) => found,
-                    None => return Ok(None),
-                }
+        let (along, weights, spread) = if self.weights().is_none() {
+            (few, None, 0.0)
+        } else {
+            let [first, second] = match few {
+                ParamAxis::U => [ParamAxis::U, ParamAxis::V],
+                ParamAxis::V => [ParamAxis::V, ParamAxis::U],
+            };
+            let of = |axis| one(axis).map(|(w, spread)| (axis, Some(w), spread));
+            match of(first).or_else(|| of(second)) {
+                Some(found) => found,
+                None => return Ok(None),
             }
         };
         let more = if spread > 0.0 {
@@ -330,7 +334,10 @@ impl NurbsSurface<3> {
             ParamAxis::V => (&vs, &us, rows),
         };
         let read = Read {
-            stored: self.weighted_points().unwrap_or(self.points()).points(),
+            stored: self
+                .weighted_points()
+                .unwrap_or_else(|| self.points())
+                .points(),
             points: self.points().points(),
             stored_weights: self.weights().map(|w| w.points()),
             weights,
