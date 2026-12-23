@@ -4625,6 +4625,8 @@ pub(crate) fn join_link(
     if !(turn < most) {
         return Ok(None);
     }
+    // a knot beside the vertex takes the joint, where the two turn within the same angle there
+    let joined = joined.last_joint_on_break(after, most);
     // row PF2362 (ruling 12-10 (2)): a fitted edge's piece is made tangent to the spine at the
     // joint, moved by no more than the edges' accuracy ([`Spine::tangent_at_last_joint`]); a
     // turn inside the accuracy otherwise leaves a jump in each rail there of about the turn

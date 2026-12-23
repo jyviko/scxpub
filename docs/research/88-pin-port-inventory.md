@@ -148657,8 +148657,7 @@ right bodies. On #33403 scx differs from the pin: it builds on an operand whose 
   both modes at x 0 and 2000, against an integral taken apart from the kernel.
 - The twins of `corner_1` and `corner_half` (every edge at 1 and 0.5) build only with promotion on, where the nets are read back as the torus
   and the planes. With promotion off they are refused `trace_roll_on`: a cut curve's rail crosses the smooth seam onto an upright's round, where
-  no link of its chain runs on. PF6158's order (the uprights first) does not reach them, nor do PF6656's two passes. Open (PF7282); a test holds the
-  refusal by name.
+  no link of its chain runs on. PF6158's order (the uprights first) does not reach them, nor do PF6656's two passes. Cured by PF7282 (below).
 - No kernel code here.
 ## PF6779 as built (12-22, area-emboss-wide-9): a face beside the wall no longer cuts an embossed letter
 
@@ -151601,3 +151600,39 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   the pin's 1.7800397. Its ball traces now, so the End's own check past its side edge refuses it (the pin's `refuse_end_past_side_edge`).
 - Tests: `slanted_cut_flat_top::past_the_slanted_face_is_refused_by_size`, `open_shaft_flat::a_whole_slanted_rim_is_one_ring_at_every_seam`. Lab points
   `flat_left_round_12`, `flat_left_chamfer_6`.
+
+### PF7282 as built (12-23): every edge of the torus box's NURBS twin
+
+- Cause: `corner::saddle::foretold` let a corner of a concave odd edge into the two passes only between walls proved planes, and with geometry
+  promotion off only between stored ones (PF6194). On nets the corner kept the one pass, whose cut curve's ball ran on onto the round
+  already built on the upright, where no asked edge runs on (`trace_roll_on`). The smallest such request is one upright and the two curves
+  at one of its ends. No net has a sliver span: the shortest is 0.15.
+- Now the test is one on offsets, and says so: each rail of the odd round must leave its side over the pair run beside it, at a crossing
+  the plan already holds (`Leave`: its own bound at that station, on the edge crossed), the two crossings more than ten tolerances apart,
+  and each run must keep more than ten tolerances of its own length from there to its far end or to the next corner's crossing (`run_left`,
+  chords along the run, so a run that curls back is read by its length and not by where its end stands). Every bound is taken off, so more
+  uncertainty never admits a corner, and the fit's error between the ends counts for nothing. A rail ending on another trim, or a contact, is
+  no crossing. No side is recognized as a plane, so stored planes and nets are one answer.
+- Where such corners are the plan's only ones and the room is not established, the blend is refused `RollRefused` (`NoRoom`, `NoArc`) and
+  the one pass is not tried. The odd rounds are asked alone first, so a size too large is refused with the one that fits, as before. On a torus less a quarter-disc prism (radius 3, uprights 1, curves 0.5) it closed clean at 9811.692948 for
+  9812.236741. Beside a corner of another kind they keep their own route (PF7279).
+- What the plan's traces owe (`SampledTrace`, the exits' marks, a crossing's) is recorded on the result by the choice itself, since each
+  pass traces again.
+- The floor still has to bend both ways, and such corners are still taken all together or not at all (PF7279).
+- Every edge of the twin, promotion off, Sample: 7545.050630553 at 1 and 7579.967341296 at 0.5, 27 faces, clean (truths 7545.050625303 and
+  7579.967341953; the pin's nets 7545.050633 and 7579.967353). Prove builds both (7545.050626568, 7579.967341482), its check leaving face
+  pairs undecided.
+- Curved walls take the two passes too: the torus cut by four bulging cylinders (radius 58.24), every edge at 1, is 5774.620582792 under Sample in
+  both forms and 5774.620559591 under Prove on the analytic body, against 5774.620559589 by an integral apart from the kernel; at 0.5
+  5846.810239187 and 5846.810236950, against 5846.810236950. Its nets under Prove are refused at a knot line (`trace_rail`).
+- Upright and one curve on the nets is refused `blend_corner_solve` (`ThreeTwo`) as before; the pin builds it (7584.672036, 7587.729961).
+- A joint beside a knot: the first pass's cut curve has a knot 3e-13 from the vertex the second pass's spine joins at. Both were breaks of
+  the spine, so the net had a span that long: an inner pole (and at uprights 1 a crease) on the rounds beside an arc wall. `join_link` now
+  puts the joint on a knot of either curve that stands within the curve check's inner pole zone (`Spine::last_joint_on_break`). Speeds,
+  scale and tangents are read again there, each curve from its own side; the joint stays where the two no longer meet within the edges'
+  accuracy or the blend's angle there, where the place is a joint already, on either side of the spine, or where either curve would be cut or run on by more than the zone. The disc cut off at 2.6 of 3, analytic, is clean in both modes and at the ball's volume (9601.831492 at uprights 0.5,
+  9601.969088 at 1; main clean and 0.0023 and 0.0045 off), and the quarter disc at uprights 1 builds under Sample (9812.236741061 against
+  9812.236741429; main clean at 9811.692948, the pin 9811.936454).
+- Left refused by name, with main's body wrong: the quarter disc under Prove (a rail step not enclosed, `Rail`), and at uprights from 1.2 up to
+  the limit (`NoCrossing` on the short piece left under Sample, `Rail` under Prove); the pin refuses those from 1.2 too.
+- sampled: none new; the traces are the plan's own. retries: none. slow-downs: the net corners now take two blends.

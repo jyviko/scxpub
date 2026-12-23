@@ -330,6 +330,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`blend-into-a-cavity-refused-for-another-with-material`](#blend-into-a-cavity-refused-for-another-with-material): a blend that would open a cavity is refused where some other cavity holds a loose body.
 - [`shaft-flat-round-refused-past-its-end-s-fit`](#shaft-flat-round-refused-past-its-end-s-fit): the round of a sloping flat's edge on a shaft is refused past 3.9704, though the solid is there up to the shaft's radius.
 - [`slanted-shaft-end-round-refused`](#slanted-shaft-end-round-refused): the whole rim of a shaft's end cut 8 or 12 degrees off its axis takes no round in solidcore, however small; scx builds it.
+- [`rounded-hole-in-a-torus-loses-volume-at-an-arc-wall`](#rounded-hole-in-a-torus-loses-volume-at-an-arc-wall): a hole through a torus's tube with one arc wall, every edge rounded, comes out 0.30 mm3 short.
 - [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
 - [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
@@ -7019,3 +7020,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (303f928276, its own test): refuses larger sizes, naming 3.9704.
 - scx (PF7432): builds them, up to a ball of the shaft's radius.
 - Evidence: `crates/scx-blend/tests/open_shaft_flat.rs` `sizes_past_the_end_face_s_rim_are_one_ring`; research 88, "PF7256, PF7432 and PF7615 as built".
+
+### `rounded-hole-in-a-torus-loses-volume-at-an-arc-wall`
+
+**A hole through a torus's tube with one arc wall, all its edges rounded in one blend, comes out short of the rolled ball's volume.**
+
+- Input: the torus of radii 20 and 5 less the upright prism over a quarter disc of radius 3, its corner at (20.5, -1.5), arms along x and y. The three upright edges are rounded 1 and the cut curves 0.5, in one blend.
+- Truth: 9812.236741429 mm3, the integral of 2z over the torus outside the ball's contact and over the band of arcs between its two contacts (Gauss-Legendre, 48 and 96 points agreeing to 1e-9).
+- solidcore: 9811.936453811 on the analytic body and 9811.936444752 on its NURBS form, 0.30 mm3 short, each a solid.
+- scx (PF7282): 9812.236741061 on the analytic body under Sample, and right on the NURBS form; under Prove the analytic body is refused by name.
+- Evidence: `crates/scx-blend/tests/torus_hole_corner.rs`.
+- Row: none (scx right). Seen: pin 0711cd35e3.
