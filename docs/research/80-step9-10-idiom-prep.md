@@ -18549,7 +18549,7 @@ The pin moves from SolidCraft 0711cd35e3 to bce254529d, whose `solidcore/` is th
 - #36891: a pocket's floor turned past a closed hollow. The seven inputs whose floor cannot close are refused; the three that can meet the closed form, Full clean.
 - #36851: a 60000 x 40000 x 25000 block rounded 5000 and hollowed to walls of 3000 meets the closed form with its corner at 0, 10 and 1000, Full clean.
 
-**Cases.** `sync-pin-cases` adds two, `25632-square-spline-flare` and `25632-synthetic-spline-flare` (#30405). RIGROWS
+**Cases.** `sync-pin-cases` adds two, `25632-square-spline-flare` and `25632-synthetic-spline-flare` (#30405): a tool with spline walls whose rim lies in the plate's face, cut from the plate. The pin builds both. scx refuses both in both modes, as an unported meeting of two surfaces (`ssi_pair`): PF7411.
 
 **Re-record.** `record --all` at the new pin. One call flips: `17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6` was refused as too large and is built (#34223) at 29812.2478, the closed form scx is held to in `crates/scx-blend/tests/knife_tip_loop.rs`. The pin now refuses the IGES entities with a NaN weight (#35741), as scx does. 11 other answers move in their last digits (nine hatch families, one round, one section's volume).
 
