@@ -66,6 +66,7 @@
 
 use std::sync::Arc;
 
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -246,14 +247,27 @@ pub(super) fn one_turned(
     be: &Extent2d,
     tol: f64,
 ) -> Option<Intersection> {
+    let one = |ra: &Turning<'_>, rb: &Turning<'_>| {
+        // what the two readings leave of the tolerance
+        let tol = tol - ra.gap - rb.gap;
+        (tol > 0.0)
+            .then(|| revolution_twin(&ra.revolution, &rb.revolution, tol))?
+            .map(|t| (t, tol - t.gap))
+    };
     let (ra, rb) = (turning(x)?, turning(y)?);
-    // what the two readings leave of the tolerance
-    let tol = tol - ra.gap - rb.gap;
-    if tol.is_nan() || tol <= 0.0 {
-        return None;
-    }
-    let t = revolution_twin(&ra.revolution, &rb.revolution, tol)?;
-    let left = tol - t.gap;
+    let (ra, rb, (t, left)) = match one(&ra, &rb) {
+        Some(t) => (ra, rb, t),
+        // The nets of two trimmed faces of one surface are cut at each face's own `v`: over
+        // the stretch both hold, they are one where they keep the surface's own parameter.
+        None => {
+            let (a, b) = (ra.revolution.range(), rb.revolution.range());
+            let both = Extent1d::new(a.min().max(b.min()), a.max().min(b.max()))
+                .filter(|v| a != b && v.length() > 0.0)?;
+            let (ra, rb) = (ra.over(both)?, rb.over(both)?);
+            let t = one(&ra, &rb)?;
+            (ra, rb, t)
+        }
+    };
     // each patch's window: the turning parameter's, the generator's
     let window = |r: &Turning<'_>, e: &Extent2d| {
         let (u, v) = ([e.min().x, e.max().x], [e.min().y, e.max().y]);

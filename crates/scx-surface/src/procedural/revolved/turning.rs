@@ -4,16 +4,20 @@
 //! of its NURBS image alike.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
+use scx_curve::Curve;
 use scx_curve::arcs::Arcs;
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::NurbsRevolution;
 use crate::Surface;
-use crate::procedural::{Definition, Revolution, TURN};
+use crate::procedural::{Definition, Profile, Revolution, TURN};
 
 const TAU: f64 = core::f64::consts::TAU;
 
@@ -138,6 +142,41 @@ impl Turning<'_> {
                 turns * period.unwrap_or(0.0) + arc.parameter(own)
             }
         }
+    }
+
+    /// The same reading over the part `v` of the generator's range, its parameters kept: what
+    /// two patches of one surface, cut from it at different `v`, are compared on. The cut's
+    /// rounding is counted in the gap. `None` where `v` reaches past the range or the generator
+    /// has no net of positive weights.
+    #[must_use]
+    pub fn over(&self, v: Extent1d) -> Option<Self> {
+        let r = &self.revolution;
+        if v == r.range() {
+            return Some(self.clone());
+        }
+        let whole = r.generator_nurbs()?;
+        let cut = whole.trimmed(v).ok()?;
+        // Each cut takes `degree` means of neighbours, a factor and two products and a sum
+        // each, on points and weights alike; with weights above 0 a point is then off by at
+        // most twice that share of the farthest control point's distance.
+        let most = |w: Option<&[f64]>| w.is_none_or(|w| w.iter().all(|&w| w > 0.0));
+        if !most(whole.weights()) || !most(cut.weights()) {
+            return None;
+        }
+        let far = whole
+            .points()
+            .iter()
+            .map(|&p| (Point3::from_array(p) - Point3::ORIGIN).length())
+            .fold(0.0_f64, f64::max);
+        let rounded = 3.0 * gamma(16 * whole.degree()) * far;
+        let cut = Profile::new(&Curve::Nurbs(Arc::new(cut)), v).ok()?;
+        let revolution = Revolution::checked(cut, r.origin(), r.axis()).ok()?;
+        Some(Turning {
+            revolution: Cow::Owned(revolution),
+            gap: self.gap + rounded,
+            axis: self.axis,
+            round: self.round.clone(),
+        })
     }
 
     /// The surface's `uv` at the turning parameter `t` and the generator's `v`.

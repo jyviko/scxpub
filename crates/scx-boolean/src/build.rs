@@ -3506,10 +3506,23 @@ fn spliced(
         let fitted = fits && matches!(got, Err(PcurveWriteError::NeedsFit { .. }));
         if fitted {
             let mut given: Vec<scx_brep::Given> = Vec::new();
+            // A pole's pcurve on a piece runs its line from where the piece's loop came to it
+            // to where it left. The joined loop comes and leaves elsewhere, so the writer
+            // places the pole from the uses either side, as it does an elementary surface's
+            // whatever is given (row PF6060: a spindle's net, its two wedges at the tip
+            // joined across the other copy's seam). A net with no period along its line has
+            // no turn to place it by, and keeps what was written.
+            let periods = {
+                let d = surface.domain();
+                [d.u.period(), d.v.period()]
+            };
+            let placed = |e| periods != [None, None] && is_collapsed(m, e);
             for &f in faces.iter().filter(|&&f| one_face || f == survivor) {
                 let view = m.draft.face(f).ok_or_else(defect)?;
                 for u in view.record().loops.iter().flat_map(|l| &l.uses) {
-                    if let UseGeom::Pcurve { curve, interval } = &u.geom {
+                    if let UseGeom::Pcurve { curve, interval } = &u.geom
+                        && !placed(u.edge)
+                    {
                         given.push(scx_brep::Given {
                             edge: u.edge,
                             sense: u.sense,
