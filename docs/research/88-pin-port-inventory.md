@@ -150710,3 +150710,37 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
   `a_rail_along_a_rational_curve_is_built`, `a_rail_s_reach_is_its_own_not_its_control_points`.
 - sampled: none. retries: none. slow-downs: a rail across such a knot takes the fits its true distance asks for; a rail
   that crosses none reads its base's knots once. No pin function was ported (the pin samples the rail's distance).
+
+## PF7289 as built (2026-12-23): a foot on an unrolled net stays on its seed's turn
+
+**Case.** The NURBS twin, promotion disabled, of a 13 x 10 box on a ball of 10, turned 45
+degrees, every edge rounded 3, on `PF6613`'s branch (main refuses the body). The junction
+round's rail on the ball crosses the net's own seam; past it the edge's pcurve lifted up to
+0.01552 mm off the edge, growing as the square of the distance, in Prove and in Sample.
+
+**Cause.** The net was unrolled into its three copies as it should be (`crate::unroll`). The
+copies hold the same points, so an inversion on them may answer on any, and `run` took the
+first station's feet as they came. The rail was traced on the copy below the face's own,
+from u = -0.912 to -1.0126, and ran off that copy's end at -1, where the end span's polynomial
+is not the net. Moved home by two lengths it is on the face but not at the edge. The use's
+bound then took the gap (`written_end_excess`), so nothing refused it.
+
+**Built.**
+- `Tracer::on_turn`: a foot is taken by whole lengths to the turn of the foot it continues
+  ([`same_turn`], as `end_feet` did), at the three places a first station's feet are found: on
+  the conic centre spine, on the marched centre spine, and at the link's own setbacks. The
+  seam and the net's points are not moved, and a rail still crosses the seam.
+
+Not built here: a rail that leaves the copies for any other reason is not told. Its gap still
+goes into the use's bound; the guard is a slice of its own.
+
+**Measured.** The case: 3.9e-6 mm at worst over the whole body, in both modes, read on an
+earlier form of this change (the same seeding) on `PF6613`'s branch. No body on main was found with
+the fault: of 167 net bodies (boxes on a ball and out of a post) read before, none is lost
+after: 154 answer alike to the digits printed, 117 built and 37 refused, at worst 5.0e-6 mm
+off, and the other 13, posts, build within 1e-5 with nothing found. A use's bound has no cap in
+general; that is open.
+
+**Tests.** `trace::tests::a_rail_across_a_closed_net_s_seam_is_the_exact_wall_s_from_either_side_and_way`
+(from each side of the seam and on it, both ways, past a full turn, the exact cylinder beside
+it, and the fault itself as its control) and `net_seam_rail.rs`.
