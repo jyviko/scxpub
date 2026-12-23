@@ -14998,6 +14998,7 @@ mod window_tests {
     use scx_curve::{Circle, Curve, Line};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
@@ -15078,7 +15079,7 @@ mod window_tests {
     /// parameter starts, nor which ends stage 2 read changes that.
     #[test]
     fn a_window_narrower_than_its_parameters_rounding_is_read_at_every_extreme() {
-        let (far, long) = (2.0_f64.powi(36), 2.0_f64.powi(-14));
+        let (far, long) = (fmath::powi(2.0, 36), fmath::powi(2.0, -14));
         let ways = |y: f64, from: f64| {
             let line = |z: f64, up: f64| {
                 Curve::Line(Line::new(Point3::new(0.0, y, z), Vec3::new(0.0, 0.0, up)).unwrap())

@@ -300,7 +300,7 @@ fn a_wall_passes_a_face_beside_a_corner_only_where_it_crosses_it_and_goes_on() {
     }
     // A point off the coincidence is no corner beside a crossing: 3e-5 over the plane on one at 30
     // degrees, it would step 4e-5 and still stand 1e-5 over (t2 1222zA). At the reach it is one.
-    let lean = 0.5_f64.asin().tan();
+    let lean = 1.0 / 3.0_f64.sqrt();
     for (h, want) in [(3e-5, false), (1.1e-5, false), (1e-5, true)] {
         for h in [h, -h] {
             assert_eq!(passes(&plane(lean), [0.0, h / lean, h]), want, "{h}");
