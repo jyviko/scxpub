@@ -152796,3 +152796,38 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+
+
+## PF7288 as built (2026-12-23): a link's spine keeps no knot an inner pole from its edge's end
+- **The case.** The slit torus of the case lab's `groove_tip_in_sphere` (host torus, zA 8, half 45,
+  s 0.3, both rims) moved to x 2000, under Prove: 7 faces and a `CurveShape` `InnerPoles` finding
+  on a bevel's rail. At the origin 9 faces and no finding; under Sample 5 in both places.
+- **The cause.** Each wall's rim is three links. Under Prove the section curve of the wall and the
+  torus has a double knot 1.255e-8 (wall a) or 8.14e-9 (wall b) inside the edge's end at the
+  groove's tip. The spine kept both as breaks. Wall a's three links joined into one net, which ended
+  a span at each; a certified net may not drop a spine knot. Wall b's joined march left just past
+  the pair, so its three links kept a net and a face each, as both walls' did at the origin.
+- **The pin's rule.** `FilletExecutive::create_smooth_edge_sequence` trims each edge's curve before
+  it joins them, and the trim lands an end on an interior knot whose piece to it is an inner pole
+  (`knot_within_pole`); the trimmed curve is then stretched onto the edge's interval.
+  `trace::own_piece` ends at a knot of full multiplicity within two ulps, as before. Beside any
+  other knot inside the interval that `NurbsCurve::pole_free_cut` (the port of that rule) lands
+  on, it now drops the knot: the span on the edge's side is lengthened to the end by its own
+  polynomial (`NurbsCurve::lengthened`). `trace::join_link` takes the next link's piece the same way.
+- **Not the pin's stretch.** Naming the knot by the edge's end keeps the control points and changes
+  the basis over every span the end knots reach. On a curve of uneven speed that moves points far
+  from the end: degree 2, knots 0 0 0 1 2 3 3 3, controls at x 0, 0.5, 1.5, 8000, 8000, cut at 1
+  for an end at 1 - 5e-8, the point at 2.5 moves 2.5e-5 (found by review, evaluated directly).
+- **The error.** The piece is on the edge's parameter and is its curve up to the knot. Past it, it
+  is taken only where `scx_nurbs::deviation::distance` proves the two one to the rounding of
+  reading a point, at every parameter; so a chamfer held from the edge (PF5145) measures from the
+  edge's own points. A corner beside the end fails that, and its knot is kept.
+- **Result.** 5 faces, no finding, in both places and both modes. Prove: 69059.89578154705 at
+  x 2000, 69059.8957815472 at the origin (truth 69059.895782). Sample's bodies are unchanged there.
+- **Cost** (instructions:u, release, the whole case with its volume and Full check, one run each).
+  Prove at the origin 92.1 G -> 107.2 G (16 % dearer, declared at `join_link`), at x 2000
+  124.3 G -> 112.0 G; Sample 99.6 G and 162.7 G, both as before.
+- **Tests.** `trace::tests::a_links_piece_is_its_edges_curve_with_no_knot_an_inner_pole_from_its_end`,
+  `a_corner_an_inner_pole_from_a_links_end_is_kept`, `a_spine_run_on_along_a_link_reads_the_links_own_points`,
+  `toilet_rim_chamfer::the_toilet_rim_chamfer_is_the_same_with_knots_beside_its_edges_ends`,
+  `groove_on_host::a_slit_torus_has_one_bevel_a_wall_far_from_the_origin` and `.._at_the_origin`.

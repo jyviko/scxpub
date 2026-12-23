@@ -2022,7 +2022,8 @@ fn trace_links(
             // (a run on its edge's own curve only: a centre conic's spine is not on the
             // edge's parameter); a joint smooth to rounding reads the link's own spine
             let (cv, over) = curve_of(body, to.sole())?;
-            let own = own_piece(cv, over).unwrap_or_else(|| cv.clone());
+            let own =
+                own_piece(cv, over, body.resolution().zone().mm()).unwrap_or_else(|| cv.clone());
             // row PF4306: at a smooth joint the section holding the crossing's ball may lie just
             // past the link's end (hell.sc's rim on the body before the hole's other features:
             // 0.15 past the wall link's start at a 5 mm chamfer); it is read on the spine run on
@@ -4589,7 +4590,11 @@ pub(crate) fn join_link(
     let Some(over) = Extent1d::new(na, nb) else {
         return Ok(None);
     };
-    let Ok(theirs) = theirs.restrict(over) else {
+    // perf: PF7288: links whose joined march stopped beside such a knot now make one group, whose
+    // one net can cost more to prove than theirs did (the slit torus at the origin under Prove, 9
+    // faces -> 5; figures in docs/research/88, `PF7288 as built`)
+    let own_part = own_piece(theirs, [na, nb], body.resolution().zone().mm());
+    let Some(theirs) = own_part.or_else(|| theirs.restrict(over).ok()) else {
         return Ok(None);
     };
     // the next edge read from the joint `v`: its start there runs forward away from it
@@ -4652,7 +4657,8 @@ pub(crate) fn join_link(
 /// span's tangent there; on the piece the end is the domain's, read on this span. The piece
 /// is on the same parameter and evaluates bit for bit as the curve does on the interval
 /// ([`scx_nurbs::NurbsCurve::trimmed`] inserts nothing at a knot of that multiplicity).
-/// `None` where no end is such a joint: the curve is the spine as it is.
+/// `None` where no end is such a joint, nor beside a knot as below: the curve is the spine as it
+/// is.
 ///
 /// An end within two units in the last place of such a knot is at it (row `PF2841`, the
 /// rounding of [`middle_on_knot`]): a Boolean that splits its intersection curve at a
@@ -4663,7 +4669,19 @@ pub(crate) fn join_link(
 /// round's surface and its rails there (the Full check's `SurfaceFlaw` `Crease`, `TrimShape`
 /// `Sharp` and `CurveShape` findings). The piece ends at the knot; the rounding past it is
 /// its end span run on.
-fn own_piece(curve: &Curve, [ta, tb]: [f64; 2]) -> Option<Curve> {
+///
+/// An end up to an inner pole past an interior knot keeps no span between the two (row `PF7288`):
+/// the pin's edge trim lands on such a knot (`knot_within_pole`,
+/// [`scx_nurbs::NurbsCurve::pole_free_cut`]). A slit torus's rim ends `1.3e-8` past a double
+/// knot of its section: the net of the rim's three links joined had a span between the two, and
+/// its rails failed the Full check (`InnerPoles`). The pin then stretches the trimmed curve onto
+/// the edge's interval; here the span on the edge's side of the knot is lengthened to the end by
+/// its own polynomial ([`scx_nurbs::NurbsCurve::lengthened`]), so the piece is on the curve's
+/// own parameter and is the curve itself up to the knot. Past the knot it is taken only where it
+/// is proved to be the curve, parameter by parameter, to the rounding of reading either
+/// ([`same_to_rounding`]): the sections and a held chamfer's feet (row `PF5145`) are measured
+/// from the edge's own points. Any other knot is kept.
+fn own_piece(curve: &Curve, [ta, tb]: [f64; 2], zone: f64) -> Option<Curve> {
     let Curve::Nurbs(n) = curve else {
         return None;
     };
@@ -4681,14 +4699,55 @@ fn own_piece(curve: &Curve, [ta, tb]: [f64; 2]) -> Option<Curve> {
             .filter(|&k| k > d.min() && k < d.max() && kv.multiplicity(k) >= kv.degree())
             .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
     };
-    let (a, b) = (joint(ta), joint(tb));
-    if a.is_none() && b.is_none() {
+    let (ja, jb) = (joint(ta), joint(tb));
+    // a knot inside the interval an inner pole from its end `t`, which is at no joint
+    let beside = |t: f64, at: Option<f64>| {
+        let k = n.pole_free_cut(t, zone, false).ok()?;
+        (at.is_none() && k > ta && k < tb).then_some(k)
+    };
+    let near = [beside(ta, ja), beside(tb, jb)];
+    let at_joint = ja.is_some() || jb.is_some();
+    if !at_joint && near == [None; 2] {
         return None;
     }
-    let piece = n
-        .trimmed(Extent1d::new(a.unwrap_or(ta), b.unwrap_or(tb))?)
-        .ok()?;
-    Some(Curve::Nurbs(Arc::new(piece)))
+    let over = Extent1d::new(ja.unwrap_or(ta), jb.unwrap_or(tb))?;
+    let whole = n.trimmed(over).ok()?;
+    let mut piece: Option<scx_nurbs::NurbsCurve<3>> = None;
+    for (end, k) in near.into_iter().enumerate() {
+        let Some(k) = k else { continue };
+        let inside = if end == 0 {
+            Extent1d::new(k, over.max())
+        } else {
+            Extent1d::new(over.min(), k)
+        };
+        let run_on = inside
+            .and_then(|r| piece.as_ref().unwrap_or(&whole).trimmed(r).ok())
+            .and_then(|p| p.lengthened(over).ok())
+            .filter(|p| same_to_rounding(&whole, p));
+        piece = run_on.or(piece);
+    }
+    piece
+        .or_else(|| at_joint.then_some(whole))
+        .map(|p| Curve::Nurbs(Arc::new(p)))
+}
+
+/// Whether two curves on one domain are proved one at every parameter, to the rounding of
+/// reading a point: their certified distance ([`scx_nurbs::deviation::distance`]) is no more
+/// than it is for the first and itself, plus the rounding of evaluating a point at the first's
+/// coordinates (`gamma(12 p)` of twice their size, `scx_nurbs::deviation`'s count, by the box's
+/// diagonal). The distance is counted in the curves' own frame, so it does not hold the last.
+fn same_to_rounding(a: &scx_nurbs::NurbsCurve<3>, b: &scx_nurbs::NurbsCurve<3>) -> bool {
+    use scx_nurbs::deviation::distance;
+    let size = a
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    let read = 2.0 * scx_num::certified::gamma(12 * a.degree()) * 2.0 * size;
+    match (distance(a, b), distance(a, a)) {
+        (Ok(apart), Ok(own)) => apart <= own + read,
+        _ => false,
+    }
 }
 
 /// The middle `tm` of an edge's interval, or the knot of `spine` it is to the rounding of a
@@ -5155,7 +5214,7 @@ fn run<R: Reach>(
     let own_past = past;
     let (curve, [ta, tb]) = curve_of(body, e)?;
     // the edge's own piece where its interval ends at a joint of the curve (row PF1703)
-    let own = own_piece(curve, [ta, tb]);
+    let own = own_piece(curve, [ta, tb], body.resolution().zone().mm());
     let curve = own.as_ref().unwrap_or(curve);
     // a straight edge stored as a NURBS curve is the line it is, by the same parameter: its
     // round can be the closed form ([`closed`])
@@ -13777,6 +13836,142 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// A multi-span curve of very unequal speed (1 at its start, 16000 at 2), `(t, 0)` up to its
+    /// knot at `t = 1`, where it bends on with no turn.
+    fn far_flung(weights: Option<Vec<f64>>) -> scx_nurbs::NurbsCurve<3> {
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0];
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [1.5, 0.0, 0.0],
+            [8000.0, 0.0, 0.0],
+            [8000.0, 8000.0, 0.0],
+        ];
+        let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
+        scx_nurbs::NurbsCurve::new(knots, points, weights).unwrap()
+    }
+
+    /// [`far_flung`] polynomial and rational, each forward and reversed, with the parameter
+    /// interval of an edge that starts (reversed, ends) `5e-8` before the knot at 1.
+    fn flung_edges() -> Vec<(String, Curve, [f64; 2])> {
+        let near = 1.0 - 5e-8;
+        let mut out = Vec::new();
+        for (what, weights) in [
+            ("plain", None),
+            ("rational", Some(vec![1.0, 1.5, 0.75, 1.25, 2.0])),
+        ] {
+            let n = far_flung(weights);
+            let back = Curve::Nurbs(Arc::new(n.reversed()));
+            out.push((what.into(), Curve::Nurbs(Arc::new(n)), [near, 3.0]));
+            out.push((format!("{what} reversed"), back, [-3.0, -near]));
+        }
+        out
+    }
+
+    /// The farthest `a` and `b` stand apart at one parameter of `[ta, tb]`, read across the
+    /// interval and closely at both its ends.
+    fn apart(a: &Curve, b: &Curve, [ta, tb]: [f64; 2]) -> f64 {
+        let close = (0..=40).map(|i| 5e-9 * f64::from(i));
+        (0..=400)
+            .map(|i| (ta + (tb - ta) * f64::from(i) / 400.0).min(tb))
+            .chain(close.clone().map(|d| ta + d))
+            .chain(close.map(|d| tb - d))
+            .map(|t| (a.point(t) - b.point(t)).length())
+            .fold(0.0, f64::max)
+    }
+
+    /// Row `PF7288`: a link's piece keeps no knot an inner pole inside its end, and is the
+    /// edge's curve at every parameter, either way round, rational or not: no span away from the
+    /// end changes, however fast the curve runs there (naming the knot by the end moved the point
+    /// at 2.5 by 2.5e-5).
+    #[test]
+    fn a_links_piece_is_its_edges_curve_with_no_knot_an_inner_pole_from_its_end() {
+        for (what, curve, over) in flung_edges() {
+            let Some(Curve::Nurbs(p)) = own_piece(&curve, over, 1e-5) else {
+                panic!("{what}: the curve as it is");
+            };
+            assert_eq!([p.domain().min(), p.domain().max()], over, "{what}");
+            let breaks: Vec<f64> = p
+                .knot_vector()
+                .breakpoints()
+                .map(|(k, _)| k.abs())
+                .collect();
+            assert_eq!(breaks.len(), 3, "{what}: {breaks:?}");
+            assert!(!breaks.contains(&1.0), "{what}: {breaks:?}");
+            let off = apart(&curve, &Curve::Nurbs(p), over);
+            assert!(off <= 5e-11, "{what}: {off}");
+        }
+        // a knot further in, and an edge that is its whole curve: read as they are
+        let curve = Curve::Nurbs(Arc::new(far_flung(None)));
+        assert!(own_piece(&curve, [1.0 - 1e-3, 3.0], 1e-5).is_none());
+        assert!(own_piece(&curve, [0.0, 3.0], 1e-5).is_none());
+    }
+
+    /// Row `PF7288`: a corner an inner pole inside the end is not run past: the side before it
+    /// run on is another curve, `7e-8` off at the end, so the edge's own is kept. An end at the
+    /// corner to rounding still ends the piece there (row `PF2841`).
+    #[test]
+    fn a_corner_an_inner_pole_from_a_links_end_is_kept() {
+        let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+        let n = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+        let curve = Curve::Nurbs(Arc::new(n));
+        assert!(own_piece(&curve, [0.0, 1.0 + 5e-8], 1e-5).is_none());
+        let Some(Curve::Nurbs(p)) = own_piece(&curve, [0.0, 1.0 + f64::EPSILON], 1e-5) else {
+            panic!("the curve as it is");
+        };
+        assert_eq!([p.domain().min(), p.domain().max()], [0.0, 1.0]);
+    }
+
+    /// Row `PF7288`: [`join_link`] runs a straight link on along each of [`flung_edges`], from
+    /// the end beside the knot and from the far one: the next link's piece is its edge's curve at
+    /// every parameter, and the joined spine keeps no break beside the knot.
+    #[test]
+    fn a_spine_run_on_along_a_link_reads_the_links_own_points() {
+        use scx_brep::{Draft, EdgeGeom, EdgeShape, RegionId, ShellRecord, VertexRecord};
+        for (what, curve, over) in flung_edges() {
+            for first in [true, false] {
+                let what = format!("{what}, from its start {first}");
+                let (at, end, side, along) = if first {
+                    (over[0], over[1], Approach::Above, 1.0)
+                } else {
+                    (over[1], over[0], Approach::Below, -1.0)
+                };
+                let jet = curve.jet::<1>(at, side);
+                // the line comes in along the curve's direction away from the joint
+                let dir = jet.d[0].normalized().unwrap() * along;
+                let line = Curve::Line(scx_curve::Line::new(jet.point, dir).unwrap());
+                let mut draft = Draft::new();
+                let [from, v, far] = [line.point(-5.0), jet.point, curve.point(end)]
+                    .map(|p| draft.add_vertex(VertexRecord::new(p)).unwrap());
+                let mut edge = |curve: &Curve, [a, b]: [f64; 2], ends| {
+                    let interval = Extent1d::new(a, b).unwrap();
+                    let curve = curve.clone();
+                    let shape = EdgeShape::Curve { curve, interval };
+                    draft.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+                };
+                let e = edge(&line, [-5.0, 0.0], [from, v]);
+                let next = edge(&curve, over, if first { [v, far] } else { [far, v] });
+                let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+                shell.wires.extend([e, next]);
+                draft.add_shell(shell).unwrap();
+                let (body, _) = draft
+                    .finish(&scx_brep::Document::default())
+                    .map_err(|u| u.cause)
+                    .unwrap();
+                let own = Spine::from(line);
+                let (joined, far_t) = join_link(&body, e, &own, 0.0, v, true, next, 0.5)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{what}: not joined"));
+                let piece = joined.after().last().unwrap();
+                let off = apart(&curve, &piece.curve, over);
+                assert!(off <= 5e-11, "{what}: {off}");
+                let breaks = joined.breaks(-1.0, far_t);
+                assert_eq!(breaks.len(), 2, "{what}: {breaks:?}");
+            }
+        }
+    }
 
     /// Row `PF6641`: a chamfer held from the `x` axis, between a wall below it and a level face its
     /// foot rolled onto at `y = 3` off a sheet that falls away and rises again: its chord, from 1
