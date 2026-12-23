@@ -283,6 +283,23 @@ impl Pair<'_> {
             && uv.y <= d.y_max() + sv
     }
 
+    /// Whether the move `by` from `st` leaves surface `k`'s bounded domain through a side `st`
+    /// is on, by more than the slack of [`Pair::inside`].
+    fn leaves_by_side(&self, k: usize, st: &State, by: Vec3) -> bool {
+        let (Some(Some(d)), Some(uv), Some(r)) = (
+            self.dom.get(k),
+            st.uv.get(k),
+            st.at.get(k).and_then(|e| e.rates(by)),
+        ) else {
+            return false;
+        };
+        let out = |x: f64, dx: f64, lo: f64, hi: f64| {
+            let slack = 1e-6 * (hi - lo);
+            (x >= hi - slack && dx > slack) || (x <= lo + slack && dx < -slack)
+        };
+        out(uv.x, r.x, d.x_min(), d.x_max()) || out(uv.y, r.y, d.y_min(), d.y_max())
+    }
+
     /// Whether `p`, at `uv` on surface `k` outside its bounded domain, lies within the
     /// tolerance of the surface at `uv` held to the domain: just past its side.
     fn by_side(&self, k: usize, uv: Point2, p: Point3) -> bool {
@@ -2439,10 +2456,23 @@ fn close_in(
     Some(out)
 }
 
-/// The curve `a` and `b` meet in run on from `from` (its point and its parameters on each), leaving
-/// it on the side of `along`, for `len` or as far as the surfaces go on crossing (inside `dom`
-/// where bounded): cubic spans on the chord's length, each kept as [`march`]'s are. With it how far it runs.
-/// `None` where it does not leave `from`: the surfaces touch there, or stand further than `tol` apart.
+/// How the curve two surfaces meet in goes on from a point of it ([`onward`]).
+pub(crate) enum Onward {
+    /// The surfaces touch at the point: no one curve leaves it.
+    Touch,
+    /// The point is on a side of a bounded surface's domain and the curve leaves through it.
+    Side,
+    /// It goes on along this curve, whose parameter is its chords' length: for the length asked,
+    /// or to where the surfaces stop crossing or a domain ends.
+    Runs(Marched),
+    /// The surfaces cross at the point and the march takes no step from it.
+    Stalled,
+}
+
+/// The curve `a` and `b` meet in, run on from `from` (its point and its parameters on each) on the
+/// side of `along`, for `len`: cubic spans, each kept as [`march`]'s are, so sampled and with no
+/// bound (the caller's run owes one). [`Onward::Touch`] and [`Onward::Side`] are read from the
+/// surfaces at `from`, before any step.
 ///
 /// # Errors
 ///
@@ -2458,25 +2488,30 @@ pub(crate) fn onward(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Marched>, Miss> {
+) -> Result<Onward, Miss> {
     let pair = Pair {
         s: [a, b],
         dom,
         tol,
     };
-    let Some(first) = pair
-        .state(from.1)
-        .and_then(|st| st.tangent(along))
-        .and_then(|t| pair.correct(from.1, from.0, t))
-        .filter(|st| (st.p - from.0).length() <= tol)
-    else {
-        return Ok(None);
+    let mut h = len / 32.0;
+    let Some(at) = pair.state(from.1) else {
+        return Ok(Onward::Stalled);
     };
-    let Some(mut t) = first.tangent(along) else {
-        return Ok(None);
+    let Some(t) = at.tangent(along) else {
+        return Ok(Onward::Touch);
+    };
+    if (0..2).any(|k| pair.leaves_by_side(k, &at, t * h)) {
+        return Ok(Onward::Side);
+    }
+    let Some((first, mut t)) = pair
+        .correct(from.1, from.0, t)
+        .filter(|st| (st.p - from.0).length() <= tol)
+        .and_then(|st| Some((st, st.tangent(along)?)))
+    else {
+        return Ok(Onward::Stalled);
     };
     let mut cur = first;
-    let mut h = len / 32.0;
     let mut run = 0.0;
     let mut rib = Rib {
         states: vec![cur],
@@ -2503,7 +2538,8 @@ pub(crate) fn onward(
     }
     Ok((rib.states.len() > 1)
         .then(|| cubic_rib(&rib, false))
-        .flatten())
+        .flatten()
+        .map_or(Onward::Stalled, Onward::Runs))
 }
 
 /// How a march ends on its far point, chosen up front from the geometry there ([`between`]).

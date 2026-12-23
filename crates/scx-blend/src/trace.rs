@@ -5792,6 +5792,7 @@ fn run<R: Reach>(
             e,
             spine,
             &supports,
+            reading.faces,
             [ta, tb],
             open,
             far,
@@ -7400,13 +7401,16 @@ fn straight_past(spine: Spine, [ta, tb]: [f64; 2], ends: [bool; 2]) -> Spine {
 /// leaves them as the fourth power of the length (a leaning joint's two chamfers met 2.0e-5 off
 /// their corner 0.07 past the ends of their edges). A line's or a conic's own curve goes on as
 /// the walls do, and an end already run on (the next link's edge, a ruled wall's tangent line)
-/// keeps that. It runs as far as the run may (`far`) and no less than the edge's own length,
-/// or to where the walls stop crossing; past that, and where they touch at the end, the curve
-/// is carried on as it was.
+/// keeps that. Which ends are run on is read from the geometry there: not one where the walls
+/// touch, nor one a wall's domain ends at (no wall is there to measure from); those keep the
+/// edge's own curve. It runs as far as the run may (`far`) and no less than the edge's own length,
+/// or to where the walls stop crossing. The curve is sampled, not bounded: such a run is
+/// [`Blend::held_along`], a wall being no plane, and owes [`Owed::ChamferAlong`] ([`Run::sampled`]).
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// [`TraceError::NoFoot`] where the end has no foot on a wall, [`TraceError::Stalled`] where the
+/// walls cross there and their curve is not followed; a spent budget or a stop.
 // perf: PF1992, a march of some 10 to 40 steps an open end of each held chamfer on a fitted edge
 #[allow(clippy::too_many_arguments)]
 fn met_past(
@@ -7414,6 +7418,7 @@ fn met_past(
     e: EdgeId,
     spine: Spine,
     supports: &[Support],
+    faces: [FaceId; 2],
     [ta, tb]: [f64; 2],
     open: [bool; 2],
     far: f64,
@@ -7421,6 +7426,7 @@ fn met_past(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Spine, TraceError> {
+    use crate::rib_march::Onward;
     let [a, b] = supports else {
         return Ok(spine);
     };
@@ -7451,21 +7457,22 @@ fn met_past(
         let jet = out.jet::<1>(t, side);
         let along = if after { jet.d[0] } else { -jet.d[0] };
         let mut at = [Point2::ORIGIN; 2];
-        let mut known = true;
-        for (slot, s) in at.iter_mut().zip([a, b]) {
+        for ((slot, s), face) in at.iter_mut().zip([a, b]).zip(faces) {
             budget.charge(1)?;
-            match s.invert(jet.point, None, None, budget, stop) {
-                Ok(i) => *slot = i.foot().at,
+            *slot = match s.invert(jet.point, None, None, budget, stop) {
+                Ok(i) => i.foot().at,
                 Err(scx_surface::SurfaceError::Exhausted(x)) => {
                     return Err(TraceError::Exhausted(x));
                 }
                 Err(scx_surface::SurfaceError::Stopped) => return Err(TraceError::Stopped),
-                Err(_) => known = false,
-            }
+                Err(_) => return Err(TraceError::NoFoot { edge: e, face }),
+            };
         }
-        if !known {
-            continue;
-        }
+        let stalled = TraceError::Stalled {
+            edge: e,
+            t,
+            step: tol,
+        };
         let on = match crate::rib_march::onward(
             a,
             b,
@@ -7477,17 +7484,16 @@ fn met_past(
             budget,
             stop,
         ) {
-            Ok(Some(on)) => on,
-            Ok(None) | Err(crate::rib_march::Miss::Declined) => continue,
+            Ok(Onward::Runs(on)) => on,
+            Ok(Onward::Touch | Onward::Side) => continue,
+            Ok(Onward::Stalled) | Err(crate::rib_march::Miss::Declined) => return Err(stalled),
             Err(crate::rib_march::Miss::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
             Err(crate::rib_march::Miss::Stopped) => return Err(TraceError::Stopped),
         };
-        if let Ok(joined) = out
-            .clone()
-            .joined(after, t, on.curve, on.over.min(), true, gap)
-        {
-            out = joined.tangent_at_last_joint(after).0;
-        }
+        let Ok(joined) = out.joined(after, t, on.curve, on.over.min(), true, gap) else {
+            return Err(stalled);
+        };
+        out = joined.tangent_at_last_joint(after).0;
     }
     Ok(out)
 }
