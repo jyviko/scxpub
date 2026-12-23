@@ -774,7 +774,8 @@ impl RunOut {
             for &(_, probe) in past {
                 let mut budget = cx.budget();
                 match classify_point(piece, probe, &mut budget, cx.stop) {
-                    Ok(PointClass::In(r)) if !piece.region(r).is_some_and(|r| r.is_solid()) => {}
+                    Ok(PointClass::In(r))
+                        if !piece.region(r).is_some_and(scx_brep::Region::is_solid) => {}
                     Ok(_) => {
                         *end = stop.end;
                         break;
@@ -1521,7 +1522,7 @@ fn carried(
 fn built_already(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
     let mut budget = cx.budget();
     let filled = match classify_point(out, p.inside, &mut budget, cx.stop) {
-        Ok(PointClass::In(r)) => out.region(r).is_some_and(|r| r.is_solid()),
+        Ok(PointClass::In(r)) => out.region(r).is_some_and(scx_brep::Region::is_solid),
         Ok(_) => return Ok(false),
         Err(e) => {
             failed(e, p.edge, cx)?;

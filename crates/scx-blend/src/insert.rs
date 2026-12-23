@@ -16919,7 +16919,10 @@ fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<(VertexId, EdgeId, VertexId)> {
                 crest,
                 ribs,
                 ..
-            } => Some((c, *vertex, crest.as_ref(), (ball, &ribs[1]))),
+            } => {
+                let [_, section] = ribs.as_ref();
+                Some((c, *vertex, crest.as_ref(), (ball, section)))
+            }
             _ => None,
         })
         .collect();
