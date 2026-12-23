@@ -392,20 +392,17 @@ fn moved(pieces: &[Piece], shift: Vec3) -> Vec<Piece> {
     pieces.iter().map(on).collect()
 }
 
-/// The touch is told where the part stands as in place: 65,536 mm along the first line, 1e-9 to
-/// either side of `50 sqrt 2`, from either end of the path. (The rounding allowed for grew with
-/// the coordinates, whichever way they ran, and there the 5e-10 past it read as a touch: the
-/// review's 1225F.)
-#[test]
-fn a_mitre_stops_at_the_touch_far_along_the_line() {
+/// What is wrong with the pipes a hair to either side of the touch, from either end of the path,
+/// all moved by `shift`: mitred at `50 sqrt 2` and under it, every swept point kept past it.
+fn told_at(shift: Vec3, hair: f64) -> Vec<String> {
     let mut failed = Vec::new();
     let path = pieces(Bend::Exact, false);
     for (how, path) in [("as drawn", path.clone()), ("reversed", reversed(&path))] {
-        let far = moved(&path, Vec3::new(65536.0, 0.0, 0.0));
+        let far = moved(&path, shift);
         for (past, want, corners) in [
-            (-1e-9, (1_321_977.314_7, 1e-8), &[][..]),
+            (-hair, (1_321_977.314_7, 1e-8), &[][..]),
             (0.0, (1_321_977.314_7, 1e-8), &[][..]),
-            (1e-9, (1_323_433.5, 1e-6), &[0][..]),
+            (hair, (1_323_433.5, 1e-6), &[0][..]),
         ] {
             let mut got = pipe(50.0 * SQRT_2 + past, &far, Seam::Side, Scope::Import);
             // the witnesses are the disc of 80's, in place
@@ -415,6 +412,23 @@ fn a_mitre_stops_at_the_touch_far_along_the_line() {
             failed.extend(expect(&format!("{past} past, {how}"), got, want, corners));
         }
     }
+    failed
+}
+
+/// The touch is told 65,536 mm along the first line as in place. (The rounding allowed for grew
+/// with the coordinates, whichever way they ran, and there the 5e-10 past it read as a touch: the
+/// review's 1225F.)
+#[test]
+fn a_mitre_stops_at_the_touch_far_along_the_line() {
+    let failed = told_at(Vec3::new(65536.0, 0.0, 0.0), 1e-9);
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The same moved along the mitre plane, where every difference of the path's places is as in
+/// place too: 2.5e-10 past it is past it (the review's 1226Q).
+#[test]
+fn a_mitre_stops_at_the_touch_far_along_its_plane() {
+    let failed = told_at(Vec3::new(65536.0, -65536.0, 65536.0), 5e-10);
     assert!(failed.is_empty(), "{failed:#?}");
 }
 

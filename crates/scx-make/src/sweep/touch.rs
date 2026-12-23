@@ -1,0 +1,819 @@
+// Written for solidcorex. Apache-2.0.
+//! Whether a swept piece of a path goes past a corner's mitre plane (PF6845), decided on the
+//! path as stored.
+//!
+//! The question has a jump behind it: a mitre that only touches a third piece of the path is
+//! cut, one that takes anything of it is not, and the corner keeps every swept point and is
+//! named. So the height of the sweep over the plane is not read against an allowance for its own
+//! rounding, which says where the sign is in doubt and never that it is none. It is summed from
+//! the stored numbers in twice a double's digits ([`Fine`]): differences of stored places
+//! exactly, and every tangent, halving plane and turn of the section made anew from the pieces,
+//! none read from a rounded one. Where the part stands does not enter: only differences do.
+//!
+//! **A touch.** A drawn touch is stored rounded (a disc of `50 sqrt 2` by a plane `50 / sqrt 2`
+//! off), so its height is not exactly none. It counts as a touch where one stored input, rounded
+//! as it was written, can account for it: `2^-52` of the greatest length the height is made of
+//! (a root and a product each round by half that), measured from the plane's place on the path.
+//! Past that it is a height, however small. The sums' own error is far under that unit: some
+//! `2^-94` of the lengths, by `1e12` at worst where an end's plane runs along the piece and a
+//! corner doubles back, both kept to `1e-6` ([`Swept::past`], [`halving`]).
+//!
+//! **What is not told** is taken to go past, so the sweep is kept and the corner named: a
+//! section with a free-form curve reaching farthest, known to a bound only, within that bound of
+//! the plane; a helix; and the directions the last paragraph leaves out.
+
+use scx_num::expansion::Expansion;
+use scx_num::fmath;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
+
+use super::walls::{arc2, farthest, reach, within};
+use crate::frames::Piece;
+
+/// The least cosine a direction is divided by.
+const LEAST: f64 = 1e-6;
+
+/// A number held as two doubles, each result rounded to them (some `2^-104` of it).
+#[derive(Clone, Debug)]
+struct Fine(Expansion);
+
+impl Fine {
+    fn of(x: f64) -> Self {
+        Self(Expansion::of(x))
+    }
+
+    fn rounded(e: &Expansion) -> Self {
+        let one = Expansion::of(1.0);
+        let high = Expansion::of(e.quotient(&one));
+        let low = Expansion::of(e.sub(&high).quotient(&one));
+        Self(high.add(&low))
+    }
+
+    fn get(&self) -> f64 {
+        self.0.quotient(&Expansion::of(1.0))
+    }
+
+    fn add(&self, o: &Self) -> Self {
+        Self::rounded(&self.0.add(&o.0))
+    }
+
+    fn sub(&self, o: &Self) -> Self {
+        Self::rounded(&self.0.sub(&o.0))
+    }
+
+    fn mul(&self, o: &Self) -> Self {
+        Self::rounded(&self.0.mul(&o.0))
+    }
+
+    /// `self / o`, `o` not none: the double nearest, and the double nearest what it leaves.
+    fn over(&self, o: &Self) -> Self {
+        let high = Expansion::of(self.0.quotient(&o.0));
+        let left = self.0.sub(&high.mul(&o.0));
+        Self(high.add(&Expansion::of(left.quotient(&o.0))))
+    }
+
+    /// The root, by one step of Newton's from the double's; none of none or less.
+    fn root(&self) -> Self {
+        if self.0.sign() <= 0 {
+            return Self::of(0.0);
+        }
+        let near = Expansion::of(self.get().sqrt());
+        let left = self.0.sub(&near.mul(&near));
+        Self(near.add(&Expansion::of(left.quotient(&near.add(&near)))))
+    }
+
+    fn most(self, o: Self) -> Self {
+        if self.0.sub(&o.0).sign() < 0 { o } else { self }
+    }
+}
+
+/// The sine of `angle` and one less its cosine: their series at the angle halved to 1/16 or
+/// less (to the 21st power, what is left out under `2^-150`), then doubled back.
+fn sine_and_versine(angle: f64) -> (Fine, Fine) {
+    let (mut a, mut halvings) = (angle, 0);
+    while a.abs() > 0.0625 {
+        a *= 0.5;
+        halvings += 1;
+    }
+    let (one, a) = (Fine::of(1.0), Fine::of(a));
+    let square = a.mul(&a);
+    let next = |s: &Fine, m: i32| one.sub(&square.mul(s).over(&Fine::of(f64::from(m * (m + 1)))));
+    let (mut s, mut v) = (one.clone(), one.clone());
+    for k in (1..=10).rev() {
+        s = next(&s, 2 * k);
+        v = next(&v, 2 * k + 1);
+    }
+    let mut sine = a.mul(&s);
+    let mut versine = square.mul(&v).mul(&Fine::of(0.5));
+    for _ in 0..halvings {
+        let half = sine.mul(&one.sub(&versine));
+        versine = sine.mul(&sine).mul(&Fine::of(2.0));
+        sine = half.add(&half);
+    }
+    (sine, versine)
+}
+
+/// A vector of [`Fine`] numbers.
+#[derive(Clone, Debug)]
+struct V([Fine; 3]);
+
+impl V {
+    fn of(v: Vec3) -> Self {
+        Self([v.x, v.y, v.z].map(Fine::of))
+    }
+
+    /// `to - from`, exactly.
+    fn between(from: Point3, to: Point3) -> Self {
+        Self(
+            [(to.x, from.x), (to.y, from.y), (to.z, from.z)]
+                .map(|(a, b)| Fine(Expansion::difference(a, b))),
+        )
+    }
+
+    fn with(&self, o: &Self, f: impl Fn(&Fine, &Fine) -> Fine) -> Self {
+        let ([a, b, c], [d, e, g]) = (&self.0, &o.0);
+        Self([f(a, d), f(b, e), f(c, g)])
+    }
+
+    fn add(&self, o: &Self) -> Self {
+        self.with(o, Fine::add)
+    }
+
+    fn sub(&self, o: &Self) -> Self {
+        self.with(o, Fine::sub)
+    }
+
+    fn times(&self, s: &Fine) -> Self {
+        Self(self.0.each_ref().map(|c| c.mul(s)))
+    }
+
+    fn dot(&self, o: &Self) -> Fine {
+        let [a, b, c] = self.with(o, Fine::mul).0;
+        a.add(&b).add(&c)
+    }
+
+    fn cross(&self, o: &Self) -> Self {
+        let ([a, b, c], [d, e, f]) = (&self.0, &o.0);
+        let minor = |p: &Fine, q: &Fine, r: &Fine, s: &Fine| p.mul(q).sub(&r.mul(s));
+        Self([minor(b, f, c, e), minor(c, d, a, f), minor(a, e, b, d)])
+    }
+
+    fn length(&self) -> Fine {
+        self.dot(self).root()
+    }
+
+    /// Of length one; `None` for no length.
+    fn unit(&self) -> Option<Self> {
+        let l = self.length();
+        (l.0.sign() > 0).then(|| Self(self.0.each_ref().map(|c| c.over(&l))))
+    }
+
+    /// Turned about the unit `k` by the angle of this sine and versine.
+    fn turned(&self, k: &Self, (sine, versine): &(Fine, Fine)) -> Self {
+        let across = k.cross(self);
+        self.add(&across.times(sine))
+            .add(&k.cross(&across).times(versine))
+    }
+}
+
+/// The unit normal of the plane halving the joint of the unit tangents `a` and `b`, along the
+/// path; `None` where they all but double back.
+fn halving(a: &V, b: &V) -> Option<V> {
+    let sum = a.add(b);
+    (sum.length().get() > LEAST).then(|| sum.unit())?
+}
+
+/// The unit tangents at a piece's two ends; `None` for a helix or a piece without one.
+fn tangents(p: &Piece) -> Option<[V; 2]> {
+    match *p {
+        Piece::Line { from, to } => {
+            let d = V::between(from, to).unit()?;
+            Some([d.clone(), d])
+        }
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => {
+            let k = V::of(axis.as_vec()).unit()?;
+            let t = k.cross(&V::between(centre, start)).unit()?;
+            let end = t.turned(&k, &sine_and_versine(angle));
+            Some([t, end])
+        }
+        Piece::Helix { .. } => None,
+    }
+}
+
+/// Where a piece starts, as stored.
+fn start_of(p: &Piece) -> Point3 {
+    match *p {
+        Piece::Line { from, .. } => from,
+        Piece::Arc { start, .. } | Piece::Helix { start, .. } => start,
+    }
+}
+
+/// The section: the profile's outer loop on two unit axes square to each other, and its plane's
+/// origin from the path.
+#[derive(Clone, Debug)]
+struct Axes {
+    x: V,
+    y: V,
+    off: V,
+}
+
+impl Axes {
+    fn of(off: V, x: Vec3, y: Vec3) -> Option<Self> {
+        let x = V::of(x).unit()?;
+        let y = V::of(y);
+        let y = y.sub(&x.times(&x.dot(&y))).unit()?;
+        Some(Self { x, y, off })
+    }
+
+    fn each(&self, f: impl Fn(&V) -> V) -> Self {
+        Self {
+            x: f(&self.x),
+            y: f(&self.y),
+            off: f(&self.off),
+        }
+    }
+
+    /// Turned with the path at a corner from the unit tangent `a` to `b`, about `a x b`.
+    fn round_corner(&self, a: &V, b: &V) -> Option<Self> {
+        let c = a.cross(b);
+        let sum = Fine::of(1.0).add(&a.dot(b));
+        (sum.get() > LEAST * LEAST / 2.0).then(|| {
+            let by = Fine::of(1.0).over(&sum);
+            self.each(|v| {
+                let across = c.cross(v);
+                v.add(&across).add(&c.cross(&across).times(&by))
+            })
+        })
+    }
+
+    /// How far the section reaches along `w`. A free-form curve's reach is a bound above it.
+    fn reach(&self, outer: &[Segment], w: &V) -> Option<Fine> {
+        let (u, v) = (self.x.dot(w), self.y.dot(w));
+        let along = |p: &Point2| Fine::of(p.x).mul(&u).add(&Fine::of(p.y).mul(&v));
+        let at = Vec2::new(u.get(), v.get());
+        let length = u.mul(&u).add(&v.mul(&v)).root();
+        let mut most: Option<Fine> = None;
+        let mut take = |h: Fine| {
+            most = Some(match most.take() {
+                Some(m) => m.most(h),
+                None => h,
+            });
+        };
+        for s in outer {
+            take(along(&s.start()));
+            take(along(&s.end()));
+            match *s {
+                Segment::Line { .. } => {}
+                Segment::Circle { centre, radius, .. } => {
+                    take(along(&centre).add(&Fine::of(radius).mul(&length)));
+                }
+                Segment::Arc { centre, start, .. } => {
+                    let peak = fmath::atan2(at.y, at.x);
+                    if length.0.sign() > 0 && arc2(s).is_some_and(|g| within(peak, g.a0, g.sweep)) {
+                        let side = |a, b| Fine(Expansion::difference(a, b));
+                        let (a, b) = (side(start.x, centre.x), side(start.y, centre.y));
+                        let radius = a.mul(&a).add(&b.mul(&b)).root();
+                        take(along(&centre).add(&radius.mul(&length)));
+                    }
+                }
+                Segment::Ellipse {
+                    centre,
+                    major,
+                    ratio,
+                    start,
+                    end,
+                    sense,
+                } => {
+                    // over the two half axes: `a cos t + b sin t`, greatest at `t = atan2(b, a)`
+                    let a = along(&Point2::new(major.x, major.y));
+                    let b = along(&Point2::new(-major.y, major.x)).mul(&Fine::of(ratio));
+                    let turn = |p: Point2| {
+                        let q = p - centre;
+                        fmath::atan2(major.x * q.y - major.y * q.x, ratio * major.dot(q))
+                    };
+                    let (from, to) = match sense {
+                        scx_num::frame::Sense::Forward => (turn(start), turn(end)),
+                        scx_num::frame::Sense::Reversed => (turn(end), turn(start)),
+                    };
+                    let sweep = (to - from).rem_euclid(core::f64::consts::TAU);
+                    let height = a.mul(&a).add(&b.mul(&b)).root();
+                    if height.0.sign() > 0 && within(fmath::atan2(b.get(), a.get()), from, sweep) {
+                        take(along(&centre).add(&height));
+                    }
+                }
+                _ => {
+                    let one = core::slice::from_ref(s);
+                    let zone = 8.0 * f64::EPSILON * farthest(one) * at.length().max(1.0);
+                    let bound = reach(one, (at.x, at.y), zone);
+                    if !bound.is_finite() {
+                        return None;
+                    }
+                    take(Fine::of(bound));
+                }
+            }
+        }
+        // the profile's plane is placed on the path to the zone only, and the runs past the
+        // first on the path itself: the farther of the two
+        most.map(|m| m.add(&self.off.dot(w).most(Fine::of(0.0))))
+    }
+}
+
+/// A piece of the path as swept: itself, the section at its start, and the unit normals of the
+/// planes its sweep ends on, at its start and its end (at a joint the plane halving it, at a
+/// free end the section's own).
+#[derive(Clone, Debug)]
+struct Swept {
+    piece: Piece,
+    axes: Axes,
+    ends: [V; 2],
+}
+
+impl Swept {
+    /// Whether the section, its path point `out` from the plane's place, goes on along the unit
+    /// `d` to the end's plane of unit normal `k` through that point past the plane of unit normal
+    /// `n`: each of its points goes furthest there, and its height is linear in the point, so the
+    /// greatest is the section's reach. `true` where it runs along the end's plane.
+    fn past(axes: &Axes, outer: &[Segment], (out, d): (&V, &V), k: &V, n: &V, unit: f64) -> bool {
+        let dk = d.dot(k);
+        if dk.get().abs() <= LEAST {
+            return true;
+        }
+        // the direction whose reach is the height gained
+        let w = n.sub(&k.times(&d.dot(n).over(&dk)));
+        Self::over(axes, outer, out, (n, &w), unit)
+    }
+
+    /// Whether the height `out . n` and the section's reach along `w` are more than a touch:
+    /// `unit` is the greatest length of the path the height is made of.
+    fn over(axes: &Axes, outer: &[Segment], out: &V, (n, w): (&V, &V), unit: f64) -> bool {
+        let Some(reach) = axes.reach(outer, w) else {
+            return true;
+        };
+        let touch = f64::EPSILON * unit.max(reach.get().abs());
+        // a height that is no number is told of nothing
+        let height = out.dot(n).add(&reach).get();
+        height.is_nan() || height > touch
+    }
+
+    /// Whether the sweep goes past the plane through `at` with the unit normal `n` by more than
+    /// a touch.
+    ///
+    /// A line's sweep is furthest at one of its two ends' planes ([`Swept::past`]). Round an arc
+    /// the section stands square to the path, so it holds the axis' direction, and its height at
+    /// a turn is its reach along a direction that is linear in the cosine of the turn from the
+    /// plane's normal: convex in that cosine, whatever the section, and so greatest where the
+    /// cosine is, at the arc's ends or where the turn passes the normal or its opposite. The
+    /// arc's straight way on to a corner's plane is a line's end; what that plane takes off the
+    /// arc's inner side is not taken off here, so there the answer may be `true` for a sweep
+    /// just short of the plane.
+    fn reaches(&self, outer: &[Segment], at: Point3, n: &V) -> bool {
+        let far = |p: Point3| (p - at).length();
+        let [k0, k1] = &self.ends;
+        let Some([t0, t1]) = tangents(&self.piece) else {
+            return true;
+        };
+        match self.piece {
+            Piece::Line { from, to } => {
+                let unit = far(from).max(far(to));
+                [(from, k0), (to, k1)].into_iter().any(|(e, k)| {
+                    let out = V::between(at, e);
+                    Self::past(&self.axes, outer, (&out, &t0), k, n, unit)
+                })
+            }
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => {
+                let unit = far(centre).max(far(start)).max((start - centre).length());
+                let Some(k) = V::of(axis.as_vec()).unit() else {
+                    return true;
+                };
+                let (middle, arm) = (V::between(at, centre), V::between(centre, start));
+                let turn = sine_and_versine(angle);
+                let end = self.axes.each(|v| v.turned(&k, &turn));
+                let (out0, out1) = (V::between(at, start), middle.add(&arm.turned(&k, &turn)));
+                for (axes, out, t, plane) in [(&self.axes, &out0, &t0, k0), (&end, &out1, &t1, k1)]
+                {
+                    // square to the arc, and on past it to its end's plane
+                    if Self::past(axes, outer, (out, t), t, n, unit)
+                        || Self::past(axes, outer, (out, t), plane, n, unit)
+                    {
+                        return true;
+                    }
+                }
+                // where the arm stands along the plane's normal, up or down
+                let along = k.times(&k.dot(&arm));
+                let (Some(e), Some(up)) =
+                    (arm.sub(&along).unit(), n.sub(&k.times(&k.dot(n))).unit())
+                else {
+                    return false;
+                };
+                let radius = arm.dot(&e);
+                [1.0, -1.0].into_iter().any(|side| {
+                    let up = up.times(&Fine::of(side));
+                    let phi = fmath::atan2(up.dot(&t0).get(), up.dot(&e).get());
+                    if angle < core::f64::consts::TAU && !within(phi, 0.0, angle) {
+                        return false;
+                    }
+                    let ahead = k.cross(&up);
+                    let axes = self.axes.each(|v| {
+                        up.times(&v.dot(&e))
+                            .add(&k.times(&v.dot(&k)))
+                            .add(&ahead.times(&v.dot(&t0)))
+                    });
+                    let out = middle.add(&along).add(&up.times(&radius));
+                    Self::over(&axes, outer, &out, (n, n), unit)
+                })
+            }
+            Piece::Helix { .. } => true,
+        }
+    }
+}
+
+/// A path as its corners are asked: its pieces, each with whether it starts at a corner, whether
+/// it closes on itself, and the profile's outer loop with its plane's origin and axes.
+pub(super) struct Route<'a> {
+    pub(super) pieces: Vec<(Piece, bool)>,
+    pub(super) closed: bool,
+    pub(super) outer: &'a [Segment],
+    pub(super) plane: (Point3, Vec3, Vec3),
+}
+
+impl Route<'_> {
+    fn piece(&self, i: usize) -> Option<&Piece> {
+        self.pieces.get(i).map(|p| &p.0)
+    }
+
+    fn before(&self, i: usize) -> Option<usize> {
+        i.checked_sub(1)
+            .or_else(|| (self.closed).then(|| self.pieces.len() - 1))
+    }
+
+    fn after(&self, i: usize) -> Option<usize> {
+        (i + 1 < self.pieces.len())
+            .then_some(i + 1)
+            .or_else(|| self.closed.then_some(0))
+    }
+
+    /// The section at the start of piece `i`, carried along the path as its frames are
+    /// ([`crate::frames`]): turned with each arc, and about each corner's own axis.
+    fn carried(&self, i: usize) -> Option<Axes> {
+        let (origin, x, y) = self.plane;
+        let first = self.piece(0)?;
+        let mut axes = Axes::of(V::between(start_of(first), origin), x, y)?;
+        let mut arrived: Option<V> = None;
+        for (j, (p, corner)) in self.pieces.iter().enumerate().take(i + 1) {
+            let [t0, t1] = tangents(p)?;
+            if let Some(t) = arrived.filter(|_| *corner) {
+                axes = axes.round_corner(&t, &t0)?;
+            }
+            if let (Piece::Arc { axis, angle, .. }, true) = (p, j < i) {
+                let k = V::of(axis.as_vec()).unit()?;
+                let turn = sine_and_versine(*angle);
+                axes = axes.each(|v| v.turned(&k, &turn));
+            }
+            arrived = Some(t1);
+        }
+        Some(axes)
+    }
+
+    fn swept(&self, i: usize) -> Option<Swept> {
+        let piece = *self.piece(i)?;
+        let [t0, t1] = tangents(&piece)?;
+        let start = match self.before(i) {
+            Some(j) => halving(&tangents(self.piece(j)?)?[1], &t0)?,
+            None => t0,
+        };
+        let end = match self.after(i) {
+            Some(j) => halving(&t1, &tangents(self.piece(j)?)?[0])?,
+            None => t1,
+        };
+        Some(Swept {
+            piece,
+            axes: self.carried(i)?,
+            ends: [start, end],
+        })
+    }
+
+    /// Whether piece `i`'s sweep goes past the mitre plane of the joint before piece `joint`
+    /// (`ahead`: on the side the path goes on to) by more than a touch, or is not told from it
+    /// (module docs).
+    pub(super) fn reaches(&self, i: usize, joint: usize, ahead: bool) -> bool {
+        // past this a square is no double
+        let tame = |p: Point3| [p.x, p.y, p.z].iter().all(|c| c.abs() < 1e100);
+        let stored = |(p, _): &(Piece, bool)| match *p {
+            Piece::Line { from, to } => tame(from) && tame(to),
+            Piece::Arc { centre, start, .. } => tame(centre) && tame(start),
+            Piece::Helix { .. } => false,
+        };
+        let asked = || -> Option<bool> {
+            let next = self.piece(joint)?;
+            let last = tangents(self.piece(self.before(joint)?)?)?;
+            let n = halving(&last[1], &tangents(next)?[0])?;
+            let n = if ahead { n } else { n.times(&Fine::of(-1.0)) };
+            Some(self.swept(i)?.reaches(self.outer, start_of(next), &n))
+        };
+        !self.pieces.iter().all(stored) || asked().unwrap_or(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use core::f64::consts::{FRAC_PI_2, SQRT_2, TAU};
+
+    use scx_num::frame::Sense;
+    use scx_num::vector3d::UnitVec3;
+
+    use super::*;
+
+    fn unit(x: f64, y: f64, z: f64) -> V {
+        V::of(Vec3::new(x, y, z)).unit().unwrap()
+    }
+
+    fn disc(r: f64) -> [Segment; 1] {
+        [Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)]
+    }
+
+    fn axes(x: Vec3, y: Vec3) -> Axes {
+        Axes::of(V::of(Vec3::ZERO), x, y).unwrap()
+    }
+
+    /// The line `from` to `to` along x, its section on y and z, ending square but for `last`.
+    fn line(from: Point3, to: Point3, last: V) -> Swept {
+        Swept {
+            piece: Piece::Line { from, to },
+            axes: axes(Vec3::Y, Vec3::Z),
+            ends: [unit(1.0, 0.0, 0.0), last],
+        }
+    }
+
+    /// A quarter turn about z from (100, 0, 0) to (0, 100, 0), and on to the plane of normal
+    /// `last` through its end, asked of the plane through `at` with the normal `n`: all of it
+    /// moved by `shift`.
+    fn bend_reaches(outer: &[Segment], last: V, (at, n): (Point3, &V), shift: Vec3) -> bool {
+        Swept {
+            piece: Piece::Arc {
+                centre: Point3::ORIGIN + shift,
+                axis: UnitVec3::Z,
+                start: Point3::new(100.0, 0.0, 0.0) + shift,
+                angle: FRAC_PI_2,
+            },
+            axes: axes(Vec3::X, Vec3::Z),
+            ends: [unit(0.0, 1.0, 0.0), last],
+        }
+        .reaches(outer, at + shift, n)
+    }
+
+    /// Where a part stands: drawn, and 65,536 mm along x, along z, and along all three.
+    const PLACES: [Vec3; 4] = [
+        Vec3::ZERO,
+        Vec3::new(65536.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 65536.0),
+        Vec3::new(65536.0, -65536.0, 65536.0),
+    ];
+
+    /// The sine and versine to twice a double's digits: the square's identity, the double's own
+    /// answers, and `pi / 2` as stored, short of a right angle by 6.123233995736766e-17.
+    #[test]
+    fn a_turn_is_read_past_a_double_s_digits() {
+        for angle in [1e-9, 0.7, FRAC_PI_2, 3.0, TAU, 40.0] {
+            let (sine, versine) = sine_and_versine(angle);
+            let cosine = Fine::of(1.0).sub(&versine);
+            let (s, c) = fmath::sin_cos(angle);
+            assert!((sine.get() - s).abs() <= f64::EPSILON, "{angle}");
+            assert!((cosine.get() - c).abs() <= f64::EPSILON, "{angle}");
+            let off = sine
+                .mul(&sine)
+                .add(&cosine.mul(&cosine))
+                .sub(&Fine::of(1.0));
+            assert!(off.get().abs() < 1e-28, "{angle} {}", off.get());
+        }
+        let cosine = Fine::of(1.0).sub(&sine_and_versine(FRAC_PI_2).1).get();
+        assert!(
+            (cosine - 6.123_233_995_736_766e-17).abs() < 1e-28,
+            "{cosine}"
+        );
+    }
+
+    /// The line (0, 0, 0) to (100, 0, 0) and the mitre plane `y + z = 50` of the corner at
+    /// (150, 0, 50). The disc of `50 sqrt 2` touches it, one of a hair more goes past by half
+    /// that, and does so wherever the part stands: 65,536 mm along the line (the review's 1225F)
+    /// and along the plane (its 1226Q, 2.5e-10 past, where the rounding of the places'
+    /// coordinates was charged though every difference of them is exact).
+    #[test]
+    fn a_line_reaches_a_plane_past_the_touch_wherever_it_stands() {
+        let n = unit(0.0, 1.0, 1.0);
+        for shift in PLACES {
+            for (more, reaches) in [
+                (1e-9, true),
+                (5e-10, true),
+                (1e-12, true),
+                (0.0, false),
+                (-1e-12, false),
+                (-1e-9, false),
+            ] {
+                let outer = disc(25.0 * SQRT_2 + more / 2.0);
+                let [from, to, at] = [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [150.0, 0.0, 50.0]]
+                    .map(|[x, y, z]| Point3::new(x, y, z) + shift);
+                for (from, to) in [(from, to), (to, from)] {
+                    assert_eq!(
+                        line(from, to, unit(1.0, 0.0, 0.0)).reaches(&outer, at, &n),
+                        reaches,
+                        "{shift:?} {more}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An end's plane that all but holds the line, `2^-17` from it: the disc of 20 runs on
+    /// `20 * 2^17` past the line's end, and the plane there is told to that length's rounding.
+    #[test]
+    fn a_line_s_long_way_on_reaches_a_plane_past_the_touch() {
+        let on = 20.0 * 131_072.0;
+        let last = unit(1.0 / 131_072.0, 1.0, 0.0);
+        let (from, to) = (Point3::ORIGIN, Point3::new(100.0, 0.0, 0.0));
+        for shift in PLACES {
+            for (past, reaches) in [(1e-8, true), (0.0, false), (-1e-8, false)] {
+                let at = Point3::new(100.0 + on - past, 0.0, 0.0) + shift;
+                let swept = line(from + shift, to + shift, last.clone());
+                assert_eq!(
+                    swept.reaches(&disc(20.0), at, &unit(1.0, 0.0, 0.0)),
+                    reaches,
+                    "{past} {shift:?}"
+                );
+            }
+        }
+        // along the line, no way on ends: it reaches
+        let along = line(from, to, unit(1e-7, 1.0, 0.0));
+        assert!(along.reaches(
+            &disc(20.0),
+            Point3::new(1e30, 0.0, 0.0),
+            &unit(1.0, 0.0, 0.0)
+        ));
+    }
+
+    /// The greatest height lies between the arc's ends (the review's 1222xL), for a disc and for
+    /// a square alike. Its farthest point goes round at 120, so a plane square to the turn's
+    /// radius at `phi` is passed by 120 less its distance, whatever `phi`.
+    #[test]
+    fn a_bend_over_the_plane_between_its_ends_reaches_it() {
+        let corners = [(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)]
+            .map(|(x, y)| Point2::new(x, y));
+        let square: Vec<Segment> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .map(|(&a, &b)| Segment::line(a, b))
+            .collect();
+        for i in 1..200 {
+            let phi = f64::from(i) * FRAC_PI_2 / 200.0;
+            let (sin, cos) = fmath::sin_cos(phi);
+            let n = unit(cos, sin, 0.0);
+            // moved along the axis: any other way rounds the plane's own place
+            for shift in [Vec3::ZERO, Vec3::new(0.0, 0.0, 65536.0)] {
+                for (past, reaches) in [(1e-9, true), (0.0, false), (-1e-9, false)] {
+                    let at = Point3::ORIGIN + Vec3::new(cos, sin, 0.0) * (120.0 - past);
+                    for outer in [&disc(20.0)[..], &square] {
+                        assert_eq!(
+                            bend_reaches(outer, unit(-1.0, 0.0, 0.0), (at, &n), shift),
+                            reaches,
+                            "{phi} {past} {shift:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The bend goes on straight past its end, or back past its start, to a mitre plane there:
+    /// its inner side runs on by the disc's radius, to 20 past the axis, where the bend itself
+    /// stays short of it.
+    #[test]
+    fn a_bend_s_straight_ways_on_reach_a_plane_past_the_touch() {
+        for shift in PLACES {
+            for (past, reaches) in [(1e-9, true), (0.0, false), (-1e-9, false)] {
+                let at = Point3::new(past - 20.0, 0.0, 0.0);
+                let last = unit(-1.0, 1.0, 0.0);
+                let n = unit(-1.0, 0.0, 0.0);
+                assert_eq!(
+                    bend_reaches(&disc(20.0), last, (at, &n), shift),
+                    reaches,
+                    "end {past} {shift:?}"
+                );
+                let back = Swept {
+                    piece: Piece::Arc {
+                        centre: Point3::ORIGIN + shift,
+                        axis: UnitVec3::Z,
+                        start: Point3::new(100.0, 0.0, 0.0) + shift,
+                        angle: FRAC_PI_2,
+                    },
+                    axes: axes(Vec3::X, Vec3::Z),
+                    ends: [unit(-1.0, 1.0, 0.0), unit(-1.0, 0.0, 0.0)],
+                };
+                let at = Point3::new(0.0, past - 20.0, 0.0) + shift;
+                assert_eq!(
+                    back.reaches(&disc(20.0), at, &unit(0.0, -1.0, 0.0)),
+                    reaches,
+                    "start {past} {shift:?}"
+                );
+            }
+        }
+    }
+
+    /// The plane square to the bend's axis: one height all round.
+    #[test]
+    fn a_bend_along_the_plane_is_told_from_its_one_height() {
+        for (past, reaches) in [(1e-10, true), (0.0, false), (-1e-10, false)] {
+            let at = Point3::new(0.0, 0.0, 20.0 - past);
+            let (last, n) = (unit(-1.0, 0.0, 0.0), unit(0.0, 0.0, 1.0));
+            assert_eq!(
+                bend_reaches(&disc(20.0), last, (at, &n), Vec3::ZERO),
+                reaches,
+                "{past}"
+            );
+        }
+    }
+
+    /// An ellipse of 20 by 10 touching with its long axis, and turned a quarter with its short.
+    #[test]
+    fn a_touch_of_an_ellipse_is_told() {
+        let (low, high) = (Point2::new(0.0, -10.0), Point2::new(0.0, 10.0));
+        let oval = [[low, high], [high, low]].map(|ends| {
+            Segment::ellipse(
+                Point2::new(0.0, 0.0),
+                Vec2::new(20.0, 0.0),
+                0.5,
+                ends,
+                Sense::Forward,
+            )
+        });
+        let swept = line(
+            Point3::ORIGIN,
+            Point3::new(100.0, 0.0, 0.0),
+            unit(1.0, 0.0, 0.0),
+        );
+        for (past, reaches) in [(1e-9, true), (0.0, false), (-1e-9, false)] {
+            let (wide, tall) = (
+                Point3::new(0.0, 20.0 - past, 0.0),
+                Point3::new(0.0, 0.0, 10.0 - past),
+            );
+            let (y, z) = (unit(0.0, 1.0, 0.0), unit(0.0, 0.0, 1.0));
+            assert_eq!(swept.reaches(&oval, wide, &y), reaches, "wide {past}");
+            assert_eq!(swept.reaches(&oval, tall, &z), reaches, "tall {past}");
+        }
+    }
+
+    /// The section carried round a path is the one the sweep's own frames place there.
+    #[test]
+    fn the_section_is_carried_as_the_path_s_frames_carry_it() {
+        use crate::frames::{Path, Stop, frames};
+        let start = Point3::new(100.0, 0.0, 0.0);
+        let pieces = [
+            Piece::Line {
+                from: Point3::ORIGIN,
+                to: start,
+            },
+            Piece::Arc {
+                centre: Point3::new(100.0, 0.0, 50.0),
+                axis: -UnitVec3::Y,
+                start,
+                angle: FRAC_PI_2,
+            },
+            Piece::Line {
+                from: Point3::new(150.0, 0.0, 50.0),
+                to: Point3::new(140.0, 80.0, 70.0),
+            },
+            Piece::Line {
+                from: Point3::new(140.0, 80.0, 70.0),
+                to: Point3::new(100.0, 90.0, 0.0),
+            },
+        ];
+        let doc = scx_brep::Document::default();
+        let path = Path::new(&pieces, doc.resolution()).unwrap();
+        let outer = disc(5.0);
+        let route = Route {
+            pieces: path.joints().map(|(p, _, c)| (*p, c.is_some())).collect(),
+            closed: false,
+            outer: &outer,
+            plane: (Point3::ORIGIN, Vec3::Y, Vec3::Z),
+        };
+        for (i, (_, f, _)) in path.joints().enumerate() {
+            let st = frames(&path, &[Stop::At(f)]).unwrap()[0];
+            let got = route.carried(i).unwrap();
+            for (v, from) in [(&got.x, Vec3::Y), (&got.y, Vec3::Z)] {
+                let off = v.sub(&V::of(st.turn.apply(from))).length().get();
+                assert!(off < 1e-14, "piece {i}: {off}");
+            }
+        }
+    }
+}
