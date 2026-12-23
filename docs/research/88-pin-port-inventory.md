@@ -150724,3 +150724,57 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
   them in both ask orders.
 - sampled: none new. retries: the same one, `ScxRetry`, now at `starts`: noted once, at the first restart, and settled from there
   (`two_restarts_leave_one_retry_on_the_result_and_none_pending`); at most one start for each group, as before.
+
+
+
+
+
+
+## PF7133 as built (12-23, area-lab-chamfer-runon-1): a chamfer goes on down past its edge's foot as a round does
+
+- The part is PF6353's: a 20 mm cube, its top front edge rounded 9, a 10 x 10 column at the front corner from z 10 to 30, the
+  column's upright edge chamfered `d`. Past 1 the bevel's contact passes the foot of the column's side, which goes on down to the
+  cube's round. The chamfer stopped on the cube's top with a flat shelf; it now ends on the top and then on the round.
+- Truth: with `h = max(d - 1, 0)` it takes off `5 d^2 + int_0^h (h - u)(9 - sqrt(81 - u^2)) du`, in closed form
+  `5 d^2 + 9 h^2 / 2 - h (h s + 81 asin(h / 9)) / 2 + (729 - s^3) / 3`, `s = sqrt(81 - h^2)`: 20.004635 at 2, 126.209940 at 5,
+  425.944194 at 9, 534.944739 at 10. A chamfer of two distances, `a` along the side and `b` along the back, takes `b / a` of it.
+- Cause: PF1863's run-on (`turned_back::end_face_runs_on`) left out a chord section, the pin's condition on #23834. The rule is now one
+  for every convex blend. On exact NURBS faces scx already ran the same chamfer down, by another route, so one solid had two answers.
+- Ten inclusive: the reading of a rail beside its face's far edge (`far_edge.rs`, PF6353) took rounds of one radius. A chamfer
+  between two planes is held by the same thing, a point at a constant offset off each, so `Wedge` now takes two offsets: the setback is
+  `(r_1 - r_0 cos) / sin`, every comparison still exact. Its rest rule, its leave and its crossing are the round's.
+- A strip with no width: a chamfer's rail is kept too (`StripRail`, once `TangentRail`). Its plane stands off the strip's far side by up to
+  the strip's width. A blend of either kind takes a strip no wider than the zone and, for now, a thousandth of it for the error of the crossings its edges end at (`strip::unresolved`; before, the insert's reach, about two
+  zones), its edges projected, and only where the lift of each pcurve it will store is proved within the zone of its edge over the whole
+  edge, a fitted one too (`strip::lift_on`). That bound is the use's record. The distance to the bevel's nearest point is not: a circle's
+  closed form keeps its radius on a leaning plane, and 0.003 rad over is 4.500078e-6 from an arc that stands 2.7e-8 off the plane. A
+  wider strip is a face, which the check tells from no width. At the rail's end the bevel's section with the face beyond, a line or a conic, is run on to the
+  strip's far edge in the place of the strip's own short edge (`run_to_far_edge`), where both its lifts are proved within the zone over
+  its new length, and recorded over any smaller record: the two would turn there beside the far edge, an outline
+  doubling back with no width. Beside a round's rail and a chamfer's, the round takes it.
+- Every other answer that changed, found by a build that failed wherever a chord section ran on (whole suite, difftest and lab):
+  - #23834's rib chamfered past its rounded feet, asked by its section's radius (`rib_top_round`): the two slivers of the fillets over
+    the bevel come off, `2 int_0^s (s - u)(1.25 - sqrt(1.25^2 - u^2)) du` with `s = r - 2.25`, 2.6147e-4 at 2.5 and 0.0219388 at 3.
+    Asked by its distance, as a user asks it, the run-out of PF4912 took them off already, and so does the pin.
+  - The half ring's tab chamfered 4 where a step of its run-out is refused (`carry_on` unit test, by injection): the blend builds the
+    run-out's body itself, where it refused.
+  - The same tab with a hole of 1.5 through the bevel: refused still, now for the tab's top it would take whole with the hole's mouth in it
+    (`Consumed`), not for breaking through (`BreaksThrough`).
+  - No lab case and no difftest case.
+- Past 10 the bevel crosses the column's front as well and stops on the cube's top, as the round does: `10 (100 - (20 - d)^2 / 2)` comes off.
+- Not here: on exact NURBS faces a chamfer and a round alike are refused (`geom_passes_over_end_face`) from a size between 9.06 and 9.07 up to
+  10, before this change as after it: that end takes the run-out route. The pin builds its shelf there at 9.1 and 9.5 and refuses 10. The case
+  lab's points at 10 are known under PF7094, which names the same refusal on another part.
+- pin-shape: the pin's rule with its chamfer condition dropped. docs/12 `chamfer-stops-above-the-face-its-end-runs-on-into`.
+- sampled: none. retries: none.
+- perf: user instructions of the op alone, Sample / Prove, after against before (before kept the shelf). The column's chamfer: 0.5 2.94M / 4.43M
+  (2.89M / 4.38M), 5 4.35M / 5.97M (5.49M / 7.11M), 9 4.37M / 5.99M (5.53M / 7.15M), 10 37.1M / 56.5M (30.6M / 27.4M: 1.2x and 2.1x, the
+  side taken whole, where the shelf was built). The rib's, asked by distance: 2.2 3.45M / 5.29M (3.41M / 5.24M), 3 52.4M / 50.6M, the same.
+  The pin: the column at 0.5 55.9M, refused past 1; the rib at 2.2 68.5M, at 3 180.8M. Rounds cost what they did.
+- Tests: `runon_inclusive` `a_chamfer_runs_down_past_its_foot_as_a_round_does`, `a_chamfer_of_two_distances_runs_down_too`,
+  `a_chamfer_past_the_sides_whole_width_ends_on_the_top`,
+  `a_chamfer_beside_a_square_step_ends_on_the_top`, `a_chamfer_leaves_no_ledge_under_the_cubes_top`,
+  `a_chamfer_of_the_mirrored_column_runs_down_too`, `the_faces_beside_a_chamfer_that_ran_down_are_still_themselves`; `far_edge`
+  `a_chamfer_of_unequal_offsets_is_set_back_by_both`; the case lab's `column_on_round`. Of the records: `runon_inclusive`
+  `a_bevel_that_took_a_strip_records_how_far_its_edges_stand`; `strip`
+  `a_chamfers_record_is_the_stored_lift_and_not_the_distance_to_its_plane`, `a_strip_wider_than_the_zone_is_kept_however_near_the_bevel_is`.

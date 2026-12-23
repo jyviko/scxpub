@@ -123,7 +123,7 @@ use crate::retried::Retried;
 use crate::rollover::cusp::Rolled;
 use crate::rollover::normal_at;
 use crate::setback::flat_on::normal_inside;
-use crate::strip::{TangentRail, carried_on, rail_of};
+use crate::strip::{StripRail, Stripped, carried_on, rail_of};
 use crate::strip_end::leaving;
 use crate::touch::TouchError;
 use crate::turned_back::TurnedBack;
@@ -14430,7 +14430,7 @@ fn once_routed(
         held: Vec::new(),
         cornered: Vec::new(),
         bendable: Vec::new(),
-        tangent: Vec::new(),
+        strip_rails: Vec::new(),
         stripped: Vec::new(),
         joined: Vec::new(),
         joined_ends: Vec::new(),
@@ -15524,12 +15524,14 @@ struct Insert<'a> {
     /// end where it bends tighter than the curve check's radius test allows, the turn its own
     /// piece ([`scx_curve::bend_pieces`], row `PF4052`), once the faces are written.
     bendable: Vec<EdgeId>,
-    /// Row `PF6353`: each rail a round is proved tangent to its plane along, with the round's
-    /// face and its own end sections, by the edges made for them ([`crate::strip`]).
-    tangent: Vec<TangentRail>,
-    /// Row `PF6353`: per strip a round took ([`Insert::take_strip`]), the rail it lay beside, the
-    /// edges that took the rail's place and the rail's ends ([`Insert::leave_along`]).
-    stripped: Vec<(TangentRail, Vec<EdgeId>, [VertexId; 2])>,
+    /// Row `PF6353`: each rail proved a line on its plane, a round's or a chamfer's, with the
+    /// blend's face and its own end sections, by the edges made for them
+    /// ([`crate::strip`]).
+    strip_rails: Vec<StripRail>,
+    /// Row `PF6353`: per strip a blend took ([`Insert::take_strip`]), the rail it lay beside, the
+    /// edges that took the rail's place and the rail's ends ([`Insert::leave_along`],
+    /// [`Insert::run_to_far_edge`]).
+    stripped: Vec<Stripped>,
     /// The shared sections of plain Joins ([`FaceEnd::Join`]): each blend face ends on its
     /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
     /// one section both share (row `PF115`, [`Insert::owe_between`]).
@@ -16872,7 +16874,7 @@ impl Insert<'_> {
                 });
                 let face = self.add_face(f, rail, *rib, chains, tol, budget)?;
                 chain_ids.push(face);
-                self.tangent_rails(f, blend, face, rail, |k| {
+                self.strip_rails(f, blend, face, rail, |k| {
                     let at = end_sections.iter().find(|s| s.0 == (chain, run, k));
                     at.map(|s| s.1)
                 });
@@ -17141,10 +17143,19 @@ impl Insert<'_> {
             stands_further(self.draft, id, &past)?;
         }
         // row PF6353: past the records just made, which this adds to
-        for (rail, chain, ends) in core::mem::take(&mut self.stripped) {
+        for Stripped { rail, chain, ends } in core::mem::take(&mut self.stripped) {
+            // the lifts proved when the strip went, over a record made since that is smaller
+            for &(q, lift) in &chain {
+                self.bound_at_least(rail.blend, q, lift)?;
+            }
+            let chain: Vec<EdgeId> = chain.into_iter().map(|(q, _)| q).collect();
             for (section, v) in rail.sections.into_iter().zip(ends) {
                 if let Some(section) = section {
-                    self.leave_along(&rail, section, &chain, v)?;
+                    if rail.smooth {
+                        self.leave_along(&rail, section, &chain, v)?;
+                    } else {
+                        self.run_to_far_edge(&rail, section, &chain, v, &mut new_edges, budget)?;
+                    }
                 }
             }
         }
@@ -22412,6 +22423,18 @@ impl Insert<'_> {
         self.bound_use(face, id, &bound)
     }
 
+    /// [`Insert::stands_off`], where `face`'s use of `id` has no record as wide already.
+    fn bound_at_least(&mut self, face: FaceId, id: EdgeId, off: f64) -> Result<(), InsertError> {
+        let bad = || InsertError::Loop { face };
+        let on = self.draft.face(face).ok_or_else(bad)?.record();
+        let mut uses = on.loops.iter().flat_map(|l| &l.uses);
+        let wide = |u: &EdgeUse| u.bound.as_ref().is_some_and(|r| r.acc.length().mm() >= off);
+        if uses.any(|u| u.edge == id && wide(u)) {
+            return Ok(());
+        }
+        self.stands_off(face, id, off)
+    }
+
     /// Records `rec` as the bound of every use of edge `id` (a standoff rib's sampled
     /// record, [`Rib::standoff`]).
     fn bound_all(&mut self, id: EdgeId, rec: &Arc<Recorded>) -> Result<(), InsertError> {
@@ -26170,9 +26193,9 @@ impl Insert<'_> {
     }
 
     /// Row `PF6353`: keeps the rails of `f` (its blend `blend`, its face `face`, its rails' edges
-    /// `pieces`) that the round is proved tangent to a plane along ([`Wedge::at`]), each with the
-    /// round's own sections that start at its ends: `cut` gives those of an end, rail 0's first.
-    fn tangent_rails(
+    /// `pieces`) proved lines on a plane ([`Wedge::at`]), each with the
+    /// blend's own sections that start at its ends: `cut` gives those of an end, rail 0's first.
+    fn strip_rails(
         &mut self,
         f: &BlendFace,
         blend: &Blend,
@@ -26199,18 +26222,20 @@ impl Insert<'_> {
             if rail.is_pole() || Wedge::at(blend, j, over.mid()).is_none() {
                 continue;
             }
-            self.tangent.push(TangentRail {
+            let smooth = crate::far_edge::is_round(blend);
+            self.strip_rails.push(StripRail {
                 rail: id,
                 support: rail.face(),
                 normal: p.frame().z().into(),
                 blend: face,
                 sections: [0, 1].map(|k| cut(k).and_then(|two| two.get(j).copied())),
+                smooth,
             });
         }
     }
 
     /// Row `PF6353`: where `face` (record `rec`) is a strip [`Insert::take_strip`] gives to the
-    /// round, no wider than `within`, the rail it lies beside and the rest of its loop; `None`
+    /// round or chamfer, no wider than the zone ([`Insert::unresolved`]), the rail it lies beside and the rest of its loop; `None`
     /// for any other face. [`Insert::rest_on_edges`] asks it too: such a face is all strip, and
     /// is taken whole. The width of one it left for that is not asked again: a rail of the face
     /// across may have cut the edge the others lie along since, and its pieces are no wider.
@@ -26218,9 +26243,8 @@ impl Insert<'_> {
         &self,
         face: FaceId,
         rec: &FaceRecord,
-        within: f64,
         budget: &mut Budget,
-    ) -> Result<Option<(TangentRail, Vec<EdgeId>)>, InsertError> {
+    ) -> Result<Option<(StripRail, Vec<EdgeId>)>, InsertError> {
         let [l] = rec.loops.as_slice() else {
             return Ok(None);
         };
@@ -26228,7 +26252,7 @@ impl Insert<'_> {
             return Ok(None);
         }
         let uses: Vec<EdgeId> = l.uses.iter().map(|u| u.edge).collect();
-        let Some(rail) = rail_of(&self.tangent, face, &uses) else {
+        let Some(rail) = rail_of(&self.strip_rails, face, &uses) else {
             return Ok(None);
         };
         let (p, blend) = (rail.rail, rail.blend);
@@ -26244,7 +26268,9 @@ impl Insert<'_> {
         if !across || chain.len() + 1 != uses.len() {
             return Ok(None);
         }
-        // no width: every edge along one of them, the longest where one runs past the others
+        // no width: every edge within the zone of one of them, the longest where one runs past
+        // the others
+        let zone = self.res.zone();
         let mut along_one = self.strips.contains(&(face, Strip::Round));
         for &x in &uses {
             if along_one {
@@ -26253,7 +26279,7 @@ impl Insert<'_> {
             let mut all = true;
             for &q in uses.iter().filter(|&&q| q != x) {
                 budget.charge(1)?;
-                if self.on_one_curve_within([x, q], within, budget)? != Some(true) {
+                if !self.unresolved([x, q], zone, budget)? {
                     all = false;
                     break;
                 }
@@ -26318,7 +26344,7 @@ impl Insert<'_> {
                 && self.on_one_curve(pair, budget)? == Some(true);
             return Ok(one.then_some(Strip::Pair(pair)));
         }
-        let round = self.strip_of(face, &rec, self.reach, budget)?;
+        let round = self.strip_of(face, &rec, budget)?;
         Ok(round.map(|_| Strip::Round))
     }
 
@@ -26405,8 +26431,9 @@ impl Insert<'_> {
     }
 
     /// Row `PF6353`: the strip `face` (record `rec`), one loop of three uses or more, one of them
-    /// the rail of a round tangent to `face` along it ([`rail_of`], known by the edge made for
-    /// it), and every edge of it within the reach of one of them ([`Insert::on_one_curve`]), so the face
+    /// the rail of a round tangent to `face` along it, or of a chamfer ([`rail_of`], known by the
+    /// edge made for
+    /// it), and every edge of it within the zone of one of them ([`Insert::unresolved`]), so the face
     /// has no width, given to that round: the rail and the face go, and the rest
     /// of the loop takes the rail's place in the round's. Where a strip's far side is one edge the
     /// two are made one ([`Insert::one_edge`]); a chain of several bounds several faces, so its
@@ -26417,8 +26444,11 @@ impl Insert<'_> {
     /// vertex and the far edge runs on past the rail by as much: the edge the others lie along is
     /// then the far edge, the rail among them. The round is tangent to the
     /// face along the rail, so carried on across the strip it stands off the chain by
-    /// `w^2 / 2r` only; each fitted use's certified bound is recorded. A strip with no such rail, a
-    /// chamfer's or a cap's say, or with two, is left to what follows.
+    /// `w^2 / 2r` only. A chamfer's plane stands off the chain by up to `w` (row `PF7133`), the chain
+    /// projected onto it. Either takes the strip only where the lift of every pcurve it will store
+    /// is proved within the zone of its edge over the whole edge ([`crate::strip::lift_on`]), and
+    /// that bound is the use's record; the distance to the blend's nearest point is not it. A
+    /// strip with no such rail, a cap's say, or with two, is left to what follows.
     fn take_strip(
         &mut self,
         face: FaceId,
@@ -26428,7 +26458,7 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
         let bad = InsertError::Loop { face };
-        let Some((rail, chain)) = self.strip_of(face, rec, self.reach, budget)? else {
+        let Some((rail, chain)) = self.strip_of(face, rec, budget)? else {
             return Ok(false);
         };
         let (p, blend) = (rail.rail, rail.blend);
@@ -26439,52 +26469,239 @@ impl Insert<'_> {
             .record()
             .surface
             .clone();
-        let approx = self.res.approx().mm();
+        // the lift each use will store, proved within the zone of its edge before anything goes
         let mut pieces = Vec::with_capacity(chain.len());
-        let mut bounds = Vec::new();
+        let mut lifts = Vec::with_capacity(chain.len());
         for &q in &chain {
             let Some(EdgeShape::Curve { curve, interval }) =
                 self.draft.edge(q).map(|e| e.geometry().shape.clone())
             else {
                 return Err(bad);
             };
-            let pc = match pcurve_of(&curve, &surface, interval, self.res) {
-                Ok(pc) => pc,
-                // no closed form, or one it is not near enough: a side slanting off a cylinder's
-                // ruling by less than its form is told apart by
-                Err(PcurveError::NoClosedForm { .. } | PcurveError::Inexact { .. }) => {
-                    let off = self.off_surface(&curve, interval, &surface, budget)?;
-                    let aim = PcurveAim::within(approx + off);
-                    match spline_pcurve(
-                        &curve, &surface, interval, aim, self.res, budget, self.stop,
-                    ) {
-                        Ok(fit) => {
-                            bounds.push((q, fit.bound));
-                            PcurveFit::Fitted(fit).curve()
-                        }
-                        Err(PcurveFitError::Exhausted(x)) => {
-                            return Err(InsertError::Exhausted(x));
-                        }
-                        Err(PcurveFitError::Stopped) => return Err(InsertError::Stopped),
-                        Err(_) => return Err(bad),
-                    }
-                }
-                Err(_) => return Err(bad),
+            let lift = crate::strip::lift_on(
+                (&curve, interval),
+                &surface,
+                rail.smooth,
+                self.res,
+                |budget| self.off_surface(&curve, interval, &surface, budget),
+                budget,
+                self.stop,
+            )?;
+            let Some((pc, off)) = lift else {
+                return Ok(false);
             };
             pieces.push((q, pc, interval));
+            lifts.push((q, off));
         }
         let ends = self.draft.edge(p).ok_or_else(|| bad.clone())?.ends();
         self.draft.remove_face(face).ok_or_else(|| bad.clone())?;
         self.gone.push(face);
         self.splice_rib(blend, p, &pieces)?;
         self.draft.remove_edge(p);
-        for (q, bound) in bounds {
-            self.stands_off(blend, q, bound)?;
+        for &(q, off) in &lifts {
+            self.bound_at_least(blend, q, off)?;
         }
         touched.push(blend);
-        new_edges.extend(chain.iter().copied());
-        self.stripped.push((rail, chain, ends));
+        new_edges.extend(chain);
+        self.stripped.push(Stripped {
+            rail,
+            chain: lifts,
+            ends,
+        });
         Ok(true)
+    }
+
+    /// Whether edge `q` is not told from edge `x`'s curve at the zone ([`crate::strip::unresolved`]).
+    fn unresolved(
+        &self,
+        [x, q]: [EdgeId; 2],
+        zone: Length,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let shape = |id: EdgeId| match self.draft.edge(id)?.shape()? {
+            EdgeShape::Curve { curve, interval } => Some((curve, *interval)),
+            EdgeShape::Collapsed => None,
+        };
+        let (Some(of), Some(from)) = (shape(q), shape(x)) else {
+            return Ok(false);
+        };
+        crate::strip::unresolved(of, from, zone, budget, self.stop)
+    }
+
+    /// Row `PF7133`: at vertex `v`, an end of a chamfer's rail `rail` a strip was taken at
+    /// ([`Insert::take_strip`]), the chamfer's own section `m` with the end face `g` run on to the
+    /// strip's far edge, in the place of the strip's own short edge with `g` there. The bevel
+    /// meets the strip's plane at an angle, so at `v` the two would turn, beside a far edge that
+    /// both stand off by less than the zone: the bevel's outline would come back along itself there
+    /// with no width. The bevel has the far edge now, so its section with `g` ends on it. Done
+    /// where the section is a line or a conic, which runs on exactly as its pcurves do, passes the
+    /// far edge's end within the zone, and has the short edge within the zone of the part it gains,
+    /// and where both uses run on so: each one's lift is proved within the zone of the section over
+    /// all of its new length, and recorded where the use has no wider record. Else nothing is done.
+    fn run_to_far_edge(
+        &mut self,
+        rail: &StripRail,
+        (m, g): (EdgeId, FaceId),
+        chain: &[EdgeId],
+        v: VertexId,
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let blend = rail.blend;
+        let bad = || InsertError::Loop { face: blend };
+        // an end a later step merged away has no joint here
+        let Some(at) = self.draft.vertex(v) else {
+            return Ok(());
+        };
+        let edges: Vec<EdgeId> = at.edges().map(scx_brep::Edge::id).collect();
+        let (&[a, b], false) = (edges.as_slice(), chain.contains(&m)) else {
+            return Ok(());
+        };
+        let q = if a == m { b } else { a };
+        let joins = |id: EdgeId| {
+            let on: Option<Vec<FaceId>> = self
+                .draft
+                .edge(id)
+                .map(|e| e.fins().map(|f| f.face).collect());
+            matches!(on.as_deref(), Some(&[a, b]) if [a, b] == [blend, g] || [a, b] == [g, blend])
+        };
+        if !edges.contains(&m) || !chain.contains(&q) || !joins(m) || !joins(q) {
+            return Ok(());
+        }
+        let read = |id: EdgeId| match self.draft.edge(id).map(|e| (e.ends(), e.shape())) {
+            Some(([a, b], Some(EdgeShape::Curve { curve, interval }))) if a != b => {
+                Some(([a, b], curve.clone(), *interval))
+            }
+            _ => None,
+        };
+        let (Some((of_m, curve, over)), Some((of_q, short, along))) = (read(m), read(q)) else {
+            return Ok(());
+        };
+        let far = if of_q[0] == v { of_q[1] } else { of_q[0] };
+        let Some(to) = self.draft.vertex(far).map(scx_brep::Vertex::point) else {
+            return Ok(());
+        };
+        // both uses in a closed form over the edge's own parameter, so each runs on as the edge does
+        let runs_on = |f: FaceId| {
+            let face = self.draft.face(f);
+            face.is_some_and(|face| {
+                let mut own = face.record().loops.iter().flat_map(|l| &l.uses);
+                own.find(|u| u.edge == m).is_some_and(|u| {
+                    matches!(&u.geom, UseGeom::Pcurve { curve, interval }
+                        if !matches!(curve, Curve2::Nurbs(_)) && *interval == over)
+                })
+            })
+        };
+        if matches!(curve, Curve::Nurbs(_)) || !runs_on(blend) || !runs_on(g) {
+            return Ok(());
+        }
+        // the part gained: no longer than twice the short edge's span past the section's end
+        let start = of_m[0] == v;
+        let t = if start { over.min() } else { over.max() };
+        let side = if start {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let jet = curve.jet::<1>(t, side);
+        let [d] = jet.d;
+        let reach = 2.0 * (to - jet.point).length() / d.length();
+        let past = if start {
+            Extent1d::new(t - reach, t)
+        } else {
+            Extent1d::new(t, t + reach)
+        };
+        let Some(past) = past else {
+            return Ok(());
+        };
+        let foot = match curve.invert_within(to, Some(&past), budget, self.stop) {
+            Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f,
+            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(()),
+        };
+        let (gained, whole) = if start {
+            (
+                Extent1d::new(foot.at, t),
+                Extent1d::new(foot.at, over.max()),
+            )
+        } else {
+            (
+                Extent1d::new(t, foot.at),
+                Extent1d::new(over.min(), foot.at),
+            )
+        };
+        let (Some(gained), Some(whole)) = (gained, whole) else {
+            return Ok(());
+        };
+        let zone = self.res.zone().mm();
+        let aim = Aim::near(zone);
+        let beside = match curve_curve_gap(&short, &along, &curve, &gained, aim, budget, self.stop)
+        {
+            Ok(gap) => gap.upper() <= zone,
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => return Err(InsertError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(InsertError::Stopped),
+            Err(_) => false,
+        };
+        if !beside || !(foot.distance <= zone) {
+            return Ok(());
+        }
+        let mut lifts = Vec::with_capacity(2);
+        for f in [blend, g] {
+            let on = self.draft.face(f).ok_or_else(bad)?.record();
+            let mut own = on.loops.iter().flat_map(|l| &l.uses);
+            let Some(UseGeom::Pcurve { curve: pc, .. }) =
+                own.find(|u| u.edge == m).map(|u| &u.geom)
+            else {
+                return Ok(());
+            };
+            let gap = crate::strip::lift_gap(
+                &on.surface,
+                pc,
+                (&curve, whole),
+                self.res,
+                budget,
+                self.stop,
+            )?;
+            match gap {
+                Some(gap) if gap <= zone => lifts.push((f, gap)),
+                _ => return Ok(()),
+            }
+        }
+        for f in [blend, g] {
+            let edit = self.draft.edit_face(f, |rec| {
+                for l in &mut rec.loops {
+                    l.uses.retain(|u| u.edge != q);
+                }
+                for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if u.edge == m
+                        && let UseGeom::Pcurve { interval, .. } = &mut u.geom
+                    {
+                        *interval = whole;
+                    }
+                }
+            });
+            edit.ok_or_else(bad)?;
+        }
+        self.draft.remove_edge(q);
+        new_edges.retain(|e| *e != q);
+        self.merge_vertex(v, far)?;
+        let edge = self.draft.edge_mut(m).ok_or_else(bad)?;
+        edge.shape = EdgeShape::Curve {
+            curve,
+            interval: whole,
+        };
+        for (f, gap) in lifts {
+            self.bound_at_least(f, m, gap)?;
+        }
+        self.cover_ends(far);
+        Ok(())
     }
 
     /// Row `PF6353`: at vertex `v`, an end of the rail `rail` a strip was taken at
@@ -26501,7 +26718,7 @@ impl Insert<'_> {
     /// approximation tolerance the section is fitted to made.
     fn leave_along(
         &mut self,
-        rail: &TangentRail,
+        rail: &StripRail,
         (m, g): (EdgeId, FaceId),
         chain: &[EdgeId],
         v: VertexId,
@@ -26768,13 +26985,11 @@ impl Insert<'_> {
                 budget.charge(1)?;
                 rests |= self.rest_on(face, [r, o], of, &mut own, budget)?;
             }
-            // the zone as a run built at it is held to it ([`runs_as_one`])
-            let at_zone = zone * (1.0 + 2.0 * scx_surface::NEAR);
             let rec = self.draft.face(face).map(|f| f.record().clone());
             if rests
                 && whole
                 && let Some(rec) = rec
-                && self.strip_of(face, &rec, at_zone, budget)?.is_some()
+                && self.strip_of(face, &rec, budget)?.is_some()
             {
                 self.bared.push(face);
                 self.strips.push((face, Strip::Round));
