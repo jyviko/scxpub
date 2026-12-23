@@ -9967,19 +9967,24 @@ fn a_tip_turned_in_place_records_how_far_its_edges_leave_their_walls() {
 /// A pointed bar 6 mm tall, its tip `short` short of the axis `y = 0`'s bend of radius 2 and turn
 /// `theta`, swept along the bend with the legs asked for, at `y`.
 fn short_tip(short: f64, theta: f64, legs: [bool; 2], y: f64, toward: f64) -> Brep {
+    short_tip_from(short, theta, legs, p3(0.0, y, 0.0), toward)
+}
+
+/// [`short_tip`] with the bend's start at `o`.
+fn short_tip_from(short: f64, theta: f64, legs: [bool; 2], o: Point3, toward: f64) -> Brep {
     let (s, c) = fmath::sin_cos(theta);
-    let end = p3(toward * (2.0 - 2.0 * c), y, 2.0 * s);
+    let end = p3(o.x + toward * (2.0 - 2.0 * c), o.y, o.z + 2.0 * s);
     let mut pieces = vec![Piece::Arc {
-        centre: p3(toward * 2.0, y, 0.0),
+        centre: p3(o.x + toward * 2.0, o.y, o.z),
         axis: unit(0.0, toward, 0.0),
-        start: p3(0.0, y, 0.0),
+        start: o,
         angle: theta,
     }];
     if legs[0] {
-        pieces.insert(0, line(p3(0.0, y, -10.0), p3(0.0, y, 0.0)));
+        pieces.insert(0, line(p3(o.x, o.y, o.z - 10.0), o));
     }
     if legs[1] {
-        let to = p3(end.x + toward * 10.0 * s, y, end.z + 10.0 * c);
+        let to = p3(end.x + toward * 10.0 * s, o.y, end.z + 10.0 * c);
         pieces.push(line(end, to));
     }
     let points = [
@@ -9994,7 +9999,7 @@ fn short_tip(short: f64, theta: f64, legs: [bool; 2], y: f64, toward: f64) -> Br
         seen.reverse();
     }
     let start = plain();
-    let at = p3(0.0, y, if legs[0] { -10.0 } else { 0.0 });
+    let at = p3(o.x, o.y, o.z - if legs[0] { 10.0 } else { 0.0 });
     let start = Frame::new(at, start.z().as_vec(), start.x().as_vec()).unwrap();
     sweep(
         &region(&[polygon(&seen)]),
@@ -10003,8 +10008,48 @@ fn short_tip(short: f64, theta: f64, legs: [bool; 2], y: f64, toward: f64) -> Br
         &PLAIN,
         &mut PlainCx::new().cx(&doc()),
     )
-    .unwrap_or_else(|e| panic!("{short:e} {theta} {legs:?} at {y}: {e:?}"))
+    .unwrap_or_else(|e| panic!("{short:e} {theta} {legs:?} from {o:?}: {e:?}"))
     .body
+}
+
+/// Row `PF7114`: a tip 5e-7 short at a turn of 0.001, so far out that its places in the two sections
+/// round to one point. It still turns on a circle of that radius: the cone's pole says so and the
+/// vertex does. With the tip on the axis neither has anything to say.
+#[test]
+fn a_tip_whose_places_round_to_one_records_the_circle_it_turns() {
+    let far = p3(65_536.0, 0.0, 16_777_216.0);
+    let poles = |b: &Brep| -> Vec<f64> {
+        let mut out = Vec::new();
+        for f in b.faces() {
+            if !matches!(f.surface(), Surface::Cone(_)) {
+                continue;
+            }
+            for u in f.uses() {
+                if matches!(u.edge().shape(), EdgeShape::Collapsed) {
+                    out.push(u.bound().map_or(0.0, |b| b.acc.length().mm()));
+                }
+            }
+        }
+        out
+    };
+    let vertices = |b: &Brep| -> Vec<f64> {
+        b.vertices()
+            .filter_map(|v| v.accuracy().map(|a| a.acc.length().mm()))
+            .collect()
+    };
+    let b = short_tip_from(5e-7, 0.001, [true; 2], far, 1.0);
+    let said = poles(&b);
+    assert!(
+        said.len() == 2 && said.iter().all(|&s| s >= 4.9e-7),
+        "{said:?}"
+    );
+    let said = vertices(&b);
+    assert!(said.len() == 1 && said[0] >= 4.9e-7, "{said:?}");
+    let b = short_tip_from(0.0, 0.001, [true; 2], far, 1.0);
+    // (the apex is read back from the cone's frame and slope, to its rounding)
+    assert_eq!(poles(&b).len(), 2);
+    assert!(vertices(&b).is_empty(), "{:?}", vertices(&b));
+    assert!(poles(&b).iter().all(|&s| s == 0.0), "{:?}", poles(&b));
 }
 
 /// Row `PF7114`: the tip moves `1e-6 tan(1/2) = 5.463e-7` along its leg, square to `y`. At

@@ -4962,4 +4962,72 @@ mod tests {
         // through the meeting: on the axis, refused
         assert!(!decide(&[[2.0, -1.0], [2.0, 1.0]]));
     }
+
+    /// Row `PF7114`: a turn of 0.001 about an axis at `x = 2^16 + 2`, `z = 2^24`, the profile's
+    /// vertex `short` short of it: both sections place it at one rounded point, and between them it
+    /// still turns on a circle of radius `short`.
+    fn turned_at_one_rounded_place(short: f64) -> (Point3, Option<f64>, bool) {
+        let (x, z, turn) = (65_536.0, 16_777_216.0, 0.001);
+        let (s, c) = fmath::sin_cos(turn);
+        let place = |at: Point3, ex: Vec3| Place {
+            at,
+            ex,
+            ey: Vec3::Y,
+            rigid: true,
+        };
+        let from = place(Point3::new(x, 0.0, z), Vec3::X);
+        let to = place(
+            Point3::new(x + (2.0 - 2.0 * c), 0.0, z + 2.0 * s),
+            Vec3::new(c, 0.0, -s),
+        );
+        let after = to.at + Vec3::new(s, 0.0, c) * 10.0;
+        let sections = [
+            place(Point3::new(x, 0.0, z - 10.0), Vec3::X),
+            from,
+            to,
+            place(after, to.ex),
+        ];
+        let q = Point2::new(2.0 - short, 0.0);
+        assert_eq!(from.point(q), to.point(q), "one rounded place");
+        let runs = [
+            Run::Line,
+            Run::Arc {
+                foot: Point3::new(x + 2.0, 0.0, z),
+                axis: Vec3::Y,
+                u: Vec3::X * -1.0,
+                angle: turn,
+            },
+            Run::Line,
+        ];
+        let corners = [
+            Point2::new(-4.0, -3.0),
+            Point2::new(1.0, -3.0),
+            q,
+            Point2::new(1.0, 3.0),
+            Point2::new(-4.0, 3.0),
+        ];
+        let outer: Vec<Segment> = (0..5)
+            .map(|i| Segment::line(corners[i], corners[(i + 1) % 5]))
+            .collect();
+        let on = vec![Vec::new(), vec![false, false, true, false, false]];
+        let zone = Document::default().resolution().zone().mm();
+        let (turns, _) = turns(&on, &runs, &sections, &outer, (false, None), zone).unwrap();
+        let (at, acc, _, moved) = turns[&(1, 2)];
+        (at, acc, moved.is_some())
+    }
+
+    #[test]
+    fn a_vertex_turning_between_two_equal_rounded_places_says_so() {
+        let (_, acc, moved) = turned_at_one_rounded_place(5e-7);
+        assert!(moved, "it turns on a circle");
+        // the circle's far side from the vertex, less the rounding of `x`
+        assert!(acc.is_some_and(|a| a >= 4.9e-7), "{acc:?}");
+    }
+
+    #[test]
+    fn a_vertex_on_the_axis_does_not_turn() {
+        let (at, acc, moved) = turned_at_one_rounded_place(0.0);
+        assert_eq!(at, Point3::new(65_538.0, 0.0, 16_777_216.0));
+        assert!(acc.is_none() && !moved, "{acc:?}");
+    }
 }
