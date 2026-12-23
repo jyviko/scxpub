@@ -142,10 +142,10 @@ impl Picks {
 /// The open faces `offsetting` keeps where they are; none where faces of a body move.
 fn opened(offsetting: Offsetting<'_>) -> &BTreeSet<FaceId> {
     static NONE: BTreeSet<FaceId> = BTreeSet::new();
-    match offsetting {
-        Offsetting::Faces => &NONE,
-        Offsetting::Body { open, .. } => open,
-    }
+    let Offsetting::Body { open, .. } = offsetting else {
+        return &NONE;
+    };
+    open
 }
 
 /// The blends `asks` touch, routed (module docs); empty where there are none, so the
