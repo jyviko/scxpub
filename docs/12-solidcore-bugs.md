@@ -6879,6 +6879,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5833): an edge's share is its length over the chain's. Chains of lines and arcs alone are the same in both.
 - Evidence: `crates/scx-blend/tests/law_arc_length.rs` `a_law_along_a_chain_runs_evenly_along_its_whole_length` (one parabola held two ways).
 - Row: PF5833 (scx differs on purpose). Seen: pin 6fc7c8262c.
+
 ### `pin-wide-dimple-rounds-refused`
 
 **The rounds of a dimple's curves with a notch are refused where they run over the dimple's rim, though the pin before built them right.**
