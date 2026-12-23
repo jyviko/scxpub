@@ -515,15 +515,22 @@ fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
             let made = k.origins(v).is_some();
             assert!(once(u.vertex(v).is_some(), gone, made), "{what}: {v:?}");
         }
-        comes_from_where_it_lies(&what, &body, &rim, u, c);
+        comes_from_where_it_lies(&what, tilt == 0.0, (&body, &rim), u, c);
     }
 }
 
 /// Every edge and vertex of `u`, `body` with its `rim` chamfered, read back to where it came from:
 /// one of `body`'s own id lies on that one, and a new one on each face, edge and vertex of `body`
 /// its record names, or, where that is a rim edge, on a bevel made from it. A split edge's pieces
-/// all name it, and the torus's own seams, which each wall's part keeps a copy of, are among them.
-fn comes_from_where_it_lies(what: &str, body: &Brep, rim: &[EdgeId], u: &Brep, c: &Changes) {
+/// all name it (a slit trimmed on the bisector, `mirrored`, also has edges of no source, on its
+/// bevels), and the torus's own seams, which each wall's part keeps a copy of, are among them.
+fn comes_from_where_it_lies(
+    what: &str,
+    mirrored: bool,
+    (body, rim): (&Brep, &[EdgeId]),
+    u: &Brep,
+    c: &Changes,
+) {
     let near = |p: Point3, e: EdgeId| match body.edge(e).unwrap().shape() {
         EdgeShape::Curve { curve, interval } => {
             let mut budget = Budget::unlimited();
@@ -566,6 +573,22 @@ fn comes_from_where_it_lies(what: &str, body: &Brep, rim: &[EdgeId], u: &Brep, c
             .collect::<Vec<_>>()
     };
     let lies = |x: Entity, points: &[Point3], o: Origin| {
+        if o == Origin::Free {
+            // the bisector's trim cuts with blocks, whose edges and corners come of nothing in
+            // the slit torus: on the bevels alone, and never on a slit trimmed by the union
+            let on_bevels = rim.iter().flat_map(|&r| bevels(r)).any(|b| match x {
+                Entity::Vertex(v) => {
+                    let b = u.edge(b).unwrap();
+                    b.start().id() == v || b.end().id() == v
+                }
+                x => x == Entity::Edge(b),
+            });
+            assert!(
+                mirrored && on_bevels,
+                "{what}: {x:?} from nothing: {points:?}"
+            );
+            return;
+        }
         if points.iter().all(|&p| off(p, o) < 2e-5) {
             return;
         }
