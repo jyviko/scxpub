@@ -646,8 +646,8 @@ point torus_wrap_nurbs
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx's option F arm (groove_tip::host) takes analytic cylinders and tori only, so the images stay on the blend (PF6337)
 
 point torus_tilt_wrap
-  note Torus, slit turned 15 degrees, half 5, zA 6.15, chamfer 1.5, past the wrap. Truth: the two walls' chamfered parts' union, 69010.53002 (union_truth.py: two grids and a second integral of the same D59 section, which they do not check). The pin builds 69049.519527, cutting 38.99 less.
-  row PF7095
+  note Torus, slit turned 15 degrees, half 5, zA 6.15, chamfer 1.5, past the wrap. Truth: the two walls' chamfered parts' union, 69010.53002 (union_truth.py: two grids and a second integral of the same D59 section, which they do not check). The pin builds 69049.519527, cutting 38.99 less. scx builds it at the truth, owing the torus against each bevel, which its check leaves undecided.
+  row PF7435
   mode sample
   param blend chamfer
   param cut groove
@@ -661,7 +661,8 @@ point torus_tilt_wrap
   pin {"area":13878.781144033492,"edges":23,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":69049.51952691855}
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 69010.53002
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+  scx {"area":13888.302430123498,"edges":20,"faces":5,"outcome":"warned","rank":3,"vertices":15,"volume":69010.5298887341}
+  undecided scx
 
 point torus_tilt_wrap_nurbs
   note NURBS twin of torus_tilt_wrap: Torus, slit turned 15 degrees, 5 degrees, zA 6.15, chamfer 1.5, truth open off the mirror plane (t2 zzQK; the equal-q sweep's 69010.52072 is exploratory). The pin builds 69049.519527
@@ -682,8 +683,8 @@ point torus_tilt_wrap_nurbs
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point torus_tilt_between
-  note Torus, slit turned 15 degrees, half 5, zA 6.15, chamfer 1.412966, at the wrap threshold. Truth: the two walls' chamfered parts' union, 69019.16301 (union_truth.py: two grids and a second integral of the same D59 section, which they do not check). The pin builds 69051.494504, cutting 32.33 less.
-  row PF7095
+  note Torus, slit turned 15 degrees, half 5, zA 6.15, chamfer 1.412966, at the wrap threshold. Truth: the two walls' chamfered parts' union, 69019.16301 (union_truth.py: two grids and a second integral of the same D59 section, which they do not check). The pin builds 69051.494504, cutting 32.33 less. scx builds it at the truth, owing the torus against each bevel, which its check leaves undecided.
+  row PF7435
   mode sample
   param blend chamfer
   param cut groove
@@ -697,7 +698,8 @@ point torus_tilt_between
   pin {"area":13879.06362145893,"edges":23,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":69051.49450369208}
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 69019.16301
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
+  scx {"area":13887.086910729919,"edges":20,"faces":5,"outcome":"warned","rank":3,"vertices":15,"volume":69019.16289095177}
+  undecided scx
 
 point torus_tilt_between_nurbs
   note NURBS twin of torus_tilt_between: Torus, slit turned 15 degrees, chamfer 1.412966, near the rail-to-trim-plane thresholds 1.412959 and 1.412973 (exploratory: they assume the equal-q trim); truth open off the mirror plane (t2 zzQK; the equal-q sweep's 69019.15467 is exploratory). The pin builds 69051.494504 mm³.
