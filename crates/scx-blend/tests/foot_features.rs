@@ -156,9 +156,10 @@ fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
     h / 3.0 * (f(a) + inner + f(b))
 }
 
-/// The height of a circular round's fill of radius `r` at `t` from the wall.
+/// The height of a circular round's fill of radius `r` at `t` from the wall, none past `r`.
 fn circle_height(r: f64, t: f64) -> f64 {
-    r - (r * r - (r - t) * (r - t)).sqrt()
+    let u = (r - t).max(0.0);
+    r - (r * r - u * u).sqrt()
 }
 
 /// The conic's point at `u` between its feet, `(from the wall, over the top)`: the rational
@@ -174,6 +175,9 @@ fn conic_at(u: f64) -> [f64; 2] {
 /// The height of the conic fill at `t` from the wall: `t` falls as `u` grows, so bisection
 /// finds the point.
 fn conic_height(t: f64) -> f64 {
+    if t >= 2.5 {
+        return 0.0;
+    }
     let (mut lo, mut hi) = (0.0, 1.0);
     for _ in 0..60 {
         let u = 0.5 * (lo + hi);
@@ -227,7 +231,7 @@ fn added(kind: &str, off: Option<f64>) -> Option<f64> {
     let spandrel = 1.0 - PI / 4.0;
     Some(match kind {
         "radius" | "chord width" => 20.0 * spandrel * 6.25 - less(&|t, _| circle_height(2.5, t)),
-        "chamfer" => 20.0 * 3.125 - less(&|t, _| 2.5 - t),
+        "chamfer" => 20.0 * 3.125 - less(&|t, _| (2.5 - t).max(0.0)),
         "conic" => 20.0 * conic_area() - less(&|t, _| conic_height(t)),
         // the mean of the radius's square from 2.3 to 2.7 is 2.5^2 + 0.4^2 / 12
         "law radius" | "law chord" => {
@@ -302,7 +306,7 @@ fn a_pin_in_the_fill_stands_through_every_kind_of_blend() {
 #[test]
 fn a_hole_under_the_fill_stays_open_through_every_kind_of_blend() {
     let bare = walled();
-    for off in [0.8, 1.0] {
+    for off in [0.8, 1.0, 2.0, 2.3] {
         let drilled = |z: f64, h: f64| {
             op(
                 &bare,
@@ -322,6 +326,36 @@ fn a_hole_under_the_fill_stays_open_through_every_kind_of_blend() {
                 );
             }
             assert_eq!([blind_faces, through_faces], [11, 10], "{kind}, {off}");
+        }
+    }
+}
+
+/// A hole or a pin past the fill, or touching the line it ends on from outside (3.0), leaves the
+/// blend as it is without it.
+#[test]
+fn a_hole_or_a_pin_past_the_fill_leaves_the_blend_alone() {
+    let bare = walled();
+    let alone: Vec<_> = asks(&bare)
+        .into_iter()
+        .map(|(kind, ask)| blended(kind, &bare, ask).0)
+        .collect();
+    for off in [3.0, 3.2] {
+        let tool = |z: f64, h: f64| cylinder([10.0, -10.0 - off, z], 0.5, h);
+        for (what, body) in [
+            ("pin", op(&bare, &tool(10.0, 8.0), BooleanOp::Union)),
+            ("hole", op(&bare, &tool(8.0, 5.0), BooleanOp::Subtract)),
+        ] {
+            for ((kind, ask), want) in asks(&body).into_iter().zip(&alone) {
+                // the laws' fill, 2.5 wide beside the middle, is a little wider past it
+                if off < 3.1 && kind.starts_with("law") {
+                    continue;
+                }
+                let (v, _) = blended(kind, &body, ask);
+                assert!(
+                    (v - want).abs() < NEAR,
+                    "{what}, {kind}, {off}: adds {v}, not {want}"
+                );
+            }
         }
     }
 }

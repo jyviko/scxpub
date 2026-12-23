@@ -472,15 +472,40 @@ pub(crate) fn ahead(
                     continue;
                 }
             }
-            let read = crate::trace::contact(
+            // a round of one size has one section all along, so its contact is read where no
+            // loop of either face reaches: a foot in a hole or on its rim is no foot (row
+            // `PF7469`: a hole touching the contact line beside the edge's middle). A law's is
+            // read at the middle, whose value `LawWidth` measures from
+            let station = match ask.size {
+                Size::Law(_) => None,
+                _ => clear_station(body, [fa.face, fb.face], &asked, along, curve, *interval),
+            };
+            let mut read = Retried {
+                value: None,
+                retried: None,
+            };
+            let owed = crate::trace::contacts_at(
                 body,
                 edge,
                 &ask.size,
                 ask.section,
                 cx.doc.resolution().approx(),
+                &[station],
                 &mut budget,
                 cx.stop,
-            );
+                |at| {
+                    match at {
+                        crate::trace::At::Contact(c) => read.value = Some(*c),
+                        crate::trace::At::None => {}
+                        crate::trace::At::Unsolved => {
+                            read.retried = Some(scx_num::cert::Owed::PinRetry);
+                        }
+                    }
+                    false
+                },
+            )
+            .map(|owed| retried = retried.or(owed));
+            let read = owed.map(|()| read);
             let contact = match read {
                 Ok(read) => {
                     retried = retried.or(read.retried);
@@ -699,6 +724,57 @@ pub(crate) fn ahead(
         value: (!features.is_empty()).then_some(Kept { features }),
         retried,
     })
+}
+
+/// The stations [`clear_station`] looks at: every 32nd of the edge.
+const STATIONS: u32 = 32;
+
+/// A parameter of the edge `curve` over `interval`, running `along`, whose section meets no loop
+/// of `faces` but those that hold an asked edge: the middle where it is clear, else the clear one
+/// nearest it among the edge's [`STATIONS`] parts. `None`, the middle, where none is. A loop is
+/// read by its box, so a clear station is clear.
+fn clear_station(
+    body: &Brep,
+    faces: [FaceId; 2],
+    asked: &BTreeSet<scx_brep::EdgeId>,
+    along: Along,
+    curve: &Curve,
+    interval: Extent1d,
+) -> Option<f64> {
+    let boxes: Vec<Extent3d> = faces
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(scx_brep::Face::loops)
+        .filter(|l| l.uses().all(|u| !asked.contains(&u.edge().id())))
+        .filter_map(loop_box)
+        .collect();
+    // the section's plane at `p`, by its normal: across a line, or through a rim's axis, where
+    // it is the half on `p`'s side
+    let clear = |t: f64| {
+        let p = curve.point(t);
+        boxes.iter().all(|b| {
+            let (normal, out) = match along {
+                Along::Line(dir) => (dir, None),
+                Along::Ring { centre, axis } => {
+                    (axis.cross(p - centre), Some((centre, p - centre)))
+                }
+            };
+            let at = corners(*b).map(|c| (c - p).dot(normal));
+            at.iter().all(|h| *h > 0.0)
+                || at.iter().all(|h| *h < 0.0)
+                || out.is_some_and(|(centre, out)| {
+                    corners(*b).iter().all(|c| (*c - centre).dot(out) < 0.0)
+                })
+        })
+    };
+    let mid = STATIONS / 2;
+    (0..mid)
+        .flat_map(|k| [mid - k, mid + k])
+        .map(|k| {
+            let w = f64::from(k) / f64::from(STATIONS);
+            interval.min() + (interval.max() - interval.min()) * w
+        })
+        .find(|&t| clear(t))
 }
 
 /// How an asked edge runs, where this module reads its band ([`ahead`]).

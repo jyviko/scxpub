@@ -3668,7 +3668,6 @@ fn on_rails(
     else {
         return Ok(OnRails::Ordinary);
     };
-    let tol = rounding_of_copies(ops.size()).mm();
     let (mut met, mut open) = (Vec::new(), Vec::new());
     for &Rail {
         edge: rail, view, ..
@@ -3690,7 +3689,11 @@ fn on_rails(
             rc,
             *ri,
             PairEquations::Crossing { view },
-            tol,
+            // two places nearer than the reach are one, so a crossing is looked for no closer:
+            // where the edge only touches the rail (row `PF7469`) no crossing is ever proved,
+            // and the length the two run together, `2 sqrt(2 r tol)`, is searched in pieces of
+            // the tolerance: millions at the rounding, some hundreds here, one open place
+            reach,
             budget,
             stop,
         ) {
