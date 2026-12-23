@@ -148971,3 +148971,42 @@ holds one edge, as before: no result changes. `edge()` is gone, so that each rea
 crossed. Left for the slice that joins links across a support's seam: every `sole()`, and the readers that take
 the end, station or side of the edge `covers` found (`insert`'s test of two rounds leaving across each other,
 `Trace`'s one restarted link, a valley's lune), which need the piece and not only the link.
+
+## PF7177, PF7259 as built (12-23): meshes of bent pipes at fine chords
+
+**PF7259, a tight torus, `Defect(Refinement)`.** `curved::scale` makes a face's chart isometric at the middle of its box. On the
+last bend of a pipe of diameter 62 (tube 31, bend 50) that is the inside, 19 from the axis, and the outside is 81: there the chart
+showed points 4.3 times nearer each other along the bend than they stand, a point put in was joined in triangles too long for the
+chord, and the failing triangles did not grow fewer in 32 rounds. Plain elbows were refused too: tube 10 on bends of 16 to 21 at
+chord 0.01.
+- `curved::chart_of`: past twice as far round at the widest as at the middle (`SQUEEZED`), `v` is mapped so a lattice step across is
+  as long as one along (`round_row_step`), everywhere on the tube and under a turning bound too.
+- Twice is measured. Main, tube 10, chords 0.1, 0.02, 0.01, 0.005, 0.002, seventeen bends: no refusal and no growth in triangles from
+  1.77 (bend 36) to 2.54 (bend 23); more triangles at 2.67, refused at 2.82. Up to twice, every mesh is main's to the bit.
+- Turning bounds of 0.05 and 0.02 rad, seven bends from 16 to 60, chords 0.2, 0.05, 0.01: all meshed; main refuses 16 of the 42.
+- The pin meshes the pipe of 62 at every chord tried, 0.5 to 0.01. scx's own route is kept: its rounds are unchanged.
+
+**PF7177, a thin flat face, `Defect(Crossing)`.** A mitre's ellipse and the next pipe's curve meet at both ends along one tangent. Their
+chords cross a hundredth or two from an end, and a cut there (the pin's `untangle`) leaves the rest one chord, crossing again.
+- `boundary::Place`: the first round cuts at the crossing as before, every later one in the middle. A bow falls to about a quarter
+  each time, so curves proved the zone apart are parted in about `log4(2 c / zone)` rounds. Curves not proved apart are not cut: a
+  plane's share a node, any other face is refused as before. `MEND_ROUNDS` (16) stays.
+- The pin refuses this face too (docs/12 `mitred-pipe-thin-face-mesh-crosses-itself`).
+
+| one mesh, 1e6 instructions, release | chord | main | now | triangles, main | now |
+|---|---:|---:|---:|---:|---:|
+| SolidCraft's path, d 40 | 0.1 | refused after 274 | 299 | - | 9,184 |
+| | 0.02 | 704 | 682 | 41,722 | 41,660 |
+| exact bends, d 62 | 0.1 | 265 | 154 | 21,990 | 13,302 |
+| | 0.02 | refused after 822 | 513 | - | 62,826 |
+| elbow, tube 10, bend 18 | 0.1 | 29.2 | 12.3 | 3,004 | 1,564 |
+| elbow, tube 10, bend 25 | 0.02 | 52.9 | 50.8 | 7,644 | 7,620 |
+| elbow, tube 10, bend 60 | 0.02 | 108.8 | 108.7 | same | same |
+| elbow, tube 5, bend 20 | 0.02 | 36.9 | 36.9 | 5,980 | 5,980 |
+| elbow, tube 2, bend 10 | 0.02 | 21.5 | 21.5 | 3,208 | 3,208 |
+
+- Tests: scx-make `tight_pipe_mesh`: closed, every triangle within the chord of its surface, the volume; the elbows, both pipes, a pipe
+  on a bend of 1000, drawn in place and turned and moved 1000. scx-tess `boundary::tests` reads both kinds of cut.
+- Open: SolidCraft's path at d 33.8, chords 0.005 and 0.004, is refused `Defect(Crack)` on edge 30, on main too. Beside the shared ends
+  the two edges take each other's nodes, and a sliver there is wound the other way round.
+- sampled: none. retries: none new. slow-downs: none measured.
