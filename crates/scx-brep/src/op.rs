@@ -262,9 +262,13 @@ impl<'a> Cx<'a> {
     /// Notes that the operation reads `body` in a way that may go through the net of a
     /// procedural face on the estimate it states (row PF7071: a point's class, whose rays meet
     /// every face): where the mode takes such an estimate
-    /// ([`scx_surface::Procedural::stated_estimate`]), the result owes the net's proof, on an
-    /// entity that owes none or in a warning, whatever becomes of `body`. Noted once however
-    /// often it is asked; nothing under [`Proofs::Prove`].
+    /// ([`scx_surface::Procedural::stated_estimate`]), this operation's own result owes the net's
+    /// proof, on an entity that owes none or in a warning, whether or not anything of `body` is
+    /// left in it. Noted once however often it is asked; nothing under [`Proofs::Prove`].
+    ///
+    /// As every deferral, it goes no further than that result: an operation that ran this one
+    /// inside it takes over its Sampled and Decided notes ([`settle`]), not its deferrals, and
+    /// owes this proof only by what it keeps of the result or notes itself.
     pub fn rest_on_nets(&mut self, body: &Brep) {
         let proofs = self.settings.proofs;
         let owed = body.faces().find_map(|f| match f.surface() {

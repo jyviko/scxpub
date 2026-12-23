@@ -150591,12 +150591,17 @@ traced.
   anything of it is left (a ray through it classes the other pieces): on an edge of a piece that owes nothing, else by
   `Brep::owe`'s own order, else in a `WarningKind::Deferred` warning. No debt recorded before is replaced. Under Sample it also owes
   the decision `SampledRoots`, taken for such a face too. A split, a thin wall and every caller of `classify_point_under` note it
-  in the operation (`Cx::rest_on_nets`). An operation run inside another keeps it on its own result only, as every deferral.
+  in the operation (`Cx::rest_on_nets`). The debt is that operation's own result's, as every deferral is:
+  an operation that ran it inside takes over Sampled and Decided notes, not deferrals, and where it replaces the inner
+  result and its report the debt is not carried on (a row of its own).
 - A net whose weights are one number is bounded as its polynomial net plus the distance between the two
   (`NurbsSurface::as_polynomial`): the surface is made of the rounded products `w P`, which the common weight does not undo. The
   same on the writing side (`Offset::from_written`).
-- `Surface::collapse` on a procedural surface: no collapse where two points of the definition on the line stand past the reach
-  apart, a collapse where the net shows one with twice its proved bound to spare, else undecided. A sampled net's estimate proves neither.
+- `Surface::collapse` on a procedural surface: no collapse where two points of the definition on the line, both enclosed (the
+  normal, a pole's too, and the placement in the enclosure), are proved more than the reach apart; a collapse where the net shows
+  one with twice its proved bound to spare; else undecided. `f64` only picks which point to enclose: a placement that carries a pole
+  onto the origin leaves the rounding of the base's coordinates there, which the placed point's size does not show (a pole row at
+  x = 0.1 placed onto the origin read as a line at reach 0). A sampled net's estimate proves neither.
   `Surface::may_collapse` counts undecided as collapsed (combs, curvature, the slab under an emboss).
 - `classify_point_under` carries the mode to a point's class. `classify_point` itself always proves.
 - Always proved, whatever the mode, since they promise a bound or have no mode: picks, `face_line_hits`, the rise, a face's

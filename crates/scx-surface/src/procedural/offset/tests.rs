@@ -15,7 +15,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Collapse, Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Collapse, CollapseCause, Net, NurbsSurface, ParamAxis};
 
 use super::*;
 use crate::procedural::{Definition, NetProof, Procedural};
@@ -3124,5 +3124,71 @@ fn an_offsets_collapse_is_proved_or_undecided() {
         p.proved_gap(&mut Budget::unlimited(), &Stop::new())
             .unwrap();
         assert_eq!(cold, ask(), "{proofs:?}");
+    }
+}
+
+/// PF7071: a pole row the placement carries onto the origin. The base's row stands at `x = c`, so
+/// what is left of a point there after the placement is the rounding of `c`, and nothing in the
+/// placed numbers says how large that was: two readings of the one point differ, and only their
+/// enclosures say that they may be the same.
+#[test]
+fn a_pole_row_placed_onto_the_origin_is_not_taken_for_a_line() {
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    // S(u, v) = (x + u v, v, 0), one point along v = 0; or with u and v exchanged, along u = 0
+    let net = |x: f64, exchanged: bool| {
+        let (a, b) = ([x, 0.0, 0.0], [x, 1.0, 0.0]);
+        let end = [x + 1.0, 1.0, 0.0];
+        let points = if exchanged {
+            vec![a, a, b, end]
+        } else {
+            vec![a, b, a, end]
+        };
+        NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap()
+    };
+    for c in [0.1, 0.3, 1.1, 3.1, 7.7, 1000.1] {
+        for (exchanged, deferred) in [(false, true), (true, true), (false, false), (true, false)] {
+            // the exchange turns the normal over
+            let up = if exchanged { -1.0 } else { 1.0 };
+            let o = Offset::from_written(
+                Surface::Nurbs(Arc::new(net(c, exchanged))),
+                Length::from_mm(1.0),
+                net(0.0, exchanged),
+                OffsetWritten {
+                    place: Affine::translation(Vec3::new(-c, 0.0, -up)),
+                    aim: 1e-5,
+                    stated: 1e-10,
+                    ended: Ended::Within,
+                    deferred,
+                },
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let s = Surface::Procedural(Arc::new(Procedural::new(o).unwrap()));
+            let at = |along: f64, across: f64| {
+                if exchanged {
+                    Point2::new(across, along)
+                } else {
+                    Point2::new(along, across)
+                }
+            };
+            let case = format!("c = {c}, exchanged {exchanged}, deferred {deferred}");
+            assert!(
+                matches!(
+                    s.collapse(at(0.5, 0.0), 0.0),
+                    Err(SurfaceError::Collapse(CollapseCause::NotCertified { .. }))
+                ),
+                "{case}"
+            );
+            assert!(s.may_collapse(at(0.5, 0.0), 0.0).unwrap(), "{case}");
+            // off the pole the line is as long as `across`: its far end stands half that from
+            // the middle, and is proved to, down to a millionth
+            for across in [0.5, 1e-3, 1e-6] {
+                let uv = at(0.5, across);
+                assert_eq!(s.collapse(uv, 0.0).unwrap(), Collapse::Neither, "{case}");
+                assert!(!s.may_collapse(uv, 0.4 * across).unwrap(), "{case}");
+                assert!(s.may_collapse(uv, 2.0 * across).unwrap(), "{case}");
+            }
+        }
     }
 }

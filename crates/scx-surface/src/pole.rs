@@ -8,7 +8,7 @@
 //! | plane | never a point | never |
 //! | cylinder, cone, sphere, torus | at the kind's pole `v` ([`Sphere::poles`], [`Cone::pole`], [`Torus::pole`]) exactly, or a circle about the axis whose diameter is at most `reach` | the sphere's meridian or the torus's tube when its diameter is at most `reach`; a cylinder's or cone's line never |
 //! | NURBS | [`NurbsSurface::collapse_near`]: [`NurbsSurface::collapse`] (certified on the control points), a point a little past the knot range asked at the range with the reach less a certified bound on the move (the pin's `SurfaceEval::pole_within`) | the same |
-//! | procedural | not a point where two points of the definition on the line stand farther apart than `reach`; one where its net's [`NurbsSurface::collapse`] holds at `reach` less twice the net's proved bound; else not decided ([`CollapseCause::NotCertified`]), and never a collapse on a net's estimate (row PF7071) | the same |
+//! | procedural | not a point where two enclosed points of the definition on the line are proved farther apart than `reach`; one where its net's [`NurbsSurface::collapse`] holds at `reach` less twice the net's proved bound; else not decided ([`CollapseCause::NotCertified`]), and never a collapse on a net's estimate (row PF7071) | the same |
 //!
 //! [`NurbsSurface::collapse_near`]: scx_nurbs_surface::NurbsSurface::collapse_near
 //!
@@ -16,7 +16,7 @@
 //! computed radius; a radius within its rounding of `reach / 2` may go either way, which only
 //! a caller asking at exactly that reach sees.
 
-use scx_num::interval::{round_down, round_up};
+use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::{Collapse, CollapseCause, NurbsSurface, ParamAxis};
@@ -112,7 +112,8 @@ impl Surface {
 /// of its own at the same parameters, by a proof or by an estimate
 /// ([`Procedural::pad_is_estimate`]). The diameters of the two iso-lines differ by at most
 /// twice that, so the net proves a collapse only with that much to spare, and an estimate proves
-/// none. That there is none, two points of the definition itself show.
+/// none. That there is none, two points of the definition itself show, enclosed ([`apart`]) and
+/// proved more than `reach` apart; where the enclosures do not show it, neither is decided.
 fn net_collapse(
     p: &Procedural,
     net: &NurbsSurface<3>,
@@ -142,17 +143,21 @@ fn net_collapse(
             *yes = true;
             continue;
         }
-        let parts = (0..=LINE).any(|i| {
+        // `f64` only picks the point worth enclosing: its own error is the coordinates' before the
+        // placement, which the placed point's size does not show
+        let mut far = (reach, None);
+        for i in 0..=LINE {
             let t = f64::from(i) / f64::from(LINE);
-            let q = p.point(match axis {
+            let at = match axis {
                 ParamAxis::U => Point2::new(over.x_interval().evaluate(t), uv.y),
                 ParamAxis::V => Point2::new(uv.x, over.y_interval().evaluate(t)),
-            });
-            // past the rounding of the two points
-            let far = here.to_vec().length().max(q.to_vec().length());
-            here.distance(q) > reach + ROUNDING * far
-        });
-        if !parts {
+            };
+            let d = here.distance(p.point(at));
+            if d > far.0 {
+                far = (d, Some(at));
+            }
+        }
+        if !far.1.is_some_and(|at| apart(p, uv, at) > reach) {
             return Err(SurfaceError::Collapse(CollapseCause::NotCertified {
                 axis,
                 uv: [uv.x, uv.y],
@@ -163,12 +168,20 @@ fn net_collapse(
     Ok(Collapse::of(u, v))
 }
 
+/// A lower bound of the distance between the definition's points at `a` and `b`: both are enclosed
+/// whole, an offset's normal (a pole's too) and its placement included. 0 where the enclosures
+/// meet or one is unbounded.
+fn apart(p: &Procedural, a: Point2, b: Point2) -> f64 {
+    let at = |uv: Point2| p.eval::<Ivl>(Ivl::from(uv.x), Ivl::from(uv.y), uv);
+    let (a, b) = (at(a), at(b));
+    let d = [a.x - b.x, a.y - b.y, a.z - b.z].map(Ivl::square);
+    let low = (d[0] + d[1] + d[2]).sqrt().lo;
+    if low > 0.0 { low } else { 0.0 }
+}
+
 /// The parts of the net's range an iso-line's points are read at: an odd count, so a line that
 /// closes on itself is met off its half period too.
 const LINE: u32 = 7;
-
-/// The relative rounding allowed a point of the definition evaluated in `f64`.
-const ROUNDING: f64 = 64.0 * f64::EPSILON;
 
 #[cfg(test)]
 mod tests;

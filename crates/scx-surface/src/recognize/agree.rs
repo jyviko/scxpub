@@ -320,6 +320,10 @@ struct PoleLine {
 }
 
 /// The lines beside the extent's ends that are one point to rounding.
+///
+/// One whose collapse is not decided (an offset's, over a net its bound does not settle) is left
+/// out. That says nothing of the surface there: no strip is kept from it, and the sign test owes
+/// its proof over the whole extent, that line included.
 struct Poles(Vec<PoleLine>);
 
 /// The part of an extent's side a claim is kept from a pole by ([`clear_of_poles`]): a last
