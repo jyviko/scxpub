@@ -328,6 +328,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`form-box-shell-loop-gap`](#form-box-shell-loop-gap): a closed form box of six bicubic patches shelled 0.125 in is refused in solidcore (a loop gap not bridged), though the wall is far under the least radius; scx builds it.
 - [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
 - [`blend-into-a-cavity-refused-for-another-with-material`](#blend-into-a-cavity-refused-for-another-with-material): a blend that would open a cavity is refused where some other cavity holds a loose body.
+- [`shaft-flat-round-refused-past-its-end-s-fit`](#shaft-flat-round-refused-past-its-end-s-fit): the round of a sloping flat's edge on a shaft is refused past 3.9704, though the solid is there up to the shaft's radius.
+- [`slanted-shaft-end-round-refused`](#slanted-shaft-end-round-refused): the whole rim of a shaft's end cut 8 or 12 degrees off its axis takes no round in solidcore, however small; scx builds it.
 - [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
 - [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
@@ -6998,3 +7000,22 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore: (a) 1743.714544, (b) 939.551028, (c) refused `NoRoom` (it builds 1.3).
 - scx: the closed form, in either order (row PF7628): each chamfer is told which of its ends meet the other and is cut on its end face's plane there.
 - Evidence: `crates/scx-blend/tests/crossing_passes.rs`; a probe of the pin with SolidCraft's fixes on (12-23).
+### `slanted-shaft-end-round-refused`
+
+**A shaft cut off at a steep slant has one rim, an ellipse, that can be rounded all round; solidcore refuses every size at a steep enough cut.**
+
+- Input: a shaft of radius 5 up z, less the half space past the plane x = 3 + z tan 8 degrees, its whole slanted rim rounded 0.1, 0.5, 1, 2 or 4, the shaft's seam at 0 or 90 degrees (2 and 4 also at 1, 40, 180 and 270).
+- Truth: every ball under the shaft's radius that fits under the plane, by Steiner's formula with no kernel: 9888.731215785 at 2 and 8654.134939873 at 4 (the shaft from z = -80 to 110).
+- solidcore (bce254529d, run): `NotSolidBecause(Invalid)` for each; the same at 12 degrees. At 20 degrees it builds 0.5, and 2 with the seam at 0 but not at 90.
+- scx (PF7615): builds 2 and 4 at every one of the six seams, 9888.73121579 and 8654.13493987.
+- Row: PF7615. Evidence: `crates/scx-blend/tests/open_shaft_flat.rs` `a_whole_slanted_rim_is_one_ring_at_every_seam`.
+
+### `shaft-flat-round-refused-past-its-end-s-fit`
+
+**The curved edge a sloping flat leaves on a shaft can be rounded with any ball smaller than the shaft; solidcore stops at 3.9704.**
+
+- Input: the shaft of radius 5, 30 long up z, less the half space past the plane x = 3 + z tan 8 degrees (the pin's own test, `open_shaft_flat_end_refusals_name_the_interior_peak_that_fits`). The flat's curved edge rounded 4 and 4.5.
+- Truth: the ball between the plane and the shaft keeps its centre on an ellipse, and what it takes off the whole ellipse's edge is cut off by the bottom cap's plane. That integral, with no kernel: 2281.1994 at 3 and 2248.518916 at 3.97044, as solidcore builds; then 2245.35601 at 4 and 1944.3854 at 4.5. Nothing changes at 3.9704 but that the round's foot on the shaft clears the bottom cap all the way round.
+- solidcore (303f928276, its own test): refuses larger sizes, naming 3.9704.
+- scx (PF7432): builds them, up to a ball of the shaft's radius.
+- Evidence: `crates/scx-blend/tests/open_shaft_flat.rs` `sizes_past_the_end_face_s_rim_are_one_ring`; research 88, "PF7256, PF7432 and PF7615 as built".

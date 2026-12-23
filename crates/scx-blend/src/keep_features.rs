@@ -212,8 +212,9 @@ pub enum KeepError {
         sides: Vec<FaceId>,
     },
     /// The trace's planes, square to the picked edge, no longer cut the band one to one at the
-    /// edge's tight ends (row PF7256): the shape goes on, the trace does not. It names no size:
-    /// the one a trace reads there is a station's, not the shape's.
+    /// edge's tight ends: the shape goes on, the trace does not. A rim that is one edge is traced on
+    /// its balls' centre ellipse there (row PF7256), so this is a rim still in several. It names no
+    /// size: the one a trace reads there is a station's, not the shape's.
     Planes {
         /// The first picked edge of the rim.
         edge: scx_brep::EdgeId,
@@ -258,7 +259,7 @@ impl core::fmt::Display for KeepError {
             Self::Planes { .. } => write!(
                 f,
                 "the band is traced on planes square to the edge, which do not cut it one to one \
-                 at the edge's tight ends (row PF7256)"
+                 at the edge's tight ends"
             ),
             Self::Unbounded { why: Some(e), .. } => {
                 write!(f, "what a kept feature reaches is not read: {e}")

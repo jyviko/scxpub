@@ -150134,15 +150134,14 @@ on the wall ends at two corners on the flat. Chamfer 4.5 at h 25, t 0.3 (the lab
   200 and 350 to 359 degrees at chamfer 4.5. The two pieces of the ellipse differ by rounding and record no accuracy, so the join was refused
   until the joined edge records that distance (`Unproven`).
 - **Largest size.** The cut's face used up (h 25: chamfer 6.388) or the centre's path closed to a point (round 15.93). Refused `TooLarge`; the
-  size is named only where the blend builds it (h 27: round 7.65), not for the chamfer at h 25, where PF7256 refuses the sizes just under it.
-- **Not built:** round 12 and chamfer 6 at h 25, the trace's planes square to the edge no longer cutting the band one to one (PF7256; refused as
-  that, no size named); h 22 round 0.95 to 1.05, h 23 round 2.3 to 4, two bands crossing on the border of both (PF7255); a cylinder with its seam
+  size is named only where the blend builds it (h 27: round 7.65); for the chamfer at h 25 since PF7256 (below).
+- **Not built** (round 12 and chamfer 6 at h 25 since: PF7256 below): h 22 round 0.95 to 1.05, h 23 round 2.3 to 4, two bands crossing on the border of both (PF7255); a cylinder with its seam
   exactly at the crease's end, h 40 t 0.3 round 2.27 to 3 (PF7317); NURBS twins (PF7257).
   Also h 27 t 0.3, chamfer 2.307 to its limit 2.481, `blend_mitre` from the corners' own path (the flat's rim is still there): 2.4 has a body of
   19165.9571 by the integral; the pin refuses it. Built at h 26.9 and 27.1.
 - **The wall's edge alone** (PF7193). Within 10 degrees of the flat's rim (`AtSmooth`, h 22.38 and under at t 0.3) the band still ends square at every
   size, as the pin's does; past it, the ring, at the sizes the arc's own plan accepts. On a shaft with a steep flat (`open_shaft_flat`, 8 degrees) a size past
-  the plan's largest stays refused, as the pin refuses it, though the whole band's cut is a body there.
+  the plan's largest stayed refused, as the pin refuses it, until PF7432 (below).
   At h 22 round 8 scx is 0.00021 mm3 under the integral of 17590.967234, about a tenth of what the fit's 5e-6 mm allows over that band.
 
 Volumes against integrals apart from either kernel: within 0.0022 mm3 over h 22 to 27, t 0.1 to 0.8, the cylinder, both picks; at h 25 the same at 19 seams.
@@ -151575,3 +151574,30 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Truth, 740 random convex prisms, two or three top edges, 0.3 to 4 mm: the closed form of the ruled solid (half-spaces, a free end's cap where PF2702 or the smooth end puts one). Right: main 649, the PR 670, here 717. None goes from right to wrong or refused, or from refused to wrong. Prove and Sample give the same volumes. 7 stay wrong (the pin builds one of them right), 3 go from wrong to refused (`GeomError::RunOut`, a side nearly in line with the picked edge), 13 stay refused.
 - Cost, op only, instructions, Prove / Sample: a box with one upright chamfer of 1 and its tops at 2, main 74.2M / 72.3M, the PR 102.6M / 102.0M, here 71.5M / 70.1M; the reported pentagon at 1.8, 40.1M / 41.7M, 64.0M / 68.6M, 39.0M / 40.9M.
 - Tests: `tests/crossing_passes.rs`.
+
+## PF7256, PF7432 and PF7615 as built (2026-12-23, slant-corner-3, slanted-rim-1): a slanted rim on its balls' centre ellipse
+
+- **PF7256.** Stations were planes square to the picked ellipse. Past a ball about as wide as the ellipse's tightest bend (10.87 at h 25, t 0.3) those
+  planes turn back on the balls' centres, or hold none, and round 12 and chamfer 6 were refused. The centres of a ball between a plane and a coaxial
+  cone run on an ellipse themselves: the offset cone is the cone carried along its axis, so the offset plane cuts it in the edge's ellipse scaled from
+  the one apex to the other. `trace/centre.rs` had this for a cylinder; it now has the cone.
+- **Choice of spine.** An edge that is a chain by itself takes the centre's ellipse up front where its own planes fold over it or miss it
+  (`centre::folds`, 128 planes read in closed form: a route choice, the march certifies its run on either spine), as the pin builds it always
+  (`fillet_exact::rational::plane_section`). For a cylinder this takes the place of the first trace that failed and the second one (`ScxRetry`, RD74).
+  A chain of several edges keeps RD74, for cylinders only as before.
+- **PF7615.** A rim that is one closed ellipse is traced from its middle, half way round from the seam's vertex. The ball there touches the wall on the
+  ruling through the edge's point, but a long way along it: a shaft of radius 5 cut 8 degrees off its axis, a ball of 4, 28 mm. The first feet
+  were told off their faces past a reach read from the edge's own section, two setbacks and the radius, 12 mm there. At the ellipse's two long ends the
+  section is nearly flat or nearly a knife edge and the reach happened to hold, so only seams at 0 and 180 built. On the centre's ellipse the reach is
+  now at least the centre's distance from the edge's point and the ball's offset. Nothing reads where the seam stands.
+- **PF7432.** A shaft of radius 5 with an 8 degree flat, its curved edge rounded. The refusal past 3.9704 was not right. At that radius the
+  band's foot on the shaft clears the bottom cap all the way round; past it the body is the whole ellipse's band cut by the cap's plane, as on the cone. It
+  runs on from the last size that built: 2248.5189 at 3.9704, 2245.3560 at 4. The pin refuses these sizes. The ring now takes the
+  wall's edge alone at every size; a chamfer's ball is read at a small size and scaled, whichever edges are picked. The ring closed on the seam's
+  vertex is PF7615's rim.
+- **Volumes** (integral or Steiner's formula, no kernel): round 12 at h 25 18304.1059, chamfer 6 17088.4980; t 0.8, h 23, chamfer 3 14910.4831; the
+  shaft's whole rim, rounds 2 and 4, 9888.731215785 and 8654.134939873, at six seams.
+- **Row moved:** pt-ab51d64378bb9f2a, an open frustum's slanted rim rounded 2, is refused `geom_past_side_edge` where it was `blend_too_large`, both naming
+  the pin's 1.7800397. Its ball traces now, so the End's own check past its side edge refuses it (the pin's `refuse_end_past_side_edge`).
+- Tests: `slanted_cut_flat_top::past_the_slanted_face_is_refused_by_size`, `open_shaft_flat::a_whole_slanted_rim_is_one_ring_at_every_seam`. Lab points
+  `flat_left_round_12`, `flat_left_chamfer_6`.
