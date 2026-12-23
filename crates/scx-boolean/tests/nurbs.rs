@@ -113,20 +113,6 @@ fn curved(body: &Brep) -> Brep {
     twin(body, |s| !matches!(s, Surface::Plane(_)))
 }
 
-/// `body` stretched by `k` along x: a round wall's net is then an elliptic cylinder's, which no
-/// turn about an axis takes to itself, and every volume is `k` times as large.
-fn stretched(body: &Brep, k: f64, doc: Document) -> Brep {
-    let map = Affine::from_axes(
-        Vec3::new(k, 0.0, 0.0),
-        Vec3::new(0.0, 1.0, 0.0),
-        Vec3::new(0.0, 0.0, 1.0),
-        Point3::ORIGIN,
-    );
-    let mut d = body.edit();
-    d.transform(&map, &doc).unwrap();
-    d.finish(&doc).unwrap().0
-}
-
 fn run(a: &Brep, b: &Brep, which: BooleanOp, doc: Document) -> Result<Brep, BooleanError> {
     run_with(a, b, which, doc, scx_num::cert::Proofs::Prove)
 }
@@ -824,7 +810,7 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
 /// that face each other share two regions. Every operation against the closed forms, the
 /// contract and the full check; one case turned and one mirrored. The walls of more than half a
 /// turn are not read as the rod's cylinder, but are proved nets of one revolution (row PF6060)
-/// and owe nothing; stretched to elliptic walls they owe the shared region. The two unions of the
+/// and owe nothing; dented away from what they share, so no revolution, they owe the shared region. The two unions of the
 /// hollow body within the height stop at the contract: the full check takes about ten seconds
 /// on each.
 #[test]
@@ -892,7 +878,7 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
         ),
         ("within the height", None, 1.2, 1.1, 0.5, 1.0, 2.0),
         ("two regions", None, -0.5, 2.5, PI, 1.0, 2.0),
-        ("two regions, stretched", None, -0.5, 2.5, PI, 1.0, 2.0),
+        ("two regions, dented", None, -0.5, 2.5, PI, 1.0, 2.0),
         ("turned", Some(&turned), 1.2, 1.1, 0.5, 1.3, 4.0),
         ("mirrored", Some(&mirrored), 1.2, 1.1, 0.5, 1.3, 4.0),
         (
@@ -905,8 +891,7 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
             4.0,
         ),
     ] {
-        let elliptic = name == "two regions, stretched";
-        let k = if elliptic { 1.5 } else { 1.0 };
+        let dent = name == "two regions, dented";
         let shared_h = h.min(4.0 - z);
         let common = if d < 0.0 {
             2.0 * strip(-d)
@@ -919,8 +904,8 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
             2.0 * w * (3.0 + d) - strip(w)
         };
         let placed = |b: Brep| {
-            if elliptic {
-                return stretched(&b, k, doc);
+            if dent {
+                return dented(&b, DENT);
             }
             map.map_or_else(
                 || b.clone(),
@@ -938,9 +923,14 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
             } else {
                 hollow(d, w, 0.3 + turn, z, h)
             });
-            let va = k * 4.0 * segment(d);
-            let vb = k * h * if same { segment(d) } else { outside };
-            let both = if same { k * shared_h * common } else { 0.0 };
+            let both = if same { shared_h * common } else { 0.0 };
+            let vb = h * if same { segment(d) } else { outside };
+            // a dent lies outside the other body, so each body's own volume carries it
+            let [va, vb] = if dent {
+                [&a, &b].map(|x| volume(x).unwrap())
+            } else {
+                [4.0 * segment(d), vb]
+            };
             for (v, x) in [(va, &a), (vb, &b)] {
                 let got = volume(x).unwrap();
                 assert!((got - v).abs() <= 1e-6 * v, "{name} {same}: {got} want {v}");
@@ -970,8 +960,8 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
                         };
                         // A wall of less than half a turn is read as the rod's cylinder
                         // (`reading`, PF907b), a longer one as a net of the other's
-                        // revolution: only elliptic walls reach the shared region.
-                        if d < 0.0 && owed.iter().any(|w| w.kind == region) != elliptic {
+                        // revolution: only dented walls reach the shared region.
+                        if d < 0.0 && owed.iter().any(|w| w.kind == region) != dent {
                             return Err(format!("owes {owed:?}"));
                         }
                         scx_check::contract(&x, &mut cx, Contacts::Refused)
@@ -998,7 +988,7 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
 }
 
 /// Row PF3740 (the owner, 12-12: a sampled result is indicated, never rejected): the union of
-/// [`walls_that_share_their_sides_are_united_and_owe_the_boundary_curve`]'s two elliptic halves holds
+/// [`walls_that_share_their_sides_are_united_and_owe_the_boundary_curve`]'s two dented halves holds
 /// Sampled records owing the boundary-curve step's proof, and its report warns of each of
 /// them, by edge or vertex with the proof owed; under both modes.
 #[test]
@@ -1014,7 +1004,7 @@ fn a_union_owing_the_boundary_curve_warns_of_it() {
                 .unwrap()
                 .body;
             let cut = run_with(&drum, &block, BooleanOp::Intersect, doc, proofs).unwrap();
-            stretched(&curved(&cut), 1.5, doc)
+            dented(&cut, DENT)
         };
         let (p, q) = (half(1.0), half(-1.0));
         let mut scratch = Scratch::new();
@@ -1043,7 +1033,7 @@ fn a_union_owing_the_boundary_curve_warns_of_it() {
 
 /// `PF693`: a drum in two halves, each half's wall a net of its own, so the two walls meet
 /// along two whole sides and run on into each other there. The round drum's are proved nets of
-/// one revolution (row PF6060) and the union owes nothing. Stretched to an elliptic drum, no
+/// one revolution (row PF6060) and the union owes nothing. With each wall dented in its middle, no
 /// proof answers the pair, the pin's boundary-curve step does, and the union owes that step's
 /// proof where it can be seen, though no section of the pair is left to carry it.
 #[test]
@@ -1066,7 +1056,12 @@ fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
     proofs: scx_num::cert::Proofs,
 ) {
     let doc = Document::default();
-    for (turn, k) in [(0.0_f64, 1.0), (0.6131, 1.0), (0.0, 1.5), (0.6131, 1.5)] {
+    for (turn, dent) in [
+        (0.0_f64, false),
+        (0.6131, false),
+        (0.0, true),
+        (0.6131, true),
+    ] {
         let (s, c) = fmath::sin_cos(turn);
         let drum = cyl([0.0; 3], Z, [-s, c, 0.0], 5.0, 10.0, doc);
         let half = |sign: f64| {
@@ -1075,22 +1070,26 @@ fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
             let block = made::block(&frame(o, Z, x), [8.0, 16.0, 12.0].map(mm), &doc)
                 .unwrap()
                 .body;
-            let cut = curved(&run_with(&drum, &block, BooleanOp::Intersect, doc, proofs).unwrap());
-            if k == 1.0 {
-                cut
+            let cut = run_with(&drum, &block, BooleanOp::Intersect, doc, proofs).unwrap();
+            if dent {
+                dented(&cut, DENT)
             } else {
-                stretched(&cut, k, doc)
+                curved(&cut)
             }
         };
         let (p, q) = (half(1.0), half(-1.0));
         for (a, b) in [(&p, &q), (&q, &p)] {
             let got = run_with(a, b, BooleanOp::Union, doc, proofs)
-                .unwrap_or_else(|e| panic!("{turn} {k}: {e:?}"));
+                .unwrap_or_else(|e| panic!("{turn} {dent}: {e:?}"));
             let v = volume(&got).unwrap();
-            let want = k * 250.0 * PI;
+            let want = if dent {
+                volume(&p).unwrap() + volume(&q).unwrap()
+            } else {
+                250.0 * PI
+            };
             assert!(
                 (v - want).abs() <= 1e-8 * want,
-                "{turn} {k}: {v} want {want}"
+                "{turn} {dent}: {v} want {want}"
             );
             let owed: Vec<_> = scx_brep::op::sampled_warnings(&got)
                 .iter()
@@ -1099,19 +1098,22 @@ fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
             let boundary = WarningKind::Sampled {
                 owed: Owed::BoundaryCurve,
             };
-            if k == 1.0 {
-                assert!(owed.is_empty(), "{turn} {k}: {owed:?}");
+            if !dent {
+                assert!(owed.is_empty(), "{turn} {dent}: {owed:?}");
             } else {
-                assert!(owed.contains(&boundary), "{turn} {k}: {owed:?}");
+                assert!(owed.contains(&boundary), "{turn} {dent}: {owed:?}");
             }
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let settings = Settings::new();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let found = scx_check::check(&got, &mut cx, scx_check::Scope::Full).unwrap();
-            assert!(found.list.is_empty(), "{turn} {k}: {:?}", found.list);
+            assert!(found.list.is_empty(), "{turn} {dent}: {:?}", found.list);
         }
     }
 }
+
+/// How far [`dented`] pushes a wall that is to be no cylinder and no revolution.
+const DENT: f64 = 1e-3;
 
 /// The wall of `body` (its one cylinder, as a NURBS) pushed out by `d` at one point halfway
 /// up, opposite its seam: its rims and its seam are where they were.
