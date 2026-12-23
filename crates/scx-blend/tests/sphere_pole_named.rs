@@ -44,12 +44,9 @@ enum Ends {
     Built(f64),
     /// Refused at the pole by its witness: a rail through it.
     Rail,
-    /// All three edges, joined, the seam at 200 degrees: a loop of the ball's face misses closing
+    /// All three edges, the seam at 200 degrees: a loop of the ball's face misses closing
     /// by a turn. A defect, the pole told beside it.
     Open,
-    /// All three edges, cut (row PF7490): the arcs' corner is not solved. A defect, the pole told
-    /// beside it.
-    Corner,
 }
 
 fn ends(body: &Brep, picks: &[[f64; 3]], r: f64, proofs: Proofs, case: &str) -> Ends {
@@ -84,7 +81,6 @@ fn ends(body: &Brep, picks: &[[f64; 3]], r: f64, proofs: Proofs, case: &str) -> 
             assert_eq!(*vertex, pole, "{case}");
             match e.name() {
                 "blend_finish" => Ends::Open,
-                "blend_corner_solve" => Ends::Corner,
                 _ => panic!("{case}: {e:?}"),
             }
         }
@@ -125,7 +121,7 @@ fn checked(b: &Brep, proofs: Proofs, case: &str) -> f64 {
 /// the rounded upright, the same section in the planes square to the rolling ball's path round it.
 #[test]
 fn a_blend_ending_on_a_balls_pole_builds_or_names_its_failure() {
-    use Ends::{Built, Corner, Open, Rail};
+    use Ends::{Built, Open, Rail};
     // the three edges, both arcs, one arc, the upright
     let volumes = [
         (
@@ -178,9 +174,8 @@ fn a_blend_ending_on_a_balls_pole_builds_or_names_its_failure() {
                     (
                         &[ARC_X, ARC_Y, up][..],
                         match (joined, seam < 100.0) {
-                            (true, true) => Built(all),
-                            (true, false) => Open,
-                            (false, _) => Corner,
+                            (_, true) => Built(all),
+                            (_, false) => Open,
                         },
                     ),
                     (&[ARC_X, ARC_Y], Built(arcs)),
