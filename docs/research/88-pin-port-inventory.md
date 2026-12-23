@@ -153321,3 +153321,61 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   `a_shelf_over_a_kept_hole_s_mouth_is_not_drilled`, `several_kept_cuts_open_each_at_its_own_mouth`, `a_kept_cut_leaves_a_concave_round_of_its_call_its_fill` against closed forms, and
   `a_leaning_mouth_beside_a_wall_or_under_a_shelf_cuts_only_itself` against the part rounded first.
 - sampled: none. retries: none. slow-downs: the hole down a wall, 2.6x (SD91's comment).
+
+  The hits past `tol` left are 1.002 to 1.011 `tol` off. That is the bound an overlap's end carries, stated on `CurveSurfaceHit::Overlap`:
+  every end the search gives is proved within `(1 + 1/64) tol` of the face (`near (1 + 1/64)` in `delta` keeps it so past a side too).
+  First the ends were placed by the width of their bracket, with a pad for the rounding of `t`: near `t = 1e6` that pad alone is 1.4e-8,
+  so an end could stand nearly two 64ths past, and no enclosure's width was in it (t2, 1231V). No line main answers rightly is lost: six runs along the rim end that
+  far past `tol`. The tests assert the bound, along the rim too.
+- Not fixed, the same on main: along a side of a leaning patch a search box at the floor whose feet's box proves nothing is undecided.
+- Tests: `nurbs_hits::` past a corner, past a side, a sheared patch, a round wall's side and corner and off its rim (radius 0.05,
+  1, 50), a line past a side the patch slows down past (0.5 to 3 `tol`, both directions), a line touching an edge at its corner (five roundings, both ends, both ways), a line along a side to a corner.
+  `a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises`: its upper bound was wrong. The curve rises as
+  `z = s^2`, so the overlap ends at `s = sqrt(sqrt(3) / 2 tol) = 9.306e-4`; the test had `sqrt(0.75e-6) = 8.66e-4`.
+  `faceface::loop_tests::a_whole_turn_between_near_ends_is_no_stub`; `an_open_section_whose_ends_meet_is_a_loop` now keeps the turn
+  read open, which it lost before.
+- Sampled: none. Retries: none. Slow-downs: a box at a side of the extent is read by its feet where the crossing test alone dropped it,
+  with three feet by Newton and the strips past the side; past a side the pieces are smaller, with one or two enclosures of the second
+  partials each. The tests both have, release, one core, millions of instructions, main / this branch: `nurbs_hits::` 31,797 / 37,447
+  (+17.8%), `nurbs_curve_hits::` 3,892 / 4,369 (+12.2%), `intersect_nurbs::` 149 / 156 (+4.9%), `line_nurbs_truth::` 1,949 / 2,012
+  (+3.2%), `nurbs_stretches::` 23,718 / 24,160 (+1.9%). Most of the first is two tests: a line tangent at a pole (11,264 / 14,313) and
+  a circle grazing an oblique cylinder (4,789 / 6,402).
+
+
+## PF7421 as built (2026-12-23): a blend that ends on an arc that turned back
+
+- Input: solidcraft#33590's plate, 35 x 10 x 25, its left side the arc of 225 degrees through (0, 0), (-7.5, 5) and (0, 10); its bottom
+  side blended. The arc leaves the corner outward, so the blend ends on the arc's cylinder carried on past the corner, inside the plate.
+- As found (main, Prove and Sample): right below 2.25. From there a chamfer took the bulge below y = 0 with it, a sound body 19.4 too small
+  at 2.26, 452.0 at 9.9; a round was refused (BL7n). The NURBS twin was refused from 2.26. The pin at 0711cd35e3 is right at every size.
+- Cause: the trace runs three sizes past the corner (WR-609). Short of the arc's far side the end is read as a run-out, and is right. Long
+  enough to reach that side, the leave onto the arc there was taken as the end. So the size at which the body went wrong was the trace's length.
+- Fix: `runout::turned_away`. A leave past the corner onto the cylinder's far side is no end: the rail runs out, and its end is its crossing with
+  the cylinder carried on from the corner (the pin's `rail_crossing_nearest`, `fillet_geom/p4.rs`; its gate `ends_on_the_closed_face` and
+  `a_rail_passes_over_the_closed_face`, `fillet_corner/topology/nx1_end/reach.rs`). The answer no longer depends on how far the trace runs. WR-609
+  itself is as it was.
+- Family (`runout::near_branch`): a straight edge between two planes, one size all along, ending on a cylinder, whose curved edge with the rail's
+  support leaves the corner away from the rail; a net counts where it is proved the plane, or the cylinder over its surface carried on too. There
+  the crossing is certain: as the size grows the rail moves parallel to itself, the inside of a cylinder is convex, so every line between the first
+  and the last crosses it twice, in and out, and the two never change places. Closed form, no scan. Every other end (a spline, a cone, a curved
+  support, a varying size) is as on main.
+- `runout::crossing`: in that family such a crossing lies on the side edge's curve carried on past the corner even where it is nearer the edge's far
+  end (sizes from 5 here, past half the open turn); it was read as past the far end and refused.
+- `Insert::past_last_arc`: an end face written as a NURBS cylinder is grown by its last arc's own polynomial, while the side edge's pcurve (an
+  angle on quarter arcs) goes on to a further arc: 6.1e-4 apart at size 3, 0.30 at 5, and 2.2e-8 a ten-thousandth of a radian past the arc. A use
+  that leaves the surface's own domain is fitted on the grown surface over its whole interval, its bound recorded; again where its other end moves.
+  Only the side edge and end face `turned_away` decided: elsewhere the case lab's half-round nose tilted 5 degrees
+  (`cylinder_out_of_nowhere`, `drafted_f2_3_nurbs` and `drafted_f2_9_nurbs`) would then be built on the continued cylinder, 134035.376
+  where 134035.450 is true and 133723.206 where 133729.368 is. Both stay refused (PF6136, PF6137).
+- D120: the end chosen here is what `Follow` means. For new rounds the tangent extension goes before it (PF6136), on this plate and the nose alike.
+- At exactly 2.25 the trace stops on the arc's far side itself; `runout::crossing` took that stop as the end. It runs out short of it too.
+- Open, wrong as on main: an arc a few degrees over a half turn (r 5.01) reads as running on smoothly from the edge and the blend ends square;
+  a chamfer of 9 on the nose tilted 5 degrees, whose rail passes the nose and leaves over the block's bottom (PF7728).
+- Open, refused as on main: a net whose end is run past its first arc where the trace does not reach the far side (`past_last_arc` is not asked).
+- Open: the NURBS twin from 7 up is refused as on main (BL7n); two blends of 5 each on this plate, which touch in a line, are refused (the
+  pin refuses too, "no room").
+- Differs from the pin on purpose: a round of 10, tangent to the plate's far side, builds the truth 706.930276 (the pin: no room), as before;
+  two blends of 5.2 build (the pin: too large).
+- From #35872 only its lone chamfers are taken here, the upright held to D59 (docs/12 `chamfer-section-chord-setback`).
+- Tests: `scx-blend` `pin_c28_arc_ends`.
+- sampled: no new site. retries: none. splits: none.
