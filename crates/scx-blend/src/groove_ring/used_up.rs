@@ -26,9 +26,9 @@ use super::corner_crease::Crossing;
 use super::{
     ABOVE, Arc, Arc1, BTreeMap, BTreeSet, Brep, Circle, Clipped, Contact, Curve, EdgeGeom, EdgeId,
     EdgeShape, EdgeUse, Extent1d, FaceId, FaceRecord, Flat, Frame, Groove, InsertError, KnotVector,
-    Length, Meridian, NurbsCurve, On, OnRim, Origin, Point2, Point3, Rail, RimNet, RimPiece,
-    Rolling, Run, Sense, ShellId, Surface, TAU, Torus, Turn, UseGeom, Vec2, Vec3, VertexId,
-    VertexRecord, Work, line, middle, near, past_the_rim, wrap,
+    Length, Meridian, NurbsCurve, On, OnRim, Origin, Point2, Point3, Profile, Rail, RimNet,
+    RimPiece, Rolling, Run, Sense, ShellId, Surface, TAU, Torus, Turn, UseGeom, Vec2, Vec3,
+    VertexId, VertexRecord, Work, line, middle, near, past_the_rim, wrap,
 };
 use scx_curve::Line;
 use scx_num::fmath;
@@ -144,11 +144,7 @@ fn at_corner(g: &Groove, v: Point3, r: f64) -> Option<(Point3, Three)> {
 /// The meridian of the ball at the corner `v` of a cylinder's rim, its foot on the wall there:
 /// what a round has for its own where no ball fits between the sphere and the wall.
 pub(super) fn corner_meridian(g: &Groove, v: Point3, r: f64, edge: Point3) -> Option<Meridian> {
-    let half = |p: Point3| {
-        let w = p - g.centre;
-        let h = w.dot(g.axis);
-        [(w - g.axis * h).length(), h]
-    };
+    let half = |p: Point3| g.half(p);
     let (c, section) = at_corner(g, v, r)?;
     let (s, big) = g.ball;
     Some(Meridian {
@@ -157,6 +153,7 @@ pub(super) fn corner_meridian(g: &Groove, v: Point3, r: f64, edge: Point3) -> Op
         ball: half(section.0[0]),
         sphere: ((s - g.centre).dot(g.axis), big),
         edge: half(edge),
+        profile: Profile::Ball(r),
     })
 }
 
@@ -428,36 +425,29 @@ impl Work<'_, '_, '_> {
         self.clear(gone.iter().chain(edges))
     }
 
-    /// The round rolled past the whole rim: its face, a band of its torus all the way round.
+    /// The round or chamfer `m` rolled past the whole rim: its face, a band of its torus or cone
+    /// all the way round.
     pub(super) fn past_all(
         &mut self,
         body: &Brep,
         g: &Groove,
         rim: &[Stretch],
         edges: &[EdgeId],
-        r: f64,
+        m: &Meridian,
     ) -> Result<FaceId, InsertError> {
         let refused = self.bad;
         let bad = || refused.clone();
         let first = *edges.first().ok_or_else(bad)?;
-        let m = Meridian::of(g, r, middle(body, first).ok_or_else(bad)?).ok_or_else(bad)?;
         let start = rim.first().ok_or_else(bad)?.ends[0];
         let radial = |p: Point3| {
             let w = p - g.centre;
             let h = w.dot(g.axis);
             (w - g.axis * h, h)
         };
-        // the height at which the round's outer side is `rho` from the axis
-        let height = |rho: f64| {
-            let d = rho - m.centre[0];
-            let s = (r - d) * (r + d);
-            (s > 0.0).then(|| m.centre[1] + g.up * s.sqrt())
-        };
         let x = crate::crease::unit(radial(self.point(start)?).0).ok_or_else(bad)?;
         let ball_at = m.contact(g, x, m.ball, -m.ball[0]).ok_or_else(bad)?;
         let ball_face = self.ball_face(body, g, first)?;
-        let round = m.torus(g, x, r).ok_or_else(bad)?;
-        let torus = Surface::Torus(round);
+        let torus = m.surface(g, x).ok_or_else(bad)?;
         let ball = self.clip(ball_face, edges, &ball_at, &BTreeMap::new(), &mut [], first)?;
 
         // the upright edges run on to the round, their ends on it in the corners' place
@@ -477,7 +467,7 @@ impl Work<'_, '_, '_> {
             let v = s.ends[0];
             let p = self.point(v)?;
             let (out, h) = radial(p);
-            let to = height(out.length()).ok_or_else(bad)?;
+            let to = m.height(g, out.length()).ok_or_else(bad)?;
             if v == start {
                 top = [out.length(), to];
             }
@@ -514,15 +504,16 @@ impl Work<'_, '_, '_> {
         }
 
         let mut creases: Vec<(Arc1, EdgeUse)> = Vec::with_capacity(rim.len());
-        let (lo, hi) = (m.tube(m.wall), m.tube(m.ball));
+        let lo = m.along(m.wall).ok_or_else(bad)?;
+        let hi = m.along(m.ball).ok_or_else(bad)?;
         let vs = Extent1d::new(lo.min(hi), lo.max(hi)).ok_or_else(bad)?;
-        let band = super::band(&round, vs).ok_or_else(bad)?;
+        let band = m.band(&torus, vs).ok_or_else(bad)?;
         for s in rim {
             let f = s.on.face();
             let (surface, fbox) = {
                 let face = self.draft.face(f).ok_or_else(bad)?;
                 let fbox = face.uv_box().ok_or_else(bad)?;
-                past_the_rim(&face.record().surface, fbox, &torus)
+                past_the_rim(&face.record().surface, fbox, m.reach())
             };
             let (arc, on_round, on_face) = match s.on {
                 Outer::Flat(_) => {
@@ -537,7 +528,7 @@ impl Work<'_, '_, '_> {
                     (arc, on_round, on_face)
                 }
                 Outer::Turned(_, radius) => {
-                    let h = height(radius).ok_or_else(bad)?;
+                    let h = m.height(g, radius).ok_or_else(bad)?;
                     let at = Frame::new(g.centre + g.axis * h, g.axis, x).ok_or_else(bad)?;
                     let circle = Circle::new(at, Length::from_mm(radius), Sense::Forward)
                         .map_err(|_| bad())?;
@@ -562,7 +553,7 @@ impl Work<'_, '_, '_> {
         let under = ball.arcs.first().ok_or_else(bad)?.clone();
         let sphere = self.draft.face(ball_face).ok_or_else(bad)?.record().clone();
         let sides = self.sides(&torus, &sphere, &under, first)?;
-        self.ring(g, &m, x, r, [&wall, &ball], &creases, (top, sides), first)
+        self.ring(g, m, x, [&wall, &ball], &creases, (top, sides), first)
     }
 
     /// The edge on `circle`, whose angle is the azimuth about `at`'s frame, from `ends[0]` on
