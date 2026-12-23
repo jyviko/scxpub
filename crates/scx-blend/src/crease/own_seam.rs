@@ -52,7 +52,16 @@ pub(super) fn at_corners(
         };
         let mut next = now.clone();
         let turned = or_left(
-            turn_seam_through_fitting(&mut next, face, to, false, cx.doc, budget, cx.stop),
+            turn_seam_through_fitting(
+                &mut next,
+                face,
+                to,
+                false,
+                cx.doc,
+                cx.settings.proofs,
+                budget,
+                cx.stop,
+            ),
             cx.trace,
         );
         // where another round's seam still ends on the line there, the line is joined when that
@@ -61,7 +70,7 @@ pub(super) fn at_corners(
         let joined = turned.is_ok()
             && (shared
                 || next
-                    .join_curves_at_fitting(left, cx.doc, budget, cx.stop)
+                    .join_curves_at_fitting(left, cx.doc, cx.settings.proofs, budget, cx.stop)
                     .is_ok());
         if joined {
             *now = next;

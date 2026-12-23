@@ -790,8 +790,23 @@ impl Draft {
     /// [`PcurveWriteError::Absent`] for a face the draft does not hold; otherwise as
     /// [`Draft::exact_loops`]. The face is unchanged on error.
     pub fn write_pcurves(&mut self, face: FaceId, doc: &Document) -> Result<(), PcurveWriteError> {
+        self.write_pcurves_under(face, doc, Proofs::Prove)
+    }
+
+    /// [`Draft::write_pcurves`] under the caller's `proofs`, as [`Draft::exact_loops_under`]
+    /// takes them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::write_pcurves`]. The face is unchanged on error.
+    pub fn write_pcurves_under(
+        &mut self,
+        face: FaceId,
+        doc: &Document,
+        proofs: Proofs,
+    ) -> Result<(), PcurveWriteError> {
         let (surface, loops) = self.face_uses(face)?;
-        let written = self.exact_loops(&surface, &loops, doc)?;
+        let written = self.exact_loops_under(&surface, &loops, doc, proofs)?;
         self.set_uses(face, written)
     }
 

@@ -1107,6 +1107,33 @@ fn two_seams_that_end_at_one_place_both_go_to_a_corner() {
     assert_eq!((out.edges().count(), out.vertices().count()), (48, 30));
 }
 
+/// Row `PF7454`: turning a seam and joining its line write each use anew, and how far a use stands
+/// off its edge is read at the pin's samples under `Proofs::Sample`, recorded so, as a Boolean's
+/// uses are; under Prove every such distance is proved. One body either way.
+#[test]
+fn a_turned_seams_uses_are_measured_as_the_caller_asks() {
+    use scx_num::cert::{Basis, Owed};
+    let b = capped(14.0, [0.0; 3]);
+    let edges = all_of(&b);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let what = format!("{proofs:?}");
+        let got = built(&b, &[chamfer(edges.clone(), 1.0)], proofs)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        holds(&got, 7_559.811_157_221, WITHIN, &edges, &what);
+        let out = &got.done.body;
+        assert_eq!((out.edges().count(), out.vertices().count()), (48, 30));
+        let owed = Basis::Deferred {
+            owed: Owed::PcurveEdgeGap,
+        };
+        let seen = out
+            .edges()
+            .flat_map(|e| e.uses().collect::<Vec<_>>())
+            .filter(|u| u.bound().is_some_and(|r| r.basis == owed))
+            .count();
+        assert_eq!(seen > 0, proofs == Proofs::Sample, "{what}: {seen}");
+    }
+}
+
 /// Off centre by 0.3 and 0.5 every seam still ends at a corner: no vertex joins just the two
 /// halves of one sharp line and a seam.
 #[test]
