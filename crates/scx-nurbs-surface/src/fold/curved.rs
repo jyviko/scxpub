@@ -15,7 +15,7 @@
 //!   those of `f` and `g` differ by less than `4 / pi`. The normal of a mean gradient lies in
 //!   every convex cone that holds the sheet's normals, and one sheet's are turned over: a cone
 //!   that holds both holds two directions `180 - 2 atan(2 / pi) = 115` degrees apart or more. A
-//!   part whose normals lie in one cone of half that ([`NARROW`]) holds no fold.
+//!   part whose normals lie in one cone of less than half that ([`NARROW`]) holds no fold.
 //! - *The room.* Let `A` be the least stretch of the mean of the partials over any set of points
 //!   of the part, and `B` bound the second derivatives. The two points over the disc's centre are
 //!   less than the zone apart, so less than `zone / A` in the parameters, and the partials there
@@ -112,9 +112,9 @@ const TURNED: f64 = -0.173;
 /// one.
 const REACH: f64 = 8.0;
 
-/// The cosine of the half angle of a cone of normals that holds no fold: 57.5 degrees, below
-/// `90 - atan(2 / pi)` (module docs).
-const NARROW: f64 = 0.537_3;
+/// The cosine of the half angle of a cone of normals that holds no fold: 57.4 degrees, 2e-3 below
+/// `90 - atan(2 / pi)` (module docs), for what the net is moved by ([`MOVED`]).
+const NARROW: f64 = 0.538_8;
 
 /// How often larger than its rounding a normal must be to have a direction.
 pub(super) const CLEAR: f64 = 1e3;
@@ -124,9 +124,10 @@ pub(super) const CLEAR: f64 = 1e3;
 const HELD: f64 = 8.0;
 
 /// The parts of the zone control points are moved by, together, to make coefficients of the normal
-/// that vanish 0. The surface moved covers a disc wider than the zone as often, less a rim that
-/// wide, in a slab that much thicker: the angle of [`NARROW`] is less by four times this at most,
-/// and it stands 3e-4 below.
+/// that vanish 0. With `e` for it, the surface moved covers a disc wider than the zone as often,
+/// less a rim that wide, in a slab that much thicker, and it may step by `2 e` zones between two
+/// cells of a block, on lines no longer in the disc than a few of its radii. Each changes the mean
+/// gradient of the module docs by a few `e`, and the angle of [`NARROW`] leaves 40.
 const MOVED: f64 = 5e-5;
 
 /// How often the slab is laid again about a turn, and the halvings that cut cells to it.
@@ -462,6 +463,10 @@ fn vanishing(p: &Bounded3, cell: &Cell, side: Option<Side>, most: f64) -> (Vec<Z
         let w = weights.and_then(|w| w.get(i * (dv + 1) + j));
         w.copied().unwrap_or(1.0)
     };
+    // the rounding of what is read here
+    let heaviest = weights.map_or(1.0, |w| w.iter().copied().fold(0.0, f64::max));
+    let size = points.iter().map(|p| p.length()).fold(0.0, f64::max);
+    let slack = gamma(16) * size * heaviest / cell.least_weight();
     // how far the shorter of two is from the line of the other
     let apart = |a: Vec3, b: Vec3| {
         let longer = a.length().max(b.length());
@@ -473,6 +478,7 @@ fn vanishing(p: &Bounded3, cell: &Cell, side: Option<Side>, most: f64) -> (Vec<Z
     };
     let (mut zeros, mut off) = (Vec::new(), 0.0);
     let mut take = |zero: Zeros, by: f64| {
+        let by = by + slack;
         if off + by < most {
             off += by;
             zeros.push(zero);
@@ -540,7 +546,7 @@ fn vanishing(p: &Bounded3, cell: &Cell, side: Option<Side>, most: f64) -> (Vec<Z
             );
         }
     }
-    (zeros, off * (1.0 + gamma(16)))
+    (zeros, off * (1.0 + gamma(4)))
 }
 
 /// The side of a cell drawn to a point, and that point from the cell's base.
