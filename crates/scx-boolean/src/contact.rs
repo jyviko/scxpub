@@ -3673,7 +3673,8 @@ fn farthest(c: &Curve, t: Extent1d, p: Point3) -> f64 {
 /// How far apart two points of `c` over `t` can be, bounded, in mm.
 fn length_over(c: &Curve, t: Extent1d) -> f64 {
     let p = c.point_over(Ivl::new(t.min(), t.max()));
-    let d = p - p;
+    let side = |x: Ivl| Ivl::from(x.hi).sub_ulp(Ivl::from(x.lo));
+    let d = Vec3::new(side(p.x), side(p.y), side(p.z));
     d.dot(d).sqrt().hi
 }
 
@@ -6166,6 +6167,9 @@ mod on_rails_tests {
         );
     }
 
+    /// The `x` of each contact of an edge and a face, and the spans.
+    type Met = Result<(Vec<f64>, Vec<Span>), BooleanError>;
+
     /// Where the plate's top edge `e` meets the wall `own` of `boss`, which stands on the plate on
     /// its foot, the wall's stated rail, through [`ef`], the plate first and then second: the `x`
     /// of each contact, and the spans.
@@ -6174,7 +6178,7 @@ mod on_rails_tests {
         e: EdgeId,
         (boss, foot, own): (&Brep, EdgeId, FaceId),
         budget: u64,
-    ) -> [Result<(Vec<f64>, Vec<Span>), BooleanError>; 2] {
+    ) -> [Met; 2] {
         [Side::A, Side::B].map(|side| {
             let (a, b) = match side {
                 Side::A => (&plate.0, boss),
@@ -6247,11 +6251,7 @@ mod on_rails_tests {
 
     /// [`on_its_foot`] for the plate's edge `y = 0` from `from` to `to` and a block whose front
     /// wall stands on a spline.
-    fn on_a_spline(
-        [from, to]: [f64; 2],
-        spline: (usize, &[f64]),
-        net: &[[f64; 2]],
-    ) -> [Result<(Vec<f64>, Vec<Span>), BooleanError>; 2] {
+    fn on_a_spline([from, to]: [f64; 2], spline: (usize, &[f64]), net: &[[f64; 2]]) -> [Met; 2] {
         let plate = block([from, -4.0, 0.0], [to - from, 4.0, 10.0]);
         let e = edge(&plate.0, [0.5 * (from + to), 0.0, 10.0]);
         let doc = Document::default();
@@ -6308,7 +6308,7 @@ mod on_rails_tests {
     #[test]
     fn a_rail_woven_about_an_edge_is_covered_or_refused() {
         const N: u32 = 2050;
-        let c = 2.0_f64.powi(-26) / 32.0;
+        let c = 1.0 / f64::from(1_u32 << 26) / 32.0;
         let pieces: Vec<[f64; 4]> = (0..N)
             .map(|i| {
                 let c = if i % 2 == 0 { c } else { -c };
