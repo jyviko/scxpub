@@ -53,7 +53,9 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{Contact, Intersection, Rims};
-use scx_surface::{Closed, Contact as HitContact, CurveSurfaceHit, Cylinder, Surface};
+use scx_surface::{
+    Closed, Contact as HitContact, CurveSurfaceHit, Cylinder, Surface, SurfaceError,
+};
 
 use crate::contact::size_of;
 use crate::error::BooleanError;
@@ -958,7 +960,7 @@ impl<'a> Walls<'a> {
         let res = ops.a.resolution();
         // the corner is apart from the wall, however near
         let apart = e.ends().map(|v| v == corner.id());
-        let hits = scx_surface::intersect_curve_apart(
+        let hits = match scx_surface::intersect_curve_apart(
             curve,
             interval,
             wall.surface(),
@@ -967,17 +969,21 @@ impl<'a> Walls<'a> {
             apart,
             budget,
             stop,
-        );
+        ) {
+            Ok(hits) => hits,
+            Err(SurfaceError::Exhausted(e)) => return Err(BooleanError::of_budget(e)),
+            Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
+            // not told: the edge against the wall is read as before
+            Err(_) => return Ok(None),
+        };
         let corner = corner.point();
-        let Ok(
-            [
-                CurveSurfaceHit::Point {
-                    point: p,
-                    contact: HitContact::Crossing,
-                    ..
-                },
-            ],
-        ) = hits.as_deref()
+        let [
+            CurveSurfaceHit::Point {
+                point: p,
+                contact: HitContact::Crossing,
+                ..
+            },
+        ] = hits.as_slice()
         else {
             return Ok(None);
         };
