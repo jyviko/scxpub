@@ -17,13 +17,14 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_make::loft::{Loft, Section as Profile, loft};
+use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::Segment;
+use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
@@ -562,34 +563,52 @@ fn a_chamfer_whose_net_wall_twists_along_the_rim_is_refused() {
     }
 }
 
-/// A wall ruled as the one above but turning by `1e-8`: its corners `1e-7` off a
-/// plane, at home and moved off by a kilometre alike. The chamfer 3 takes the triangle of its
-/// legs less what stands past the wall behind, 29/7 of the section, 120 by 60 long.
+/// A wall bulging `3 h s (1 - s)`, `h = 1e-6`, over its 20 across: `10 h` more section than flat,
+/// and 3 along it square to the edge to `1e-13`. Its chamfer 3 is built at home and 1 km off, and
+/// takes the triangle of its legs less what stands past the wall behind, 29/7 of the section, to
+/// a few `h`.
 #[test]
 fn a_chamfer_on_a_near_plane_net_wall_is_built_at_home_and_moved_off() {
-    const OFF: f64 = 1e-7;
+    const H: f64 = 1e-6;
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let outline = vec![
+        Segment::line(p(10.0, 0.0), p(20.0, 0.0)),
+        Segment::cubic(
+            p(20.0, 0.0),
+            p(20.0 + H, 20.0 / 3.0),
+            p(20.0 + H, 40.0 / 3.0),
+            p(20.0, 20.0),
+        ),
+        Segment::line(p(20.0, 20.0), p(18.0, 20.0)),
+        Segment::line(p(18.0, 20.0), p(10.0, 0.0)),
+    ];
+    let region = Region::new(outline, vec![], Document::default().resolution()).unwrap();
     for x0 in [0.0, 1e6] {
-        let level = |z: f64| Frame::new(Point3::new(x0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
-        let outline = |foot: f64| {
-            let p = [(10.0, 0.0), (foot, 0.0), (20.0, 20.0), (18.0, 20.0)]
-                .map(|(x, y)| Point2::new(x, y));
-            (0..4)
-                .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
-                .collect::<Vec<_>>()
-        };
+        let at = Frame::new(Point3::new(x0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
         let body = within(Proofs::Prove, |cx| {
-            loft(
-                &[
-                    Profile::new(level(0.0), outline(20.0 - OFF)),
-                    Profile::new(level(LONG), outline(20.0 + OFF)),
-                ],
-                &Loft::new(),
-                cx,
-            )
+            extrude(&region, &at, Span::new(mm(0.0), mm(LONG)), cx)
         })
         .unwrap()
         .body;
         let body = all_nets(&body);
+        let of = |b: &Brep| {
+            volume(
+                b,
+                RelAccuracy::new(1e-12).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        };
+        let before = of(&body);
+        // the bulge, 6e-4, is in the body: no maker took the wall for a plane
+        let bulging = LONG * (120.0 + 10.0 * H);
+        assert!(
+            (before - bulging).abs() < 1e-4,
+            "from {x0}: {before}, want {bulging}"
+        );
         let e = body
             .edges()
             .find(|e| {
@@ -608,8 +627,15 @@ fn a_chamfer_on_a_near_plane_net_wall_is_built_at_home_and_moved_off() {
             };
             let got = within(proofs, |cx| blend(&body, &[ask], cx))
                 .unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            let want = LONG * (120.0 - 29.0 / 7.0);
-            holds(&got.done.body, 6, want, proofs, &name);
+            let built = &got.done.body;
+            let report = within(proofs, |cx| scx_check::check(built, cx, Scope::Full)).unwrap();
+            assert!(report.is_clean(), "{name}: {report:?}");
+            assert_eq!(built.faces().count(), 6, "{name}");
+            let (taken, want) = (before - of(built), LONG * 29.0 / 7.0);
+            assert!(
+                (taken - want).abs() < LONG * 5.0 * H,
+                "{name}: {taken}, want {want}"
+            );
         }
     }
 }

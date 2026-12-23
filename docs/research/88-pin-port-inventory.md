@@ -151643,8 +151643,8 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Mapping: `bound_open_fillet_ends`, `trim_at_creases` -> `scx_blend::cone_wall` (partial: regions proved apart, one Boolean each).
 - Tests: scx-blend `net_slit_chamfer.rs`, both proof modes, Full clean, against closed forms: both rims, either rim, a hollow end face, a rim
   with another edge at another size, two unequal distances, a rail that leaves past a flat end face; refused: a boss in a region's way,
-  regions that meet, a wall that bends, a ruled wall that twists 11 degrees (one that twists `1e-8` is built, at home and moved off), a net
-  rim asked by an angle. An edge asked by an angle
+  regions that meet, a wall that bends, a ruled wall that twists 11 degrees, a net rim asked by an angle. A wall that bulges
+  `1e-6` is built, at home and moved off. An edge asked by an angle
   beside a net rim keeps its angle, in either order.
 - slow-downs: the slit on nets, op only, release, instructions:u best of 3 on one core: 968 M Sample, 996 M Prove, against the pin's
   503 M (1.9x), before the lean's bound and the rebase; main refused it after 95 M and 126 M. On `cone_wall.rs`'s wedge at 0.4, chamfer 1.5 and round 1.5 cost main's to 1 M.
