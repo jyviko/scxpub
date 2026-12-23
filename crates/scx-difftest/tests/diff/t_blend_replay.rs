@@ -4865,6 +4865,11 @@ fn on_curved_t_near(
                 (v - truth).abs() <= within,
                 "{at}: {v} against the ball's {truth} (the pin's {pin})"
             );
+            // a deferred round's edge on `T` is its fit, not within the 1e-9 asked below;
+            // scx-blend's `odd_edge` holds these bodies to the Full check in both modes
+            if crate::proofs::proofs().defers() {
+                return;
+            }
         }
     }
     // the edges on T within `within`: the side within 1e-9, a rail within the accuracy of
@@ -6254,6 +6259,14 @@ fn a_concave_nxn_corner_on_an_offset_face_matches_the_pins_volume() {
     }
 }
 
+/// The `Full` check lists nothing on `done`: every face, seam and pair of the rolled corner, which
+/// has no one corner face to look at (row `PF7279`).
+fn nothing_found_in_full(done: &Brep, at: &str) {
+    let doc = Document::default();
+    let f = scx_check::check(done, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+    assert!(f.list.is_empty(), "{at}: {:?}", f.list);
+}
+
 /// Row `PF1664` close-out (blend-rails-6): the concave N x N corner on a twisted sweep `T`
 /// (`twisted_wall(0.1)`) with `K` 1.0 is the rolled ball, at its volume from outside the kernel
 /// (row `PF7279`). The pin's 899.349563507793 (probe at ba1011fe0d) fails the pin's own check.
@@ -6274,7 +6287,7 @@ fn a_concave_nxn_corner_on_a_twisted_sweep_face_builds_at_k_1() {
 /// probe at ba1011fe0d). scx refused it at the corner's twists (`TwistsIncompatible`,
 /// residual 3.4e-7 against the bar 7.0e-8): a cubic window image of `T` held its `S_uu` to
 /// only 6.6e-6. On the quintic window image the twists agree to 2e-12. The exact fill
-/// builds a clean solid, G1 to every side. Since row `PF7279` `K`'s round goes first and the
+/// built a clean solid, G1 to every side. Since row `PF7279` `K`'s round goes first and the
 /// volume is the rolled ball's, from outside the kernel, 2.0e-6 of it over the pin's.
 #[test]
 fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
@@ -6287,12 +6300,7 @@ fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
     .unwrap_or_else(|e| panic!("sweep 0.3: {e}"));
     clean_solid_near(&done, "sweep 0.3", 898.332_177_987, 1e-9);
     no_trim_findings(&done, "sweep 0.3");
-    let near = |p: Point3| p.x > 2.0 && (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
-    let worst = corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
-    assert!(
-        worst < scx_num::consts::PARALLEL_ANGLE_RAD,
-        "sweep 0.3: seam angle {worst:.3e}"
-    );
+    nothing_found_in_full(&done, "sweep 0.3");
 }
 
 /// Row `PF2527`: `PT67h` on a procedural `T`, every edge of the twisted-sweep L-step
@@ -6300,7 +6308,7 @@ fn pf2526_a_concave_nxn_corner_on_a_twisted_sweep_face_at_k_0_3_builds() {
 /// is parametrised up to 8.6e-6 apart from the traced rail; its pcurve is now fitted by
 /// inversion), then at 1.5 at the corner (`SideLeavesTangentPlane`: the side on `T` crossed
 /// three of the window image's knots and `compose` kept one cut, docs/12
-/// `mx-compose-unsorted-cuts`). Both build solids, G1 at the corner (3.4e-11 / 9.0e-11 rad).
+/// `mx-compose-unsorted-cuts`). Both build solids with nothing in the `Full` check.
 /// The volumes are the rolled ball's, from outside the kernel (row `PF7279`). The pin builds 880.391891145404 and 851.851713991602 (44
 /// faces, valid; probe at ba1011fe0d), and its fill kinks against its neighbour by 4.4e-4 /
 /// 2.7e-4 rad (docs/12 `concave-nxn-fitted-t-fill-seam`).
@@ -6312,14 +6320,7 @@ fn pf2527_the_pt67h_fill_on_a_twisted_sweep_face_builds() {
         let done =
             curved_side(&blk, &side, r, r).unwrap_or_else(|e| panic!("PT67h sweep {r}: {e}"));
         clean_solid_near(&done, &format!("PT67h sweep {r}"), scx, 1e-9);
-        let near =
-            |p: Point3| p.x > 2.0 && (-1.0..3.5).contains(&p.y) && (-2.0..2.0).contains(&p.z);
-        let worst =
-            corner_seam_angle(&done, &near).expect("the corner face, its sides and normals");
-        assert!(
-            worst < scx_num::consts::PARALLEL_ANGLE_RAD,
-            "PT67h sweep {r}: seam angle {worst:.3e}"
-        );
+        nothing_found_in_full(&done, &format!("PT67h sweep {r}"));
     }
 }
 
