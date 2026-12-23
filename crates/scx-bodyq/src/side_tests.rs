@@ -379,6 +379,60 @@ fn osculating_surfaces_read_no_side() {
     assert_eq!(sides(&c, &d, &on), None);
 }
 
+/// A wall along `y` over the clamped spline of `x = t` and the heights `z` over `[0, 2]`, with
+/// one knot at 1.
+fn wall(degree: usize, z: &[f64]) -> Surface {
+    let knots: Vec<f64> = core::iter::repeat_n(0.0, degree + 1)
+        .chain([1.0])
+        .chain(core::iter::repeat_n(2.0, degree + 1))
+        .collect();
+    let points = z
+        .iter()
+        .zip(knots[1..].windows(degree))
+        .flat_map(|(&z, k)| {
+            let x = k.iter().sum::<f64>() / degree as f64;
+            [[x, -1.0, z], [x, 1.0, z]]
+        })
+        .collect();
+    Surface::from(
+        scx_nurbs_surface::NurbsSurface::new(
+            scx_nurbs::KnotVector::new(degree, knots.clone()).unwrap(),
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(z.len(), 2, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    )
+}
+
+/// A cubic wall in the floor `z = 0` over `x` in `[0, 1]` and leaving it with equal curvature
+/// at `x = 1` agrees with it to second order there, and its points known to a rounding (2e-15
+/// to either side, as a turned copy's are) say no more: no side, whichever way the rounding
+/// bends it (PF7486). A quadratic one leaves with curvature `2 h / 4`, a side at any height that
+/// is a height.
+#[test]
+fn a_wall_leaving_a_floor_with_equal_curvature_reads_no_side() {
+    let y = line([1.0, 0.0, 0.0], Y);
+    let on = along(&y, [-0.5, 0.5], Contact::Tangent);
+    let floor = plane([0.0; 3], Z, X, Forward);
+    for e in [0.0, 2e-15, -2e-15] {
+        for end in [1.0, -1.0] {
+            let cubic = wall(3, &[e, -e, e, -e, end]);
+            assert_eq!(sides(&cubic, &floor, &on), None, "{e:e}, {end}");
+            assert_eq!(sides(&floor, &cubic, &on), None, "{e:e}, {end}");
+        }
+    }
+    // A floor turned by rounding alone: a slope of 1.2e-14 is no crossing.
+    let flat = wall(3, &[0.0, 0.0, 0.0, 0.0, 1.0]);
+    let turned = plane([1.0, 0.0, 0.0], [-1.2e-14, 0.0, 1.0], Y, Forward);
+    assert_eq!(sides(&flat, &turned, &on), None);
+    assert_eq!(sides(&turned, &flat, &on), None);
+    for (end, side) in [(1e-6, Front), (1.0, Front), (-1e-6, Back)] {
+        let square = wall(2, &[2e-15, -2e-15, 2e-15, end]);
+        assert_eq!(sides(&square, &floor, &on), Some([side, side]), "{end:e}");
+    }
+}
+
 // Touch points.
 
 /// `f`: the plane `z = 0`; `g`: the sphere of radius 2 about `(0, 0, 2)`, touching at the

@@ -142,6 +142,7 @@ mod nurbs_ray;
 mod offset;
 mod one_plane;
 pub mod one_to_one;
+pub mod parting;
 pub mod patch;
 mod pcurve;
 mod pieces;
