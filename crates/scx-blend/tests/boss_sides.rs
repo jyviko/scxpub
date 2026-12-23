@@ -139,8 +139,8 @@ fn strips(xs: [f64; 2], to: f64, span: impl Fn(f64) -> [f64; 2]) -> f64 {
     (0..n)
         .map(|i| {
             let s = w * (f64::from(i) + 0.5);
-            let [a, b] = span(c - h * s.cos());
-            (b.min(to) - a.max(0.0)).max(0.0) * h * s.sin() * w
+            let [a, b] = span(c - h * scx_num::fmath::cos(s));
+            (b.min(to) - a.max(0.0)).max(0.0) * h * scx_num::fmath::sin(s) * w
         })
         .sum()
 }
@@ -512,7 +512,7 @@ fn a_thin_tip_between_two_nearly_upright_walls_is_not_cut_off() {
         let b = union(&base(x), &wedge);
         let tip = |b: &Brep, z: f64| {
             b.vertices()
-                .map(|v| v.point())
+                .map(scx_brep::Vertex::point)
                 .filter(|p| (p.z - z).abs() < 1e-6 && (p.y - 3.0).abs() < 1e-4)
                 .map(|p| p.x - x - 20.0)
                 .reduce(f64::min)
