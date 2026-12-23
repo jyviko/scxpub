@@ -217,6 +217,16 @@ fn a_copy_s_mass_from_its_source_s_is_its_own() {
     assert!(shared > declined, "{shared} shared, {declined} not");
 }
 
+/// The pin's coil wire: two pcurves at its start run 1.2e-6 below the first knot of the tube's net,
+/// farther than a trim is read past an end, so its copy measures itself.
+#[test]
+fn a_coil_wire_trimmed_past_its_net_is_declined() {
+    let text = include_str!("data/pf1779/coil-wire-control.txt");
+    let b = scx_record::read_text(text, &Document::default(), scx_record::Limits::DEFAULT).unwrap();
+    let a = Affine::translation(Vec3::new(70.0, 50.0, 30.0));
+    assert!(Placement::between(&b, &moved(&b, &a), &a).is_none());
+}
+
 /// The map to the bit: nothing is off, so nothing past the rounding of the reading is added.
 #[test]
 fn an_exact_copy_adds_nothing() {

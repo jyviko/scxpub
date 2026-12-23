@@ -29,6 +29,19 @@
 //!   the control points that act there.
 //! - A strip and a fan are ruled between points bounded so.
 //!
+//! **How often a place is covered.** The integral takes `F` over the uv by the signed count
+//! `m(u, v)` of the boundary's crossings of the line `u` above `v`, `u` read in one period. The
+//! boundary closes but for whole periods, and its turns along `u` cancel (`face::pieces` refuses
+//! the rest), so the crossings of each line cancel in sum and `|m|` is at most half their number,
+//! and zero outside the pieces' own range `H` of `v`. Over a stretch of `u` the sum of all visits is
+//! therefore at most `∫∫ |m| <= H ∫|du| / 2`, the `|du|` run there by all the pieces, whatever
+//! their lift: a rectangle's own area, more for a hole, a lap of any width or a thread of many
+//! turns, and never less than the visits, also where windings cancel. Every integral above is
+//! charged by it, a net's per knot span of `u`, the lifts of `v` each their length; the largest
+//! values are not. Nothing is asked of the face: one that laps itself pays for it, and where
+//! that is over the accuracy the copy is integrated. The pieces' ends meet to a rounding `g`: closing the
+//! gaps adds `g / 2`, and leaving them out again `g`, to `∫|du| / 2` ([`Run::loose`]).
+//!
 //! **The walls.** A flux through a patch changes by its field's divergence over the volume
 //! swept and by the flux through the wall its boundary sweeps, at most the field there times
 //! `e` times the boundary's length. Neighbours' walls cancel only where their images of an
@@ -68,6 +81,10 @@ const UP: f64 = 1.0 + 16.0 * NEARLY_RIGID;
 const QUARTER: f64 = 4.0 * (core::f64::consts::SQRT_2 - 1.0);
 /// The parts a curved pcurve is enclosed in.
 const PARTS: u32 = 4;
+/// How often a part is halved that is not read closely ([`loosely`]): a curve traced on a cylinder
+/// turns with no useful bound over a part of half a turn or more, and a thread's edge has many
+/// turns in one.
+const HALVINGS: u32 = 8;
 /// How far past a net's end, of its end span, a trim may run: a rounding of its uv. The net's
 /// end pieces run on there, bounded in [`net_patch`]; a trim farther out is not read.
 const PAST: f64 = 1e-9;
@@ -168,20 +185,89 @@ fn off_frame(a: &Affine, f: &Frame, g: &Frame) -> (f64, f64) {
     (off_point(a, f.origin(), g.origin()), sum.sqrt())
 }
 
+/// A part of a piece, along `u`.
+#[derive(Clone, Copy)]
+struct Part {
+    lo: f64,
+    hi: f64,
+    /// The length it runs, at most.
+    along: f64,
+    /// Whether it runs one way only, so over each `u` of its range at most once.
+    once: bool,
+}
+
 /// The uv a face's pieces run over, and the lengths they run along `u` and along `v`.
 struct Run {
     lo: [f64; 2],
     hi: [f64; 2],
     along: [f64; 2],
+    parts: Vec<Part>,
+    /// What the gaps between the pieces' ends may add to half the length run along `u`.
+    loose: f64,
+}
+
+impl Run {
+    fn empty() -> Self {
+        Self {
+            lo: [f64::INFINITY; 2],
+            hi: [f64::NEG_INFINITY; 2],
+            along: [0.0; 2],
+            parts: Vec::new(),
+            loose: 0.0,
+        }
+    }
+
+    /// The visits of all the `u` in the span `[a, b]`, summed: half the length the pieces run
+    /// there, in any period. Times a range of `v` it bounds what the integral covers.
+    fn visits(&self, (a, b): (f64, f64), period: Option<f64>) -> f64 {
+        let run: f64 = self
+            .parts
+            .iter()
+            .map(|p| {
+                let over = overlap((a, b), period, (p.lo, p.hi));
+                if p.once || over <= 0.0 {
+                    over.min(p.along)
+                } else {
+                    p.along
+                }
+            })
+            .sum();
+        0.5 * run + self.loose
+    }
+
+    /// The visits of every `u`.
+    fn all_visits(&self) -> f64 {
+        0.5 * self.parts.iter().map(|p| p.along).sum::<f64>() + self.loose
+    }
+}
+
+/// The length of `[lo, hi]` inside the span `[a, b]`, in every period of a direction that has one.
+fn overlap((a, b): (f64, f64), period: Option<f64>, (lo, hi): (f64, f64)) -> f64 {
+    let Some(p) = period else {
+        return (hi.min(b) - lo.max(a)).max(0.0);
+    };
+    // The length of the copies of the span below `x`, counted from `a`; it does not jump.
+    let below = |x: f64| {
+        let turns = ((x - a) / p).floor();
+        turns * (b - a) + (x - a - turns * p).clamp(0.0, b - a)
+    };
+    let rounds = 16.0 * f64::EPSILON * (lo.abs() + hi.abs() + a.abs() + p);
+    (below(hi) - below(lo)).max(0.0) + rounds
+}
+
+/// Whether a part's enclosure `x`, `d` over `dt` tells little: it is not finite, or the length it
+/// allows is over eight times the range it stays in, by more than a millionth of its place. A
+/// quarter of a circle's is under four times.
+fn loosely(x: Ivl, d: Ivl, dt: f64) -> bool {
+    let (wide, along) = (x.hi - x.lo, d.mag() * dt);
+    let far = x.lo.abs().max(x.hi.abs());
+    !(wide.is_finite() && along <= 8.0 * wide + 1e-6 * far)
 }
 
 /// The length a piece runs along `u` and along `v`, at most, and its box.
 fn run_of(p: &Piece<'_>) -> Run {
-    let mut run = Run {
-        lo: [f64::INFINITY; 2],
-        hi: [f64::NEG_INFINITY; 2],
-        along: [0.0; 2],
-    };
+    let mut run = Run::empty();
+    let mut ran = Vec::new();
     let mut hold = |i: usize, lo: f64, hi: f64, along: f64| {
         if let (Some(l), Some(h), Some(s)) =
             (run.lo.get_mut(i), run.hi.get_mut(i), run.along.get_mut(i))
@@ -194,7 +280,14 @@ fn run_of(p: &Piece<'_>) -> Run {
     match p.path {
         Path::Segment { a, d } => {
             let b = a + d;
-            hold(0, a.x.min(b.x), a.x.max(b.x), d.x.abs());
+            let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+            hold(0, lo, hi, d.x.abs());
+            ran.push(Part {
+                lo,
+                hi,
+                along: d.x.abs(),
+                once: true,
+            });
             hold(1, a.y.min(b.y), a.y.max(b.y), d.y.abs());
         }
         Path::Curve { curve, .. } => {
@@ -210,29 +303,53 @@ fn run_of(p: &Piece<'_>) -> Run {
                     p.lo + (p.hi - p.lo) * f64::from(i) / f64::from(parts)
                 }
             };
-            for i in 0..parts {
-                let (t0, t1) = (at(i), at(i + 1));
+            // perf: halved only where it is read loosely.
+            let mut left: Vec<(f64, f64, u32)> =
+                (0..parts).rev().map(|i| (at(i), at(i + 1), 0)).collect();
+            while let Some((t0, t1, depth)) = left.pop() {
                 if t0 >= t1 {
                     continue;
                 }
                 let j = curve.enclose_jet_over(t0, t1);
                 let [d] = j.d;
-                hold(0, j.point.x.lo, j.point.x.hi, d.x.mag() * (t1 - t0));
-                hold(1, j.point.y.lo, j.point.y.hi, d.y.mag() * (t1 - t0));
+                let (u, v) = (j.point.x, j.point.y);
+                if depth < HALVINGS && (loosely(u, d.x, t1 - t0) || loosely(v, d.y, t1 - t0)) {
+                    let mid = 0.5 * (t0 + t1);
+                    left.push((mid, t1, depth + 1));
+                    left.push((t0, mid, depth + 1));
+                    continue;
+                }
+                let (lo, hi, along) = (u.lo, u.hi, d.x.mag() * (t1 - t0));
+                hold(0, lo, hi, along);
+                let once = d.x.lo >= 0.0 || d.x.hi <= 0.0;
+                ran.push(Part {
+                    lo,
+                    hi,
+                    along: if once { along.min(hi - lo) } else { along },
+                    once,
+                });
+                hold(1, v.lo, v.hi, d.y.mag() * (t1 - t0));
             }
         }
     }
+    // Each end is read rounded, within twice its box, and the join to the next piece drops whole
+    // periods with roundings of the places' size.
+    let wide = |t: f64| uv_at(p, t).map_or(f64::INFINITY, |b| b.x_max() - b.x_min());
+    let [ulo, _] = run.lo;
+    let [uhi, _] = run.hi;
+    let gap = 2.0 * (wide(p.lo) + wide(p.hi)) + 32.0 * f64::EPSILON * ulo.abs().max(uhi.abs());
+    run.loose = 1.5 * gap;
+    run.parts = ran;
     run
 }
 
 /// A face's whole run: the hull of its pieces'. `None` for a face no piece bounds.
 fn run_over(runs: &[Run], unread: f64) -> Option<Run> {
-    let mut all = Run {
-        lo: [f64::INFINITY; 2],
-        hi: [f64::NEG_INFINITY; 2],
-        along: [0.0, unread],
-    };
+    let mut all = Run::empty();
+    all.along = [0.0, unread];
     for r in runs {
+        all.parts.extend_from_slice(&r.parts);
+        all.loose += r.loose;
         for (a, b) in all.lo.iter_mut().zip(r.lo) {
             *a = a.min(b);
         }
@@ -248,6 +365,7 @@ fn run_over(runs: &[Run], unread: f64) -> Option<Run> {
         .iter()
         .chain(&all.hi)
         .chain(&all.along)
+        .chain([&all.loose])
         .all(|x| x.is_finite());
     ok.then_some(all)
 }
@@ -263,7 +381,7 @@ fn same_piece(p: &Piece<'_>, q: &Piece<'_>) -> bool {
 }
 
 /// An analytic face's figures: its frame, its sizes and sense, bounds of its derivatives and
-/// of the area over `run` (all round in a direction that closes).
+/// of the area over `run`, each place as often as it is covered.
 struct Analytic<'a> {
     frame: &'a Frame,
     sizes: [f64; 2],
@@ -274,61 +392,40 @@ struct Analytic<'a> {
 
 fn analytic<'a>(s: &'a Surface, run: &Run) -> Option<Analytic<'a>> {
     use core::f64::consts::PI;
-    let ([ulo, vlo], [uhi, vhi]) = (run.lo, run.hi);
-    let (du, dv) = (uhi - ulo, vhi - vlo);
-    Some(match s {
-        Surface::Plane(p) => Analytic {
-            frame: p.frame(),
-            sizes: [0.0; 2],
-            sense: Sense::Forward,
-            speed: [1.0; 2],
-            area: du * dv,
-        },
+    let ([_, vlo], [_, vhi]) = (run.lo, run.hi);
+    let (frame, sizes, sense, speed) = match s {
+        Surface::Plane(p) => (p.frame(), [0.0; 2], Sense::Forward, [1.0; 2]),
         Surface::Cylinder(c) => {
-            let r = c.radius().mm();
-            Analytic {
-                frame: c.frame(),
-                sizes: [r, 0.0],
-                sense: c.sense(),
-                // `u` is the arc length: a quarter arc over `pi/2`.
-                speed: [2.0 * QUARTER / PI, 1.0],
-                area: 2.0 * PI * r * dv,
-            }
+            // `u` is the arc length: a quarter arc over `pi/2`.
+            let speed = [2.0 * QUARTER / PI, 1.0];
+            (c.frame(), [c.radius().mm(), 0.0], c.sense(), speed)
         }
         Surface::Cone(c) => {
             let (r, half) = (c.radius().mm(), c.half_angle());
             let k = scx_num::fmath::tan(half);
             let most = (r + k * vlo).abs().max((r + k * vhi).abs());
-            let slant = (1.0 + k * k).sqrt();
-            Analytic {
-                frame: c.frame(),
-                sizes: [r, half],
-                sense: c.sense(),
-                speed: [4.0 * QUARTER * most, slant],
-                area: 2.0 * PI * most * slant * dv,
-            }
+            let speed = [4.0 * QUARTER * most, (1.0 + k * k).sqrt()];
+            (c.frame(), [r, half], c.sense(), speed)
         }
         Surface::Sphere(c) => {
             let r = c.radius().mm();
-            Analytic {
-                frame: c.frame(),
-                sizes: [r, 0.0],
-                sense: c.sense(),
-                speed: [4.0 * QUARTER * r, 2.0 * QUARTER * r],
-                area: 4.0 * PI * r * r,
-            }
+            let speed = [4.0 * QUARTER * r, 2.0 * QUARTER * r];
+            (c.frame(), [r, 0.0], c.sense(), speed)
         }
         Surface::Torus(c) => {
             let (major, minor) = (c.major().mm(), c.minor().mm());
-            Analytic {
-                frame: c.frame(),
-                sizes: [major, minor],
-                sense: c.sense(),
-                speed: [4.0 * QUARTER * (major + minor), 4.0 * QUARTER * minor],
-                area: 4.0 * PI * PI * (major + minor) * minor,
-            }
+            let speed = [4.0 * QUARTER * (major + minor), 4.0 * QUARTER * minor];
+            (c.frame(), [major, minor], c.sense(), speed)
         }
         _ => return None,
+    };
+    let [su, sv] = speed;
+    Some(Analytic {
+        frame,
+        sizes,
+        sense,
+        speed,
+        area: run.all_visits() * (vhi - vlo) * su * sv,
     })
 }
 
@@ -386,16 +483,17 @@ struct Step {
     w: f64,
 }
 
-/// A span of one direction the face runs over: its knot's index, the length run and how far
-/// past the net's end that goes, of the span.
+/// A span of one direction the face runs over: its knot's index, its ends (none where the net's
+/// end piece runs on) and how far past the net's end the face goes, of the span.
 struct Span {
     knot: usize,
-    length: f64,
+    ends: (f64, f64),
     past: f64,
 }
 
 /// The spans of one direction the face runs over; `None` where it runs over [`PAST`] past an
-/// end. A periodic direction is taken whole: a trim's lifts are read back into one period.
+/// end. A periodic direction is taken whole: a trim's lifts are read back into one period, and
+/// each is counted there ([`overlap`]).
 fn spans(net: &NurbsSurface<3>, axis: ParamAxis, run: (f64, f64)) -> Option<Vec<Span>> {
     let (k, p) = (net.knots(axis), net.degree(axis));
     let n = k.len().checked_sub(p + 1)?;
@@ -415,9 +513,15 @@ fn spans(net: &NurbsSurface<3>, axis: ParamAxis, run: (f64, f64)) -> Option<Vec<
             if past > PAST {
                 return None;
             }
+            let ends = if whole {
+                (a, b)
+            } else {
+                let low = if a == first { f64::NEG_INFINITY } else { a };
+                (low, if b == last { f64::INFINITY } else { b })
+            };
             out.push(Span {
                 knot: s,
-                length: to - from,
+                ends,
                 past,
             });
         }
@@ -525,9 +629,18 @@ fn net_patch(
     let us = spans(net, ParamAxis::U, (ulo, uhi))?;
     let vs = spans(net, ParamAxis::V, (vlo, vhi))?;
     let (p, q) = (net.degree(ParamAxis::U), net.degree(ParamAxis::V));
+    // perf: each span of `u` reads every part of the boundary, a few operations each.
+    let visits: Vec<f64> = us
+        .iter()
+        .map(|u| run.visits(u.ends, net.period(ParamAxis::U)))
+        .collect();
+    let heights: Vec<f64> = vs
+        .iter()
+        .map(|v| overlap(v.ends, net.period(ParamAxis::V), (vlo, vhi)))
+        .collect();
     let mut out = Patch::default();
-    for u in &us {
-        for v in &vs {
+    for (u, visits) in us.iter().zip(&visits) {
+        for (v, height) in vs.iter().zip(&heights) {
             let (s, t) = (u.knot, v.knot);
             let (mut e, mut r) = (0.0_f64, 0.0_f64);
             let (mut w, mut heavy) = (f64::INFINITY, 0.0_f64);
@@ -563,7 +676,7 @@ fn net_patch(
             let shares = (1.0 + 2.0 * n) / low;
             let [su, sv] = most.map(|m| (m.h + r * m.w) * shares);
             let [ku, kv] = most.map(|m| (m.u + e * m.w) * shares);
-            let (cell, cross) = (u.length * v.length, su * kv + sv * ku);
+            let (cell, cross) = (visits * height, su * kv + sv * ku);
             out.e = out.e.max(e);
             out.a0 += su * sv * cell;
             out.b += (cross + ku * kv) * cell;
@@ -759,9 +872,8 @@ impl Placement {
     /// record (the module's text), and for a face or an edge of a kind not read here (a
     /// procedural face, a net with a weight not above zero): such a copy is measured itself.
     ///
-    /// The bodies are valid ones: a face covers no point of its surface twice, so one turn of a
-    /// periodic surface, or one box of a plane's uv, holds its area once. A face that laps
-    /// itself is outside this bound, as it is outside [`mass`](crate::mass)'s.
+    /// A face may cover a place of its surface more than once (the check allows a lap within
+    /// the zone, and windings may cancel): the bounds count each visit (the module's text).
     #[must_use]
     pub fn between(source: &Brep, copy: &Brep, map: &Affine) -> Option<Self> {
         let axes = [map.x_axis(), map.y_axis(), map.z_axis()];
@@ -1000,7 +1112,169 @@ mod tests {
     use scx_num::units::Length;
     use scx_nurbs::{Approach, KnotVector};
     use scx_nurbs_surface::Net;
-    use scx_surface::{Cone, Cylinder, Sphere, Torus};
+    use scx_surface::{Cone, Cylinder, Plane, Sphere, Torus};
+
+    /// The run of closed loops of straight paths, each through its points in order.
+    fn loops(all: &[&[[f64; 2]]]) -> Run {
+        let runs: Vec<Run> = all
+            .iter()
+            .flat_map(|l| l.iter().zip(l.iter().cycle().skip(1)))
+            .map(|(&[u, v], &[s, t])| {
+                let a = Point2::new(u, v);
+                run_of(&Piece {
+                    path: Path::Segment {
+                        a,
+                        d: Point2::new(s, t) - a,
+                    },
+                    lo: 0.0,
+                    hi: 1.0,
+                    strip: None,
+                })
+            })
+            .collect();
+        run_over(&runs, 0.0).unwrap()
+    }
+
+    fn rect([a, b]: [f64; 2], [c, d]: [f64; 2]) -> Run {
+        loops(&[&[[a, b], [c, b], [c, d], [a, d]]])
+    }
+
+    /// t2's sheet (1222xV): a square of side `2 H` closed in `u`, `0.1` round, `z` high.
+    fn square(z: f64) -> NurbsSurface<3> {
+        let u = KnotVector::new(1, vec![0., 0., 0.125, 0.375, 0.625, 0.875, 1., 1.]).unwrap();
+        let v = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+        let h = 0.0125;
+        let ps = [[0., -h], [h, -h], [h, h], [-h, h], [-h, -h], [0., -h]]
+            .into_iter()
+            .flat_map(|[x, y]| [[x, y, 0.], [x, y, z]])
+            .collect();
+        NurbsSurface::new(u, v, Net::new(6, 2, ps).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap()
+    }
+
+    const TALLER: f64 = 1.0 + 1e-7;
+
+    /// `∫B` of [`square`] made taller by 1e-7, over `run`.
+    fn taller(run: &Run) -> f64 {
+        let p = net_patch(&Affine::IDENTITY, &square(1.0), &square(TALLER), run).unwrap();
+        assert!(p.a0 * UP >= p.b / 1.1e-7 && p.swept >= p.e * p.a0);
+        p.b
+    }
+
+    /// A loop 8e-5 of a turn over the period, 8e-6 mm, inside the zone the check allows: the
+    /// sliver is covered twice and paid for twice, and nothing else is.
+    #[test]
+    fn a_lap_over_the_period_is_paid_for() {
+        let change = |round: f64| (TALLER - 1.0) * 0.1 * round;
+        for (from, to) in [(0.0, 1.00008), (-0.3, 0.70008), (7.9, 8.90008)] {
+            let b = taller(&rect([from, 0.0], [to, 1.0]));
+            assert!(b * UP * UP >= change(1.00008), "{b:e}");
+            assert!(b <= change(1.00008) * (1.0 + 1e-6), "{b:e}");
+        }
+        let once = taller(&rect([0.0; 2], [1.0; 2]));
+        assert!(once <= change(1.0) * (1.0 + 1e-6), "{once:e}");
+    }
+
+    /// Two loops that wind against one another, the second over the first's place a period on:
+    /// the signed area is almost nothing, the visits are both loops' whole.
+    #[test]
+    fn windings_that_cancel_are_both_paid_for() {
+        let one: &[[f64; 2]] = &[[0.0, 0.0], [1.00008, 0.0], [1.00008, 1.0], [0.0, 1.0]];
+        let back: &[[f64; 2]] = &[[1.0, 0.0], [1.0, 1.0], [2.0, 1.0], [2.0, 0.0]];
+        let b = taller(&loops(&[one, back]));
+        assert!(b * UP * UP >= (TALLER - 1.0) * 0.1 * 2.00008, "{b:e}");
+        // One loop that crosses itself, a figure eight: its lobes have opposite signs.
+        let eight: &[[f64; 2]] = &[[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]];
+        let b = taller(&loops(&[eight]));
+        assert!(b * UP * UP >= (TALLER - 1.0) * 0.1 * 0.5, "{b:e}");
+    }
+
+    /// A band of a thread, `n` turns of pitch 1/8 and half as wide, covers each place once. It is
+    /// charged for its visits and no more than for every turn on each line.
+    #[test]
+    fn a_thread_of_many_turns_pays_a_bounded_price() {
+        let n = 6.0;
+        let (rise, wide) = (n / 8.0, 1.0 / 16.0);
+        let band: &[[f64; 2]] = &[[0.0, 0.0], [n, rise], [n, rise + wide], [0.0, wide]];
+        let b = taller(&loops(&[band]));
+        let unit = (TALLER - 1.0) * 0.1;
+        assert!(b * UP * UP >= unit * n * wide, "{b:e}");
+        assert!(b <= unit * n * (rise + wide) * (1.0 + 1e-6), "{b:e}");
+    }
+
+    /// A loop that runs twice round on a plane, its second turn a hair wider: winding 2 inside
+    /// one box of the uv. A figure eight there has its two lobes counted.
+    #[test]
+    fn a_loop_over_itself_on_a_plane_is_paid_for() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let area = |run: &Run| analytic(&plane, run).unwrap().area;
+        let w = 2.0 + 1e-6;
+        let twice: &[[f64; 2]] = &[
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+            [0.0, 1.0],
+            [0.0, 0.0],
+            [w, 0.0],
+            [w, 1.0],
+            [0.0, 1.0],
+        ];
+        let both = area(&loops(&[twice]));
+        assert!(
+            both >= 2.0 + w && both <= (2.0 + w) * (1.0 + 1e-12),
+            "{both}"
+        );
+        // A sliver at the end of a rectangle covered twice.
+        let lap: &[[f64; 2]] = &[
+            [0.0, 0.0],
+            [w, 0.0],
+            [w, 1.0],
+            [2.0, 1.0],
+            [2.0, 0.0],
+            [w, 0.0],
+            [w, 1.0],
+            [0.0, 1.0],
+        ];
+        let lapped = area(&loops(&[lap]));
+        assert!(lapped >= w + (w - 2.0), "{lapped}");
+        let eight: &[[f64; 2]] = &[[0.0, 0.0], [2.0, 1.0], [2.0, 0.0], [0.0, 1.0]];
+        assert!(area(&loops(&[eight])) >= 1.0);
+        let plain = area(&rect([0.0; 2], [2.0, 1.0]));
+        assert!((plain - 2.0).abs() <= 1e-12, "{plain}");
+    }
+
+    /// The closed kinds pay for each lift: a torus covered once and a sliver more both ways, a
+    /// cylinder run round twice.
+    #[test]
+    fn the_closed_kinds_pay_for_each_turn() {
+        use core::f64::consts::PI;
+        let mm = Length::from_mm;
+        let f = Frame::WORLD;
+        let torus = Surface::Torus(Torus::new(f, mm(3.0), mm(1.0), Sense::Forward).unwrap());
+        let whole = 4.0 * PI * PI * 3.0;
+        let area = |s: &Surface, run: &Run| analytic(s, run).unwrap().area;
+        assert!(area(&torus, &rect([0.0; 2], [1.0; 2])) >= whole);
+        assert!(area(&torus, &rect([0.0; 2], [2.0, 3.0])) >= 6.0 * whole);
+        let c = Surface::Cylinder(Cylinder::new(f, mm(3.0), Sense::Forward).unwrap());
+        let round = 6.0 * PI;
+        assert!(area(&c, &rect([0.0; 2], [2.0 * round, 1.0])) >= 2.0 * round);
+        let ball = Surface::Sphere(Sphere::new(f, mm(3.0), Sense::Forward).unwrap());
+        assert!(area(&ball, &rect([0.0; 2], [1.0; 2])) >= 36.0 * PI);
+    }
+
+    /// The span's copies under a range, against a count of them one by one.
+    #[test]
+    fn overlaps_count_every_period() {
+        let near = |x: f64, y: f64| assert!((x - y).abs() <= 1e-12, "{x} {y}");
+        near(overlap((0.25, 0.5), Some(1.0), (0.0, 3.0)), 0.75);
+        near(overlap((0.25, 0.5), Some(1.0), (-0.6, 0.3)), 0.15);
+        near(overlap((0.25, 0.5), Some(1.0), (0.5, 1.25)), 0.0);
+        near(overlap((0.0, 1.0), Some(1.0), (0.2, 7.9)), 7.7);
+        near(overlap((0.25, 0.5), None, (0.0, 3.0)), 0.25);
+        near(overlap((0.25, 0.5), None, (0.6, 3.0)), 0.0);
+    }
 
     /// The analytic kinds' derivatives stay within the speeds taken, and come near them.
     #[test]
@@ -1027,11 +1301,7 @@ mod tests {
             ),
         ];
         for (s, turn) in &all {
-            let run = Run {
-                lo: [0.0; 2],
-                hi: [*turn, 1.0],
-                along: [0.0; 2],
-            };
+            let run = rect([0.0; 2], [*turn, 1.0]);
             let most = analytic(s, &run).unwrap().speed;
             let mut seen = [0.0_f64; 2];
             for i in 0..=64 {
@@ -1065,11 +1335,7 @@ mod tests {
             let weights = Net::new(2, 2, vec![1.0, 1.0, 1000.0, 1000.0]).unwrap();
             NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), Some(weights)).unwrap()
         };
-        let run = Run {
-            lo: [0.0; 2],
-            hi: [1.0; 2],
-            along: [2.0; 2],
-        };
+        let run = rect([0.0; 2], [1.0; 2]);
         let p = net_patch(&Affine::IDENTITY, &net(0.0), &net(d), &run).unwrap();
         assert!(p.e >= d * (1.0 - 1e-9) && p.e <= 1.001 * d, "{:e}", p.e);
         assert!(p.slip[0] >= 1000.0 * d * (1.0 - 1e-9), "{:e}", p.slip[0]);
@@ -1095,11 +1361,7 @@ mod tests {
             NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), Some(weights)).unwrap()
         };
         let patch = |from: f64| {
-            let run = Run {
-                lo: [from, 0.0],
-                hi: [1.0; 2],
-                along: [2.0; 2],
-            };
+            let run = rect([from, 0.0], [1.0; 2]);
             net_patch(&Affine::IDENTITY, &net(0.0), &net(d), &run)
         };
         let inside = patch(0.0).unwrap();
@@ -1127,11 +1389,7 @@ mod tests {
             NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap()
         };
         let patch = |by: f64| {
-            let run = Run {
-                lo: [-by, 0.0],
-                hi: [1.0, 1.0 + by],
-                along: [2.0; 2],
-            };
+            let run = rect([-by, 0.0], [1.0, 1.0 + by]);
             net_patch(&Affine::IDENTITY, &net(0.0), &net(1e-6), &run).unwrap()
         };
         let (at, past) = (patch(0.0), patch(4.0 * f64::EPSILON));
