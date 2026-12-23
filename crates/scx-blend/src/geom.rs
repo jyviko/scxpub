@@ -1396,7 +1396,9 @@ pub enum GeomError {
     /// A closed edge's rail on `face` stops where its foot reaches the face's boundary with
     /// no edge across it to leave onto (the face's own seam): a rail that runs on across a
     /// seam of a NURBS support (its `uv` shifted by the closed direction's span) is not
-    /// built (research 80, `BL45c`).
+    /// built (research 80, `BL45c`). Any edge's rail whose pcurve leaves the copies its
+    /// support is unrolled into, by more than the tolerance or by a distance not bounded, is
+    /// refused so too (row `PF7289`).
     AtSeam {
         /// The traced edge.
         edge: EdgeId,
@@ -1788,8 +1790,7 @@ impl fmt::Display for GeomError {
             ),
             Self::AtSeam { .. } => write!(
                 f,
-                "the rail along the closed edge stops at the face's seam instead of \
-                 running on across it"
+                "the rail along the edge does not run on across the face's seam"
             ),
             Self::PastEnd { .. } => write!(
                 f,
@@ -6383,6 +6384,32 @@ impl Ctx<'_> {
         self.placed(face, reach, got)
     }
 
+    /// A rail's pcurve on `s`, closed-form mark and bound as `placed`, the bound with what the
+    /// pcurve leaves the copies `s` is unrolled into by ([`crate::unroll::past_copies`], row
+    /// `PF7289`): the pcurve is on `s`, whose polynomial past its last copy is no part of `face`.
+    ///
+    /// # Errors
+    ///
+    /// [`GeomError::AtSeam`] where that is not proved within the tolerance.
+    fn on_copies(
+        &self,
+        s: &Support,
+        face: FaceId,
+        (pc, closed_form, bound): (Curve2, bool, Option<f64>),
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
+        let at_seam = GeomError::AtSeam {
+            edge: self.lead(),
+            face,
+        };
+        let own = self.body.face(face).ok_or(at_seam)?.surface();
+        let past = crate::unroll::past_copies(own, s.surface(), &pc, over, budget)?
+            .filter(|&past| past <= self.tol)
+            .ok_or(at_seam)?;
+        Ok((pc, closed_form, bound.map(|b| b + past)))
+    }
+
     /// The exact round's two rails over `overs`, on one turn of its `surface`.
     fn round_rails(
         &self,
@@ -6401,8 +6428,8 @@ impl Ctx<'_> {
         for (curve, ((s, face), over)) in curves.iter().zip(sides) {
             budget.charge(1)?;
             let on_blend = self.pcurve(curve, surface, over)?;
-            let (on_support, closed_form, bound) =
-                self.on_support_exact(s, face, curve, over, budget)?;
+            let placed = self.on_support_exact(s, face, curve, over, budget)?;
+            let (on_support, closed_form, bound) = self.on_copies(s, face, placed, over, budget)?;
             rails.push(FaceRail {
                 face,
                 curve: curve.clone(),
@@ -7047,8 +7074,8 @@ impl Ctx<'_> {
             }
             let curve = analytic_rail(self.run, s, over, self.tol).ok_or(orient)?;
             let on_blend = self.pcurve(&curve, &surface, over)?;
-            let (on_support, closed_form, bound) =
-                self.on_support_exact(s, face, &curve, over, budget)?;
+            let placed = self.on_support_exact(s, face, &curve, over, budget)?;
+            let (on_support, closed_form, bound) = self.on_copies(s, face, placed, over, budget)?;
             rails.push(FaceRail {
                 face,
                 curve,
@@ -10855,7 +10882,7 @@ impl Ctx<'_> {
         let traced = net_bound.map(|b| b + self.run.bound());
         let mut rails = Vec::with_capacity(2);
         for (s, face, over, curve, copied, on_blend) in read {
-            let (on_support, closed_form, bound) = self.on_support(
+            let placed = self.on_support(
                 s,
                 face,
                 &curve,
@@ -10865,6 +10892,7 @@ impl Ctx<'_> {
                 &mut feet,
                 budget,
             )?;
+            let (on_support, closed_form, bound) = self.on_copies(s, face, placed, over, budget)?;
             rails.push(FaceRail {
                 face,
                 curve,

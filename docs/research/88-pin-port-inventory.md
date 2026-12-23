@@ -151195,8 +151195,7 @@ bound then took the gap (`written_end_excess`), so nothing refused it.
   the conic centre spine, on the marched centre spine, and at the link's own setbacks. The
   seam and the net's points are not moved, and a rail still crosses the seam.
 
-Not built here: a rail that leaves the copies for any other reason is not told. Its gap still
-goes into the use's bound; the guard is a slice of its own.
+A rail that leaves the copies for any other reason is the next section's.
 
 **Measured.** The case: 3.9e-6 mm at worst over the whole body, in both modes, read on an
 earlier form of this change (the same seeding) on `PF6613`'s branch. No body on main was found with
@@ -151610,3 +151609,66 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Left refused by name, with main's body wrong: the quarter disc under Prove (a rail step not enclosed, `Rail`), and at uprights from 1.2 up to
   the limit (`NoCrossing` on the short piece left under Sample, `Rail` under Prove); the pin refuses those from 1.2 too.
 - sampled: none new; the traces are the plan's own. retries: none. slow-downs: the net corners now take two blends.
+
+- The case: the block 31 x 29 x 10 less a cylinder of radius 25 whose axis leans `t` toward its side y = 29, tangent to that side's plane at z = -1.
+  At `t` of 1e-10 to 5e-7 and -1e-7 stage 4 reads the side and the wall as one place over a strip, the side's strip is dropped, and the result is
+  two horns. `sheets_held` refused it (`ThinnerThanResolution`): the strip was not proved thinner than the resolution.
+- Why not: no route read a flat piece against a cylinder (`film_bound` has no such pair).
+- `guard::flat_within_wall` does: the piece's corners at their feet on its own plane bound its farthest point from the axis (a convex distance), the
+  axis's height over the plane its nearest. Closed form; no sample. The bound has its rounding and must be under the zone, as every other proof
+  there. The strip ends on the rulings where the wall is 1e-5 from the side's plane; the wall's normal leans there, so the strip is nearer to
+  the wall by `Z^2 / R`, 4e-12. That is under the coordinates' rounding 1000 mm out, so no place is formed in them: each edge's stored origin
+  (a straight NURBS edge's control points) is taken from a point of the axis first, and every step from there on is an outward interval.
+  The wall's section is a circle only as nearly as its frame's axes are unit and square, and y, the rounded cross product of the two stored, can be longer than `AXIS_TOLERANCE`
+  allows either of them (8.53 ulps for t2's frame, 1231P). `guard::section_off_round` bounds it from the Gram matrix of x and y across z, in outward intervals: 2 to 3.4 ulps of the
+  radius on the four frames tried. With coordinates 1000 to 2000 mm out, a strip that ends
+  so is proved at radius 100 and not at 150 (refused as before), at any distance along an axis parallel to a coordinate axis (8000 tried).
+  Along a leaning axis radius 25 is proved 2000 out and not 4000.
+- Control: a triangle whose tip is 0.00158 past a wall of radius 0.125, 2000 mm out, is over the zone by 2.9e-16 by its edges' numbers and under
+  it once the tip is rounded in world coordinates. It is not proved under (`guard::tests::a_tip_far_out_is_read_from_its_edges_numbers`).
+- Control: a frame whose x and z are each as long as a frame takes them; by exact arithmetic `AXIS_TOLERANCE` is short of its y, the section's bound and a strip's square to y are not
+  (`guard::tests::a_wall_whose_y_is_longer_than_its_stored_axes_is_bounded_from_above`).
+- The dropped strip is named (`FeatureRemoved`, opened) and recorded: its area, and that times the zone, which bounds its thickness. The volume is
+  the exact cut's to 1e-3 at 16 tilts, 0 and 1e-6 to 1e-5 among them, which built before.
+- PF3189's `a_hole_tilted_a_hair_at_a_blocks_side_is_refused_as_the_touch_is` held the refusal for the same body at seven tilts and pivots, by the rule of
+  12-10 that stood until splits were built (PF3319). It is `..._parts_it_and_names_the_wall` now: two posts, clean, named, at the exact cut's volume.
+- Tests: scx-boolean `tilted_tangent_wall`. sampled: none added. retries: none. slow-downs: a corner read for a dropped flat piece beside a cylinder
+  (`// perf:` in `build.rs`).
+
+
+## PF7289 as built, slice 2 (2026-12-23): a rail off its net's copies is charged for it, or refused
+
+**What was open.** A closed net is unrolled into copies (`crate::unroll`). Past the last one
+the unrolled net is its end span's polynomial, no part of the face. A rail out there was named
+on the face a length back, and the gap went into its use's bound, whatever it was. A first
+guard read the rail at its span knots and run ends; a cubic can leave between them and come
+back (t2 1229R: controls `U + a [-1, 5/3, 5/3, -1]` along the closed axis are inside by `a` at
+both ends and outside by `a` half way), and past the end the speed there is no bound on the
+distance gone.
+
+**Built.** `unroll::past_copies` bounds what a rail and the face stand apart by over the rail's
+run where it is off the copies.
+- The curve is enclosed in outward intervals and halved, widest piece first, where it is not
+  proved inside: until the enclosure is past the end by at most twice what the rail was read past
+  it, or by a rounding. At most 4096 cuts; a piece not proved inside is charged by its enclosure.
+- At `by` past the end, the net continued and the face a length back have both moved from one
+  common point, so they are apart by at most the two moves over `by`, each bounded by
+  `NurbsSurface::strip_shift_bound` over the other parameter's reach there.
+- `Ctx::on_copies` (geom.rs) asks it of every pcurve a round's or net's rail is stored as, over
+  the run it is stored with, closing pieces included: that curve, not the march's, is what the
+  use has (`NetFeet::rail` draws it again on the net's knots). The bound found is added to the
+  use's. Over the tolerance, or with none found, the rail is refused, `GeomError::AtSeam`.
+- `joined_run` and `past_end` ask it of the rails they march: on doubt the group's links are
+  built apart, and the run is not run on.
+
+**Not covered.** A piece on the face's own copy that ends on the seam to a rounding is charged
+its overrun at its two ends as before (`off_domain`). No cap on a use's bound in general.
+
+**Tests.** `unroll::tests::a_rail_that_leaves_the_copies_between_its_knots_is_charged_what_it_leaves_by`:
+t2's control at three sizes, both axes, both ends, with weights and without, as the rail's first
+piece and its second; the run cut short of the excursion; controls outside with the curve
+inside; more than a length out. The first section's march test asks it too: nothing where the
+start is on its own turn, a refusal where it is left a copy out.
+
+perf: one enclosure per rail on an unrolled support, halved only across an end of the copies.
+sampled: none new. retries: none. splits: none.

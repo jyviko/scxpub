@@ -171,6 +171,16 @@ fn march_past(
         run.blend.section(),
     )
     .map_err(|cause| TraceError::Blend { cause })?;
+    // past the copies its support is unrolled into the leg is off the face (row PF7289)
+    let reached = if end == 0 {
+        spans.first().map(|s| s.t()[0])
+    } else {
+        spans.last().map(|s| s.t()[1])
+    };
+    if !super::joined_run::on_copies(body, &blend, run, (end, reached.unwrap_or(t0)), tol, budget)?
+    {
+        return Ok(None);
+    }
     Ok(Some(Run {
         blend,
         spans,
