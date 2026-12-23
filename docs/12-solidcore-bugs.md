@@ -6431,6 +6431,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   - At the lower transition, 29.86944632496413, it refuses (`Unrolled`, `NotExact`; PF6384). Just below it, at 29.8694463 and 29.86944632, it builds, one face more, at the derived volume (20.421516446114 and 20.421516446108). The crease's two arcs turn there at 2.4e-5 and 1.1e-5 mm, under the check's radius tolerance on a whole arc; since PF6383 each such turn is an edge of its own, which meets it.
 - Row: PF6104 (scx). Seen: pin 040be9a512.
 
+### `lean-boss-round-past-rim-corner-refused`
+
+**solidcore refuses the round where a boss leaning at 17 degrees meets a rod across its end disc's rim (`NoRoom`), though it builds the same round at leans 15 and 16.**
+- Input (case-lab `two_cylinders`, points `round_17_pin_refuses` and `round_17_pin_refuses_nurbs`): rod of radius 1, length 6 along `x`, centred on the origin; boss of radius 0.49 from the origin, its axis leaning 17 degrees from `x` towards `z`, united with it. The joint runs over the rod's side and over its end disc, and both parts are rounded 0.11.
+- Truth (derived apart from both kernels): the union plus the air under the two rounds, each the envelope of a ball of radius 0.11 rolling on the boss and on the rod's side or the disc's plane, the two run on until they meet. The heights of both over the boss's section are integrated by quadrature: 20.7936002 (two grids agree to 3.3e-7). At leans 15 and 16 the same sum gives 21.0526274 and 20.9099763.
+- solidcore (pin 0711cd35e3, case lab, nurbs off and on): `NoRoom` at lean 17. At leans 15 and 16 it builds, 21.0526277 at 15.
+- scx: builds lean 17 at 20.7936002. It refuses 15 and 16 (row PF7209).
+- The cause in solidcore was not traced. It is not the refusal of `round-past-rod-end-refused`, whose joint stays short of the disc.
+- Seen: pin 0711cd35e3.
+
 ### `pin-fit-named-under-a-used-up-face`
 
 **solidcore refuses a round past a face it uses up exactly naming the bound less its fit margin (9.99), though the bound itself (10) builds.**
