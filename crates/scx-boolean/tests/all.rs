@@ -45,6 +45,7 @@ mod drum;
 mod ellipse_kind;
 mod far_balls_mass;
 mod far_cylinders;
+mod figure_eight_far;
 mod fitted_pcurves;
 mod flush_joins;
 mod given;
