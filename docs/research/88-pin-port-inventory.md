@@ -153686,10 +153686,7 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   against the round of the new arc it runs along, or of every new arc where that is not told, before anything of the ring
   changes. Two edges of a fold or a bridge: `pair_stands`. A rail the ask put on an edge at the zone itself (PF6447) is not
   asked there: `record_at_zone` proves and records that stand-off.
-- **The ring in arcs is not reached by a G2 round of a tube.** Its rail is a row of the net, a NURBS curve, and `arc_ring`
-  takes circles alone, so on the old code too the ring of 1.5e-5 stood, the other rim whole or in 2 or 3 arcs. The guard is
-  for a net whose rail is a circle (one led by arcs). For the same reason a ring in arcs of 6e-6 beside a G2 round is left,
-  a definite `VerticesWithinCoincidence`, as before.
+- **The ring in arcs.** A G2 round's rail is a row of its net, no circle; `arc_ring` took circles alone until PF7553 (below).
 - **What it covers.** Rounds with an exact procedural net (a G2 or G3 round, a round on nets) and no other surface.
 - **What stays as it was.** A round on an analytic surface runs on past its rail and holds the edge (to 5e-11 on the torus of
   this case at 1.05e-5), so a smooth post's strip goes up to the reach as before, and the volume is the closed form's to
@@ -153703,14 +153700,46 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   same to 1e-10). The circle keeps the pin's 9 and 12. The pin takes the strip on both (PF5241).
 - **Open.** On walls 0.01 rad apart whether the round crosses the walls beside it stays undecided at check, in some modes and
   creases, as on main at 2.8e-5 and 4e-5. At a strip of the resolution itself (G2, 9.999995) the check leaves its two edges'
-  contact open, where main left the edge off the face at the allowance. A chamfer beside such a strip between a cylinder and a
-  cone is refused by name from 1.2e-5 to 1.9e-5 (`Loop`), as before (row PF7388); so is a circular round along a ledge
-  tapering from 1.5e-5 to 5e-6 under a whole wall (row PF7387). A ledge whose far edge is split and that is 5e-6 or less at
+  contact open, where main left the edge off the face at the allowance. A ledge whose far edge is split and that is 5e-6 or less at
   one end goes to the crease trim (`Overflow::Off`), not here, and comes back 0.156 mm3 short, on main too (row PF7386); the
-  pin builds it. A ring in arcs under the resolution
-  beside a G2 round stays, as above.
+  pin builds it.
 - **Cost.** One curve-to-net distance per collapsed strip beside a round's net, taken again for the pcurve where the strip
   goes. Nothing where no edge collapses or the round is analytic. Not measured.
 - **Tests.** `narrow_wall_strip.rs`, against the closed form, 0.01 to 1 rad, both creases, both modes, and at x 2000; and a ledge with its
   far edge whole and split, even and tapering. `rim_full_width.rs`: a tube's rim rounded 1.5e-5 and 6e-6 short of its wall,
   either rim, the other one whole and in 2 and 3 arcs.
+
+## PF7553 as built (2026-12-23): a ring in arcs goes beside a round on a net
+
+- **Case.** The tube 9 / 10, a rim rounded G2 by 1 - 6e-6, the other rim in 2 or 3 arcs: the ring of 6e-6 was left, a definite
+  `VerticesWithinCoincidence`. With the other rim whole it went.
+- **Cause.** `Insert::arc_ring` asked every edge to be an arc of one circle; a G2 round's rail is a row of its net. A rail in
+  arcs of its own, if no circle, was not handed to `rings` at all.
+- **Rule** (`Insert::one_ring`). Arcs of one circle are told by their turn, as before. Any others are a ring where the face
+  has two loops, one all new edges and one all old, and each arc of either is within the reach of the other loop all along
+  (`Insert::arc_along`: cut at the other's vertices, each piece by the certified curve distance). Not decided is refused
+  (`OneCurve`), as for two whole edges. A rail that is a straight line is not handed to `rings`, as before.
+- **Rims cut at different places.** The old rim is now cut at the round's vertices too (`Insert::ring_cut`), for any curve.
+- **Tests.** `rim_full_width`: `a_ring_below_the_resolution_goes_beside_a_net`,
+  `a_ring_beside_a_net_in_arcs_goes_where_the_rims_are_cut_apart`, `a_ring_goes_beside_a_torus_that_runs_on`.
+- **Cost.** A box test per arc, then a curve distance per piece and arc tried, on a face with a rail that is no line. Not measured.
+- The pin was not asked.
+
+## PF7387 and PF7388 as built (2026-12-23): a strip's far edge lifted onto a cylinder or a chamfer
+
+- **PF7387.** A round of 5 beside a ledge tapering from 1.5e-5 to 5e-6: the ledge's far edge slants off the cylinder's ruling
+  by less than `pcurve_of` tells a ruling by (`Inexact`), and `Insert::merge_edge` made that `Loop`.
+- **PF7388.** An equal chamfer between a cylinder and a cone leaning 1 rad: the far edge of a strip of 1.2e-5 to 1.9e-5 is off the
+  chamfer's cone by more than the approximation (`NotOnSurface`), `Loop` too.
+- **Rule.** `merge_edge` gives such an edge the lift a strip in pieces has (`strip::lift_on`), proved within the resolution, its
+  bound recorded on the use where it is past the approximation. `off_round` asks a surface with no net the same before
+  anything is cut, so a strip whose edge has no such lift stays a face. Between two planes nothing is asked: the edge
+  becomes their ridge (`Insert::ridge`).
+- **Where it turns.** The lift of a circle on a cone is level, so a strip of width `w` goes up to `w tan(theta / 2)` = 1e-5:
+  1.83e-5 at 1 rad, 1.19e-5 at 1.4.
+- **Tests.** `narrow_wall_strip`: `a_chamfer_takes_the_strip_whose_far_edge_it_holds`, and two tapers in
+  `a_ledge_stays_where_its_far_edge_would_be_off_the_round`.
+- **The pin** (bce254529d, run): builds them all at the closed-form volume, valid by its own check, under an edge tolerance of 8e-5
+  or more: the ledge 1.5e-5 to 5e-6 and 8e-6 to 5e-6 with 8 faces, as here; the post with 6 faces at every strip from 9e-6 to
+  2.1e-5. Here it has 7 at 1.9e-5 and 2.1e-5 (1 rad) and at 1.9e-5 (1.4 rad), where the strip is over the resolution and
+  its edge has no lift within it: PF7192's rule.
