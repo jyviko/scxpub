@@ -28,7 +28,7 @@
 describe("dish_loft_rails", "Shallow dish lofted through four level squares on corner rails, its middle starting level");
 
 let rise  = param("rise", 0.5, #{ min: 0.05, max: 12.0, unit: "mm" });
-let rails = choice("rails", "4", ["1", "2", "3", "4"]);
+let rails = param("rails", 4.0, #{ min: 1.0, max: 4.0 });
 let wires = choice("wires", "pieces", ["pieces", "nurbs"]);
 let down  = choice("down", "off", ["off", "on"]);
 
@@ -49,8 +49,8 @@ let frames = [];
 let squares = [];
 let corners = [[-1.0, -1.0], [1.0, 1.0], [1.0, -1.0], [-1.0, 1.0]];
 let guides = [];
-for c in 0..parse_int(rails) {
-    guides.push([]);
+for c in 0..4 {
+    if c < rails { guides.push([]); }
 }
 for i in 0..4 {
     let k = if down == "on" { 3 - i } else { i };
@@ -70,8 +70,8 @@ if wires == "pieces" {
 }
 show(body);
 
-sweep("rise", #{ rise: [0.1, 0.5, 0.9, 1.1, 2.0, 5.0], rails: ["3", "4"], wires: ["pieces", "nurbs"] });
-sweep("rails", #{ rails: ["1", "2", "3", "4"], rise: [0.5, 5.0], down: ["off", "on"] });
+sweep("rise", #{ rise: [0.1, 0.5, 0.9, 1.1, 2.0, 5.0], rails: [3.0, 4.0], wires: ["pieces", "nurbs"] });
+sweep("rails", #{ rails: [1.0, 2.0, 3.0, 4.0], rise: [0.5, 5.0], down: ["off", "on"] });
 
 gate(#{});
 gate(#{ rise: 0.9 });
