@@ -42,12 +42,17 @@ use scx_bodyq::{PointClass, classify_point_under, closest_to_point, face_contain
 use scx_boolean::{BooleanOp, NoItems, Tool, boolean, split};
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, RegionId, VertexId};
+use scx_curve::{Curve, CurveError};
 use scx_make::{Span, Turn};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_planar::{Place, Region, Segment};
 use scx_repair::heal_cusps_kept;
 use scx_surface::Surface;
@@ -1452,10 +1457,14 @@ fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Change
 
 /// The edges of `body` through `p`: on each of the edge's faces and within `tol` of the
 /// edge itself (the pin's `edges_through`): of two spans of one curve between the same two
-/// faces, only the span holding `p`.
+/// faces, only the span holding `p`. Of those, the edges that run along `along`, the
+/// direction there of the edge `p` was read on, to the angle a chain runs on over
+/// ([`TURN_OVER_ANGLE`]): where a vertex stands at `p`, an edge that only ends there is not
+/// the edge meant (row PF7104: a rim's middle at the top of its wall's seam).
 pub(crate) fn edges_through(
     body: &Brep,
     p: Point3,
+    along: Vec3,
     tol: f64,
     over: Option<FaceId>,
     cx: &mut Cx<'_>,
@@ -1508,7 +1517,17 @@ pub(crate) fn edges_through(
             continue;
         }
         match closest_to_point(body, &[], &[e], p, &mut budget, cx.stop) {
-            Ok(Some(n)) if n.distance.mm() <= tol => out.push(e),
+            Ok(Some(n)) if n.distance.mm() <= tol => {
+                let runs = runs_along(body, e, p, along, &mut budget, cx.stop);
+                match runs {
+                    Ok(true) => out.push(e),
+                    Ok(false) => {}
+                    Err(e) => {
+                        cx.scratch.note_charged(budget.used());
+                        return Err(e);
+                    }
+                }
+            }
             Err(e) if stops(e.kind()) => {
                 cx.scratch.note_charged(budget.used());
                 return Err(stopped(e.kind(), cx));
@@ -1519,6 +1538,54 @@ pub(crate) fn edges_through(
     }
     cx.scratch.note_charged(budget.used());
     Ok(Some(out))
+}
+
+/// Whether edge `e` runs along `along`, either way, at its point nearest `p`, to
+/// [`TURN_OVER_ANGLE`]. An edge with no direction there, or whose foot is refused, does not.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn runs_along(
+    body: &Brep,
+    e: EdgeId,
+    p: Point3,
+    along: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+        body.edge(e).map(scx_brep::Edge::shape)
+    else {
+        return Ok(false);
+    };
+    let at = match curve.invert_within(p, Some(interval), budget, stop) {
+        Ok(inv) => inv.foot().at,
+        Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(false),
+    };
+    let there = direction(curve, interval, at);
+    Ok(there.is_some_and(|d| d.cross(along).length() <= fmath::sin(TURN_OVER_ANGLE)))
+}
+
+/// The unit direction of `curve` at `at`, read from inside `interval`.
+fn direction(curve: &Curve, interval: &Extent1d, at: f64) -> Option<Vec3> {
+    let side = if at < interval.max() {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    curve.jet::<1>(at, side).d[0].normalized().map(Vec3::from)
+}
+
+/// The middle of edge `e` and its unit direction there ([`edges_through`]).
+pub(crate) fn edge_middle_along(body: &Brep, e: EdgeId) -> Option<(Point3, Vec3)> {
+    let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    let at = interval.evaluate(0.5);
+    Some((curve.point(at), direction(curve, interval, at)?))
 }
 
 /// The middle point of edge `e`.
@@ -1894,7 +1961,7 @@ fn built(
     } = made_from;
     let mut mids = Vec::with_capacity(picked.len());
     for &e in picked {
-        let Some(mid) = edge_middle(body, e) else {
+        let Some(mid) = edge_middle_along(body, e) else {
             return Ok(None);
         };
         mids.push((e, mid));
@@ -1949,10 +2016,10 @@ fn built(
     let tolerance = plans.iter().map(|p| p.tolerance).fold(0.0_f64, f64::max);
     let mut at: Vec<EdgeId> = Vec::new();
     let over = m.hard_wall();
-    for &(_, mid) in &mids {
+    for &(_, (mid, along)) in &mids {
         let Some(through) = m.run(
             cx,
-            |cx| edges_through(&filled, mid, tolerance, over, cx),
+            |cx| edges_through(&filled, mid, along, tolerance, over, cx),
             |_| 0,
         )??
         else {

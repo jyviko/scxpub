@@ -153778,3 +153778,21 @@ chamfers at one level (both sets of placings) are right or wrong as on main.
 - tests: `crates/scx-offset/tests/rim_through_holes.rs`, both modes; `stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over`
   (scx-local `delete/tests.rs`). sampled: none new. retries: none. slow-downs: a side met more than
   once has each pair of its new edges compared.
+
+## PF7104, PF7105 as built (12-23, area-lab-bite-rims-1)
+
+- Case: `disc_rim_overflow`, a disc's top rim blended by more than the radius of a bite in it, so that the blend is `round_over_opening`'s (PF6211).
+- **PF7104, the seam across from the bite.** The rim is then one edge and its middle is the top of the wall's seam. `edges_through` finds the picked edge
+  again on the filled part by that point, and took the seam as well: the blend was asked of a seam and refused (`Smooth`), so the first refusal stood. It is not
+  the angle: a seam at 150 with the bite at -30 did the same. `edges_through` now also asks that an edge run along the picked one at the point, to the
+  angle a chain runs on over (`TURN_OVER_ANGLE`). The seam stays where it is. `round_into_wall`, the other caller, gets the same rule.
+- **PF7105, several bites.** The rim is a run between each two bites. Over a bite both neighbouring runs' rails come nearest the bite's edge at one point and
+  each end was capped there (row NG4): the two caps took the whole edge between them and the insert failed, `Loop`. For one chain's two ends this is
+  `facing_crests` (the pin's `facing_end`, #32020, one chain only). `crossed_crests` refuses such a pair of two chains as `RunOut`, before
+  anything is written, where the two points on the side edge (walked across seams' vertices) leave nothing between them. `geom::passes_over` then names it as passing over its end face, as with
+  one bite, and `round_over_opening`, which already plans one column a wall, builds it. Two caps with some of the edge left between them stay as they were.
+- The pin refuses all of these (docs/12 `round-over-opening-refused`).
+- Tests: scx-blend `a_seam_across_from_the_bite_is_not_the_rim`, `a_blend_over_several_bites_is_one_band` (two and three bites). Lab points
+  `rim_bite_across_the_seam`, `rim_bite_across_the_seam_chamfer`, `two_bites_round`, `two_bites_chamfer`.
+- Left: rounds higher than the wall over two bites are still refused (`Unrolled`, `NotPlane`), by the pin too (BlendFailed).
+- sampled: none. retries: none new. splits: none.

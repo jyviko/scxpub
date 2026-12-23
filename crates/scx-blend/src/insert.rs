@@ -17109,6 +17109,148 @@ fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<FacingCrest> {
         .collect()
 }
 
+/// Refuses two chains' crest ends (row `NG4`) that take all of the side edge between them
+/// (row PF7105): the edge, walked across seams' vertices, runs from one end's vertex to the
+/// other's, and the end's `Q` on it is not short of the other's by more than their reach. Each
+/// cap closes its round on the stretch of the edge past its `Q`; with none left between the
+/// two, neither rail ends on the end face, and the one round over the gap is no End's. The
+/// ends of one chain meet on one section instead ([`facing_crests`], the pin's rule, which is
+/// for one chain); the pin caps neither of two chains' and refuses the round as passing over
+/// the end face, which is what the refusal is named as where that is so
+/// ([`crate::geom::passes_over`]).
+///
+/// perf: a walk of the ends' side edges; two inversions a pair, where two chains' ends crest
+/// on one edge only.
+///
+/// # Errors
+///
+/// [`GeomError::RunOut`] at the first such end; a spent budget or a stop.
+fn crossed_crests(
+    body: &Brep,
+    all: &[Vec<BlendFace>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    let mut ends: Vec<CrestSeen<'_>> = Vec::new();
+    for (chain, got) in all.iter().enumerate() {
+        for f in got {
+            for end in f.ends() {
+                if let FaceEnd::Crest {
+                    vertex,
+                    face,
+                    crest,
+                    ..
+                } = end
+                    && let Some((pieces, far)) =
+                        crate::runout::side_pieces(body, crest.edge, *vertex)
+                {
+                    ends.push(CrestSeen {
+                        chain,
+                        edge: f.sole(),
+                        vertex: *vertex,
+                        face: *face,
+                        crest,
+                        pieces,
+                        far,
+                    });
+                }
+            }
+        }
+    }
+    for (i, x) in ends.iter().enumerate() {
+        for y in ends.iter().skip(i + 1) {
+            if x.chain == y.chain
+                || x.far != y.vertex
+                || y.far != x.vertex
+                || !x.pieces.iter().eq(y.pieces.iter().rev())
+            {
+                continue;
+            }
+            let (p, q) = (x.crest.point, y.crest.point);
+            let left = p.distance(q) > x.crest.reach.max(y.crest.reach)
+                && match (
+                    place_along(body, &x.pieces, x.vertex, p, budget, stop)?,
+                    place_along(body, &x.pieces, x.vertex, q, budget, stop)?,
+                ) {
+                    (Some(a), Some(b)) => a < b,
+                    _ => false,
+                };
+            if !left {
+                return Err(InsertError::Geom {
+                    chain: x.chain,
+                    cause: GeomError::RunOut {
+                        edge: x.edge,
+                        face: x.face,
+                    },
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A crest end as [`crossed_crests`] reads it.
+struct CrestSeen<'a> {
+    /// The end's chain.
+    chain: usize,
+    /// The blended edge.
+    edge: EdgeId,
+    /// The end's vertex.
+    vertex: VertexId,
+    /// The end face.
+    face: FaceId,
+    /// Its cap.
+    crest: &'a crate::Crest,
+    /// The side edge's pieces from `vertex`, across seams' vertices.
+    pieces: Vec<EdgeId>,
+    /// The vertex the last of them ends at.
+    far: VertexId,
+}
+
+/// Where `p` lies along `pieces`, edges end to end from vertex `from`: the piece nearest it
+/// and the parameter there, turned to grow away from `from`. `None` where no piece reads.
+fn place_along(
+    body: &Brep,
+    pieces: &[EdgeId],
+    from: VertexId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(usize, f64)>, InsertError> {
+    let mut best: Option<(f64, (usize, f64))> = None;
+    let mut at = from;
+    for (i, &e) in pieces.iter().enumerate() {
+        let Some(edge) = body.edge(e) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        let [a, b] = edge.ends();
+        let along = a == at;
+        at = if along { b } else { a };
+        let t = match curve.invert_within(p, Some(interval), budget, stop) {
+            Ok(Inversion::Inside(foot)) => foot.at,
+            Ok(Inversion::Outside(_)) => {
+                let to = |t: f64| curve.point(t).distance(p);
+                if to(interval.min()) <= to(interval.max()) {
+                    interval.min()
+                } else {
+                    interval.max()
+                }
+            }
+            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        let off = curve.point(t).distance(p);
+        if best.is_none_or(|(d, _)| off < d) {
+            best = Some((off, (i, if along { t } else { -t })));
+        }
+    }
+    Ok(best.map(|(_, place)| place))
+}
+
 /// The side edge two facing crest ends share, named the same from both ends
 /// ([`facing_crests`]): the least of its pieces.
 fn met_key(c: &crate::Crest) -> Option<EdgeId> {
@@ -17271,6 +17413,7 @@ impl Insert<'_> {
         let knots = self.touch_knots(all, budget)?;
         // the crest ends facing each other along their supports' one edge (row PF4802, the
         // pin's #32020 `facing_end`): each end's vertex, the edge and the vertex it meets
+        crossed_crests(self.body, all, budget, self.stop)?;
         let facing = facing_crests(all);
         self.valley_owners = valley::owners(all);
         // rows PF7121, PF7144: the seams whose feet another edge's rail takes
