@@ -122,7 +122,7 @@ fn a_corner_just_past_a_curved_face_is_cut_where_its_edges_cross_the_face() {
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut wrong = Vec::new();
     for (r, lean) in [(10.0, 0.1), (40.0, 0.05)] {
-        let n = (1.0 + lean * lean).sqrt();
+        let n = (1.0_f64 + lean * lean).sqrt();
         let middle = [-r * lean / n, 1.0 + r / n];
         let along_x = |x: f64| Point3::new(x, middle[0], middle[1]);
         let rod = Frame::new(along_x(-3.0), Vec3::X, Vec3::Z).unwrap();
