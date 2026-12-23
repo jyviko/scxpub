@@ -63,7 +63,7 @@ use scx_num::vector3d::Point3;
 
 use crate::boolean::NoItems;
 use crate::cells::{Membership, Rule};
-use crate::contact::wire_cuts;
+use crate::contact::{once_round, wire_cuts};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{Operands, Side};
 
@@ -380,7 +380,7 @@ struct Kept<'p> {
 /// The parameters where the wire `w` of `orig` meets `other` ([`wire_cuts`]).
 ///
 /// A wire may be longer than its closed curve's period: it passes the places of `[lo, hi - period]`
-/// again a turn on. Cut at such a place, or along a part of `other`'s boundary there, its passes
+/// again a turn on ([`once_round`] says which are longer). Cut at such a place, or along a part of `other`'s boundary there, its passes
 /// would be edges lying on each other, which no valid body holds, so it is refused (PF7263). That
 /// is decided from the wire's range and the places where the curve meets `other`, before any cut.
 /// Else it is cut on the one turn from its start, which the readers of an edge answer for: every
@@ -399,7 +399,7 @@ fn cuts(
     budget: &mut Budget,
 ) -> Result<Vec<f64>, BooleanError> {
     if let ParamDomain::Periodic { period, base, .. } = w.curve.domain()
-        && (w.interval.length() - period) * top_speed(&w.curve) > reach
+        && once_round(&w.curve, w.interval, reach).is_none()
         && cut_again(w, (period, base), other, cx, budget)?
     {
         return Err(BooleanError::Unsupported(BooleanUnsupported::WireTurns {
@@ -409,17 +409,6 @@ fn cuts(
     }
     let ops = Operands { a: orig, b: other };
     wire_cuts(ops, Side::A, w.edge, budget, cx.stop)
-}
-
-/// The greatest speed of a closed curve by its parameter, in mm: a turn and no more than a
-/// coincidence of a second one is one turn.
-fn top_speed(curve: &Curve) -> f64 {
-    match curve {
-        Curve::Circle(c) => c.radius().mm(),
-        Curve::Ellipse(e) => e.semi_x().mm().max(e.semi_y().mm()),
-        // no other curve is closed
-        _ => 0.0,
-    }
 }
 
 /// Whether the wire `w`, longer than its curve's `period`, passes more than once a place where

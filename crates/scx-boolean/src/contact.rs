@@ -300,8 +300,9 @@ fn parameter_rounding(interval: Extent1d, t: f64) -> f64 {
 
 /// The period of `curve` where an edge along it over `interval` goes at most once round it, so
 /// that a parameter outside the interval stands for one place of the edge at most. `None` for a
-/// curve that is not closed, and for an edge longer than its curve's period (a wire may be; row
-/// PF7263), whose spans are read and recorded where the intersector gives them.
+/// curve that is not closed, and for an edge longer than its curve's period, whose spans are read
+/// and recorded where the intersector gives them. Only a wire is that long, and one that would be
+/// cut where it passes twice is refused before (`wires::cuts`, PF7263).
 ///
 /// An end one turn on is rounded, so an edge closed at its vertex may be longer than the period
 /// by a few units of its parameters. It is once round only where that excess is no second pass:
@@ -312,7 +313,7 @@ fn parameter_rounding(interval: Extent1d, t: f64) -> f64 {
 ///
 /// The excess is read from the two ends with what their difference rounds off: `[-2^-51, TAU]`
 /// is `TAU` long in doubles, and 2e-5 mm more than once round a circle of radius 1e11.
-fn once_round(curve: &Curve, interval: Extent1d, within: f64) -> Option<f64> {
+pub(crate) fn once_round(curve: &Curve, interval: Extent1d, within: f64) -> Option<f64> {
     let period = curve.domain().period()?;
     let hi = interval.max();
     let (length, rest) = eft::two_sum(hi, -interval.min());
