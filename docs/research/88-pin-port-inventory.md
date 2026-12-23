@@ -151160,3 +151160,13 @@ A closed surface is a face between two void regions: nothing inside is solid. Th
   A disc of radius 10 on a flat side in 1, 16 and 64 faces: 0.143, 0.217, 0.459 (0.140, 0.205, 0.418); in several it was refused before. Sunk within 3 % of these on the flat side and at the end. The pin was not run.
 - A profile's side that just meets an opening's rim leaves the solid touching itself at one point (a sketch leaning 30 degrees, sunk). It is
   built, the full check finds `VertexNotManifold` there and nothing else, and `WarningKind::Pinched` says where. solidcore at 784a872481 built the same.
+## PF7431 as built (2026-12-23, slant-corner-3): two chamfers' rails that meet where they are traced
+
+- The cone of `slanted_cut_flat_top` (foot radius 20, 25 high, 20 degrees), cut at h 27 with slope 0.3: a chamfer of 2.31 to 2.4 around the slanted face was refused `Corner Trace`; 2.3 built. The corner's crossing of the two bands'
+  rails on the slanted face was looked for on the rim band's rail run on by ten times the side gap, 120 mm, as a polynomial. It turns back and crosses
+  the crease's rail again nearer the side point, far past the net's box. `nets_past_crossing` now asks the rails as traced first, and runs them on only
+  where those do not meet. Only the test of the net's boxes reads that crossing. Built, with the integral: h 27, 2.31 19174.56385 (19174.56388),
+  2.4 19165.95703 (19165.95707); h 26.9, 2.4 19154.73138 (19154.73143). The slanted face is used up where the two bands' feet on it meet, at
+  2.481 for h 27 and 2.286 for h 27.1: past that a size is refused as too large, as before.
+- Test: `slanted_cut_flat_top::chamfers_whose_rails_cross_twice_when_run_on`. sampled: none new. retries: none. splits: none. slow-downs: where the traced rails
+  do not meet, one more search for the crossing; not measured.

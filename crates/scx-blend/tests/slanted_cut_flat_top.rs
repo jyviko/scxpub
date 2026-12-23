@@ -372,6 +372,31 @@ fn a_corner_pick_keeps_the_corners_path() {
     }
 }
 
+/// Both edges chamfered on a higher cut, a little of the flat left, at sizes past 2.305 or so that
+/// were refused at the corners (row PF7431): the two bands' rails on the slanted face cross inside
+/// what is traced of them, but were first run on far past it, where they cross again nearer the
+/// corner. Volumes by the integral.
+#[test]
+fn chamfers_whose_rails_cross_twice_when_run_on() {
+    for (h, d, truth) in [
+        (27.0, 2.31, 19_174.563_9),
+        (27.0, 2.4, 19_165.957_1),
+        (26.9, 2.4, 19_154.731_4),
+    ] {
+        let s = slanted(Post::Cone, h, 0.3, 0.0);
+        let out = built("run on", &s.body, s.around(), flat(d), Proofs::Sample);
+        near(&format!("h {h} chamfer {d}"), &out, truth, 2e-3);
+    }
+    // at h 27.1 the bands' feet meet at 2.286, so 2.4 leaves none of the slanted face
+    let s = slanted(Post::Cone, 27.1, 0.3, 0.0);
+    let past = run(&s.body, s.around(), flat(2.4), Proofs::Sample);
+    assert!(
+        matches!(past, Err(InsertError::TooLarge { .. })),
+        "{:?}",
+        past.err()
+    );
+}
+
 /// The slanted face is used up at chamfer 6.388, where the wall's band's foot on it meets the
 /// crease's.
 #[test]
