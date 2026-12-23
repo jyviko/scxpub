@@ -13365,6 +13365,14 @@ impl<'a> Tracer<'a> {
                 }
                 Ok(_) => {}
                 Err(TraceError::Station { .. }) if self.past_domains(cur, t1) => {}
+                // a chamfer narrowing to an end (row PF1992) grows from nothing there, so a step
+                // as long as its rails' bend allows may seed Newton far from its feet, nearer
+                // another root of the section's system, which the station refuses: that says
+                // nothing of the chamfer's own root, which a nearer station is seeded at
+                Err(TraceError::Station {
+                    cause: StationError::Undecided { .. },
+                    ..
+                }) if self.blend.narrows() != [false; 2] => {}
                 Err(err) => return Err(err),
             }
             t1 = 0.5 * (cur.t() + t1);
