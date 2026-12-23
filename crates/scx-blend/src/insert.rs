@@ -10560,12 +10560,13 @@ fn across_seams(
             .iter()
             .any(|o| matches!(o, Overflow::Off { .. }))
     };
-    // row PF5771: whether a chain rolled off is concave
-    let off_concave = |p: &Plan| {
-        p.overflows().iter().any(|o| {
-            matches!(o, Overflow::Off { chain, .. }
-                if p.chains().get(*chain).is_some_and(|c| c.bend() == Bend::Concave))
-        })
+    // row PF7374: whether a plan settles all but leaves past a planar end face that `plan` has
+    // not ([`Plan::beyond`]), which run out there (below)
+    let past_its_end = |p: &Plan| {
+        !unsettled(p)
+            && !off(p)
+            && differing(p, &plan).next().is_some()
+            && differing(p, &plan).all(|o| is_beyond(p, o))
     };
     if !unsettled(&plan) && !off(&plan) {
         return Ok(plan);
@@ -10579,17 +10580,12 @@ fn across_seams(
         // across seams traces on the chains' own faces, every crossing settled and none off (a
         // link started where its ball touches its face, its rail rolling over the smooth seam
         // onto the round partway, the pin's `ProcessRollOver`)
-        // Only for convex chains rolled off: a concave chain off its face (the rails_cross peg
-        // at r 10, its second pass's round run off as a concave chain, which no overflow is
-        // built for) keeps the refusal, the plan across seams there cutting the other round
-        // down to a sliver (two edges of the top within 1.5e-6 mm over 12 mm, nine faces where
-        // the pin builds ten, row PF5830)
         Ok(p)
             if !p.on_neighbours()
                 && !unsettled(&p)
                 && off(&plan)
                 && !off(&p)
-                && !off_concave(&plan) =>
+                && !past_its_end(&p) =>
         {
             Ok(p)
         }
@@ -10603,8 +10599,8 @@ fn across_seams(
         // Only such leaves the first plan has not: another chain's own stays, as above
         // perf: planned once more, its chains' traces kept
         Ok(p)
-            if p.on_neighbours()
-                && off(&plan)
+            if off(&plan)
+                && (p.on_neighbours() || past_its_end(&p))
                 && differing(&p, &plan).all(|o| is_beyond(&p, o)) =>
         {
             let new: Vec<Overflow> = differing(&p, &plan).copied().collect();
