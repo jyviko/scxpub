@@ -962,7 +962,14 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
                         // A wall of less than half a turn is read as the rod's cylinder
                         // (`reading`, PF907b), a longer one as a net of the other's
                         // revolution: only walls with one normal, or dented, reach the shared region.
-                        if d < 0.0 && owed.iter().any(|w| w.kind == region) != (dent || same) {
+                        // Sample's own arms decide the dented ones, each marked for its own step.
+                        let own_arm = dent && proofs == scx_num::cert::Proofs::Sample;
+                        let marked = if own_arm {
+                            !(owed.is_empty() && scx_brep::op::decided_warnings(&x).is_empty())
+                        } else {
+                            owed.iter().any(|w| w.kind == region)
+                        };
+                        if d < 0.0 && marked != (dent || same) {
                             return Err(format!("owes {owed:?}"));
                         }
                         scx_check::contract(&x, &mut cx, Contacts::Refused)
