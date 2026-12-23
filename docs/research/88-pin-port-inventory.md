@@ -150974,7 +150974,7 @@ A closed surface is a face between two void regions: nothing inside is solid. Th
 - Changed: six bodies main built with some of the picks as one corner and the others beside it, so that like picks were cut unlike. A hexagon's
   three at 9 was 1216.420716989 and is 1233.732836391; an octagon's four at 9.3, five and four at 12; a 12-gon's eight and seven at 12. Each is
   now the closed form of rounds that stand alone, and the pin's volume to 1e-9 mm3.
-- **PF7484.** A 20 mm cube, an upright cut back 0.2, the cut's two uprights and the three top edges rounded 1: refused `Unrolled`, reduced to
+- **PF7484.** A 20 mm cube, an upright cut back 0.2, the cut's two uprights and the three top edges rounded 1: refused `TooLarge` at 0, reduced to
   7999.224 for 7987.291294. `flat_corner::find` declined a flat whose end edge was asked. It is taken now where that edge, and the end face's
   edges either side of it, are asked at the rounds' radius (`end_rolls`). The rounds there only take more away, so the sliver stays inside
   what is taken. The end pick's own round would take nothing the corner's leaves, so the pick is answered by the corner. Pin: `blend::consume`,
