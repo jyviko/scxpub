@@ -37,6 +37,7 @@ use scx_plastic::emboss::{
     CylinderEmboss, EmbossCause, Miss, Missed, emboss_cylinder, has_cylinder_emboss_wall,
     infer_cylinder_emboss,
 };
+use scx_surface::Surface;
 use scx_testkit::bodies::made::{block, cylinder};
 
 const R: f64 = 10.0;
@@ -835,6 +836,50 @@ fn sunk_round_a_window_a_profile_breaks_out_of_nothing_but_the_window() {
         let v0 = volume(&body);
         let (out, _) = put_round(&body, &[badge()], true, 1.0);
         close(volume(&out) - v0, over, 1e-6, "raised");
+    }
+}
+
+/// The floor of a pocket under a wall is no more of the wall, however little it leans from it: a floor of the wall's
+/// own radius about an axis 1e-4 rad off it stands 0.6 to 0.9 um under the wall, and a sink of 1 meets it. So it
+/// does with the same floor written about another point of its axis. Raised, the pocket stays open.
+#[test]
+fn a_floor_that_leans_under_the_wall_is_no_more_of_the_wall() {
+    let (sin, cos) = 1e-4_f64.sin_cos();
+    for (along, way) in [(0.0, 1.0), (-6.0, 1.0), (20.0, -1.0)] {
+        let o = [0.0, -sin * along, cos * along];
+        let under = cylinder(
+            &frame(o, [0.0, -sin * way, cos * way], [1.0, 0.0, 0.0]),
+            Length::from_mm(R),
+            Length::from_mm(30.0),
+            &doc(),
+        )
+        .unwrap()
+        .body;
+        let block = box_of([0.5, 5.0, 6.0], [1.5, 12.0, 9.0]);
+        let cut = |a: &Brep, b: &Brep| {
+            with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx))
+                .unwrap()
+                .body
+        };
+        let body = cut(&short_rod(R), &cut(&block, &under));
+        let floors = body.faces().filter(|f| match f.surface() {
+            Surface::Cylinder(c) => {
+                let at = c.frame().origin();
+                (at - Point3::new(o[0], o[1], o[2])).length() < 1e-12
+                    && Vec3::from(c.frame().z()).y != 0.0
+            }
+            _ => false,
+        });
+        assert_eq!(floors.count(), 1, "the floor as it was written");
+        assert_eq!(
+            wrap(&body, &[badge()], sketch(true), -1.0).unwrap_err(),
+            EmbossCause::Meets { raised: false },
+            "written {along} along its axis, {way}"
+        );
+        let (out, clips) = put_round(&body, &[badge()], true, 1.0);
+        let want = wrapped(20.0 - 3.0 * arc(0.5, 1.5), R, R + 1.0);
+        close(volume(&out) - volume(&body), want, 1e-6, "raised");
+        assert_eq!(clips.len(), 4);
     }
 }
 
