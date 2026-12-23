@@ -192,7 +192,7 @@ point one_curve_1
   param r 1.0
   pin {"area":3869.1870185532584,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7584.672035522437}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
   wrong pin
 
 point one_curve_1_nurbs
@@ -218,7 +218,7 @@ point one_curve_0_75
   param r 0.75
   pin {"area":3872.1100510802726,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7586.572208161641}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
   wrong pin
 
 point one_curve_0_75_nurbs
@@ -244,7 +244,7 @@ point one_curve_half
   param r 0.5
   pin {"area":3875.152374484574,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7587.729961439996}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
 
 point one_curve_half_nurbs
   note NURBS twin of one_curve_half: one upright and one cut curve rounded 0.5 in one blend. Failure: scx refuses the corner; the pin builds it, and its patch is not turned over at this size. Whether the pin's volume is right is an open question: no true volume is derived.
