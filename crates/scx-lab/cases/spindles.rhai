@@ -22,7 +22,8 @@
 // one blend. Each pair of spindles crosses in two valleys, opposite each other, that run
 // between the points (0, 3, 0) and (0, -3, 0), where all three spindles touch: there a valley's
 // two faces are tangent, so its round has no width and closes on the point. `one` is a valley
-// between the spindles on z and at 45 degrees; `half` that valley from its middle to (0, -3, 0);
+// between the spindles on z and at 45 degrees; `half` half
+// a valley of the pair on z and at 90 degrees, from its middle to (0, -3, 0) on the side x > 0;
 // `opposite` the two valleys of that pair; `all` the six; `turns` the six in three blends, a
 // pair at a time, which must give the body of `all`.
 //
@@ -104,7 +105,9 @@ if valleys != "none" {
     let d = [sin_deg(lean + 22.5), 0.0, cos_deg(lean + 22.5)];
     let one = on_side(between(s0, s1), [-near * d[0], 0.0, -near * d[2]], d);
     out = if valleys == "half" {
-        round(out, on_side(one, [0.0, near, 0.0], [0.0, -1.0, 0.0]), r)
+        let lower = [cos_deg(lean + 45.0), 0.0, -sin_deg(lean + 45.0)];
+        let wide = on_side(between(s0, s2), [-near * lower[0], 0.0, -near * lower[2]], lower);
+        round(out, on_side(wide, [0.0, near, 0.0], [0.0, -1.0, 0.0]), r)
     } else if valleys == "one" {
         round(out, one, r)
     } else if valleys == "opposite" {

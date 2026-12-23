@@ -1,0 +1,118 @@
+points 1
+pin 6fc7c8262c
+
+point one_linear_02_01
+  note One edge rounded by a radius running from 0.2 at the pole, where its faces are tangent, to 0.1 at the corner: 585.785396925 (flux of the envelope by quadrature, no kernel in it; the radius running along the edge's length; read in the edge's own parameter, as scx does today under PF5833, 585.785376603). scx refuses it as folded balls.
+  row PF7169
+  mode sample
+  param R 5.0
+  param edges one
+  param law linear
+  param nurbs off
+  param r_corner 0.1
+  param r_pole 0.2
+  param x 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_blend","node":5,"outcome":"trace_blend","rank":0,"volume":null}
+
+point one_linear_02_01_nurbs
+  note NURBS twin of one_linear_02_01: One edge rounded by a radius running from 0.2 at the pole, where its faces are tangent, to 0.1 at the corner: 585.785396925 (flux of the envelope by quadrature, no kernel in it; the radius running along the edge's length; read in the edge's own parameter, as scx does today under PF5833, 585.785376603). scx refuses it as folded balls.
+  row PF7169
+  mode sample
+  param R 5.0
+  param edges one
+  param law linear
+  param nurbs on
+  param r_corner 0.1
+  param r_pole 0.2
+  param x 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_blend","node":5,"outcome":"trace_blend","rank":0,"volume":null}
+
+point all_linear_2_1
+  note All 24 edges rounded by a radius running from 2 at each pole to 1 at each corner. scx refuses it as folded balls; solidcore can't build it.
+  row PF7169
+  mode sample
+  param R 5.0
+  param edges all
+  param law linear
+  param nurbs off
+  param r_corner 1.0
+  param r_pole 2.0
+  param x 0.0
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":5,"outcome":"Unsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_blend","node":5,"outcome":"trace_blend","rank":0,"volume":null}
+
+point all_linear_2_1_nurbs
+  note NURBS twin of all_linear_2_1: All 24 edges rounded by a radius running from 2 at each pole to 1 at each corner. scx refuses it as folded balls; solidcore can't build it.
+  row PF7169
+  mode sample
+  param R 5.0
+  param edges all
+  param law linear
+  param nurbs on
+  param r_corner 1.0
+  param r_pole 2.0
+  param x 0.0
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":5,"outcome":"Unsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_blend","node":5,"outcome":"trace_blend","rank":0,"volume":null}
+
+point all_linear_1_2
+  note All 24 edges rounded by a radius running from 1 at each pole to 2 at each corner. scx refuses it as folded balls; solidcore can't build it.
+  row PF7169
+  mode sample
+  param R 5.0
+  param edges all
+  param law linear
+  param nurbs off
+  param r_corner 2.0
+  param r_pole 1.0
+  param x 0.0
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":5,"outcome":"Unsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_blend","node":5,"outcome":"trace_blend","rank":0,"volume":null}
+
+point all_linear_1_2_nurbs
+  note NURBS twin of all_linear_1_2: All 24 edges rounded by a radius running from 1 at each pole to 2 at each corner. scx refuses it as folded balls; solidcore can't build it.
+  row PF7169
+  mode sample
+  param R 5.0
+  param edges all
+  param law linear
+  param nurbs on
+  param r_corner 2.0
+  param r_pole 1.0
+  param x 0.0
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":5,"outcome":"Unsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"trace_blend","node":5,"outcome":"trace_blend","rank":0,"volume":null}
+
+point one_constant_1
+  note One edge rounded by a constant radius 1, closing on the pole: 585.697868247 (flux of the envelope by quadrature).
+  mode sample
+  param R 5.0
+  param edges one
+  param law constant
+  param nurbs off
+  param r_corner 1.0
+  param r_pole 1.0
+  param x 0.0
+  pin {"area":351.25899770820547,"edges":26,"faces":13,"outcome":"valid","rank":4,"vertices":15,"volume":585.6978682465533}
+  expect match
+
+point one_constant_1_nurbs
+  note NURBS twin of one_constant_1: One edge rounded by a constant radius 1, closing on the pole: 585.697868247 (flux of the envelope by quadrature).
+  mode sample
+  param R 5.0
+  param edges one
+  param law constant
+  param nurbs on
+  param r_corner 1.0
+  param r_pole 1.0
+  param x 0.0
+  pin {"area":351.2590385941355,"edges":26,"faces":13,"outcome":"valid","rank":4,"vertices":15,"volume":585.6978682465532}
+  expect match

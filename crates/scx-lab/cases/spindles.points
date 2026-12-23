@@ -416,3 +416,105 @@ point star_made_45_nurbs
   scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":13,"outcome":"ssi_pair","rank":0,"volume":null}
   twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
+
+point valleys_all
+  note Three spindles 45 degrees apart, all six valleys rounded 0.5 in one blend: 582.70332, 17 faces, as six blends in turn. scx refuses it: the rails at the shared points are not proved apart.
+  row PF7170
+  mode sample
+  param bodies three
+  param copy none
+  param flip off
+  param nurbs off
+  param op union
+  param r 0.5
+  param tilt 0.0
+  param turn 45.0
+  param valleys all
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":10,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":10,"outcome":"blend_via_setback","rank":0,"volume":null}
+
+point valleys_all_nurbs
+  note NURBS twin of valleys_all: Three spindles 45 degrees apart, all six valleys rounded 0.5 in one blend: 582.70332, 17 faces, as six blends in turn. scx refuses it: the rails at the shared points are not proved apart.
+  row PF7170
+  mode sample
+  param bodies three
+  param copy none
+  param flip off
+  param nurbs on
+  param op union
+  param r 0.5
+  param tilt 0.0
+  param turn 45.0
+  param valleys all
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":10,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":10,"outcome":"blend_via_setback","rank":0,"volume":null}
+
+point valleys_opposite
+  note The two opposite valleys of one pair of spindles rounded 0.5 in one blend: 582.08529. scx refuses it: the two run on into each other through a point where their faces are tangent.
+  row PF7170
+  mode sample
+  param bodies three
+  param copy none
+  param flip off
+  param nurbs off
+  param op union
+  param r 0.5
+  param tilt 0.0
+  param turn 45.0
+  param valleys opposite
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":10,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_tangent_end","node":10,"outcome":"trace_tangent_end","rank":0,"volume":null}
+
+point valleys_opposite_nurbs
+  note NURBS twin of valleys_opposite: The two opposite valleys of one pair of spindles rounded 0.5 in one blend: 582.08529. scx refuses it: the two run on into each other through a point where their faces are tangent.
+  row PF7170
+  mode sample
+  param bodies three
+  param copy none
+  param flip off
+  param nurbs on
+  param op union
+  param r 0.5
+  param tilt 0.0
+  param turn 45.0
+  param valleys opposite
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":10,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_tangent_end","node":10,"outcome":"trace_tangent_end","rank":0,"volume":null}
+
+point valleys_half
+  note Half of one valley of three spindles 45 degrees apart rounded 0.2, from the valley's middle to the point (0, -3, 0) where its faces are tangent: 8 faces, 581.646028. scx refuses it.
+  row PF7170
+  mode sample
+  param bodies three
+  param copy none
+  param flip off
+  param nurbs off
+  param op union
+  param r 0.2
+  param tilt 0.0
+  param turn 45.0
+  param valleys half
+  pin {"area":461.60819666618204,"edges":21,"faces":8,"outcome":"valid","rank":4,"vertices":15,"volume":581.6460284043924}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_rib","node":10,"outcome":"blend_rib","rank":0,"volume":null}
+
+point valleys_half_nurbs
+  note NURBS twin of valleys_half: Half of one valley of three spindles 45 degrees apart rounded 0.2, from the valley's middle to the point (0, -3, 0) where its faces are tangent: 8 faces, 581.646028. scx refuses it.
+  row PF7170
+  mode sample
+  param bodies three
+  param copy none
+  param flip off
+  param nurbs on
+  param op union
+  param r 0.2
+  param tilt 0.0
+  param turn 45.0
+  param valleys half
+  pin {"area":461.6081966733044,"edges":21,"faces":8,"outcome":"valid","rank":4,"vertices":15,"volume":581.6460284043925}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_rib","node":10,"outcome":"blend_rib","rank":0,"volume":null}

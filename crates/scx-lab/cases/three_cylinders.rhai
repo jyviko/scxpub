@@ -10,9 +10,18 @@
 //
 // `edges` one rounds the edge from (R, 0, 0) to (k, k, -k); all rounds the 24 in one blend.
 // `law` constant is a ball of `r_pole` everywhere; linear a ball rolling from `r_pole` at the
-// pole to `r_corner` at the corner, straight in the share of the edge's length.
+// pole to `r_corner` at the corner, straight in the edge's length.
 //
-// Expected: the body without a round has volume 8 (2 - sqrt 2) R^3 (585.786437627 at R 5) and
+// Expected: volumes of one edge rounded, by quadrature of the piece between the walls and the
+// balls' envelope, no kernel in it (two orders agree to 1e-9), pole then corner radius, with
+// the radius read along the edge's length (the truth), then in the edge's own parameter (the
+// angle round its cylinders; scx today, PF5833):
+//   2, 1:       585.649919689   585.646879187   (solidcore 585.64955, by length)
+//   1, 2:       585.435313239   585.440830051
+//   0.2, 0.1:   585.785396925   585.785376603
+//   1.01, 1:    585.697485840   585.697464460
+//   constant 1: 585.697868247   constant 2: 585.324002039
+// The body without a round has volume 8 (2 - sqrt 2) R^3 (585.786437627 at R 5) and
 // 12 faces. One round adds one face. A radius that changes is no reason to refuse: a small change
 // (0.1 to 0.2) removes less than a constant radius that builds.
 //
