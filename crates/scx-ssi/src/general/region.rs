@@ -27,10 +27,19 @@
 //! that are not one place are searched as for any pair ([`Region::is_shared`]), so a crossing
 //! elsewhere is found or refused, never left out, and patches that leave each other inside both
 //! of them are refused.
+//!
+//! Two patches that cross at a small angle are one place too, within the zone of the crossing. A
+//! piece beside a side is a seed of the region, and a start is dropped as the region's, only where
+//! the normals are proved parallel within the limit too ([`Within::turn`]). Where a piece is one
+//! place and that is not proved, the crossing it may hold is still owed ([`Open`]), whatever
+//! other sides say of the region: its pairs are searched ([`Region::is_shared`]), and an answer
+//! with no curve through it is refused ([`Region::unmet`]).
 
 use std::collections::BTreeSet;
 
+use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::{EFF_ZERO_SQRT, UnitVec3};
 use scx_num::units::Resolution;
@@ -44,10 +53,10 @@ use super::field::periods;
 use super::loops::Side;
 use super::pieces::PiecePair;
 use super::rims::{
-    Cut, Kind, Rims, Stretch, are_parallel, is_coincident_at, normal, on_stretch, ordered,
+    Cut, Kind, Rims, Stretch, are_parallel, is_coincident_at, is_within, normal, ordered,
     parallel_limit,
 };
-use super::same_place::{self, Within};
+use super::same_place::{self, Proof, Within};
 use crate::SsiError;
 
 /// The most Newton steps to a foot near a known one.
@@ -63,6 +72,9 @@ const READ_AT: [[f64; 2]; 5] = [[0.5, 0.5], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0], 
 const STEPS: usize = 8;
 const STEPS_PER_SPAN: usize = 2;
 
+/// The even steps along a curve at which [`Region::unmet`] reads it.
+const OPEN_STEPS: u16 = 256;
+
 /// The most halvings of the piece asked beside a stretch ([`beside_stretch`]).
 const HALVINGS: usize = 20;
 
@@ -77,6 +89,28 @@ pub(super) struct Region<'s> {
     films: Vec<Stretch>,
     /// The middle of each of those, on both patches.
     pub(super) at: Vec<[Point2; 2]>,
+    /// The pieces beside a side that may hold a crossing.
+    open: Vec<Open>,
+}
+
+/// A piece of a patch beside one of its sides where the patches are one place and their normals
+/// are not proved parallel: the two may cross there, inside the zone.
+struct Open {
+    /// The patch, and the piece in its parameters.
+    on: usize,
+    piece: Extent2d,
+    /// The middle of the side.
+    at: Point3,
+}
+
+/// What stands beside a side that lies along the other patch.
+enum Beside {
+    /// The region, at the side's middle on both patches.
+    Shared([Point2; 2]),
+    /// One place that may hold a crossing.
+    Open(Open),
+    /// No region known by this side.
+    Apart,
 }
 
 impl<'s> Region<'s> {
@@ -85,7 +119,9 @@ impl<'s> Region<'s> {
     /// # Errors
     ///
     /// [`Cut::Undecided`] where they are one surface there and leave each other inside both
-    /// ([`Self::is_bounded`]).
+    /// ([`Self::is_bounded`]). [`SsiError::Unresolved`] where they share no region known and are
+    /// one place beside a stretch that may hold a crossing ([`Open`]): the stretch would be
+    /// answered alone.
     pub(super) fn of(
         s: [&'s Surface; 2],
         e: [&'s Extent2d; 2],
@@ -103,9 +139,19 @@ impl<'s> Region<'s> {
         };
         let size = a.union(b).size().length();
         let mut found = Vec::with_capacity(stretches.len());
+        let mut open = Vec::new();
         for x in stretches {
-            found.push(shared_at(s, e, x, res, tol / size, own, budget, stop)?);
+            let beside = shared_at(s, e, x, res, tol / size, own, budget, stop)?;
+            found.push(match beside {
+                Beside::Shared(uv) => Some(uv),
+                Beside::Open(o) => {
+                    open.push(o);
+                    None
+                }
+                Beside::Apart => None,
+            });
         }
+        let first = open.first().map(|o| o.at);
         let at: Vec<_> = found.iter().copied().flatten().collect();
         let mut region = Self {
             s,
@@ -114,6 +160,7 @@ impl<'s> Region<'s> {
             stretches: found.iter().map(Option::is_some).collect(),
             films: Vec::new(),
             at,
+            open,
         };
         let mut seen = [BTreeSet::new(), BTreeSet::new()];
         if !region.at.is_empty() && !region.is_bounded(&region.at, &mut seen, budget, stop)? {
@@ -124,16 +171,29 @@ impl<'s> Region<'s> {
         // The walk from it goes on from the points the first one passed.
         let (mut films, mut beside) = (Vec::new(), Vec::new());
         for x in rims.films.iter().filter(|_| own) {
-            if let Some(uv) = film_at(s, e, x, res, budget, stop)? {
-                beside.push(uv);
-                films.push(x.clone());
+            match film_at(s, e, x, res, budget, stop)? {
+                Beside::Shared(uv) => {
+                    beside.push(uv);
+                    films.push(x.clone());
+                }
+                Beside::Open(o) => region.open.push(o),
+                Beside::Apart => {}
             }
         }
         if !films.is_empty() && region.is_bounded(&beside, &mut seen, budget, stop)? {
             region.films = films;
             region.at.extend(beside);
         }
-        Ok((!region.at.is_empty()).then_some(region))
+        if !region.at.is_empty() {
+            return Ok(Some(region));
+        }
+        // A film alone is no stretch: without a region the ordinary search has the whole pair.
+        first.map_or(Ok(None), |at| {
+            Err(Cut::End(SsiError::Unresolved {
+                at,
+                size: res.zone(),
+            }))
+        })
     }
 
     /// Whether the patches stay one place until one of them ends: each patch's lattice is walked
@@ -184,8 +244,8 @@ impl<'s> Region<'s> {
     }
 
     /// Whether the point `uv`, on both patches, is proved one of the region's: the patches are
-    /// one place ([`same_place::paired`]) over one piece that holds it and a known point of the
-    /// region ([`piece_between`]), and both pairs of parameters are of that correspondence, each
+    /// one place with parallel normals ([`same_place::paired`]) over one piece that holds it and a
+    /// known point of the region ([`piece_between`]), so that no crossing lies between, and both pairs of parameters are of that correspondence, each
     /// on the sheet it runs on ([`Paired::holds`](same_place::Paired::holds)): another sheet of
     /// the other patch may pass the same place. What crosses there is the film between the two
     /// readings of one wall changing its sign, no curve (row PF4990: a sheet's own side closing
@@ -216,11 +276,11 @@ impl<'s> Region<'s> {
                 let pair = [this, other];
                 let within = Within {
                     gap: self.tol,
-                    turn: None,
+                    turn: Some(parallel_limit()),
                 };
                 let proved =
                     same_place::paired(pair, &piece, other_e, near, within, &feet, budget, stop)?;
-                if let Some(m) = proved
+                if let Proof::Held(m) = proved
                     && m.holds(other, known, budget, stop)?
                     && m.holds(other, start, budget, stop)?
                 {
@@ -240,8 +300,8 @@ impl<'s> Region<'s> {
     }
 
     /// Whether a touch at `point`, `uv` on the patches, is one place with a film that bounds the
-    /// region ([`Self::films`]): within `tol` of the film, and on the film's own sheet
-    /// ([`Self::reaches`]). The point alone does not tell: a sheet that comes back beside the
+    /// region ([`Self::films`]): proved within `tol` of the film
+    /// ([`is_within`]), and on the film's own sheet ([`Self::reaches`]). The point alone does not tell: a sheet that comes back beside the
     /// film may touch there. Not proved, the touch stays.
     pub(super) fn is_on_film(
         &self,
@@ -251,7 +311,31 @@ impl<'s> Region<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Cut> {
-        Ok(on_stretch(point, &self.films, tol, budget, stop)? && self.reaches(uv, budget, stop)?)
+        Ok(is_within(point, &self.films, tol, budget, stop)? && self.reaches(uv, budget, stop)?)
+    }
+
+    /// The middle of the first side whose piece may hold a crossing ([`Open`]) that none of
+    /// `curves` is: each is given by its line on the two patches and its range, read at even steps for a point
+    /// inside the piece. A step's point is on the curve, so one inside is a curve found there; a
+    /// curve the steps miss leaves the piece unmet, and the pair is refused.
+    pub(super) fn unmet<'c>(
+        &self,
+        curves: &(impl Iterator<Item = ([&'c Curve2; 2], Extent1d)> + Clone),
+    ) -> Option<Point3> {
+        let runs_in = |o: &Open, c: &Curve2, over: Extent1d| {
+            let e = &o.piece;
+            (0..=OPEN_STEPS).any(|i| {
+                let p = c.point(over.evaluate(f64::from(i) / f64::from(OPEN_STEPS)));
+                p.x > e.x_min() && p.x < e.x_max() && p.y > e.y_min() && p.y < e.y_max()
+            })
+        };
+        let unmet = |o: &&Open| {
+            !curves.clone().any(|(c, over)| {
+                let [own, _] = ordered(o.on, c);
+                runs_in(o, own, over)
+            })
+        };
+        self.open.iter().find(unmet).map(|o| o.at)
     }
 
     /// The films that bound the region.
@@ -272,7 +356,17 @@ impl<'s> Region<'s> {
     /// sides ([`Self::is_bounded`]), do not cross as well. A point whose foot is inside the other
     /// piece and farther than the zone says they part there, whatever the other points read, and
     /// the pair is searched for a crossing (sampled: the points owe `Owed::CoincidentPatches`).
+    ///
+    /// A pair on a piece that may hold a crossing ([`Open`]) is never one: it is searched.
     pub(super) fn is_shared(&self, pair: &PiecePair) -> bool {
+        let over = |o: &Open| {
+            let [on, _] = ordered(o.on, [pair.a.uv, pair.b.uv]);
+            on.intersect(o.piece)
+                .is_some_and(|x| x.x_length() > 0.0 && x.y_length() > 0.0)
+        };
+        if self.open.iter().any(over) {
+            return false;
+        }
         let [a, b] = self.s;
         let [ea, eb] = self.e;
         let (mut apart, mut together) = (false, false);
@@ -393,7 +487,8 @@ impl Lattice {
     }
 }
 
-/// The middle of `x` on both patches, where they share a region beside it (module docs).
+/// What stands beside the stretch `x` (module docs): the region both patches share, a piece that
+/// may hold a crossing, or neither.
 /// `own`: both patches were NURBS as given (not closed forms' images), and are asked by the
 /// certified proof over a piece beside the stretch ([`same_place`], row PF4990) instead of the
 /// pin's shape test at its middle.
@@ -407,10 +502,10 @@ fn shared_at(
     own: bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[Point2; 2]>, Cut> {
+) -> Result<Beside, Cut> {
     let tol = res.approx().mm();
     if x.kind != Kind::Coincident {
-        return Ok(None);
+        return Ok(Beside::Apart);
     }
     let (k, side) = x.on;
     let t = x.over.mid();
@@ -422,7 +517,7 @@ fn shared_at(
     // foot starts from the same place inside it.
     let near = into_extent(near, periods(other, other_e, tol), other_e);
     let Some(there) = foot(other, other_e, near, this.point(here)).map(|f| f.uv) else {
-        return Ok(None);
+        return Ok(Beside::Apart);
     };
     let uv = ordered(k, [here, there]);
     let feet = |p: Point2, from: Point2| {
@@ -430,37 +525,44 @@ fn shared_at(
             .filter(|f| !f.held)
             .map(|f| f.uv)
     };
+    let one_side = || same_side(this, other, other_e, side, here, there, tol);
     let same = if own {
         // Row PF4990, scx's own design: one certified decision, chosen from the kinds as
         // given, over the piece beside the stretch that lies on both patches.
         let Some(piece) = beside_stretch(this, this_e, side, here, there, &feet, budget, stop)?
         else {
-            return Ok(None);
+            return Ok(Beside::Apart);
         };
-        same_place::one_place(
-            [this, other],
-            &piece,
-            other_e,
-            there,
+        let within = Within {
             // Within the zone, the distance at which two places are one, as the sides' stretches
             // and the rest of the region are read: at the pin's half of it a film between the
             // two was one place to neither this nor the search, and the pair was refused.
-            res.zone().mm(),
-            &feet,
-            budget,
-            stop,
-        )?
+            gap: res.zone().mm(),
+            turn: Some(parallel_limit()),
+        };
+        let pair = [this, other];
+        match same_place::paired(pair, &piece, other_e, there, within, &feet, budget, stop)? {
+            Proof::Held(_) => true,
+            Proof::Turned if one_side() => {
+                return Ok(Beside::Open(Open {
+                    on: k,
+                    piece,
+                    at: this.point(here),
+                }));
+            }
+            Proof::Turned | Proof::Not => false,
+        }
     } else {
         one_shape(s, uv, tol, angle)
     };
-    if !same {
-        return Ok(None);
-    }
-    Ok(same_side(this, other, other_e, side, here, there, tol).then_some(uv))
+    Ok(if same && one_side() {
+        Beside::Shared(uv)
+    } else {
+        Beside::Apart
+    })
 }
 
-/// The middle of the film `x` on both patches ([`Rims::films`]), where they share a region beside
-/// it: they are proved one place over a strip along the whole of it, of one width, and lie on one
+/// What stands beside the film `x` ([`Rims::films`]). The patches share a region there where they are proved one place over a strip along the whole of it, of one width, and lie on one
 /// side of it ([`same_side`]). The strip is a step of the lattice ([`Lattice`]) wide, by halves
 /// narrower where the other patch ends or parts first.
 ///
@@ -468,7 +570,10 @@ fn shared_at(
 /// may stand for the search only where their normals are parallel: the angle between them is
 /// proved within the limit at every pair of points of the strip ([`Within::turn`]). A strip is not
 /// tried narrower than twice the zone over that limit, the least width across which the mean
-/// slope between the two is within it. That is a screen: it bounds the slope nowhere. What is not proved leaves the pair to the ordinary search.
+/// slope between the two is within it. That is a screen: it bounds the slope nowhere.
+///
+/// A strip that is one place without that angle may hold a crossing ([`Open`]), and so may one the
+/// screen turns down at its first width. What is not proved one place is no side of a region.
 // perf: one proof along each side a film past the pcurve's bar stands off, for patches that were
 // NURBS as given.
 fn film_at(
@@ -478,7 +583,7 @@ fn film_at(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[Point2; 2]>, Cut> {
+) -> Result<Beside, Cut> {
     let (k, side) = x.on;
     let ([this, other], [this_e, other_e]) = (ordered(k, s), ordered(k, e));
     let [on_this, on_other] = ordered(k, x.pcurves.each_ref());
@@ -491,10 +596,10 @@ fn film_at(
     let (lo, mid, hi) = (x.over.min(), x.over.mid(), x.over.max());
     let here = on_this.point(mid);
     let (Some(there), Some(grid)) = (feet(here, start(mid)), Lattice::of(this, this_e)) else {
-        return Ok(None);
+        return Ok(Beside::Apart);
     };
     let Some(into) = inward(this, side, here).map(Vec3::length) else {
-        return Ok(None);
+        return Ok(Beside::Apart);
     };
     let [m, n] = grid.n;
     #[allow(clippy::cast_precision_loss)] // a few hundred steps
@@ -517,7 +622,21 @@ fn film_at(
         Side::VLow => Point2::new(t, this_e.y_min() + w),
         Side::VHigh => Point2::new(t, this_e.y_max() - w),
     };
-    while wide * into >= least {
+    let tol = res.approx().mm();
+    let one_side = || same_side(this, other, other_e, side, here, there, tol);
+    let open = |piece: Extent2d| {
+        Beside::Open(Open {
+            on: k,
+            piece,
+            at: this.point(here),
+        })
+    };
+    let mut parts = false;
+    loop {
+        let narrow = wide * into < least;
+        if narrow && parts {
+            return Ok(Beside::Apart);
+        }
         let mut inside = true;
         for t in [lo, mid, hi] {
             same_place::pay(budget, stop)?;
@@ -529,35 +648,44 @@ fn film_at(
             }
         }
         if !inside {
+            parts = true;
             wide *= 0.5;
             continue;
         }
         let [u0, v0, u1, v1] = strip(wide);
         let piece = Extent2d::from_bounds(u0, v0, u1, v1).and_then(|p| p.intersect(*this_e));
         let Some(piece) = piece else {
-            return Ok(None);
+            return Ok(Beside::Apart);
         };
+        if narrow {
+            return Ok(if one_side() {
+                open(piece)
+            } else {
+                Beside::Apart
+            });
+        }
         let Some(near) = feet(piece.min(), start(lo)) else {
-            return Ok(None);
+            return Ok(Beside::Apart);
         };
         let pair = [this, other];
         let within = Within {
             gap: zone,
             turn: Some(parallel_limit()),
         };
-        let Some(m) = same_place::paired(pair, &piece, other_e, near, within, &feet, budget, stop)?
-        else {
-            return Ok(None);
+        let m = match same_place::paired(pair, &piece, other_e, near, within, &feet, budget, stop)?
+        {
+            Proof::Held(m) => m,
+            Proof::Turned if one_side() => return Ok(open(piece)),
+            Proof::Turned | Proof::Not => return Ok(Beside::Apart),
         };
         // The middle's foot was found by itself: it is the film's only on the sheet proved.
         let of_it = m.holds(other, [here, there], budget, stop)?;
-        let tol = res.approx().mm();
-        return Ok(
-            (of_it && same_side(this, other, other_e, side, here, there, tol))
-                .then_some(ordered(k, [here, there])),
-        );
+        return Ok(if of_it && one_side() {
+            Beside::Shared(ordered(k, [here, there]))
+        } else {
+            Beside::Apart
+        });
     }
-    Ok(None)
 }
 
 /// Whether the region beside the stretch at `here` (on `this`'s side `side`; `there` on

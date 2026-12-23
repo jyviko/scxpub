@@ -57,8 +57,8 @@ use super::pieces::PiecePair;
 use super::region::{Region, may_share};
 use super::rim_point::{Class, classify};
 use super::rims::{
-    ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, normal,
-    on_stretch, ordered, rims, rims_on, sides_touch,
+    ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, is_within,
+    normal, on_stretch, ordered, rims, rims_on, sides_touch,
 };
 use super::shared::{line_on, slope};
 use super::touch_end::height_hessian;
@@ -628,11 +628,23 @@ impl Pair<'_> {
                 return Err(Cut::Undecided);
             }
         }
+        // A crossing the region's sides could not rule out is one of the curves found, or the
+        // pair is refused there: a side of its own beside it is no answer to it.
+        let curves = out.branches.iter().filter_map(|b| {
+            let (lo, hi) = b.curve.knot_vector().ends();
+            Some((self.turned(b.pcurves.each_ref()), Extent1d::new(lo, hi)?))
+        });
+        if let Some(at) = region.as_ref().and_then(|r| r.unmet(&curves)) {
+            return Err(Cut::End(SsiError::Unresolved {
+                at,
+                size: self.res.zone(),
+            }));
+        }
         let mut kept = Vec::new();
         for t in out.touches {
             // On a film as the sides' own touches are: by the pair of parameters, in this
             // pair's order.
-            let shared = on_stretch(t.point, &beside, tol, budget, stop)?
+            let shared = is_within(t.point, &beside, tol, budget, stop)?
                 || match &region {
                     Some(r) => r.is_on_film(t.point, self.turned(t.uv), tol, budget, stop)?,
                     None => false,

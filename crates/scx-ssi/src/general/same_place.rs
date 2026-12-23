@@ -85,14 +85,26 @@ pub(super) struct Within {
     pub(super) turn: Option<f64>,
 }
 
+/// What [`paired`] proves of a piece.
+pub(super) enum Proof {
+    /// The map, its pairs within all that was asked.
+    Held(Paired),
+    /// One place, but the normals not proved as near parallel as asked: the patches may cross
+    /// inside the limit.
+    Turned,
+    /// Not proved one place.
+    Not,
+}
+
 /// Whether `a` over `piece` and `b` over `eb` are one place, within `tol` everywhere over it,
-/// with the pairing above. `feet` gives a point's foot on `b`, from a start near it (`None`
+/// with the pairing above: the distance and the sense alone, no angle. `feet` gives a point's foot on `b`, from a start near it (`None`
 /// where there is none inside `eb`); `near` is the foot of a point of `piece`. `false` where
 /// the bound does not prove it: undecided reads as not one place.
 ///
 /// # Errors
 ///
 /// [`Cut::End`] when `budget` runs out or `stop` is set.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // the pair, the piece and the limits
 pub(super) fn one_place(
     s: [&Surface; 2],
@@ -108,16 +120,18 @@ pub(super) fn one_place(
         gap: tol,
         turn: None,
     };
-    Ok(paired(s, piece, eb, near, within, feet, budget, stop)?.is_some())
+    let proof = paired(s, piece, eb, near, within, feet, budget, stop)?;
+    Ok(matches!(proof, Proof::Held(_)))
 }
 
-/// The map [`one_place`] proves, its cells in order, its pairs held to `within`; `None` where it
-/// does not prove one.
+/// The map `M` of `a` over `piece` into `b` over `eb` (module docs), its cells in order, its pairs
+/// held to `within`. `feet` gives a point's foot on `b`, from a start near it (`None` where there
+/// is none inside `eb`); `near` is the foot of a point of `piece`.
 ///
 /// # Errors
 ///
-/// As [`one_place`].
-#[allow(clippy::too_many_arguments)] // as `one_place`
+/// [`Cut::End`] when `budget` runs out or `stop` is set.
+#[allow(clippy::too_many_arguments)] // the pair, the piece and the limits
 pub(super) fn paired(
     [a, b]: [&Surface; 2],
     piece: &Extent2d,
@@ -127,9 +141,9 @@ pub(super) fn paired(
     feet: &dyn Fn(Point2, Point2) -> Option<Point2>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Paired>, Cut> {
+) -> Result<Proof, Cut> {
     let (Surface::Nurbs(na), Surface::Nurbs(nb)) = (a, b) else {
-        return Ok(None);
+        return Ok(Proof::Not);
     };
     let knots_a = [na.knots(ParamAxis::U), na.knots(ParamAxis::V)];
     let knots_b = [nb.knots(ParamAxis::U), nb.knots(ParamAxis::V)];
@@ -138,58 +152,75 @@ pub(super) fn paired(
     // a patch closed on itself, has no span there to be read, and a piece whose feet lie there
     // is squeezed onto the domain's side and not proved.
     let Some(eb) = &eb.intersect(dom_b) else {
-        return Ok(None);
+        return Ok(Proof::Not);
     };
     let slack = window(a, piece);
     let [ku, kv] = knots_a;
+    // What stands where no more is proved: a grid whose cells all hold but for the angle proves
+    // one place, and the finer ones are asked for the angle alone.
+    let mut short = Proof::Not;
     'depth: for depth in 0..=DEPTH {
         let cuts = [
             cuts(piece.x_min(), piece.x_max(), depth, ku, slack[0]),
             cuts(piece.y_min(), piece.y_max(), depth, kv, slack[1]),
         ];
         let Some(grid) = Grid::of([a, b], &cuts, near, within.gap, feet, budget, stop)? else {
-            return Ok(None);
+            return Ok(short);
         };
         let Some(steady) = Steady::of(piece, &grid) else {
-            return Ok(None);
+            return Ok(short);
         };
         let Some(slack) = grid.slack(b) else {
-            return Ok(None);
+            return Ok(short);
         };
         let active = [
             active(knots_b[0], eb.x_min(), eb.x_max()),
             active(knots_b[1], eb.y_min(), eb.y_max()),
         ];
         let mut sense: Option<bool> = None;
+        let mut parallel = true;
         let mut cells = Vec::new();
         for i in 0..cuts[0].len() - 1 {
             for j in 0..cuts[1].len() - 1 {
                 pay(budget, stop)?;
                 let Some(cell) = grid.cell(&cuts, eb, &active, slack, i, j) else {
-                    return Ok(None);
+                    return Ok(short);
                 };
                 // A bound over the limit, a map not proved to move forward, normals too spread
                 // for one cone or not proved as near parallel as asked, asks for smaller cells.
                 let slopes = within.turn.is_some();
-                let held = steady.holds(&cell)
-                    && gap(a, b, &cell, &knots_b, &dom_b, slopes, budget, stop)?.is_some_and(|x| {
-                        x.gap <= within.gap
-                            && within
-                                .turn
-                                .is_none_or(|most| cell.turns_at_most(a, &x, most))
-                    });
-                let Some(here) = held.then(|| cell.sense(a, b)).flatten() else {
+                let bound = if steady.holds(&cell) {
+                    gap(a, b, &cell, &knots_b, &dom_b, slopes, budget, stop)?
+                } else {
+                    None
+                };
+                let Some(bound) = bound.filter(|x| x.gap <= within.gap) else {
+                    continue 'depth;
+                };
+                let Some(here) = cell.sense(a, b) else {
                     continue 'depth;
                 };
                 if *sense.get_or_insert(here) != here {
-                    return Ok(None);
+                    return Ok(short);
+                }
+                if within
+                    .turn
+                    .is_some_and(|most| !cell.turns_at_most(a, &bound, most))
+                {
+                    if matches!(short, Proof::Turned) {
+                        continue 'depth;
+                    }
+                    parallel = false;
                 }
                 cells.push(cell);
             }
         }
-        return Ok(Some(Paired { cells, eb: *eb }));
+        if parallel {
+            return Ok(Proof::Held(Paired { cells, eb: *eb }));
+        }
+        short = Proof::Turned;
     }
-    Ok(None)
+    Ok(short)
 }
 
 /// A map `M` proved one place over a piece ([`paired`]).

@@ -1577,6 +1577,28 @@ pub(super) fn on_stretch(
     Ok(false)
 }
 
+/// Whether `p` is proved within `tol` of a stretch: what may be left out for being one place with
+/// it, where [`on_stretch`] only keeps a doubtful point from being called apart. A distance that
+/// is `tol` to the bracket's width is not proved.
+pub(super) fn is_within(
+    p: Point3,
+    found: &[Stretch],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Cut> {
+    let aim = Aim::Decide {
+        allowance: tol,
+        width: 1e-3 * tol,
+    };
+    for s in found {
+        if point_curve_gap(p, &s.curve, &s.over, aim, budget, stop)?.exceeds(tol) == Some(false) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn normal(s: &Surface, uv: Point2) -> Option<Vec3> {
     s.normal(uv, [Approach::Above; 2]).map(UnitVec3::as_vec)
 }
