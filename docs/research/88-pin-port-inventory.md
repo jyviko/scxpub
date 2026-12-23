@@ -148943,3 +148943,22 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   not proving it only keeps a flag. A loft's leave (`loft/leave.rs`) and slab (`loft/slab.rs`) refuse on it, so they ask the stored
   surface, as before, and `planar_fold` too where it is planar: at half the zone the near-cusp lofts of PF6128 were refused.
   `Offset`'s regularity through `certify_offset_regular`.
+
+## PF3782 as built (2026-12-23): the crease ring's round on the sampled net under Sample
+
+`crease_ring` (the round round a boss's foot whose rail runs off the other face, pin #17016 and PF6104)
+built its round on the certified net in every mode. The net's crossings with the faces beside it choose the
+round's loops (one arc, a pair across the seam, a dip, a far cut, or a refusal), so the net is a decision,
+as at a turn mitre: `geom::NetPlan` sends the run through the `TurnNet` fork (Owed 201, its scope extended).
+Prove and Defer keep the certified net; Sample takes the pin's sampled fit on the same certified trace.
+- Records under Sample: the creases' edges keep the branch's distance (from the crossing of the net with the
+  face; it is no bound to the exact round's crossing), their uses on the round the residual plus the net's
+  sampled gap, the rails' uses the net's sampled distance, all `Basis::Decided { TurnNet }`. The use on the
+  cut face keeps its certified residual. The operation is noted (`Cx::rest_pending`, then placed on the
+  round), so memos filled meanwhile and the report say so. An exact net is unmarked. A net kept because its
+  own proof did not close is refused as before.
+- sampled: `TurnNet`'s one fork (`Ctx::open_net`), arms prove+sample. retries: none. splits: none.
+- Tests: `lean_boss_round_past_rod_end` holds all three modes at thirteen leans, on both sides of both changes
+  of topology (29.869446, 30.312363), and the refusals between; Prove and Defer to 1e-9 mm³ of the derived
+  volume, unmarked and the same body; Sample within 1.055e-5 mm³, an estimate for regressions (the fit's
+  tolerance over the round's area) and not a bound.
