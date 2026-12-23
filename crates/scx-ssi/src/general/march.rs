@@ -2804,7 +2804,10 @@ impl March<'_, '_> {
     /// touch: it comes down beside it and turns along the curve (row PF7392: a cone's circle
     /// `3e-6` beside the loft's, the arc `0.034` from the touch as it came into the strip, its
     /// feet all on one side of it, and left by the rim 38 on). It arrives across the curve, as
-    /// at any touch of a crossing stretch ([`across_touch`]). `None` where the arc never came
+    /// at any touch of a crossing stretch ([`across_touch`]). Its last vertex before the strip must
+    /// run at the touch within the turn a span may take ([`COS_PIN_SPAN_TURN`]): an arc that has
+    /// turned aside before the strip passes the touch by more than the strip hides, and no span
+    /// joins the two (`rod_into_thread`'s rods moved back 3e-6, 26 degrees). `None` where the arc never came
     /// into the strip from outside (it left a node of the curve), where there is no such touch,
     /// and where the touch is within the last step `h` of the exit, which
     /// [`Self::along_end`] and [`Self::strip_end`] take.
@@ -2847,13 +2850,16 @@ impl March<'_, '_> {
             if !(past || beside) || (s - to).abs() * speed <= h {
                 continue;
             }
-            let Some(d) = verts
-                .get(kept - 1)
-                .and_then(|v| (touch.p - v.p).normalized())
-            else {
+            let Some(last) = verts.get(kept - 1) else {
                 continue;
             };
-            let d = across_touch(&touch, Vec3::from(d));
+            let Some(d) = (touch.p - last.p).normalized().map(Vec3::from) else {
+                continue;
+            };
+            if last.t.dot(d) < COS_PIN_SPAN_TURN * last.t.length() {
+                continue;
+            }
+            let d = across_touch(&touch, d);
             let [ja, jb] = &touch.j;
             let (Some(va), Some(vb)) = (ja.velocity(d), jb.velocity(d)) else {
                 continue;
