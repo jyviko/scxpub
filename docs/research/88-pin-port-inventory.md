@@ -144645,10 +144645,16 @@ A spline wall read twice (a sheet folded, a notch fitted to it) is two nets a fi
   all of it, and of three ramps in it the first crossing was lost in Sample. The piece is cut at the first net's knots and into an even grid,
   to 16 a side. The difference of the paired patches along a normal, by its Bernstein form, tells which cells hold no crossing: those where it
   keeps clear of zero, by more than a chord of the second patch can lean, and those whose normals are proved parallel. Over a run of the others
-  where the difference is monotone there is one crossing arc or none, by the signs at its ends. The arc is paid only by curves found whose
-  lines run the whole of it, to the resolution, on the pairing's own sheet. One not paid, or a run not told at the finest grid, refuses the
-  pair at that place. An arc shorter than the resolution is
-  paid by a curve that passes within the resolution of it.
+  where the difference is monotone there is one crossing arc or none, by the signs at its ends. A chord of the second
+  patch is read over a box proved to hold every point its sheet can be reached at within the distance (`Read::about`, by the least step its
+  partials give); a cell where none is proved is not told. The arc is paid only by curves traced along it: each piece of a curve is held to
+  its chord, `D . n` is bounded along the chord over each cell, and over the run's least slope that is the distance to the arc's own root,
+  within the resolution everywhere on the piece; its line on the second net is on the pairing's sheet over the same piece. So another
+  crossing of the same sheet beside the piece pays nothing. A stretch left between two pieces, or at an end, is measured by the longest the
+  root can be there (both partials and the slope of the root), not by one parameter: up to the resolution between two pieces, half of it at
+  an end of a row.
+- **What is not paid, and what is not told.** A crossing proved and not paid refuses the pair at that place in both modes. A run not told at
+  the finest grid refuses it in Prove; in Sample the answer stands, owing `CoincidentPatches`.
   A piece is drawn in to the patch's own knots where it runs past one by about the resolution or less (`off_slivers`): over a sliver
   nanometres wide rounding hides that the normals are parallel, and a ball's socket was refused for it. This only proposes a piece: the
   speed at one point does not bound the width drawn off, and nothing is claimed of that.
@@ -144656,7 +144662,7 @@ A spline wall read twice (a sheet folded, a notch fitted to it) is two nets a fi
   its own pair of parameters is proved on the film's sheet, whether the sides or the search gave it (`Region::is_on_film`). One of another
   sheet that comes back to the same place stays, and so does one not proved. `on_stretch`, which takes a straddling bracket too, only
   refuses a branch or drops a side's point that a longer stretch covers.
-- sampled: nothing new. `Region`'s walk over the lattice and `is_shared` stay sampled in every mode, owing `CoincidentPatches` (row PF7184).
+- sampled: in Sample a run not told beside a side (`Region::unmet`) is left to `CoincidentPatches`; Prove refuses it. `Region`'s walk over the lattice and `is_shared` stay sampled in every mode, owing `CoincidentPatches` (row PF7184).
 - docs/12: `spline-skin-past-the-resolution-taken`.
 
 ## PF6628 as built (2026-12-22)
