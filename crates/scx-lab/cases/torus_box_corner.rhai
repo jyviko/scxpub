@@ -13,7 +13,7 @@
 // The box's upright edges alone (edges uprights, the default: a point both build valid) round to
 // the same body on both, 7596.117233 mm3 at r 1, the faces split differently.
 // One upright and one cut curve that meets it (edges one_curve, row PF7352): scx refuses the corner
-// by name, its patch folded; the pin builds it.
+// by name from r 0.5 up (at 0.25 only on the nets); the pin builds it, its patch folded at 0.75 and 1.
 // Expected: the pin as reference.
 
 // The default is a point both kernels build (the viewer draws and compares each published case at

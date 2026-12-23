@@ -181,3 +181,104 @@ point uprights
   param r 1.0
   pin {"area":3869.085476737683,"edges":29,"faces":10,"outcome":"valid","rank":4,"vertices":19,"volume":7596.117233064729}
   expect match
+
+point one_curve_1
+  note One upright and one cut curve rounded 1 in one blend. Failure: scx refuses the corner. The pin's patch is turned over against its rounds too, so its body is wrong (docs/12 pin-torus-box-one-curve-folded-patch). No true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs off
+  param r 1.0
+  pin {"area":3869.1870185532584,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7584.672035522437}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  wrong pin
+
+point one_curve_1_nurbs
+  note NURBS twin of one_curve_1: one upright and one cut curve rounded 1 in one blend. Failure: scx refuses the corner. The pin's patch is turned over against its rounds too, so its body is wrong (docs/12 pin-torus-box-one-curve-folded-patch). No true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs on
+  param r 1.0
+  pin {"area":3869.1870183142296,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7584.672035517695}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  wrong pin
+
+point one_curve_0_75
+  note One upright and one cut curve rounded 0.75 in one blend. Failure: scx refuses the corner. The pin's patch is turned over against its rounds too, so its body is wrong (docs/12 pin-torus-box-one-curve-folded-patch). No true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs off
+  param r 0.75
+  pin {"area":3872.1100510802726,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7586.572208161641}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  wrong pin
+
+point one_curve_0_75_nurbs
+  note NURBS twin of one_curve_0_75: one upright and one cut curve rounded 0.75 in one blend. Failure: scx refuses the corner. The pin's patch is turned over against its rounds too, so its body is wrong (docs/12 pin-torus-box-one-curve-folded-patch). No true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs on
+  param r 0.75
+  pin {"area":3872.110051323387,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7586.572208160351}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  wrong pin
+
+point one_curve_half
+  note One upright and one cut curve rounded 0.5 in one blend. Failure: scx refuses the corner; the pin builds it, and its patch is not turned over at this size. Whether the pin's volume is right is an open question: no true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs off
+  param r 0.5
+  pin {"area":3875.152374484574,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7587.729961439996}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+
+point one_curve_half_nurbs
+  note NURBS twin of one_curve_half: one upright and one cut curve rounded 0.5 in one blend. Failure: scx refuses the corner; the pin builds it, and its patch is not turned over at this size. Whether the pin's volume is right is an open question: no true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs on
+  param r 0.5
+  pin {"area":3875.152374626812,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7587.729961439971}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+
+point one_curve_quarter
+  note One upright and one cut curve rounded 0.25 in one blend. Both build it, scx 8 faces, the pin 9, 6.5e-5 mm3 apart. No true volume is derived.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs off
+  param r 0.25
+  pin {"area":3878.245703370688,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7588.332200178275}
+  expect match
+
+point one_curve_quarter_nurbs
+  note NURBS twin of one_curve_quarter: one upright and one cut curve rounded 0.25 in one blend. Failure: scx refuses the corner; the pin builds it, and its patch is not turned over at this size. Whether the pin's volume is right is an open question: no true volume is derived. On the analytic body scx builds this size.
+  row PF7352
+  mode sample
+  param edges one_curve
+  param half 16.0
+  param nurbs on
+  param r 0.25
+  pin {"area":3878.245702835159,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7588.332200178505}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  twin scx PF7352 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same rounds must build on both
