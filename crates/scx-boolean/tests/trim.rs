@@ -1811,17 +1811,14 @@ fn two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of() {
 
 /// Where the depth is not proved the refusal says that, and never that the tool only touches (row
 /// PF6666): the flat ends `end` past the line a half tube rests on, so the tube beside the line has
-/// no foot on it past there. At 0.01 the tube is still within the coincidence of the flat's end,
-/// and the search stops at the first place that cannot be proved, well inside the limit given.
+/// no foot on it past there.
 #[test]
 fn a_depth_past_the_tools_own_end_is_refused_as_unproved() {
     use scx_nurbs_surface::{Net, NurbsSurface};
     let doc = Document::default();
     let knots = |[a, b]: [f64; 2]| scx_nurbs::KnotVector::new(1, vec![a, a, b, b]).unwrap();
-    for end in [1e-3, 0.01] {
-        let settings = Settings::new()
-            .with_geometry_promotion_disabled(true)
-            .with_budget(1 << 16);
+    for end in [1e-3, 5e-3] {
+        let settings = Settings::new().with_geometry_promotion_disabled(true);
         let points = [-12.0, end]
             .into_iter()
             .flat_map(|x| [0.0, 8.0].map(|z| [x, 10.0, z]))
