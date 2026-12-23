@@ -23,9 +23,7 @@ use scx_blend::InsertError;
 use scx_brep::Brep;
 use scx_num::fmath;
 
-use crate::sc::{
-    Where, block, classify, cut, edge_at, frame, mm, round, sound, union, vol, with_cx,
-};
+use crate::sc::{Where, block, classify, cut, edge_at, frame, mm, round, sound, union, with_cx};
 
 /// Every case of a test that went wrong, said together.
 #[derive(Default)]
@@ -75,7 +73,6 @@ impl Wrong {
         });
         let stated = a.error + b.error;
         let off = b.value - a.value - want;
-        println!("FIG {what}: off by {off:e}, stated {stated:e}");
         if off.abs() > stated + 64.0 * f64::EPSILON * b.value {
             self.say(format!(
                 "{what}: off {want} by {off:e}, past the stated {stated:e}"
@@ -355,9 +352,6 @@ fn a_round_beside_an_arm_in_the_bore_stops_short_of_it() {
                 let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
                 let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
                 let made = blend_with(&b, &[ask], &BlendOptions::default(), cx);
-                if let Ok(d) = &made {
-                    println!("FIG {what}: gained {}", vol(&d.done.body) - vol(&b));
-                }
                 if let Some(o) = wrong.built(&what, made.map(|d| d.done.body)) {
                     if solids(&o) != count {
                         wrong.say(format!("{what}: {} solids", solids(&o)));
