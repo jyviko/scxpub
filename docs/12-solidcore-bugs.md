@@ -383,6 +383,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-into-boss-ends-not-mirror-alike`](#round-into-boss-ends-not-mirror-alike): a round along a tapered stadium's top, convex on the side walls and concave into the bosses, ends differently at mirror-image ends.
 - [`slanted-cone-cut-pair-refused`](#slanted-cone-cut-pair-refused): the arc and the straight edge a slanted plane cuts on a cone and its base, rounded or chamfered together, are refused at sizes that fit.
 - [`area-misses-fold-beside-a-rim`](#area-misses-fold-beside-a-rim): the area of a flat spline face that folds over its own rim leaves out the fold.
+- [`pin-wide-dimple-rounds-refused`](#pin-wide-dimple-rounds-refused): the rounds of a dimple's curves with a notch, wide enough to run over the dimple's rim, are refused at a pin that follows one that built them right.
+- [`breakout-round-on-nurbs-faces-refused`](#breakout-round-on-nurbs-faces-refused): the edges where a hole breaks out through a rounded corner, rounded, are refused when the faces are exact NURBS.
 
 ## Wrong solids
 
@@ -6877,3 +6879,21 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5833): an edge's share is its length over the chain's. Chains of lines and arcs alone are the same in both.
 - Evidence: `crates/scx-blend/tests/law_arc_length.rs` `a_law_along_a_chain_runs_evenly_along_its_whole_length` (one parabola held two ways).
 - Row: PF5833 (scx differs on purpose). Seen: pin 6fc7c8262c.
+### `pin-wide-dimple-rounds-refused`
+
+**The rounds of a dimple's curves with a notch are refused where they run over the dimple's rim, though the pin before built them right.**
+- Input (case lab `wedge_dimple_notch`, points `wide_round_1_5`, `wide_round_2`, `wide_round_2_prove`): the wedge under the slope z = y of a 20 cube, less a ball of radius 9.2 and a square notch; the four edges where the ball meets the notch rounded 1.5 and 2.
+- Truth: the rounds are exact tori trimmed by exact planes and the sphere. The removed volume was checked by grid quadrature of the turned region, to about 1e-4 of itself (`crates/scx-blend/tests/dimple_wide.rs`).
+- solidcore (pin 0711cd35e3): 17 faces, 2880.108428 at 1.5 and 2863.735053 at 2, both right.
+- solidcore (pin bce254529d): `BlendFailed` on all three. #34501 and #34279 change the trim these rounds need (`trim_at_creases`); which change refuses them was not traced.
+- scx: builds 17 faces at both sizes, the same volumes, Full clean.
+- Row: none (scx right). Seen: pin bce254529d.
+
+### `breakout-round-on-nurbs-faces-refused`
+
+**Two edges that round on a block's analytic faces are refused on their exact NURBS images.**
+- Input (case lab `angled_corner_block`, point `side_round_nurbs`): the two upright edges where a hole of diameter 18 breaks out through the corner's round of 15, rounded 2, every face an exact NURBS image.
+- Truth: the same solid in either form, so the same rounded body.
+- solidcore (pin bce254529d): `NoRoom`. It builds the analytic form (71388.233025), and built both at 0711cd35e3. The change behind it was not traced.
+- scx: builds both forms.
+- Row: none (scx right). Seen: pin bce254529d.

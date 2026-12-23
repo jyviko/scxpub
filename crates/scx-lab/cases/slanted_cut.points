@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point round_across_base
   note Both edges rounded 0.5: the arc on the wall and the straight edge on the base.
@@ -227,7 +227,7 @@ point chamfer_4
   param r 4.0
   param seam 0.0
   param t 0.3
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
   undecided scx
 
@@ -243,7 +243,7 @@ point chamfer_4_nurbs
   param r 4.0
   param seam 0.0
   param t 0.3
-  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
   undecided scx
 
