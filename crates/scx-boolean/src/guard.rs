@@ -45,7 +45,6 @@ use scx_mass::{MassError, MassUnsupported, Sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::{EPS_REL, PARALLEL_ANGLE_RAD};
 use scx_num::frame::Sense;
-use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -736,6 +735,7 @@ fn net_line_depth(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, BooleanError> {
+    use scx_num::interval::Ivl;
     let (p0, p1) = (curve.point(t.min()), curve.point(t.max()));
     let (uv0, f0, _) = surface_foot(face, side, p0, budget, stop)?;
     let (uv1, f1, _) = surface_foot(face, side, p1, budget, stop)?;
@@ -1584,116 +1584,6 @@ pub(crate) fn piece_within_plane(
     })
 }
 
-/// The most the flat draft piece `f` stands off the wall `of`, a cylinder, with rounding, where
-/// that is proved under `zone` (the resolution) everywhere (PF7222: a cylinder leaning 1e-10 to
-/// 5e-7 along a block's side, cut from it, drops a strip of that side). `None` at or past the
-/// zone, as [`piece_within_plane`], and for any other surface or edge.
-///
-/// The strip ends on the rulings where the wall stands the resolution `Z` off the side's plane.
-/// The wall's normal leans there, so the strip's distance from the wall is less, by `Z^2 / R`:
-/// 4e-12 at a radius of 25. That is under the rounding of coordinates 1000 mm out, so no
-/// place is formed in them: the edges' stored numbers are taken from a point of the axis first,
-/// and all from there on is enclosed ([`flat_off_wall`]). The enclosure is the wider, and the
-/// strip not proved, from a radius between 100 and 150 on, and about an axis that leans to the
-/// coordinate axes for a strip far along it from its origin: at a radius of 25 one 2000 along is
-/// proved and one 4000 along is not.
-pub(crate) fn flat_within_wall(
-    of: &Surface,
-    f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
-    zone: f64,
-) -> Option<f64> {
-    let (Surface::Plane(p), Surface::Cylinder(c)) = (f.surface(), of) else {
-        return None;
-    };
-    let mut ends = Vec::new();
-    for shape in drafted_edges(f) {
-        let Some(EdgeShape::Curve { curve, interval }) = shape else {
-            return None;
-        };
-        ends.extend([interval.min(), interval.max()].map(|t| (curve, t)));
-    }
-    flat_off_wall(p, c, &ends).filter(|&gap| gap < zone)
-}
-
-/// The place at `t` on the straight `curve`, from `o`, enclosed: `o` is taken from the stored
-/// points before anything is added to them, so what rounds is as large as the place's distance
-/// from `o` and the line's own run, not as the coordinates. A NURBS curve's from its two control
-/// points, not from [`scx_curve::Curve::as_line`]'s line, which is itself rounded. `None` for a
-/// curve that is no line.
-fn line_end_from(curve: &scx_curve::Curve, t: f64, o: Point3) -> Option<Vec3<Ivl>> {
-    let line = curve.as_line()?;
-    let from = |p: Point3| p.map(Ivl::from) - o.map(Ivl::from);
-    let scx_curve::Curve::Nurbs(n) = curve else {
-        return Some(from(line.origin()) + line.direction().map(Ivl::from) * Ivl::from(t));
-    };
-    let [p, q] = n.points() else { return None };
-    let (p, q) = (Point3::from_array(*p), Point3::from_array(*q));
-    let over = n.domain();
-    let start = Ivl::from(over.min());
-    let part = (Ivl::from(t) - start) / (Ivl::from(over.max()) - start);
-    Some(from(p) + (q.map(Ivl::from) - p.map(Ivl::from)) * part)
-}
-
-/// The most the hull of the feet on the plane `p` of `ends` (each a straight edge and a parameter
-/// on it) stands off the cylinder `c`, either way, no less than it by rounding; `None` for no
-/// end, and for an edge that is no line.
-///
-/// The ends are read at their feet (an edge may stand off its face's plane within its
-/// tolerance, [`plane_heights`]). The distance from the axis is convex: over the hull it is
-/// largest at a corner. It is no less than the height over the plane of the axis at the point's
-/// foot there; the feet lie between the corners' and that height is affine along the axis, so it
-/// is least at an end of their range, or 0 where it changes sign. The greater of the two ways
-/// off the radius bounds the hull.
-///
-/// Every step from the stored numbers on is an enclosure ([`Ivl`]), the places from the axis's
-/// origin ([`line_end_from`]), the axis and the normal at their own lengths. The wall's section
-/// is a circle only as nearly as its frame's axes are unit and square; how nearly these are is
-/// added ([`section_off_round`]).
-fn flat_off_wall(
-    p: &scx_surface::Plane,
-    c: &scx_surface::Cylinder,
-    ends: &[(&scx_curve::Curve, f64)],
-) -> Option<f64> {
-    let o = c.frame().origin();
-    let axis = c.frame().z().as_vec().map(Ivl::from);
-    let n = p.frame().z().as_vec().map(Ivl::from);
-    let level = (p.frame().origin().map(Ivl::from) - o.map(Ivl::from)).dot(n);
-    let r = Ivl::from(c.radius().mm());
-    let (mut far, mut lo, mut hi) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
-    for &(curve, t) in ends {
-        let x = line_end_from(curve, t, o)?;
-        let foot = x - n * ((x.dot(n) - level) / n.norm_squared());
-        far = far.max((foot.cross(axis).norm() / axis.norm()).hi);
-        // the height over the plane of the axis at the foot there
-        let along = foot.dot(axis) / axis.norm_squared();
-        let h = (along * axis.dot(n) - level) / n.norm();
-        (lo, hi) = (lo.min(h.lo), hi.max(h.hi));
-    }
-    let near = if lo > 0.0 { lo } else { (-hi).max(0.0) };
-    let off = (Ivl::from(far) - r).hi.max((r - Ivl::from(near)).hi);
-    let bound = Ivl::from(off) + r * Ivl::from(section_off_round(c.frame()));
-    (!ends.is_empty()).then_some(bound.hi)
-}
-
-/// The most the section, square to the z of `frame`, of a cylinder of radius 1 in it stands off
-/// the circle of radius 1 along any ray from the axis, no less than it by rounding.
-///
-/// The cylinder's points are `x cos u + y sin u + v z` with the axes as stored, `y` as
-/// [`Frame::y`](scx_num::frame::Frame::y) rounds it, so the section is the image of the unit
-/// circle by the 3 x 2 matrix `[x, y]` less its part along `z`: it stands between that matrix's
-/// two singular values `s` from the axis. Their squares are the eigenvalues of its Gram matrix
-/// `G`, each within `e = max(|G11 - 1|, |G22 - 1|) + |G12|` of 1 (Gershgorin), so
-/// `|s - 1| = |s^2 - 1| / (s + 1) <= e / (2 - e)`. No single axis's tolerance bounds this: `y`
-/// is as long as `x` and `z` together make it, and rounded besides.
-fn section_off_round(frame: &scx_num::frame::Frame) -> f64 {
-    let [x, y, z] = [frame.x(), frame.y(), frame.z()].map(|a| a.as_vec().map(Ivl::from));
-    let along = z.norm_squared();
-    let gram = |a: Vec3<Ivl>, b: Vec3<Ivl>| a.dot(b) - a.dot(z) * b.dot(z) / along;
-    let off_one = |a: Vec3<Ivl>| (gram(a, a) - Ivl::from(1.0)).mag();
-    let e = Ivl::from(off_one(x).max(off_one(y))) + Ivl::from(gram(x, y).mag());
-    (e / (Ivl::from(2.0) - e)).hi
-}
-
 /// The edges bounding the draft face `f`, each `None` where it has no shape.
 fn drafted_edges<'e>(
     f: scx_brep::Face<'e, scx_brep::Drafting<'e>>,
@@ -2474,8 +2364,8 @@ pub(crate) struct Dropped {
     pub(crate) across: BTreeSet<FaceId>,
     pub(crate) solid: bool,
     pub(crate) edges: Vec<EdgeId>,
-    /// For each face of `across` (the other side's) the piece is proved to lie under the zone
-    /// of, that offset ([`piece_within_plane`], thin-review-2; [`flat_within_wall`], PF7222).
+    /// For each face of `across` (the other side's) whose plane the piece is proved to lie
+    /// under the zone of, that offset ([`piece_within_plane`]; thin-review-2).
     pub(crate) off: BTreeMap<FaceId, f64>,
     /// For each planar face of `across`, the piece's heights over its plane and its normal
     /// ([`piece_heights`]): read on the side its film lies ([`Self::depth`]).
@@ -3114,16 +3004,8 @@ pub(crate) fn encloses_volume(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Along, Membership, Reading, Side, flat_off_wall, line_end_from, section_off_round,
-    };
+    use super::{Along, Membership, Reading, Side};
     use scx_brep::FaceId;
-    use scx_curve::{Curve, Line};
-    use scx_num::expansion::Expansion;
-    use scx_num::frame::{AXIS_TOLERANCE, Frame, Sense};
-    use scx_num::units::Length;
-    use scx_num::vector3d::{Point3, Vec3};
-    use scx_surface::{Cylinder, Plane};
 
     const ZONE: f64 = 1e-5;
 
@@ -3137,138 +3019,6 @@ mod tests {
             wall: false,
             mid_wall: false,
         }
-    }
-
-    /// The most the rectangle `x` either side of a wall of radius `r` and 2000 long along z,
-    /// on the plane `gap` past the wall's nearest ruling, stands off the wall, all of it moved
-    /// by `at`.
-    fn off_wall(r: f64, gap: f64, x: f64, long: f64, at: Vec3) -> f64 {
-        let at = Point3::ORIGIN + at;
-        let side = Frame::new(at, Vec3::Y, Vec3::X).unwrap();
-        let axis = Frame::new(at + Vec3::Y * (r + gap), Vec3::Z, Vec3::X).unwrap();
-        let wall = Cylinder::new(axis, Length::from_mm(r), Sense::Forward).unwrap();
-        let corners =
-            [(-x, 0.0), (x, 0.0), (x, long), (-x, long)].map(|(x, z)| at + Vec3::new(x, 0.0, z));
-        let edges: [Curve; 4] = core::array::from_fn(|i| {
-            Curve::Line(Line::through(corners[i], corners[(i + 1) % 4]).unwrap())
-        });
-        let ends: Vec<_> = edges.iter().flat_map(|e| [(e, 0.0), (e, 1.0)]).collect();
-        flat_off_wall(&Plane::new(side), &wall, &ends).unwrap()
-    }
-
-    /// PF7222: a strip over the zone everywhere, by 1e-12 at its nearest, is not proved under
-    /// it: the bound is no less than the distance. One ending where the wall parts from its
-    /// plane by the zone is under it by `Z^2 / R`, 4e-12, and is proved so 1000 mm out too.
-    #[test]
-    fn a_strip_beside_a_wall_is_bounded_from_above() {
-        let over = off_wall(25.0, 1.000_000_1e-5, 1e-5, 2000.0, Vec3::ZERO);
-        assert!((1.000_000_1e-5..1.000_01e-5).contains(&over), "{over:e}");
-        for at in [Vec3::ZERO, Vec3::new(1000.0, -2000.0, 500.0)] {
-            for (gap, under) in [(0.0, true), (-5e-6, true), (5e-6, true), (1e-11, false)] {
-                // the ruling where the wall stands the zone off the plane
-                let d = if gap == 1e-11 { ZONE } else { ZONE - gap };
-                let x = (d * (50.0 - d)).sqrt();
-                let bound = off_wall(25.0, gap, x, 10.0, at);
-                assert_eq!(bound < ZONE, under, "{gap:e} at {at:?}: {bound:e}");
-                let true_gap = scx_num::fmath::hypot(x, 25.0 + gap) - 25.0;
-                assert!(bound >= true_gap - 1e-14, "{bound:e} for {true_gap:e}");
-            }
-        }
-    }
-
-    /// PF7222: a triangle on the plane y = 0 beside a wall of radius 0.125 whose tip is `w` past
-    /// the wall's nearest ruling, 2000 mm out. By the edges' stored numbers the tip stands
-    /// `sqrt(R^2 + w^2) - R` off the wall, over the zone by 2.9e-16. `2000 + w` rounds to a
-    /// place nearer the wall, under the zone by 8e-16: the tip is not to be formed there.
-    #[test]
-    fn a_tip_far_out_is_read_from_its_edges_numbers() {
-        let (r, w) = (0.125, 0.001_581_170_452_567_307_4);
-        let base = Point3::new(2000.0, 0.0, 0.0);
-        let side = Frame::new(base, Vec3::Y, Vec3::X).unwrap();
-        let axis = Frame::new(base + Vec3::Y * r, Vec3::Z, Vec3::X).unwrap();
-        let wall = Cylinder::new(axis, Length::from_mm(r), Sense::Forward).unwrap();
-        let top = base + Vec3::Z * 0.01;
-        let edges = [
-            Line::new(base, Vec3::new(w, 0.0, 0.005)),
-            Line::new(top, Vec3::new(w, 0.0, -0.005)),
-            Line::through(base, top),
-        ]
-        .map(|l| Curve::Line(l.unwrap()));
-        let ends: Vec<_> = edges.iter().flat_map(|e| [(e, 0.0), (e, 1.0)]).collect();
-        let bound = flat_off_wall(&Plane::new(side), &wall, &ends).unwrap();
-        assert!((ZONE..ZONE + 1e-14).contains(&bound), "{bound:e}");
-        // the tip formed in world coordinates stands under the zone
-        let rounded = edges[0].point(1.0).x - 2000.0;
-        assert!(
-            scx_num::fmath::hypot(r, rounded) - r < ZONE - 5e-16,
-            "{rounded:e}"
-        );
-    }
-
-    /// A straight NURBS edge is read from its control points: over knots far from 0 the line
-    /// [`Curve::as_line`] makes of it starts a long way off and misses its ends by 1e-10.
-    #[test]
-    fn a_straight_nurbs_edge_ends_at_its_control_points() {
-        let (p, q) = ([2000.0, 0.1, 0.0], [2000.3, 0.7, 5.0]);
-        let knots = scx_nurbs::KnotVector::new(1, vec![1e6, 1e6, 1e6 + 1.0, 1e6 + 1.0]).unwrap();
-        let edge = Curve::Nurbs(
-            scx_nurbs::NurbsCurve::new(knots, vec![p, q], None)
-                .unwrap()
-                .into(),
-        );
-        let o = Point3::new(2000.0, 0.0, 0.0);
-        for (t, end) in [(1e6, p), (1e6 + 1.0, q)] {
-            let got = line_end_from(&edge, t, o).unwrap().to_array();
-            let want = (Point3::from_array(end) - o).to_array();
-            for (g, w) in got.into_iter().zip(want) {
-                assert!(g.lo <= w && w <= g.hi && g.hi - g.lo < 3e-14, "{g:?} {w}");
-            }
-        }
-    }
-
-    /// PF7222 (t2 1231P): a frame whose x and z are each as long as a frame takes them, so its y,
-    /// their cross product, is 1 + 8.53 ulps long: the wall stands that far out along y, more
-    /// than [`AXIS_TOLERANCE`] of the radius. The section's own bound covers it, and so does the
-    /// bound of a strip square to y; both are compared in exact arithmetic.
-    #[test]
-    fn a_wall_whose_y_is_longer_than_its_stored_axes_is_bounded_from_above() {
-        let x = Vec3::new(0.959_182_298_509_667, 0.282_788_469_046_589_8, 0.0);
-        let z = Vec3::Z * (1.0 + 4.0 * f64::EPSILON);
-        let frame = Frame::from_axes(Point3::ORIGIN, x, z).unwrap();
-        let y = frame.y().as_vec();
-        let square = |e: &Expansion| e.mul(e);
-        let long = |v: Vec3| {
-            let [x, y, z] = v.to_array().map(|c| square(&Expansion::of(c)));
-            x.add(&y).add(&z)
-        };
-        // whether 1 + `by` is at least y's length
-        let reaches = |by: f64| {
-            let to = Expansion::of(1.0).add(&Expansion::of(by));
-            square(&to).sub(&long(y)).sign() >= 0
-        };
-        let off = section_off_round(&frame);
-        assert!(!reaches(AXIS_TOLERANCE), "the frame shows nothing");
-        assert!(reaches(off) && off < 2.0 * AXIS_TOLERANCE, "{off:e}");
-
-        // a strip on the plane square to y, 1.5e-5 inside the wall there
-        let r = 128.0;
-        let wall = Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
-        let foot = Point3::ORIGIN + y * (r * (1.0 - f64::from(f32::EPSILON)));
-        let plane = Plane::new(Frame::new(foot, y, Vec3::Z).unwrap());
-        let edge = Curve::Line(Line::new(foot, Vec3::Z).unwrap());
-        let bound = flat_off_wall(&plane, &wall, &[(&edge, 0.0), (&edge, 1.0)]).unwrap();
-        // the foot's distance from the axis, from below
-        let at = (foot - Point3::ORIGIN).length() * (1.0 - 2.0 * f64::EPSILON);
-        assert!(
-            long(foot - Point3::ORIGIN)
-                .sub(&square(&Expansion::of(at)))
-                .sign()
-                >= 0
-        );
-        let reach = square(&Expansion::of(bound).add(&Expansion::of(at)));
-        let wall_out = long(y).mul(&Expansion::of(r * r));
-        assert!(reach.sub(&wall_out).sign() >= 0, "{bound:e}");
-        assert!(bound < 1.526e-5, "{bound:e}");
     }
 
     /// Only a wall kept elsewhere, a standing past and a reading within the film and the
