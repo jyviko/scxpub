@@ -22,8 +22,8 @@ use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceRecord, LoopRecord, Refusal,
     RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord, Why,
 };
-use scx_curve::{Circle, Curve, Line};
-use scx_num::cert::{Basis, Proofs, Recorded};
+use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -1423,12 +1423,13 @@ fn a_longer_circle_does_not_take_a_line() {
     assert_eq!(dump(&d), before);
 }
 
-#[test]
-fn an_arc_split_onto_another_circle_record_joins_back_as_the_circle() {
-    // A disc's rim cut in two arcs, the second on another record of the same circle (its
-    // frame turned a quarter about the axis, the parameters moved to match): the longer
-    // arc's circle is kept and run on over the other (`Ellipse::join_with`), one circle
-    // edge again.
+/// A disc of radius 1 whose rim is two arcs, the first on another record of the same circle and
+/// ending `short_by` before the second starts, each recorded `record`; the vertex between them
+/// there, the two edges and the second's circle.
+fn disc_of_two_arcs(
+    short_by: f64,
+    record: Option<Recorded>,
+) -> (Draft, VertexId, [EdgeId; 2], Curve) {
     let mut d = Draft::new();
     let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
     let plate = Surface::Plane(Plane::new(Frame::WORLD));
@@ -1448,9 +1449,9 @@ fn an_arc_split_onto_another_circle_record_joins_back_as_the_circle() {
     let vb = d.add_vertex(VertexRecord::new(p(b))).unwrap();
     // the long arc [2, 2 pi] on `circle`, the short one [0, 2] on `other` as [-pi/2, 2 - pi/2]
     let long = Extent1d::new(b, TAU).unwrap();
-    let short = Extent1d::new(a - half, b - half).unwrap();
+    let short = Extent1d::new(a - half, b - half - short_by).unwrap();
     assert!((other.point(short.min()) - p(a)).length() <= 1e-15);
-    assert!((other.point(short.max()) - p(b)).length() <= 1e-15);
+    assert!((other.point(short.max()) - p(b)).length() <= short_by + 1e-15);
     // each recorded to a micron's thousandth: the move onto the kept circle is recorded
     let recorded = |curve: &Curve, interval, ends| {
         let mut g = EdgeGeom::new(
@@ -1460,10 +1461,7 @@ fn an_arc_split_onto_another_circle_record_joins_back_as_the_circle() {
             },
             ends,
         );
-        g.accuracy = Some(Arc::new(Recorded {
-            acc: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
-            basis: Basis::Measured,
-        }));
+        g.accuracy = record.map(Arc::new);
         g
     };
     let e0 = d.add_edge(recorded(&other, short, [va, vb])).unwrap();
@@ -1478,7 +1476,24 @@ fn an_arc_split_onto_another_circle_record_joins_back_as_the_circle() {
         vec![LoopRecord::new(uses)],
     ))
     .unwrap();
+    (d, vb, [e0, e1], circle)
+}
+
+#[test]
+fn an_arc_split_onto_another_circle_record_joins_back_as_the_circle() {
+    // A disc's rim cut in two arcs, the second on another record of the same circle (its
+    // frame turned a quarter about the axis, the parameters moved to match): the longer
+    // arc's circle is kept and run on over the other (`Ellipse::join_with`), one circle
+    // edge again.
+    let (mut d, vb, [e0, e1], circle) = disc_of_two_arcs(
+        0.0,
+        Some(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+            basis: Basis::Measured,
+        }),
+    );
     checked(&d);
+    let va = d.edge(e0).unwrap().ends()[0];
     let j = d.join_curves_at(vb, &doc()).unwrap();
     assert_eq!((j.survivor, j.absorbed), (e0, e1));
     assert_eq!(counts(&d), (1, 1, 1));
@@ -1500,4 +1515,153 @@ fn an_arc_split_onto_another_circle_record_joins_back_as_the_circle() {
         .mm();
     assert!((1e-9..=1.0001e-9).contains(&acc), "{acc}");
     checked(&d);
+}
+
+#[test]
+fn a_certificate_does_not_follow_a_curve_that_moved() {
+    // The same disc, the arcs 3e-6 apart at the vertex, on two equal certified records: equal
+    // records are kept as they are where nothing moves, but the joined circle covers the gap,
+    // which no certificate of either arc speaks of.
+    let acc = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+    let certified = Recorded {
+        acc,
+        basis: Basis::Certified(Cert {
+            claim: Claim::CurveToIntersection,
+            bound: acc.length(),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    };
+    let (mut d, v, _, _) = disc_of_two_arcs(3e-6, Some(certified));
+    let kept = d.join_curves_at(v, &doc()).unwrap().survivor;
+    let rec = *d.edge(kept).unwrap().accuracy().unwrap();
+    let Basis::Unproven(c) = rec.basis else {
+        panic!("{rec:?}")
+    };
+    assert_eq!(c.bound, rec.acc.length());
+    assert!(rec.acc.length().mm() >= 3e-6, "{rec:?}");
+}
+
+#[test]
+fn a_gap_along_a_line_is_stated_wherever_the_line_stands() {
+    // An edge of a block along x cut at 7, the second piece on another line record starting at 7,
+    // on [h, 2]: every coordinate a double. At h = 0 the two meet in one point and keep
+    // their certificate. At h = 2^-18 the joined edge covers a gap of 3.8e-6 neither had, which
+    // two edges with no record do not take. The edge's y, 0 or 2^32, has no say in it.
+    let zero = Length::from_mm(0.0);
+    let exact = Recorded {
+        acc: Accuracy::new(zero).unwrap(),
+        basis: Basis::Certified(Cert {
+            claim: Claim::CurveToIntersection,
+            bound: zero,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    };
+    let far = 4_294_967_296.0;
+    let step = 1.0 / 262_144.0;
+    let places = [(0.0, 0.0), (far, 0.0), (0.0, step), (far, step)];
+    for (y, h, record) in places
+        .iter()
+        .flat_map(|&(y, h)| [(y, h, Some(exact)), (y, h, None)])
+    {
+        let l = lattice([9.0, far, 1.0], [1, 1, 1]);
+        let mut d = l.draft;
+        let a = l.edges[&(0, [0, usize::from(y != 0.0), 0])];
+        let (v, b) = d.split_edge(a, 7.0).unwrap();
+        let other = Line::new(Point3::new(7.0, y, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        d.edge_mut(b).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Line(other),
+            interval: Extent1d::new(h, 2.0).unwrap(),
+        };
+        for e in [a, b] {
+            d.edge_mut(e).unwrap().accuracy = record.map(Arc::new);
+        }
+        let faces: Vec<_> = d.faces().map(scx_brep::Face::id).collect();
+        for f in faces {
+            d.write_pcurves(f, &doc()).unwrap();
+        }
+        let joined = d.join_curves_at(v, &doc());
+        if h > 0.0 && record.is_none() {
+            assert_eq!(joined, Err(Refusal::Left(Why::Interval)), "y {y}");
+            continue;
+        }
+        let rec = d
+            .edge(joined.unwrap().survivor)
+            .unwrap()
+            .accuracy()
+            .copied();
+        if h == 0.0 {
+            assert_eq!(rec, record, "y {y}");
+            continue;
+        }
+        let rec = rec.unwrap();
+        let Basis::Unproven(c) = rec.basis else {
+            panic!("y {y}: {rec:?}")
+        };
+        assert_eq!(c.bound, rec.acc.length());
+        let acc = c.bound.mm();
+        assert!(acc >= h && acc <= h * (1.0 + 1e-12), "y {y}: {acc}");
+    }
+}
+
+#[test]
+fn a_short_chord_over_a_long_arc_is_not_joined() {
+    // Two arcs of the ellipse (5 cos t, 0.0001 sin t), up to t = -0.04 and on from 0.04, closed
+    // by a line: their ends stand 8e-6 apart across the ellipse's tip, which runs 0.004 past
+    // both. The joined arc would hold the tip.
+    let mut d = Draft::new();
+    let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let plate = Surface::Plane(Plane::new(Frame::WORLD));
+    let (a, b) = (Length::from_mm(5.0), Length::from_mm(1e-4));
+    let c = Curve::Ellipse(Ellipse::new(Frame::WORLD, a, b, Sense::Forward).unwrap());
+    let (p, q) = (c.point(-2.0), c.point(1.0));
+    let joint = Point3::new(c.point(0.04).x, 0.0, 0.0);
+    let vs = [p, joint, q].map(|x| d.add_vertex(VertexRecord::new(x)).unwrap());
+    let parts = [
+        (c.clone(), -2.0, -0.04),
+        (c, 0.04, 1.0),
+        (Curve::Line(Line::new(q, p - q).unwrap()), 0.0, 1.0),
+    ];
+    let mut uses = Vec::new();
+    for (i, (curve, lo, hi)) in parts.into_iter().enumerate() {
+        let interval = Extent1d::new(lo, hi).unwrap();
+        let on = pcurve(&curve, interval, &plate);
+        let mut g = EdgeGeom::new(
+            EdgeShape::Curve { curve, interval },
+            [vs[i], vs[(i + 1) % 3]],
+        );
+        g.accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(1e-8)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        uses.push(EdgeUse::new(d.add_edge(g).unwrap(), Sense::Forward, on));
+    }
+    d.add_face(FaceRecord::new(
+        plate,
+        [outer, outer],
+        vec![LoopRecord::new(uses)],
+    ))
+    .unwrap();
+    let before = dump(&d);
+    assert_eq!(
+        d.join_curves_at(vs[1], &doc()),
+        Err(Refusal::Left(Why::Interval))
+    );
+    assert_eq!(dump(&d), before);
+}
+
+#[test]
+fn exact_arcs_a_hair_apart_join_with_the_gap_as_their_record() {
+    // Two arcs of the unit circle with no record, 4e-9 apart: under a thousandth of the zone, so
+    // they join and the joined edge says so. At 3e-6 they are left.
+    let (mut d, v, _, _) = disc_of_two_arcs(4e-9, None);
+    let kept = d.join_curves_at(v, &doc()).unwrap().survivor;
+    let rec = *d.edge(kept).unwrap().accuracy().unwrap();
+    assert!(matches!(rec.basis, Basis::Certified(c) if c.bound == rec.acc.length()));
+    let acc = rec.acc.length().mm();
+    assert!((4e-9..4.001e-9).contains(&acc), "{acc}");
+    let (mut d, v, _, _) = disc_of_two_arcs(3e-6, None);
+    let left = Err(Refusal::Left(Why::Interval));
+    assert_eq!(d.join_curves_at(v, &doc()), left);
 }
