@@ -31,7 +31,10 @@
 //! **Landing.** A parallel face less than the zone past the new plane is landed on: the web
 //! between is no wall at the resolution. The two heights are compared as they are, their
 //! rounding enclosed: only a gap surely above nothing and under the zone over all of the space
-//! is a web, and a space with any other ends where it was asked. The web is a
+//! is a web, and a space with any other ends where it was asked. Whether a gap may stand at all is
+//! read at the reach at which the Boolean and the full check call two faces one place, the zone and
+//! the rounding of the coordinates (PF7544, [`one_place`]): the Boolean closes and names one within
+//! it, and one past it is a wall. The web is a
 //! [`WarningKind::FeatureRemoved`] and on the body's record with its area and thickness.
 //!
 //! **When.** A face not beside a moved one must reach into the slab between the plane and where
