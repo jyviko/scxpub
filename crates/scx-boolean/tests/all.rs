@@ -192,6 +192,7 @@ mod thin_at_the_zone;
 mod thin_intersect;
 mod thin_lens;
 mod thin_ring;
+mod thin_ring_slant_cut;
 mod thin_wall;
 mod tilt_area;
 mod tilted_bore;
