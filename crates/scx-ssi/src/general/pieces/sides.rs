@@ -254,7 +254,7 @@ impl Candidates<'_> {
                     along_v: at < 2,
                     rim: rim.as_ref(),
                 };
-                if !self.side_free(&side, line, other, budget, stop)? {
+                if !self.side_free(&side, &line, other, budget, stop)? {
                     return Ok(false);
                 }
             }
@@ -268,7 +268,9 @@ impl Candidates<'_> {
         let net = s.to_nurbs(e).ok()?;
         let axis = if at < 2 { ParamAxis::U } else { ParamAxis::V };
         let (lo, hi) = net.knot_vector(axis).ends();
-        let curve = net.iso(axis, if at % 2 == 0 { lo } else { hi }).ok()?;
+        let curve = net
+            .iso(axis, if at.is_multiple_of(2) { lo } else { hi })
+            .ok()?;
         let over = curve.domain();
         let curve = Curve::Nurbs(curve.into());
         Some(match curve.as_arc_within(over, self.tol / 1024.0) {
@@ -294,7 +296,7 @@ impl Candidates<'_> {
     fn side_free(
         &self,
         side: &Side<'_>,
-        line: Piece,
+        line: &Piece,
         rims: &[Option<Rim>; 4],
         budget: &mut Budget,
         stop: &Stop,
@@ -309,7 +311,7 @@ impl Candidates<'_> {
             }
         }
         let (mut run, mut looked) = (Stretch::new(SHORT * self.tol), 0);
-        let mut stack = vec![(line, overs)];
+        let mut stack = vec![(*line, overs)];
         while let Some((line, overs)) = stack.pop() {
             let Some(near) = self.near(side.of, &line, overs, &mut looked, budget, stop)? else {
                 return Ok(false);
@@ -483,7 +485,7 @@ impl Candidates<'_> {
         let (s, o) = (self.surfaces.get(side.of)?, self.surfaces.get(1 - side.of)?);
         let ends = [line.uv.min(), line.uv.max()].map(|uv| s.point(uv));
         let feet = ends.map(|p| self.foot(1 - side.of, p, near));
-        let mut over = near.iter().map(|p| p.uv).reduce(|a, b| a.union(b))?;
+        let mut over = near.iter().map(|p| p.uv).reduce(Extent2d::union)?;
         for foot in feet.iter().flatten() {
             over = over.union(Extent2d::from_corners(foot.at, foot.at)?);
         }
