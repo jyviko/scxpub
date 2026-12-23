@@ -18,6 +18,7 @@ use scx_brep::{Brep, Document, Draft, FaceId};
 use scx_mass::{Mass, MassSpec, Placement, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -122,24 +123,6 @@ fn sources() -> Vec<(String, Brep)> {
     all
 }
 
-/// Whether the transform changed a size or a pcurve of `b` in `copy`, by a turn's rounded
-/// stretch: the two are then integrated over other uv, and the copy measures itself.
-fn resized(b: &Brep, copy: &Brep) -> bool {
-    let sizes = |s: &Surface| match s {
-        Surface::Cylinder(c) => [c.radius().mm(), 0.0],
-        Surface::Cone(c) => [c.radius().mm(), c.half_angle()],
-        Surface::Sphere(c) => [c.radius().mm(), 0.0],
-        Surface::Torus(c) => [c.major().mm(), c.minor().mm()],
-        _ => [0.0; 2],
-    };
-    b.faces().zip(copy.faces()).any(|(f, g)| {
-        sizes(f.surface()) != sizes(g.surface())
-            || f.uses()
-                .zip(g.uses())
-                .any(|(u, v)| u.record().geom != v.record().geom)
-    })
-}
-
 /// Each integral of `m`: its name, value and stated error.
 fn integrals(m: &Mass) -> [(&'static str, f64, f64); 14] {
     let (f, s, a, e) = (m.first, m.second, m.area_first, &m.error);
@@ -172,9 +155,8 @@ fn agrees(what: &str, from: &Mass, copy: &Brep) {
     }
 }
 
-/// A copy reads its source's mass wherever the transform kept every size and pcurve to the bit: a
-/// shift and a quarter turn always do. A turn whose rounded stretch changed one gives no
-/// placement, and that copy measures itself.
+/// Every rigid copy reads its source's mass, however it is turned: the transform keeps every size and
+/// pcurve to the bit.
 #[test]
 fn a_copy_s_mass_from_its_source_s_is_its_own() {
     let quarter = std::f64::consts::FRAC_PI_2;
@@ -191,30 +173,40 @@ fn a_copy_s_mass_from_its_source_s_is_its_own() {
         ),
         ("skew turn far out", turn(2.1, Vec3::new(2000.1, 0.0, 0.0))),
     ];
-    let (mut shared, mut declined) = (0, 0);
     for (name, b) in sources() {
         let own = measured(&b, None);
         for (how, a) in &moves {
             let what = format!("{name}, {how}");
             let copy = moved(&b, a);
-            let Some(m) =
-                Placement::between(&b, &copy, a).and_then(|at| own.placed(&at, accuracy(1e-9)))
-            else {
-                assert!(
-                    how.contains("skew") && resized(&b, &copy),
-                    "{what}: declined"
-                );
-                declined += 1;
-                continue;
-            };
-            assert!(!resized(&b, &copy), "{what}");
-            shared += 1;
+            let m = Placement::between(&b, &copy, a)
+                .and_then(|at| own.placed(&at, accuracy(1e-9)))
+                .unwrap_or_else(|| panic!("{what}: declined"));
             assert_eq!(m.volume.to_bits(), own.volume.to_bits());
             assert_eq!(m.area.to_bits(), own.area.to_bits());
             agrees(&what, &m, &copy);
         }
     }
-    assert!(shared > declined, "{shared} shared, {declined} not");
+}
+
+/// A turn is no scaling, however its sines round: every size and every uv stays the source's to
+/// the bit, so every turned copy corresponds, and none is measured for a radius a rounding off.
+#[test]
+fn every_turn_keeps_the_sizes() {
+    for b in &[Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus].map(body) {
+        for i in 0..100 {
+            let t = f64::from(i);
+            let axis = Vec3::new(
+                fmath::sin(1.7 * t),
+                fmath::cos(2.3 * t),
+                fmath::sin(0.9 * t) + 0.2,
+            );
+            let a = Affine::rotation(ORIGIN, axis, 0.063 * t + 0.1).unwrap();
+            assert!(
+                Placement::between(b, &moved(b, &a), &a).is_some(),
+                "turn {i}"
+            );
+        }
+    }
 }
 
 /// The pin's coil wire: two pcurves at its start run 1.2e-6 below the first knot of the tube's net,
