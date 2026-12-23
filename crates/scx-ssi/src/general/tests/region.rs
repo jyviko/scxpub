@@ -966,6 +966,92 @@ fn a_crossing_beside_an_ordinary_stretch_is_found_or_refused() {
     }
 }
 
+/// The net of [`ramp`] with `count` transitions one after another, each `wide` across, between
+/// `height` resolutions over the strip and as much under it, flat before `x = 0` and after the last
+/// one, to `last`. Its lines `u` lean by `lean` in `x` for each unit of `y`: the `n`-th crossing
+/// is `x = (n + 1 / 2) wide + lean (y - 1 / 2)`.
+fn stairs(wide: f64, height: f64, count: u32, last: f64, lean: f64) -> Patch {
+    let mut points = Vec::new();
+    let mut ku = vec![-wide; 6];
+    let mut high = height;
+    let mut from = -wide;
+    for i in 0..=count + 1 {
+        let is_flat = i == 0 || i == count + 1;
+        let to = if i == count + 1 {
+            last
+        } else {
+            f64::from(i) * wide
+        };
+        let low = if is_flat { high } else { -high };
+        for j in u32::from(i > 0)..=5 {
+            for y in [-0.5, 1.5] {
+                points.push([
+                    from + (to - from) * f64::from(j) / 5.0 + lean * (y - 0.5),
+                    y,
+                    if j < 3 { high } else { low } * TOL,
+                ]);
+            }
+        }
+        ku.extend(vec![to; if i == count + 1 { 6 } else { 5 }]);
+        (high, from) = (low, to);
+    }
+    let n = NurbsSurface::new(
+        KnotVector::new(5, ku).unwrap(),
+        KnotVector::new(1, vec![-0.5, -0.5, 1.5, 1.5]).unwrap(),
+        Net::new(points.len() / 2, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let e = Extent2d::from_bounds(-wide, -0.5, last, 1.5).unwrap();
+    (Surface::Nurbs(Arc::new(n)), e)
+}
+
+/// PF6815: two and three of those crossings one after another, all in the first step of the
+/// strip's lattice beside its side `x = 0`, each `0.0176` steep, over the limit of parallel
+/// normals. A curve through that piece is no answer to the others: every one is in the answer from
+/// side to side, or the pair is refused among them. Both orders, both modes.
+#[test]
+fn each_of_several_crossings_beside_a_stretch_is_found_or_refused() {
+    let wide = 64.0 * TOL;
+    let mut bad = Vec::new();
+    for count in [2, 3] {
+        let far = f64::from(count) * wide;
+        let pair = [strip(far), stairs(wide, 0.3, count, 8.0 * far + wide, 0.0)];
+        for (k, (proofs, got)) in both_modes(&pair).into_iter().enumerate() {
+            let case = format!("{count} crossings, order {}, {proofs:?}", k / 2);
+            match got {
+                Ok(t) => {
+                    let found = |at: f64| {
+                        t.branches.iter().any(|b| {
+                            let (lo, hi) = b.curve.knot_vector().ends();
+                            let curve = Curve::Nurbs(Arc::clone(&b.curve));
+                            let on = |i: u32| curve.point(lo + (hi - lo) * f64::from(i) / 64.0);
+                            let (p, q) = (on(0), on(64));
+                            p.y.min(q.y) < 1e-3
+                                && p.y.max(q.y) > 1.0 - 1e-3
+                                && (0..=64).all(|i| (on(i).x - at).abs() < 0.05 * wide)
+                        })
+                    };
+                    let lost = (0..count).map(|n| f64::from(n) + 0.5);
+                    let lost: Vec<_> = lost.filter(|n| !found(n * wide)).collect();
+                    if !lost.is_empty() {
+                        bad.push(format!(
+                            "{case}: answered without the crossings at {lost:?}"
+                        ));
+                    }
+                }
+                Err(SsiError::Unresolved { at, .. }) => {
+                    if !(-TOL..=far).contains(&at.x) {
+                        bad.push(format!("{case}: refused at x = {}", at.x / wide));
+                    }
+                }
+                Err(e) => bad.push(format!("{case}: {e:?}")),
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
 /// PF4990: a flat square, `0.3` of the resolution off a larger one, has a knot a hair
 /// (`1.6e-10` of its length) inside the lattice step beside the middle of two of its sides. The
 /// sliver past the knot is too narrow for its normals to be proved against the rounding of
