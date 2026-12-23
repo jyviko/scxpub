@@ -6599,7 +6599,8 @@ mod node_tests {
 
     /// The floor `u + v / 2 - 0.4 v^2 / r`, `r` the resolution, `u` from `-r / 4` on, against
     /// `z = x y`. Along the arm to `x > 0` its `u` heads out, to leave at `r / 2` by its
-    /// direction, and turns back 0.16 r down: the arm is there, a straight line in space.
+    /// direction, and turns back 0.16 r down: the arm is there, a straight line in space. So are
+    /// the two that head in; the one to `y < 0` runs out, its `u` with it.
     #[test]
     fn an_arm_whose_parameter_turns_back_before_the_edge_is_there() {
         let (r, w) = (1e-5, 1e-3);
@@ -6610,8 +6611,9 @@ mod node_tests {
             first_points([&floor, &saddle], [&cut, &above(-1.0)], AT),
             first_points([&saddle, &floor], [&above(-1.0), &cut], AT),
         ] {
-            let ahead = arms.iter().find(|(d, _)| d.x > 0.9).unwrap();
-            assert!(ahead.1.is_some());
+            for (d, q) in arms {
+                assert_eq!(q.is_some(), d.y > -0.9, "{d:?}");
+            }
         }
     }
 

@@ -262,20 +262,24 @@ impl March<'_, '_> {
             .iter()
             .fold(1.0_f64, |m, q| m.max(q.x.abs()).max(q.y.abs()));
         // Twice as wide as a step at the point, and over the parameters' own rounding.
-        let wide = first.map(|x| {
-            let r = up(2.0 * x.mag() + 8.0 * f64::EPSILON * size);
-            Ivl::new(-r, r)
-        });
-        let alone = Self::about(&st, wide);
-        let at = self.newton(np, d, x, &st, &alone)?;
-        let inside = at
-            .iter()
-            .zip(&wide)
-            .all(|(a, w)| a.lo > w.lo && a.hi < w.hi);
-        inside.then(|| Root {
-            at: Self::about(&st, at),
-            st,
-        })
+        let mut wide = first.map(|x| up(2.0 * x.mag() + 8.0 * f64::EPSILON * size));
+        // Beside the node the point is free along one parameter by the rounding over the section's
+        // distance, and where a surface bends in it, that moves the others by more than their own
+        // step: room for that where the first box has none.
+        for _ in 0..2 {
+            let alone = Self::about(&st, wide.map(|r| Ivl::new(-r, r)));
+            let at = self.newton(np, d, x, &st, &alone)?;
+            if at.iter().zip(wide).all(|(a, r)| a.mag() < r) {
+                return Some(Root {
+                    at: Self::about(&st, at),
+                    st,
+                });
+            }
+            for (r, a) in wide.iter_mut().zip(at) {
+                *r = up(1.5 * a.mag()).max(*r);
+            }
+        }
+        None
     }
 
     /// Whether every crossing on the section `x` in the boxes `end` is `q`'s: the interval Newton
@@ -800,6 +804,44 @@ mod tests {
             root.at.iter().flatten().all(|i| i.hi - i.lo < g),
             "{root:?}"
         );
+    }
+
+    /// On `(v, u + v / 2 - 40000 v^2, 0)` and `z = x y`, five millionths down the `y` axis from their
+    /// node, the rounding leaves `v` free by some 1e-10, and the bend moves `u` by more than its own
+    /// rounding with it: the crossing is still shown.
+    #[test]
+    fn a_root_beside_a_node_has_room_for_the_bend() {
+        let w = 1e-3;
+        let kv = |p: usize, w: f64| KnotVector::new(p, [vec![-w; p + 1], vec![w; p + 1]].concat());
+        let mut points = Vec::new();
+        for u in [-1.0, 1.0] {
+            // The blossoms of `v` and `v^2` at the ends' and the middle's knots.
+            for (one, two) in [(-w, w * w), (0.0, -w * w), (w, w * w)] {
+                points.push([one, u + 0.5 * one - 4e4 * two, 0.0]);
+            }
+        }
+        let net = Net::new(2, 3, points).unwrap();
+        let floor = NurbsSurface::new(kv(1, 1.0).unwrap(), kv(2, w).unwrap(), net, None).unwrap();
+        let saddle = patch(1.0, |[a, b], y| {
+            let x = 0.5 * (a + b);
+            [x, y, x * y]
+        });
+        let s = [Surface::Nurbs(Arc::new(floor)), saddle];
+        let e = [
+            Extent2d::from_bounds(-1.0, -w, 1.0, w).unwrap(),
+            square(1.0),
+        ];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let m = march_of(&s, &e, &mut budget, &stop);
+        for h in [2e-5, 5e-6, 1e-6] {
+            let st = m
+                .state([Point2::new(-h, 0.0), Point2::new(0.0, -h)])
+                .unwrap();
+            let root = m.root(Point3::new(0.0, 0.0, 0.0), -Vec3::Y, h, Box::new(st));
+            let at = root.unwrap().at;
+            assert!(at[0][0].lo <= -h && at[0][0].hi >= -h, "{h}: {at:?}");
+            assert!(at[0][1].lo <= 0.0 && at[0][1].hi >= 0.0, "{h}: {at:?}");
+        }
     }
 
     /// Past the corner of a square window by 0.8 coincidences each way a point is 1.13 from it, past
