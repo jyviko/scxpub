@@ -2977,10 +2977,9 @@ impl<'a> Walk<'a> {
         let mut ends: Vec<f64> = Vec::new();
         let bare = at.clone();
         if !laid.corners.is_empty() || !(plain || laid.ramps.is_empty()) {
-            // perf: laid again with a station at each knot of a guide rail that is not one curve
-            // across it, and where a ramp
-            // onto a mitre ends: the sections stop sliding along the path there, a jump along
-            // the walls' own velocity but where a law or a rail moves them off the path
+            // each knot of a guide rail that is not one curve across it, and where a ramp onto a
+            // mitre ends: the sections stop sliding along the path there, a jump along the walls'
+            // own velocity but where a law or a rail moves them off the path
             let mut met: Vec<f64> = if plain {
                 Vec::new()
             } else {
@@ -2996,15 +2995,19 @@ impl<'a> Walk<'a> {
             }
             met.sort_by(f64::total_cmp);
             met.dedup_by(|b, a| (*b - *a) * self.total <= zone);
-            ends.clone_from(&met);
-            at.retain(|&x| {
-                joints.contains(&x) || met.iter().all(|&u| (x - u).abs() * self.total > zone)
-            });
-            at.extend(&met);
-            at.sort_by(f64::total_cmp);
-            read.extend(&met);
-            read.sort_by(f64::total_cmp);
-            laid = lay(&at, &read, meter)?;
+            // one at a joint of the path has its station already
+            if !met.is_empty() {
+                // perf: laid again with a station at each
+                at.retain(|&x| {
+                    joints.contains(&x) || met.iter().all(|&u| (x - u).abs() * self.total > zone)
+                });
+                at.extend(&met);
+                at.sort_by(f64::total_cmp);
+                read.extend(&met);
+                read.sort_by(f64::total_cmp);
+                laid = lay(&at, &read, meter)?;
+                ends = met;
+            }
         }
         let (creased, untold) = if read.is_empty() {
             (Vec::new(), 0)
