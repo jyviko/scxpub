@@ -90,10 +90,15 @@ pub enum CurvedFold {
 /// The most cells judged past the spans.
 const MAX_CELLS: usize = MAX_REGULARITY_PATCHES;
 
-/// The most work of one surface's search: past it the answer is [`CurvedFold::Undecided`]. The
+/// The most work of one surface's search, past [`LOOKS`] looks at each of its spans: beyond it the
+/// answer is [`CurvedFold::Undecided`]. The
 /// folds of the tests take up to 66,000 but for one, and of the 234 curved nets of SolidCraft's
 /// replayed calls 233 end within 4,000 units and the last at 75,000.
 const MOST_WORK: u64 = 100_000;
+
+/// The looks at each span the limit leaves out: at itself and the parts of three halvings. A sweep's
+/// net has a span or more for each stretch of its path, longer than wide: a long one is no harder.
+const LOOKS: usize = 15;
 
 /// The most pieces one slab's search examines past those it is given, and at the last asking: an
 /// open slab is asked again on halves of its cells.
@@ -465,7 +470,11 @@ impl Zeros {
 /// length returned together, under `most`, and that length, of `w P`.
 ///
 /// - At a corner where the two sides leave along one line (a straight angle), `S_u x S_v` is 0,
-///   and it is the corner's coefficient.
+///   and it is the corner's coefficient. Where one side stands still there, its first two control
+///   points one, and its third is on the line of the other side, then about the corner, for that
+///   side along `s`, `S = a d s^2 + b d t + ..` with one direction `d`, and `N` begins with `s^2`
+///   and `t`: the next coefficient along it is 0 too. The straight walls of a hull of two circles
+///   end so.
 /// - With `side` drawn to a point, 0 here, `S = t a(s) + t^2 ..` about it, and `N = t (a x a') +
 ///   ..`: the row next to the side holds the coefficients of `a x a'`. All are 0 where that row of
 ///   control points lies on one line through the point (a corner in the middle of a straight side),
@@ -561,6 +570,19 @@ fn vanishing(p: &Bounded3, cell: &Cell, side: Option<Side>, most: f64) -> (Vec<Z
                 },
                 by,
             );
+            for (along, end) in [(u, v), (v, u)] {
+                if (if along.0 == ParamAxis::U { du } else { dv }) < 2 {
+                    continue;
+                }
+                let [still, next] = [1, 2].map(|k| step(place(along, k, end, 0)));
+                let by = still.length() + apart(next, step(place(along, 0, end, 1)));
+                let zero = Zeros {
+                    side: along,
+                    row: 1,
+                    end: Some(end),
+                };
+                take(zero, by);
+            }
         }
     }
     (zeros, off * (1.0 + gamma(4)))
@@ -1446,6 +1468,13 @@ impl Search<'_> {
         let Some(at) = c.cell_turn(self.zone) else {
             return Ok(None);
         };
+        // nor where the turn is outside the trims: the parts of the cell inside them are asked later
+        let [low, high] = [-1e-3, 1e-3].map(|by| c.cell.parameters(at[0] + by, at[1] + by));
+        if Extent2d::from_bounds(low.x, low.y, high.x, high.y)
+            .is_some_and(|b| side(b) == TrimSide::Outside)
+        {
+            return Ok(None);
+        }
         let turn = c.cell.image(at[0], at[1], Point3::ORIGIN).0;
         // not again where one was looked at
         if self.probed.iter().any(|p| (*p - turn).length() < self.zone) {
@@ -1855,7 +1884,9 @@ impl NurbsSurface<3> {
             frame: self.frame(),
             probed: Vec::new(),
         };
-        let mut own = Budget::new(MOST_WORK.min(budget.remaining()));
+        let spans = first.as_ref().map_or(search.places.len(), Vec::len);
+        let looks = LOOKS * spans * (form_work(self) + product_work(self) + 9);
+        let mut own = Budget::new((MOST_WORK + looks as u64).min(budget.remaining()));
         let got = search.run(first, side, &mut own);
         let spent = budget.charge(own.used());
         match got {
@@ -2054,6 +2085,14 @@ mod tests {
             [[0.0; 3], [0.5, 0.5 * e, 0.15], [1.0, 0.1, 0.3]],
         ]);
         assert_eq!(asked(&turning), CurvedFold::NotFound);
+        // (v - u^2 (1 - v) / 2, u v, 0.3 u^2 v): the side v = 0 stands still at the corner and leaves
+        // it along the other, and the normal's z, -u^2 (1 - v) - v (1 + u^2 / 2), vanishes as u^2
+        let still = quadratic([
+            [[0.0; 3], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            [[0.0; 3], [0.5, 0.25, 0.0], [1.0, 0.5, 0.0]],
+            [[-0.5, 0.0, 0.0], [0.25, 0.5, 0.15], [1.0, 1.0, 0.3]],
+        ]);
+        assert_eq!(asked(&still), CurvedFold::NotFound);
     }
 
     /// A fold cut away by the trims does not count, and a budget that runs out is an error and no
