@@ -151358,3 +151358,13 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   drafted 5 degrees: 1.30 and 6.5 G under Sample, 118 and 215 G under Prove.
 - **The lab's tangency gate** (PF7097) reads the radius of a round on nets from the ball its surface is defined by.
 - retries: none.
+## PF7470 as built (12-23): saved bodies whose trim runs along an offset face, and an open shell in pieces
+
+Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
+
+- **An open shell in pieces.** A record's open shell need not be connected (the two ends of a tube whose wall was not read: two discs, 18 pi). It is one kernel shell per piece, in the same region (`Draft::split_sheets`); the record's shell names the first piece's.
+- **A trim along a side of an offset face.** The writer finds the trim's exact form, but its gap to the curve is read through the offset's net, so it is proved only to about twice the net's stated bound (1e-5): 1.84e-5 and 1.95e-5, past the edge's reach. As written it is refused still. A heal states the proved gap as the use's bound, as it did for a trim with no exact form; three places kept that bound from the writer: the exact form's arm did not read it (`within_given`), a face of exact forms alone was never handed it, and an offset whose parameters are swapped in the record had no pcurve to carry it (`exact_givens`).
+- A heal's restated edge accuracy is taken only where it is larger: it could lower what the edge states for its other face.
+- No check is looser: a bound is stated only where the search proved it.
+- sampled: none added. retries: none new; the face is written once more per raise, as before.
+- Limit: an offset whose record has its parameters swapped is written from its edges' exact forms alone, as before. An edge that runs against the surface's parameter, or a straight one kept as a line, has none there and is refused by name (`fit_pcurve_procedural_face`). None of the saved designs has one.
