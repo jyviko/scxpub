@@ -9385,6 +9385,16 @@ fn chord_clear(
         if read.iter().any(|r| done(r, t)) {
             continue;
         }
+        // at the edge's own end a chord that touches a face at its foot is clear: the sections
+        // short of it are, and past it stands another edge's chamfer, one cut where it starts to
+        // narrow by the wedge's limit starting from that touch (row PF1992)
+        let ends;
+        let blend = if tracer.edge_t.contains(&t) {
+            ends = blend.clone().narrowing_to([true; 2]);
+            &ends
+        } else {
+            blend
+        };
         match chord_clear_at(blend, tracer.edge, feet_on, (t, uv), tol, budget, stop) {
             Err(TraceError::ChordCrosses { edge, face, t, .. }) => {
                 let fits = widest_clear(blend, &knots, tol, budget, stop)?;

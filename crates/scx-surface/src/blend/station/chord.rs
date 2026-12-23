@@ -354,13 +354,21 @@ impl Leg<'_> {
             held.then_some(normal)
         } else {
             let start = Point3::ORIGIN + self.from;
-            let at = match self.surface.point_near(start, last, budget, stop) {
-                Ok(Some(at)) => at,
+            let on_start = |at: Point2| {
+                let p = self.surface.jet::<0>(at, ABOVE).get(0, 0);
+                p.is_some_and(|p| (p - self.from).length() <= tol)
+            };
+            let near = match self.surface.point_near(start, last, budget, stop) {
+                Ok(at) => at.filter(|at| on_start(*at)),
                 Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
                 Err(SurfaceError::Stopped) => return Err(ChordError::Stopped),
-                // the walk's last parameters may lie outside the net, turns away from the start
-                // beside a pole
-                Ok(None) | Err(_) => match self.surface.invert(start, None, None, budget, stop) {
+                Err(_) => None,
+            };
+            let at = match near {
+                Some(at) => at,
+                // the walk's last parameters may lie outside the net or turns away from the
+                // start beside a pole, where the search from them ends elsewhere or nowhere
+                None => match self.surface.invert(start, None, None, budget, stop) {
                     Ok(found) => found.foot().at,
                     Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
                     Err(SurfaceError::Stopped) => return Err(ChordError::Stopped),
@@ -369,10 +377,7 @@ impl Leg<'_> {
             };
             let normal = self.surface.normal(at, ABOVE);
             let normal = normal.or_else(|| self.surface.stalled_normal(at));
-            normal.map(UnitVec3::as_vec).filter(|_| {
-                let miss = self.surface.jet::<0>(at, ABOVE).get(0, 0);
-                miss.is_some_and(|p| (p - self.from).length() <= tol)
-            })
+            normal.map(UnitVec3::as_vec).filter(|_| on_start(at))
         };
         Ok(normal.and_then(|n| {
             let t = n.cross(d);
