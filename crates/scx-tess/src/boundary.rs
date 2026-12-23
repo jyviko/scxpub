@@ -106,9 +106,18 @@ pub(crate) struct Cut {
     /// The fraction of the segment's parameters to put it at, strictly inside; at 1, with a
     /// vertex, the segment's end, a sample, is that vertex (a touch at a node).
     pub(crate) at: f64,
+    /// Which place of the segment that is, one name for it on every polyline that has the segment,
+    /// whichever way it runs: its fraction from the end of lower index ([`from_low`]), as it was
+    /// asked. Turned round twice, `at` may be another number.
+    pub(crate) place: f64,
     /// The vertex to put there, with a bound on its distance from the curve at `at`; `None` for
     /// the curve's own point.
     pub(crate) vertex: Option<(u32, f64)>,
+}
+
+/// The fraction from the end of lower index of the place `at` of the segment from `p` to `q`.
+pub(crate) fn from_low([p, q]: [u32; 2], at: f64) -> f64 {
+    if p <= q { at } else { 1.0 - at }
 }
 
 impl Cut {
@@ -171,6 +180,7 @@ impl Side<'_> {
             line: self.line,
             segment: self.segment,
             at,
+            place: from_low(self.ends, at),
             vertex: None,
         })
     }
@@ -547,6 +557,7 @@ fn same_node(
         line: y.line,
         segment: y.segment,
         at: 1.0,
+        place: from_low(y.ends, 1.0),
         vertex: Some((e, off(y.curve, y.over[1], at(e)?))),
     })
 }
@@ -696,6 +707,7 @@ fn vertex_on(on: &Side<'_>, v: u32, wire: &Mesh, zone: Length) -> Option<Cut> {
         line: on.line,
         segment: on.segment,
         at,
+        place: from_low(on.ends, at),
         vertex: Some((v, off)),
     })
 }
@@ -794,6 +806,7 @@ fn pinch(on: &Side<'_>, rings: &[Ring], wire: &Mesh, chord: f64) -> Option<Cut> 
         line: on.line,
         segment: on.segment,
         at,
+        place: from_low(on.ends, at),
         vertex: Some((i, off)),
     })
 }
