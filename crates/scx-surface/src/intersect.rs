@@ -74,6 +74,7 @@
 //! `tol` less an event's rounding, every event would be near and the answer is the clip
 //! alone, the same bits with no polynomial isolated.
 
+use core::cell::OnceCell;
 use core::f64::consts::{PI, TAU};
 
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
@@ -1073,9 +1074,11 @@ fn isolate(
                 rounding: path.rounding(target),
             })
         };
+        // One answer for the whole curve, worked out at the first stretch that asks.
+        let whole = OnceCell::new();
         let motion = strays::Motion {
             pace: &pace,
-            bends: &|_| Some(path.bends(target)),
+            bends: &|_| Some(*whole.get_or_init(|| path.bends(target))),
         };
         strays::part_strays(
             c,

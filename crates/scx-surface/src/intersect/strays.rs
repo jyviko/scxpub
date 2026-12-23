@@ -243,10 +243,13 @@ pub(super) fn part_strays(
             (Some(p), Some(first)) if t >= first.t + p => t - p,
             _ => t,
         };
+        // A circle that passes the axis goes away from the surface up to it, and back past it.
+        let ridge = || turns.as_ref().filter(|q| q.over_axis(target, [a.t, to]));
         if !(a.near && b.near) {
             if turns
                 .as_ref()
                 .is_some_and(|q| q.steady(c, target, [a.t, to]))
+                || ridge().is_some()
             {
                 // (To the roundings by which the circle is off the one its turns are told for.)
                 continue;
@@ -273,11 +276,19 @@ pub(super) fn part_strays(
         if measured && pace.is_some_and(|p| p.farthest(&a, &b, to) <= tol) {
             continue;
         }
-        if let Some(ask) = ask.take() {
-            strips = ask()?;
-        }
-        let Some(t) = stray(c, target, &strips, [a.t, to], tol, budget, stop)? else {
-            continue;
+        let ridge = ridge()
+            .and_then(|q| q.axis_place([a.t, to]))
+            .filter(|&t| target.distance(target.axes.local(c.point(t))) > tol);
+        let t = if let Some(t) = ridge {
+            t
+        } else {
+            if let Some(ask) = ask.take() {
+                strips = ask()?;
+            }
+            let Some(t) = stray(c, target, &strips, [a.t, to], tol, budget, stop)? else {
+                continue;
+            };
+            t
         };
         let size = target.size_at(c, t);
         // The neighbour on the turn's other side.
@@ -301,7 +312,8 @@ pub(super) fn part_strays(
             ..Event::new(c, target, t, Kind::Probe, tol)
         };
         // It may come back, and go, on either side of the far place.
-        for (from, last, to) in [(&a, &far, t), (&far, &b, to)] {
+        let sides = [(&a, &far, t), (&far, &b, to)];
+        for (from, last, to) in sides.into_iter().filter(|_| ridge.is_none()) {
             for (t, kind) in approaches(c, target, &strips, [from, last], to, tol, budget, stop)? {
                 found.push(approach(c, target, (t, kind), home(t), tol));
             }

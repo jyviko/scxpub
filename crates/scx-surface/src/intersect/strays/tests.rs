@@ -1145,6 +1145,85 @@ fn a_seam_past_a_wall_touches_where_it_is_farthest() {
     }
 }
 
+/// Circles in planes through the axis that pass it, inside a cone and through a torus's hole: every
+/// part of each that is within the tolerance, by 20,000 places of it, is a contact, and there is no
+/// other. The distance has a ridge at the axis; its cells are not read there.
+#[test]
+fn a_circle_over_the_axis_meets_a_wall_where_its_places_are_near() {
+    let mm = Length::from_mm;
+    let q = 1e-2;
+    let cone = Cone::new(Frame::WORLD, mm(2.0), FRAC_PI_4, Sense::Forward).unwrap();
+    let torus = Torus::new(Frame::WORLD, mm(3.0), mm(1.0), Sense::Forward).unwrap();
+    let (mut over, mut met) = (0, 0);
+    for surface in [Surface::Cone(cone), Surface::Torus(torus)] {
+        let target = Target::of(&surface).unwrap();
+        for i in 0..240 {
+            let x = f64::from(i);
+            let s = 0.9 * fmath::sin(1.7 * x);
+            let (z, reach) = match target.shape {
+                // Its centre `(z + 2 - |s|) / sqrt(2)` from the nearer wall.
+                Shape::Cone { .. } => (6.0, (8.0 - s.abs()) / SQRT_2),
+                _ => {
+                    let z = 1.5 * fmath::sin(0.9 * x);
+                    (z, fmath::hypot(3.0 - s.abs(), z) - 1.0)
+                }
+            };
+            // From well short of the surface to well past it, most of them about the tolerance.
+            let r = reach + q * 3.0 * fmath::sin(2.3 * x);
+            let turn = 0.37 * x;
+            let out = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+            let normal = Vec3::new(-fmath::sin(turn), fmath::cos(turn), 0.0);
+            let from = out * fmath::cos(x) + Vec3::new(0.0, 0.0, fmath::sin(x));
+            let at = Frame::new(
+                Point3::ORIGIN + out * s + Vec3::new(0.0, 0.0, z),
+                normal,
+                from,
+            );
+            let c = Curve::Circle(Circle::new(at.unwrap(), mm(r), Sense::Forward).unwrap());
+            let n = 20_000_u32;
+            let t = |k: u32| 0.3 + TAU * f64::from(k % n) / f64::from(n);
+            let far: Vec<f64> = (0..n)
+                .map(|k| target.distance(target.axes.local(c.point(t(k)))))
+                .collect();
+            let turns = super::circle::Turns::of(&c, &target, q).unwrap();
+            let Some(axis) = turns.axis_place([0.3, 0.3 + TAU]) else {
+                continue;
+            };
+            assert!(target.axes.local(c.point(axis)).0.abs() < 1e-12);
+            over += i32::from(turns.over_axis(&target, [axis - 0.1, axis + 0.1]));
+            // One at the tolerance to the places' own spacing is not told by them.
+            let place = |k: u32| far[usize::try_from(k % n).unwrap()];
+            let tied = (0..n).any(|k| {
+                let (a, b, c) = (place(k + n - 1), place(k), place(k + 1));
+                (b <= a && b <= c || b >= a && b >= c) && (b - q).abs() < 1e-5
+            });
+            if tied {
+                continue;
+            }
+            let runs: Vec<f64> = (0..n)
+                .filter(|&k| place(k) <= q && place(k + n - 1) > q)
+                .map(t)
+                .collect();
+            let hits = over_turn(&c, &surface, q, 0.3, TAU).unwrap().0;
+            // The run a contact is in, the last one round the start.
+            let of = |hit: f64| {
+                let before = runs.iter().rposition(|&from| from <= hit + 1e-9);
+                before.unwrap_or(runs.len().wrapping_sub(1))
+            };
+            let mut seen: Vec<usize> = hits.iter().map(|h| of(h.0)).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            assert_eq!(seen, (0..runs.len()).collect::<Vec<_>>(), "{i}: {hits:?}");
+            for (hit, _) in &hits {
+                let d = target.distance(target.axes.local(c.point(*hit)));
+                assert!(d <= q, "{i}: {hit} at {d}");
+            }
+            met += runs.len();
+        }
+    }
+    assert!(over > 200 && met > 300, "{over} {met}");
+}
+
 /// What is proved near is near at every place looked at, on every shape whose equation is no
 /// function of the distance, by lines and circles through each; and a short piece is proved
 /// for a tolerance half as large again as its farthest place.

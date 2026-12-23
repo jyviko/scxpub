@@ -320,6 +320,57 @@ impl Turns {
         }
     }
 
+    /// Whether no place of `[a, b]`, between two neighbouring events after [`Turns::place`], is nearer the
+    /// surface than those beside it, though the circle passes the axis there: once it is past `tol`
+    /// between them it comes back only by an end.
+    ///
+    /// In a plane through the axis, inside a cone's wall or beside a torus's tube. On each side the
+    /// distance, that of the wall or the tube there, turns only at events; and at the axis, where one
+    /// side's gives way to the other's, both are nearer off it, so it has a ridge there and no dip.
+    /// (To the roundings by which the circle is off that plane, as [`Turns::steady`].)
+    pub(super) fn over_axis(&self, target: &Target, [a, b]: [f64; 2]) -> bool {
+        let How::Meridian {
+            s,
+            z,
+            x,
+            y,
+            off,
+            about: None,
+        } = self.how
+        else {
+            return false;
+        };
+        match target.shape {
+            Shape::Torus { big, small } => big > small,
+            // `W` at the circle's own height: its foot, on either side, is farther up the nappe.
+            Shape::Cone { r, k, .. } => {
+                let lean = k * self.radius;
+                let wall = least(r + k * z, [lean * x[1], lean * y[1]], [a, b]);
+                let size = r.abs() + k.abs() * (s.abs() + z.abs() + self.radius);
+                wall > k.abs() * off + 32.0 * f64::EPSILON * size
+            }
+            _ => false,
+        }
+    }
+
+    /// Where a circle in a plane through the axis passes the axis between `a` and `b`, the first such
+    /// place.
+    pub(super) fn axis_place(&self, [a, b]: [f64; 2]) -> Option<f64> {
+        let How::Meridian { s, x, y, .. } = self.how else {
+            return None;
+        };
+        let (p, q) = (self.radius * x[0], self.radius * y[0]);
+        let (mid, half) = (
+            fmath::atan2(q, p),
+            fmath::acos(-s / fmath::hypot(p, q)), // not a number where it stays on one side
+        );
+        [mid - half, mid + half]
+            .map(|t| a + (t - a).rem_euclid(TAU))
+            .into_iter()
+            .filter(|t| a < *t && *t < b)
+            .min_by(f64::total_cmp)
+    }
+
     /// The side of the axis a circle in a plane through it is on at `t`.
     fn way(&self, t: f64) -> f64 {
         match self.how {
