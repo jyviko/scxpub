@@ -144418,10 +144418,11 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
   Two bands run together where `g <= p + q` for feet at the angles `p`, `q` from axes `g` apart, the rims clear and neither foot
   reaching over the other (`run_together`): also where the feet never cross because the bands together cover the ball
   (`g > 2 pi - p - q`: radius 10, two cuts 5 from the centre, axes 175 degrees apart, chamfers 6), or the axes are opposed. The
-  place named is on the ball in what both bands take. The feet's own crossings, for `seam_at`, are `feet_cross`.
+  place named is on the ball in what both bands take, or within a zone of both where up to a zone is left between them.
+  The feet's own crossings, for `seam_at`, are `feet_cross`.
 - `taken_whole.rs` `ball_flat_taken`: a chamfer as wide as the flat's radius, `sqrt(R^2 - 100)`, leaves nothing of the flat
   and is refused ahead of the plan, the size it names short of that radius by the fit margin, so that it builds.
-- PF7130: a chamfer's own seam starts at a corner its boundary has anyway (`seam_at`), chosen from the circles before the build:
+- PF7130: where the circles show a corner the chamfer's boundary has anyway, its own seam starts there (`seam_at`), before the build:
   48 edges and 30 vertices, not 54 and 36. **Chamfers only**: with the seam there the rounds' tori are refused at sizes that
   build today (R 14.2 round 4.3), so rounds keep their seam (row PF7211). Off centre with the ball gone it stays too.
 - `made_faces`: an arc the plan has no trace of (its foot is off its face) takes its definition from its own section

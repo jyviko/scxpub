@@ -850,9 +850,12 @@ fn between(u: Vec3, v: Vec3) -> f64 {
 /// With the axes `g` apart the ball between the circles is, on the great circle through both
 /// axes, the angles from `a.rim` to `g - b.rim` from `a.axis`. The rounds take it up to `a.foot`
 /// from the one side and down to `g - b.foot` from the other: they meet where those pass each
-/// other, and the middle of what both take is the place named. That holds whether the feet's
-/// circles cross ([`feet_cross`]) or the two rounds cover the ball together and the feet never
-/// meet. Opposed axes have a great circle through them in every direction: `beside`'s is read.
+/// other, and the middle of what both take is the place named; where they stop short of each
+/// other by no more than `band`, it is the middle of the gap, within `band` of both. That holds
+/// whether the feet's circles cross ([`feet_cross`]) or the two rounds cover the ball together
+/// and the feet never meet. Only exactly opposed axes have a great circle through them in every
+/// direction, and there `beside`'s is read: short of that, the way to `b` the other way round is
+/// longer by twice what the axes lack of opposition.
 fn run_together(a: &Seen, b: &Seen, band: f64, beside: Vec3) -> Option<Vec3> {
     let g = between(a.axis, b.axis);
     let clear = g - a.rim - b.rim > band;
@@ -860,14 +863,10 @@ fn run_together(a: &Seen, b: &Seen, band: f64, beside: Vec3) -> Option<Vec3> {
     if !(clear && meet) {
         return None;
     }
-    let across = a.axis.cross(b.axis);
-    // axes closer to opposed than one zone over the ball: any direction is right to a zone
-    let toward = if across.length() <= band {
-        beside
-    } else {
-        across.cross(a.axis)
-    };
-    let toward = unit(toward - a.axis * toward.dot(a.axis))?;
+    // the way from `a` to `b`, square to `a`: read from their sum, which near opposition is that
+    // way itself, with nothing nearly equal left to subtract
+    let square = |v: Vec3| unit(v - a.axis * v.dot(a.axis));
+    let toward = square(a.axis + b.axis).or_else(|| square(beside))?;
     let mid = 0.5 * (a.rim.max(g - b.foot) + a.foot.min(g - b.rim));
     Some(a.axis * fmath::cos(mid) + toward * fmath::sin(mid))
 }
@@ -898,8 +897,8 @@ fn feet_cross(a: &Seen, b: &Seen, band: f64) -> Option<[Vec3; 2]> {
 /// and no vertex joins the two circles. No more than one zone of the ball left between the
 /// rounds counts as none, as for a straight edge ([`reach`]). The feet are read to `tol`, far
 /// under the zone, so the reading moves that limit by `tol` and no body: either side of it the
-/// strip is one zone. The place named is on the ball, in what both rounds take away
-/// ([`run_together`]).
+/// strip is one zone. The place named is on the ball, in what both rounds take away or, where
+/// such a strip is left, within a zone of both ([`run_together`]).
 fn crossing(body: &Brep, a: &Circle1, b: &Circle1, zone: f64, tol: f64) -> Option<Overflow> {
     let whole = |c: &Circle1| c.arcs.iter().all(|x| x.picked.is_some());
     let (x, y) = (a.arcs.first()?, b.arcs.first()?);
@@ -1562,12 +1561,17 @@ mod tests {
     }
 
     /// The place where two rounds run together is a direction between the two circles that both
-    /// rounds take, to the zone `BAND`, whether their feet cross, only touch or never meet.
+    /// rounds take, to the zone `BAND`, whether their feet cross, only touch or never meet, and
+    /// however near the axes are to opposed.
     #[test]
     fn rounds_run_together_at_a_place_both_take() {
         const BAND: f64 = 1e-6;
         let pi = std::f64::consts::PI;
         let wide = 60.0 + (0.6_f64).to_degrees();
+        // not quite opposed, the feet past each other by a tenth of a zone on the short way round
+        // only: the other way they stop 1.5 zones short
+        let near = pi - 0.8 * BAND;
+        let just = (0.5 * near + 0.05 * BAND).to_degrees();
         // the axes' angle, the two feet over rims of 40 and 60, do they run together, do the
         // feet cross
         for (g, p, q, meets, crosses) in [
@@ -1576,6 +1580,7 @@ mod tests {
             (pi - 1e-9, wide, wide, true, false),
             (pi - 1e-17, wide, wide, true, false),
             (pi, wide, wide, true, false),
+            (near, just, just, true, false),
             // opposed: they meet all round, at one angle
             (pi, 90.0, 90.0, true, false),
             (pi, 80.0, 80.0, false, false),
