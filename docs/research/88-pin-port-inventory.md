@@ -150543,6 +150543,17 @@ with the round a torus, 467 M with it a net, of which 130 M are the proof along 
   and the least stretch taken from the knots as stored (review 1227D: between ends at 2^58 four knots about 0 all normalise to 0.5);
   equal knot vectors have none. There is no allowance of its own for the knots. What it does not prove goes to `Curve::proved_together`, as before.
 - Knots a rounding apart (one net carried to another range) are still read as one with no search.
+
+
+## PF7347 as built (2026-12-23): a far face's closing strips are read about its reference
+
+SolidCraft's small wrap on a rod, made face by face, changed the rod's volume by 5.2e-7 mm3 too much at 1e7 from the origin and 2.6e-9 at 1e6, in a change of 0.006. The body was right.
+- Since the pcurve writer records a use's gap wherever it is past rounding, the uses of a body far out carry a bound, and `scx-mass` closes each face onto such edges with a strip. The
+  strip is the difference of two points read in the world, which round there by 2e-9 at 1e7: it was that rounding, summed along the rod's rims at a lever of 10 mm. The error stated covered it.
+- `scx-mass` `closure::{surface_about, edge_about}`: for a face more than 1024 times its size from the origin (`LOCAL_REACH`, as the nets' local frame), the analytic surface and the
+  edge's curve are moved to the face's reference before the strip is read; a net's strip is read on the net moved already. Nearer faces read as before, to the bit.
+- After: 3.2e-12 at 1e6, 3.5e-11 at 1e7 (`scx-step/tests/wrap_refeed.rs`), as before the gaps were recorded.
+- The corner fans still read their points in the world. Cost: one move of the surface a face and of the curve a use, only far out; not measured.
 - sampled: none. retries: none. splits: none.
 
 
