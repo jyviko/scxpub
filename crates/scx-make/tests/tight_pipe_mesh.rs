@@ -168,8 +168,7 @@ fn wrong(body: &Brep, volume: f64, chord: f64) -> Option<String> {
                 .surface()
                 .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
                 .unwrap()
-                .into_foot()
-                .unwrap();
+                .into_foot();
             off = off.max(foot.distance);
         }
     }
