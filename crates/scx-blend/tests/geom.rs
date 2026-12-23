@@ -231,7 +231,7 @@ fn a_block_edge_round_is_a_cylinder_about_the_offset_edge() {
     let got = faces_of(&body, &plan, 0).unwrap();
     assert_eq!(got.len(), 1);
     let f = &got[0];
-    assert_eq!(f.edge(), e);
+    assert_eq!(f.lead(), e);
     assert!(
         matches!(f.exact(), Some(ExactRound::Cylinder(_))),
         "{:?}",
@@ -379,7 +379,7 @@ fn a_tangent_line_and_arc_share_their_section_and_the_arc_is_a_torus() {
     assert_eq!(plan.chains().len(), 1);
     let got = faces_of(&body, &plan, 0).unwrap();
     assert_eq!(got.len(), 2);
-    let by_edge = |e| got.iter().find(|f| f.edge() == e).unwrap();
+    let by_edge = |e| got.iter().find(|f| f.covers(e)).unwrap();
     let (fl, fa) = (by_edge(line), by_edge(arc));
     assert!(matches!(fl.surface(), Surface::Cylinder(_)));
     assert!(matches!(fa.surface(), Surface::Torus(_)));

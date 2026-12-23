@@ -553,7 +553,7 @@ fn per_edge_asks_with_a_seam_link_in_the_setback_name_their_own_edges() {
                         .get(m.chain())
                         .unwrap_or_else(|| panic!("{what}: face {:?} no chain", m.face()));
                     assert!(
-                        chain.chain().links().iter().any(|l| l.edge() == m.edge()),
+                        chain.chain().links().iter().any(|l| l.covers(m.edge())),
                         "{what}: face {:?} chain {} lacks edge {:?}",
                         m.face(),
                         m.chain(),

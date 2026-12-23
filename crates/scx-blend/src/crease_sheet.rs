@@ -1319,7 +1319,7 @@ pub(crate) fn sheet_of(
     // each run's pieces, in chain order
     let mut placed: Vec<Placed> = Vec::new();
     for link in planned.chain().links() {
-        let Some(run) = trace.runs().iter().find(|r| r.edge() == link.edge()) else {
+        let Some(run) = trace.runs().iter().find(|r| link.covers(r.lead())) else {
             return Ok(None);
         };
         let [lo, hi] = crate::trace::station_span(run);
@@ -1336,7 +1336,7 @@ pub(crate) fn sheet_of(
         let mut these = Vec::with_capacity(pieces.len());
         let zone = cx.doc.resolution().zone().mm();
         let Some(EdgeShape::Curve { curve: spine, .. }) =
-            body.edge(run.edge()).map(scx_brep::Edge::shape)
+            body.edge(run.sole()).map(scx_brep::Edge::shape)
         else {
             return Ok(None);
         };
@@ -1348,7 +1348,7 @@ pub(crate) fn sheet_of(
             if (spine.point(b) - spine.point(a)).length() <= zone {
                 continue;
             }
-            let Some(one) = place(&p, run.edge(), link.is_forward(), tol, budget, cx)? else {
+            let Some(one) = place(&p, run.sole(), link.is_forward(), tol, budget, cx)? else {
                 return Ok(None);
             };
             these.push(one);
@@ -1374,7 +1374,7 @@ pub(crate) fn sheet_of(
         return Ok(None);
     };
     let end_of = |l: &crate::chain::Link, start: bool| {
-        body.edge(l.edge()).map(|x| {
+        body.edge(l.sole()).map(|x| {
             let [a, b] = x.ends();
             if start == l.is_forward() { a } else { b }
         })
@@ -1384,7 +1384,7 @@ pub(crate) fn sheet_of(
     };
     let mut chain_faces: Vec<FaceId> = Vec::new();
     for l in links {
-        if let Some(x) = body.edge(l.edge()) {
+        if let Some(x) = body.edge(l.sole()) {
             chain_faces.extend(x.fins().map(|f| f.face));
         }
     }
@@ -1406,7 +1406,7 @@ pub(crate) fn sheet_of(
         if let Some(crate::CornerKind::End(crate::EndKind::AtSmooth { .. })) =
             plan.corner(v).map(crate::Corner::kind)
         {
-            let Some(cut) = section_at(body, link.edge(), v, keep) else {
+            let Some(cut) = section_at(body, link.sole(), v, keep) else {
                 return Ok(None);
             };
             sheet.ends.push((EndBy::Section(v), cut));

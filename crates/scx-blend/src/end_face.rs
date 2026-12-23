@@ -267,7 +267,8 @@ fn patch(f: &BlendFace) -> Result<(Surface, Extent2d), CornerError> {
         Extent2d::from_intervals(run_on.x_interval(), hull.y_interval())
     };
     if net {
-        let wide = crate::turn::widen(&surface, d).ok_or(CornerError::NotNet { edge: f.edge })?;
+        let wide = crate::turn::widen(&surface, d)
+            .ok_or_else(|| CornerError::NotNet { edge: f.lead() })?;
         return Ok((wide, d));
     }
     Ok((surface, d))
@@ -479,7 +480,7 @@ pub(crate) fn mitre(
     // P: the rails on T cross beside the vertex (the pin's `rails_cross_beside_vertex`)
     let (p, gap) = crossing(&ta, &tb, vertex, budget, stop)?;
     if gap.is_nan() || gap > reach {
-        return Err(refused(not_crossing(body, [fa.edge, fb.edge], v)));
+        return Err(refused(not_crossing(body, [fa.sole(), fb.sole()], v)));
     }
     // A and B: each rail on its wall ends on its side edge, on F (the pin's
     // `rail_end_on_side_edge`)
@@ -495,7 +496,7 @@ pub(crate) fn mitre(
     // the side edges are of the rounds' convexity (the pin's `same_convexity_edges`), read
     // at the rounds' width
     let size = (ta.end_point(a.2) - ends[0]).length();
-    for (blended, side) in [fa.edge, fb.edge].into_iter().zip(sides) {
+    for (blended, side) in [fa.sole(), fb.sole()].into_iter().zip(sides) {
         if character(body, side, size, budget, stop)?
             != character(body, blended, size, budget, stop)?
         {
@@ -547,7 +548,7 @@ pub(crate) fn mitre(
     ];
     for (((x, c), on), cut) in [a, b].into_iter().zip(on_t).zip([on_a, on_b]).zip(cuts) {
         let f = face_mut(all, x)?;
-        let (edge, surface) = (f.edge, f.surface.clone());
+        let (edge, surface) = (f.sole(), f.surface.clone());
         let rail = f.rails.get_mut(c).ok_or(CornerError::Faces)?;
         let (t, d) = rail_foot(rail, p, budget, stop)?;
         if d.is_nan() || d > reach {

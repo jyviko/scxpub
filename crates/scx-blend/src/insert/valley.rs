@@ -272,7 +272,7 @@ pub(super) fn owners(all: &[Vec<BlendFace>]) -> Vec<(EdgeId, f64, Rib, Surface)>
         .flatten()
         .filter_map(|f| match f.ends().get(1) {
             Some(FaceEnd::Valley { t, rib, .. }) => {
-                Some((f.edge(), *t, rib.clone(), f.surface().clone()))
+                Some((f.sole(), *t, rib.clone(), f.surface().clone()))
             }
             _ => None,
         })
@@ -489,7 +489,7 @@ impl Insert<'_> {
     /// time.
     fn valley_made(&mut self, f: &BlendFace, k: usize) -> Result<usize, InsertError> {
         let (t, lune) = valley_end(f, k).ok_or(InsertError::Full)?;
-        let edge = f.edge();
+        let edge = f.sole();
         if let Some(k) = self
             .valleys
             .iter()
@@ -627,7 +627,7 @@ impl Insert<'_> {
         if !(gap <= self.reach) {
             return Err(InsertError::Geom {
                 chain,
-                cause: crate::geom::valley_refused(f.edge(), t, t),
+                cause: crate::geom::valley_refused(f.lead(), t, t),
             });
         }
         if let Some(owed) = f.sampled().and_then(|b| b.owed()) {
@@ -734,7 +734,7 @@ impl Insert<'_> {
                     },
                     ends,
                 ))?;
-                self.draft.derive(id, Origin::Edge(f.edge()))?;
+                self.draft.derive(id, Origin::Edge(f.sole()))?;
                 // the owner's rib's ends at `w` (the lune's apex) and at its own foot, covered
                 // there once the edges are in ([`Insert::cover_ends`])
                 for v in [w, foot] {
@@ -772,7 +772,7 @@ impl Insert<'_> {
                 },
                 [va, vb],
             ))?;
-            self.draft.derive(id, Origin::Edge(f.edge()))?;
+            self.draft.derive(id, Origin::Edge(f.sole()))?;
             self.sampled(id, rib);
             (id, rib.clone())
         };
@@ -783,7 +783,7 @@ impl Insert<'_> {
         let out = (rib.curve().point(mid) - lune.centre).normalized();
         let agrees = match (here, out) {
             (Some(n), Some(o)) => Vec3::from(n).dot(o.as_vec()) >= 0.0,
-            _ => return Err(InsertError::Side { edge: f.edge() }),
+            _ => return Err(InsertError::Side { edge: f.lead() }),
         };
         let v = self.valleys.get_mut(i).ok_or(InsertError::Full)?;
         if let Some(slot) = v.ribs.get_mut(piece) {
@@ -915,7 +915,7 @@ impl Insert<'_> {
                 .zip(valley_end(f, k))
                 .map(|(c, (t, _))| (t, c.end()))
         });
-        if let Some(cause) = both_ends_capped(f.edge(), capped) {
+        if let Some(cause) = both_ends_capped(f.lead(), capped) {
             return Err(InsertError::Geom { chain, cause });
         }
         let i = self.valley_made(f, end)?;
@@ -1537,7 +1537,7 @@ impl Insert<'_> {
         let v = self
             .valleys
             .iter()
-            .find(|v| v.edge == f.edge() && v.t.to_bits() == t.to_bits())?;
+            .find(|v| f.covers(v.edge) && v.t.to_bits() == t.to_bits())?;
         let m = v.far?;
         Some((m.section, m.cut, cut))
     }

@@ -249,7 +249,7 @@ impl<'a> Rims<'a> {
         for c in chains {
             let c = Arc::new(c);
             for (k, link) in c.chain.links().iter().enumerate() {
-                self.chains.insert(link.edge(), (Arc::clone(&c), k));
+                self.chains.insert(link.sole(), (Arc::clone(&c), k));
             }
         }
         self

@@ -373,7 +373,7 @@ fn rails_apart(
         return Ok(None);
     };
     let least = body.resolution().approx().mm();
-    let (Some(a), Some(b)) = (leaving(body, f.edge(), v), leaving(body, g.edge(), v)) else {
+    let (Some(a), Some(b)) = (leaving(body, f.sole(), v), leaving(body, g.sole(), v)) else {
         return Ok(None);
     };
     // each face's end at a vertex, by its index ([`BlendFace::ends`]), where it ends there
@@ -404,14 +404,14 @@ fn rails_apart(
     // the other vertex both edges end at, where their rails may close in again: a contact
     // there is let pass only where both faces end there and it is a vanishing corner
     let ends = |e: EdgeId| body.edge(e).map(|x| [x.start().id(), x.end().id()]);
-    let (Some(fe), Some(ge)) = (ends(f.edge()), ends(g.edge())) else {
+    let (Some(fe), Some(ge)) = (ends(f.sole()), ends(g.sole())) else {
         return Ok(None);
     };
     let mut apexes = vec![here];
     for w in fe.into_iter().filter(|&w| w != v && ge.contains(&w)) {
         let (Some(a), Some(b), Some(at)) = (
-            leaving(body, f.edge(), w),
-            leaving(body, g.edge(), w),
+            leaving(body, f.sole(), w),
+            leaving(body, g.sole(), w),
             body.vertex(w).map(scx_brep::Vertex::point),
         ) else {
             continue;

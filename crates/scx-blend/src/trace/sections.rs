@@ -240,7 +240,7 @@ fn marched(
     let start = 0.5 * (a + b);
     let [s0, s1] = run.blend().supports();
     let station_err = |cause| TraceError::Station {
-        edge: run.edge(),
+        edge: run.lead(),
         cause,
     };
     budget.charge(1)?;
@@ -407,7 +407,7 @@ impl Rolling<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Station>, TraceError> {
-        let edge = self.run.edge();
+        let edge = self.run.sole();
         let (_, edge_t) = curve_of(self.body, edge)?;
         let tracer = Tracer {
             sides: super::Sides::default(),

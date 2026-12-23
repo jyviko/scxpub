@@ -281,7 +281,7 @@ fn a_link_whose_ball_misses_its_round_runs_on_the_neighbour_to_the_closed_form()
         };
         let (wall, profile) = faces_of(&body, &edges);
         for (link, on) in [(r1, profile[2]), (r2, profile[4])] {
-            let run = t.runs().iter().find(|r| r.edge() == link).unwrap();
+            let run = t.runs().iter().find(|r| r.covers(link)).unwrap();
             let mut faces = run.faces();
             faces.sort();
             let mut want = [on, wall];
@@ -331,7 +331,7 @@ fn a_roll_on_piece_rolls_on_again_across_the_next_seam_to_the_closed_form() {
         (gr, [profile[2], profile[3], profile[4]]),
         (s1, [profile[0], profile[1], profile[2]]),
     ] {
-        let mine: Vec<_> = got.iter().filter(|f| f.edge() == link).collect();
+        let mine: Vec<_> = got.iter().filter(|f| f.covers(link)).collect();
         assert_eq!(mine.len(), 3, "link {link:?}");
         let mut on: Vec<FaceId> = mine
             .iter()

@@ -437,7 +437,7 @@ pub(crate) fn overflow(
             Err(_) => Err(Missed::Unread),
         }
     };
-    if bend(run.edge(), budget)? != Some(Bend::Concave)
+    if bend(run.sole(), budget)? != Some(Bend::Concave)
         || bend(ek.id(), budget)? != Some(Bend::Convex)
     {
         return Ok(None);

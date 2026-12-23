@@ -2782,7 +2782,7 @@ fn apart(body: &Brep, plan: &Plan, [a, b]: [EdgeId; 2], [ca, cb]: &[Cap; 2]) -> 
 fn plan_bend(plan: &Plan, e: EdgeId) -> Option<Bend> {
     plan.chains()
         .iter()
-        .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
+        .find(|c| c.chain().links().iter().any(|l| l.covers(e)))
         .map(crate::Planned::bend)
 }
 

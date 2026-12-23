@@ -147,7 +147,7 @@ fn read(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Option<(Roll, 
     let radius = r.mm();
     let asked: BTreeSet<EdgeId> = chains
         .iter()
-        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::edge))
+        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::sole))
         .collect();
     let edge = *asked.first()?;
     // the plane and the cylinder of the first edge; every asked edge between the same two
@@ -398,8 +398,8 @@ pub(crate) fn concave(
             .flat_map(|t| t.runs().iter())
     };
     let blend = runs()
-        .find(|run| run.edge() == c.edge)
-        .or_else(|| runs().find(|run| c.sides.contains(&run.edge())))
+        .find(|run| run.covers(c.edge))
+        .or_else(|| runs().find(|run| c.sides.contains(&run.sole())))
         .map(|run| run.blend().clone());
     // no run kept (a chain run on across the seam vertex): the round of the edge alone, as
     // crease reads an off-face round's

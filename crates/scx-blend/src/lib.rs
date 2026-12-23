@@ -147,6 +147,7 @@ mod overflow;
 mod own_splits;
 mod past_ends;
 mod past_opening;
+mod pieces;
 mod pinched_wall;
 mod plan;
 mod planar_bands;
@@ -235,6 +236,7 @@ pub use mixed::{
 };
 pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{NoRoomWhy, OverflowPlan, Roll, RollWhy, SeamsHeld, WallCause, plan_overflow};
+pub use pieces::EdgePieces;
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
     plan_across_seams, plan_under,

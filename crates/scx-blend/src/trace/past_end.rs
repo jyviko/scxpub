@@ -66,7 +66,7 @@ fn march_past(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Run>, TraceError> {
-    let e = run.edge();
+    let e = run.sole();
     let (Some(first), Some(last)) = (run.spans.first(), run.spans.last()) else {
         return Ok(None);
     };

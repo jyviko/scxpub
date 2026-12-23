@@ -389,7 +389,7 @@ pub(crate) fn corner(
     let at = ends_at(all, v);
     let mut found = [None, None];
     for &x in &at {
-        let edge = face_at(all, x)?.edge;
+        let edge = face_at(all, x)?.sole();
         if let Some(k) = edges.iter().position(|&e| e == edge)
             && let Some(slot) = found.get_mut(k)
         {
@@ -635,7 +635,7 @@ pub(crate) fn corner(
     // the rails trimmed: on T to fv1, on the side faces to fv0 and fv2
     for (r, to) in [(&rc, fv0), (&re, fv2)] {
         let f = face_at(all, r.at)?;
-        let (s, edge) = (f.surface.clone(), f.edge);
+        let (s, edge) = (f.surface.clone(), f.sole());
         for rail in &mut f.rails {
             let p = if rail.face == top {
                 fv1
@@ -1283,7 +1283,7 @@ fn roles(
     let bend = plan
         .chains()
         .iter()
-        .find(|c| c.chain().links().iter().any(|l| l.edge() == cross))
+        .find(|c| c.chain().links().iter().any(|l| l.covers(cross)))
         .map(crate::plan::Planned::bend)
         .ok_or_else(|| refuse(ThreeTwoStep::Roles))?;
     match crate::plan::character(body, eu, size, budget, stop) {
@@ -1914,7 +1914,7 @@ pub(crate) fn splits_buildable(
     let bend = |x: EdgeId| {
         plan.chains()
             .iter()
-            .find(|c| c.chain().links().iter().any(|l| l.edge() == x))
+            .find(|c| c.chain().links().iter().any(|l| l.covers(x)))
             .map(crate::plan::Planned::bend)
     };
     let concave = match (bend(edges[0]), bend(edges[1])) {
@@ -2084,7 +2084,7 @@ pub(crate) fn after(
         return Err(CornerError::Faces);
     };
     let f = face_at(all, x)?;
-    if f.edge != edge {
+    if !f.covers(edge) {
         return Err(CornerError::Faces);
     }
     let rail = |face: FaceId| {

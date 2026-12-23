@@ -148957,3 +148957,17 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   the same in number. The lift was asked 46 times on the shell bodies and 186 on the fillets', for 487 and 411 units in all, 54 at most.
 - Tests: `faces_cross_flat_net.rs`, a wall under its edge that crosses and one over it that does not, on a flat net and on a plane, with no record
   and with three small ones, both modes, both face orders, three places. Sampled: none. Retries: none.
+## PF7118 as built, slice 1 (2026-12-23)
+
+`Link`, `Run` and `BlendFace` hold the edges they run over (`EdgePieces`, `pieces.rs`), in order. Every one
+holds one edge, as before: no result changes. `edge()` is gone, so that each reader says what it asks:
+
+- `covers(e)`: is `e` one of its edges;
+- `lead()`: what a refusal or a record calls it;
+- `sole()`: the one edge whose curve, ends or uses are read. It asserts in debug builds that there is one,
+  so a reader not yet taught several edges fails a test instead of trimming to a piece.
+
+`MadeFace::edge` and `Leave::edge` stay: a made face answers one asked edge, and a leave's edge is the one
+crossed. Left for the slice that joins links across a support's seam: every `sole()`, and the readers that take
+the end, station or side of the edge `covers` found (`insert`'s test of two rounds leaving across each other,
+`Trace`'s one restarted link, a valley's lune), which need the piece and not only the link.

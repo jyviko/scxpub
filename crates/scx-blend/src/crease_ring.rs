@@ -121,7 +121,7 @@ fn taken(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Taken> {
     let [link] = one.chain().links() else {
         return None;
     };
-    let edge = body.edge(link.edge())?;
+    let edge = body.edge(link.sole())?;
     let [a, b] = edge.ends();
     if a != b {
         return None;
@@ -142,7 +142,7 @@ fn taken(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Taken> {
     };
     // a run the plan traced sampled because the caller samples (row PF3742,
     // `Owed::SampledTrace`) is taken: the route traces the round again, certified
-    if run.sampled().is_some_and(|o| o.site().is_none()) || run.edge() != link.edge() {
+    if run.sampled().is_some_and(|o| o.site().is_none()) || !link.covers(run.lead()) {
         return None;
     }
     let walls: Vec<_> = run
@@ -355,7 +355,7 @@ pub(crate) fn ring(
     if v0 != v1 {
         return Err(unrolled(RollWhy::Section));
     }
-    let edge = face.edge;
+    let edge = face.sole();
     let Some((sheet, round_id)) = round_sheet(face, rib0, rib1, tol, doc) else {
         return Err(unrolled(RollWhy::NotExact));
     };
@@ -592,7 +592,7 @@ fn write(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceId, InsertError> {
-    let edge = face.edge;
+    let edge = face.sole();
     let [r0, r1] = &face.rails;
     let [rib0, rib1] = ribs;
     let top = r0.face;
@@ -2506,7 +2506,7 @@ fn creases(
                 let n = Vec3::from(plane.frame().z());
                 let o = plane.frame().origin();
                 let side = |x: Point3| n.dot(x - o);
-                let joint = match body.edge(face.edge).map(|x| x.shape().clone()) {
+                let joint = match body.edge(face.sole()).map(|x| x.shape().clone()) {
                     Some(EdgeShape::Curve { curve, interval }) => curve.point(interval.mid()),
                     _ => return Err(not_exact()),
                 };

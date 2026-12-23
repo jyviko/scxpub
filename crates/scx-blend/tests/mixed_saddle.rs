@@ -182,7 +182,7 @@ fn blended_named(body: &Brep, asks: &[BlendAsk], name: &str) -> (Brep, Vec<EdgeI
             .chain()
             .links()
             .iter()
-            .all(|l| asks[m.ask()].edges.contains(&l.edge()));
+            .all(|l| asks[m.ask()].edges.contains(&l.lead()));
         if one_ask {
             assert_eq!(
                 chain.ask(),
@@ -192,7 +192,7 @@ fn blended_named(body: &Brep, asks: &[BlendAsk], name: &str) -> (Brep, Vec<EdgeI
             );
         }
         assert!(
-            chain.chain().links().iter().any(|l| l.edge() == m.edge()),
+            chain.chain().links().iter().any(|l| l.covers(m.edge())),
             "{name}: face {:?} names chain {} without its edge {:?}",
             m.face(),
             m.chain(),

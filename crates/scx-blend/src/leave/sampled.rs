@@ -95,7 +95,7 @@ impl Leaver<'_, '_> {
         self.blend()
             .feet_settled_from(t, seed(self.run.spans(), t))
             .map_err(|cause| TraceError::Station {
-                edge: self.run.edge(),
+                edge: self.run.lead(),
                 cause,
             })
     }
@@ -118,7 +118,7 @@ impl Leaver<'_, '_> {
             .blend()
             .feet_jet(y[0], settled.uv, Approach::Above)
             .map_err(|cause| TraceError::Station {
-                edge: self.run.edge(),
+                edge: self.run.lead(),
                 cause,
             });
         let Some((uvs, rates)) = soft(jet)? else {
@@ -238,7 +238,7 @@ impl Leaver<'_, '_> {
         budget: &mut Budget,
     ) -> Result<Root, TraceError> {
         let grazing = TraceError::Grazing {
-            edge: self.run.edge(),
+            edge: self.run.lead(),
             boundary: c.edge,
         };
         let mut a = self.feet(licence, ta, budget)?;

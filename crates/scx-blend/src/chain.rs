@@ -17,6 +17,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Side;
 
 use crate::TraceError;
+use crate::pieces::EdgePieces;
 
 /// Directions closer than this (the sine of the angle between unit vectors) are one: a
 /// comparison to rounding of directions computed from exact data, not a tolerance.
@@ -24,18 +25,43 @@ pub(crate) const ROUNDING: f64 = 1.0e-9;
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
-/// One edge of a chain and the way the chain runs along it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// One link of a chain: the edges it runs over, and the way the chain runs along them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Link {
-    edge: EdgeId,
+    pieces: EdgePieces,
     forward: bool,
 }
 
 impl Link {
-    /// The edge.
+    /// A link over one edge.
+    fn over(edge: EdgeId, forward: bool) -> Self {
+        Self {
+            pieces: edge.into(),
+            forward,
+        }
+    }
+
+    /// The first edge it runs over ([`EdgePieces::lead`]).
     #[must_use]
-    pub const fn edge(&self) -> EdgeId {
-        self.edge
+    pub const fn lead(&self) -> EdgeId {
+        self.pieces.lead()
+    }
+
+    /// Whether `edge` is one of the edges it runs over.
+    #[must_use]
+    pub fn covers(&self, edge: EdgeId) -> bool {
+        self.pieces.covers(edge)
+    }
+
+    /// The edges it runs over, first to last.
+    #[must_use]
+    pub const fn pieces(&self) -> &EdgePieces {
+        &self.pieces
+    }
+
+    /// The edge, for a reader that knows only links of one piece ([`EdgePieces::sole`]).
+    pub(crate) fn sole(&self) -> EdgeId {
+        self.pieces.sole()
     }
 
     /// Whether the chain runs along the edge's own direction.
@@ -132,10 +158,7 @@ impl Chain {
                 }
             }
         };
-        let mut links = vec![Link {
-            edge: first,
-            forward,
-        }];
+        let mut links = vec![Link::over(first, forward)];
         let mut turned = Vec::new();
         let mut exit = if forward { e0 } else { s0 };
         let entry = if forward { s0 } else { e0 };
@@ -148,9 +171,12 @@ impl Chain {
             } else {
                 return Err(TraceError::Gap { edge: e });
             };
-            let prev = links.last().copied().unwrap_or(Link { edge: e, forward });
-            let next = Link { edge: e, forward };
-            if smooth_join(body, prev, next, exit, turns)? {
+            let prev = links
+                .last()
+                .cloned()
+                .unwrap_or_else(|| Link::over(e, forward));
+            let next = Link::over(e, forward);
+            if smooth_join(body, &prev, &next, exit, turns)? {
                 turned.push(exit);
             }
             links.push(next);
@@ -158,12 +184,12 @@ impl Chain {
         }
         let closed = exit == entry && !open;
         if closed {
-            let last = links.last().copied().unwrap_or(Link {
-                edge: first,
-                forward,
-            });
-            let head = links.first().copied().unwrap_or(last);
-            if smooth_join(body, last, head, exit, turns)? {
+            let last = links
+                .last()
+                .cloned()
+                .unwrap_or_else(|| Link::over(first, forward));
+            let head = links.first().unwrap_or(&last);
+            if smooth_join(body, &last, head, exit, turns)? {
                 turned.push(exit);
             }
         }
@@ -206,7 +232,7 @@ impl Chain {
             .links
             .iter()
             .map(|l| {
-                let edge = body.edge(l.edge)?;
+                let edge = body.edge(l.sole())?;
                 let mut f = edge.fins().map(|f| f.face);
                 Some([f.next()?, f.next()?])
             })
@@ -429,8 +455,8 @@ impl Tangent {
 }
 
 /// The unit tangent of `link`'s edge at its end at the join, along the chain.
-fn chain_tangent(body: &Brep, link: Link, at_exit: bool) -> Result<Tangent, TraceError> {
-    let (curve, [a, b]) = curve_of(body, link.edge)?;
+fn chain_tangent(body: &Brep, link: &Link, at_exit: bool) -> Result<Tangent, TraceError> {
+    let (curve, [a, b]) = curve_of(body, link.sole())?;
     // the end the join is at: the exit of a link runs at its far end along the chain
     let at_end = at_exit == link.forward;
     let (t, side) = if at_end {
@@ -530,8 +556,8 @@ enum Joint {
 /// does not run on.
 fn continues(
     body: &Brep,
-    prev: Link,
-    next: Link,
+    prev: &Link,
+    next: &Link,
     turns: Turns,
 ) -> Result<Option<Joint>, TraceError> {
     let a = chain_tangent(body, prev, true)?;
@@ -558,18 +584,18 @@ fn continues(
 /// to [`ROUNDING`] as any joint. Read only where the curves themselves part by no more
 /// than [`PARALLEL_ANGLE_RAD`], the pin's angle for a smooth joint (`test_g1_continuity`):
 /// a joint that turns costs nothing here.
-fn fitted_joint(body: &Brep, prev: Link, next: Link, read: [Vec3; 2]) -> Option<Vec3> {
+fn fitted_joint(body: &Brep, prev: &Link, next: &Link, read: [Vec3; 2]) -> Option<Vec3> {
     let [a, b] = read;
     let apart = a.cross(b).length();
     if apart.is_nan() || apart > fmath::sin(PARALLEL_ANGLE_RAD) {
         return None;
     }
-    let of = |link: Link, at_exit: bool, unit: Vec3| {
-        let (curve, _) = curve_of(body, link.edge).ok()?;
+    let of = |link: &Link, at_exit: bool, unit: Vec3| {
+        let (curve, _) = curve_of(body, link.sole()).ok()?;
         if !matches!(curve, Curve::Nurbs(_)) {
             return Some(unit);
         }
-        let d = faces_tangent(body, link.edge, at_exit == link.forward)?;
+        let d = faces_tangent(body, link.sole(), at_exit == link.forward)?;
         Some(if d.dot(unit) < 0.0 { -d } else { d })
     };
     let (a, b) = (of(prev, true, a)?, of(next, false, b)?);
@@ -622,8 +648,8 @@ fn turns(c: &NurbsCurve<3>, over: [f64; 2]) -> bool {
 /// [`TraceError::NotSmooth`].
 fn smooth_join(
     body: &Brep,
-    prev: Link,
-    next: Link,
+    prev: &Link,
+    next: &Link,
     vertex: VertexId,
     turns: Turns,
 ) -> Result<bool, TraceError> {
@@ -648,15 +674,9 @@ pub(crate) fn rolls_on(
 ) -> Result<bool, TraceError> {
     let ea = body.edge(a).ok_or(TraceError::NoEdge { edge: a })?;
     let eb = body.edge(b).ok_or(TraceError::NoEdge { edge: b })?;
-    let prev = Link {
-        edge: a,
-        forward: ea.end().id() == v,
-    };
-    let next = Link {
-        edge: b,
-        forward: eb.start().id() == v,
-    };
-    Ok(continues(body, prev, next, Turns::of(size))?.is_some())
+    let prev = Link::over(a, ea.end().id() == v);
+    let next = Link::over(b, eb.start().id() == v);
+    Ok(continues(body, &prev, &next, Turns::of(size))?.is_some())
 }
 
 /// Whether edges `a` and `b` touch at their shared vertex `v`: their tangents there are
@@ -677,22 +697,8 @@ pub(crate) fn touch_read(
 ) -> Result<Option<bool>, TraceError> {
     let ea = body.edge(a).ok_or(TraceError::NoEdge { edge: a })?;
     let eb = body.edge(b).ok_or(TraceError::NoEdge { edge: b })?;
-    let ta = chain_tangent(
-        body,
-        Link {
-            edge: a,
-            forward: ea.end().id() == v,
-        },
-        true,
-    )?;
-    let tb = chain_tangent(
-        body,
-        Link {
-            edge: b,
-            forward: eb.start().id() == v,
-        },
-        false,
-    )?;
+    let ta = chain_tangent(body, &Link::over(a, ea.end().id() == v), true)?;
+    let tb = chain_tangent(body, &Link::over(b, eb.start().id() == v), false)?;
     Ok((ta.is_read() && tb.is_read()).then(|| ta.parallel(tb)))
 }
 
@@ -1374,7 +1380,7 @@ pub(crate) fn measure_chain(
     let mut own: Vec<Own> = links
         .iter()
         .map(|link| {
-            let e = link.edge();
+            let e = link.sole();
             let reading = curve_of(body, e)
                 .and_then(|(_, [a, b])| read(body, e, 0.5 * (a + b), budget, stop));
             let wedge = reading.as_ref().ok().and_then(|r| wedge_of(e, r));
@@ -1423,7 +1429,7 @@ pub(crate) fn measure_chain(
     // spent budget cut short says nothing of the law (row PF5145, t2 1221zzTB)
     let chain_bends = links
         .iter()
-        .any(|link| crate::chamfer_section::held_from_edge(body, link.edge()));
+        .any(|link| crate::chamfer_section::held_from_edge(body, link.sole()));
     let chain_bend = match (chain_bends, conflict) {
         (false, _) => ChainBend::Straight,
         (true, false) => ChainBend::Bends,
@@ -1464,7 +1470,7 @@ pub(crate) fn split_runs(body: &Brep, chain: &Chain) -> Vec<Vec<usize>> {
         let (Some(a), Some(b)) = (links.get(k), links.get(next)) else {
             return false;
         };
-        let Some(edge) = body.edge(a.edge()) else {
+        let Some(edge) = body.edge(a.sole()) else {
             return false;
         };
         let v = if a.is_forward() {
@@ -1472,7 +1478,7 @@ pub(crate) fn split_runs(body: &Brep, chain: &Chain) -> Vec<Vec<usize>> {
         } else {
             edge.start().id()
         };
-        matches!(seam_step(body, a.edge(), v, true), Ok(Some(s)) if s.next == b.edge())
+        matches!(seam_step(body, a.sole(), v, true), Ok(Some(s)) if b.covers(s.next))
     };
     let mut runs: Vec<Vec<usize>> = Vec::new();
     for k in 0..links.len() {
@@ -1507,9 +1513,9 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
     let mut parts = Vec::with_capacity(run.len());
     for &k in run {
         let link = links.get(k)?;
-        let (curve, [a, b]) = curve_of(body, link.edge()).ok()?;
-        let width = accuracy(body, body.edge(link.edge())?);
-        parts.push((*link, curve, a, b, width));
+        let (curve, [a, b]) = curve_of(body, link.sole()).ok()?;
+        let width = accuracy(body, body.edge(link.sole())?);
+        parts.push((link, curve, a, b, width));
     }
     let (_, first, ..) = parts.first()?;
     let shared = parts.iter().all(|(_, c, ..)| c == first);
@@ -1551,7 +1557,7 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
                 | scx_nurbs::arc_length::AtLength::PastEnd { param, .. } => param,
             }
         };
-        return Some((link.edge(), t));
+        return Some((link.sole(), t));
     }
     None
 }
