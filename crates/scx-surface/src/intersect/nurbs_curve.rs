@@ -223,7 +223,7 @@ pub(super) fn isolate(
         target,
         &mut events,
         None,
-        None,
+        || None,
         strips,
         tol,
         budget,

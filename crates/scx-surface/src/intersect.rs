@@ -1053,16 +1053,18 @@ fn isolate(
     });
     let period = path.closed.then_some(TAU);
     let strips = || strays::Strip::all(path, target);
-    let pace = strays::Pace {
-        speed: path.speed(),
-        rounding: path.rounding(target),
+    let pace = || {
+        Some(strays::Pace {
+            speed: path.speed(),
+            rounding: path.rounding(target),
+        })
     };
     strays::part_strays(
         c,
         target,
         &mut events,
         period,
-        Some(pace),
+        pace,
         strips,
         tol,
         budget,

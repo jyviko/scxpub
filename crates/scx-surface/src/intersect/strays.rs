@@ -89,12 +89,13 @@ impl Pace {
 /// comes back from the far place past it.
 ///
 /// `strips` gives the curve's pieces in order, asked once and only where a stretch needs them;
-/// `pace` is `None` where the curve's speed is not known.
+/// `pace` gives `None` where the curve's speed is not known, and is asked only on the others.
 ///
 /// perf: nothing on a plane, cylinder or sphere. A stretch too short to leave `tol` at `pace`
 /// (an end beside its root) is read from its ends alone, which proves the same.
-/// A curve that lies on the surface pays for its proof: a line on a cone 3.3 times the call
-/// (6.3 k to 20.7 k instructions), an arc 3.1 times, a circle on a torus 4.3 times (23 k to 99 k).
+/// A line that lies on a cone pays for its proof, 3.2 times the call (5.8 k to 18.8 k
+/// instructions); a line that crosses, up to a sixth more (4.2 k to 4.9 k); a circle square to the
+/// axis, 4 to 15 % more; a ball's seam on a cone, a third (194 k to 258 k).
 ///
 /// # Errors
 ///
@@ -106,7 +107,7 @@ pub(super) fn part_strays(
     target: &Target,
     events: &mut Vec<Event>,
     period: Option<f64>,
-    pace: Option<Pace>,
+    pace: impl FnOnce() -> Option<Pace>,
     strips: impl FnOnce() -> Result<Vec<Strip>, SurfaceError>,
     tol: f64,
     budget: &mut Budget,
@@ -118,6 +119,7 @@ pub(super) fn part_strays(
     ) {
         return Ok(());
     }
+    let pace = pace();
     let square = Square::of(c, target);
     if let Some(square) = square {
         if square.about_axis() {
