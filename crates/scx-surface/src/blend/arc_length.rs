@@ -245,7 +245,8 @@ impl ArcLengthMap {
         if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
             return Ok(Err(Unmapped::Interval));
         }
-        // a line's and a circle's speed is constant (by its angle): no table to build
+        // a line's and a circle's speed is constant (by its angle), and an ellipse's whose axes
+        // agree within 1e-12 of the larger is taken as a circle's: no table to build
         let round = |a: f64, b: f64| (a - b).abs() <= CONSTANT_SPEED * a.max(b);
         match curve {
             Curve::Line(_) | Curve::Circle(_) => return Ok(Err(Unmapped::ConstantSpeed)),

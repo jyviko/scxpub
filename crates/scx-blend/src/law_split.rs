@@ -954,7 +954,7 @@ fn not_positive(ask: usize, edge: EdgeId) -> InsertError {
 const SHARE_WIDTH: f64 = 1e-9;
 
 /// The law's inner breaks an edge taking the share `[s0, s1]` is cut at, and the piece its share
-/// starts on: those inside the share, less the ones at its ends ([`crate::EdgeLaw::break_at`]:
+/// starts on: those inside the share, less the ones at its ends ([`crate::EdgeLaw::breaks_in`]:
 /// the vertex there is the break). `None` where a break is neither: it lies nearer an end than
 /// the shares are known, `unsure` in fractions of the law, yet the law tells the two apart.
 fn inner_breaks(
@@ -962,21 +962,14 @@ fn inner_breaks(
     [s0, s1]: [f64; 2],
     unsure: f64,
 ) -> Option<(usize, core::ops::Range<usize>)> {
-    let b = |j: usize| law.breaks().get(j).copied();
-    let last = law.pieces();
-    let mut from = 1;
-    while from < last && b(from).is_some_and(|x| x <= s0 || law.break_at(from, s0)) {
-        from += 1;
-    }
-    let mut to = last;
-    while to > from && b(to - 1).is_some_and(|x| x >= s1 || law.break_at(to - 1, s1)) {
-        to -= 1;
-    }
+    let (first, inner) = law.breaks_in([s0, s1]);
     // (the chain's own two ends are the law's exactly)
     let clear = |j: usize| {
-        b(j).is_some_and(|x| (s0 == 0.0 || x - s0 > unsure) && (s1 == 1.0 || s1 - x > unsure))
+        law.breaks()
+            .get(j)
+            .is_some_and(|&x| (s0 == 0.0 || x - s0 > unsure) && (s1 == 1.0 || s1 - x > unsure))
     };
-    (from..to).all(clear).then_some((from - 1, from..to))
+    inner.clone().all(clear).then_some((first, inner))
 }
 
 /// Whether the edge `e` of `body`, over the parameters `ends`, can be cut at the places `at`:
@@ -1570,6 +1563,39 @@ mod tests {
             // a short piece that is an edge of the body is cut
             let c = cut_by(&one, 0.0, &[0.0, 0.0, 0.99, 1.0, 1.0], &[0.4, 0.4, 0.8]).unwrap();
             assert!((inner(&c.body)[0] - 2.97).abs() < 1e-12);
+        }
+
+        /// The short piece of the law leaves its radius and comes back to it (0.4, 0.6 in its
+        /// middle, 0.4), so it agrees with its neighbour at both its ends: refused all the same,
+        /// at either end of an edge alone and on either side of a joint of two edges.
+        #[test]
+        fn a_short_piece_that_returns_to_its_radius_is_refused_not_lost() {
+            let g = 1.0 / 2_147_483_648.0;
+            let one = bar(3.0, Held::Line);
+            let two = bar(1.0, Held::Line);
+            let third = 1.0 / 3.0;
+            let last = vec![0.4, 0.4, 0.4, 0.8, 0.4];
+            let first = vec![0.4, 0.8, 0.4, 0.4, 0.4];
+            let inside = vec![0.4, 0.4, 0.4, 0.8, 0.4, 0.4, 0.4];
+            for (b, breaks, radii) in [
+                (&one, vec![1.0 - g], &last),
+                (&one, vec![g], &first),
+                (&two, vec![third, third + g], &inside),
+                (&two, vec![third - g, third], &inside),
+            ] {
+                let mut knots = vec![0.0; 3];
+                knots.extend(breaks.iter().flat_map(|&k| [k, k]));
+                knots.extend([1.0; 3]);
+                for from in [0.0, 3.0] {
+                    let refused = cut_by(b, from, &knots, radii)
+                        .err()
+                        .map(|e| format!("{e:?}"));
+                    assert!(
+                        refused.as_ref().is_some_and(|e| e.contains("LawBreaks")),
+                        "{from} {breaks:?}: {refused:?}"
+                    );
+                }
+            }
         }
 
         /// A break within a rounding of a joint, the law running gently on both its sides, is the
