@@ -20389,7 +20389,26 @@ impl Insert<'_> {
                     _ => InsertError::Full,
                 }
             }
-        })?;
+        });
+        // crossings past free ends are built in turns only where no other two bands cross: the
+        // pin's one test judges every pair before it notes them (`geometry_bands_clear_other_rails`)
+        // perf: PF7080: the band test on such a refusal, before the turns; it saves both orders
+        // of them where it finds a crossing
+        if let Err(InsertError::BandsCross { past_ends, .. }) = &meetings
+            && !past_ends.is_empty()
+        {
+            match self.bands_clear(all, budget) {
+                Err(InsertError::BandsCross {
+                    edges: [a, b],
+                    past_ends: p,
+                    near_ends: n,
+                    ..
+                }) if !(p.is_empty() && n.is_empty())
+                    || past_ends.iter().any(|q| *q == [a, b] || *q == [b, a]) => {}
+                other => other?,
+            }
+        }
+        let meetings = meetings?;
         self.bands_clear(all, budget)?;
         // a pair that meets at no vertex has none to record what it owes: each rail's own
         // first one does

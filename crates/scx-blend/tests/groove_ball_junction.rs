@@ -1401,9 +1401,12 @@ fn a_round_goes_past_or_rolls_on_a_chamfered_rim() {
         }
     }
     // sections with the chamfer run on that are not one arc between the run's two ends: at 0.3
-    // it meets the round again by the sphere, at 0.5 it would cut it through
-    for (chamfer, r) in [(0.3, 0.9), (0.5, 1.2)] {
-        let rim = chamfered(&turned[0], chamfer);
+    // it meets the round again by the sphere, at 0.5 it would cut it through; at 0.2 a cube
+    // face's middle reaches rounds up to 1.318554 only (the ball's circle there touches the
+    // chamfer's line at that size), so 1.4 passes the chamfer by and nothing ends it
+    let none = [(0.3, 0.9, 0), (0.5, 1.2, 0), (0.2, 1.4, 0), (0.2, 1.4, 1)];
+    for (chamfer, r, seam) in none {
+        let rim = chamfered(&turned[seam], chamfer);
         let edges = upper(&rim, true);
         let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
         for (part, nurbs) in [(&rim, false), (&twin, true)] {
@@ -1475,10 +1478,16 @@ fn a_third_round_beside_the_rims_and_the_junctions() {
         let all = [two[0].clone(), two[1].clone(), (junction.clone(), 1.0)];
         let without = asked(&b, &two, how, Proofs::Sample).unwrap_err();
         let got = asked(&b, &all, how, Proofs::Sample).unwrap_err();
-        assert!(
-            matches!(got, InsertError::BandsCross { .. }),
-            "{r}: {got:?}"
-        );
+        // the tops at 5 also cross each other past their ends, which alone would be built in
+        // turns; the rim's round across a top's is what refuses them
+        let InsertError::BandsCross {
+            edges, past_ends, ..
+        } = &got
+        else {
+            panic!("{r}: {got:?}");
+        };
+        let with_rim = edges.iter().any(|e| rim.contains(e));
+        assert!(with_rim && past_ends.is_empty(), "{r}: {got:?}");
         assert_eq!(format!("{got:?}"), format!("{without:?}"), "{r}");
     }
 }

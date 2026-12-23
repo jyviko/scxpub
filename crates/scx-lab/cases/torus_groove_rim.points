@@ -912,7 +912,7 @@ point after_rim_chamfer_0_1
   wrong scx pin
 
 point after_rim_chamfer_0_25
-  note The lower rim chamfered 1, then the lower junction rounded 0.25: the two meet, both refuse. scx names a smaller size it has built. Owed: the round running on over the chamfer's edge, which waits for the rim chamfer's own truth (PF1992).
+  note The lower rim chamfered 1, then the lower junction rounded 0.25, past the chamfer: the pin refuses, scx builds it (PF7079). A measured failure of the rim chamfer under it, 1.318 over the D59 truth (PF1992). The junction itself adds 0.505629, 1.9e-5 under the same round with no chamfer in its way (0.505648, Pappus).
   row PF1992
   mode sample
   param blend chamfer
@@ -930,7 +930,8 @@ point after_rim_chamfer_0_25
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
+  scx {"area":2110.7437015192977,"edges":108,"faces":41,"outcome":"warned","rank":3,"vertices":69,"volume":6517.849720951535}
+  wrong scx
 
 point junction_chamfer_1
   note The upper junction circle chamfered 1, each foot 1 along its face's arc (D59). truth=6575.787464 tol=1e-4: the base 6545.677824 + 30.109640 (Green's theorem in the (rho, z) half plane; the groove's 5626.283253 by shells). The pin's chord law adds 30.178212.
