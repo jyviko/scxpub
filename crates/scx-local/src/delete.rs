@@ -9554,6 +9554,9 @@ fn apply(
     let healed = draft
         .heal(&protected, cx.doc)
         .map_err(LocalDefect::Absent)?;
+    // One pass over what the heal reports, not the heal again: the uses at these vertices differ
+    // in their pcurves alone, so the faces' exact pcurves are written anew over the joined edge.
+    // perf: a copy of the draft and both faces' pcurves for each such vertex; none elsewhere.
     for left in healed.left {
         if let scx_brep::Left {
             at: scx_brep::Entity::Vertex(v),
@@ -9591,6 +9594,10 @@ fn apply(
 /// point again can split a single interval after a large translation.
 /// Reuse that parameter only on the same turn and within the intersection
 /// resolution along the curve. A moved vertex has no such anchor.
+///
+/// The new edge records nothing of its end, and the old edge's record does not come with the
+/// parameter. So the end is taken only where it stands within the vertex's own reach (its
+/// record, else the zone): what the vertex states then covers it, and no record is owed.
 fn anchored(
     body: &Brep,
     plan: &Plan,
@@ -9607,7 +9614,10 @@ fn anchored(
         if plan.points.contains_key(&v) || plan.merges.contains_key(&v) {
             return None;
         }
-        body.vertex(v)?.edges().find_map(|e| {
+        let zone = body.resolution().zone();
+        let to = body.vertex(v)?;
+        let reach = to.accuracy().map_or(zone, |r| r.acc.length().max(zone));
+        to.edges().find_map(|e| {
             let EdgeShape::Curve {
                 curve,
                 interval: old,
@@ -9628,8 +9638,10 @@ fn anchored(
             let turn = core::f64::consts::TAU;
             let u = u + ((t - u) / turn).round() * turn;
             let dt = (u - t).abs();
-            (dt < core::f64::consts::PI && dt * speed <= body.resolution().xsect().mm())
-                .then_some(u)
+            (dt < core::f64::consts::PI
+                && dt * speed <= body.resolution().xsect().mm()
+                && c.point(u).distance(to.point()) <= reach.mm())
+            .then_some(u)
         })
     };
     let (lo, hi) = (interval.min(), interval.max());
