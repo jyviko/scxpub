@@ -700,11 +700,9 @@ impl At {
     /// A straight wire from `a` to `b`.
     fn with_wire(&self, a: [f64; 3], b: [f64; 3]) -> Brep {
         let (a, b) = (self.point(a), self.point(b));
-        let line = Line::new(a, b - a).unwrap();
-        let length = Length::from_mm((b - a).length());
         self.with_curve(
-            Curve::Line(line),
-            Extent1d::new(0.0, length.mm()).unwrap(),
+            Curve::Line(Line::through(a, b).unwrap()),
+            Extent1d::new(0.0, 1.0).unwrap(),
             [a, b],
         )
     }
@@ -826,19 +824,23 @@ fn a_wire_in_or_across_the_closed_space_leaves_it_unfilled() {
     }
 }
 
-/// The free body's first corner lies outside the space, known too loosely to say so: the next
-/// one says it. With every corner so, nothing is proved and the space stays unfilled.
+/// A free sheet stands 0.5 outside the space's wall. Its first corner is known to 1.2, too loosely
+/// to say so: the next one says it. With every corner so, nothing is proved and the space stays unfilled.
 #[test]
-fn a_corner_known_too_loosely_is_no_witness_for_its_body() {
-    // at an angle the space's box holds the free body's, so a corner is classified
+fn a_corner_known_too_loosely_is_no_witness_for_its_sheet() {
+    // at an angle the space's box holds the sheet's, so a corner is classified
     let at = At::all()[1];
     let (cube, cap) = (at.cube(), at.cap(10.0));
     let free = |all: bool| {
-        let b = at.block([10.5, 4.5, 12.0], [1.0; 3]);
+        let b = at.rect(
+            [10.5, 3.0, 11.0],
+            ([0.0, 1.0, 0.0], 3.0),
+            ([0.0, 0.0, 1.0], 3.0),
+        );
         let mut d = b.edit();
         for (i, v) in b.vertices().map(|v| v.id()).enumerate() {
             if all || i == 0 {
-                d.vertex_mut(v).unwrap().accuracy = Some(recorded(2.0));
+                d.vertex_mut(v).unwrap().accuracy = Some(recorded(1.2));
             }
         }
         d.finish(&doc()).unwrap().0
