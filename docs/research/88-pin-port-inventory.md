@@ -151966,7 +151966,7 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Against main, in both scopes and both modes, complete sheets and the same net as a box's top: of the sound ones main calls clean, four end
   undecided: lean 5e-3 s 2, lean 0.02 s 2, lean 0.02 s 3 (sheet and solid) and the wave of height 16 (sheet). Main also calls nine proved folds clean, and
   `bent` c 0.5 s 1.6, a fold left undecided. Roofs of height 9 and more, creased and so not clean on main, are undecided too.
-- The Full check of every stored body (7,452), 12-23, before the last three changes to the search: none has a fold or an undecided one.
+- Every stored body again with this search, 12-23: 7,456 bodies, 7,838 curved and 527 planar NURBS faces, none a fold, none undecided.
 - Census: the two searches on every stored body (4,875 files, 7,452 bodies): 7,822 curved and 523 planar NURBS faces, none a fold, none undecided.
 - Found: nine of the ten folds of the tests' family. `bent`, c 0.5, s 1.6 ends undecided at the limit, and so do three sound sheets of
   that family (lean 5e-3 s 2, 0.02 s 2 and 3) whose two sides lie within half a zone of each other beside the turn.

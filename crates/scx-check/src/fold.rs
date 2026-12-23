@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! A NURBS face that folds over itself (rows `PF3003`, `PF6936`, `PF7027`): [`run`] lists each
+//! A NURBS face that folds over itself (rows `PF3003`, `PF6936`, `PF7027`, `PF7199`): [`run`] lists each
 //! face whose surface lies over itself inside its trims as [`Finding::FaceFolds`].
 //!
 //! The pin has no counterpart: it accepts a planar spline face that folds (its plane edit
@@ -7,8 +7,8 @@
 //! face's region must be one sheet; a fold covers part of it twice.
 //!
 //! **The faces asked.** Every face on a [`Surface::Nurbs`], or on a surface whose points are a
-//! net's exactly (a blend's, `PF7199`), with clamped knots and positive weights, whatever its trims: a net may fold outside its face (`PF2850`), and the part cut away
-//! does not count.
+//! net's exactly (a blend's, `PF7199`), with clamped knots and positive weights, whatever its
+//! trims: a net may fold outside its face (`PF2850`), and the part cut away does not count.
 //!
 //! **The test**, for a net within a slab thinner than the body's zone, is
 //! [`NurbsSurface::planar_fold`], and for any other [`NurbsSurface::curved_fold`]: one disc wider
