@@ -256,11 +256,12 @@ impl Pair {
     /// At least how far apart the branches pass each other on the walls' halves about `x = r_a`
     /// and about `x = -r_a`: a proof that they part, never that they meet ([`Self::node`]).
     ///
-    /// Let `g` be `|G|` where the section comes nearest the neck (`x = r_a`; `x = -r_a`, or
-    /// `d - r_b` where `b`'s wall stands inside there). `G` falls off from it by at most `k y^2`, `k =
-    /// 2 d / r_a` (`y'` for `y` on `b`), as `r - |x| <= y^2 / r` on a half. So `(s + k) p^2 >= g + (s
-    /// - k) q^2` with the `p`, `q` of the module docs, and where `k <= s` the branches stand on either
-    /// side of `|p| < sqrt(g / (s + k))`. For any `k <= 1`, `y'^2 >= g`, and they differ in its sign.
+    /// Let `g` be `|G|` where the section comes nearest the neck: `x = r_a`; `x = -r_a`, or
+    /// `d - r_b` where `b`'s wall stands inside there. `G` falls off from it by at most `k y^2`,
+    /// `k = 2 d / r_a` (`y'` for `y` on `b`), as `r - |x| <= y^2 / r` on a half. So
+    /// `(s + k) p^2 >= g + (s - k) q^2` with the `p`, `q` of the module docs, and where `k <= s`
+    /// the branches stand on either side of `|p| < sqrt(g / (s + k))`. For any `k <= 1`,
+    /// `y'^2 >= g`, and they differ in its sign.
     fn necks(&self) -> [f64; 2] {
         let [ra, rb] = self.r;
         let k = 2.0 * self.d / ra;
@@ -284,15 +285,16 @@ impl Pair {
     /// the section from them, where that is within the tolerance and the branches are not proved
     /// farther apart than it ([`Self::necks`]): the pair is then read as crossing in two nodes.
     ///
-    /// The ellipses are `y' = +-y` on either wall. `y'^2 - y^2 = s (p^2 - q^2)` with `p`, `q` square
-    /// coordinates of the plane of `y` and `z` (its eigenvalues have the sum `c^2 + s^2 - 1 = 0` and
-    /// the product `-s^2`). Let `m >= |G|` over both walls and `h = sqrt(m / s)`. From a point
-    /// of an ellipse, `|p| = |q|`, moving the one of them that `G`'s sign asks for outward by at most `h`
-    /// takes `s (p^2 - q^2)` past `+-m`, so past `G` wherever the wall takes `x`; from a point of the
-    /// section, inward by at most `h` makes them equal. Followed on the wall the way is longer by
-    /// `1 / cos` of the wall's angle from the neck: at most 1.0002 where `|y| <= 2 r_a / 128`, which holds
-    /// from `|y| <= r_a / 128` where `h <= r_a / 128`. Past that, along the ruling, `|sqrt(y^2 +- G) -
-    /// |y|| / s <= m / (s |y|) = h^2 / |y| <= h`.
+    /// The ellipses are `y' = +-y` on either wall. `y'^2 - y^2 = s (p^2 - q^2)` with `p`, `q`
+    /// square coordinates of the plane of `y` and `z`: its eigenvalues have the sum
+    /// `c^2 + s^2 - 1 = 0` and the product `-s^2`. Let `m >= |G|` over both walls and
+    /// `h = sqrt(m / s)`. From a point of an ellipse, `|p| = |q|`, moving outward by at most `h` the
+    /// one of them that `G`'s sign asks for takes `s (p^2 - q^2)` past `+-m`, so past `G` wherever
+    /// the wall takes `x`; from a point of the section, inward by at most `h` makes them equal.
+    /// Followed on the wall the way is longer by one over the cosine of the wall's angle from the
+    /// neck: at most 1.0002 where `|y| <= 2 r_a / 128`, which holds from `|y| <= r_a / 128` where
+    /// `h <= r_a / 128`. Past that, along the ruling, `z` moves by
+    /// `|sqrt(y^2 +- G) - |y|| / s <= m / (s |y|) = h^2 / |y| <= h`.
     ///
     /// Zero, and nothing stated, for equal radii on axes that meet, whose section the ellipses are.
     /// Radii that differ by a rounding are not that: `1e-12` apart at a sine of `4.5e-4` the

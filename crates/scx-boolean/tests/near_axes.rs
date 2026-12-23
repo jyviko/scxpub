@@ -118,50 +118,43 @@ fn pinch(body: &Brep, f: &Finding, [lean, dr]: [f64; 2], x: f64) -> bool {
 }
 
 /// The pairs, lean and `dr`, whose union the full check leaves undecided while proving: whether
-/// the wall of one rod and an end of the other cross (its search runs out), twice each. Both are past two
+/// the two walls cross away from the edges they share (its search runs out), twice each. Both are past two
 /// tolerances, so traced, and were open before the closed form too.
 const CROSS_OPEN: [[f64; 2]; 2] = [[0.0045, 1e-3], [4.5e-4, 1e-3]];
 
-/// A rod's wall, or its end below or above, the thicker rod's `big`.
+/// A face of a union: a piece of a rod's wall, the thicker rod's `big`, with the ends it runs
+/// to, lower and upper; or a face of an end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Part {
-    Wall { big: bool },
-    End { big: bool, up: bool },
+    Wall { big: bool, to: [bool; 2] },
+    End,
 }
 
-/// Which part of the rods the face is, by its surface.
-fn part(body: &Brep, f: FaceId, [lean, _]: [f64; 2], x: f64) -> Part {
+/// Which part of the rods the face is.
+fn part(body: &Brep, f: FaceId) -> Part {
     let face = body.face(f).unwrap();
-    match face.surface() {
-        Surface::Cylinder(c) => Part::Wall {
-            big: c.radius().mm() > 3.0,
-        },
-        Surface::Plane(p) => {
-            let (o, n) = (p.frame().origin() - Point3::new(x, 0.0, 0.0), p.frame().z());
-            let near = |turn: f64| {
-                let z = Vec3::new(lean.sin() * turn.cos(), lean.sin() * turn.sin(), lean.cos());
-                (n.as_vec().cross(z)).length()
-            };
-            Part::End {
-                big: near(FRAC_PI_4) < near(0.0),
-                up: o.z > 0.0,
-            }
-        }
-        other => panic!("no part of a rod: {other:?}"),
+    let Surface::Cylinder(c) = face.surface() else {
+        return Part::End;
+    };
+    let to = [-1.0, 1.0].map(|way| face.uses().any(|u| u.start().point().z * way > 9.9));
+    Part::Wall {
+        big: c.radius().mm() > 3.0,
+        to,
     }
 }
 
 /// The undecided `FacesCross` the body of `op` on the pair may have, by the parts of the two
-/// faces: a rod's wall and an end of the other.
+/// faces: each of the two pieces of the thinner rod's wall, one at either end, against the
+/// thicker rod's.
 fn crosses_open(pair: [f64; 2], op: BooleanOp, proofs: Proofs) -> Vec<[Part; 2]> {
     let listed = CROSS_OPEN.contains(&pair) && op == BooleanOp::Union && proofs == Proofs::Prove;
-    if listed {
-        [false, true]
-            .map(|up| [Part::Wall { big: true }, Part::End { big: false, up }])
-            .into()
-    } else {
-        Vec::new()
+    if !listed {
+        return Vec::new();
     }
+    let wall = |big, to| Part::Wall { big, to };
+    [[false, true], [true, false]]
+        .map(|to| [wall(false, to), wall(true, [true; 2])])
+        .into()
 }
 
 /// What the check leaves open on these bodies, none of it a fault found: a rim within exactly
@@ -209,7 +202,7 @@ fn wrong(
         .iter()
         .filter_map(|u| match u {
             Undecided::FacesCross { a, b, .. } => {
-                let mut two = [*a, *b].map(|f| part(&body, f, [lean, dr], x));
+                let mut two = [*a, *b].map(|f| part(&body, f));
                 two.sort();
                 Some(two)
             }
