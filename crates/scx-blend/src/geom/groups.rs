@@ -45,7 +45,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
-use scx_surface::blend::{Blend, NetFit, Section, Size as BlendSize};
+use scx_surface::blend::{NetFit, Section, Size as BlendSize};
 
 use scx_curve::{Curve, Line};
 use scx_num::vector3d::Point3;
@@ -727,7 +727,13 @@ fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option
 /// that ends elsewhere keeps its end. `false` where the two sections' centres are further
 /// apart than the resolution: the two are not cut from one surface at one section, so the
 /// group does not hold.
-fn on_one_section(blend: &Blend, [a, b]: [&mut Ready; 2], end: usize, res: Resolution) -> bool {
+/// `centre` is the joined spine's point.
+fn on_one_section(
+    centre: impl Fn(f64) -> Point3,
+    [a, b]: [&mut Ready; 2],
+    end: usize,
+    res: Resolution,
+) -> bool {
     let (Some(&EndAt::Join(v, t)), Some(&EndAt::Join(w, u))) =
         (a.ends.get(end), b.ends.get(1 - end))
     else {
@@ -736,8 +742,7 @@ fn on_one_section(blend: &Blend, [a, b]: [&mut Ready; 2], end: usize, res: Resol
     if v != w || t == u {
         return true;
     }
-    let spine = blend.spine();
-    if (spine.point(t) - spine.point(u)).length() > res.zone().mm() {
+    if (centre(t) - centre(u)).length() > res.zone().mm() {
         return false;
     }
     let to = |x: Extent1d| -> Option<Extent1d> {
@@ -859,7 +864,12 @@ fn group(
     // two members meeting at a join meet on one section, or are no pieces of one surface
     for i in 1..members.len() {
         if let Some([.., a, b]) = members.get_mut(..=i)
-            && !on_one_section(jr.run.blend(), [&mut a.1.0, &mut b.1.0], end0, res)
+            && !on_one_section(
+                |t| jr.run.blend().spine().point(t),
+                [&mut a.1.0, &mut b.1.0],
+                end0,
+                res,
+            )
         {
             return Ok(None);
         }
@@ -956,4 +966,92 @@ fn group(
         out.push(face);
     }
     Ok(Some(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EndAt, Ready, on_one_section};
+    use scx_brep::{EdgeShape, VertexId};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Point3;
+    use scx_testkit::bodies::made;
+
+    /// A member of a group over `[lo, hi]` of the joined spine, ending at the joins `vs`.
+    fn member([lo, hi]: [f64; 2], vs: [VertexId; 2]) -> Ready {
+        let along = Extent1d::new(lo, hi).unwrap();
+        Ready {
+            ends: [EndAt::Join(vs[0], lo), EndAt::Join(vs[1], hi)],
+            caps: [None, None],
+            crossed: [false; 2],
+            mixed: [false; 2],
+            turned: [None, None],
+            fills: false,
+            along,
+            // rail 1 ends short of both joins, at a crossing of its own
+            overs: [along, Extent1d::new(lo + 0.25, hi - 0.25).unwrap()],
+            on_plane: [None; 2],
+            exact: None,
+            ahead: [false; 2],
+            owed: [[None; 2]; 2],
+            busy: Vec::new(),
+        }
+    }
+
+    /// What of a member [`on_one_section`] may move.
+    fn stations(r: &Ready) -> ([Extent1d; 3], [Option<f64>; 2]) {
+        let at = |e: &EndAt| match e {
+            EndAt::Join(_, t) => Some(*t),
+            _ => None,
+        };
+        let [o0, o1] = r.overs;
+        let [e0, e1] = &r.ends;
+        ([r.along, o0, o1], [at(e0), at(e1)])
+    }
+
+    /// Row `PF7176`: two members whose sections at their join lie up to a zone apart, either
+    /// way, are put on the first one's, a rail that ends elsewhere keeping its end; further
+    /// apart they are no group, and each member is left as it was.
+    #[test]
+    fn members_meet_on_one_section_only_within_the_zone() {
+        let doc = scx_brep::Document::default();
+        let res = doc.resolution();
+        let zone = res.zone().mm();
+        let body = made::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), &doc)
+            .unwrap()
+            .body;
+        let edge = body
+            .edges()
+            .find(|e| matches!(e.shape(), EdgeShape::Curve { .. }))
+            .unwrap();
+        let [v, w] = edge.ends();
+        // a spine at two units of its parameter to the millimetre
+        let centre = |t: f64| Point3::new(0.5 * t, 0.0, 0.0);
+        for end in 0..2 {
+            for way in [-1.0, 1.0] {
+                for (part, holds) in [(0.99, true), (1.01, false)] {
+                    let gap = 2.0 * way * part * zone;
+                    // `a` before the join at 0 and `b` past it, or the other way round
+                    let (mut a, mut b) = if end == 1 {
+                        (member([-4.0, 0.0], [w, v]), member([gap, 4.0], [v, w]))
+                    } else {
+                        (member([0.0, 4.0], [v, w]), member([-4.0, gap], [w, v]))
+                    };
+                    let (a0, b0) = (stations(&a), stations(&b));
+                    assert_eq!(on_one_section(centre, [&mut a, &mut b], end, res), holds);
+                    assert_eq!(stations(&a), a0);
+                    if !holds {
+                        assert_eq!(stations(&b), b0);
+                        continue;
+                    }
+                    let ([along, o0, o1], at) = stations(&b);
+                    let near = |x: Extent1d| if end == 1 { x.min() } else { x.max() };
+                    assert_eq!([near(along), near(o0)], [0.0; 2]);
+                    assert_eq!(at.get(1 - end), Some(&Some(0.0)));
+                    assert_eq!(o1, b0.0[2]);
+                }
+            }
+        }
+    }
 }

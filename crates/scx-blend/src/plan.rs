@@ -1833,34 +1833,40 @@ fn cap_holds(
 }
 
 /// Row `PF7176`: whether the smooth crossing `l` of a rail of `run` lies past the End's cap at
-/// `v`, where the chain ends at a smooth vertex: the round's edge runs on there along a crease
-/// not asked ([`unasked_run_on`]), so the End is the plane square to it, and that cap holds
-/// ([`cap_holds`]). The round is cut there before its rail reaches the seam: the rail stays on
-/// its face to the End, whichever face the march past the End crosses onto. The pin's End
-/// drops its trace past the cap (`make_end_at_smooth_vertex`).
+/// `v`: the End there is the one at a smooth vertex, as the corner decides it ([`end_at`]:
+/// no free edge at `v`, then [`at_smooth_end`] on the whole ask, `size` the ask's), so the
+/// round is cut by the plane square to its edge before its rail reaches the seam: the rail
+/// stays on its face to the End, whichever face the march past the End crosses onto. The pin's
+/// End drops its trace past the cap (`make_end_at_smooth_vertex`). At any other end the end
+/// faces cut the round, which can be past that plane, and the crossing is the rail's own. Not
+/// where the cap is held off that plane by a leaning crease and the crossing is not past it
+/// too, or the hold is not read ([`crate::corner::held_out`]).
+#[allow(clippy::too_many_arguments)]
 fn past_the_cap(
     body: &Brep,
-    runs: &[Run],
     run: &Run,
     l: &Leave,
     v: VertexId,
+    size: (f64, Reach),
+    (bend_of, earlier): (&BTreeMap<EdgeId, Bend>, &[FaceId]),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, PlanError> {
-    let past =
-        ahead_of_cap(body, run, v, l).is_some_and(|ahead| ahead < -body.resolution().approx().mm());
-    if !past || !cap_holds(body, runs, run, v, budget, stop)? {
-        return Ok(false);
+) -> Result<Retried<bool>, PlanError> {
+    let tol = body.resolution().approx().mm();
+    let past = ahead_of_cap(body, run, v, l).is_some_and(|ahead| ahead < -tol);
+    if !past || open_at(body, v) {
+        return Ok(Retried::clean(false));
     }
-    match unasked_run_on(body, runs, run.sole(), v, budget, stop) {
-        Ok(on) => Ok(on.is_some()),
-        Err(TraceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
-        Err(TraceError::Stopped) => Err(PlanError::Stopped),
-        Err(cause) => Err(PlanError::Read {
-            edge: run.lead(),
-            cause,
-        }),
+    let (Some(point), Some(held)) = (
+        body.vertex(v).map(scx_brep::Vertex::point),
+        crate::corner::held_out(body, run, v),
+    ) else {
+        return Ok(Retried::clean(false));
+    };
+    if held.is_some_and(|m| (l.point() - point).dot(m) <= tol) {
+        return Ok(Retried::clean(false));
     }
+    at_smooth_end(body, run.sole(), v, size, (bend_of, earlier), budget, stop)
 }
 
 /// Row `PF5638`: whether the smooth crossing `l` of a rail of `run`, past the End's plane at
@@ -3921,7 +3927,17 @@ fn plan_body(
                     for l in ls {
                         let past = l.smooth()
                             && match ev.get(l.end()) {
-                                Some(&v) => past_the_cap(body, t.runs(), run, &l, v, budget, stop)?,
+                                Some(&v) => past_the_cap(
+                                    body,
+                                    run,
+                                    &l,
+                                    v,
+                                    (a.size.scale().mm(), Reach::of_ask(a)),
+                                    (&bend_of, earlier),
+                                    budget,
+                                    stop,
+                                )?
+                                .owing(&mut retried),
                                 None => false,
                             };
                         if !past {
