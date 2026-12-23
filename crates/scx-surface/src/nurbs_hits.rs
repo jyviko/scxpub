@@ -1413,6 +1413,10 @@ const COVERS: usize = 5;
 /// piece there is cut to, before what it leaves open is unsure ([`Search::feet`]).
 const EDGE_PARTS: f64 = 64.0;
 
+/// The most halvings [`Search::strip_empty`] cuts a strip past a side by: the strip is at most a
+/// few times `tol` deep, and its part within `tol` of the curve is read apart from the rest.
+const STRIP_HALVINGS: u32 = 3;
+
 /// The most halvings [`Search::leaves_from_end`] cuts a stretch by.
 const LEAVE_HALVINGS: u32 = 8;
 
@@ -2199,23 +2203,127 @@ impl<'a> Search<'a> {
 
     /// What the feet of `ts` in `y` (a box holding the search box's `U x V`, `uv`) are:
     /// proved in a box ([`Self::foot_tight`]), or none in `uv` with its surroundings past the
-    /// extent's sides ([`Self::near_clip`]). `y` is hulled with those, and Krawczyk's image of
-    /// it holds every foot in it: where the image misses them no foot of `ts` lies in the box,
-    /// nor on a side there. A foot the image shows elsewhere in `y` is another box's (row
-    /// PF2812: a line leaving a ridge had its foot in the next box, inside `y`, and the search
-    /// was left undecided). The hull is the box the proof needs, stated up front, not a second
-    /// try: `y` alone, grown from a search box at the floor, can be narrower than the band past
-    /// a side across a slow direction (`tol / |S_v|`, row PF2739), and could then prove nothing.
-    /// `None` where neither is proved.
+    /// extent's sides ([`Self::near_clip`]). Those are read in parts: `uv` with the coincidence
+    /// past its sides ([`Self::on_clip`]), and the strips from there out
+    /// ([`Self::strips_empty`]). `y` is hulled with the first, and Krawczyk's image of it holds
+    /// every foot in it: where the image misses that part no foot of `ts` lies there. A foot
+    /// the image shows elsewhere in `y` is another box's (row PF2812: a line leaving a ridge
+    /// had its foot in the next box, inside `y`, and the search was left undecided). The hull
+    /// is the box the proof needs, stated up front, not a second try: `y` alone, grown from a
+    /// search box at the floor, can be narrower than the band past a side across a slow
+    /// direction (`tol / |S_v|`, row PF2739), and could then prove nothing. `None` where
+    /// neither is proved.
     fn feet_in(&self, job: &Job, y: [Ivl; 2], ts: Ivl, uv: [Ivl; 2]) -> Option<Found> {
         if let Some(k) = self.foot_tight(job, y, ts) {
             return Some(Found::Feet(y, k));
         }
         let [yu, yv] = y;
-        let near = self.near_clip(job, uv);
-        let [bu, bv] = near;
+        let on = self.on_clip(job, uv);
+        let [bu, bv] = on;
         let k = self.foot_image(job, [yu.hull(bu), yv.hull(bv)], ts)?;
-        (finite(&k) && !meets(&k, &near)).then_some(Found::Empty)
+        (finite(&k) && !meets(&k, &on) && self.strips_empty(job, uv, ts)).then_some(Found::Empty)
+    }
+
+    /// Whether the strips past the extent's sides between `c`'s coincidence
+    /// ([`Self::on_clip`]) and its surroundings ([`Self::near_clip`]) hold no foot of `ts`
+    /// within `tol`.
+    // perf: per box at a side of the extent whose image misses it, up to `STRIP_HALVINGS`
+    // halvings a side, each part one enclosure and at most one image.
+    fn strips_empty(&self, job: &Job, c: [Ivl; 2], ts: Ivl) -> bool {
+        let near = self.near_clip(job, c);
+        if near == c {
+            return true;
+        }
+        let on = self.on_clip(job, c);
+        let ([nu, nv], [ou, ov]) = (near, on);
+        // past a `u` side over all of `v`'s surroundings, past a `v` side over the rest
+        [
+            (ParamAxis::U, [Ivl::new(nu.lo, ou.lo), nv], true),
+            (ParamAxis::U, [Ivl::new(ou.hi, nu.hi), nv], false),
+            (ParamAxis::V, [ou, Ivl::new(nv.lo, ov.lo)], true),
+            (ParamAxis::V, [ou, Ivl::new(ov.hi, nv.hi)], false),
+        ]
+        .into_iter()
+        .all(|(axis, strip, below)| {
+            let across = match axis {
+                ParamAxis::U => strip[0],
+                ParamAxis::V => strip[1],
+            };
+            across.lo >= across.hi
+                || (finite(&strip)
+                    && self.strip_empty(job, (axis, below), strip, ts, STRIP_HALVINGS))
+        })
+    }
+
+    /// [`Self::strips_empty`] for one strip past a side of `axis` (`below` it, or above): it is
+    /// farther than `tol` from the curve ([`Self::strip_far`]), or Krawczyk's image of it
+    /// misses it, or each half is one or the other, to `halvings`. The part next to the side
+    /// is within `tol` where the part farther out holds the feet's box too wide to prove.
+    fn strip_empty(
+        &self,
+        job: &Job,
+        side: (ParamAxis, bool),
+        strip: [Ivl; 2],
+        ts: Ivl,
+        halvings: u32,
+    ) -> bool {
+        if self.strip_far(job, side, strip, ts)
+            || self
+                .foot_image(job, strip, ts)
+                .is_some_and(|k| finite(&k) && !meets(&k, &strip))
+        {
+            return true;
+        }
+        let [u, v] = strip;
+        let parts = match side.0 {
+            ParamAxis::U => halves(u).map(|h| h.map(|u| [u, v])),
+            ParamAxis::V => halves(v).map(|h| h.map(|v| [u, v])),
+        };
+        halvings > 0
+            && parts.is_some_and(|parts| {
+                parts
+                    .into_iter()
+                    .all(|part| self.strip_empty(job, side, part, ts, halvings - 1))
+            })
+    }
+
+    /// Whether the patch over `strip` is proved farther than `tol` from the curve over `ts`,
+    /// read along `m`, its partial across the side: `F . m` by its mean-value form from the
+    /// strip's edge at the side, as [`Self::clear_of`] reads it along the normal. The patch
+    /// leaves that edge along `m`, so a strip wider than it is far off is clear at once.
+    fn strip_far(
+        &self,
+        job: &Job,
+        (axis, below): (ParamAxis, bool),
+        strip: [Ivl; 2],
+        ts: Ivl,
+    ) -> bool {
+        let [u, v] = strip;
+        let x = [u, v, ts];
+        let edge = |x: Ivl| if below { x.hi } else { x.lo };
+        let at = match axis {
+            ParamAxis::U => [edge(u), v.mid(), ts.mid()],
+            ParamAxis::V => [u.mid(), edge(v), ts.mid()],
+        };
+        let (Some(over), Some(from)) = (self.system(job, &x), self.system(job, &at.map(Ivl::from)))
+        else {
+            return false;
+        };
+        let [su, sv, _] = from.columns;
+        let m = match axis {
+            ParamAxis::U => su,
+            ParamAxis::V => sv,
+        }
+        .map(|c| Ivl::from(c.mid()));
+        let moves = over
+            .columns
+            .iter()
+            .zip(x.iter().zip(at))
+            .fold(Ivl::from(0.0), |sum, (&c, (&x, at))| {
+                sum + dot(c, m) * (x - Ivl::from(at))
+            });
+        let far = (Ivl::from(self.tol) * dot(m, m).sqrt()).hi;
+        (dot(from.f, m) + moves).mig() > far
     }
 
     /// [`Search::foot_over`], then tightened: the one foot in `y` lies in `k`, so a proof
