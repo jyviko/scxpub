@@ -1454,11 +1454,12 @@ mod tests {
     /// value has no root, and [`newton_until`] halves nothing.
     #[test]
     fn newton_in_systems_halves_a_step_whose_end_has_no_value() {
+        type Tagged = Option<([f64; 1], [[f64; 1]; 1], u8)>;
         let at = |[x]: [f64; 1]| -> Result<Linearised<1>> {
             let slope = if x == 0.0 { 0.01 } else { 1.0 };
             Ok((x <= 10.0).then_some(([x - 3.0], [[slope]])))
         };
-        let tagged = |y| Ok(at(y)?.map(|(f, j)| (f, j, 1)));
+        let tagged = |y| -> Result<Tagged> { Ok(at(y)?.map(|(f, j)| (f, j, 1))) };
         for settle in [Settle::Step, Settle::Residual] {
             let root = newton_in_systems([0.0], settle, tagged).unwrap();
             assert_eq!(root, Some([3.0]), "{settle:?}");

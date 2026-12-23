@@ -2465,10 +2465,10 @@ impl Blend {
         };
         match &k.station {
             _ if self.feet_turn_smoothly(k.t()) => Ok(RailKnot { side, ..*k }),
-            _ if k.sampled => self.knot_sampled(k.station, side),
+            _ if k.sampled => self.knot_sampled(k.station, side, false),
             KnotAt::Proved(s) => self.rail_knot(s, side),
             // a knot solved by Newton alone is always sampled
-            KnotAt::Sampled { .. } => self.knot_sampled(k.station, side),
+            KnotAt::Sampled { .. } => self.knot_sampled(k.station, side, false),
         }
     }
 
