@@ -1418,7 +1418,7 @@ const COVERS: usize = 5;
 const EDGE_PARTS: f64 = 64.0;
 
 /// The farthest from the surface an overlap's end may stand for a coincidence of `tol`, a 64th
-/// of it more ([`EDGE_PARTS`]), rounded down: proved at each end ([`Search::end_near`]).
+/// of it more ([`EDGE_PARTS`]), rounded down: proved at each end ([`Search::end_placed`]).
 fn end_reach(tol: f64) -> f64 {
     (Ivl::from(tol) * Ivl::from(1.0 + 1.0 / EDGE_PARTS)).lo
 }
@@ -1457,7 +1457,7 @@ struct Stretch {
     ends: Option<[[Ivl; 2]; 2]>,
     /// Whether the curve at its low and high end is proved within [`end_reach`] of the
     /// surface by `delta` there ([`Search::monotone`]). Not proved is not far:
-    /// [`Search::end_near`] measures such an end where it is to end an overlap.
+    /// [`Search::end_placed`] measures such an end where it is to end an overlap.
     held: [bool; 2],
 }
 
@@ -4551,13 +4551,30 @@ impl<'a> Search<'a> {
                     let (lo, hi) = (s_lo.flatten().unwrap_or(lo), s_hi.flatten().unwrap_or(hi));
                     (lo.max(lo_end), if wraps { hi } else { hi.min(hi_end) })
                 };
-                if !whole {
-                    for (t, at_lo) in [(a, true), (b, false)] {
-                        if !self.end_near(run, t, at_lo) {
-                            return Err(Halt::Undecided(t));
-                        }
-                    }
-                }
+                let (a, b) = if whole {
+                    (a, b)
+                } else {
+                    // a crossing in the run is on the surface: no end is moved in past one
+                    let reach = end_reach(self.tol);
+                    let met: Vec<f64> = roots
+                        .iter()
+                        .filter(|r| {
+                            let uv = [r.uv.x, r.uv.y].map(Ivl::from);
+                            self.foot_within(uv, r.t, reach).is_some()
+                        })
+                        .map(|r| r.t)
+                        .map(|t| if (lo..=hi).contains(&t) { t } else { t + TAU })
+                        .filter(|t| (a..=b).contains(t))
+                        .collect();
+                    let placed = |t: f64, at_lo: bool| {
+                        self.end_placed(run, t, at_lo).ok_or(Halt::Undecided(t))
+                    };
+                    let (low, high) = (placed(a, true)?, placed(b, false)?);
+                    (
+                        met.iter().copied().fold(low, f64::min),
+                        met.iter().copied().fold(high, f64::max),
+                    )
+                };
                 if let Some(t) = Extent1d::new(a, b) {
                     hits.push(CurveSurfaceHit::Overlap { t });
                 }
@@ -4712,33 +4729,86 @@ impl<'a> Search<'a> {
         near.then_some(uv)
     }
 
-    /// Whether the curve at the end `t` of an overlap, the low (`at_lo`) or high end of `run`,
-    /// is proved within [`end_reach`] of the face: by `delta` there ([`Stretch::held`]), or by a
-    /// point of the face proved that near it, the end's foot ([`Self::float_foot`]) or, where
-    /// that is clamped to a side of the extent, the nearest point of the side's line
-    /// ([`Self::slid_along`]). The feet are only where to measure: any point of the face that
-    /// near is the proof.
-    // perf: one float foot and one distance, for an end no `delta` holds.
-    fn end_near(&self, run: &[Stretch], t: f64, at_lo: bool) -> bool {
+    /// The end of an overlap for the low (`at_lo`) or high end `t` of `run`: a parameter where
+    /// the curve is proved within [`end_reach`] of the face, by `delta` ([`Stretch::held`]) or
+    /// by a point of the face that near it ([`Self::near_from`]). That is `t` itself where it is
+    /// proved there. Else the run's last stretch may be within `tol` only over a part of it (its
+    /// feet cross a side of the extent, or it was cut no finer): the end is moved in to the
+    /// first place along the run that is proved, and back out by halving to within a 64th of
+    /// `tol` along the curve of where it is not. `None` where no place of the run is proved.
+    // perf: one float foot and one distance for an end no `delta` holds; for one that is moved,
+    // as many for each stretch passed, and up to `BISECTIONS` more.
+    fn end_placed(&self, run: &[Stretch], t: f64, at_lo: bool) -> Option<f64> {
         let end = |s: &Stretch| {
-            let [low, high] = s.held;
-            if at_lo { (s.lo, low) } else { (s.hi, high) }
+            if at_lo {
+                (s.lo, s.held[0])
+            } else {
+                (s.hi, s.held[1])
+            }
         };
         if run.iter().any(|s| end(s) == (t, true)) {
-            return true;
+            return Some(t);
         }
-        let off = |s: &Stretch| (end(s).0 - t).abs();
-        let Some(s) = run.iter().min_by(|a, b| off(a).total_cmp(&off(b))) else {
-            return false;
+        // the stretches that hold `x`, each on its own branch of the surface (a seam's two)
+        let touch = TOUCH_REL * (t.abs() + 1.0);
+        let at = |x: f64| {
+            run.iter()
+                .filter(move |s| s.lo - touch <= x && x <= s.hi + touch)
+                .find_map(|s| self.near_from(x, [s.uv.x, s.uv.y]))
         };
-        let near = |uv: [f64; 2]| {
+        if at(t).is_some() {
+            return Some(t);
+        }
+        // the inner end of each stretch in turn, from this end of the run
+        let mut inner: Vec<(f64, [f64; 2])> = run
+            .iter()
+            .map(|s| (if at_lo { s.hi } else { s.lo }, [s.uv.x, s.uv.y]))
+            .filter(|&(x, _)| if at_lo { x > t } else { x < t })
+            .collect();
+        inner.sort_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs()));
+        let mut far = t;
+        let mut found = None;
+        for (x, uv) in inner {
+            if let Some(foot) = self.near_from(x, uv) {
+                found = Some((x, foot));
+                break;
+            }
+            far = x;
+        }
+        let (mut near, mut foot) = found?;
+        // the same place met from the proved foot: a foot not found from a stretch's middle
+        // is not a curve that has left
+        if let Some(uv) = self.near_from(far, foot) {
+            (near, foot) = (far, uv);
+            far = t;
+        }
+        let fine = self.tol / EDGE_PARTS;
+        for _ in 0..BISECTIONS {
+            let m = 0.5 * (near + far);
+            if m == near || m == far || self.c.point(near).distance(self.c.point(far)) <= fine {
+                break;
+            }
+            match self.near_from(m, foot).or_else(|| at(m)) {
+                Some(uv) => (near, foot) = (m, uv),
+                None => far = m,
+            }
+        }
+        Some(near)
+    }
+
+    /// A point of the face proved within [`end_reach`] of the curve's point at `t`: its foot by
+    /// Newton from `uv` ([`Self::float_foot`]) or, where that is clamped to a side of the
+    /// extent, the nearest point of the side's line ([`Self::slid_along`]). The feet are only
+    /// where to measure: any point of the face that near is the proof.
+    fn near_from(&self, t: f64, uv: [f64; 2]) -> Option<[f64; 2]> {
+        let near = |uv: &[f64; 2]| {
             self.foot_within(uv.map(Ivl::from), t, end_reach(self.tol))
                 .is_some()
         };
-        let Some(uv) = self.float_foot(t, [s.uv.x, s.uv.y]) else {
-            return false;
-        };
-        near(uv) || (0..2).any(|a| self.slid_along(t, uv, a).is_some_and(near))
+        let foot = self.float_foot(t, uv)?;
+        Some(foot)
+            .filter(near)
+            .or_else(|| (0..2).find_map(|a| self.slid_along(t, foot, a).filter(near)))
     }
 
     /// The point nearest the curve's point at `t` on the side of the extent the foot `uv` is
@@ -5531,10 +5601,11 @@ mod tests {
 
     /// An overlap's end no `delta` holds is measured where it stands (review of row PF2812): a
     /// line leaving the patch `z = 0`, with a stretch given by hand whose enclosures left its
-    /// outer end open, is an overlap where the line there is within a 64th past `tol`, and
-    /// undecided at that end where it is farther. Before, either was an overlap.
+    /// outer end open, ends there where the line is within a 64th past `tol`, and where it is
+    /// farther at the last place that is, not at the stretch's end. Before, it ended at the
+    /// stretch's end however far. A stretch near the patch nowhere is undecided.
     #[test]
-    fn an_overlap_whose_end_is_not_proved_near_is_undecided() {
+    fn an_overlap_whose_end_is_not_near_ends_where_it_is() {
         use scx_curve::Line;
         use scx_nurbs::KnotVector;
         use scx_nurbs_surface::Net;
@@ -5550,45 +5621,51 @@ mod tests {
         let clip = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
         let (tol, stop) = (Resolution::default().zone().mm(), Stop::new());
         let ce = Extent1d::new(0.0, 1.0).unwrap();
-        for (off, near) in [(1.0, true), (1.015, true), (1.016, false), (1.03, false)] {
+        let answer = |h: f64, rise: f64, (lo, hi): (f64, f64)| {
+            let line = Line::new(Point3::new(0.0, 0.5, h), Vec3::new(1.0, 0.0, rise));
+            let c = Curve::Line(line.unwrap());
+            let mut s = Search::new(&c, &ce, &n, &hulls, clip, tol, &stop).unwrap();
+            s.stretches.push(Stretch {
+                lo,
+                hi,
+                turning: false,
+                near: 0.0,
+                at: 0.5,
+                uv: Point2::new(0.4, 0.5),
+                feet: Feet::OnSide,
+                crease: false,
+                foot: None,
+                ends: None,
+                held: [false; 2],
+            });
+            s.answer(&mut Budget::unlimited())
+        };
+        for (off, moved) in [(1.0, false), (1.015, false), (1.016, true), (600.0, true)] {
             for at_lo in [false, true] {
-                // `off` tolerances over the patch at the stretch's outer end
+                // `off` tolerances over the patch at the stretch's outer end, none at the other
                 let rise = off * tol / 0.25;
-                let (h, rise) = if at_lo {
-                    (0.75 * rise, -rise)
+                let got = if at_lo {
+                    answer(0.75 * rise, -rise, (0.5, 0.75))
                 } else {
-                    (-0.25 * rise, rise)
+                    answer(-0.25 * rise, rise, (0.25, 0.5))
                 };
-                let line = Line::new(Point3::new(0.0, 0.5, h), Vec3::new(1.0, 0.0, rise));
-                let c = Curve::Line(line.unwrap());
-                let mut s = Search::new(&c, &ce, &n, &hulls, clip, tol, &stop).unwrap();
-                s.stretches.push(Stretch {
-                    lo: if at_lo { 0.5 } else { 0.25 },
-                    hi: if at_lo { 0.75 } else { 0.5 },
-                    turning: false,
-                    near: 0.0,
-                    at: 0.5,
-                    uv: Point2::new(0.4, 0.5),
-                    feet: Feet::OnSide,
-                    crease: false,
-                    foot: None,
-                    ends: None,
-                    held: [false; 2],
-                });
-                let got = s.answer(&mut Budget::unlimited());
-                if near {
-                    assert!(
-                        matches!(got.as_deref(), Ok([CurveSurfaceHit::Overlap { .. }])),
-                        "{off} off, low {at_lo}"
-                    );
+                let Ok([CurveSurfaceHit::Overlap { t }]) = got.as_deref() else {
+                    panic!("{off} off, low {at_lo}: {got:?}");
+                };
+                let (outer, inner, from) = if at_lo {
+                    (t.min(), t.max(), 0.75)
                 } else {
-                    assert!(
-                        matches!(got, Err(Halt::Undecided(0.5))),
-                        "{off} off, low {at_lo}"
-                    );
-                }
+                    (t.max(), t.min(), 0.25)
+                };
+                assert_eq!(inner, from, "{off} off, low {at_lo}");
+                assert_eq!(outer != 0.5, moved, "{off} off, low {at_lo}");
+                let away = (outer - from).abs() * rise / tol;
+                assert!(away <= 1.0 + 1.0 / 64.0, "{away} off at {outer}");
+                assert!(!moved || away > 1.0, "{away} off at {outer}, moved too far");
             }
         }
+        let far = answer(1.1 * tol, 0.0, (0.25, 0.5));
+        assert!(matches!(far, Err(Halt::Undecided(_))), "{far:?}");
     }
 
     /// An end is hit where it is proved within the tolerance of the surface at the hit's own
