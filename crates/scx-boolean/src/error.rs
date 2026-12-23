@@ -339,6 +339,15 @@ pub enum BooleanUnsupported {
         /// The result's shell the second join met.
         shell: scx_brep::ShellId,
     },
+    /// A wire edge is longer than its closed curve's period, and the other operand crosses it, or
+    /// bounds a part of it, at a place it passes more than once: cut there, its passes would be
+    /// edges lying on each other, which no valid body holds (PF7263).
+    WireTurns {
+        /// The wire's operand.
+        operand: Operand,
+        /// The wire edge.
+        edge: EdgeId,
+    },
     /// A face of a horn torus that the other operand cuts: its pole is one vertex with a
     /// collapsed edge at each end of the face's `v` range (two lobes meeting), and the cut
     /// face's trace keeps one collapsed edge per vertex. The trace would need the vertex's
@@ -625,6 +634,7 @@ impl BooleanError {
                 | BooleanUnsupported::HornPole { operand, .. }
                 | BooleanUnsupported::PoleBetweenFaces { operand, .. }
                 | BooleanUnsupported::WireInFaceShell { operand, .. }
+                | BooleanUnsupported::WireTurns { operand, .. }
                 | BooleanUnsupported::PoleEdgeAlong { operand, .. }
                 | BooleanUnsupported::LoopSense { operand, .. }
                 | BooleanUnsupported::PlanarEdge { operand, .. },
@@ -725,6 +735,7 @@ impl BooleanError {
                     vec![(*operand, (*face).into())]
                 }
                 BooleanUnsupported::PlanarEdge { operand, edge, .. }
+                | BooleanUnsupported::WireTurns { operand, edge }
                 | BooleanUnsupported::PoleEdgeAlong { operand, edge, .. } => {
                     vec![(*operand, (*edge).into())]
                 }
@@ -845,6 +856,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
             Self::Unsupported(BooleanUnsupported::PoleBetweenFaces { .. }) => "pole_between_faces",
             Self::Unsupported(BooleanUnsupported::WireInFaceShell { .. }) => "wire_in_face_shell",
+            Self::Unsupported(BooleanUnsupported::WireTurns { .. }) => "wire_turns",
             Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { .. }) => "pole_edge_along",
             Self::Unsupported(BooleanUnsupported::LoopSense { .. }) => "loop_sense",
             Self::Exhausted { .. } => "exhausted",
@@ -1210,6 +1222,11 @@ impl fmt::Display for BooleanError {
                 f,
                 "{operand}: wires join {shell} to another face shell"
             ),
+            Self::Unsupported(BooleanUnsupported::WireTurns { operand, edge }) => write!(
+                f,
+                "{operand}: {edge}: a wire that goes more than once round its closed curve is cut \
+                 at a place it passes more than once"
+            ),
             Self::Unsupported(BooleanUnsupported::HornPole { operand, face }) => write!(
                 f,
                 "{operand}: {face}: a horn torus's face cut across its pole is not built yet"
@@ -1405,7 +1422,9 @@ impl scx_brep::Located for BooleanUnsupported {
             Self::Pcurve { face, .. }
             | Self::HornPole { face, .. }
             | Self::LoopSense { face, .. } => face.loci(),
-            Self::PlanarEdge { edge, .. } | Self::PoleEdgeAlong { edge, .. } => edge.loci(),
+            Self::PlanarEdge { edge, .. }
+            | Self::PoleEdgeAlong { edge, .. }
+            | Self::WireTurns { edge, .. } => edge.loci(),
             Self::PoleBetweenFaces { vertex, .. } => vertex.loci(),
             Self::Cut(c0) => c0.loci(),
             Self::Split(c0) => c0.loci(),

@@ -150054,3 +150054,22 @@ generator stands in another half plane. `same_surface` and the closed forms took
 - Tests: scx-make `tests/turned_spindles.rs`, scx-ssi `analytic/twin_tests.rs`, scx-surface `same.rs`; case lab `spindles`, with the new
   script functions `revolved` and `turned`.
 - sampled: none. retries: none. No pin function was ported.
+
+
+
+## PF7263 as built (12-23): a wire that would be cut where it passes twice is refused
+
+- Before: a wire over `[0, 3 pi]` round a circle of radius 2, through a block, was cut at 0.2527 and 0.5236 and not a turn on, in every Boolean and
+  both orders, with no warning. The intersector answers an edge a turn long or more for the one turn from its start.
+- Now `WireTurns` (`wire_turns`, unsupported) where the other operand crosses the wire, or bounds a part of it, at a place the wire passes more than
+  once. `wires::cut_again` decides it before any cut: the curve is read on one turn from its base parameter, each stretch classed against the other
+  operand, and a change of class (or a stretch along the boundary) refused where the wire's range holds it twice. Parameters too large to tell the
+  turns apart (`2 eps |t|` past a quarter turn) are refused where the curve is crossed at all.
+- Built as before: a wire nothing cuts, of any length; and a wire cut only at places it passes once. `breaks` takes two places half a turn or more apart
+  as two, however near their points.
+- Not chosen: cutting each pass gives the right places, but the passes in common with the block are two edges on one arc, which the full check calls
+  `EdgesWithinCoincidence`. Keeping one of them would give cut and uncut wires two rules.
+- The pin's body check asks an edge's interval to lie inside its curve's natural interval (`assert_valid/edge.rs` test 2): one turn at most. Read, not
+  run. Whether scx's check should ask the same is row PF7350.
+- Tests (`wire_operands`): refused in every operation and both orders; just under and over a turn; uncut wires; far parameters.
+- sampled: none. retries: none. slow-downs: none for a wire of one turn or less; a longer one costs one more reading of a turn.

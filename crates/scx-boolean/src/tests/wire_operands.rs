@@ -398,3 +398,222 @@ fn a_wire_along_an_edge_the_selection_removes_is_kept_as_a_wire() {
     });
     assert!(wires(&sub.body).is_empty());
 }
+
+/// The intervals of the wire edges of `body`, in order.
+fn intervals(body: &Brep) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for s in body.shells() {
+        for &e in &s.record().wires {
+            let ed = body.edge(e).unwrap();
+            let EdgeShape::Curve { interval, .. } = ed.shape() else {
+                panic!("not a curve")
+            };
+            out.push((interval.min(), interval.max()));
+        }
+    }
+    out.sort_by(|p, q| p.0.total_cmp(&q.0));
+    out
+}
+
+fn circle_of(radius: f64) -> Curve {
+    let r = scx_num::units::Length::from_mm(radius);
+    let sense = scx_num::frame::Sense::Forward;
+    Curve::Circle(scx_curve::Circle::new(scx_num::frame::Frame::WORLD, r, sense).unwrap())
+}
+
+/// What the full check finds wrong with `body`.
+fn checked(body: &Brep, doc: Document) -> Vec<scx_check::Finding> {
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::check(body, &mut cx, scx_check::Scope::Full)
+        .unwrap()
+        .list
+}
+
+const OPS: [BooleanOp; 3] = [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect];
+
+/// Whether `a op b` is refused for the turns of the wire of operand `n`.
+fn turned_away(a: &Brep, b: &Brep, op: BooleanOp, n: u32, doc: Document) -> bool {
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    matches!(
+        boolean(a, b, op, &mut cx),
+        Err(crate::BooleanError::Unsupported(crate::BooleanUnsupported::WireTurns {
+            operand,
+            ..
+        })) if operand.raw() == n
+    )
+}
+
+/// PF7263: a wire longer than its curve's period that another body crosses, or bounds a part of,
+/// where it passes more than once, is refused by name in every operation and both orders: its two
+/// passes would be two edges at one place. On the circle of radius 2 the block is crossed at
+/// `asin(1/4)` and `pi / 6`, or lies over that arc on its bottom face; on the ellipse of
+/// semi-axes 2 and 1 at `pi / 6` and `5 pi / 6`.
+#[test]
+fn a_wire_cut_where_it_passes_twice_is_refused() {
+    use core::f64::consts::{FRAC_PI_6, PI, SQRT_2, TAU};
+    use scx_num::units::Length;
+
+    let doc = Document::default();
+    let (p, q) = (scx_num::fmath::asin(0.25), FRAC_PI_6);
+    let mid = 0.5 * (p + q);
+    let circle = circle_of(2.0);
+    let ellipse = Curve::Ellipse(
+        scx_curve::Ellipse::new(
+            scx_num::frame::Frame::WORLD,
+            Length::from_mm(2.0),
+            Length::from_mm(1.0),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let through = cuboid([1.0, 0.5, -1.0], [3.0, 1.0, 1.0], doc);
+    let under = cuboid([1.0, 0.5, 0.0], [3.0, 1.0, 1.0], doc);
+    let corner = cuboid([0.0, SQRT_2, 0.0], [SQRT_2, 3.0, 1.0], doc);
+    let above = cuboid([-3.0, 0.5, -1.0], [3.0, 2.0, 1.0], doc);
+    let far = scx_num::fmath::powi(2.0, 54) * TAU;
+    let cases: [(&str, &Curve, &Brep, f64, f64); 9] = [
+        ("one and a half turns", &circle, &through, 0.0, 3.0 * PI),
+        ("from a cut", &circle, &through, p, p + 3.0 * PI),
+        ("many turns", &circle, &through, 3.0, 3.0 + 1e9),
+        ("over by one cut", &circle, &through, p - 0.1, p + 0.1 + TAU),
+        ("along the face", &circle, &under, 0.0, 3.0 * PI),
+        // neither end of the stretch on the face is passed twice, a part of it is
+        (
+            "along it, from inside",
+            &circle,
+            &under,
+            mid,
+            mid + 0.01 + TAU,
+        ),
+        ("at the corner", &circle, &corner, 0.0, 3.0 * PI),
+        ("an ellipse", &ellipse, &above, 0.0, 3.0 * PI),
+        // a turn on is the same number there
+        ("turns not told apart", &circle, &through, far, far + 512.0),
+    ];
+    for (what, curve, block, lo, hi) in cases {
+        let w = wire(curve, Extent1d::new(lo, hi).unwrap(), &doc).unwrap();
+        for op in OPS {
+            assert!(
+                turned_away(&w, block, op, 0, doc),
+                "{what}: wire {op:?} block"
+            );
+            assert!(
+                turned_away(block, &w, op, 1, doc),
+                "{what}: block {op:?} wire"
+            );
+        }
+    }
+}
+
+/// PF7263: just under a turn, a turn, a rounding over one, and over one by an arc with no cut in
+/// it: the block cuts the wire once at each side, in every operation and both orders, and the
+/// pieces are as long as the circle's angles say.
+#[test]
+fn a_wire_cut_only_where_it_passes_once_is_cut_there() {
+    use core::f64::consts::{FRAC_PI_6, TAU};
+
+    let doc = Document::default();
+    let (p, q) = (scx_num::fmath::asin(0.25), FRAC_PI_6);
+    let block = cuboid([1.0, 0.5, -1.0], [3.0, 1.0, 1.0], doc);
+    let lo = p - 0.1;
+    for over in [-0.05, 0.0, 1e-9, 0.05] {
+        let hi = lo + TAU + over;
+        let w = wire(&circle_of(2.0), Extent1d::new(lo, hi).unwrap(), &doc).unwrap();
+        for op in OPS {
+            for (a, b, wire_first) in [(&w, &block, true), (&block, &w, false)] {
+                let body = run(a, b, op, doc);
+                let free = [(lo, p), (q, hi)];
+                let held = [(p, q)];
+                let want: &[_] = match op {
+                    BooleanOp::Union => &free,
+                    BooleanOp::Subtract if wire_first => &free,
+                    _ => &held,
+                };
+                let got = intervals(&body);
+                assert!(
+                    got.len() == want.len()
+                        && got
+                            .iter()
+                            .zip(want)
+                            .all(|(g, w)| (g.0 - w.0).abs() < 1e-9 && (g.1 - w.1).abs() < 1e-9),
+                    "{over}, {op:?}, wire first {wire_first}: {got:?} against {want:?}"
+                );
+                // the ends of a wire of one turn are the two vertices at one place it came with
+                if over.abs() > 1e-6 {
+                    let found = checked(&body, doc);
+                    assert!(found.is_empty(), "{over}, {op:?}, {wire_first}: {found:?}");
+                }
+            }
+        }
+    }
+}
+
+/// PF7263: a long wire that no operation cuts stays one edge with two vertices, wherever it
+/// starts and however many its turns: one that touches a block's face from outside, at `pi / 2`
+/// of each turn, one inside a block and one apart from it. Neither its turns nor the size of its
+/// parameters refuse it.
+#[test]
+fn a_long_wire_nothing_cuts_stays_one_edge() {
+    use core::f64::consts::{FRAC_PI_2, PI, TAU};
+
+    let doc = Document::default();
+    let touched = cuboid([-1.0, 2.0, -1.0], [1.0, 3.0, 1.0], doc);
+    let round = cuboid([-3.0, -3.0, -1.0], [3.0, 3.0, 1.0], doc);
+    let within = cuboid([-0.5, -0.5, -1.0], [0.5, 0.5, 1.0], doc);
+    let far = scx_num::fmath::powi(2.0, 54) * TAU;
+    for (lo, hi) in [
+        (0.0, 3.0 * PI),
+        (1.0, 1.0 + 3.0 * PI),
+        (FRAC_PI_2, FRAC_PI_2 + 3.0 * PI),
+        (0.0, 1e9),
+        (far, far + 512.0),
+    ] {
+        let w = wire(&circle_of(2.0), Extent1d::new(lo, hi).unwrap(), &doc).unwrap();
+        for (block, solid) in [(&touched, false), (&within, false), (&round, true)] {
+            for (a, b) in [(&w, block), (block, &w)] {
+                let body = run(a, b, BooleanOp::Union, doc);
+                let want: &[_] = if solid { &[] } else { &[(lo, hi)] };
+                assert_eq!(intervals(&body), want);
+                assert_eq!(body.vertices().count(), 8 + 2 * want.len());
+            }
+        }
+    }
+}
+
+/// PF7263: a long wire far along its parameters, whose cuts all lie where it passes once, is cut
+/// there, as near as its parameters say.
+#[test]
+fn a_far_wire_cut_on_its_first_turn_alone_is_not_refused() {
+    use core::f64::consts::TAU;
+
+    let doc = Document::default();
+    let block = cuboid([1.0, 0.5, -1.0], [3.0, 1.0, 1.0], doc);
+    // from 1 radian on, past the block, to 1.5 a turn later: the block's one pass is between
+    let lo = scx_num::fmath::powi(2.0, 34) * TAU + 1.0;
+    let hi = lo + TAU + 0.5;
+    let w = wire(&circle_of(2.0), Extent1d::new(lo, hi).unwrap(), &doc).unwrap();
+    for (a, b) in [(&w, &block), (&block, &w)] {
+        let body = run(a, b, BooleanOp::Union, doc);
+        let got = intervals(&body);
+        let start = lo - 1.0 + TAU;
+        let want = [
+            (lo, start + scx_num::fmath::asin(0.25)),
+            (start + core::f64::consts::FRAC_PI_6, hi),
+        ];
+        // the parameters are 1.5e-5 apart there
+        assert!(
+            got.len() == 2
+                && got
+                    .iter()
+                    .zip(want)
+                    .all(|(g, w)| (g.0 - w.0).abs() < 5e-5 && (g.1 - w.1).abs() < 5e-5),
+            "{got:?} against {want:?}"
+        );
+    }
+}
