@@ -9772,14 +9772,33 @@ fn tip_in_place(
         .map_err(|e| format!("{e:?}"))?
         .volume;
     let left_out: f64 = m.body.removed().iter().map(|r| r.bound).sum();
-    let off = (volume - truth(area, near)).abs();
+    let swept = truth(area, near);
+    let off = (volume - swept).abs();
     let (mut most, mut said) = (0.0_f64, 0);
-    let mut idle = Vec::new();
+    let (mut idle, mut silent) = (Vec::new(), Vec::new());
     for f in m.body.faces() {
         for (l, lp) in f.loops().enumerate() {
             for (k, u) in lp.uses().enumerate() {
                 let bound = u.bound().map_or(0.0, |b| b.acc.length().mm());
                 most = most.max(bound);
+                // on a plane: how far the edge runs off it, against what its own use says
+                if let (
+                    Surface::Plane(plane),
+                    EdgeShape::Curve {
+                        curve,
+                        interval: along,
+                    },
+                ) = (f.surface(), u.edge().shape())
+                {
+                    let n = plane.frame().z().as_vec();
+                    let off = (0..=8)
+                        .map(|k| along.min() + (along.max() - along.min()) * f64::from(k) / 8.0)
+                        .map(|t| (curve.point(t) - plane.frame().origin()).dot(n).abs())
+                        .fold(0.0, f64::max);
+                    if off > bound + 1e-10 {
+                        silent.push((f.id(), k, off, bound));
+                    }
+                }
                 if bound <= 1.1e-7 || !matches!(f.surface(), Surface::Cone(_)) {
                     continue;
                 }
@@ -9793,16 +9812,29 @@ fn tip_in_place(
         }
     }
     // between two legs the tip's place is on both of their lines: the volume is the bar's own
-    let allowed = if pieces.len() == 3 {
-        1e-9
+    // (to the rounding of a bar 1000 tall, or far away)
+    let mut allowed = 1e-9 + 1e-12 * swept;
+    if pieces.len() != 3 {
+        allowed += left_out;
+    }
+    // with one leg the tip is where that leg's line meets the cap, `short tan T` from its place on
+    // the leg: `turns` takes it to twice the places' own spread and the resolution
+    let reach = if pieces.len() == 2 {
+        2.0 * short + 1e-5
     } else {
-        1e-9 + left_out
+        1e-5
     };
-    if clean && bad.is_empty() && off <= allowed && most <= 1e-5 && idle.is_empty() {
+    if clean
+        && bad.is_empty()
+        && off <= allowed
+        && most <= reach
+        && idle.is_empty()
+        && silent.is_empty()
+    {
         Ok(said)
     } else {
         Err(format!(
-            "clean {clean}, {bad:?}, volume off {off:e} of {allowed:e}, records to {most:e}, idle {idle:?}"
+            "clean {clean}, {bad:?}, volume off {off:e} of {allowed:e}, records to {most:e}, idle {idle:?}, silent {silent:?}"
         ))
     }
 }
@@ -9861,6 +9893,11 @@ fn a_tip_turned_in_place_records_how_far_its_edges_leave_their_walls() {
         }
         for (pieces, leg) in [(2, 10.0), (1, 0.0)] {
             let truth = |area: f64, near: f64| leg * area + theta * near;
+            // a bend alone of radius 1000 is refused from the resolution on (`TightArc`,
+            // `ShortPiece`), before its walls are asked
+            if pieces == 1 && radius > 2.0 && short >= 1e-5 {
+                continue;
+            }
             let way = legs(0.0, 1.0, 0.0);
             let way = &way[1..=pieces];
             if let Err(f) = tip_in_place((radius, short, 3.0), way, (0.0, 1.0), truth) {
