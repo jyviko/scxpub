@@ -4966,7 +4966,13 @@ fn end_cut(
                 .chains()
                 .get(r.chain)
                 .is_some_and(|c| c.bend() == Bend::Convex);
-            if convex && let (None, (d, feet, None)) = (r.turned, at_end(r, v)) {
+            // an end that meets another chamfer of the same request is cut on the end face's
+            // plane, the corner of both (row PF7628): a cap past it would stand proud of the
+            // other chamfer
+            if convex
+                && !plan.meets(r.edge, v)
+                && let (None, (d, feet, None)) = (r.turned, at_end(r, v))
+            {
                 let ([f0, f1], [g0, g1]) = (feet, r.faces);
                 let sec = crate::narrow_end::EndSection {
                     vertex: (v, at),

@@ -151308,3 +151308,14 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   `a_chamfers_record_is_the_stored_lift_and_not_the_distance_to_its_plane`, `a_strip_wider_than_the_zone_is_kept_however_near_the_bevel_is`,
   `an_arc_is_read_as_far_as_the_rail_it_ends_on`, `a_strip_with_no_proved_lift_is_refused_before_anything_is_cut`; `rail_rests_on_edge`
   `a_strip_not_told_from_the_zone_keeps_its_width`.
+
+## PF7628 as built (12-23, PR #326 by voki6)
+
+Two chamfers of a flat face's edges that meet across a short side not picked (`crossing_ends`), one band reaching past that side. The PR built each pass on the part as asked and intersected the solids wherever a band passed the side. That fixes the reported pentagonal prism, but keeps each lone chamfer's own end: the square cap past a narrow end face (PF2702), or the stop at a vertex whose next side turns by less than 10 degrees. Where the other chamfer passes, either leaves a stub.
+
+- Each pass is told, before anything is built, which of its ends meet another pick (`Passes::meets`, `plan::Earlier::ends`). There the chamfer is cut on its end face's plane: `narrow_end::run_out` is not asked and `plan::at_smooth` finds no smooth end. A chamfer's other ends are as a lone chamfer's.
+- With that, passes built one on what the other left are right too, with no Boolean of whole bodies. The PR's intersection is used only where the bands that meet a picked edge cover it whole, so that no edge is left to chamfer; decided from the lengths they take.
+- `in_turns` names each made face by the edge asked, where the turns before cut that edge shorter.
+- Truth, 740 random convex prisms, two or three top edges, 0.3 to 4 mm: the closed form of the ruled solid (half-spaces, a free end's cap where PF2702 or the smooth end puts one). Right: main 648, the PR 669, here 716. None goes from right to wrong or refused, or from refused to wrong. Prove and Sample give the same volumes. 8 stay wrong as on main, 3 go from wrong to refused (`GeomError::RunOut`, a side nearly in line with the picked edge), 13 stay refused.
+- Cost, op only, instructions, Prove / Sample: a box with one upright chamfer of 1 and its tops at 2, main 74.2M / 72.3M, the PR 102.6M / 102.0M, here 71.5M / 70.1M; the reported pentagon at 1.8, 40.1M / 41.7M, 64.0M / 68.6M, 39.0M / 40.9M.
+- Tests: `tests/crossing_passes.rs`.

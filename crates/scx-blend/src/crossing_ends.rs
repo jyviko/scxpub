@@ -13,10 +13,14 @@
 //! side of its plane, and the part it leaves is the part's intersection with those
 //! half-spaces. Intersections commute, so the edges chamfered in passes, no two edges
 //! of one pass meeting this way, build the same solid as the joint chamfer would: each End
-//! of the second pass is the single-edge End on the first pass's chamfer. Where a band
-//! reaches past `e`'s far end the first pass takes `e` off whole and the second pick's edge
-//! ends on another face; the passes are then each built on the part as asked and the solids
-//! intersected (row `PF7628`).
+//! of the second pass is the single-edge End on the first pass's chamfer. A band may reach
+//! past `e`'s far end: the first pass then takes `e` off whole and the second pick's edge
+//! ends on the first's chamfer. The half-spaces hold only where each chamfer is cut on its
+//! end face's plane, so each pass is told which of its ends meet another pick ([`Passes::meets`],
+//! row `PF7628`); a chamfer's other ends are cut as a lone chamfer's. Where the bands
+//! cover the whole edge of a pick, no edge is left to chamfer in a later pass, though its
+//! chamfer still cuts the part below: the passes are then each built on the part as asked
+//! and the solids intersected.
 //!
 //! **Where the bands meet.** Along `e`, from `V_i` towards `V_j` (length `L`), the band of
 //! `E_i` on `A` reaches `d_i / sin(theta_i)`, `theta_i` the angle between `E_i` and `e` at
@@ -191,19 +195,10 @@ fn meeting_end(
     Some((t, inward, pick.size / sine))
 }
 
-/// How far the bands of a meeting reach along the edge between them.
-enum Meeting {
-    /// Each band ends on the edge: what it leaves of the edge still bounds the other's End.
-    OnEdge,
-    /// This pick's band reaches past the edge's far end by more than the body's resolution,
-    /// so a pass that cuts it first takes the edge off whole.
-    Past(EdgeId),
-}
-
-/// How the bands meet across the unpicked edge. Each
-/// edge runs away from the other's band, and the reaches along the edge add up to more
-/// than its length by more than the body's resolution.
-fn meeting(body: &Brep, picks: &[Pick], c: &Candidate, roundoff: f64) -> Option<Meeting> {
+/// How much of each pick's own edge the other's band takes, from its end at the meeting, where
+/// the bands meet across the unpicked edge: each edge runs away from the other's band, and the
+/// reaches along the edge add up to more than its length by more than the body's resolution.
+fn meeting(body: &Brep, picks: &[Pick], c: &Candidate, roundoff: f64) -> Option<[f64; 2]> {
     let [i, j] = c.picks;
     let [vi, vj] = c.at;
     let (p, q) = (picks.get(i)?, picks.get(j)?);
@@ -221,34 +216,35 @@ fn meeting(body: &Brep, picks: &[Pick], c: &Candidate, roundoff: f64) -> Option<
     // local: each rail has left the other's band by its edge's far end (the rails part
     // linearly, so the overlap stays by the corner); a top whose bands overlap along its
     // length (two long edges closer than the setbacks) is the band check's to refuse
-    let leaves = |pick: &Pick, at: VertexId, m: Vec3, from: Point3, n: Vec3, width: f64| {
-        let far = pick
-            .ends
-            .iter()
-            .find(|&&w| w != at)
-            .and_then(|&w| body.vertex(w));
-        far.is_some_and(|f| (f.point() + m * pick.size - from).dot(n) >= width)
+    let far = |pick: &Pick, at: VertexId| {
+        let w = pick.ends.into_iter().find(|&w| w != at)?;
+        body.vertex(w).map(scx_brep::Vertex::point)
     };
-    if !leaves(p, vi, mp, b.point(), mq, q.size) || !leaves(q, vj, mq, a.point(), mp, p.size) {
+    let (fp, fq) = (far(p, vi)?, far(q, vj)?);
+    if !((fp + mp * p.size - b.point()).dot(mq) >= q.size
+        && (fq + mq * q.size - a.point()).dot(mp) >= p.size)
+    {
         return None;
     }
-    let past = length + body.resolution().approx().mm();
-    Some(if reach_p > past {
-        Meeting::Past(p.edge)
-    } else if reach_q > past {
-        Meeting::Past(q.edge)
-    } else {
-        Meeting::OnEdge
-    })
+    // where each edge, running away from the other's band, leaves it
+    let takes = |from: Point3, t: Vec3, line: Point3, m: Vec3, width: f64| {
+        ((width - (from - line).dot(m)) / t.dot(m)).max(0.0)
+    };
+    Some([
+        takes(a.point(), tp, b.point(), mq, q.size),
+        takes(b.point(), tq, a.point(), mp, p.size),
+    ])
 }
 
 /// The passes of [`passes`], and how they are built.
 pub(crate) struct Passes {
     /// Each pass's asks.
     pub(crate) turns: Vec<Vec<BlendAsk>>,
-    /// A pick whose band reaches past the far end of the edge of one of its meetings: the
+    /// The ends of the picks that meet another pick, each the edge asked and its vertex.
+    pub(crate) meets: Vec<(EdgeId, VertexId)>,
+    /// A pick whose edge the bands it meets cover whole, to within the body's resolution: the
     /// passes are then built apart and intersected, not one on what another left.
-    pub(crate) past: Option<EdgeId>,
+    pub(crate) covered: Option<EdgeId>,
 }
 
 /// `asks` split into the passes of chamfers whose Ends meet across an edge not asked (the
@@ -306,20 +302,33 @@ pub(crate) fn passes(
     }
     let roundoff = gamma(64);
     let mut meetings: Vec<[usize; 2]> = Vec::new();
-    let mut past = None;
+    // each end that meets another pick, with the most of its edge a band there takes
+    let mut met: Vec<(usize, VertexId, f64)> = Vec::new();
     for c in &candidates {
-        if let Some(meeting) = meeting(body, &picks, c, roundoff) {
-            if let Meeting::Past(edge) = meeting {
-                past = Some(edge);
+        let Some(takes) = meeting(body, &picks, c, roundoff) else {
+            continue;
+        };
+        for ((&k, v), took) in c.picks.iter().zip(c.at).zip(takes) {
+            match met.iter_mut().find(|(i, w, _)| (*i, *w) == (k, v)) {
+                Some((_, _, most)) => *most = most.max(took),
+                None => met.push((k, v, took)),
             }
-            if !meetings.contains(&c.picks) {
-                meetings.push(c.picks);
-            }
+        }
+        if !meetings.contains(&c.picks) {
+            meetings.push(c.picks);
         }
     }
     if meetings.is_empty() {
         return Ok(None);
     }
+    let near = body.resolution().approx().mm();
+    let covered = picks.iter().enumerate().find_map(|(k, p)| {
+        let [a, b] = p.ends.map(|v| body.vertex(v).map(scx_brep::Vertex::point));
+        let took: f64 = met.iter().filter(|m| m.0 == k).map(|m| m.2).sum();
+        (took >= (b? - a?).length() - near).then_some(p.edge)
+    });
+    let edge_of = |&(k, v, _): &(usize, VertexId, f64)| Some((picks.get(k)?.edge, v));
+    let meets = met.iter().filter_map(edge_of).collect();
     // the pairs of picks that share a vertex, and the picks that run straight on there into
     // another pick (two edges in line: a side split in two)
     let mut adjacent: Vec<[usize; 2]> = Vec::new();
@@ -475,7 +484,11 @@ pub(crate) fn passes(
     if turns.iter().any(Vec::is_empty) {
         return Ok(None);
     }
-    Ok(Some(Passes { turns, past }))
+    Ok(Some(Passes {
+        turns,
+        meets,
+        covered,
+    }))
 }
 
 /// Each pick's run, named by its first member: picks sharing a vertex (the pairs `adjacent`)
