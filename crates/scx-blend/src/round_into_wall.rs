@@ -691,7 +691,18 @@ fn piece(
     let z = seen(frame, edge_point(body, e, t)?);
     match wall {
         Wall::Plane => Some(vec![Segment::line(a, z)]),
-        Wall::Extrusion => nurbs_of(body, e, reversed, frame),
+        // a round wall's net (row PF7037): its foot is a circle in the face's plane, an arc as a
+        // cylinder's is
+        Wall::Extrusion => match body.edge(e)?.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => {
+                let origin = c.frame().origin();
+                piece(body, e, reversed, Wall::Cylinder { origin }, frame)
+            }
+            _ => nurbs_of(body, e, reversed, frame),
+        },
         Wall::Cylinder { origin } => {
             // the axis is along the frame's z (the wall holds it): its points seen are one,
             // the centre

@@ -43,6 +43,7 @@ use scx_brep::{
 use scx_curve::{Curve, Curve2, CurveError, Line};
 use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
@@ -1431,8 +1432,8 @@ fn put_on(
 /// than a plane, where the curve is still on the new plane: taken as they are instead of traced
 /// again ([`flatten`], and the crease trim's own replacement). A circle (a post's top rim
 /// beside its wall, row `PF7233`) traced again is not the curve it was, which [`edge_stays`]
-/// refuses; it is kept where all of it is within `tol / 2` of the plane ([`stays_on`]). A trace
-/// of such a line has thousands of control points, and every later step reads them all. Where the line is the net's own side, the plane is off it by rounding:
+/// refuses; it is kept where all of it is within `tol / 2` of the plane ([`stays_on`]). So is any
+/// other NURBS curve (the foot of a bowed wall, row `PF7037`), by its control points. A trace of such a line has thousands of control points, and every later step reads them all. Where the line is the net's own side, the plane is off it by rounding:
 /// the two may cross partway along it, and a trace ends there, short of the edge's end.
 ///
 /// Every distance is proved over the whole edge, none is read at samples. The curve is in the
@@ -1454,7 +1455,15 @@ pub(crate) fn kept_lines(
         };
         for u in f.uses() {
             let id = u.record().edge;
-            let Some(e) = body.edge(id).filter(|e| e.accuracy().is_none()) else {
+            // no record, or one owing only a vertex placed on the edge by samples: its accuracy is
+            // the curve's own, and the debt stays on the kept edge ([`scx_brep::op::rewrite`])
+            let zone = body.resolution().zone();
+            let within_zone = |e: &scx_brep::Edge<'_>| {
+                e.accuracy().is_none_or(|r| {
+                    r.basis.owed() == Some(Owed::NurbsEdgeFoot) && r.acc.length() <= zone
+                })
+            };
+            let Some(e) = body.edge(id).filter(within_zone) else {
                 continue;
             };
             let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -1471,16 +1480,26 @@ pub(crate) fn kept_lines(
             if !takes {
                 continue;
             }
-            let read = match curve {
-                Curve::Circle(_) => Some(curve.clone()),
-                _ => line_of(curve, *interval, 0.5 * tol).and_then(|(a, dir)| match curve {
-                    Curve::Line(_) => Some(curve.clone()),
-                    _ => Line::new(a, dir).ok().map(Curve::Line),
-                }),
+            let straight = line_of(curve, *interval, 0.5 * tol);
+            let read = match (curve, straight) {
+                (Curve::Circle(_) | Curve::Line(_), _) | (Curve::Nurbs(_), None) => {
+                    Some(curve.clone())
+                }
+                (_, Some((a, dir))) => Line::new(a, dir).ok().map(Curve::Line),
+                _ => None,
             };
             // the old curve's own ends decide: it is within half the tolerance of its line
             let stays = |s: &Surface| match (curve, s) {
                 (Curve::Line(_) | Curve::Circle(_), _) => stays_on(curve, *interval, s, 0.5 * tol),
+                (Curve::Nurbs(c), Surface::Plane(p)) if straight.is_none() => {
+                    // in the hull of its control points
+                    let z: Vec3 = p.frame().z().into();
+                    c.weights().is_none_or(|w| w.iter().all(|w| *w > 0.0))
+                        && c.points().iter().all(|q| {
+                            let q = Point3::new(q[0], q[1], q[2]);
+                            (q - p.frame().origin()).dot(z).abs() <= 0.5 * tol
+                        })
+                }
                 (_, Surface::Plane(p)) => {
                     let z: Vec3 = p.frame().z().into();
                     [interval.min(), interval.max()]
@@ -1555,31 +1574,44 @@ fn stays_on(curve: &Curve, over: Extent1d, s: &Surface, tol: f64) -> bool {
     }
 }
 
-/// Whether `a` and `b` are one circle over one arc: starts, turns apart or not, and lengths
-/// within `tol` along it. A kept circle's ends are read again from the vertices, so its
-/// interval may round differently or start a turn on.
-fn same_arc(a: &EdgeShape, b: &EdgeShape, tol: f64) -> bool {
+/// Whether `a` and `b` are one curve, each piece's end within `tol` of the other's: the curve
+/// between the two ends' parameters is boxed. A replacement inverts a kept curve's ends anew
+/// (row PF7037), so they differ by rounding, and on a circle by whole turns.
+fn same_piece(a: &EdgeShape, b: &EdgeShape, tol: f64) -> bool {
     let (
         EdgeShape::Curve {
-            curve: Curve::Circle(c),
+            curve: c,
             interval: i,
         },
         EdgeShape::Curve {
-            curve: Curve::Circle(d),
+            curve: d,
             interval: j,
         },
     ) = (a, b)
     else {
         return false;
     };
-    let apart = j.min() - i.min();
-    let turns = (apart / core::f64::consts::TAU).round() * core::f64::consts::TAU;
-    let r = c.radius().mm();
-    c == d && r * (apart - turns).abs() <= tol && r * (j.length() - i.length()).abs() <= tol
+    let turns = match c {
+        Curve::Circle(_) => {
+            let turn = core::f64::consts::TAU;
+            ((j.min() - i.min()) / turn).round() * turn
+        }
+        _ => 0.0,
+    };
+    let near = |s: f64, t: f64| {
+        let x = c.enclose_over(s.min(t), s.max(t));
+        let d2: f64 = [x.x, x.y, x.z]
+            .iter()
+            .map(|x| (x.hi - x.lo) * (x.hi - x.lo))
+            .sum();
+        // NaN: not near
+        d2 <= tol * tol
+    };
+    c == d && near(i.min(), j.min() - turns) && near(i.max(), j.max() - turns)
 }
 
 /// Whether `edge`, its ends within `tol` of where they were, is within `2 tol` of its old
-/// curve all along: the same curve, one circle over one arc ([`same_arc`]), or both proved
+/// curve all along: the same curve, one curve over one piece ([`same_piece`]), or both proved
 /// within `tol / 2` of the lines through their ends ([`line_of`]), which are within `tol` of
 /// each other as their ends are.
 fn edge_stays(before: &Brep, after: &Brep, edge: EdgeId, tol: f64) -> bool {
@@ -1589,7 +1621,7 @@ fn edge_stays(before: &Brep, after: &Brep, edge: EdgeId, tol: f64) -> bool {
             if line_of(curve, *interval, 0.5 * tol).is_some())
     };
     match (shape(before), shape(after)) {
-        (Some(a), Some(b)) => a == b || same_arc(&a, &b, tol) || (line(&a) && line(&b)),
+        (Some(a), Some(b)) => a == b || same_piece(&a, &b, tol) || (line(&a) && line(&b)),
         _ => false,
     }
 }
@@ -1907,6 +1939,36 @@ mod tests {
                     assert!(kept(lift, None, drop.map(|d| s * d)).is_none(), "{drop:?}");
                 }
             }
+        }
+    }
+
+    /// Row PF7037: a circle whose ends are read again is the same piece where each moved less
+    /// than the tolerance, whole turns on or not; past it, or on another circle, it is not.
+    #[test]
+    fn a_circle_s_piece_is_the_same_within_the_tolerance_at_its_ends() {
+        use core::f64::consts::TAU;
+        let arc = |r: f64, a: f64, b: f64| EdgeShape::Curve {
+            curve: Curve::Circle(
+                scx_curve::Circle::new(
+                    Frame::WORLD,
+                    Length::from_mm(r),
+                    scx_num::frame::Sense::Forward,
+                )
+                .unwrap(),
+            ),
+            interval: Extent1d::new(a, b).unwrap(),
+        };
+        let old = arc(10.0, 1.0, 3.0);
+        for (new, same) in [
+            (arc(10.0, 1.0 + 1e-13, 3.0), true),
+            (arc(10.0, 1.0 + TAU, 3.0 + TAU), true),
+            (arc(10.0, 1.0, 3.0 + 0.09 * TOL), true),
+            (arc(10.0, 1.0, 3.0 + 0.11 * TOL), false),
+            (arc(10.0, 1.0 - 0.11 * TOL, 3.0), false),
+            (arc(10.0, 1.0, 3.0 + TAU / 2.0), false),
+            (arc(11.0, 1.0, 3.0), false),
+        ] {
+            assert_eq!(same_piece(&old, &new, TOL), same, "{new:?}");
         }
     }
 
