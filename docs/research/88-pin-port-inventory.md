@@ -148980,6 +148980,10 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   spread in it, gives the slope used to `lean`. The slab's share and `lean` over the run to the first node are `tol` together.
   Each of the three is a polynomial above zero on every span, its rounding counted. The depth is one for the side, chosen
   from the speeds the net leaves it at; there is no second try.
+- Weighted nets whose pole's stored row is a unit in the last place off one point, along each axis, both ways, pocket and dome:
+  before this row none of the twelve was chamfered; seven are now, at the closed form to the fit. Five are refused as before,
+  by the edge's own reading (`chain::read`), which takes the partials' cross product for the normal wherever it is not exactly
+  zero and at such a pole reads the rounding: `trace_knife_edge` or `trace_tangent_end`. Not part of this row.
 - Each span of the side is worked out as it is read, charged by the net's size, the stop polled; so is each halving.
 - tests: `a_section_starts_at_and_beside_a_pole_as_everywhere` (ball and its nets, 0 to 0.5 from the pole, closed form),
   `a_start_the_net_stands_still_at_is_read_by_its_limit_normal`, `a_dip_before_the_first_node_is_read_by_the_starts_slope`,
@@ -148988,6 +148992,7 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   `a_poles_normals_are_the_closed_forms`, `a_poles_normals_need_the_side_to_be_one_point_exactly`,
   `the_strip_beside_a_rounded_pole_has_the_surfaces_own_normals`, `a_side_that_is_a_pole_to_rounding_alone_is_read_beside_it`,
   `a_pole_whose_stored_rows_round_is_read_beside_it`, `a_sharp_pole_is_refused_beside_it_too`,
-  `a_balls_pole_moved_by_a_rounding_is_read`, `a_poles_read_is_charged_by_its_spans_and_polls_the_stop`,
+  `a_balls_pole_moved_by_a_rounding_is_read`,
+  `a_rim_through_a_pole_moved_by_a_rounding_is_chamfered_at_its_sections_volume_or_refused`, `a_poles_read_is_charged_by_its_spans_and_polls_the_stop`,
   `a_form_is_read_above_zero_past_its_rounding`.
 - sampled: none new (`Owed::ChamferAlong`). retries: none.
