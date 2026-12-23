@@ -196,7 +196,8 @@ fn at(f: &BetweenFace, u: f64, w: f64) -> Point3 {
     p(q.x, q.y, q.z)
 }
 
-/// Every face's `v = 1` edge is the next one's `v = 0` edge, to the bit.
+/// Every face's `v = 1` edge is the next one's `v = 0` edge, within the rounding of
+/// two evaluations.
 fn neighbours_share_their_edges(out: &Between) {
     let n = out.faces.len();
     let pairs = if out.closed { n } else { n - 1 };
@@ -204,11 +205,8 @@ fn neighbours_share_their_edges(out: &Between) {
         let (f, g) = (&out.faces[k], &out.faces[(k + 1) % n]);
         for i in 0..=16 {
             let u = f64::from(i) / 16.0;
-            assert_eq!(
-                at(f, u, 1.0),
-                at(g, u, 0.0),
-                "faces {k} and the next at {u}"
-            );
+            let gap = at(f, u, 1.0).distance(at(g, u, 0.0));
+            assert!(gap < 1e-13, "faces {k} and the next at {u}: {gap}");
         }
     }
 }
@@ -474,7 +472,11 @@ fn a_round_rim_to_a_square_one_is_four_faces() {
             n * (1.0 / n.length())
         };
         let turn = normal(jet(f, 0.0, 1.0)).cross(normal(jet(next, 0.0, 0.0)));
-        assert!(turn.length() < 1e-5, "{turn:?}");
+        // A cubic within `d` of the rim through stations `h` apart strays between the first two
+        // as `t (t - h) (t - 2h) (t - 3h)`, at most `h^4` there and of slope `6 h^3` at the
+        // end: `6 d / h` a face.
+        let h = 10.0 * PI / f64::from(u32::try_from(f.stations - 1).unwrap());
+        assert!(turn.length() < 12.0 * zone() / h, "{turn:?}");
     }
     // the side x = 12, from the angle -pi/4 to pi/4
     let n = 400;
@@ -566,8 +568,9 @@ fn prism(z: f64, corners: &[(f64, f64)]) -> Brep {
     .body
 }
 
-/// No direction leaves both edges of a block's corner where the blend goes along its top and
-/// its front: the two faces meet along the first edge itself. Refused, naming the corner.
+/// A chain along a block's top front edge, down its corner and back along the bottom, which no
+/// one face bounds: the blend leaves the first edge along the top and the second along the
+/// front, and those two faces meet along the first edge itself. Refused, naming the corner.
 #[test]
 fn a_corner_whose_faces_meet_along_an_edge_is_refused_by_name() {
     let bar = |x: f64, y: f64| {
@@ -576,8 +579,13 @@ fn a_corner_whose_faces_meet_along_an_edge_is_refused_by_name() {
             .body
     };
     let (a, b) = (bar(0.0, 0.0), bar(20.0, 16.0));
-    let chain =
-        |b: &Brep, x: f64, y: f64| [edge(b, p(x + 5.0, y, 6.0)), edge(b, p(x + 10.0, y, 3.0))];
+    let chain = |b: &Brep, x: f64, y: f64| {
+        [
+            edge(b, p(x + 5.0, y, 6.0)),
+            edge(b, p(x + 10.0, y, 3.0)),
+            edge(b, p(x + 10.0, y + 4.0, 0.0)),
+        ]
+    };
     let (ca, cb) = (chain(&a, 0.0, 0.0), chain(&b, 20.0, 16.0));
     let got = blend(
         &side(&a, &ca, EndOrder::G1),
@@ -588,7 +596,7 @@ fn a_corner_whose_faces_meet_along_an_edge_is_refused_by_name() {
         got.unwrap_err(),
         BridgeError::ChainCorner {
             side: 0,
-            edges: Some(ca),
+            edges: Some([ca[0], ca[1]]),
             at: p(10.0, 0.0, 6.0),
             fault: CornerFault::NoDirection,
         }
@@ -642,21 +650,22 @@ fn wall(z0: f64, nurbs: bool) -> Brep {
     if !nurbs {
         return open_at(&open_at(&whole.body, z0), z0 + 40.0);
     }
+    // round the wall by arc length, and up it
     let surface = whole.body.face(whole.faces.wall).unwrap().surface().clone();
-    let over = Extent2d::from_bounds(0.0, 0.0, 2.0 * PI, 40.0).unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, 200.0 * PI, 40.0).unwrap();
     let net = surface.to_nurbs(&over).unwrap();
     with_cx(|cx| nurbs_sheet(net, None, cx)).unwrap().body
 }
 
 /// A picked start is the picked point's foot on the rim, a station there: rims of radius 100 at
 /// 41 stations, picked midway between two (7.85 mm from either), circles and their NURBS
-/// twins, one pick turned from the other. The rims stray past the zone at 41, so the count is
-/// refined, and the start stays; the blend is sewn to both walls.
+/// twins, one pick turned from the other. From 21 stations, too few to hold the rims within
+/// the zone, the count is refined and the start stays.
 #[test]
 fn a_picked_seam_starts_at_the_picked_point() {
     let on = |angle: f64, r: f64, z: f64| p(r * angle.cos(), r * angle.sin(), z);
     let half = 2.0 * PI / 80.0;
-    for nurbs in [false, true] {
+    for (nurbs, samples) in [(false, 41), (true, 41), (false, 21), (true, 21)] {
         let (low, high) = (wall(0.0, nurbs), wall(60.0, nurbs));
         let (rl, rh) = (ring(&low, 40.0), ring(&high, 60.0));
         let (ta, tb) = (5.0 * half, 7.0 * half);
@@ -665,25 +674,20 @@ fn a_picked_seam_starts_at_the_picked_point() {
         // one pick on the rim, one beside it
         sl.seam = Some(on(ta, 100.0, 40.0));
         sh.seam = Some(on(tb, 103.0, 61.0));
-        let out = blend(&sl, &sh, 41).unwrap();
+        let out = blend(&sl, &sh, samples).unwrap();
         assert_eq!(out.faces.len(), 1);
         let f = &out.faces[0];
-        assert!(f.stations > 41, "{}", f.stations);
+        assert!(f.stations >= 41, "{}", f.stations);
         assert!(out.gap.upper() <= zone(), "{nurbs}: {:?}", out.gap);
         for w in [0.0, 1.0] {
             let (a, b) = (at(f, 0.0, w), at(f, 1.0, w));
             assert!(a.distance(on(ta, 100.0, 40.0)) < 1e-9, "{nurbs}: {a:?}");
             assert!(b.distance(on(tb, 100.0, 60.0)) < 1e-9, "{nurbs}: {b:?}");
         }
-        let sewn = with_cx(|cx| stitch_blend(&sl, &sh, &out, Want::Sheets, cx)).unwrap();
-        assert_eq!(sewn.faces().count(), 3, "{nurbs}");
-        let free = sewn.edges().filter(|e| e.fins().count() == 1).count();
-        // the walls' far rims
-        assert_eq!(free, 2, "{nurbs}");
         // only the first picked: the second starts straight above it, not at its nearest
         // station
         sh.seam = None;
-        let out = blend(&sl, &sh, 41).unwrap();
+        let out = blend(&sl, &sh, samples).unwrap();
         let b = at(&out.faces[0], 1.0, 0.0);
         assert!(b.distance(on(ta, 100.0, 60.0)) < 1e-5, "{nurbs}: {b:?}");
     }
@@ -700,11 +704,33 @@ fn a_pick_beside_a_corner_chooses_the_pairing() {
     let mut sh = side(&high, &rh, EndOrder::G0);
     sl.seam = Some(p(19.0, 20.0, 20.0));
     let free = blend(&sl, &sh, 41).unwrap();
-    assert_eq!(at(&free.faces[0], 0.0, 0.0), p(20.0, 20.0, 20.0));
-    assert_eq!(at(&free.faces[0], 1.0, 0.0), p(20.0, 20.0, 40.0));
+    assert!(at(&free.faces[0], 0.0, 0.0).distance(p(20.0, 20.0, 20.0)) < 1e-13);
+    assert!(at(&free.faces[0], 1.0, 0.0).distance(p(20.0, 20.0, 40.0)) < 1e-13);
     sh.seam = Some(p(-20.0, 18.0, 40.0));
     let turned = blend(&sl, &sh, 41).unwrap();
     assert_eq!(turned.faces.len(), 4);
-    assert_eq!(at(&turned.faces[0], 0.0, 0.0), p(20.0, 20.0, 20.0));
-    assert_eq!(at(&turned.faces[0], 1.0, 0.0), p(-20.0, 20.0, 40.0));
+    assert!(at(&turned.faces[0], 0.0, 0.0).distance(p(20.0, 20.0, 20.0)) < 1e-13);
+    assert!(at(&turned.faces[0], 1.0, 0.0).distance(p(-20.0, 20.0, 40.0)) < 1e-13);
+}
+
+/// A blend that starts away from the rims' own vertices still sews to them: two cups of radius
+/// 5 joined to one solid, the start picked a quarter round from the seams.
+#[test]
+fn a_picked_seam_away_from_the_vertices_sews() {
+    let cup = |z: f64, open: f64| {
+        let c = cylinder(&upright(0.0, 0.0, z), mm(5.0), mm(10.0), &doc()).unwrap();
+        open_at(&c.body, open)
+    };
+    let (low, high) = (cup(0.0, 10.0), cup(16.0, 16.0));
+    let (rl, rh) = (ring(&low, 10.0), ring(&high, 16.0));
+    let mut sl = side(&low, &rl, EndOrder::G1);
+    let mut sh = side(&high, &rh, EndOrder::G1);
+    sl.seam = Some(p(0.0, 5.0, 10.0));
+    sh.seam = Some(p(0.0, 5.0, 16.0));
+    let out = blend(&sl, &sh, 41).unwrap();
+    let s = solid(&sl, &sh, &out);
+    assert_eq!(s.faces().count(), 5);
+    // the cylinder run on through: the walls stray by at most the zone
+    let (want, room) = (26.0 * 25.0 * PI, 6.0 * 10.0 * PI * zone());
+    assert!((vol(&s) - want).abs() < room, "{} against {want}", vol(&s));
 }
