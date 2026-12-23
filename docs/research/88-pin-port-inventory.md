@@ -152812,6 +152812,11 @@ pin-shape: none.
   the rail turns there: a rail 1e-4 from the path that turns by 9e-9 turns the top of a square of half width 200 by 1.03 degrees.
   The rail's tangents are read at the knot, where a station is added; where the walls are found to run on it goes again.
   A turn that is not told from the limit is cut; that proves no crease.
+- A station carries the knots it stands for, and each knot is read by its own two spans: a rail that steps up by 1.5e-5 over as
+  much has two creases, a face a side between them. A piece between two cuts that is longer than the zone but too short for
+  sections a zone apart takes them at an even share of its length; a crease left without sections enough is counted untold. Knots
+  within the zone of each other have one station: where the rail moves the outline between them by more than half the zone (the
+  most its control points stand off the two outside tangents) the sweep is refused there (`RailFault::Crowded`).
 - The rounding of the rates themselves (the path's curvature, a rail's crossing and heading, the quotients they go through) is
   carried into the bound, each allowance derived where it is taken: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
 - A ramp's end that is no joint is read, under a law or a rail, and keeps a station where the walls step there or their turn is not
@@ -152831,7 +152836,11 @@ pin-shape: none.
   0.040 / 0.084 / 0.219 G; the stadium twisted by a turn 1.540 / 1.683 / 3.466 G. Over twice the pin: 36 short bends, a disc
   leaning 30, 3.267 / 3.958 / 1.295 G (798 stations for 429, to hold the joints; PF7343). As main and over twice the pin: the
   S-curve's plain square 1.207 / 1.209 / 0.317 G, the 36 bends' square twisted 90 degrees 3.077 / 3.104 / 1.317 G, the plain
-  stadium 2.600 / 2.606 / 0.763 G.
+  stadium 2.600 / 2.606 / 0.763 G. All measured on the tree of 12-22.
+- slow-downs: a square on a straight path by a rail that is a polyline of 100 / 400 / 1600 legs, every knot read and none kept,
+  main then this (12-23, Sample): 0.247 / 1.117 / 6.343 G, 0.893 / 4.352 / 29.132 G. Every knot is found along the path and the
+  sections are laid twice more; the rail's spans are made again at each station, which is the part that grows with the square.
+  The pin is not measured there.
 
 ## PF6917 as built (12-22): a leaning sweep that folds is refused
 

@@ -3347,17 +3347,16 @@ impl<'a> Walk<'a> {
         }
         // the rails' knots by their place along the path, and those each station the walls are
         // read at, a joint or an end stands for: the ones within the resolution it is nearest to
-        let knots = match known {
-            Some(knots) => knots,
-            None => {
-                meter.spend(corners.len())?;
-                let mut knots = Vec::with_capacity(corners.len());
-                for (knot, run, over) in corners {
-                    let u = self.abreast(knot.at, over)?;
-                    knots.push(Knot { u, run, knot });
-                }
-                knots
+        let knots = if let Some(knots) = known {
+            knots
+        } else {
+            meter.spend(corners.len())?;
+            let mut knots = Vec::with_capacity(corners.len());
+            for (knot, run, over) in corners {
+                let u = self.abreast(knot.at, over)?;
+                knots.push(Knot { u, run, on: knot });
             }
+            knots
         };
         let mut fixed: Vec<f64> = read
             .iter()
@@ -3386,7 +3385,7 @@ impl<'a> Walk<'a> {
                 .skip(from)
                 .take_while(|h| h.0 == u)
                 .filter(|h| h.1.run == run)
-                .map(|h| h.1.knot)
+                .map(|h| h.1.on)
                 .collect()
         };
         let mut starts: Vec<Option<Placement>> = vec![None];
@@ -3845,7 +3844,7 @@ struct Laid {
 struct Knot {
     u: f64,
     run: usize,
-    knot: RailKnot,
+    on: RailKnot,
 }
 
 /// A section [`Walk::lay`] may read the moves of: its place in the runs, its station in the frame
