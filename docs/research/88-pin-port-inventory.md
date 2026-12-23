@@ -150091,3 +150091,24 @@ After review (t2 1225Q): the wall's axis is read where it meets the flat, wherev
 normal by more than the tolerance over the height built in keeps the corners' path; the scope is checked before a size is refused; a setback, turn or
 corner style keeps the corners' path; the joined rim records the whole move of every join, common ends included, and a piece moved further than the
 approximation tolerance stays apart; the crease's band comes from the crease in the changes, and each band names the ask its edge is in.
+## PF7378 as built (2026-12-23): a cavity or a loose solid a blend takes whole is refused by its place
+
+- Fault: the room check reads faces that cross and loops left outside. A closed shell wholly in what a round takes meets neither, and stayed as
+  it was: a 10 cube with a cavity 0.4 x 2 x 0.4 behind an edge rounded 7 came out as 894.525100065 with a cavity in the air (894.565100065
+  with a loose block in it) for 894.845100065. A loose solid under a concave fill was left inside the material the same way.
+- `scx-blend` `nested.rs`, asked in `blend_with` of the finished blend: one point of each connected piece of the boundary, certified off the
+  blended one, must lie on the side of it that the body's regions record. Else `BreaksThrough`, with the size at which the round reaches it
+  where the closed form reads its walls. A piece with no point certified is refused too.
+- What a blend takes or fills is bounded by faces it changed, so it lies in the whole boxes of those, before and after (planes too), with
+  those of changed edges and vertices and of the faces on a changed edge. A piece whose box is off theirs is not asked; a missing box leaves
+  none out (review 1225D: a plane's or a line's farthest point can be a corner that no record names).
+- It settles whether a piece stands whole on the wrong side. One that a new face crosses is the room check's, and stays undecided where that
+  leaves it so.
+- Its work is in the operation's report.
+- Review 1223T asked for this check. It is no operation checking its own result: it decides a refusal that the room check cannot see.
+- Tests: `swallowed_shells.rs`; `nested::tests`: far corners named by no record, a missing box, a piece with no point certified, the same answers with nothing
+  left out. sampled: none. retries: none. slow-downs: on a body of more than one piece, joining them and reading their
+  boxes, and a point classified for each piece met (`// perf:`).
+- Cost, instructions of the round alone in M, main then this (Prove; Sample), and the pin's: plain box R7 3.88, 3.91; 3.02, 3.02; pin 32.4.
+  One cavity missed R5 4.06, 4.40; 2.89, 3.24; pin 124.4. Eight missed R5 7.89, 8.70; 4.76, 5.58; pin 353.6. 64 cavities out of reach R1
+  29.56, 34.07; 10.86, 15.37; pin 3459.1: the whole boxes of a box's faces hold every cavity in it, so each is asked.

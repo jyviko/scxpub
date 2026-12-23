@@ -80,8 +80,9 @@
 //! do not cross. Every other far pair is asked as before, from the pass's whole budget.
 //!
 //! **Not decided here.** A pair the crossing test leaves undecided is not a refusal (the
-//! blend is built, as before the check); a cavity wholly inside the region a round takes, with
-//! no face crossing the new face, is not seen (a void shell left outside the body).
+//! blend is built, as before the check). A cavity or a loose solid wholly inside the region a
+//! round takes crosses no face: its place is asked of the finished blend ([`crate::nested`],
+//! row PF7378).
 
 use core::fmt;
 use std::collections::BTreeSet;
@@ -628,25 +629,7 @@ pub(crate) fn breaks(
     cx: &mut Cx<'_>,
 ) -> Result<(), InsertError> {
     let stop = cx.stop;
-    let mut new: Vec<(FaceId, Breaker)> = made
-        .iter()
-        .map(|m| {
-            (
-                m.face(),
-                Breaker::Round {
-                    edge: m.edge(),
-                    ask: m.ask(),
-                },
-            )
-        })
-        .collect();
-    for f in fills {
-        new.extend(
-            f.faces()
-                .iter()
-                .map(|&id| (id, Breaker::Fill { vertex: f.vertex() })),
-        );
-    }
+    let new = new_faces(made, fills);
     let made_ids: BTreeSet<FaceId> = new.iter().map(|&(id, _)| id).collect();
     let mut pairs = BTreeSet::new();
     // (new face, neighbour) pairs asked under row BL28, in debug builds only: everything of
@@ -802,10 +785,41 @@ pub(crate) fn breaks(
             }
         })
         .collect();
-    let opens = made
-        .iter()
-        .find(|m| m.face() == face)
-        .and_then(|m| fit(out, m, &across));
+    let opens = opens_at(out, made, face, &across);
+    Err(refusal(out, (face, by), at, depth, opens))
+}
+
+/// The faces a blend made, each with what it is the face of.
+pub(crate) fn new_faces(made: &[MadeFace], fills: &[MadeFill]) -> Vec<(FaceId, Breaker)> {
+    let rounds = made.iter().map(|m| {
+        let by = Breaker::Round {
+            edge: m.edge(),
+            ask: m.ask(),
+        };
+        (m.face(), by)
+    });
+    let filled = fills.iter().flat_map(|f| {
+        let by = Breaker::Fill { vertex: f.vertex() };
+        f.faces().iter().map(move |&id| (id, by))
+    });
+    rounds.chain(filled).collect()
+}
+
+/// The size at which the round of the new face `face` reaches the faces `across` ([`fit`]).
+fn opens_at(out: &Brep, made: &[MadeFace], face: FaceId, across: &[FaceId]) -> Option<f64> {
+    let m = made.iter().find(|m| m.face() == face)?;
+    fit(out, m, across)
+}
+
+/// The refusal of the new face `face`, met at `at` to a depth of `depth`, the wall reached from
+/// the size `opens`.
+fn refusal(
+    out: &Brep,
+    (face, by): (FaceId, Breaker),
+    at: Point3,
+    depth: f64,
+    opens: Option<f64>,
+) -> InsertError {
     // the pin's `fit_margin`: a thousand of the rounded edge's tolerances, here its rails'
     let margin = || {
         out.face(face).map_or(0.0, |f| {
@@ -814,13 +828,45 @@ pub(crate) fn breaks(
                 .fold(out.resolution().zone().mm(), f64::max)
         }) * crate::plan::FIT_MARGIN
     };
-    Err(InsertError::BreaksThrough(Box::new(BreaksThrough {
+    InsertError::BreaksThrough(Box::new(BreaksThrough {
         by,
         at,
         depth: Length::from_mm(depth),
         opens: opens.map(Length::from_mm),
         fit: opens.map(|o| Length::from_mm((o - margin()).max(0.0))),
-    })))
+    }))
+}
+
+/// The refusal of a blend that has a cavity or a loose solid wholly in what it takes or fills
+/// ([`crate::nested`]): `first` and `rest` the blended skin's new faces, `at` a point of what was
+/// reached and `reached` its walls. It names the round that reaches them first by the closed
+/// form ([`fit`]); where none has one, the new face whose box is nearest `at`, with no size.
+pub(crate) fn swallows(
+    out: &Brep,
+    made: &[MadeFace],
+    (first, rest): ((FaceId, Breaker), &[(FaceId, Breaker)]),
+    at: Point3,
+    reached: &[FaceId],
+) -> InsertError {
+    let key = |new: (FaceId, Breaker)| {
+        let opens = opens_at(out, made, new.0, reached);
+        let far = out
+            .face(new.0)
+            .and_then(Face::bounding_box)
+            .map_or(f64::INFINITY, |b| b.min_distance_to_point(at));
+        (new, opens, far)
+    };
+    let (new, opens, _) = rest.iter().fold(key(first), |best, &new| {
+        let this = key(new);
+        let nearer = match (this.1, best.1) {
+            (Some(a), Some(b)) => a < b,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => this.2 < best.2,
+        };
+        if nearer { this } else { best }
+    });
+    refusal(out, new, at, 0.0, opens)
 }
 
 /// The crossings of the far pairs `far` (from the pass's whole budget) and the partner pairs
