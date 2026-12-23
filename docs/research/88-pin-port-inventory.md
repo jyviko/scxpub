@@ -152818,7 +152818,9 @@ space); scx keeps its certified search and now reads the same distance.
   it and the part of the face asked about prove it farther than `tol`, or where the feet's own box holds the whole reach.
 - `Search::edge` takes a step from the foot by the partials at the foot and half the second partials over the box, not by the
   partials over the whole box. Read the old way, the same line was undecided on the side that slows down.
-- `Search::monotone`: a stretch's ends are placed by `delta`, to the same 64th.
+- `Search::monotone`: a stretch's ends are placed by `delta`, each moved in until `delta` there is proved within a 64th past the limit.
+  Before an overlap is given, an end no `delta` holds (another kind of piece's, a crease's, or one the enclosures left open) is measured:
+  a point of the face proved that near it, by the enclosures or in exact arithmetic, else the call is undecided (`Search::end_near`).
 - On a side's line (`Search::beside_extent`): feet wholly within the coincidence of a side's line are on the side, inside it or past it.
   Before, feet a rounding inside read `Inside`. A line tangent to a patch's bottom arc at its corner then read as a touch on one
   patch and as an overlap on its mirror image, by the last bit of the nets' points (`z = -8.9e-16` and `3.6e-15`), and eight
@@ -152872,8 +152874,9 @@ space); scx keeps its certified search and now reads the same distance.
   | all | 1860 / 2795 | 445 / 0 | 319 / 20 | 540 / 349 |
 
   The hits past `tol` left are 1.002 to 1.011 `tol` off. That is the bound an overlap's end carries, stated on `CurveSurfaceHit::Overlap`:
-  `delta` is monotone on the last piece and its end is placed within `tol / 64` of where `|delta|` reaches the `near` that keeps the curve
-  within `tol`, so the distance there is at most `(1 + 1/64) tol`. No line main answers rightly is lost: six runs along the rim end that
+  every end the search gives is proved within `(1 + 1/64) tol` of the face (`near (1 + 1/64)` in `delta` keeps it so past a side too).
+  First the ends were placed by the width of their bracket, with a pad for the rounding of `t`: near `t = 1e6` that pad alone is 1.4e-8,
+  so an end could stand nearly two 64ths past, and no enclosure's width was in it (t2, 1231V). No line main answers rightly is lost: six runs along the rim end that
   far past `tol`. The tests assert the bound, along the rim too.
 - Not fixed, the same on main: along a side of a leaning patch a search box at the floor whose feet's box proves nothing is undecided.
 - Tests: `nurbs_hits::` past a corner, past a side, a sheared patch, a round wall's side and corner and off its rim (radius 0.05,
