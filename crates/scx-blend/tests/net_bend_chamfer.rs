@@ -176,6 +176,12 @@ fn judged(
                 scx_check::check(&b.done.body, cx, Scope::Full)
             })
             .unwrap();
+            if !r.is_clean() {
+                println!(
+                    "BEND {name} {proofs:?} d {d}: {:?} {:?}",
+                    r.list, r.undecided
+                );
+            }
             let says = crate::sc::stated(body, &b.done.body);
             Ok((size(&b.done.body), r.is_clean(), says))
         }
