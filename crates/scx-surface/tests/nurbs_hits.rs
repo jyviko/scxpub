@@ -2900,7 +2900,8 @@ fn a_line_along_a_side_to_the_corner_of_the_part_searched_is_decided() {
 /// nearest foot past `x = 1` alone, on the line of the other side, and the corner itself is the
 /// point of the patch nearest it: `a sqrt 2` off for a line through `(1 + a, 2 + a)` along
 /// `(1, -1)`. Read past the one side, whose line is only `a` off, a line 1.27 tolerances from
-/// the patch was left undecided (row PF7063). The patch turned half round reads alike.
+/// the patch was left undecided (row PF7063). One within a 64th of the tolerance may be undecided:
+/// the distance is read to that. The patch turned half round reads alike.
 #[test]
 fn a_line_past_an_acute_corner_is_read_from_the_corner() {
     let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
@@ -2916,7 +2917,7 @@ fn a_line_past_an_acute_corner_is_read_from_the_corner() {
         let s = Surface::from(NurbsSurface::new(k(), k(), net, None).unwrap());
         for (a, near) in [
             (0.5, true),
-            (0.7, true),
+            (0.65, true),
             (0.72, false),
             (0.9, false),
             (1.2, false),
@@ -2927,6 +2928,34 @@ fn a_line_past_an_acute_corner_is_read_from_the_corner() {
                 let got = hits(&c, &ce, &s, &se)
                     .unwrap_or_else(|e| panic!("turn {turn} a {a} l {l}: {e:?}"));
                 assert_eq!(!got.is_empty(), near, "turn {turn} a {a} l {l}: {got:?}");
+            }
+        }
+    }
+}
+
+/// A line past the corner, and one past the rim, of a quarter wall that crosses the wall's
+/// surface only where it is continued past the side: it comes down past the rim's height `b`
+/// tolerances off the wall, its least distance to the face, and leaves the tolerance from there
+/// without turning. The stretch was found and then answered as none at `b = 0.95` (row PF7063).
+/// At 1.05 there is no hit.
+#[test]
+fn a_line_that_crosses_a_wall_past_its_side_is_hit_where_it_is_near_the_wall() {
+    let q = core::f64::consts::FRAC_1_SQRT_2;
+    for r in [0.05, 1.0, 50.0] {
+        let ((s, se), to) = quarter(r);
+        for (b, l) in [(0.95, 0.01), (0.95, 0.3), (1.05, 0.01), (1.05, 0.3)] {
+            let (y, z, l) = (r + b * TOL, 1.0 + 0.5 * TOL, l * r);
+            let corner = straight([-l, y, z + 0.2 * l], [l, y, z - 0.2 * l]);
+            let rim = straight(
+                [q * (y + l), q * (y - l), z - 0.3 * l],
+                [q * (y - l), q * (y + l), z + 0.3 * l],
+            );
+            for (at, (c, ce)) in [("corner", corner), ("rim", rim)] {
+                let say = format!("r {r}, {at}, {b}, {l}");
+                let got = hits(&c, &ce, &s, &se).unwrap_or_else(|e| panic!("{say}: {e:?}"));
+                assert_eq!(!got.is_empty(), b < 1.0, "{say}: {got:?}");
+                let far = farthest(&c, &got, &to);
+                assert!(far <= 1.0 + 1.0 / 64.0, "{say}: {far} off, {got:?}");
             }
         }
     }

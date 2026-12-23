@@ -4493,6 +4493,8 @@ impl<'a> Search<'a> {
                     absorbed.push(false);
                 } else if !edge {
                     return Err(Halt::Undecided(0.5 * (lo + hi)));
+                } else {
+                    hits.push(self.touch_at_side(run, (lo, hi), budget)?);
                 }
             }
         }
@@ -4782,6 +4784,31 @@ impl<'a> Search<'a> {
             return false;
         };
         found.all(|p| p.distance(first) <= self.tol)
+    }
+
+    /// The hit of a run about `(lo, hi)` that reaches a side of the extent and has neither a
+    /// turning piece nor a crossing on the face: the curve crosses the surface continued past
+    /// the side, and the face it only passes, within `tol` (row PF7063: a line 0.95 tolerances
+    /// off a round wall's corner was no hit, though its stretch was found and proved). One
+    /// Tangent, at the point nearest the face ([`Self::nearest_in`]), taken only where the
+    /// distance there is proved within `tol`; undecided where it is not, for a stretch's feet may
+    /// reach past the side by a 64th of `tol` more than its `delta` allows ([`EDGE_PARTS`]).
+    // perf: up to `BISECTIONS` feet for such a run.
+    fn touch_at_side(
+        &self,
+        run: &[Stretch],
+        (lo, hi): (f64, f64),
+        budget: &mut Budget,
+    ) -> Result<CurveSurfaceHit, Halt> {
+        let undecided = Halt::Undecided(0.5 * (lo + hi));
+        let near = run.iter().min_by(|a, b| a.near.total_cmp(&b.near));
+        let start = near.map(|s| [s.uv.x, s.uv.y]).ok_or(undecided)?;
+        let (t, uv) = self.nearest_in(lo, hi, start, budget)?.ok_or(undecided)?;
+        let (uv, gap) = self.gap_at(uv.map(Ivl::from), t);
+        if gap.hi > self.tol_squared().lo {
+            return Err(undecided);
+        }
+        self.point_hit(t, uv, Contact::Tangent).ok_or(undecided)
     }
 
     /// The tangent of a run at its nearest possible turning point: `delta'` bisected by sign
