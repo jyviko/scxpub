@@ -150733,22 +150733,25 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
 - **PF6719's sweeps.** Refusing every empty search under Prove loses `sweep_stadium`, `sweep_joined`, `sweep_any_curve` and
   `sweep_on_its_edge` again. In each, one run's wall rests on the next one's along its own side, or meets it at the tips where it
   closes on the path's axis, and keeps to one side of it everywhere else. That is what `one_sided` proves, and they build.
-- **What `one_sided` shows.** First, no curve runs along a side of one patch through the inside of the other
-  (`Candidates::sides_on_sides`). A patch that ends on the other's inside is on one side of it, and so may be the patch that goes on from
-  there, on its other side: the crossing between them would be in neither pair (t2's control: a square ending on another it stands across,
-  flat or bowed, both ways round). Each side is cut into parts, each proved more than the coincidence off the other patch less a strip along
-  that one's own sides (4 coincidences wide at most, by certified partials) or taken to meet it. Along a side of both a curve cuts
-  neither. A curve along the side leaves it only into the patch, which the second step excludes, or into the next patch, whose own pair has it; else it
-  runs to an end, a corner or a side of the other patch. So a run of parts that meet refuses where it has two ends, and holds nothing with one:
-  a stretch's wall in `sweep_joined` leaves the next bend's pole tangent to it, and is within the coincidence for 1/256 of its side.
+- **What `one_sided` shows.** First, no side of one patch meets the other but on a rim of both
+  (`Candidates::sides_on_sides`, `pieces/sides.rs`; `Z` is the coincidence). A patch that ends on the other's inside is on one side of it,
+  so the second step shows nothing there (t2's controls: a square ending on another it stands across, flat, bowed or leaning; a wall that goes on
+  1.1 or 2.5 `Z` past the square's side; a side that lies on the other patch for half its length). Each side is cut into parts, in order,
+  and each part is proved off (more than `Z` from the whole other patch), on a rim (within `Z` of the other patch's rim, between the feet of the part's ends:
+  `Curve::coincident_within`), on a slope (the height over the other patch grows, or falls: the enclosed normal times the
+  enclosed tangent), clear (more than `Z / 2` off), or nothing. Parts neither off nor on a rim are let go only where they are at most `Z / 2` long next to a part
+  that is off, or where they leave a rim on a slope from a height not on the far side of nought and go off; the last
+  of that way may be clear parts. Everything else is undecided, and the pair's refusal stands. No
+  use is made of a patch that may go on from the side, and no strip or count of ends decides anything.
+  The slope takes the other patch to bend no tighter than `Z` and to have no second sheet within `Z` facing the same way.
   A pole is passed over. Second, inside both patches: the surviving pairs are cut until both pieces are flat and taken by region,
   pairs beside each other (their boxes meet on both surfaces) joined. Each pair of a region has a direction, the normal of its piece of the
   one surface, turned one way over the whole region (within a right angle of those beside it). Along it the one surface is shown never to
   stand over the other by more than the coincidence, on that pair and every pair beside it: no `b - a = s n / |n|` with a distance `s` over
   it, `|n|` enclosed and every bound outward. Round a place inside both where the surfaces cross the differences `b - a` take every
   direction, so none would be shown. Every pair looked at is charged and polls the stop, as is each neighbour in the directions' gathering.
-- **What it doesn't see.** A crossing along a side shorter than about ten coincidences between two ends, and one that runs along a side of each
-  patch within about 5 coincidences of both, which is taken for that edge.
+- **What it doesn't see.** A touch inside both patches: the second step excludes a crossing there, not a contact on one
+  side, so an empty search beside such a touch could still be taken. No test shows one.
 - **Limits of effort**, each a refusal, checked before the lists grow: 65536 pairs for each side of a patch; 4096 flat pairs; 262144
   neighbours and 256 directions a pair in a region; 65536 halvings for each of four choices of directions.
 - **Swept** on this form: 348 cuts, 336 under Prove and 12 under Sample (five radii from 0.1 to 12, the ball on and off the cylinder's seam,

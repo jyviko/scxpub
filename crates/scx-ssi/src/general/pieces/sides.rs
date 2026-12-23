@@ -334,13 +334,16 @@ impl Candidates<'_> {
                 Part::Rim
             } else {
                 // Near a rim a part is cut to the end, so that where the side passes it, it is seen on it.
+                // A clear part there too: what is between a rim and a part that is off is to be short.
                 let by_rim = self.extents.get(1 - side.of).is_none_or(|e| {
                     let by = |p: &Piece| sides_of(&p.uv, e).iter().any(Option::is_some);
                     near.iter().any(by)
                 });
                 match self.slope(side, &line, &near, budget, stop)? {
                     Some(grows) if small || !by_rim => Part::Slope { grows },
-                    _ if self.line_clear(side.of, &line, &near) => Part::Clear,
+                    _ if (small || !by_rim) && self.line_clear(side.of, &line, &near) => {
+                        Part::Clear
+                    }
                     _ if small => Part::Open,
                     _ => {
                         let Some([first, then]) = self.halved(side.of, &line) else {
