@@ -212,8 +212,8 @@ pub(crate) fn merged(
 /// are what was added. The added part's surface is the side's own run on, so the faces lie on one
 /// surface, but its record is longer and the Boolean, which merges on equal records, keeps an edge
 /// where the foot was. Two faces go onto the added part's surface where it is proved to hold the
-/// other's whole face ([`net_cover`]), else onto the other's run on; where neither is proved, or
-/// the merge is refused, they stay two faces.
+/// other's whole face ([`run_on`], [`net_cover`]), else onto the other's run on; where neither is
+/// proved, or the merge is refused, they stay two faces.
 ///
 /// # Errors
 ///
@@ -277,7 +277,12 @@ pub(crate) fn carried_sides(
             let (Some(was_k), Some(was_g)) = (out.face(keeps), out.face(goes)) else {
                 break;
             };
-            let Some(cover) = net_cover([was_k, was_g], on, g.uv_box(), budget, cx)? else {
+            let same = run_on([was_k, was_g], on, g.uv_box());
+            let cover = match same {
+                Some(cover) => Some(cover),
+                None => net_cover([was_k, was_g], on, g.uv_box(), budget, cx)?,
+            };
+            let Some(cover) = cover else {
                 continue;
             };
             let before = draft.clone();
@@ -315,6 +320,30 @@ pub(crate) fn carried_sides(
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
     let changes = changes.then(next, &body, |o| o);
     Ok((body, changes))
+}
+
+/// `longer`, a net, and a proved bound of `net`'s distance from it at the same parameters over all
+/// of `net`'s domain, where `longer` runs over that domain and `region`, a face's uv box on `net`,
+/// lies in it: a net carried on keeps its parameters, so this is read off the control points of the
+/// two on one domain ([`scx_nurbs_surface::NurbsSurface::distance`]) however much it bends, where
+/// [`net_cover`]'s boxes are for nets that are nearly flat. `None` past three times the records'
+/// own rounding ([`round_off`]).
+fn run_on(
+    [a, b]: [Face<'_>; 2],
+    [longer, net]: [&Surface; 2],
+    region: Option<Extent2d>,
+) -> Option<(Surface, Length)> {
+    let (Surface::Nurbs(l), Surface::Nurbs(n)) = (longer, net) else {
+        return None;
+    };
+    let over = n.domain();
+    let slack = 1e-9 * (over.x_interval().length() + over.y_interval().length());
+    if !(over.is_contained_by(&l.domain(), 0.0) && region?.is_contained_by(&over, slack)) {
+        return None;
+    }
+    let (_, round_off) = round_off(a, b)?;
+    let apart = l.restrict(&over).ok()?.distance(n).ok()?;
+    (apart <= 3.0 * round_off.zone().mm()).then(|| (longer.clone(), Length::from_mm(apart)))
 }
 
 /// What `work` gives on an allowance of its own: `cap` units, or what `budget` has left where
