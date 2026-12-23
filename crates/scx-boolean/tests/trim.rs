@@ -1809,6 +1809,32 @@ fn two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Where the depth is not proved the refusal says that, and never that the tool only touches (row
+/// PF6666): the flat ends 1e-3 past the line a half tube rests on, so the tube beside the line has
+/// no foot on it past there.
+#[test]
+fn a_depth_past_the_tools_own_end_is_refused_as_unproved() {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let doc = Document::default();
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let knots = |[a, b]: [f64; 2]| scx_nurbs::KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    let points = [-12.0, 1e-3]
+        .into_iter()
+        .flat_map(|x| [0.0, 8.0].map(|z| [x, 10.0, z]))
+        .collect();
+    let net = Net::new(2, 2, points).unwrap();
+    let flat =
+        on_net(&NurbsSurface::new(knots([-12.0, 1e-3]), knots([0.0, 8.0]), net, None).unwrap());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match split_sheet(&tube_net(10.0, [0.0, 8.0]), &flat, &mut cx) {
+        Err(BooleanError::Unsupported(scx_boolean::BooleanUnsupported::TouchDepth {
+            at, ..
+        })) => assert!((at.y - 10.0).abs() < 1e-6 && at.x.abs() < 1e-6, "{at:?}"),
+        other => panic!("{:?}", other.map(|v| v.len())),
+    }
+}
+
 /// A dip within the coincidence leaves the crossing beside it alone, both of them nets: the
 /// cubic y = k x^2 (x - a) crosses the flat y = c once below x = 0 and dips 1.7e-7 past it at
 /// x = 2a/3. Two pieces, parted at the crossing (row PF6666: refused `TouchDepth` before, and

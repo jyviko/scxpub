@@ -149689,7 +149689,8 @@ Tests and evidence only; no kernel code.
 - The pin cuts there (docs/12 `trim-cuts-at-a-touch`): `trim_sheet` and `split_sheet` hand every common edge to `sheet_regions`, no depth
   asked. That is its fault, so nothing is ported.
 - Tests: scx-boolean `trim.rs`: `two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of`,
-  `a_dip_within_the_coincidence_leaves_the_crossing_beside_it`. They replace two tests that held the old refusal. Lab: the five points now
+  `a_dip_within_the_coincidence_leaves_the_crossing_beside_it`,
+  `a_depth_past_the_tools_own_end_is_refused_as_unproved`. They replace two tests that held the old refusal. Lab: the five points now
   expect the refusal by name.
 - sampled: none. retries: none.
 ## PF7191 as built (12-23): a re-trace keeps its end at a node on a side both surfaces share
