@@ -92,7 +92,7 @@ const MAX_CELLS: usize = MAX_REGULARITY_PATCHES;
 
 /// The most work of one surface's search: past it the answer is [`CurvedFold::Undecided`]. The
 /// folds of the tests take up to 66,000 but for one, and of the 234 curved nets of SolidCraft's
-/// replayed calls as many are cleared within 60,000 as within 250,000.
+/// replayed calls 233 end within 4,000 units and the last at 75,000.
 const MOST_WORK: u64 = 100_000;
 
 /// The most pieces one slab's search examines past those it is given, and at the last asking: an
@@ -2010,7 +2010,13 @@ mod tests {
             NurbsSurface::new(knots(), knots(), net, None).unwrap()
         };
         // level at each join, up and down by turns
-        let wave = |i: u32| if (i + 1) / 3 % 2 == 0 { 4.0 } else { -4.0 };
+        let wave = |i: u32| {
+            if ((i + 1) / 3).is_multiple_of(2) {
+                4.0
+            } else {
+                -4.0
+            }
+        };
         assert_eq!(asked(&sheet(wave)), CurvedFold::NotFound);
         let roofs = |i: u32| {
             let t = f64::from(i % 6) / 3.0;
