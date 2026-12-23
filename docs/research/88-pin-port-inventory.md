@@ -150744,10 +150744,13 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
   Those are undrafted. Under a tower drafted 5 degrees the ribs run obliquely and the distance grows in proportion to the bow: 1.3e-6 at
   0.001, 6.8e-6 at 0.005 (refused), 1.5e-5 and more at 0.02; drafted 1 degree, 2.5e-6 at 0.02.
   Past the tolerance it is refused by name, `CornerError::RibOffRound`. A rib on the net all along is row PF7054.
-- **Results** (Sample): the seven drafted twins and the two untapered ones have their plane bodies' faces, edges and
-  vertices, volumes within 3e-12 mm3 and areas within 7e-8 mm2 of them. On bowed walls, undrafted, against a
+- **Results** (Sample): all 13 net points of the lab case have their plane bodies' faces, edges and
+  vertices, volumes within 3e-12 mm3 and areas within 1.1e-7 mm2 of them, nothing found or undecided. On bowed walls, undrafted, against a
   quadrature that shares no code with `scx_mass`: bow 0.002, 24 faces, 4001.2912165 (quadrature 4001.2912159), nothing undecided;
   bow 0.02, 24 faces, 4012.9115182 (4012.9115220), no finding, but one pair undecided at each upright round's far end (row PF7127).
 - **Under Prove** a bowed wall is refused before the corner is reached, `GeomError::RibNeedsGeneral` with its edge and face (row PF7126).
-- **Cost** (instructions, optimized dev build): the operation takes 0.24 G on the planes and 4.1 G on the nets, 0.9 G of it the ribs' angle proof.
+- **Cost** (instructions, optimized dev build, the operation alone; planes as on main to 0.1%), untapered: 0.24 G on the planes and
+  5.1 G on the nets under Sample, 0.30 and 5.6 G under Prove. Half of the 5.1 G is the room check, a fifth the ribs' angle proof. Tower
+  drafted 5 degrees: 1.30 and 6.5 G under Sample, 118 and 215 G under Prove.
+- **The lab's tangency gate** (PF7097) reads the radius of a round on nets from the ball its surface is defined by.
 - retries: none.
