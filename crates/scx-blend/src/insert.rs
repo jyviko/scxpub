@@ -1229,6 +1229,12 @@ impl InsertError {
                     }),
                 ..
             }
+            // a rib that leaves its round's net between its ends: one lying on the net all along
+            // is not built yet (row `PF7054`)
+            | Self::CornerSolve {
+                cause: CornerError::RibOffRound { .. },
+                ..
+            }
             // the flat corner deleted, but its sides not meeting in one edge (row PF3962)
             | Self::FlatCornerNoEdge { .. }
             // a corner style picked where it does not resolve (row PF5508)
@@ -9308,7 +9314,7 @@ fn is_beyond(plan: &Plan, o: &Overflow) -> bool {
 /// asked for by the corner `vertex`; `None` where `with` is empty or that pass cannot finish
 /// (a refusal, or a corner of the flat body that does not close), so the caller answers as it
 /// did without it. A spent budget or a stop is answered as it is, and so is the flat body's
-/// refusal where `replaces`, the planes standing for a turn's nets that have a route of their
+/// refusal where `replaces`, the planes standing for a corner's nets that have a route of their
 /// own ([`crate::flat::CornerFlats`]): that route is not tried after it.
 fn flattened(
     body: &Brep,
@@ -14002,6 +14008,11 @@ fn once_routed(
                 vertex: *vertex,
                 cause,
             })?;
+            // crossings solved on the faces themselves (row PF6552) are found, not proved the
+            // nearest: the body says so
+            if let Some(owed) = fill.hole.setbacks.iter().find_map(|s| s.owed) {
+                cx.scratch.rest_on(owed);
+            }
             fills.push((*vertex, fill));
         }
     }

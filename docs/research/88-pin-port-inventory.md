@@ -144514,10 +144514,10 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
 - Results (Sample, 26 faces, 60 edges, 36 vertices): 3826.997581 at 5 in, 4195.625968 at 5 out, the same for the tower and either
   wing, 3674.199723 for the tower at 10 in. The pin: 3827.499620, 4195.026952, 3675.101390. A free patch has no closed form:
   the test asserts what the patch must be (on its rounds, tangent to them), not a volume from the pin.
-- Lab: six points and `tower_in_10` recorded as known differences (this row). The NURBS twins refuse, drafted `blend_end_faces`
-  and untapered `blend_via_setback` (row PF6552). `all_in` and `mixed` build too, now that
+- Lab: six points and `tower_in_10` recorded as known differences (this row). The NURBS twins refused then, drafted
+  `blend_end_faces` and untapered `blend_via_setback`; they build since PF6552. `all_in` and `mixed` build too, now that
   the wings' round ends on their lower edges (PF6385): 33 faces, 3483.369081 and 3848.504159 against the pin's 3484.691927 and
-  3848.963239; their twins refuse (PF6552).
+  3848.963239; their twins refuse at the wings' far ends (PF6955).
 - sampled: none new. retries: none. slow-downs: the drafted corners under Prove take 14 to 22 s (row PF6532); they refused before.
 ## PF6332 as built (12-22): Prove's whole-rim chamfer of the torus slit
 
@@ -150710,3 +150710,44 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
   `a_rail_along_a_rational_curve_is_built`, `a_rail_s_reach_is_its_own_not_its_control_points`.
 - sampled: none. retries: none. slow-downs: a rail across such a knot takes the fits its true distance asks for; a rail
   that crosses none reads its base's knots once. No pin function was ported (the pin samples the rail's distance).
+
+
+
+
+
+## PF6552 as built (12-22): six rounds at one vertex on NURBS faces
+
+- **The case.** The case lab's `six_edge_vertex` with `nurbs` on and geometry promotion disabled: the corner is solved on the
+  nets themselves. With promotion on, the corner is put on its planes first.
+- **Crossings** (`corner/curved/general.rs`, `crossings`): each face's two rails meet at a solved contact, a sign per round. It gives
+  the ball's centre, the unit direction `T` of its path, and the velocities `A` and `B` of the round's own rail and its partner's.
+- **The rib** (`mixed/convex_nxn.rs`, `net_rib`). `R = r e + L`: `e` the great-circle arc between the two contact normals, `L` a cubic.
+  At each end `R' = a B`, `a` such that the part across the round is the arc's own, and the centre moves at
+  `k T`, `k = a (B . T) / (A . T)`. So both rounds' twists there are the face's second form on the two rails, which is not zero on
+  a curved face, and one twist serves both sides. On a straight path `L` is the lift along the axis: the plane body's rib,
+  control point for control point (tested).
+- **`A . T`** is `1 / (1 - s r k)` along a principal direction of curvature `k`: it grows as the face bends towards the ball's radius
+  and nears zero only on a face bent sharper than the resolution. The rib divides by it at the one contact found: that very number is
+  held clear of zero, and an interval over a small box of parameters about the contact too. Other contacts within the
+  tolerance in space are not spoken for. No practical body reaches the refusal, so it is tested on a contact and not on a body.
+- **The patch** is made tangent to the field `R - c` (`Neighbour::Ball`, `c` the centre's cubic), not to the round's net. Half of
+  `G1_ANGLE` is the patch's, proved against the field; half is the rib's, the field proved against the net's normal along the whole
+  rib (`mixed/rib_normal.rs`), with its speed and its side of the round. Both proofs read the rib and the cubic as given, at one
+  parameter (`patch/rolling.rs`): the patch's own boundary, whose ends are averaged with the next side's, is in neither, so the
+  two halves add with nothing between them. A side and its centre both turned round make the same join; a side of
+  several pieces or with unequal end weights is refused (`PatchUnsupported::BallSide`).
+- **The pcurve** of a rib is inside the net by its control points, or the rib is refused.
+- **The route** (`corner.rs`, `net_normals_at`) reads a net's normal in every quarter of the parameters the face's wedge may enter, by
+  the signs of the two images' directions alone, a sign not certain counting as both: scaling a parameter changes nothing.
+- **The limit.** The rib is the round's own only at its ends. Between them it stands off the net as the faces bend: with r 3 on walls
+  10 wide it is within the approximation tolerance (5e-6) at a bow of 0.02, 5.4e-6 to 5.6e-6 off at 0.05 and up to 6.9e-5 at 0.1.
+  Those are undrafted. Under a tower drafted 5 degrees the ribs run obliquely and the distance grows in proportion to the bow: 1.3e-6 at
+  0.001, 6.8e-6 at 0.005 (refused), 1.5e-5 and more at 0.02; drafted 1 degree, 2.5e-6 at 0.02.
+  Past the tolerance it is refused by name, `CornerError::RibOffRound`. A rib on the net all along is row PF7054.
+- **Results** (Sample): the seven drafted twins and the two untapered ones have their plane bodies' faces, edges and
+  vertices, volumes within 3e-12 mm3 and areas within 7e-8 mm2 of them. On bowed walls, undrafted, against a
+  quadrature that shares no code with `scx_mass`: bow 0.002, 24 faces, 4001.2912165 (quadrature 4001.2912159), nothing undecided;
+  bow 0.02, 24 faces, 4012.9115182 (4012.9115220), no finding, but one pair undecided at each upright round's far end (row PF7127).
+- **Under Prove** a bowed wall is refused before the corner is reached, `GeomError::RibNeedsGeneral` with its edge and face (row PF7126).
+- **Cost** (instructions, optimized dev build): the operation takes 0.24 G on the planes and 4.1 G on the nets, 0.9 G of it the ribs' angle proof.
+- retries: none.

@@ -95,7 +95,6 @@ use crate::flat::Halt;
 use crate::mixed::MixedError;
 use crate::retried::Retried;
 use crate::rib_march::Miss;
-use crate::setback::flat_on::normal_inside;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::{
     Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Overflow,
@@ -1738,9 +1737,10 @@ pub(crate) fn concave_nxn(plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bo
 /// its angle past a half turn by more than [`CONCAVITY_LIMIT_DEG`]), else the convex N x N
 /// corner, whichever the edges' convexities; with more than four edges its default patch is
 /// `corner_blend_n`'s n-sided patch ([`crate::mixed::convex_nxn::fill`]). Where a face is a
-/// NURBS surface (the pin reads a planar one as its plane, `plane_of`) the corner goes to
-/// the setback as not planar, which puts proved planes on their planes and routes the corner
-/// again ([`crate::flat::flattens`]). `None` for any other corner: three or four such edges
+/// NURBS surface the corner is the same (row `PF6552`): put on its planes before anything is
+/// built where geometry promotion is on and every face there is proved one
+/// ([`crate::flat::flattens`]; the pin reads a planar net as its plane, `plane_of`), else built
+/// on the nets themselves. `None` for any other corner: three or four such edges
 /// (the pin's three-sided and Coons patches) keep the routes below. Work: topology, one cross
 /// product per face.
 pub(crate) fn mixed_convex_nxn(
@@ -1776,55 +1776,177 @@ pub(crate) fn mixed_convex_nxn(
     if faces.len() != blended.len() {
         return None;
     }
-    // two ridges crossing on NURBS faces: set back on the faces themselves (row PF6266)
     let nets = faces.iter().any(|&f| {
         body.face(f)
             .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
     });
-    if nets && !crate::mixed::convex_nxn::crossing_class(body, plan, corner) {
+    // a net whose normals at the vertex disagree says nothing of its corner
+    let corners: Vec<Option<bool>> = faces
+        .iter()
+        .map(|&f| concave_face_corner(body, f, v))
+        .collect();
+    if nets
+        && corners.contains(&None)
+        && !crate::mixed::convex_nxn::crossing_class(body, plan, corner)
+    {
         return Some(CornerRoute::ViaSetback {
             event: CornerEvent::Mixed,
             why: SetbackWhy::NotPlanar,
             fallback: None,
         });
     }
-    faces
+    corners
         .iter()
-        .all(|&f| concave_face_corner(body, f, v) == Some(false))
+        .all(|c| *c == Some(false))
         .then_some(CornerRoute::ConvexNxN)
 }
 
-/// Whether `face`'s corner at `v` is concave as the pin's
+/// Whether the corner at `v` of `face`, a plane or a NURBS surface, is concave as the pin's
 /// `check_face_complimentary_corner_concavity` reads it: the loop arriving at `v` and leaving
 /// it turns right by more than [`CONCAVITY_LIMIT_DEG`] about the face's normal (the angle's
 /// sine read in radians, as the pin compares it), as [`reflex_at`] reads the loop. `None` for
-/// a face that is neither a plane nor a NURBS surface (its normal read at the loop's own
-/// parameter at `v`), or whose loop passes `v` other than once.
+/// any other face, one whose loop passes `v` other than once, or a net whose normals there
+/// ([`net_normals_at`]) do not all answer alike. It chooses the corner's route only: what the
+/// face does beyond the vertex is the solve's to check.
 fn concave_face_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
+    // two edges that leave the vertex within this angle of each other, in space, leave together
+    const TOGETHER: f64 = 1e-9;
     let f = body.face(face)?;
-    // the normal at the vertex, at the end of the loop's use `u` arriving there
-    let normal = |u: &scx_brep::Use<'_>| match (f.surface(), u.geom()) {
-        (Surface::Plane(p), _) => Some(Vec3::from(p.normal(Point2::new(0.0, 0.0)))),
-        (s @ Surface::Nurbs(_), UseGeom::Pcurve { curve, interval }) => {
-            let t = match u.sense() {
-                Sense::Forward => interval.max(),
-                Sense::Reversed => interval.min(),
-            };
-            normal_inside(s, curve.point(t))
-        }
-        _ => None,
+    let mut uses = f.uses().filter(|u| u.end().id() == v);
+    let (u, None) = (uses.next()?, uses.next()) else {
+        return None;
     };
-    let mut found = None;
-    for u in f.uses().filter(|u| u.end().id() == v) {
-        if found.is_some() {
-            return None;
-        }
-        let arrive = -crate::runout::leaving(body, u.edge().id(), v)?;
-        let leave = crate::runout::leaving(body, u.next().edge().id(), v)?;
-        let turn = arrive.cross(leave).dot(normal(&u)?);
-        found = Some(turn < -CONCAVITY_LIMIT_DEG.to_radians());
+    let net = matches!(f.surface(), Surface::Nurbs(_));
+    let normals = match f.surface() {
+        Surface::Plane(p) => vec![Vec3::from(p.normal(Point2::new(0.0, 0.0)))],
+        s @ Surface::Nurbs(_) => net_normals_at(s, &u)?,
+        _ => return None,
+    };
+    let arrive = -crate::runout::leaving(body, u.edge().id(), v)?;
+    let leave = crate::runout::leaving(body, u.next().edge().id(), v)?;
+    let turn = arrive.cross(leave);
+    // the net's images do not say whether the face is the hair between the two edges or all the
+    // rest, nor so which normals it has
+    if net && arrive.dot(leave) < 0.0 && turn.length() <= TOGETHER {
+        return None;
     }
-    found
+    let concave = |n: &Vec3| turn.dot(*n) < -CONCAVITY_LIMIT_DEG.to_radians();
+    let (first, rest) = normals.split_first()?;
+    let found = concave(first);
+    rest.iter().all(|n| concave(n) == found).then_some(found)
+}
+
+/// The natural unit normals of the net `s` where its face's use `u` ends and the next begins:
+/// at the end of each one's image, taken onto the domain (the two may end apart, by the
+/// vertex's accuracy or at a seam), and at every knot between them or within their rounding,
+/// one from every quarter of the parameters the face's own wedge between the images may enter
+/// ([`quarters`]). They differ where the face lies across a crease of the net. `None` where one is not read, as at a pole, or the wedge is not.
+fn net_normals_at(s: &Surface, u: &scx_brep::Use<'_>) -> Option<Vec<Vec3>> {
+    // the image's end at the vertex and the direction into it from there
+    let end = |u: &scx_brep::Use<'_>, at_end: bool| {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            return None;
+        };
+        let last = at_end == (u.sense() == Sense::Forward);
+        Some(leaves(curve, *interval, last))
+    };
+    wedge_normals(s, end(&u.next(), false)?, end(u, true)?)
+}
+
+/// An image's end at a vertex, and the way it leaves.
+#[derive(Debug, Clone, Copy)]
+struct Leaving {
+    /// The end as computed.
+    at: Point2,
+    /// The end, enclosed.
+    held: Point2<Ivl>,
+    /// How the image leaves it.
+    away: Away,
+}
+
+/// The end of `curve` over `over`, its `last` or its first, and how it leaves it.
+fn leaves(curve: &Curve2, over: Extent1d, last: bool) -> Leaving {
+    let t = if last { over.max() } else { over.min() };
+    Leaving {
+        at: curve.point(t),
+        held: curve.point_over(Ivl::from(t)),
+        away: Away::of(curve, over, last),
+    }
+}
+
+/// [`net_normals_at`] of the wedge that turns from the image leaving the vertex, `out`, to the one
+/// coming `back`.
+fn wedge_normals(s: &Surface, out: Leaving, back: Leaving) -> Option<Vec<Vec3>> {
+    let quarters = quarters(&out.away, &back.away)?;
+    // `x` on the domain, at its end from inside
+    let on = |d: scx_num::domain::ParamDomain, x: f64, side: Approach| match d {
+        scx_num::domain::ParamDomain::Bounded(e) if x >= e.max() => (e.max(), Approach::Below),
+        scx_num::domain::ParamDomain::Bounded(e) if x <= e.min() => (e.min(), Approach::Above),
+        _ => (x, side),
+    };
+    let d = s.domain();
+    // where one parameter is read: the knot both images end on exactly, as computed, where they
+    // do; else the ends of what holds both images' ends, and each knot in it, which a rounding
+    // may have put on the wrong side of an end. Ends more than half the
+    // domain apart are the two sides of a seam, with nothing between them.
+    let read = |axis: ParamAxis, [a, b]: [f64; 2], [p, q]: [Ivl; 2]| {
+        let Surface::Nurbs(n) = s else {
+            return vec![a, b];
+        };
+        if a == b && n.knots(axis).contains(&a) {
+            return vec![a];
+        }
+        let whole = Ivl::new(p.lo.min(q.lo), p.hi.max(q.hi));
+        let dom = n.knot_vector(axis).domain();
+        let spans = if whole.hi - whole.lo > 0.5 * (dom.max() - dom.min()) {
+            vec![p, q]
+        } else {
+            vec![whole]
+        };
+        let mut at: Vec<f64> = spans.iter().flat_map(|x| [x.lo, x.hi]).collect();
+        let held = |k: &f64| spans.iter().any(|x| (x.lo..=x.hi).contains(k));
+        at.extend(n.knots(axis).iter().copied().filter(held));
+        at.sort_by(f64::total_cmp);
+        at.dedup();
+        at
+    };
+    // the unit normal, each partial taken over its parameter's whole domain first: whether the two
+    // are too short to have one does not hang on the parameters' scales either
+    let normal = |at: Point2, side: [Approach; 2]| {
+        let Surface::Nurbs(n) = s else {
+            return s.normal(at, side).map(scx_num::math::UnitVec3::as_vec);
+        };
+        let over = |axis: ParamAxis| {
+            let d = n.knot_vector(axis).domain();
+            d.max() - d.min()
+        };
+        let j = n.jet::<1>(at.to_array(), side).ok()?;
+        let su = Vec3::from_array(j.get(1, 0)?) * over(ParamAxis::U);
+        let sv = Vec3::from_array(j.get(0, 1)?) * over(ParamAxis::V);
+        su.cross(sv)
+            .normalized()
+            .map(scx_num::math::UnitVec3::as_vec)
+    };
+    let us = read(
+        ParamAxis::U,
+        [out.at.x, back.at.x],
+        [out.held.x, back.held.x],
+    );
+    let vs = read(
+        ParamAxis::V,
+        [out.at.y, back.at.y],
+        [out.held.y, back.held.y],
+    );
+    let mut found = Vec::new();
+    for &[su, sv] in &quarters {
+        for &x in &us {
+            for &y in &vs {
+                let ((x, su), (y, sv)) = (on(d.u, x, su), on(d.v, y, sv));
+                found.push(normal(Point2::new(x, y), [su, sv])?);
+            }
+        }
+    }
+    Some(found)
 }
 
 /// The natural unit normal of `face`'s net `s` at its vertex `v`, read at the parameter where
@@ -7006,6 +7128,16 @@ pub enum CornerError {
         /// The chamfer's edge.
         edge: EdgeId,
     },
+    /// The rib of a net round at a convex N x N corner on NURBS faces (row `PF6552`) is not
+    /// proved to be one its round's own face meets tangent: within the approximation tolerance
+    /// of the round's net (it is the round's own only at its ends, and leaves the net between
+    /// them as the faces bend; a rib on the net all along is row `PF7054`), its normal within half of
+    /// [`scx_make::G1_ANGLE`] of the field the corner's patch is made tangent to, the whole rib
+    /// on the round and on one side of it.
+    RibOffRound {
+        /// The round's edge.
+        edge: EdgeId,
+    },
     /// The general intersector refuses the two nets, or no branch joins the mitre's ends
     /// certified to the resolution's approximation tolerance (row `BL9n`).
     Trace(SsiError),
@@ -7107,6 +7239,10 @@ impl fmt::Display for CornerError {
             Self::Leaves { .. } => write!(
                 f,
                 "the mitre of two chamfers leaves the face of the edge between its ends"
+            ),
+            Self::RibOffRound { .. } => write!(
+                f,
+                "the corner's rib is not proved to follow its round's own face"
             ),
             Self::Trace(c) => write!(f, "the mitre of two nets is not traced: {c}"),
             Self::Fit { bound } => write!(
@@ -9668,7 +9804,28 @@ pub(crate) fn setback(
             }
         }
         let rib = if net {
-            crate::turn::rib_on_net(f, &section.curve, section.over, res, budget, stop)?
+            let ball = matches!(section.form, crate::SectionForm::Ball { .. });
+            let rib = crate::turn::rib_on_net(f, &section.curve, section.over, res, budget, stop)
+                .map_err(|e| match e {
+                // the round's own curve only at its ends: between them, on faces that bend
+                // enough, it stands off the net by more than the approximation tolerance
+                CornerError::Pcurve(_) if ball => CornerError::RibOffRound { edge },
+                e => e,
+            })?;
+            // the patch is tangent to the rib's own field: the round's face is within the rest
+            if let crate::SectionForm::Ball { centre, .. } = &section.form {
+                let (on, _) = crate::turn::net_of(f)?;
+                crate::mixed::rib_normal::prove(
+                    edge,
+                    &on,
+                    &rib.on_blend,
+                    &section.curve,
+                    centre,
+                    budget,
+                    stop,
+                )?;
+            }
+            rib
         } else {
             rib_on(f, &section.curve, section.over, res)?
         };
@@ -9691,7 +9848,8 @@ impl scx_brep::Located for CornerError {
             | Self::NotPlane { edge }
             | Self::Trim { edge }
             | Self::NotNet { edge }
-            | Self::Leaves { edge } => edge.loci(),
+            | Self::Leaves { edge }
+            | Self::RibOffRound { edge } => edge.loci(),
             Self::Trace(c0) => c0.at().loci(),
             Self::Mixed(c0) => c0.loci(),
             Self::SplitEndOffSupport { face }
@@ -10433,5 +10591,160 @@ mod leaving {
             side([0.3, 0.2, 0.1], over(0.5), false),
             Some(Ordering::Less)
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+mod creased {
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+    use super::*;
+
+    /// The net `z = |u - at|` (`across`) or `z = |v - at|` over the square 10 about `at`: two
+    /// planes meeting at a right angle in the line at `at`.
+    fn roof(at: Point2, across: bool) -> Surface {
+        let mut pts = Vec::new();
+        for i in [-1.0, 0.0, 1.0_f64] {
+            for j in [-1.0, 0.0, 1.0_f64] {
+                let z = 10.0 * if across { i.abs() } else { j.abs() };
+                pts.push([at.x + 10.0 * i, at.y + 10.0 * j, z]);
+            }
+        }
+        let knots =
+            |c: f64| KnotVector::new(1, vec![c - 10.0, c - 10.0, c, c + 10.0, c + 10.0]).unwrap();
+        let net = Net::new(3, 3, pts).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(at.x), knots(at.y), net, None).unwrap(),
+        ))
+    }
+
+    /// Row `PF6552`: a wedge from `(1, 1)` to `(-2^-34, 1)` passes the crease along the second axis
+    /// by 5.8e-11 radians, and both normals are read. With the net's first parameter 2^34 times
+    /// finer on the left the same wedge ends at `(-1, 1)`: its answer is the same. So is it with
+    /// either parameter scaled throughout, and for the wedge that stops at the crease or this
+    /// side of it. The one from there round the other way reads both as well.
+    #[test]
+    fn a_wedge_reads_the_same_normals_however_its_net_is_parameterized() {
+        let hair = 5.820_766_091_346_741e-11; // 2^-34
+        let origin = Point2::new(0.0, 0.0);
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        // `z = |x|`, the first parameter `x / left` below the crease and `x / right` above
+        let net = |[left, right]: [f64; 2], up: f64| {
+            let mut pts = Vec::new();
+            for x in [-10.0, 0.0, 10.0_f64] {
+                for y in [-10.0, 10.0] {
+                    pts.push([x, y, x.abs()]);
+                }
+            }
+            let (l, r, v) = (-10.0 / left, 10.0 / right, 10.0 / up);
+            let us = KnotVector::new(1, vec![l, l, 0.0, r, r]).unwrap();
+            let vs = KnotVector::new(1, vec![-v, -v, v, v]).unwrap();
+            let net = Net::new(3, 2, pts).unwrap();
+            Surface::Nurbs(Arc::new(NurbsSurface::new(us, vs, net, None).unwrap()))
+        };
+        // (out, back) in space, and how many of the two normals the wedge has
+        let wedges = [
+            ([1.0, 1.0], [-hair, 1.0], 2),
+            ([1.0, 1.0], [hair, 1.0], 1),
+            // along the crease: the wedge lies all on one side
+            ([1.0, 1.0], [0.0, 1.0], 1),
+            ([-hair, 1.0], [1.0, 1.0], 2),
+            ([hair, 1.0], [1.0, 1.0], 2),
+            ([1.0, 1.0], [1.0, 2.0], 1),
+            ([1.0, 2.0], [1.0, 1.0], 2),
+            // half a turn, along the crease on either side and across it
+            ([0.0, -1.0], [0.0, 1.0], 1),
+            ([0.0, 1.0], [0.0, -1.0], 1),
+            ([1.0, -1.0], [-1.0, 1.0], 2),
+        ];
+        for (out, back, want) in wedges {
+            for scale in [
+                [1.0, 1.0],
+                [hair, 1.0],
+                [1.0, hair],
+                [hair, hair],
+                [1.0 / hair, 1.0],
+            ] {
+                for up in [1.0, hair, 1.0 / hair] {
+                    let image = |[x, y]: [f64; 2]| {
+                        let to = x / if x < 0.0 { scale[0] } else { scale[1] };
+                        let line = Line2::new(origin, Vec2::new(to, y / up)).unwrap();
+                        leaves(&Curve2::Line(line), over, false)
+                    };
+                    let s = net(scale, up);
+                    let n = wedge_normals(&s, image(out), image(back)).unwrap();
+                    let two = n.iter().any(|m| (*m - n[0]).length() > 1e-9);
+                    assert_eq!(
+                        1 + usize::from(two),
+                        want,
+                        "{out:?} {back:?} {scale:?} {up}"
+                    );
+                }
+            }
+        }
+        // both images end a rounding short of the crease the wedge crosses, on either side
+        for short in [-f64::EPSILON, f64::EPSILON] {
+            let image = |[x, y]: [f64; 2]| {
+                let from = Point2::new(short, 0.0);
+                let line = Line2::new(from, Vec2::new(x, y)).unwrap();
+                let mut end = leaves(&Curve2::Line(line), over, false);
+                end.held.x = Ivl::new(short - f64::EPSILON, short + f64::EPSILON);
+                end
+            };
+            let s = net([1.0, 1.0], 1.0);
+            let n = wedge_normals(&s, image([1.0, 1.0]), image([-1.0, 1.0])).unwrap();
+            assert!(n.iter().any(|m| (*m - n[0]).length() > 1e-9), "{short}");
+        }
+    }
+
+    /// Row `PF6552`: a triangle leaves its corner at 34 and 104 degrees. A crease along the
+    /// second axis runs through it, though its middle, at 69, lies on one side: both normals
+    /// are read. One along the first axis passes it by, and one normal is.
+    #[test]
+    fn a_corner_across_a_crease_reads_both_its_normals() {
+        let doc = Document::default();
+        let pts = [[0.0, 0.0], [3.0, 2.0], [-0.5, 2.0]].map(|[x, y]| Point2::new(x, y));
+        let [a, b, c] = pts;
+        let segs = vec![
+            Segment::line(a, b),
+            Segment::line(b, c),
+            Segment::line(c, a),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+        let body = made::extrude(&region, &Frame::WORLD, span, &doc)
+            .unwrap()
+            .body;
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let mut seen = 0;
+        for f in twin.faces() {
+            for u in f.uses().filter(|_| f.uses().count() == 3) {
+                let at = u.end().point();
+                if fmath::hypot(at.x, at.y) > 1e-9 {
+                    continue;
+                }
+                let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                    panic!("a use of the twin has no pcurve");
+                };
+                let t = match u.sense() {
+                    Sense::Forward => interval.max(),
+                    Sense::Reversed => interval.min(),
+                };
+                let p = curve.point(t);
+                let kinds = [true, false].map(|across| {
+                    let n = net_normals_at(&roof(p, across), &u).unwrap();
+                    n.iter().any(|m| (*m - n[0]).length() > 1e-9)
+                });
+                assert_eq!(kinds.iter().filter(|&&two| two).count(), 1, "{kinds:?}");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 2);
     }
 }

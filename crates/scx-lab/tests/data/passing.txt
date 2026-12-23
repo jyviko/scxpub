@@ -80,15 +80,6 @@ doubt ramp_pinched_round r2
 doubt ramp_pinched_round r2_nurbs
 doubt ramp_pinched_round r6
 doubt ramp_pinched_round r6_nurbs
-doubt six_edge_vertex all_in_nurbs
-doubt six_edge_vertex mixed_nurbs
-doubt six_edge_vertex tower_in_10_nurbs
-doubt six_edge_vertex tower_in_nurbs
-doubt six_edge_vertex tower_out_nurbs
-doubt six_edge_vertex wing_x_in_nurbs
-doubt six_edge_vertex wing_x_out_nurbs
-doubt six_edge_vertex wing_y_in_nurbs
-doubt six_edge_vertex wing_y_out_nurbs
 doubt slanted_cut chamfer_pair
 doubt slanted_cut chamfer_pair_nurbs
 doubt slanted_cut chamfer_pair_seam_y
@@ -141,8 +132,6 @@ pin post_cross_cut_seam ring_seam_90_5_r1_45
 pin post_cross_cut_seam ring_seam_90_5_r1_5
 pin post_cross_cut_seam ring_seam_93
 pin post_cross_cut_seam ring_seam_95
-pin six_edge_vertex all_rounded_nurbs
-pin six_edge_vertex tall_nurbs
 pin slit_in_block run_on_nurbs
 pin slit_in_block run_on_prove_nurbs
 pin spindles one_tilt_0_1
@@ -283,7 +272,9 @@ scx six_edge_vertex concave_nurbs
 scx six_edge_vertex convex
 scx six_edge_vertex convex_nurbs
 scx six_edge_vertex tower_10_wing_x_9_5
+scx six_edge_vertex tower_10_wing_x_9_5_nurbs
 scx six_edge_vertex tower_9_wing_10_in
+scx six_edge_vertex tower_9_wing_10_in_nurbs
 scx slanted_cut flat_left_chamfer_1_6
 scx slanted_cut flat_left_chamfer_2
 scx slanted_cut flat_left_chamfer_4_5
