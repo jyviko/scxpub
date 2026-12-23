@@ -152796,3 +152796,15 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+## PF7214 as built, the wall under a dome cut off flat (2026-12-23)
+
+- A cylinder (radius 5, 10 high) under a half ball cut off flat, wall 1, the dome and the flat both open. scx refused every cut up to 13; the pin (#34154)
+  ends the wall at the tangent circle up to a cut at 13.1 and runs it on at 14. Brett, D126: it runs up to the outside of the body at every height
+  (docs/12 `capsule-cut-flat-wall-stops-short`), as under a whole dome, a flat open alone and a cone band.
+- `scx-offset` `capped.rs`: an open plane whose every edge is on one open ball, the material on the ball's side, is taken from the cavity's source with the
+  faces of `drop.rs` (`Dropped::caps`), so the cavity is that of the dome run on over it. Chosen from the faces before anything is built, one route at every height.
+- Tests, `capsule_wall.rs`, against the closed form: walls 1 and 2, cuts 10.5 to 14.5 with one where the wall's inside meets the ball, three placings of the
+  ball's seam, and the cut dome in two faces, square and leaning.
+- A design saved with the pin's 106 pi changes.
+
+sampled: none. retries: none. slow-downs: not measured (one more test of each open plane face).

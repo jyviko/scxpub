@@ -32,6 +32,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-notch-split-low-volume`](#drafted-notch-split-low-volume): a drafted extrusion whose notch splits the section in two is too small.
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
 - [`round-opening-turns-on-its-split`](#round-opening-turns-on-its-split): a block shelled open at a rounded edge is refused, or given one of two bodies, by where the round's face is split.
+- [`capsule-cut-flat-wall-stops-short`](#capsule-cut-flat-wall-stops-short): the wall under a dome cut off flat, both open, ends at the tangent circle for a low cut and at the outside for a high one.
 - [`symmetric-thicken-past-a-bend-loses-the-bend`](#symmetric-thicken-past-a-bend-loses-the-bend): a bent sheet thickened symmetrically, its axis's side past the bend's radius, loses the bend's outer round when the thickness is given along the sheet's normal; given against it, the solid is right.
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
 - [`round-fit-inside-rolling-ball`](#round-fit-inside-rolling-ball): a round between a cylinder and a sphere is fitted up to 3.7e-5 inside the rolling-ball surface, so the body is a little too small.
@@ -7104,3 +7105,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF6806): every swept point, the corner named (`CornerNotMitred`). Below `d` = 70.71, where the plane misses the line, both mitre and agree.
 - Evidence: scx-make `tests/mitre_reach.rs`, `tests/sc_b16_loft.rs`.
 - Row: PF6806 (scx's own ledge, fixed). Seen: pin 54472e42f5.
+### `capsule-cut-flat-wall-stops-short`
+
+**The shell of a cylinder under a dome cut off flat, the dome and the flat both open, changes its rule with the height of the cut.**
+- Input: a cylinder of radius 5 and height 10 under a half ball, cut off flat at a height between 10 and 15, shelled 1 inward and opened at the dome and the flat.
+- Truth: the wall's inside runs on past the tangent circle until it meets the outside of the body, as it does under the whole dome (124π): the flat for a cut under 13, the ball from there up. With u = min(cut, 13) - 10 the volume is π (106 + 9u - u^3/3): 121.33π for a cut at 12.
+- solidcore (pin 0711cd35e3): 106π for cuts at 11, 12, 12.9, 13 and 13.1, the wall ending at the tangent circle; 124π for a cut at 14. The body gains 18π somewhere between. Its test `a_capsule_open_at_a_split_dome_keeps_the_dome_up_to_the_inner_wall` asserts the first at 12.
+- scx: the closed form at every height, whatever the ball's seam and in how many faces the dome is (row PF7214; Brett, D126, 2026-12-23).
+- Evidence: `crates/scx-offset/tests/capsule_wall.rs`.

@@ -105,7 +105,7 @@ fn wrong(b: &Brep, open: &[FaceId], t: f64, want: f64, faces: usize) -> Option<S
 /// of 1 meets it at 13, one of 2 at 14.
 #[test]
 fn a_wall_under_a_cut_dome_runs_up_to_the_outside() {
-    assert!((volume_of(1.0, 12.9) / PI - 123.963_666_666_666_67).abs() < 1e-9);
+    assert!((volume_of(1.0, 12.9) / PI - 123.970_333_333_333_33).abs() < 1e-9);
     assert!((volume_of(1.0, 15.0) / PI - 124.0).abs() < 1e-12);
     let mut found = Vec::new();
     for ball in BALLS {
