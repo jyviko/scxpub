@@ -884,19 +884,24 @@ fn railed(a: &Curve, oa: Extent1d, b: &Curve, ob: Extent1d) -> Vec<PairZero> {
 fn a_run_with_more_crossings_than_halvings_is_not_proved_and_keeps_those_found() {
     const N: usize = 2050;
     let k = 2.0_f64.powi(-26);
-    let pieces: Vec<[f64; 4]> = (0..N)
+    let mut pieces: Vec<[f64; 4]> = (0..N)
         .map(|i| {
             // (s - 1/4)(s - 1/2)(s - 3/4) in Bernstein form
             let c = if i % 2 == 0 { k } else { -k };
             [-3.0, 13.0 / 3.0, -13.0 / 3.0, 3.0].map(|y| c * y / 32.0)
         })
         .collect();
+    // then off the line and back across it, once, in the middle of the last piece
+    pieces.push([pieces[N - 1][3], 0.1, 0.1, 0.1]);
+    pieces.push([0.1, 0.1, -0.1, -0.1]);
     let wave = cubics(&pieces);
-    let over = ext(0.0, N as f64);
-    let axis = segment(p(-1.0, 0.0, 0.0), p(N as f64 + 1.0, 0.0, 0.0));
-    let truth: Vec<f64> = (0..N)
+    let long = pieces.len() as f64;
+    let over = ext(0.0, long);
+    let axis = segment(p(-1.0, 0.0, 0.0), p(long + 1.0, 0.0, 0.0));
+    let mut truth: Vec<f64> = (0..N)
         .flat_map(|i| [0.25, 0.5, 0.75].map(|s| i as f64 + s))
         .collect();
+    truth.push(long - 0.5);
     let unit = ext(0.0, 1.0);
     for (i, found) in [
         railed(&wave, over, &axis, unit),
@@ -921,7 +926,8 @@ fn a_run_with_more_crossings_than_halvings_is_not_proved_and_keeps_those_found()
                 None => left.push([w.min(), w.max()]),
             }
         }
-        assert!(met.iter().any(|n| *n == 1) && met.iter().all(|n| *n <= 1));
+        assert!(met.last() == Some(&1), "the crossing found apart from them");
+        assert!(met.iter().all(|n| *n <= 1), "one answered twice");
         assert!(!left.is_empty());
         for (x, n) in truth.iter().zip(&met) {
             assert!(

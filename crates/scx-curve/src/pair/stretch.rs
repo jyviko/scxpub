@@ -74,14 +74,14 @@ impl Piece {
         Self { exact, ..self }
     }
 
-    /// Whether its running parameter runs over the whole of `z`'s.
-    fn runs_over(&self, z: &PairZero) -> bool {
-        let [[s0, s1], [t0, t1]] = self.within;
-        let [s, t] = z.within;
+    /// The box's range of the parameter that runs, and `z`'s.
+    const fn runs(&self, z: &PairZero) -> [[f64; 2]; 2] {
+        let [s, t] = self.within;
+        let [zs, zt] = z.within;
         if self.by_s {
-            s0 <= s.min() && s.max() <= s1
+            [s, [zs.min(), zs.max()]]
         } else {
-            t0 <= t.min() && t.max() <= t1
+            [t, [zt.min(), zt.max()]]
         }
     }
 }
@@ -403,9 +403,12 @@ pub(super) fn settle(
     let near: Vec<PairZero> = near
         .into_iter()
         .filter(|z| {
-            !pieces
-                .iter()
-                .any(|p| across(p, z) && (long.is_none() || p.runs_over(z)))
+            let mut on = pieces.iter().filter(|p| across(p, z));
+            if long.is_none() {
+                on.next().is_none()
+            } else {
+                !covered(&on.collect::<Vec<_>>(), z)
+            }
         })
         .collect();
     // union-find over the pieces, swept in order of `s` so only pieces whose `s` ranges
@@ -483,6 +486,21 @@ pub(super) fn settle(
         }
     }
     out
+}
+
+/// Whether pieces of `on`, which `z` lies on, run over the whole of it one after another.
+fn covered(on: &[&Piece], z: &PairZero) -> bool {
+    [true, false].into_iter().any(|by_s| {
+        let runs = || on.iter().filter(|p| p.by_s == by_s).map(|p| p.runs(z));
+        let Some([_, [lo, hi]]) = runs().next() else {
+            return false;
+        };
+        let mut at = lo;
+        while let Some(next) = runs().find_map(|[[a, b], _]| (a <= at && at < b).then_some(b)) {
+            at = next;
+        }
+        at >= hi
+    })
 }
 
 /// Whether an end of either piece lies on the other's curve: within its box along the
