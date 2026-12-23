@@ -40,7 +40,8 @@ fn wall(x: f64, y0: f64, y1: f64, bow: f64) -> Surface {
 }
 
 /// Walls `s` short of the corner cross the patch along `lean s`: a curve of that length, or one
-/// touch where that is within the resolution. Walls as far past the corner meet nothing.
+/// touch where that is within the resolution. Walls as far past the corner meet nothing, or touch it
+/// where they pass within the resolution.
 #[test]
 fn a_wall_across_a_sharp_corner_meets_it_however_short_the_stretch() {
     let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
@@ -79,6 +80,8 @@ fn a_wall_across_a_sharp_corner_meets_it_however_short_the_stretch() {
                         };
                         let n = [t.branches.len(), t.touches.len(), t.coincident.len()];
                         let want = match (short, chord > 1e-5) {
+                            // A miss within the resolution may be a touch.
+                            (false, _) if s < 1e-5 && n == [0, 1, 0] => n,
                             (false, _) => [0, 0, 0],
                             (true, true) => [1, 0, 0],
                             (true, false) => [0, 1, 0],
@@ -160,4 +163,51 @@ fn a_wall_that_runs_close_along_a_side_past_the_corner_is_settled() {
             assert_eq!(asked(&w, &p), ([0; 3], false), "{off} {slope} swapped");
         }
     }
+}
+
+/// Walls that cut a patch's corner off, square or skewed: the line runs from past one side to past
+/// the next, not across the patch between opposite sides, and is over it for `s` of its length in
+/// either parameter. However short that is, it is a curve as long as the stretch, or one touch
+/// where that is within the resolution. As far past the corner there is nothing, or a touch where
+/// the wall passes within the resolution.
+#[test]
+fn a_wall_that_cuts_a_corner_off_meets_it_however_short_the_stretch() {
+    let mut wrong = Vec::new();
+    for x0 in [0.0, 1000.0] {
+        for (skew, high) in [(0.0, 1.0), (0.5, 1.0), (1.0, 0.5), (-0.5, 1.0)] {
+            let at = |u: f64, v: f64| [x0 + u + skew * v, high * v, 0.0];
+            let p = net(
+                [2, 2],
+                vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)],
+            );
+            for s in [2e-6, 5e-6, 9e-5, 1e-3, 1e-2] {
+                for (a, b) in [(0.3, 0.55), (0.71, 0.13)] {
+                    for short in [true, false] {
+                        let s = if short { s } else { -s };
+                        // u + v = 2 - s, over the patch from (1, 1 - s) to (1 - s, 1).
+                        let ([x, y, _], [z, w, _]) =
+                            (at(1.0 + a, 1.0 - s - a), at(1.0 - s - b, 1.0 + b));
+                        let wall = net(
+                            [2, 2],
+                            vec![[x, y, -1.0], [x, y, 1.0], [z, w, -1.0], [z, w, 1.0]],
+                        );
+                        let chord = f64::hypot(skew - 1.0, high) * s.abs();
+                        // How far the line passes from the corner.
+                        let off = high * s.abs() / f64::hypot(skew - 1.0, high);
+                        for (n, owed) in [asked(&p, &wall), asked(&wall, &p)] {
+                            let ok = match (short, chord > 1e-5) {
+                                (true, true) => n == [1, 0, 0],
+                                (true, false) => n == [0, 1, 0],
+                                (false, _) => n == [0; 3] || (n == [0, 1, 0] && off <= 1e-5),
+                            };
+                            if !ok || owed {
+                                wrong.push(format!("{x0} {skew} {high} {s:e} {a}: {n:?} {owed}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
