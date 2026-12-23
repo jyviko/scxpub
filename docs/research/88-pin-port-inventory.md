@@ -150367,7 +150367,7 @@ sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured
 ## PF7437 as built (12-23): a held chamfer's rail takes the feet's own slope at its net's knots
 - Case: the case lab's `hole_rim_over_round`, chamfers on NURBS sides under Prove (block 50 x 50 x 10, its top edge rounded R, a hole r 5 at hx, its rim chamfered d). The volumes were right; the Full check left the bodies undecided. At hx 11,
   d 8.1 the rail's pcurve on the round ran 2.18e-3 mm along the face from its edge, at hx 10, d 8 1.76e-3.
-- **Which curve is out:** the pcurve. Against the feet solved at 61 places of the rail (hx 11, d 8.1) the edge is within 5.5e-7 and the traced rail within 1.4e-6; the pcurve is off between its nodes and right at them.
+- **Which curve is out:** the pcurve. Against the feet solved at 61 places of the rail (hx 11, d 8.1) the edge is within 2.9e-6 and the traced rail within 2.8e-6; the pcurve is off between its nodes and right at them.
 - **Cause.** The pcurve is the Hermite through the feet at the net's knots, with the slope `Blend::feet_jet` gives there. That slope came from the station's series, which holds a held chamfer's lengths (`Size::Chords`) still along the edge
   (the gap PF5550 names for the nets). At this rail's knots it was up to 3e-2 off. Sample had the same slopes: at hx 14.5, d 8 its rail stood 2.2e-3 off as well, stated and warned, never refused.
 - Now: where a chamfer is held along its faces' sections (`Blend::held_along`), `feet_jet` takes the differences of the feet themselves, as the sampled trace's knots do. Every other blend keeps the series.
