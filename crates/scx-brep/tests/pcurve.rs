@@ -3736,3 +3736,38 @@ fn a_proved_spline_off_its_surface_between_samples_records_its_gap() {
         }
     }
 }
+
+/// A face's surface put again within a bound: every use of the face carries the bound on, and
+/// no other's; a distance that is no bound changes nothing.
+#[test]
+fn a_restated_surface_widens_its_uses_by_its_bound() {
+    let made = generate(Kind::Block, 1, 1).unwrap();
+    let (body, _) = made.draft.finish(&doc()).unwrap();
+    let mut d = body.edit();
+    let (f, s) = body
+        .faces()
+        .next()
+        .map(|f| (f.id(), f.surface().clone()))
+        .unwrap();
+    let widths = |b: &Brep, f| -> Vec<f64> {
+        let rec = b.face(f).unwrap().record().clone();
+        rec.loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .map(|u| u.bound.as_ref().map_or(0.0, |r| r.acc.length().mm()))
+            .collect()
+    };
+    for by in [f64::NAN, f64::INFINITY, -1.0] {
+        assert_eq!(d.restate_surface(f, s.clone(), by), None, "{by}");
+    }
+    for by in [0.0, 1e-9, 2e-9] {
+        d.restate_surface(f, s.clone(), by).unwrap();
+    }
+    let (got, _) = d.finish(&doc()).unwrap();
+    for (g, b) in got.faces().zip(body.faces()) {
+        let by = if g.id() == f { 3e-9 } else { 0.0 };
+        for (x, y) in widths(&got, g.id()).iter().zip(widths(&body, b.id())) {
+            assert!(*x >= y + by && *x <= y + by * (1.0 + 1e-9), "{x} {y} {by}");
+        }
+    }
+}

@@ -153384,3 +153384,41 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   `the_gap_where_a_nets_copies_meet_is_part_of_the_way` (gaps of 0, 5e-6 and, by a stated period, 5e-5; both orders; scx-nurbs-surface
   `the_gap_at_a_cut_bounds_how_far_its_ends_are_apart`),
   `a_rim_that_starts_past_a_closed_nets_seam_is_put_on_it_within_its_reach`.
+
+## PF7262 as built (2026-12-23): the same blend on walls written as NURBS surfaces
+
+- Fault: the bodies of PF7084 with smaller second bores, their faces written as nets, were refused (`blend_unrolled`), promotion on or off.
+  solidcore builds 5.5 rounded 1 (4734.450041) and 5.9 rounded 0.5 (4567.569714) and refuses 5.9 rounded 1.5 (`TooLarge`).
+- PF7084's columns take nets as they stand; no exact surface is put in their place, so the route is the same with promotion on or off.
+  - A net ends where its control points do. Each net wall is carried on by its own end pieces (`scx_surface::extend`) until no side of it
+    stands in a column's box (`past_face::carried_on`); the knots at the joint, where the surface is one polynomial piece, are taken out
+    within rounding (`joined_up`).
+  - A wall's material is its solid side in a box of the column and a point of the blended edge. The wall runs through that point, so it
+    crosses the box; the column alone it may pass by (a chamfer at 45 degrees below). A net that does not divide the box is refused.
+  - The face the blend passes is not asked whether it is a plane. A contact is past it where it is over every control point of the face
+    along a normal of it (`level`). A net wall is taken unless its control points all lie within the part's tolerance of one plane; one so
+    flat is no wall of this route, as a plane is none.
+- The two changes this needed in `scx-brep`, for every operation, are the section before this one.
+- A carried net is the wall's own within a certified bound, the continuation's rounding and what taking out the joint's knots moves
+  (`Draft::restate_surface`): every use of the wall grows by it, so the bound is on the result's edges. PF7071's debt does not arise: these walls
+  are nets by definition, not fits that state an estimate.
+- pin-shape: none. Pin route: the march runs on supports carried past their domains (`offset_surface::extend_toward`) and the overhang is cut
+  off by `trim_at_creases`. Not ported, as for PF7084.
+- sampled: the extent of the columns and of the carried nets (64 stations): they size, and no bound rests on them. A net sized too small does
+  not divide its box, and the blend is refused.
+  retries: none.
+- Tests: scx-blend `crossed_bores_lean` (nets, all three rounds and the chamfer in both modes, seam at 0 and 45, a dented
+  wall that is no cylinder, a net that stops short of its trim: within the resolution it builds, past it no body closes); scx-brep
+  `a_restated_surface_widens_its_uses_by_its_bound`; `a_bulge_between_a_nets_nine_points_is_seen`; the case lab's three `crossed_bores` twins.
+- slow-downs: on net walls only, the stations read twice, the net extended again a step at a time, and a prism, a split and a common part
+  per wall and column (`// perf:` at each). The blend alone (instructions:u, release, one machine), on nets and on the cylinders:
+
+  | second bore, round | Sample, nets | Sample, cylinders | Prove, nets | Prove, cylinders |
+  |---|---|---|---|---|
+  | 5.5, 1 | 10.45G | 4.87G | 50.84G | 49.64G |
+  | 5.9, 0.5 | 12.20G | 6.09G | 65.95G | 64.77G |
+  | 5.9, 1.5 | 12.32G | 7.43G | 61.12G | 62.12G |
+  | 5.5, 1, seam at 45 degrees | 13.34G | 5.03G | 58.33G | 53.95G |
+
+  solidcore's blend alone on the same nets (instructions:u, release, one core, up to its first volume read, less the same run without the
+  blend): 8.50G for 5.5 rounded 1 and 8.64G for 5.9 rounded 0.5. So Sample costs 1.2 and 1.4 times solidcore's.

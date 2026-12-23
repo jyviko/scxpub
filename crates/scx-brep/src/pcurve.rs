@@ -527,6 +527,31 @@ impl Draft {
         .ok_or_else(absent)
     }
 
+    /// Puts `surface`, within `by` (mm) of `face`'s own at every parameter of the face, in its
+    /// place: a net written again on other knots, or carried on past its ends. The loops and
+    /// their pcurves stay, and each use's bound grows by `by`, so what is built on the face
+    /// carries the distance (row `PF7262`). `None`, with nothing changed, where the draft holds
+    /// no such face or `by` is no bound.
+    #[must_use]
+    pub fn restate_surface(&mut self, face: FaceId, surface: Surface, by: f64) -> Option<()> {
+        if !(by >= 0.0 && by.is_finite()) {
+            return None;
+        }
+        let mut bounds = Vec::new();
+        if by > 0.0 {
+            for u in self.face(face)?.record().loops.iter().flat_map(|l| &l.uses) {
+                bounds.push(Some(widened(u.bound.as_deref(), by)?));
+            }
+        }
+        self.edit_face(face, |rec| {
+            rec.surface = surface;
+            let uses = rec.loops.iter_mut().flat_map(|l| &mut l.uses);
+            for (u, b) in uses.zip(bounds) {
+                u.bound = b;
+            }
+        })
+    }
+
     /// [`Draft::exact_loops`], resolving only the uses `kept` does not hold already and
     /// keeping those it resolves: the same records. A caller rewriting one face after each
     /// change to a few of its edges calls [`KeptUses::take`] on each edge it changed (its
