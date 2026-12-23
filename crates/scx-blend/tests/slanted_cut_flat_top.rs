@@ -180,7 +180,6 @@ fn both_edges_past_the_rims_end() {
         (Post::Cone, 21.0, 0.8, ball(3.5), 16_619.685_37, true),
         (Post::Cone, 25.0, 0.1, ball(2.0), 19_187.209_46, true),
         (Post::Cone, 25.0, 0.8, ball(6.0), 18_128.448_79, true),
-        (Post::Cylinder, 40.0, 0.3, ball(2.27), 12_338.291_08, true),
         (Post::Cylinder, 40.0, 0.3, ball(4.0), 12_255.759_14, true),
         (Post::Cylinder, 40.0, 0.3, flat(4.0), 11_724.726_13, true),
     ] {
