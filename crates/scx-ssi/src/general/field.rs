@@ -4392,6 +4392,75 @@ fn touches(
     Ok(out_touches)
 }
 
+/// `near` without the contacts at a net pole that a traced arc runs to (module docs, "Net
+/// pole"; row PF4788): the pole is then a point of that arc's branch, and the squares beside
+/// it need not report it, as they do not where their quotient off the pole has no zero. A
+/// square past the curve's direction there still has one where that direction is its own side
+/// (a ball's seam meridian tangent to the wall it is centred on: the curve leaves each pole
+/// along the seam), and its two poles' contacts, in squares that share a side, were read as one
+/// contact a diameter wide and refused. Dropped only where proved: every zero of the square
+/// lies within `tol` of the pole's point, on whose side the square is, and an arc ends within
+/// `tol` of that point on the same side and leaves it.
+///
+/// perf: one scan of the arcs per critical square on a pole side.
+fn off_traced_poles(
+    ns: &Surface,
+    ns_box: &Extent2d,
+    poles: [bool; 4],
+    near: Vec<Near>,
+    arcs: &[ArcOut],
+    tol: f64,
+) -> Vec<Near> {
+    let on_side = |p: Point2| {
+        [
+            p.x == ns_box.x_min(),
+            p.x == ns_box.x_max(),
+            p.y == ns_box.y_min(),
+            p.y == ns_box.y_max(),
+        ]
+    };
+    let runs_to = |k: usize, pole: Point3| {
+        let ends_there = |uv: Point2| {
+            // The arc's end is a root on the square's edge, which stands off the pole's side by
+            // the root's own error: it is told by its place in space, on the pole's half.
+            let near_side = match k {
+                0 => uv.x < ns_box.mid().x,
+                1 => uv.x > ns_box.mid().x,
+                2 => uv.y < ns_box.mid().y,
+                _ => uv.y > ns_box.mid().y,
+            };
+            near_side && ns.point(uv).distance(pole) <= tol
+        };
+        arcs.iter().any(|a| {
+            let ends = [a.verts.first(), a.verts.last()];
+            ends.into_iter().flatten().any(|v| ends_there(v.0))
+                && a.verts.iter().any(|v| ns.point(v.0).distance(pole) > tol)
+        })
+    };
+    near.into_iter()
+        .filter(|n| {
+            let Some(z) = n.zeros else { return true };
+            let corners = [n.rect.min(), n.rect.max()].map(on_side);
+            !(0..4).any(|k| {
+                let side = corners.iter().any(|c| c.get(k) == Some(&true));
+                if !side || poles.get(k) != Some(&true) {
+                    return false;
+                }
+                let mid = n.rect.mid();
+                let pole = ns.point(match k {
+                    0 => Point2::new(ns_box.x_min(), mid.y),
+                    1 => Point2::new(ns_box.x_max(), mid.y),
+                    2 => Point2::new(mid.x, ns_box.y_min()),
+                    _ => Point2::new(mid.x, ns_box.y_max()),
+                });
+                let far = Extent3d::hull([z.min(), z.max(), pole])
+                    .map_or(f64::INFINITY, |h| diagonal(&h));
+                far <= tol && runs_to(k, pole)
+            })
+        })
+        .collect()
+}
+
 /// A touch group's member to answer when none has its coincidence proved by the field:
 /// where `W^k` vanishes at the deepest point (a collapsed corner of the net) the field
 /// cannot decide it, so the point's foot on the field side does, within half the
@@ -5772,6 +5841,8 @@ pub(super) fn traced(
         rule,
         margined: std::sync::OnceLock::new(),
     };
+    // A contact at a net pole a traced arc runs to is that arc's end (row PF4788).
+    let near = off_traced_poles(ns, &ns_box, poles, near, &arcs, tol);
     let found = match touches(&out, &near, &arcs, tol, budget, stop) {
         Ok(t) => t,
         Err(e) => {

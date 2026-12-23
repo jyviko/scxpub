@@ -1434,3 +1434,496 @@ fn a_leftover_seed_beside_a_reached_junction_is_its_point_by_the_pin_s_reach() {
         [o]
     ));
 }
+
+/// The unit square flat at `z = 0`, and one that stands on its middle line `y = 1/2` as high
+/// above as below, both on parameters of `[0, 1]`: they cross along that whole line, a row
+/// of the grid [`super::cross_inside`] looks on (row PF4788).
+fn squares_crossing_on_the_middle_row() -> [(Surface, Extent2d); 2] {
+    let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let flat = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    let up = Plane::new(frame([0.0, 0.5, -0.5], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]));
+    [(Surface::Plane(flat), e), (Surface::Plane(up), e)]
+}
+
+fn seen_to_cross(
+    [(a, ae), (b, be)]: &[(Surface, Extent2d); 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    super::cross_inside([a, b], [ae, be], 1e-5, budget, stop)
+}
+
+/// Every place of one square on the crossing is within the tolerance of the other, so no two
+/// neighbours of the grid lie on opposite sides: the places either side of the row do.
+#[test]
+fn a_crossing_on_a_row_of_the_grid_is_seen() {
+    let pair = squares_crossing_on_the_middle_row();
+    let mid = scx_num::vector2d::Point2::new(0.25, 0.5);
+    assert_eq!(pair[1].0.point(mid), Point3::new(0.25, 0.5, 0.0));
+    let [(a, ae), (b, be)] = &pair;
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let t = intersect(a, ae, b, be, acc(), res(), zone(), &mut budget, &stop).unwrap();
+    assert_eq!(t.branches.len(), 1, "{t:?}");
+    assert!(seen_to_cross(&pair, &mut budget, &stop).unwrap());
+}
+
+/// A ball that rises through the square between the grid's places: a circle 2e-3 across.
+fn a_ball_a_hair_through_the_square() -> [(Surface, Extent2d); 2] {
+    let [(flat, e), _] = squares_crossing_on_the_middle_row();
+    // Its top stands 2e-5 over the square, on a circle 2e-3 across at (0.3, 0.3); its poles lie
+    // level, and the top a sixteenth of a turn from its seam, between two of its own places.
+    let (r, turn) = (0.025, TAU / 16.0);
+    let seam = [-scx_num::fmath::sin(turn), 0.0, scx_num::fmath::cos(turn)];
+    let ball = Sphere::new(
+        frame([0.3, 0.3, 2e-5 - r], [0.0, 1.0, 0.0], seam),
+        mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    let belt = Extent2d::from_bounds(0.0, 0.25, 1.0, 0.75).unwrap();
+    let over = Point3::new(0.3, 0.3, 1.0);
+    let top = ball.point(ball.invert(over, Some(&belt)).into_foot().at);
+    assert!((top.z - 2e-5).abs() < 1e-12, "{top:?}");
+    [(flat, e), (Surface::Sphere(ball), belt)]
+}
+
+/// A crossing narrower than the grid is not seen, by either patch's grid: the grid's `false`
+/// excludes nothing. An empty search of the pair is then an answer under Sample alone, a
+/// sampled one; under Prove and Defer it is none, as the ball does not keep to one side.
+#[test]
+fn an_empty_search_is_no_answer_under_prove_where_the_patches_cross() {
+    use scx_num::cert::{DecisionSite, Proofs};
+
+    let pair = a_ball_a_hair_through_the_square();
+    let stop = Stop::new();
+    assert!(!seen_to_cross(&pair, &mut Budget::unlimited(), &stop).unwrap());
+    let [(a, ae), (b, be)] = &pair;
+    let mut budget = Budget::unlimited();
+    let survey = super::Survey::new(a, ae, b, be, acc(), res(), &mut budget, &stop).unwrap();
+    let mut stands = |rule: super::Rule| {
+        super::empty_stands(
+            rule,
+            |budget| seen_to_cross(&pair, budget, &stop),
+            |budget| survey.candidates().one_sided(budget, &stop),
+            &mut budget,
+        )
+    };
+    assert!(!stands(super::Rule::CERTIFIED).unwrap());
+    let sampled = Proofs::Sample
+        .fork_decision(
+            DecisionSite::MarchCert,
+            &mut Budget::unlimited(),
+            (),
+            |_, ()| -> Result<bool, super::Refusal> { unreachable!("Sample takes the arm") },
+            |_, lic, ()| {
+                stands(super::Rule::sampled(lic))
+                    .map(|t| lic.unproved(t))
+                    .map_err(super::Refusal::from)
+            },
+        )
+        .unwrap()
+        .settle_with(|_| ());
+    assert!(sampled);
+}
+
+/// The budget and the stop end the look wherever they run out, at its last foot too.
+#[test]
+fn the_budget_and_the_stop_end_the_look_for_a_crossing() {
+    let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let net = |z: f64| {
+        let p = Plane::new(frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+        (Surface::Nurbs(Arc::new(p.to_nurbs(&e).unwrap())), e)
+    };
+    let pair = [net(0.0), net(0.1)];
+    let mut budget = Budget::unlimited();
+    assert!(!seen_to_cross(&pair, &mut budget, &Stop::new()).unwrap());
+    let work = budget.used();
+    for short in [1, work / 2, work - 1] {
+        let cut = seen_to_cross(&pair, &mut Budget::new(short), &Stop::new());
+        assert!(matches!(cut, Err(SsiError::Budget(_))), "{short}: {cut:?}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let cut = seen_to_cross(&pair, &mut Budget::unlimited(), &stop);
+    assert!(matches!(cut, Err(SsiError::Stopped)), "{cut:?}");
+}
+
+/// Two patches that meet along a side of both are proved to have no crossing, either way round
+/// and as nets: a cylinder's quarter that leaves a plane's end tangent to it, going on from it or
+/// turned back under it, as a sweep's walls do. Where the plane goes on past the line on both sides, the
+/// quarter's side lies on its inside, and that is not proved although the quarter keeps to
+/// one side: what goes on from that side of it may be on the other. Nor are a quarter through
+/// the plane and one that crosses it by less than a grid shows (row PF4788).
+#[test]
+fn a_side_of_both_patches_is_told_from_one_that_ends_on_the_other() {
+    let one_sided =
+        |pair: &_| proved_one_sided(pair, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let flat = |[from, to]: [f64; 2]| {
+        let p = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+        let e = Extent2d::from_bounds(from, -1.0, to, 1.0).unwrap();
+        (Surface::Plane(p), e)
+    };
+    // The cylinder's ruling at its start is the line x = z = 0, `up` over the plane.
+    let under = |up: f64| {
+        let wall = Cylinder::new(
+            frame([0.0, -0.5, up - 0.5], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            mm(0.5),
+            Sense::Forward,
+        )
+        .unwrap();
+        let quarter = wall
+            .invert(Point3::new(1.0, 0.5, up - 0.5), None)
+            .into_foot()
+            .at;
+        let e = Extent2d::from_bounds(0.0, 0.0, quarter.x, quarter.y).unwrap();
+        (Surface::Cylinder(wall), e)
+    };
+    let net = |(s, e): (Surface, Extent2d)| (Surface::Nurbs(Arc::new(s.to_nurbs(&e).unwrap())), e);
+    for (at, to, up, want) in [
+        ("going on", [-1.0, 0.0], 0.0, true),
+        ("turned back", [0.0, 1.0], 0.0, true),
+        ("ends on it", [-1.0, 1.0], 0.0, false),
+        ("through", [-1.0, 1.0], 1e-3, false),
+    ] {
+        assert_eq!(one_sided(&[flat(to), under(up)]), want, "{at}");
+        assert_eq!(one_sided(&[under(up), flat(to)]), want, "{at}, turned");
+        assert_eq!(
+            one_sided(&[net(flat(to)), net(under(up))]),
+            want,
+            "{at}, nets"
+        );
+    }
+    assert!(!one_sided(&squares_crossing_on_the_middle_row()));
+}
+
+/// Whether the survey's pairs of `pair` prove that no crossing of the patches cuts either,
+/// the survey itself on a budget of its own.
+fn proved_one_sided(
+    [(a, ae), (b, be)]: &[(Surface, Extent2d); 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    let whole = &mut Budget::unlimited();
+    super::Survey::new(a, ae, b, be, acc(), res(), whole, &Stop::new())
+        .unwrap()
+        .candidates()
+        .one_sided(budget, stop)
+}
+
+/// A net bent like a U on its side that crosses the plane `z = 0` at right angles along
+/// `x = z = 0`, where two of its cells join: the one cell lies under the plane and the other
+/// over it, and each is on the same side of the plane seen along its own normal.
+fn a_bend_through_the_plane() -> [(Surface, Extent2d); 2] {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    let third = 1.0 / 3.0;
+    let bend = [
+        (1.0, -1.0),
+        (third, 0.0),
+        (0.0, -1.0),
+        (0.0, 0.0),
+        (0.0, 1.0),
+        (third, 0.0),
+        (1.0, 1.0),
+    ];
+    let points = bend
+        .into_iter()
+        .flat_map(|(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let u = vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let a = NurbsSurface::new(
+        KnotVector::new(3, u).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(7, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let e = Extent2d::from_bounds(-1.0, 0.0, 1.0, 1.0).unwrap();
+    let flat = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    [
+        (
+            Surface::Nurbs(Arc::new(a)),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+        ),
+        (Surface::Nurbs(Arc::new(flat.to_nurbs(&e).unwrap())), e),
+    ]
+}
+
+/// A square net of degrees `(1, 1)`, or `(2, 1)` for three rows, over the unit square.
+fn ruled(rows: &[[f64; 2]]) -> (Surface, Extent2d) {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    let points = rows
+        .iter()
+        .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let deg = rows.len() - 1;
+    let ends = |deg: usize| [vec![0.0; deg + 1], vec![1.0; deg + 1]].concat();
+    let s = NurbsSurface::new(
+        KnotVector::new(deg, ends(deg)).unwrap(),
+        KnotVector::new(1, ends(1)).unwrap(),
+        Net::new(rows.len(), 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    (Surface::Nurbs(Arc::new(s)), e)
+}
+
+/// Patches that cross are never proved to keep to one side, and their empty
+/// search under Prove and Defer is no answer (row PF4788): where the crossing runs along a side of two
+/// cells, each on one side of the other patch by its own normal; where it is a hair long,
+/// so that every part of the patches near it is within the coincidence; and where it is a side of the
+/// one patch, across the inside of the other, which is flat or bowed so that both its halves are over
+/// the first, at a right angle or a small one: the first patch is on one side of the second then,
+/// and so is the next one, that goes on from that side.
+#[test]
+fn a_crossing_is_not_proved_one_sided_and_its_empty_search_is_no_answer() {
+    let bend = a_bend_through_the_plane();
+    // A strip 1e-7 wide that stands through the plane at a third of its width.
+    let [_, (plane, e)] = bend.clone();
+    let third = 1.0 / 3.0;
+    let up = Plane::new(frame([0.0, third, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    let strip = Extent2d::from_bounds(third, -0.3, third + 1e-7, 0.47).unwrap();
+    let hair = [(Surface::Plane(up), strip), (plane, e)];
+    let half = ruled(&[[0.0, 0.0], [1.0, 0.0]]);
+    let wall = ruled(&[[0.0, -1.0], [0.0, 1.0]]);
+    let bowed = ruled(&[[1.0 / 64.0, -1.0], [-1.0 / 64.0, 0.0], [1.0 / 64.0, 1.0]]);
+    let leant = ruled(&[[-1.0, -1e-3], [1.0, 1e-3]]);
+    let mut wrong = Vec::new();
+    for (at, [a, b]) in [
+        ("bend", bend),
+        ("hair", hair),
+        ("side on a wall", [half.clone(), wall]),
+        ("side on a bowed wall", [half.clone(), bowed]),
+        ("side on a leaning sheet", [half, leant]),
+    ] {
+        for (way, pair) in [
+            ("as given", [a.clone(), b.clone()]),
+            ("swapped", [b.clone(), a.clone()]),
+        ] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let proved = proved_one_sided(&pair, &mut budget, &stop).unwrap();
+            let [(a, ae), (b, be)] = &pair;
+            let found = super::searched(
+                [a, b],
+                [ae, be],
+                acc(),
+                res(),
+                zone(),
+                super::Rule::CERTIFIED,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+            let empty = found.is_some_and(|t| t.branches.is_empty());
+            if proved || empty {
+                wrong.push(format!(
+                    "{at}, {way}: proved {proved}, empty search taken {empty}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The look at how patches meet is metered and polled at every pair, those proved as they stand
+/// too: two squares side by side need no halving, and the bend some.
+#[test]
+fn the_budget_and_the_stop_end_the_look_for_one_side() {
+    let flat = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    let e = |x: f64| Extent2d::from_bounds(x, -1.0, x + 1.0, 1.0).unwrap();
+    let joined = [
+        (Surface::Plane(flat), e(0.0)),
+        (Surface::Plane(flat), e(1.0)),
+    ];
+    for pair in [joined, a_bend_through_the_plane()] {
+        let mut budget = Budget::unlimited();
+        proved_one_sided(&pair, &mut budget, &Stop::new()).unwrap();
+        let work = budget.used();
+        assert!(work > 0);
+        for short in [0, work / 2, work - 1] {
+            let cut = proved_one_sided(&pair, &mut Budget::new(short), &Stop::new());
+            assert!(matches!(cut, Err(SsiError::Budget(_))), "{short}: {cut:?}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let cut = proved_one_sided(&pair, &mut Budget::unlimited(), &stop);
+        assert!(matches!(cut, Err(SsiError::Stopped)), "{cut:?}");
+    }
+}
+
+/// Two nets of 65 strips each, across each other on one square, make 4225 pairs of pieces flat as they
+/// stand: more than the look takes on, so it ends, within its work. One strip fewer each way is
+/// taken.
+#[test]
+fn more_flat_pairs_than_the_limit_end_the_look() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    let sheet = |count: usize, across: bool| {
+        let at = |i: usize| i as f64 / count as f64;
+        let many = [vec![0.0], (0..=count).map(at).collect(), vec![1.0]].concat();
+        let (many, one) = (
+            KnotVector::new(1, many).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        );
+        let points = |us: &[f64], vs: &[f64]| -> Vec<[f64; 3]> {
+            us.iter()
+                .flat_map(|&u| vs.iter().map(move |&v| [u, v, 0.0]))
+                .collect()
+        };
+        let (long, ends) = ((0..=count).map(at).collect::<Vec<_>>(), [0.0, 1.0]);
+        let s = if across {
+            let net = Net::new(count + 1, 2, points(&long, &ends)).unwrap();
+            NurbsSurface::new(many, one, net, None)
+        } else {
+            let net = Net::new(2, count + 1, points(&ends, &long)).unwrap();
+            NurbsSurface::new(one, many, net, None)
+        };
+        let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        (Surface::Nurbs(Arc::new(s.unwrap())), e)
+    };
+    for (count, taken) in [(64, true), (65, false)] {
+        let [(a, ae), (b, be)] = [sheet(count, true), sheet(count, false)];
+        let (whole, stop) = (&mut Budget::unlimited(), Stop::new());
+        let found = super::Candidates::new(&a, &ae, &b, &be, acc(), res(), whole, &stop).unwrap();
+        assert_eq!(found.pairs().len(), count * count);
+        let mut budget = Budget::unlimited();
+        let flat = found.flat_pairs(&mut budget, &stop).unwrap();
+        assert_eq!(flat.map(|f| f.len()), taken.then_some(count * count));
+        assert!(budget.used() <= 4097, "{count}: {}", budget.used());
+    }
+}
+
+/// A stretch of a side is let go only where it has one end at most: `m` a part that meets the other
+/// patch, `e` one that may hold an end, `b` both, `.` neither.
+#[test]
+fn a_stretch_between_two_ends_of_a_side_is_kept() {
+    for (parts, free) in [
+        ("e....e", true),
+        ("bmm..e", true),
+        ("e..mme", true),
+        ("e.mm.e", true),
+        ("bmm.mmb", true),
+        ("bbm..e", true),
+        ("bmmmmb", false),
+        ("emmmme", false),
+        ("e.emme.e", false),
+        ("e.bmmb.e", false),
+        ("bmbm.e", false),
+        ("bmembe", false),
+        ("bmm.eme", false),
+    ] {
+        assert_eq!(super::pieces::free(parts), free, "{parts}");
+    }
+}
+
+/// The distance a pair is proved not to exceed is one in space, whatever the direction's own length
+/// is: two squares apart by a little under and a little over the coincidence, square to directions off the
+/// axes, asked along directions a little short and a little long.
+#[test]
+fn a_direction_s_length_is_no_part_of_the_distance() {
+    let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    for n in [[1.0, 2.0, 3.0], [-3.0, 1.0, 1.0], [0.3, -0.4, 1.2]] {
+        let at = frame([0.0; 3], n, [2.0, 1.0, 0.0]);
+        let n = at.z().as_vec();
+        for (apart, over) in [(1.0 - 1e-4, false), (1.0 + 1e-4, true)] {
+            let off = Point3::ORIGIN + n * (zone().mm() * apart);
+            let to = frame([off.x, off.y, off.z], [n.x, n.y, n.z], [2.0, 1.0, 0.0]);
+            let (a, b) = (
+                Surface::Plane(Plane::new(at)),
+                Surface::Plane(Plane::new(to)),
+            );
+            let (whole, stop) = (&mut Budget::unlimited(), Stop::new());
+            let found = super::Candidates::new(&a, &e, &b, &e, acc(), res(), whole, &stop).unwrap();
+            let pair = super::pieces::PiecePair::new(
+                found.piece_of_a(e).unwrap(),
+                found.piece_of_b(e).unwrap(),
+            );
+            for long in [0.999, 1.0, 1.001] {
+                let open = found.not_over(&pair, &[n * long]).is_some();
+                assert_eq!(open, over, "{n:?} apart {apart} long {long}");
+            }
+        }
+    }
+}
+
+/// An empty answer of the search carries its debt beside the trace, not in it: no march ran that
+/// could owe, yet that the pieces hold nothing rests on the search (`Owed::InteriorStart`). A
+/// caller that read the debt from the branches or the trace alone would take the answer
+/// for proved. The pair is a sweep's (`sweep_any_curve`, row PF4788): a cubic bulge turned
+/// about the axis its ends lie on, from the one side of that axis a quarter and a hair, against
+/// a plane face that ends at the axis. The face holds the bulge's two ends and nothing else of it.
+#[test]
+fn an_empty_searched_answer_owes_beside_its_trace() {
+    use scx_num::cert::Owed;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+
+    // The bulge stands off the axis `x = z = 0` by 3/4 at most.
+    let turn = [
+        (1.0, 0.0),
+        (1.0, -1.0),
+        (0.0, -1.0),
+        (-1.0, -1.0),
+        (-1.0, 0.0),
+        (-1.0, 1.0),
+        (0.0, 1.0),
+        (1.0, 1.0),
+        (1.0, 0.0),
+    ];
+    let k = core::f64::consts::FRAC_1_SQRT_2;
+    let (points, weights) = turn
+        .into_iter()
+        .zip([1.0, k].into_iter().cycle())
+        .flat_map(|((x, z), w)| {
+            [(0.0, -1.25), (1.0, -0.5), (1.0, 0.5), (0.0, 1.25)]
+                .map(|(r, y)| ([r * x, y, r * z], w))
+        })
+        .unzip();
+    let u = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    let v = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let wall = NurbsSurface::new(
+        KnotVector::new(2, u).unwrap(),
+        KnotVector::new(3, v).unwrap(),
+        Net::new(9, 4, points).unwrap(),
+        Some(Net::new(9, 4, weights).unwrap()),
+    )
+    .unwrap()
+    .with_period(ParamAxis::U)
+    .unwrap();
+    let wall = (
+        Surface::Nurbs(Arc::new(wall)),
+        Extent2d::from_bounds(0.0, 0.0, 0.25 + 1e-6, 1.0).unwrap(),
+    );
+    let end = Plane::new(frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]));
+    let end = (
+        Surface::Plane(end),
+        Extent2d::from_bounds(0.0, -2.0, 1.5, 2.0).unwrap(),
+    );
+    let tol = mm(1e-5);
+    for [(a, ae), (b, be)] in [[&wall, &end], [&end, &wall]] {
+        let (t, owed) = super::intersect_sampled(
+            a,
+            ae,
+            b,
+            be,
+            [Accuracy::ZERO; 2],
+            Resolution::new(tol).unwrap(),
+            mm(5e-6),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(
+            t.branches.is_empty() && t.touches.is_empty() && t.nodes.is_empty(),
+            "{t:?}"
+        );
+        assert_eq!((t.owed, owed), (None, Some(Owed::InteriorStart)));
+    }
+}
