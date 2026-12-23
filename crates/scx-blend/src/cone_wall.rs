@@ -455,9 +455,8 @@ fn nothing_past(
     }
     match scx_bodyq::classify_point(body, inside, budget, cx.stop) {
         Ok(scx_bodyq::PointClass::In(r)) => Ok(body.region(r).is_some_and(|r| !r.is_solid())),
-        Ok(_) => Ok(false),
         Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
-        Err(_) => Ok(false),
+        Ok(_) | Err(_) => Ok(false),
     }
 }
 
