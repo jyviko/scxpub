@@ -152798,6 +152798,7 @@ pin-shape: none.
 - sampled: none that a body rests on. retries: none.
 ## PF2812 as built (12-22, area-nurbs-far-3): a curve past a side of a NURBS face is read by its distance from the face
 ## PF2812 as built (12-22, area-nurbs-far-3 and -4): a curve past a side of a NURBS face is read by its distance from the face
+
 ## PF2812 as built (12-23): a curve past a side of a NURBS face is read by its distance from the face
 
 No pin function ported. The pin samples there (`local_solve_branch` clamps the foot to the domain and tests the distance in
@@ -152846,6 +152847,13 @@ space); scx keeps its certified search and now reads the same distance.
   answered as none. It is one Tangent at its point nearest the face, where that is proved within `tol`, else undecided.
 - `Search::take_root`: a crossing past a corner, within the coincidence of both sides, is a hit only where it is not proved farther
   than `tol` from the corner. One 1.27 `tol` off was a hit, on main too.
+- `Search::split_reach`: the curve is cut with a turning side, as its feet move along it. Two targets weigh nothing now, on the curve or
+  the side: one within the rounding of the patch's points, and one as wide as the patch. Both come from a patch a sliver wide (7.1e-12
+  at 1e5 from the origin), whose second partial is the rounding of its poles over the square of its width: 8 mm of a rail beside it was
+  cut to 1e-11, and `a_notch_round_between_two_floor_rounds_far_from_the_origin_is_full_clean` did not end.
+- PF7063, scx-blend `Ctx::clear_of_rails`: a rail that runs along the surface an end cut lies on is an overlap, and was refused. The cut is
+  clear of it where `Curve::meets_only_at` proves they come near each other at the rail's end alone. A round as wide as its wall (r 10
+  on a wall 10 high) has its rail on the wall's far edge, so along the side of the net across it; before, three touches were read there.
 - Probe against closed forms, `tol` 1e-6, 2870 lines and arcs, main / this branch:
 
   | part | right | none within `tol` | hit past `tol` | undecided |
@@ -152863,8 +152871,10 @@ space); scx keeps its certified search and now reads the same distance.
   | round walls r 0.05, 1, 50, up the wall and off the rim | 632 / 860 | 0 / 0 | 228 / 0 | 4 / 4 |
   | all | 1860 / 2795 | 445 / 0 | 319 / 20 | 540 / 349 |
 
-  The hits past `tol` left are 1.002 to 1.011 `tol` off, inside the 64th. No line main answers rightly is lost: six runs along the rim
-  end that far past `tol`.
+  The hits past `tol` left are 1.002 to 1.011 `tol` off. That is the bound an overlap's end carries, stated on `CurveSurfaceHit::Overlap`:
+  `delta` is monotone on the last piece and its end is placed within `tol / 64` of where `|delta|` reaches the `near` that keeps the curve
+  within `tol`, so the distance there is at most `(1 + 1/64) tol`. No line main answers rightly is lost: six runs along the rim end that
+  far past `tol`. The tests assert the bound, along the rim too.
 - Not fixed, the same on main: along a side of a leaning patch a search box at the floor whose feet's box proves nothing is undecided.
 - Tests: `nurbs_hits::` past a corner, past a side, a sheared patch, a round wall's side and corner and off its rim (radius 0.05,
   1, 50), a line past a side the patch slows down past (0.5 to 3 `tol`, both directions), a line touching an edge at its corner (five roundings, both ends, both ways), a line along a side to a corner.
