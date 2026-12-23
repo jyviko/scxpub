@@ -444,6 +444,34 @@ pub struct BlendFace {
 }
 
 impl BlendFace {
+    /// Whether a held chamfer's face turns across its end section `rib`, on a net it shares with the
+    /// face beyond (row `PF1992`): the net's normals on the two sides of the section part by more
+    /// than `tol` over its length. Then the section is an edge between two faces, as at a joint
+    /// inside one face ([`Self::joints`]); on any doubt it turns. `false` for any other face.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget.
+    pub(crate) fn turns_across(
+        &self,
+        rib: &Rib,
+        tol: f64,
+        budget: &mut Budget,
+    ) -> Result<bool, Exhausted> {
+        let held = self.sampled.and_then(|b| b.owes()) == Some(Owed::ChamferAlong);
+        if !held || !matches!(self.surface, Surface::Procedural(_)) {
+            return Ok(false);
+        }
+        let [p, q] = [rib.over.min(), rib.over.max()].map(|t| rib.on_blend.point(t));
+        let v = [p.y.min(q.y), p.y.max(q.y)];
+        let sides = [Approach::Below, Approach::Above];
+        let [Some(near), Some(far)] = sides.map(|s| ruled_normals(&self.surface, p.x, v, s)) else {
+            return Ok(true);
+        };
+        let allowed = tol / near.len.max(far.len) * (1.0 - 4.0 * f64::EPSILON);
+        Ok(!turn_within(near, far, allowed, budget)?)
+    }
+
     /// What the face's net owes for a retry it took on the way: [`Owed::PinRetry`] where a
     /// walled net's plane foot took the pin's retry (RD80,
     /// [`scx_surface::blend::Blend::to_nurbs_walled`]); the caller holding `cx` notes it.

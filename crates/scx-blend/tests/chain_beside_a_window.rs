@@ -303,9 +303,13 @@ fn a_chain_and_a_window_whose_bands_are_apart_are_chamfered_together_in_any_orde
             let out = chamfered_in(&b, s, top, 0.4, order).unwrap();
             takes_off(&b, &out, 0.4, &format!("{s} {top} {order:?}"));
             // the blend's faces: the chain's in three, cut where its foot rolls over the
-            // wall's seams (row PF2260), and one at the window; the pin's answer has as many
-            // (27 faces, the 18823 s1p65-top5p1 and s1p85-top4p95 d0p4 cases)
-            assert_eq!(out.faces().count(), b.faces().count() + 4, "{order:?}");
+            // wall's seams (row PF2260), and one at the window, as many as the pin's answer (27
+            // faces, the 18823 s1p65-top5p1 and s1p85-top4p95 d0p4 cases); and one more at each
+            // joint of the chain the chamfer turns at ([`turns`])
+            let most = Document::default().resolution().approx().mm();
+            let turned = turns(0.4).iter().filter(|&&t| t > most).count();
+            let want = b.faces().count() + 4 + turned;
+            assert_eq!(out.faces().count(), want, "{order:?}");
         }
         let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
         for (body, on) in [(&b, "analytic"), (&nets, "nets")] {
@@ -779,8 +783,8 @@ fn round_length() -> f64 {
 /// How far the chain's chamfer `d` opens at its two joints, groove to round and round to slope:
 /// the most its normal turns from one side of the joint to the other, over the width there, times
 /// that width. The edge's bend jumps at a joint, and with it how fast the section square to the
-/// edge turns, so the foot on the curved faces sets off in another direction. Each foot is walked
-/// (Runge-Kutta, 200 steps) the distance along the faces in the section's plane.
+/// edge turns, so the foot on the curved faces sets off in another direction. Each foot stands its
+/// distance along the faces in the section's plane, that length integrated face by face.
 fn turns(d: f64) -> [f64; 2] {
     let h = 0.5_f64.sqrt();
     // a direction of the profile's plane, and the direction the three faces run in
@@ -796,23 +800,46 @@ fn turns(d: f64) -> [f64; 2] {
         let slope = flat(t);
         let edge = slope - run * (normal.dot(slope) / normal.dot(run));
         let edge = edge * (1.0 / edge.length());
-        // toward the groove, square to the edge: the rate of `along`, and the step in space
+        // the section square to the edge: its point on the faces at `at`, and its length's rate
+        let on = |at: f64| {
+            let q = flat(profile(at).0) + Vec3::new(0.0, -10.0, 5.0);
+            q - run * ((q - p).dot(edge) / run.dot(edge))
+        };
         let rate = |at: f64| {
             let q = flat(profile(at).1);
-            let v = q * run.dot(edge) - run * q.dot(edge);
-            let k = 1.0 / v.length();
-            (run.dot(edge) * k, v * k)
+            (q * run.dot(edge) - run * q.dot(edge)).length() / run.dot(edge).abs()
         };
-        let (mut at, mut foot) = (along, p);
-        let step = d / 200.0;
-        for _ in 0..200 {
-            let (k1, v1) = rate(at);
-            let (k2, v2) = rate(at + 0.5 * step * k1);
-            let (k3, v3) = rate(at + 0.5 * step * k2);
-            let (k4, v4) = rate(at + step * k3);
-            at += step / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
-            foot += (v1 + v2 * 2.0 + v3 * 2.0 + v4) * (step / 6.0);
+        // Simpson's rule on each of the three faces the section runs over
+        let length = |to: f64| {
+            let mut cuts = vec![along, to];
+            let (lo, hi) = (along.min(to), along.max(to));
+            cuts.extend(
+                [0.0, round_length()]
+                    .into_iter()
+                    .filter(|&c| c > lo && c < hi),
+            );
+            cuts.sort_by(f64::total_cmp);
+            let part = |a: f64, b: f64| {
+                let h = (b - a) / 40.0;
+                let sum = (0..=40).map(|k| {
+                    let w = if k == 0 || k == 40 {
+                        1.0
+                    } else {
+                        2.0 + 2.0 * f64::from(k % 2)
+                    };
+                    w * rate(a + h * f64::from(k))
+                });
+                sum.sum::<f64>() * h / 3.0
+            };
+            cuts.windows(2).map(|w| part(w[0], w[1])).sum::<f64>()
+        };
+        // toward the groove
+        let way = run.dot(edge).signum();
+        let mut at = along + way * d / rate(along);
+        for _ in 0..20 {
+            at += way * (d - length(at)) / rate(at);
         }
+        let foot = on(at);
         [foot, p - normal.cross(edge) * d]
     };
     [0.0, round_length()].map(|joint| {

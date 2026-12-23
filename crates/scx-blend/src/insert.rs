@@ -14489,6 +14489,7 @@ fn once_routed(
         tangent: Vec::new(),
         stripped: Vec::new(),
         joined: Vec::new(),
+        creased: Vec::new(),
         joined_ends: Vec::new(),
         valleys: Vec::new(),
         valley_owners: Vec::new(),
@@ -14519,7 +14520,10 @@ fn once_routed(
     ins.place_short_seam_holes()?;
     let continued = core::mem::take(&mut ins.continued);
     let rail_ends = core::mem::take(&mut ins.rail_ends);
-    let joined = ins.joined.clone();
+    // a held chamfer that turns at a Join keeps its edge there (row PF1992)
+    let creased = core::mem::take(&mut ins.creased);
+    let mut joined = ins.joined.clone();
+    joined.retain(|e| !creased.contains(e));
     let planar = core::mem::take(&mut ins.planar);
     let gaps_gone = core::mem::take(&mut ins.gaps_gone);
     let feet_shared = core::mem::take(&mut ins.feet_shared);
@@ -15625,6 +15629,9 @@ struct Insert<'a> {
     /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
     /// one section both share (row `PF115`, [`Insert::owe_between`]).
     joined: Vec<EdgeId>,
+    /// Those of `joined` a held chamfer's face turns across ([`BlendFace::turns_across`], row
+    /// `PF1992`): its two faces stay two, though they share a net.
+    creased: Vec<EdgeId>,
     /// The rail ends moved onto another link's Join section (row PF4403,
     /// [`Insert::joined_foot`]): each such vertex covers its edges' ends once they are in.
     joined_ends: Vec<VertexId>,
@@ -16246,6 +16253,11 @@ impl Insert<'_> {
                                 None => self.shared(*vertex, None, rib)?,
                             };
                             self.joined.push(id);
+                            if f.turns_across(rib, self.tol, budget)
+                                .map_err(InsertError::Exhausted)?
+                            {
+                                self.creased.push(id);
+                            }
                             if let Some(g) = f.plane_group {
                                 self.planar.push((id, g));
                             }
