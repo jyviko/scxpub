@@ -31,18 +31,20 @@
 //!   Both points move linearly with the size `t`, so `r_i(t) = R_e + t (r_i - R_e) / d`
 //!   for the asked offset `d`: the rail closes to a point at `t0 = -R_e / g` (`g` that
 //!   slope) and leaves the resolution at `r_i(t) = res R_e / C_e`. A rail at a point to
-//!   rounding (`|r_i| <= EFF_ZERO (1 + R_e)`: the centre on the axis, a chamfer as wide as
-//!   the round it runs round) builds as the cone's apex. A rail on the far side of the axis
+//!   rounding ([`point_zero`]: the centre on the axis, a chamfer as wide as
+//!   the round it runs round, an equal round meeting a cylinder whose radius carries the
+//!   rounding of coordinates far from the origin, row PF7476) builds as the cone's apex. A rail on the far side of the axis
 //!   (`r_i < 0`) is no blend of the edge whatever its length, named with `t0`, the largest
 //!   size that keeps it on the edge's side.
 
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use scx_brep::{Brep, EdgeId, EdgeShape};
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::math::EFF_ZERO;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
@@ -195,6 +197,25 @@ pub(crate) fn section(
     }))
 }
 
+/// How near the axis of the circle `c` a rail of `blend` is a point on it: the one rule for a
+/// rail that is a point ([`rail_below_resolution`], the pole of `closed::dome` and
+/// `closed::apex`) and one that is a circle (`closed::chord`). It is the rounding the round's
+/// class is decided to ([`Blend::rounding`]), so a rail is a point exactly where the round is
+/// the sphere or cone with its tip there; it goes with the coordinates' size, as a face's
+/// radius read back from its points does (the pin's `PLACEMENT_ROUNDING_ULPS`, #35336, is a
+/// quarter of it). Where there is no class, the same share of the circle's own size.
+///
+/// Never past the tolerance (from about 5e6 mm out): a rail the part resolves is longer than
+/// four of them, so more than two from the axis, and is never read as a point.
+pub(crate) fn point_zero(blend: &Blend, c: &Circle, tol: f64) -> f64 {
+    let radius = c.radius().mm();
+    let rounding = blend.rounding().map_or_else(
+        || EFF_ZERO * (c.frame().origin().max_dimension() + radius),
+        Length::mm,
+    );
+    rounding.max(EFF_ZERO * (1.0 + radius)).min(tol)
+}
+
 /// A rail that the part cannot resolve, or that lies past the axis (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RailBelow {
@@ -258,16 +279,19 @@ pub(crate) fn rail_below_resolution(
     // two zones: the check's least pole reach, the rail edge's and its pcurve's (row PF1834);
     // and no less than the reach within which the insert holds two of a closed-form run's
     // new vertices as one ([`crate::insert::vertex_reach`] at the largest bound a closed-form
-    // run keeps, [`crate::closed::SHARE`] of the tolerance): else a rail just past two zones
+    // run keeps, [`crate::closed::most_bound`]): else a rail just past two zones
     // builds with its two ends one vertex, its corner not manifold (row PF3396)
-    let resolution = scx_brep::least_pole_reach(body.resolution())
-        .max(crate::insert::vertex_reach(tol, crate::closed::SHARE * tol));
-    let point_zero = EFF_ZERO * (1.0 + edge_radius);
+    let resolution =
+        scx_brep::least_pole_reach(body.resolution()).max(crate::insert::vertex_reach(
+            tol,
+            crate::closed::most_bound(tol, o.to_vec().length() + edge_radius + 2.0 * d),
+        ));
+    let zero = point_zero(blend, circle, tol);
     let mut worst: Option<RailBelow> = None;
     for r in sec.rho {
         let chord = edge_chord * r.abs() / edge_radius;
         let past_axis = r < 0.0;
-        if r.abs() <= point_zero || (!past_axis && chord > resolution) {
+        if r.abs() <= zero || (!past_axis && chord > resolution) {
             continue;
         }
         let slope = (r - edge_radius) / d;
@@ -302,11 +326,10 @@ mod tests {
     use super::*;
     use core::f64::consts::SQRT_2;
     use scx_brep::{Document, op::PlainCx};
-    use scx_curve::{Circle, Line2};
+    use scx_curve::Line2;
     use scx_make::{Turn, revolve};
     use scx_num::fmath;
     use scx_num::frame::Sense;
-    use scx_num::units::Length;
     use scx_num::vector2d::{Point2, Vec2};
     use scx_planar::{Region, Segment};
     use scx_surface::blend::{Section, Side, Support};

@@ -36,6 +36,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -85,8 +86,13 @@ fn edges_where(b: &Brep, keep: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
 }
 
 fn rounded_cube() -> Brep {
+    rounded_cube_at(0.0)
+}
+
+/// [`rounded_cube`] with its axis moved to `x`.
+fn rounded_cube_at(x: f64) -> Brep {
     let cube = scx_make::block(
-        &Frame::new(Point3::new(-15.0, -15.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        &Frame::new(Point3::new(x - 15.0, -15.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
         [mm(30.0); 3],
         &mut PlainCx::new().cx(&Document::default()),
     )
@@ -209,6 +215,75 @@ fn issue_2546_chamfers_within_the_resolution_of_the_rounds_are_refused_naming_th
         assert_builds(&b, fits);
         full_clean(&b, fits);
     }
+}
+
+/// Row `PF7476`: whether a corner's rail on the bottom face is a point is read by one rule at any
+/// place. `1e-4` short of the rounds' radius and `2e-5` short of it the rail is an arc of that
+/// radius the part resolves, at it a point on the round's axis, near the origin and `2e5` from
+/// it, where a rail within `2e-4` of the axis was once taken for its point.
+#[test]
+fn a_rail_beside_the_axis_is_an_arc_and_at_it_a_point_far_from_the_origin_too() {
+    let mut wrong = Vec::new();
+    for x in [0.0, 2e5] {
+        let b = rounded_cube_at(x);
+        let bottom = edges_where(&b, |m| m.z.abs() < 1e-6);
+        assert_eq!(bottom.len(), 8);
+        for d in [5.0, 4.9999, 4.99998] {
+            for mode in [Proofs::Prove, Proofs::Sample] {
+                let name = format!("at {x}, d {d}, {mode:?}");
+                let ask = BlendAsk {
+                    edges: bottom.clone(),
+                    size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                    section: Section::Chord,
+                };
+                let doc = Document::default();
+                let settings = Settings::new().with_proofs(mode);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = match blend(&b, &[ask], &mut cx) {
+                    Ok(got) => got.done.body,
+                    Err(e) => {
+                        wrong.push(format!("{name}: {e:?}"));
+                        continue;
+                    }
+                };
+                let full = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
+                if !full.is_clean() {
+                    wrong.push(format!("{name}: {full:?}"));
+                }
+                let (v, want) = (vol(&got), closed_form(d));
+                if (v - want).abs() > 1e-8 * want || got.faces().count() != 18 {
+                    wrong.push(format!(
+                        "{name}: {v} vs {want}, {} faces",
+                        got.faces().count()
+                    ));
+                }
+                wrong.extend(rails_off(&got, x, 5.0 - d).map(|w| format!("{name}: {w}")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What is wrong with the corners' rails of `b` on `z = 0`, the rounds' axes 10 from the cube's
+/// at `x`: each an arc of radius `rho` about its axis, or where that is zero one vertex on it.
+fn rails_off(b: &Brep, x: f64, rho: f64) -> Option<String> {
+    let mut found = 0;
+    for (sx, sy) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        let axis = Point3::new(x + 10.0 * sx, 10.0 * sy, 0.0);
+        let near = |p: Point3| (p.distance(axis) - rho).abs() < 1e-6;
+        if rho == 0.0 {
+            found += b.vertices().filter(|v| near(v.point())).count();
+        } else {
+            let arcs = edges_where(b, |m| near(m) && m.z.abs() < 1e-6);
+            found += arcs
+                .iter()
+                .filter_map(|&e| b.edge(e))
+                .filter(|e| near(e.start().point()) && near(e.end().point()))
+                .count();
+        }
+    }
+    (found != 4).then(|| format!("{found} of 4 rails"))
 }
 
 /// Row `PF3396`: about the limit the chamfer builds Full clean at the closed form or is

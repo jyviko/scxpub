@@ -51,7 +51,7 @@ use scx_surface::blend::{Blend, Section, Size, TangentClose};
 use scx_surface::{Cylinder, Surface};
 
 use super::still::{Turned, on_rim};
-use super::{Ask, ROUNDING, Rail3, Shape, foot_on, up};
+use super::{Ask, Rail3, Shape, foot_on, rounding, up};
 use crate::TraceError;
 use crate::chain::curve_of;
 
@@ -189,7 +189,8 @@ pub(super) fn seam(
     }
     let shape = Shape {
         rails: rails.into_iter().map(Rail3::Curve).collect(),
-        bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
+        bound: up(2.0 * bound + rounding(scale)),
+        scale,
         round: None,
         pole: None,
         rim: Vec::new(),
