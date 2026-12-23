@@ -1595,6 +1595,42 @@ fn settled(
         }
         (planned?, Vec::new())
     };
+    // The pin's order again: its start points on the faces' own sides
+    // (`find_boundary_start_points_under`) are traced before any pair is searched from its
+    // middles, so a short curve that crosses a side is found though no middle's solve lands on
+    // it (row PF6453: two ring rounds whose windows end at their crossing node answered no
+    // curve at all). Beside the curves found (`known`) the caller has traced the sides.
+    // perf: up to eight local solves a pair on the extents' sides, only where the survey
+    // refused and the sampled search answers (PF6453).
+    let mut starts: Vec<Seed> = Vec::new();
+    if search && rule.samples() && known.is_none() {
+        for pair in &aside {
+            budget.charge(1)?;
+            stop.check()?;
+            if !interior::passed_rims(pair, rims, tol, budget, stop)? {
+                starts.extend(survey.rim_starts(pair));
+            }
+        }
+        // A start where the surfaces are tangent is classified as the survey's refusals are: no
+        // walk can step off a crossing node there, and the branches arrive at it from the other
+        // starts. One such node reached by none refuses the answer, as below.
+        // perf: a foot on each surface a start, and the node's proof where they are tangent.
+        for s in &starts {
+            let at = s.point;
+            if ends
+                .iter()
+                .any(|t| (t.point - at).length() <= march::NEAR * t.err)
+                || crosses_at(a, ae, b, be, at, budget, stop)
+            {
+                continue;
+            }
+            if let Some((t, touch_end::Contact::Crossing)) =
+                touch_end([a, b], [ae, be], at, tol, found.floor(), budget, stop)?
+            {
+                ends.push(t);
+            }
+        }
+    }
     let touch = ends.as_slice();
     let mut add = |s: &Seed| {
         if !seeds.iter().any(|o| o.same_as(s, tol)) {
@@ -1641,22 +1677,7 @@ fn settled(
         }
         plan.seeds.iter().for_each(&mut add);
     }
-    // The pin's order again: its start points on the faces' own sides
-    // (`find_boundary_start_points_under`) are traced before any pair is searched from its
-    // middles, so a short curve that crosses a side is found though no middle's solve lands on
-    // it (row PF6453: two ring rounds whose windows end at their crossing node answered no
-    // curve at all). Beside the curves found (`known`) the caller has traced the sides.
-    // perf: up to eight local solves a pair on the extents' sides, only where the survey
-    // refused and the sampled search answers (PF6453).
-    if search && rule.samples() && known.is_none() {
-        for pair in &aside {
-            budget.charge(1)?;
-            stop.check()?;
-            if !interior::passed_rims(pair, rims, tol, budget, stop)? {
-                survey.rim_starts(pair).iter().for_each(&mut add);
-            }
-        }
-    }
+    starts.iter().for_each(&mut add);
     nodes.extend(sampled_nodes.iter());
     let searched = !aside.is_empty() || !sampled_nodes.is_empty();
     // Under the sampled seeding every plan's pair is searched from its middles after the
