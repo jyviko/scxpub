@@ -11,7 +11,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Size, blend};
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -251,10 +251,11 @@ fn a_round_as_wide_as_its_wall_ends_on_net_end_faces_away_from_the_origin() {
 }
 
 /// An end face bowed out over the end: a cylinder of radius 50 about the line `y = 0, z = 5`
-/// along x, 50 at its middle height and 49.75 at the edge's end. The body comes into the round's
-/// region past the end, so the refusal stands.
+/// along x, 50 at its middle height and 49.75 at the edge's end. Whatever route builds it, the
+/// body is the true one: over the height `z` it is `sqrt(2500 - (z - 5)^2)` long and
+/// `40 + sqrt(100 - z^2)` wide.
 #[test]
-fn a_round_as_wide_as_its_wall_is_refused_at_an_end_face_bowed_out_past_the_end() {
+fn a_round_as_wide_as_its_wall_ends_on_an_end_face_bowed_out_past_the_end() {
     let doc = Document::default();
     let size = [mm(LONG), mm(LONG), mm(HIGH)];
     let block = made::block(&up(Point3::ORIGIN), size, &doc).unwrap().body;
@@ -268,17 +269,11 @@ fn a_round_as_wide_as_its_wall_is_refused_at_an_end_face_bowed_out_past_the_end(
     .unwrap()
     .body;
     let body = all_nets(&body);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let ask = BlendAsk {
-            edges: vec![edge(&body)],
-            size: Size::Radius(mm(10.0)),
-            section: Section::Circle,
-        };
-        let got = within(proofs, |cx| blend(&body, &[ask], cx));
-        assert!(
-            matches!(got, Err(InsertError::Unrolled { .. })),
-            "{proofs:?}: {:?}",
-            got.map(|b| b.done.body.faces().count())
-        );
-    }
+    // z = 10 sin a
+    let want = simpson(0.0, 0.5 * core::f64::consts::PI, |a| {
+        let (z, c) = (HIGH * fmath::sin(a), HIGH * fmath::cos(a));
+        (LONG * LONG - (z - 5.0) * (z - 5.0)).sqrt() * (40.0 + c) * c
+    });
+    assert!((want - 23_887.662_246_912).abs() < 1e-6, "{want}");
+    rounds_to(&body, 10.0, 6, want);
 }

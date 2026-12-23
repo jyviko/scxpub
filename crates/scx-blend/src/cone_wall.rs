@@ -1037,6 +1037,31 @@ mod tests {
         ))
     }
 
+    /// Row `PF6026`: the space past an edge's end at `y = 10`, a box from `y = 9` to 13, holds
+    /// nothing of a block that ends there, and something of one 1 longer; the point read is
+    /// outside both.
+    #[test]
+    fn a_body_that_reaches_past_the_end_is_not_proved_clear_of_it() {
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        let doc = scx_brep::Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let within =
+            Extent3d::from_corners(Point3::new(0.0, 9.0, 0.0), Point3::new(5.0, 13.0, 5.0))
+                .unwrap();
+        for (long, clear) in [(10.0, true), (11.0, false)] {
+            let size = [10.0, long, 10.0].map(scx_num::units::Length::from_mm);
+            let body = scx_testkit::bodies::made::block(&Frame::WORLD, size, &doc)
+                .unwrap()
+                .body;
+            let end = (Point3::new(0.0, 10.0, 5.0), Vec3::Y);
+            let inside = Point3::new(1.0, 12.0, 1.0);
+            let got = nothing_past(&body, &within, end, inside, &mut Budget::unlimited(), &cx);
+            assert_eq!(got.unwrap(), clear, "{long} long");
+        }
+    }
+
     /// Row `PF6026`: past an end where the edge leaves along x and then turns, `(t, t^2 / 4)`,
     /// the plane square to it at `t = 1` comes back to `x = -0.375` at `y = 3`, though its point
     /// on the edge stands 1 ahead; one square to a straight edge stays 1 ahead.
