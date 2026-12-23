@@ -151505,3 +151505,28 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
   12-10 that stood until splits were built (PF3319). It is `..._parts_it_and_names_the_wall` now: two posts, clean, named, at the exact cut's volume.
 - Tests: scx-boolean `tilted_tangent_wall`. sampled: none added. retries: none. slow-downs: a corner read for a dropped flat piece beside a cylinder
   (`// perf:` in `build.rs`).
+
+## PF6772 as built (12-22): one lost start is not hidden by another curve
+
+- `Marched::fruitless`: the starts that gave the answer nothing, of an arc dropped whole at its first step because its next point
+  lies on a curve already found, and of one no longer than the resolution. `Marched::accounted`: each must be shown to lie on a
+  branch, node, grazed corner or touch. The sampled search (`settled` with `search`) refuses `Unresolved` at the first that is
+  not, in place of PF6719's test, which saw only an answer with nothing in it at all. `searched` turns that into no answer, so the
+  front door's error is the certified trace's own refusal, with that one's place and not the lost start's.
+- Only a positive match counts, there and where a place found by the search is passed over for a curve already found: a distance
+  that decides nothing is a refusal, not a match. `on_branch` asks every branch before it says so, as another may hold the point.
+- `Rule::at_starts`: an arc may end at a rim where no seed is only in a march seeded at the pin's start points, that search and
+  the leaf route (`leaves_marched`: the room check and the torus/cylinder tacnode). PF6719 allowed it to every sampled march,
+  also one seeded at proved crossings of the rims, where such an arc has lost its curve: that is refused again.
+- A rim seed inside its edge, which was passed over without a word where neither way in ended at once, is walked since PF6573.
+- Out of this row: the leaf route sets `at_starts` but does not hold its answer to its starts (`accounted` is not asked): a lost
+  one is not refused there, and the answer owes `Owed::InteriorStart` as before.
+- **The sampled search's rim starts** (`interior::rim_start`), from the pin's `local_curve_intersect` / `LocalSolveNd::solve_it`:
+  solved until the points come no nearer, a step out of the windows held at the bounds or cut to them, whichever is nearer, and only
+  a far one counted to giving up. Stopped at the node tolerance, a start where the surfaces are nearly tangent lay up to 5e-4 along
+  the rim from its crossing, so its own curve did not account for it. Not ported: the pin's cutting of a step by tens where the gap grows.
+- Tests: `general/march.rs` `start_tests` (a queried and a sampled exit; two components, one lost; a walk dropped beside a curve
+  that is found; a branch whose distance decides nothing), `general/tests.rs`
+  `a_search_that_lands_on_no_start_owes_its_empty_answer`.
+
+sampled: none new. retries: none. slow-downs: each fruitless start is measured against every branch, in the search only, on the shared budget.

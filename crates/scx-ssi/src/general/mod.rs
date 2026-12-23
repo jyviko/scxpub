@@ -868,13 +868,9 @@ fn moved(
                 // points (`find_interior_curves_from_node_pairs`), each such pair searched from
                 // its middles and the march seeded where the search lands (rows PF3638, PF4230).
                 if matches!(e, SsiError::Unresolved { .. })
-                    && let Some(t) =
+                    && let Some((t, owed)) =
                         searched([a, b], [ae, be], acc, res, within, rule, budget, stop)?
                 {
-                    // The lesser kind where the march also owes (a sampled node, PF3963).
-                    let owed = t
-                        .owed
-                        .map_or(Owed::InteriorStart, |o| o.min(Owed::InteriorStart));
                     return Ok((t, Some(owed)));
                 }
                 Err(e)
@@ -1239,7 +1235,9 @@ fn traced_here(
 /// from the pin's start points on the candidate pairs (`Survey::leaf_seeds`: each rim side's
 /// local solve, `find_boundary_start_points_under`, and each pair's local solve from its
 /// middles, `find_interior_curves`), none where no solve lands. The answer is only read
-/// (`Rule::queried`), and owes `Owed::InteriorStart` where pairs were left to seed.
+/// (`Rule::queried`), and owes `Owed::InteriorStart` where pairs were left to seed. Marched
+/// [`Rule::at_starts`] but not held to its starts ([`march::Marched::accounted`]): a start that
+/// gave no curve is not refused here.
 #[allow(clippy::too_many_arguments)]
 fn leaves_marched(
     [a, b]: [&Surface; 2],
@@ -1276,7 +1274,7 @@ fn leaves_marched(
         Some(within),
         gaps,
         swap,
-        rule,
+        rule.at_starts(),
         budget,
         stop,
     )?;
@@ -1693,6 +1691,8 @@ fn settled(
             searched,
         ));
     }
+    // The search's rim seeds are the pin's start points; the survey's are proved.
+    let traced_by = if search { rule.at_starts() } else { rule };
     let marched = |seeds: &[Seed], budget: &mut Budget| {
         if seeds.is_empty() && nodes.is_empty() {
             return Ok(march::Marched {
@@ -1700,6 +1700,7 @@ fn settled(
                 nodes: Vec::new(),
                 grazed: Vec::new(),
                 owed: None,
+                fruitless: Vec::new(),
             });
         }
         let floor = found.floor();
@@ -1715,10 +1716,14 @@ fn settled(
             aim,
             gaps,
             swap,
-            rule,
+            traced_by,
             budget,
             stop,
         )
+    };
+    let undecided = |at: Point3| SsiError::Unresolved {
+        at,
+        size: Length::from_mm(tol),
     };
     let mut m = marched(&seeds, budget)?;
     // The pin's order (`find_interior_curves_from_node_pairs`, after the boundary traces):
@@ -1738,8 +1743,10 @@ fn settled(
         };
         match rim_curves::on_branch(point, &m.branches, tol, budget, stop) {
             Ok(false) => {}
-            // Not shown apart from a curve found: the pin's point on a curve already found.
-            Ok(true) | Err(rims::Cut::Undecided) => continue,
+            // The pin's point on a curve already found.
+            Ok(true) => continue,
+            // Neither on a curve found nor off them all: it may start one the answer would miss.
+            Err(rims::Cut::Undecided) => return Err(undecided(point)),
             Err(rims::Cut::End(e)) => return Err(e),
         }
         // A start the caller knows for found before the search (the Sample arm in
@@ -1748,7 +1755,8 @@ fn settled(
         if let Some(known) = known.as_deref_mut() {
             match known(point, uv, budget, stop) {
                 Ok(false) => {}
-                Ok(true) | Err(rims::Cut::Undecided) => continue,
+                Ok(true) => continue,
+                Err(rims::Cut::Undecided) => return Err(undecided(point)),
                 Err(rims::Cut::End(e)) => return Err(e),
             }
         }
@@ -1803,24 +1811,17 @@ fn settled(
     // A curve that only grazes a corner of the extents meets them at its seed alone (row
     // PF1073): that point is the intersection there, as the pin's boundary plane test answers
     // it, not nothing.
-    for g in m.grazed {
+    for &g in &m.grazed {
         if !touches.iter().any(|t| (t.point - g.point).length() <= tol) {
             touches.push(g);
         }
     }
-    // A start is a meeting of the two surfaces: where the sampled search landed on one and the
-    // march came back with no curve, node or touch, the answer has lost it, and is no answer
-    // without curves (row PF6719).
-    if search
-        && m.branches.is_empty()
-        && m.nodes.is_empty()
-        && touches.is_empty()
-        && let Some(s) = seeds.first()
-    {
-        return Err(SsiError::Unresolved {
-            at: s.point,
-            size: Length::from_mm(tol),
-        });
+    // A start is a meeting of the two surfaces: where the sampled search landed on one that is
+    // not shown to lie on a curve, node or touch of the answer, the answer may have lost it,
+    // whatever else it found (rows PF6719, PF6772).
+    // perf: each start that gave nothing is measured against every branch, only in the search.
+    if search {
+        m.accounted(&touches, tol, budget, stop)?;
     }
     Ok((
         Traced {
@@ -1904,7 +1905,7 @@ fn searched(
     rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Traced>, SsiError> {
+) -> Result<Option<(Traced, Owed)>, SsiError> {
     let swap = key(b, be) < key(a, ae);
     let (a, ae, b, be, acc) = if swap {
         (b, be, a, ae, [acc[1], acc[0]])
@@ -1940,7 +1941,14 @@ fn searched(
     match answer {
         Err(cut @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(cut),
         Err(_) => Ok(None),
-        Ok(t) => Ok(t),
+        // Owed whatever was found, no curve included: no solve landing is no proof that the pairs
+        // searched hold none. The lesser kind where the march also owes (a sampled node, PF3963).
+        Ok(t) => Ok(t.map(|t| {
+            let owed = t
+                .owed
+                .map_or(Owed::InteriorStart, |o| o.min(Owed::InteriorStart));
+            (t, owed)
+        })),
     }
 }
 
