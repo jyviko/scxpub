@@ -59,6 +59,8 @@ use crate::insert::{Blended, InsertError, MadeFace};
 use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, Size};
 
+pub(crate) mod past_face;
+
 /// How far the column reaches past the floor below and the end face above, and the support
 /// solids past the column, in radii of the round (the pin's `MARGIN`).
 const MARGIN: f64 = 4.0;
@@ -1564,6 +1566,7 @@ pub(crate) fn round_past_opening(
         plans: &plans,
         columns,
         retry: true,
+        clear: false,
         mark,
     };
     built(body, asks, opts, made, &mut meter, cx)
@@ -1629,6 +1632,7 @@ pub(crate) fn round_over_opening(
         plans: &plans,
         columns,
         retry: false,
+        clear: false,
         mark,
     };
     Ok(Over::Planned(
@@ -1742,8 +1746,50 @@ struct Made<'a> {
     /// Whether the route is the pin's retry after the blend's refusal: each made face owes
     /// [`Owed::PinRetry`].
     retry: bool,
+    /// Whether the blend on the filled part must keep off the columns' own sides and top (row
+    /// `PF7084`, [`on_columns`]): where it meets one, the route gives nothing.
+    clear: bool,
     /// The owed mark taken before the route.
     mark: scx_brep::op::OwedMark,
+}
+
+/// The flat faces of `filled` no face of `body` went to by `changes`: the sides and tops the
+/// columns gave the fills (a fill's other faces are the walls', curved).
+fn on_columns(body: &Brep, filled: &Brep, changes: &Changes) -> Vec<FaceId> {
+    let kept: Vec<FaceId> = body
+        .faces()
+        .flat_map(|f| changes.faces.kept(f.id()))
+        .collect();
+    filled
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .filter(|f| !kept.contains(f))
+        .collect()
+}
+
+/// Whether each face of `own` is in `after` whole, no face beside it (over an edge or at a
+/// corner) one that `changes` made: then the edit reached none of them.
+fn untouched(own: &[FaceId], before: &Brep, after: &Brep, changes: &Changes) -> bool {
+    let kept: Vec<FaceId> = before
+        .faces()
+        .flat_map(|f| changes.faces.kept(f.id()))
+        .collect();
+    own.iter().all(|&f| {
+        let [now] = changes.faces.kept(f)[..] else {
+            return false;
+        };
+        let Some(face) = after.face(now) else {
+            return false;
+        };
+        face.loops().flat_map(scx_brep::Loop::uses).all(|u| {
+            let e = u.edge();
+            faces_of(after, e.id())
+                .into_iter()
+                .chain(e.ends().into_iter().flat_map(|v| faces_at(after, v)))
+                .all(|g| kept.contains(&g))
+        })
+    })
 }
 
 /// The rounds `asks` built on the part filled within the columns, the openings cut again.
@@ -1763,6 +1809,7 @@ fn built(
         plans,
         columns: cols,
         retry,
+        clear,
         mark,
     } = made_from;
     let mut mids = Vec::with_capacity(picked.len());
@@ -1888,6 +1935,17 @@ fn built(
         Err(_) => return Ok(None),
     };
     let Blended { done, made, .. } = rounded;
+    // a blend that ran onto a side or the top of a column was shaped by it, not by the part
+    if clear
+        && !untouched(
+            &on_columns(body, &filled, &before),
+            &filled,
+            &done.body,
+            &done.changes,
+        )
+    {
+        return Ok(None);
+    }
     let mut changes = before.clone().then(done.changes, &done.body, |o| o);
     // the openings cut again
     let mut out = done.body;

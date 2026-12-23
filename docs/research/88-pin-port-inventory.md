@@ -148957,3 +148957,29 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   the same in number. The lift was asked 46 times on the shell bodies and 186 on the fillets', for 487 and 411 units in all, 54 at most.
 - Tests: `faces_cross_flat_net.rs`, a wall under its edge that crosses and one over it that does not, on a flat net and on a plane, with no record
   and with three small ones, both modes, both face orders, three places. Sampled: none. Retries: none.
+
+## PF7084 as built (2026-12-22): a blend between two curved walls that runs past the flat face they end at
+
+- Fault: two bores crossing at a lean leave a neck under the face they come out of. Where the edge between them stops short of that face and
+  the ball's contact passes it, scx refused (`blend_via_setback`, `blend_corner`, `blend_unrolled`, `blend_too_large`), at equal and smaller
+  second bores. A user's report: radii 6, lean 63.5, rounded 1.5.
+- `scx_blend::past_opening::past_face::carried`, asked in `blend_metered` where the plan has overflows: every overflowing chain convex, both
+  its walls a cylinder or cone, a contact proved past a flat face beside them that no end of the edge is on. A column on that face over the
+  blend's reach is filled with the walls' material, the blend made there, the column cut away again: PF6211's steps.
+- Before the check that a blend cuts the part (`band_cut`, the pin's `refuse_blends_cutting_the_part`): its sections see the neck go, not that
+  the part stays whole round it, and refused 5.9 rounded 1. The route is taken for a part of one solid only, which must come out as one
+  (`RollWhy::Loose`, naming the edge whose blend is on two pieces); a part of several keeps the check.
+- Declined before anything is built where two columns are not shown apart. The blend on the filled part may not come on a column's side or
+  top, or on a face corner of one: such a body was shaped by the column, and none is given.
+- One budget: what the columns and the blend on them spend is on the caller's budget however the route ends, and in the scratch once.
+- A contact within its bound and the part's tolerance of the face is `RollWhy::Level`, naming the face.
+- NURBS walls are not taken: row PF7262 (the pin builds the twins of 5.9 rounded 0.5 and 5.5 rounded 1).
+- Truth: slices `x = const`, no kernel (`docs/12`, `equal-bores-crossing-rounds-refused`).
+- Tests: scx-blend `tests/crossed_bores_lean.rs`; the case lab's `crossed_bores` points at lean 63.5 and 67.5.
+- sampled: the stations along the edge choose the column's extent only; the blend on the filled part is planned with its own bounds. retries:
+  none. slow-downs: on a plan with overflows between curved walls, the stations;
+  the Booleans where the route applies.
+- Cost, the round alone (instructions:u, release; the pin's on another machine): 5.9 rounded 0.5, 6.6G under Sample and 76.9G under Prove, the
+  pin 80.4G; 5.5 rounded 1, 5.3G and 53.7G, the pin 144.4G; the reported one, 4.6G and 57.3G, the pin refuses. At lean 90, where the plan has
+  no overflow and the route is not entered: 5.5 rounded 1, 1.9G, the pin 31.1G.
+- Pin route: `trim_at_creases` builds the one-contact case for unequal bores and refuses the rest. Not ported: one construction covers both.
