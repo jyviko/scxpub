@@ -31,7 +31,7 @@ use crate::cells::{Labels, Membership, Rule, pick};
 use crate::classify::{Class, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::{Coincidence, FaceFace, Section};
-use crate::footprint::{Shared, box_rim, film_volume, rim};
+use crate::footprint::{Shared, film_volume};
 use crate::geom::{Operands, Side, surface_foot};
 use crate::guard::{Seat, feet_rounding, slab};
 
@@ -92,9 +92,6 @@ pub(crate) struct Lone {
     pub(crate) at: Vec<Point3>,
     /// An upper bound on the piece's area ([`area_over`] of its uv box).
     pub(crate) area: f64,
-    /// The perimeter of its uv box, at most ([`crate::footprint::box_rim`]); 0 where its
-    /// surface gives none.
-    pub(crate) rim: f64,
 }
 
 /// Every pair of faces read as one place whose film the selection under `rule` leaves
@@ -278,8 +275,6 @@ fn lone_asks<'f>(lone: &[Lone], paired: &[[FaceId; 2]]) -> Vec<Ask<'f>> {
         let add = |sums: &mut [Shared; 2]| {
             if let Some(s) = sums.get_mut(usize::from(!l.of_a)) {
                 s.area += l.area;
-                s.rim += l.rim;
-                s.pieces += 1.0;
             }
         };
         if let Some((ask, sums)) = asks.iter_mut().find(|(a, _)| a.faces == l.faces) {
@@ -302,8 +297,6 @@ fn lone_asks<'f>(lone: &[Lone], paired: &[[FaceId; 2]]) -> Vec<Ask<'f>> {
         .map(|(mut ask, [a, b])| {
             ask.area = Area::Bound(Shared {
                 area: a.area.max(b.area),
-                rim: a.rim.max(b.rim),
-                pieces: a.pieces.max(b.pieces),
                 corners: Vec::new(),
             });
             ask
@@ -393,7 +386,7 @@ fn offset(
 /// polygon whose area element cannot be enclosed, counts the whole of `a`'s face over its uv
 /// box the same way; failing that the result is infinite (no bound is claimed).
 ///
-/// With it the pieces' perimeters and corners, for what the walls beside it add across the
+/// With it the pieces' corners, for what the walls beside it add across the
 /// film's thickness ([`film_volume`]).
 fn shared_by(c: &Coincidence, face_a: Face<'_>) -> Shared {
     let surface = face_a.surface();
@@ -401,8 +394,6 @@ fn shared_by(c: &Coincidence, face_a: Face<'_>) -> Shared {
         let b = face_a.uv_box();
         Shared {
             area: b.map_or(f64::INFINITY, |b| area_over(surface, b)),
-            rim: b.and_then(|b| box_rim(surface, b)).unwrap_or(0.0),
-            pieces: 1.0,
             corners: Vec::new(),
         }
     };
@@ -416,8 +407,6 @@ fn shared_by(c: &Coincidence, face_a: Face<'_>) -> Shared {
             return whole();
         };
         total.area += e * shoelace(&o.on_a);
-        total.rim += rim(surface, &o.on_a).unwrap_or(0.0);
-        total.pieces += 1.0;
         total.corners.extend(o.on_a.iter().copied());
     }
     total.area *= 1.0 + gamma(4);
