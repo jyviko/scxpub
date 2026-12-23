@@ -1256,8 +1256,9 @@ struct Polygon {
     g: f64,
     /// The largest control-point coordinate.
     size: f64,
-    /// A rational net's `weighted + size * largest`, `1 + largest / least` and `least`.
-    rational: Option<(f64, f64, f64)>,
+    /// A rational net's `weighted + size * largest`, `1 + largest / least`, `least`, and
+    /// `largest / least` rounded up.
+    rational: Option<(f64, f64, f64, f64)>,
 }
 
 impl Polygon {
@@ -1279,7 +1280,13 @@ impl Polygon {
                     .points()
                     .iter()
                     .fold(0.0_f64, |m, q| q.iter().fold(m, |m, x| m.max(x.abs())));
-                Some((weighted + size * largest, 1.0 + largest / least, least))
+                let ratio = largest / least;
+                Some((
+                    weighted + size * largest,
+                    1.0 + ratio,
+                    least,
+                    ratio.next_up(),
+                ))
             }
             _ => None,
         };
@@ -1327,7 +1334,7 @@ impl Polygon {
             return 0.0;
         }
         let bound = match self.rational {
-            Some((a, b, least)) => reach * a * b / least,
+            Some((a, b, least, _)) => reach * a * b / least,
             None => reach * self.size,
         };
         self.g * bound
@@ -1344,7 +1351,7 @@ impl Polygon {
         if off == 0.0 {
             return 0.0;
         }
-        let weights = self.rational.map_or(1.0, |(_, b, _)| 2.0 * b);
+        let weights = self.rational.map_or(1.0, |(_, b, ..)| 2.0 * b);
         off * Self::reach(net, axis, range) * weights
     }
 }
@@ -1410,7 +1417,8 @@ impl<'n> NetRead<'n> {
         if past_u == 0.0 && past_v == 0.0 {
             return terms;
         }
-        terms.grown(self.growth(past_u, past_v))
+        let (point, slope) = self.growth(past_u, past_v);
+        terms.grown(point, slope)
     }
 
     /// `terms` with the slope along `axis` bounded over the span read at `x` from `side` too, and
@@ -1436,7 +1444,8 @@ impl<'n> NetRead<'n> {
         let terms = terms.with_slope(axis, slope);
         let out = (ends.0 - x).max(x - ends.1);
         if out > 0.0 {
-            (terms, out / self.end_span(axis, x >= ends.1))
+            let span = self.end_span(axis, x >= ends.1).next_down();
+            (terms, (out.next_up() / span).next_up())
         } else {
             (terms, 0.0)
         }
@@ -1459,23 +1468,42 @@ impl<'n> NetRead<'n> {
     }
 
     /// The most the terms grow where the net's end pieces run on past its ends, by the parts `u`
-    /// and `v` of their spans. Each de Boor step's two shares leave `[0, 1]` by at most that, so
-    /// the shares sum to 1 and in absolute value to at most `a = 1 + 2 n`. The weight is then at
-    /// least `low = 1 - n (r - 1)` of the least one, `r` the largest over the least; a mean of
-    /// errors `e` at most `e (1 + 2 n r / low)`, and a slope's sum `a` times over, the weight
-    /// dividing it twice. Without bound where `low` is not positive.
-    fn growth(&self, u: f64, v: f64) -> f64 {
-        let part =
-            |axis, past: f64| (0..self.net.degree(axis)).fold(1.0, |a, _| a * (1.0 + 2.0 * past));
-        let a: f64 = part(ParamAxis::U, u) * part(ParamAxis::V, v);
-        let n = 0.5 * (a - 1.0);
-        let r = self.polygon.rational.map_or(1.0, |(_, b, _)| b - 1.0);
-        let low = 1.0 - n * (r - 1.0);
-        if low > 0.0 {
-            a * (1.0 + 2.0 * n * r / low) / (low * low)
-        } else {
-            f64::INFINITY
+    /// and `v` of their spans: the point's and its move's, and the first derivatives'. Infinite
+    /// (no bound) where the weight read there is not certainly positive.
+    ///
+    /// Each de Boor step's two shares leave `[0, 1]` by at most `past`, so the shares sum to 1,
+    /// the negative ones to at most `n` in size and all to at most `a = 1 + 2 n`. `n` is summed
+    /// itself, rounded up: taken from `a` it is lost below a rounding of 1, where weights far
+    /// apart still make it count. With `r` the largest weight over the least, the weight is at
+    /// least `low = 1 - n (r - 1)` of the least one, and the weighted shares' sizes sum to at
+    /// most `m = 1 + 2 n r / low` times it. So the weight read is off by at most `lost = g a m`
+    /// of itself, `g` its roundings (a knot difference summed from its two parts rounds at up
+    /// to `a` times its size). A mean of errors is at most `m` times them; a quotient takes the
+    /// weight's error at a point itself up to `m` times the polygon's size; and a slope is
+    /// divided by the weight once more, `low` of the least one its terms are over.
+    fn growth(&self, u: f64, v: f64) -> (f64, f64) {
+        let (p, q) = (self.net.degree(ParamAxis::U), self.net.degree(ParamAxis::V));
+        let steps = std::iter::repeat_n(u, p).chain(std::iter::repeat_n(v, q));
+        let n = steps.fold(0.0_f64, |n, past| {
+            (n + (past * (1.0 + 2.0 * n).next_up()).next_up()).next_up()
+        });
+        let a = (1.0 + 2.0 * n).next_up();
+        let Some((_, _, _, r)) = self.polygon.rational else {
+            return (a * a, a * a);
+        };
+        let low = (1.0 - (n * (r - 1.0).next_up()).next_up()).next_down();
+        if low.is_nan() || low <= 0.0 {
+            return (f64::INFINITY, f64::INFINITY);
         }
+        let m = (1.0 + 2.0 * ((n * r).next_up() / low).next_up()).next_up();
+        // per step six for a share and its sum, and the net's own sums
+        let g = u32::try_from(8 * (p + q) + 8).map_or(f64::INFINITY, gamma);
+        let kept = (1.0 - ((g * a).next_up() * m).next_up()).next_down();
+        if kept.is_nan() || kept <= 0.0 {
+            return (f64::INFINITY, f64::INFINITY);
+        }
+        let by = a * a * m * m / kept;
+        (by, by / (low * kept))
     }
 }
 
@@ -1662,16 +1690,23 @@ impl Terms {
         self
     }
 
-    /// The terms `by` times as large ([`Terms::Hull`] only).
-    fn grown(mut self, by: f64) -> Self {
+    /// The terms, the point's and its move's `by` times as large and the first derivatives'
+    /// `slope` times ([`Terms::Hull`] only). An infinite `by` leaves no bound of any, also of
+    /// those that are 0.
+    fn grown(mut self, by: f64, slope: f64) -> Self {
         if let Self::Hull {
             size, du, dv, off, ..
         } = &mut self
         {
-            *size *= by;
-            for x in [du, dv, off] {
-                *x *= by;
+            if !(by.is_finite() && slope.is_finite()) {
+                *size = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+                [*du, *dv, *off] = [f64::INFINITY; 3];
+                return self;
             }
+            *size *= by;
+            *off *= by;
+            *du *= slope;
+            *dv *= slope;
         }
         self
     }

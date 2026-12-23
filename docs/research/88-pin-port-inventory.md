@@ -150565,6 +150565,9 @@ SolidCraft's small wrap on a rod, made face by face, changed the rod's volume by
   where a partial was 4.8e-10 off and the bound read a gap of 1. The extent's bound is kept, and a line or a node outside it, or on a knot at its end, is bounded over its own span too, on
   the side it is read from, taken into the domain where the net repeats, and grown where the net's end piece runs on past its end. The polygon's rounding is bounded with it, for exact
   moves as well, where main has the same gap.
+- Past a net's end its basis takes both signs, and the terms, a strip's point and its move with them, grow by the most its shares sum to over the least its weight can be (`NetRead::growth`).
+  The negative share is summed itself, rounded up: taken from a sum near 1 it was lost, and a net of weights 1 and 2^55 - 4 read 2^-55 before its start, its denominator `5 2^-55` and read as
+  4 of them, stated nothing for it. Where the weight is not above 0 by more than its own rounding there is no bound, and the face is refused.
 - The normal's error has the partials' errors' own product in it, and each component is read at the far end of its move (`Inner::sample_rounding`). A strip's has the rails' derivatives'
   errors, each over the span read and with its move (`closure::ruled_rounding`), times the strip's width. The pcurve's own rounding is not in a strip's, as before.
 - A fan's point on the face is as far off as the far side of the surface's box over every place its pcurve's end may be (`FaceRail::point`, on `Surface::box_over_whole_arcs`): the partials at the

@@ -760,3 +760,109 @@ fn a_strips_rounding_covers_every_place_of_its_rails() {
     }
     assert!(tight > 0.05, "{tight}");
 }
+
+/// How far before its start the nets of [`beside_a_pole`] are read, `2^-55`, their weights along `u`
+/// 1 and `r`, and their second row's `x`, `2^-53`.
+const PAST: f64 = 0.25 * X1;
+const X1: f64 = f64::EPSILON * 0.5;
+
+/// A bilinear net on the unit square, `y = v`, its weights 1 and `r` and its `x` `-off` and
+/// `2^-53 + off` along `u`. At `u = -2^-55` its denominator is `1 + 2^-55 - 2^-55 r`.
+fn beside_a_pole(r: f64, off: f64) -> NurbsSurface<3> {
+    let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let rows = [-off, X1 + off].map(|x| [[x, 0.0, 0.0], [x, 1.0, 0.0]]);
+    let points = Net::new(2, 2, rows.concat()).unwrap();
+    let weights = Net::new(2, 2, vec![1.0, 1.0, r, r]).unwrap();
+    NurbsSurface::new(knots(), knots(), points, Some(weights)).unwrap()
+}
+
+/// Past a net's end the share its first control point has above 1 is lost in a rounding of 1, and
+/// weights far apart make it count: the denominator is read `2^-55` off. Where it is certainly
+/// positive the terms cover that, and where it is not (`5 2^-55`, `4 2^-55` as read; or past the
+/// pole) there is no bound.
+#[test]
+fn a_net_read_beside_its_pole_states_its_denominators_rounding() {
+    let q = Point2::new(-PAST, 0.25);
+    let pole = 1.0 / PAST;
+    for low in [1.0 / 64.0, 1.0 / 1024.0, 1.0 / 16_384.0] {
+        // the weights, the denominator and the numerators are exact
+        let (r, w) = (pole * (1.0 - low), low + PAST);
+        let net = beside_a_pole(r, 0.0);
+        let x = -PAST * r * X1 / w;
+        let du = r * X1 / w / w;
+        let terms = NetRead::of(&net, 0.0, NOWHERE, NOWHERE).at(q);
+        let j = Surface::from(net).jet::<1>(q, [Approach::Above; 2]);
+        let (s, su, sv) = (j.point(), j.get(1, 0).unwrap(), j.get(0, 1).unwrap());
+        let (point, slopes) = terms.rounding(s, su, sv);
+        let (eu, ev) = slopes.unwrap();
+        let apart = (s.x - x).abs();
+        // more than the point's own size says
+        assert!(apart > gamma(10) * x.abs(), "{low}: {apart:e}");
+        assert!(apart <= point.x && point.x.is_finite(), "{low}: {apart:e}");
+        assert!((s.y - 0.25).abs() <= point.y, "{low}: {}", s.y);
+        assert!((su.x - du).abs() <= eu.x && eu.x.is_finite(), "{low}");
+        assert!((sv.y - 1.0).abs() <= ev.y && ev.y.is_finite(), "{low}");
+    }
+    for r in [pole - 4.0, 2.0 * pole] {
+        let net = beside_a_pole(r, 0.0);
+        let terms = NetRead::of(&net, 0.0, NOWHERE, NOWHERE).at(q);
+        let one = Vec3::new(1.0, 1.0, 0.0);
+        let (point, slopes) = terms.rounding(one, one, one);
+        let (eu, ev) = slopes.unwrap();
+        for e in [point, eu, ev] {
+            let none = [e.x, e.y, e.z].iter().all(|e| *e == f64::INFINITY);
+            assert!(none, "{r}: {e:?}");
+        }
+    }
+}
+
+/// A strip beside a net's rail read past the net's end states the rail's grown point rounding and
+/// its move's, here with the pcurve at rest, so no derivative's error hides them; and none
+/// where the rail's denominator may not be positive.
+#[test]
+fn a_strip_past_its_nets_end_states_the_grown_rail() {
+    let line = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    let line = Curve::from(line.unwrap());
+    let strip = Strip {
+        edge: &line,
+        tol: 1.0,
+        start: Point3::new(0.0, 0.0, 0.0),
+        end: Point3::new(0.0, 1.0, 0.0),
+        terms: closure::EdgeTerms::of(&line),
+    };
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let edge = EdgeRail::of(&strip, zero, false);
+    let (q, t) = (Point2::new(-PAST, 0.25), 0.75);
+    let stated = |r: f64, off: f64| {
+        let own = Surface::from(beside_a_pole(r, 0.0));
+        let read = Surface::from(beside_a_pole(r, off));
+        let rail = FaceRail::of(&own, zero, Some((&read, zero, Vec3::new(off, off, off))));
+        let (mut value, mut rounding) = ([0.0; 2], [0.0; 2]);
+        let at = (q, Vec2::new(0.0, 0.0));
+        let of = (&rail, &edge);
+        let r = Some(&mut rounding[..]);
+        closure::strip_at(Set::Volume, of, 1.0, at, t, &mut value, r).unwrap();
+        (value[0], rounding[0])
+    };
+    let pole = 1.0 / PAST;
+    for low in [1.0 / 1024.0, 1.0 / 16_384.0] {
+        for off in [0.0, X1 / 128.0] {
+            let r = pole * (1.0 - low);
+            let x = -PAST * r * X1 / (low + PAST);
+            // the triangle from the rail's point to the edge's unit speed
+            let (value, rounding) = stated(r, off);
+            let apart = (value + 0.5 * x).abs().min((value - 0.5 * x).abs());
+            assert!(
+                apart > 16.0 * f64::EPSILON * x.abs(),
+                "{low} {off}: {apart:e}"
+            );
+            assert!(
+                apart <= rounding && rounding.is_finite(),
+                "{low} {off}: {apart:e} against {rounding:e}"
+            );
+        }
+    }
+    for r in [pole - 4.0, 2.0 * pole] {
+        assert!(!stated(r, 0.0).1.is_finite(), "{r}");
+    }
+}

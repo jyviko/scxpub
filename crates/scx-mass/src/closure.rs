@@ -412,7 +412,8 @@ pub(crate) fn ruled_rounding(
 /// With `rounding`, also the value's rounding from the two points' and the two derivatives'
 /// ([`ruled_rounding`]) and the reference's subtraction. The points' is stated for the rails in
 /// the world whichever way they are read, their moves' roundings added: the world's rounding is
-/// the floor of what a far face's closure claims. The derivatives' is that of the rails as read,
+/// the floor of what a far face's closure claims. Where a net's rail is read past the net's end,
+/// its point's rounding and its move's are the grown ones, if larger. The derivatives' is that of the rails as read,
 /// each over the span it is read on and its move with it; the pcurve's own rounding is not in it.
 ///
 /// Returns the strip's width there, which the records promise is within its `tol`.
@@ -436,11 +437,22 @@ pub(crate) fn strip_at(
     ruled(set, p, dp, c, de * sign, -1.0, out);
     if let Some(r) = rounding {
         let s = j.point() + (face.whole - face.reference);
-        let (at, own) = face.world.rounding(s, su, sv);
+        let (world, own) = face.world.rounding(s, su, sv);
+        let world = world + face.off;
         // perf: the span's gap is found per sample, on a net's rail and on a NURBS edge
-        let slopes = match &face.net {
-            Some(n) => n.at(uv).rounding(j.point(), su, sv).1,
-            None => own,
+        let (at, slopes) = match &face.net {
+            Some(n) => {
+                // past the net's end its roundings and its move grow, the world's do not
+                let (read, slopes) = n.at(uv).rounding(j.point(), su, sv);
+                let most = |a: f64, b: f64| if a >= b { a } else { b };
+                let at = Vec3::new(
+                    most(world.x, read.x),
+                    most(world.y, read.y),
+                    most(world.z, read.z),
+                );
+                (at, slopes)
+            }
+            None => (world, own),
         };
         let zero = Vec3::new(0.0, 0.0, 0.0);
         let (eu, ev) = slopes.unwrap_or((zero, zero));
@@ -448,7 +460,7 @@ pub(crate) fn strip_at(
         let turn = edge.slope(t, de);
         let slope = slope(eu, su, duv.x) + slope(ev, sv, duv.y) + Vec3::new(turn, turn, turn);
         let on = edge.world.rounding(e.point + (edge.whole - edge.reference));
-        let d = at + on + face.off + edge.off + (abs3(p) + abs3(c)) * gamma(1);
+        let d = at + on + edge.off + (abs3(p) + abs3(c)) * gamma(1);
         ruled_rounding(set, (p, dp), (c, de * sign), (d, slope), r);
     }
     Ok((c - p).length())
