@@ -11,7 +11,7 @@ use scx_brep::{Brep, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::LocalError;
 use scx_make::Turn;
-use scx_num::fmath::{acos, asin, atan, cos, sin};
+use scx_num::fmath::{acos, asin, atan, cos, hypot, sin};
 use scx_num::vector3d::{Point3, UnitVec3};
 use scx_offset::{Join, OffsetError, OffsetFacesError, draft_faces, offset_faces, offset_sheet};
 use scx_planar::{Region, Segment, Sense};
@@ -583,8 +583,10 @@ fn a_heptagon_top_wider_than_the_resolution_does_not_end_in_a_point() {
 /// loop started at each corner. A triangle of inradius 0.4 of it has sides of 1.386: its planes
 /// meet within the resolution of the top, but the top stays or the draft is refused by name,
 /// never a roof. A rectangle of 1.8 by 0.9 is a ridge, both ends kept (6 vertices and 5 faces).
-/// Squares of 0.99 and 1.01 are a point and a top. The section at `z` is the floor's less its
-/// perimeter times `z`, more `4 k z^2` (`k`, 1 for four sides, `3 sqrt 3 / 4` for the triangle).
+/// Squares of 0.99 and 1.01 are a point and a top. A triangle on a base of 0.9 with its tip 0.90
+/// to 0.95 above it is a point, though its tip is further than 1 from both base corners. The
+/// section at `z` is the floor's less its perimeter times `z`, more `4 k z^2` (`k`, 1 for four
+/// sides; for a triangle of perimeter `l` and area `a`, `l^2 / 16 a`).
 #[test]
 fn a_tiny_top_is_a_point_or_a_ridge_only_within_the_resolution() {
     let unit = 1e-5;
@@ -594,9 +596,19 @@ fn a_tiny_top_is_a_point_or_a_ridge_only_within_the_resolution() {
     };
     let (r, x) = (0.4 * unit, 0.4 * unit * 3f64.sqrt());
     let triangle = vec![[-x, -r], [x, -r], [0.0, 2.0 * r]];
+    // two sides of a tall triangle on a base of 0.9: its perimeter squared over 16 areas
+    let tall = |tip: f64| {
+        let round = 0.9 + 2.0 * hypot(tip, 0.45);
+        let top = vec![[-0.45 * unit, 0.0], [0.45 * unit, 0.0], [0.0, tip * unit]];
+        (top, round * round / (16.0 * 0.45 * tip))
+    };
+    let [(a, ka), (b, kb), (c, kc)] = [0.90, 0.92, 0.95].map(tall);
     let mut found = Vec::new();
     for (what, top, k, roof) in [
         ("triangle", triangle, 0.75 * 3f64.sqrt(), None),
+        ("tip at 0.90", a, ka, Some((4, 4))),
+        ("tip at 0.92", b, kb, Some((4, 4))),
+        ("tip at 0.95", c, kc, Some((4, 4))),
         ("1.8 by 0.9", box_top(1.8, 0.9), 1.0, Some((5, 6))),
         ("square 0.99", box_top(0.99, 0.99), 1.0, Some((5, 5))),
         ("square 1.01", box_top(1.01, 1.01), 1.0, None),
