@@ -244,10 +244,13 @@ scx hole_rim_over_round chamfer_9_9
 scx hole_rim_over_round chamfer_9_9_nurbs
 scx hole_rim_over_round hx_11_chamfer_8_1
 scx hole_rim_over_round hx_11_chamfer_8_1_nurbs
+scx hole_rim_over_round hx_11_chamfer_8_1_nurbs_prove
 scx hole_rim_over_round hx_12_chamfer_4
 scx hole_rim_over_round hx_12_chamfer_4_nurbs
+scx hole_rim_over_round hx_12_chamfer_4_nurbs_prove
 scx hole_rim_over_round hx_12_chamfer_8_1
 scx hole_rim_over_round hx_12_chamfer_8_1_nurbs
+scx hole_rim_over_round hx_12_chamfer_8_1_nurbs_prove
 scx hole_rim_over_round hx_13_chamfer_8_1
 scx hole_rim_over_round hx_13_chamfer_8_1_nurbs
 scx hole_rim_over_round hx_14_chamfer_8_1
@@ -258,6 +261,7 @@ scx hole_rim_over_round rim_chamfer
 scx hole_rim_over_round rim_chamfer_4
 scx hole_rim_over_round rim_chamfer_4_nurbs
 scx hole_rim_over_round rim_chamfer_nurbs
+scx hole_rim_over_round rim_chamfer_nurbs_prove
 scx hole_rim_over_round through_9
 scx hole_rim_over_round through_9_nurbs
 scx hole_rim_over_round through_max

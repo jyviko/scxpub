@@ -5782,6 +5782,19 @@ fn blend_turned(
         }
         built => built,
     };
+    answered(built, body, asks, opts, cx)
+}
+
+/// What [`blend_turned`] answers for `built`: a failed build that the pin names a size for is
+/// refused with that size, any other as it is.
+fn answered(
+    built: Result<Blended, InsertError>,
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let carry = opts.taken_whole == TakenWhole::Carry;
     match built {
         Err(e) if bound_read_short(&e) => Err(e),
         // row PF4468: a face's loop that does not close (pt-5c7dea35bcda192d under Sample,
@@ -29754,6 +29767,57 @@ mod tests {
         for held in bounds(&charge(&Some(made), 2)) {
             assert!((held.acc.length().mm() - (1.5 * OFF + 2.0 * MORE)).abs() < 1e-20);
         }
+    }
+
+    /// Row PF7437 (t2 1225V): the same at the dispatch, where the fits are asked. A round of 20 on
+    /// a cube of 10 has a fit to name, and a pcurve that jumps a period names it; a use off its
+    /// edge past its recorded bound says nothing of a size, and comes out as it is.
+    #[test]
+    fn a_use_past_its_recorded_bound_passes_the_fits_by() {
+        use super::{BlendAsk, BlendOptions, InsertError, answered};
+        use scx_brep::op::PlainCx;
+        use scx_brep::{Document, EdgeId, FinishCause, GeometryCause};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_surface::blend::Section;
+
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let cube = scx_make::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &mut cx)
+            .unwrap()
+            .body;
+        let edge: EdgeId = cube.edges().next().unwrap().id();
+        let face = cube.faces().next().unwrap().id();
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(20.0)),
+            section: Section::Circle,
+        };
+        let sense = Sense::Forward;
+        let mut answer = |cause| {
+            let built = Err(InsertError::Finish(Box::new(FinishCause::Geometry(cause))));
+            let asks = core::slice::from_ref(&ask);
+            answered(built, &cube, asks, &BlendOptions::default(), &mut cx)
+                .unwrap_err()
+                .name()
+        };
+        let jump = GeometryCause::PeriodJump {
+            face,
+            edge,
+            sense,
+            at: 0.5,
+        };
+        assert_eq!(answer(jump), "blend_too_large");
+        let short = GeometryCause::PcurveOffEdge {
+            face,
+            edge,
+            sense,
+            at: 0.5,
+            gap: Length::from_mm(1.195e-5),
+            allowed: Length::from_mm(1.120e-5),
+        };
+        assert_eq!(answer(short), "blend_finish");
     }
 
     /// Row PF6835 (t2 1222sV): a rail on a plane, run on past both ends of its curve's knots and off

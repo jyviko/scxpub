@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Circle, Curve, Curve2, Line2};
+use scx_curve::{Circle, Curve, Curve2, Line, Line2};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -16,7 +16,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::{Blend, Section, Side, Size, Support};
 use super::{KnotLine, RailError, RailJoint, RailKnot, RailSpan, secant, station};
-use crate::{Cylinder, Plane, Surface};
+use crate::{Cone, Cylinder, Plane, Surface};
 
 const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
 
@@ -357,9 +357,7 @@ fn a_knot_read_from_its_stations_proof_is_the_knot_proved_again() {
                 Vec3::new(1.0, 0.0, 0.0),
             ),
         ],
-        Curve::Line(
-            scx_curve::Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
-        ),
+        Curve::Line(Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap()),
         1.0,
     );
     let cases: [(Blend, &[f64]); 5] = [
@@ -536,9 +534,8 @@ fn ridge_joint(s: f64) -> RailJoint {
     let ku = KnotVector::new(1, vec![-2.0, -2.0, 0.0, 2.0, 2.0]).unwrap();
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let wall = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None).unwrap();
-    let spine = Curve::Line(
-        scx_curve::Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
-    );
+    let spine =
+        Curve::Line(Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
     let b = blend(
         [
             Surface::Nurbs(Arc::new(wall)),
@@ -612,9 +609,8 @@ fn valley_joint_from(s: f64, t0: f64, back: Option<f64>) -> RailJoint {
     let ku = KnotVector::new(1, vec![-2.0, -2.0, 0.0, 2.0, 2.0]).unwrap();
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let wall = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None).unwrap();
-    let spine = Curve::Line(
-        scx_curve::Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
-    );
+    let spine =
+        Curve::Line(Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
     let b = blend(
         [
             Surface::Nurbs(Arc::new(wall)),
@@ -1022,9 +1018,8 @@ fn scaled_ridge_joint(s: f64, h: f64) -> RailJoint {
     .unwrap();
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let wall = NurbsSurface::new(ku, kv, Net::new(5, 2, points).unwrap(), None).unwrap();
-    let spine = Curve::Line(
-        scx_curve::Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
-    );
+    let spine =
+        Curve::Line(Line::new(Point3::new(0.0, 1.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
     let b = blend(
         [
             Surface::Nurbs(Arc::new(wall)),
@@ -1088,7 +1083,7 @@ fn a_stations_sides_read_on_their_own_pieces_at_a_shifted_origin() {
     let d = 1.0 / 1024.0;
     for origin in [0.0, 1000.0, 10_000.0] {
         let spine = Curve::Line(
-            scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+            Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
         );
         let wall = plane(
             Point3::ORIGIN,
@@ -1128,9 +1123,8 @@ fn a_stations_sides_read_on_their_own_pieces_at_a_shifted_origin() {
 #[test]
 fn a_stations_inward_side_stops_at_the_next_knot_inside_the_on_knot_margin() {
     let (d, origin, shift) = (1.0 / 1024.0, 1000.0, 1.0e6);
-    let spine = Curve::Line(
-        scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
-    );
+    let spine =
+        Curve::Line(Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
     let wall = plane(
         Point3::ORIGIN,
         Vec3::new(0.0, 1.0, 0.0),
@@ -1177,7 +1171,7 @@ fn a_stations_sides_inside_a_span_read_its_rate_by_a_knot_within_the_on_knot_mar
     ];
     for (origin, d, shift, qs) in cases {
         let spine = Curve::Line(
-            scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+            Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
         );
         let wall = plane(
             Point3::ORIGIN,
@@ -1241,8 +1235,7 @@ fn a_stations_sides_read_the_floors_rate_whatever_the_walls_units_and_the_floors
     for l in [1.0, 16.0, 256.0] {
         for (shift, q) in cases {
             let spine = Curve::Line(
-                scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0))
-                    .unwrap(),
+                Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
             );
             let b = blend([two_creased_floor(d, shift), scaled_wall(l)], spine, 1.0);
             let t = origin + q * d;
@@ -1306,7 +1299,7 @@ fn a_stations_sides_stop_at_a_quadratic_supports_simple_knots() {
     let d = 1.0 / 1024.0;
     for origin in [0.0, 1000.0, 10_000.0] {
         let spine = Curve::Line(
-            scx_curve::Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+            Line::new(Point3::new(-origin, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
         );
         let wall = plane(
             Point3::ORIGIN,
@@ -1345,8 +1338,7 @@ fn a_stations_sides_stop_at_a_quadratic_supports_simple_knots() {
 
 /// The line spine `(t, 0, 0)`, radius 1, between `floor` and [`scaled_wall`] at `L = 1`.
 fn on_the_x_axis(floor: Surface) -> Blend {
-    let spine =
-        Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let spine = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
     blend([floor, scaled_wall(1.0)], spine, 1.0)
 }
 
@@ -1681,9 +1673,7 @@ fn beside_a_log() -> Blend {
             plane(Point3::ORIGIN, UP, Vec3::new(1.0, 0.0, 0.0)),
             Surface::Cylinder(Cylinder::new(log, mm(1.0), Sense::Forward).unwrap()),
         ],
-        Curve::Line(
-            scx_curve::Line::new(Point3::new(0.0, 1.0, 0.25), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
-        ),
+        Curve::Line(Line::new(Point3::new(0.0, 1.0, 0.25), Vec3::new(1.0, 0.0, 0.0)).unwrap()),
         0.25,
     )
 }
@@ -1763,4 +1753,73 @@ fn a_cubic_whose_controls_cancel_is_enclosed() {
         // no wider than its operations' roundings on numbers of 1e9
         assert!(x.hi - x.lo < 1e-5, "{x:?}");
     }
+}
+
+/// Row PF7437: a chamfer held from the edge ([`Size::Chords`]) between a cone and the plane
+/// through its axis, along one of the cone's lines. The foot on the cone stands 5 along the
+/// cone's section by the plane square to the line, so it turns less about the axis the wider the
+/// cone is there. The feet's slope along the edge is the slope of the feet themselves, by
+/// differences of fourth order a hundredth apart; the station's series holds the length's chord
+/// still, and its slope is off by more than a thousandth.
+#[test]
+fn a_held_chamfers_feet_jet_is_the_slope_of_its_feet() {
+    let half = 0.4_f64;
+    let (s, c) = (scx_num::fmath::sin(half), scx_num::fmath::cos(half));
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let cone = Cone::new(
+        Frame::new(Point3::ORIGIN, UP, x).unwrap(),
+        mm(5.0),
+        half,
+        Sense::Forward,
+    )
+    .unwrap();
+    let wall = plane(Point3::ORIGIN, Vec3::new(0.0, -1.0, 0.0), x);
+    let rail = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let b = Blend::new(
+        [Surface::Cone(cone), wall].map(|s| Support::new(Arc::new(s), Side::Front, rail.clone())),
+        Curve::Line(Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::new(s, 0.0, c)).unwrap()),
+        Size::Chords([mm(5.0), mm(1.5)]),
+        Section::Chord,
+    )
+    .unwrap();
+    assert!(b.held_along());
+    let t = 3.0;
+    let r = 5.0 + t * s;
+    let seed = [
+        // a turn of the cone's `u` is 1, and its `v` is the height
+        Point2::new(5.0 / (core::f64::consts::TAU * r), t * c),
+        Point2::new(r - 1.5 * c, t * c + 1.5 * s),
+    ];
+    let feet = |t: f64| {
+        let f = b.feet_from(t, seed).unwrap();
+        let [p, q] = f.uv;
+        ([p.x, p.y, q.x, q.y], f.feet)
+    };
+    // the wall's foot is 1.5 from the edge's point, square to the edge
+    let at = Point3::new(r, 0.0, t * c);
+    assert!((feet(t).1[1] - (at + Vec3::new(-c, 0.0, s) * 1.5)).length() < 1e-9);
+    let h = 0.01;
+    let [a, b1, b2, d] = [-2.0, -1.0, 1.0, 2.0].map(|k| feet(t + k * h).0);
+    let (x0, slope) = b.feet_jet(t, seed, Approach::Above).unwrap();
+    let ov = station::over_met(&b, scx_num::interval::Ivl::from(t), Approach::Above, x0).unwrap();
+    let held = super::feet_coefficients(
+        &b,
+        scx_num::interval::Ivl::from(t),
+        x0,
+        &ov,
+        Approach::Above,
+        2,
+    )
+    .unwrap();
+    let mut off = 0.0_f64;
+    for i in 0..4 {
+        let want = (a[i] - 8.0 * b1[i] + 8.0 * b2[i] - d[i]) / (12.0 * h);
+        assert!(
+            (slope[i] - want).abs() < 1e-7,
+            "unknown {i}: {} against {want}",
+            slope[i]
+        );
+        off = off.max((held[i][1].mid() - want).abs());
+    }
+    assert!(off > 1e-3, "the held series: {off}");
 }
