@@ -945,12 +945,13 @@ fn only_the_circles_that_cross_are_joined() {
 /// face's own size in the same integral.
 #[test]
 fn a_chamfer_past_an_unpicked_flat_meets_its_unequal_neighbour() {
+    type Case<'a> = (&'a [([i32; 3], f64)], f64);
     let b = capped(13.4, [0.0; 3]);
     let on = |d: [i32; 3]| -> Vec<EdgeId> {
         arcs(&b).iter().filter(|a| a.1 == d).map(|a| a.0).collect()
     };
     let (x, z, w) = ([1, 0, 0], [0, 0, 1], [-1, 0, 0]);
-    let cases: [(&[([i32; 3], f64)], f64); 6] = [
+    let cases: [Case<'_>; 6] = [
         (&[(x, 2.0), (z, 1.0)], 7_305.900_599_387),
         (&[(z, 1.0), (x, 2.0)], 7_305.900_599_387),
         (&[(x, 1.55), (z, 1.5)], 7_313.819_035_703),
@@ -963,15 +964,16 @@ fn a_chamfer_past_an_unpicked_flat_meets_its_unequal_neighbour() {
             let what = format!("{sizes:?} {proofs:?}");
             let asks: Vec<BlendAsk> = sizes.iter().map(|&(d, s)| chamfer(on(d), s)).collect();
             let got = built(&b, &asks, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
-            let picked: Vec<EdgeId> = sizes.iter().flat_map(|&(d, _)| on(d)).collect();
+            // a circle's two arcs are one edge once its ball's seam is off them: its face names
+            // the lower
+            let picked: Vec<EdgeId> = sizes.iter().map(|&(d, _)| on(d)[0]).collect();
             holds(&got, truth, WITHIN, &picked, &what);
         }
     }
 }
 
-/// Two circles asked apart whose rounds, of one size or two, stand clear, the wider past an unpicked flat
-/// from 1.79: each cuts its own part of the ball (the pin builds these five, to the same
-/// volumes).
+/// Two circles asked apart whose rounds, of one size or two, stand clear: each cuts its own part
+/// of the ball (the pin builds these five, to the same volumes).
 #[test]
 fn rounds_asked_apart_that_stand_clear_are_each_whole() {
     let b = capped(13.4, [0.0; 3]);
@@ -990,7 +992,9 @@ fn rounds_asked_apart_that_stand_clear_are_each_whole() {
             let what = format!("{p} beside {q} {proofs:?}");
             let got = built(&b, &[round(x.clone(), p), round(z.clone(), q)], proofs)
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
-            holds(&got, truth, WITHIN, &[x.clone(), z.clone()].concat(), &what);
+            // from 1.55 +x's two arcs are one edge (the ball's seam is taken off them), and its
+            // face names the lower
+            holds(&got, truth, WITHIN, &[x[0], z[0]], &what);
         }
     }
 }
