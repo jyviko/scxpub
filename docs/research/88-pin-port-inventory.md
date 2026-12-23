@@ -152126,7 +152126,7 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   within the tolerance, else the section. Past it: the trace, as before. Two methods for one curve, split by range.
 - **The gate against runs** (main, unions and differences, both modes, leans 5e-6 to 0.1): at exactly 1e-5 apart main refuses; from 1.01e-5 up it
   gives the true volume, but at a lean of 1e-5 with radii 1.95e-5 to 2.7e-5 apart, refused by the pcurve writer (`pcurve_loop_winds`). That band
-  crosses the gate, so the gate's argument does not explain it; past 2e-5 it is still refused. Not traced.
+  crosses the gate and is refused on both sides of it, at 1.99e-5 by the closed form too: the trace is not its cause. Not found.
 - **One rod in the other, touching at one side** (`d = r_b - r_a`): left with the equal pair's answer. The section's proof has no rate at a node.
   Refused on nearly one axis, as before (1e-7 apart at a lean of 1e-3).
 - **Nets** read as cylinders take a curve that states its distance (`Found::read`).
