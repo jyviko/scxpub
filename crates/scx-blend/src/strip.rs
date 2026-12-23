@@ -107,27 +107,45 @@ pub(crate) fn unresolved(
     Ok(proved(gap)?.is_some_and(|b| b.upper() <= zone))
 }
 
-/// [`unresolved`] of an edge `of` that ends, at the end `last` of `over`, on a rail the ask puts
-/// within the zone of the straight edge `from` ([`crate::asked_rail::stands`]): whether it is
-/// proved within `zone` of `from` as far as that rail.
+/// A rail's end an edge may end on, and the run over which the ask puts the rail within the zone of
+/// the edge beside it ([`crate::asked_rail::stands`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RailEnd<'a> {
+    pub(crate) rail: &'a Curve,
+    /// The rail's parameter at its end.
+    pub(crate) at: f64,
+    /// The run on the rail and on the edge beside it.
+    pub(crate) run: [Extent1d; 2],
+}
+
+/// [`unresolved`] of an edge `of` that ends, at the end `last` of `over`, on the rail's end `to`,
+/// a rail the ask puts within the zone of the straight edge `from`: whether it is proved within
+/// `zone` of `from` as far as that rail, and what of it runs on past the rail is no more than a
+/// tail within the approximation allowance. That is not the whole edge proved within the zone.
 ///
 /// The rail's distance from `from` may be the zone to the last bit, which no search of the
 /// stored curve tells: the edge's own end is a crossing solved for, and may stand past the
-/// rail's line by that solve. So a last piece is read apart. The edge is searched up to where it is
-/// [`NEAR`] of the zone inside it; from there its distance from `from`'s line is proved to grow all
-/// the way. What of it is farther than the zone is then one piece at its end, past the
-/// rail's line since that is within the zone, and it is bounded by itself: no more than
-/// half [`NEAR`] of the zone across, which is what the rail's own points are held to, and no longer
-/// than the approximation tolerance, which the rail's end is placed to. Nothing is taken off a
-/// measured width. An edge whose distance does not grow to its end is not read so.
+/// rail's line by that solve. So a last piece is read apart, only where the edge is proved to end
+/// where the rail does, whatever vertex the two share: the rail's end is on the run the ask decided,
+/// its foot on `from` is on that run too, and the two curves' ends are enclosed no more than half
+/// [`NEAR`] of the zone apart across `from`, which is what the rail's own points are held to, and no
+/// more than the approximation tolerance in all, which the rail's end is placed to. `None` elsewhere,
+/// and where the end is well inside the zone: the edge is then for one search of it whole.
+///
+/// The edge is searched up to where it is [`NEAR`] of the zone inside it; from there its distance
+/// from `from`'s line is proved to grow all the way. What of it is farther than the zone is then one
+/// piece at its end, the tail, bounded by itself to the same two lengths. It stays part of the edge,
+/// whose lift on the blend is proved and recorded over all of it ([`lift_on`]). Nothing is taken
+/// off a measured width. An edge whose distance does not grow to its end is not read so.
 pub(crate) fn unresolved_to_rail(
     (of, over): (&Curve, Extent1d),
     last: bool,
+    to: RailEnd<'_>,
     (from, along): (&Curve, Extent1d),
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, InsertError> {
+) -> Result<Option<bool>, InsertError> {
     let zone = res.zone().mm();
     let share = NEAR * zone;
     let within = |over: Extent1d, budget: &mut Budget| {
@@ -146,18 +164,36 @@ pub(crate) fn unresolved_to_rail(
     });
     let off = scx_num::tol::rounding_of_copies(far).mm();
     if from.line_within(along, off).is_none() {
-        return within(over, budget);
+        return Ok(None);
     }
     let length = |v: Vec3<Ivl>| (v.x.square() + v.y.square() + v.z.square()).sqrt();
     let chord = b - a;
     let long = length(chord);
     if long.lo <= 0.0 {
-        return Ok(false);
+        return Ok(Some(false));
     }
     let unit = chord / long;
     let end = of.point_over(Ivl::from(t1)) - a;
     let (across, foot) = (end.cross(unit), end.dot(unit));
     let stood = length(across);
+    // the edge ends where the rail does, on the run the ask decided
+    let [on_rail, on_from] = to.run;
+    let rail_end = to.rail.point_over(Ivl::from(to.at)) - a;
+    let apart = end - rail_end;
+    let near = res.approx().mm();
+    let feet =
+        [on_from.min(), on_from.max()].map(|t| (from.point_over(Ivl::from(t)) - a).dot(unit));
+    let [f, g] = feet;
+    let at = rail_end.dot(unit);
+    let owned = on_rail.min() <= to.at
+        && to.at <= on_rail.max()
+        && at.lo >= f.hi.min(g.hi) - near
+        && at.hi <= f.lo.max(g.lo) + near
+        && length(apart.cross(unit)).hi <= 0.5 * share
+        && length(apart).hi <= near;
+    if !owned {
+        return Ok(None);
+    }
     // well inside the zone at its end, or not rising to it: nothing the search cannot read
     let side = if last {
         Approach::Below
@@ -167,7 +203,7 @@ pub(crate) fn unresolved_to_rail(
     let [d] = of.jet_over::<Ivl, 1>(Ivl::from(t1), side).d;
     let rise = Ivl::from(way) * across.dot(d.cross(unit)) / stood;
     if stood.hi <= zone - 2.0 * share || stood.lo <= 0.0 || rise.lo <= 0.0 {
-        return within(over, budget);
+        return Ok(None);
     }
     // back to where it is `share` or more inside the zone, or to its start
     let back = t1 - way * (stood.hi - zone + 3.0 * share).max(share) / rise.lo;
@@ -176,12 +212,12 @@ pub(crate) fn unresolved_to_rail(
         Extent1d::new(cut.min(t1), cut.max(t1)),
         Extent1d::new(cut.min(t0), cut.max(t0)).filter(|r| r.length() > 0.0),
     ) else {
-        return Ok(false);
+        return Ok(Some(false));
     };
     if let Some(rest) = rest
         && !within(rest, budget)?
     {
-        return Ok(false);
+        return Ok(Some(false));
     }
     // over the last piece, about its end: a box of it would be wider than the strip where it
     // stands turned to the axes
@@ -191,17 +227,17 @@ pub(crate) fn unresolved_to_rail(
     let across = across + turned * step;
     let (stood_all, foot) = (length(across), foot + d.dot(unit) * step);
     if stood_all.lo <= 0.0 || foot.lo < 0.0 || foot.hi > long.lo {
-        return Ok(false);
+        return Ok(Some(false));
     }
     let rise = Ivl::from(way) * across.dot(turned) / stood_all;
     if rise.lo <= 0.0 {
-        return Ok(false);
+        return Ok(Some(false));
     }
     let past = (Ivl::from(stood.hi) + Ivl::from(off) - Ivl::from(zone))
         .hi
         .max(0.0);
     let tail = (Ivl::from(past) / Ivl::from(rise.lo) * length(d)).hi;
-    Ok(past <= 0.5 * share && tail <= res.approx().mm())
+    Ok(Some(past <= 0.5 * share && tail <= near))
 }
 
 /// The proved upper bound of how far `pc`'s lift on `surface` stands from `curve` at its own
@@ -541,6 +577,11 @@ mod tests {
     /// where its end is 3.3e-9 long of the rail and 5e-12 across, and turned about no axis of the
     /// part, it is read as far as the rail. It is not where its end stands farther past the zone than a
     /// rail's own points may off the ask, nor where it bulges past it on the way.
+    ///
+    /// Nor is it read so to a rail that does not end there, or not on the run the ask decided,
+    /// though a vertex as wide as the zone holds both ends: with the arc's end 3e-9 past the zone,
+    /// the rail's end moved along by 0.8 of the zone, or across by a thousandth of it; the run
+    /// short of the rail's end; the far edge's part of the run elsewhere.
     #[test]
     fn an_arc_is_read_as_far_as_the_rail_it_ends_on() {
         let res = Resolution::default();
@@ -567,12 +608,43 @@ mod tests {
             let arc = Circle::new(down, Length::from_mm(9.0), Sense::Forward).unwrap();
             // the angle at which it is `w` in from the far edge
             let angle = |w: f64| 2.0 * fmath::asin((w / 18.0).sqrt());
-            let mut told = |from: f64, to: f64, last: bool| {
+            let end = angle(zone - 3.8e-16);
+            let ends_at = 9.0 * fmath::sin(end);
+            // the rail `in_by` in from the far edge, its end `ends` along, the run from there or
+            // from `runs` on it and from `beside` on the far edge
+            let mut read = |[from, to]: [f64; 2], last: bool, rail: [f64; 4]| {
+                let [in_by, ends, runs, beside] = rail;
+                let line = Curve::Line(Line::new(foot + y * in_by, x).unwrap());
+                let on = |from: f64| Extent1d::new(from, 1.0).unwrap();
+                let to_rail = RailEnd {
+                    rail: &line,
+                    at: ends,
+                    run: [on(runs), on(beside)],
+                };
                 let over = Extent1d::new(from, to).unwrap();
                 let arc = (&Curve::Circle(arc), over);
-                unresolved_to_rail(arc, last, (&far, along), res, &mut budget, &stop).unwrap()
+                let far = (&far, along);
+                let told = unresolved_to_rail(arc, last, to_rail, far, res, &mut budget, &stop);
+                told.unwrap().unwrap_or_else(|| {
+                    unresolved(arc, far, res.zone(), &mut budget, &stop).unwrap()
+                })
             };
-            let end = angle(zone - 3.8e-16);
+            let w = zone - 3.8e-16;
+            let long = angle(zone + 3e-9);
+            let own = [w, ends_at, ends_at, ends_at];
+            assert!(read([0.0, long], true, own), "at {at}");
+            for (rail, what) in [
+                ([w, ends_at + 0.8 * zone, ends_at, ends_at], "ends along"),
+                ([w - 1e-3 * zone, ends_at, ends_at, ends_at], "ends across"),
+                ([w, ends_at, ends_at + 0.1, ends_at], "off the run"),
+                ([w, ends_at, ends_at, ends_at + 0.1], "its foot off the run"),
+            ] {
+                assert!(!read([0.0, long], true, rail), "at {at}: {what}");
+            }
+            let mut told = |from: f64, to: f64, last: bool| {
+                let ends = if last { ends_at } else { -ends_at };
+                read([from, to], last, [w, ends, ends, ends])
+            };
             for past in [0.0, 3.3e-9 / 9.0] {
                 assert!(told(0.0, end + past, true), "at {at}, {past:e} past");
                 assert!(told(-end - past, 0.0, false), "at {at}, {past:e} past");

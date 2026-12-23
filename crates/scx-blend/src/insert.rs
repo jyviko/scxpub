@@ -26385,7 +26385,8 @@ impl Insert<'_> {
     }
 
     /// Whether a face whose loop has the edges `uses` has no width: each of them proved within the zone
-    /// of one of them, the longest where one runs past the others. The ask decides a rail and an
+    /// of one of them, the longest where one runs past the others, but for the tail an edge that ends on
+    /// the rail may run on past it by, within the approximation allowance. The ask decides a rail and an
     /// old edge where it was read (`stood`), and an edge that ends on that rail is read as far as
     /// it ([`crate::strip::unresolved_to_rail`]); every other pair is measured.
     fn no_width(
@@ -26617,8 +26618,10 @@ impl Insert<'_> {
     }
 
     /// Whether edge `q` is not told from edge `x`'s curve at the zone: by the ask where it decided
-    /// the two over all of `q` (`stood`), as far as the rail where `q` ends on one the ask puts
-    /// within the zone of `x`, or by their curves ([`crate::strip::unresolved`]).
+    /// the two over all of `q` (`stood`), as far as the rail where `q` shares a vertex with the end of
+    /// one the ask puts within the zone of `x` and is proved to end there
+    /// ([`crate::strip::unresolved_to_rail`]: the vertex alone says nothing of where the two
+    /// curves end), or by their curves ([`crate::strip::unresolved`]).
     fn unresolved(
         &self,
         [x, q]: [EdgeId; 2],
@@ -26633,7 +26636,6 @@ impl Insert<'_> {
             return Ok(false);
         };
         let ends = |e: EdgeId| self.draft.edge(e).map(scx_brep::Edge::ends);
-        let mut last = None;
         for s in stood.iter().filter(|s| s.one) {
             let Some(p) = s.beside(x) else { continue };
             if p == q {
@@ -26642,21 +26644,29 @@ impl Insert<'_> {
                 }
                 continue;
             }
-            // `q` ends on the other of the two, at one end of it
-            if let (Some([a, b]), Some(on)) = (ends(q), ends(p)) {
-                match (on.contains(&a), on.contains(&b)) {
-                    (true, false) => last = Some(false),
-                    (false, true) => last = Some(true),
-                    _ => {}
+            let (Some([a, b]), Some([c, d]), Some((rail, on))) = (ends(q), ends(p), shape(p))
+            else {
+                continue;
+            };
+            let [r, _] = s.pair;
+            let [on_r, on_o] = s.on;
+            let run = if p == r { [on_r, on_o] } else { [on_o, on_r] };
+            for (v, last) in [(a, false), (b, true)] {
+                for (w, at) in [(c, on.min()), (d, on.max())] {
+                    if v != w {
+                        continue;
+                    }
+                    let to = crate::strip::RailEnd { rail, at, run };
+                    let (res, stop) = (self.res, self.stop);
+                    if let Some(told) =
+                        crate::strip::unresolved_to_rail(of, last, to, from, res, budget, stop)?
+                    {
+                        return Ok(told);
+                    }
                 }
             }
         }
-        match last {
-            Some(last) => {
-                crate::strip::unresolved_to_rail(of, last, from, self.res, budget, self.stop)
-            }
-            None => crate::strip::unresolved(of, from, self.res.zone(), budget, self.stop),
-        }
+        crate::strip::unresolved(of, from, self.res.zone(), budget, self.stop)
     }
 
     /// Row `PF7133`: at vertex `v`, an end of a chamfer's rail `rail` a strip was taken at

@@ -150762,8 +150762,12 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
   - The arc between them ends on the rail, so its end is as near the zone and no search tells it. It is searched up to where it is 2e-8 or so
     inside; from there its distance from the far edge is proved to grow to its end (`strip::unresolved_to_rail`). What of it is farther
     than the zone is then a tail past the rail, bounded by itself: 5e-9 across at most, as the rail's own points are held, and
-    no longer than the approximation tolerance. Nothing is taken off a measured width.
-  - Not told from the zone by roundings alone (an enclosure about it no wider than a thousandth of it) now keeps the strip, in both modes.
+    no longer than the approximation tolerance. So the strip given up is proved within the zone but for that tail, not all of it. The arc stays
+    an edge, its lift on the blend recorded over its tail too. It is read so only where it is proved to end where the rail does: the rail's end
+    and its foot on the run the ask decided, and the two curves' ends enclosed within those two lengths of each other. A shared vertex is not
+    enough, since it may be as wide as the zone. Nothing is taken off a measured width.
+  - Uncertain, not told from the zone by roundings alone (an enclosure about it no wider than a thousandth of it): the strip is kept, in both
+    modes, and may be a little narrower than the zone.
     PF6447 refused it (`RestUnsettled`). So a slanting wall asked at the zone, and the column turned about (1, 2, 3) at 9.99999, build with
     a strip no narrower than 0.999 of the zone.
   - At the double under 9.99999 the kept strip is 1.4e-15 past the zone, and the Full check cannot always tell such a strip from no width: the
