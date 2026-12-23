@@ -35,7 +35,7 @@
 //! nor another part of it hides a needle. A triangle goes only where its height rounded up is
 //! within the resolution, and adds nothing only where its corners lie exactly on one line.
 //! That height bounds the move because the foot of `M` lies on `A B` itself and not past an end,
-//! which is so exactly where `A B` is the longest side: it is taken by the exact lengths, since
+//! which holds wherever `A B` is the longest side: it is taken by the exact lengths, since
 //! two sides of one rounded length can leave `M` past the end by more than the resolution.
 
 use std::collections::{BTreeSet, VecDeque};
