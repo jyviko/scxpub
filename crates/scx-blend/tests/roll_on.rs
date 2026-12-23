@@ -319,14 +319,46 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
+/// The foot of the top's chamfer of 1 at the join with the round, on [`leaning`]'s round: 1 along
+/// the section square to the top's edge there, an ellipse of half axes 3 and `3 m / l` run from
+/// its top (`l` the lean a unit, `m = |(1, l)|`), its arc length summed in 1000 chords.
+fn foot_at_the_join(lean: f64) -> Point3 {
+    use scx_num::fmath;
+    let l = 0.1 * lean;
+    let m = fmath::hypot(1.0, l);
+    let on = |a: f64| [3.0 * m / l * fmath::sin(a), 7.0 + 3.0 * fmath::cos(a)];
+    let length = |a: f64| -> f64 {
+        (0..1000)
+            .map(|i| {
+                let [p, q] = [i, i + 1].map(|i| on(a * f64::from(i) / 1000.0));
+                fmath::hypot(q[0] - p[0], q[1] - p[1])
+            })
+            .sum()
+    };
+    let (mut lo, mut hi) = (0.0, l / m);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if length(mid) < 1.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let [y, z] = on(lo);
+    Point3::new(20.0 - 3.0 * m, y, z)
+}
+
 /// Two of the three edges alone end at a smooth vertex, the third edge running on from them.
 /// The cap square to the edge there is built where each of its new edges is on its support
 /// (row `PF939`): with the top's edge and the round's, the cap cuts the round's cylinder along
 /// its ruling. The top's rail crosses onto the round before the join. From there to the join
 /// the chamfer still stands square to the top's edge, its foot at its length along the round
-/// (row `PF1992`), so that stretch is a face of its own between the top's and the round's:
-/// 11 faces, 25 edges and 16 vertices. The pin meets the links at the crossing (10/22/14, row
-/// `PF1017`), its chamfer off its length there.
+/// (row `PF1992`), so that stretch is a face of its own between the top's and the round's,
+/// 11 faces, 25 edges and 16 vertices. It is another surface than either: the top's chamfer is a
+/// plane, and the stretch's foot sinks off it with the round (0.016 at the join at lean 4, 1.2e-5
+/// at 0.1); the round's has its sections turn with its edge, the stretch's stand all alike.
+/// The pin meets the links at the crossing (10/22/14, row `PF1017`), its chamfer off its length
+/// there.
 #[test]
 fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
     for (lean, off) in [(4.0, 10.437_696_035), (0.1, 10.592_664_381)] {
@@ -344,6 +376,13 @@ fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
                 out.vertices().count(),
             );
             assert_eq!(counts, (11, 25, 16), "{lean} {which:?}");
+            let foot = foot_at_the_join(lean);
+            let sunk = (foot.y - foot.z + 9.0) * core::f64::consts::FRAC_1_SQRT_2;
+            assert!(sunk > out.resolution().zone().mm(), "{lean}: {sunk}");
+            let near = (out.vertices())
+                .map(|v| (v.point() - foot).length())
+                .fold(f64::INFINITY, f64::min);
+            assert!(near <= 2e-5, "{lean} {which:?}: no corner at {foot:?}: {near}");
         }
     }
 }
