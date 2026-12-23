@@ -323,6 +323,7 @@ fn march_joined(
             limit
         };
     }
+    let wedge_unkept = run.wedge_unkept || tracer.sides.unkept(&spans);
     out.run = Run {
         blend,
         spans,
@@ -337,6 +338,7 @@ fn march_joined(
         stations: Vec::new(),
         contacts: Vec::new(),
         valleys: valleys_on(run, &leg, end),
+        wedge_unkept,
         ..run.clone()
     };
     Ok(Some(out))

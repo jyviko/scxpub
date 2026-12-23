@@ -219,6 +219,8 @@ pub struct Run {
     /// Where its march read a span past the edge's end as holding no exit without the span's
     /// end station proved ([`Run::exit_past_end`]).
     exit_past_end: Option<Owed>,
+    /// Whether it is a held chamfer whose wedge is not proved kept ([`Run::wedge_owed`]).
+    wedge_unkept: bool,
     /// Per end, the proof the joint's place owes where the section both links meet on is the
     /// one a rail crosses their seam at and that crossing rests on a held chamfer's sampled
     /// rate (row `PF6732`, [`Leave::owed_along`]); `None` where the end was not moved to one.
@@ -551,6 +553,18 @@ impl Run {
     #[must_use]
     pub const fn exit_past_end(&self) -> Option<Owed> {
         self.exit_past_end
+    }
+
+    /// Where it is a held chamfer whose wedge is not proved to keep its side, along the edge or
+    /// past its ends ([`Owed::WedgeKept`], row `PF1992`), which the faces built from the run
+    /// record in place of [`Owed::ChamferAlong`]; `None` where it is proved.
+    #[must_use]
+    pub const fn wedge_owed(&self) -> Option<Owed> {
+        if self.wedge_unkept {
+            Some(Owed::WedgeKept)
+        } else {
+            None
+        }
     }
 
     /// Per end, the proof the place of the joint there owes ([`Run`]'s `met_along`).
@@ -4424,9 +4438,23 @@ struct Sides<'a> {
     /// How far past the edge's start and end the wedge of a chamfer held from it is proved
     /// ([`Tracer::held_past_ends`]): each span goes on from the last one's end.
     past: Arc<std::sync::Mutex<[Option<crate::wedge::PastEnd>; 2]>>,
+    /// Whether the wedge along the edge itself is not proved kept ([`crate::wedge::keeps_side`]).
+    edge_unproved: bool,
+    /// The spans past the edge's ends taken with their wedge not proved kept
+    /// ([`Tracer::held`]), by their parameters: a run owes the proof only where it keeps one.
+    unproved: Arc<std::sync::Mutex<Vec<[f64; 2]>>>,
 }
 
 impl<'a> Sides<'a> {
+    /// Whether a run of `spans` owes the proof that its wedge is kept ([`Owed::WedgeKept`]).
+    fn unkept(&self, spans: &[RailSpan]) -> bool {
+        let unproved = self
+            .unproved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.edge_unproved || spans.iter().any(|s| unproved.contains(&s.t()))
+    }
+
     /// `ask` of `face`'s kept queries.
     fn of<T>(
         &self,
@@ -5760,6 +5788,7 @@ fn run<R: Reach>(
     };
     let [mut s0, mut s1] =
         <[Support; 2]>::try_from(supports).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
+    let mut edge_unproved = false;
     let mut size = at.size;
     let mut seed_blend = Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)
         .map_err(|cause| TraceError::Blend { cause })?;
@@ -5825,9 +5854,12 @@ fn run<R: Reach>(
                 // wedge is proved to turn over, not where the proof does not settle: a face with no
                 // enclosure of its normals (a wrapped pocket's wall) settles it at no width.
                 // The stations read each section's side on the edge's own faces
-                // ([`Blend::opening`]), and its net owes [`scx_num::cert::Owed::ChamferAlong`]
+                // ([`Blend::opening`]), and its faces owe the proof ([`Owed::WedgeKept`])
                 Err(TraceError::LeavesWedge { turns: false, .. })
-                    if !(bending && (held_chain || m.conflicting)) => {}
+                    if !(bending && (held_chain || m.conflicting)) =>
+                {
+                    edge_unproved = true;
+                }
                 r => r?,
             }
         }
@@ -5895,7 +5927,10 @@ fn run<R: Reach>(
             .narrowing_to(narrows)
             .opening(tm, reading.into, reading.n, [ta, tb]);
     let tracer = Tracer {
-        sides: Sides::default(),
+        sides: Sides {
+            edge_unproved,
+            ..Sides::default()
+        },
         body,
         edge: e,
         faces: reading.faces,
@@ -6258,6 +6293,7 @@ fn run<R: Reach>(
                 sampled: m.sampled,
                 exits: None,
                 exit_past_end: None,
+                wedge_unkept: tracer.sides.unkept(&[]),
                 met_along: [None; 2],
                 proofs: tracer.proofs,
                 lims: m.lims,
@@ -8906,6 +8942,7 @@ fn march_run<R: Reach>(
     let exact = blend.exact();
     let grown = room::grown(tracer.body, e, reading.faces, &blend, [reach, along_reach]);
     let periods = room::periods(&blend);
+    let wedge_unkept = tracer.sides.unkept(&spans);
     Ok(R::ran(Run {
         edge: e,
         faces: reading.faces,
@@ -8927,6 +8964,7 @@ fn march_run<R: Reach>(
         exit_past_end: tracer
             .exit_past_end
             .filter(|_| bwd.exit_past_end || fwd.exit_past_end),
+        wedge_unkept,
         met_along: [None; 2],
         proofs: tracer.proofs,
         lims,
@@ -13322,7 +13360,7 @@ impl<'a> Tracer<'a> {
         for _ in 0..SAMPLED_HALVINGS {
             match self.knot_unheld(cur, t1, budget) {
                 Ok((knot, span)) if worst(&span) <= self.tol => {
-                    self.held(&span, budget)?;
+                    self.held_or_owed(&span, span.t(), budget)?;
                     return Ok((knot, span));
                 }
                 Ok(_) => {}
@@ -13686,9 +13724,35 @@ impl<'a> Tracer<'a> {
             });
         }
         for (span, t) in parts {
-            self.held_past_ends(span, t, budget)?;
+            self.held_or_owed(span, t, budget)?;
         }
         Ok(())
+    }
+
+    /// [`Tracer::held_past_ends`] of a span the march takes: where the wedge is not proved kept
+    /// over it, neither to turn over, the span is taken and noted, and a run that keeps it owes
+    /// the proof ([`Sides::unkept`], [`Owed::WedgeKept`], row `PF1992`). A wedge proved to turn
+    /// over is refused.
+    fn held_or_owed(
+        &self,
+        span: &RailSpan,
+        t: [f64; 2],
+        budget: &mut Budget,
+    ) -> Result<(), TraceError> {
+        if !matches!(self.blend.size(), DefSize::Chords(_)) {
+            return Ok(());
+        }
+        match self.held_past_ends(span, t, budget) {
+            Err(TraceError::LeavesWedge { turns: false, .. }) => {
+                self.sides
+                    .unproved
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(span.t());
+                Ok(())
+            }
+            r => r,
+        }
     }
 
     /// Whether the part `t` of `span` ends at the knot `k0`, outward along `dir`, with each foot

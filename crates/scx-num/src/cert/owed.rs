@@ -199,4 +199,5 @@ owed_kinds! {
     CrossingNewton = 75, "crossing_newton", "none", pending;
     HeldRevolutionFit = 74, "held_revolution_fit", "none", pending;
     EditPairs = 77, "edit_pairs", "solidcore::topology::brep::local_operation::refuse_unsound", pending;
+    WedgeKept = 87, "wedge_kept", "none", pending;
 }

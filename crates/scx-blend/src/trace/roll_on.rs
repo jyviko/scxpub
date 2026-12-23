@@ -1234,6 +1234,7 @@ fn march_piece(
         stop,
     )?;
     let exact = blend.exact();
+    let wedge_unkept = run.wedge_unkept || tracer.sides.unkept(&spans);
     Ok(Some(Marched {
         run: Run {
             edge: e,
@@ -1250,6 +1251,7 @@ fn march_piece(
             sampled: tracer.sampled,
             exits: tracer.exits,
             exit_past_end: None,
+            wedge_unkept,
             met_along: [None; 2],
             proofs: tracer.proofs,
             // a roll-on piece runs from its seam to its target: nothing past either

@@ -10656,6 +10656,16 @@ impl Ctx<'_> {
             Some(past) => Some(owed.map_or(past, |b| past.join(b))),
             None => owed,
         };
+        // a held chamfer whose wedge is not proved kept owes that in place of its lengths'
+        // enclosure (row PF1992): [`Basis::join`] would keep the lengths' kind, which every held
+        // chamfer owes, and the body would not tell the two apart. A decision's mark stays: the
+        // re-run under Prove it asks for reads the wedge again
+        let owed = match self.run.wedge_owed() {
+            Some(wedge) if owed.is_none_or(|b| b.decided().is_none()) => {
+                Some(Basis::Sampled { owed: wedge })
+            }
+            _ => owed,
+        };
         // over closing pieces (research 80 `BL52d`) the net and rails are certified forward
         // only before them; insert records the pieces' backward bound. Where the trace ran
         // on past an end (row PF1008), the rails are bounded over the run's own span, the

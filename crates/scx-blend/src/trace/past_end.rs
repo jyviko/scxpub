@@ -187,11 +187,13 @@ fn march_past(
     )
     .map_err(|cause| TraceError::Blend { cause })?
     .narrowing_as(&run.blend);
+    let wedge_unkept = run.wedge_unkept || tracer.sides.unkept(&spans);
     Ok(Some(Run {
         blend,
         spans,
         joints,
         valleys: valleys_on(run, &leg, end),
+        wedge_unkept,
         ..run.clone()
     }))
 }
