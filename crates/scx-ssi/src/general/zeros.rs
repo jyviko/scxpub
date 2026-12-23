@@ -2594,8 +2594,15 @@ impl<R: Rules> Cell<'_, R> {
         {
             return None;
         }
+        // Asked only where an end root was dropped, or the end's sign is not the field's own
+        // here: an edge with neither is read as the field is, of one sign up to the grid point,
+        // and the squares about that point read its sign alike. A field under its error all
+        // over (two surfaces that touch along the rim) drops none, and no split would sign it.
         let mut proved = true;
-        let (from, to) = (at_end(0, e.first()), at_end(1, e.last()));
+        let dropped = |k: usize, c: Option<&f64>| {
+            near_end.get(k) == Some(&true) || c.is_some_and(|&c| ends.get(k) != Some(&(c >= 0.0)))
+        };
+        let (from, to) = (dropped(0, e.first()), dropped(1, e.last()));
         if (from && to) || (!roots.isolated && (from || to)) {
             // The segment's length in `g`'s unit square over its length in the cell's.
             #[allow(clippy::cast_precision_loss)]
