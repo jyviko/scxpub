@@ -1,0 +1,211 @@
+// Written for solidcorex. Apache-2.0.
+//! Lofts whose wall runs through its own axis between the sections (PF7644): squares or circles
+//! on one axis with a narrow one near the first. The skin's width is one cubic in the
+//! parameter up the loft. Where it goes through 0 and back the wall is turned round between, and
+//! where it only comes down to 0 the body is two solids that share a point: both are refused by
+//! name. One that stays wider than that, however little, is built.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use core::f64::consts::SQRT_2;
+
+use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::{Brep, Document};
+use scx_check::{Scope, check};
+use scx_make::MakeError;
+use scx_make::loft::{Crossed, Loft, LoftError, LoftRefusal, Section, loft, loft_uncapped};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
+
+/// The heights of the three sections.
+const HEIGHTS: [f64; 3] = [0.0, 2.0, 40.0];
+
+fn level(z: f64) -> Frame {
+    let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    Frame::new(Point3::new(0.0, 0.0, z), up, x).unwrap()
+}
+
+/// The corners of a square `wide`, turned by `angle` about the axis.
+fn square(z: f64, wide: f64, angle: f64) -> Section {
+    let h = 0.5 * wide;
+    let (s, c) = angle.sin_cos();
+    let p = [(h, h), (-h, h), (-h, -h), (h, -h)]
+        .map(|(x, y)| Point2::ORIGIN + Vec2::new(x * c - y * s, x * s + y * c));
+    let sides = (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4]));
+    Section::new(level(z), sides.collect())
+}
+
+fn made(sections: &[Section]) -> Result<Brep, LoftRefusal> {
+    let doc = Document::default();
+    match loft(sections, &Loft::new(), &mut PlainCx::new().cx(&doc)) {
+        Ok(m) => Ok(m.body),
+        Err(MakeError::Loft(LoftError::Refused(r))) => Err(r),
+        Err(e) => unreachable!("{e:?}"),
+    }
+}
+
+fn squares(widths: [f64; 3], angle: f64) -> Result<Brep, LoftRefusal> {
+    made(&[0, 1, 2].map(|k| square(HEIGHTS[k], widths[k], angle)))
+}
+
+/// Where the middle section of the squares `w` wide is: all four corners go the same way.
+fn middle(w: [f64; 3]) -> f64 {
+    let step = |k: usize| (0.5 * (w[k + 1] - w[k]) * SQRT_2).hypot(HEIGHTS[k + 1] - HEIGHTS[k]);
+    step(0) / (step(0) + step(1))
+}
+
+/// The cubic with `y` at 0, `s` and 1 that leaves 0 straight toward its value at `s`, by its
+/// coefficients: the quadratic would go below the first section's plane, and the loft leaves its
+/// first section along the chord then.
+fn cubic(y: [f64; 3], s: f64) -> [f64; 4] {
+    let way = (y[1] - y[0]) / s;
+    // Square and cube are 0 together at `s`, and make up the rest at 1.
+    let rest = (y[2] - y[0] - way) / (1.0 - s);
+    [y[0], way, -s * rest, rest]
+}
+
+fn at(c: [f64; 4], t: f64) -> f64 {
+    c.iter().rev().fold(0.0, |sum, c| sum.mul_add(t, *c))
+}
+
+/// The least width between the sections, at the far root of the cubic's derivative.
+fn narrowest(w: [f64; 3]) -> f64 {
+    let c = cubic(w, middle(w));
+    let (a, b) = (3.0 * c[3], 2.0 * c[2]);
+    let root = (b * b - 4.0 * a * c[1]).sqrt();
+    let turn = |sign: f64| 0.5 * (sign * root - b) / a;
+    at(c, turn(1.0)).min(at(c, turn(-1.0)))
+}
+
+/// The integral of the width squared over the height, of degree 8: exact by five Gauss points.
+fn truth(w: [f64; 3]) -> f64 {
+    let s = middle(w);
+    let (wide, high) = (cubic(w, s), cubic(HEIGHTS, s));
+    let slope = [high[1], 2.0 * high[2], 3.0 * high[3], 0.0];
+    let of = |t: f64| at(wide, t).powi(2) * at(slope, t);
+    let pair = |x: f64, g: f64| 0.5 * g * (of(0.5 - 0.5 * x) + of(0.5 + 0.5 * x));
+    let (r, q) = (2.0 * (10.0_f64 / 7.0).sqrt(), 13.0 * 70.0_f64.sqrt());
+    64.0 / 225.0 * of(0.5)
+        + pair((5.0 - r).sqrt() / 3.0, (322.0 + q) / 900.0)
+        + pair((5.0 + r).sqrt() / 3.0, (322.0 - q) / 900.0)
+}
+
+fn volume_of(body: &Brep) -> f64 {
+    volume(
+        body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+#[test]
+fn a_square_waist_that_stays_open_is_built() {
+    for (middle, open, holds) in [(12.0, 0.207, 11776.794), (14.0, 1.808, 12461.739)] {
+        let w = [40.0, middle, 36.0];
+        assert!((narrowest(w) - open).abs() < 5e-4, "{}", narrowest(w));
+        assert!((truth(w) - holds).abs() < 5e-4, "{}", truth(w));
+        for angle in [0.0, 0.3] {
+            let body = squares(w, angle).unwrap();
+            let got = volume_of(&body);
+            assert!((got - truth(w)).abs() < 1e-6, "{got} {}", truth(w));
+            let doc = Document::default();
+            let found = check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            assert!(found.is_clean(), "{found:?}");
+        }
+    }
+}
+
+#[test]
+fn a_square_waist_that_runs_through_its_axis_is_refused() {
+    for middle in [10.0, 8.0, 4.0] {
+        let w = [40.0, middle, 36.0];
+        assert!(narrowest(w) < -0.5, "{}", narrowest(w));
+        for angle in [0.0, 0.3] {
+            let got = squares(w, angle).err();
+            assert!(
+                matches!(
+                    got,
+                    Some(LoftRefusal::WallsCross {
+                        how: Crossed::Centre,
+                        ..
+                    })
+                ),
+                "{middle} {got:?}"
+            );
+        }
+    }
+}
+
+/// The width that just comes down to 0, and goes up again on the same side.
+#[test]
+fn a_square_waist_that_touches_its_axis_is_refused() {
+    let (mut shut, mut open) = (10.0, 12.0);
+    for _ in 0..60 {
+        let mid = f64::midpoint(shut, open);
+        if narrowest([40.0, mid, 36.0]) < 0.0 {
+            shut = mid;
+        } else {
+            open = mid;
+        }
+    }
+    let got = squares([40.0, open, 36.0], 0.0).err();
+    assert!(matches!(got, Some(LoftRefusal::Pinched { .. })), "{got:?}");
+    // Narrower by a millionth it crosses, and wider by one it is open and a loft like another:
+    // neither is taken for a point because it is small.
+    let past = squares([40.0, open - 1e-6, 36.0], 0.3).err();
+    let crosses = matches!(
+        past,
+        Some(LoftRefusal::WallsCross {
+            how: Crossed::Centre,
+            ..
+        })
+    );
+    assert!(crosses, "{past:?}");
+    for more in [1e-6, 2e-3] {
+        let wide = [40.0, open + more, 36.0];
+        assert!(narrowest(wide) > 0.4 * more, "{}", narrowest(wide));
+        let got = volume_of(&squares(wide, 0.0).unwrap());
+        assert!((got - truth(wide)).abs() < 1e-6, "{got} {}", truth(wide));
+    }
+}
+
+fn circle(z: f64, r: f64) -> Section {
+    let c = Segment::circle(Point2::ORIGIN, r, Sense::Forward);
+    Section::new(level(z), vec![c])
+}
+
+/// Every slice of a round wall is a circle, on which side of its centre no area tells: solidcore
+/// builds these. A wall alone is the same wall.
+#[test]
+fn a_round_waist_that_runs_through_its_axis_is_refused() {
+    let of = |r: f64| [circle(0.0, 20.0), circle(2.0, r), circle(40.0, 18.0)];
+    for r in [2.0, 4.0] {
+        let doc = Document::default();
+        let sheet = loft_uncapped(&of(r), &Loft::new(), &mut PlainCx::new().cx(&doc));
+        let Err(MakeError::Loft(LoftError::Refused(sheet))) = sheet else {
+            unreachable!("{r}")
+        };
+        for got in [made(&of(r)).unwrap_err(), sheet] {
+            let crosses = matches!(
+                got,
+                LoftRefusal::WallsCross {
+                    how: Crossed::Centre,
+                    ..
+                }
+            );
+            assert!(crosses, "{r} {got:?}");
+        }
+    }
+    let body = made(&of(12.0)).unwrap();
+    let doc = Document::default();
+    let found = check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(found.is_clean(), "{found:?}");
+}

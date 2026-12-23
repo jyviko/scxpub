@@ -81,7 +81,7 @@ use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{creased_at, net_turns_back};
 
 use super::connect::SectionPoint;
-use super::crossing::{crossing, named, turned_round};
+use super::crossing::{centred, crossing, named, turned_round};
 use super::draft::DraftEnd;
 use super::error::{Crossed, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
@@ -91,6 +91,7 @@ use super::leave::{self, Leave, LimitedSwell, Swell};
 use super::lies_back::lies_back;
 use super::nurbs;
 use super::rails::Crossing;
+use super::scale::Scale;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
 use super::slab::{ChordEnds, SectionPlane, skinned};
@@ -512,6 +513,8 @@ fn uncapped_within(
     let zone = cx.doc.resolution().zone().mm();
     let skin = &plan.plain.surface;
     let us = plan.cuts(skin).us;
+    let neck = centred(skin, &plan, &us, zone)?.is_some_and(|s| s != Scale::Open);
+    owe_neck(neck.then_some(Owed::LoftNeck), cx);
     if let Some(at) = turned_round(skin, &us, zone) {
         return Err(LoftError::Refused(LoftRefusal::WallsCross {
             at,
@@ -558,14 +561,14 @@ fn loft_within(
     let marked = how.folds.iter().any(|f| !f.is_empty());
     let crossed = |plan: &Plan| {
         if marked {
-            Ok(())
+            Ok(None)
         } else {
             crossing(plan, zone, stop)
         }
     };
     let first = crossed(&plan);
     if let Some(made) = super::flat::flat(&plan, cx)? {
-        first?;
+        owe_neck(first?, cx);
         return Ok(made);
     }
     let inside_out = |e: &MakeError| {
@@ -580,7 +583,7 @@ fn loft_within(
             let plan = planned(Way::Back, cx, budget)?;
             // Matched anew, its sections may lie back where the first plan's did not.
             lies_back(&plan, &how.folds, zone, budget, stop)?;
-            crossed(&plan)?;
+            owe_neck(crossed(&plan)?, cx);
             let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
             // returns the inside-out loft): the loft refused InsideOut and is made again the
@@ -591,7 +594,7 @@ fn loft_within(
         }
         // Only now: a loft that is inside out may cross itself this way round and not the other.
         other => {
-            first?;
+            owe_neck(first?, cx);
             other
         }
     }
@@ -649,8 +652,18 @@ fn loft_to_point_within(
     // PF1047).
     let plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
     plan.owe(cx);
-    crossing(&plan, cx.doc.resolution().zone().mm(), cx.stop)?;
+    owe_neck(
+        crossing(&plan, cx.doc.resolution().zone().mm(), cx.stop)?,
+        cx,
+    );
     made(&plan, cx)
+}
+
+/// Records [`Owed::LoftNeck`] where [`crossing`] left a neck open or without its vertex.
+fn owe_neck(owed: Option<Owed>, cx: &mut Cx<'_>) {
+    if let Some(owed) = owed {
+        cx.scratch.owe(owed, None);
+    }
 }
 
 /// The plain loft's body of `plan`.

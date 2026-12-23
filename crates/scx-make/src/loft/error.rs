@@ -82,6 +82,9 @@ pub enum Crossed {
     /// One flat wall that turns round, its own two rails changing places: what is beside it was
     /// not looked at.
     Width,
+    /// The whole wall, which runs through its own centre between two sections and is turned
+    /// round until it comes back (PF7644).
+    Centre,
 }
 
 /// Why the input of a loft is refused: the caller can change it.
@@ -463,7 +466,8 @@ pub enum LoftRefusal {
     BackThroughEnd,
     /// A solid loft thins to nothing between its ends: a whole slice across it is within the zone
     /// of a line, along which its wall would meet itself; or, of a loft to a point that only its
-    /// sections' heights can place, within the zone of a point (PF6872).
+    /// sections' heights can place, within the zone of a point (PF6872); or it comes down to a
+    /// point and opens again, two solids that share it (PF7644).
     Pinched {
         /// Where across the sections, in the skin's parameter.
         at: f64,
@@ -476,7 +480,8 @@ pub enum LoftRefusal {
     },
     /// Walls of a loft would cross between the sections: neighbours that change places along the
     /// rail they share (PF6872), the walls either side of a straight one that turns round, its
-    /// width passing through 0, or in walls alone such a flat wall itself (PF7471).
+    /// width passing through 0, or in walls alone such a flat wall itself (PF7471); or the whole
+    /// wall runs through its own centre and back (PF7644).
     WallsCross {
         /// About where on the skin: along the sections, and across them.
         at: [f64; 2],
@@ -1182,6 +1187,10 @@ impl fmt::Display for LoftError {
                 Crossed::Width => write!(
                     f,
                     "a flat wall of the loft turns round between sections: its width goes through 0, near u = {u}, v = {v}"
+                ),
+                Crossed::Centre => write!(
+                    f,
+                    "the loft wall runs through its own centre between sections and comes back turned round, near v = {v}"
                 ),
             },
             Self::Refused(LoftRefusal::InsideOut) => write!(
