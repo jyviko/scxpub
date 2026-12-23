@@ -3070,7 +3070,7 @@ mod tests {
         use scx_num::extent1d::Extent1d;
 
         let doc = scx_brep::Document::default();
-        let far = 2.0_f64.powi(40);
+        let far = scx_num::fmath::powi(2.0, 40);
         let ends = [Point3::new(0.0, 0.0, 0.0), Point3::new(8.0, 0.0, 0.0)];
         let x = Vec3::new(8.0, 0.0, 0.0);
         // x = 8 t on [0, 1], and x = 8 (T + 1) - 8 t on [T, T + 1]: both exact at their ends.
@@ -3083,7 +3083,7 @@ mod tests {
         );
         // The steps of the parameters by T are 2^-12: a quarter of one is the end's own, one and
         // a half is inside but another point, and an eighth of the edge is exact.
-        let step = 2.0_f64.powi(-12);
+        let step = scx_num::fmath::powi(2.0, -12);
         let quarter = 0.25 * step;
         assert_eq!(quarter * far + (1.0 - quarter) * (far + 1.0), far + 1.0);
         for lines in [[up, down], [down, up]] {
