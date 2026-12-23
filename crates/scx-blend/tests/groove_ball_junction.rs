@@ -877,6 +877,7 @@ fn a_kept_rim_takes_a_ball_wider_than_the_groove() {
         (3.45, 72.563_708),
         (3.6, 74.934_356),
         (4.9, 91.744_521),
+        (6.0, 102.447_723),
     ] {
         let got =
             round(&b, upper(&b, true), r, Proofs::Sample).unwrap_or_else(|e| panic!("{r}: {e:?}"));

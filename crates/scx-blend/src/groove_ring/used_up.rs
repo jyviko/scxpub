@@ -76,12 +76,6 @@ pub(super) enum Left {
     None,
 }
 
-/// The size up to which a ball rolled past fits between the sphere and the tube.
-pub(super) fn widest(g: &Groove) -> f64 {
-    let h = (g.ball.0 - g.centre).dot(g.axis);
-    0.5 * (fmath::hypot(g.major, h) + g.minor - g.ball.1)
-}
-
 /// The size at which the ball on the sphere and at the rim's point `q` has its centre level
 /// with the tube's circle, so touches the wall across the groove; `None` where it never does.
 /// With the centre at `c` from the axis, `c^2 + h^2 = (R + r)^2` and

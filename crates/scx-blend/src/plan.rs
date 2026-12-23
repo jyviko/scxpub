@@ -3399,7 +3399,19 @@ fn plan_body(
         .rolling_to(to_ends)
         .settling_stalls()
         .under(proofs);
-    for (first, edges, mut chain) in built {
+    // a round in a groove too wide to touch both its faces is off its wall from the start (row
+    // PF7062): kept on the rim it may still build ([`crate::groove_ring`])
+    let of: Vec<_> = built
+        .iter()
+        .map(|(first, _, chain)| {
+            let ask = asks.get(ask_of.get(first).copied().unwrap_or(0));
+            (chain, ask, bend_of.get(first) == Some(&Bend::Concave))
+        })
+        .collect();
+    let read = |f: FaceId, own: &Surface| analytic.get(&f).map_or(own, StandIn::surface).clone();
+    let too_wide = crate::groove_rim::too_wide(body, &of, read, tolerance.mm(), budget, stop)
+        .map_err(|cause| PlanError::trace(0, cause))?;
+    for ((first, edges, mut chain), wide) in built.into_iter().zip(too_wide) {
         let ask = ask_of.get(&first).copied().unwrap_or(0);
         let index = chains.len();
         let bend = bend_of.get(&first).copied().unwrap_or(Bend::Convex);
@@ -3420,6 +3432,8 @@ fn plan_body(
         let traced = if let Some(t) = same {
             *tried |= t.off(body);
             Ok(t.clone())
+        } else if let Some((edge, face)) = wide {
+            Err(TraceError::StartsOutside { edge, face })
         } else if let TracePast::Beside(base) = past {
             let mut walls: Vec<FaceId> = chain
                 .links()

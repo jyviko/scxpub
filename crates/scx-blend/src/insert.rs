@@ -12770,10 +12770,10 @@ fn once(
             // (the pin's `choose_cliff_overflow`, row PF4488); not a ball's in a groove, which
             // its own route sizes: kept on the rim it needs no ball between the two faces (row
             // PF7062)
-            let groove =
-                crate::groove_rim::takes(body, plan, cx.doc.resolution().approx().mm());
+            let groove = crate::groove_rim::takes(body, plan, cx.doc.resolution().approx().mm());
             if !groove
-                && let Some(refused) = off_no_room(body, plan, asks, (&overflow, true), budget, cx)? {
+                && let Some(refused) = off_no_room(body, plan, asks, (&overflow, true), budget, cx)?
+            {
                 return Err(refused);
             }
             // a closed concave round at a cylinder boss's foot whose rail leaves the other

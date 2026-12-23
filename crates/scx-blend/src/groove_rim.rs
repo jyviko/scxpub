@@ -20,12 +20,15 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
+use crate::chain::Chain;
 use crate::groove_net::Flat;
-use crate::{Bend, Plan, Planned};
+use crate::{Bend, BlendAsk, Plan, Planned, TraceError};
 
 /// The groove's two faces at a turned edge: its wall, a torus about the axis, and the ball in
 /// it, a sphere centred on the axis.
@@ -49,6 +52,17 @@ impl Groove {
     /// face's torus or sphere); `None` where they are not one, or the chain's edges are not all
     /// between the same two faces.
     pub(crate) fn of(body: &Brep, plan: &Plan, chain: &Planned, tol: f64) -> Option<Self> {
+        let read = |f: FaceId, own: &Surface| plan.surface_of(f, own).clone();
+        Self::on(body, chain.chain(), read, tol)
+    }
+
+    /// [`Self::of`] of a chain not planned yet, its faces' surfaces as `read` reads them.
+    pub(crate) fn on(
+        body: &Brep,
+        chain: &Chain,
+        read: impl Fn(FaceId, &Surface) -> Surface,
+        tol: f64,
+    ) -> Option<Self> {
         let faces_at = |e: EdgeId| -> Option<[FaceId; 2]> {
             let faces: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
             let &[a, b] = faces.as_slice() else {
@@ -56,14 +70,14 @@ impl Groove {
             };
             Some(if a < b { [a, b] } else { [b, a] })
         };
-        let links = chain.chain().links();
+        let links = chain.links();
         let faces = faces_at(links.first()?.edge())?;
         let at = body.edge(links.first()?.edge())?.start().point();
         if !links.iter().all(|l| faces_at(l.edge()) == Some(faces)) {
             return None;
         }
-        let read = |f: &FaceId| Some((*f, plan.surface_of(*f, body.face(*f)?.surface())));
-        let [a, b] = [read(&faces[0])?, read(&faces[1])?];
+        let read = |f: FaceId| Some((f, read(f, body.face(f)?.surface())));
+        let [a, b] = [read(faces[0])?, read(faces[1])?];
         let (((face, Surface::Torus(torus)), (_, Surface::Sphere(sphere)))
         | ((_, Surface::Sphere(sphere)), (face, Surface::Torus(torus)))) = (a, b)
         else {
@@ -84,6 +98,44 @@ impl Groove {
             ball: (ball, sphere.radius().mm()),
             up: (at - centre).dot(axis).signum(),
         })
+    }
+
+    /// The size up to which a ball fits between the sphere and the tube, touching both: its
+    /// diameter is the widest gap there, `sqrt(major^2 + h^2) + minor - R` with the sphere's
+    /// centre at height `h` over the tube's circle.
+    pub(crate) fn widest(&self) -> f64 {
+        let h = (self.ball.0 - self.centre).dot(self.axis);
+        0.5 * (scx_num::fmath::hypot(self.major, h) + self.minor - self.ball.1)
+    }
+
+    /// Whether the void beside `edge` is the groove, inside the tube and outside the sphere: a
+    /// ball beside a torus's own bulge has it on the tube's other side.
+    fn is_void(
+        &self,
+        body: &Brep,
+        edge: EdgeId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        let sides = crate::query::outward(body, edge, budget, stop)?;
+        let Some(m) = body.edge(edge).and_then(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+            EdgeShape::Collapsed => None,
+        }) else {
+            return Ok(false);
+        };
+        let w = m - self.centre;
+        let Some(x) = crate::crease::unit(w - self.axis * w.dot(self.axis)) else {
+            return Ok(false);
+        };
+        Ok(sides.iter().all(|(f, n)| {
+            let to = if *f == self.face {
+                x * self.major - w
+            } else {
+                m - self.ball.0
+            };
+            n.dot(to) > 0.0
+        }))
     }
 
     /// The largest round that touches the wall short of every corner of its rims, and the
@@ -168,6 +220,41 @@ impl Groove {
         others.dedup();
         others.len() > 1
     }
+}
+
+/// Where every one of `chains` (each with its ask and whether it is concave) runs in a groove,
+/// the round's edge and wall at each no ball of its size touches with the sphere
+/// ([`Groove::widest`]): it is off its wall from the start, which a march would only find by
+/// failing. `None` elsewhere.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`], [`TraceError::Stopped`]; an edge's faces not read.
+pub(crate) fn too_wide(
+    body: &Brep,
+    chains: &[(&Chain, Option<&BlendAsk>, bool)],
+    read: impl Fn(FaceId, &Surface) -> Surface,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Option<(EdgeId, FaceId)>>, TraceError> {
+    let mut out = Vec::with_capacity(chains.len());
+    for (chain, ask, concave) in chains {
+        let groove = concave
+            .then(|| Groove::on(body, chain, &read, tol))
+            .flatten();
+        let (Some(g), Some(link)) = (groove, chain.links().first()) else {
+            return Ok(vec![None; chains.len()]);
+        };
+        let size = ask.filter(|a| a.section == Section::Circle);
+        let wide = match size.map(|a| &a.size) {
+            Some(crate::Size::Radius(r)) => r.mm() > g.widest(),
+            _ => false,
+        };
+        let off = wide && g.is_void(body, link.edge(), budget, stop)?;
+        out.push(off.then_some((link.edge(), g.face)));
+    }
+    Ok(out)
 }
 
 /// Whether every chain of `plan` is a concave one on a groove's wall and the ball in it: the
