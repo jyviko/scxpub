@@ -349,7 +349,11 @@ impl Skel {
                 .zip(pts.iter().cycle().skip(1))
                 .map(|(a, b)| dist(*a, *b))
                 .sum();
-            if area2(&pts).abs() > 4.0 * reach * span {
+            // From the loop's own corner: about a far origin the products' rounding alone is more
+            // area than a point has (a 40 x 40 x 25 block's sides at `atan 0.8`).
+            let from = *pts.first().ok_or_else(defect)?;
+            let own: Vec<P2> = pts.iter().map(|&p| sub(p, from)).collect();
+            if area2(&own).abs() > 4.0 * reach * span {
                 return Ok(false);
             }
         }
