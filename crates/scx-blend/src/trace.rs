@@ -5783,10 +5783,30 @@ fn run<R: Reach>(
             *uv = seed;
         }
     }
+    // an open end at the pin's concave corner of a support it shares with another blended
+    // edge (row `PF5799`): the first-order estimate of where the two blends' rails on it
+    // cross sizes the trace past it ([`search_reach`])
+    let vertices = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?.ends();
+    let mut to_crossing = [0.0; 2];
+    for (((c, v), join), end) in to_crossing.iter_mut().zip(vertices).zip(joins).zip([0, 1]) {
+        if join.is_none() {
+            *c = concave_crossing(
+                body,
+                rims,
+                e,
+                (v, end),
+                (reading.faces, at.offsets),
+                tol,
+                budget,
+                stop,
+            )?;
+        }
+    }
+    let to_side = |v| room::side_reach(body, e, reading.faces, v, [d_hi, r_hi]);
     // row PF1992: past an end where a wall of a held chamfer is ruled on, its spine is the
     // wall's own side there, the edge's tangent line; the edge's curve carried on leaves the
     // wall, and its sections would be held from a point off both faces
-    let spine = if held_asked.is_some() && matches!(at.size, DefSize::Chords(_)) {
+    let mut spine = if held_asked.is_some() && matches!(at.size, DefSize::Chords(_)) {
         let ends = ruled_ends(
             body,
             e,
@@ -5801,7 +5821,11 @@ fn run<R: Reach>(
         // an edge that closes on itself has no end to run past
         let closed = body.edge(e).is_none_or(|x| x.start().id() == x.end().id());
         let open = joins.map(|j| j.is_none() && !closed);
-        let far = reach + d_hi;
+        // as far as the trace may run there (`limit` below), and a foot's distance more: past the
+        // curve its last cubic goes on, off the walls (a slit's two chamfers of 1.41, met half
+        // way round its host's tube, stood 2.8e-3 off their distance)
+        let far = [(to_crossing[0], vertices[0]), (to_crossing[1], vertices[1])]
+            .map(|(crossing, v)| search_reach(reach, crossing).max(to_side(v)) + d_hi);
         met_past(
             body,
             e,
@@ -5954,10 +5978,24 @@ fn run<R: Reach>(
     } else {
         [false; 2]
     };
-    let seed_blend =
-        seed_blend
-            .narrowing_to(narrows)
-            .opening(tm, reading.into, reading.n, [ta, tb]);
+    let opened = |b: Blend| {
+        b.narrowing_to(narrows)
+            .opening(tm, reading.into, reading.n, [ta, tb])
+    };
+    let mut seed_blend = opened(seed_blend);
+    // row PF1992: the rails turn a corner where the chamfer starts to narrow, so the spans end
+    // there as they do at a joint of the spine
+    for (after, end) in [(false, ta.min(tb)), (true, ta.max(tb))] {
+        if narrows[usize::from(after)]
+            && let Some(t) = seed_blend.narrows_from(tm, end, seeds, tol)
+        {
+            spine = spine.broken_at(t, after);
+            seed_blend = opened(
+                Blend::new([s0.clone(), s1.clone()], spine.clone(), size, section)
+                    .map_err(|cause| TraceError::Blend { cause })?,
+            );
+        }
+    }
     let mut tracer = Tracer {
         sides: Sides {
             edge_unproved,
@@ -6026,25 +6064,6 @@ fn run<R: Reach>(
     // section may stand past its end, and the pin solves that end's ball on the section's
     // plane on its supports, extended by the same reach (WR-609); the run is cut back where
     // its rails cross the plane (`Run::cut_at`)
-    // an open end at the pin's concave corner of a support it shares with another blended
-    // edge (row `PF5799`): the first-order estimate of where the two blends' rails on it
-    // cross sizes the trace past it ([`search_reach`])
-    let vertices = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?.ends();
-    let mut to_crossing = [0.0; 2];
-    for (((c, v), join), end) in to_crossing.iter_mut().zip(vertices).zip(joins).zip([0, 1]) {
-        if join.is_none() {
-            *c = concave_crossing(
-                body,
-                rims,
-                e,
-                (v, end),
-                (reading.faces, at.offsets),
-                tol,
-                budget,
-                stop,
-            )?;
-        }
-    }
     // row PF1992: a flat B-spline support is carried on as far as the trace is sized for the
     // crossing, as the plane it lies on is
     for (slot, crossing) in tracer.flat_past.iter_mut().zip(to_crossing) {
@@ -6058,13 +6077,7 @@ fn run<R: Reach>(
     // row PF1992: feet held at their distances meet a side edge that leaves the end at a
     // shallow angle later than the reach ([`room::side_reach`])
     let held_feet = matches!(size, DefSize::Chords(_));
-    let to_side = vertices.map(|v| {
-        if held_feet {
-            room::side_reach(body, e, reading.faces, v, [d_hi, r_hi])
-        } else {
-            0.0
-        }
-    });
+    let to_side = vertices.map(|v| if held_feet { to_side(v) } else { 0.0 });
     let limit =
         |join: Option<VertexId>, across: bool, t: f64, dir: f64, [crossing, side]: [f64; 2]| {
             match join {
@@ -7431,8 +7444,8 @@ fn straight_past(spine: Spine, [ta, tb]: [f64; 2], ends: [bool; 2]) -> Spine {
 /// the walls do, and an end already run on (the next link's edge, a ruled wall's tangent line)
 /// keeps that. Which ends are run on is read from the geometry there: not one where the walls
 /// touch, nor one a wall's domain ends at (no wall is there to measure from); those keep the
-/// edge's own curve. It runs as far as the run may (`far`) and no less than the edge's own length,
-/// or to where the walls stop crossing. The curve is sampled, not bounded: such a run is
+/// edge's own curve. It runs as far as the run may past each end (`far`), no less than the edge's
+/// own length, or to where the walls stop crossing. The curve is sampled, not bounded: such a run is
 /// [`Blend::held_along`], a wall being no plane, and owes [`Owed::ChamferAlong`] ([`Run::sampled`]).
 ///
 /// # Errors
@@ -7449,7 +7462,7 @@ fn met_past(
     faces: [FaceId; 2],
     [ta, tb]: [f64; 2],
     open: [bool; 2],
-    far: f64,
+    far: [f64; 2],
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -7472,7 +7485,7 @@ fn met_past(
     let chord = spine.point(ta).distance(spine.point(0.5 * (ta + tb)))
         + spine.point(tb).distance(spine.point(0.5 * (ta + tb)));
     let mut out = spine;
-    for ((t, after), open) in [(ta, false), (tb, true)].into_iter().zip(open) {
+    for (((t, after), open), far) in ([(ta, false), (tb, true)].into_iter().zip(open)).zip(far) {
         let taken = if after { out.after() } else { out.before() };
         if !open || !taken.is_empty() {
             continue;
@@ -7524,6 +7537,49 @@ fn met_past(
         out = joined.tangent_at_last_joint(after).0;
     }
     Ok(out)
+}
+
+/// Row `PF1992`: whether the spine of a held chamfer stands on both walls its sections are
+/// measured along at `t`, past an end of the edge `e`, within `tol`. There the spine is the curve
+/// the walls go on meeting in ([`met_past`]), known only as far as it was followed: past that its
+/// last cubic goes on and leaves them as the fourth power of the length, and every station found
+/// from it holds its distance from a point off the walls, with a bound that says nothing of it.
+/// `seeds` are feet near `t` on the two supports. Sampled (`Owed::ChamferAlong`).
+///
+/// # Errors
+///
+/// [`TraceError::SpineOffWall`] where it does not, or a wall has no foot of it; a spent budget or
+/// a stop.
+fn spine_on_walls(
+    e: EdgeId,
+    blend: &Blend,
+    t: f64,
+    seeds: [Point2; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TraceError> {
+    let q = blend.spine().point(t);
+    for (s, seed) in blend.whole_supports().iter().zip(seeds) {
+        // the section of a side rolled onto its support starts on the first face it rolled off
+        let (mut wall, mut near) = (s.surface(), seed);
+        let mut lead = s.lead_at(t);
+        while let Some(l) = lead {
+            (wall, near) = (&*l.surface, l.seed);
+            lead = l.before.as_deref();
+        }
+        budget.charge(1)?;
+        let off = match wall.foot_near(q, near, budget, stop) {
+            Ok(uv) => (wall.point(uv) - q).length(),
+            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(scx_surface::SurfaceError::Stopped) => return Err(TraceError::Stopped),
+            Err(_) => f64::INFINITY,
+        };
+        if off.is_nan() || off > tol {
+            return Err(TraceError::SpineOffWall { edge: e, t, off });
+        }
+    }
+    Ok(())
 }
 
 /// Row `PF5521`: the sweep `p` (`surface`, of `face`, beside edge `e`) carried past its domain by its
@@ -14004,6 +14060,14 @@ impl<'a> Tracer<'a> {
         let stop = &Stop::new();
         let (lo, hi) = (t[0].min(t[1]), t[0].max(t[1]));
         let [ta, tb] = self.edge_t;
+        // the stations hold their distances from the spine, so no bound of theirs sees a spine
+        // that has left the walls: that is measured here
+        let seeds = span.controls().map(|[p, ..]| p);
+        for u in [lo, 0.5 * (lo + hi), hi] {
+            if u < ta.min(tb) || u > ta.max(tb) {
+                spine_on_walls(self.edge, &self.blend, u, seeds, self.tol, budget, stop)?;
+            }
+        }
         let mut kept = self
             .sides
             .past
@@ -14991,6 +15055,91 @@ mod tests {
         set.set();
         let stopped = at([Some(off), None], &mut all, &set);
         assert_eq!(stopped, Err(TraceError::Stopped));
+    }
+
+    /// Row `PF1992`: a held chamfer's spine run on past its edge's end is on both walls as far as it
+    /// was followed and refused past that. A torus (radii 35 and 10) cut by a flat 5 degrees off
+    /// its tube's section, down to a height of 6.15: the rim ends there, and is followed on round
+    /// the tube for the reach asked, no less than its own chords (17.7). A chamfer of 1.41 on it and
+    /// on its mirror met 22.7 past that end, where the reach was 7: the last cubic has left the
+    /// walls by then, and followed for 30 the curve stands on both.
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn a_spine_past_its_edge_is_refused_where_it_was_not_followed() {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::PlainCx;
+        use scx_num::frame::Frame;
+
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let about = Frame::new(Point3::new(0.0, -35.0, 0.0), Vec3::Z, -Vec3::Y).unwrap();
+        let host = scx_make::torus(&about, mm(35.0), mm(10.0), &mut PlainCx::new().cx(&doc));
+        let (sn, cs) = fmath::sin_cos(5.0_f64.to_radians());
+        let up = Vec3::new(-sn, 0.0, cs);
+        let at = Frame::new(Point3::new(0.0, -15.0, 6.15), up, Vec3::new(cs, 0.0, sn)).unwrap();
+        let size = [mm(40.0), mm(30.0), mm(40.0)];
+        let cut = scx_make::block(&at, size, &mut PlainCx::new().cx(&doc));
+        let body = boolean(
+            &host.unwrap().body,
+            &cut.unwrap().body,
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        // the rim on the flat through (0, 0, 6.15) along its tilted `up`
+        let flat = |s: &Surface| matches!(s, Surface::Plane(p) if p.frame().z().as_vec().cross(Vec3::new(cs, 0.0, sn)).length() < 1e-9);
+        let of = |e: &scx_brep::Edge| -> Vec<FaceId> { e.fins().map(|f| f.face).collect() };
+        let surface = |f: FaceId| body.face(f).unwrap().surface().clone();
+        let edge = body
+            .edges()
+            .find(|e| {
+                let s: Vec<Surface> = of(e).into_iter().map(surface).collect();
+                s.iter().any(flat) && s.iter().any(|s| matches!(s, Surface::Torus(_)))
+            })
+            .unwrap();
+        let faces = of(&edge);
+        let (curve, [ta, tb]) = curve_of(&body, edge.id()).unwrap();
+        let rail =
+            Curve2::Line(scx_curve::Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap());
+        let supports = [faces[0], faces[1]]
+            .map(|f| Support::new(Arc::new(surface(f)), Side::Front, rail.clone()));
+        let stop = Stop::new();
+        let run = |far: f64, past: f64| {
+            let budget = &mut Budget::unlimited();
+            let spine = met_past(
+                &body,
+                edge.id(),
+                Spine::from(curve.clone()),
+                &supports,
+                [faces[0], faces[1]],
+                [ta, tb],
+                [false, true],
+                [far; 2],
+                1e-5,
+                budget,
+                &stop,
+            )
+            .unwrap();
+            let size = scx_surface::blend::Size::Chords([mm(1.41), mm(1.41)]);
+            let t = tb + past / spine.jet::<1>(tb, Approach::Below).d[0].length();
+            let blend = Blend::new(supports.clone(), spine, size, Section::Chord).unwrap();
+            let near = supports.each_ref().map(|s| {
+                let q = blend.spine().point(t);
+                s.surface()
+                    .invert(q, None, None, budget, &stop)
+                    .unwrap()
+                    .foot()
+                    .at
+            });
+            spine_on_walls(edge.id(), &blend, t, near, 1e-5, budget, &stop)
+        };
+        assert_eq!(run(30.0, 22.0), Ok(()));
+        let short = run(7.0, 22.0);
+        assert!(
+            matches!(short, Err(TraceError::SpineOffWall { off, .. }) if off > 1e-4),
+            "{short:?}"
+        );
     }
 
     /// Row `PF6216`: a chamfer held from an edge between a round (r 10 about `x`) and a plane, its

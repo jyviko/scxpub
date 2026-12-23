@@ -116,8 +116,7 @@ point seam_180_nurbs
   expect match
 
 point chamfer_1
-  note The cut's edges chamfered 1: scx 4348.689498 at every seam, the pin 4335.947164 here (docs/12 chamfer-wedge-at-link-middle). truth=4345.196443 tol=1e-4 (D70(B) with D59, feet 1 along each face's section at every station; derived, PF6132). Both kernels take fixed offsets 1 (docs/12 equal-chamfer-distance-held-at-one-station): known until PF1992 lands.
-  row PF6132
+  note The cut's edges chamfered 1: 4345.196443 with feet 1 along each face's section at every station (D70(B) with D59, an integral, PF6132). The pin takes fixed offsets 1: 4335.947164 (docs/12 chamfer-wedge-at-link-middle). So did scx, 4348.689498, before PF1992.
   mode sample
   param blend chamfer
   param nurbs off
@@ -128,9 +127,7 @@ point chamfer_1
   param tool cylinder
   param wall plain
   pin {"area":1654.2470125389827,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4335.9471643524685}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 4345.196443
-  expect known
-  scx {"area":1661.0468405820536,"edges":12,"faces":6,"outcome":"warned","rank":3,"vertices":8,"volume":4348.689497965782}
+  expect truth 4345.196443 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
 
 point chamfer_1_nurbs
   note NURBS twin of chamfer_1: scx builds 4349.721036 mm3 with nurbs on, 1.03 above its analytic 4348.689498 (PF6008: the chamfer over NURBS sets its feet back); the pin builds 4336.954732 (docs/12 chamfer-wedge-at-link-middle).
@@ -153,8 +150,7 @@ point chamfer_1_nurbs
   equivalence required the chamfer's feet lie inside the top plane and the cut cylinder: at y=0 the analytic feet are exact (plane x 0.339746, arc foot 0.883844, 19.110438) and the NURBS ones set back 0.948 and about 0.92, on both kernels; the pin's seam-split analytic chamfer misses too (PF5981), so neither of its two is right
 
 point chamfer_1_seam_180
-  note The cut edges chamfered 1 with the seam at 180 degrees, off the cut: scx 4348.689498, the pin 4348.686126 (docs/12 chamfer-section-chord-setback). truth=4345.196443 tol=1e-4 (D70(B) with D59; derived, PF6132): both take fixed offsets 1 (docs/12 equal-chamfer-distance-held-at-one-station), known until PF1992 lands.
-  row PF6132
+  note The cut's edges chamfered 1 with the seam at 180 degrees, off the cut: 4345.196443 with feet 1 along each face's section at every station (D70(B) with D59, an integral, PF6132). The pin takes fixed offsets 1: 4348.686126. So did scx, 4348.689498, before PF1992.
   mode sample
   param blend chamfer
   param nurbs off
@@ -165,9 +161,7 @@ point chamfer_1_seam_180
   param tool cylinder
   param wall plain
   pin {"area":1661.043244485655,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4348.686125992963}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 4345.196443
-  expect known
-  scx {"area":1661.046840582064,"edges":12,"faces":6,"outcome":"warned","rank":3,"vertices":8,"volume":4348.689497965784}
+  expect truth 4345.196443 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
 
 point chamfer_1_seam_180_nurbs
   note NURBS twin of chamfer_1_seam_180: The cut edges chamfered 1 with the seam at 180 degrees, off the cut: both build, scx 3.4e-3 mm3 above the pin (docs/12 chamfer-section-chord-setback).

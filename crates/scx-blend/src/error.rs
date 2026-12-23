@@ -298,6 +298,18 @@ pub enum TraceError {
         /// too wide to settle the sign ([`ErrorKind::Unsupported`]).
         turns: bool,
     },
+    /// Past an end of its edge, the curve a held chamfer's sections are measured from
+    /// ([`Size::Chords`](scx_surface::blend::Size::Chords)) stands off one of the two walls at `t`
+    /// by more than the tolerance (row `PF1992`): the walls stop meeting there, or the trace runs
+    /// on past where their curve was followed. A distance held from it is not the chamfer's.
+    SpineOffWall {
+        /// The edge.
+        edge: EdgeId,
+        /// The spine parameter of the station.
+        t: f64,
+        /// How far the curve stands off the wall, in mm; infinite where the wall has no foot of it.
+        off: f64,
+    },
     /// The widest wedge along an edge of a chamfer of unequal sizes cannot be bounded
     /// (research 80 row `BL54b`): an edge without two pcurve uses, or whose faces' normals are
     /// not enclosed clear of zero length in the pieces allowed. Without the bound the
@@ -482,6 +494,7 @@ impl TraceError {
         | Self::TangentEnd { edge, .. }
         | Self::Folds { edge, .. }
         | Self::LeavesWedge { edge, .. }
+        | Self::SpineOffWall { edge, .. }
         | Self::WedgeUnbounded { edge }
         | Self::Station { edge, .. }
         | Self::Rail { edge, .. }
@@ -545,6 +558,7 @@ impl TraceError {
             | Self::AtSeam { .. }
             | Self::Folds { .. }
             | Self::LeavesWedge { .. }
+            | Self::SpineOffWall { .. }
             | Self::WedgeUnbounded { .. }
             | Self::Undecided { .. }
             | Self::JoinUncrossed { .. }
@@ -621,6 +635,7 @@ impl TraceError {
             Self::AtSeam { .. } => "trace_at_seam",
             Self::Folds { .. } => "trace_folds",
             Self::LeavesWedge { .. } => "trace_leaves_wedge",
+            Self::SpineOffWall { .. } => "trace_spine_off_wall",
             Self::WedgeUnbounded { .. } => "trace_wedge_unbounded",
             Self::RegionUnproved { .. } => "trace_region_unproved",
             Self::Station { .. } => "trace_station",
@@ -809,6 +824,11 @@ impl fmt::Display for TraceError {
                 "along the edge the held setbacks cannot be proved to stay in the wedge \
                  over t = {}..{}",
                 t[0], t[1]
+            ),
+            Self::SpineOffWall { t, off, .. } => write!(
+                f,
+                "past the edge's end the curve the chamfer's distances are measured from stands \
+                 {off:e} mm off a wall at t = {t}"
             ),
             Self::WedgeUnbounded { .. } => write!(
                 f,
@@ -1091,6 +1111,7 @@ impl scx_brep::Located for TraceError {
             | Self::TangentEnd { edge, .. }
             | Self::Folds { edge, .. }
             | Self::LeavesWedge { edge, .. }
+            | Self::SpineOffWall { edge, .. }
             | Self::WedgeUnbounded { edge }
             | Self::Station { edge, .. }
             | Self::Rail { edge, .. }

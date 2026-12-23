@@ -96,7 +96,7 @@ fn march_joined(
     let e = first.edge();
     if first.closed.is_some()
         || first.closes.iter().any(Option::is_some)
-        || !first.blend.spine().is_single()
+        || first.blend.spine().single().is_none()
     {
         return Ok(None);
     }

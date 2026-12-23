@@ -180,11 +180,30 @@ impl Spine {
         self.before.is_empty() && self.after.is_empty()
     }
 
-    /// The own curve where the spine is it alone: for the readers of a curve's own form (a
-    /// line's, a circle's, a NURBS curve's points), which a joined spine has not.
+    /// The own curve where the spine is it alone, broken or not ([`Spine::broken_at`]): for the
+    /// readers of a curve's own form (a line's, a circle's, a NURBS curve's points), which a spine
+    /// joined to another curve has not.
     #[must_use]
     pub fn single(&self) -> Option<&Curve> {
-        self.is_single().then_some(&self.own)
+        let own = |p: &Piece| p.curve == self.own && p.scale == 1.0 && p.at == p.joint;
+        (self.before.iter().chain(&self.after).all(own)).then_some(&self.own)
+    }
+
+    /// The spine with a joint at `t`, inside its own curve, on the side `after` of which (else
+    /// before which) it runs on along that same curve: a break where what is held about the
+    /// spine turns and the spine does not (row `PF1992`, a chamfer that starts to narrow). As it
+    /// was where a piece is joined on that side, or the curve has no speed at `t`.
+    #[must_use]
+    pub fn broken_at(self, t: f64, after: bool) -> Self {
+        let taken = if after { &self.after } else { &self.before };
+        if !taken.is_empty() {
+            return self;
+        }
+        let own = self.own.clone();
+        match self.clone().joined(after, t, own, t, after, 0.0) {
+            Ok(broken) if broken.single().is_some() || self.single().is_none() => broken,
+            _ => self,
+        }
     }
 
     /// The pieces before the own curve, nearest first.
@@ -958,6 +977,24 @@ mod tests {
             s.joined(true, 0.5, Curve::Line(off), 0.0, true, 1e-5).err(),
             Some(JoinError::Order)
         );
+    }
+
+    /// Row PF1992: a spine broken inside its own curve is that curve, point for point, with a
+    /// joint at the break and nowhere else; the other side can be broken too, a side once.
+    #[test]
+    fn a_spine_broken_inside_its_curve_is_that_curve_with_a_joint() {
+        let ellipse = ellipse_then_line().0.own().clone();
+        let s = Spine::from(ellipse.clone());
+        let b = s.clone().broken_at(1.25, true).broken_at(0.5, false);
+        assert_eq!(b.joints(), vec![0.5, 1.25]);
+        assert_eq!(b.single(), Some(&ellipse));
+        assert!(!b.is_single() && s.smooth_at(1.25) && !b.smooth_at(1.25) && b.smooth_at(1.0));
+        for t in [-0.5, 0.5, 0.75, 1.25, 2.0] {
+            for side in [Approach::Below, Approach::Above] {
+                assert_eq!(b.jet::<2>(t, side), s.jet::<2>(t, side), "{t} {side:?}");
+            }
+        }
+        assert_eq!(b.clone().broken_at(1.5, true), b);
     }
 
     #[test]

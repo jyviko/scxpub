@@ -79,6 +79,14 @@ const SAMPLED_STEP: f64 = 1.0 / 1_048_576.0;
 /// against ([`Blend::rail_span_sampled`]).
 const SAMPLED_AT: [f64; 3] = [0.25, 0.5, 0.75];
 
+/// The share of the way to a narrowing end each station of [`Blend::narrows_from`] leaves, and how
+/// many it takes: to a millionth of the way.
+const NARROWING_STEP: (f64, i32) = (0.875, 104);
+
+/// The halvings that place where a chamfer starts to narrow between two stations
+/// ([`Blend::narrows_from`]): to rounding.
+const NARROWING_HALVINGS: u32 = 52;
+
 /// The side a sampled span reads the supports' partials from.
 const SAMPLED_SIDE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -126,11 +134,10 @@ impl RailKnot {
     /// The system the boxes and series of a span between the knots `a` and `b` read: their
     /// stations' where they agree; where they differ the span holds where the wedge starts to
     /// limit the chamfer, and each read picks its own at its middle ([`station::Held::Read`]).
-    /// That does not locate the switch (t2 1218zzEJ): the two systems agree at the switch
-    /// alone, so a box picked at its middle bounds one branch, not the other side's. Kept
-    /// sampled: the pick is read in `f64` as the held lengths are, and a held chamfer's run is
-    /// traced sampled in every mode (`Owed::ChamferAlong`); a guarantee across the switch would
-    /// split the span there or bound both branches.
+    /// The two systems agree at the switch alone, so a box picked at its middle bounds one branch,
+    /// not the other side's (t2 1218zzEJ). A trace ends its spans at the switch
+    /// ([`Blend::narrows_from`], where it is found), and a held chamfer's run is traced sampled in
+    /// every mode (`Owed::ChamferAlong`).
     fn held_between(a: &Self, b: &Self) -> station::Held {
         if a.held == b.held {
             a.held
@@ -2669,6 +2676,62 @@ impl Blend {
             // section quadratures), row PF5703
             held: station::held_picked(self, t, x),
         })
+    }
+
+    /// Where a held chamfer that narrows into the end `to` of its spine ([`Blend::narrowing_to`])
+    /// starts to, on the way there from its station at `from` (Newton from `seed`): the first
+    /// change of the system its stations solve ([`station::Held`]). Before it the feet stand at
+    /// their distances and past it at the ends of the widest chord clear of the faces, so the
+    /// rails turn a corner there and no one span of theirs runs across it (row `PF1992`: a rail
+    /// that narrows runs along the wall's own ruling, which it left by 4e-5 where a cubic was
+    /// fitted over the corner). `None` where the stations do not change over before their feet
+    /// come within `tol` of each other, or one on the way is not found. Sampled, as the stations
+    /// are (`Owed::ChamferAlong`): a change and back between two of them is not seen.
+    // perf: PF1992, up to 160 stations solved without proof, once a narrowing end of an edge
+    #[must_use]
+    pub fn narrows_from(&self, from: f64, to: f64, seed: [Point2; 2], tol: f64) -> Option<f64> {
+        let station = |t: f64, seed: [Point2; 2]| {
+            let feet = self.feet_from(t, seed).ok()?;
+            let held = station::held_picked(self, t, feet_x(&feet));
+            (held != station::Held::Read).then_some((feet.uv, held))
+        };
+        let wide = |uv: [Point2; 2]| {
+            let [p, q] = self.supports();
+            (p.surface().point(uv[0]) - q.surface().point(uv[1])).length() > tol
+        };
+        let (mut at, (mut uv, first)) = (from, station(from, seed)?);
+        for k in 1..=NARROWING_STEP.1 {
+            let t = to + (from - to) * NARROWING_STEP.0.powi(k);
+            let (next, held) = station(t, uv)?;
+            if !wide(next) {
+                return None;
+            }
+            if held == first {
+                (at, uv) = (t, next);
+                continue;
+            }
+            // read again past it: near the end, where the chord and the faces part by rounding,
+            // a station may read either way
+            let past = to + (t - to) * NARROWING_STEP.0;
+            if station(past, next)?.1 != held {
+                return None;
+            }
+            let (mut lo, mut hi) = (at, t);
+            for _ in 0..NARROWING_HALVINGS {
+                let mid = 0.5 * (lo + hi);
+                if mid == lo || mid == hi {
+                    break;
+                }
+                let (feet, picked) = station(mid, uv)?;
+                if picked == first {
+                    (lo, uv) = (mid, feet);
+                } else {
+                    hi = mid;
+                }
+            }
+            return Some(hi);
+        }
+        None
     }
 
     /// The span of both rails between the knots `a` and `b` as the pin's sampled trace

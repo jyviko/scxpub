@@ -1611,6 +1611,13 @@ fn a_held_chamfer_s_switch_to_its_taper_lies_off_its_span_s_middle() {
     }
     let at = (lo - t0) / (t1 - t0);
     assert!((0.1..0.4).contains(&at), "the switch at {at} of the span");
+    // row PF1992: that switch is found from either side of it, and not where there is none
+    let seed = |t: f64| station(t).0.uv;
+    for (from, to) in [(t1, t0), (t0, t1)] {
+        let found = b.narrows_from(from, to, seed(from), 1e-5).unwrap();
+        assert!((found - lo).abs() <= 1e-8, "{found} against {lo}");
+    }
+    assert_eq!(b.narrows_from(t1, 3.5, seed(t1), 1e-5), None);
 }
 
 /// Row PF5629: a chamfer held from the edge, on its roll-on piece at an open end where the
