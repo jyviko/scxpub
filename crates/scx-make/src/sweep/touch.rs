@@ -702,7 +702,7 @@ mod tests {
     /// At a free end the section stands as it leans, not square to the path (the review's
     /// 1230P): the bend's start is passed by the lean's sine of the disc's radius, `1.6e-7` over
     /// the two axes, where the section squared reaches 120. The same at the far end, and at a
-    /// line's two ends.
+    /// line's two ends. Leaning the other way the section falls short by as much.
     #[test]
     fn a_leaning_section_reaches_past_a_free_end() {
         const LEAN: f64 = 8e-9;
@@ -712,8 +712,8 @@ mod tests {
             (LEAN, 1.59e-7, true),
             (LEAN, 1.61e-7, false),
             (-LEAN, 8e-8, false),
-            (-LEAN, -1.59e-7, true),
-            (-LEAN, -1.61e-7, false),
+            (-LEAN, -1.59e-7, false),
+            (-LEAN, -1.61e-7, true),
         ] {
             let (sin, cos) = fmath::sin_cos(lean);
             let (far, square) = (120.0 + past, Vec3::Z);

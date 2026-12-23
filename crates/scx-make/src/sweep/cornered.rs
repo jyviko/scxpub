@@ -1111,6 +1111,27 @@ impl Section<'_> {
         (self.origin - from).dot(d) + reach(self.outer, (self.x.dot(d), self.y.dot(d)), self.zone)
     }
 
+    /// How far the section, placed at the start of `piece`, stands off square to it along its
+    /// tangent, before or behind: its hulls ([`Section::band`], [`Section::arc_hulls`]) end
+    /// square to a line, and to an arc where this is within the zone, so its sweep may stand
+    /// out of them by as much. Without bound for a piece of no direction.
+    fn lean(&self, piece: &Piece) -> f64 {
+        let (at, along) = match *piece {
+            Piece::Line { from, to } => (from, to - from),
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                ..
+            } => (start, axis.as_vec().cross(start - centre)),
+            Piece::Helix { .. } => return f64::INFINITY,
+        };
+        along.normalized().map_or(f64::INFINITY, |t| {
+            let t = t.as_vec();
+            self.reach(at, t).max(self.reach(at, -t)).max(0.0)
+        })
+    }
+
     /// How far a run goes on straight past the cut corner `m` (SolidCraft's
     /// `corner_mitre_lead`): `behind / cos(angle / 2)` takes the section's point farthest
     /// short of the mitre plane to it, with SolidCraft's margin, a tenth more and a
@@ -1835,12 +1856,13 @@ fn prisms_apart(a: (Vec<Point3>, Vec<Vec3>), b: (Vec<Point3>, Vec<Vec3>), zone: 
 /// Whether the hull `b` is apart from the cutter `a` by more than the rounding of the places
 /// both are read in: so near a cutter's face, on its mitre plane, only the section tells
 /// (`super::touch`, PF6845). A corner is a place and three products, a span three more, each
-/// of some units in the last place of the greatest coordinate: 64 of them hold all.
-fn clear_of(a: &Hull, b: Hull) -> bool {
+/// of some units in the last place of the greatest coordinate: 64 of them hold all. `lean` is
+/// how far the sweep may stand out of its hull ([`Section::lean`]).
+fn clear_of(a: &Hull, b: Hull, lean: f64) -> bool {
     let far = a.0.iter().chain(&b.0).fold(0.0_f64, |m, p| {
         m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())
     });
-    prisms_apart(a.clone(), b, 64.0 * f64::EPSILON * far)
+    prisms_apart(a.clone(), b, 64.0 * f64::EPSILON * far + lean)
 }
 
 /// One run: its given pieces in order, the corner it leaves and the one it arrives at.
@@ -2758,7 +2780,9 @@ fn swept(
                         let hulls = sweep_hulls(i, q, across, by_sides)?;
                         // a hull that may be into the cutter at all is not ruled out: the
                         // section says whether it only touches
-                        Ok(hulls.into_iter().any(|h| !clear_of(&cut, h)) && crosses(i))
+                        let st = stations.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
+                        let lean = section((st.at, st.turn.apply(x), st.turn.apply(y))).lean(q);
+                        Ok(hulls.into_iter().any(|h| !clear_of(&cut, h, lean)) && crosses(i))
                     };
                     // the piece the run's own piece meets at its other end, in this run or past
                     // the cut corner there (PF6806: a kink of 2.3e-5 rad where a line meets a
@@ -4359,9 +4383,67 @@ mod tests {
             let past = [(0.0, -200.0), (90.0, -200.0), (90.0, 200.0), (0.0, 200.0)]
                 .map(|(x, y)| Point2::new(x, y));
             let band = sec.band(from, from + Vec3::X * 100.0, n).unwrap();
-            !clear_of(&prism(&face, &past, 100.0), band)
+            !clear_of(&prism(&face, &past, 100.0), band, 0.0)
         });
         assert_eq!(kept, [true; 16]);
+    }
+
+    /// A disc of 20 leaning 8e-9 at the free start of a line and of a bend stands 1.6e-7 out of
+    /// hulls that end square to them: a cutter's face 8e-8 out is not ruled out by the hulls,
+    /// one 2e-7 out is (the review's 1230P).
+    #[test]
+    fn a_leaning_section_past_its_hull_is_not_ruled_out() {
+        let (sin, cos) = fmath::sin_cos(8e-9);
+        let disc = [Segment::circle(
+            Point2::new(0.0, 0.0),
+            20.0,
+            scx_num::frame::Sense::Forward,
+        )];
+        let sec = Section {
+            outer: &disc,
+            origin: Point3::ORIGIN,
+            x: Vec3::new(-sin, cos, 0.0),
+            y: Vec3::Z,
+            zone: 1e-5,
+        };
+        let line = Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(100.0, 0.0, 0.0),
+        };
+        let (centre, axis) = (Point3::new(0.0, 100.0, 0.0), UnitVec3::Z);
+        let bend = Piece::Arc {
+            centre,
+            axis,
+            start: Point3::ORIGIN,
+            angle: core::f64::consts::FRAC_PI_2,
+        };
+        let band = sec.band(Point3::ORIGIN, Point3::new(100.0, 0.0, 0.0), Vec3::Z);
+        let sectors = sec.arc_hulls(
+            centre,
+            axis,
+            Point3::ORIGIN,
+            core::f64::consts::FRAC_PI_2,
+            false,
+        );
+        // the cutter's face square to the path, `out` before its start, all else behind it
+        let kept = |hulls: &[Hull], lean: f64, out: f64| {
+            let face = Frame::new(Point3::new(-out, 0.0, -50.0), Vec3::Z, -Vec3::X).unwrap();
+            let past = [(0.0, -200.0), (90.0, -200.0), (90.0, 200.0), (0.0, 200.0)]
+                .map(|(x, y)| Point2::new(x, y));
+            let cut = prism(&face, &past, 100.0);
+            hulls.iter().any(|h| !clear_of(&cut, h.clone(), lean))
+        };
+        for (piece, hulls) in [
+            (line, band.into_iter().collect::<Vec<_>>()),
+            (bend, sectors),
+        ] {
+            let lean = sec.lean(&piece);
+            assert!((lean - 1.6e-7).abs() < 1e-14, "{lean}");
+            assert!(kept(&hulls, lean, 8e-8), "{piece:?}");
+            assert!(!kept(&hulls, lean, 2e-7), "{piece:?}");
+            // the hulls alone lose it
+            assert!(!kept(&hulls, 0.0, 8e-8), "{piece:?}");
+        }
     }
 
     fn boxed(at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Made<crate::BlockFaces> {

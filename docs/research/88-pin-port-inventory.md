@@ -152172,18 +152172,21 @@ plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe 
 
 - **PF6845.** With exact arcs scx stopped mitring between 60 and 62: `kept_to` asked whether the cutter's padded box reaches past the
   joint of line and bend. Now the box only rules a piece out; where it reaches one, `sweep::touch` asks the section itself against the
-  plane itself. Along a line the greatest height is the section's reach at its two ends' planes. Round an arc the section holds the axis'
-  direction, and its reach is convex in the cosine of the turn from the plane's normal, so the greatest is at an end or where the turn
+  plane itself. Along a line the greatest height is the section's reach at its two ends: on a joint's plane, or, at a free end, where the
+  section stands. Round an arc each of its points goes up and down with the cosine of its turn from the plane's normal, so the greatest is at an end or where the turn
   passes the normal or its opposite: closed form for every section, nothing searched or halved.
 - **The path as stored.** Heights are summed in twice a double's digits from the stored numbers: differences of places exactly, and every
   tangent, halving plane and turn of the section made anew from the pieces. So where the part stands does not enter. An allowance for a double sum's
   rounding was tried twice and hid overlaps of 5e-10 (t2, 1225F) and 2.5e-10 (1226Q) on a part 65,536 mm off, whose differences are exact: covering zero shows no touch.
-- **The threshold** is the touch, one rounded input wide: `2^-52` of the greatest local length the height is made of, 3.5e-14 mm on this path. `50 sqrt 2` is stored
-  rounded, a height of some 1e-14, and is a touch; 1e-12 more on the diameter is past it, at each place tried. A path whose places are themselves rounded where it stands (turned, or far out on numbers that do not hold there) is decided on what is stored, so a
+- **The threshold** is the touch. A height is a sum of lengths along the plane's normal: the path's distance from the plane (round an arc its centre's, and the arc's radius) and the
+  section's reach. They count as equal and opposite where they are so to `2^-52` of the greatest of them, 7.9e-15 mm at the line here. `50 sqrt 2` is stored rounded and is a touch; 1e-12 more
+  on the diameter is past it, at each place tried. It was the greatest distance to the piece's places at first, so the same 5e-13 was a touch on a line begun 4,096 mm back and not on
+  the near half of that line (t2, 1230P). How far a piece runs along the plane, and where it is drawn in two, are now no part of it. A path whose places are themselves rounded where it stands (turned, or far out on numbers that do not hold there) is decided on what is stored, so a
   touch drawn before such a move may come out on either side; past it the sweep is kept and the corner named. Not told, and so kept and named: a free-form section curve
   within its bound (some 1e-14 of its size) of the plane, and an end's plane within 1e-6 of holding the piece.
   The cutter's hull still rules a piece out first, in world coordinates, but only where it is clear by more than their rounding (`clear_of`): its face lies on the mitre plane, and
-  some ten million mm out that rounding lost 2.5e-10 past the plane on 266 of 40,000 random planes (none to a million mm). A section leaning on its arc within the frames' 1e-8 is allowed what that lean can add (`leaning`).
+  some ten million mm out that rounding lost 2.5e-10 past the plane on 266 of 40,000 random planes (none to a million mm). Its hulls end square to the path, so what a section leans is charged there too (`Section::lean`). A section leaning on its path within the frames' 1e-8 is asked at both ends of an arc, and at a line's free end, as it stands: squared to the path it lost 1.6e-7 at a bend's free start (t2,
+  1230P). Between an arc's ends, and for a point passing the normal just inside one, it is allowed what the lean can add (`leaning`).
   On this path the touch is `d` = `50 sqrt 2` = 70.710678: mitred there (1,321,977.315), every swept point from the least past it (1,323,433.5). With the rounded first bend the
   plane leans by 2.3e-5 rad and the threshold is 70.712315; the slow test asks 70.7 and 70.73. It was the zone at first (`50 sqrt 2` + 2e-5): with exact arcs the
   mitre was then refused from about 1e-5 to 1.9e-5 past the touch, `SsiPair` `Unresolved` between the bend's torus and the mitre plane 5e-6 to 1e-5 into it, sizes main
