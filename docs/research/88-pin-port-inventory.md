@@ -150740,7 +150740,8 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
   its exact ends, or the rib is refused.
 - **The route** (`corner.rs`, `net_normals_at`) reads a net's normal in every quarter of the parameters the face's wedge may enter, by
   the signs of the two images' directions alone, a sign not certain counting as both: scaling a parameter changes nothing.
-  A knot is read from the quarters alone only where both images are computed to end on it and each one's own end is proved on it or
+  A knot is read from the quarters alone only where it is the one knot within both ends' enclosures, both images are computed to
+  end on it and each one's own end is proved on it or
   already on the side it leaves on (`Away::keeps`), for the exact sign of the stored numbers: a segment's `o + t d`, a clamped spline's
   control point (its stored numerator against the knot times the weight). An end cut inside a piece is enclosed. Where that is not
   proved both sides of the knot are read: an image that starts `2^-56` short of a crease crosses it, though it leaves towards the far

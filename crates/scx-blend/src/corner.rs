@@ -1889,17 +1889,14 @@ fn wedge_normals(s: &Surface, out: Leaving, back: Leaving) -> Option<Vec<Vec3>> 
     let d = s.domain();
     // where one parameter is read, from the quarter's side (`None`) or from the side given: the
     // knot both images are computed to end on, where each is proved to keep to its own side of it
-    // from its end on; else the ends of what holds both images' ends, and each knot in it, which
-    // the ends may lie on either side of, from both. Ends more than half the
+    // from its end on and no other knot may lie between it and an end; else the ends of what holds
+    // both images' ends, and each knot in it, which the ends may lie on either side of, from both.
+    // Ends more than half the
     // domain apart are the two sides of a seam, with nothing between them.
     let read = |axis: ParamAxis, [a, b]: [f64; 2], [p, q]: [Ivl; 2]| {
         let Surface::Nurbs(n) = s else {
             return vec![(a, None), (b, None)];
         };
-        let kept = out.away.keeps(axis) && back.away.keeps(axis);
-        if a == b && kept && n.knots(axis).contains(&a) {
-            return vec![(a, None)];
-        }
         let whole = Ivl::new(p.lo.min(q.lo), p.hi.max(q.hi));
         let dom = n.knot_vector(axis).domain();
         let spans = if whole.hi - whole.lo > 0.5 * (dom.max() - dom.min()) {
@@ -1910,6 +1907,10 @@ fn wedge_normals(s: &Surface, out: Leaving, back: Leaving) -> Option<Vec<Vec3>> 
         let mut knots: Vec<f64> = n.knots(axis).to_vec();
         knots.retain(|k| spans.iter().any(|x| (x.lo..=x.hi).contains(k)));
         knots.dedup();
+        let kept = out.away.keeps(axis) && back.away.keeps(axis);
+        if a == b && kept && knots == [a] {
+            return vec![(a, None)];
+        }
         let sides = [Approach::Below, Approach::Above];
         let ends = spans.iter().flat_map(|x| [(x.lo, None), (x.hi, None)]);
         ends.chain(
@@ -10938,6 +10939,40 @@ mod creased {
                 let found = n.iter().any(|m| (*m - n[0]).length() > 1e-9);
                 assert_eq!(found, two && across, "{k}, {across}");
             }
+        }
+    }
+
+    /// Row `PF6552` (t2 1233I): two images computed to start on the knot 0, both really `2^-34` past
+    /// it and leaving upward, so both keep to its upper side; but the crease is the next knot,
+    /// `2^-35`, and they start past that too. Its slope is read, whether or not the net has the
+    /// knot 0, which bends nothing.
+    #[test]
+    fn a_wedge_past_a_knot_beside_the_one_it_is_computed_on_reads_that_ones_side() {
+        let a = 1.0 / 34_359_738_368.0; // 2^-35
+        let (step, up) = (0.1 * 1_048_576.0, 4_194_304.0);
+        let over = Extent1d::new(10.0, 10.0 + 1.0 / up).unwrap();
+        let image = |from: f64, by: f64| {
+            let origin = Point2::new(-1_048_576.0, from);
+            let line = Line2::new(origin, Vec2::new(step, by)).unwrap();
+            leaves(&Curve2::Line(line), over, false)
+        };
+        let (out, back) = (image(-10.0 * up, up), image(0.0, 0.0));
+        for end in [&out, &back] {
+            assert_eq!(end.at, Point2::new(0.0, 0.0));
+            assert_eq!(end.away.stands[0], [1, 1]);
+            assert!(end.away.keeps(ParamAxis::U));
+            assert!((end.held.x.lo..=end.held.x.hi).contains(&a));
+        }
+        let slope = Vec3::new(-32.0, 0.0, 1.0).normalized().unwrap().as_vec();
+        for inner in [&[0.0, a][..], &[a]] {
+            let us: Vec<f64> = [&[-1.0][..], inner, &[1.0]].concat();
+            let at = |&u: &f64| [-2.0, 2.0].map(|v| [u, v, 32.0 * (u - a).max(0.0)]);
+            let net = Net::new(us.len(), 2, us.iter().flat_map(at).collect()).unwrap();
+            let u = KnotVector::new(1, [&[-1.0][..], &us, &[1.0]].concat()).unwrap();
+            let v = KnotVector::new(1, vec![-2.0, -2.0, 2.0, 2.0]).unwrap();
+            let s = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+            let n = wedge_normals(&s, out, back).unwrap();
+            assert!(n.iter().any(|m| (*m - slope).length() < 1e-9), "{inner:?}");
         }
     }
 
