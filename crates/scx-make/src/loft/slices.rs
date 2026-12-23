@@ -2,8 +2,9 @@
 //! What the closed slices of a loft's skin across its sections do between them (row PF6872):
 //! the rows `S(., v)`, each through as many control points as a section, `P_j(v)`.
 //!
-//! - **Pinched.** A slice within the zone of a line, between the ends and clear of both, is a
-//!   place where the loft has no thickness ([`pinched`]). Where the slice is longer than that it is
+//! - **Pinched.** A slice no wider than the zone across some line, all of it within half the zone
+//!   of that line, between the ends and clear of both, is a place where the loft has no thickness
+//!   ([`pinched`]). Where the slice is longer than that it is
 //!   a segment, which the closed curve runs along there and back: two parts of the wall meet all
 //!   along it ([`Pinch::along`]), whichever way round the slices beside it run. Between level
 //!   sections it is a point instead where it is scaled through 0 both ways: a neck, with the wall
@@ -12,11 +13,12 @@
 //!   back, a slice before the turn and one after it are two closed curves at one height; where
 //!   one of them is both inside and outside the other, and all of it at that height, the wall
 //!   crosses itself ([`sinks`]).
-//! - **Apart.** Where every slice is level, and each higher than the one before from the first to
-//!   the last, no two share a point, and one whose points turn one way, once, about a point inside
-//!   it does not cross itself ([`apart`]). Then the wall is embedded. Slices that lean are not
-//!   read, however little: two of them can meet beside each other though each line across them
-//!   rises. With `c` the mean of the control points and `G_j = P_j - c`, a piece
+//! - **Apart.** Where one coordinate is a height that every slice has whole, and it rises from the
+//!   first slice to the last, no two share a point, and one whose points turn one way, once, about a
+//!   point inside it does not cross itself ([`apart`]). Then the wall is embedded. The height is read
+//!   on the stored coefficients, exactly ([`ordered`]): slices that lean are not read, however
+//!   little, nor those that are level but for rounding, since two of them can meet beside each other
+//!   though each line across them rises. With `c` the mean of the control points and `G_j = P_j - c`, a piece
 //!   of the slice turns as `C x C' = sum over i < k of (N_i N_k' - N_k N_i') G_i x G_k`, whose
 //!   first factor is not negative for the basis functions, rational of positive weights or not:
 //!   so `G_i x G_k > 0` for every two control points of a piece is enough. On a loft to a
@@ -25,8 +27,12 @@
 //! Each answer is a proof, up to rounding a margin allows for; `None` or `false` is no answer.
 //! Samples only say where to look.
 
+use core::cmp::Ordering;
+
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::predicates::orient2d;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::{bezier_spans, split};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -72,8 +78,9 @@ pub(super) struct Pinch {
     pub(super) along: bool,
 }
 
-/// Where between the ends of `skin` across its sections a whole slice is proved within `zone` of
-/// a line, with a gap wider than that between it and all of either end.
+/// Where between the ends of `skin` across its sections a whole slice is proved within half of
+/// `zone` of a line, so no wider than `zone` across it, with a gap wider than that between it and
+/// all of either end.
 // perf: the control lines read at `PARTS` places a span; the halving only where the slices
 // change sides (PF6872).
 pub(super) fn pinched(skin: &NurbsSurface<3>, zone: f64) -> Option<Pinch> {
@@ -124,7 +131,7 @@ pub(super) fn pinched(skin: &NurbsSurface<3>, zone: f64) -> Option<Pinch> {
             }
             let slice = at(from);
             let ends = [dom.y_min(), dom.y_max()];
-            if thin(&slice, zone) && ends.into_iter().all(|end| gap(&slice, &at(end), zone)) {
+            if thin(&slice, 0.5 * zone) && ends.into_iter().all(|end| gap(&slice, &at(end), zone)) {
                 return Some(Pinch {
                     at: from,
                     along: long(skin, from, zone),
@@ -197,8 +204,8 @@ fn long(skin: &NurbsSurface<3>, v: f64, zone: f64) -> bool {
         .any(|u| length(less(at(u), first)).lo > 4.0 * zone)
 }
 
-/// Whether all of `points` are proved within `zone` of one line.
-fn thin(points: &[[Ivl; 3]], zone: f64) -> bool {
+/// Whether all of `points` are proved within `radius` of one line.
+fn thin(points: &[[Ivl; 3]], radius: f64) -> bool {
     let Some(&first) = points.first() else {
         return false;
     };
@@ -211,7 +218,8 @@ fn thin(points: &[[Ivl; 3]], zone: f64) -> bool {
         .map(|w| Vec3::from(w).to_array().map(Ivl::from));
     points.iter().all(|&p| {
         let by = less(p, first);
-        length(by).hi <= zone || way.is_some_and(|w| (length(cross(by, w)) / length(w)).hi <= zone)
+        length(by).hi <= radius
+            || way.is_some_and(|w| (length(cross(by, w)) / length(w)).hi <= radius)
     })
 }
 
@@ -294,7 +302,74 @@ pub(super) fn apart(s: &NurbsSurface<3>, n: Vec3) -> bool {
 /// A polynomial across the sections, by its Bernstein coefficients.
 type Across = Vec<[f64; 3]>;
 
+/// `a b` against `c d`, exactly: the sign of the determinant of `(a, d)` and `(c, b)`.
+fn products(a: f64, b: f64, c: f64, d: f64) -> Ordering {
+    orient2d(Point2::new(a, d), Point2::new(c, b), Point2::new(0.0, 0.0))
+}
+
+/// Whether the slices of `s` across its sections are strictly in order along one coordinate, read
+/// exactly on the stored homogeneous coefficients `(w P, w)`, `w > 0`:
+///
+/// - the weights of every line across are one profile but for a factor of the line's own, so `S`'s
+///   weight is a function of `u` times one of `v`;
+/// - the coordinate over the weight is one value along each row.
+///
+/// The coordinate is then a function of `v` alone, whose coefficients are those values under the
+/// profile. Where each is above the one before, or each below, so is every slice.
+fn ordered(s: &NurbsSurface<3>) -> Option<bool> {
+    let (points, weights) = (s.weighted_points().unwrap_or(s.points()), s.weights());
+    let (lines, across) = (points.nrows(), points.ncols());
+    let weight = |i: usize, j: usize| weights.map_or(Some(1.0), |w| w.get(i, j).copied());
+    let (w00, mut same) = (weight(0, 0)?, vec![true; 3]);
+    let mut first = Vec::with_capacity(across);
+    for j in 0..across {
+        let (p0, w0) = (*points.get(0, j)?, weight(0, j)?);
+        for i in 1..lines {
+            let (p, w) = (points.get(i, j)?, weight(i, j)?);
+            if products(w, w00, weight(i, 0)?, w0).is_ne() {
+                return Some(false);
+            }
+            for ((same, x), x0) in same.iter_mut().zip(p).zip(p0) {
+                *same &= products(*x, w0, x0, w).is_eq();
+            }
+        }
+        first.push((p0, w0));
+    }
+    let mut each = same.into_iter().enumerate().filter(|(_, same)| *same);
+    Some(each.any(|(k, _)| {
+        let steps: Option<Vec<Ordering>> = first
+            .windows(2)
+            .map(|w| match w {
+                [(p, w0), (q, w1)] => Some(products(*q.get(k)?, *w0, *p.get(k)?, *w1)),
+                _ => None,
+            })
+            .collect();
+        steps.is_some_and(|s| s.iter().all(|&o| o.is_gt()) || s.iter().all(|&o| o.is_lt()))
+    }))
+}
+
+/// Whether the last slice of `s` is one point, read as [`ordered`] reads a height.
+fn ends_on_point(s: &NurbsSurface<3>) -> Option<bool> {
+    let (points, weights) = (s.weighted_points().unwrap_or(s.points()), s.weights());
+    let weight = |i: usize, j: usize| weights.map_or(Some(1.0), |w| w.get(i, j).copied());
+    let j = points.ncols().checked_sub(1)?;
+    let (p0, w0) = (points.get(0, j)?, weight(0, j)?);
+    for i in 1..points.nrows() {
+        let (p, w) = (points.get(i, j)?, weight(i, j)?);
+        if p.iter()
+            .zip(p0)
+            .any(|(&x, &x0)| products(x, w0, x0, w).is_ne())
+        {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
 fn embedded(s: &NurbsSurface<3>, n: Vec3) -> Option<bool> {
+    if !ordered(s)? {
+        return Some(false);
+    }
     let lines = lines(s)?;
     // Weights that vary only along the sections are no weights across them. A round section's come
     // out of the skin's solve equal but for its rounding, which the margin allows for.
@@ -334,15 +409,8 @@ fn embedded(s: &NurbsSurface<3>, n: Vec3) -> Option<bool> {
         .filter(|(_, w)| w.first() < w.last())
         .filter_map(|(i, _)| Some(i.checked_sub(degree)?..=i))
         .collect();
-    // One way up from the first slice to the last, and the last a point only where its stored
-    // control points are one.
-    let first = nets.first()?;
-    let spans = first.len();
-    let (start, end) = (*first.first()?.first()?, *first.last()?.last()?);
-    let up = n * (Vec3::from(end) - Vec3::from(start)).dot(n).signum();
-    let mut tips = s.points().rows().map(|line| line.last());
-    let tip = tips.next()?;
-    let point = tips.all(|p| p == tip);
+    let spans = nets.first()?.len();
+    let point = ends_on_point(s)?;
     let mut way = 0.0;
     for k in 0..spans {
         let net: Vec<Across> = nets
@@ -369,11 +437,8 @@ fn embedded(s: &NurbsSurface<3>, n: Vec3) -> Option<bool> {
             }
             way = turned.signum();
         }
-        let part = Part {
-            heights: net,
-            about: point_factored(about, k + 1 == spans && point),
-        };
-        if !part.apart(&pieces, [up, n * way], slack, HALVED) {
+        let part = Part(point_factored(about, k + 1 == spans && point));
+        if !part.clear(&pieces, n * way, slack, HALVED) {
             return Some(false);
         }
     }
@@ -419,66 +484,32 @@ fn point_factored(net: Vec<Across>, point: bool) -> Vec<Across> {
         .collect()
 }
 
-/// A stretch across the sections: the control lines there, whose heights are read, and the same
-/// about the slices' middles.
-struct Part {
-    heights: Vec<Across>,
-    about: Vec<Across>,
-}
+/// The control lines of a stretch across the sections, about the slices' middles.
+struct Part(Vec<Across>);
 
 impl Part {
-    /// Whether the slices are proved apart and clear of themselves over the stretch: each higher
-    /// along the first of `n` than the one before, and turning about the middle the way of the
-    /// second.
-    fn apart(
+    /// Whether each slice of the stretch is proved clear of itself: it turns about its middle the
+    /// way of `n`.
+    fn clear(
         &self,
         pieces: &[core::ops::RangeInclusive<usize>],
-        n: [Vec3; 2],
+        n: Vec3,
         slack: f64,
         halvings: usize,
     ) -> bool {
-        if self.rises(n[0], slack) && self.turns(pieces, n[1], slack) {
+        if self.turns(pieces, n, slack) {
             return true;
         }
         let Some(left) = halvings.checked_sub(1) else {
             return false;
         };
-        let halves = |net: &[Across]| -> Option<(Vec<Across>, Vec<Across>)> {
-            let of = |c: &Across| split(c, 0.5).ok();
-            net.iter()
-                .map(of)
-                .collect::<Option<Vec<_>>>()
-                .map(|h| h.into_iter().unzip())
-        };
-        let (Some((h0, h1)), Some((g0, g1))) = (halves(&self.heights), halves(&self.about)) else {
+        let halves: Option<Vec<_>> = self.0.iter().map(|c| split(c, 0.5).ok()).collect();
+        let Some((a, b)) = halves.map(|h| h.into_iter().unzip()) else {
             return false;
         };
-        [(h0, g0), (h1, g1)]
+        [a, b]
             .into_iter()
-            .all(|(heights, about)| Self { heights, about }.apart(pieces, n, slack, left))
-    }
-
-    /// Whether every slice is level but for rounding, and higher along `n` than the one before: each
-    /// coefficient of the lines' heights is one height, the next of them above it.
-    fn rises(&self, n: Vec3, slack: f64) -> bool {
-        let across = self.heights.first().map_or(0, Vec::len);
-        let spans: Option<Vec<[f64; 2]>> = (0..across)
-            .map(|i| {
-                let mut span = [f64::INFINITY, f64::NEG_INFINITY];
-                for c in &self.heights {
-                    let h = Vec3::from(*c.get(i)?).dot(n);
-                    span = [span[0].min(h), span[1].max(h)];
-                }
-                Some(span)
-            })
-            .collect();
-        spans.is_some_and(|spans| {
-            spans.iter().all(|[lo, hi]| hi - lo <= slack)
-                && spans.windows(2).all(|w| match w {
-                    &[[_, hi], [lo, _]] => lo - hi > slack,
-                    _ => true,
-                })
-        })
+            .all(|half| Self(half).clear(pieces, n, slack, left))
     }
 
     /// Whether every two control points of a piece, in order, turn one way about the middle.
@@ -492,7 +523,7 @@ impl Part {
             })
         };
         pieces.iter().all(|piece| {
-            let Some(held) = self.about.get(piece.clone()) else {
+            let Some(held) = self.0.get(piece.clone()) else {
                 return false;
             };
             held.iter()
@@ -606,35 +637,91 @@ mod tests {
     }
 
     /// Every line across these slices rises, and two slices still meet: at `y = 0`, the side of `x = 1`
-    /// at `v = 399 / 800` is where that of `x = -1` is at `v = 401 / 800`. The slices lean by 5e-7.
+    /// is at the first `v` where that of `x = -1` is at the second. The slices of the first surface
+    /// lean by 5e-7. Those of the second lean by 2^-20 over a way of 2^21, less than any allowance for
+    /// rounding taken from its size, and they meet exactly.
     #[test]
     fn slices_that_lean_are_not_proved_apart() {
-        let (d, h) = (1.0e-6, 0.000_199_998_75);
-        let closed: Vec<_> = SQUARE.iter().chain(SQUARE.first()).collect();
-        let net = |d: f64| -> Vec<_> {
-            closed
-                .iter()
-                .flat_map(|&&[x, y]| {
+        let l = 2_097_152.0_f64;
+        for (l, d, h, at) in [
+            (
+                400.0,
+                1.0e-6,
+                0.000_199_998_75,
+                [399.0 / 800.0, 401.0 / 800.0],
+            ),
+            (
+                l,
+                2.0 / l,
+                1.0 - 1.0 / (l * l),
+                [(l - 1.0) / (2.0 * l), (l + 1.0) / (2.0 * l)],
+            ),
+        ] {
+            let net = |d: f64| {
+                move |[x, y]: [f64; 2]| {
                     [
                         [x, y, 0.0],
-                        [200.0 + x / 2.0, y / 2.0, h / 2.0 + d * x / 2.0],
-                        [400.0, 0.0, h],
+                        [l / 2.0 + x / 2.0, y / 2.0, h / 2.0 + d * x / 2.0],
+                        [l, 0.0, h],
                     ]
-                })
+                }
+            };
+            let s = to_tip(net(d), |_, _| 1.0);
+            // The middles of the sides `x = -1` and `x = 1`.
+            let [v0, v1] = at;
+            let [a, b] = [[1.5, v0], [3.5, v1]]
+                .map(|at| s.point_over(at.map(Ivl::from), [Approach::Above; 2]));
+            assert!(length(less(a, b)).hi < 1.0e-8, "{a:?} {b:?}");
+            assert!(!apart(&s, UP), "{l}");
+            assert!(apart(&to_tip(net(0.0), |_, _| 1.0), UP), "{l}");
+        }
+    }
+
+    /// Level rows of control points are level slices only where the weights across are one profile:
+    /// a line whose middle weighs more is ahead of the others at one `v`.
+    #[test]
+    fn level_rows_are_level_slices_under_one_weight_profile_alone() {
+        let net = |[x, y]: [f64; 2]| [[x, y, 0.0], [x / 2.0, y / 2.0, 1.0], [0.0, 0.0, 2.0]];
+        let line = |i: usize| if i.is_multiple_of(2) { 1.0 } else { 0.5 };
+        let other = |i: usize, j: usize| if (i, j) == (2, 1) { 2.0 } else { 1.0 };
+        // a profile that varies across is one all the same
+        let both = |i: usize, j: usize| if j == 1 { 0.75 * line(i) } else { line(i) };
+        assert!(apart(&to_tip(net, |i, _| line(i)), UP));
+        assert_eq!(ordered(&to_tip(net, both)), Some(true));
+        assert_eq!(ordered(&to_tip(net, other)), Some(false));
+        assert!(!apart(&to_tip(net, other), UP));
+    }
+
+    /// The closed square through the three rows `net` gives each corner, of the given weights.
+    fn to_tip(
+        net: impl Fn([f64; 2]) -> [[f64; 3]; 3],
+        weight: impl Fn(usize, usize) -> f64,
+    ) -> NurbsSurface<3> {
+        let closed = SQUARE.iter().chain(SQUARE.first());
+        let points = closed.flat_map(|&p| net(p)).collect();
+        let weights = (0..5)
+            .flat_map(|i| [0, 1, 2].map(|j| weight(i, j)))
+            .collect();
+        NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
+            KnotVector::new(2, [[0.0; 3], [1.0; 3]].concat()).unwrap(),
+            Net::new(5, 3, points).unwrap(),
+            Some(Net::new(5, 3, weights).unwrap()),
+        )
+        .unwrap()
+    }
+
+    /// A slice within the zone of a line but wider across it than the zone is no pinch.
+    #[test]
+    fn a_pinched_slice_is_no_wider_than_the_zone() {
+        let slice = |half: f64| -> Vec<[Ivl; 3]> {
+            [[0.0, 0.0], [1.0, half], [2.0, 0.0], [1.0, -half]]
+                .iter()
+                .map(|&[x, y]| [x, y, 0.0].map(Ivl::from))
                 .collect()
         };
-        let surface = |points| {
-            let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
-            let across = KnotVector::new(2, [[0.0; 3], [1.0; 3]].concat()).unwrap();
-            NurbsSurface::new(along, across, Net::new(5, 3, points).unwrap(), None).unwrap()
-        };
-        let s = surface(net(d));
-        // The middles of the sides `x = -1` and `x = 1`.
-        let [a, b] = [[1.5, 399.0 / 800.0], [3.5, 401.0 / 800.0]]
-            .map(|at| s.point_over(at.map(Ivl::from), [Approach::Above; 2]));
-        assert!(length(less(a, b)).hi < 1.0e-9, "{a:?} {b:?}");
-        assert!(!apart(&s, UP));
-        assert!(apart(&surface(net(0.0)), UP));
+        assert!(!thin(&slice(0.9 * ZONE), 0.5 * ZONE));
+        assert!(thin(&slice(0.49 * ZONE), 0.5 * ZONE));
     }
 
     /// Heights 0, 2, 1 on two linear spans: each span goes one way, and the second comes back over
