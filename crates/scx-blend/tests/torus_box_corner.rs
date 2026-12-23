@@ -331,8 +331,10 @@ fn a_ball_folding_twice_stays_on_the_operation_s_budget() {
 /// `25 - 16.5 sqrt(2)`, 1.665, on the corner's diagonal). No ball of 1.5 stands there: its centre needs
 /// `r (3 - sqrt(2)) <= 25 - sqrt(2) half`, 1.050 at 16.5. Before that row the rounds of the
 /// top ran through those of the bottom, a body with crossing loops. It is refused `BallFolds`,
-/// and the size named is the ask's own, the uprights taken down with the curves: within 0.3 % under
-/// the largest that rolls beside uprights of its own size, and it builds, Full clean.
+/// and the size named is the ask's own, the uprights taken down with the curves; it builds, Full
+/// clean. Proving, it is within 0.3 % under the largest that rolls beside uprights of its own
+/// size. Sampling, a round that folds a little is cut along its crease (row `PF7108`), and the
+/// size named is over that one, and under the largest ball that stands there.
 #[test]
 fn one_size_with_no_room_at_the_corner_names_the_one_that_fits_every_edge() {
     for (half, proofs) in [
@@ -367,9 +369,14 @@ fn one_size_with_no_room_at_the_corner_names_the_one_that_fits_every_edge() {
         // the largest `r` with `r = largest_that_rolls(half, r)`, from above: the limit grows
         // with the uprights
         let truth = (0..60).fold(1.5, |r, _| largest_that_rolls(half, r));
+        let stands = (25.0 - 2f64.sqrt() * half) / (3.0 - 2f64.sqrt());
+        let [low, high] = match proofs {
+            Proofs::Prove => [0.997 * truth, truth],
+            _ => [truth, stands],
+        };
         assert!(
-            fits <= truth && fits > 0.997 * truth,
-            "{at}: {fits} against {truth}"
+            low < fits && fits <= high,
+            "{at}: {fits} against {low} to {high}"
         );
         let built = blend(fits).unwrap_or_else(|e| panic!("{at}: {fits}: {e:?}"));
         let report = with_cx(|cx| scx_check::check(&built.done.body, cx, Scope::Full).unwrap());
@@ -411,26 +418,12 @@ fn a_corner_no_one_size_rolls_round_names_none() {
 }
 
 /// Round a small upright the ball's centre turns tighter than the ball
-/// ([`largest_that_rolls`]: 0.8608 at uprights 0.5), so a ball of 1 folds there and is refused
-/// by name, with the radius that fits. The pin refuses it too.
+/// ([`largest_that_rolls`]: 0.8608 at uprights 0.5), so a ball of 1 folds there. Proving, it is
+/// refused by name with the radius that fits; the pin refuses it too. Sampling, it is cut along
+/// its crease ([`creased`]), as at one size.
 #[test]
 fn a_ball_too_large_to_turn_round_the_upright_is_refused_with_the_one_that_fits() {
-    let b = body();
-    let (curves, uprights) = every_pick();
-    let ask = |pts: &[[f64; 3]], size: f64| scx_blend::BlendAsk {
-        edges: edges_at(&b, pts),
-        size: scx_blend::Size::Radius(mm(size)),
-        section: scx_surface::blend::Section::Circle,
-    };
-    let refused = with_proofs(Proofs::Sample, |cx| {
-        scx_blend::blend_with(
-            &b,
-            &[ask(&curves, 1.0), ask(&uprights, 0.5)],
-            &scx_blend::BlendOptions::default(),
-            cx,
-        )
-    })
-    .unwrap_err();
+    let refused = rounded(16.0, 1.0, 0.5, Proofs::Prove).unwrap_err();
     let scx_blend::InsertError::Plan(scx_blend::PlanError::Trace {
         cause:
             scx_blend::TraceError::BallFolds {
@@ -446,6 +439,12 @@ fn a_ball_too_large_to_turn_round_the_upright_is_refused_with_the_one_that_fits(
     assert!((radius - 1.0).abs() < 1e-12, "{radius}");
     let truth = largest_that_rolls(16.0, 0.5);
     assert!((fits - truth).abs() < 2e-3, "{fits} against {truth}");
+}
+
+/// The ball of 1 round uprights of 0.5: a crease where the two sizes differ.
+#[test]
+fn a_ball_that_folds_round_a_small_upright_leaves_a_crease() {
+    creased(16.0, 1.0, 0.5, 7538.41642);
 }
 
 /// The sixteen cut curves of [`body`] `b`.
@@ -676,4 +675,105 @@ fn every_edge_of_a_torus_cut_by_bulging_walls_is_the_rolling_ball_s() {
             "{what}: {v} against {truth}"
         );
     }
+}
+
+/// Every edge of [`body_of`] `half` in one body: the curves at `r`, the uprights at `k`.
+fn rounded(half: f64, r: f64, k: f64, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
+    let b = body_of(half);
+    let (curves, uprights) = picks_of(half);
+    let ask = |pts: &[[f64; 3]], size: f64| scx_blend::BlendAsk {
+        edges: edges_at(&b, pts),
+        size: scx_blend::Size::Radius(mm(size)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let asks = [ask(&curves, r), ask(&uprights, k)];
+    with_proofs(proofs, |cx| {
+        scx_blend::blend_with(&b, &asks, &scx_blend::BlendOptions::default(), cx)
+    })
+    .map(|d| d.done.body)
+}
+
+/// Past [`largest_that_rolls`] the round of each corner crosses itself, on the corner's diagonal
+/// plane by symmetry, and is cut there (row `PF7108`, a user's report): `truth` is the volume a
+/// ball of the size covers inside the part, by a search over all its places and by an integral
+/// over the round cut at the plane, agreeing within 5e-5. The eight cut lines lie in the
+/// diagonal planes, each half of the round on its own side of one, to the edge's own bound.
+fn creased(half: f64, r: f64, k: f64, truth: f64) {
+    let at = format!("{half} {r} {k}");
+    let body = rounded(half, r, k, Proofs::Sample)
+        .map_err(|e| format!("{at}: {e:?}"))
+        .unwrap();
+    let v = vol(&body);
+    assert!((v - truth).abs() < 1e-4, "{at}: {v} against {truth}");
+    let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
+    assert!(report.is_clean(), "{at}: {report:?}");
+    assert_eq!(report.class, Class::Solid, "{at}");
+    assert!(
+        body.noted()
+            .iter()
+            .any(|n| n.owes() == Some(scx_num::cert::Owed::BallsCover)),
+        "{at}"
+    );
+    // off the plane |x| = |y|, signed
+    let off = |p: Point3| (p.x.abs() - p.y.abs()) / 2f64.sqrt();
+    let mut cut = 0;
+    for e in body.edges() {
+        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let on = |x: f64| curve.point(interval.min() + interval.length() * x);
+        if !(1..8).all(|i| off(on(f64::from(i) / 8.0)).abs() < 1e-5) {
+            continue;
+        }
+        cut += 1;
+        let mut sides = Vec::new();
+        for f in e.fins() {
+            let face = body.face(f.face).unwrap();
+            let far = face
+                .uses()
+                .filter_map(|u| match u.edge().shape() {
+                    scx_brep::EdgeShape::Curve { curve, interval } => {
+                        Some(off(curve.point(interval.mid())))
+                    }
+                    scx_brep::EdgeShape::Collapsed => None,
+                })
+                .fold(0.0_f64, |a, x| if x.abs() > a.abs() { x } else { a });
+            sides.push(far > 0.0);
+        }
+        sides.sort_unstable();
+        assert_eq!(sides, [false, true], "{at}");
+    }
+    assert_eq!(
+        cut,
+        8 * 3,
+        "{at}: a cut is the crease and a ball's circle at each end"
+    );
+}
+
+#[test]
+fn a_ball_that_folds_a_little_at_the_corner_leaves_a_crease() {
+    for (half, r, truth) in [
+        (15.75, 1.5, 7747.77620),
+        (16.0, 1.25, 7509.27786),
+        (16.25, 1.0, 7257.93830),
+        (16.5, 0.75, 6993.98375),
+        (16.75, 0.5, 6717.47510),
+        (17.0, 0.25, 6428.37325),
+    ] {
+        creased(half, r, r, truth);
+    }
+}
+
+/// The two where the folded round holds more than the ball leaves: 6121.0648 and 6412.2400.
+#[test]
+fn a_ball_that_folds_far_at_the_corner_leaves_a_crease() {
+    creased(17.25, 0.25, 0.25, 6121.06323);
+    creased(17.0, 0.5, 0.5, 6412.22471);
+}
+
+/// Prove refuses the fold as before: that no other ball covers the round is not proved.
+#[test]
+fn a_creased_corner_is_refused_proving() {
+    let e = rounded(16.5, 0.75, 0.75, Proofs::Prove).unwrap_err();
+    assert!(format!("{e:?}").contains("BallFolds"), "{e:?}");
 }

@@ -1445,6 +1445,12 @@ Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decis
 - Class: `decision`
 - Proof deferred: a certified answer for the edge against itself near a stationary or near-cusp point of the curve (the D6 part's B-spline edge, slow and zero-speed points and near-kinks), where the search's pieces never become monotone along an axis and the pair search ends at the precision (tier L).
 - Sites: 1: `scx-check/src/findings.rs (checked)`
+
+### `BallsCover`
+
+- Class: `decision`
+- Proof deferred: the fold's boundary enclosed over the run, the progress `P` enclosed above zero on the kept parts, and the distance to every other ball's centre enclosed.
+- Sites: 1: `scx-blend/src/ball_crease.rs (creases)`
 <!-- sampled-ledger:end -->
 
 Owed kinds tagged at their sites in comments only, not yet in `cert/owed.rs` (no `Basis` is

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{DecisionSite, Owed, Proofs};
+use scx_num::cert::{DecisionSite, Mark, Owed, Proofs};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -34,6 +34,7 @@ use scx_surface::blend::{
 use scx_surface::{Cone, Surface};
 
 use crate::TraceError;
+use crate::ball_crease;
 use crate::chain::{Chain, ROUNDING, accuracy, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
 use crate::cone_join::{Conic, conic_between};
@@ -275,6 +276,20 @@ pub struct Run {
     /// Per rail and end, where the rail is proved to pass out through its end face's net first
     /// (row `PF7438`, [`Run::sheet_exit`]).
     sheet_exits: [[Option<Arc<SheetExit>>; 2]; 2],
+    /// Where its ball folds over itself and the round is cut along its crease ([`Run::creased`]).
+    creased: Option<Creased>,
+}
+
+/// A run whose ball folds over itself inside its round (row `PF7108`): the round built is cut
+/// along the line where it crosses itself ([`crate::ball_crease`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Creased {
+    /// The ball's radius.
+    pub(crate) radius: f64,
+    /// The largest radius the scan finds not to fold, as [`TraceError::BallFolds`] names it.
+    pub(crate) fits: Option<f64>,
+    /// The decision to trace it on ([`Owed::BallsCover`]), for the body the cut makes.
+    pub(crate) mark: Mark,
 }
 
 /// Row PF5338: a valley's change-over a march passed, its step over the tolerance on the far
@@ -295,6 +310,12 @@ pub(crate) struct Valley {
 }
 
 impl Run {
+    /// Whether its ball folds over itself, its round to be cut along the crease (row `PF7108`).
+    #[must_use]
+    pub(crate) const fn creased(&self) -> Option<Creased> {
+        self.creased
+    }
+
     /// Row PF5338: the valleys' change-overs its march passed, up the spine. The face is
     /// split at each inside both its rails' spans, one per piece (`geom::build_face`, s4c),
     /// whose lunes are not built yet (insert refuses them, `refuse_lunes`); a net over one
@@ -4353,6 +4374,8 @@ struct Tracer<'a> {
     /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
     /// ([`Run::proofs`]).
     proofs: Proofs,
+    /// Where its ball folds over itself inside its round ([`Run::creased`]).
+    creased: Option<Creased>,
     /// The march's questions of where a rail's foot or cell lies against its face
     /// ([`Tracer::point_side`], [`Tracer::cell_side`]), the pcurves' enclosures they work
     /// out kept for the next ([`Sides`]).
@@ -5674,6 +5697,7 @@ fn run<R: Reach>(
         exits: None,
         exit_past_end: None,
         proofs: rims.proofs(),
+        creased: None,
     };
 
     let speed = |t: f64| spine.jet::<1>(t, Approach::Above).d[0].length();
@@ -5875,12 +5899,20 @@ fn run<R: Reach>(
                     sampled: Some(Owed::BallNotEnclosed),
                 });
             }
+            // a ball that folds inside its round alone leaves a round that crosses itself along
+            // one line, and is cut there (row `PF7108`, Sample's: the claim is
+            // [`Owed::BallsCover`]'s); any other fold is no round. Prove refuses every fold
             Some(ball_regular::Irregular::Folds { radius, fits }) => {
-                return Err(TraceError::BallFolds {
-                    edge: e,
-                    radius,
-                    fits,
-                });
+                let over = [ta, tb];
+                let cut = ball_crease::creases(tracer.proofs, &tracer.blend, over, budget, stop)?;
+                let Some(mark) = cut else {
+                    return Err(TraceError::BallFolds {
+                        edge: e,
+                        radius,
+                        fits,
+                    });
+                };
+                tracer.creased = Some(Creased { radius, fits, mark });
             }
         }
     }
@@ -5955,6 +5987,7 @@ fn run<R: Reach>(
                 valleys: Vec::new(),
                 seam_station: None,
                 sheet_exits: [[None, None], [None, None]],
+                creased: tracer.creased,
             }));
         }
         // a ball as wide as a face by its definition that the closed form did not build
@@ -8298,6 +8331,7 @@ fn march_run<R: Reach>(
             .map(|v| v.1)
             .collect(),
         seam_station: None,
+        creased: tracer.creased,
     }))
 }
 
@@ -13941,6 +13975,7 @@ mod tests {
                 exits: None,
                 exit_past_end: None,
                 proofs: Proofs::Sample,
+                creased: None,
             }
         };
         // each foot about its distance along its own face, square to the edge
@@ -15314,6 +15349,7 @@ mod tests {
             exits: None,
             exit_past_end: None,
             proofs: Proofs::Prove,
+            creased: None,
         }
     }
 
@@ -16659,6 +16695,7 @@ mod tests {
             exits: None,
             exit_past_end: None,
             proofs: Proofs::Prove,
+            creased: None,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under
         // the resolution

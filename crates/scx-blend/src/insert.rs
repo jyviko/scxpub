@@ -2677,7 +2677,8 @@ enum FitIn {
 /// a box, half 16: 1.5 names 1.325 beside uprights of 1.5, and 1.325 names 1.265 beside uprights
 /// of 1.325). Two such answers give the rate the limit falls at, so the next size tried is where
 /// the two would meet, a thousandth under it ([`meeting`]), until one builds: that is the size
-/// named. It is a size tested, not a maximum: a larger one may build, and nothing is claimed of
+/// named. Sampling, a size that folds a little builds, cut along its crease (row `PF7108`), and
+/// may be the one named. It is a size tested, not a maximum: a larger one may build, and nothing is claimed of
 /// every smaller one. After [`REFOLDS`] builds, or where they meet at no size, none is named.
 // perf: one blend more on a sized refusal of one size (the pin's same build, #27797),
 // measured in the PF3038 slice report; a TooTight refusal too (PF3315: the foot round of 8
@@ -15503,6 +15504,7 @@ fn once_routed(
     // blend faces on one surface across an edge become one (row PF2302, the pin's
     // `boolean_post_process` at the fillet's finish)
     let (out, changes) = crate::made_merge::merged(body, out, changes, &mut made, budget, cx)?;
+    let (out, changes) = creased(plan, out, changes, &mut made, budget, cx)?;
     // the retries the pass's corners, caps and spokes took (RD19, RD48, RD50, PF1216), noted on
     // the operation only for the pass that is made: the blend records them on its result
     for owed in retried {
@@ -15530,6 +15532,101 @@ fn once_routed(
         });
     }
     Ok(Pass::Made(Box::new((out, changes, made, filled))))
+}
+
+/// `out` with each round whose ball folds over itself ([`crate::trace::Run::creased`]) cut
+/// along its crease ([`crate::ball_crease`], row `PF7108`), each half a made face; `out` as it
+/// is where none does.
+///
+/// # Errors
+///
+/// [`crate::TraceError::BallFolds`], as Prove refuses every fold, where such a round is not
+/// cut: its crease is not on the net to the tolerance, the net's bounds do not show its kept
+/// parts one sheet, or another ball covers them.
+fn creased(
+    plan: &Plan,
+    out: Brep,
+    changes: Changes,
+    made: &mut Vec<MadeFace>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), InsertError> {
+    let runs: Vec<_> = plan
+        .chains()
+        .iter()
+        .flat_map(|c| c.trace().map_or(&[][..], crate::trace::Trace::runs))
+        .collect();
+    let mut folded = Vec::new();
+    for planned in plan.chains() {
+        for run in planned.trace().map_or(&[][..], crate::trace::Trace::runs) {
+            if let Some(c) = run.creased() {
+                folded.push((planned.ask(), run, c));
+            }
+        }
+    }
+    if folded.is_empty() {
+        return Ok((out, changes));
+    }
+    let tol = cx.doc.resolution().approx().mm();
+    let mut draft = out.edit();
+    // one decision, of one site, however many rounds it cuts
+    let mark = folded.first().map(|(_, _, c)| c.mark);
+    let mut halves = Vec::new();
+    for (ask, run, c) in folded {
+        let refused = || {
+            InsertError::Plan(PlanError::Trace {
+                ask,
+                cause: crate::TraceError::BallFolds {
+                    edge: run.lead(),
+                    radius: c.radius,
+                    fits: c.fits,
+                },
+            })
+        };
+        // the round's faces, each once: a face has a record for every edge it is over. One that
+        // another run's edge is over too is no strip of this run
+        let mut pieces: Vec<(FaceId, &Blend)> = Vec::new();
+        for m in made.iter().filter(|m| run.covers(m.edge)) {
+            if pieces.iter().any(|p| p.0 == m.face) {
+                continue;
+            }
+            let own = made.iter().all(|x| x.face != m.face || run.covers(x.edge));
+            let Some(blend) = m.blend.rolled().filter(|_| own) else {
+                return Err(refused());
+            };
+            pieces.push((m.face, blend));
+        }
+        if pieces.is_empty() {
+            return Err(refused());
+        }
+        let cut = crate::ball_crease::folding(&draft, &pieces, budget, cx.stop).and_then(
+            |(face, rest)| {
+                let of = (face, rest.as_slice());
+                let half =
+                    crate::ball_crease::cut(&mut draft, of, run, &runs, tol, budget, cx.stop)?;
+                Ok((face, half))
+            },
+        );
+        match cut {
+            Ok((of, face)) => {
+                let both = made.iter().filter(|m| m.face == of);
+                halves.extend(both.map(|m| MadeFace { face, ..m.clone() }));
+            }
+            Err(crate::ball_crease::NoCrease::Halt(cause)) => {
+                return Err(InsertError::Plan(PlanError::Trace { ask, cause }));
+            }
+            Err(_) => return Err(refused()),
+        }
+    }
+    made.extend(halves);
+    if let Some(mark) = mark {
+        cx.settle_mark(mark, None);
+    }
+    let (cut, more) = draft
+        .finish(cx.doc)
+        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+    let changes = changes.then(more, &cut, |o| o);
+    Ok((cut, changes))
 }
 
 /// A setback corner's fill and the face ends the corner solve put on its sections, in the
