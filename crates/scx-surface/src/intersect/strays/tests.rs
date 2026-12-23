@@ -434,7 +434,7 @@ fn a_line_is_farthest_into_a_cone_at_one_place() {
             }
         };
         // Within a tolerance of its own distance there and not of less.
-        let found = |tol: f64| super::line::lowest(&c, &target, tol).unwrap();
+        let found = |tol: f64| super::line::lowest(&c, &target, [-1e9, 1e9], tol).unwrap();
         let ts = (0..=8000).map(|j| f64::from(j) * 0.01 - 40.0);
         let (best, at) = ts
             .map(|t| (signed(t), t))

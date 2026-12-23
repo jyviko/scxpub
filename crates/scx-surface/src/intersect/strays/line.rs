@@ -8,7 +8,7 @@
 //! tolerance but where they stand on two sides of it: no cell is read, on the wall, across it or
 //! along the axis, where the squared equation touches zero without a sign.
 
-use scx_curve::Curve;
+use scx_curve::{Curve, Line};
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 
@@ -23,11 +23,54 @@ pub(super) struct Lowest {
     pub(super) near: Option<bool>,
 }
 
-/// `None` where `c` is no line or `target` no cone; the inner `None` where the line runs into the
-/// cone, or out of it, all along.
+/// The place of `c` between its first event and its last; `None` where `c` is no line or `target` no
+/// cone; the inner `None` where there is no such place, as where the line runs into the cone, or out
+/// of it, all along.
 #[expect(clippy::option_option, reason = "no such pair, or no such place")]
-pub(super) fn lowest(c: &Curve, target: &Target, tol: f64) -> Option<Option<Lowest>> {
+pub(super) fn lowest(
+    c: &Curve,
+    target: &Target,
+    [first, last]: [f64; 2],
+    tol: f64,
+) -> Option<Option<Lowest>> {
     let (Curve::Line(line), Shape::Cone { r, k, .. }) = (c, target.shape) else {
+        return None;
+    };
+    // Away from the axis at `sqrt(p2)` for each unit of `t`, the wall at `rise`; by the axis at
+    // `t0`, `m` off it.
+    let (x, y, z) = target.axes.local(line.origin());
+    let d = line.direction();
+    let [dx, dy, dz] = [target.axes.x, target.axes.y, target.axes.z].map(|a| d.dot(a));
+    let (p2, rise) = (dx * dx + dy * dy, k * dz);
+    let past = p2 - rise * rise;
+    if past.is_nan() || past <= 0.0 {
+        return Some(None);
+    }
+    let t0 = -(x * dx + y * dy) / p2;
+    let m = (x * dy - y * dx).abs() / p2.sqrt();
+    let on = m * rise / (p2 * past).sqrt();
+    let rho = fmath::hypot(m, p2.sqrt() * on);
+    let foot = r + k * cone_foot(rho, z + dz * (t0 + on), r, k);
+    let t = if foot > 0.0 {
+        t0 + on
+    } else {
+        // Its nearest place is off the nappe: nearest the apex.
+        -(x * dx + y * dy + (z + r / k) * dz) / (p2 + dz * dz)
+    };
+    // perf: most lines have it past an end, and what follows is five times the work so far.
+    if t.is_nan() || t < first || t > last {
+        return Some(None);
+    }
+    Some(told(line, target, foot > 0.0, tol).map(|near| Lowest { t, near }))
+}
+
+/// Whether the lowest place of `line`, on the cone's nappe or by its apex, is within `tol`: the inner
+/// `None` where the numbers do not tell. The outer one where they do not tell that it turns at all:
+/// no steeper than a ruling to its roundings, it turns `2^25` times as far along as it passes the
+/// axis by, and is flat to a rounding of its length from there.
+#[expect(clippy::option_option, reason = "no such place, or not told")]
+fn told(line: &Line, target: &Target, nappe: bool, tol: f64) -> Option<Option<bool>> {
+    let Shape::Cone { r, k, .. } = target.shape else {
         return None;
     };
     let ([x, y, z], [ex, ey, ez]) = target.axes.local_within(line.origin());
@@ -35,52 +78,38 @@ pub(super) fn lowest(c: &Curve, target: &Target, tol: f64) -> Option<Option<Lowe
     let of = Ivl::from;
     let (xi, yi, zi) = (around(x, ex), around(y, ey), around(z, ez));
     let (u, v, w) = (around(dx, ax), around(dy, ay), around(dz, az));
-    // Away from the axis at `sqrt(p2)`, the wall at `rise`, for each unit of `t`.
     let p2 = u.square() + v.square();
-    let rise = of(k) * w;
-    let past = p2 - rise.square();
-    if past.lo.is_nan() || past.lo <= 0.0 {
-        // No steeper than a ruling to its roundings: were it to turn, that is `2^25` times as far
-        // along as it passes the axis by, and it is flat to a rounding of its length from there.
-        return Some(None);
+    if !nappe {
+        let up = zi + of(r) / of(k);
+        let across =
+            (xi * v - yi * u).square() + (yi * w - up * v).square() + (up * u - xi * w).square();
+        return Some(within((across / (p2 + w.square())).sqrt(), of(tol)));
     }
-    // By the axis at `t0`, `m` off it.
+    if [dz, az, ax, ay] == [0.0; 4] && (dx == 0.0 || dy == 0.0) {
+        // At one height and along an axis, its distance from the cone's axis is a coordinate: read
+        // as a circle's centre is, by one comparison where it is stored exactly.
+        let (m, off) = if dx == 0.0 { (x, ex) } else { (y, ey) };
+        let place = Square {
+            m: m.abs(),
+            off,
+            z,
+            high: ez,
+            radius: 0.0,
+        };
+        if let Some(near) = place.near(true, target, tol) {
+            return Some(near);
+        }
+    }
+    let past = p2 - (of(k) * w).square();
+    if past.lo.is_nan() || past.lo <= 0.0 {
+        return None;
+    }
     let t0 = (of(0.0) - (xi * u + yi * v)) / p2;
     let m = size(xi * v - yi * u) / p2.sqrt();
-    let on = m.mid() * rise.mid() / (p2.mid() * past.mid()).sqrt();
-    let t = t0.mid() + on;
-    let rho = fmath::hypot(m.mid(), p2.mid().sqrt() * on);
-    let lowest = |t: f64, near: Option<bool>| Some(Some(Lowest { t, near }));
-    if r + k * cone_foot(rho, z + dz * t, r, k) > 0.0 {
-        if dz == 0.0 && az == 0.0 {
-            // At one height, a point's comparison at the axis's side: a circle's of no radius.
-            let level = dx == 0.0 || dy == 0.0;
-            let place = Square {
-                m: if dx == 0.0 { x.abs() } else { y.abs() },
-                off: if dx == 0.0 { ex } else { ey },
-                z,
-                high: ez,
-                radius: 0.0,
-            };
-            if level
-                && [ax, ay] == [0.0; 2]
-                && let Some(near) = place.near(true, target, tol)
-            {
-                return lowest(t, near);
-            }
-        }
-        let wall = of(r) + of(k) * (zi + w * t0);
-        let gap = size(m * (past / p2).sqrt() - wall);
-        let lean = (of(1.0) + of(k).square()).sqrt();
-        return lowest(t, within(gap, of(tol) * lean));
-    }
-    // Its nearest place is off the nappe: nearest the apex.
-    let up = zi + of(r) / of(k);
-    let long2 = p2 + w.square();
-    let t = (of(0.0) - (xi * u + yi * v + up * w)) / long2;
-    let across =
-        (xi * v - yi * u).square() + (yi * w - up * v).square() + (up * u - xi * w).square();
-    lowest(t.mid(), within((across / long2).sqrt(), of(tol)))
+    let wall = of(r) + of(k) * (zi + w * t0);
+    let gap = size(m * (past / p2).sqrt() - wall);
+    let lean = (of(1.0) + of(k).square()).sqrt();
+    Some(within(gap, of(tol) * lean))
 }
 
 impl Lowest {
@@ -99,12 +128,6 @@ impl Lowest {
         tol: f64,
     ) -> Result<(), SurfaceError> {
         let t = self.t;
-        let (Some(first), Some(last)) = (events.first(), events.last()) else {
-            return Ok(());
-        };
-        if t.is_nan() || t < first.t || t > last.t {
-            return Ok(());
-        }
         let near = self.near.ok_or(SurfaceError::Undecided { t })?;
         let slack = 8.0 * f64::EPSILON * t.abs().max(1.0);
         let mut there = false;

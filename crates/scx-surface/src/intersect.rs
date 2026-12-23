@@ -1383,6 +1383,7 @@ impl Path {
 
     /// The pieces in the target's axes: the segment, the two half turns, or the open
     /// conic's arc.
+    #[inline]
     fn pieces(&self, target: &Target) -> impl Iterator<Item = Piece> {
         let ax = &target.axes;
         let lin = |p: [f64; 3], q: [f64; 3], map| Piece {

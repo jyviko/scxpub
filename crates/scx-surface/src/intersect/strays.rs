@@ -198,7 +198,10 @@ pub(super) fn part_strays(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), SurfaceError> {
-    if let Some(lowest) = line::lowest(c, target, tol) {
+    let (Some(first), Some(last)) = (events.first(), events.last()) else {
+        return Ok(());
+    };
+    if let Some(lowest) = line::lowest(c, target, [first.t, last.t], tol) {
         return lowest.map_or(Ok(()), |x| x.place(c, target, events, tol));
     }
     let pace = (motion.pace)();
