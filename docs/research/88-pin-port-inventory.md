@@ -152496,13 +152496,23 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
 - Refused up front as `Meets`: raised round a boss (as before, by a Boolean); sunk round a boss and a window that share a rim.
 - Other faces of the wall inside a profile, a printed patch or the land in a groove or a hollow boss, are the wall: raised and sunk with it, and a printed
   outline names nothing.
+- Such a face is the wall only where that is bounded and proved (area-lab-window-raise-5). `apart`: the centre's offset at either end of the
+  face's own length along its axis, and the radius's difference with what the lean takes off it, added; within the tolerance or it is no wall. The
+  offset is convex along the axis, so the ends bound it, and it does not depend on which point of the axis or which way along it the cylinder is written
+  with. Before, the axes were compared at one origin with a dot product above `1 - 1e-8`: a pocket's floor leaning 1e-4 rad, 0.6 to 0.9 um under the
+  wall, passed for wall. `outline::inside`: every edge of it, whole, is a side of the loop the profile is drawn round or inside that loop, in boxes halved until
+  each is clear of the loop or within the tolerance of it. The profile's boundary is proved clear of the loop by the same tolerance, so it is clear of the
+  face. An edge on both sides of the loop, or one that follows it unshared, is `Unsettled`. A floor that is no wall bounds the sink: `Meets`.
 - Unchanged: a profile across a window's side is `CrossesEdge`.
 - Tests (`emboss_wrap`): one window in a rod, a tube, a bore and with slanted ends, raised and sunk, on two turns, each against its closed
   volume, clean under the full check and open at three depths; two windows, one of them in the profile's own hole; a pocket shallower
   than the depth and a thin tube.
   A boss alone and beside a window, on a rod, a tube and in a bore, on two turns: one lump, closed volume, solid under the foot, eight or four sides
   named; beside a shallow pocket, a thin tube's window, or a window on the same rim, `Meets`. A printed patch, a groove round land, a hollow boss.
+  A pocket's floor of the wall's radius leaning 1e-4 rad under it, written three ways: sunk by 1 `Meets`, raised by 1 the closed volume. Units: `apart`
+  against sampled points of leaning, offset cylinders; `inside` on a printed patch in, beside, across and along a loop.
 - Not done: more of the wall that lies where the sketch touches it is still `AmbiguousWall`, as at the pin.
 - sampled: none new. retries: none. slow-downs: a raised profile round a window makes the slab and one more Boolean (not measured: main's
   answer there was wrong); every profile on a partial wall asks where one point of each loop lies.
-  Sunk round a boss, the same slab and Boolean. Round any loop, each edge of it is asked how it turns.
+  Sunk round a boss, the same slab and Boolean. Round any loop, each edge of it is asked how it turns, and each edge of another face on the
+  wall's cylinder is placed against each loop the profile is drawn round.

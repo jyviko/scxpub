@@ -60,7 +60,7 @@ mod within;
 use crate::error::Feature;
 use crate::error::Stage;
 use crate::exit::{Featured, exit_since};
-use outline::Lies;
+use outline::{Lies, WallLoop};
 use within::Within;
 
 /// The most profiles one wrap takes (the pin's).
@@ -414,11 +414,17 @@ fn touching(body: &Brep, face: FaceId, plane: &Frame, near: &scx_bodyq::Near) ->
     })
 }
 
+/// A partial wall's boundary, and how each profile lies to it.
+struct Read {
+    loops: Vec<WallLoop>,
+    lies: Vec<Lies>,
+}
+
 /// Why a cylinder emboss cannot go on, or what its search found.
 enum Found {
-    /// The wall, the profiles' heights (the wall's or the sleeve's ends), the sleeve, and how each
-    /// profile lies to a partial wall whose boundary is not a rectangle in angle and height.
-    Wall(Box<Wall>, (f64, f64), Option<Whole>, Option<Vec<Lies>>),
+    /// The wall, the profiles' heights (the wall's or the sleeve's ends), the sleeve, and the boundary of a
+    /// partial wall that is not a rectangle in angle and height.
+    Wall(Box<Wall>, (f64, f64), Option<Whole>, Option<Read>),
     /// No wall the profiles reach (the qualifying search's `None`).
     NoMatch,
 }
@@ -491,7 +497,7 @@ fn chosen_wall(
             return Ok(Found::NoMatch);
         }
         let (_, (lo, hi)) = outline::extent(&loops);
-        (lo, hi, Some(lies))
+        (lo, hi, Some(Read { loops, lies }))
     };
     Ok(Found::Wall(Box::new(w), (lo, hi), whole, read))
 }
@@ -562,7 +568,7 @@ fn place(
     w: Wall,
     (lo, hi): (f64, f64),
     whole: Option<Whole>,
-    read: Option<&[Lies]>,
+    read: Option<&Read>,
     tol: f64,
     cx: &Cx<'_>,
 ) -> Result<Placed, EmbossError> {
@@ -617,16 +623,15 @@ fn place(
             span = (span.0.min(s0), span.1.max(s1));
         }
         // Or of every edge of a partial wall's boundary (a cut's as well).
-        match read.and_then(|r| r.get(i)) {
+        match read.and_then(|r| Some((r, r.lies.get(i)?))) {
             None => within.push(Within::default()),
-            Some(Lies::On { turn: k, round }) if *turn.get_or_insert(*k) == *k => {
-                let there = laid.moved(-k * TAU * w.r);
+            Some((read, Lies::On { turn: k, round })) if *turn.get_or_insert(*k) == *k => {
                 within.push(
                     within::read(
                         body,
                         &w,
-                        round,
-                        (profile, reg, &there),
+                        (&read.loops, round),
+                        profile,
                         e.depth > 0.0,
                         tol,
                         cx,
@@ -634,10 +639,10 @@ fn place(
                     .map_err(|cause| fail(Stage::Params, cause))?,
                 );
             }
-            Some(Lies::On { .. }) => return no(EmbossCause::OtherTurn { profile }),
-            Some(Lies::Crosses) => return no(EmbossCause::CrossesEdge { profile }),
-            Some(Lies::Unknown) => return no(EmbossCause::Unsettled { profile, at: None }),
-            Some(Lies::Off) => off.push(off_wall(body, &w, &laid, profile, reg, cx)?),
+            Some((_, Lies::On { .. })) => return no(EmbossCause::OtherTurn { profile }),
+            Some((_, Lies::Crosses)) => return no(EmbossCause::CrossesEdge { profile }),
+            Some((_, Lies::Unknown)) => return no(EmbossCause::Unsettled { profile, at: None }),
+            Some((_, Lies::Off)) => off.push(off_wall(body, &w, &laid, profile, reg, cx)?),
         }
     }
     if !off.is_empty() {
@@ -775,7 +780,7 @@ pub fn emboss_cylinder(
         return Err(fail(Stage::Params, EmbossCause::NoWall));
     };
     let w = *w;
-    let p = place(body, e, w, bounds, whole, read.as_deref(), tol, cx)?;
+    let p = place(body, e, w, bounds, whole, read.as_ref(), tol, cx)?;
     let raised = e.depth > 0.0;
     let exact = (w.r, p.rr);
     // Past both ends of the slab, so that a profile cut from it crosses them and lies on neither.
@@ -965,7 +970,7 @@ pub fn infer_cylinder_emboss(
         Found::NoMatch => return Ok(None),
     };
     let w = *w;
-    let p = place(body, e, w, bounds, whole, read.as_deref(), tol, cx)?;
+    let p = place(body, e, w, bounds, whole, read.as_ref(), tol, cx)?;
     let first = e
         .regions
         .first()

@@ -10,14 +10,16 @@
 //! comparing heights at its `x`.
 
 use core::f64::consts::TAU;
+use std::collections::BTreeSet;
 
 use scx_bodyq::{Near, Wave, angle_about, circle_round_axis, ellipse_on_wall, line_along_axis};
-use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Place, Region, Segment};
 
 use super::{Laid, Wall, segments};
@@ -30,6 +32,9 @@ const SWEEP_STEPS: u32 = 16;
 /// The halvings a profile segment and an edge are compared by before they are taken to meet
 /// (the pin's).
 const MEET_HALVINGS: usize = 256;
+/// The halvings one edge of another face is placed against a loop by before its place is given up as not
+/// known: a limit on the work alone, met by an edge that runs beside the loop closer than about a thousandth of its length.
+const PLACE_HALVINGS: usize = 4096;
 /// The turns of the wall a profile is looked for on before how it lies is given up as not known: a limit on
 /// the work alone, met only by a profile this many times as wide as the wall is round.
 const MAX_TURNS: u32 = 256;
@@ -133,6 +138,129 @@ impl WallLoop {
             % 2
             == 1
     }
+}
+
+/// A piece of an edge in wall coordinates: a box that holds it.
+#[derive(Debug, Clone, Copy)]
+struct Shade {
+    mid: Vec2,
+    half: Vec2,
+}
+
+impl Shade {
+    /// The box of `curve` over `[a, b]` as it stands on the wall `w`, its angle on the turn nearest the arc
+    /// length `about`; `None` where the piece is too long to be told from the axis, or has no box.
+    fn of(curve: &Curve, (a, b): (f64, f64), w: &Wall, about: f64) -> Option<Self> {
+        let p = curve.enclose_tight_over(a, b);
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return None;
+        }
+        let mid = Point3::new(p.x.mid(), p.y.mid(), p.z.mid());
+        let reach =
+            [(p.x, mid.x), (p.y, mid.y), (p.z, mid.z)].map(|(i, m)| (i.hi - m).max(m - i.lo));
+        let along = |d: Vec3| {
+            let [x, y, z] = reach;
+            d.x.abs() * x + d.y.abs() * y + d.z.abs() * z
+        };
+        let off = mid - w.o;
+        let across = off - w.axis * off.dot(w.axis);
+        let far = across.length();
+        // How far the box reaches from its middle, square to the axis.
+        let spread = fmath::hypot(along(w.radial), along(w.round));
+        let turn = TAU * w.r;
+        let x = angle(w, mid) * w.r;
+        (spread < far).then(|| Self {
+            mid: Vec2::new(x + ((about - x) / turn).round() * turn, off.dot(w.axis)),
+            // The angle the spread is seen under from the axis: `asin t <= t pi / 2`.
+            half: Vec2::new(0.25 * TAU * (spread / far) * w.r, along(w.axis)),
+        })
+    }
+
+    fn shifted(&self, dx: f64) -> Self {
+        Self {
+            mid: self.mid + Vec2::new(dx, 0.0),
+            ..*self
+        }
+    }
+
+    /// Whether the part of `edge` within `gap` of the box's arc lengths comes within `gap` of its heights. Then, as
+    /// that part takes every height between its least and greatest, each point of the box is within the box's
+    /// width and `gap` of the edge, each way.
+    fn beside(&self, edge: &WallEdge, gap: f64) -> bool {
+        let pad = self.half + Vec2::new(gap, gap);
+        let (lo, hi) = (self.mid - pad, self.mid + pad);
+        let (from, to) = edge.xs();
+        let (from, to) = (from.max(lo.x), to.min(hi.x));
+        if from > to {
+            return false;
+        }
+        let (least, most) = match *edge {
+            WallEdge::Line(a, b) => (a.y.min(b.y), a.y.max(b.y)),
+            WallEdge::Wave { wave, .. } => {
+                let [_, _, least, most] = wave.bounds(from, to);
+                (least, most)
+            }
+        };
+        least <= hi.y && most >= lo.y
+    }
+}
+
+/// Whether `face`, on the same cylinder as the wall `w`, lies inside the loop `lp` of the wall's face or outside it:
+/// proved of the whole of every edge of it, up to `tol` of the loop. `own` is the loop's edges: one that `face` shares
+/// has the wall on its other side. A profile that keeps clear of the loop by `tol` keeps clear of a face inside it.
+/// `None` where neither is proved: an edge on both sides, one that follows the loop, or one of no curve.
+pub(super) fn inside(
+    face: Face<'_>,
+    (lp, own): (&WallLoop, &BTreeSet<EdgeId>),
+    w: &Wall,
+    tol: f64,
+) -> Option<bool> {
+    // A piece this near the loop and no wider lies within `2 sqrt 2` of it, below `tol`.
+    let near = 0.25 * tol;
+    let turn = TAU * w.r;
+    let ((lo, hi), _) = extent(core::slice::from_ref(lp));
+    let about = 0.5 * (lo + hi);
+    let mut side = None;
+    for u in face.uses() {
+        let e = u.edge();
+        if own.contains(&e.id()) {
+            if side == Some(false) {
+                return None;
+            }
+            side = Some(true);
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        let mut halvings = PLACE_HALVINGS;
+        let mut left = vec![(interval.min(), interval.max())];
+        while let Some((a, b)) = left.pop() {
+            if let Some(piece) = Shade::of(curve, (a, b), w, about) {
+                // The loop is no longer than a turn round its middle, but a piece can hang over the end of that turn.
+                let turns = [-turn, 0.0, turn].map(|k| piece.shifted(k));
+                let beside = |p: &Shade| lp.edges.iter().any(|e| p.beside(e, near));
+                if !turns.iter().any(beside) {
+                    let here = turns.iter().any(|p| lp.contains(p.mid));
+                    if side.is_some_and(|s| s != here) {
+                        return None;
+                    }
+                    side = Some(here);
+                    continue;
+                }
+                if 2.0 * piece.half.x.max(piece.half.y) <= near {
+                    continue;
+                }
+            }
+            let m = 0.5 * (a + b);
+            if halvings == 0 || !(a < m && m < b) {
+                return None;
+            }
+            halvings -= 1;
+            left.extend([(a, m), (m, b)]);
+        }
+    }
+    side
 }
 
 /// Whether wall point `p` is on the face whose loops are `loops` (the outer loop first).
@@ -499,8 +627,13 @@ fn crosses(loops: &[WallLoop], seg: &Segment, laid: &Laid, tol: f64) -> Option<b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_brep::Document;
+    use scx_boolean::{Imprint, imprint};
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Document, Use};
+    use scx_num::frame::Frame;
     use scx_num::vector2d::Point2;
+    use scx_surface::Surface;
+    use scx_testkit::bodies::made;
 
     const TOL: f64 = 1e-5;
     const R: f64 = 10.0;
@@ -606,5 +739,79 @@ mod tests {
         assert_eq!(legged(10.0, 5.0), Lies::Crosses);
         assert_eq!(legged(300.0, 5.0), Lies::Unknown);
         assert_eq!(legged(300.0, 20.5), Lies::Off);
+    }
+
+    /// Another face of the wall is inside a loop only where all of its boundary is, on whichever turn the loop was
+    /// read: one that crosses it is not told by a corner that lies inside, and one that follows the loop is told
+    /// by the edges it shares alone.
+    #[test]
+    fn a_face_is_placed_by_all_of_its_boundary() {
+        let up = |x: f64, y: f64, z: f64| {
+            let at = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+            (at, Document::default())
+        };
+        let mm = Length::from_mm;
+        let (at, doc) = up(0.0, 0.0, 0.0);
+        let rod = made::cylinder(&at, mm(R), mm(20.0), &doc).unwrap().body;
+        let (at, doc) = up(0.5, 5.0, 6.0);
+        let tool = made::block(&at, [mm(1.0), mm(10.0), mm(3.0)], &doc)
+            .unwrap()
+            .body;
+        let printed = imprint(&rod, &tool, Imprint::Edges, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        // the arc lengths run towards -x
+        let (left, right) = (-R * fmath::asin(0.15), -R * fmath::asin(0.05));
+        let on_patch = |f: &Face<'_>| {
+            matches!(f.surface(), Surface::Cylinder(_)) && f.uses().count() == 4 && {
+                let b = f.bounding_box().unwrap();
+                b.max().z - b.min().z < 4.0
+            }
+        };
+        let patch = printed.faces().find(on_patch).unwrap();
+        let w = Wall {
+            face: patch.id(),
+            o: Point3::ORIGIN,
+            axis: Vec3::Z,
+            r: R,
+            outside: true,
+            radial: Vec3::Y,
+            round: Vec3::Z.cross(Vec3::Y),
+            angles: (0.0, 0.0),
+        };
+        let edges: Vec<EdgeId> = patch.uses().map(|u| u.edge().id()).collect();
+        let side = patch.uses().map(Use::edge).find(|e| {
+            let b = e.bounding_box().unwrap();
+            b.min().x > 1.4
+        });
+        let side = side.unwrap().id();
+        for (what, x, y, own, want) in [
+            ("inside", (-2.0, 2.0), (5.0, 10.0), &[][..], Some(true)),
+            ("beside", (0.0, 2.0), (5.0, 10.0), &[], Some(false)),
+            ("round it", (-1.2, -0.8), (7.0, 8.0), &[], Some(false)),
+            ("one corner in", (-1.0, 2.0), (8.0, 10.0), &[], None),
+            ("across", (-1.0, 2.0), (5.0, 10.0), &[], None),
+            (
+                "a side shared",
+                (left, 2.0),
+                (5.0, 10.0),
+                &[side],
+                Some(true),
+            ),
+            ("all shared", (left, right), (6.0, 9.0), &edges, Some(true)),
+            ("followed", (left, right), (6.0, 9.0), &[], None),
+        ] {
+            let own: BTreeSet<EdgeId> = own.iter().copied().collect();
+            for turn in [0.0, 1.0, -3.0] {
+                let dx = turn * TAU * R;
+                let c = [(x.0, y.0), (x.1, y.0), (x.1, y.1), (x.0, y.1)];
+                let c = c.map(|(x, y)| Vec2::new(x + dx, y));
+                let edges = (0..4)
+                    .map(|i| WallEdge::Line(c[i], c[(i + 1) % 4]))
+                    .collect();
+                let got = inside(patch, (&WallLoop { edges }, &own), &w, TOL);
+                assert_eq!(got, want, "{what}, turn {turn}");
+            }
+        }
     }
 }

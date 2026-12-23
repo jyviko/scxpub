@@ -9,15 +9,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{BodyqError, ConvexAlong, angle_about, convex_along};
+use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, Face, FaceId, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_num::math::EFF_ZERO_RAD;
-use scx_num::vector2d::Vec2;
-use scx_num::vector3d::Point3;
-use scx_planar::{Place, Region};
+use scx_num::vector3d::{Point3, Vec3};
 
-use super::{EmbossCause, Laid, Wall, cylinder_of};
+use super::outline::{self, WallLoop};
+use super::{EmbossCause, Wall, cylinder_of};
 use crate::emboss::rims;
 
 /// What lies inside a profile.
@@ -42,20 +41,20 @@ enum Side {
     Rises,
 }
 
-/// What `region`, `profile` from 1, holds of the body: it lies on `w`, laid there by `laid`, round the loops
-/// `round` of its face. `raised` by its depth, or sunk.
+/// What a profile, `profile` from 1, holds of the body: it lies on `w`, clear by `tol` of the `loops` its face has,
+/// and round those that `round` names. `raised` by its depth, or sunk.
 ///
 /// # Errors
 ///
 /// [`EmbossCause::Meets`] where a raised profile is drawn round something that stands on the wall, and where
 /// a sunk one is drawn round a window and something standing that share a rim, or a window with more of the wall
-/// inside it. [`EmbossCause::Unsettled`] where an edge is not told to rise or to fall, or a face of the wall to be
-/// inside the profile or outside it; [`EmbossCause::Fit`] for a query that failed.
+/// inside it. [`EmbossCause::Unsettled`] where an edge is not told to rise or to fall, or a face of the wall is not
+/// proved to lie wholly inside one of the loops or outside it; [`EmbossCause::Fit`] for a query that failed.
 pub(super) fn read(
     body: &Brep,
     w: &Wall,
-    round: &[usize],
-    (profile, region, laid): (usize, &Region, &Laid),
+    (loops, round): (&[WallLoop], &[usize]),
+    profile: usize,
     raised: bool,
     tol: f64,
     cx: &Cx<'_>,
@@ -66,17 +65,25 @@ pub(super) fn read(
     }
     let unsettled = |at| EmbossCause::Unsettled { profile, at };
     let meets = || EmbossCause::Meets { raised };
+    // The loops the profile is drawn round. The rest of what is inside it is the first face, so another face of
+    // the wall lies in one of them, clear of the profile's boundary as the loop is, or not in the profile.
+    let own = body.face(w.face).into_iter().flat_map(Face::loops);
+    let held: Vec<(&WallLoop, BTreeSet<EdgeId>)> = loops
+        .iter()
+        .zip(own)
+        .enumerate()
+        .filter(|(i, _)| round.contains(i))
+        .map(|(_, (l, own))| (l, own.uses().map(|u| u.edge().id()).collect()))
+        .collect();
     for f in body.faces().filter(|f| f.id() != w.face) {
-        if !same_wall(body, f.id(), w, tol) {
+        if !same_wall(body, f, w, tol) {
             continue;
         }
-        // The profile's boundary is on the first face, clear of its edges: another is inside it or outside
-        // it as a whole.
-        let Some(p) = f.uses().next().map(|u| u.start().point()) else {
-            continue;
-        };
-        if holds(region, laid, w, p).ok_or_else(|| unsettled(Some(p)))? {
-            out.land.insert(f.id());
+        for (l, own) in &held {
+            let at = || f.uses().next().map(|u| u.start().point());
+            if outline::inside(f, (l, own), w, tol).ok_or_else(|| unsettled(at()))? {
+                out.land.insert(f.id());
+            }
         }
     }
     let of_wall = |f: FaceId| f == w.face || out.land.contains(&f);
@@ -153,29 +160,112 @@ pub(super) fn read(
     Ok(out)
 }
 
-/// Whether `face` is on the wall's cylinder within `tol`, its material on the same side.
-fn same_wall(body: &Brep, face: FaceId, w: &Wall, tol: f64) -> bool {
-    cylinder_of(body, face).is_some_and(|(o, a, r, outside)| {
-        let off = o - w.o;
-        outside == w.outside
-            && (r - w.r).abs() <= tol
-            && a.dot(w.axis).abs() > 1.0 - 1e-8
-            && (off - w.axis * off.dot(w.axis)).length() <= tol
-    })
+/// Whether `face` is on the wall's cylinder within `tol` over all of its own length, its material on the same
+/// side.
+fn same_wall(body: &Brep, face: Face<'_>, w: &Wall, tol: f64) -> bool {
+    let Some((o, axis, r, outside)) = cylinder_of(body, face.id()) else {
+        return false;
+    };
+    outside == w.outside
+        && length(face, o, axis).is_some_and(|along| apart(w, (o, axis, r), along) <= tol)
 }
 
-/// Whether the point `p` of the wall lies inside `region`, on whichever turn; `None` where it comes to the
-/// region's boundary.
-fn holds(region: &Region, laid: &Laid, w: &Wall, p: Point3) -> Option<bool> {
-    let turn = core::f64::consts::TAU * w.r;
-    let (lo, hi) = laid.region_extent(region, 0);
-    let x = angle_about(p, w.o, w.axis, w.radial, w.round) * w.r;
-    let y = (p - w.o).dot(w.axis);
-    // The profile is on one turn of the wall: the point is looked for on the one nearest its middle.
-    let x = x + ((0.5 * (lo + hi) - x) / turn).round() * turn;
-    match region.classify(laid.back(Vec2::new(x, y))) {
-        Ok(Place::Inside) => Some(true),
-        Ok(Place::Outside) => Some(false),
-        _ => None,
+/// The least and the greatest distance from `o` along `axis` on a face of a cylinder about it: on its boundary.
+/// `None` for a boundary whose extent is not found.
+fn length(face: Face<'_>, o: Point3, axis: Vec3) -> Option<(f64, f64)> {
+    let mut along = (f64::INFINITY, f64::NEG_INFINITY);
+    for u in face.uses() {
+        let e = u.edge();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return None;
+        };
+        let ends = curve.ends_along(interval.min(), interval.max(), axis)?;
+        for h in ends.map(|p| (p - o).dot(axis)) {
+            along = (along.0.min(h), along.1.max(h));
+        }
+    }
+    (along.0 <= along.1).then_some(along)
+}
+
+/// The most the cylinder of radius `r` about `axis` through `o` stands off the wall's, from `along.0` to
+/// `along.1` along it: what its axis stands off the wall's there, whose greatest is at an end; and what its
+/// circles, which lean with it, differ from the wall's in radius. The same however its axis is written.
+fn apart(w: &Wall, (o, axis, r): (Point3, Vec3, f64), along: (f64, f64)) -> f64 {
+    let off = |s: f64| {
+        let d = o + axis * s - w.o;
+        (d - w.axis * d.dot(w.axis)).length()
+    };
+    // A leaning circle is seen along the wall's axis as an ellipse `r` by `r cos`; `1 - cos = sin^2 / (1 + cos)`.
+    let (sin, cos) = (axis.cross(w.axis).length(), axis.dot(w.axis).abs());
+    let short = r - r * sin * sin / (1.0 + cos);
+    off(along.0).max(off(along.1)) + (r - w.r).abs().max((short - w.r).abs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::f64::consts::TAU;
+    use scx_brep::Document;
+    use scx_num::fmath;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made::cylinder;
+
+    /// How far a cylinder stands off the wall over a length of it holds every point of it there, and is no further
+    /// than radius, centre and lean together put one; and it is the same with the origin elsewhere on the axis or
+    /// the axis the other way.
+    #[test]
+    fn a_cylinder_s_distance_from_the_wall_is_that_of_its_farthest_point() {
+        let at = scx_num::frame::Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let (r, high) = (Length::from_mm(10.0), Length::from_mm(20.0));
+        let rod = cylinder(&at, r, high, &Document::default()).unwrap().body;
+        let w = Wall {
+            face: rod.faces().next().unwrap().id(),
+            o: Point3::ORIGIN,
+            axis: Vec3::Z,
+            r: 10.0,
+            outside: true,
+            radial: Vec3::Y,
+            round: Vec3::Z.cross(Vec3::Y),
+            angles: (0.0, 0.0),
+        };
+        for (lean, centre, r) in [
+            (0.0, 0.0, 10.0),
+            (0.0, 0.8e-5, 10.0 + 0.8e-5),
+            (0.0, 0.8e-5, 10.0 - 0.8e-5),
+            (1e-4, 0.0, 10.0),
+            (1e-6, -0.3e-5, 10.0 + 0.4e-5),
+            (0.1, 0.5, 9.0),
+        ] {
+            let (sin, cos) = fmath::sin_cos(lean);
+            let axis = Vec3::new(0.0, -sin, cos);
+            let (o, along) = (Point3::new(0.0, centre, 0.0), (6.0, 9.0));
+            let got = apart(&w, (o, axis, r), along);
+            let square = axis.cross(Vec3::X);
+            let mut most = 0.0_f64;
+            for k in 0..=720 {
+                let (s, c) = fmath::sin_cos(f64::from(k) * TAU / 720.0);
+                for h in [6.0, 7.5, 9.0] {
+                    let p = o + axis * h + (Vec3::X * c + square * s) * r;
+                    most = most.max((fmath::hypot(p.x, p.y) - w.r).abs());
+                }
+            }
+            let what = format!("lean {lean}, centre {centre}, radius {r}");
+            assert!(most <= got + 1e-13, "{what}: {most} past {got}");
+            // the lean's ellipse and the centre's offset are at their greatest a quarter turn apart
+            assert!(
+                got <= most + r * lean * lean + 1e-13,
+                "{what}: {got} for {most}"
+            );
+            for (shift, way) in [(6.0, 1.0), (-1000.0, 1.0), (6.0, -1.0)] {
+                let moved = (along.0 - shift, along.1 - shift);
+                let ends = if way > 0.0 {
+                    moved
+                } else {
+                    (-moved.1, -moved.0)
+                };
+                let again = apart(&w, (o + axis * shift, axis * way, r), ends);
+                assert!((again - got).abs() < 1e-12, "{what}: {again} for {got}");
+            }
+        }
     }
 }
