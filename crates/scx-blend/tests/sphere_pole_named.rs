@@ -37,8 +37,9 @@ enum Ends {
     Built,
     /// Refused at the pole, by its witness.
     Over,
-    Within,
     Rail,
+    /// A loop of the ball's face misses closing by a turn: a defect, the pole told beside it.
+    Open,
     /// Refused by the plan, before anything is drawn.
     RunsOut,
     FourEdges,
@@ -49,8 +50,17 @@ fn ends(body: &Brep, picks: &[[f64; 3]], r: f64, case: &str) -> Ends {
     let Err(e) = round(body, &edges, r) else {
         return Ends::Built;
     };
-    assert_eq!(e.kind(), ErrorKind::Unsupported, "{case}: {e:?}");
+    let want = match &e {
+        InsertError::BesidePole { .. } => ErrorKind::Defect,
+        _ => ErrorKind::Unsupported,
+    };
+    assert_eq!(e.kind(), want, "{case}: {e:?}");
     match &e {
+        InsertError::BesidePole { vertex, .. } => {
+            assert_eq!(e.name(), "blend_finish", "{case}: {e:?}");
+            assert_eq!(*vertex, vertex_at(body, [0.0, 0.0, 50.0]), "{case}");
+            Ends::Open
+        }
         InsertError::AtPole {
             vertex,
             link,
@@ -62,7 +72,6 @@ fn ends(body: &Brep, picks: &[[f64; 3]], r: f64, case: &str) -> Ends {
             assert_eq!(*vertex, vertex_at(body, [0.0, 0.0, 50.0]), "{case}");
             match (link, &**cause) {
                 (PoleLink::Over { .. }, InsertError::Finish(..)) => Ends::Over,
-                (PoleLink::Within { .. }, InsertError::Finish(..)) => Ends::Within,
                 (PoleLink::Rail { .. }, InsertError::CornerSolve { .. }) => Ends::Rail,
                 _ => panic!("{case}: {e:?}"),
             }
@@ -78,11 +87,11 @@ fn ends(body: &Brep, picks: &[[f64; 3]], r: f64, case: &str) -> Ends {
 
 /// Every set of the corner's edges on the pole, the seam at four places: what builds goes on
 /// building, and each failure is refused by its own name, one at the pole with its witness: a
-/// use run over the pole, the pole left inside the face, or a rail through it. Joined or cut
-/// away, at either radius, alike.
+/// use run over the pole, or a rail through it. The pole left inside the face, with no seam to it,
+/// is a defect until it is built. Joined or cut away, at either radius, alike.
 #[test]
 fn a_blend_ending_on_a_balls_pole_builds_or_names_its_failure() {
-    use Ends::{Built, FourEdges, Over, Rail, RunsOut, Within};
+    use Ends::{Built, FourEdges, Open, Over, Rail, RunsOut};
     for joined in [true, false] {
         let up = [0.0, 0.0, if joined { 60.0 } else { 25.0 }];
         let sets = [
@@ -94,9 +103,9 @@ fn a_blend_ending_on_a_balls_pole_builds_or_names_its_failure() {
             &[up],
         ];
         for (seam, want) in [
-            (0.0, [Within, RunsOut, RunsOut, Over, RunsOut, Within]),
-            (30.0, [Within, Built, Over, Over, Rail, Within]),
-            (90.0, [Within, RunsOut, Over, RunsOut, Rail, Within]),
+            (0.0, [Open, RunsOut, RunsOut, Over, RunsOut, Open]),
+            (30.0, [Open, Built, Over, Over, Rail, Open]),
+            (90.0, [Open, RunsOut, Over, RunsOut, Rail, Open]),
             (200.0, [Over, Built, RunsOut, RunsOut, FourEdges, Over]),
         ] {
             let body = on_pole(joined, seam);

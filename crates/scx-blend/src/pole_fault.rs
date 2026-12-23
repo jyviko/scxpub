@@ -3,26 +3,23 @@
 //! it fails at, read where it fails.
 //!
 //! The chart of a ball's face has no direction at a pole: its line there is one point, and `u`
-//! jumps across it. A use that runs on over the pole leaves the chart; a loop round a pole that
-//! has come to lie inside the face misses closing by a whole turn, with no seam to the pole; a
-//! rail through the pole has no one pcurve. Each is seen on the draft or the rail that fails, before
-//! it is dropped ([`PoleFault`]). [`named`] then calls the blend's failure
-//! [`InsertError::AtPole`] where that pole is the end of an edge asked. A failure that shows no
-//! such link stays the defect it is, whatever face or vertex it names; the pole near it is only
-//! told with it ([`InsertError::BesidePole`]).
+//! jumps across it. A use that runs on over the pole leaves the chart; a rail through the pole
+//! has no one pcurve. Each is seen on the draft or the rail that fails, before it is dropped
+//! ([`PoleFault`]). [`named`] then calls the blend's failure [`InsertError::AtPole`] where that
+//! pole is the end of an edge asked. A failure that shows no such link stays the defect it is,
+//! whatever face or vertex it names (a loop that misses closing by a turn among them: that a pole
+//! has come to lie inside the face is one reading of it, a misplaced chart copy another); the
+//! pole near it is only told with it ([`InsertError::BesidePole`]).
 
 use scx_brep::{
-    Brep, Draft, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause, GeometryCause, Locus,
-    Unfinished, UseGeom, UvSide, VertexId,
+    Brep, Draft, EdgeId, EdgeShape, FaceId, FinishCause, GeometryCause, Locus, Unfinished, UseGeom,
+    VertexId,
 };
-use scx_curve::{Curve, Curve2, Line2};
+use scx_curve::{Curve, Curve2};
 use scx_num::error::ErrorKind;
-use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
-use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
-use scx_nurbs::Approach;
 use scx_surface::{PcurveError, Pole, Sphere, Surface};
 
 use crate::corner::CornerError;
@@ -40,14 +37,6 @@ pub enum PoleLink {
         sense: Sense,
         /// The edge's parameter at the pole.
         at: f64,
-    },
-    /// The pole lies inside the draft's ball face, with no seam to it: a loop of the face goes
-    /// round it and misses closing in `u` by the whole turn.
-    Within {
-        /// The loop's index in the face.
-        lp: usize,
-        /// The position in it of the use whose end the next one starts a turn from.
-        at: usize,
     },
     /// A corner's rail runs through the pole on the ball's face.
     Rail {
@@ -123,9 +112,8 @@ pub(crate) fn unfinished(res: Resolution) -> impl FnOnce(Box<Unfinished>) -> Ins
     }
 }
 
-/// The pole of a ball's face `cause` is at in `draft`: a use that leaves the chart over it, or
-/// a loop round it that is open by a turn. `None` for any other cause, and where the draft's own
-/// geometry there is not at a pole.
+/// The pole of a ball's face `cause` is at in `draft`: a use that leaves the chart over it.
+/// `None` for any other cause, and where the draft's own geometry there is not at a pole.
 fn of_draft(draft: &Draft, cause: &FinishCause, res: Resolution) -> Option<DraftFault> {
     let fault = in_draft(draft, cause, res)?;
     let rim = rim(draft, fault.face)?;
@@ -163,161 +151,7 @@ fn in_draft(draft: &Draft, cause: &FinishCause, res: Resolution) -> Option<PoleF
                 link: PoleLink::Over { edge, sense, at },
             })
         }
-        FinishCause::Geometry(GeometryCause::LoopOpenInUv {
-            face,
-            lp,
-            at,
-            allowed,
-            ..
-        }) => {
-            let f = draft.face(face)?;
-            let Surface::Sphere(ball) = f.surface() else {
-                return None;
-            };
-            let pole = held_inside(f, ball, [lp, at], allowed, zone)?;
-            Some(PoleFault {
-                face,
-                radius: ball.radius().mm(),
-                pole: pole.point,
-                link: PoleLink::Within { lp, at },
-            })
-        }
         _ => None,
-    }
-}
-
-/// The pole of `ball` that lies inside its face `f`, with no seam to it, where that is why the
-/// loop `lp` is open after its use `at`, all of these shown:
-///
-/// - every use of the face starts and ends at its vertices, and every other joint of every loop
-///   closes within `allowed`: one joint is open, by one turn, so the loop's uses go once
-///   round the axis, and the way they go says which pole is missing;
-/// - no use comes to that pole, and each use of a collapsed edge lies along the other pole's line,
-///   the way a face beside that pole runs;
-/// - the face with a seam laid up to the pole and back at the open joint, which closes it,
-///   covers all round the pole up to the first use, and every use that is no seam has it once on
-///   its left and not on its right ([`scx_brep::FaceRecord::contains_uv`], proved, over every
-///   loop).
-///
-/// `None` where one of them is not shown: a chart copy put a turn off has two joints open.
-fn held_inside(
-    f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
-    ball: &Sphere,
-    [lp, at]: [usize; 2],
-    allowed: f64,
-    zone: f64,
-) -> Option<Pole> {
-    let near = |a: f64, b: f64| (a - b).abs() <= allowed;
-    let shut = |a: Point2, b: Point2| near(a.x, b.x) && near(a.y, b.y);
-    if allowed.is_nan() || allowed >= 0.5 {
-        return None;
-    }
-    let into = f.loops().nth(lp)?.uses().nth(at)?;
-    let (from, to) = (uv_ends(into)[1], uv_ends(into.next())[0]);
-    let turn = from.x - to.x;
-    if !(near(turn.abs(), 1.0) && near(from.y, to.y)) {
-        return None;
-    }
-    // A face runs on its uses' left: round the high pole they go on in `u`, round the low back.
-    let [low, high] = ball.poles();
-    let (pole, other) = if turn > 0.0 { (high, low) } else { (low, high) };
-    let up = if turn > 0.0 { 1.0 } else { -1.0 };
-    let mut reach = other.v;
-    for (l, ring) in f.loops().enumerate() {
-        for (i, u) in ring.uses().enumerate() {
-            let [a, b] = uv_ends(u);
-            if !(shut(b, uv_ends(u.next())[0]) || [l, i] == [lp, at]) {
-                return None;
-            }
-            for (uv, v) in [(a, u.start()?), (b, u.end()?)] {
-                let off = ball.point(uv).distance(v.point());
-                if off.is_nan() || off > zone {
-                    return None;
-                }
-            }
-            let UseGeom::Pcurve { curve, interval } = u.geom() else {
-                return None;
-            };
-            if matches!(u.edge()?.shape()?, EdgeShape::Collapsed) {
-                let runs = (b.x - a.x) * up;
-                let along = near(a.y, other.v) && near(b.y, other.v);
-                if !(along && runs > 0.0 && runs <= 1.0 + allowed) {
-                    return None;
-                }
-            }
-            let box_ = curve.extent_over(interval.min(), interval.max(), allowed)?;
-            reach = if up > 0.0 {
-                reach.max(box_.max().y)
-            } else {
-                reach.min(box_.min().y)
-            };
-        }
-    }
-    let clear = ball.point(Point2::new(0.0, reach)).distance(pole.point) > zone;
-    if !(clear && (pole.v - reach) * up > 0.0) {
-        return None;
-    }
-    let mut whole = f.record().clone();
-    let seam = |a: Point2, b: Point2| {
-        let geom = UseGeom::Pcurve {
-            curve: Curve2::Line(Line2::new(a, b - a).ok()?),
-            interval: Extent1d::new(0.0, 1.0)?,
-        };
-        // no body holds this record: the edge named is not read
-        Some(EdgeUse::new(into.record().edge, Sense::Forward, geom))
-    };
-    let [there, back] = [from.x, to.x].map(|x| Point2::new(x, pole.v));
-    let slit = [seam(from, there)?, seam(there, back)?, seam(back, to)?];
-    whole.loops.get_mut(lp)?.uses.splice(at + 1..=at, slit);
-    let whole = FaceRecord::new(whole.surface, whole.sides, whole.loops);
-    let beside = Point2::new(f64::midpoint(from.x, to.x), f64::midpoint(reach, pole.v));
-    if whole.contains_uv(beside)? != UvSide::Inside {
-        return None;
-    }
-    for u in f.uses() {
-        let edge = u.record().edge;
-        let UseGeom::Pcurve { curve, interval } = u.geom() else {
-            return None;
-        };
-        let seam = f.uses().filter(|w| w.record().edge == edge).count() > 1;
-        if seam || matches!(u.edge()?.shape()?, EdgeShape::Collapsed) {
-            continue;
-        }
-        let mid = f64::midpoint(interval.min(), interval.max());
-        let on = curve.point(mid);
-        let ahead = curve.jet::<1>(mid, Approach::Below).d[0]
-            * (interval.length()
-                * BESIDE
-                * if u.sense() == Sense::Forward {
-                    1.0
-                } else {
-                    -1.0
-                });
-        let left = Vec2::new(-ahead.y, ahead.x);
-        for (by, side) in [(left, UvSide::Inside), (-left, UvSide::Outside)] {
-            if whole.contains_uv(on + by)? != side {
-                return None;
-            }
-        }
-    }
-    Some(pole)
-}
-
-/// How far beside a use its two sides are asked ([`held_inside`]), as a part of the use's own
-/// run. Something nearer than that on either side only leaves the pole unshown.
-const BESIDE: f64 = 1.0 / 1024.0;
-
-/// Where `u` starts and ends in uv, the way its loop runs.
-fn uv_ends(u: scx_brep::Use<'_, scx_brep::Drafting<'_>>) -> [Point2; 2] {
-    match u.geom() {
-        UseGeom::Point(p) => [*p, *p],
-        UseGeom::Pcurve { curve, interval } => {
-            let ends = [curve.point(interval.min()), curve.point(interval.max())];
-            match u.sense() {
-                Sense::Forward => ends,
-                Sense::Reversed => [ends[1], ends[0]],
-            }
-        }
     }
 }
 
@@ -415,17 +249,14 @@ pub(crate) fn named(body: &Brep, asks: &[BlendAsk], refused: InsertError) -> Ins
                     && (e.ball.radius().mm() - fault.radius).abs() <= zone
             })
             .collect();
-        let Some(vertex) = ends.first().map(|e| e.vertex) else {
-            return refused;
-        };
-        return match asked_face(body, &ends, rim) {
-            Ok(face) => InsertError::AtPole {
+        return match asked_end(body, &ends, rim) {
+            Some((vertex, face)) => InsertError::AtPole {
                 face,
                 vertex,
                 link: fault.link,
                 cause: Box::new(refused),
             },
-            Err(OtherFace) => refused,
+            None => refused,
         };
     }
     let names = scx_brep::Located::loci(&refused);
@@ -444,20 +275,17 @@ pub(crate) fn named(body: &Brep, asks: &[BlendAsk], refused: InsertError) -> Ins
     }
 }
 
-/// The witness's face is another of the body's than those on the pole.
-struct OtherFace;
-
-/// The face of `body` the witness was seen on, of those the asked edges' `ends` on its pole meet:
-/// the one that has a use of the witness's `rim`, along that edge's same curve the same way;
-/// where no face of the body has one, the only one there. `None` where two may be it.
-fn asked_face(
+/// The vertex of `body` the witness was seen at and its face there, of the asked edges' `ends`
+/// on its pole: the face is the one that has a use of the witness's `rim`, along that edge's same
+/// curve the same way, and the vertex the end on that face. Where no one face has such a use (a
+/// rail keeps none, and its face is another step's id), the vertex alone, if the ends have one.
+/// `None` where the witness is on a face that is not there, or two vertices may be its own: two
+/// balls that touch at the pole have each their own vertex on the one point.
+fn asked_end(
     body: &Brep,
     ends: &[End],
     rim: &[(EdgeId, Sense, EdgeShape)],
-) -> Result<Option<FaceId>, OtherFace> {
-    let mut there: Vec<FaceId> = ends.iter().map(|e| e.face).collect();
-    there.sort();
-    there.dedup();
+) -> Option<(VertexId, Option<FaceId>)> {
     let mut from: Vec<FaceId> = rim
         .iter()
         .filter_map(|(edge, sense, shape)| {
@@ -470,13 +298,22 @@ fn asked_face(
             ends.iter().any(|e| on == Some(&Surface::Sphere(e.ball)))
         })
         .collect();
-    from.sort();
+    from.sort_unstable();
     from.dedup();
-    match (&from[..], &there[..]) {
-        ([one], _) if there.contains(one) => Ok(Some(*one)),
-        ([_], _) => Err(OtherFace),
-        ([], [one]) => Ok(Some(*one)),
-        _ => Ok(None),
+    let face = match from[..] {
+        [one] => Some(one),
+        _ => None,
+    };
+    let mut at: Vec<VertexId> = ends
+        .iter()
+        .filter(|e| face.is_none_or(|f| f == e.face))
+        .map(|e| e.vertex)
+        .collect();
+    at.sort_unstable();
+    at.dedup();
+    match at[..] {
+        [vertex] => Some((vertex, face)),
+        _ => None,
     }
 }
 
@@ -520,11 +357,13 @@ fn ends_on_poles<'a>(body: &'a Brep, asks: &'a [BlendAsk]) -> impl Iterator<Item
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::StructureCause;
     use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_brep::{EdgeUse, StructureCause};
+    use scx_curve::Line2;
     use scx_num::budget::Stop;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::Vec3;
     use scx_surface::blend::Section;
 
@@ -684,10 +523,20 @@ mod tests {
 
     /// The first joint of `face` in `draft` that is open, as the finish says it.
     fn first_open(draft: &Draft, face: FaceId) -> FinishCause {
+        let ends = |u: scx_brep::Use<'_, scx_brep::Drafting<'_>>| {
+            let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                unreachable!()
+            };
+            let ends = [curve.point(interval.min()), curve.point(interval.max())];
+            match u.sense() {
+                Sense::Forward => ends,
+                Sense::Reversed => [ends[1], ends[0]],
+            }
+        };
         let f = draft.face(face).unwrap();
         let open = f.loops().enumerate().find_map(|(lp, ring)| {
             let at = ring.uses().position(|u| {
-                let (a, b) = (uv_ends(u)[1], uv_ends(u.next())[0]);
+                let (a, b) = (ends(u)[1], ends(u.next())[0]);
                 (a.x - b.x).abs() > 1e-7 || (a.y - b.y).abs() > 1e-7
             })?;
             Some((lp, at))
@@ -702,7 +551,7 @@ mod tests {
         })
     }
 
-    /// t2's case: a southern hemisphere with its seam to the south pole, one use of the equator
+    /// A southern hemisphere with its seam to the south pole, one use of the equator
     /// put a turn off. Two joints are open, by opposite turns, and the pole that is on no loop is
     /// not in the face: a misplaced chart copy is no pole left inside, though the edge asked ends
     /// on the north one.
@@ -729,138 +578,6 @@ mod tests {
                 (ErrorKind::Defect, "blend_finish")
             );
             draft = half.edit();
-        }
-    }
-
-    /// The ball of [`posts`] with its peg, and a 20 x 20 post across its seam beside the pole at
-    /// `z` = +-50: the ball's face has the peg's loop, and one that runs from one pole down the
-    /// seam to the post, round it and on to the other. The seam to the pole beside the post is
-    /// then taken out of the draft, with the pole's own use: the pole is inside the face. With
-    /// the body, its ball's face, the loops (the post's, the peg's) and the pole.
-    fn seam_out(z: f64) -> (Brep, Draft, FaceId, [usize; 2], Point3) {
-        let axis = Vec3::new(0.0, 0.0, 1.0);
-        let (s, c) = scx_num::fmath::sin_cos(30f64.to_radians());
-        let mm = Length::from_mm;
-        let mut body = with_cx(|cx| {
-            let on = Frame::new(Point3::new(0.0, 0.0, 0.0), axis, Vec3::new(c, s, 0.0));
-            scx_make::sphere(&on.unwrap(), mm(50.0), cx).unwrap().body
-        });
-        for (at, size) in [
-            (
-                [25.0 * c - 10.0, 25.0 * s - 10.0, z.min(0.0) * 1.5],
-                [20.0, 20.0, 75.0],
-            ),
-            ([-5.0, -75.0, -5.0], [10.0, 50.0, 10.0]),
-        ] {
-            body = with_cx(|cx| {
-                let at = Point3::new(at[0], at[1], at[2]);
-                let on = Frame::new(at, axis, Vec3::new(1.0, 0.0, 0.0)).unwrap();
-                let tool = scx_make::block(&on, size.map(mm), cx).unwrap();
-                boolean(&body, &tool.body, BooleanOp::Union, cx)
-                    .unwrap()
-                    .body
-            });
-        }
-        let pole = Point3::new(0.0, 0.0, z);
-        let f = body
-            .faces()
-            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
-            .unwrap();
-        let on_pole = |v: Point3| v.distance(pole) < 1e-6;
-        let post = f
-            .loops()
-            .position(|l| l.uses().any(|u| on_pole(u.end().point())))
-            .unwrap();
-        assert_eq!(f.loops().count(), 2);
-        let out: Vec<bool> = f
-            .loops()
-            .nth(post)
-            .unwrap()
-            .uses()
-            .map(|u| on_pole(u.start().point()) || on_pole(u.end().point()))
-            .collect();
-        assert_eq!(out.iter().filter(|o| **o).count(), 3);
-        let ball = f.id();
-        let mut draft = body.edit();
-        draft.edit_face(ball, |f| {
-            let mut i = 0;
-            f.loops[post].uses.retain(|_| {
-                i += 1;
-                !out[i - 1]
-            });
-        });
-        (body, draft, ball, [post, 1 - post], pole)
-    }
-
-    /// A loop's uses the other way round.
-    fn turned_back(uses: &mut [EdgeUse]) {
-        uses.reverse();
-        for u in uses {
-            u.sense = u.sense.reversed();
-        }
-    }
-
-    /// The pole left inside a face, its seam gone, is found at either end of the axis, and in any
-    /// chart copy of the inner loop. It is not where the rest of the face does not bear it out: an
-    /// allowance that is no number, the post's outline or the inner loop taken the other way round
-    /// (the pole is then not on the side the face lies on, or a place is covered twice).
-    #[test]
-    fn a_pole_is_inside_only_where_the_whole_face_shows_it() {
-        for z in [50.0, -50.0] {
-            let (body, draft, ball, [post, peg], pole) = seam_out(z);
-            let seen = |draft: &Draft| {
-                of_draft(draft, &first_open(draft, ball), body.resolution()).map(|f| f.fault)
-            };
-            let changed = |f: &mut dyn FnMut(&mut FaceRecord)| {
-                let mut other = draft.clone();
-                other.edit_face(ball, |rec| f(rec)).unwrap();
-                other
-            };
-            let found = seen(&draft).unwrap();
-            assert!(found.pole.distance(pole) < 1e-9, "{found:?}");
-            assert!(matches!(found.link, PoleLink::Within { lp, .. } if lp == post));
-            let copy = changed(&mut |f| {
-                for u in &mut f.loops[peg].uses {
-                    *u = moved(u, Vec2::new(1.0, 0.0));
-                }
-            });
-            assert_eq!(seen(&copy), Some(found));
-
-            // an allowance that is no number closes nothing
-            let mut cause = first_open(&draft, ball);
-            if let FinishCause::Geometry(GeometryCause::LoopOpenInUv { allowed, .. }) = &mut cause {
-                *allowed = f64::NAN;
-            }
-            assert_eq!(of_draft(&draft, &cause, body.resolution()), None);
-            let inner = changed(&mut |f| turned_back(&mut f.loops[peg].uses));
-            assert_eq!(seen(&inner), None);
-            // the post's outline alone: its uses are those whose edge the loop uses once
-            let outline = changed(&mut |f| {
-                let uses = &mut f.loops[post].uses;
-                let once: Vec<bool> = uses
-                    .iter()
-                    .map(|u| {
-                        let on_axis = uses.iter().filter(|w| w.edge == u.edge).count() > 1;
-                        !on_axis && !is_flat(u)
-                    })
-                    .collect();
-                let n = uses.len();
-                let first = (0..n).find(|&i| once[i] && !once[(i + n - 1) % n]).unwrap();
-                uses.rotate_left(first);
-                let many = once.iter().filter(|o| **o).count();
-                turned_back(&mut uses[..many]);
-            });
-            assert_eq!(seen(&outline), None);
-        }
-    }
-
-    /// A pole's own use, along its line.
-    fn is_flat(u: &EdgeUse) -> bool {
-        match &u.geom {
-            UseGeom::Pcurve { curve, interval } => [interval.min(), interval.max()]
-                .iter()
-                .all(|&t| [0.0, 1.0].contains(&curve.point(t).y)),
-            UseGeom::Point(_) => true,
         }
     }
 
@@ -931,6 +648,104 @@ mod tests {
         }
     }
 
+    /// The ball of radius 50 about `z`, its frame's axis +z.
+    fn ball_at(z: f64) -> Brep {
+        let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let on = Frame::new(Point3::new(0.0, 0.0, z), up, x).unwrap();
+        let mm = Length::from_mm;
+        with_cx(|cx| scx_make::sphere(&on, mm(50.0), cx).unwrap().body)
+    }
+
+    /// Two balls of one radius that touch at a pole of each, with a vertex each on the one point:
+    /// a witness that kept its face's uses names that ball's vertex and face together, whichever
+    /// is picked first; one that kept none, or a rail, cannot tell the two and stays a defect.
+    #[test]
+    fn of_two_balls_touching_at_the_pole_the_vertex_and_face_named_are_one_balls() {
+        let doc = scx_brep::Document::default();
+        let (low, high) = (ball_at(0.0), ball_at(100.0));
+        let (body, _) = scx_brep::compound(&[&low, &high], &doc).unwrap();
+        let touch = Point3::new(0.0, 0.0, 50.0);
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        // each ball's seam: its end on the point, and the edge asked
+        let own: Vec<(EdgeId, VertexId)> = faces
+            .iter()
+            .map(|&f| {
+                let used = body.face(f).unwrap().uses().find_map(|u| {
+                    let e = u.edge();
+                    let v = [e.start(), e.end()]
+                        .into_iter()
+                        .find(|v| v.point().distance(touch) < 1e-9)?;
+                    matches!(e.shape(), EdgeShape::Curve { .. }).then_some((e.id(), v.id()))
+                });
+                used.unwrap()
+            })
+            .collect();
+        assert_eq!(faces.len(), 2);
+        assert_ne!(own[0].1, own[1].1);
+        let fault = PoleFault {
+            face: faces[0],
+            radius: 50.0,
+            pole: touch,
+            link: PoleLink::Rail { at: 0.5 },
+        };
+        let cause = FinishCause::Geometry(GeometryCause::OutsideDomain {
+            face: faces[0],
+            edge: own[0].0,
+            sense: Sense::Forward,
+            at: 0.0,
+        });
+        for picked in [[own[0].0, own[1].0], [own[1].0, own[0].0]] {
+            for (&face, &(_, vertex)) in faces.iter().zip(&own) {
+                let seen = DraftFault {
+                    fault,
+                    rim: rim(&body.edit(), face).unwrap(),
+                };
+                let refused = InsertError::Finish(Box::new(cause.clone()), Some(Box::new(seen)));
+                let want = InsertError::AtPole {
+                    face: Some(face),
+                    vertex,
+                    link: fault.link,
+                    cause: Box::new(refused.clone()),
+                };
+                assert_eq!(named(&body, &ask(&picked), refused), want);
+            }
+            let bare = DraftFault {
+                fault,
+                rim: Vec::new(),
+            };
+            let bare = InsertError::Finish(Box::new(cause.clone()), Some(Box::new(bare)));
+            let rail = InsertError::CornerSolve {
+                vertex: own[0].1,
+                at: None,
+                cause: CornerError::OverPole(PoleRail {
+                    face: faces[0],
+                    radius: 50.0,
+                    pole: touch,
+                    at: 0.5,
+                }),
+            };
+            for refused in [bare, rail] {
+                assert_eq!(named(&body, &ask(&picked), refused.clone()), refused);
+            }
+        }
+        // one ball's edge alone asked: the rail's vertex is no other's, its face not told
+        let rail = InsertError::CornerSolve {
+            vertex: own[0].1,
+            at: None,
+            cause: CornerError::OverPole(PoleRail {
+                face: faces[0],
+                radius: 50.0,
+                pole: touch,
+                at: 0.5,
+            }),
+        };
+        let got = named(&body, &ask(&[own[0].0]), rail);
+        assert!(
+            matches!(got, InsertError::AtPole { face: None, vertex, .. } if vertex == own[0].1),
+            "{got:?}"
+        );
+    }
+
     fn ask(edges: &[EdgeId]) -> [BlendAsk; 1] {
         [BlendAsk {
             edges: edges.to_vec(),
@@ -960,10 +775,7 @@ mod tests {
         let p = posts();
         let [up, down] = p.uprights;
         for (i, v) in p.at.into_iter().enumerate() {
-            let link = PoleLink::Within {
-                lp: p.loops[0],
-                at: 0,
-            };
+            let link = PoleLink::Rail { at: 0.5 };
             let fault = PoleFault {
                 face: p.ball,
                 radius: ball_of(&p.body, p.ball).radius().mm(),

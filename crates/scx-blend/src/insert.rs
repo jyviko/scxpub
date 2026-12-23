@@ -30577,7 +30577,10 @@ mod tests {
         };
         let sense = Sense::Forward;
         let mut answer = |cause| {
-            let built = Err(InsertError::Finish(Box::new(FinishCause::Geometry(cause)), None));
+            let built = Err(InsertError::Finish(
+                Box::new(FinishCause::Geometry(cause)),
+                None,
+            ));
             let asks = core::slice::from_ref(&ask);
             answered(built, &cube, asks, &BlendOptions::default(), &mut cx)
                 .unwrap_err()
