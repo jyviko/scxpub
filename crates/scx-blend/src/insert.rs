@@ -6666,6 +6666,7 @@ pub(crate) fn ends_past_side_before_trace(
 }
 
 mod rim;
+mod seam_foot;
 
 /// The box proved to hold each of `traces` between its two parameters
 /// ([`scx_curve::Curve2::enclose_over`]) on a surface of `domain`, on the turn of `to`; `None` where
@@ -17089,6 +17090,8 @@ impl Insert<'_> {
         // pin's #32020 `facing_end`): each end's vertex, the edge and the vertex it meets
         let facing = facing_crests(all);
         self.valley_owners = valley::owners(all);
+        // rows PF7121, PF7144: the seams whose feet another edge's rail takes
+        let feet = self.foot_cuts(all, &facing, budget)?;
         for (chain, got) in all.iter().enumerate() {
             let mut olds = Vec::with_capacity(got.len());
             for f in got {
@@ -17107,7 +17110,7 @@ impl Insert<'_> {
                 let ends = if f.against { [ends[1], ends[0]] } else { ends };
                 olds.push(seam_keys(f, ends));
             }
-            rails.push(self.rails(got, &olds, (chain, &facing), &knots, budget)?);
+            rails.push(self.rails(got, &olds, (chain, &facing, &feet), &knots, budget)?);
         }
         corners.sort_unstable();
         corners.dedup();
@@ -18805,7 +18808,11 @@ impl Insert<'_> {
         &mut self,
         got: &[BlendFace],
         olds: &[[VertexId; 2]],
-        (chain, facing): (usize, &[(VertexId, EdgeId, VertexId)]),
+        (chain, facing, feet): (
+            usize,
+            &[(VertexId, EdgeId, VertexId)],
+            &[seam_foot::FootCut],
+        ),
         knots: &[Knot],
         budget: &mut Budget,
     ) -> Result<Rails, InsertError> {
@@ -18857,15 +18864,23 @@ impl Insert<'_> {
                         continue;
                     }
                     let found = self.crossings(*v, r, closed, facing, (k, *ends), budget)?;
-                    cuts.extend(found.cuts.into_iter().map(|cut| (cut, *v, None)));
+                    cuts.extend(found.cuts.into_iter().map(|cut| (cut, *v, None, None)));
                     for h in found.seams {
                         match h.cut {
-                            Some(cut) => cuts.push((cut, h.key, Some(h.seam))),
+                            Some(cut) => cuts.push((cut, h.key, Some(h.seam), None)),
                             None => seam_ends.push((k, h)),
                         }
                     }
                     *unproved = found.unproved;
                 }
+                cuts.extend(feet.iter().filter(|c| c.rail == [chain, i, j]).map(|c| {
+                    let cut = Cut {
+                        t: c.t,
+                        gap: 0.0,
+                        proved: c.owed.is_none(),
+                    };
+                    (cut, c.foot, Some(c.seam), c.owed)
+                }));
                 cuts.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
                 // row PF2639: each end and cut of the rail is told apart from other new
                 // vertices by its run's bound there, not by the worst span of any run
@@ -18882,7 +18897,7 @@ impl Insert<'_> {
                     )?,
                 };
                 let mut inner = Vec::with_capacity(cuts.len());
-                for (Cut { t, gap, proved }, v, seam) in cuts {
+                for (Cut { t, gap, proved }, v, seam, owed) in cuts {
                     let id = self.vertex_within(
                         v,
                         r.curve().point(t),
@@ -18891,7 +18906,7 @@ impl Insert<'_> {
                         None,
                     )?;
                     if !proved {
-                        self.owe(id, gap, Owed::RailEnd);
+                        self.owe(id, gap, owed.unwrap_or(Owed::RailEnd));
                     }
                     if let Some(x) = seam {
                         self.seam_cut(x, v, id)?;
@@ -24989,6 +25004,10 @@ impl Insert<'_> {
         for s in &steps {
             if let Some(seam) = s.seam
                 && key != v
+                && !self
+                    .cut_seams
+                    .iter()
+                    .any(|c| (c.seam, c.key) == (seam, s.at))
                 && !self.crossed_at(seam, key, budget)?
             {
                 capped.push((seam, s.at));
@@ -24997,6 +25016,15 @@ impl Insert<'_> {
         // each seam the rail crosses re-ends there; a bare vertex (no seam) has none
         for (seam, at) in steps.iter().filter_map(|s| Some((s.seam?, s.at))) {
             if capped.contains(&(seam, at)) {
+                continue;
+            }
+            // rows PF7121, PF7144: its new end was read before the rails were written
+            if let Some(i) = self
+                .cut_seams
+                .iter()
+                .position(|c| (c.seam, c.key) == (seam, at))
+            {
+                self.reend_seam_cut(i, budget)?;
                 continue;
             }
             let trim = InsertError::Trim {

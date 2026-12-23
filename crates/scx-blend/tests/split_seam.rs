@@ -770,3 +770,49 @@ fn a_seam_crossed_twice_ends_at_the_first_crossing() {
         assert_cut(&out, far, (18, 39, 26), &heights);
     }
 }
+
+/// A seam whose foot on the top rim goes with the round's corner (row `PF7121`; the first is Brett's
+/// report, r 1.45 at 95 degrees). It keeps its place and ends where the round leaves the wall under it,
+/// at every angle the same body: 18 faces, 39 edges, 26 vertices. At 95 degrees the border of what
+/// the round takes passes over the seam three times: out by the corner's edge, in and out again by
+/// the rail. The piece of wall between the first two is kept and has no seam. One rail alone never
+/// passes three times: it is met at 15 +- `rail_over`.
+#[test]
+fn a_seam_whose_foot_goes_with_the_corner_ends_at_the_rail() {
+    // The rail stands over the seam under the top at the first and not at the second.
+    assert!(rail_over(95.0, 1.45) < 5.0 && rail_over(91.0, 1.45) > 5.0);
+    for (r, pin, seams) in [
+        (1.45, 4_268.404_742, &[95.0, 91.0, 266.0][..]),
+        (
+            2.0,
+            4_233.945_700,
+            &[91.0, 93.0, 95.0, 97.0, 98.0, 99.0, 262.0, 265.0, 268.0][..],
+        ),
+    ] {
+        let far = vol(&crossed(&RING, 180.0, r).unwrap());
+        assert!((far - pin).abs() <= 2e-5, "{r}: {far}, the pin {pin}");
+        for &seam in seams {
+            let out = crossed(&RING, seam, r).unwrap_or_else(|e| panic!("{r}, {seam}: {e}"));
+            let end = 15.0 - rail_over(seam, r);
+            assert_cut(&out, far, (18, 39, 26), &[[0.0, 0.4], [1.0, end]]);
+        }
+    }
+}
+
+/// The seam keeps its place where it was once turned further into the round (row `PF7144`), and
+/// where its foot stays on the rim and the rail passes over it twice (100 to 104 degrees).
+#[test]
+fn a_seam_in_the_ring_s_round_is_never_turned() {
+    for (r, seams) in [
+        (1.45, &[90.5][..]),
+        (1.6, &[91.0][..]),
+        (2.0, &[100.0, 101.0, 104.0, 256.0, 260.0][..]),
+    ] {
+        let far = vol(&crossed(&RING, 180.0, r).unwrap());
+        for &seam in seams {
+            let out = crossed(&RING, seam, r).unwrap_or_else(|e| panic!("{r}, {seam}: {e}"));
+            let end = 15.0 - rail_over(seam, r);
+            assert_cut(&out, far, (18, 39, 26), &[[0.0, 0.4], [1.0, end]]);
+        }
+    }
+}
