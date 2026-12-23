@@ -496,7 +496,7 @@ fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
 }
 
 /// Faces to put on planes, each with its plane.
-type OnPlanes = Vec<(FaceId, Surface)>;
+pub(crate) type OnPlanes = Vec<(FaceId, Surface)>;
 
 /// The planes the crease trim stands on, by face: a plane face's own, and a NURBS face's
 /// where one is proved ([`Flats::plane`]). Each NURBS face is read once.
@@ -610,6 +610,52 @@ impl Flats {
             }
         }
         Ok(())
+    }
+
+    /// The unit outward normal (away from the solid) of `face`, a plane or a NURBS face
+    /// proved one ([`Self::plane`]); `None` for any other.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::plane`].
+    pub(crate) fn outward(
+        &mut self,
+        body: &Brep,
+        face: FaceId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Vec3>, InsertError> {
+        if let Some(n) = crate::runout::outward(body, face) {
+            return Ok(Some(n));
+        }
+        let Some(p) = self.plane(body, face, 0, budget, cx)? else {
+            return Ok(None);
+        };
+        // the plane faces the way the net does over the face
+        let net = || -> Option<Vec3> {
+            let f = body.face(face)?;
+            let mid = patch(f)?.mid();
+            let up = Vec3::from(f.surface().normal(mid, [scx_nurbs::Approach::Above; 2])?);
+            let z = Vec3::from(p.frame().z());
+            let z = if z.dot(up) < 0.0 { -z } else { z };
+            let solid = f.shell(scx_brep::FaceSide::Front).region().is_solid();
+            Some(if solid { -z } else { z })
+        };
+        Ok(net())
+    }
+
+    /// Adds to `with` the NURBS planes at the ends of `edges`, as [`Self::at_ends`], each a
+    /// face to put on its plane.
+    pub(crate) fn round_edges(
+        &mut self,
+        body: &Brep,
+        edges: &BTreeSet<EdgeId>,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<OnPlanes, InsertError> {
+        let mut with = BTreeMap::new();
+        self.at_ends(body, edges, &mut with, budget, cx)?;
+        Ok(surfaces(with))
     }
 
     /// Whether `face` has been read, as a NURBS face.
