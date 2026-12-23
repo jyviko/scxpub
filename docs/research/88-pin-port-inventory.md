@@ -150736,6 +150736,10 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
   is above and below the plane together, so it holds for a body that later loses part of the wall. Rise 0, to rounding, is the exact plane.
   `Mass::removed` sums these bounds, so the volume states it; the volume itself stays off by the formula above.
 - Also recorded: a revolved tip within the resolution of the axis, put on it (`flat_side::onto_axis`). 3e-6 off it gained 1.5e-6 mm3 unsaid.
+  Straight sides only: an arc's or a spline's end put there is still not recorded.
+- A bend made of its two sides' revolutions now hands on what they warn of; before, that route dropped it.
+- One test expects otherwise than before: `a_tip_past_a_lone_bends_axis_wider_than_the_zone_is_turned_whole` said nothing is removed. The tip's
+  own sides, 1.7e-5 long, rise by less than the resolution and were always laid flat; they now record it, 1e-15 mm3. Its volume check is unchanged.
 - **Why the plane, not the cone.** Measured at outer radius 42 and 402, rises 1e-9 to 9e-6. The cone is refused (`NeedsFit`) at 402 from 1e-6 down and
   at 42 from 1e-8 down: a cone carries its half-angle, whose rounding beside a right angle moves the rim. Rounding a pocket's mouth on one did
   not finish in 120 s. The line's own revolution (tried in sweep) is exact at every rise, but most such rounds are refused (`NotPlanar`), and

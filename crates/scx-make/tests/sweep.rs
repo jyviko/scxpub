@@ -8731,7 +8731,9 @@ fn a_bar_to_one_side_of_the_d_on_legs_is_the_mitred_ring_either_way_round() {
 /// Main refused these `BendCut(Undecided)`: the stretch of the axis inside the tip has its
 /// middle within the zone of the tip's sides and its ends on them. The cut decides it at the
 /// pin's band, 1e-7 (SolidCraft's `halves_across`): the tip is turned on its own, and the
-/// body is the truth, Full and testkit clean, with nothing removed. The pin builds the `w` 3
+/// body is the truth, Full and testkit clean, nothing of the tip removed. The tip's two sides rise
+/// by `w e / l`, under the zone, so each turns on the plane at its middle height and records it
+/// (`PF7446`): at most `theta e^2 h / 4` each, 1e-15 mm3 here. The pin builds the `w` 3
 /// tips a quarter turn and `3 pi / 4` in the plain frame (exactly for `e` 2e-5 and 2.2e-5,
 /// 4e-5 short at 1.7e-5) and refuses the rest. Not here: `e` 2e-5 in a frame turned 0.7 rad
 /// about (1, 2, 3) (`Defect(Pcurve(NeedsFit))`; the pin refuses it, status 1025), and a quarter
@@ -8764,13 +8766,15 @@ fn a_tip_past_a_lone_bends_axis_wider_than_the_zone_is_turned_whole() {
             assert_full(&m.body, &what);
             let bad = violations(&m.body.edit(), Tolerance::default());
             assert!(bad.is_empty(), "{what}: {bad:?}");
+            assert_warned_per_record(&m.body, &m.faces.warnings, &what);
+            let truth = pappus(&p, rho, theta);
+            let mass = measure_to(&m.body, 1e-13).unwrap();
+            let flattened = 2.0 * theta * e * e * (w * e / l) / 4.0;
             assert!(
-                m.body.removed().is_empty(),
+                mass.removed <= 1.01 * flattened && m.body.removed().len() <= 2,
                 "{what}: {:?}",
                 m.body.removed()
             );
-            let truth = pappus(&p, rho, theta);
-            let mass = measure_to(&m.body, 1e-13).unwrap();
             let off = (mass.volume - truth).abs();
             assert!(off <= mass.error.volume + 1e-10, "{what}: off {off:e}");
         }
