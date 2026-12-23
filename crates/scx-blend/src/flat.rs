@@ -331,11 +331,13 @@ fn plane_over(
     stop: &Stop,
 ) -> Result<Option<Plane>, Halt> {
     match recognize_kinds(s, over, acc, RecognizeKinds::Plane, budget, stop) {
-        Ok(Some(Recognized {
-            surface: Surface::Plane(p),
-            deviation,
-            ..
-        })) if deviation <= acc.length() => Ok(Some(p)),
+        Ok(Some(
+            ref r @ Recognized {
+                surface: Surface::Plane(p),
+                deviation,
+                ..
+            },
+        )) if deviation <= acc.length() && r.side_reaches_ends() => Ok(Some(p)),
         Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
         Err(SurfaceError::Stopped) => Err(Halt::Stopped),
         Ok(_) | Err(_) => Ok(None),

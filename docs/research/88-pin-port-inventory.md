@@ -151055,3 +151055,63 @@ A closed surface is a face between two void regions: nothing inside is solid. Th
 - Six NURBS twins recorded under PF6548 with one face fewer than the analytic body (`hole_rim_over_round` `rim_round_small`, `rim_round_2`, `rim_round_2_3`;
   `sphere_box` `edges_both`, `edges_all`, `edges_both_small`) agree now: the analytic body's extra face was the round parted at a support's seam. Their lines are gone.
   The two unblended twins of `cone_flat_rim` (PF7110) show their fifth face beside the verdict, since two sound bodies are compared whatever count the case asks.
+
+## PF6775 and PF6664 as built (2026-12-23): a side beside a row that is a point by rounding only
+
+- **Fault.** Beside an end of the extent drawn to a point, `recognize/agree.rs` reads the normal's direction from
+  `S_u = S_u(row) + t S_uv`. On a row that is one point to rounding only (`NurbsSurface::collapse` at reach 0, not `one_point_exactly`) it
+  dropped `S_u(row)` and took the sign from `S_uv` alone, over the whole extent. Its flag, `rounded_pole`, was read by PF6347's claims only.
+- **What came out wrong.** (PF6775) That rounding is no small length where the row's weights are small beside the others: with a weight of
+  `2^-40` about 0.1 mm for a net 10 mm long at the origin. Flat, degree 5, the first line `2^-12` mm long backwards and the others `2^-6`
+  forwards, the first five rows of weight `2^-28`: recognised as a plane within 5e-6 with one side over all of it. Of 16320 such nets (degree 1 to
+  5, one or two spans, `x` 0 and 2000) 2912 were given a side and 2738 a plane; none has one side. (PF6664) `(u (v - 2^-52), v, 1)` over
+  the unit square faces down below `v = 2^-52` and up above; its side was claimed over the whole square. The deviation was never wrong.
+- **The strip.** A piece on such a row is read short of it, by a strip whose whole image is enclosed in a box no longer across than the accuracy
+  asked for: `4^-8` of the extent at most, or narrower as its box asks (6 narrowings at most). Off the strip the partial left on the row is enclosed
+  over the distance from it. A cut the parameter's rounding loses is no cut; where no strip will do, the piece is split and read by its own
+  normal, and what that does not settle is not recognised. A knot span wholly inside the strip is left out with it.
+- **The box.** `NormalSide::short` and `Recognized::short` replace the flag: the extent drawn in at each end a strip was left out by, to the farthest
+  edge a piece was read from, all ends together. An end nothing was left out by is not cut. An empty box, or one with no signed piece, is no answer.
+- **Its parameters.** A net whose weights `recognize` levels is the same surface at other parameters. The side is read on the levelled net; the box is
+  taken back to the caller's parameters with each end rounded inward, and the images of the strips it then leaves out are enclosed again
+  (`own_box`, `Balance::back`). Read on the caller's net instead, a net whose pace is crushed to one end is not settled in 8 halvings.
+- **The missing sign.** `Owed::RoundedPole` (88) goes with every box: a strip's length is not a proof of its side. It is not a sampled distance.
+  Nothing about how near the row's points are to one point clears it. `(u (v - 2^-52), v, 1)` lies in its plane exactly and turns over below
+  `2^-52`; and the row's length beside its coordinates changes as the part is moved square to its plane, which turns nothing over. (A first
+  build cleared it within `16 eps` of the largest coordinate, by the side of the net with its row drawn to one point: that net's side, not the
+  given one's. Taken out.)
+  Equal control points with rounded products do not clear it either: `0.1` with weights 1 and 2.5 is stored as `0.1` and `0.25`, `2^-56` past the
+  product, and a flat patch on that row faces the other way beside it (t2, 1227R). Stored ratios equal by exact cross multiplication do
+  (`one_point_exactly`): the row then is one point, no strip is left out, and the side is still proved, to the row.
+- **Who clears it.** A caller whose face lies wholly in the box: `Recognized::side_holds` against the face's `uv_enclosure`, its trim's own proved box
+  (scx-boolean `add` and `reading::read`, scx-local `mouths`, scx-blend `still`, scx-bodyq `prism`), and `form_opposes` in scx-import-sc. Every other
+  caller that takes the side keeps the net: `Recognized::side_reaches_ends`, or `owed` empty. The kind and the whole deviation stay on the answer for the callers that read only those.
+
+| Caller | What it takes | Where the sign is missing |
+|---|---|---|
+| scx-step `geom::cornered` | the quadric, on the net's side, for every face on it | the file's net is kept |
+| scx-import-sc `natural`, `placed_quadric` | the sense the labelled quadric is built in | exact, the kind being the record's own, with `RoundedPole` owed; not owed where the face's extent lies in the box. `SingularPiece` and `UnreadSpan` stay as they are |
+| scx-local `replace::continued` | the plane in the net's place, to the pole the face reaches | the net is kept |
+| scx-local `delete::mouths` | the cylinder in the net's place | the net is kept where the face reaches the strip |
+| scx-boolean `analytics::read`, `reading::read` | the operand's face as the quadric, its normal the net's | the net is used where the face reaches the strip; a face clear of it is the quadric |
+| scx-blend `flat::read_as`, `plane_over` | the face as the plane, cylinder or cone | the net is used |
+| scx-blend `closed::still::recognised` | the cylinder or torus the ball is put on one side of | read by its curvature where the face reaches the strip |
+| scx-check `cross::read_as`, `crossing_planes` | the face as a plane or cylinder at a smooth joint, or a flat face crossing another | asked as itself |
+| scx-bodyq `recognize::prism` | the end plane's normal | refused where the face reaches the strip, as for any free-form net |
+| scx-bodyq `measure::read_plane` | the plane, and whether its normal is on the face's side | the plane, not `sided` |
+| scx-blend `runout` (sign changes only), `geom::continued_holds`, `fill_past_rim` (outward given apart); scx-weld `foot`; scx-offset `holes`; scx-hlr `silhouette`; scx-lab `split`; scx-surface `continuation_for` | the kind and the distance | unchanged: they read no debt |
+| scx-surface `on_side`, `StandIn::of` | a claim | unchanged: allows no strip (`within` 0), or asks clear of the row |
+
+- **The 16320 nets again**, before the box and the debt were added: 1502 given a side, 1499 a plane. The longest reversed first line among them is
+  `2^-20` mm; that is the line's own length, not the size of the strip's enclosed image, which is held to 5e-6. (The next size swept, `2^-16`, has none.)
+  Before, 81 nets whose line runs `2^-16` to `2^-6` mm backwards were answered for. The other answers lost were for shorter lines.
+- Tests: scx-surface `recognize`: `a_net_crossing_over_itself_at_a_light_line_is_no_plane`, `a_ball_with_rounded_poles_is_still_recognised`,
+  `a_side_is_claimed_short_of_a_row_that_is_one_point_to_rounding`, `the_box_of_a_weighted_net_is_in_its_own_parameters` (weights `2^40`),
+  `a_strip_lost_to_the_knots_rounding_claims_nothing` (knots at `2^40`), `a_span_inside_the_strip_is_left_out_with_it`,
+  `a_missing_side_is_owed_however_near_a_point_its_row_is`, `a_cone_with_a_rounded_apex_is_still_found`; scx-import-sc `build`:
+  `a_form_crossing_over_itself_at_a_light_line_is_refused`, `a_form_turned_over_at_a_light_line_owes_its_side_there`,
+  `a_ball_whose_poles_were_rounded_owes_its_side_there`; scx-boolean `ellipse_kind`:
+  `a_face_at_a_pole_that_is_a_point_by_rounding_keeps_its_net` (a caller that takes the side, on a rounded and on a reversed strip, and a face clear of both);
+  scx-surface `a_row_of_one_point_with_rounded_products_still_owes_its_side`; scx-difftest `t_rounded_pole_boolean` (the two recorded bodies, cut in two along each axis).
+- Slow-downs: each piece on such a row is asked again short of it (a ball with two such poles: 586 pieces, 578 before) and each strip enclosed once. A surface with no such row costs what it did.
+- sampled: none. retries: none. Pin route: none, the pin proves no side.
