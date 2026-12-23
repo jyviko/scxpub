@@ -36,7 +36,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use crate::conic::SIMILAR;
+use crate::conic::{SIMILAR, kept};
 use crate::edit::ParamShift;
 use crate::error::{CurveError, Degenerate, Part, SemiAxis};
 
@@ -251,7 +251,7 @@ impl Parabola {
         let lu = u.length();
         focal_ok(Length::from_mm(lu))?;
         let (o, w, focal, shift) = if similar {
-            (origin, v, lu, ParamShift::NONE)
+            (origin, v, kept(lu, f), ParamShift::NONE)
         } else {
             let mu = -u.dot(v) / (lu * lu);
             let w = v + u * mu;
@@ -334,7 +334,11 @@ impl Hyperbola {
             let (sh, ch) = fmath::sinh_cosh(tau);
             (u * ch + v * sh, u * sh + v * ch, tau)
         };
-        let (lx, ly) = (x.length(), y.length());
+        let (lx, ly) = if similar {
+            (kept(x.length(), sa), kept(y.length(), sb.abs()))
+        } else {
+            (x.length(), y.length())
+        };
         semi_axis_ok(SemiAxis::X, Length::from_mm(lx))?;
         semi_axis_ok(SemiAxis::Y, Length::from_mm(ly))?;
         let frame =

@@ -329,10 +329,11 @@ fn gamma(n: f64) -> f64 {
 ///   (`|p·p - q·q| <= S (p·p + q·q)`, `|p·q| <= S (p·p + q·q)`): their lengths are then
 ///   within `S k` of their mean `k` and their cosines within `2 S`, so the frame it builds by
 ///   Gram-Schmidt has its axes within `S k`, `3 S k` and `5 S k` of their images, and the
-///   linear part is within `√35 S k < 6 S k` of the similarity built. That is `6 S k` per unit
-///   of distance from the frame's origin, and 0 where the columns are square and of one length
+///   linear part is within `√35 S k < 6 S k` of the similarity built. Where `k` is within `S`
+///   of one the sizes and uv are kept as they were (row PF7245), up to `S` more per unit of size.
+///   That is `7 S k` per unit of distance from the frame's origin, and 0 where the columns are square and of one length
 ///   exactly (a quarter turn written as a signed permutation, a power-of-two scale, a mirror in a
-///   world plane), not for a turn whose sines and cosines are rounded.
+///   world plane) and no size is kept against a scale, not for a turn whose sines and cosines are rounded.
 /// - **Scale.** The largest stretch is within `3 S` of `k` for such a map (the Gram matrix's
 ///   eigenvalues, Gershgorin), and `k` is within `S` of the scale used where it is snapped to
 ///   one, so `grow (1 + 6 S)` bounds it; `k (1 + γ_4)` where the columns are exact, `k` as it is
@@ -352,10 +353,13 @@ impl Rounding {
                 .all(|q| p.dot(*q) == 0.0 && p.dot(*p) == q.dot(*q))
         });
         let norm = axes.iter().map(|v| v.dot(*v)).sum::<f64>().sqrt() * (1.0 + gamma(4.0));
-        let (drift, scale) = if exact {
-            (0.0, mean_length(&axes) * (1.0 + gamma(4.0)))
+        let k = mean_length(&axes);
+        // the edits keep a size as it was under a scale this near one (row PF7245)
+        let snapped = k != 1.0 && (k - 1.0).abs() <= 2.0 * SIMILAR;
+        let (drift, scale) = if exact && !snapped {
+            (0.0, k * (1.0 + gamma(4.0)))
         } else {
-            (6.0 * SIMILAR * grow, grow * (1.0 + 6.0 * SIMILAR))
+            (7.0 * SIMILAR * grow, grow * (1.0 + 6.0 * SIMILAR))
         };
         Self {
             lin: drift + gamma(4.0) * norm,

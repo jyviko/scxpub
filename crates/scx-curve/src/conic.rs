@@ -191,7 +191,7 @@ impl Circle {
         let im = image(&self.frame, r, r * self.sense.sign(), a, true)?;
         let shift = ParamShift::new(im.shift);
         Ok(if im.similar {
-            let radius = Length::from_mm(0.5 * (im.a + im.b));
+            let radius = Length::from_mm(kept(0.5 * (im.a + im.b), r));
             (Self::new(im.frame, radius, im.sense)?.into(), shift)
         } else {
             let (a, b) = (Length::from_mm(im.a), Length::from_mm(im.b));
@@ -328,7 +328,12 @@ impl Ellipse {
     pub fn transformed(&self, a: &Affine) -> crate::Result<(Self, ParamShift)> {
         let b = self.semi_y.mm() * self.sense.sign();
         let im = image(&self.frame, self.semi_x.mm(), b, a, false)?;
-        let (sx, sy) = (Length::from_mm(im.a), Length::from_mm(im.b));
+        let (sx, sy) = if im.similar {
+            (kept(im.a, self.semi_x.mm()), kept(im.b, self.semi_y.mm()))
+        } else {
+            (im.a, im.b)
+        };
+        let (sx, sy) = (Length::from_mm(sx), Length::from_mm(sy));
         Ok((
             Self::new(im.frame, sx, sy, im.sense)?,
             ParamShift::new(im.shift),
@@ -644,6 +649,16 @@ fn lift2<T: Trig>(v: Vec2) -> Vec2<T> {
 /// circle stays a circle. Snapping costs at most twice the misfit, relative to the size.
 pub(crate) const SIMILAR: f64 = 16.0 * f64::EPSILON;
 
+/// A size's image `now` under a similarity, or the size `was` itself to the bit where the
+/// two are within [`SIMILAR`] of each other: a turn's rounded sines are no scale (PF7245).
+pub(crate) fn kept(now: f64, was: f64) -> f64 {
+    if (now - was).abs() <= SIMILAR * was {
+        was
+    } else {
+        now
+    }
+}
+
 /// A conic's image under an affine map, placed: `frame.origin + a cos t x + b sin t y'`
 /// with `y'` the frame's y times `sense`, at `t` the old angle plus `shift`.
 struct Image {
@@ -752,6 +767,53 @@ mod tests {
     use scx_testkit::analytic;
     use scx_testkit::dd::Dd;
     use scx_testkit::sample;
+
+    /// A turn keeps every conic's sizes to the bit; a scale past the 16 roundings is applied.
+    #[test]
+    fn a_turn_keeps_every_size() {
+        let f = Frame::new(
+            Point3::new(2000.0, -3.0, 7.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(3.0, 0.0, -1.0),
+        )
+        .unwrap();
+        let mm = Length::from_mm;
+        let s = Sense::Forward;
+        let circle = Circle::new(f, mm(3.7), s).unwrap();
+        let ellipse = Ellipse::new(f, mm(3.7), mm(1.3), s).unwrap();
+        let parabola = crate::Parabola::new(f, mm(3.7), s).unwrap();
+        let hyperbola = crate::Hyperbola::new(f, mm(3.7), mm(1.3), s).unwrap();
+        let sizes = |a: &Affine| {
+            let Curve::Circle(c) = circle.transformed(a).unwrap().0 else {
+                panic!("a similarity keeps the kind");
+            };
+            let e = ellipse.transformed(a).unwrap().0;
+            let p = parabola.transformed(a).unwrap().0;
+            let h = hyperbola.transformed(a).unwrap().0;
+            [
+                c.radius(),
+                e.semi_x(),
+                e.semi_y(),
+                p.focal(),
+                h.semi_x(),
+                h.semi_y(),
+            ]
+            .map(Length::mm)
+        };
+        let o = Point3::new(0.0, 0.0, 0.0);
+        for i in 0..400 {
+            let t = f64::from(i);
+            let axis = Vec3::new(
+                fmath::sin(1.7 * t),
+                fmath::cos(2.3 * t),
+                fmath::sin(0.9 * t) + 0.2,
+            );
+            let a = Affine::rotation(o, axis, 0.063 * t + 0.1).unwrap();
+            assert_eq!(sizes(&a), [3.7, 3.7, 1.3, 3.7, 3.7, 1.3], "turn {i}");
+        }
+        let grown = sizes(&Affine::uniform_scaling(o, 1.0 + 1e-12).unwrap());
+        assert!(grown[0] > 3.7 && grown[3] > 3.7 && grown[5] > 1.3);
+    }
 
     /// A conic as the evaluator sees it: frame, `a`, signed `b`.
     struct Case {

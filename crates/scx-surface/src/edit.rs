@@ -135,8 +135,17 @@ fn stretch(image: Vec3, v: Vec3) -> f64 {
     image.length_any_order() / v.length_any_order()
 }
 
+/// The scale of a similarity from the stretches of its axes: 1 to the bit where their mean is
+/// within [`SIMILAR`] of it, as `scx_brep`'s transform takes a map for its bounds. A turn's
+/// rounded sines stretch an axis by a rounding or two, and a radius scaled by that would no
+/// longer be the source's (PF7245).
+pub(crate) fn scale_of(stretches: &[f64]) -> f64 {
+    let k = stretches.iter().sum::<f64>() / stretches.len() as f64;
+    if (k - 1.0).abs() <= SIMILAR { 1.0 } else { k }
+}
+
 /// The image frame, its sense and scale under a similarity: the frame through
-/// [`Frame::transformed`], the scale the mean stretch of the axes.
+/// [`Frame::transformed`], the scale the mean stretch of the axes ([`scale_of`]).
 fn similarity(frame: &Frame, a: &Affine) -> Result<(Frame, Sense, f64)> {
     if !a.is_finite() {
         return Err(SurfaceError::MapNotFinite);
@@ -150,12 +159,9 @@ fn similarity(frame: &Frame, a: &Affine) -> Result<(Frame, Sense, f64)> {
     if !similar(&axes) {
         return Err(SurfaceError::NotSimilar);
     }
-    let k = axes
-        .iter()
-        .zip(units)
-        .map(|(&w, v)| stretch(w, v))
-        .sum::<f64>()
-        / 3.0;
+    let [x, y, z] = axes;
+    let [u, v, w] = units;
+    let k = scale_of(&[stretch(x, u), stretch(y, v), stretch(z, w)]);
     if !k.is_finite() {
         return Err(SurfaceError::MapNotFinite);
     }
@@ -222,7 +228,7 @@ impl Plane {
         };
         let (sx, sy) = (stretch(ax, f.x().as_vec()), stretch(ay, f.y().as_vec()));
         let map = if similar(&[ax, ay]) {
-            let k = 0.5 * (sx + sy);
+            let k = scale_of(&[sx, sy]);
             UvMap::scaling(k, k)
         } else {
             // `x'` is `A x / sx`, so `u'` gains `sx u`.
@@ -513,6 +519,7 @@ mod tests {
     use crate::surface::tests::{analytic, nurbs};
     use scx_num::domain::Clamp;
     use scx_num::error::ErrorKind;
+    use scx_num::fmath;
     use scx_num::hash::Rng;
     use scx_num::vector3d::Point3;
     use scx_nurbs::Approach;
@@ -696,6 +703,51 @@ mod tests {
             }
         }
         assert!(checked > 10_000, "{checked}");
+    }
+
+    /// Turn after turn about the world's origin, 2000 mm from the surface: the sizes and the uv
+    /// stay the first ones to the bit, and a point carried along stays on the surface within
+    /// what `scx_brep`'s transform adds for each turn (seven times the 16 roundings of its
+    /// distance from the origin, and the rounding of the products).
+    #[test]
+    fn turns_in_a_row_keep_the_sizes() {
+        let far = Affine::translation(Vec3::new(2000.0, 0.0, 0.0));
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let sizes = |s: &Surface| match s {
+            Surface::Cylinder(c) => vec![c.radius().mm()],
+            Surface::Cone(c) => vec![c.radius().mm(), c.half_angle()],
+            Surface::Sphere(c) => vec![c.radius().mm()],
+            Surface::Torus(c) => vec![c.major().mm(), c.minor().mm()],
+            _ => vec![],
+        };
+        let mut rng = Rng::new(0x5e7_0245);
+        for s in analytic(&mut rng) {
+            let (first, _) = s.transformed(&far).unwrap();
+            let mut now = first.clone();
+            let uvs = params(&mut rng, &s);
+            let mut at: Vec<_> = uvs.iter().map(|&uv| first.point(uv)).collect();
+            let mut allowed = vec![0.0; at.len()];
+            for i in 0..100 {
+                let t = f64::from(i);
+                let axis = Vec3::new(
+                    fmath::sin(1.7 * t),
+                    fmath::cos(2.3 * t),
+                    fmath::sin(0.9 * t) + 0.2,
+                );
+                let a = Affine::rotation(o, axis, 0.063 * t + 0.1).unwrap();
+                let (next, m) = now.transformed(&a).unwrap();
+                assert_eq!(sizes(&next), sizes(&first), "turn {i}");
+                for (k, &uv) in uvs.iter().enumerate() {
+                    assert_eq!(m.apply(uv), uv, "turn {i}");
+                    let reach = (at[k] - o).length() + 2.0 * (next.point(uv) - o).length();
+                    at[k] = a.apply(at[k]);
+                    allowed[k] += 2.0 * (7.0 * SIMILAR + 8.0 * f64::EPSILON) * reach;
+                    let off = (next.point(uv) - at[k]).length();
+                    assert!(off <= allowed[k], "turn {i}: {off:e} past {:e}", allowed[k]);
+                }
+                now = next;
+            }
+        }
     }
 
     /// Maps whose matrices are exact (a power-of-two scale, mirrors in the coordinate planes,

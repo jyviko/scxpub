@@ -88,7 +88,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use crate::Pole;
 use crate::approximate::{ApproximateError, Ended};
 use crate::blend::NetError;
-use crate::edit::{UvMap, similar};
+use crate::edit::{UvMap, scale_of, similar};
 use crate::error::SurfaceError;
 use crate::extend::within;
 use crate::invert::{self, Closest, Inversion, Periods};
@@ -3563,7 +3563,7 @@ impl Procedural {
                 if !similar(&axes) {
                     return Err(SurfaceError::NotSimilar);
                 }
-                let scale = axes[0].length();
+                let scale = scale_of(&[axes[0].length()]);
                 let z = a.apply_vec(s.axis().as_vec()) * det.signum();
                 let screw = s
                     .transformed(a.apply(s.origin()), z, scale, det < 0.0, |d| a.apply_vec(d))
