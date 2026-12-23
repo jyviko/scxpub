@@ -290,6 +290,43 @@ fn place(
     Ok(near.then(|| foot.at.clamp(lo, hi)))
 }
 
+/// Whether the points `held`, at `ts` on an open `curve`, are in order along it, toward the last
+/// one's side of the first: each stands behind any one before it by no more than the two places
+/// are off the two points, each its allowance and the curve's `bound`, over all of the curve
+/// between and not in its chord alone (a curve that comes back beside itself). Every such pair is
+/// asked: a point known loosely ahead of another says nothing of the tighter ones before it.
+///
+/// perf: one hull proof ([`Curve::stays_within`]), one budget unit, for each pair out of order;
+/// the others are told by their parameters.
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] and [`SsiError::Stopped`].
+fn in_order(
+    curve: &Curve,
+    ts: &[f64],
+    held: &[Held],
+    bound: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    let up = ts.last() >= ts.first();
+    for (i, (&t, h)) in ts.iter().zip(held).enumerate() {
+        stop.check()?;
+        for (&s, g) in ts.iter().zip(held).take(i) {
+            let behind = if up { t < s } else { t > s };
+            if !behind {
+                continue;
+            }
+            budget.charge(1)?;
+            if !curve.stays_within(t, s, curve.point(t), g.1 + h.1 + 2.0 * bound) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Places a run on one branch of `answer`, a crossing where the run `crosses`: every point
 /// `held` of it on the branch, in order along it (a loop on a loop), and sharing no more with a
 /// stretch that is `taken` than a joint: what they have in common is proved within `zone` of one
@@ -323,7 +360,7 @@ fn placed(
         let (lo, hi) = b.curve.knot_vector().ends();
         let apart = |s: f64, t: f64| (curve.point(s) - curve.point(t)).length();
         let bound = b.certificate.curve.to_surfaces().mm();
-        let (Some(&start), Some(&end)) = (ts.first(), ts.last()) else {
+        let Some(&start) = ts.first() else {
             continue;
         };
         if closed {
@@ -347,19 +384,7 @@ fn placed(
             taken.push((k, lo, hi));
             return Ok(true);
         }
-        // In order: a point stands back from the farthest one before it by no more than their two
-        // places are off the points, over all of the branch between, not in its chord alone (a
-        // branch that comes back beside itself) nor from the point before it alone (many small
-        // steps back).
-        let forward = |s: f64, t: f64| if end >= start { t >= s } else { t <= s };
-        let mut far = (start, 0.0);
-        let ordered = ts.iter().zip(held).all(|(&t, h)| {
-            if forward(far.0, t) {
-                far = (t, h.1);
-                return true;
-            }
-            curve.stays_within(t, far.0, curve.point(t), far.1 + h.1 + 2.0 * bound)
-        });
+        let ordered = in_order(&curve, &ts, held, bound, budget, stop)?;
         let (from, to) = ts
             .iter()
             .fold((start, start), |(l, h), &t| (l.min(t), h.max(t)));
