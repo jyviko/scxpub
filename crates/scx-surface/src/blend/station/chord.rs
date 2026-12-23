@@ -358,7 +358,14 @@ impl Leg<'_> {
                 Ok(Some(at)) => at,
                 Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
                 Err(SurfaceError::Stopped) => return Err(ChordError::Stopped),
-                Ok(None) | Err(_) => return Ok(None),
+                // the walk's last parameters may lie outside the net, turns away from the start
+                // beside a pole
+                Ok(None) | Err(_) => match self.surface.invert(start, None, None, budget, stop) {
+                    Ok(found) => found.foot().at,
+                    Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
+                    Err(SurfaceError::Stopped) => return Err(ChordError::Stopped),
+                    Err(_) => return Ok(None),
+                },
             };
             let normal = self.surface.normal(at, ABOVE);
             let normal = normal.or_else(|| self.surface.stalled_normal(at));
