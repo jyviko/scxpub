@@ -57,6 +57,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
 - [`chamfer-wedge-at-link-middle`](#chamfer-wedge-at-link-middle): a chamfer along a curved rim changes with where the face's seam splits the rim, and with how the rim's curve is parametrised.
 - [`chamfer-open-chain-one-offset`](#chamfer-open-chain-one-offset): an equal chamfer along an open chain of several edges keeps one pair of offsets, so its size changes with the angle between the faces.
+- [`round-of-three-crossing-spindles-refused`](#round-of-three-crossing-spindles-refused): the round of the valleys between three spindles on x, y and z is refused, though the ball rolls through them.
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
 - [`round-end-past-step-gains-volume`](#round-end-past-step-gains-volume): a round ending on a notched step comes out bigger than the body it rounds.
 - [`blend-end-through-a-hollow-crosses-itself`](#blend-end-through-a-hollow-crosses-itself): a chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.
@@ -852,6 +853,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Second input (row PF7384, from PR #315 by @N3MI-DG): the case lab's `spindles` with `bodies` `axes`, three spindles 40 long and 10 across on x, y and z, joined; the twelve valleys between them chamfered 1 in one call. The wedge between two spindles opens from 102.8 degrees at a valley's middle to 127.6 at its corners, where three valleys meet. Truth (D59 at every station, the chamfers mitred at the corners): 3808.8956, that is 43.9658 over the join's 3764.929775500. Integrated without a kernel in two ways that share no code, sections square to the valley (3808.895621) and slices level with one axis (3808.895602 on the finest grid). solidcore (0711cd35e3): valid, 3799.180043 with the x spindle's seam turned 90 degrees and 3799.943247 with every seam at 0, though a seam moves nothing: 9.72 and 8.95 short. scx: 3796.124559, 12.77 short, built with warnings; one fixed offset of 1.2835 along each valley gives 3795.971 (row PF1992). Which offsets solidcore took was not traced.
 - Evidence: `crates/scx-lab/tests/angled_corner_block.rs`; the case's points `rim_chamfer_*`.
 - Seen: pin 54472e42f5.
+
+### `round-of-three-crossing-spindles-refused`
+
+**The round of the valleys between three spindles on x, y and z is refused, though the ball rolls through them.**
+
+- Input: the case lab's `spindles` with `bodies` `axes` (row PF7383, from PR #315 by @N3MI-DG): three spindles 40 long and 10 across on x, y and z, joined; the twelve valleys between them, which meet by threes at eight corners, rounded 1 in one call.
+- Truth: the join's 3764.929775500 and what the ball leaves along the valleys (7.523918) and at the corners (0.205488), an integral over the ball's positions without a kernel: 3772.659182.
+- solidcore (0711cd35e3): `NotSolidBecause`, with every seam at 0, and with the x spindle's turned 90 degrees, there with the NURBS switch off and on; the join itself is right.
+- scx: 3772.659141 (4.1e-5 under the truth) with the x spindle's seam turned 90 degrees, 31 faces, Sample.
+- Evidence: the case's points `axes_rounded`, `axes_rounded_nurbs`.
+- Seen: pin 0711cd35e3. Where it fails was not traced.
 
 ### `blend-end-wall-by-order-round-the-vertex`
 
