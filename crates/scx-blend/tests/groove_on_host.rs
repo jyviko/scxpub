@@ -269,20 +269,21 @@ fn a_slit_torus_is_chamfered_at_option_f_under_prove() {
 
 /// The volumes of the torus slit turned `tilt` about z with both rims chamfered `s`: `(tilt, s,
 /// volume)`, zA 6.15, half 5. Each wall's whole rim is chamfered on the torus cut by that wall
-/// alone and the two cuts are joined, integrated on rays across the slit.
+/// alone and the two cuts are joined, integrated on rays across the slit, to about 1e-4 (the change
+/// from half the grid).
 const TURNED: [(f64, f64, f64); 12] = [
     (2.0, 0.6, 69_067.430_207),
     (2.0, 0.9, 69_055.539_616),
-    (2.0, 1.2, 69_036.954_375),
-    (2.0, 1.41, f64::NAN),
-    (2.0, 1.412_966, f64::NAN),
-    (2.0, 1.5, f64::NAN),
-    (15.0, 0.6, f64::NAN),
-    (15.0, 0.9, f64::NAN),
-    (15.0, 1.2, f64::NAN),
-    (15.0, 1.41, f64::NAN),
-    (15.0, 1.412_966, f64::NAN),
-    (15.0, 1.5, f64::NAN),
+    (2.0, 1.2, 69_036.954_308),
+    (2.0, 1.41, 69_019.207_208),
+    (2.0, 1.412_966, 69_018.924_236),
+    (2.0, 1.5, 69_010.160_515),
+    (15.0, 0.6, 69_066.986_040),
+    (15.0, 0.9, 69_055.193_961),
+    (15.0, 1.2, 69_036.888_441),
+    (15.0, 1.41, 69_019.441_484),
+    (15.0, 1.412_966, 69_019.163_041),
+    (15.0, 1.5, 69_010.530_050),
 ];
 
 /// Row `PF7314`: at these sizes each rail runs on round the tube past the torus's outer circle,

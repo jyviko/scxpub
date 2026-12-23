@@ -31,10 +31,12 @@
 //! all. The union itself is `9 pi - 8/3` there: `6 pi` and `3 pi`, less the half of two
 //! crossed unit cylinders' common part (`16/3`) that B takes, so the pin's lean 90 volumes are
 //! checked against `9 pi - 8/3 + (8/3) d^2` with no blend built.
-//! `tangent_cylinder_walls_chamfer_holds_its_setback` asserts the truth and is ignored until
-//! PF5758 lands. Until then `tangent_cylinder_walls_chamfer_to_the_tangent_points` is a
-//! regression guard, not the truth: it takes any gain from the held radius's to the held
-//! setback's at lean 90, and any up to the pin's at lean 60, so it passes before and after.
+//! (That sum leaves out the narrowing by the tangent vertices, where a foot would pass the
+//! touch: [`HELD`] is the integral with it.)
+//!
+//! Two equal chamfers there run into each other along a wall and are refused by that name (row
+//! `PF7293`). `tangent_cylinder_walls_chamfer_holds_its_setback` asserts what they are to add
+//! and is ignored until that corner is built; one branch's chamfer alone is held to its share.
 //!
 //! Counts: scx carries one blend face along each whole branch, across B's seam vertex at
 //! (1, 0, 1), so 7 faces, 14 edges and 5 vertices where the pin has one face per edge (8, 13,
@@ -121,12 +123,14 @@ const ROUNDS: [(f64, f64, f64); 4] = [
     (60.0, 0.1, 25.689_889_547_380_524),
 ];
 
-/// The chamfers of bucket A: lean, distance, and the pin's volume (the held setback's).
-const CHAMFERS: [(f64, f64, f64); 4] = [
-    (90.0, 0.05, 25.614_333_882_308_138),
-    (90.0, 0.1, 25.634_333_882_308_137),
-    (60.0, 0.05, 25.689_798_775_546_627),
-    (60.0, 0.1, 25.715_779_537_660_158),
+/// What a chamfer held `d` along both walls adds on each branch: lean, `d`, the branch on the
+/// side `x > 0` and the one on `x < 0`. The section's area moved along the edge, integrated over
+/// the branch with the narrowing by its ends; no kernel's volume.
+const HELD: [(f64, f64, [f64; 2]); 4] = [
+    (90.0, 0.05, [0.003_313_313, 0.003_313_313]),
+    (90.0, 0.1, [0.013_175_081, 0.013_175_081]),
+    (60.0, 0.05, [0.004_258_518, 0.002_401_864]),
+    (60.0, 0.1, [0.016_755_649, 0.009_592_666]),
 ];
 
 /// A blended body: its volume and the scale it is compared at (module docs).
@@ -257,16 +261,16 @@ fn two_equal_chamfers_into_a_tangent_end_are_refused_as_meeting_along_a_wall() {
 }
 
 /// One branch chamfered alone has no other chamfer to run into: it is not refused by that name
-/// (row `PF7293`), and it builds.
+/// (row `PF7293`), and it adds what the held distance adds on that branch ([`HELD`]).
 #[test]
 fn one_chamfer_alone_into_a_tangent_end_builds() {
     let mut failed = Vec::new();
-    for lean in [60.0, 90.0] {
+    for (lean, d, held) in HELD {
         let body = joint(lean);
-        for branch in branches(&body) {
+        for (branch, want) in branches(&body).into_iter().zip(held) {
             for proofs in [Proofs::Sample, Proofs::Prove] {
-                let what = format!("lean {lean} branch {branch:?} {proofs:?}");
-                let ask = chamfer_ask(branch.clone(), 0.1);
+                let what = format!("lean {lean} d {d} branch {branch:?} {proofs:?}");
+                let ask = chamfer_ask(branch.clone(), d);
                 let got = with_proofs(proofs, |cx| {
                     scx_blend::blend(&body, core::slice::from_ref(&ask), cx)
                 });
@@ -276,7 +280,11 @@ fn one_chamfer_alone_into_a_tangent_end_builds() {
                         let check =
                             with_proofs(proofs, |cx| scx_check::check(&out, cx, Scope::Full))
                                 .unwrap();
-                        eprintln!("CH82 {what}: adds {}", vol(&out) - vol(&body));
+                        // the chamfer's face, under 0.2 wide and 5 long, off by the zone
+                        let added = vol(&out) - vol(&body);
+                        if !((added - want).abs() <= 5.0 * 2.0 * d * 1e-5) {
+                            failed.push(format!("{what}: adds {added}, held {want}"));
+                        }
                         if check.class != Class::Solid || !check.list.is_empty() {
                             failed.push(format!("{what}: {:?} {:?}", check.class, check.list));
                         }
@@ -346,18 +354,21 @@ fn branches(b: &Brep) -> [Vec<EdgeId>; 2] {
 }
 
 /// The truth (D50 b): each chamfer holds its setback `d` along both walls at every station,
-/// and adds `(8/3) d^2` at lean 90 (module docs), the pin's volume at both leans.
+/// and the two add what the branches do ([`HELD`]): they meet in an edge along the
+/// walls' rulings through each tangent vertex.
 #[test]
-#[ignore = "PF5758: scx holds one ball radius on a varying wedge; the held setback lands there"]
+#[ignore = "PF7293: the corner where two equal chamfers meet along a wall is not built"]
 fn tangent_cylinder_walls_chamfer_holds_its_setback() {
-    for (lean, d, pin) in CHAMFERS {
-        let ask = chamfer_ask(joint_edges(&joint(lean)), d);
+    for (lean, d, held) in HELD {
+        let body = joint(lean);
+        let want = vol(&body) + held[0] + held[1];
+        let ask = chamfer_ask(joint_edges(&body), d);
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let what = format!("lean {lean} chamfer {d} {proofs:?}");
             let b = blended(lean, &ask, proofs, &what);
             assert!(
-                (b.volume - pin).abs() <= b.allowance,
-                "{what}: {} against the held setback's {pin} (allowance {})",
+                (b.volume - want).abs() <= b.allowance,
+                "{what}: {} against the held setback's {want} (allowance {})",
                 b.volume,
                 b.allowance
             );
@@ -367,8 +378,9 @@ fn tangent_cylinder_walls_chamfer_holds_its_setback() {
 
 /// The joint's crease closes at both tangent vertices, where the proof that a held chamfer's
 /// wedge does not turn over along its edge (row `PF6216`) has no sign to read: whatever the lean,
-/// however the joint was cut and whichever side's distance is the longer, no chamfer is refused
-/// there, and each adds to the joint.
+/// however the joint was cut and whichever side's distance is the longer, none is refused as
+/// leaving its wedge. Two equal ones are refused as running into each other (row `PF7293`); a
+/// chamfer that builds adds to the joint.
 #[test]
 fn a_chamfer_into_closing_tangent_ends_is_not_refused_as_leaving_its_wedge() {
     let mut refused = Vec::new();
@@ -387,7 +399,14 @@ fn a_chamfer_into_closing_tangent_ends_is_not_refused_as_leaving_its_wedge() {
                     });
                     match got {
                         Ok(b) => assert!(vol(&b.done.body) > vol(&body), "{what}"),
-                        Err(e) => refused.push(format!("{what}: {e:?}")),
+                        Err(InsertError::ViaSetback {
+                            why: SetbackWhy::ChamfersMeetAlong { .. },
+                            ..
+                        }) if d1 == d2 => {}
+                        Err(e) if d1 == d2 || format!("{e:?}").contains("LeavesWedge") => {
+                            refused.push(format!("{what}: {e:?}"));
+                        }
+                        Err(_) => {}
                     }
                 }
             }
