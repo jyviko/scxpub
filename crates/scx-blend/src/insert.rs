@@ -20034,7 +20034,7 @@ impl Insert<'_> {
                 let mut cuts = Vec::new();
                 // row PF5718: seams through this rail's own ends, by end
                 let mut seam_ends = Vec::new();
-                let mut unproved = [false; 2];
+                let mut unproved = [None; 2];
                 let at_ends = if closed { &ends[..1] } else { &ends[..] };
                 for (k, (v, unproved)) in at_ends.iter().zip(&mut unproved).enumerate() {
                     // row PF5338 s4d: a valley's end is no old vertex's
@@ -20049,7 +20049,10 @@ impl Insert<'_> {
                             None => seam_ends.push((k, h)),
                         }
                     }
-                    *unproved = found.unproved || self.exits.unproved_at(*v);
+                    *unproved = self
+                        .exits
+                        .unproved_at(*v)
+                        .or(found.unproved.then_some(Owed::RailEnd));
                 }
                 cuts.extend(feet.iter().filter(|c| c.rail == [chain, i, j] && self.exits.of(c.seam, c.foot).is_none()).map(|c| {
                     let cut = Cut {
@@ -20067,7 +20070,7 @@ impl Insert<'_> {
                         seam_exit::At::Inside(t) => Cut {
                             t,
                             gap: 0.0,
-                            proved: e.proved,
+                            proved: e.owed.is_none(),
                         },
                         seam_exit::At::End(k) => {
                             let hit = SeamHit {
@@ -20076,10 +20079,13 @@ impl Insert<'_> {
                                 cut: None,
                             };
                             seam_ends.push((k, hit));
+                            if let (Some(slot), Some(owed)) = (unproved.get_mut(k), e.owed) {
+                                *slot = Some(owed);
+                            }
                             continue;
                         }
                     };
-                    cuts.push((cut, key, Some(seam), None));
+                    cuts.push((cut, key, Some(seam), e.owed));
                 }
                 cuts.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
                 // row PF2639: each end and cut of the rail is told apart from other new
@@ -20175,8 +20181,8 @@ impl Insert<'_> {
                     self.seam_cut(h.seam, h.key, if k == 0 { first } else { last })?;
                 }
                 for (id, unproved) in [first, last].into_iter().zip(unproved) {
-                    if unproved {
-                        self.owe(id, 0.0, Owed::RailEnd);
+                    if let Some(owed) = unproved {
+                        self.owe(id, 0.0, owed);
                     }
                 }
                 // a rail end found at samples (row PF1144), or decided by the leave's Sample

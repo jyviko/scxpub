@@ -14,8 +14,11 @@ use super::{
     CornerKind, EdgeId, FaceId, FaceRail, Insert, InsertError, JoinKind, Point3, VertexId, spend,
 };
 use crate::geom::BlendFace;
-use scx_brep::seam::{Bound, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges};
+use scx_brep::seam::{
+    Bound, Contacts, Found, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges,
+};
 use scx_num::budget::Budget;
+use scx_num::cert::Owed;
 use scx_num::frame::Sense;
 
 /// Where on a rail a seam leaves the strip.
@@ -40,8 +43,8 @@ pub(super) struct SeamExit {
     pub(super) leaves: (EdgeId, VertexId),
     /// The pieces wholly inside the strip, each with its far vertex: they go.
     pub(super) gone: Vec<(EdgeId, VertexId)>,
-    /// Whether every rail read to find it stands to its pcurve within a proved bound.
-    pub(super) proved: bool,
+    /// What it owes where a rail read to find it was not decided by proof ([`owes`]).
+    pub(super) owed: Option<Owed>,
 }
 
 /// What [`Insert::seam_exits`] read before anything is written.
@@ -50,8 +53,9 @@ pub(super) struct SeamExits {
     /// Each seam read, by its edge and vertex on the chain: no other search looks for it.
     read: Vec<(EdgeId, VertexId)>,
     exits: Vec<SeamExit>,
-    /// Each seam found to leave across no rail, on rails not all proved.
-    unproved: Vec<(EdgeId, VertexId)>,
+    /// Each chain vertex whose seam was found to leave across no rail, where that is not
+    /// proved, with what it owes.
+    unproved: Vec<(VertexId, Owed)>,
 }
 
 impl SeamExits {
@@ -60,9 +64,13 @@ impl SeamExits {
         self.read.contains(&(x, v))
     }
 
-    /// Whether a seam ending at `v` was found to cross no rail, and that is not proved.
-    pub(super) fn unproved_at(&self, v: VertexId) -> bool {
-        self.unproved.iter().any(|&(_, w)| w == v)
+    /// What is owed at `v` where a seam ending there was found to cross no rail, and that is not
+    /// proved.
+    pub(super) fn unproved_at(&self, v: VertexId) -> Option<Owed> {
+        self.unproved
+            .iter()
+            .find(|&&(w, _)| w == v)
+            .map(|&(_, o)| o)
     }
 
     /// The exits across one rail.
@@ -73,6 +81,15 @@ impl SeamExits {
     /// The exit of seam `x` ending at `v`.
     pub(super) fn of(&self, x: EdgeId, v: VertexId) -> Option<&SeamExit> {
         self.exits.iter().find(|e| e.foot == (x, v))
+    }
+}
+
+/// What two readings owe together: the first's, unless only the second owes, or the first owes no
+/// more than a rail's own gap ([`Owed::RailEnd`]) and the second something else.
+fn owes(a: Option<Owed>, b: Option<Owed>) -> Option<Owed> {
+    match (a, b) {
+        (None | Some(Owed::RailEnd), Some(b)) => Some(b),
+        (a, _) => a,
     }
 }
 
@@ -115,7 +132,7 @@ impl Insert<'_> {
             let mut joins: Vec<VertexId> = Vec::new();
             let mut closed = Vec::new();
             for f in got {
-                let Some(ends) = self.draft.edge(f.edge()).map(scx_brep::Edge::ends) else {
+                let Some(ends) = self.draft.edge(f.sole()).map(scx_brep::Edge::ends) else {
                     continue;
                 };
                 if ends[0] == ends[1] {
@@ -148,10 +165,9 @@ impl Insert<'_> {
                     };
                     spend(budget, self.stop)?;
                     out.read.push((x, v));
-                    let (exit, proved) =
-                        self.seam_exit((chain, got), (x, v), face, &run, budget)?;
-                    if exit.is_none() && !proved {
-                        out.unproved.push((x, v));
+                    let (exit, owed) = self.seam_exit((chain, got), (x, v), face, &run, budget)?;
+                    if let (None, Some(owed)) = (&exit, owed) {
+                        out.unproved.push((v, owed));
                     }
                     out.exits.extend(exit);
                 }
@@ -206,7 +222,7 @@ impl Insert<'_> {
 
     /// Whether the loop of `face` runs along the rail of `f` against its parameter.
     fn runs_back(&self, f: &BlendFace, face: FaceId) -> Option<bool> {
-        let (old, against) = self.rolls.replaced(face, f.edge(), &self.cleared);
+        let (old, against) = self.rolls.replaced(face, f.sole(), &self.cleared);
         let against = against != f.against;
         let mut uses = self
             .draft
@@ -224,7 +240,7 @@ impl Insert<'_> {
 
     /// The one exit of the seam `run` of `face` from the strip of the chain `got`. `None`
     /// where no rail crosses it: the rails' common end by the foot is then its new end, or its
-    /// re-end refuses. With it, whether every rail read is proved.
+    /// re-end refuses. With it, what the readings owe where not all are proved.
     fn seam_exit(
         &self,
         (chain, got): (usize, &[BlendFace]),
@@ -232,7 +248,7 @@ impl Insert<'_> {
         face: FaceId,
         run: &[SeamEdge],
         budget: &mut Budget,
-    ) -> Result<(Option<SeamExit>, bool), InsertError> {
+    ) -> Result<(Option<SeamExit>, Option<Owed>), InsertError> {
         let undecided = |edge: EdgeId| InsertError::SeamUndecided {
             face,
             seam: x,
@@ -251,21 +267,22 @@ impl Insert<'_> {
         }
         let mut standing: Vec<Standing> = Vec::new();
         let mut passed: Vec<Passage> = Vec::new();
-        let mut proved = true;
+        let mut owed = None;
         for (i, f) in got.iter().enumerate() {
             for (j, r) in f.rails().iter().enumerate() {
                 if r.is_pole() || r.face() != face {
                     continue;
                 }
                 for (piece, (s, &start)) in run.iter().zip(&from).enumerate() {
-                    proved &= self
+                    let read = self
                         .read_rail(
                             ([chain, i, j], f, r),
                             (piece, s, start),
                             (&mut standing, &mut passed),
                             budget,
                         )?
-                        .ok_or_else(|| undecided(f.edge()))?;
+                        .ok_or_else(|| undecided(f.lead()))?;
+                    owed = owes(owed, read);
                 }
             }
         }
@@ -319,7 +336,7 @@ impl Insert<'_> {
             }
         }
         let p = match places.as_slice() {
-            [] => return Ok((None, proved)),
+            [] => return Ok((None, owed)),
             [p] if p.out => p,
             _ => return Err(undecided(x)),
         };
@@ -338,14 +355,14 @@ impl Insert<'_> {
             at: p.at,
             leaves: (last.edge, start),
             gone,
-            proved,
+            owed,
         };
-        Ok((Some(exit), proved))
+        Ok((Some(exit), owed))
     }
 
     /// Reads one rail against one piece `s` of the seam, which starts at `start` going from
-    /// the foot: its passages, and its ends that stand on the piece. Whether the rail is proved
-    /// to stand by the pcurve it is read on; `None` where undecided.
+    /// the foot: its passages, and its ends that stand on the piece. What the reading owes where it
+    /// is not proved (a rail's own gap unproved: [`Owed::RailEnd`]); `None` where undecided.
     #[allow(clippy::type_complexity)]
     fn read_rail(
         &self,
@@ -353,7 +370,7 @@ impl Insert<'_> {
         (piece, s, start): (usize, &SeamEdge, VertexId),
         (standing, passed): (&mut Vec<Standing>, &mut Vec<Passage>),
         budget: &mut Budget,
-    ) -> Result<Option<bool>, InsertError> {
+    ) -> Result<Option<Option<Owed>>, InsertError> {
         spend(budget, self.stop)?;
         let over = r.over();
         let on_wall = OnWall {
@@ -372,14 +389,20 @@ impl Insert<'_> {
             // no end of a rail is a vertex of the seam yet
             held: [None; 2],
         };
-        let Met {
-            events,
-            ends: on,
-            along,
-            proved,
-        } = match s.piece.meets(&on_wall, budget, self.stop) {
-            Ok(met) => met,
-            Err(Unread::Undecided { .. }) => return Ok(None),
+        let (found, owed) = match s.piece.meets(&on_wall, budget, self.stop) {
+            Ok(Met::Miss) => return Ok(Some(None)),
+            Ok(Met::Contacts(c)) => (c, None),
+            // taken in either mode, and owed: no proof stands beside it yet
+            Ok(Met::Undecided(u)) => {
+                let Some(u) = u.unproved else {
+                    return Ok(None);
+                };
+                let owed = Some(u.owed.unwrap_or(Owed::RailEnd));
+                match u.found {
+                    Found::Miss => return Ok(Some(owed)),
+                    Found::Contacts(c) => (c, owed),
+                }
+            }
             Err(Unread::Stopped) => return Err(InsertError::Stopped),
             Err(Unread::Exhausted) => {
                 // the budget's own refusal
@@ -387,11 +410,13 @@ impl Insert<'_> {
                 return Ok(None);
             }
         };
+        let Contacts {
+            events,
+            ends: on,
+            along,
+        } = found;
         if !along.is_empty() {
             return Ok(None);
-        }
-        if events.is_empty() && on.iter().all(Option::is_none) {
-            return Ok(Some(proved));
         }
         let Some(back) = self.runs_back(f, r.face()) else {
             return Ok(None);
@@ -435,6 +460,6 @@ impl Insert<'_> {
                 });
             }
         }
-        Ok(Some(proved))
+        Ok(Some(owed))
     }
 }
