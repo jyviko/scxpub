@@ -330,6 +330,89 @@ fn a_hole_under_the_fill_stays_open_through_every_kind_of_blend() {
     }
 }
 
+/// The block of [`walled`] with its foot's line run the other way: built about a frame turned
+/// half round.
+fn walled_turned() -> Brep {
+    let turned = |o: [f64; 3], size: [f64; 3]| {
+        let frame = Frame::new(
+            Point3::new(o[0], o[1], o[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        made::block(&frame, size.map(mm), &Document::default())
+            .unwrap()
+            .body
+    };
+    op(
+        &turned([20.0, 0.0, 0.0], [20.0, 30.0, 12.0]),
+        &turned([20.0, 0.0, 12.0], [20.0, 10.0, 9.0]),
+        BooleanOp::Union,
+    )
+}
+
+/// A slot along the foot, across the line the fill ends on, that leaves a strip of the edge
+/// clear at one end only, where one station of 32 is (0.625, or 19.375): open up through the
+/// fill, at its closed form, at either end and with the edge run either way (row `PF7469`: the
+/// round's contact is read clear of the slot, at the last station looked at).
+#[test]
+fn a_slot_that_leaves_one_end_of_the_foot_clear_stays_open() {
+    let along = |b: &Brep| {
+        let EdgeShape::Curve { curve, interval } = b.edge(foot(b)).unwrap().shape() else {
+            panic!("a foot without a curve")
+        };
+        curve.point(interval.max()).x - curve.point(interval.min()).x
+    };
+    let bodies = [walled(), walled_turned()];
+    assert!(
+        along(&bodies[0]) * along(&bodies[1]) < 0.0,
+        "both feet run one way"
+    );
+    // 1.6 to 2.6 from the wall, 19.1 long
+    let over = 19.1 * simpson(|t| circle_height(2.5, t), 1.6, 2.5, 2000);
+    let want = 20.0 * (1.0 - PI / 4.0) * 6.25 - over;
+    for (i, bare) in bodies.iter().enumerate() {
+        for from in [0.7, 0.2] {
+            let slot = block([from, -12.6, 8.0], [19.1, 1.0, 5.0]);
+            let b = op(bare, &slot, BooleanOp::Subtract);
+            let (_, ask) = asks(&b).swap_remove(0);
+            let (v, _) = blended("radius", &b, ask);
+            assert!(
+                (v - want).abs() < NEAR,
+                "{i}, from {from}: adds {v}, not {want}"
+            );
+        }
+    }
+}
+
+/// A square hole 11 deep whose sides lean 5e-6, square to the face within the resolution over
+/// its mouth but 5.5e-5 off at its floor, keeps its own void: the blend adds the fill less its
+/// part over the mouth, and nothing in the hole (row `PF7469`: a prism straight down from the
+/// mouth would fill 3e-4 of it).
+#[test]
+fn a_hole_that_leans_within_the_resolution_at_its_mouth_keeps_its_void() {
+    let lean = 5e-6;
+    let bare = walled();
+    // the fill over the mouth, 0.5 to 1.5 from the wall and 1 long
+    let over = simpson(|t| circle_height(2.5, t), 0.5, 1.5, 2000);
+    let want = 20.0 * (1.0 - PI / 4.0) * 6.25 - over;
+    for lean in [lean, -lean] {
+        let frame = Frame::new(
+            Point3::new(9.5 - 11.0 * lean, -11.5, 1.0),
+            Vec3::new(lean, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, -lean),
+        )
+        .unwrap();
+        let tool = made::block(&frame, [1.0, 1.0, 12.0].map(mm), &Document::default())
+            .unwrap()
+            .body;
+        let b = op(&bare, &tool, BooleanOp::Subtract);
+        let (_, ask) = asks(&b).swap_remove(0);
+        let (v, _) = blended("radius", &b, ask);
+        assert!((v - want).abs() < NEAR, "{lean}: adds {v}, not {want}");
+    }
+}
+
 /// A hole or a pin past the fill, or touching the line it ends on from outside (3.0), leaves the
 /// blend as it is without it.
 #[test]
@@ -366,7 +449,7 @@ fn a_hole_or_a_pin_past_the_fill_leaves_the_blend_alone() {
 /// the round reaches the floor at x = 9.6. Beside the round without the peg the part gains the
 /// peg's 0.08 and what lies between its foot and the round, about (9, 19.2):
 /// `0.4 int (1 - sqrt(1 - (z - 19.2)^2)) dz` over z from 20.05 to 20.15. Solidcore leaves the
-/// peg loose, two solids (#36291).
+/// peg loose, two solids, by its own test of #36291 (not run here).
 #[test]
 fn a_peg_on_a_wall_a_round_takes_is_carried_on_to_the_round() {
     let step = op(

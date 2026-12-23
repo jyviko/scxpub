@@ -328,20 +328,12 @@ struct Through {
     frame: Frame,
     /// The footprint in that frame.
     segs: Vec<Segment>,
-    /// How the cut ends in the body.
-    end: CutEnd,
-}
-
-/// How a cut under a concave round's fill ends ([`Through`]).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CutEnd {
-    /// It runs on through the body.
-    Through,
-    /// It ends in the body, all of it inside its footprint's column.
-    Blind,
-    /// It ends in the body and leaves the column (a drill's point, an undercut): the void is
-    /// taken as the body has it, and the prism opens the fill above it.
-    Shaped,
+    /// Whether the cut ends in the body.
+    blind: bool,
+    /// Whether the cut may leave its footprint's column in the body: a drill's point, an
+    /// undercut, or sides whose lean is not proved within the resolution over the cut's whole
+    /// depth. Its void is then taken as the body has it, and the prism opens the fill above it.
+    leaves: bool,
 }
 
 /// A boss's column: what of the body stands in it is put back on the round.
@@ -473,7 +465,7 @@ pub(crate) fn ahead(
                 }
             }
             // a round of one size has one section all along, so its contact is read where no
-            // loop of either face reaches: a foot in a hole or on its rim is no foot (row
+            // loop of either face seems to reach ([`clear_station`]): a foot in a hole or on its rim is no foot (row
             // `PF7469`: a hole touching the contact line beside the edge's middle). A law's is
             // read at the middle, whose value `LawWidth` measures from
             let station = match ask.size {
@@ -731,8 +723,12 @@ const STATIONS: u32 = 32;
 
 /// A parameter of the edge `curve` over `interval`, running `along`, whose section meets no loop
 /// of `faces` but those that hold an asked edge: the middle where it is clear, else the clear one
-/// nearest it among the edge's [`STATIONS`] parts. `None`, the middle, where none is. A loop is
-/// read by its box, so a clear station is clear.
+/// nearest it among the edge's [`STATIONS`] parts, 1/32 and 31/32 the last. `None`, the middle,
+/// where none is.
+///
+/// A hint of where to read the contact, not a proof that the section is clear: a loop is read by
+/// its box, one without a box is passed over, and the signs are plain floats without a margin.
+/// The feature is judged over its own footprint, wherever the contact was read.
 fn clear_station(
     body: &Brep,
     faces: [FaceId; 2],
@@ -1895,47 +1891,38 @@ fn feature(
         return Ok(
             run_on(body, &walls, planar, footbox, zone).map(|(frame, segs)| Feature {
                 support,
-                faces: walls.into_iter().collect(),
-                column: None,
                 through: Some(Through {
+                    leaves: leaves_column(body, &walls, &walls, &frame, footbox, zone),
                     frame,
                     segs,
-                    end: CutEnd::Through,
+                    blind: false,
                 }),
+                faces: walls.into_iter().collect(),
+                column: None,
             }),
         );
     }
-    let faces: Vec<FaceId> = faces.into_iter().collect();
     if !boss {
         // under a concave round's fill a cut that ends in the body stays open too, its walls
         // continued up through the fill as a through cut's are
         let through = if concave {
-            run_on(body, &walls, planar, footbox, zone).map(|(frame, segs)| {
-                let up: Vec3 = frame.z().into();
-                let reach = footbox.max_length();
-                let within = faces
-                    .iter()
-                    .all(|&f| inside_column(body, f, &walls, up, &frame, reach, zone));
-                Through {
-                    frame,
-                    segs,
-                    end: if within {
-                        CutEnd::Blind
-                    } else {
-                        CutEnd::Shaped
-                    },
-                }
+            run_on(body, &walls, planar, footbox, zone).map(|(frame, segs)| Through {
+                leaves: leaves_column(body, &faces, &walls, &frame, footbox, zone),
+                frame,
+                segs,
+                blind: true,
             })
         } else {
             None
         };
         return Ok(Some(Feature {
             support,
-            faces,
+            faces: faces.into_iter().collect(),
             column: None,
             through,
         }));
     }
+    let faces: Vec<FaceId> = faces.into_iter().collect();
     // a boss: only on a plane, its walls continued along the plane's normal (module docs)
     let Some((normal, frame, segs)) = planar else {
         return Ok(None);
@@ -2519,6 +2506,38 @@ fn run_on(
             }) && inside_column(body, w, walls, normal, &frame, reach, zone)
         })
         .then_some((frame, segs))
+}
+
+/// Whether a cut of `faces`, whose `walls` start at the footprint of `frame`, may leave the
+/// footprint's column in the body: a face is none that keeps inside it, or its lean over the
+/// cut's depth, not over the footprint alone, is not within `zone` (5e-6 over 20 is 1e-4).
+fn leaves_column(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    walls: &BTreeSet<FaceId>,
+    frame: &Frame,
+    footbox: Extent3d,
+    zone: f64,
+) -> bool {
+    let up: Vec3 = frame.z().into();
+    let mut reach = footbox.max_length();
+    // the faces that can keep inside a column (planes, cylinders, cones about it, swept walls)
+    // reach no deeper than their loops
+    for l in faces
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(scx_brep::Face::loops)
+    {
+        let Some(b) = loop_box(l) else {
+            return true;
+        };
+        for c in corners(b) {
+            reach = reach.max((c - frame.origin()).dot(up).abs());
+        }
+    }
+    !faces
+        .iter()
+        .all(|&f| inside_column(body, f, walls, up, frame, reach, zone))
 }
 
 /// Whether boss face `f` keeps inside its footprint's column (module docs): a wall a plane,
@@ -3201,23 +3220,25 @@ pub(crate) fn blend_kept(
         changes = changes.then(mapped, &step.body, |o| o);
         at = step.body;
     }
-    // the through cuts: the round less its fill in each cut's prism, `R0 \ (C \ B)`
+    // the cuts that may leave their columns: every cut's void as the body has it, taken once
+    // perf: two Booleans, for a drill's point, an undercut or a cut that leans, however many
+    let leaves = |f: &&Feature| f.through.as_ref().is_some_and(|t| t.leaves);
+    if let Some(f) = kept.features.iter().find(leaves) {
+        let void = boolean(&deleted.body, body, BooleanOp::Subtract, cx)
+            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        let step = boolean(&at, &void.body, BooleanOp::Subtract, cx)
+            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        work += void.report.work + step.report.work;
+        let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
+        carry_made(&mut made, &mut fills, &mapped, &step.body);
+        changes = changes.then(mapped, &step.body, |o| o);
+        at = step.body;
+    }
+    // the cuts under a fill: the round less its fill in each cut's prism, `R0 \ (C \ B)`
     for f in &kept.features {
-        let Some(Through { frame, segs, end }) = &f.through else {
+        let Some(Through { frame, segs, .. }) = &f.through else {
             continue;
         };
-        if *end == CutEnd::Shaped {
-            // what of the cut lies outside its column: its void whole, as the body has it
-            let void = boolean(&deleted.body, body, BooleanOp::Subtract, cx)
-                .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-            let step = boolean(&at, &void.body, BooleanOp::Subtract, cx)
-                .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-            work += void.report.work + step.report.work;
-            let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
-            carry_made(&mut made, &mut fills, &mapped, &step.body);
-            changes = changes.then(mapped, &step.body, |o| o);
-            at = step.body;
-        }
         let o = frame.origin();
         let up: Vec3 = frame.z().into();
         // the prism's furthest run, past the round and the body each way
@@ -3714,7 +3735,10 @@ fn fill_heights(
         support: f.support,
         why,
     };
-    let Some(Through { frame, segs, end }) = &f.through else {
+    let Some(Through {
+        frame, segs, blind, ..
+    }) = &f.through
+    else {
         return Err(unbounded(None));
     };
     let into = frame
@@ -3788,7 +3812,7 @@ fn fill_heights(
         exit = exit.max(behind(b));
     }
     // a cut that ends in the body has its floor among its faces, and no exit
-    if exits.is_empty() && *end == CutEnd::Through {
+    if exits.is_empty() && !*blind {
         return Err(unbounded(None));
     }
     for &g in exits {

@@ -842,6 +842,38 @@ fn an_undercut_hole_in_a_concave_round_s_band_keeps_its_void() {
     assert_eq!(faces, 13);
 }
 
+/// A drilled hole and an undercut one under the same fill, whichever comes first along the edge
+/// and whichever was cut first, each keep all of their void.
+#[test]
+fn a_drilled_hole_beside_an_undercut_one_in_a_concave_round_s_band_both_keep_their_voids() {
+    let drill = |x: f64| {
+        op(
+            &cylinder([x, 12.0, 18.0], UP, 0.5, 3.0),
+            &cone([x, 12.0, 17.5], 0.0, 0.5, 0.5),
+            BooleanOp::Union,
+        )
+    };
+    let undercut = |x: f64| {
+        op(
+            &cylinder([x, 12.0, 18.0], UP, 0.5, 3.0),
+            &cylinder([x, 12.0, 18.0], UP, 0.9, 1.0),
+            BooleanOp::Union,
+        )
+    };
+    let void = PI * 0.25 * 2.0 + PI * 0.25 * 0.5 / 3.0 + PI * 0.25 + PI * 0.81;
+    // `fill_over_disc` is the same all along the edge
+    let want = 28000.0 + 40.0 * spandrel(3.0) - void - 2.0 * fill_over_disc();
+    for both in [
+        op(&drill(18.0), &undercut(22.0), BooleanOp::Union),
+        op(&undercut(18.0), &drill(22.0), BooleanOp::Union),
+        op(&undercut(22.0), &drill(18.0), BooleanOp::Union),
+    ] {
+        let (v, faces) = step_rounded_with(&both, BooleanOp::Subtract).unwrap();
+        assert_near_closed_form(v, want);
+        assert_eq!(faces, 16);
+    }
+}
+
 /// A blind hole whose side leans to the face it is in is not continued through the fill, and is
 /// refused naming the asked edge and the hole's faces, never filled in.
 #[test]
