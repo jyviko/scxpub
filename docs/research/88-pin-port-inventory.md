@@ -151440,3 +151440,12 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   search sets a rim's cells aside for the stored edges, which it takes for the boundary with no gap.
 - sampled: none new. retries: none. slow-downs: a plane face, and a cylinder, cone or sphere, with an estimate or a mark on its rim loses the
   tighter bound and may take more cells (not measured).
+## PF7134 as built, second landing (12-23): no nearest point where only a distance is asked
+
+- A point's place on a body asks first whether a face is farther than its zone (`Surface::all_farther_than`): the certified search bounded by that distance, ended at the
+  first point within it. Only a face not proved farther is searched for the nearest point.
+- A run of points on a face, where the caller asks only that the face is within a distance, is followed by Newton from the last foot and held by its measured distance,
+  else the whole surface is searched (`Surface::foot_along`, used by a fit's look at whether its curve is off the face). It is not for a caller that reads the normal.
+- A stretch walk's first foot is certified to a tenth of the tolerance: it starts a Newton run whose own point is held to it.
+- A section's shift (`net_shift`) searches the whole surface at every sample, as before: it reads the normal at the foot. What the joins still cost is PF7464.
+- sampled: none new. retries: none. splits: none. No pin function was ported.
