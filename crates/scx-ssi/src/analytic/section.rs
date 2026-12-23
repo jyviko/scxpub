@@ -13,6 +13,7 @@ use scx_num::fmath;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::NurbsCurve;
 use scx_surface::{Closed, Cone, Cylinder, Definition, Plane, Sphere, Surface, Torus};
 
 use super::Contact::{Tangent, Transversal};
@@ -87,6 +88,22 @@ pub(crate) fn may_meet(
         (Surface::Nurbs(n), Surface::Plane(p)) => extruded::may_meet(n, ae, p, be, tol.mm()),
         (Surface::Plane(p), Surface::Nurbs(n)) => extruded::may_meet(n, be, p, ae, tol.mm()),
         _ => Vec::new(),
+    }
+}
+
+/// A place where a net that is an extrusion may meet a plane along its sweep farther than `tol` from
+/// each of the `curves` it was found to touch it along; `None` where there is none, and for any
+/// other pair ([`extruded::beside`]).
+pub(crate) fn beside_tangents(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    tol: Length,
+    curves: &[&NurbsCurve<3>],
+) -> Option<Point3> {
+    match (a, b) {
+        (Surface::Nurbs(n), Surface::Plane(p)) => extruded::beside(n, ae, p, be, tol.mm(), curves),
+        (Surface::Plane(p), Surface::Nurbs(n)) => extruded::beside(n, be, p, ae, tol.mm(), curves),
+        _ => None,
     }
 }
 

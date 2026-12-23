@@ -318,6 +318,23 @@ pub(super) fn may_meet(
     .unwrap_or_default()
 }
 
+/// A place of the net `n`, read as the extrusion it is ([`ruled`]), that may be on a plane along its
+/// sweep farther than `tol` from each of `curves` ([`parallel::beside`]).
+pub(super) fn beside(
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    plane: &Plane,
+    pe: &Extent2d,
+    tol: f64,
+    curves: &[&NurbsCurve<3>],
+) -> Option<Point3> {
+    ruled_by(n, se, |sweep| {
+        parallel::along(sweep, plane)
+            .then(|| parallel::beside(sweep, plane, pe, tol, curves))
+            .flatten()
+    })
+}
+
 /// Whether the net `n` is an extrusion ([`ruled`]) along the plane: what [`ruled`] leaves open there it
 /// does not prove, and no other closed form of the same rulings is asked (PF7402).
 pub(super) fn is_along(n: &NurbsSurface<3>, se: &Extent2d, plane: &Plane) -> bool {

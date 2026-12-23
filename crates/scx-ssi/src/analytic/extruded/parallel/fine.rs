@@ -134,6 +134,30 @@ pub(super) fn height(c: &NurbsCurve<3>, i: usize, o: Point3, n: Vec3) -> Option<
     Some(h.enclosed() / w.enclosed())
 }
 
+/// `e . n`, enclosed to twice the precision: 0 but for some 1e-290 where it is 0.
+pub(super) fn dot(e: [f64; 3], n: Vec3) -> Ivl {
+    dotted(e.map(Ball::of), n).enclosed()
+}
+
+/// `(q - p - e (to - from)) . n`: how far along `n` the point `q` is from `p` moved along `e`.
+pub(super) fn slipped([p, q]: [[f64; 3]; 2], e: [f64; 3], [from, to]: [f64; 2], n: Vec3) -> Ivl {
+    let [px, py, pz] = p;
+    let [qx, qy, qz] = q;
+    let d = [
+        Ball::between(qx, px),
+        Ball::between(qy, py),
+        Ball::between(qz, pz),
+    ];
+    let way = dotted(e.map(Ball::of), n).mul(Ball::between(to, from));
+    dotted(d, n).add(way.neg()).enclosed()
+}
+
+fn dotted([x, y, z]: [Ball; 3], n: Vec3) -> Ball {
+    x.mul(Ball::of(n.x))
+        .add(y.mul(Ball::of(n.y)))
+        .add(z.mul(Ball::of(n.z)))
+}
+
 /// Whether `c` is evaluated from the same numbers at its control points `i` and `j`.
 pub(super) fn one_point(c: &NurbsCurve<3>, i: usize, j: usize) -> bool {
     stored(c, i).is_some_and(|p| stored(c, j) == Some(p))

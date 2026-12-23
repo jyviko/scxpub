@@ -105,9 +105,10 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{Surface, SurfaceError};
 
+use crate::analytic::{self, Contact};
 use crate::error::{Refusal, SingularKind, SsiError};
 use march::Rule;
 pub(crate) use march::solve4;
@@ -747,8 +748,59 @@ fn crossing_by(
     )
 }
 
-/// [`intersect`], or [`intersect_sampled`] when `sampled`, in the pair's own frame.
+/// [`moved_in`]'s answer, refused where it is tangent curves alone for a wall along a plane that may
+/// meet the plane beside them (PF7402): a tangent curve claims to be near both surfaces, not that no
+/// crossing is beyond the coincidence from it ([`CurveBound::ToSurfaces`]), and the wall's own
+/// heights tell where one may be ([`analytic::tangents_stand`]).
+///
+/// [`CurveBound::ToSurfaces`]: traced::CurveBound::ToSurfaces
 fn moved(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    gaps: Option<[f64; 2]>,
+    crossings: &[RimCrossing],
+    res: Resolution,
+    within: Length,
+    sampled: bool,
+    refuses_loose: bool,
+    store: Option<&mut CellStore>,
+    rule: Rule,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Traced, Option<Owed>), SsiError> {
+    let (t, owed) = moved_in(
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        gaps,
+        crossings,
+        res,
+        within,
+        sampled,
+        refuses_loose,
+        store,
+        rule,
+        budget,
+        stop,
+    )?;
+    let tangent = |b: &Branch| b.contact() == Contact::Tangent;
+    if !t.branches.is_empty() && t.coincident.is_empty() && t.branches.iter().all(tangent) {
+        let tol = coincident(res, acc[0], acc[1]);
+        let curves: Vec<&NurbsCurve<3>> = t.branches.iter().map(|b| &*b.curve).collect();
+        if let Some(at) = analytic::beside_tangents([a, b], [ae, be], tol, &curves) {
+            return Err(SsiError::Unresolved { at, size: tol });
+        }
+    }
+    Ok((t, owed))
+}
+
+/// [`intersect`], or [`intersect_sampled`] when `sampled`, in the pair's own frame.
+fn moved_in(
     a: &Surface,
     ae: &Extent2d,
     b: &Surface,
