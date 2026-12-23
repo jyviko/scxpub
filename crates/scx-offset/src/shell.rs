@@ -547,7 +547,7 @@ fn seam_may_cause(body: &Brep, refusal: &OffsetError, turns: impl Fn(FaceId) -> 
         OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
             ReplaceRefusal::SeamPassed { .. },
         ))) => true,
-        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) => {
+        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }) => {
             faces.iter().any(|&f| wraps(f))
         }
         OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(

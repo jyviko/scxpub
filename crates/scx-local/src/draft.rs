@@ -1418,9 +1418,10 @@ fn passed_wall(
     e: &LocalError,
 ) -> Result<Option<MissedWall>, LocalError> {
     let named: BTreeSet<FaceId> = match e {
-        LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose { faces })) => {
-            faces.iter().copied().collect()
-        }
+        LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
+            faces,
+            ..
+        })) => faces.iter().copied().collect(),
         LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::Section {
             edge, ..
         })) => body

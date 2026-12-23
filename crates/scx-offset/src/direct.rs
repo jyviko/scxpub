@@ -752,6 +752,7 @@ fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceI
 fn topology(faces: &[FaceId]) -> OffsetError {
     OffsetError::Unsupported(crate::OffsetUnsupported::TopologyChanges {
         faces: faces.to_vec(),
+        cause: None,
     })
 }
 
