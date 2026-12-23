@@ -141,7 +141,7 @@ pub(super) fn one_point(c: &NurbsCurve<3>, i: usize, j: usize) -> bool {
 
 /// The generator's heights over a plane as a rational curve: at each control point its weight times
 /// its height, and the weight.
-pub(super) struct Fine<'a> {
+pub(in crate::analytic) struct Fine<'a> {
     knots: &'a [f64],
     degree: usize,
     points: Vec<[Ball; 2]>,
@@ -150,7 +150,7 @@ pub(super) struct Fine<'a> {
 impl<'a> Fine<'a> {
     /// The heights of `c` over the plane through `o` with normal `n` (as it is, near a unit). `None`
     /// for a weight that is not positive.
-    pub(super) fn new(c: &'a NurbsCurve<3>, o: Point3, n: Vec3) -> Option<Self> {
+    pub(in crate::analytic) fn new(c: &'a NurbsCurve<3>, o: Point3, n: Vec3) -> Option<Self> {
         let points = (0..c.points().len())
             .map(|i| weighed(c, i, o, n))
             .collect::<Option<_>>()?;
@@ -215,7 +215,7 @@ impl<'a> Fine<'a> {
     }
 
     /// The heights over `[a, b]`, enclosed.
-    pub(super) fn over(&self, [a, b]: [f64; 2]) -> Option<Ivl> {
+    pub(in crate::analytic) fn over(&self, [a, b]: [f64; 2]) -> Option<Ivl> {
         let mut all: Option<Ivl> = None;
         let last = self.points.len();
         for i in self.degree..last {

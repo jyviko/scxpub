@@ -131,7 +131,9 @@ pub(super) fn section(
     {
         return Closed::Solved(answer);
     }
+    // perf: an extrusion's net that `ruled` left open is read once more to be told as one.
     if let Surface::Nurbs(n) = s
+        && !extruded::is_along(n, se, plane)
         && let Some(answer) = swept::plane(n, se, plane, pe, tol, res.zone().mm(), order)
     {
         return Closed::Solved(answer);

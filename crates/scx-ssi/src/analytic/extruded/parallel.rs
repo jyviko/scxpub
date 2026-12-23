@@ -113,7 +113,9 @@ pub(super) fn parallel(
     let w = v_most * n.dot(along).abs() + REL_SLACK * v_most * along.length();
     let room = tol - w - sweep.off;
     // (a NaN fails the comparison)
-    let roomy = room > 0.0;
+    // The search reads the generator alone: what it leaves out is `room` off the plane there, so off it
+    // on all of a ruling only where the drift is less.
+    let roomy = room > w + sweep.off;
     if !roomy {
         return None;
     }
@@ -180,6 +182,7 @@ pub(super) fn parallel(
         drift: w + sweep.off,
         loose: loose(sweep.generator),
         lean: lean(sweep, n),
+        climb: climb(sweep, n),
         fine: None,
     };
     let told = at.told((roots, touches), slopes, &ranges, |e| {
@@ -372,6 +375,7 @@ pub(super) fn may_meet(
         drift: sweep.off,
         loose: loose(sweep.generator),
         lean: lean(sweep, *f.z()),
+        climb: climb(sweep, *f.z()),
         fine: None,
     };
     zeros
@@ -433,8 +437,10 @@ impl Found {
 /// parameter, or a stretch over which it is flat.
 struct Place {
     at: [f64; 2],
-    /// The height over all of it, enclosed.
+    /// The height over all of it and all along its rulings, enclosed.
     height: Ivl,
+    /// The height but for what the sweep climbs, which is the same on every ruling.
+    level: Ivl,
 }
 
 impl Place {
@@ -451,7 +457,11 @@ impl Place {
 
     /// Whether it is proved farther from the plane than `o`.
     fn above(&self, o: &Self) -> bool {
-        self.height.mig() > o.height.mag()
+        match (self.side(), o.side()) {
+            (Some(true), Some(true)) => self.level.lo > o.level.hi,
+            (Some(false), Some(false)) => self.level.hi < o.level.lo,
+            _ => self.height.mig() > o.height.mag(),
+        }
     }
 
     /// The one point it is, where the generator is at the plane there to the last bit: its height
@@ -482,6 +492,8 @@ struct Heights<'a> {
     loose: f64,
     /// How far along the normal the net's other rows may be from the generator moved ([`lean`]).
     lean: f64,
+    /// What the sweep adds to the generator's height, along all of a ruling ([`climb`]).
+    climb: Ivl,
     /// The heights to twice the precision, where they are read so.
     fine: Option<Fine<'a>>,
 }
@@ -525,6 +537,11 @@ impl Heights<'_> {
         mut turns: impl FnMut(Extent1d) -> Result<Vec<Place>, Left>,
     ) -> Result<Vec<Met>, Left> {
         let mut places = |a: f64, b: f64| turns(Extent1d::new(a, b).ok_or(Left::Unread)?);
+        // A touch of the generator is one of every ruling only where they are all as high.
+        let told = |m: &Met| self.place([m.t, m.t]).side().is_some();
+        if !self.even() && !touches.iter().all(told) {
+            return Err(Left::Sign);
+        }
         // The generator crosses the plane inside a stretch flat as it is there: the directrix is
         // at the crossing, where the edges of either face meet the other, not at the extreme
         // height beside it (PF5027: a spline wall leaving the plane's side at a tangent, the plane
@@ -719,12 +736,24 @@ impl Heights<'_> {
             Some(fine) => fine.over(at).unwrap_or(Ivl::whole()),
             None => self.along(self.points(at), *self.plane.frame().z()),
         };
-        let height = if self.lean == 0.0 {
+        let level = if self.lean == 0.0 {
             height
         } else {
             height + Ivl::new(-self.lean, self.lean)
         };
-        Place { at, height }
+        let height = if self.even() {
+            height
+        } else {
+            level + self.climb
+        };
+        Place { at, height, level }
+    }
+
+    /// Whether every ruling is at one height all along it, to the bit. Else a height read is all of a
+    /// ruling's, and a side told holds for the whole of it: how the wall meets the plane does not
+    /// change along it where the sides are told (PF6749).
+    fn even(&self) -> bool {
+        self.lean == 0.0 && self.climb == Ivl::from(0.0)
     }
 
     /// How far the points `q` are from the plane's origin along `n`, enclosed.
@@ -814,7 +843,7 @@ impl Heights<'_> {
     /// through, whose height is enclosed by no more than an enclosure widens zero by.
     fn on_plane(&self, t: f64) -> bool {
         let f = self.plane.frame();
-        self.lean == 0.0
+        self.even()
             && self
                 .through(t)
                 .and_then(|i| fine::height(self.sweep.generator, i, f.origin(), *f.z()))
@@ -992,9 +1021,13 @@ impl Heights<'_> {
                 && b.side() == Some(above)
                 && !p.above(a)
                 && !p.above(b)
-                && self.near(p)
             {
-                contacts.push(self.contact(p, p.at)?);
+                if self.near(p) {
+                    contacts.push(self.contact(p, p.at)?);
+                } else if !self.even() && p.height.mig() <= self.tol {
+                    // near the plane over a part of its length
+                    return Err(Left::Unread);
+                }
             }
         }
         Ok((crossings, contacts))
@@ -1147,6 +1180,13 @@ impl Heights<'_> {
                     .ok_or(Left::Sign)?,
             };
             let open = reach > 0.0;
+            // Where the rulings climb the crossing moves over `over`, and is on both surfaces: the
+            // line is no farther from them than from it, so the two bounds are not added.
+            let reach = if self.even() {
+                reach
+            } else {
+                (reach + self.drift - self.gap(t)).max(0.0)
+            };
             met.push(Met { t, reach, open });
         }
         Ok(met)
@@ -1154,11 +1194,13 @@ impl Heights<'_> {
 
     /// Where the crossing answered at `t` may be. At a knot or an end the search answers one that
     /// is there only to the heights' rounding: it is somewhere up to where the height is proved off
-    /// the plane, on each side, or up to the next of `stops`. Anywhere else, and where the
+    /// the plane, on each side, or up to the next of `stops`. So is any where the rulings are not
+    /// each at one height ([`Self::even`]): it moves along them. Anywhere else, and where the
     /// generator is on the plane there to the last bit, at `t`.
     fn rounded(&self, t: f64, stops: &[f64]) -> [f64; 2] {
         let [u0, u1] = self.sweep.u;
-        let broken = t <= u0 || t >= u1 || self.sweep.generator.knots().contains(&t);
+        let broken =
+            !self.even() || t <= u0 || t >= u1 || self.sweep.generator.knots().contains(&t);
         if !broken || self.on_plane(t) {
             return [t, t];
         }
@@ -1203,10 +1245,28 @@ fn loose(c: &NurbsCurve<3>) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// At most how far along `n` a net's rows are from the first's moved along the sweep: their control
-/// points where the net is evaluated, the stored numerators over the weights. A side of the plane
-/// told with the heights widened by that is every ruling's, whole, but for what the sweep climbs,
-/// which the drift holds. 0 where the rows are the same along `n` to the bit, and for an extrusion.
+/// What `sweep` adds to its generator's height along `n`, over all of its `v`: 0 to the bit where it
+/// runs square to `n` to the bit.
+fn climb(sweep: &Sweep<'_>, n: Vec3) -> Ivl {
+    let e = sweep.along;
+    let part = |e: f64, n: f64| Ivl::from(e) * Ivl::from(n);
+    let [v0, v1] = sweep.v;
+    let c = (part(e.x, n.x) + part(e.y, n.y) + part(e.z, n.z)) * Ivl::new(v0, v1);
+    // an enclosure widens zero by some 1e-300
+    if c.mag() <= 1e-280 { Ivl::from(0.0) } else { c }
+}
+
+/// At most how far along `n` a net's rulings are from the first row's points moved along the sweep.
+/// A side of the plane told with the heights widened by that and by the [`climb`] is every ruling's,
+/// whole. 0 where the rows are the same along `n` to the bit, and for an extrusion.
+///
+/// Two things part them. The rows' control points, where the net is evaluated (the stored
+/// numerators over the weights). And the weights: where those of one row are not the first's times
+/// one number, that row's points are other combinations of its control points. With `w_ij = r_j (1 +
+/// d) w_i0`, `|d| <= D`, the combination's coefficients differ by at most `2 D / (1 - D)` in sum, and
+/// their differences sum to zero, so the height by `D / (1 - D)` times the control heights' range
+/// (t2's control: control heights alike in both rows, a weight one float off, and the plane between
+/// what the two rows reach).
 fn lean(sweep: &Sweep<'_>, n: Vec3) -> f64 {
     let Some(net) = sweep.net else { return 0.0 };
     let (rows, weights) = (
@@ -1238,12 +1298,65 @@ fn lean(sweep: &Sweep<'_>, n: Vec3) -> f64 {
         let up = Ivl::from(*places.get(j + 1)?) - Ivl::from(*places.get(1)?);
         Some((part(d) - climb * up).mag())
     };
-    let most = (0..count)
-        .flat_map(|i| (1..cols).map(move |j| (i, j)))
+    // The weights of the point `i` at the row `j` over the first row's.
+    let ratio = |i: usize, j: usize| -> Option<Ivl> {
+        let ((_, x), (_, y)) = (at(i, 0)?, at(i, j)?);
+        Some(if x == y {
+            Ivl::from(1.0)
+        } else {
+            Ivl::from(y) / Ivl::from(x)
+        })
+    };
+    let one = Ivl::from(1.0);
+    // How far the ratios of the row `j` are from the first of them, and that from 1.
+    let turned = |i: usize, j: usize| -> Option<[f64; 2]> {
+        let (r, o) = (ratio(i, j)?, ratio(0, j)?);
+        let apart = if r == one && o == one {
+            0.0
+        } else {
+            (r / o - one).mag()
+        };
+        Some([apart, if r == one { 0.0 } else { (r - one).mag() }])
+    };
+    let each = || (0..count).flat_map(|i| (1..cols).map(move |j| (i, j)));
+    let most = each()
         .map(|(i, j)| far(i, j).unwrap_or(f64::INFINITY))
         .fold(0.0, f64::max);
+    let [apart, off] = each()
+        .map(|(i, j)| turned(i, j).unwrap_or([f64::INFINITY; 2]))
+        .fold([0.0_f64, 0.0_f64], |[a, b], [c, d]| [a.max(c), b.max(d)]);
     // an enclosure widens zero by some 1e-300
-    if most <= 1e-280 { 0.0 } else { most }
+    let most = if most <= 1e-280 { 0.0 } else { most };
+    if off == 0.0 {
+        return most;
+    }
+    if off >= 0.5 {
+        return f64::INFINITY;
+    }
+    // The control heights' range, over every row: about the first, so that no origin enters.
+    let first = at(0, 0);
+    let height = |i: usize, j: usize| -> Option<Ivl> {
+        let ((p, x), (q, y)) = (first?, at(i, j)?);
+        Some(part(core::array::from_fn(|k| match (p.get(k), q.get(k)) {
+            (Some(&p), Some(&q)) => Ivl::from(q) / Ivl::from(y) - Ivl::from(p) / Ivl::from(x),
+            _ => Ivl::whole(),
+        })))
+    };
+    let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
+    for (i, j) in (0..count).flat_map(|i| (0..cols).map(move |j| (i, j))) {
+        let h = height(i, j).unwrap_or(Ivl::whole());
+        (lo, hi) = (lo.min(h.lo), hi.max(h.hi));
+    }
+    let share = Ivl::from(apart) / (one - Ivl::from(apart));
+    // Between two rows of other weights a point is not where the sweep's parameter puts it: along the
+    // sweep by at most `off / (1 - off)` of the way.
+    let slid = Ivl::from(off) / (one - Ivl::from(off));
+    let long = match (places.get(1), places.get(cols)) {
+        (Some(&a), Some(&b)) => Ivl::from(b) - Ivl::from(a),
+        _ => Ivl::whole(),
+    };
+    let moved = share * (Ivl::from(hi) - Ivl::from(lo)) + slid * (climb * long);
+    (Ivl::from(most) + Ivl::new(0.0, moved.mag())).hi
 }
 
 /// The runs of whole spans of `sweep`'s generator inside `[a, b]` (cut at the range's ends
@@ -1367,6 +1480,6 @@ fn clip_line(
     (a <= b && a.is_finite() && b.is_finite()).then_some([a, b])
 }
 
-mod fine;
+pub(in crate::analytic) mod fine;
 #[cfg(test)]
 mod tests;

@@ -493,3 +493,47 @@ fn a_profile_crossing_a_plane_at_a_corner_ending_the_window_crosses_it_there() {
         Contact::Transversal,
     );
 }
+
+/// PF7402: a parabolic profile that dips under a plane along its sweep by less than the tolerance
+/// crosses it twice, `sqrt(d)` to each side of its middle. One tangent ruling stands for both only
+/// where they are within the tolerance of it: else this reader has no answer. A touch and a miss
+/// within the tolerance are one ruling still.
+#[test]
+fn a_dip_whose_crossings_are_apart_is_not_read_as_one_contact() {
+    let p = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::Z).unwrap());
+    for (dip, one) in [
+        (0.0, true),
+        (-0.4 * TOL, true),
+        (0.01 * TOL * TOL, true),
+        (100.0 * TOL * TOL, false),
+        (0.4 * TOL, false),
+    ] {
+        let n = swept(
+            &[
+                [-1.0, 1.0 - dip, 0.0],
+                [0.0, -1.0 - dip, 0.0],
+                [1.0, 1.0 - dip, 0.0],
+            ],
+            None,
+        );
+        for order in [Order::PlaneSecond, Order::PlaneFirst] {
+            let got = plane(
+                &n,
+                &rect(0.0, 0.0, 1.0, 1.0),
+                &p,
+                &rect(-10.0, -10.0, 10.0, 10.0),
+                TOL,
+                RES,
+                order,
+            );
+            match got {
+                Some(got) => {
+                    let got = curves(got);
+                    assert!(one && got.len() == 1, "{dip}: {got:?}");
+                    assert!(ruling(&got[0]).0[0].abs() <= 0.2 * TOL, "{dip}: {got:?}");
+                }
+                None => assert!(!one, "{dip}: no answer"),
+            }
+        }
+    }
+}

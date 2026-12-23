@@ -1113,6 +1113,7 @@ fn two_crossings_are_one_through_a_seam_only_where_they_are_within_the_tolerance
         drift: 0.0,
         loose: 0.0,
         lean: 0.0,
+        climb: scx_num::interval::Ivl::from(0.0),
         fine: None,
     };
     for (part, n) in [(0.4, 2), (0.6, 3), (0.8, 3)] {
@@ -1346,6 +1347,10 @@ fn a_wall_is_read_from_the_numerators_it_is_evaluated_from() {
                 let got = super::super::ruled(&net, &se, plane, &pe, TOL, order);
                 assert!(got.is_none(), "{got:?}");
             }
+            // the first row's crossings, 5.25e-9 to each side of the middle, are at z = 0
+            let s = Surface::Nurbs(Arc::new(net));
+            let arms = [-5.25e-9, 5.25e-9].map(|x| Point3::new(1.0 + x, 1.0, 0.0));
+            holds_or_says([&s, &p], [&se, &pe], &arms);
             continue;
         }
         let s = Surface::Nurbs(Arc::new(net));
@@ -1411,6 +1416,7 @@ fn a_spent_search_is_not_asked_again() {
         drift: 0.0,
         loose: 0.0,
         lean: 0.0,
+        climb: scx_num::interval::Ivl::from(0.0),
         fine: None,
     };
     let (over, normal) = (
@@ -1604,6 +1610,7 @@ fn crossings_at_the_next_float_are_one_only_between_opposite_sides() {
             drift: 0.0,
             loose: 0.0,
             lean: 0.0,
+            climb: scx_num::interval::Ivl::from(0.0),
             fine: None,
         };
         let roots = [1.0_f64, 1.0_f64.next_up()].map(super::Found::at);
@@ -1642,6 +1649,124 @@ fn the_rulings_a_pair_may_meet_on_are_told_where_nothing_was_found() {
             for &[a, b] in &open {
                 assert!((a.x - b.x).abs() < 1e-12 && (a.x * a.x - d).abs() < 2e-5);
                 assert!((b.z - a.z).abs() > 1.9, "{open:?}");
+            }
+        }
+    }
+}
+
+/// Each of the points `at`, on both surfaces, is within the tolerance of what the entry point answers
+/// for the pair in both orders, or it answers nothing and says so by an error (PF7402).
+fn holds_or_says([a, b]: [&Surface; 2], [ae, be]: [&Extent2d; 2], at: &[Point3]) {
+    for (x, xe, y, ye) in [(a, ae, b, be), (b, be, a, ae)] {
+        let within = Length::from_mm(TOL);
+        let mut budget = Budget::new(1 << 40);
+        let (acc, stop) = (acc(), Stop::new());
+        let got = crate::intersect(x, xe, y, ye, acc, res(), within, &mut budget, &stop);
+        let curves: Vec<(Curve, Extent1d)> = match &got {
+            Err(_) => continue,
+            Ok(crate::Answer::Closed(Intersection::Pieces { curves, .. })) => {
+                curves.iter().map(|c| (c.curve.clone(), c.span)).collect()
+            }
+            Ok(crate::Answer::Closed(_)) => Vec::new(),
+            Ok(crate::Answer::Traced(t)) => t
+                .branches
+                .iter()
+                .map(|b| (Curve::Nurbs(b.curve.clone()), b.curve.domain()))
+                .collect(),
+        };
+        for &q in at {
+            // the chords of 4096 steps: a line's own, and a branch's to far under the tolerance here
+            let near = curves.iter().any(|(c, e)| {
+                let step = |k: i32| c.point(e.min() + e.length() * f64::from(k) / 4096.0);
+                (0..4096).any(|k| super::off(q, [step(k), step(k + 1)]) <= TOL)
+            });
+            assert!(near, "{q:?} is on both and not answered: {got:?}");
+        }
+    }
+}
+
+/// A net of degrees 2 and 1 whose control heights are the same in both rows, one weight a float under
+/// 1 in the first and one over in the second (t2's control, PF6749). With `s = 2 u - 1` and `d` a
+/// float's step the second row's height over the plane is `(s^2 - d (1 - s^2) / 2) / W`: two roots
+/// `s^2 = d / (2 + d)`, 1.054e-8 to each side of the middle, over ten tolerances. The first row's is
+/// `s^2 + d (1 - s^2) / 2` over its weight: it misses. No one ruling is the wall's: the closed form
+/// says nothing, and the entry point answers both arms or refuses, in both orders, with the rows
+/// turned round and with an extent that keeps one arm or half the wall. With the weights alike in
+/// both rows there is one touch, or none, or two lines, all along the wall.
+#[test]
+fn a_wall_whose_weights_change_along_it_has_no_ruling_for_its_section() {
+    let d = f64::EPSILON;
+    let p = plane(Point3::new(0.0, 1.0, 0.0), Vec3::Y, Vec3::Z);
+    let Surface::Plane(flat) = &p else {
+        panic!("a plane")
+    };
+    let x = (d / (2.0 + d)).sqrt();
+    // the plane's first axis is `z`, its second `x`
+    let whole = rect(-5.0, -5.0, 5.0, 5.0);
+    let right = rect(-5.0, 1.0, 5.0, 5.0);
+    let net = |w: [f64; 2], turned: bool| {
+        let mut rows = [(0.0, w[0]), (1.0, w[1])];
+        if turned {
+            rows.reverse();
+        }
+        let points = [[0.0, 2.0], [1.0, 0.0], [2.0, 2.0]];
+        let mut hs = Vec::new();
+        let mut ws = Vec::new();
+        for (i, [x, y]) in points.into_iter().enumerate() {
+            for (z, w) in rows {
+                let w = if i == 1 { w } else { 1.0 };
+                hs.push([x * w, y * w, z * w]);
+                ws.push(w);
+            }
+        }
+        scx_nurbs_surface::NurbsSurface::from_homogeneous(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(3, 2, hs).unwrap(),
+            scx_nurbs_surface::Net::new(3, 2, ws).unwrap(),
+        )
+        .unwrap()
+    };
+    for turned in [false, true] {
+        // the half of the wall that holds the second row
+        let half = if turned {
+            rect(0.0, 0.0, 1.0, 0.5)
+        } else {
+            rect(0.0, 0.5, 1.0, 1.0)
+        };
+        for se in [rect(0.0, 0.0, 1.0, 1.0), half] {
+            for (pe, arms) in [(whole, vec![-x, x]), (right, vec![x])] {
+                let n = net([1.0 - d, 1.0 + d], turned);
+                for order in [Order::PlaneSecond, Order::PlaneFirst] {
+                    let got = super::super::ruled(&n, &se, flat, &pe, TOL, order);
+                    assert!(got.is_none(), "{turned}: {got:?}");
+                }
+                let arms: Vec<Point3> = arms
+                    .into_iter()
+                    .map(|x| Point3::new(1.0 + x, 1.0, 1.0))
+                    .collect();
+                let s = Surface::Nurbs(Arc::new(n));
+                holds_or_says([&s, &p], [&se, &pe], &arms);
+            }
+        }
+        let se = rect(0.0, 0.0, 1.0, 1.0);
+        // alike in both rows: over the plane by d / 2, on it, and past it by as much
+        for (w, off) in [(1.0 - d, None), (1.0, Some(0.0)), (1.0 + d, Some(x))] {
+            let s = Surface::Nurbs(Arc::new(net([w, w], turned)));
+            for got in entered([&s, &p], [&se, &whole], acc(), res()) {
+                let Closed::Solved(Intersection::Pieces { curves, .. }) = &got else {
+                    panic!("{w}: {got:?}")
+                };
+                let mut xs: Vec<f64> = curves.iter().map(|c| ends(c)[0].x - 1.0).collect();
+                xs.sort_by(f64::total_cmp);
+                let right = match off {
+                    Some(x) if x > 0.0 => {
+                        matches!(xs[..], [a, b] if (a + x).abs() <= 1e-10 && (b - x).abs() <= 1e-10)
+                    }
+                    _ => matches!(xs[..], [a] if a.abs() <= 1e-9),
+                };
+                assert!(right, "{w}: {xs:?}");
+                assert!(curves.iter().all(|c| (c.span.length() - 1.0).abs() <= 1e-9));
             }
         }
     }

@@ -318,6 +318,12 @@ pub(super) fn may_meet(
     .unwrap_or_default()
 }
 
+/// Whether the net `n` is an extrusion ([`ruled`]) along the plane: what [`ruled`] leaves open there it
+/// does not prove, and no other closed form of the same rulings is asked (PF7402).
+pub(super) fn is_along(n: &NurbsSurface<3>, se: &Extent2d, plane: &Plane) -> bool {
+    ruled_by(n, se, |sweep| Some(parallel::along(sweep, plane))).unwrap_or(false)
+}
+
 /// `f` of the extrusion the net `n` is over `se` ([`ruled`]), `None` where it is not one.
 fn ruled_by<T>(
     n: &NurbsSurface<3>,
@@ -777,7 +783,7 @@ fn dedup(mut poly: Vec<Point2>) -> Vec<Point2> {
     poly
 }
 
-mod parallel;
+pub(super) mod parallel;
 
 #[cfg(test)]
 mod tests;
