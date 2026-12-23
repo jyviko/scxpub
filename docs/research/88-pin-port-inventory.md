@@ -152811,11 +152811,14 @@ pin-shape: none.
   is added. A turn that is not told from the limit is cut; that proves no crease.
 - The rounding of the rates themselves (the path's curvature, a rail's crossing and heading, the quotients they go through) is
   carried into the bound, each allowance derived where it is taken: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
-- A ramp's end that is no joint gets a station and is read, under a law or a rail. Cuts are read again after stations are added.
+- A ramp's end that is no joint is read, under a law or a rail, and keeps a station where the walls step there or their turn is not
+  told. A run of its two mitres alone has none: it is one ruled wall. Cuts are read again after stations are added.
 - A joint across which the section moves on as it came, to a few roundings, is not cut (PF6369), also where it turns back.
 - A joint turned by less than half a degree is run across by one skin. How far that skin then runs from the wall is computed on
   the stations with the skin's own fitter (module `kink`), and stations are added, each spacing at most 1.5 times the one
-  nearer the joint, until it is within half the zone; where none hold it the skin is cut there. The rule before, a fixed eighth
+  nearer the joint, until it is within half the zone; where none hold it the skin is cut there. The spacing grows through the
+  stations there are, and one that crowds the joint gives way: stopped at such a one, a whole cell stood beside a tiny one, the
+  miss grew with every halving (6e-4 to 0.2 mm) and four joints of a fitted helix were cut in Prove. The rule before, a fixed eighth
   of the nearest spacing with doubling ones, was sampled on a spline with its knots at the stations; the skin's are averaged,
   and a bar whose rails turn by 0.499 degrees stood 3.8e-5 mm off.
 - slow-downs: laid again where a station is added (`// perf:`). Sweep alone, instructions, Sample, before / after / pin: the
