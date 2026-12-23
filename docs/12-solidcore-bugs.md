@@ -1709,8 +1709,9 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 | 400 | 3 | 9e-6 | -0.36180 | -0.36180 |
 
 - The same with one leg or none. At h = 0 it is exact. At h = 1.1e-5, past the resolution, solidcore refuses the sweep (status 1001). Its own check says nothing of the bodies it builds.
-- scx (main, 12-23): carries the fault, in sweep and in revolve. Full is clean; the edges record up to h / 2, the volume nothing. At h = 1.1e-5 it turns the true cone and is exact.
-- Evidence: a print over 576 sweeps and 96 revolves in scx, and the sweeps of one sense in solidcore. No test in the tree yet: the fix brings them.
+- scx (before PF7446): the same volumes, in sweep and in revolve. Full is clean; the edges record up to h / 2, the volume nothing. At h = 1.1e-5 it turns the true cone and is exact.
+- scx (PF7446): the same plane, and the body records what it moves (`Brep::removed`, with its warning): at most `T R L h / 4`, `R` the farther end's distance from the axis and `L` the side's width. The volume stays off by the formula above, within that. At h = 0 nothing is recorded.
+- Evidence: a print over 576 sweeps and 96 revolves in scx, and the sweeps of one sense in solidcore. Tests: scx-make `a_nearly_square_side_swept_round_a_bend_records_the_volume_it_moves` and its revolved and leaning-section twins.
 - Row: PF7446 (scx's own fix). Seen: pin 6fc7c8262c. Not asked: solidcore's revolve.
 
 ## Wrong intersections, projections and sections

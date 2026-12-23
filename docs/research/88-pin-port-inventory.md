@@ -150724,3 +150724,24 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
   them in both ask orders.
 - sampled: none new. retries: the same one, `ScxRetry`, now at `starts`: noted once, at the first restart, and settled from there
   (`two_restarts_leave_one_retry_on_the_result_and_none_pending`); at most one start for each group, as before.
+
+
+## PF7446 as built (12-23): a nearly square turned side records the volume its plane moves
+
+- Case: a straight side that rises along the axis by at most the resolution, turned by a sweep's bend or a revolve. It is laid on the plane at
+  its middle height, and the body's volume is off by `theta h l^2 / 12` (rise `h`, width `l`): 0.36 mm3 at `l` 401, `h` 9e-6 over 3 radians.
+  Nothing said so. The pin's sweep does the same (docs/12 `nearly-square-side-turned-on-its-mean-plane`).
+- Now one rule at all four places (`flat_side::lies_flat`): the sweep's wall, its wall of a leaning section, its walls past a bend's axis, and
+  the revolve. The plane stays, and `flat_side::flattened` records what lies between it and the true wall, `theta R l h / 4`. That counts what
+  is above and below the plane together, so it holds for a body that later loses part of the wall. Rise 0, to rounding, is the exact plane.
+  `Mass::removed` sums these bounds, so the volume states it; the volume itself stays off by the formula above.
+- Also recorded: a revolved tip within the resolution of the axis, put on it (`flat_side::onto_axis`). 3e-6 off it gained 1.5e-6 mm3 unsaid.
+- **Why the plane, not the cone.** Measured at widths 42 and 402, rises 1e-9 to 9e-6. The cone is refused (`NeedsFit`) at 402 from 1e-6 down and
+  at 42 from 1e-8 down: a cone carries its half-angle, whose rounding beside a right angle moves the rim. Rounding a pocket's mouth on one did
+  not finish in 120 s. The line's own revolution (tried in sweep) is exact at every rise, but most such rounds are refused (`NotPlanar`), and
+  about half the flush unions. On the plane they all build. The cone's rounds fail the same way at rises of 1.1e-5 to 1e-3, where it is the wall.
+- Tests: scx-make `a_nearly_square_side_swept_round_a_bend_records_the_volume_it_moves`, `a_nearly_square_side_revolved_records_the_volume_it_moves`,
+  `a_nearly_square_side_of_a_leaning_section_records_the_volume_it_moves`, `a_revolved_tip_put_on_the_axis_records_the_volume_it_gains`, and the
+  existing `a_nearly_square_side_cut_at_a_mitred_bends_axis_records_its_plane` held to the record; scx-blend
+  `a_pocket_in_a_nearly_square_turned_side_is_cut_and_rounded`.
+- sampled: none. retries: none. splits: none added. solidcore bugs: the one above.
