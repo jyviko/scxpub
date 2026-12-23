@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::seam::plane_crossings_at;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
@@ -1387,7 +1387,7 @@ impl Met<'_, '_> {
         // The cut bounds the target's face, whose own foot may fall outside it by the image's
         // recorded gap: the image says where on the face it is.
         let mut uses = l.edge.uses_on(|f| f.id() == face);
-        let Some(UseGeom::Pcurve { curve, .. }) = uses.next().map(|u| u.geom()) else {
+        let Some(UseGeom::Pcurve { curve, .. }) = uses.next().map(Use::geom) else {
             return Ok(None);
         };
         let on = curve.point(t);
