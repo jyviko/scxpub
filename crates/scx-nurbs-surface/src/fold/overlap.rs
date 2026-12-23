@@ -58,6 +58,8 @@ pub(super) struct Ask<'a> {
     pub(super) stop: &'a Stop,
     /// The most pieces examined past those given.
     pub(super) pieces: usize,
+    /// Whether to ask [`Overlap::Beside`].
+    pub(super) beside: bool,
 }
 
 /// The answer.
@@ -135,11 +137,13 @@ pub(super) fn overlap(
                 }
             }
         }
-        if beside(
-            mixed.iter().chain(&idle).chain(&along).chain(&against),
-            ask,
-            budget,
-        )? {
+        if ask.beside
+            && beside(
+                mixed.iter().chain(&idle).chain(&along).chain(&against),
+                ask,
+                budget,
+            )?
+        {
             return Ok(Overlap::Beside);
         }
         // a piece at the trims matters where it may lie over the other orientation

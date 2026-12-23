@@ -798,6 +798,8 @@ impl NurbsSurface<3> {
             zone,
             stop,
             pieces: 2 * MAX_PIECES,
+            // it would be undecided too
+            beside: false,
         };
         Ok(match overlap(patches, &ask, side, budget)? {
             Overlap::Shallow => PlanarFold::Unfolded,

@@ -27,16 +27,19 @@
 //!
 //! Sheets that cross each other are not looked for here.
 //!
-//! **The search.** Cells of the parameters, from the spans down by halves. Each is judged with the
-//! cells of its size round it, across knots and halving lines, less those proved outside the
-//! trims. It is left where the test above says so; where all of them lie in a slab thinner than
-//! the zone they are asked [`super::overlap`]; else it is halved, along the parameter that
-//! carries it farther across the slab. A fold in a part no larger than a cell is in the
-//! cells round the one it touches, so it is not lost between two that are each narrow.
+//! **The search.** First the net's own steps, with no patch formed ([`super::steps`]): most nets
+//! end there, pipe walls and other sweeps of circles among them. Then cells of the parameters,
+//! from the spans left down by halves. Each is judged with the cells of its size round it, across
+//! knots and halving lines, less those proved outside the trims: the four blocks of cells round its
+//! corners each by the normals and the room. A block left is halved: along the parameter the normal
+//! turns the more along while the sheet bends widely, else along the one that carries it farther
+//! across its slab. Once a block lies in a slab thinner than the zone, or is thin, and its normals
+//! are seen to turn over, slabs are laid about the turn, the larger cells round it are cut to them
+//! and they are asked [`super::overlap`] ([`Search::about_the_turn`]).
 //!
-//! A sheet that leans leaves the slab beside its fold, and cells are of fixed sizes: where both
-//! orientations are there and one is shallow, the slab is laid once more about the turn and the
-//! larger cells round it are cut to it ([`Search::about_the_turn`]).
+//! Where a cell's normal is seen to turn over in a bend closer than an eighth of the zone, its place
+//! is looked at on its own at once ([`Search::probed`]). That only finds folds: one not found there
+//! is left to the search.
 //!
 //! **What an answer says.** [`CurvedFold::Folds`] is a proof. [`CurvedFold::NotFound`] says that
 //! the search ended and that nothing was left open: it is a search of the cells it made, not a
@@ -44,12 +47,14 @@
 //! settle: the overlap neither proved nor excluded, a normal or a weight lost in rounding, or
 //! more cells than [`MAX_CELLS`] or work than [`MOST_WORK`]. A fold across the two ends of a closed surface is not looked for.
 
+use core::cell::OnceCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
-use scx_algo::bernstein::{Bounded, Bounded3};
+use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Poly3};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::eft::less_product;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{acos, asin, cos, sin};
 use scx_num::matrix::Matrix;
@@ -61,6 +66,7 @@ use super::local::Place;
 use super::overlap::{Ask, Overlap, overlap};
 use super::planar::{Piece, TrimSide, Turn, charge, form_work};
 use super::regular::{MAX_REGULARITY_PATCHES, reduced_normal};
+use super::steps::{ALIKE, NOTHING, Ways};
 use crate::{NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
 /// The answer of [`NurbsSurface::curved_fold`].
@@ -81,8 +87,9 @@ pub enum CurvedFold {
 const MAX_CELLS: usize = MAX_REGULARITY_PATCHES;
 
 /// The most work of one surface's search: past it the answer is [`CurvedFold::Undecided`]. The
-/// folds of the tests take up to 164,000, and sound sheets not close to one under 40,000.
-const MOST_WORK: u64 = 250_000;
+/// folds of the tests take up to 66,000 but for one, and of the 234 curved nets of SolidCraft's
+/// replayed calls as many are cleared within 60,000 as within 250,000.
+const MOST_WORK: u64 = 100_000;
 
 /// The most pieces one slab's search examines past those it is given, and at the last asking: an
 /// open slab is asked again on halves of its cells.
@@ -93,18 +100,40 @@ const SLAB_PIECES: [usize; 2] = [250, 1_500];
 const ASKED_AGAIN: usize = 6;
 const LONGER: f64 = 16.0;
 
+/// How often longer than wide the image of a cell asked of a slab is at most: a fold shows on any
+/// stretch of its line as wide as it is, and a longer one costs as many more pieces.
+const SLENDER: f64 = 4.0;
+
+/// The cosine of the angle normals are seen to turn by where two sheets may lie over each other:
+/// 100 degrees, below the 115 they do (module docs).
+const TURNED: f64 = -0.173;
+
+/// How many zones wide the cells asked about a turn are together, at least: a fold is wider than
+/// one.
+const REACH: f64 = 8.0;
+
 /// The cosine of the half angle of a cone of normals that holds no fold: 57.5 degrees, below
 /// `90 - atan(2 / pi)` (module docs).
 const NARROW: f64 = 0.537_3;
 
 /// How often larger than its rounding a normal must be to have a direction.
-const CLEAR: f64 = 1e3;
+pub(super) const CLEAR: f64 = 1e3;
 
 /// How often the slab is laid again about a turn, and the halvings that cut cells to it.
 const LAID: usize = 4;
 const CUTS: usize = 5;
 
-/// The most pieces cut for one slab.
+/// The parts of the zone under which a piece partly in a slab is left out of it.
+const SCRAP: f64 = 0.125;
+
+/// How far inside a cell's sides its normals are read, as a share of it: a side may be a point.
+const ASIDE: f64 = 1.0 / 32.0;
+
+/// The halvings toward the place where the normal turns over, and the most such places looked at.
+const TURN_HALVINGS: usize = 30;
+const PROBES: usize = 32;
+
+/// The most halvings for one slab.
 const MAX_CUT: usize = 2_000;
 
 /// The place of a cell: how often the spans are halved along each parameter, and its number
@@ -121,9 +150,17 @@ fn halved(([lu, lv], [iu, iv]): Key, axis: ParamAxis) -> [Key; 2] {
 
 /// Directions within an angle of an axis.
 #[derive(Clone, Copy)]
-struct Cone {
+pub(super) struct Cone {
     axis: Vec3,
     half: f64,
+}
+
+impl Cone {
+    /// The directions whose cosine to `axis` is `cosine` or more, computed, `off` more each way.
+    pub(super) fn within(axis: Vec3, cosine: f64, off: f64) -> Self {
+        let half = acos(cosine.min(1.0)) + off + 1e-7;
+        Self { axis, half }
+    }
 }
 
 /// The cone of the values of a form with the coefficients `c`, each within `err` of its own,
@@ -145,8 +182,7 @@ fn cone(c: impl Iterator<Item = Vec3> + Clone, err: f64) -> Option<Cone> {
     if !(least > CLEAR * err && least > 0.0 && cosine > 0.0) {
         return None;
     }
-    let half = acos(cosine.min(1.0)) + 2.0 * err / least + 1e-7;
-    Some(Cone { axis, half })
+    Some(Cone::within(axis, cosine, 2.0 * err / least))
 }
 
 /// The cone that holds each of `cones`, by the mean of their axes.
@@ -160,35 +196,36 @@ fn joined(cones: &[Cone]) -> Option<Cone> {
     Some(Cone { axis, half })
 }
 
-/// The cone of the cross products of two cones' directions.
-fn crossed(a: Cone, b: Cone) -> Option<Cone> {
+/// The cone of the cross products `u x v` of two cones' directions, each turned to the axes' side.
+///
+/// The direction of `u x V` lies as far from that of `U x V` as `u` and `U` are apart seen along
+/// `V`: for `u` within `a` of `U`, which stands at `t` to `V`, that is `asin(sin a / sin t)` at
+/// most. Then `v` for `V`, with `u` at `t - a` or more to it. In either order.
+pub(super) fn crossed(a: Cone, b: Cone) -> Option<Cone> {
     let c = a.axis.cross(b.axis);
-    // each unit vector is within its chord of its axis, so the product is within their sum
-    let off = 2.0 * (sin(0.5 * a.half) + sin(0.5 * b.half));
-    let sine = off / c.length();
+    let sine = c.length();
     let axis = c.normalized()?.as_vec();
-    (sine < 1.0).then(|| Cone {
+    let t = asin(sine.min(1.0)) - 1e-7;
+    let seen = |a: f64, t: f64| {
+        let s = sin(a) / sin(t);
+        (a < t && s < 1.0).then(|| asin(s))
+    };
+    let turned = |a: f64, b: f64| Some(seen(a, t)? + seen(b, t - a)?);
+    let half = match (turned(a.half, b.half), turned(b.half, a.half)) {
+        (Some(x), Some(y)) => x.min(y),
+        (x, y) => x.or(y)?,
+    };
+    Some(Cone {
         axis,
-        half: asin(sine) + 1e-7,
+        half: half + 1e-7,
     })
 }
 
-fn narrow(cones: &[Option<Cone>]) -> bool {
+pub(super) fn narrow(cones: &[Option<Cone>]) -> bool {
     let all: Option<Vec<Cone>> = cones.iter().copied().collect();
     all.as_deref()
         .and_then(joined)
         .is_some_and(|c| c.half < core::f64::consts::FRAC_PI_2 && cos(c.half) > NARROW)
-}
-
-/// The steps of a net of `rows` by `cols` points along each parameter.
-fn steps(points: &[Vec3], cols: usize) -> [impl Iterator<Item = Vec3> + Clone + '_; 2] {
-    let step = move |i: usize, by: usize| Some(*points.get(i + by)? - *points.get(i)?);
-    let along = move |by: usize| {
-        (0..points.len())
-            .filter(move |i| by == cols || i % cols + 1 != cols)
-            .filter_map(move |i| step(i, by))
-    };
-    [along(cols), along(1)]
 }
 
 /// The coefficients of a form of vectors, and their error.
@@ -200,22 +237,162 @@ fn coefficients(f: &Bounded3) -> (Vec<Vec3>, f64) {
     (c, (x.err + y.err + z.err) * (1.0 + gamma(4)))
 }
 
-/// The cone of a cell's normals: by the steps of its net where it has no weights, a product of
-/// two sums with positive factors, and by the reduced normal's own coefficients.
-fn normals(cell: &Cell) -> Option<Cone> {
-    if cell.w.is_none() {
-        let (points, err) = coefficients(&cell.p);
-        let (_, dv) = cell.p.x.f.degrees();
-        let [u, v] = steps(&points, dv + 1);
-        let by_steps = cone(u, 2.0 * err).zip(cone(v, 2.0 * err));
-        if let Some(c) = by_steps.and_then(|(u, v)| crossed(u, v))
-            && c.half < 0.35
-        {
-            return Some(c);
+/// The cones of a cell's two partials, by the steps of its net where its weights are none or
+/// change along one parameter only, but for `spread` ([`super::steps`]); `None` for others.
+fn ways(cell: &Cell, zone: f64) -> Option<[Cone; 2]> {
+    let (points, err) = coefficients(&cell.p);
+    let (du, dv) = cell.p.x.f.degrees();
+    let cols = dv + 1;
+    #[allow(clippy::cast_precision_loss)] // control points
+    let nothing = NOTHING * zone / (du + dv + 2) as f64;
+    let size = points.iter().map(|p| p.length()).fold(0.0, f64::max);
+    // the weight each point is taken by along the parameter they change along, and the error that
+    // leaves
+    let (along, weights, more) = match &cell.w {
+        None => (None, Vec::new(), 0.0),
+        Some(w) => {
+            let c = w.f.coefficients();
+            let (least, most) = (w.f.min_coefficient(), w.f.max_coefficient());
+            if least <= w.err {
+                return None;
+            }
+            let spread = |of: &dyn Fn(usize) -> usize| {
+                let off = c.iter().enumerate().map(|(k, w)| {
+                    let first = c.get(of(k)).copied().unwrap_or(f64::NAN);
+                    (w - first).abs()
+                });
+                off.fold(0.0, f64::max)
+            };
+            let (by_u, by_v) = (spread(&|k| k - k % cols), spread(&|k| k % cols));
+            let (along, spread) = if by_u <= by_v {
+                (ParamAxis::U, by_u)
+            } else {
+                (ParamAxis::V, by_v)
+            };
+            if spread > ALIKE * least {
+                return None;
+            }
+            let ratio = most / least;
+            let more = 16.0 * (spread + w.err) * size * most.max(1.0) * ratio * ratio;
+            (Some(along), c.to_vec(), more)
+        }
+    };
+    let mut both = [Ways::default(), Ways::default()];
+    for (axis, by, ways) in [(ParamAxis::U, cols), (ParamAxis::V, 1)]
+        .into_iter()
+        .zip(&mut both)
+        .map(|((axis, by), ways)| (axis, by, ways))
+    {
+        let ends = (0..points.len()).filter(|k| by == cols || k % cols != dv);
+        for k in ends {
+            let (Some(&a), Some(&b)) = (points.get(k), points.get(k + by)) else {
+                continue;
+            };
+            let (d, e) = if along == Some(axis) {
+                let (v, w) = (*weights.get(k)?, *weights.get(k + by)?);
+                let most = v.max(w);
+                (
+                    b * v - a * w,
+                    2.0 * most * err + gamma(4) * 2.0 * most * size,
+                )
+            } else {
+                (b - a, 2.0 * err + gamma(2) * 2.0 * size)
+            };
+            ways.take(d, e + more, nothing);
         }
     }
-    let (c, err) = coefficients(&reduced_normal(&cell.p, cell.w.as_ref())?);
-    cone(c.iter().copied(), err)
+    let [u, v] = &both;
+    Some([
+        super::steps::joined([u].into_iter())?,
+        super::steps::joined([v].into_iter())?,
+    ])
+}
+
+/// The cone of a cell's normals by the coefficients of the reduced normal.
+///
+/// With a side drawn to a point, the forms are taken about that point and the side's own values,
+/// no longer than a rounding, as 0 ([`super::steps`], steps of no length): then `N'` and its
+/// rounding are 0 on that side too, its row of coefficients is left out, and the others hold
+/// every normal off the side.
+fn normals(cell: &Cell, zone: f64) -> Option<Cone> {
+    let pole = drawn_to_a_point(cell, zone);
+    let moved;
+    let p = match pole {
+        Some((side, at)) => {
+            moved = about(cell, side, at)?;
+            &moved
+        }
+        None => &cell.p,
+    };
+    let n = reduced_normal(p, cell.w.as_ref())?;
+    let (c, err) = coefficients(&n);
+    let (du, dv) = n.x.f.degrees();
+    let on = |k: &usize| pole.is_none_or(|(side, _)| !on_side(*k, du, dv, side));
+    let held = (0..c.len()).filter(on);
+    cone(held.filter_map(|k| c.get(k).copied()), err)
+}
+
+/// Whether the coefficient `k` of a form of degrees `du` and `dv` is of the side `(axis, high)`.
+fn on_side(k: usize, du: usize, dv: usize, (axis, high): (ParamAxis, bool)) -> bool {
+    let (i, last) = match axis {
+        ParamAxis::U => (k / (dv + 1), du),
+        ParamAxis::V => (k % (dv + 1), dv),
+    };
+    i == if high { last } else { 0 }
+}
+
+/// The side of a cell drawn to a point, and that point from the cell's base.
+fn drawn_to_a_point(cell: &Cell, zone: f64) -> Option<((ParamAxis, bool), Vec3)> {
+    let (points, err) = coefficients(&cell.p);
+    let (du, dv) = cell.p.x.f.degrees();
+    let w = cell.w.as_ref().map(|w| w.f.coefficients());
+    let least = cell.least_weight();
+    let at = |k: usize| {
+        let w = w.and_then(|w| w.get(k)).copied().unwrap_or(1.0);
+        points.get(k).map(|&p| p / w)
+    };
+    let sides = [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .flat_map(|a| [(a, false), (a, true)]);
+    sides
+        .filter_map(|side| {
+            let mut on = (0..points.len()).filter(|&k| on_side(k, du, dv, side));
+            let first = at(on.next()?)?;
+            on.all(|k| at(k).is_some_and(|p| (p - first).length() + err / least < NOTHING * zone))
+                .then_some((side, first))
+        })
+        .next()
+}
+
+/// The forms of a cell about `at`, which its `side` is drawn to, that side's values 0.
+fn about(cell: &Cell, side: (ParamAxis, bool), at: Vec3) -> Option<Bounded3> {
+    let w = cell.w.as_ref();
+    let most = w.map_or(1.0, |w| w.f.max_coefficient() + w.err);
+    let of = |c: &Bounded, by: f64| {
+        let (du, dv) = c.f.degrees();
+        let mut lost = 0.0_f64;
+        let moved = c.f.coefficients().iter().enumerate().map(|(k, &x)| {
+            if on_side(k, du, dv, side) {
+                return Some(0.0);
+            }
+            let w = match w {
+                Some(w) => *w.f.coefficients().get(k)?,
+                None => 1.0,
+            };
+            let (x, e) = less_product(x, by, w);
+            lost = lost.max(e);
+            Some(x)
+        });
+        let f = Bernstein2::new(du, dv, moved.collect::<Option<Vec<f64>>>()?).ok()?;
+        let err =
+            c.err + lost + w.map_or(0.0, |w| w.err) * by.abs() + f64::EPSILON * most * by.abs();
+        Some(Bounded {
+            f,
+            err: err * (1.0 + gamma(8)),
+        })
+    };
+    let [x, y, z] = components(&cell.p);
+    Some(Poly3::new(of(x, at.x)?, of(y, at.y)?, of(z, at.z)?))
 }
 
 fn each(a: Vec3, b: Vec3, f: fn(f64, f64) -> f64) -> Vec3 {
@@ -331,13 +508,10 @@ enum Room {
     /// Two of its points less than the zone apart have tangent planes less than a right angle
     /// apart.
     There,
-    /// It may be shown on smaller cells, halved along this parameter.
-    Closer(ParamAxis),
-    /// The tangent plane is too near a singular one in the middle.
     Not,
 }
 
-fn room(bends: &[Option<Bends>], size: [f64; 2], zone: f64) -> Room {
+fn room(bends: &[Option<Bends>], zone: f64) -> Room {
     let all = bends.iter().copied().reduce(|a, b| {
         let (a, b) = (a?, b?);
         let [(u, x), (v, y)] = [
@@ -373,20 +547,240 @@ fn room(bends: &[Option<Bends>], size: [f64; 2], zone: f64) -> Room {
     if least > 0.0 && bent < least * least {
         return Room::There;
     }
-    if !matches!(middle, m if bent < 0.25 * m * m) {
-        return Room::Not;
-    }
-    // the parameter along which a cell's partials change the more
-    let [du, dv] = [size[0] * ku, size[1] * kv];
-    let along = (uu * du).hypot(uv * du) >= (uv * dv).hypot(vv * dv);
-    Room::Closer(if along { ParamAxis::U } else { ParamAxis::V })
+    Room::Not
 }
 
-/// A cell the search has made.
+/// A cell the search has made, and what has been asked of it.
 struct Made {
     cell: Cell,
-    normals: Option<Cone>,
-    bends: Option<Bends>,
+    ways: Option<[Cone; 2]>,
+    normals: OnceCell<Option<Cone>>,
+    bends: OnceCell<Option<Bends>>,
+    bearing: OnceCell<Option<Bearing>>,
+}
+
+impl Made {
+    fn new(cell: Cell, zone: f64) -> Self {
+        Self {
+            ways: ways(&cell, zone),
+            cell,
+            normals: OnceCell::new(),
+            bends: OnceCell::new(),
+            bearing: OnceCell::new(),
+        }
+    }
+
+    fn normals(&self, zone: f64) -> Option<Cone> {
+        *self.normals.get_or_init(|| normals(&self.cell, zone))
+    }
+
+    fn bends(&self) -> Option<Bends> {
+        *self.bends.get_or_init(|| Bends::of(&self.cell))
+    }
+
+    fn bearing(&self) -> Option<Bearing> {
+        *self.bearing.get_or_init(|| Bearing::of(&self.cell))
+    }
+}
+
+/// Whether the normals of `cells` lie in a cone that holds no fold: by the cones of their
+/// partials.
+fn narrow_by_ways(cells: &[&Rc<Made>]) -> bool {
+    let of = |i: usize| -> Option<Cone> {
+        let all: Option<Vec<Cone>> = cells
+            .iter()
+            .map(|c| c.ways.and_then(|w| w.get(i).copied()))
+            .collect();
+        joined(&all?)
+    };
+    let both = of(0).zip(of(1)).and_then(|(u, v)| crossed(u, v));
+    narrow(&[both])
+}
+
+/// How the normal turns over a cell, read at its middle and the middles of its sides (computed:
+/// it only says how to go on).
+#[derive(Clone, Copy)]
+struct Bearing {
+    /// The angle it turns by along each parameter.
+    turns: [f64; 2],
+    /// The least radius the sheet bends with between two of the places side by side.
+    radius: f64,
+    /// The normals at the places.
+    normals: [Vec3; 5],
+}
+
+impl Bearing {
+    fn of(cell: &Cell) -> Option<Self> {
+        let slope = Slope::new(cell);
+        let size = slope.size;
+        let at = |s: f64, t: f64| slope.at(s, t);
+        let m = at(0.5, 0.5);
+        let mut radius = f64::INFINITY;
+        let mut turns = [0.0; 2];
+        let mut normals = [m.0.normalized()?.as_vec(); 5];
+        let mut places = normals.iter_mut();
+        for (axis, (turn, step)) in turns.iter_mut().zip(size).enumerate() {
+            let ends = match axis {
+                0 => [at(ASIDE, 0.5), at(1.0 - ASIDE, 0.5)],
+                _ => [at(0.5, ASIDE), at(0.5, 1.0 - ASIDE)],
+            };
+            for (n, l) in ends {
+                let (a, b) = (n.normalized()?, m.0.normalized()?);
+                if let Some(p) = places.next() {
+                    *p = a.as_vec();
+                }
+                *turn += acos(a.as_vec().dot(b.as_vec()).clamp(-1.0, 1.0));
+                let r = bend(n, m.0, (0.5 - ASIDE) * step, l[1 - axis].max(m.1[1 - axis]));
+                if r < radius {
+                    radius = r;
+                }
+            }
+        }
+        Some(Self {
+            turns,
+            radius,
+            normals,
+        })
+    }
+}
+
+/// The normal at a place of a cell, not scaled, and the lengths of the partials (computed).
+struct Slope<'a> {
+    cell: &'a Cell,
+    partials: [Bounded3; 2],
+    weights: Option<[Bounded; 2]>,
+    size: [f64; 2],
+}
+
+impl<'a> Slope<'a> {
+    fn new(cell: &'a Cell) -> Self {
+        Self {
+            cell,
+            partials: [cell.p.deriv_u(), cell.p.deriv_v()],
+            weights: cell.w.as_ref().map(|w| [w.deriv_u(), w.deriv_v()]),
+            size: cell.extent(),
+        }
+    }
+
+    fn at(&self, s: f64, t: f64) -> (Vec3, [f64; 2]) {
+        let of = |f: &Bounded3| {
+            let [x, y, z] = components(f).map(|c| c.f.eval(s, t));
+            Vec3::new(x, y, z)
+        };
+        let [du, dv] = &self.partials;
+        let (mut u, mut v) = (of(du), of(dv));
+        if let (Some(w), Some([wu, wv])) = (&self.cell.w, &self.weights) {
+            let over = 1.0 / w.f.eval(s, t);
+            let p = of(&self.cell.p) * over;
+            u = (u - p * wu.f.eval(s, t)) * over;
+            v = (v - p * wv.f.eval(s, t)) * over;
+        }
+        let [u, v] = [u / self.size[0], v / self.size[1]];
+        (u.cross(v), [u.length(), v.length()])
+    }
+}
+
+/// The radius a sheet bends with where its normal goes from `a` to `b` over `step` of a parameter,
+/// the other partial `other` long: the least one, at the least of the line from one to the other.
+fn bend(a: Vec3, b: Vec3, step: f64, other: f64) -> f64 {
+    let by = b - a;
+    let along = (-a.dot(by) / by.length_squared()).clamp(0.0, 1.0);
+    let least = (a + by * if along.is_finite() { along } else { 0.0 }).length();
+    least * least * step / (by.length() * other)
+}
+
+impl Made {
+    /// The place, in shares of the cell, where the normal turns over between two sides of it in
+    /// a bend close enough for a fold.
+    fn cell_turn(&self, zone: f64) -> Option<[f64; 2]> {
+        let slope = Slope::new(&self.cell);
+        let (a, b) = (ASIDE, 1.0 - ASIDE);
+        let ends = [[[a, 0.5], [b, 0.5]], [[0.5, a], [0.5, b]]];
+        for (axis, [a, b]) in ends.into_iter().enumerate() {
+            let (first, last) = (slope.at(a[0], a[1]).0, slope.at(b[0], b[1]).0);
+            if !(first.dot(last) < 0.0) {
+                continue;
+            }
+            let (mut lo, mut hi) = (ASIDE, 1.0 - ASIDE);
+            let place = |x: f64| if axis == 0 { [x, 0.5] } else { [0.5, x] };
+            let of = |x: f64| slope.at(place(x)[0], place(x)[1]);
+            for _ in 0..TURN_HALVINGS {
+                let m = 0.5 * (lo + hi);
+                if of(m).0.dot(first) > of(m).0.dot(last) {
+                    lo = m;
+                } else {
+                    hi = m;
+                }
+                let ((a, l), (b, _)) = (of(lo), of(hi));
+                let step = (hi - lo) * slope.size.get(axis)?;
+                // seen to bend step by step
+                if a.dot(b) > 0.0 {
+                    return (bend(a, b, step, l[1 - axis]) < 0.125 * zone).then(|| place(m));
+                }
+            }
+            return Some(place(lo));
+        }
+        None
+    }
+}
+
+/// The unit vector midway between the mean normal of the `cells` that face along `n` and the
+/// reverse of that of the others (computed).
+fn between(cells: &[Cell], n: Vec3) -> Option<Vec3> {
+    let mut sheets = [Vec3::ZERO; 2];
+    for c in cells {
+        let at = |s: f64, t: f64| c.image(s, t, c.base).0;
+        let area = (at(1.0, 0.5) - at(0.0, 0.5)).cross(at(0.5, 1.0) - at(0.5, 0.0));
+        let [along, others] = &mut sheets;
+        let sheet = if area.dot(n) > 0.0 { along } else { others };
+        *sheet = *sheet + area;
+    }
+    let [a, b] = sheets.map(|s| s.normalized());
+    Some((a?.as_vec() - b?.as_vec()).normalized()?.as_vec())
+}
+
+/// The unit vector midway between the normal and the reverse of another, the two of `cells` that
+/// look the most against each other.
+fn against(cells: &[Rc<Made>]) -> Option<Vec3> {
+    let (_, n) = opposed(cells.iter().map(|c| &**c))?;
+    Some(n.normalized()?.as_vec())
+}
+
+/// The least cosine between two normals of `cells`, and the difference of the two.
+fn opposed<'a>(cells: impl Iterator<Item = &'a Made>) -> Option<(f64, Vec3)> {
+    let all: Vec<Vec3> = cells
+        .filter_map(|c| c.bearing())
+        .flat_map(|b| b.normals)
+        .collect();
+    let mut found = (f64::INFINITY, Vec3::ZERO);
+    for (i, a) in all.iter().enumerate() {
+        for b in all.iter().skip(i + 1) {
+            let along = a.dot(*b);
+            if along < found.0 {
+                found = (along, *a - *b);
+            }
+        }
+    }
+    found.0.is_finite().then_some(found)
+}
+
+/// The parameter to halve the cells of `round` along, whose image is thinnest across `n`. Two
+/// sides of a bend of radius `r` are the zone apart `zone^2 / 8 r` beside it, so nothing of them
+/// lies over the other within the zone as wide as that where `r` is past an eighth of it.
+/// There the cells are to resolve the bend: the parameter the normal turns the more along. In a
+/// closer one they are to lie in the slab: the one that carries them the farther across it.
+fn halving(round: &[(Key, Rc<Made>)], n: Vec3, zone: f64) -> ParamAxis {
+    let longer = |[u, v]: [f64; 2]| if u >= v { ParamAxis::U } else { ParamAxis::V };
+    let most = |of: &mut dyn Iterator<Item = [f64; 2]>| {
+        longer(of.fold([0.0_f64; 2], |a, b| [a[0].max(b[0]), a[1].max(b[1])]))
+    };
+    let bearings: Option<Vec<Bearing>> = round.iter().map(|c| c.1.bearing()).collect();
+    match bearings {
+        Some(all) if all.iter().all(|b| b.radius > 0.25 * zone) => {
+            most(&mut all.iter().map(|b| b.turns))
+        }
+        _ => most(&mut round.iter().map(|c| climbs(&c.1.cell, n))),
+    }
 }
 
 /// The images of some cells' control points from one point, with the error of each.
@@ -517,6 +911,8 @@ struct Search<'a> {
     creases: [Vec<usize>; 2],
     made: BTreeMap<Key, Option<Rc<Made>>>,
     sides: BTreeMap<Key, TrimSide>,
+    /// The turns looked at on their own.
+    probed: Vec<Vec3>,
 }
 
 impl Search<'_> {
@@ -548,15 +944,7 @@ impl Search<'_> {
                 Some(if i % 2 == 0 { low } else { high })
             })
         };
-        let made = made.map(|cell| {
-            let normals = normals(&cell);
-            let bends = Bends::of(&cell);
-            Rc::new(Made {
-                cell,
-                normals,
-                bends,
-            })
-        });
+        let made = made.map(|cell| Rc::new(Made::new(cell, self.zone)));
         self.made.insert(key, made.clone());
         Ok(made)
     }
@@ -575,16 +963,12 @@ impl Search<'_> {
             .collect()
     }
 
-    /// Whether the surface may have a crease on a knot line in the cells round `key`: at the end of
-    /// a span whose partials are not continuous there.
-    fn creased(&self, key: Key) -> bool {
-        let ([lu, lv], [iu, iv]) = key;
-        [(lu, iu, &self.creases[0]), (lv, iv, &self.creases[1])]
+    /// Whether the surface may have a crease between the cells of a block round the vertex at the
+    /// lines `at`: at the end of a span whose partials are not continuous there.
+    fn creased(&self, [lu, lv]: [u32; 2], [u, v]: [usize; 2]) -> bool {
+        [(lu, u, &self.creases[0]), (lv, v, &self.creases[1])]
             .into_iter()
-            .any(|(l, i, creases)| {
-                // the lines from the start of the cell before to the end of the one after, less these
-                (i..=i + 1).any(|line| line % (1 << l) == 0 && creases.contains(&(line >> l)))
-            })
+            .any(|(l, line, creases)| line % (1 << l) == 0 && creases.contains(&(line >> l)))
     }
 
     /// Whether the cell is proved outside the trims, or inside.
@@ -625,6 +1009,7 @@ impl Search<'_> {
             zone: self.zone,
             stop: self.stop,
             pieces,
+            beside: true,
         };
         Ok(match overlap(given, &ask, side, budget)? {
             Overlap::Shallow | Overlap::Beside => Said::Shallow { both },
@@ -633,76 +1018,201 @@ impl Search<'_> {
         })
     }
 
-    /// The parts of `cells` in the slab `half` each way from `middle` along `n` (from `from`): cut
-    /// by halves where one is partly in it, and what is still so at the end left out.
+    /// The parts of `cells` in the slab `half` each way from `middle` along `n` (from `from`), near
+    /// the box `near`: cut by halves where one is partly in it or longer than the box, and what is
+    /// partly in it and a small part of the zone left out. `None` for too many.
     fn cut(
         &self,
         cells: &[Rc<Made>],
         n: Vec3,
         from: Point3,
-        middle: f64,
-        half: f64,
+        [middle, half]: [f64; 2],
+        near: &[(f64, f64); 3],
         budget: &mut Budget,
-    ) -> Result<Vec<Cell>> {
-        let mut open: Vec<(usize, Cell)> = cells.iter().map(|c| (0, c.cell.clone())).collect();
+    ) -> Result<Option<Vec<Cell>>> {
+        let wide = near.iter().map(|(lo, hi)| hi - lo).fold(0.0, f64::max);
+        let mut open: Vec<Cell> = cells.iter().map(|c| c.cell.clone()).collect();
         let mut out = Vec::new();
-        while let Some((depth, cell)) = open.pop() {
-            charge(budget, form_work(self.surface))?;
+        let mut made = 0;
+        while let Some(cell) = open.pop() {
+            charge(budget, 1)?;
+            let mut each = cell.extents().into_iter().zip(near);
+            if !each.all(|(a, b)| a.0 <= b.1 && b.0 <= a.1) {
+                continue;
+            }
             let (lo, hi) = Cloud::of([&cell].into_iter(), from).along(n);
-            if lo > middle - half && hi < middle + half {
-                out.push(cell);
+            if hi < middle - half || lo > middle + half {
                 continue;
             }
-            if hi < middle - half || lo > middle + half || depth == 2 * CUTS {
-                continue;
+            let [lu, lv] = cell.lengths();
+            let axis = if lo > middle - half && hi < middle + half {
+                if lu.max(lv) <= wide {
+                    out.push(cell);
+                    continue;
+                }
+                if lu >= lv { ParamAxis::U } else { ParamAxis::V }
+            } else {
+                if lu.max(lv) < (SCRAP * self.zone).max(wide / 32.0) {
+                    continue;
+                }
+                let [u, v] = climbs(&cell, n);
+                if u >= v { ParamAxis::U } else { ParamAxis::V }
+            };
+            made += 1;
+            if made > MAX_CUT {
+                return Ok(None);
             }
-            if open.len() + out.len() > MAX_CUT {
-                break;
-            }
-            let [u, v] = climbs(&cell, n);
-            let axis = if u >= v { ParamAxis::U } else { ParamAxis::V };
-            open.extend(
-                cell.halves(axis)
-                    .into_iter()
-                    .flatten()
-                    .map(|c| (depth + 1, c)),
-            );
+            charge(budget, form_work(self.surface) / 2)?;
+            open.extend(cell.halves(axis).into_iter().flatten());
         }
-        Ok(out)
+        Ok(Some(out))
     }
 
-    /// The slab laid about the turn in `key`'s cells and the larger cells round it cut to it
-    /// (module docs): the first that folds, or that is open.
+    /// The cells round `key`, of its size or longer across the turn, less those outside the trims:
+    /// until their image is [`REACH`] zones wide seen from everywhere.
+    fn reaching(
+        &mut self,
+        key: Key,
+        side: &mut dyn FnMut(Extent2d) -> TrimSide,
+        budget: &mut Budget,
+    ) -> Result<Vec<Rc<Made>>> {
+        let ([mut lu, mut lv], [mut iu, mut iv]) = key;
+        loop {
+            let mut round = Vec::new();
+            for k in self.round(([lu, lv], [iu, iv])) {
+                if let Some(c) = self.cell(k, budget)?
+                    && self.side(k, &c.cell, side) != TrimSide::Outside
+                {
+                    round.push(c);
+                }
+            }
+            let Some(from) = round.first().map(|c| c.cell.base) else {
+                return Ok(round);
+            };
+            charge(budget, round.len())?;
+            let cloud = Cloud::of(round.iter().map(|c| &c.cell), from);
+            let wide = cloud
+                .axes()
+                .is_none_or(|[_, _, t]| !cloud.thin(t, REACH * self.zone));
+            if wide || lu == 0 && lv == 0 {
+                return Ok(round);
+            }
+            let turns = round.iter().filter_map(|c| c.bearing());
+            let [u, v] = turns.fold([0.0_f64; 2], |a, b| {
+                [a[0].max(b.turns[0]), a[1].max(b.turns[1])]
+            });
+            if lv == 0 || lu > 0 && u >= v {
+                (lu, iu) = (lu - 1, iu / 2);
+            } else {
+                (lv, iv) = (lv - 1, iv / 2);
+            }
+        }
+    }
+
+    /// Whether the sheet folds about the turn in `key`'s cells `own`: slabs are laid there and the
+    /// larger cells round it cut to them, the first across the two normals that look the most
+    /// against each other, the next as the parts cut lie (module docs).
     fn about_the_turn(
         &mut self,
         key: Key,
-        n: Vec3,
+        own: &[(Key, Rc<Made>)],
         pieces: usize,
         side: &mut dyn FnMut(Extent2d) -> TrimSide,
         budget: &mut Budget,
     ) -> Result<Said> {
-        let ([lu, lv], [iu, iv]) = key;
-        let (a, b) = (lu.min(1), lv.min(1));
-        let mut round = Vec::new();
-        for k in self.round(([lu - a, lv - b], [iu >> a, iv >> b])) {
-            if let Some(c) = self.cell(k, budget)?
-                && self.side(k, &c.cell, side) != TrimSide::Outside
-            {
-                round.push(c);
+        let round = self.reaching(key, side, budget)?;
+        let near = own.iter().map(|c| c.1.cell.extents()).reduce(|a, b| {
+            let mut out = a;
+            for (o, b) in out.iter_mut().zip(b) {
+                *o = (o.0.min(b.0), o.1.max(b.1));
             }
+            out
+        });
+        // a fold is as wide as the zone beside its turn, so it is found within a few of it
+        let more = REACH * self.zone;
+        let near = near
+            .unwrap_or_default()
+            .map(|(lo, hi)| (lo - more, hi + more));
+        let own: Vec<Cell> = own.iter().map(|c| c.1.cell.clone()).collect();
+        self.laid(&round, &own, &near, pieces, side, budget)
+    }
+
+    /// Whether the sheet folds about the one place of `cell` where the normal turns over between
+    /// the middles of two sides of it, if it does so in a bend closer than two sides of a sheet
+    /// may lie over each other in. It finds a fold in few pieces and settles nothing else.
+    fn probed(
+        &mut self,
+        key: Key,
+        side: &mut dyn FnMut(Extent2d) -> TrimSide,
+        budget: &mut Budget,
+    ) -> Result<Option<[Point2; 2]>> {
+        let Some(c) = self.cell(key, budget)? else {
+            return Ok(None);
+        };
+        charge(budget, 16)?;
+        let Some(at) = c.cell_turn(self.zone) else {
+            return Ok(None);
+        };
+        let turn = c.cell.image(at[0], at[1], Point3::ORIGIN).0;
+        // not again where one was looked at
+        if self.probed.iter().any(|p| (*p - turn).length() < self.zone) {
+            return Ok(None);
         }
-        let Some(from) = self.cell(key, budget)?.map(|c| c.cell.base) else {
+        self.probed.push(turn);
+        let round = self.reaching(key, side, budget)?;
+        let more = REACH * self.zone;
+        let near = [turn.x, turn.y, turn.z].map(|x| (x - more, x + more));
+        // the parts of it there are the turn's own
+        let free = [0.0, f64::INFINITY];
+        let Some(own) = self.cut(&round, Vec3::X, c.cell.base, free, &near, budget)? else {
+            return Ok(None);
+        };
+        let round: Vec<Rc<Made>> = own
+            .iter()
+            .map(|c| Rc::new(Made::new(c.clone(), self.zone)))
+            .collect();
+        let small = (0.25 * self.zone, turn);
+        let own = own
+            .into_iter()
+            .filter(|c| {
+                let mut each = c
+                    .extents()
+                    .into_iter()
+                    .zip([small.1.x, small.1.y, small.1.z]);
+                each.all(|(a, x)| a.0 <= x + small.0 && x - small.0 <= a.1)
+            })
+            .collect::<Vec<_>>();
+        let said = self.laid(&round, &own, &near, SLAB_PIECES[0], side, budget)?;
+        Ok(match said {
+            Said::Folds(at) => Some(at),
+            Said::Shallow { .. } | Said::Open => None,
+        })
+    }
+
+    /// Whether the parts of `round` near the box `near` lie over themselves in slabs laid about the
+    /// turn in `own`.
+    fn laid(
+        &self,
+        round: &[Rc<Made>],
+        own: &[Cell],
+        near: &[(f64, f64); 3],
+        pieces: usize,
+        side: &mut dyn FnMut(Extent2d) -> TrimSide,
+        budget: &mut Budget,
+    ) -> Result<Said> {
+        let Some(from) = own.first().map(|c| c.base) else {
             return Ok(Said::Open);
         };
-        let mut n = n;
+        let Some(mut n) = against(round) else {
+            return Ok(Said::Open);
+        };
         let half = 0.5 * self.zone * (1.0 - 1e-3);
+        let mut both = false;
         for _ in 0..LAID {
             // the turn is where the cells of both orientations are
             let mut turn = Vec::new();
-            for k in self.round(key) {
-                if let Some(c) = self.cell(k, budget)?
-                    && let Some(p) = Piece::new(c.cell.clone(), n)
-                {
+            for c in own {
+                if let Some(p) = Piece::new(c.clone(), n) {
                     let mut parts = vec![p];
                     for _ in 0..2 * CUTS {
                         charge(budget, parts.len())?;
@@ -720,14 +1230,18 @@ impl Search<'_> {
                     turn.extend(parts.into_iter().map(|p| p.cell));
                 }
             }
-            if turn.is_empty() {
-                break;
-            }
-            let (lo, hi) = Cloud::of(turn.iter(), from).along(n);
-            let cells = self.cut(&round, n, from, 0.5 * (lo + hi), half, budget)?;
-            let next = Cloud::of(cells.iter(), from).axes().map(|[n, _, _]| n);
+            let (lo, hi) = if turn.is_empty() {
+                Cloud::of(own.iter(), from).along(n)
+            } else {
+                Cloud::of(turn.iter(), from).along(n)
+            };
+            let slab = [0.5 * (lo + hi), half];
+            let Some(cells) = self.cut(round, n, from, slab, near, budget)? else {
+                return Ok(Said::Open);
+            };
+            let next = between(&cells, n);
             match self.asked(cells, n, pieces, side, budget)? {
-                Said::Shallow { .. } => {}
+                Said::Shallow { both: b } => both |= b,
                 said => return Ok(said),
             }
             match next {
@@ -735,19 +1249,21 @@ impl Search<'_> {
                 _ => break,
             }
         }
-        Ok(Said::Shallow { both: true })
+        Ok(Said::Shallow { both })
     }
 
     fn run(
         &mut self,
+        first: Option<Vec<[usize; 2]>>,
         side: &mut dyn FnMut(Extent2d) -> TrimSide,
         budget: &mut Budget,
     ) -> Result<CurvedFold> {
         let [nu, nv] = self.spans;
         // the largest cells first: a wide fold is found in few
-        let mut open: VecDeque<(Key, usize)> = (0..nu)
-            .flat_map(|u| (0..nv).map(move |v| (([0, 0], [u, v]), 0)))
-            .collect();
+        let all = || (0..nu).flat_map(|u| (0..nv).map(move |v| [u, v])).collect();
+        let first: Vec<[usize; 2]> = first.unwrap_or_else(all);
+        let mut open: VecDeque<(Key, usize)> =
+            first.into_iter().map(|at| (([0, 0], at), 0)).collect();
         let limit = open.len() + MAX_CELLS;
         let (mut judged, mut unsettled) = (0, false);
         while let Some((key, again)) = open.pop_front() {
@@ -768,25 +1284,50 @@ impl Search<'_> {
                 unsettled = true;
                 continue;
             }
-            let cones = |round: &[(Key, Rc<Made>)]| -> Vec<Option<Cone>> {
-                round.iter().map(|c| c.1.normals).collect()
+            // the four blocks round the cell's corners, less those that hold no fold
+            let ([lu, lv], [iu, iv]) = key;
+            let corners = [[iu, iv], [iu + 1, iv], [iu, iv + 1], [iu + 1, iv + 1]];
+            let mut blocks: Vec<[usize; 2]> = corners.to_vec();
+            let of = |[u, v]: [usize; 2], round: &[(Key, Rc<Made>)]| -> Vec<usize> {
+                let at = |(_, (k, _)): &(usize, &(Key, Rc<Made>))| {
+                    let (_, [i, j]) = *k;
+                    (i == u || i + 1 == u) && (j == v || j + 1 == v)
+                };
+                let held = round.iter().enumerate().filter(at);
+                held.map(|(i, _)| i).collect()
             };
-            if narrow(&cones(&round)) {
+            fn cells<'a>(held: &[usize], round: &'a [(Key, Rc<Made>)]) -> Vec<&'a Rc<Made>> {
+                held.iter()
+                    .filter_map(|&i| round.get(i).map(|c| &c.1))
+                    .collect()
+            }
+            let zone = self.zone;
+            let clear = |block: [usize; 2], round: &[(Key, Rc<Made>)]| {
+                let held = of(block, round);
+                let held = cells(&held, round);
+                if narrow_by_ways(&held) {
+                    return true;
+                }
+                let cones: Vec<Option<Cone>> = held.iter().map(|c| c.normals(zone)).collect();
+                narrow(&cones)
+            };
+            charge(budget, round.len())?;
+            blocks.retain(|&b| !clear(b, &round));
+            if blocks.is_empty() {
                 continue;
             }
-            charge(budget, round.len())?;
-            let bends: Vec<Option<Bends>> = round.iter().map(|c| c.1.bends).collect();
-            let own = &round.first().map(|c| c.1.cell.extent());
-            let closer = match own {
-                Some(size) if !self.creased(key) => match room(&bends, *size, self.zone) {
-                    Room::There => {
-                        continue;
-                    }
-                    Room::Closer(axis) => Some(axis),
-                    Room::Not => None,
-                },
-                _ => None,
-            };
+            blocks.retain(|&b| {
+                if self.creased([lu, lv], b) {
+                    return true;
+                }
+                let held = of(b, &round);
+                let bends: Vec<Option<Bends>> =
+                    cells(&held, &round).iter().map(|c| c.bends()).collect();
+                !matches!(room(&bends, zone), Room::There)
+            });
+            if blocks.is_empty() {
+                continue;
+            }
             let before = round.len();
             let mut here = true;
             round.retain(|(k, c)| {
@@ -795,9 +1336,26 @@ impl Search<'_> {
                 here &= !(out && *k == key);
                 !out
             });
-            if !here || (round.len() < before && narrow(&cones(&round))) {
+            if !here {
                 continue;
             }
+            if round.len() < before {
+                blocks.retain(|&b| !clear(b, &round));
+                if blocks.is_empty() {
+                    continue;
+                }
+            }
+            // of the blocks left
+            let mut held = vec![false; round.len()];
+            for &b in &blocks {
+                for i in of(b, &round) {
+                    if let Some(h) = held.get_mut(i) {
+                        *h = true;
+                    }
+                }
+            }
+            let mut held = held.into_iter();
+            round.retain(|_| held.next().unwrap_or(false));
             let Some(from) = round.first().map(|c| c.1.cell.base) else {
                 continue;
             };
@@ -806,26 +1364,27 @@ impl Search<'_> {
                 unsettled = true;
                 continue;
             };
-            if cloud.thin(t, self.zone) {
-                continue;
-            }
             let (lo, hi) = cloud.along(n);
-            if (hi - lo) * (1.0 + gamma(8)) < self.zone {
-                let cells = round.iter().map(|c| c.1.cell.clone()).collect();
-                let long = round.first().map_or([0.0; 2], |c| c.1.cell.lengths());
+            let thin = cloud.thin(t, self.zone);
+            let long = round.first().map_or([0.0; 2], |c| c.1.cell.lengths());
+            // seen to turn by less than two sheets over each other do: smaller cells are narrow
+            let turns = long[0].max(long[1]) < SCRAP * self.zone
+                || round.iter().any(|c| c.1.bearing().is_none())
+                || opposed(round.iter().map(|c| &*c.1)).is_none_or(|(cosine, _)| cosine < TURNED);
+            if turns && (thin || (hi - lo) * (1.0 + gamma(8)) < self.zone) {
                 let axis = if long[0] >= long[1] {
                     ParamAxis::U
                 } else {
                     ParamAxis::V
                 };
-                let last = again == ASKED_AGAIN || long[0].max(long[1]) < LONGER * self.zone;
+                let (most, least) = (long[0].max(long[1]), long[0].min(long[1]));
+                if most > SLENDER * least && most > LONGER * self.zone {
+                    open.extend(halved(key, axis).map(|k| (k, again)));
+                    continue;
+                }
+                let last = again == ASKED_AGAIN || most < LONGER * self.zone;
                 let pieces = SLAB_PIECES[usize::from(last)];
-                let said = match self.asked(cells, n, pieces, side, budget)? {
-                    Said::Shallow { both: true } => {
-                        self.about_the_turn(key, n, pieces, side, budget)?
-                    }
-                    said => said,
-                };
+                let said = self.about_the_turn(key, &round, pieces, side, budget)?;
                 match said {
                     Said::Folds(at) => return Ok(CurvedFold::Folds(at)),
                     Said::Shallow { .. } => {}
@@ -836,9 +1395,16 @@ impl Search<'_> {
                 }
                 continue;
             }
-            let climb = round.iter().map(|c| climbs(&c.1.cell, n));
-            let [u, v] = climb.fold([0.0_f64; 2], |a, b| [a[0].max(b[0]), a[1].max(b[1])]);
-            let axis = closer.unwrap_or(if u >= v { ParamAxis::U } else { ParamAxis::V });
+            if self.probed.len() < PROBES
+                && round
+                    .first()
+                    .is_some_and(|c| c.1.bearing().is_some_and(|b| b.radius < 0.25 * self.zone))
+            {
+                if let Some(at) = self.probed(key, side, budget)? {
+                    return Ok(CurvedFold::Folds(at));
+                }
+            }
+            let axis = halving(&round, n, self.zone);
             let [lu, lv] = key.0;
             if lu + lv > 2 * DEEPEST {
                 unsettled = true;
@@ -858,25 +1424,6 @@ impl Search<'_> {
 const DEEPEST: u32 = 40;
 
 impl NurbsSurface<3> {
-    /// Whether the net's own steps show every normal in one narrow cone.
-    fn steps_narrow(&self) -> bool {
-        if self.weights().is_some() {
-            return false;
-        }
-        let net = self.points();
-        let points: Vec<Vec3> = net
-            .points()
-            .iter()
-            .map(|p| Vec3::new(p[0], p[1], p[2]))
-            .collect();
-        let size = points.iter().map(|p| p.length()).fold(0.0, f64::max);
-        let [u, v] = steps(&points, net.ncols());
-        let some = |v: &Vec3| v.length() > 0.0;
-        let err = f64::EPSILON * size;
-        let c = cone(u.filter(some), err).zip(cone(v.filter(some), err));
-        narrow(&[c.and_then(|(u, v)| crossed(u, v))])
-    }
-
     /// Whether the surface folds over itself inside a trim, two sheets of it within `zone` over a
     /// disc wider than it (module docs). `side` answers where a box of the domain lies against the
     /// trim; for the whole surface, `Inside` for each. `budget` is charged as the search goes,
@@ -902,8 +1449,8 @@ impl NurbsSurface<3> {
         if !clamped || !weighted {
             return Ok(CurvedFold::NotAsked);
         }
-        charge(budget, self.points().points().len())?;
-        if self.steps_narrow() {
+        let first = self.unsettled(zone, budget)?;
+        if first.as_ref().is_some_and(Vec::is_empty) {
             return Ok(CurvedFold::NotFound);
         }
         let places: Vec<Place> = self.places().collect();
@@ -940,9 +1487,10 @@ impl NurbsSurface<3> {
             creases,
             made: BTreeMap::new(),
             sides: BTreeMap::new(),
+            probed: Vec::new(),
         };
         let mut own = Budget::new(MOST_WORK.min(budget.remaining()));
-        let got = search.run(side, &mut own);
+        let got = search.run(first, side, &mut own);
         let spent = budget.charge(own.used());
         match got {
             // its own limit, unless the caller's is spent too
@@ -1035,6 +1583,7 @@ mod tests {
             ("lean 1e-3 3", lean(3.0, 1e-3)),
             ("lean 5e-3 3", lean(3.0, 5e-3)),
             ("bent 0.1 1.6", bent(1.6, 0.1)),
+            ("bent 0.5 2", bent(2.0, 0.5)),
         ] {
             assert!(folds(asked(&sheet)), "{name}");
             let far = placed(&sheet, |p| turned(p, 2010.1));
@@ -1048,10 +1597,9 @@ mod tests {
         ] {
             assert_eq!(asked(&sheet), CurvedFold::NotFound, "{name}");
         }
-        // two folds not found yet, and sound sheets near the limit
+        // a fold past the work's limit, and sound sheets near the zone's
         for (name, sheet, fold) in [
             ("bent 0.5 1.6", bent(1.6, 0.5), true),
-            ("bent 0.5 2", bent(2.0, 0.5), true),
             ("lean 5e-3 1.6", lean(1.6, 5e-3), false),
             ("lean 5e-3 2", lean(2.0, 5e-3), false),
             ("lean 0.02 3", lean(3.0, 0.02), false),
