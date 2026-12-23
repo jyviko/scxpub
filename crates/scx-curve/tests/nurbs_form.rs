@@ -980,6 +980,11 @@ fn a_hyperbola_s_map_keeps_the_ends_and_the_order() {
         for (name, map, exact) in ways {
             assert_eq!(map(lo).to_bits(), lo.to_bits(), "{name} {over:?}");
             assert_eq!(map(hi).to_bits(), hi.to_bits(), "{name} {over:?}");
+            // past an end by a rounding (a fitted parameter's), or by far: that end
+            for (past, end) in [(lo.next_down(), lo), (lo - 9.0, lo), (hi.next_up(), hi)] {
+                assert_eq!(map(past).to_bits(), end.to_bits(), "{name} {over:?}");
+            }
+            assert!(map(f64::NAN).is_nan());
             let mut last = lo;
             for &x in &all {
                 let got = map(x);

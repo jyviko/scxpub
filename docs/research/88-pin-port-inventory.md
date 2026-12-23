@@ -149372,7 +149372,8 @@ chords cross a hundredth or two from an end, and a cut there (the pin's `untangl
   tangents through their dot products. The tangents of a nearly straight arc are nearly parallel, so the point was off along the arc, or the form was
   refused as `Degenerate(Extent)`. Main e278afb188, over 2160 arcs in space: off by up to 116 mm at the origin (hyperbola 300 by 40, a chord of about 200).
 - Now `Parabola::corner` and `Hyperbola::corner` (and the planar ones, one macro) give it from the parameters: `F (t0 t1, t0 + t1)`, and the mean of the ends
-  over `cosh^2 h` for a hyperbola, with the weight `cosh h`. The error is bounded where they are defined: `gamma(14 + 2 h)` of the terms. The ellipse and the
+  over `cosh^2 h` for a hyperbola, with the weight `cosh h`. The roundings are counted where they are defined: `gamma(13 + 2 h)` of a coordinate's own terms
+  (`gamma(14 + 2 h)` for the stored `w P`), plus a few of the least positive double where a product falls under the normal range. The ellipse and the
   circle never intersected tangents. The pin has the same construction by a cross product (docs/12 `pin-open-conic-corner-from-tangents`).
 - On a body: a frustum of radius 200 to 100 cut by the plane `y = d`, and a sheet ruled from the cut's edge to a line. The sheet's edge at its halfway parameter,
   against the exact conic, outside the kernel, in mm (worse of the two edges):
@@ -149390,8 +149391,34 @@ chords cross a hundredth or two from an end, and a cut there (the pin's `untangl
   The structural check passed it. At d 0.01 and 0.002 the edge could not be read into a sketch plane before, and can now.
 - STEP: ten halves of that frustum (five d, both sides) written and read back give the same faces, edges, pcurves and volumes before and after.
 - Callers that take a refused form as an answer: `pieces_of` and its two neighbours in scx-step's seams (the whole turn), its `meridian` (no), scx-planar
-  `has_parallel_projection` (not parallel), scx-blend's corner piece (the side is left out), scx-make's slid edge (refused). None changed here.
+  `has_parallel_projection` (no proof of parallel: PF7254 below), scx-blend's corner piece (the whole piece is dropped and its face named undecided), scx-make's
+  slid edge (the error is passed on). None changed here.
+- The map (`FormMap::Boost`) of the arcs that have a form now. It went by `tanh` of the distance from the extent's rounded middle, so over
+  `[25, next double]` it took the end to the double after it one way and to the start the other (the ends are 1.2e-4 mm apart at a = b = 1), and over
+  `[-40, 40]` both ends to infinity. Now each half is laid off from its own end: `u = sinh p / (sinh p + sinh q)`, `p` and `q` half the distances to the
+  ends, and `t = lo + log(1 + 2 r sinh h / (1 + r e^-h))`, `r` the distances' ratio in the form's parameter. The ends are exact both ways, the order of
+  neighbouring doubles is kept (every step is correctly rounded and monotone), nothing overflows up to the last extent with a form, and a parameter past an
+  end answers that end. The bounds are at `boost_to_form` and `boost_from_form`. Over a wide extent the form's parameter resolves the curve's poorly near
+  the ends, so a round trip is exact only there and otherwise as good as `s` can hold.
+- Who uses the map: scx-step's seams (`FormMap::from_form` where a loop meets the seam's line, then `vertex_at`, which takes a parameter at an end for the
+  end's vertex), the planar offset (the place it reports in a refusal, and the map it hands back with the offset), and scx-bodyq's fitted projection (each
+  piece's extent on the source edge). `Boosts` (the piecewise spline's map, pieces of at most one unit from STEP) is its own and is not changed.
 - A saved body holds its sheet's net as it was built, so it opens as it was, a wrong one too.
-- Tests: scx-curve `an_open_conic_s_form_is_the_conic_over_the_whole_arc` (an enclosure over the arc, no samples), scx-make `cone_slit_edge`, scx-step
+- Tests: scx-curve `an_open_conic_s_form_is_the_conic_over_the_whole_arc` (an enclosure over the arc, no samples; the corner and its stored `w P` by
+  their own count), `a_corner_under_the_normal_range_is_within_the_absolute_term`, `a_hyperbola_s_map_keeps_the_ends_and_the_order` (both ways against
+  double-double), `a_hyperbola_s_form_meets_its_curve_at_both_ends`; scx-make `cone_slit_edge`, scx-step
   `cone_slit_step` (passes before the change too).
-- sampled: none. retries: none. slow-downs: a hyperbola's form takes one more `sinh_cosh` at each end; not measured.
+- sampled: none. retries: none. slow-downs: a hyperbola's form takes one more `sinh_cosh` at each end, and its map three exponential functions or
+  logarithms where it took two; not measured.
+
+## PF7254 as built (2026-12-23): a parallel projection's `false` is no answer about the edge
+
+- `scx_planar::has_parallel_projection` and `scx_bodyq::edge_has_parallel_projection` test the control points of the edge's exact form. `true` proves the
+  edge parallel within the zone. `false` is only the want of that proof: a unit circle over two turns has no form and answers `false` on its own plane, and
+  so does a curve inside the zone whose control points are not. Both are now documented one-sided; no answer changed. The pin's is the same test.
+- Kept a `bool`, not a third answer: no caller does anything else with "not proved" than with "out of plane".
+- Who acts on `false`: in scx only `edge_form`, under `read_in_plane` and its neighbours, which answers `None`, "not read". SolidCraft's two uses are the same:
+  `planar_edges` then reads the edge as a boundary of its cylinder, which is proved by itself, or leaves it unread; `end_tangent_circle_projection` answers
+  `None`. None concludes that the edge is out of plane.
+- Test: scx-planar `a_false_parallel_projection_is_not_a_proof_that_the_curve_leaves_the_plane`.
+- sampled: none. retries: none. slow-downs: none (documentation).

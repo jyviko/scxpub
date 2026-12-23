@@ -73,7 +73,8 @@ pub enum FormMap {
 
 impl FormMap {
     /// The form's parameter at the curve's parameter `t`. A [`FormMap::Boost`] takes the
-    /// extent's ends to themselves exactly and never decreases over it.
+    /// extent's ends to themselves exactly and never decreases over it; past an end it answers
+    /// that end.
     #[must_use]
     pub fn to_form(self, t: f64) -> f64 {
         match self {
@@ -84,9 +85,9 @@ impl FormMap {
     }
 
     /// The curve's parameter at the form's parameter `s`. A [`FormMap::Boost`] takes the
-    /// extent's ends to themselves exactly and never decreases over it. It undoes
-    /// [`FormMap::to_form`] only as far as `s` resolves `t`: over a wide extent the ends of the
-    /// curve's parameter crowd into few doubles of the form's.
+    /// extent's ends to themselves exactly and never decreases over it; past an end it answers
+    /// that end. It undoes [`FormMap::to_form`] only as far as `s` resolves `t`: over a wide
+    /// extent the ends of the curve's parameter crowd into few doubles of the form's.
     #[must_use]
     pub fn from_form(self, s: f64) -> f64 {
         match self {
@@ -108,10 +109,11 @@ impl FormMap {
 /// is correctly rounded and monotone in `t`, and both halves stop at one middle, so the result
 /// never decreases.
 fn boost_to_form(lo: f64, hi: f64, t: f64) -> f64 {
+    let t = no_less(no_more(t, hi), lo);
     let (p, q) = (0.5 * (t - lo), 0.5 * (hi - t));
     let share = |near: f64, far: f64| {
         let grown = |x: f64| -fmath::exp_m1(-2.0 * x);
-        let r = grown(near.abs()).copysign(near) / grown(far) * fmath::exp(near.abs() - far);
+        let r = grown(near) / grown(far) * fmath::exp(near - far);
         // `r / (1 + r)`, `r` once
         (hi - lo) * (1.0 / (1.0 + 1.0 / r))
     };
@@ -128,10 +130,11 @@ fn boost_to_form(lo: f64, hi: f64, t: f64) -> f64 {
 ///
 /// Within `gamma(7 + h)` of the smaller of 1 and its distance to the nearer end, plus the
 /// rounding of that distance and of `t`: the logarithm's argument has two and `h` from `sinh h`,
-/// four from its denominator and one from the division, and passes on at most that. The ends and the order are kept as there. `sinh h` is
-/// finite for every form there is, whose weight is `cosh h`.
+/// four from its denominator and one from the division, and passes on at most that. The ends and
+/// the order are kept as there. `sinh h` is finite for every form there is, whose weight is
+/// `cosh h`.
 fn boost_from_form(lo: f64, hi: f64, s: f64) -> f64 {
-    let h = 0.5 * (hi - lo);
+    let (s, h) = (no_less(no_more(s, hi), lo), 0.5 * (hi - lo));
     let (sh, e) = (fmath::sinh(h), fmath::exp(-h));
     let run = |near: f64, far: f64| {
         let x = far / near + e;
