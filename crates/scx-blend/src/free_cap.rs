@@ -4538,18 +4538,19 @@ mod tests {
 
     /// The sheet on `net` inside the polygon `at` of its parameters (counter-clockwise), its edges
     /// straight. The image of the edge from corner `bowed.0` strays from its chord by `bowed.1` at
-    /// the middle, and `bounds` are the records of that use and of that edge.
+    /// the middle, and `bounds` are the records of that use and of that edge. The images are
+    /// quadratics, or with no edge bowed lines.
     fn straight_edged(
         net: Surface,
         at: &[Point2],
-        bowed: (usize, Vec2),
+        bowed: Option<(usize, Vec2)>,
         bounds: [Option<f64>; 2],
     ) -> Brep {
         use scx_brep::{
             Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
             VertexRecord,
         };
-        use scx_curve::{Curve, Line};
+        use scx_curve::{Curve, Line, Line2};
         use scx_num::cert::{Basis, Recorded};
         use scx_num::extent1d::Extent1d;
         use scx_num::units::{Accuracy, Length};
@@ -4580,25 +4581,26 @@ mod tests {
                 },
                 [vs[a], vs[b]],
             );
-            let mut mid = p + (q - p) * 0.5;
             let mut of = [None; 2];
-            if a == bowed.0 {
-                mid += bowed.1 * 2.0;
-                of = bounds;
-            }
-            let image = NurbsCurve::new(
-                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
-                vec![p.to_array(), mid.to_array(), q.to_array()],
-                None,
-            )
-            .unwrap();
+            let image = if let Some((at, by)) = bowed {
+                let mut mid = p + (q - p) * 0.5;
+                if a == at {
+                    mid += by * 2.0;
+                    of = bounds;
+                }
+                let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+                let points = vec![p.to_array(), mid.to_array(), q.to_array()];
+                Curve2::Nurbs(Arc::new(NurbsCurve::new(k, points, None).unwrap()))
+            } else {
+                Curve2::Line(Line2::through(p, q).unwrap())
+            };
             let [of_use, of_edge] = of;
             g.accuracy = of_edge.map(recorded);
             let mut u = EdgeUse::new(
                 d.add_edge(g).unwrap(),
                 Sense::Forward,
                 UseGeom::Pcurve {
-                    curve: Curve2::Nurbs(Arc::new(image)),
+                    curve: image,
                     interval: over,
                 },
             );
@@ -4624,7 +4626,7 @@ mod tests {
         let net = patch(1, 1, |i, j| [0.5, [-1.0, 1.0][i], [0.0, 2.0][j]]);
         let at = [(-0.5, 0.25), (top, 0.25), (top, 1.0), (-0.5, 1.0)]
             .map(|(y, z)| Point2::new(0.5 * (y + 1.0), 0.5 * z));
-        straight_edged(net, &at, (1, Vec2::new(0.5 * bow, 0.0)), bounds)
+        straight_edged(net, &at, Some((1, Vec2::new(0.5 * bow, 0.0))), bounds)
     }
 
     /// Row `PF6955`: a net's trim is its uses' images, not its edges' curves. The net `x = 0.5`
@@ -4707,6 +4709,74 @@ mod tests {
         Surface::from(NurbsSurface::new(u, v, Net::new(xs.len(), 2, net).unwrap(), None).unwrap())
     }
 
+    /// The normal of the net `s` at the first corner of the sheet inside `outer`, its trim drawn
+    /// by lines or by quadratics.
+    fn first_corner(s: &Surface, outer: &[Point2], lines: bool) -> Option<Vec3> {
+        let bowed = (!lines).then_some((0, Vec2::new(0.0, 0.0)));
+        let body = straight_edged(s.clone(), outer, bowed, [None; 2]);
+        let at = s.point(outer[0]);
+        let v = body
+            .vertices()
+            .find(|v| v.point().distance(at) < 1e-9)
+            .expect("the corner")
+            .id();
+        corner::net_normal_at(body.faces().next().expect("face"), s, v)
+    }
+
+    /// Row `PF6955`: a side that leaves the corner off the crease enters the quarter past it however
+    /// small its angle in the parameters, which their scales make as small as they like: the roof
+    /// 64 long, its other parameter 0 to `h`, and a face whose last side leaves the crease by
+    /// `2^-21` over all of `h`, 3e-5 mm on the other side. Along the crease it stays on one side.
+    #[test]
+    fn a_side_off_a_crease_by_any_angle_enters_the_quarter_past_it() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        for a in [0.0, FAR] {
+            for h in [1.0, 1024.0] {
+                let u = KnotVector::new(1, vec![a, a, a + 0.5, a + 1.0, a + 1.0]).unwrap();
+                let v = KnotVector::new(1, vec![0.0, 0.0, h, h]).unwrap();
+                // `turned`: 1, or -1 for the roof and the face mirrored in the crease
+                let read = |off: f64, turned: f64| {
+                    let rise = |x: f64| 64.0 * (turned * (x - 0.5)).max(0.0);
+                    let net = [0.0, 0.5, 1.0_f64]
+                        .iter()
+                        .flat_map(|&x| [0.0, 1.0].map(|y| [64.0 * x, y, rise(x)]))
+                        .collect();
+                    let net = Net::new(3, 2, net).unwrap();
+                    let s =
+                        Surface::from(NurbsSurface::new(u.clone(), v.clone(), net, None).unwrap());
+                    let mut outer = vec![[0.0, 0.0], [0.5, 0.0], [0.0, 0.5], [-off, 1.0]];
+                    if off == 0.0 {
+                        outer.remove(2);
+                    }
+                    if turned < 0.0 {
+                        outer[1..].reverse();
+                    }
+                    let outer: Vec<_> = outer
+                        .iter()
+                        .map(|[x, y]| Point2::new(a + 0.5 + turned * x, h * y))
+                        .collect();
+                    // a quadratic's own rounding out there is past what a sheet this long takes
+                    let drawn: &[bool] = if a == 0.0 { &[true, false] } else { &[true] };
+                    drawn
+                        .iter()
+                        .map(|&lines| first_corner(&s, &outer, lines))
+                        .collect::<Vec<_>>()
+                };
+                let off = 1.0 / 2_097_152.0;
+                for turned in [1.0, -1.0] {
+                    let of = format!("{a}, {h}, {turned}");
+                    assert!(read(off, turned).iter().all(Option::is_none), "{of}");
+                    let one = Vec3::new(-turned, 0.0, 1.0) * 0.5_f64.sqrt();
+                    // along the crease all the way
+                    for n in read(0.0, turned) {
+                        assert!(n.is_some_and(|n| (n - one).length() < 1e-12), "{of}: {n:?}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Row `PF6955`: a net's normal at a corner of a face on both sides of a crease of the net is
     /// none, however little of the face lies past it, and on one side it is that side's: wherever
     /// the parameters lie, and with another knot beside the crease.
@@ -4727,15 +4797,7 @@ mod tests {
                 let read = |rise: f64, outer: &[[f64; 2]]| {
                     let s = roof(a, knots, rise);
                     let outer: Vec<_> = outer.iter().map(|p| Point2::new(a + p[0], p[1])).collect();
-                    let none = (0, Vec2::new(0.0, 0.0));
-                    let body = straight_edged(s.clone(), &outer, none, [None; 2]);
-                    let at = s.point(outer[0]);
-                    let v = body
-                        .vertices()
-                        .find(|v| v.point().distance(at) < 1e-9)
-                        .expect("the corner")
-                        .id();
-                    corner::net_normal_at(body.faces().next().expect("face"), &s, v)
+                    [true, false].map(|lines| first_corner(&s, &outer, lines))
                 };
                 let of = format!("{a}, {knots:?}");
                 // the wedge mostly right of the crease, and mostly left of it; a corner where the far
@@ -4743,8 +4805,11 @@ mod tests {
                 let right = [[0.5, 0.0], [1.0, 0.1], [0.5, 0.85], [0.4, 1.0]];
                 let left = [[0.5, 0.0], [0.6, 1.0], [0.5, 0.85], [0.0, 0.1]];
                 for across in [&right[..], &left[..]] {
-                    assert_eq!(read(1.0, across), None, "{of}, {across:?}");
-                    assert!(near(read(0.0, across), up), "{of}, {across:?}");
+                    assert_eq!(read(1.0, across), [None; 2], "{of}, {across:?}");
+                    assert!(
+                        read(0.0, across).iter().all(|&n| near(n, up)),
+                        "{of}, {across:?}"
+                    );
                 }
                 // all of it on one side, with a side along the crease and without, and with the
                 // corner a hair off the crease
@@ -4756,7 +4821,10 @@ mod tests {
                     ("past", [[0.5 + hair, 0.0], [1.0, 0.1], [0.7, 1.0]], slant),
                     ("short", [[0.5 - hair, 0.0], [0.3, 1.0], [0.0, 0.0]], up),
                 ] {
-                    assert!(near(read(1.0, &outer), n), "{of}, {what}");
+                    assert!(
+                        read(1.0, &outer).iter().all(|&m| near(m, n)),
+                        "{of}, {what}"
+                    );
                 }
                 // nearer than the parameter's rounding the side may not be known: never the other's
                 let step = 1.0 / 2_097_152.0;
@@ -4764,8 +4832,9 @@ mod tests {
                     ([[0.5 + step, 0.0], [1.0, 0.1], [0.7, 1.0]], slant),
                     ([[0.5 - step, 0.0], [0.3, 1.0], [0.0, 0.0]], up),
                 ] {
-                    let got = read(1.0, &outer);
-                    assert!(got.is_none() || near(got, n), "{of}, {outer:?}: {got:?}");
+                    for got in read(1.0, &outer) {
+                        assert!(got.is_none() || near(got, n), "{of}, {outer:?}: {got:?}");
+                    }
                 }
             }
         }

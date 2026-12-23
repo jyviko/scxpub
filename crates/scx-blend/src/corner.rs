@@ -62,6 +62,7 @@ pub(crate) mod saddle;
 mod support_ball;
 mod swept;
 
+use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, TAU};
 use core::fmt;
 use std::sync::Arc;
@@ -77,7 +78,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
@@ -1826,9 +1827,9 @@ fn concave_face_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
 }
 
 /// The natural unit normal of `face`'s net `s` at its vertex `v`, read at the parameter where
-/// the face's own trim turns there, over the face's own wedge between the two images' tangents:
-/// from every quarter of the parameter's surroundings the wedge enters, the quarters parted by
-/// the parameter's two lines, along which the net may have a crease or its domain end.
+/// the face's own trim turns there, over the face's own wedge between the two images there: from
+/// every quarter of the parameter's surroundings the wedge enters ([`quarters`]), the quarters
+/// parted by the parameter's two lines, along which the net may have a crease or its domain end.
 ///
 /// A knot is at the parameter where both images end on it exactly. Where they do not, or another
 /// knot is as near, every knot between the two ends, each with its rounding, is read from both its
@@ -1836,42 +1837,24 @@ fn concave_face_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
 /// none of this asks how far the parameters lie from their origin.
 ///
 /// `None` where two of the normals read differ (a crease the face lies across, or may), where the
-/// trim passes `v` other than once, its two images end apart (at a seam or a pole), or they leave
-/// along one direction.
+/// trim passes `v` other than once, its two images end apart (at a seam or a pole), or they may
+/// leave along one direction.
 pub(crate) fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) -> Option<Vec3> {
     let mut uses = face.uses().filter(|u| u.end().id() == v);
     let (u, None) = (uses.next()?, uses.next()) else {
         return None;
     };
-    // the image's end at `v`, the angle of the direction into it from there, and whether it runs
-    // along a parameter's line there and bends off it further on
+    // the image's end at `v`, and how it leaves it
     let end = |u: &scx_brep::Use<'_>, at_end: bool| {
         let UseGeom::Pcurve { curve, interval } = u.geom() else {
             return None;
         };
         let last = at_end == (u.sense() == Sense::Forward);
-        let (t, side) = if last {
-            (interval.max(), Approach::Below)
-        } else {
-            (interval.min(), Approach::Above)
-        };
-        let j = curve.jet::<1>(t, side);
-        let [d] = j.d;
-        let d = if last { d * -1.0 } else { d };
-        let len = d.length();
-        if !(len > 0.0 && len.is_finite()) {
-            return None;
-        }
-        let on = curve.enclose_over(interval.min(), interval.max());
-        let flat = |x: f64| x.abs() <= ONE_LINE * len;
-        // on the line all along, to the last places of the parameter
-        let line = |x: Ivl| x.hi - x.lo <= 8.0 * f64::EPSILON * x.mag();
-        let bends = flat(d.x) && !line(on.x) || flat(d.y) && !line(on.y);
-        let [x, y] = [d.x, d.y].map(|x| if flat(x) { 0.0 } else { x });
+        let t = if last { interval.max() } else { interval.min() };
         let held = curve.point_over(Ivl::from(t));
-        Some((j.point, held, fmath::atan2(y, x), bends))
+        Some((curve.point(t), held, Away::of(curve, *interval, last)))
     };
-    let ((p, p_in, a, a_bends), (q, q_in, b, b_bends)) = (end(&u, true)?, end(&u.next(), false)?);
+    let ((p, p_in, back), (q, q_in, out)) = (end(&u, true)?, end(&u.next(), false)?);
     // where the parameter is read along one axis, from the quarter's side (`None`) or from both:
     // the two ends' own point or knot, or each knot that may be it
     let reads = |axis: ParamAxis, [p, q]: [f64; 2], [x, y]: [Ivl; 2]| {
@@ -1895,36 +1878,15 @@ pub(crate) fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) 
     // parameter, are not one
     let size = face.uv_box()?.size();
     let apart = |x: Ivl, y: Ivl, size: f64| {
-        x.lo.max(y.lo) - x.hi.min(y.hi) > ONE_LINE * size + 8.0 * f64::EPSILON * x.mag()
+        x.lo.max(y.lo) - x.hi.min(y.hi) > 1e-9 * size + 8.0 * f64::EPSILON * x.mag()
     };
     if apart(p_in.x, q_in.x, size.x) || apart(p_in.y, q_in.y, size.y) {
         return None;
     }
     let us = reads(ParamAxis::U, [p.x, q.x], [p_in.x, q_in.x]);
     let vs = reads(ParamAxis::V, [p.y, q.y], [p_in.y, q_in.y]);
-    // the face lies to its loop's left: its wedge turns from the way out to the way back in. A
-    // side that bends off a parameter's line may enter the quarter past it
-    let turn = (a - b).rem_euclid(TAU);
-    if !(ONE_LINE..=TAU - ONE_LINE).contains(&turn) {
-        return None;
-    }
-    let past = |bends: bool| if bends { 1e-6 } else { 0.0 };
-    let (from, to) = (b - past(b_bends), b + turn + past(a_bends));
-    let quarters = [
-        [Approach::Above, Approach::Above],
-        [Approach::Below, Approach::Above],
-        [Approach::Below, Approach::Below],
-        [Approach::Above, Approach::Below],
-    ];
     let mut found: Option<Vec3> = None;
-    for (k, sides) in (0_u8..).zip(quarters) {
-        let lo = f64::from(k) * FRAC_PI_2;
-        let enters = [-TAU, 0.0, TAU]
-            .iter()
-            .any(|&round| to.min(lo + round + FRAC_PI_2) - from.max(lo + round) > ONE_LINE);
-        if !enters {
-            continue;
-        }
+    for sides in quarters(&out, &back)? {
         for &(x, su) in &us {
             for &(y, sv) in &vs {
                 let from = [su.unwrap_or(sides[0]), sv.unwrap_or(sides[1])];
@@ -1939,9 +1901,136 @@ pub(crate) fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) 
     found
 }
 
-/// The part of a direction's length within which it may run along a parameter's line, and of the
-/// face's own size in a parameter within which its trim's two images end together.
-const ONE_LINE: f64 = 1e-9;
+/// How a trim's image leaves one of its ends: the direction there, enclosed, and for each
+/// parameter which side of the end's own line the image runs on next to it: on the line all along
+/// (`Equal`), below or above it, or not known (`None`).
+#[derive(Debug, Clone, Copy)]
+struct Away {
+    way: Vec2<Ivl>,
+    side: [Option<Ordering>; 2],
+}
+
+impl Away {
+    /// How `curve` leaves the end of `over`, its `last` or its first. A side is known by the sign
+    /// of the direction, however small, or where that may vanish by the whole image: its control
+    /// points, or its direction all along, never crossing the line.
+    fn of(curve: &Curve2, over: Extent1d, last: bool) -> Self {
+        let turned = |d: Vec2<Ivl>| if last { Vec2::new(-d.x, -d.y) } else { d };
+        let (t, side) = if last {
+            (over.max(), Approach::Below)
+        } else {
+            (over.min(), Approach::Above)
+        };
+        let [d] = curve.jet_over::<Ivl, 1>(Ivl::from(t), side).d;
+        let way = turned(d);
+        let whole = match curve {
+            Curve2::Nurbs(n) if n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) => {
+                let at = curve.point(t);
+                let off = |of: fn(&[f64; 2]) -> f64, at: f64| {
+                    n.points()
+                        .iter()
+                        .map(|p| of(p) - at)
+                        .fold([0.0_f64; 2], |[lo, hi], x| [lo.min(x), hi.max(x)])
+                };
+                [off(|p| p[0], at.x), off(|p| p[1], at.y)]
+            }
+            _ => {
+                let [d] = curve.enclose_jet_over(over.min(), over.max()).d;
+                let d = turned(d);
+                [[d.x.lo, d.x.hi], [d.y.lo, d.y.hi]]
+            }
+        };
+        let side = |d: Ivl, [lo, hi]: [f64; 2]| {
+            if d.lo > 0.0 {
+                Some(Ordering::Greater)
+            } else if d.hi < 0.0 {
+                Some(Ordering::Less)
+            } else if lo >= 0.0 && hi <= 0.0 {
+                Some(Ordering::Equal)
+            } else if lo >= 0.0 {
+                Some(Ordering::Greater)
+            } else if hi <= 0.0 {
+                Some(Ordering::Less)
+            } else {
+                None
+            }
+        };
+        Self {
+            way,
+            side: [side(way.x, whole[0]), side(way.y, whole[1])],
+        }
+    }
+
+    /// Every place round the compass the image may leave towards: 0 along the first parameter, 1
+    /// between that and the second, 2 along the second, and so on round to 7.
+    fn compass(&self) -> Vec<u8> {
+        use Ordering::{Equal, Greater, Less};
+        let may = |side: Option<Ordering>| match side {
+            Some(s) => vec![s],
+            None => vec![Less, Equal, Greater],
+        };
+        let mut at = Vec::new();
+        for x in may(self.side[0]) {
+            for y in may(self.side[1]) {
+                at.extend(match (x, y) {
+                    (Greater, Equal) => Some(0),
+                    (Greater, Greater) => Some(1),
+                    (Equal, Greater) => Some(2),
+                    (Less, Greater) => Some(3),
+                    (Less, Equal) => Some(4),
+                    (Less, Less) => Some(5),
+                    (Equal, Less) => Some(6),
+                    (Greater, Less) => Some(7),
+                    (Equal, Equal) => None,
+                });
+            }
+        }
+        at
+    }
+}
+
+/// The quarters of a parameter's surroundings, each by its side of the two lines, that the wedge
+/// turning left from the image `out` to the image coming `back` may enter, by signs alone: one it
+/// enters by however small an angle is among them. `None` where the two may leave one way, so the
+/// wedge may be a hair or all but a hair of the turn.
+fn quarters(out: &Away, back: &Away) -> Option<Vec<[Approach; 2]>> {
+    use Approach::{Above, Below};
+    let mut entered = [false; 4];
+    for from in out.compass() {
+        for to in back.compass() {
+            let round = if from == to {
+                // within one quarter: from `out` on to `back`, or round to it
+                let turn = out.way.x * back.way.y - out.way.y * back.way.x;
+                match (from % 2, turn.lo > 0.0, turn.hi < 0.0) {
+                    (1, true, _) => 0,
+                    (1, _, true) => 8,
+                    // two ways apart are not one way along a line
+                    (_, true, _) | (_, _, true) => continue,
+                    _ => return None,
+                }
+            } else {
+                (to + 8 - from) % 8
+            };
+            for at in (from..=from + round).filter(|at| at % 2 == 1) {
+                if let Some(e) = entered.get_mut(usize::from(at % 8 / 2)) {
+                    *e = true;
+                }
+            }
+        }
+    }
+    let all = [
+        [Above, Above],
+        [Below, Above],
+        [Below, Below],
+        [Above, Below],
+    ];
+    let found: Vec<_> = all
+        .into_iter()
+        .zip(entered)
+        .filter_map(|(q, e)| e.then_some(q))
+        .collect();
+    (!found.is_empty()).then_some(found)
+}
 
 /// The sine of the pin's fillet tangency, 10 degrees (`edge_refusals::DEFAULT_TANGENCY`),
 /// which its Mixed corner ([`mixed_rounds`]) and its End at a smooth vertex (the crease trim's
@@ -5274,7 +5363,7 @@ fn section_windows(
         // as wide across as along (row PF1160): a section between two points of nearly one
         // parameter line bows off that line, out of a box as thin as the points span there
         let wide = grow * (hi.x - lo.x).max(hi.y - lo.y) + 1e-6;
-        let pad = scx_num::vector2d::Vec2::new(wide, wide);
+        let pad = Vec2::new(wide, wide);
         scx_num::extent2d::Extent2d::from_corners(lo - pad, hi + pad)
     };
     // within the support's own bounded parameters (row `PF1250`): the spoke lies on the face,
@@ -10115,5 +10204,82 @@ mod setback_style {
             assert!(why.to_string().ends_with("try Auto"), "{why:?}");
             assert_eq!(why.kind(), ErrorKind::Unsupported);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod leaving {
+    use super::*;
+
+    /// Row `PF6955`: the side of its end's own line a trim leaves on is known by the sign of its
+    /// direction however small, and where it leaves along the line only by all of it: one that
+    /// bends to one side is on that side, and one that crosses the line may be on either, so the
+    /// quarters on both sides are entered.
+    #[test]
+    fn a_trim_along_a_line_is_on_the_side_it_bends_to_or_may_be_on_both() {
+        use Approach::{Above, Below};
+        let nurbs = |points: &[[f64; 2]]| {
+            let ends = points.len();
+            let knots = [vec![0.0; ends], vec![1.0; ends]].concat();
+            let k = KnotVector::new(ends - 1, knots).unwrap();
+            Curve2::Nurbs(Arc::new(
+                scx_nurbs::NurbsCurve::new(k, points.to_vec(), None).unwrap(),
+            ))
+        };
+        let line = |to: [f64; 2]| {
+            Curve2::Line(Line2::through(Point2::new(0.0, 0.0), Point2::new(to[0], to[1])).unwrap())
+        };
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let from = |c: &Curve2| Away::of(c, over, false);
+        let first = from(&line([1.0, 0.0]));
+        assert_eq!(first.compass(), [0]);
+        let (one, two) = ([Above, Above], [Below, Above]);
+        for (what, curve, compass, entered) in [
+            ("a line on it", line([0.0, 3.0]), vec![2], vec![one]),
+            (
+                "a line off it",
+                line([-1e-300, 3.0]),
+                vec![3],
+                vec![one, two],
+            ),
+            ("within", line([1e-300, 3.0]), vec![1], vec![one]),
+            (
+                "a net's straight one",
+                nurbs(&[[0.0, 0.0], [0.0, 1.0], [0.0, 3.0]]),
+                vec![2],
+                vec![one],
+            ),
+            (
+                "bending past it",
+                nurbs(&[[0.0, 0.0], [0.0, 1.0], [-1e-9, 3.0]]),
+                vec![3],
+                vec![one, two],
+            ),
+            (
+                "bending back",
+                nurbs(&[[0.0, 0.0], [0.0, 1.0], [1e-9, 3.0]]),
+                vec![1],
+                vec![one],
+            ),
+            (
+                "crossing it",
+                nurbs(&[[0.0, 0.0], [0.0, 1.0], [-1.0, 2.0], [1.0, 3.0]]),
+                vec![3, 2, 1],
+                vec![one, two],
+            ),
+        ] {
+            let away = from(&curve);
+            assert_eq!(away.compass(), compass, "{what}");
+            assert_eq!(quarters(&first, &away).unwrap(), entered, "{what}");
+        }
+        // read from its other end, it leaves the other way
+        assert_eq!(Away::of(&line([0.0, 3.0]), over, true).compass(), [6]);
+        // the wedge is a hair, or all but a hair, of the turn: not told apart
+        assert_eq!(quarters(&first, &first), None);
+        // within one quarter, the small way round and the large
+        let (low, high) = (from(&line([2.0, 1.0])), from(&line([1.0, 2.0])));
+        assert_eq!(quarters(&low, &high).unwrap(), [one]);
+        assert_eq!(quarters(&high, &low).unwrap().len(), 4);
     }
 }
