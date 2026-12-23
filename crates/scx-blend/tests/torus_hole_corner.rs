@@ -13,6 +13,7 @@ use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::fmath;
 use scx_planar::Segment;
 use scx_surface::Surface;
 
@@ -43,7 +44,7 @@ fn quarter() -> Vec<Segment> {
 
 /// The disc of radius 3 about `(20.3, 0)` less its part more than 2.6 toward the axis.
 fn most_of_a_disc() -> Vec<Segment> {
-    let turn = PI - (2.6_f64 / 3.0).acos();
+    let turn = PI - fmath::acos(2.6 / 3.0);
     let y = (9.0_f64 - 2.6 * 2.6).sqrt();
     vec![
         arc([20.3, 0.0], 3.0, -turn, 2.0 * turn),
