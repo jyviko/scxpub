@@ -148763,6 +148763,11 @@ nothing is united.
 - **A side cut at the axis** turns as a plane where it rises along the axis by no more than the resolution, at its middle height, and
   every edge of that face records how far off it runs; the plane has no pole. Any other turns as its own cone, whose apex is the cut:
   the cylinder a side nearly along the axis takes elsewhere does not reach the axis.
+- **A tip turned in place** (PF7114): a vertex less than the resolution off the axis takes one place for its places in all the sections it
+  joins. The walls stay the lines' own, planes on the legs and cones round the bend, and each edge that ends there records on its use how
+  far it leaves its wall; a cone's collapsed side records the small circle it turns, the vertex how far its places lie apart.
+  Nothing is left out for being small. A use says nothing where the way the vertex was placed keeps it on the wall: on a plane along a leg
+  whose line it moved along, on one square to the axis, on a cap it moved in; and where the vertex is exactly on every axis it turns about.
 - **Which bends** (`sweep/mitred.rs`, from the path and the profile, before anything is built): a turn under a half turn, a line either
   side joined smoothly, no hole reaching the axis, the outer loop one stretch at every height past it, and each leg longer than the
   mitres at its ends by over the resolution and holding the other leg's corner beside the bend, `e sin T` along it (past a
