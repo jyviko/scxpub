@@ -9052,6 +9052,14 @@ fn ridge_ball(
     Ok(faces)
 }
 
+/// The sphere of radius `r` about `centre` for a patch whose corners lie along `dirs` from it,
+/// its poles and seam clear of the patch (`sphere_on`); `None` where the corners span a
+/// hemisphere.
+#[must_use]
+pub fn patch_sphere(centre: Point3, r: f64, dirs: &[Vec3]) -> Option<Surface> {
+    sphere_on(centre, r, dirs).ok()
+}
+
 /// The sphere of radius `r` about `centre` whose patch's feet lie along `dirs` from it: the
 /// seam opposite the feet, the poles a quarter turn from their middle, the direction as far
 /// from every foot (the least-squares solution of `w · d = r²`, exact for three feet). The

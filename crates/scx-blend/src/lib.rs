@@ -212,7 +212,7 @@ pub use corner::{
     BlendOptions, ChamferCorner, CornerAt, CornerChoice, CornerError, CornerEvent, CornerRoute,
     CrossingMiss, EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetback, LeastSetbackError,
     NamedFit, Order2Fill, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SweptRefusal,
-    TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback, setbacks,
+    TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback, patch_sphere, setbacks,
     vertex_least_setback,
 };
 pub use crease::CreaseError;
