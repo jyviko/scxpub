@@ -25,7 +25,7 @@ use scx_check::{Class, Scope};
 use scx_make::{Turn, revolve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_planar::{Region, Segment};
@@ -254,7 +254,11 @@ fn radius_two_rounds_touch_the_bottom_edge_once_and_take_the_quadrature_s_volume
 /// The body less the equal chamfer `d` on the trapezoid turned `turn`, after the check
 /// passes it as a solid, or the refusal.
 fn chamfered(turn: f64, d: f64) -> Result<f64, InsertError> {
-    let doc = Document::default();
+    chamfered_in(Document::default(), turn, d)
+}
+
+/// [`chamfered`] in the document `doc`.
+fn chamfered_in(doc: Document, turn: f64, d: f64) -> Result<f64, InsertError> {
     let (body, edge, _) = wedge_turned(doc, turn);
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -391,10 +395,27 @@ const HELD_1_5: f64 = 103.758_522_655;
 const HELD_2: f64 = 93.573_467_447;
 /// The held chamfer is a net fitted to its sections within the document's resolution, and its
 /// volume is off by that fit: at resolutions 1e-5, 4e-6, 2e-6 and 1e-6 the chamfer 1 is 3.1e-6,
-/// 1.2e-6, 7.3e-7 and 4.6e-7 over, 1.5 is 3.5e-6, 2.1e-6, 1.3e-6 and 3.8e-7 over. At 1e-5 the
-/// farthest off are 2 at 0.4 rad, 5.5e-6, and 1.5 at 0.2 rad, 6.1e-6: the chamfer's faces are some
-/// 15 to 30 in area, each within 1e-5 of its sections.
-const HELD_WITHIN: f64 = 1e-5;
+/// 1.2e-6, 7.3e-7 and 4.6e-7 over, 1.5 is 3.5e-6, 2.1e-6, 1.3e-6 and 3.8e-7 over.
+const HELD_WITHIN: f64 = 5e-6;
+
+/// The held chamfer's volume comes nearer its truth as the resolution its net is fitted to is made
+/// finer: at the sizes farthest off at 1e-5.
+#[test]
+fn a_held_chamfer_s_miss_on_the_cone_wall_shrinks_with_the_resolution() {
+    let mut out = Vec::new();
+    for (turn, d, truth) in [(0.2, 1.5, 45.754_628_545), (0.4, 2.0, HELD_2)] {
+        for zone in [1e-5, 4e-6, 2e-6, 1e-6] {
+            let res = Resolution::new(Length::from_mm(zone)).unwrap();
+            let v = chamfered_in(Document::with_resolution(res), turn, d);
+            let miss = v.as_ref().map(|v| v - truth);
+            eprintln!("turn {turn} d {d} at {zone}: {miss:?}");
+            if !miss.as_ref().is_ok_and(|m| m.abs() < zone) {
+                out.push(format!("turn {turn} d {d} at {zone}: {miss:?}"));
+            }
+        }
+    }
+    assert!(out.is_empty(), "{out:?}");
+}
 
 /// Row PF1290: the blend on both pieces of the split ruling is the blend on the whole one
 /// (`wedge`), as in the pin (303f928276, every SolidCraft fix), which builds these at the

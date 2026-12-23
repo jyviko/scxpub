@@ -514,7 +514,8 @@ fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
     // removed Joins (on one curve with the faces' pcurves running on, where the loops are
     // not written again; the plane face's rails are one line each)
     assert_eq!(rails, 12, "rails");
-    // the rails are fitted to their stations within the resolution (4.6e-6 and 4.0e-6 off)
+    // the rails are fitted to their stations within the resolution (4.6e-6 and 4.0e-6 off);
+    // the volume above is held to 1e-5
     let zone = out.resolution().zone().mm();
     assert!(worst.iter().all(|w| *w <= zone), "{worst:?}");
 }
