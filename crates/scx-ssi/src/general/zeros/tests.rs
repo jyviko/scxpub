@@ -308,6 +308,65 @@ fn a_curve_touching_a_knot_line_at_a_corner_links_across_the_edges() {
     }
 }
 
+/// Two cells left of the four, whichever of them is numbered first and whichever way its arc is
+/// given: the grazed one's end on the edge with no neighbour is loose, and its other end is the
+/// one linked, so the chain runs from the rim to the corner.
+#[test]
+fn a_grazed_cell_with_one_neighbour_links_the_same_in_any_order() {
+    let top = 1_u64 << MAX_LEVEL;
+    let corner = Point2::new(0.5, 0.5);
+    let left = Point2::new(0.0, 0.2);
+    let (lo, hi) = ([0.0, 0.5], [0.5, 1.0]);
+    let Some(ne) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
+        panic!("no unit square");
+    };
+    // Lower left, its arc from the rim to the corner; upper left, grazed at the corner.
+    let below = [(false, 0, left, lo), (true, top, corner, lo)];
+    let grazed = [(true, 0, corner, lo), (false, top, corner, hi)];
+    for (number, turned) in [(0, false), (0, true), (1, false), (1, true)] {
+        let mut ports = BTreeMap::new();
+        let mut arcs = Vec::new();
+        for (cell, mut ends) in [(number, below), (1 - number, grazed)] {
+            if turned {
+                ends.reverse();
+            }
+            let keys = ends.map(|(horizontal, line, at, span)| {
+                let key = PortKey {
+                    cell,
+                    horizontal,
+                    line,
+                    a: 0,
+                    b: top,
+                    index: 0,
+                };
+                ports.insert(key, (at, 1e-9, span));
+                key
+            });
+            arcs.push(ArcOut {
+                verts: ends.iter().map(|e| (e.2, 0.0)).collect(),
+                ports: keys,
+                sag: 0.0,
+                net: 0.0,
+                d2: 0.0,
+            });
+        }
+        let chains = link(&ne, &arcs, &ports, &[]);
+        let Ok([c]) = chains.as_deref() else {
+            panic!("{number} {turned}: {:?}", chains.map(|c| c.len()));
+        };
+        let (first, last) = (c.verts.first().map(|v| v.0), c.verts.last().map(|v| v.0));
+        match c.ends {
+            Some([Open::Rim, Open::Loose]) => {
+                assert_eq!((first, last), (Some(left), Some(corner)));
+            }
+            Some([Open::Loose, Open::Rim]) => {
+                assert_eq!((first, last), (Some(corner), Some(left)));
+            }
+            other => panic!("{number} {turned}: {other:?}"),
+        }
+    }
+}
+
 /// One rim edge's field, its Bernstein coefficients exact.
 fn edge(c: &[f64]) -> Bounded {
     Bounded {
