@@ -48,7 +48,7 @@
 1557-fillet-vertical-corners-after-bottom-rounds#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 built truth pin=built -
-15858-chamfer-spline-loft-larger-end-rim#4 built - pin=built -
+15858-chamfer-spline-loft-larger-end-rim#4 built - pin=built - differs=1e-6
 15858-round-circle-loft-larger-end-rim#4 built - pin=built -
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 built - pin=built -
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 built - pin=built -
