@@ -9,6 +9,7 @@ mod ball_pocket_band;
 mod ball_side_shell;
 mod ball_strip;
 mod band_rims;
+mod bent_rod_shell;
 mod cavity_past_zone;
 mod cavity_rim_chamfer;
 mod cavity_walls_meet;
