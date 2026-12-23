@@ -140,6 +140,7 @@ jobs:
           shared-key: lint
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo metadata --locked --format-version 1 > /dev/null # a stale Cargo.lock (a dependency added without committing the lock) fails here instead of being rewritten by every build (PF5925)
+      - run: cargo metadata --locked --format-version 1 --manifest-path crates/scx-lab/Cargo.toml > /dev/null # the lab's own lock goes stale with a kernel crate's new dependency, and a kernel branch skips the lab's jobs; the locks of scx-lab-pin, scx-lab-view, scx-bench and scx-pin-record then need the same line (their jobs check them) (PF7075)
       - run: cargo xtask lint # conflicts, fmt --check, clippy -D warnings, layers, headers (no pin: the derivation records are compared where ../sc-wt/scx-pin is checked out)
       - run: cargo clippy --workspace --all-targets -- -D warnings # every member, difftest too
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' # the lane rules
@@ -404,6 +405,7 @@ jobs:
       - name: Mark what changed since the disk's tree
         if: vars.CI_RUNNER == ''
         run: cargo xtask warm-target prepare --target crates/scx-lab/target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
+      - run: cargo metadata --locked --format-version 1 --manifest-path crates/scx-lab/Cargo.toml > /dev/null # its own Cargo.lock, as lint checks the root's (PF7075)
       - run: cargo clippy --manifest-path crates/scx-lab/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path crates/scx-lab/Cargo.toml
       # the library builds for the browser (the viewer's worker), the kernel crates under it too
@@ -428,6 +430,7 @@ jobs:
           workspaces: crates/scx-lab-pin
           shared-key: lab-pin
           save-if: ${{ startsWith(github.ref, 'refs/heads/ci/gate-') }}
+      - run: cargo metadata --locked --format-version 1 --manifest-path crates/scx-lab-pin/Cargo.toml > /dev/null # its own Cargo.lock, as lint checks the root's (PF7075)
       - run: cargo clippy --manifest-path crates/scx-lab-pin/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path crates/scx-lab-pin/Cargo.toml
 
@@ -471,6 +474,7 @@ jobs:
       - name: Mark what changed since the disk's tree
         if: vars.CI_RUNNER == ''
         run: cargo xtask warm-target prepare --target crates/scx-lab-view/target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
+      - run: cargo metadata --locked --format-version 1 --manifest-path crates/scx-lab-view/Cargo.toml > /dev/null # its own Cargo.lock, as lint checks the root's (PF7075)
       - run: cargo clippy --manifest-path crates/scx-lab-view/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path crates/scx-lab-view/Cargo.toml
       # without the pin: the server route, and no pin crate compiled (the build's own list says so)
@@ -617,9 +621,13 @@ jobs:
         if: vars.CI_RUNNER == ''
         run: cargo xtask warm-target prepare --target target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
       - if: steps.has.outputs.yes == 'true'
+        run: cargo metadata --locked --format-version 1 --manifest-path crates/scx-bench/Cargo.toml > /dev/null # its own Cargo.lock, as lint checks the root's (PF7075)
+      - if: steps.has.outputs.yes == 'true'
         run: cargo clippy --manifest-path crates/scx-bench/Cargo.toml --all-targets -- -D warnings
       - if: steps.has.outputs.yes == 'true'
         run: cargo test --manifest-path crates/scx-bench/Cargo.toml --lib # the bench crate's own tests, once in `xtask fast`
+      - if: steps.has.outputs.yes == 'true'
+        run: cargo metadata --locked --format-version 1 --manifest-path crates/scx-pin-record/Cargo.toml > /dev/null # its own Cargo.lock, as lint checks the root's (PF7075)
       - if: steps.has.outputs.yes == 'true'
         run: cargo clippy --manifest-path crates/scx-pin-record/Cargo.toml --all-targets -- -D warnings
       - if: steps.has.outputs.yes == 'true'

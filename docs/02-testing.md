@@ -605,7 +605,13 @@ pin builds, and a body of scx's there is judged by a person too, never adopted f
 body wrong at a point marks it so in the same branch, its docs/12 entry holding the pin's figure, the truth and how the truth was derived
 outside both kernels (PF7275); with no such derivation the point stays unmarked. A NURBS twin gets its own judgment, never
 its base's. After a repin `scx-lab-pin points refresh` stops where a marked body changed: the new one is judged first. Where the pin's
-fault is a fold, a body of scx's becomes the truth only with the crease there and its patches regular, not by the volume alone. `scx-lab-pin
+fault is a fold, a body of scx's becomes the truth only with the crease there and its patches regular, not by the volume alone. Other
+evidence against a body is a `wrong` line (`scx`, `pin` or `scx pin`), or an `undecided` one where nobody can say (PF7075): neither is one
+kernel's pass. A mark on the pin's body says only that it is no truth to compare with, never that scx has nothing to do: where a
+body is due and scx builds no right one, the point stays a gap under its row, in the case browser's second list ("Solidcore in doubt,
+scx fails") beside the points only the pin passes at. The release notes give both counts and their sum, the points a user would
+miss, which no mark lowers unless nothing is to be built there (`pin_wrong SLUG refuse`, a refused point). The points only one kernel passes at and that second list, which the case browser shows, stand by name in `crates/scx-lab/tests/data/passing.txt`;
+a commit that moves a point judges it by its note and edits the lines the failing test names. `scx-lab-pin
 points twins --write` (and `points add`) writes one NURBS twin per input (mode and values), never
 for an input any truth point holds, whatever other names share it: that twin is written by hand.
 

@@ -357,6 +357,7 @@ point ball_14_chamfer_0_1_nurbs
   param z 0.0
   pin {"area":2155.7827438025593,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7672.540287589098}
   expect match
+  wrong pin
   twin scx PF6008 patches,shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs undecided-shape right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels

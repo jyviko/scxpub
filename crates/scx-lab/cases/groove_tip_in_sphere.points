@@ -375,6 +375,7 @@ point torus_tilt_chamfer
   param zA 8.0
   pin {"area":13828.439763188397,"edges":12,"faces":5,"outcome":"valid","rank":4,"vertices":8,"volume":69058.67958660318}
   expect match
+  wrong scx pin
 
 point torus_tilt_chamfer_nurbs
   note NURBS twin of torus_tilt_chamfer: Torus, the slit turned 15 degrees about z, rims chamfered 0.3: truth 69058.922889 (tests/data/chamfer_wrap/exposed.py: the two bevels trimmed on their own intersection, the bisector being no mirror plane). scx (69058.679573) and the pin (69058.679587) both remove 0.243 too much.
@@ -391,6 +392,7 @@ point torus_tilt_chamfer_nurbs
   param zA 8.0
   pin {"area":13828.439763188397,"edges":12,"faces":5,"outcome":"valid","rank":4,"vertices":8,"volume":69058.67958660316}
   expect match
+  wrong scx pin
 
 point cyl_tip_1_2
   note Rod, slit 5 degrees at zA 6.15, chamfer 1.2 below s* = (10 + zA) tan 5 = 1.412942: the rails meet on x = 0 short of the far side; option F truth (zzME, tests/data/chamfer_wrap) 25082.417393. The pin builds 25102.076770 (about half the cut).
@@ -733,6 +735,7 @@ point cyl_chamfer
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25105.411001
   expect known
   scx {"area":5665.501089540416,"edges":10,"faces":7,"outcome":"warned","rank":3,"vertices":6,"volume":25105.182834922885}
+  wrong scx
 
 point cyl_chamfer_nurbs
   note NURBS twin of cyl_chamfer: Rod, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 25105.411001. scx removes 0.22817 more (PF6268), the pin also more; target test groove_hosts.rs the_rim_chamfer_on_a_rod_is_option_f, ignored while owed.
@@ -751,6 +754,7 @@ point cyl_chamfer_nurbs
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25105.411001
   expect known
   scx {"area":5665.501071706128,"edges":10,"faces":7,"outcome":"warned","rank":3,"vertices":6,"volume":25105.182834922853}
+  wrong scx
 
 point cyl_chamfer_prove
   note cyl_chamfer under Prove: option F truth 25105.411001; scx removes 0.22817 more (PF6268); target test groove_hosts.rs the_rim_chamfer_on_a_rod_is_option_f, ignored while owed.
@@ -769,6 +773,7 @@ point cyl_chamfer_prove
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25105.411001
   expect known
   scx {"area":5665.501100310762,"edges":10,"faces":7,"outcome":"clean","rank":4,"vertices":6,"volume":25105.18284062296}
+  wrong scx
 
 point cyl_chamfer_prove_nurbs
   note NURBS twin of cyl_chamfer_prove: cyl_chamfer under Prove: option F truth 25105.411001; scx removes 0.22817 more (PF6268); target test groove_hosts.rs the_rim_chamfer_on_a_rod_is_option_f, ignored while owed.
@@ -787,6 +792,7 @@ point cyl_chamfer_prove_nurbs
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25105.411001
   expect known
   scx {"area":5665.50110030795,"edges":10,"faces":7,"outcome":"clean","rank":4,"vertices":6,"volume":25105.18284070627}
+  wrong scx
 
 point torus_chamfer
   note Torus, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 69059.89578 (1e-5). scx: F (groove_tip::host); tol 4 pi 10 s 1e-5 / cos(half) + 1e-5 (rails in the zone).
@@ -821,6 +827,7 @@ point torus_chamfer_nurbs
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 69059.89578
   expect known
   scx {"area":13828.091111030599,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":5,"volume":69059.67155043647}
+  wrong scx
   twin scx PF6337 shape right=analytic
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx's option F arm (groove_tip::host) takes analytic cylinders and tori only, so the images stay on the blend (PF6337)
 
@@ -841,6 +848,7 @@ point rod_plane
   pin_wrong equal-chamfer-distance-held-at-one-station truth 15076.664129291
   expect known
   scx {"area":3765.2412020512534,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":15078.790712705912}
+  wrong scx
 
 point rod_plane_nurbs
   note NURBS twin of rod_plane: Rod cut by wall a's plane alone (half 45, zA 8), whole elliptic rim chamfered 0.3 (PF6269): D59 truth removes 2.980607940, 15076.664129291 mm3 (wrap_truth.py NOCLIP=1). Pin, seam +y: 2.964564 (seam at the bottom: 0.854). Known on PF1992: scx keeps one offset at the narrowest wedge, 0.854.
@@ -859,6 +867,7 @@ point rod_plane_nurbs
   pin_wrong equal-chamfer-distance-held-at-one-station truth 15076.664129291
   expect known
   scx {"area":3765.241199057115,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":15078.79071270591}
+  wrong scx
 
 point rod_plane_prove
   note rod_plane under Prove: D59 truth 15076.664129291 mm3 (removes 2.980607940). Known on PF1992: scx keeps one offset, 0.854.
@@ -877,6 +886,7 @@ point rod_plane_prove
   pin_wrong equal-chamfer-distance-held-at-one-station truth 15076.664129291
   expect known
   scx {"area":3765.2413128408703,"edges":6,"faces":4,"outcome":"clean","rank":4,"vertices":4,"volume":15078.790726430845}
+  wrong scx
 
 point rod_plane_prove_nurbs
   note NURBS twin of rod_plane_prove: rod_plane under Prove: D59 truth 15076.664129291 mm3 (removes 2.980607940). Known on PF1992: scx keeps one offset, 0.854.
@@ -895,6 +905,7 @@ point rod_plane_prove_nurbs
   pin_wrong equal-chamfer-distance-held-at-one-station truth 15076.664129291
   expect known
   scx {"area":3765.241199057115,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":15078.79071270591}
+  wrong scx
 
 point rod_plane_5
   note rod_plane at half 5: D59 truth removes 2.799285813, 12783.454322631 mm3 (wrap_truth.py NOCLIP=1). Known on PF1992: scx keeps one offset at the narrowest wedge, 2.370.
@@ -912,6 +923,7 @@ point rod_plane_5
   pin {"area":3175.57706275072,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":12783.454482867319}
   expect known
   scx {"area":3176.4551528106463,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":12783.883296560096}
+  wrong scx pin
 
 point rod_plane_5_nurbs
   note NURBS twin of rod_plane_5: rod_plane at half 5: D59 truth removes 2.799285813, 12783.454322631 mm3 (wrap_truth.py NOCLIP=1). Known on PF1992: scx keeps one offset at the narrowest wedge, 2.370.
@@ -929,6 +941,7 @@ point rod_plane_5_nurbs
   pin {"area":3175.5767668753565,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":12783.454482867319}
   expect known
   scx {"area":3176.455152752314,"edges":6,"faces":4,"outcome":"warned","rank":3,"vertices":4,"volume":12783.883296560089}
+  wrong scx pin
 
 point cyl_tilt_groove
   note PF6376: the rod with its slit turned 20 degrees about z (tilt reached the torus only before). The cut is the untilted one over cos 20: 25119.156274 (tests/groove_hosts.rs), both kernels to 1e-9.
@@ -998,7 +1011,7 @@ point cyl_wrap_za6_nurbs
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
 point cyl_tilt_chamfer
-  note PF6375 at the tilt it asked for: rod, slit turned 20 degrees, both rims chamfered 1.5. Both refuse: scx blend_mitre, the pin FaceClosesToPoint. The truth is open: past s* the bevels run round the rod, and option F's trim is not established off the mirror plane (t2 zzQK). Waits on PF1992 as the untilted rod does (cyl_wrap_za6).
+  note PF6375 at the tilt it asked for: the rod's slit turned 20 degrees, both rims chamfered 1.5. Truth 25053.643489, the union of the two parts each wall alone cuts (tests/data/chamfer_wrap/union_truth.py, docs/12 pin-groove-rim-chamfer-short-of-option-f). Both kernels refuse it from the analytic faces: scx blend_mitre, the pin FaceClosesToPoint. Waits on PF1992 as the untilted rod does (cyl_wrap_za6).
   row PF6375
   mode sample
   param blend chamfer
@@ -1015,7 +1028,7 @@ point cyl_tilt_chamfer
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
 point cyl_tilt_chamfer_nurbs
-  note NURBS twin of cyl_tilt_chamfer: PF6375 at the tilt it asked for: rod, slit turned 20 degrees, both rims chamfered 1.5. Both refuse: scx blend_mitre, the pin FaceClosesToPoint. The truth is open: past s* the bevels run round the rod, and option F's trim is not established off the mirror plane (t2 zzQK). Waits on PF1992 as the untilted rod does (cyl_wrap_za6).
+  note NURBS twin of cyl_tilt_chamfer: both rims chamfered 1.5. Truth 25053.643489, the union of the two parts each wall alone cuts (docs/12 pin-groove-rim-chamfer-short-of-option-f). scx refuses it (blend_corner_solve). The pin, which refuses the analytic faces, builds a valid body here, 25092.370720: 38.73 too little removed. Waits on PF1992 as the untilted rod does.
   row PF6375
   mode sample
   param blend chamfer
@@ -1032,7 +1045,7 @@ point cyl_tilt_chamfer_nurbs
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
   twin pin PF6375 verdict right=undecided
-  equivalence required the shape exists on either input: the grooved rod is one solid (cyl_tilt_groove and its twin), so its chamfer is one body and neither refusal is an answer (docs/12)
+  equivalence required the grooved rod is one solid whichever form its faces have (cyl_tilt_groove and its twin), so its chamfer is one body, the truth in the note. The pin refuses it from the analytic faces and builds another solid from the NURBS ones, so neither of its answers is right; scx refuses both
 
 point torus_tilt20_chamfer
   note PF6374: torus, slit turned 20 degrees, chamfer 1.5. Truth 69011.654594 (D59 bevels trimmed where they meet, tests/data/chamfer_wrap/exposed.py). scx cuts 11.68 too much: its wall setback runs 1.217 to 1.999 for the 1.5 asked (one offset held, PF1992), so the bevels meet up to 1.09 off the bisector, against 0.20: the zigzag. The pin refuses (BlendFailed).
@@ -1050,6 +1063,7 @@ point torus_tilt20_chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":13835.879780846997,"edges":11,"faces":5,"outcome":"warned","rank":3,"vertices":7,"volume":68999.97083137756}
+  wrong scx
 
 point torus_tilt20_chamfer_nurbs
   note NURBS twin of torus_tilt20_chamfer: PF6374: torus, slit turned 20 degrees, chamfer 1.5. Truth 69011.654594 (D59 bevels trimmed where they meet, tests/data/chamfer_wrap/exposed.py). scx cuts 11.68 too much: its wall setback runs 1.217 to 1.999 for the 1.5 asked (one offset held, PF1992), so the bevels meet up to 1.09 off the bisector, against 0.20: the zigzag. The pin refuses (BlendFailed).

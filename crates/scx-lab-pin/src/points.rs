@@ -24,9 +24,9 @@ use std::fmt::Write as _;
 use scx_lab::Point;
 use scx_lab::json::Json;
 use scx_lab::points::{
-    Agreement, Answer, Equivalence, Expect, Kernel, PointFile, Right, TWIN_SUFFIX, TestPoint,
-    Truth, TwinDiff, TwinKnown, agreement, diff_dims, diff_text, new_point, scx_run, twin_base,
-    twin_compare, twin_stands, twin_values,
+    Agreement, Answer, Equivalence, Expect, Judged, Kernel, PointFile, Right, TWIN_SUFFIX,
+    TestPoint, Truth, TwinDiff, TwinKnown, agreement, diff_dims, diff_text, new_point, scx_run,
+    set_pin, twin_base, twin_compare, twin_stands, twin_values,
 };
 use scx_lab::run::Mode;
 
@@ -98,7 +98,12 @@ pub fn refresh(
         ));
         lines.extend(truth_line(p, &answer));
         unjudged.extend(unjudged_line(p, &answer));
-        p.pin = answer.clone();
+        if set_pin(p, answer.clone()) {
+            lines.push(format!(
+                "{} the pin's body changed: it is `undecided pin` now, judge it again",
+                p.name
+            ));
+        }
         runs.insert(p.name.clone(), (answer, reach, body));
     }
     if !unjudged.is_empty() {
@@ -445,6 +450,11 @@ pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<Test
         // the twin's own body is not judged by the base's entry
         pin_wrong: None,
         expect,
+        // evidence against the base's bodies is evidence to judge the twin's by
+        judged: (base.judged.keys())
+            .chain(base.pin_wrong.as_ref().map(|_| &Kernel::Pin))
+            .map(|k| (*k, Judged::Undecided))
+            .collect(),
         twin_known,
         equivalence,
     })
@@ -571,6 +581,7 @@ mod tests {
                 bug: "chamfer-held-at-feet-short-on-a-round".to_string(),
             }),
             pin_wrong: None,
+            judged: std::collections::BTreeMap::new(),
             twin_known: Vec::new(),
             equivalence: None,
         }

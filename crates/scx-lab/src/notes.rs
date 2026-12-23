@@ -140,6 +140,9 @@ pub struct PointSnap {
     pub expect: String,
     /// The docs/12 slug of the pin's body, where it is wrong though its check passes it.
     pub pin_wrong: Option<String>,
+    /// Where a user would miss a body of scx's, which list the point is in
+    /// ([`crate::points::missed`]): "pin" or "doubt".
+    pub missed: Option<String>,
     /// scx's result, where it was run.
     pub scx: Option<Outcome>,
     /// The pin's result, where it was run.
@@ -173,6 +176,7 @@ impl PointSnap {
             .with("row", self.row.clone())
             .with("expect", self.expect.as_str())
             .with("pin_wrong", self.pin_wrong.clone())
+            .with("missed", self.missed.clone())
             .with("scx", self.scx.as_ref().map(Outcome::json))
             .with("pin", self.pin.as_ref().map(Outcome::json))
             .with("error", self.error.clone())
@@ -194,6 +198,7 @@ impl PointSnap {
             row: j.get("row").and_then(Json::text).map(str::to_string),
             expect: text_or_empty(j, "expect"),
             pin_wrong: j.get("pin_wrong").and_then(Json::text).map(str::to_string),
+            missed: j.get("missed").and_then(Json::text).map(str::to_string),
             scx: j.get("scx").and_then(Outcome::from_json),
             pin: j.get("pin").and_then(Outcome::from_json),
             error: j.get("error").and_then(Json::text).map(str::to_string),
@@ -324,6 +329,7 @@ impl CaseSnap {
                             row: p.row.clone(),
                             expect: p.expect.word().to_string(),
                             pin_wrong: p.pin_wrong.as_ref().map(|w| w.bug.clone()),
+                            missed: crate::points::missed(p).map(|m| m.word().to_string()),
                             scx: None,
                             pin: None,
                             error: None,
@@ -951,22 +957,20 @@ fn results(old: Option<&Snapshot>, new: &Snapshot, e: &mut Entry) {
         built(|p| p.scx.as_ref()),
         built(|p| p.pin.as_ref())
     );
-    let (wrong, gaps) = new
-        .cases
-        .iter()
-        .flat_map(|c| &c.points)
-        .filter(|p| p.pin.as_ref().is_some_and(|o| o.built))
-        .filter(|p| p.scx.as_ref().is_some_and(|o| !o.built))
-        // nothing is to be built at a refused point, so the pin's body there is wrong too
-        .partition::<Vec<_>, _>(|p| p.pin_wrong.is_some() || p.expect == "refused");
-    if !wrong.is_empty() {
+    // by the rule of the case browser's lists, so the figures are the same there
+    let missed = |word: &str| {
+        (new.cases.iter())
+            .flat_map(|c| &c.points)
+            .filter(|p| p.missed.as_deref() == Some(word))
+            .count()
+    };
+    let (pin, doubt) = (missed("pin"), missed("doubt"));
+    if pin + doubt > 0 {
         let _ = write!(
             summary,
-            " Only the pin builds {}: {} of those bodies are known to be wrong (docs/12), the \
-             other {} are scx's gaps.",
-            wrong.len() + gaps.len(),
-            wrong.len(),
-            gaps.len()
+            " Points a user would miss: {}. At {pin} of them only the pin builds a right body; \
+             at {doubt} its body is wrong or not judged and scx builds no right one.",
+            pin + doubt
         );
     }
     if not_run > 0 {

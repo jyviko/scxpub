@@ -13,6 +13,7 @@ point design
   pin {"area":7461.702363839401,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":37486.75914813231}
   expect known
   scx {"area":7461.702363839408,"edges":24,"faces":10,"outcome":"warned","rank":3,"vertices":16,"volume":37486.75914813229}
+  wrong scx pin
 
 point design_nurbs
   note NURBS twin of design. scx refuses blend_end_faces; the pin builds the analytic body. The analytic side is right about building only: its shape (167.795209 removed, under the continued ramp plane) is wrong too and open under PF6357. Intended on both: 186.692426 removed, V 37467.861931.
@@ -26,6 +27,7 @@ point design_nurbs
   pin {"area":7461.7022639481675,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":37486.759148132296}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_end_faces","node":5,"outcome":"blend_end_faces","rank":0,"volume":null}
+  wrong pin
   twin scx PF6358 verdict right=analytic
   equivalence required the exact NURBS twin is the same solid, so both must give the same intended body (PF6357), not today's analytic one
 
@@ -41,6 +43,7 @@ point r2
   pin {"area":7502.974150208036,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":37623.21368764308}
   expect known
   scx {"area":7502.9741502080415,"edges":24,"faces":10,"outcome":"warned","rank":3,"vertices":16,"volume":37623.21368764307}
+  wrong scx pin
 
 point r2_nurbs
   note NURBS twin of r2. scx refuses blend_end_faces; the pin builds the analytic body. The analytic side is right about building only: its shape (31.340669 removed, under the continued ramp plane) is wrong too and open under PF6357. Intended on both: 32.550092 removed, V 37622.004265.
@@ -54,6 +57,7 @@ point r2_nurbs
   pin {"area":7502.9741258772365,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":37623.21368764302}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_end_faces","node":5,"outcome":"blend_end_faces","rank":0,"volume":null}
+  wrong pin
   twin scx PF6358 verdict right=analytic
   equivalence required the exact NURBS twin is the same solid, so both must give the same intended body (PF6357), not today's analytic one
 
@@ -91,6 +95,7 @@ point r6
   pin {"area":7448.486544334006,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":37422.570158236624}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_end_faces","node":5,"outcome":"blend_end_faces","rank":0,"volume":null}
+  undecided pin
 
 point r6_nurbs
   note NURBS twin of r6: r 6 at the design: scx refuses blend_end_faces; the pin builds the same continued-ramp kind, 231.984199 removed, 11 faces. A build check only: past r 5.46 (15 tan 20) the ball meets the block front face, and no shape or volume is claimed.
@@ -104,3 +109,4 @@ point r6_nurbs
   pin {"area":7448.48647480297,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":37422.57015823663}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_end_faces","node":5,"outcome":"blend_end_faces","rank":0,"volume":null}
+  undecided pin

@@ -227,6 +227,7 @@ point tower_in_nurbs
   pin {"area":1671.979056511965,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.499614499621}
   expect known
   scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  undecided pin
   twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
@@ -298,6 +299,7 @@ point tower_in_10_nurbs
   pin {"area":1617.030620539852,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3675.1013896186705}
   expect known
   scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  undecided pin
   twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
@@ -334,6 +336,7 @@ point tower_out_nurbs
   pin {"area":1805.0718267020156,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952448852}
   expect known
   scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  undecided pin
   twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
@@ -370,6 +373,7 @@ point wing_x_in_nurbs
   pin {"area":1671.9790552917796,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4996518488433}
   expect known
   scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  undecided pin
   twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
@@ -406,6 +410,7 @@ point wing_x_out_nurbs
   pin {"area":1805.071826702374,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952466975}
   expect known
   scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  undecided pin
   twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
@@ -442,6 +447,7 @@ point wing_y_in_nurbs
   pin {"area":1671.979057257267,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":3827.4995826097647}
   expect known
   scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  undecided pin
   twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
@@ -478,6 +484,7 @@ point wing_y_out_nurbs
   pin {"area":1805.07182670258,"edges":60,"faces":26,"outcome":"valid","rank":4,"vertices":36,"volume":4195.026952437489}
   expect known
   scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  undecided pin
   twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
@@ -514,6 +521,7 @@ point all_in_nurbs
   pin {"area":1546.7541796917787,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3484.691926659726}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":31,"outcome":"blend_via_setback","rank":0,"volume":null}
+  undecided pin
   twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 
@@ -550,6 +558,7 @@ point mixed_nurbs
   pin {"area":1681.1746000021722,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3848.9632048080193}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":31,"outcome":"blend_via_setback","rank":0,"volume":null}
+  undecided pin
   twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
 

@@ -257,6 +257,7 @@ point design
   pin {"area":1638.3617856800784,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5033.215147306429}
   expect known
   scx {"area":1625.326462440895,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.1910332095395}
+  undecided pin
 
 point design_nurbs
   note NURBS twin of design: Open question: no truth is derived for Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 are collapsed pole edges, no defect: PF6130); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF7098).
@@ -278,6 +279,7 @@ point design_nurbs
   pin {"area":1638.3616715159524,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5033.21514730656}
   expect known
   scx {"area":1625.326462440895,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.191033209539}
+  undecided pin
 
 point seams_unsplit
   note Failure: the simplest gate, unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779856 (SolidCraft's 5168.779839; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
@@ -297,6 +299,7 @@ point seams_unsplit
   param start 0.0
   param top 0.0
   pin {"area":1650.4794971242488,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263702}
+  pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
   scx {"area":1650.4802037521135,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739739}
 
@@ -318,6 +321,7 @@ point seams_unsplit_nurbs
   param start 0.0
   param top 0.0
   pin {"area":1650.4793896781252,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263864}
+  pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
   scx {"area":1650.4802037521133,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739737}
 
@@ -339,6 +343,7 @@ point seams_from_x
   param start 1.0
   param top 0.0
   pin {"area":1650.4794971242497,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263702}
+  pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
   scx {"area":1650.4802037524553,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739739}
 
@@ -360,6 +365,7 @@ point seams_from_x_nurbs
   param start 1.0
   param top 0.0
   pin {"area":1650.4793896781257,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263864}
+  pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
   scx {"area":1650.4802037524553,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739738}
 
@@ -381,6 +387,7 @@ point seams_from_x_cw
   param start 1.0
   param top 0.0
   pin {"area":1650.4794971242497,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263702}
+  pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
   scx {"area":1650.4802037518812,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739739}
 
@@ -402,6 +409,7 @@ point seams_from_x_cw_nurbs
   param start 1.0
   param top 0.0
   pin {"area":1650.4793896781257,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263864}
+  pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
   scx {"area":1650.480203751881,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
 
@@ -423,6 +431,7 @@ point seams_from_y_cw
   param start 2.0
   param top 0.0
   pin {"area":1650.4794971242488,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798562637045}
+  pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
   scx {"area":1650.4802037516263,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739735}
 
@@ -444,6 +453,7 @@ point seams_from_y_cw_nurbs
   param start 2.0
   param top 0.0
   pin {"area":1650.4793896781255,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798562638645}
+  pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
   scx {"area":1650.4802037516265,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739737}
 
@@ -465,6 +475,7 @@ point seams_from_mx
   param start 3.0
   param top 0.0
   pin {"area":1650.4794971242484,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798562637}
+  pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
   scx {"area":1650.4802037522343,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
 
@@ -486,6 +497,7 @@ point seams_from_mx_nurbs
   param start 3.0
   param top 0.0
   pin {"area":1650.4793896781255,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263861}
+  pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
   scx {"area":1650.4802037522343,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
 
@@ -507,6 +519,7 @@ point leave_first
   param start 0.0
   param top 0.0
   pin {"area":1500.8151456099743,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4212.091813370679}
+  pin_wrong round-fit-inside-rolling-ball truth 4212.092017
   expect known
   scx {"area":1500.8153277145689,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":4212.091973282039}
 
@@ -528,6 +541,7 @@ point leave_first_nurbs
   param start 0.0
   param top 0.0
   pin {"area":1500.8150453925582,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4212.091813370867}
+  pin_wrong round-fit-inside-rolling-ball truth 4212.092017
   expect known
   scx {"area":1500.815327714569,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":4212.09197328204}
 
@@ -549,6 +563,7 @@ point seams_base
   param start 0.0
   param top 0.0
   pin {"area":1632.528413841226,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5159.908940397211}
+  pin_wrong round-fit-inside-rolling-ball truth 5159.910203
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
@@ -570,6 +585,7 @@ point seams_base_nurbs
   param start 0.0
   param top 0.0
   pin {"area":1632.5283603046148,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5159.908940397211}
+  pin_wrong round-fit-inside-rolling-ball truth 5159.910203
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
@@ -593,6 +609,7 @@ point design_base
   pin {"area":1616.7372940943392,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.586769686871}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
+  undecided pin
 
 point design_base_nurbs
   note NURBS twin of design_base: Failure: the design with the base outline r1; scx refuses (trace_rail), the pin builds 5022.586770.
@@ -614,6 +631,7 @@ point design_base_nurbs
   pin {"area":1616.7372354945248,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.58676968687}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
+  undecided pin
 
 point limited_sag2
   note The swell limited at sag 2: the limit asks nothing, so the loft is the default one, 5278.116014 on both kernels (PF6128).

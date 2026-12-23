@@ -227,6 +227,7 @@ point chamfer_4
   param t 0.3
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
+  undecided scx
 
 point chamfer_4_nurbs
   note NURBS twin of chamfer_4: Both edges chamfered 4: 3071.5484 by one ball read at the arc's middle. The pin refuses.
@@ -242,6 +243,7 @@ point chamfer_4_nurbs
   param t 0.3
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
+  undecided scx
 
 point chamfer_pair
   note Both edges chamfered 0.5. One ball read at the middle of the arc: 3549.1271, scx. The size held at every station: 3546.7691. The pin reads the size on each piece of the arc, so its body turns with the seam of the cone (docs/12 equal-chamfer-distance-held-at-one-station).
@@ -260,6 +262,7 @@ point chamfer_pair
   pin_wrong equal-chamfer-distance-held-at-one-station truth 3546.7691
   expect known
   scx {"area":2297.8354958319196,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.127089367393}
+  wrong scx
 
 point chamfer_pair_nurbs
   note NURBS twin of chamfer_pair: Both edges chamfered 0.5. One ball read at the middle of the arc: 3549.1271, scx. The size held at every station: 3546.7691. The pin reads the size on each piece of the arc, so its body turns with the seam of the cone (docs/12 equal-chamfer-distance-held-at-one-station).
@@ -278,6 +281,7 @@ point chamfer_pair_nurbs
   pin_wrong equal-chamfer-distance-held-at-one-station truth 3546.7691
   expect known
   scx {"area":2297.8355003611064,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.1270899047454}
+  wrong scx
 
 point chamfer_pair_seam_y
   note chamfer_pair with the seam of the cone turned to +y: the same solid, and the same body in scx; the pin builds another.
@@ -296,6 +300,7 @@ point chamfer_pair_seam_y
   pin_wrong equal-chamfer-distance-held-at-one-station truth 3546.7691
   expect known
   scx {"area":2297.835495831919,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.1270893673914}
+  wrong scx
 
 point chamfer_pair_seam_y_nurbs
   note NURBS twin of chamfer_pair_seam_y: chamfer_pair with the seam of the cone turned to +y: the same solid, and the same body in scx; the pin builds another.
@@ -314,3 +319,4 @@ point chamfer_pair_seam_y_nurbs
   pin_wrong equal-chamfer-distance-held-at-one-station truth 3546.7691
   expect known
   scx {"area":2297.8355003611873,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.127089904744}
+  wrong scx

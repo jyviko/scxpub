@@ -131,6 +131,7 @@ point chamfer_1
   pin_wrong equal-chamfer-distance-held-at-one-station truth 4345.196443
   expect known
   scx {"area":1661.0468405820536,"edges":12,"faces":6,"outcome":"warned","rank":3,"vertices":8,"volume":4348.689497965782}
+  wrong scx
 
 point chamfer_1_nurbs
   note NURBS twin of chamfer_1: scx builds 4349.721036 mm3 with nurbs on, 1.03 above its analytic 4348.689498 (PF6008: the chamfer over NURBS sets its feet back); the pin builds 4336.954732 (docs/12 chamfer-wedge-at-link-middle).
@@ -148,6 +149,7 @@ point chamfer_1_nurbs
   pin_wrong equal-chamfer-distance-held-at-one-station truth 4345.196443
   expect known
   scx {"area":1662.2543793784205,"edges":12,"faces":6,"outcome":"warned","rank":3,"vertices":8,"volume":4349.721036249612}
+  wrong scx
   twin scx PF6008 volume,undecided-shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs volume,undecided-shape right=undecided
   equivalence required the chamfer's feet lie inside the top plane and the cut cylinder: at y=0 the analytic feet are exact (plane x 0.339746, arc foot 0.883844, 19.110438) and the NURBS ones set back 0.948 and about 0.92, on both kernels; the pin's seam-split analytic chamfer misses too (PF5981), so neither of its two is right
@@ -168,6 +170,7 @@ point chamfer_1_seam_180
   pin_wrong equal-chamfer-distance-held-at-one-station truth 4345.196443
   expect known
   scx {"area":1661.046840582064,"edges":12,"faces":6,"outcome":"warned","rank":3,"vertices":8,"volume":4348.689497965784}
+  wrong scx
 
 point chamfer_1_seam_180_nurbs
   note NURBS twin of chamfer_1_seam_180: The cut edges chamfered 1 with the seam at 180 degrees, off the cut: both build, scx 3.4e-3 mm3 above the pin (docs/12 chamfer-section-chord-setback).

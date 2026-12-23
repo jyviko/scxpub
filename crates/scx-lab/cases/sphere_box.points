@@ -231,6 +231,7 @@ point small_square_corner_nurbs
   param w 4.0
   pin {"area":1306.8971398097503,"edges":29,"faces":13,"outcome":"valid","rank":4,"vertices":18,"volume":4239.461955487893}
   expect match
+  wrong pin
   twin pin sphere-seam-at-box-corner-round-volume patches,undecided-shape right=analytic
   equivalence required the NURBS faces are the same solid as the analytic ones, so the rounded body is the same, 4239.4612837793; the pin is 6.7e-4 over it here
 
@@ -585,6 +586,7 @@ point chamfer_junction_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":1319.2446573514771,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4275.195693522075}
+  pin_wrong pin-chamfer-volume-changes-over-nurbs truth 4276.811307
   expect known
   scx {"area":1319.2448553924287,"edges":31,"faces":10,"outcome":"warned","rank":3,"vertices":22,"volume":4275.195666310015}
   twin scx PF6008 shape right=analytic

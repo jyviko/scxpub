@@ -8,8 +8,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scx_lab::Point;
 use scx_lab::case::Value;
+use scx_lab::points::Dim;
 use scx_lab::points::{
-    Agreement, Answer, Expect, PointFile, Status, TestPoint, adopt, check, report_line, twin_base,
+    Agreement, Answer, Checked, Equivalence, Expect, Judged, Kernel, Missed, Passing, PinWrong,
+    PointFile, Refused, Right, Status, TestPoint, Truth, TwinKnown, adopt, check, missed, passing,
+    passing_text, report_line, set_pin, twin_base,
 };
 use scx_lab::run::Mode;
 
@@ -232,6 +235,7 @@ fn cube(name: &str, s: f64, pin: Answer, expect: Expect) -> TestPoint {
         pin,
         pin_wrong: None,
         expect,
+        judged: std::collections::BTreeMap::new(),
         twin_known: Vec::new(),
         equivalence: None,
     }
@@ -281,7 +285,7 @@ fn the_runner_passes_a_point_that_matches_and_regresses_one_that_does_not() {
 #[test]
 fn a_refused_point_holds_only_by_its_refusal() {
     let refused = |(node, kind, name): (usize, &str, &str)| {
-        Expect::Refused(scx_lab::points::Refused {
+        Expect::Refused(Refused {
             kind: kind.to_string(),
             name: name.to_string(),
             node,
@@ -420,10 +424,11 @@ fn a_nurbs_twin_is_gated_against_its_point() {
     let twin = |known: Vec<TwinKnown>| TestPoint {
         name: "c_nurbs".to_string(),
         values: twin_values(&base.values).unwrap_or_else(|| unreachable!("switch off")),
-        equivalence: (!known.is_empty()).then(|| scx_lab::points::Equivalence {
+        equivalence: (!known.is_empty()).then(|| Equivalence {
             required: true,
             why: "a cube".to_string(),
         }),
+        judged: std::collections::BTreeMap::new(),
         twin_known: known,
         ..base.clone()
     };
@@ -440,8 +445,8 @@ fn a_nurbs_twin_is_gated_against_its_point() {
         twin(vec![TwinKnown {
             kernel: Kernel::Scx,
             owner: "PF5997".to_string(),
-            dims: [scx_lab::points::Dim::Verdict].into(),
-            right: scx_lab::points::Right::Undecided,
+            dims: [Dim::Verdict].into(),
+            right: Right::Undecided,
         }]),
     ]);
     let s = statuses(&stale);
@@ -455,8 +460,8 @@ fn a_nurbs_twin_is_gated_against_its_point() {
         twin(vec![TwinKnown {
             kernel: Kernel::Pin,
             owner: "PF5997".to_string(),
-            dims: [scx_lab::points::Dim::Verdict].into(),
-            right: scx_lab::points::Right::Undecided,
+            dims: [Dim::Verdict].into(),
+            right: Right::Undecided,
         }]),
     ]);
     assert!(
@@ -509,5 +514,476 @@ fn a_recorded_shape_uncertainty_does_not_waive_lost_bodies_or_measurements() {
             .as_ref()
             .is_err_and(|w| w.contains("new: readback,undecided-patches,undecided-volume")),
         "{stands:?}"
+    );
+}
+
+/// The published points only one kernel passes at, and those nobody can say of
+/// ([`Passing::Undecided`]), by name (PF7075): the lists the case browser shows, and what it
+/// leaves out of both, and, as `doubt`, the points where solidcore's body is wrong or unjudged and
+/// scx builds no right one ([`missed`]; an undecided point can have both lines). One point a line
+/// and no totals, so two changes to it merge.
+const PASSING: &str = include_str!("data/passing.txt");
+
+/// A point whose recorded answers, `wrong`, `undecided` or `pin_wrong` line changes may move:
+/// judge it by its note first, then edit its line here.
+#[test]
+fn the_lists_of_points_one_kernel_passes_at_are_the_file() {
+    let mut got = Vec::new();
+    for case in published() {
+        for p in &recorded(&case).points {
+            assert_eq!(
+                missed(p) == Some(Missed::Pin),
+                passing(p) == Passing::Pin,
+                "{case} {}",
+                p.name
+            );
+            if missed(p) == Some(Missed::Doubt) {
+                got.push(format!("doubt {case} {}", p.name));
+            }
+            let word = match passing(p) {
+                Passing::Scx => "scx",
+                Passing::Pin => "pin",
+                Passing::Undecided => "undecided",
+                Passing::Both | Passing::Neither | Passing::Refusal => continue,
+            };
+            got.push(format!("{word} {case} {}", p.name));
+        }
+    }
+    got.sort();
+    let want: Vec<&str> = PASSING.lines().collect();
+    let add: Vec<&String> = (got.iter())
+        .filter(|l| !want.contains(&l.as_str()))
+        .collect();
+    let gone: Vec<&&str> = (want.iter())
+        .filter(|l| !got.iter().any(|g| g == *l))
+        .collect();
+    assert!(
+        got == want,
+        "points moved between the lists: judge each by its note (`wrong`, `pin_wrong` or \
+         `undecided` where there is evidence against a body), then edit tests/data/passing.txt, \
+         sorted.\nadd {add:#?}\ntake out {gone:#?}"
+    );
+}
+
+fn recorded(case: &str) -> PointFile {
+    let text = std::fs::read_to_string(cases_dir().join(format!("{case}.points")))
+        .unwrap_or_else(|e| unreachable!("{case}.points: {e}"));
+    PointFile::parse(&text).unwrap_or_else(|e| unreachable!("{case}.points: {e}"))
+}
+
+/// The published points whose recorded body has evidence against it, though its own check, and
+/// at some its volume, calls it good: none is ever listed as one kernel's pass.
+#[test]
+fn a_body_with_evidence_against_it_is_in_neither_list() {
+    for (case, names, want) in [
+        // solidcore's corner rounds are folded at all nine, whatever the volume (row PF7108)
+        (
+            "torus_box_corner",
+            &[
+                "fold_15_75_r_1_5",
+                "fold_16_r_1_25",
+                "fold_16_25_r_1",
+                "fold_16_25_r_1_25",
+                "fold_16_5_r_0_75",
+                "fold_16_75_r_0_5",
+                "fold_17_r_0_25",
+                "fold_17_r_0_5",
+                "fold_17_25_r_0_25",
+            ][..],
+            Passing::Neither,
+        ),
+        // the pin's body misses a truth derived from neither kernel (`pin_wrong`)
+        (
+            "groove_tip_in_sphere",
+            &[
+                "torus_tilt_wrap",
+                "torus_tilt_wrap_nurbs",
+                "torus_tilt_between",
+                "torus_tilt_between_nurbs",
+                "cyl_tilt_chamfer_nurbs",
+                "narrow_chamfer_nurbs",
+                "shallow_chamfer_nurbs",
+            ],
+            Passing::Neither,
+        ),
+        // the pin's seam rounds lie up to 3.7e-5 inside the rolling ball, past its body's
+        // tolerance (docs/12 round-fit-inside-rolling-ball)
+        (
+            "concave_square_loft",
+            &[
+                "seams_unsplit",
+                "seams_unsplit_nurbs",
+                "seams_from_x",
+                "seams_from_x_nurbs",
+                "seams_from_x_cw",
+                "seams_from_x_cw_nurbs",
+                "seams_from_y_cw",
+                "seams_from_y_cw_nurbs",
+                "seams_from_mx",
+                "seams_from_mx_nurbs",
+                "seams_base",
+                "seams_base_nurbs",
+                "leave_first",
+                "leave_first_nurbs",
+            ],
+            Passing::Neither,
+        ),
+        // the pin's sweep counts the part past the bend's axis negative
+        (
+            "twisted_star_sweeps",
+            &[
+                "arc9_along_nurbs",
+                "arc9_tips_nurbs",
+                "arc9_roots_nurbs",
+                "arc9_holes_nurbs",
+                "arc9_hole_vertex",
+                "arc9_hole_vertex_nurbs",
+            ],
+            Passing::Neither,
+        ),
+        // scx's body is 1.6e-4 under the volume by slices, the pin's on it
+        ("twisted_star_sweeps", &["arc30_root_vertex"], Passing::Pin),
+        // no truth is known
+        (
+            "ramp_pinched_round",
+            &["r6", "r6_nurbs"],
+            Passing::Undecided,
+        ),
+        // their loft, and their analytic twins, are not judged
+        (
+            "concave_square_loft",
+            &["design", "design_nurbs", "design_base", "design_base_nurbs"],
+            Passing::Undecided,
+        ),
+        (
+            "six_edge_vertex",
+            &["tower_in", "tower_in_nurbs", "all_in_nurbs", "mixed_nurbs"],
+            Passing::Undecided,
+        ),
+        (
+            "slanted_cut",
+            &["chamfer_4", "chamfer_4_nurbs"],
+            Passing::Undecided,
+        ),
+        // the volumes agree to the lab's measure, one body is off the truth
+        (
+            "angled_corner_block",
+            &["rim_chamfer_0_25", "rim_chamfer_0_25_nurbs"],
+            Passing::Undecided,
+        ),
+        // the same against a truth: solidcore misses it by 0.020
+        (
+            "variable_fillets",
+            &["arc_whole_linear", "arc_whole_linear_nurbs"],
+            Passing::Scx,
+        ),
+    ] {
+        let file = recorded(case);
+        for name in names {
+            let p = file.points.iter().find(|p| p.name == *name);
+            assert_eq!(p.map(passing), Some(want), "{case} {name}");
+        }
+    }
+}
+
+/// A kernel's answer at a 2 mm cube: valid with volume `v`, invalid, or refused.
+fn made(v: f64) -> Answer {
+    answer(4, "valid", Some(v))
+}
+
+fn answer(rank: u8, outcome: &str, volume: Option<f64>) -> Answer {
+    Answer {
+        rank,
+        outcome: outcome.to_string(),
+        not_made: (rank == 0).then(|| (1, "refused".to_string(), outcome.to_string())),
+        volume,
+        area: volume.map(|_| 24.0),
+        counts: None,
+    }
+}
+
+#[test]
+fn a_kernel_passes_where_it_builds_a_valid_body_not_known_to_be_wrong() {
+    let refuses = || answer(0, "blend_trim", None);
+    let invalid = || answer(1, "invalid", Some(8.0));
+    let known = |pin, scx| cube("p", 2.0, pin, Expect::Known(scx));
+    // a match is one answer: both or neither
+    assert_eq!(
+        passing(&cube("p", 2.0, made(8.0), Expect::Match)),
+        Passing::Both
+    );
+    assert_eq!(
+        passing(&cube("p", 2.0, refuses(), Expect::Match)),
+        Passing::Neither
+    );
+    // a refusal and an invalid body are no pass, for either kernel
+    for no in [refuses(), invalid()] {
+        assert_eq!(
+            passing(&cube("p", 2.0, no.clone(), Expect::Ahead)),
+            Passing::Scx
+        );
+        assert_eq!(passing(&known(made(8.0), no.clone())), Passing::Pin);
+        assert_eq!(passing(&known(no.clone(), made(8.0))), Passing::Scx);
+        assert_eq!(passing(&known(no, refuses())), Passing::Neither);
+    }
+    // two valid bodies apart: undecided until one is known to be wrong
+    let mut p = known(made(8.0), made(9.0));
+    assert_eq!(passing(&p), Passing::Undecided);
+    for (wrong, want) in [
+        (vec![Kernel::Scx], Passing::Pin),
+        (vec![Kernel::Pin], Passing::Scx),
+        (vec![Kernel::Scx, Kernel::Pin], Passing::Neither),
+    ] {
+        p.judged = wrong.into_iter().map(|k| (k, Judged::Wrong)).collect();
+        assert_eq!(passing(&p), want);
+    }
+    // a wrong body is no pass where the other kernel refuses either
+    let mut p = known(made(8.0), refuses());
+    p.judged = [(Kernel::Pin, Judged::Wrong)].into();
+    assert_eq!(passing(&p), Passing::Neither);
+    assert_eq!(passing_text(&p)[1], "wrong body");
+    // the same said with its docs/12 entry, beside which no other line judges the pin's body
+    p.judged.clear();
+    p.pin_wrong = Some(PinWrong {
+        bug: "a-slug".to_string(),
+        truth: Some(8.5),
+    });
+    assert_eq!(passing(&reread(&p)), Passing::Neither);
+    p.judged = [(Kernel::Pin, Judged::Undecided)].into();
+    assert!(PointFile::parse(&file(vec![p]).to_text()).is_err());
+    // one nobody can judge is no pass, and does not make the other kernel's one either
+    for scx in [refuses(), made(8.0)] {
+        let mut p = known(made(9.0), scx);
+        p.judged = [(Kernel::Pin, Judged::Undecided)].into();
+        assert_eq!(passing(&p), Passing::Undecided);
+    }
+    // a match with evidence against one body is nobody's pass; against both, neither's
+    let mut p = cube("p", 2.0, made(8.0), Expect::Match);
+    for k in [Kernel::Scx, Kernel::Pin] {
+        p.judged = [(k, Judged::Wrong)].into();
+        assert_eq!(passing(&p), Passing::Undecided);
+    }
+    p.judged.insert(Kernel::Scx, Judged::Wrong);
+    assert_eq!(passing(&p), Passing::Neither);
+    // the lab's own refusal is no kernel's answer
+    assert_eq!(
+        passing(&known(made(8.0), answer(0, "lab_no_edge", None))),
+        Passing::Undecided
+    );
+}
+
+#[test]
+fn a_truth_and_a_right_refusal_decide_who_passes() {
+    let truth_of = |volume| Truth {
+        volume,
+        tol: 0.001,
+        bug: "a-slug".to_string(),
+    };
+    let truth = |pin| passing(&cube("p", 2.0, pin, Expect::Truth(truth_of(8.0))));
+    assert_eq!(truth(made(8.0005)), Passing::Both);
+    assert_eq!(truth(made(8.01)), Passing::Scx);
+    assert_eq!(truth(answer(0, "TooLarge", None)), Passing::Scx);
+    // a volume does not settle evidence against scx's shape, whether solidcore reaches it, misses
+    // it or refuses: by the point's own line, and by a twin's
+    let shape = |right| {
+        vec![TwinKnown {
+            kernel: Kernel::Scx,
+            owner: "PF5896".to_string(),
+            dims: [Dim::Shape].into(),
+            right,
+        }]
+    };
+    for (judged, twin, want) in [
+        (Some(Judged::Undecided), vec![], Passing::Undecided),
+        (None, shape(Right::Undecided), Passing::Undecided),
+        (None, shape(Right::Analytic), Passing::Neither),
+    ] {
+        for pin in [made(8.01), answer(0, "TooLarge", None), made(8.0005)] {
+            let reaches = pin == made(8.0005);
+            let mut p = cube("p_nurbs", 2.0, pin, Expect::Truth(truth_of(8.0)));
+            p.judged = judged.iter().map(|j| (Kernel::Scx, *j)).collect();
+            p.twin_known = twin.clone();
+            p.equivalence = (!twin.is_empty()).then(|| Equivalence {
+                required: true,
+                why: "the same cube".to_string(),
+            });
+            let want = match want {
+                Passing::Neither if reaches => Passing::Pin,
+                w => w,
+            };
+            assert_eq!(passing(&reread(&p)), want, "{p:?}");
+        }
+    }
+    // solidcore's miss is a miss whatever is unknown of its shape
+    let mut p = cube("p", 2.0, made(8.01), Expect::Truth(truth_of(8.0)));
+    p.judged = [(Kernel::Pin, Judged::Undecided)].into();
+    assert_eq!(passing(&reread(&p)), Passing::Scx);
+    // nothing is to be built: in neither list
+    let refused = Expect::Refused(Refused {
+        kind: "refused".to_string(),
+        name: "trim_only_touches".to_string(),
+        node: 2,
+        bug: "a-slug".to_string(),
+    });
+    assert_eq!(
+        passing(&cube("p", 2.0, made(8.0), refused)),
+        Passing::Refusal
+    );
+}
+
+#[test]
+fn a_nurbs_twin_is_judged_by_its_own_bodies() {
+    let twin = |kernel, dim, right| {
+        let mut p = cube(
+            "p_nurbs",
+            2.0,
+            answer(0, "BlendFailed", None),
+            Expect::Ahead,
+        );
+        p.twin_known = vec![TwinKnown {
+            kernel,
+            owner: "PF5896".to_string(),
+            dims: [dim].into(),
+            right,
+        }];
+        p.equivalence = Some(Equivalence {
+            required: true,
+            why: "the same cube".to_string(),
+        });
+        passing(&p)
+    };
+    // scx's twin has another volume and the analytic one is right: a wrong body
+    assert_eq!(
+        twin(Kernel::Scx, Dim::Volume, Right::Analytic),
+        Passing::Neither
+    );
+    // nobody knows which is right: no pass
+    for d in [Dim::Verdict, Dim::Volume, Dim::Shape, Dim::UndecidedShape] {
+        assert_eq!(twin(Kernel::Scx, d, Right::Undecided), Passing::Undecided);
+    }
+    // not where the twin is right, only patches differ, or it is the pin's, which built nothing
+    for (k, d, r) in [
+        (Kernel::Scx, Dim::Volume, Right::Nurbs),
+        (Kernel::Scx, Dim::Patches, Right::Undecided),
+        (Kernel::Scx, Dim::Patches, Right::Analytic),
+        (Kernel::Pin, Dim::Volume, Right::Analytic),
+    ] {
+        assert_eq!(twin(k, d, r), Passing::Scx);
+    }
+}
+
+/// `p` written and read again, as a refresh leaves it for the next reader.
+fn reread(p: &TestPoint) -> TestPoint {
+    let want = file(vec![p.clone()]);
+    let got = PointFile::parse(&want.to_text()).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(got, want);
+    got.points
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| unreachable!())
+}
+
+#[test]
+fn a_judgement_reads_back() {
+    let mut p = cube("p", 2.0, made(8.0), Expect::Known(made(9.0)));
+    for (judged, line) in [
+        (
+            vec![(Kernel::Scx, Judged::Wrong), (Kernel::Pin, Judged::Wrong)],
+            "\n  wrong scx pin\n",
+        ),
+        (
+            vec![
+                (Kernel::Scx, Judged::Undecided),
+                (Kernel::Pin, Judged::Wrong),
+            ],
+            "\n  wrong pin\n  undecided scx\n",
+        ),
+    ] {
+        p.judged = judged.into_iter().collect();
+        let text = file(vec![p.clone()]).to_text();
+        assert!(text.contains(line), "{text}");
+        assert_eq!(reread(&p), p);
+    }
+    // one kernel is not both, and a kernel with no valid body built no wrong one
+    p.judged = [(Kernel::Pin, Judged::Wrong)].into();
+    let twice = file(vec![p.clone()])
+        .to_text()
+        .replace("  wrong pin\n", "  wrong pin\n  undecided pin\n");
+    assert!(PointFile::parse(&twice).is_err());
+    p.pin = answer(0, "TooLarge", None);
+    assert!(PointFile::parse(&file(vec![p]).to_text()).is_err());
+}
+
+#[test]
+fn a_refresh_never_makes_a_pass_at_a_judged_point() {
+    let refuses = || answer(0, "TooLarge", None);
+    for judged in [Judged::Wrong, Judged::Undecided] {
+        // scx refuses, solidcore's body is judged: the same body keeps the judgement
+        let mut p = cube("p", 2.0, made(8.0), Expect::Known(refuses()));
+        p.judged = [(Kernel::Pin, judged)].into();
+        assert!(!set_pin(&mut p, made(8.0)));
+        assert_eq!(p.judged, [(Kernel::Pin, judged)].into());
+        // another body is not judged, and is no pass
+        assert!(set_pin(&mut p, made(8.1)));
+        let mut p = reread(&p);
+        assert_eq!(p.judged, [(Kernel::Pin, Judged::Undecided)].into());
+        assert_eq!(passing(&p), Passing::Undecided);
+        // nor by way of a refusal
+        assert!(!set_pin(&mut p, refuses()));
+        let mut p = reread(&p);
+        assert_eq!(passing(&p), Passing::Neither);
+        assert!(set_pin(&mut p, made(8.2)));
+        assert_eq!(passing(&reread(&p)), Passing::Undecided);
+    }
+    // solidcore refused where scx's body is wrong, and now builds
+    let mut p = cube("p", 2.0, refuses(), Expect::Ahead);
+    p.judged = [(Kernel::Scx, Judged::Wrong)].into();
+    assert!(set_pin(&mut p, made(8.0)));
+    assert_eq!(passing(&reread(&p)), Passing::Undecided);
+    // a point nobody judged is sorted by its answers alone
+    let mut p = cube("p", 2.0, refuses(), Expect::Known(refuses()));
+    assert!(!set_pin(&mut p, made(8.0)));
+    assert_eq!(passing(&p), Passing::Pin);
+}
+
+#[test]
+fn adopting_a_judged_point_makes_no_pass() {
+    let refuses = || answer(0, "TooLarge", None);
+    let fixed = |p: &TestPoint, to, a: Answer| {
+        let checked = [Checked {
+            name: p.name.clone(),
+            status: Status::Fixed(to),
+            answer: Some(a),
+            remark: None,
+        }];
+        reread(&adopt(&file(vec![p.clone()]), &checked).points[0])
+    };
+    // scx comes to agree with a body known to be wrong
+    let mut p = cube("p", 2.0, made(8.0), Expect::Known(refuses()));
+    p.judged = [(Kernel::Pin, Judged::Wrong)].into();
+    let mut p = fixed(&p, Agreement::Match, made(8.0));
+    assert_eq!(p.expect, Expect::Match);
+    assert_eq!(p.judged.get(&Kernel::Pin), Some(&Judged::Wrong));
+    assert_eq!(passing(&p), Passing::Undecided);
+    // and solidcore then refuses: scx's body is still not judged
+    set_pin(&mut p, refuses());
+    let p = reread(&p);
+    assert_eq!(passing(&p), Passing::Neither);
+    assert_eq!(
+        passing(&fixed(&p, Agreement::Ahead, made(8.0))),
+        Passing::Undecided
+    );
+    // scx's wrong body replaced by another where solidcore refuses
+    let mut p = cube("p", 2.0, refuses(), Expect::Known(made(9.0)));
+    p.judged = [(Kernel::Scx, Judged::Wrong)].into();
+    assert_eq!(
+        passing(&fixed(&p, Agreement::Ahead, made(8.0))),
+        Passing::Undecided
+    );
+    // with nothing against either, it passes
+    let p = cube("p", 2.0, refuses(), Expect::Known(refuses()));
+    assert_eq!(
+        passing(&fixed(&p, Agreement::Ahead, made(8.0))),
+        Passing::Scx
     );
 }

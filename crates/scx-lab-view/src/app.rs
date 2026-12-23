@@ -211,6 +211,8 @@ pub struct App {
     /// The case browser (PF6131): open with its state, its cards (made on opening) and the
     /// preview pictures, kept while the program runs.
     picker: Option<crate::picker::Picker>,
+    /// What the browser lists, kept while it is closed (PF7075).
+    passes: crate::picker::Passes,
     cards: Vec<crate::picker::Card>,
     previews: crate::picker::Previews,
 }
@@ -333,10 +335,14 @@ impl App {
             report_note: String::new(),
             statuses: None,
             picker: None,
+            passes: crate::picker::Passes::default(),
             cards: Vec::new(),
             previews: crate::picker::Previews::default(),
         };
         let (case, point, mode) = crate::link::read();
+        // read before the first build writes the address anew
+        let browser = crate::link::read_browser();
+        app.passes = browser.passes;
         let opens = crate::link::opens(&app.list, case.as_deref());
         app.choose(match opens {
             crate::link::Opens::Case(i) => i,
@@ -362,6 +368,10 @@ impl App {
                 app.mode = m;
             }
             app.edit(false);
+        }
+        // a shared list (PF7075) opens on the list
+        if browser.open {
+            app.open_picker();
         }
         // the default server (the lab's own, on the tailnet) is connected to at start: its
         // cases replace the built-in ones once they come; unreachable, the built-in ones stay
@@ -666,11 +676,24 @@ impl App {
         // the old body stays until a newer one comes, without the old comparison's marks
         self.mark_scx();
         self.upload();
+        self.write_link();
+    }
+
+    /// Puts what is shown into the page's address; an address naming a case this viewer lacks
+    /// is left as it is.
+    fn write_link(&self) {
+        if self.missing.is_some() {
+            return;
+        }
         crate::link::write(
             self.list.get(self.case).map_or("", |c| &*c.0),
             &self.point,
             self.mode,
             self.view,
+            crate::link::Browser {
+                passes: self.passes,
+                open: self.picker.is_some(),
+            },
         );
     }
 
@@ -887,7 +910,8 @@ impl App {
     fn open_picker(&mut self) {
         self.cards = crate::picker::cards(&self.list, &self.test_points_text);
         let current = self.missing.is_none().then_some(self.case);
-        self.picker = Some(crate::picker::Picker::on(current));
+        self.picker = Some(crate::picker::Picker::on(current).listing(self.passes));
+        self.write_link();
     }
 
     /// The case browser, where open: a card chosen opens its case as the case list did (the
@@ -909,7 +933,7 @@ impl App {
         }
         let current = self.missing.is_none().then_some(self.case);
         let current_point = self.test_points.current(&self.point, self.mode);
-        match crate::picker::ui(
+        let outcome = crate::picker::ui(
             ctx,
             state,
             &self.cards,
@@ -918,9 +942,19 @@ impl App {
             current,
             current_point,
             &mut self.previews,
-        ) {
-            crate::picker::Outcome::Open => {}
-            crate::picker::Outcome::Closed => self.picker = None,
+        );
+        let chosen = state.passes != self.passes;
+        self.passes = state.passes;
+        match outcome {
+            crate::picker::Outcome::Open => {
+                if chosen {
+                    self.write_link();
+                }
+            }
+            crate::picker::Outcome::Closed => {
+                self.picker = None;
+                self.write_link();
+            }
             // "Open at defaults": the case, every parameter at its default (the case shown
             // too: its edits are reset, as the side panel's "defaults" does)
             crate::picker::Outcome::Chosen(i) => {
@@ -1093,12 +1127,7 @@ impl App {
             return;
         }
         self.upload();
-        crate::link::write(
-            self.list.get(self.case).map_or("", |c| &*c.0),
-            &self.point,
-            self.mode,
-            self.view,
-        );
+        self.write_link();
     }
 
     /// Makes the vertex data for both views, scx's picked face or edge highlighted.
@@ -1742,12 +1771,16 @@ impl App {
     fn open_points(&mut self, current: Option<usize>) {
         self.cards = crate::picker::cards(&self.list, &self.test_points_text);
         let (name, source) = (self.name(), self.source());
-        self.picker = Some(crate::picker::Picker::on_points(
-            self.case,
-            &source,
-            self.test_points_text.get(&*name).map(|t| &**t),
-            current,
-        ));
+        self.picker = Some(
+            crate::picker::Picker::on_points(
+                self.case,
+                &source,
+                self.test_points_text.get(&*name).map(|t| &**t),
+                current,
+            )
+            .listing(self.passes),
+        );
+        self.write_link();
     }
 
     fn right(&mut self, ui: &mut egui::Ui) {

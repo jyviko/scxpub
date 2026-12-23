@@ -686,6 +686,7 @@ point arc9_along_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":1300.3730170844708,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1703.7408052735962}
+  pin_wrong controlled-sweep-past-arc-axis truth 1704.04012577
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_station","node":1,"outcome":"trace_station","rank":0,"volume":null}
   twin scx PF7160 verdict right=analytic
@@ -738,6 +739,7 @@ point arc9_tips_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":1306.6577842219033,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1703.1050274646234}
+  pin_wrong controlled-sweep-past-arc-axis truth 1703.404347894
   expect known
   scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":1,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
   twin scx PF7160 verdict right=analytic
@@ -790,6 +792,7 @@ point arc9_roots_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":1334.6178169499608,"edges":72,"faces":26,"outcome":"valid","rank":4,"vertices":48,"volume":1706.3326147480782}
+  pin_wrong controlled-sweep-past-arc-axis truth 1706.756274629
   expect known
   scx {"area":null,"kind":"unsupported","name":"geom_rib_trace","node":1,"outcome":"geom_rib_trace","rank":0,"volume":null}
   twin scx PF7160 verdict right=analytic
@@ -842,6 +845,7 @@ point arc9_holes_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":1334.0844163898732,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1706.3922860989016}
+  pin_wrong controlled-sweep-past-arc-axis truth 1706.815945984
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_station","node":1,"outcome":"trace_station","rank":0,"volume":null}
   twin scx PF7160 verdict right=analytic
@@ -924,6 +928,7 @@ point arc30_root_vertex
   pin {"area":3881.94050352277,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5686.817945394546}
   expect known
   scx {"area":3881.940150416354,"edges":58,"faces":22,"outcome":"warned","rank":3,"vertices":38,"volume":5686.8177857035325}
+  wrong scx
 
 point arc30_root_vertex_nurbs
   note NURBS twin of arc30_root_vertex: The three edges at a root of the end cap: the pin builds the twin too, 5686.817945. Failure: scx refuses the images of faces it rounds.
@@ -951,7 +956,7 @@ point arc30_root_vertex_nurbs
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":1,"outcome":"blend_corner_solve","rank":0,"volume":null}
   twin scx PF7124 verdict right=analytic
-  equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the analytic faces and refuses the images
+  equivalence required the images are the same faces, so the rounded body is one solid: scx builds one from the analytic faces, itself 1.6e-4 too small (right=analytic is of the verdict alone), and refuses the images
 
 point arc9_caps
   note Brett's report (PF7090): rounds on the 36 cap edges where the tip passes the bend's axis. Neither kernel builds them. Failure: scx refuses.
@@ -1134,6 +1139,7 @@ point arc9_hole_vertex
   pin {"area":1336.183334430425,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1706.0453565681619}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+  wrong pin
 
 point arc9_hole_vertex_nurbs
   note NURBS twin of arc9_hole_vertex: Brett's report (PF7090): the three edges at a hole corner of the end cap, the tip past the bend's axis. The pin builds them on a body that counts the tip's part negative. Failure: scx refuses.
@@ -1160,6 +1166,7 @@ point arc9_hole_vertex_nurbs
   pin {"area":1336.1833091177175,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1706.0453565680903}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+  wrong pin
 
 point arc9_all
   note Brett's report (PF7090): every edge along the path and on the caps, the tip past the bend's axis. Neither kernel builds them. Failure: scx refuses.
