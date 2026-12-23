@@ -267,7 +267,7 @@ fn the_torus_slits_run_round_is_warned_where_each_rail_closes() {
                     "{what}"
                 );
                 // the edge lies on its own side of the bisector and passes the point
-                let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
                     panic!("{what}: collapsed");
                 };
                 let points: Vec<_> = (0..=2048)
@@ -276,7 +276,7 @@ fn the_torus_slits_run_round_is_warned_where_each_rail_closes() {
                     })
                     .collect();
                 assert!(points.iter().all(|p| p.x * side > 0.0), "{what}");
-                let p = scx_num::vector3d::Point3::new(at[0], at[1], at[2]);
+                let p = Point3::new(at[0], at[1], at[2]);
                 // no point of the edge is more than half a step (under 0.03) from a sample
                 assert!(
                     points.iter().any(|q| (*q - p).length() < 0.03),
