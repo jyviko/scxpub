@@ -1348,3 +1348,135 @@ fn a_rail_ending_off_a_straight_bow_toward_the_loft_keeps_the_plane_on_the_bow()
         );
     }
 }
+
+/// Four level squares about (`x`, `y`) at the heights `rise (k/3)^3`, 10 mm half-side at the
+/// lowest, each corner 10 mm from the corner below: heights and half-sides.
+fn dish(rise: f64) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = vec![(0.0, 10.0)];
+    for k in 1..4 {
+        let v = f64::from(k) / 3.0;
+        let z = rise * v * v * v;
+        let (z0, h0) = out[out.len() - 1];
+        let dz = z - z0;
+        out.push((z, h0 + ((100.0 - dz * dz) / 2.0).sqrt()));
+    }
+    out
+}
+
+/// `dish`'s sections about (`c`, `c`), by their sides and as one NURBS curve each, and `n`
+/// rails, polylines up its corners.
+fn dish_operands(
+    dish: &[(f64, f64)],
+    c: f64,
+    n: usize,
+) -> (Vec<Section>, Vec<CurveSection>, Vec<Vec<Point3>>) {
+    let corners = [(-1.0, -1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0)];
+    let sides = dish
+        .iter()
+        .map(|&(z, h)| {
+            Section::new(
+                plane(p3(c, c, z), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0)),
+                square(h),
+            )
+        })
+        .collect();
+    let curves = dish
+        .iter()
+        .map(|&(z, h)| CurveSection {
+            curve: polyline(
+                &[(-h, -h), (h, -h), (h, h), (-h, h), (-h, -h)].map(|(x, y)| p3(c + x, c + y, z)),
+            ),
+            plane: Some((p3(c, c, z), UnitVec3::Z)),
+        })
+        .collect();
+    let rails = corners[..n]
+        .iter()
+        .map(|&(x, y)| {
+            dish.iter()
+                .map(|&(z, h)| p3(c + x * h, c + y * h, z))
+                .collect()
+        })
+        .collect();
+    (sides, curves, rails)
+}
+
+/// PF7396: a shallow dish whose middle rises as `v^3` stands still at its first section (at its
+/// last, the sections given top first), so the loft has no direction of its own there: it was
+/// refused `Shrinks` for a step of `rise 1e-12`. The section takes the way of its neighbour.
+/// With a rail up each corner every station is a level square with its corners on the rails, so
+/// the solid is three frustums stacked, `dz (A + B + (A B)^(1/2)) / 3` each. The skin rounds the
+/// rims between them within the loft's tolerance; the volume is held to a five-hundredth.
+#[test]
+fn rails_carry_a_dish_whose_middle_starts_level() {
+    for rise in [0.5, 0.9, 5.0] {
+        let up = dish(rise);
+        let truth: f64 = up
+            .windows(2)
+            .map(|w| {
+                let ((z0, a), (z1, b)) = (w[0], w[1]);
+                (z1 - z0) / 3.0 * 4.0 * (a * a + a * b + b * b)
+            })
+            .sum();
+        let down: Vec<(f64, f64)> = up.iter().rev().copied().collect();
+        for (way, d, c) in [
+            ("up", &up, 0.0),
+            ("down", &down, 0.0),
+            ("away", &up, 1000.0),
+        ] {
+            let (sides, curves, rails) = dish_operands(d, c, 4);
+            let tol = tol(rails.iter().flatten()).length().mm();
+            let bodies = [railed(&sides, &rails, RailFit::Scale), {
+                let guides: Vec<NurbsCurve<3>> = rails.iter().map(|r| polyline(r)).collect();
+                let tol = Accuracy::new(Length::from_mm(tol)).unwrap();
+                run(|cx| {
+                    loft_rails_space(&curves, &guides, RailFit::Scale, tol, SpaceEnds::Capped, cx)
+                })
+                .map(|m| m.body)
+            }];
+            for (drawn, b) in ["sides", "one curve"].into_iter().zip(bodies) {
+                let tag = format!("rise {rise} {way}, {drawn}");
+                let b = b.unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+                clean(&b);
+                let v = volume(&b);
+                assert!(close(v, truth, 2e-3), "{tag}: volume {v} for {truth}");
+                let w = worst(&b, rails.iter().flatten());
+                assert!(w <= tol, "{tag}: a rail is {w} off");
+            }
+        }
+    }
+}
+
+/// PF7396's controls: sections sharing one middle have no direction anywhere, and a loft that
+/// starts level and then turns back below its first section has no way to run: both stay
+/// refused, with a rail up each corner.
+#[test]
+fn a_loft_that_goes_nowhere_or_turns_back_is_still_refused() {
+    let corners = [(-1.0, -1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0)];
+    let turned = |k: u32| {
+        let (sin, cos) = fmath::sin_cos(0.3 * f64::from(k));
+        v3(0.0, cos, sin)
+    };
+    let fan: Vec<Section> = (0..3)
+        .map(|k| {
+            Section::new(
+                plane(p3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), turned(k)),
+                square(10.0),
+            )
+        })
+        .collect();
+    let rails: Vec<Vec<Point3>> = corners
+        .iter()
+        .map(|&(x, y)| {
+            (0..3)
+                .map(|k| p3(10.0 * x, 0.0, 0.0) + turned(k) * (10.0 * y))
+                .collect()
+        })
+        .collect();
+    let r = refusal(railed(&fan, &rails, RailFit::Scale).unwrap_err());
+    println!("LOOK fan {r:?}");
+    let mut back = dish(0.5);
+    back[3].0 = -0.5;
+    let (sides, _, rails) = dish_operands(&back, 0.0, 4);
+    let r = refusal(railed(&sides, &rails, RailFit::Scale).unwrap_err());
+    println!("LOOK back {r:?}");
+}

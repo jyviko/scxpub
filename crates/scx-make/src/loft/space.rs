@@ -81,8 +81,8 @@ use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
 use super::rails::{
-    Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, heading, in_slab, loft_side, met_on,
-    middle, one_way, owe_kept, section_normals, slab_between,
+    Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, direction_at, in_slab, loft_side,
+    met_on, one_way, owe_kept, section_normals, slab_between,
 };
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
@@ -376,13 +376,7 @@ fn held(
         stop,
     )?;
     let planes: Vec<Option<Vec3>> = drawn.iter().map(|p| p.map(|(_, n)| n)).collect();
-    let normals = section_normals(&planes, |k| {
-        let vk = v
-            .get(k)
-            .copied()
-            .ok_or_else(|| refused(LoftRefusal::Guide { wire: k }))?;
-        heading(&plain, &v, vk, k)
-    })?;
+    let normals = section_normals(&planes, |k| direction_at(&plain, &v, k))?;
     let any_space = sections.iter().any(|s| s.plane.is_none());
     let reach = Reach::new(res, tolerance);
     let mut anchors = Vec::with_capacity(rails.len());
@@ -518,7 +512,9 @@ fn held(
     let shape = match (closed, ends) {
         (false, _) => Shape::Open,
         (true, SpaceEnds::Open) => Shape::Closed(None),
-        (true, SpaceEnds::Capped) => Shape::Closed(Some(caps(sections, &done.skinned.surface)?)),
+        (true, SpaceEnds::Capped) => {
+            Shape::Closed(Some(caps(sections, &done.skinned.surface, &v)?))
+        }
     };
     Ok((done, shape, guides.kept()))
 }
@@ -814,17 +810,22 @@ impl Beside<'_> {
 
 /// The caps of a closed loft on the planes of its first and last `sections`, each normal
 /// turned out of the solid: against the skin's direction of travel at the first row, along
-/// it at the last (the plain loft's [`middle`] there, read off `skin`).
-fn caps(sections: &[CurveSection], skin: &NurbsSurface<3>) -> Result<[Cap; 2], LoftError> {
+/// it at the last (the loft's way there, [`direction_at`], read off `skin`, whose sections
+/// are at `vs`).
+fn caps(
+    sections: &[CurveSection],
+    skin: &NurbsSurface<3>,
+    vs: &[f64],
+) -> Result<[Cap; 2], LoftError> {
     let dom = skin.domain();
-    let vs = [dom.y_min(), dom.y_max()];
     let last = sections.len().saturating_sub(1);
     let cap = |k: usize, v: f64, at_end: bool| -> Result<Cap, LoftError> {
         let Some((origin, normal)) = sections.get(k).and_then(|s| s.plane) else {
             return Err(LoftError::Refused(LoftRefusal::NoCap { section: k }));
         };
         let row = skin.iso(ParamAxis::V, v)?;
-        let (centre, travel) = middle(skin, &vs, &row, v, k.min(last.saturating_sub(1)))?;
+        let centre = centroid(&row, k.min(last.saturating_sub(1)))?;
+        let travel = direction_at(skin, vs, k)?;
         let n = normal.as_vec();
         let ahead = if n.dot(travel) < 0.0 { -n } else { n };
         Ok(Cap {

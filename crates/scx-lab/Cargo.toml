@@ -34,6 +34,8 @@ scx-taper = { path = "../scx-taper" }
 scx-nurbs = { path = "../scx-nurbs" }
 # The lab's sweeps along lines, arcs, helices and splines (PF6366, src/swept.rs).
 scx-paths = { path = "../scx-paths" }
+# A railed loft's rails and one-curve sections (PF7396, src/railed.rs).
+scx-nurbs = { path = "../scx-nurbs" }
 # The case scripts' interpreter (MIT OR Apache-2.0, layers.txt [lab-external]). No default
 # features: no run-time random hash seed, no clock (`no_time`), no file modules
 # (`no_module`: a script reaches nothing but what the lab registers).
