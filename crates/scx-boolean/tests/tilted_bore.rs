@@ -6,8 +6,8 @@
 //! top) whose bore, of radius `1.5 + w`, leans `a` radians about y from the point `(w, 0, 1)`
 //! on the hole's axis, half a unit under the counterbore's floor. In each level cut the bore's
 //! circle stands `d = w + (z - 1) tan a` off the hole's: the plate keeps the crescent of the
-//! bore's disc outside the hole, `d` thick at most, from `0.5 a + w` at the floor to
-//! `1.5 a + w` at the top.
+//! bore's disc outside the hole, `d + w` thick at most, from `0.5 a + 2 w` at the floor to
+//! `1.5 a + 2 w` at the top.
 //!
 //! The bore's wall meets the hole's in lines along the walls (where the circles cross). The
 //! closed form clips them to the bore's uv box, and the floor's rim, a level cut of a leaning
@@ -27,7 +27,7 @@
 //!   Where the walls cross at a small angle the band within the tolerance about each crossing is
 //!   one place (PF670), so the kept crescent lies between the exact one and the part of it more
 //!   than the tolerance thick.
-//! - The bore `a / 4` wider at 3e-5 is one of these, `2.25e-5` thick at the floor. It was refused
+//! - The bore `a / 4` wider at 3e-5 is one of these, `3e-5` thick at the floor. It was refused
 //!   `ThinnerThanResolution`: the walls' section was read as two ellipses crossing in nodes, and the
 //!   floor's rim ran along the hole's wall about a crossing (PF2740). The walls do not cross there:
 //!   their branches pass each other `2 sqrt(2 r dr / a)` = 1.7 apart (PF7179). The pin fails it.
@@ -180,7 +180,7 @@ fn thinner(got: &Result<Brep, BooleanError>) -> bool {
     )
 }
 
-/// The crescent thinner than the resolution at the floor (`0.5 a + w` under the zone):
+/// The crescent thinner than the resolution at the floor (`0.5 a + 2 w` under the zone):
 /// refused as a wall thinner than the resolution, never a defect. On main
 /// `Defect(LooseSection)`.
 #[test]
@@ -191,8 +191,8 @@ fn a_tilted_bore_whose_crescent_is_thinner_than_the_resolution_at_the_floor_is_r
         (8e-6, 0.0),
         (8e-6, 2e-6),
         (1.5e-5, 0.0),
-        // `a / 4` wider, 9.75e-6 at the floor.
-        (1.3e-5, 3.25e-6),
+        // `a / 4` wider, 9.5e-6 at the floor.
+        (9.5e-6, 2.375e-6),
     ] {
         let got = run(&plate, &ring(a, w), BooleanOp::Subtract);
         if !thinner(&got) {
@@ -215,8 +215,8 @@ fn a_tilted_bore_whose_crescent_is_past_the_resolution_builds() {
     let ring_cut = core::f64::consts::PI * (9.0 - 2.25);
     let mut wrong = Vec::new();
     for (a, w) in [
-        // `a / 4` wider, 1.05e-5, 1.125e-5 and 2.25e-5 at the floor.
-        (1.4e-5, 3.5e-6),
+        // `a / 4` wider, 1.05e-5, 1.5e-5 and 3e-5 at the floor.
+        (1.05e-5, 2.625e-6),
         (1.5e-5, 3.75e-6),
         (3e-5, 7.5e-6),
         (3e-5, 0.0),
