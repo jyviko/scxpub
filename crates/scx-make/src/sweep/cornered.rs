@@ -341,9 +341,10 @@ struct SweptPiece<'a> {
 /// Whether `p`'s sweep reaches past the plane through `at` with the unit normal `n` (PF6845): the
 /// section itself against the plane itself, no box. A sweep that only touches the plane does not
 /// (a disc on a line along the plane, its radius from it), and a touch is a height of none to the
-/// rounding of its sums. The zone is no allowance here: a mitre plane that takes less than that
-/// off a third piece grazes its walls, a cut the walls' intersection need not resolve (a bend's
-/// tube passed by 4e-6 to 1e-5 was refused), where keeping the sweep has no such cut.
+/// rounding of its own sums ([`Heights`]), wherever the part stands. The zone is no allowance
+/// here: a mitre plane that takes less than that off a third piece grazes its walls, a cut the
+/// walls' intersection need not resolve (a bend's tube passed by 4e-6 to 1e-5 was refused), where
+/// keeping the sweep has no such cut.
 ///
 /// Along a line each section point goes furthest at one of its two ends, where the end's plane
 /// stops it: a linear function of the point, so its greatest value is the section's reach
@@ -366,18 +367,8 @@ fn sweep_crosses(
     n: Vec3,
     stop: &budget::Stop,
 ) -> Result<bool, Stopped> {
-    let sec = &p.section;
-    // a touch: the rounding of a height's sums
-    let limit = |from: Point3, far: f64| {
-        let size = |q: Point3| q.x.abs() + q.y.abs() + q.z.abs();
-        64.0 * f64::EPSILON * (size(at) + size(from) + size(sec.origin) + far)
-    };
-    // the section at `e`, going on along `d` to the plane of normal `k` through `e`: the
-    // direction whose reach is the height gained
-    let stopped = |d: Vec3, k: Vec3| {
-        let dk = d.dot(k);
-        (dk.abs() > 1e-6).then(|| n - k * (d.dot(n) / dk))
-    };
+    let over = Heights::of(&p.section, at, n);
+    let sec = &over.section;
     match p.piece {
         Piece::Line { from, to } => {
             let Some(d) = (to - from).normalized() else {
@@ -385,12 +376,7 @@ fn sweep_crosses(
             };
             Ok([(from, p.ends[0]), (to, p.ends[1])]
                 .into_iter()
-                .any(|(e, k)| {
-                    stopped(d.as_vec(), k).is_none_or(|w| {
-                        let up = sec.reach(from, w);
-                        (e - at).dot(n) + up > limit(e, up.abs())
-                    })
-                }))
+                .any(|(e, k)| over.past(from, e, d.as_vec(), k, |v| v)))
         }
         Piece::Arc {
             centre,
@@ -408,13 +394,11 @@ fn sweep_crosses(
             let Some((t0, t1)) = p.piece.tangents() else {
                 return Ok(true);
             };
-            let past = |e: Point3, t: UnitVec3, end: Vec3, phi: f64| {
-                stopped(t.as_vec(), end).is_none_or(|w| {
-                    let up = sec.reach(start, back(w, phi));
-                    (e - at).dot(n) + up > limit(e, up.abs())
+            if over.past(start, start, t0.as_vec(), p.ends[0], |v| v)
+                || over.past(start, ends(&p.piece).1, t1.as_vec(), p.ends[1], |v| {
+                    back(v, angle)
                 })
-            };
-            if past(start, t0, p.ends[0], 0.0) || past(ends(&p.piece).1, t1, p.ends[1], angle) {
+            {
                 return Ok(true);
             }
             let Some(e1) = (start - centre).normalized() else {
@@ -424,17 +408,79 @@ fn sweep_crosses(
             let wide = |e: Vec3| sec.reach(centre, e).max(sec.reach(centre, -e));
             let far = fmath::hypot(wide(e1.as_vec()), wide(e2));
             let leans = k.cross(n).length() + 8.0 * f64::EPSILON;
-            // the section along the axis is in no `far`, but its rounding counts
-            let along = sec.reach(centre, k).abs().max(sec.reach(centre, -k).abs());
-            turn_exceeds(
-                &height,
-                angle,
-                far * leans,
-                limit(centre, far + along),
-                stop,
-            )
+            let limit = over.touch(
+                (centre - at).length() + (sec.origin - centre).length() + over.size,
+                &[(at, n), (centre, n), (sec.origin, n)],
+            );
+            turn_exceeds(&height, angle, far * leans, limit, stop)
         }
         Piece::Helix { .. } => Ok(true),
+    }
+}
+
+/// The heights of a section's points over a plane ([`sweep_crosses`]), and what of a height is
+/// rounding. A height is `(e - at) . n` and the section's reach from there, so its error is that
+/// of those differences and that reach, some units in their last places, and what the places
+/// themselves carry: a coordinate written far out is known to its own last place, and moves the
+/// height only by its part along the direction measured. So a part moved along the plane is
+/// decided as it is in place (t2, 1225F: 64 units of the coordinates' sum hid an overlap of
+/// 5e-10 at 65,536 along the first line), and one moved off it to the numbers it is given in.
+struct Heights<'a> {
+    /// The section, any curve of it but a line or circle bounded to its size's rounding
+    /// ([`Section::reach`] adds up to twice its zone there), not to the zone.
+    section: Section<'a>,
+    /// The section's points are within this of its origin.
+    size: f64,
+    at: Point3,
+    n: Vec3,
+}
+
+impl<'a> Heights<'a> {
+    fn of(sec: &Section<'a>, at: Point3, n: Vec3) -> Self {
+        let wide = |d: Vec3| sec.reach(sec.origin, d).max(sec.reach(sec.origin, -d));
+        let size = fmath::hypot(wide(sec.x), wide(sec.y));
+        Self {
+            section: Section {
+                zone: 8.0 * f64::EPSILON * size,
+                ..*sec
+            },
+            size,
+            at,
+            n,
+        }
+    }
+
+    /// What a height of none may read as: 32 units of `local`, the lengths its sums are of (16
+    /// for the search of a general curve's reach, the rest for some twenty roundings of half a
+    /// unit), and by each place it is taken from, 4 units of its coordinates along the direction
+    /// they are measured in.
+    fn touch(&self, local: f64, places: &[(Point3, Vec3)]) -> f64 {
+        let carried: f64 = places
+            .iter()
+            .map(|(p, d)| (p.x * d.x).abs() + (p.y * d.y).abs() + (p.z * d.z).abs())
+            .sum();
+        f64::EPSILON * (32.0 * local + 4.0 * carried)
+    }
+
+    /// Whether the section, its place `from` carried to the piece's end `e` (`back` takes a
+    /// direction there to the section's own place), goes past the plane where it goes on along
+    /// `d` to the plane of normal `k` through `e`. `true` where it runs along that plane.
+    fn past(&self, from: Point3, e: Point3, d: Vec3, k: Vec3, back: impl Fn(Vec3) -> Vec3) -> bool {
+        let dk = d.dot(k);
+        if dk.abs() <= 1e-6 {
+            return true;
+        }
+        // the direction whose reach is the height gained
+        let on = d.dot(self.n) / dk;
+        let w = back(self.n - k * on);
+        let sec = &self.section;
+        let height = (e - self.at).dot(self.n) + sec.reach(from, w);
+        let local =
+            (e - self.at).length() + ((sec.origin - from).length() + self.size) * (1.0 + on.abs());
+        let places = [(self.at, self.n), (e, self.n), (sec.origin, w), (from, w)];
+        let touch = self.touch(local, &places);
+        // a reach with no bound is past every plane
+        !touch.is_finite() || height.is_nan() || height > touch
     }
 }
 
@@ -4337,15 +4383,23 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
     use scx_num::frame::Sense;
+    use scx_num::vector2d::Vec2;
 
     /// A disc of radius `r` at (100, 0, 0), square to a quarter turn about z to (0, 100, 0),
-    /// swept round it, asked of the plane through `at` with the normal `n`.
-    fn bend_reaches(r: f64, at: Point3, n: Vec3, stop: &budget::Stop) -> Result<bool, Stopped> {
+    /// swept round it and on to the plane of normal `last` through its end, asked of the plane
+    /// through `at` with the normal `n`: all of it moved by `shift`.
+    fn bend_reaches(
+        r: f64,
+        last: Vec3,
+        (at, n): (Point3, Vec3),
+        shift: Vec3,
+        stop: &budget::Stop,
+    ) -> Result<bool, Stopped> {
         let disc = [Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)];
-        let start = Point3::new(100.0, 0.0, 0.0);
+        let start = Point3::new(100.0, 0.0, 0.0) + shift;
         let bend = SweptPiece {
             piece: Piece::Arc {
-                centre: Point3::ORIGIN,
+                centre: Point3::ORIGIN + shift,
                 axis: UnitVec3::Z,
                 start,
                 angle: core::f64::consts::FRAC_PI_2,
@@ -4357,9 +4411,52 @@ mod tests {
                 y: Vec3::Z,
                 zone: 1e-5,
             },
-            ends: [Vec3::Y, -Vec3::X],
+            ends: [Vec3::Y, last],
         };
-        sweep_crosses(&bend, at, n, stop)
+        sweep_crosses(&bend, at + shift, n, stop)
+    }
+
+    /// Where a part stands: drawn, and 65,536 mm along x, along z, and along all three.
+    const PLACES: [Vec3; 4] = [
+        Vec3::ZERO,
+        Vec3::new(65536.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 65536.0),
+        Vec3::new(65536.0, -65536.0, 65536.0),
+    ];
+
+    /// The review's 1225F (PF6845): the line (0, 0, 0) to (100, 0, 0) and the mitre plane
+    /// `y + z = 50` of the corner at (150, 0, 50). The disc of `50 sqrt 2` touches it; one of
+    /// 1e-9 more goes 5e-10 past, and does so 65,536 mm along the line as well.
+    #[test]
+    fn a_line_reaches_a_plane_past_the_touch_wherever_it_stands() {
+        let stop = budget::Stop::new();
+        let n = Vec3::new(0.0, 1.0, 1.0).normalized().unwrap().as_vec();
+        for shift in PLACES {
+            for (more, reaches) in [(1e-9, true), (0.0, false), (-1e-9, false)] {
+                let r = 25.0 * core::f64::consts::SQRT_2 + more / 2.0;
+                let disc = [Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)];
+                let [from, to, at] = [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [150.0, 0.0, 50.0]]
+                    .map(|[x, y, z]| Point3::new(x, y, z) + shift);
+                for (from, to) in [(from, to), (to, from)] {
+                    let line = SweptPiece {
+                        piece: Piece::Line { from, to },
+                        section: Section {
+                            outer: &disc,
+                            origin: from,
+                            x: Vec3::Y,
+                            y: Vec3::Z,
+                            zone: 1e-5,
+                        },
+                        ends: [Vec3::X, Vec3::X],
+                    };
+                    assert_eq!(
+                        sweep_crosses(&line, at, n, &stop),
+                        Ok(reaches),
+                        "{shift:?} {more}"
+                    );
+                }
+            }
+        }
     }
 
     /// The review's 1222xL (PF6845): the greatest height lies between two heights read, each
@@ -4373,14 +4470,72 @@ mod tests {
             let phi = f64::from(i) * core::f64::consts::FRAC_PI_2 / 200.0;
             let (sin, cos) = fmath::sin_cos(phi);
             let n = Vec3::new(cos, sin, 0.0);
+            // moved, the plane's own place is rounded too: along the axis it is not
+            for shift in [Vec3::ZERO, Vec3::new(0.0, 0.0, 65536.0)] {
+                for (past, reaches) in [(1e-9, true), (0.0, false), (-1e-9, false)] {
+                    let at = Point3::ORIGIN + n * (120.0 - past);
+                    assert_eq!(
+                        bend_reaches(20.0, -Vec3::X, (at, n), shift, &stop),
+                        Ok(reaches),
+                        "{phi} {past} {shift:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The bend goes on straight past its end to a mitre plane there: its inner side runs on by
+    /// the disc's radius, to x = -20, where the bend itself stays at x >= 0.
+    #[test]
+    fn a_bend_s_straight_way_on_reaches_a_plane_past_the_touch() {
+        let stop = budget::Stop::new();
+        let last = Vec3::new(-1.0, 1.0, 0.0).normalized().unwrap().as_vec();
+        for shift in PLACES {
             for (past, reaches) in [(1e-9, true), (0.0, false), (-1e-9, false)] {
-                let at = Point3::ORIGIN + n * (120.0 - past);
+                let at = Point3::new(past - 20.0, 0.0, 0.0);
                 assert_eq!(
-                    bend_reaches(20.0, at, n, &stop),
+                    bend_reaches(20.0, last, (at, -Vec3::X), shift, &stop),
                     Ok(reaches),
-                    "{phi} {past}"
+                    "{past} {shift:?}"
                 );
             }
+        }
+    }
+
+    /// A section of a curve that is no line or circle has its reach searched for: an ellipse of
+    /// 20 by 10, touching with its long axis and a hair to either side.
+    #[test]
+    fn a_touch_of_an_ellipse_is_told_to_its_size_s_rounding() {
+        let stop = budget::Stop::new();
+        let (low, high) = (Point2::new(0.0, -10.0), Point2::new(0.0, 10.0));
+        let oval = [[low, high], [high, low]].map(|ends| {
+            Segment::ellipse(
+                Point2::new(0.0, 0.0),
+                Vec2::new(20.0, 0.0),
+                0.5,
+                ends,
+                Sense::Forward,
+            )
+        });
+        let (from, to) = (Point3::ORIGIN, Point3::new(100.0, 0.0, 0.0));
+        for (past, reaches) in [(1e-9, true), (0.0, false), (-1e-9, false)] {
+            let line = SweptPiece {
+                piece: Piece::Line { from, to },
+                section: Section {
+                    outer: &oval,
+                    origin: from,
+                    x: Vec3::Y,
+                    y: Vec3::Z,
+                    zone: 1e-5,
+                },
+                ends: [Vec3::X, Vec3::X],
+            };
+            let at = Point3::new(0.0, 20.0 - past, 0.0);
+            assert_eq!(
+                sweep_crosses(&line, at, Vec3::Y, &stop),
+                Ok(reaches),
+                "{past}"
+            );
         }
     }
 
@@ -4392,7 +4547,7 @@ mod tests {
         for (past, reaches) in [(1e-10, true), (0.0, false), (-1e-10, false)] {
             let at = Point3::new(0.0, 0.0, 20.0 - past);
             assert_eq!(
-                bend_reaches(20.0, at, Vec3::Z, &stop),
+                bend_reaches(20.0, -Vec3::X, (at, Vec3::Z), Vec3::ZERO, &stop),
                 Ok(reaches),
                 "{past}"
             );
@@ -4401,7 +4556,7 @@ mod tests {
         let told = budget::Stop::new();
         told.set();
         let at = Point3::new(0.0, 0.0, 20.0);
-        assert!(bend_reaches(20.0, at, Vec3::Z, &told).is_err());
+        assert!(bend_reaches(20.0, -Vec3::X, (at, Vec3::Z), Vec3::ZERO, &told).is_err());
     }
 
     /// Heights that the bound cannot tell from the limit are taken to pass it, after a bounded

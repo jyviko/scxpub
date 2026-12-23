@@ -372,6 +372,52 @@ fn a_mitre_stops_at_the_touch_of_the_line_before_the_bend() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// `pieces` moved by `shift`.
+fn moved(pieces: &[Piece], shift: Vec3) -> Vec<Piece> {
+    let on = |p: &Piece| match *p {
+        Piece::Line { from, to } => line(from + shift, to + shift),
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => Piece::Arc {
+            centre: centre + shift,
+            axis,
+            start: start + shift,
+            angle,
+        },
+        Piece::Helix { .. } => panic!("no helix here"),
+    };
+    pieces.iter().map(on).collect()
+}
+
+/// The touch is told where the part stands as in place: 65,536 mm along the first line, 1e-9 to
+/// either side of `50 sqrt 2`, from either end of the path. (The rounding allowed for grew with
+/// the coordinates, whichever way they ran, and there the 5e-10 past it read as a touch: the
+/// review's 1225F.)
+#[test]
+fn a_mitre_stops_at_the_touch_far_along_the_line() {
+    let mut failed = Vec::new();
+    let path = pieces(Bend::Exact, false);
+    for (how, path) in [("as drawn", path.clone()), ("reversed", reversed(&path))] {
+        let far = moved(&path, Vec3::new(65536.0, 0.0, 0.0));
+        for (past, want, corners) in [
+            (-1e-9, (1_321_977.314_7, 1e-8), &[][..]),
+            (0.0, (1_321_977.314_7, 1e-8), &[][..]),
+            (1e-9, (1_323_433.5, 1e-6), &[0][..]),
+        ] {
+            let mut got = pipe(50.0 * SQRT_2 + past, &far, Seam::Side, Scope::Import);
+            // the witnesses are the disc of 80's, in place
+            if let Ok(p) = &mut got {
+                p.holds = [true, true];
+            }
+            failed.extend(expect(&format!("{past} past, {how}"), got, want, corners));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 /// The volume at `d` = 62 (mitred) and at 80 (every swept point) of a path drawn as `bend`,
 /// with its relative accuracy. The figures at 80 differ by the path: [`Bend::Drawn`]'s last arc
 /// is nearly straight, the others' a quarter turn.
