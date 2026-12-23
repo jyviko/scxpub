@@ -19,6 +19,7 @@ use scx_brep::{Brep, Document, FaceSide, RegionId};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -295,6 +296,38 @@ fn plane_tangent_to_cylinder() {
     let round = |s| cylinder([0.0, 0.0, 2.0], X, Y, 2.0, s);
     each_sense(|sf, sg| (flat(sf), round(sg)), &on, [Front, Front]);
     each_sense(|sf, sg| (round(sf), flat(sg)), &on, [Front, Front]);
+}
+
+/// PF7411: the plane `z = 0` and the cylinder of radius 2 along `x` whose lowest ruling is
+/// `C / 4` under it, labelled tangent, read along one of the two rulings they cross in, at
+/// `y = -sqrt(C)` (they part by no more than `C / 4` between them). A plane that runs on
+/// past both is outside on either side, as at a touch. One that ends at the second ruling, or
+/// just past it where the surfaces have not yet parted by `C`, shows no clear side there.
+#[test]
+fn a_tangency_of_two_crossings_is_read_only_where_both_faces_run_past_them() {
+    let y = -C.sqrt();
+    let ruling = line([0.0, y, 0.0], X);
+    let on = along(&ruling, [-1.0, 1.0], Contact::Tangent);
+    let flat = plane([0.0; 3], Z, X, Forward);
+    let round = cylinder([0.0, 0.0, 2.0 - 0.25 * C], X, Y, 2.0, Forward);
+    let to = |end: f64| Sheet {
+        surface: &flat,
+        window: Extent2d::from_bounds(-2.0, -1.0, 2.0, end),
+        face: scx_brep::FaceId::from_raw(0),
+    };
+    let read = |f: &Sheet<'_>, g: &Sheet<'_>| {
+        sides_on(f, g, &on, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    let whole = Sheet::whole(&round);
+    for (end, want) in [
+        (1.0, Some([Front, Front])),
+        (-y, None),
+        (-1.5 * y, None),
+        (-3.0 * y, Some([Front, Front])),
+    ] {
+        assert_eq!(read(&to(end), &whole), want, "f ends at {end}");
+        assert_eq!(read(&whole, &to(end)), want, "g ends at {end}");
+    }
 }
 
 /// `A`: radius 1 about the x axis. Outside it, `B`: radius 2 about `y = 0, z = 3`; inside

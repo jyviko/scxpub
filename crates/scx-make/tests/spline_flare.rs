@@ -22,7 +22,7 @@ use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_testkit::bodies::made::block;
 
@@ -32,8 +32,8 @@ fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
-/// The tool, past the plate's ends by 2.
-fn flare() -> Brep {
+/// The tool in `frame`, past the plate's ends by 2.
+fn flare(frame: &Frame) -> Brep {
     let p = Point2::new;
     let cubic = |a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]| Segment::Cubic {
         start: p(a[0], a[1]),
@@ -52,11 +52,10 @@ fn flare() -> Brep {
     ];
     let doc = Document::default();
     let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
-    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
     let half = LENGTH / 2.0 + 2.0;
     extrude(
         &region,
-        &frame,
+        frame,
         Span::new(mm(-half), mm(half)),
         &mut PlainCx::new().cx(&doc),
     )
@@ -75,28 +74,49 @@ fn taken() -> f64 {
 #[test]
 fn a_spline_flare_cuts_the_plate_at_its_rim() {
     let doc = Document::default();
-    let corner = Point3::new(-10.0, -3.0, -LENGTH / 2.0);
-    let plate = block(
-        &Frame::new(corner, Vec3::Z, Vec3::X).unwrap(),
-        [20.0, 3.0, LENGTH].map(mm),
-        &doc,
+    let turned = Frame::new(
+        Point3::new(31.0, -7.0, 12.0),
+        Vec3::new(0.3, -0.4, 0.8),
+        Vec3::new(0.9, 0.1, 0.2),
     )
-    .unwrap()
-    .body;
-    let tool = flare();
-    let twin = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
-    let (plate_net, tool_net) = (twin(&plate), twin(&tool));
+    .unwrap();
+    let straight = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
     let mut failed = Vec::new();
+    for (pose, frame) in [("straight", straight), ("turned", turned)] {
+        let along = |d: UnitVec3, by: f64| d.as_vec() * by;
+        let corner = frame.origin()
+            + along(frame.x(), -10.0)
+            + along(frame.y(), -3.0)
+            + along(frame.z(), -LENGTH / 2.0);
+        let plate = block(
+            &Frame::new(corner, frame.z().as_vec(), frame.x().as_vec()).unwrap(),
+            [20.0, 3.0, LENGTH].map(mm),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        cut_by_the_flare(pose, &plate, &flare(&frame), &mut failed);
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// `plate` less `tool`, in both modes, as drawn and with one or both as NURBS: one clean
+/// solid of the closed form's volume.
+fn cut_by_the_flare(pose: &str, plate: &Brep, tool: &Brep, failed: &mut Vec<String>) {
+    let doc = Document::default();
+    let twin = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    let (plate_net, tool_net) = (twin(plate), twin(tool));
     for proofs in [Proofs::Prove, Proofs::Sample] {
         for (name, a, b) in [
-            ("as drawn", &plate, &tool),
-            ("plate a net", &plate_net, &tool),
+            ("as drawn", plate, tool),
+            ("plate a net", &plate_net, tool),
+            ("tool a net", plate, &tool_net),
             ("both nets", &plate_net, &tool_net),
         ] {
             let settings = Settings::new().with_proofs(proofs);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let what = format!("{proofs:?}, {name}");
+            let what = format!("{pose}, {proofs:?}, {name}");
             match boolean(a, b, BooleanOp::Subtract, &mut cx) {
                 Ok(done) => {
                     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -121,5 +141,4 @@ fn a_spline_flare_cuts_the_plate_at_its_rim() {
             }
         }
     }
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
