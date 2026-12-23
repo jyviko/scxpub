@@ -648,10 +648,12 @@ impl<'b> ChainLine<'b> {
         }
         let length = self.between(from, to, backwards);
         // along the chain a run starts on the edge after its first corner
-        let turns = [
-            corners[0].map_or(Turn::default(), |c| c.turns[usize::from(!backwards)]),
-            corners[1].map_or(Turn::default(), |c| c.turns[usize::from(backwards)]),
-        ];
+        let [first, last] = corners.map(|c| c.map_or([Turn::default(); 2], |c| c.turns));
+        let ([_, start], [stop, _]) = if backwards {
+            ([first[1], first[0]], [last[1], last[0]])
+        } else {
+            (first, last)
+        };
         #[allow(clippy::cast_precision_loss)] // a count of stations
         let share = |i: usize| i as f64 / (count - 1) as f64;
         (0..count)
@@ -665,9 +667,9 @@ impl<'b> ChainLine<'b> {
                     let walked = if backwards { -length * f } else { length * f };
                     let mix = |a: f64, b: f64| a * (1.0 - f) + b * f;
                     let turn = Turn {
-                        angle: mix(turns[0].angle, turns[1].angle),
-                        bend: mix(turns[0].bend, turns[1].bend),
-                        change: mix(turns[0].change, turns[1].change),
+                        angle: mix(start.angle, stop.angle),
+                        bend: mix(start.bend, stop.bend),
+                        change: mix(start.change, stop.change),
                     };
                     return self.frame(&self.exactly(from.along + walked)?.station(), turn);
                 };

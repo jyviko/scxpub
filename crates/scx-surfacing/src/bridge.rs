@@ -705,6 +705,12 @@ fn loop_area(ring: &[Point3]) -> Vec3 {
     sum * 0.5
 }
 
+/// The one of a pair, a value for each chain, that is chain `i`'s: 0 the first's.
+const fn of<T>(pair: &[T; 2], i: usize) -> &T {
+    let [first, second] = pair;
+    if i == 0 { first } else { second }
+}
+
 /// Where a blend starts on a chain and which way it runs along it.
 #[derive(Debug, Clone, Copy)]
 struct Way {
@@ -1057,7 +1063,12 @@ fn cuts(
         let w = [wa, wb];
         let mut out = Vec::new();
         for (i, own) in corners.iter().enumerate() {
-            let (line, way, other, partner) = (lines[i], w[i], lines[1 - i], w[1 - i]);
+            let (line, way, other, partner) = (
+                *of(&lines, i),
+                *of(&w, i),
+                *of(&lines, 1 - i),
+                *of(&w, 1 - i),
+            );
             for c in in_order(line, way, own) {
                 let share = if c == way.from {
                     0.0
@@ -1182,19 +1193,19 @@ fn between_pairs(
 ) -> Result<(), BridgeError> {
     let from = out.last().ok_or(BridgeError::Coincide)?.at;
     for i in 0..2 {
-        let (line, way) = (lines[i], ways[i]);
-        let other = lines[1 - i];
-        let whole = line.between(&from[i], &to[i], way.backwards);
-        let theirs = other.between(&from[1 - i], &to[1 - i], ways[1 - i].backwards);
-        let skip = before[i].map_or(0, |k| k + 1);
-        let stop = next[i].unwrap_or(ordered[i].len());
-        for &c in ordered[i].iter().take(stop).skip(skip) {
-            let share = line.between(&from[i], &c, way.backwards) / whole;
+        let (line, way) = (*of(&lines, i), *of(&ways, i));
+        let other = *of(&lines, 1 - i);
+        let whole = line.between(of(&from, i), of(&to, i), way.backwards);
+        let theirs = other.between(of(&from, 1 - i), of(&to, 1 - i), of(&ways, 1 - i).backwards);
+        let skip = of(&before, i).map_or(0, |k| k + 1);
+        let stop = of(&next, i).unwrap_or(of(&ordered, i).len());
+        for &c in of(&ordered, i).iter().take(stop).skip(skip) {
+            let share = line.between(of(&from, i), &c, way.backwards) / whole;
             let q = shared(
                 other,
                 Way {
-                    from: from[1 - i],
-                    backwards: ways[1 - i].backwards,
+                    from: *of(&from, 1 - i),
+                    backwards: of(&ways, 1 - i).backwards,
                 },
                 share * theirs / other.length(),
             )?;
@@ -1297,7 +1308,7 @@ pub fn blend_between(
         let end = |c: &Cut, i: usize| match (round, c.corner) {
             (true, _) => FaceEnd::Round,
             (_, [false, false]) => FaceEnd::ChainEnd,
-            (_, corner) if corner[i] => FaceEnd::Corner,
+            (_, corner) if *of(&corner, i) => FaceEnd::Corner,
             _ => FaceEnd::Smooth,
         };
         let run = Run {
@@ -1369,22 +1380,22 @@ fn corner_leaves(
     let mut out = [None; 2];
     for (i, leave) in out.iter_mut().enumerate() {
         // a side held in position only takes no direction there
-        if !cut.corner[i] || sides[i].order == EndOrder::G0 {
+        if !*of(&cut.corner, i) || of(&sides, i).order == EndOrder::G0 {
             continue;
         }
-        let at = &cut.at[i];
+        let at = of(&cut.at, i);
         let refuse = |fault: CornerFault| BridgeError::ChainCorner {
             side: i,
-            edges: lines[i].edges_at(at),
+            edges: of(&lines, i).edges_at(at),
             at: at.point(),
             fault,
         };
-        let c = lines[i]
+        let c = *of(&lines, i)
             .corner(at, MIN_IN_PLANE)?
             .ok_or_else(|| refuse(CornerFault::NoDirection))?;
         // two curves whose curvatures (changes of curvature) differ part by the difference
         // times the length squared over 2 (cubed over 6), over the blend's own reach here
-        let held = sides[i].order.conditions();
+        let held = of(&sides, i).order.conditions();
         let part = [
             c.apart[0] * chord * chord / 2.0,
             c.apart[1] * chord * chord * chord / 6.0,
@@ -1425,13 +1436,13 @@ impl Run<'_, '_> {
         let mut share = 0.0_f64;
         let mut pieces = [Vec::new(), Vec::new()];
         for (i, out) in pieces.iter_mut().enumerate() {
-            let line = self.lines[i];
-            let length = line.between(&self.from[i], &self.to[i], self.backwards[i]);
+            let line = *of(&self.lines, i);
+            let length = line.between(of(&self.from, i), of(&self.to, i), *of(&self.backwards, i));
             if length <= zone {
                 return Err(BridgeError::NoLength { boundary: i });
             }
             share = share.max(length / line.length());
-            *out = line.pieces(&self.from[i], &self.to[i], self.backwards[i])?;
+            *out = line.pieces(of(&self.from, i), of(&self.to, i), *of(&self.backwards, i))?;
         }
         #[allow(
             clippy::cast_precision_loss,
@@ -1439,16 +1450,20 @@ impl Run<'_, '_> {
             clippy::cast_sign_loss
         )]
         let mut stations = (((samples - 1) as f64 * share).round() as usize + 1).clamp(least, most);
-        let runs: [Vec<(&Curve, Extent1d)>; 2] =
-            [0, 1].map(|i| pieces[i].iter().map(|&(_, c, over)| (c, over)).collect());
+        let runs: [Vec<(&Curve, Extent1d)>; 2] = [0, 1].map(|i| {
+            of(&pieces, i)
+                .iter()
+                .map(|&(_, c, over)| (c, over))
+                .collect()
+        });
         loop {
             let read = |i: usize| {
-                self.lines[i].frames(
-                    &self.from[i],
-                    &self.to[i],
-                    self.backwards[i],
+                of(&self.lines, i).frames(
+                    of(&self.from, i),
+                    of(&self.to, i),
+                    *of(&self.backwards, i),
                     stations,
-                    self.leaves[i],
+                    *of(&self.leaves, i),
                 )
             };
             let sections = [read(0)?, read(1)?];
@@ -1464,7 +1479,7 @@ impl Run<'_, '_> {
             if gap.exceeds(zone) != Some(true) || stations >= most {
                 let edges = [0, 1].map(|i| {
                     let mut out: Vec<EdgeId> = Vec::new();
-                    for &(e, ..) in &pieces[i] {
+                    for &(e, ..) in of(&pieces, i) {
                         if !out.contains(&e) {
                             out.push(e);
                         }
@@ -1627,7 +1642,7 @@ pub fn boundary_gap(
             .collect::<Result<Vec<_>, _>>()
     };
     let chains = [read(a)?, read(b)?];
-    let runs = [0, 1].map(|i| chains[i].iter().map(|(c, over)| (c, *over)).collect());
+    let runs = [0, 1].map(|i| of(&chains, i).iter().map(|(c, over)| (c, *over)).collect());
     rows_gap(&runs, surface, cx)
 }
 
