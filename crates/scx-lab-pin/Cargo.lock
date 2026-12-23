@@ -572,7 +572,6 @@ dependencies = [
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
- "scx-check",
  "scx-curve",
  "scx-make",
  "scx-num",
