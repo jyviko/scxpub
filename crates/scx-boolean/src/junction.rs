@@ -20,6 +20,7 @@
 //! node's own wide record takes that record, unless another vertex of the faces would be within
 //! it. The two ends of one stretch stay two unless the stretch closes there.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -86,50 +87,66 @@ pub(crate) struct Settled {
     pub(crate) wider: BTreeMap<VertexId, Option<Arc<Recorded>>>,
 }
 
-/// Places in order along the axis they spread farthest on, to find those near one.
+/// Places by the cell of a grid each is in, to find those within one distance of a place.
 #[derive(Debug)]
-struct Sorted {
-    axis: fn(Point3) -> f64,
-    /// Each place's coordinate and its number.
-    at: Vec<(f64, usize)>,
+struct Cells {
+    /// The distance, in mm.
+    reach: f64,
+    /// Each place's cell and its number, in order.
+    at: Vec<([f64; 3], usize)>,
 }
 
-impl Sorted {
-    fn of(points: &[Point3]) -> Self {
-        let axes: [fn(Point3) -> f64; 3] = [|p| p.x, |p| p.y, |p| p.z];
-        let spread = |f: fn(Point3) -> f64| {
-            let (lo, hi) = points
-                .iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &p| {
-                    (lo.min(f(p)), hi.max(f(p)))
-                });
-            hi - lo
+/// The order of two cells.
+fn order(a: &[f64; 3], b: &[f64; 3]) -> Ordering {
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    ax.total_cmp(bx)
+        .then(ay.total_cmp(by))
+        .then(az.total_cmp(bz))
+}
+
+impl Cells {
+    fn of(points: impl Iterator<Item = Point3>, reach: f64) -> Self {
+        let mut cells = Self {
+            reach,
+            at: Vec::new(),
         };
-        let [x, y, z] = axes;
-        let axis = [y, z]
-            .into_iter()
-            .fold(x, |best, f| if spread(f) > spread(best) { f } else { best });
-        let mut at: Vec<(f64, usize)> = points
-            .iter()
+        cells.at = points
             .enumerate()
-            .map(|(i, &p)| (axis(p), i))
+            .map(|(i, p)| ([p.x, p.y, p.z].map(|x| cells.cell(x)), i))
             .collect();
-        at.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        Self { axis, at }
+        cells
+            .at
+            .sort_by(|a, b| order(&a.0, &b.0).then(a.1.cmp(&b.1)));
+        cells
     }
 
-    /// The numbers of the places whose coordinate is within `reach` of `p`'s.
-    fn near(&self, p: Point3, reach: f64) -> impl Iterator<Item = usize> {
-        let (lo, hi) = (
-            ((self.axis)(p) - reach).next_down(),
-            ((self.axis)(p) + reach).next_up(),
-        );
-        let from = self.at.partition_point(|a| a.0 < lo);
-        self.at
-            .iter()
-            .skip(from)
-            .take_while(move |a| a.0 <= hi)
-            .map(|a| a.1)
+    /// The cell of a coordinate. A cell is wider than twice the reach, so what is within reach
+    /// of a coordinate is in the cells of the two ends of that range.
+    fn cell(&self, x: f64) -> f64 {
+        // the sum makes a zero of either sign one cell
+        (x / (2.5 * self.reach)).floor() + 0.0
+    }
+
+    /// The numbers of the places that may be within the reach of `p`: all that are, and others in
+    /// the cells beside it.
+    fn near(&self, p: Point3) -> impl Iterator<Item = usize> {
+        let ends = |x: f64| {
+            let lo = self.cell((x - self.reach).next_down());
+            let hi = self.cell((x + self.reach).next_up());
+            [Some(lo), (hi > lo).then_some(hi)].into_iter().flatten()
+        };
+        ends(p.x)
+            .flat_map(move |x| ends(p.y).map(move |y| (x, y)))
+            .flat_map(move |(x, y)| ends(p.z).map(move |z| [x, y, z]))
+            .flat_map(|cell| {
+                let from = self.at.partition_point(|a| order(&a.0, &cell).is_lt());
+                self.at
+                    .iter()
+                    .skip(from)
+                    .take_while(move |a| order(&a.0, &cell).is_eq())
+                    .map(|a| a.1)
+            })
     }
 }
 
@@ -139,9 +156,7 @@ pub(crate) struct Corners<'b> {
     body: &'b Brep,
     zone: f64,
     at: Vec<(VertexId, Point3, f64)>,
-    sorted: Sorted,
-    /// The widest record among them, in mm.
-    widest: f64,
+    cells: Cells,
 }
 
 /// The anchor nearest a place.
@@ -153,26 +168,27 @@ enum Nearest {
 }
 
 impl<'b> Corners<'b> {
-    pub(crate) fn of(body: &'b Brep) -> Self {
+    /// Those of `body`, to be asked for nodes whose records are at most `widest` mm.
+    pub(crate) fn of(body: &'b Brep, widest: f64) -> Self {
         let at: Vec<(VertexId, Point3, f64)> = body
             .vertices()
             .filter(|v| v.edges().any(|e| !e.is_wire()))
             .map(|v| (v.id(), v.point(), mm(v.record().accuracy.as_ref())))
             .collect();
-        let points: Vec<Point3> = at.iter().map(|a| a.1).collect();
+        let zone = body.resolution().zone().mm();
+        let reach = at.iter().fold(zone.max(widest), |w, a| w.max(a.2));
         Self {
             body,
-            zone: body.resolution().zone().mm(),
-            sorted: Sorted::of(&points),
-            widest: at.iter().fold(0.0, |w, a| w.max(a.2)),
+            zone,
+            cells: Cells::of(at.iter().map(|a| a.1), reach),
             at,
         }
     }
 
     /// Whether one is within coincidence of `p`.
     pub(crate) fn any(&self, p: Point3) -> bool {
-        self.sorted
-            .near(p, self.zone.max(self.widest))
+        self.cells
+            .near(p)
             .filter_map(|i| self.at.get(i))
             .any(|&(_, q, acc)| q.distance(p) <= self.zone.max(acc))
     }
@@ -181,10 +197,9 @@ impl<'b> Corners<'b> {
     /// `wider` in place of their own where there is one.
     fn nearest(&self, n: &Node, wider: &BTreeMap<usize, f64>) -> Nearest {
         let (p, own) = (n.rec.point, self.zone.max(n.acc()));
-        let widest = wider.values().fold(self.widest, |w, &a| w.max(a));
         let mut best = Nearest::None;
         let mut least = f64::INFINITY;
-        for i in self.sorted.near(p, own.max(widest)) {
+        for i in self.cells.near(p) {
             let Some(&(v, q, acc)) = self.at.get(i) else {
                 continue;
             };
@@ -212,8 +227,8 @@ impl<'b> Corners<'b> {
         }
         let own = n.acc();
         let alone = || {
-            self.sorted
-                .near(q, own)
+            self.cells
+                .near(q)
                 .filter(|&j| j != i)
                 .filter_map(|j| self.at.get(j))
                 .all(|o| o.1.distance(q) > own)
@@ -320,6 +335,9 @@ fn one_place(nodes: &[(usize, &Node)], zone: f64) -> Option<usize> {
 }
 
 /// The place of each of `nodes` in a result whose faces' vertices are `corners`.
+// perf: with the corners' cells, 20,000 to 46,000 instructions a wire that main, which joined no
+// ends, did not cost (the union of a block and 4,000 wires: 1.7 times main's where they are clear
+// of it, 1.4 times where they go through it), in proportion to the wires.
 pub(crate) fn settle(nodes: &[Node], corners: &Corners<'_>) -> Settled {
     let zone = corners.zone;
     let (on, takes) = corners.anchored(nodes);
@@ -341,9 +359,8 @@ pub(crate) fn settle(nodes: &[Node], corners: &Corners<'_>) -> Settled {
         .enumerate()
         .filter(|&(k, _)| on.get(k).is_some_and(Option::is_none))
         .collect();
-    let points: Vec<Point3> = free.iter().map(|(_, n)| n.rec.point).collect();
-    let sorted = Sorted::of(&points);
     let widest = free.iter().fold(zone, |w, (_, n)| w.max(n.acc()));
+    let cells = Cells::of(free.iter().map(|(_, n)| n.rec.point), widest);
     let mut seen = vec![false; free.len()];
     for start in 0..free.len() {
         let mut group: Vec<(usize, &Node)> = Vec::new();
@@ -356,7 +373,7 @@ pub(crate) fn settle(nodes: &[Node], corners: &Corners<'_>) -> Settled {
                 continue;
             }
             group.push((k, n));
-            look.extend(sorted.near(n.rec.point, widest).filter(|&j| {
+            look.extend(cells.near(n.rec.point).filter(|&j| {
                 free.get(j).is_some_and(|(_, m)| {
                     let near = zone.max(n.acc()).max(m.acc());
                     m.region == n.region

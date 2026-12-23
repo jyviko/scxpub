@@ -150,7 +150,14 @@ impl Wires {
         let mut budget = cx.budget();
         let mut kept: Vec<Kept<'_>> = Vec::new();
         let mut lone: Vec<(usize, VertexId, VertexRecord, RegionId)> = Vec::new();
-        let corners = Corners::of(&done.body);
+        let widest = self
+            .parts
+            .iter()
+            .flat_map(|p| &p.wires)
+            .flat_map(|w| &w.end_recs)
+            .filter_map(|r| r.accuracy.as_ref())
+            .fold(0.0, |most: f64, r| most.max(r.acc.length().mm()));
+        let corners = Corners::of(&done.body, widest);
         for (i, parts) in self.parts.iter().enumerate() {
             let own = Membership::of(i).unwrap_or(Membership::NONE);
             let Some(orig) = self.originals.get(i) else {

@@ -150065,6 +150065,8 @@ generator stands in another half plane. `same_surface` and the closed forms took
   once. `wires::cut_again` decides it before any cut: the curve is read on one turn from its base parameter, each stretch classed against the other
   operand, and a change of class (or a stretch along the boundary) refused where the wire's range holds it twice. Parameters too large to tell the
   turns apart (`2 eps |t|` past a quarter turn) are refused where the curve is crossed at all.
+- A corner the result keeps cuts a wire that passes it (PF7354) even where the wire has void on both sides. So the kept stretches are asked too
+  (`wires::passed_again`): refused where they pass such a corner more than once. A face the wire touches, or a corner the operation drops, cuts nothing.
 - Built as before: a wire nothing cuts, of any length; and a wire cut only at places it passes once. `breaks` takes two places half a turn or more apart
   as two, however near their points.
 - Not chosen: cutting each pass gives the right places, but the passes in common with the block are two edges on one arc, which the full check calls
@@ -150078,11 +150080,16 @@ generator stands in another half plane. `same_surface` and the closed forms took
 
 - Before: `wires::write` looked for the result's vertex only for a wire end attached to a face of its own body. A wire of the other operand that ended at
   a block's corner, or was cut there, got a vertex of its own at the same place: `VerticesWithinCoincidence` at distance 0.
-- Now every kept stretch's end, whichever operand it came from and whether it is an end or a cut, is the result's vertex within coincidence of it
-  (`kept_vertex`), and goes into the face shell of its region there. A wire that passes a kept corner is two edges at it; where the operation drops the
-  corner it stays one edge. Of two cuts within coincidence the one at a vertex counts (`at_corners`).
-- Ends of kept stretches within coincidence of each other in one region are one vertex: the edges of one path, the wires of two operands end to end, and
-  the start and end of a closed wire. Each had a vertex of its own before.
+- Now all ends of the kept stretches are settled together (the `junction` module), so the operands' and the edges' order is nothing to the result:
+  1. The vertices of the result's faces stay where they are. An end or a cut within coincidence of one, whichever operand it came from, is at the
+     nearest, in the face shell of its region there. Two as near leave it with a vertex of its own.
+  2. The other ends within coincidence of each other in one region, directly or through others, are one vertex if every two of them are: the one with the
+     widest record, of these the one of least coordinates. If not every two are, no place stands for them all: each keeps its own vertex, and the full
+     check names the pairs (`VerticesWithinCoincidence`).
+  3. An end moves only where its curve's own point is as near the vertex as the body check allows with the two records. No record is widened past
+     what an operand gave: a corner reached only by an end's wide record takes that record, unless another vertex of the faces is within it.
+- A wire that passes a kept corner is two edges at it; where the operation drops the corner it stays one edge. Of two cuts within coincidence the one at a
+  vertex counts (`at_corners`).
 - A wire between corners in two face shells of one region makes them one shell, by `intersect`'s `merge_shells`. `BooleanUnsupported::WireInFaceShell` had
   no other case and is gone.
 - The full check lists the shared vertex as `VertexNotManifold`, the faces and each wire a piece, as it does for a body given with such a wire (PF1294).
@@ -150091,5 +150098,6 @@ generator stands in another half plane. `same_surface` and the closed forms took
   A bridge between two blocks: 16 vertices, 25 edges, 3 shells in both.
 - Left: a wire that ends on the inside of an edge. The pin splits the edge there; scx keeps the edge whole and the wire's end beside it, as before.
 - Tests (`wire_operands`): the corner in every operation and both orders, the report's case, ends on an edge and a face, ends at one place, an end 6e-6 off,
-  the bridge.
-- sampled: none. retries: none. slow-downs: one scan of the result's vertices per cut and per kept end, for operands with wires only; not measured.
+  the bridge; three ends in a row in four spacings, wide records and ends off their vertices, each in every order of operands and edges.
+- sampled: none. retries: none. slow-downs: for operands with wires only, 20,000 to 46,000 instructions a wire (the union of a block and 4,000 wires: 1.7 times
+  main's where they are clear of it, 1.4 times where they go through it), in proportion to the wires.
