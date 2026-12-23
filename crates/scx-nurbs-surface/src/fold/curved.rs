@@ -2200,6 +2200,48 @@ mod tests {
         assert_eq!(got.unwrap(), CurvedFold::NotFound);
     }
 
+    /// A ball of radius `r` rolled along the ellipse of half axes 2 and 1, round its sharp end, where
+    /// the radius of curvature is 1/2: the section is a quarter circle in the plane across the
+    /// ellipse, from straight below the centre to its inner side. Its points 45 degrees up turn back
+    /// where `r cos 45` is more than the radius: at `r = 1`, not at `r = 0.4`.
+    fn rolled(r: f64) -> NurbsSurface<3> {
+        let n = 60_u32;
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let mut points = Vec::new();
+        for i in 0..n {
+            let t = -1.2 + 2.4 * f64::from(i) / f64::from(n - 1);
+            let (x, y) = (2.0 * cos(t), sin(t));
+            // inward, square to the tangent (-2 sin t, cos t)
+            let long = hypot(cos(t), 2.0 * sin(t));
+            let (a, b) = (-cos(t) / long, -2.0 * sin(t) / long);
+            for (inward, down) in [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0)] {
+                points.push([x + r * inward * a, y + r * inward * b, -r * down]);
+            }
+        }
+        let inner = (1..n - 3).map(f64::from);
+        let ends = |x: f64| core::iter::repeat_n(x, 4);
+        let along = ends(0.0).chain(inner).chain(ends(f64::from(n - 3)));
+        let along = KnotVector::new(3, along.collect()).unwrap();
+        let across = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let weights = (0..n).flat_map(|_| [1.0, half, 1.0]).collect();
+        let rows = n as usize;
+        let weights = Net::new(rows, 3, weights).unwrap();
+        NurbsSurface::new(
+            along,
+            across,
+            Net::new(rows, 3, points).unwrap(),
+            Some(weights),
+        )
+        .unwrap()
+    }
+
+    /// The two sheets cross here, and lie within the zone of each other only beside the turn.
+    #[test]
+    fn a_ball_rolled_round_a_bend_tighter_than_itself_folds() {
+        assert!(matches!(asked(&rolled(1.0)), CurvedFold::Folds(_)));
+        assert_eq!(asked(&rolled(0.4)), CurvedFold::NotFound);
+    }
+
     /// A fold cut away by the trims does not count, and a budget that runs out is an error and no
     /// answer.
     #[test]
