@@ -6390,13 +6390,15 @@ impl Ctx<'_> {
     ///
     /// # Errors
     ///
-    /// [`GeomError::AtSeam`] where that is not proved within the tolerance.
+    /// [`GeomError::AtSeam`] where that is not proved within the tolerance;
+    /// [`GeomError::RailOff`] where a closed form's own gap has no bound to add it to
+    /// ([`charged`]).
     fn on_copies(
         &self,
         s: &Support,
         face: FaceId,
         (pc, closed_form, bound): (Curve2, bool, Option<f64>),
-        over: Extent1d,
+        (curve, over): (&Curve, Extent1d),
         budget: &mut Budget,
     ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
         let at_seam = GeomError::AtSeam {
@@ -6407,7 +6409,18 @@ impl Ctx<'_> {
         let past = crate::unroll::past_copies(own, s.surface(), &pc, over, budget)?
             .filter(|&past| past <= self.tol)
             .ok_or(at_seam)?;
-        Ok((pc, closed_form, bound.map(|b| b + past)))
+        let reach = self.run.bound() + self.tol;
+        let bound = charged(
+            s.surface(),
+            (&pc, closed_form, bound),
+            (curve, over),
+            past,
+            reach,
+            budget,
+            self.stop,
+        )
+        .map_err(|e| self.off(face, reach, e))?;
+        Ok((pc, closed_form, bound))
     }
 
     /// The exact round's two rails over `overs`, on one turn of its `surface`.
@@ -6429,7 +6442,8 @@ impl Ctx<'_> {
             budget.charge(1)?;
             let on_blend = self.pcurve(curve, surface, over)?;
             let placed = self.on_support_exact(s, face, curve, over, budget)?;
-            let (on_support, closed_form, bound) = self.on_copies(s, face, placed, over, budget)?;
+            let (on_support, closed_form, bound) =
+                self.on_copies(s, face, placed, (curve, over), budget)?;
             rails.push(FaceRail {
                 face,
                 curve: curve.clone(),
@@ -7075,7 +7089,8 @@ impl Ctx<'_> {
             let curve = analytic_rail(self.run, s, over, self.tol).ok_or(orient)?;
             let on_blend = self.pcurve(&curve, &surface, over)?;
             let placed = self.on_support_exact(s, face, &curve, over, budget)?;
-            let (on_support, closed_form, bound) = self.on_copies(s, face, placed, over, budget)?;
+            let (on_support, closed_form, bound) =
+                self.on_copies(s, face, placed, (&curve, over), budget)?;
             rails.push(FaceRail {
                 face,
                 curve,
@@ -10892,7 +10907,8 @@ impl Ctx<'_> {
                 &mut feet,
                 budget,
             )?;
-            let (on_support, closed_form, bound) = self.on_copies(s, face, placed, over, budget)?;
+            let (on_support, closed_form, bound) =
+                self.on_copies(s, face, placed, (&curve, over), budget)?;
             rails.push(FaceRail {
                 face,
                 curve,
@@ -11534,6 +11550,41 @@ fn enclosed(
         }) => Err(Off::Stopped),
         Err(_) => Err(Off::Gap(None)),
     }
+}
+
+/// The bound of a rail's use with `more` added, rounded up; as it was, bit for bit, where there
+/// is no `more`. `pc` and `curve` over `over` are the rail on `surface` and in space.
+///
+/// A closed form's bound of `0` is no measure: its gap is left to be read where the use is
+/// inserted, and only while the use has no record (`Insert::owe_between`). A use with `more` on
+/// it has one, so the form's own gap is enclosed here first ([`enclosed`], to
+/// [`scx_surface::NEAR`] of `reach`), and `more` goes on top (row `PF7289`, t2 1235M: a net's
+/// row 1e-6 off its support was recorded within the `more` alone).
+///
+/// # Errors
+///
+/// [`Off::Gap`] where that gap is not enclosed; a spent budget or a stop.
+// perf: one certified gap search, in every mode, only for a closed form with more to add
+pub(crate) fn charged(
+    surface: &Surface,
+    (pc, closed_form, bound): (&Curve2, bool, Option<f64>),
+    (curve, over): (&Curve, Extent1d),
+    more: f64,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Off> {
+    if more <= 0.0 {
+        return Ok(bound);
+    }
+    let own = match bound {
+        None => return Ok(None),
+        Some(b) if closed_form && b == 0.0 => {
+            enclosed(surface, pc, curve, over, reach, budget, stop)?
+        }
+        Some(b) => b,
+    };
+    Ok(Some(round_up(own + more)))
 }
 
 /// How far rail `r` stands off `surface`, its support as another writes it (continued to hold

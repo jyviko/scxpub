@@ -461,6 +461,7 @@ fn tile<P: Copy>(net: &Net<P>, axis: ParamAxis, order: &[usize]) -> Option<Net<P
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::interval::round_up;
     use scx_nurbs::Approach;
 
     /// A bicubic tube: a closed u ring of control rows (the last the first), two v rows.
@@ -654,6 +655,65 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Row `PF7289` (t2 1235M): a net's row 1e-6 off its support takes the closed form of the row
+    /// under it, whose gap is left to be read at the insert; the rail also passes the last copy's
+    /// end by 1e-12. Its record holds both, not the second alone, and a gap that was measured is
+    /// not measured again.
+    #[test]
+    fn a_closed_form_past_the_copies_is_charged_its_own_gap_too() {
+        use crate::geom::charged;
+        use scx_curve::Curve;
+        use scx_num::budget::Stop;
+        use scx_num::units::Resolution;
+        use scx_surface::{Standing, pcurve_standing};
+        use std::sync::Arc;
+
+        for weighted in [false, true] {
+            let own = turned(ParamAxis::U, weighted);
+            let net = unrolled(&own, ParamAxis::U, 4.0).unwrap();
+            let row = net.iso(ParamAxis::V, 0.5).unwrap();
+            let moved = row.points().iter().map(|p| [p[0] + 1e-6, p[1], p[2]]);
+            let weights = row.weights().map(<[f64]>::to_vec);
+            let row =
+                scx_nurbs::NurbsCurve::new(row.knot_vector().clone(), moved.collect(), weights);
+            let curve = Curve::Nurbs(Arc::new(row.unwrap()));
+            let (face, support) = (Surface::Nurbs(Arc::new(own)), Surface::Nurbs(Arc::new(net)));
+            let on = Extent1d::new(5.0, 8.0).unwrap();
+            let (pc, standing) =
+                pcurve_standing(&curve, &support, on, Resolution::DEFAULT).unwrap();
+            assert_eq!(standing, Standing::Near, "{weighted}");
+
+            let over = Extent1d::new(5.0, 8.0 + 1e-12).unwrap();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let past = past_copies(&face, &support, &pc, over, &mut budget);
+            let past = past.unwrap().unwrap();
+            let far = (0..=300)
+                .map(|i| over.min() + over.length() * f64::from(i) / 300.0)
+                .map(|t| (support.point(pc.point(t)) - curve.point(t)).length())
+                .fold(0.0, f64::max);
+            assert!(far > 5e-7, "{weighted}: {far:e}");
+            assert!(0.0 < past && past < 0.01 * far, "{weighted}: {past:e}");
+
+            let mut ask = |closed: bool, bound: Option<f64>, more: f64| {
+                let (rail, run) = ((&pc, closed, bound), (&curve, over));
+                charged(&support, rail, run, more, 1e-5, &mut budget, &stop).unwrap()
+            };
+            let got = ask(true, Some(0.0), past);
+            let Ok(Some(record)) = crate::insert::use_bound(got) else {
+                panic!("{weighted}: {got:?} not recorded");
+            };
+            let held = record.acc.length().mm();
+            assert!(held >= far + past, "{weighted}: {held:e} under {far:e}");
+            assert!(held <= 1.1 * far, "{weighted}: {held:e} for {far:e}");
+            // nothing to add: still to be read at the insert
+            assert_eq!(ask(true, Some(0.0), 0.0), Some(0.0));
+            // measured: the sum
+            assert_eq!(ask(true, Some(2e-6), past), Some(round_up(2e-6 + past)));
+            assert_eq!(ask(false, Some(0.0), past), Some(round_up(past)));
+            assert_eq!(ask(true, None, past), None);
         }
     }
 

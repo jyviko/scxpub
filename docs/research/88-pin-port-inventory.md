@@ -151658,6 +151658,12 @@ run where it is off the copies.
   the run it is stored with, closing pieces included: that curve, not the march's, is what the
   use has (`NetFeet::rail` draws it again on the net's knots). The bound found is added to the
   use's. Over the tolerance, or with none found, the rail is refused, `GeomError::AtSeam`.
+- A closed form's bound of `0` is no measure: its gap is left for the insert, which reads only
+  uses with no record. So `geom::charged` encloses that gap before it adds anything to it (t2
+  1235M: a net's row 1e-6 off its support would have been recorded within the overrun alone).
+  The insert adds a copy's gap (`home_gap`) by the same function, where the same held.
+- At the insert a sampled rail's piece named a length back owes the copy's gap and its own
+  overrun (`off_domain`, `written_end_excess`) together; the second had replaced the first.
 - `joined_run` and `past_end` ask it of the rails they march: on doubt the group's links are
   built apart, and the run is not run on.
 
@@ -151669,8 +151675,12 @@ t2's control at three sizes, both axes, both ends, with weights and without, as 
 piece and its second; the run cut short of the excursion; controls outside with the curve
 inside; more than a length out. The first section's march test asks it too: nothing where the
 start is on its own turn, a refusal where it is left a copy out.
+`unroll::tests::a_closed_form_past_the_copies_is_charged_its_own_gap_too`: a net's row 1e-6 off
+its support and 1e-12 past the last copy, with weights and without; the record holds both.
+`insert::tests::a_piece_owes_its_copy_s_gap_and_its_overrun_together`: the sum alone.
 
-perf: one enclosure per rail on an unrolled support, halved only across an end of the copies.
+perf: one enclosure per rail on an unrolled support, halved only across an end of the copies; one
+certified gap search for a closed form with an overrun or a copy's gap to add, in every mode.
 sampled: none new. retries: none. splits: none.
 
 ## PF6613 as built (12-23, with PF6838): a net round's end across its end face's seam

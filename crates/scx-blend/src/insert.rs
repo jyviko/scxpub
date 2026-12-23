@@ -115,7 +115,7 @@ use crate::crease::CreaseError;
 use crate::far_edge::Wedge;
 use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::flat::Halt;
-use crate::geom::chain_faces;
+use crate::geom::{Off, chain_faces};
 use crate::keep_features::KeepError;
 use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, SeamsHeld, plan_overflow};
 use crate::plan::Earlier;
@@ -18201,14 +18201,7 @@ impl Insert<'_> {
                     continue;
                 }
                 let over = r.over();
-                let bound_with = |gap: f64| {
-                    // rounded up: the sum is widened by its own rounding; no gap leaves the
-                    // bound as it was, bit for bit
-                    let b = if gap > 0.0 {
-                        r.bound().map(|b| (b + gap) * (1.0 + f64::EPSILON))
-                    } else {
-                        r.bound()
-                    };
+                let recorded = |b: Option<f64>| {
                     match (f.sampled(), backward_of(f)) {
                         (Some(basis), _) => sampled_bound(b, basis),
                         (None, Some(back)) => backward_bound(b, back),
@@ -18219,7 +18212,7 @@ impl Insert<'_> {
                         face: r.face(),
                     })
                 };
-                let bound = bound_with(0.0)?;
+                let bound = recorded(r.bound())?;
                 let is_piece = self.is_piece(f);
                 let closed = ends[0] == ends[1] && !is_piece;
                 let mut cuts = Vec::new();
@@ -18402,7 +18395,7 @@ impl Insert<'_> {
                     // the piece's pcurve owes the gap between the unrolled copy it was
                     // traced on and the face (`unroll::copy_gap`, research 80 `BL45g`)
                     let at = r.on_support().point(piece.mid());
-                    let (curve, piece_bound) = match crate::unroll::home(&home_surface, at) {
+                    let (curve, home) = match crate::unroll::home(&home_surface, at) {
                         (_, Some((m, periods))) => {
                             let at_seam = || InsertError::AtSeam {
                                 seam: seam_of(self.draft, r.face()).unwrap_or_else(|| f.sole()),
@@ -18411,9 +18404,9 @@ impl Insert<'_> {
                             let curve = scx_brep::pcurve::shifted(r.on_support(), m, periods)
                                 .ok_or_else(at_seam)?;
                             let gap = crate::unroll::home_gap(&home_surface).ok_or_else(at_seam)?;
-                            (curve, bound_with(gap)?)
+                            (curve, gap)
                         }
-                        (_, None) => (r.on_support().clone(), bound.clone()),
+                        (_, None) => (r.on_support().clone(), 0.0),
                     };
                     // a sampled rail meets its support's domain end only as near as its
                     // stations were solved (research 80 `SE1j`): the use owes the overrun
@@ -18428,10 +18421,33 @@ impl Insert<'_> {
                     } else {
                         0.0
                     };
-                    let piece_bound = if f.sampled().is_some() && off + written_off > 0.0 {
-                        bound_with(off + written_off)?
+                    // the copy's gap is owed with the two, not instead of them (row PF7289)
+                    let more = if f.sampled().is_some() {
+                        owed_in_all([home, off, written_off])
                     } else {
-                        piece_bound
+                        home
+                    };
+                    let piece_bound = if more > 0.0 {
+                        // the piece as it is written, on the face's own surface
+                        let with = crate::geom::charged(
+                            &home_surface,
+                            (&curve, r.closed_form(), r.bound()),
+                            (&written, piece),
+                            more,
+                            self.tol,
+                            budget,
+                            self.stop,
+                        );
+                        recorded(with.map_err(|e| match e {
+                            Off::Exhausted(x) => InsertError::Exhausted(x),
+                            Off::Stopped => InsertError::Stopped,
+                            Off::Gap(_) => InsertError::Unbounded {
+                                edge: f.lead(),
+                                face: r.face(),
+                            },
+                        })?)?
+                    } else {
+                        bound.clone()
                     };
                     let mut new = EdgeUse::new(
                         id,
@@ -29147,6 +29163,12 @@ pub(crate) fn sampled_bound(
     Ok(Some(Arc::new(Recorded { acc, basis })))
 }
 
+/// The sum of the gaps `owed` by one use, rounded up; `0` where none is.
+fn owed_in_all(owed: [f64; 3]) -> f64 {
+    let some = owed.into_iter().filter(|&o| o > 0.0);
+    some.reduce(|a, b| round_up(a + b)).unwrap_or(0.0)
+}
+
 /// How much the gap between `pc` lifted onto `surface` and `written` at the ends of `piece`
 /// exceeds a rail's recorded `bound` (`0` where it does not, or the rail has none): the gap
 /// as the check reads it, on the curve the edge is written on.
@@ -32427,6 +32449,21 @@ mod tests {
         ] {
             assert!(!super::carries_on(&no), "{no:?}");
         }
+    }
+
+    /// Row `PF7289` (t2 1235M): a sampled rail's piece named a length back owes its copy's gap
+    /// and what it overruns its support by, both; the second had taken the first's place.
+    #[test]
+    fn a_piece_owes_its_copy_s_gap_and_its_overrun_together() {
+        let (home, off, end) = (3e-7, 2e-7, 1e-7);
+        let all = super::owed_in_all([home, off, end]);
+        assert!((6e-7..6.000_001e-7).contains(&all), "{all:e}");
+        for i in 0..3 {
+            let mut one = [0.0; 3];
+            one[i] = home;
+            assert_eq!(super::owed_in_all(one).to_bits(), home.to_bits());
+        }
+        assert_eq!(super::owed_in_all([0.0; 3]), 0.0);
     }
 
     /// Row `PF1582`: a certified bound inside the tolerance is recorded, not dropped; only an
