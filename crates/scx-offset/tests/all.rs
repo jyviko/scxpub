@@ -186,6 +186,7 @@ mod shell_l_extend;
 mod shell_lip_at_tangent;
 mod shell_moved_crease;
 mod shell_open_features;
+mod shell_open_net_round;
 mod shell_open_nurbs_face;
 mod shell_open_smooth;
 mod shell_past_opening;
