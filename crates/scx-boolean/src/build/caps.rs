@@ -186,7 +186,7 @@ impl Copies {
     /// `a`'s copy standing would leave out what `b`'s reaches past it or fill what its own
     /// reaches past `b`'s ([`Self::removed`]) and `b`'s copy standing would do neither, so the
     /// result is the exact one whichever operand comes first (PF5236, the 12-17 ruling: a cone
-    /// united with one a hair taller, one surface by their radii gap, is the taller cone either
+    /// united with one a hair taller, one surface within the resolution, is the taller cone either
     /// way round; their intersection the lower). Else `None`: `a`'s copy stands, as for any
     /// coincident pair. `solid` as for [`Self::removed`].
     pub(crate) fn b_stands(&self, solid: [bool; 2]) -> Option<(FaceId, FaceId, FaceId)> {

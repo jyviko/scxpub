@@ -2474,6 +2474,10 @@ fn rests_on_rim(
     if !(vx.edges().flat_map(scx_brep::Edge::fins)).any(|fin| fin.face != f && level(fin.face)) {
         return None;
     }
+    // At the rim's own end (two cones whose seams are in line) the two are corners of one place.
+    let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
+    let at_end = (ed.ends().into_iter())
+        .find(|&u| (other.vertex(u)).is_some_and(|u| u.point().distance(foot) <= rounding));
     Some(Contact::of(
         side,
         Member {
@@ -2481,7 +2485,7 @@ fn rests_on_rim(
             point: p,
         },
         Member {
-            on: On::Edge { edge: e, t },
+            on: at_end.map_or(On::Edge { edge: e, t }, On::Vertex),
             point: foot,
         },
         reach,
