@@ -11686,7 +11686,7 @@ mod tests {
             for beside in [false, true] {
                 let mut t = Traced::default();
                 (t.owed, t.beside) = (own, beside);
-                let unchecked: Vec<_> = super::beside_owed(&t, [a, b]).collect();
+                let unchecked: Vec<_> = beside_owed(&t, [a, b]).collect();
                 let want = [a, b].map(|f| (Entity::Face(f), Owed::BesideTangent));
                 assert_eq!(unchecked, if beside { &want[..] } else { &[] }, "{own:?}");
                 let mut found = crate::faces_cross(&body, &mut cx).unwrap();
