@@ -79,13 +79,12 @@ impl Curve {
         }
         if let Some(line) = self.as_line() {
             // a NURBS curve's line is worked out from its two points
-            let off = match self {
-                Self::Line(_) => 0.0,
-                _ => {
-                    let far = over.min().abs().max(over.max().abs());
-                    let size = line.origin().to_vec().length() + line.direction().length() * far;
-                    gamma(16) * size
-                }
+            let off = if matches!(self, Self::Line(_)) {
+                0.0
+            } else {
+                let far = over.min().abs().max(over.max().abs());
+                let size = line.origin().to_vec().length() + line.direction().length() * far;
+                gamma(16) * size
             };
             let segment = Segment::new(&line, over, off);
             return in_one_run([a, b], &|t| {
@@ -225,6 +224,11 @@ impl Gap {
         attained: false,
     };
 
+    /// Whether it is proved greater than the reach all along.
+    fn past(&self, reach: f64) -> bool {
+        self.squared.lo > square(Ivl::from(reach)).hi
+    }
+
     /// To a point on the segment or arc, from coordinates square to one another and their
     /// slopes.
     fn of(parts: &[[Ivl; 2]]) -> Self {
@@ -244,7 +248,7 @@ impl Gap {
 /// is within the reach.
 fn goes(gaps: &[Gap], reach: f64) -> Option<Goes> {
     let r2 = square(Ivl::from(reach));
-    let near = || gaps.iter().filter(|g| !(g.squared.lo > r2.hi));
+    let near = || gaps.iter().filter(|g| !g.past(reach));
     if near().next().is_none() {
         Some(Goes::Past)
     } else if gaps.iter().any(|g| g.attained && g.squared.hi <= r2.lo) {
@@ -374,7 +378,7 @@ impl Arc {
         // the arc is no nearer than the conic it is of
         if let Some((_, ends)) = &self.ends
             && foot != Foot::On
-            && !(whole.squared.lo > square(Ivl::from(self.reach)).hi)
+            && !whole.past(self.reach)
         {
             gaps.extend(
                 ends.iter()
