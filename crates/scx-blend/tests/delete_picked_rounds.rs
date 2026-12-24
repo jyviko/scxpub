@@ -88,7 +88,7 @@ fn on(b: &Brep, f: impl Fn(&Surface) -> bool) -> Vec<FaceId> {
 /// SolidCraft's `deleting_every_chamfer_of_a_tube_does_not_ask_for_more_round_faces`: a tube of
 /// radii 14 and 20, 60 high, both edges of its top chamfered 2. Both chamfers picked, every
 /// blend there is, there is nothing more to pick: they come off and the plain tube is back.
-/// (solidcore refuses, `no round or chamfer could be taken off`.)
+/// (solidcore refuses: docs/12 `tube-chamfers-both-off-refused`.)
 #[test]
 fn every_chamfer_of_a_tube_comes_off() {
     let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();

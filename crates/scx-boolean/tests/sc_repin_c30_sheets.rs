@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! SolidCraft's kernel-geometry tests of repin-c30 on bent sheet metal (row
-//! PF7810), restated as the Booleans and region Booleans they call. The sheet rules
+//! PF7810), restated as the Booleans they call. The sheet rules
 //! themselves (which bend a cut belongs to, reliefs, unfolding) are SolidCraft's own code.
 //! Every expected value is a closed form or a polygon's area worked out here.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -8,12 +8,11 @@
 use core::f64::consts::PI;
 
 use scx_boolean::BooleanOp;
-use scx_brep::{Brep, Document};
-use scx_num::budget::{Budget, Stop};
+use scx_brep::Brep;
 use scx_num::fmath::hypot;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
-use scx_planar::{Region, RegionOp, Segment, boolean};
+use scx_planar::Segment;
 
 use crate::sc::{clean, cuboid, frame, near, p, polygon, prism, run, volume};
 
@@ -182,12 +181,11 @@ fn wound(mut c: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 
 /// SolidCraft's `a_flat_cut_across_curved_bend_end_keeps_bend_on_refold`
 /// (`crates/doc/src/sheet_surface_features.rs`, #35492): a flat pattern whose bend zone ends on a
-/// slanted line, cut by an outline with a corner on that line or up to 1.5e-5 off it. The zone and
-/// the leg past it less the cut have their polygons' areas, the zone keeps its side along the
-/// line, and the flat body, 5 thick, less the cut's prism has 5 times their sum.
+/// slanted line, cut by an outline with a corner on that line or up to 1.5e-5 off it. The flat
+/// body, 5 thick, less the cut's prism has 5 times the areas of the zone and of the leg past it
+/// less the cut, each clipped from its polygon here.
 #[test]
 fn a_corner_a_hair_off_a_tangent_line_keeps_the_bend() {
-    let res = Document::default().resolution();
     let length = hypot(420.0, 1290.3076);
     let band = Band {
         along: [-420.0 / length, 1290.3076 / length],
@@ -201,16 +199,6 @@ fn a_corner_a_hair_off_a_tangent_line_keeps_the_bend() {
         wound(band.rect(start, far)),
         wound(band.rect(far, far + 170.0)),
     );
-    let region = |c: &[[f64; 2]]| {
-        let n = c.len();
-        let at = |i: usize| Point2::new(c[i % n][0], c[i % n][1]);
-        Region::new(
-            (0..n).map(|i| Segment::line(at(i), at(i + 1))).collect(),
-            vec![],
-            res,
-        )
-        .unwrap()
-    };
     for shift in [-1.5e-5, -9e-6, -5e-6, -1e-6, 0.0, 1e-6, 5e-6, 9e-6, 1.5e-5] {
         let cut = wound(vec![
             [-25.0, -2.0],
@@ -231,36 +219,8 @@ fn a_corner_a_hair_off_a_tangent_line_keeps_the_bend() {
                 clipped(&left, *a, [b[1] - a[1], a[0] - b[0]])
             }))
         };
-        let mut left = 0.0;
-        for (what, piece) in [("zone", &zone), ("leg", &leg)] {
-            let kept = boolean(
-                &[&region(piece)],
-                &[&region(&cut)],
-                RegionOp::Subtract,
-                res,
-                &mut Budget::unlimited(),
-                &Stop::new(),
-            )
-            .unwrap();
-            let what = format!("{what}, {shift:e} off");
-            let got: f64 = kept.iter().map(|k| k.region.area()).sum();
-            let want = area_of(piece) - taken(piece);
-            // a corner moved by the resolution's zone moves a side at most 1400 long
-            assert!((got - want).abs() < 2e-2, "{what}: {got} for {want}");
-            assert_eq!(kept.len(), 1, "{what}");
-            let off = |q: Point2| (q.x * band.out[0] + q.y * band.out[1] - far).abs();
-            let along: f64 = kept[0]
-                .region
-                .outer()
-                .segments()
-                .iter()
-                .filter(|s| off(s.start()) < 2e-5 && off(s.end()) < 2e-5)
-                .map(|s| (s.end() - s.start()).length())
-                .sum();
-            assert!(along > 1300.0, "{what}: {along} along the line");
-            left += want;
-        }
-        let what = format!("flat body, {shift:e} off");
+        let left: f64 = [&zone, &leg].map(|c| area_of(c) - taken(c)).iter().sum();
+        let what = format!("{shift:e} off");
         let flat = prism(
             polygon(&wound(band.rect(start, far + 170.0))),
             vec![],

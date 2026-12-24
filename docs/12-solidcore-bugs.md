@@ -370,6 +370,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`window-chamfer-as-wide-as-its-wall-refused`](#window-chamfer-as-wide-as-its-wall-refused): a chamfer exactly as wide as the wall is refused where the window's inner corners are filled, and built where they are whole.
 
 - [`leaning-floor-past-a-bore-refused`](#leaning-floor-past-a-bore-refused): SolidCraft refuses a pocket's floor moved past a bore, a slot or the underside where its walls are drafted or it turns; scx builds it.
+- [`tube-chamfers-both-off-refused`](#tube-chamfers-both-off-refused): both chamfers of a tube's top picked for Delete Face are refused, though without them the plain tube is left.
 - [`hole-wall-alone-takes-its-floor`](#hole-wall-alone-takes-its-floor): SolidCraft deletes a chamfered blind hole's floor with its wall when only the wall was picked; scx keeps the floor.
 
 **Suspected**
@@ -5155,6 +5156,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   - The design's final volume differs by the same amount, 1.768e-5: the pin gives 8854.30886576782 and scx gives 8854.308883448. The later features add nothing to the gap.
 - scx: its screw is exact, and its body after Thread1 measures 13955.215819697114, 2.9e-8 from the closed form (the same as Revolve1 measures from its own closed form, 3.1e-8).
 - Row: PF4798 (X).
+
+### `tube-chamfers-both-off-refused`
+
+**Both chamfers at a tube's top deleted in one pick: the pin refuses. The pick has a plain result, the tube before its chamfers.**
+
+- Input: a tube of radii 14 and 20, 60 high, both edges of its top chamfered 2; Delete Face on the two cones.
+- Truth: the walls and the top run on to their sharp edges: the plain tube, `pi (400 - 196) 60`, 4 faces.
+- solidcore (pin c72e97cac7): refuses with "no round or chamfer could be taken off with this selection" (`kernel-solidcore` `delete_face`; its own test `deleting_every_chamfer_of_a_tube_does_not_ask_for_more_round_faces` expects the refusal). Read from that test, not run here.
+- scx: builds the truth (`scx_local::delete_faces`).
+- Evidence: `scx-blend` `delete_picked_rounds::every_chamfer_of_a_tube_comes_off` (row PF7810).
 
 ### `delete-corner-round-of-tangent-chain-refused`
 
