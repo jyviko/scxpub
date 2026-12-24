@@ -153667,6 +153667,7 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
 
 
 
+
 ## PF7192 as built (2026-12-23): a wall strip stays where the edge left in its place would be off the round
 
 - **Case.** A post of radius 5, its rim to a cone leaning 0.1 rad rounded by 1, the post on a net creased by 5e-8 at its
@@ -153682,9 +153683,9 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   (`Insert::standing`) are trimmed at the rail as a longer one's are; a side no longer than the resolution is a point.
 - **Where it is asked.** Far edge in one piece: `consume`, `rings` and `strip_to_be` (`strip_stands`). Far edge in several
   pieces: `strip_of`, for each piece, beside PF7133's width rule, so before the first of the chain is taken; `long_stand`
-  asks the same, the lifts too (`strip_pieces`), before the short sides go. A ring in arcs: `arcs_stand`, each old arc
-  against the round of the new arc it runs along, or of every new arc where that is not told, before anything of the ring
-  changes. Two edges of a fold or a bridge: `pair_stands`. A rail the ask put on an edge at the zone itself (PF6447) is not
+  asks the same, the lifts too (`strip_pieces`), before the short sides go. A ring in arcs: `insert/ring.rs`, each
+  piece of an old arc as it will be cut against every face its own new piece bounds, before anything of the ring changes
+  (below). Two edges of a fold or a bridge: `pair_stands`. A rail the ask put on an edge at the zone itself (PF6447) is not
   asked there: `record_at_zone` proves and records that stand-off.
 - **The ring in arcs.** A G2 round's rail is a row of its net, no circle; `arc_ring` took circles alone until PF7553 (below).
 - **What it covers.** Rounds with an exact procedural net (a G2 or G3 round, a round on nets) and no other surface.
@@ -153704,7 +153705,9 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   one end goes to the crease trim (`Overflow::Off`), not here, and comes back 0.156 mm3 short, on main too (row PF7386); the
   pin builds it.
 - **Cost.** One curve-to-net distance per collapsed strip beside a round's net, taken again for the pcurve where the strip
-  goes. Nothing where no edge collapses or the round is analytic. Not measured.
+  goes. Nothing where no edge collapses or the round is analytic. Op only, instructions, one core, best of 3, release, before
+  this row -> with it: a ledge of 6e-6 beside a G2 round +1%, a creased post's strip of 5e-6 +27% Prove and +31% Sample. The
+  pin's op is dearer wherever it was measured. G2 rings: under PF7553.
 - **Tests.** `narrow_wall_strip.rs`, against the closed form, 0.01 to 1 rad, both creases, both modes, and at x 2000; and a ledge with its
   far edge whole and split, even and tapering. `rim_full_width.rs`: a tube's rim rounded 1.5e-5 and 6e-6 short of its wall,
   either rim, the other one whole and in 2 and 3 arcs.
@@ -153715,14 +153718,39 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   `VerticesWithinCoincidence`. With the other rim whole it went.
 - **Cause.** `Insert::arc_ring` asked every edge to be an arc of one circle; a G2 round's rail is a row of its net. A rail in
   arcs of its own, if no circle, was not handed to `rings` at all.
-- **Rule** (`Insert::one_ring`). Arcs of one circle are told by their turn, as before. Any others are a ring where the face
-  has two loops, one all new edges and one all old, and each arc of either is within the reach of the other loop all along
-  (`Insert::arc_along`: cut at the other's vertices, each piece by the certified curve distance). Not decided is refused
-  (`OneCurve`), as for two whole edges. A rail that is a straight line is not handed to `rings`, as before.
-- **Rims cut at different places.** The old rim is now cut at the round's vertices too (`Insert::ring_cut`), for any curve.
+- **Rule** (`insert/ring.rs`, `RingReader::read`). The ring is read whole before any of it changes, and `Insert::arc_ring` then
+  does what was read or leaves the face. In order: the arcs of one circle are told by their turn, as before, and any others by
+  the face's two loops, one all new edges and one all old; the ends within the reach become one; each side is cut where the
+  other's vertices stand inside it; each new piece is matched with the old one between the same vertices, every one once; each
+  old piece is asked of every face its new piece bounds (`round_holds`: within the resolution of a round's net, or lifted
+  within it, and where no distance is known only a closed form there counts); last, each pair is proved one curve, each way
+  where the curves are no circle's, by the certified distance. Not decided is refused (`OneCurve`), as for two whole edges; circles'
+  arcs that do not match are refused (`Ring`), as before.
+- **What that corrects** (review 1240T). An old arc was asked of the faces of the new one its middle lies on, but an arc the
+  round's vertices part goes on several: a rim 1.5e-5 off, three quarters of it beside a tube that runs on and one beside a net that
+  ends there, would have gone with the quarter off the net by its whole width. A piece no longer than the reach along each
+  axis was passed over with no distance (it may be `sqrt 3` times that long). No public blend was found that shows either.
+- **One rule for which vertex stays** (`Insert::survivor`): the wall's own before a new one, a corner last, the first made of
+  two alike. The ring in arcs had the first two the wrong way round, so a round's vertex took the place of the wall's.
+- **Rims cut at different places.** The old rim is cut at the round's vertices too, for any curve.
 - **Tests.** `rim_full_width`: `a_ring_below_the_resolution_goes_beside_a_net`,
-  `a_ring_beside_a_net_in_arcs_goes_where_the_rims_are_cut_apart`, `a_ring_goes_beside_a_torus_that_runs_on`.
-- **Cost.** A box test per arc, then a curve distance per piece and arc tried, on a face with a rail that is no line. Not measured.
+  `a_ring_beside_a_net_in_arcs_goes_where_the_rims_are_cut_apart`, `a_ring_goes_beside_a_torus_that_runs_on`,
+  `the_walls_own_vertices_outlive_the_rounds`; `insert::ring::tests`, the two corrections on drafts, each with its control.
+- **Cost.** A box test per arc; then a projection per vertex inside the other side, a curve-to-net distance per old piece and face
+  it goes on, and a curve distance per pair, each way where the rail is no circle. Op only, G instructions, one core, best of 3,
+  release, before these rows -> with them; the pin's op (another host) takes 94 to 95 on the G2 rings of 6e-6 with the other
+  rim whole and in 3 arcs and on that of 1.5e-5 in 3 arcs:
+
+  | G2 round, tube 9 / 10 | Prove | Sample | answer |
+  |---|---|---|---|
+  | nothing collapses (0.3 short) | 24.05 -> 24.09 | 2.87 -> 2.87 | same |
+  | 6e-6, the other rim whole | 42.0 -> 51.1 (+21%) | 5.77 -> 6.61 (+15%) | same |
+  | 6e-6, the other rim in 3 arcs | 43.8 -> 63.0 (+44%) | 4.19 -> 8.52 (+103%) | the ring was left, now goes |
+  | 6e-6, the rims in 2 and 3 arcs | 39.2 -> 69.7 | 9.54 -> 17.2 | refused, now builds |
+  | 1.5e-5, the other rim whole | 43.5 -> 50.6 (+16%) | 6.10 -> 7.11 (+17%) | an edge off the round, now a ring |
+  | 1.5e-5, the other rim in 3 arcs | 31.6 -> 36.2 (+14%) | 4.14 -> 4.44 (+7%) | same |
+
+  A circular ring of 1.5e-5 in 3 arcs is unchanged, 0.33. The first distance not held ends the read, so a ring that stays is cheap.
 - **The pin** (bce254529d, run, fixes on): takes the ring in every one of these, valid by its own check, under an edge tolerance of
   8e-5 (1.2e-4 for a G2 ring of 1.5e-5): the other rim in 1, 2 or 3 arcs, either rim rounded, 4 faces; the rounded rim in 3 arcs
   against 2, 5 faces where scx has 6 (a face an arc). The two rims' G2 rounds together take off the closed form's volume to 7e-11,

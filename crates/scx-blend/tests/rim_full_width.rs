@@ -384,3 +384,43 @@ fn a_ring_goes_beside_a_torus_that_runs_on() {
         &[(1, 1, 1), (2, 1, 2), (3, 1, 3), (2, 3, 2)],
     );
 }
+
+/// Review 1240T: of two vertices the ring's going makes one, the wall's own stays, whatever the
+/// curves: where the round's faces meet beside them, 6e-6 off, the three vertices of the wall's rim
+/// keep their ids, their places and their history (nothing made, removed or moved). Circular rounds
+/// on one torus become one face with one seam after that (row `PF7072`), and of the vertices their
+/// faces met at only the seam's is left: the wall's too.
+#[test]
+fn the_walls_own_vertices_outlive_the_rounds() {
+    let gap = 6e-6;
+    let body = in_arcs(&in_arcs(&tube(), 9.0, 3), 10.0, 3);
+    let on_rim = |b: &Brep| {
+        let mut at: Vec<_> = rim(b, 9.0, 20.0)
+            .into_iter()
+            .flat_map(|e| {
+                let e = b.edge(e).unwrap();
+                [e.start(), e.end()].map(|v| (v.id(), v.point()))
+            })
+            .collect();
+        at.sort_by_key(|(v, _)| *v);
+        at.dedup();
+        at
+    };
+    let was = on_rim(&body);
+    assert_eq!(was.len(), 3);
+    for (section, left) in [(G2, 3), (Section::Circle, 1)] {
+        let was = &was[..left];
+        let ask = BlendAsk {
+            edges: rim(&body, 10.0, 20.0),
+            size: Size::Radius(mm(1.0 - gap)),
+            section,
+        };
+        let done = run(&body, &[ask]).done;
+        assert_eq!(on_rim(&done.body), was, "{section:?}");
+        let c = &done.changes.vertices;
+        for (v, _) in was {
+            assert_eq!(c.kept(*v), [*v], "{section:?}");
+            assert_eq!(c.origins(*v), None, "{section:?}");
+        }
+    }
+}
