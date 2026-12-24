@@ -2692,7 +2692,6 @@ mod tests {
     /// PF6666, review 1239W).
     #[test]
     fn a_dip_between_a_trim_and_its_edge_is_seen() {
-        use scx_brep::{Draft, FaceRecord, RegionId, ShellRecord};
         use scx_nurbs::KnotVector;
         use scx_nurbs_surface::{Net, NurbsSurface};
         let (x, y, wide) = (0.1, 6.0, 1.8);
@@ -2707,17 +2706,11 @@ mod tests {
         let ball = {
             let up = (2.5_f64 * 2.5 - wide * wide).sqrt();
             let at = Point3::new(x * UNIT, y * UNIT, up * UNIT);
-            let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let f = Frame::new(at, Vec3::Y, Vec3::Z).unwrap();
             let r = Length::from_mm(12.5 * UNIT);
-            let s = Surface::Sphere(Sphere::new(f, r, Sense::Forward).unwrap());
-            let mut draft = Draft::new();
-            let out = draft
-                .add_shell(ShellRecord::new(RegionId::OUTSIDE))
-                .unwrap();
-            draft
-                .add_face(FaceRecord::new(s, [out, out], vec![]))
-                .unwrap();
-            draft.finish(&scx_brep::Document::default()).unwrap().0
+            scx_testkit::bodies::made::sphere(&f, r, &scx_brep::Document::default())
+                .unwrap()
+                .body
         };
         // The bowl z = 0.04 (r^2 - 1.8^2) - 10 about the same place, over 60 each way.
         let bend = 0.04;
