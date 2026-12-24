@@ -161107,3 +161107,12 @@ From PR #388 by jyviko, with the rule of before kept as an option (Brett's D137:
 - **Cost** (user instructions of the loft alone, release, one core; a bowed square to a circle, the same with its sides split, two circles):
   the new rule is four to eight times the old, and about 0.3, 1.5 and 0.35 times the pin. Its walls have a higher degree along the
   sections; products of Bernstein forms are the first entry of a flat profile. Not traced further.
+
+## PF8559 as built (2026-12-25): an import names what no reader takes (PR #459, #427)
+
+Not a port: scx's own, by maxwxyz.
+- `scx_step::unused` gives one `ImportWarning::Unused` a kind of content: a name, the number of records and the first one's id, at most
+  `MAX_UNUSED` of them, then `UnusedInAll` with the totals. A record counts once, as the outermost thing it belongs to.
+- A new reader moves its kinds from `GROUPS` to `KNOWN` in `unused/kinds.rs`; a kind in neither is reported by its entity name.
+- Construction geometry is named and counted. What comes in as a body, and in which order, does not change.
+- Tests: `scx-step` `unused`; `write` reads back what scx writes and finds nothing unused.
