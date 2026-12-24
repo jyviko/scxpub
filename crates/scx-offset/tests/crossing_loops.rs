@@ -798,6 +798,8 @@ fn a_slot_moved_through_the_blocks_side_splits_the_top() {
             ("both", vec![(e1, mm(-2.0)), (e2, mm(-2.0))], 4000.0 - 400.0),
         ] {
             let case = format!("{name} far {far}");
+            let holed = if far { 10.0 * PI } else { 0.0 };
+            let want = want - holed;
             match (far, with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))) {
                 (far, Ok(o)) => {
                     let want = want - if far { 10.0 * PI } else { 0.0 };

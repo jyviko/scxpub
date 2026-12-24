@@ -359,6 +359,8 @@ pub enum Node {
     Swept(crate::swept::Swept),
     /// A profile turned the whole way round an axis ([`crate::revolved`], PF7134).
     Revolved(crate::revolved::Revolved),
+    /// Faces of a shape moved along their normals ([`crate::push`], PF7643).
+    Pushed(crate::push::Pushed),
     /// A copy of a shape turned about a line ([`crate::revolved::Turned`], PF7134).
     Turned(crate::revolved::Turned),
     /// An open sheet, a path pulled straight sideways ([`crate::sheet`], PF6665).
@@ -810,6 +812,7 @@ impl Case {
                 Some(Node::Turned(t)) => todo.push(t.body),
                 Some(Node::Shell(s)) => todo.push(s.body),
                 Some(Node::Draft(d)) => todo.push(d.body),
+                Some(Node::Pushed(p)) => todo.push(p.body),
                 None => {}
             }
         }
@@ -868,7 +871,7 @@ impl Case {
     }
 
     /// The node whose inputs the NURBS switch converts and those inputs, once each in order:
-    /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a blend's, a shell's or a draft's body). `None` for a
+    /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a blend's, a shell's, a draft's or a push's body). `None` for a
     /// primitive or a turned copy shown, or no shape: there is no final operation to run on NURBS inputs.
     #[must_use]
     pub fn final_operation(&self) -> Option<(usize, Vec<usize>)> {
@@ -883,6 +886,7 @@ impl Case {
             Node::Blend { body, .. } => vec![*body],
             Node::Shell(s) => vec![s.body],
             Node::Draft(d) => vec![d.body],
+            Node::Pushed(p) => vec![p.body],
             Node::Cylinder { .. }
             | Node::Sphere { .. }
             | Node::Torus { .. }

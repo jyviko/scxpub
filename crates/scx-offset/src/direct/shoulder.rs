@@ -8,16 +8,18 @@
 //! read for direct moves of a solid). The body is united with that
 //! prism once.
 //!
-//! A support pulled back into the stock recedes with the *whole* joined
-//! area. Between successive levels the side surfaces are invariant. Use
-//! the current footprint only as far as the next change of section.
+//! A support pulled back into the stock keeps its own footprint too
+//! ([`super::pull`]).
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
-use scx_brep::{Face, Origin};
+use scx_brep::{Face, Origin, Use};
+use scx_curve::Curve;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::{budget::Budget, units::Length};
 
-fn neighbours(face: Face<'_>) -> BTreeSet<FaceId> {
+pub(super) fn neighbours(face: Face<'_>) -> BTreeSet<FaceId> {
     face.uses()
         .flat_map(|u| u.edge().fins())
         .map(|f| f.face)
@@ -25,16 +27,19 @@ fn neighbours(face: Face<'_>) -> BTreeSet<FaceId> {
         .collect()
 }
 
+/// A curve and the stretch of it used.
+pub(super) type Piece = (Curve, Extent1d);
+
 /// The parallel ends across the walls beside a support, ahead of it.
-struct Levels {
+pub(super) struct Levels {
     /// Positive distance to the next one, on either side of the material.
     /// A side can disappear as well as join another tread.
-    next: f64,
+    pub(super) next: f64,
     /// The distances to those that face as the support does.
-    treads: Vec<f64>,
+    pub(super) treads: Vec<f64>,
 }
 
-fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
+pub(super) fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
     let (p, out) = outward_plane(end)?;
     let eps = 64. * f64::EPSILON;
     let mut next = f64::INFINITY;
@@ -66,9 +71,66 @@ fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
     Some(Levels { next, treads })
 }
 
-fn advance(
+pub(super) fn advance(
     b: &Brep,
     id: FaceId,
+    distance: f64,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    let outline = b.face(id).map_or_default(|f| pieces(f.uses()));
+    advance_over(b, id, &outline, distance, cx, budget)
+}
+
+/// The curves along `uses`.
+pub(super) fn pieces<'b>(uses: impl Iterator<Item = Use<'b>>) -> Vec<Piece> {
+    uses.filter_map(|u| match u.edge().shape() {
+        scx_brep::EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
+        scx_brep::EdgeShape::Collapsed => None,
+    })
+    .collect()
+}
+
+/// The prism over the one region `outline` bounds in `frame`'s plane.
+/// `id` is the face a refusal names.
+pub(super) fn prism(
+    b: &Brep,
+    id: FaceId,
+    outline: &[Piece],
+    frame: &Frame,
+    span: scx_make::Span,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Brep, OffsetError> {
+    let invalid = || super::topology(&[id]);
+    let before = budget.used();
+    let regions = scx_planar::regions_in_frame(outline, frame, b.resolution(), budget, cx.stop)
+        .map_err(|_| {
+            if cx.stop.is_set() {
+                OffsetError::Stopped
+            } else if budget.remaining() == 0 {
+                OffsetError::Exhausted
+            } else {
+                invalid()
+            }
+        })?;
+    cx.scratch.note_charged(budget.used() - before);
+    let [profile] = regions.as_slice() else {
+        return Err(invalid());
+    };
+    cx.metered(budget, |cx| {
+        scx_make::extrude_joined(&profile.region, &profile.joins, frame, span, cx)
+    })
+    .map(|tool| tool.body)
+    .map_err(|e| super::feature::construction(&e))
+}
+
+/// [`advance`] over `outline`, in the support's plane, for the support's
+/// own.
+pub(super) fn advance_over(
+    b: &Brep,
+    id: FaceId,
+    outline: &[Piece],
     distance: f64,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
@@ -87,33 +149,7 @@ fn advance(
         .transformed(&Affine::translation(out * distance))
         .map_err(|_| invalid())?
         .0;
-    let pieces: Vec<_> = face
-        .uses()
-        .filter_map(|u| match u.edge().shape() {
-            scx_brep::EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
-            scx_brep::EdgeShape::Collapsed => None,
-        })
-        .collect();
-    let before = budget.used();
-    let regions = scx_planar::regions_in_frame(&pieces, frame, b.resolution(), budget, cx.stop)
-        .map_err(|_| {
-            if cx.stop.is_set() {
-                OffsetError::Stopped
-            } else if budget.remaining() == 0 {
-                OffsetError::Exhausted
-            } else {
-                invalid()
-            }
-        })?;
-    cx.scratch.note_charged(budget.used() - before);
-    let [profile] = regions.as_slice() else {
-        return Err(invalid());
-    };
-    let tool = cx
-        .metered(budget, |cx| {
-            scx_make::extrude_joined(&profile.region, &profile.joins, frame, span, cx)
-        })
-        .map_err(|e| super::feature::construction(&e))?;
+    let tool = prism(b, id, outline, frame, span, cx, budget)?;
     let op = if distance > 0. {
         scx_boolean::BooleanOp::Union
     } else {
@@ -122,7 +158,7 @@ fn advance(
     let mut made: Done<Moved> = super::stage(
         cx,
         budget,
-        |cx| crate::shell::solid_boolean(b, &tool.body, op, cx).map_err(OffsetError::Boolean),
+        |cx| crate::shell::solid_boolean(b, &tool, op, cx).map_err(OffsetError::Boolean),
         |d| Some(&d.report),
     )?
     .kind();
@@ -150,49 +186,17 @@ fn advance(
             m.absorbed.sort_unstable();
         }
     }
-    if faces.kept(id).is_empty() || made.body.face(id).is_some() {
+    // Pulled out through the far side the face is gone, and nothing of
+    // the result bounds the stock where it would lie.
+    let gone = distance < 0.
+        && !made
+            .body
+            .faces()
+            .any(|f| same(f) && outward_plane(f).is_some_and(|(_, n)| n.dot(out) > 0.));
+    if (faces.kept(id).is_empty() && !gone) || made.body.face(id).is_some() {
         return Err(invalid());
     }
     Ok(super::own(made))
-}
-
-/// A cap cut at an intermediate level has a new id. If the next
-/// level absorbs it into an existing floor, composition forwards its
-/// origins as material from the new face. Transfer the original caps
-/// themselves when they travelled as a whole, so selection follows
-/// the floor both at contact and on the next step.
-fn join_steps(first: Done<Moved>, cap: FaceId, step: Done<Moved>) -> Done<Moved> {
-    let before = &first.changes.faces;
-    let transfer = step
-        .changes
-        .faces
-        .merged
-        .iter()
-        .find(|m| m.absorbed.contains(&cap))
-        .and_then(|m| Some((m.survivor, before.origins(cap)?)))
-        .map(|(survivor, origins)| {
-            let sources: BTreeSet<_> = origins
-                .iter()
-                .filter_map(|&o| match o {
-                    Origin::Face(f) if before.kept(f) == [cap] => Some(f),
-                    _ => None,
-                })
-                .collect();
-            (survivor, sources)
-        });
-    let mut result = first.then(step);
-    let faces = &mut result.changes.faces;
-    if let Some((id, sources)) = transfer
-        && let Some(m) = faces.merged.iter_mut().find(|m| m.survivor == id)
-    {
-        m.taken
-            .retain(|o| !matches!(o,Origin::Face(f) if sources.contains(f)));
-        faces.removed.retain(|f| !sources.contains(f));
-        m.absorbed.extend(sources);
-        m.absorbed.sort_unstable();
-        m.absorbed.dedup();
-    }
-    result
 }
 
 pub(super) fn move_end(
@@ -217,15 +221,14 @@ pub(super) fn move_end(
         _ => return Ok(None),
     };
     let zone = b.resolution().zone().mm();
-    let mut travel = signed.abs();
-    let direction = signed.signum();
+    let travel = signed;
     if !travel.is_finite() || travel <= zone {
         return Ok(None);
     }
     let Some(Levels {
         next: first,
         treads,
-    }) = level(end, b, direction)
+    }) = level(end, b, 1.)
     else {
         return Ok(None);
     };
@@ -233,51 +236,13 @@ pub(super) fn move_end(
         return Ok(None);
     }
     let mut budget = cx.budget();
-    if direction > 0. {
-        // A tread within the zone of the end of the travel is landed on.
-        let rise = treads
-            .into_iter()
-            .filter(|z| (z - travel).abs() <= zone)
-            .min_by(|a, b| (a - travel).abs().total_cmp(&(b - travel).abs()))
-            .unwrap_or(travel);
-        let made = advance(b, id, rise, cx, &mut budget)?;
-        cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
-        return Ok(Some(made));
-    }
-    let mut made = advance(b, id, first * direction, cx, &mut budget)?;
-    // Compare before subtraction. (step + zone) - step can round
-    // above the zone and spuriously request a zero-thickness tool.
-    let remaining = |total: f64, step: f64| {
-        if total <= step + zone {
-            0.
-        } else {
-            total - step
-        }
-    };
-    travel = remaining(travel, first);
-    for _ in 0..b.faces().len() {
-        if travel <= zone {
-            cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
-            return Ok(Some(made));
-        }
-        let kept = made.changes.faces.kept(id);
-        let [next] = kept.as_slice() else {
-            return Err(invalid());
-        };
-        let Levels { next: until, .. } = level(
-            made.body.face(*next).ok_or_else(invalid)?,
-            &made.body,
-            direction,
-        )
-        .ok_or_else(invalid)?;
-        // A disappearing wall can uncover a new rail on the other
-        // side of a post. Continue with the actual joined footprint,
-        // even on the last interval, where the old rails need not
-        // extend to the requested support.
-        let distance = if travel + zone < until { travel } else { until };
-        let step = advance(&made.body, *next, distance * direction, cx, &mut budget)?;
-        travel = remaining(travel, distance);
-        made = join_steps(made, *next, step);
-    }
-    Err(invalid())
+    // A tread within the zone of the end of the travel is landed on.
+    let rise = treads
+        .into_iter()
+        .filter(|z| (z - travel).abs() <= zone)
+        .min_by(|a, b| (a - travel).abs().total_cmp(&(b - travel).abs()))
+        .unwrap_or(travel);
+    let made = advance(b, id, rise, cx, &mut budget)?;
+    cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+    Ok(Some(made))
 }

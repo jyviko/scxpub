@@ -21,11 +21,11 @@
 //! the notch between them.
 //!
 //! The rule for a planar end moved past a parallel shoulder holds for
-//! these direct moves of a solid. An end that grows the solid moves
-//! alone: it adds its own footprint swept the whole way, and the
-//! shoulder it passes stays (row PF7508). They are one face only where
-//! the two are level. An end pulled back into the stock still takes the
-//! shoulder with it once the step between them has closed.
+//! these direct moves of a solid, in both directions. The end keeps its
+//! own footprint, swept the whole way: growing the solid it adds that
+//! sweep (row PF7508), pulled back into the stock it cuts it (row PF7643,
+//! ruling D129). The shoulder it passes, which nobody picked, stays. They
+//! are one face only where the two are level.
 //!
 //! A single bore may cross straight or circular risers and open corners
 //! in stock with a common interior section (up to two supports at
@@ -60,6 +60,7 @@ use crate::breakthrough::Read;
 
 mod end;
 mod feature;
+pub(crate) mod pull;
 mod return_bevel;
 mod rim;
 mod separated;
@@ -705,6 +706,28 @@ fn construct(
         Request::Motion(Motion::Translate(v)) => Some(v),
         Request::Motion(_) => None,
     };
+    // A planar end pulled back past a face it becomes flush with. No
+    // bevel ends here: its walls are square to it.
+    if let Some(asks) = levels(body, faces, request)
+        && let Some(made) = cx.metered(&mut remaining, |cx| pull::past_flush(body, &asks, cx))?
+    {
+        return Ok(own(made));
+    }
+    // One whose walls lean runs them on into the stock, as the face
+    // offset does.
+    if let Some(asks) = levels(body, faces, request)
+        && pull::leans(body, &asks)
+    {
+        let prior = remaining.used();
+        let made: Done<Moved> = stage(
+            cx,
+            &mut remaining,
+            |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+            |d| Some(&d.report),
+        )?
+        .kind();
+        return Ok(include(followed(made), prior));
+    }
     if let [id] = faces
         && let Some(s) = body.face(*id).map(scx_brep::Face::surface)
     {
@@ -715,10 +738,11 @@ fn construct(
             }
             _ => None,
         };
+        let prior = remaining.used();
         if let Some(made) = cx.metered(&mut remaining, |cx| {
             step_bevel::travel(body, *id, request, target.as_ref(), cx)
         })? {
-            return Ok(own(made));
+            return Ok(include(own(made), prior));
         }
         let prior = remaining.used();
         if matches!(s, Surface::Plane(_))

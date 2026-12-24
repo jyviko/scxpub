@@ -113,6 +113,10 @@ pub fn no_body(case: &Case, n: &NotMade) -> (String, String) {
         Some(Node::Swept(_)) => "Sweep",
         Some(Node::Revolved(_)) => "Revolve",
         Some(Node::Turned(_)) => "Turned copy",
+        Some(Node::Pushed(p)) => match p.way {
+            scx_lab::push::Way::Push => "Push",
+            scx_lab::push::Way::Offset => "Face offset",
+        },
         Some(Node::Sheet(_)) => "Sheet",
         Some(Node::Trim { .. }) => "Trim",
         Some(Node::Split { .. }) => "Split",
@@ -397,6 +401,7 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
             ));
         }
         Node::Boolean { a, b, .. } => vec![(*a, "body", None), (*b, "tool", Some(TOOL_TINT))],
+        Node::Pushed(p) => vec![(p.body, "body", None)],
         Node::Trim { body, tool, .. } | Node::Split { body, tool, .. } => {
             vec![(*body, "body", None), (*tool, "tool", Some(TOOL_TINT))]
         }
