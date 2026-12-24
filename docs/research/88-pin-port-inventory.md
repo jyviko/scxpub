@@ -157458,6 +157458,8 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
   in the search yet, and a held one has them brought in first. The watch starts once a witness is found.
 - How far the edges may stand off on the two sides is taken off a bracket in intervals, rounded down (`less_strays`, review 1257J): the plain sum could round
   low, and leave twice what is proved.
+- A side's edges count as in the search only once the whole call that brings edges in has ended: one side's may need the other's, and a search cut
+  short between the two kept the first side's allowance at 0 and could state more than the gap of the two edges (review 1259Z).
 - A vertex stored off the end of its edge's curve is read at the curve's end, as before (PF6524); both ends of a bracket agree there.
 - Cost of a yes/no at 1e-5, in units: a cylinder wall 21 where it touches and 0 at a gap of 1e-3; a net wall with its edges outside the same, one with
   its edges inside up to 8500.

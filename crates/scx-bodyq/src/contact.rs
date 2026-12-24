@@ -2265,7 +2265,7 @@ fn search_within<'a>(
     // boundaries: each against the other body's tops and, once both sides are, the other
     // body's edges (each pair pushed once)
     let mut rimmed = [false, false];
-    // the sides whose edges are all in the search
+    // the sides whose edges are all in the search, with every pair they were set aside for
     let covered = [OnceCell::new(), OnceCell::new()];
     let mut add_rims = |heap: &mut Queue<'a>,
                         aside: &mut [bool; 2],
@@ -2278,6 +2278,13 @@ fn search_within<'a>(
             let first = aside[0] && !rimmed[0];
             let second = aside[1] && !rimmed[1];
             if !first && !second {
+                // (only now: the edges of the one side may still have needed the other's, and a call cut short
+                // leaves both as they were before it)
+                for (done, c) in rimmed.iter().zip(&covered) {
+                    if *done {
+                        c.get_or_init(|| ());
+                    }
+                }
                 return Ok(());
             }
             let other_rimmed = if first {
@@ -2304,9 +2311,6 @@ fn search_within<'a>(
                         push(heap, aside, o, e, 0.0, best, axis);
                     }
                 }
-            }
-            if let Some(c) = covered.get(usize::from(!first)) {
-                c.get_or_init(|| ());
             }
         }
     };
@@ -3224,7 +3228,7 @@ mod tests {
     use super::{
         ContactError, MOST_WAITING, Of, Part, Piece, Sides, Strays, arc_box, band_gap, face_reach,
         faces_contact, less_strays, part_reach, rim_box, rims, search, search_within, split, tops,
-        whole_edge,
+        trim, whole_edge,
     };
     use scx_brep::{Brep, Document, EdgeShape, Face, UseGeom};
     use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
@@ -3239,6 +3243,7 @@ mod tests {
     use scx_surface::{Aim, Short, Surface};
     use scx_testkit::bodies::made::{block, cylinder};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// A circle of radius 10 in a frame turned 35 degrees about z and tipped, run either
     /// way: over whole turns and over arcs, its box holds every sampled point, and its
@@ -3481,6 +3486,115 @@ mod tests {
         let (gap, why) = ask(MOST_WAITING, 1_000_000, &stop);
         assert!(matches!(why, Some(Short::Stopped)));
         assert!(gap.lower() <= 1e-13, "stopped: {gap:?}");
+    }
+
+    /// A search stopped while the edges come in, after one side's and before the other's, states no more than was
+    /// proved before the step (t2, review 1259Z). `A` is `[0, 3] x [0, 1]` at z = 0 with its edge at x = 3 raised by
+    /// 5.5e-7, `B` is `[2, 3 - 2e-7] x [0, 1]` at that height: the faces are 5.5e-7 apart, the two edges at their right
+    /// 2e-7. The first cut of `A` needs `A`'s edges, and those need `B`'s.
+    #[test]
+    fn a_search_stopped_between_the_two_sides_edges_states_no_gap_to_them() {
+        const APART: f64 = 2e-7;
+        let doc = Document::default();
+        let [(_, mark), ..] = records();
+        let made = |at: Point3, size: [f64; 3]| {
+            let at = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            block(&at, size.map(Length::from_mm), &doc).unwrap().body
+        };
+        let level = |body: &Brep, z: f64| {
+            let flat = |f: &Face<'_>| {
+                let bx = tops(body, Some(&[f.id()])).unwrap().remove(0).bx();
+                (bx.min().z - z).abs() < 1e-9 && (bx.max().z - z).abs() < 1e-9
+            };
+            body.faces().find(flat).unwrap().id()
+        };
+        let low = made(Point3::new(0.0, 0.0, -1.0), [3.0, 1.0, 1.0]);
+        let top = level(&low, 0.0);
+        let at_right = |e: &scx_brep::Edge<'_>| {
+            e.uses().any(|u| u.face().id() == top) && whole_edge(*e).unwrap().bx.min().x > 2.9
+        };
+        let right = low.edges().find(at_right).unwrap().id();
+        let mut d = low.edit();
+        let EdgeShape::Curve { curve, .. } = &mut d.edge_mut(right).unwrap().shape else {
+            panic!("a block's edge is a line");
+        };
+        let Curve::Line(l) = &*curve else {
+            panic!("a block's edge is a line");
+        };
+        *curve = Curve::Line(Line::new(l.origin() + Vec3::Z * OFF, l.direction()).unwrap());
+        let uses = d.face_mut(top).unwrap().loops.iter_mut();
+        for u in uses.flat_map(|l| &mut l.uses).filter(|u| u.edge == right) {
+            u.bound = Some(Arc::new(mark));
+        }
+        let (low, _) = d.finish(&doc).unwrap();
+        let high = made(Point3::new(2.0, 0.0, OFF), [1.0 - APART, 1.0, 1.0]);
+        let (low, high) = ((&low, [top]), (&high, [level(&high, OFF)]));
+        let off = |(body, faces): &(&Brep, [_; 1])| trim::stray(body, Some(faces));
+        assert_eq!((off(&low), off(&high)), (f64::INFINITY, 0.0));
+        let mut over = Vec::new();
+        for (low_first, a, b) in [(true, &low, &high), (false, &high, &low)] {
+            let (ta, tb) = (
+                tops(a.0, Some(&a.1)).unwrap(),
+                tops(b.0, Some(&b.1)).unwrap(),
+            );
+            // the lower end, whether the work ran out, and whether each side's edges were asked for
+            let ask = |work: u64| {
+                let asked = [AtomicBool::new(false), AtomicBool::new(false)];
+                let ended = search(
+                    Some(a.0),
+                    b.0,
+                    &ta,
+                    &tb,
+                    &|| {
+                        asked[0].store(true, Ordering::Relaxed);
+                        rims(a.0, Some(&a.1))
+                    },
+                    &|| {
+                        asked[1].store(true, Ordering::Relaxed);
+                        rims(b.0, Some(&b.1))
+                    },
+                    [a, b].map(|(x, faces)| Strays {
+                        body: Some(*x),
+                        faces: Some(faces.as_slice()),
+                    }),
+                    Aim::Against(1e-6),
+                    &mut Budget::new(work),
+                    &Stop::new(),
+                );
+                let (gap, out) = match ended {
+                    Ok(found) => (found.gap, false),
+                    Err(ContactError::Short { reached, why }) => {
+                        (reached.gap, matches!(why, Short::Exhausted(_)))
+                    }
+                    Err(ContactError::Query(e)) => panic!("{work} units: {e}"),
+                };
+                (gap.lower(), out, asked.map(AtomicBool::into_inner))
+            };
+            let runs: Vec<_> = (0..64).map(ask).collect();
+            for (work, (lower, ..)) in runs.iter().enumerate() {
+                if *lower > APART + 1e-13 {
+                    over.push(format!("low first {low_first}, {work} units: {lower:e}"));
+                }
+            }
+            if !low_first {
+                // (the raised block second: the other is set aside first, and its edges alone settle the aim)
+                assert!(runs.iter().all(|(.., [_, q])| !q));
+                continue;
+            }
+            // the raised block's four edges, a unit each, are what first asks for the other's: three units past that
+            // the last of the four is in, and the other's four are not
+            let both = runs.iter().position(|(.., asked)| *asked == [true; 2]);
+            let both = both.unwrap();
+            let (_, out, [p, q]) = runs[both - 1];
+            assert!(
+                out && p != q,
+                "{both} units: one side's edges are asked for first"
+            );
+            for (_, out, _) in &runs[both..=both + 3] {
+                assert!(out, "{both} units on: between the two sides");
+            }
+        }
+        assert!(over.is_empty(), "{over:#?}");
     }
 
     /// Two strays whose sum rounds low: in units of 2^-20 mm, 0.5 and 0.5 + 2^-53 off a lower bound of 1 + 2^-52 leave 2^-53, and no more
