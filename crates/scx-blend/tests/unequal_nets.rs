@@ -331,45 +331,69 @@ fn a_larger_odd_round_between_nets_is_rolled_round() {
     }
 }
 
-/// The odd round the smaller: the pair's rounds first, and the small ball along the crease they
-/// leave, the solid of the tight corner on stored planes, in both orders. Under `Prove` with
-/// promotion off the crease crosses a knot of both rounds' nets at one station, where the trace
-/// proves no joint: refused by name at 0.5 and 1, built at 1.8.
-#[test]
-fn a_smaller_odd_round_between_nets_is_rolled_along_the_crease() {
-    for c in corners() {
-        let net = twin(&c.body);
-        for small in [0.5, 1.0, 1.8] {
-            let moved = c.creased(2.0, small);
-            let want = vol(&c.body) + if c.concave { moved } else { -moved };
-            for (i, (mode, s)) in settings().into_iter().enumerate() {
-                for reversed in [false, true] {
-                    // every setting and order at one size, one of each at the others
-                    if !(small == 1.0 || i % 2 == 1 && reversed == (i == 1)) {
-                        continue;
-                    }
-                    let name = format!("{} R {small} {mode} reversed {reversed}", c.name);
-                    let out = match c.rounded(&net, [2.0, small], reversed, &s) {
-                        Ok(out) => out,
-                        // settings()[1]: Prove, promotion off
-                        Err(InsertError::Plan(_)) if i == 1 && small < 1.5 => continue,
-                        Err(e) => panic!("{name}: {e:?}"),
-                    };
-                    let body = &out.done.body;
-                    assert!(out.fills.is_empty(), "{name}: filled");
-                    assert_eq!(body.faces().count(), c.body.faces().count() + 4, "{name}");
-                    let v = vol(body);
-                    // the rounds' area by the tolerance, as above
-                    let area = 0.5 * PI * (2.0 * c.pair * 2.0 + c.odd * small) + 8.0 * PI * small;
-                    let tol = body.resolution().approx().mm();
-                    assert!((v - want).abs() <= area * tol, "{name}: {v} for {want}");
-                    let found = with_cx(&s, |cx| scx_check::check(body, cx, Scope::Full)).unwrap();
-                    assert_eq!(found.class, Class::Solid, "{name}");
-                    assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+/// The odd round the smaller at one corner: the pair's rounds first, and the small ball along the
+/// crease they leave, the solid of the tight corner on stored planes. Every setting at size 1, in
+/// both orders where `orders` says so, and `Prove` and `Sample` with promotion off at 0.5 and 1.8.
+/// Under `Prove` with promotion off the crease crosses a knot of both rounds' nets at one station,
+/// where the trace proves no joint: refused by name at 0.5 and 1, built at 1.8.
+fn rolled_along_the_crease(c: &Corner, orders: bool) {
+    let net = twin(&c.body);
+    for small in [0.5, 1.0, 1.8] {
+        let moved = c.creased(2.0, small);
+        let want = vol(&c.body) + if c.concave { moved } else { -moved };
+        for (i, (mode, s)) in settings().into_iter().enumerate() {
+            for reversed in [false, true] {
+                let one = reversed == (i == 1);
+                let asked = if small == 1.0 {
+                    orders || one
+                } else {
+                    i % 2 == 1 && one
+                };
+                if !asked {
+                    continue;
                 }
+                let name = format!("{} R {small} {mode} reversed {reversed}", c.name);
+                let out = match c.rounded(&net, [2.0, small], reversed, &s) {
+                    Ok(out) => out,
+                    // settings()[1]: Prove, promotion off
+                    Err(InsertError::Plan(_)) if i == 1 && small < 1.5 => continue,
+                    Err(e) => panic!("{name}: {e:?}"),
+                };
+                let body = &out.done.body;
+                assert!(out.fills.is_empty(), "{name}: filled");
+                assert_eq!(body.faces().count(), c.body.faces().count() + 4, "{name}");
+                let v = vol(body);
+                // the rounds' area by the tolerance, as above
+                let area = 0.5 * PI * (2.0 * c.pair * 2.0 + c.odd * small) + 8.0 * PI * small;
+                let tol = body.resolution().approx().mm();
+                assert!((v - want).abs() <= area * tol, "{name}: {v} for {want}");
+                let found = with_cx(&s, |cx| scx_check::check(body, cx, Scope::Full)).unwrap();
+                assert_eq!(found.class, Class::Solid, "{name}");
+                assert!(found.list.is_empty(), "{name}: {:?}", found.list);
             }
         }
     }
+}
+
+// one test a corner, so that each is short; the orders are turned about at the first
+#[test]
+fn a_smaller_odd_round_between_nets_is_rolled_along_the_crease() {
+    rolled_along_the_crease(&kite(90.0), true);
+}
+
+#[test]
+fn a_smaller_odd_round_at_a_sharp_corner_of_nets_is_rolled_along_the_crease() {
+    rolled_along_the_crease(&kite(45.0), false);
+}
+
+#[test]
+fn a_smaller_odd_round_at_a_blunt_corner_of_nets_is_rolled_along_the_crease() {
+    rolled_along_the_crease(&kite(120.0), false);
+}
+
+#[test]
+fn a_smaller_odd_round_in_a_pocket_of_nets_is_rolled_along_the_crease() {
+    rolled_along_the_crease(&pocket(), false);
 }
 
 /// The smaller odd round under a top that is no plane: the crease is read off the pair's rounds
