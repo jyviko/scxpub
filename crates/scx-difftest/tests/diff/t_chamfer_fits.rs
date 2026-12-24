@@ -121,9 +121,9 @@ fn end_fit(e: &InsertError) -> Option<(&'static str, f64)> {
     }
 }
 
-/// The part's zone, what a held chamfer's fit keeps short of its bound.
+/// Ten of the part's zone, what a held chamfer's fit keeps short of its bound.
 fn zone(o: &scx_import_sc::Opened) -> f64 {
-    o.body.resolution().zone().mm()
+    10.0 * o.body.resolution().zone().mm()
 }
 
 /// The pin's test `open_sloped_boss_end_refusals_name_the_interior_peak_that_fits` (boss
@@ -133,7 +133,7 @@ fn zone(o: &scx_import_sc::Opened) -> f64 {
 /// distance from the edge along the top (rulings D59, D70 = B), so it still ends on the slot's
 /// wall up to the length from the rim to the wall's farthest point from it, the peak: the wall
 /// `x = 2` is 1 from the rim at 0 degrees, where the rim runs along y and the section is the
-/// plane y = 0. A chamfer over 1 is refused naming 1 less the part's zone, and builds there.
+/// plane y = 0. A chamfer over 1 is refused naming 1 less ten of the part's zones, and builds there.
 /// The pin rolls a ball scaled at the edge's middle, refuses 1 and names 0.8324581. The volumes
 /// are the moving-plane integral of the held section along the rim, run on past the slot to 0
 /// degrees and clipped by the wall (adaptive Gauss-Legendre, 40 and 80 steps to a foot's walk
@@ -183,7 +183,7 @@ fn a_sloped_boss_chamfer_names_the_length_from_its_edge_to_the_slots_wall() {
 
 /// The same edge chamfered by two distances, 1.5 along the top and 2 down the wall: the top's
 /// rail may stand 1 from the rim (above), so the chamfer is refused naming its larger distance
-/// at the two in their ratio, `4 / 3`, less the zone in that ratio, and builds there.
+/// at the two in their ratio, `4 / 3`, less ten zones in that ratio, and builds there.
 #[test]
 fn a_two_distance_chamfer_names_its_larger_distance_with_both_in_their_ratio() {
     let boss = opened(
@@ -262,7 +262,7 @@ fn a_chamfer_over_a_side_edge_of_the_other_convexity_names_its_distance() {
 /// (its distance at the chain's middle wedge). A chamfer held its distance along the wall
 /// (rulings D59, D70 = B) ends on `F` up to the longest length on the corner's cylinder from
 /// the edge to `F`, at the corner's end x = 4, y = 3: `F` at `5 + sqrt(24)` over the edge at
-/// `5 + sqrt(21)`, less the part's zone.
+/// `5 + sqrt(21)`, less ten of the part's zones.
 #[test]
 fn a_tile_chamfer_passing_over_its_end_face_is_refused_as_a_round_is() {
     let o = opened(
