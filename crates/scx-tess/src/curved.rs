@@ -124,7 +124,7 @@ pub(crate) struct Rules {
     /// The resolution's zone: points closer are one.
     pub(crate) zone: f64,
     angle: Option<f64>,
-    /// The sag below which `angle` does not bind ([`TessSpec::angle_floor`]); `0.0` for none.
+    /// The sag that widens `angle` at a small radius ([`TessSpec::angle_floor`]); `0.0` for none.
     floor: f64,
     edge: Option<f64>,
     /// The spec's size field ([`TessSpec::size_field`]).
@@ -341,7 +341,7 @@ impl Rules {
         self.angle_at(rho).map_or(step, |a| step.min(a))
     }
 
-    /// The turning bound at radius `rho`: none where a turn sags no more than the floor.
+    /// The turning bound at radius `rho`, no narrower than the turn that sags the floor.
     fn angle_at(&self, rho: f64) -> Option<f64> {
         crate::spec::turn_at(self.angle, self.floor, rho)
     }
