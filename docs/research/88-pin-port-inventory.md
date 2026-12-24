@@ -160870,3 +160870,21 @@ it is and the net is not read as a sphere.
   cures those tested (6.5 and 7) but refuses other places of the plain body, so it goes with `PF8471`'s rule.
 - Tests: `the_nurbs_twin_s_round_is_followed_over_the_sphere_s_seam`. sampled: none new (a link traced on an unrolled net is sampled as before;
   more links are). retries: none new (the second foot search over a seam is PF7410's, now at each step of the march). pin-shape: none.
+
+### PF8331 as built (12-24): a cube's corner just past a ball's pole
+
+A ball of radius 1 about (0, 0, 1), poles on z, and the cube 0..2 turned by `1.03e-5` to `2e-5` about an axis through the origin. The cube's corner stands a little over two zones from the
+pole and its two walls pass the pole within two zones, `1e-10` under the cube's top edges. The intersection came out empty, or as the whole ball, by where the seam lay, and checked clean.
+
+- **The cause.** `pole_points` (`scx-boolean` `faceface.rs`) cut each wall's circle where it passes the pole, at a point on the wall alone. The point stands on the cube's top edge too. The
+  rest of the circle, from there to the corner, was given to that edge, which had no vertex at the point. Both circles ended at nothing, were dropped from both faces as dangling, and the
+  ball, one piece, took the class of one point.
+- **The cure.** A pole point within coincidence of a boundary edge is made on that edge at its certified foot, and seeds the next pass, as `branches` does for a branch point.
+- **Where a cut is made.** The check asks a pass for a vertex within the zone of a pole only (PF2707), and reads a use's end at the pole within its reach and the zone. `pole_points` and
+  `beside_pole` still took the second for both. They now use each for what the check does. A vertex the check does not ask for left a top edge `1.8e-5` long that it read as a `DogLeg`.
+  The check takes a use at the zone to a rounding as a pass, so the cut is asked for within the zone and a point's rounding (`pass_zone`; a ball less a strip one zone wide each side, PF6288).
+  A seam is no such boundary edge: the face goes on past it (the same strip about y, PF6281).
+- **Open.** The seam at +x with the turn about (0.48, -0.36, 0.8): the wall crosses the seam at (0.88, 0, 1.47), a hair's angle, and no merged point is made there, so the ball's loop winds
+  (`pcurve_loop_winds`, refused). Cube less ball is refused `TouchUnshared` where the pole touches the top inside the face.
+- Tests: `scx-boolean` `cube_corner_beside_pole`. retries: none. sampled: none. pin-shape: none.
+- slow-downs: a second pass of stage 4 where a pole point is on an edge; one foot per edge near a pole point.
