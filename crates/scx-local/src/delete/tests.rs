@@ -1500,3 +1500,22 @@ fn a_new_arc_starts_at_the_old_ones_end_only_within_the_vertex_s_reach() {
     assert_eq!(end(&with(1.5e-5, Some(2e-5)), &stays, &curve, t), 1.0);
     assert_eq!(end(&with(0.5e-5, None), &stays, &curve, 1.0 + 0.5e-6), 1.0);
 }
+
+#[test]
+fn cap_separation_is_strict_through_contact_and_respects_the_band() {
+    let cap = Frame::new(Point3::new(0., 0., 8.), Vec3::Z, Vec3::X).unwrap();
+    let apart = |height, tol| {
+        let other = Frame::new(Point3::new(0., 0., height), -Vec3::Z, Vec3::X).unwrap();
+        super::cap_misses_plane(Point3::ORIGIN, 10., &cap, false, &other, tol).is_some()
+    };
+    // The test direction is 2Z and its support is 20.
+    assert!(!apart(9., 0.));
+    assert!(!apart(12., 0.));
+    assert!(!apart(12.000001, 1e-6));
+    assert!(apart(12.001, 1e-6));
+    let contact = Frame::new(Point3::new(6., 0., 0.), Vec3::X, Vec3::Y).unwrap();
+    assert!(super::cap_misses_plane(Point3::ORIGIN, 10., &cap, false, &contact, 0.).is_none());
+    // Intersecting perpendicular cuts cannot separate on the diagonal.
+    let crossing = Frame::new(Point3::new(5., 0., 0.), Vec3::X, Vec3::Y).unwrap();
+    assert!(super::cap_misses_plane(Point3::ORIGIN, 10., &cap, false, &crossing, 1e-6).is_none());
+}
