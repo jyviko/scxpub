@@ -19,6 +19,7 @@ use std::sync::Arc;
 use scx_curve::{Circle, Curve, Ellipse, Line, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -284,7 +285,7 @@ fn a_nurbs_circle_touched_at_a_joint_of_its_arcs_keeps_its_proof() {
     // joint at parameter 1.
     let h = std::f64::consts::FRAC_1_SQRT_2;
     for turn in [0.0, 0.3, 1.1, 2.5] {
-        let (sin, cos) = f64::sin_cos(turn);
+        let (sin, cos) = (fmath::sin(turn), fmath::cos(turn));
         let at = |x: f64, y: f64| [x * cos - y * sin, x * sin + y * cos, 0.0];
         let points = vec![
             at(1.0, 0.0),

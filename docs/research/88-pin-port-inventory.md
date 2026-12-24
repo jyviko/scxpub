@@ -160599,4 +160599,4 @@ Other readers of a second derivative over a range were read for the corner gap. 
 
 Mapping: `solidcore::curve::curve::p8::touch_is_alone`, `touch_is_alone_against` -> `scx_curve::runs::Curve::one_run` (ported).
 
-Tests (`one_run_truth.rs`): `a_curve_that_leaves_to_the_side_and_comes_back_is_not_one_run`, `a_curve_that_rounds_an_end_of_the_line_is_not_one_run`, `a_touch_in_a_leaning_plane_keeps_its_proof`, `two_bowls_with_a_corner_between_them_are_not_one_touch`, `a_bowl_that_dips_through_the_line_is_not_one_touch`, `a_corner_that_leaves_one_run_is_still_one_touch`, `a_nurbs_circle_touched_at_a_joint_of_its_arcs_keeps_its_proof`.
+Tests (`one_run_truth.rs`): `a_curve_that_leaves_to_the_side_and_comes_back_is_not_one_run`, `a_curve_that_rounds_an_end_of_the_line_is_not_one_run`, `a_touch_in_a_leaning_plane_keeps_its_proof`, `two_bowls_with_a_corner_between_them_are_not_one_touch`, `a_bowl_that_dips_through_the_line_is_not_one_touch`, `a_corner_that_leaves_one_run_is_still_one_touch`, `a_nurbs_circle_touched_at_a_joint_of_its_arcs_keeps_its_proof`, `a_circle_touching_another_from_within_is_one_run`.

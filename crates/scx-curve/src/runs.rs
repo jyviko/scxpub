@@ -238,7 +238,8 @@ fn turns_back(curve: &Curve, over: Extent1d, other: &Curve, [a, b]: [f64; 2], re
     })
 }
 
-/// [`Curve::one_run`] of a line without its ends: `other` over `[a, b]` bends away from `line` all along
+/// [`Curve::one_run`] of a line without its ends: `other` over `[a, b]` bends away from `line`
+/// all along
 /// (module docs).
 fn bends_off(line: &Line, other: &Curve, [a, b]: [f64; 2], reach: f64) -> bool {
     let mid = other.jet::<2>(a + (b - a) / 2.0, Approach::Above);
