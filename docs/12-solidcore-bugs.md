@@ -1876,7 +1876,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Input: a cone of base radius 2 or 20, height 10, its top radius 5e-6, 1.5e-5 or 3e-5 larger, its faces written as their exact splines, lying along a block's top (the block 20 along the cone, 5 past it at either end, 2 r + 10 wide and 10 deep), its near end touching the top and its far end the growth inside it. Seam at 0, 45 and 270 degrees about the axis.
 - Truth: the block's `200 (2 r + 10)`, for the union plus the frustum `10 pi / 3 (r^2 + r R + R^2)`, each less the overlap, under 1e-6 of the whole.
 - solidcore (bce254529d, `boolean`, then `check`): of 36, 18 are right and valid; 17 are refused, 13 with `Status(1001)`, 2 `LoopLeftOpen`, 2 `ResultBoundsNoMaterial`. One, block less cone at radius 2, growth 1.5e-5, seam at 270, is 2925.66 short of a truth of 2800, so of negative volume; both checks call it invalid. Tilted to lie on the top along one ruling, all 36 are right and valid.
-- scx (PF7402): all 72 built with the right volume. Its Full check does not settle all of them: the order about the contact ruling is left undecided, and the crossing's trims read as sharp.
+- scx (PF7402): all 72 built with the right volume. Its Full check does not settle all of them: the order about the contact ruling is left undecided, and the crossing's trims read as sharp and its edges as too tightly curved.
 - Evidence: `crates/scx-make/tests/net_touch.rs`, `a_cylinder_a_few_zones_off_one_lies_on_a_blocks_top_or_dips_into_it`.
 - Row: none for the pin. Seen: pin bce254529d.
 
