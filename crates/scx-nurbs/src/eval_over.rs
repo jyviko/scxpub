@@ -1208,6 +1208,62 @@ mod tests {
         }
     }
 
+    /// [`NurbsCurve::point_enclosed_at`] holds the exact curve of the control points and
+    /// weights (in rationals), clamped and unclamped, inside the domain, at every knot and
+    /// past the ends, and inside the domain its width is the curve's size and a few roundings
+    /// of its distance from the origin.
+    #[test]
+    fn a_point_enclosed_far_away_holds_the_exact_curve() {
+        let mut rng = Rng::new(19);
+        let width = |v: [Ivl; 3]| v.iter().map(|x| x.hi - x.lo).fold(0.0, f64::max);
+        let mut base: Vec<_> = curves(5)
+            .into_iter()
+            .filter(|d| d.degree < 9 || d.weights.is_none())
+            .collect();
+        for weights in [None, Some(vec![0.7, 1.3, 1e-3, 0.9, 41.0, 0.3])] {
+            base.push(CurveData {
+                degree: 3,
+                knots: (0..10).map(|i| f64::from(i - 3) / 3.0).collect(),
+                points: (0..6)
+                    .map(|i| [0.3 * f64::from(i), 0.7 - 0.1 * f64::from(i * i), 0.1])
+                    .collect(),
+                weights,
+            });
+        }
+        for near in base {
+            let origin = ours(&near);
+            for far in [0.0, 1e3, 1e5, 1e6] {
+                let mut data = near.clone();
+                for q in &mut data.points {
+                    *q = [q[0] + far, q[1] - 0.7 * far, q[2] + 0.1 * far];
+                }
+                let (c, exact) = (ours(&data), data.exact().unwrap());
+                let (low, high) = c.knot_vector().ends();
+                for u in params(&mut rng, &data) {
+                    for (side, s) in SIDES {
+                        let got = c.point_enclosed_at(u, side);
+                        let want = exact.derivs(u, s, 0).unwrap();
+                        for (x, e) in got.iter().zip(&want[0].exact) {
+                            assert!(holds(*x, e), "{c} at {u} {side}: {x:?} vs {e:?}");
+                        }
+                        if low <= u && u <= high {
+                            let at_origin = width(origin.point_enclosed_at(u, side));
+                            assert!(
+                                width(got) <= 8.0 * at_origin + 2e-15 * far,
+                                "{c} at {u} {side}: {} and {at_origin} at the origin",
+                                width(got)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let c = ours(&curves(5)[0]);
+        for u in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!c.point_enclosed_at(u, Approach::Above)[0].is_finite());
+        }
+    }
+
     #[test]
     fn point_intervals_are_tight() {
         let mut rng = Rng::new(14);

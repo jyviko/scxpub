@@ -434,3 +434,80 @@ fn a_distant_spline_keeps_a_tight_point_distance() {
         }
     }
 }
+
+/// The parabola `y = x^2` over `x` in `[-2, 2]`, moved by `(far, -far, far)`, in `spans` pieces:
+/// its control points `((a + b) / 2, a b)` over consecutive knots are exact in floats.
+/// `rational` is the same curve in one piece under unequal weights.
+fn parabola(far: f64, spans: i32, rational: bool) -> Curve {
+    let knot = |i: i32| -2.0 + 4.0 * f64::from(i.clamp(0, spans)) / f64::from(spans);
+    let at = |x: f64, y: f64| [x + far, y - far, far];
+    let (points, weights) = if rational {
+        // Weights 1, w, w^2 only reparameterise.
+        let p = vec![at(-2.0, 4.0), at(0.0, -4.0), at(2.0, 4.0)];
+        (p, Some(vec![1.0, 0.75, 0.5625]))
+    } else {
+        let p = (0..spans + 2)
+            .map(|i| (knot(i - 1), knot(i)))
+            .map(|(a, b)| at(f64::midpoint(a, b), a * b))
+            .collect();
+        (p, None)
+    };
+    let knots = (-2..=spans + 2).map(knot).collect();
+    let knots = KnotVector::new(2, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, weights).unwrap()))
+}
+
+/// Near the origin and far from it, a point's distance from a spline is bracketed as asked in
+/// few points: `(0, 5/4)` is exactly 1 from `y = x^2` (`d^2 = c - 1/4`), the feet inside, and
+/// `(-2, 4)` is on its end, where the distance is nothing.
+#[test]
+fn a_far_spline_is_as_quick_to_measure_from_as_a_near_one() {
+    let width = 2.5e-9;
+    for far in [0.0, 1e3, 1e5, 1e6] {
+        for (spans, rational) in [(1, false), (1, true), (7, false), (300, false)] {
+            let c = parabola(far, spans, rational);
+            for (p, truth) in [([0.0, 1.25], 1.0), ([-2.0, 4.0], 0.0)] {
+                let mut budget = Budget::new(1500);
+                let gap = point_curve_gap(
+                    Point3::new(p[0] + far, p[1] - far, far),
+                    &c,
+                    &over(-2.0, 2.0),
+                    Aim::Width(width),
+                    &mut budget,
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("{far} {spans} {rational} {p:?}: {e:?}"));
+                assert!(gap.lower() <= truth && truth <= gap.upper(), "{gap:?}");
+                assert!(gap.upper() - gap.lower() <= width, "{gap:?}");
+            }
+        }
+    }
+}
+
+/// A closed, unclamped spline (a uniform quadratic on a square's corners) comes nearest its
+/// centre at its joints, its start and end among them, at distance exactly 1.
+#[test]
+fn a_far_closed_spline_is_measured_across_its_seam() {
+    for far in [0.0, 1e3, 1e5, 1e6] {
+        let corners = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
+        let points: Vec<_> = (0..6)
+            .map(|i| corners[i % 4])
+            .map(|(x, y)| (x + far, y - far))
+            .collect();
+        let knots: Vec<f64> = (-2..=6).map(f64::from).collect();
+        for weights in [None, Some(vec![0.7; 6])] {
+            let c = nurbs(2, &knots, &points, weights);
+            let gap = point_curve_gap(
+                Point3::new(far, -far, 0.0),
+                &c,
+                &over(0.0, 4.0),
+                Aim::Width(2.5e-9),
+                &mut Budget::new(1500),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(gap.lower() <= 1.0 && 1.0 <= gap.upper(), "{gap:?}");
+            assert!(gap.upper() - gap.lower() <= 2.5e-9, "{gap:?}");
+        }
+    }
+}
