@@ -159727,3 +159727,26 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
   `scaled_up_and_back`, `an_edge_that_records_more_than_the_resolution_is_met_again`,
   `a_length_left_of_a_proof_is_stated_again_for_the_new_surface`, `a_length_left_of_a_proof_is_not_kept_on_a_distance_that_cancels`, `a_line_off_a_far_surface_is_not_on_it`.
 - sampled: none. retries: none. splits: none.
+
+## PF8300 as built (2026-12-24)
+
+Deleting one of two flats that cross on a ball (`scx-local`, `delete/ball_gap.rs`, called first by `delete/lens.rs`).
+
+- **Fault.** The lens closure runs the other flat's circle on over the gap and closes the ball's loop with it. With the ball's pole in the gap,
+  the seam that ended on the gap's rim was left without its pole: `Finish(Geometry(LoopOrientation))` (a ball of 11, flats at 10.9999 and 9,
+  1e-3 rad past touching, the first deleted). With the seam only touching a rim, some deletes gave a body 74 mm3 short.
+- **Pin** (read, `ext_surface_rebuild`, `trim_patches`, `analytic_extended_sides`): the whole sphere, run on to its poles, less the ball's face,
+  cut by the other flat's plane run on; the pieces on the gap's edges are kept, and seam and poles come with them.
+- **Here, exactly.** The circle runs on over the gap from junction to junction. The gap is what lies past the deleted flat's plane and short of
+  the other's. The seam's meridian is cut at the old seam's ends and at the circle; its stretches in the gap are new edges, each used once each
+  way, with a collapsed edge at each pole passed. A face with no seam whose gap holds a pole takes the sphere's own meridian, or the one in
+  the middle of the turn the face leaves open. The ball's loop is read again and may come apart into two. A pole on the circle is a vertex.
+- **Refused by name, before anything is built.** `NeighbourCount`: a pole in the gap where this closure does not apply: a NURBS ball (its rims
+  are no circles; its face may be in two parts, so the count is 2 or 3), and three flats round the pole.
+- **Owed.** The NURBS ball, and three flats round a pole.
+- **A touch.** Where the circle comes within the tolerance of the seam inside the gap, to either side, both get one vertex midway between them, as a cut
+  by that flat alone gives; deeper, one at each crossing.
+- **Beside a cut by the flat that stays alone** two things may differ, both sound in the Full check. A smooth vertex may stay on the rim at an old
+  junction: the heal does not close a rim into one edge from a vertex of the seam or a pole (`can_rewrite_joint`), nor did it before. And where the face had
+  no seam left, the new one may stand on another meridian.
+- sampled: none. retries: none.

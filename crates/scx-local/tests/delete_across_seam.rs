@@ -271,7 +271,6 @@ fn a_ball_s_side_that_steps_from_one_meridian_to_another_is_filled_whole() {
 /// (`NoBox`, PF7954): two flats, the ball turned before the second is cut.
 #[test]
 fn one_of_two_flats_on_a_turned_ball_deleted_leaves_the_other() {
-    let cap = |d: f64| PI * (R - d) * (R - d) * (2.0 * R + d) / 3.0;
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.37).unwrap();
     for (d0, d1, lean, past) in [
         (8.0, 9.5, 0.0, 0.3),
@@ -310,9 +309,195 @@ fn one_of_two_flats_on_a_turned_ball_deleted_leaves_the_other() {
     }
 }
 
-/// The ball as a NURBS surface, its geometry promoted or left as it is.
+/// The volume a flat `d` from the centre takes off the ball.
+fn cap(d: f64) -> f64 {
+    PI * (R - d) * (R - d) * (2.0 * R + d) / 3.0
+}
+
+/// Two flats that cross: the first leans `lean` degrees off the pole toward the seam, the second
+/// stands `phi` degrees round it from there, `by` radians nearer than touching. Each deleted
+/// leaves the ball less the other's cap, two faces, at home, turned and far off, in both modes.
+fn crossing(d0: f64, d1: f64, lean: f64, phi: f64, by: f64) {
+    let (sn, cs) = fmath::sin_cos(lean.to_radians());
+    let (sp, cp) = fmath::sin_cos(phi.to_radians());
+    let apart = fmath::acos(d0 / R) + fmath::acos(d1 / R) - by;
+    let a = Vec3::new(sn, 0.0, cs);
+    let b = a * fmath::cos(apart) + Vec3::new(cs * cp, sp, -sn * cp) * fmath::sin(apart);
+    let of = format!("{d0} {d1} lean {lean} phi {phi} by {by}");
+    each_of_two(&of, (a, d0), (b, d1));
+}
+
+/// Of the ball's two flats, each along its direction at its distance, each deleted leaves the ball
+/// less the other's cap.
+fn each_of_two(of: &str, (a, d0): (Vec3, f64), (b, d1): (Vec3, f64)) {
+    let two = flat(&flat(&ball(), a, d0), b, d1);
+    for (n, d, left) in [(a, d0, d1), (b, d1, d0)] {
+        let gone = flat_at(&two, Point3::ORIGIN, n, d);
+        for (angle, far) in [(0.0, 0.0), (0.23, 0.0), (1.9, 2300.0)] {
+            let two = placed(&two, angle, far);
+            for proofs in BOTH {
+                let of = format!("{d} of {of}, turned {angle} {proofs:?}");
+                let made = under(proofs, true, |cx| delete_faces(&two, &[gone], cx));
+                let made = made.unwrap_or_else(|e| panic!("{of}: {e:?}")).body;
+                sound(&made, BALL - cap(left), &of);
+                assert_eq!(made.faces().len(), 2, "{of}");
+            }
+        }
+    }
+}
+
+/// PF8300: the gap holds the ball's pole, and the seam that ends on its rim has already met the
+/// other flat behind it. The seam was run back onto that, and the pole never put back.
 #[test]
-fn a_nurbs_ball_s_flat_deleted_gives_the_ball() {
+fn one_of_two_crossing_flats_round_a_pole_deleted_leaves_the_other() {
+    crossing(10.9999, 9.0, 0.0, 53.0, 1e-3);
+    // the seam from the rim to the pole clear of the other flat, then cut by it
+    crossing(8.0, 9.5, 0.0, 53.0, 0.3);
+    crossing(8.0, 9.5, 3.0, 180.0, 0.7);
+    // no seam at the rim: the other flat has it
+    crossing(8.0, 9.5, 3.0, 0.0, 0.3);
+}
+
+/// The first flat's middle on the seam, which crosses its rim twice, and the other flat clear of
+/// the seam, on it, and across it.
+#[test]
+fn one_of_two_crossing_flats_across_the_seam_deleted_leaves_the_other() {
+    for phi in [0.0, 53.0, 90.0, 171.0] {
+        crossing(8.0, 9.5, 57.0, phi, 0.1);
+        crossing(10.9999, 9.0, 57.0, phi, 1e-3);
+    }
+}
+
+/// Past the ball's middle, both poles are in the gap; what is left of the ball before may have no
+/// seam at all.
+#[test]
+fn one_of_two_crossing_flats_round_both_poles_deleted_leaves_the_other() {
+    for (lean, phi) in [(90.0, 53.0), (90.0, 0.0), (270.0, 53.0), (270.0, 180.0)] {
+        crossing(-3.0, 10.0, lean, phi, 0.1);
+    }
+    crossing(0.0, 10.0, 90.0, 90.0, 0.3);
+}
+
+/// The other flat's rim goes through the pole that the gap holds: a vertex stands there.
+#[test]
+fn one_of_two_crossing_flats_whose_rim_meets_the_pole_deleted_leaves_the_other() {
+    let a0 = half_angle(8.0).to_radians();
+    // the first flat round the pole, the second as far from it as its own rim
+    for phi in [0.0, 53.0, 180.0] {
+        crossing(8.0, 9.5, 0.0, phi, a0);
+    }
+}
+
+/// The ball's seam touches the second flat's rim in one point and runs through the first's: a
+/// vertex stands at the touch, and the seam goes on from it on the ball's side. The second deleted
+/// left 74 mm3 too little.
+#[test]
+fn one_of_two_crossing_flats_that_touches_the_seam_deleted_leaves_the_other() {
+    let a = half_angle(9.5).to_radians();
+    let (sn, cs) = fmath::sin_cos(a);
+    let b = Vec3::new(cs, sn, 0.0);
+    let y = Vec3::new(-sn, cs, 0.0);
+    let (st, ct) = fmath::sin_cos(1.2);
+    let (s, c) = fmath::sin_cos(2.0 * a - 1e-3);
+    let n = b * c + (y * -ct + b.cross(y) * st) * s;
+    each_of_two("9.5 9.5 at a touch", (n, 9.5), (b, 9.5));
+}
+
+/// The vertices, each with how many edges end there, and the faces' loops by their lengths.
+fn incidence(b: &Brep) -> (Vec<(Point3, usize)>, Vec<Vec<usize>>) {
+    let vertices = b.vertices().map(|v| (v.point(), v.edges().count()));
+    let mut faces: Vec<Vec<usize>> = b
+        .faces()
+        .map(|f| {
+            let mut loops: Vec<usize> = f.record().loops.iter().map(|l| l.uses.len()).collect();
+            loops.sort_unstable();
+            loops
+        })
+        .collect();
+    faces.sort();
+    (vertices.collect(), faces)
+}
+
+/// `made` has the same vertices, edges and loops as `cut`. A whole circle's one vertex may stand
+/// anywhere on it.
+fn same_incidence(made: &Brep, cut: &Brep, of: &str) {
+    assert_eq!(counts(made), counts(cut), "{of}");
+    let ((vertices, faces), (mut others, want)) = (incidence(made), incidence(cut));
+    assert_eq!(faces, want, "{of}");
+    for (p, edges) in vertices {
+        let k = others
+            .iter()
+            .position(|(q, n)| *n == edges && (edges == 1 || p.distance(*q) <= 1e-4));
+        let k = k.unwrap_or_else(|| panic!("{of}: {p:?} with {edges} edges, not in {others:?}"));
+        others.swap_remove(k);
+    }
+}
+
+/// The seam the ball gets back touches the rim of the flat that stays, or passes it by less than
+/// the tolerance or a little more, to either side. The body is the one the flat alone cuts, with
+/// a vertex where they touch and two where they cross. The touch had none, and two roots 0.016 mm
+/// apart were passed over. `k` is the depth in half tolerances. (A little deeper than 2 the flat
+/// alone is not cut: the subtraction fails.)
+#[test]
+fn a_seam_that_touches_the_other_flat_s_rim_in_the_gap_is_cut_as_by_that_flat_alone() {
+    let a = half_angle(9.5).to_radians();
+    for k in [-40.0, -3.0, -1.0, -0.1, 0.0, 0.1, 1.0, 2.0, 40.0] {
+        let (sn, cs) = fmath::sin_cos(a - k * 1e-5 / (2.0 * R));
+        for side in [1.0, -1.0] {
+            for tilt in [0.0, 0.6] {
+                // turned about y, the touch goes up the seam
+                let (st, ct) = fmath::sin_cos(tilt);
+                let keep = Vec3::new(cs * ct, side * sn, cs * st);
+                let go = Vec3::new(ct, 0.0, st);
+                let one = flat(&ball(), keep, 9.5);
+                for (order, two) in [
+                    flat(&flat(&ball(), go, 9.5), keep, 9.5),
+                    flat(&one, go, 9.5),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let gone = flat_at(two, Point3::ORIGIN, go, 9.5);
+                    for proofs in BOTH {
+                        let of = format!("{k} side {side} tilt {tilt} order {order} {proofs:?}");
+                        let made = under(proofs, true, |cx| delete_faces(two, &[gone], cx));
+                        let made = made.unwrap_or_else(|e| panic!("{of}: {e:?}")).body;
+                        sound(&made, BALL - cap(9.5), &of);
+                        same_incidence(&made, &one, &of);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Three flats, each across the other two, round the ball's pole. The gap one leaves holds the
+/// pole and has the ball and two flats round it, which no closure takes: refused by name, where it
+/// ended in an internal error (`LoopOrientation`).
+#[test]
+fn one_of_three_crossing_flats_round_a_pole_is_refused_by_name() {
+    let to = |turn: f64| {
+        let (s, c) = fmath::sin_cos(0.5 + turn);
+        let (sw, cw) = fmath::sin_cos(0.5);
+        let v = Vec3::new(sw * c, sw * s, cw);
+        let (sl, cl) = fmath::sin_cos(0.4);
+        Vec3::new(v.x * cl + v.z * sl, v.y, v.z * cl - v.x * sl)
+    };
+    let n = [0.0, 2.1, 4.2].map(to);
+    let three = n.iter().fold(ball(), |b, n| flat(&b, *n, 9.5));
+    let gone = flat_at(&three, Point3::ORIGIN, n[1], 9.5);
+    for proofs in BOTH {
+        let made = under(proofs, true, |cx| delete_faces(&three, &[gone], cx));
+        let why = format!("{:?}", made.map(|r| vol(&r.body)).unwrap_err());
+        assert!(
+            why.contains("NeighbourCount") && why.contains("count: 3"),
+            "{why}"
+        );
+    }
+}
+
+/// The ball as a NURBS surface.
+fn nurbs_ball() -> Brep {
     let b = ball();
     let f = b.faces().next().unwrap().id();
     let whole = Extent2d::from_corners(Point2::ORIGIN, Point2::new(1.0, 1.0)).unwrap();
@@ -322,7 +507,34 @@ fn a_nurbs_ball_s_flat_deleted_gives_the_ball() {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     d.write_pcurves_fitting(f, &doc(), Proofs::Prove, &mut budget, &stop)
         .unwrap();
-    let b = d.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+    d.finish(&doc()).map_err(|u| u.cause).unwrap().0
+}
+
+/// The same on a NURBS ball: the rims there are no circles, and the gap with the pole in it is
+/// refused by name, where it ended in an internal error (`CrossesPole`).
+#[test]
+fn one_of_two_crossing_flats_round_a_nurbs_ball_s_pole_is_refused_by_name() {
+    let (sp, cp) = fmath::sin_cos(3.0);
+    for (d1, by) in [(0.0, 1e-3), (-3.0, 0.3)] {
+        let (s, c) = fmath::sin_cos(fmath::acos(9.5 / R) + fmath::acos(d1 / R) - by);
+        let two = flat(&nurbs_ball(), Vec3::Z, 9.5);
+        let two = flat(&two, Vec3::new(s * cp, s * sp, c), d1);
+        let gone = flat_at(&two, Point3::ORIGIN, Vec3::Z, 9.5);
+        for proofs in BOTH {
+            let made = under(proofs, false, |cx| delete_faces(&two, &[gone], cx));
+            let why = format!("{:?}", made.map(|r| vol(&r.body)).unwrap_err());
+            assert!(
+                why.contains("NeighbourCount"),
+                "{d1} by {by} {proofs:?}: {why}"
+            );
+        }
+    }
+}
+
+/// The ball as a NURBS surface, its geometry promoted or left as it is.
+#[test]
+fn a_nurbs_ball_s_flat_deleted_gives_the_ball() {
+    let b = nurbs_ball();
     for (lon, colat) in [
         (0.0, 90.0),
         (10.0, 60.0),

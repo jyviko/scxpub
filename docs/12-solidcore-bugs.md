@@ -7975,3 +7975,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 4ea5c83307, fixes on, `Engine::Port`): four curves of length 0 at -3.1e-6 and two at each of the others, and no error. At `g` = 0 it answers the whole arc (0.571092). Its other engine (`Engine::Ssi`) answers it at all six. Its Booleans still build the cube at that size at the exact volume, 7672.90367.
 - scx (main 90597165b5): one curve at -3.1e-6 and 0 in both modes and at 3.1e-6 under Sample; under Prove it refuses 3.1e-6 (`Unresolved`). The other three windows were not asked with both tori cut there.
 - Row: none (the pin's answer only). Seen: pin 4ea5c83307.
+
+### `crossing-ball-flat-refused-beside-a-hair-of-a-flat`
+
+**One of two crossing flats on a ball cannot be deleted at some places where a tiny flat barely crosses the other, though its neighbours can.**
+- Input: a ball of radius 11 about the origin, its pole on +z; a flat 10.9999 from the centre and one at 8, 0 or -3, their rims crossing by 1e-3 rad. The first
+  flat leans 0, 57 or 90 degrees from the pole toward the seam, the second stands in the seam's plane. Deleted: the tiny flat where the other is at 0 or -3, the
+  flat at 8 where that is the other.
+- Truth: the ball less the cap of the flat that stays, 5575.27976 less pi (11 - d)^2 (22 + d) / 3 mm3.
+- solidcore (pin d917cbe37f, the application's fixes on, run): refused in 14 of 864 deletes swept, 13 of them with the second flat in the seam's plane; the other 850 right.
+- Not looked for: the cause.
+- scx (PF8300): builds all 14, right volume.
+- Row: none (scx right). Seen: pin d917cbe37f.
