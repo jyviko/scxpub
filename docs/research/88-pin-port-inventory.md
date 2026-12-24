@@ -156646,3 +156646,27 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   `shell-ball-notch-ceiling-gone-refused`).
 - Not built: a NURBS skin and bore (refused as before; the pin builds the notch alone so, 4407.812021 at 0.6 and 1523.751411 at 0.2).
 - Tests: `scx-offset/tests/acid_shells.rs`. Sampled: none. Retries: none.
+## PF7873 as built (2026-12-24): two pieces of one curve, one of which states nothing
+
+- **The case.** One spline edge of a plate in two pieces, the one recorded to `1e-9` and truly in the plate, the other stating nothing and
+  `4e-6` off it. `join_edges_at`, `join_edges_at_anew` and the chain recorded `1e-9` for the whole edge, whichever piece came first.
+- **Why.** `larger` took the only record there was. A record is of its own piece. PF7512 had cured this for the join of two different curves
+  (`splice`); the run-on on one curve kept the old reading, and at no interval gap it read nothing else either.
+- **Here** (scx-brep `draft/heal.rs`, `run_on_record`): a piece that states nothing, or a mark alone, is measured from its faces by PF7512's
+  `over_unstated`, within the resolution of the document. `join_edges_at` and `join_edges` are handed that document by every caller. A
+  chain reads its pieces all at once, so it no longer matters where in it the recorded one lies.
+- **Pieces that all state nothing** still join into an edge that states nothing. Where the run-on leaves a rounding between them the edge
+  states a figure, which now counts their distance too; before, it stated the rounding alone. It is a certificate only where a search
+  bounded the distance within the resolution. (The same case on two different curves is PF8014.)
+- **A piece that states a figure is taken at its word**: a figure on each piece holds on the whole, so what its uses say is counted only
+  where the join moves the curve (PF7072), as before.
+- **Which figures move.** Every join of the delete tests (186 tests, 1,092 joins) and the direct-edit tests (92 tests, 387 joins) was read
+  both ways. 29 figures move: 27 stay under `1e-12`; the other two, in one test, go from `1.2e-13` to `2.6e-9`, which is the width the search
+  stops at and not a distance found. No join is refused that was made before: only a distance that is no number could.
+- **Open** (what is left of PF7577): the joined *use's* bound still takes the one bound there is where the other piece's use has none.
+- tests: `crates/scx-brep/tests/heal.rs`, `two_pieces_of_one_curve_join_with_what_the_unrecorded_one_stands_off` (line, arc and spline, either
+  order, with and without a use bound of `4.1e-6`, one join, new pcurves, a chain) and
+  `unrecorded_pieces_of_one_curve_join_with_their_gap_and_their_distance`. sampled: none. retries: none. slow-downs: one or two gap searches
+  a face for each piece that states nothing, where another states less than the resolution; none where the use's own certificate is within
+  the figure in hand. Whole delete tests against main, instructions: level with 420 joins; +0.3 %, +2.9 % and +7.4 % (2.7 M) on the three
+  that search most.
