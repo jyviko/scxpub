@@ -1339,9 +1339,10 @@ pub(super) struct Near {
     /// The coincidence at `uv` is proved. A wide square whose depth is undecided is
     /// answered only with a proved one.
     pub(super) proved: bool,
-    /// The deepest point is on the rim of the traced extent, where a graph square's least
-    /// point has no neighbour (row PF2112): a touch there whose foot lies past the field
-    /// side's extent is no contact of the faces, and is dropped, not refused.
+    /// The deepest point is on the rim of the traced extent, a side the field falls out across,
+    /// so it has no neighbour (row PF2112). That is a fact of this surface alone: where its foot
+    /// lies past the field side's extent, the contact is dropped only if its zeros are proved to
+    /// miss the face too (`rim_contact`, row PF7317).
     pub(super) rim: bool,
     /// What the square's claim stands for: a contact, or the slope of one a neighbour holds.
     pub(super) claim: Claim,

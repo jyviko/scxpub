@@ -305,6 +305,7 @@ scx slanted_cut flat_left_chamfer_2
 scx slanted_cut flat_left_chamfer_4_5
 scx slanted_cut flat_left_chamfer_4_5_seam_181
 scx slanted_cut flat_left_chamfer_6
+scx slanted_cut flat_left_cylinder_round_2_27
 scx slanted_cut flat_left_low_round_1
 scx slanted_cut flat_left_low_round_2
 scx slanted_cut flat_left_rim_round_4_5
