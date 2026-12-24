@@ -8,14 +8,14 @@ use crate::thin::outward_plane;
 use scx_brep::op::{Removal, Removed};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
-use support::{Side, Wall};
+use support::{Round, Side, Wall};
 
 mod ring;
 mod support;
 
 pub(super) enum Event {
-    /// The seam joined again where the flat was.
-    Ring(Box<scx_brep::Draft>),
+    /// As `Gone`, with the wall's seam joined again where the flat was.
+    Rejoined(Box<scx_brep::Draft>, Option<Removed>),
     /// No chord is left. Unless the plane is known to miss the wall, the
     /// segment it still cuts, no higher than the resolution anywhere.
     Gone(Option<Removed>),
@@ -36,43 +36,15 @@ pub(super) enum Event {
 
 const EPS: f64 = 64. * f64::EPSILON;
 
-/// Compare (x - p) . n + span <= d + slack without losing the last
-/// chord to cancellation. The plane origin can be arbitrarily far
-/// along the plane even when the bar itself is near the origin.
-fn at_support(x: Point3, p: Point3, n: Vec3, span: f64, d: f64, slack: f64) -> bool {
-    use scx_num::expansion::Expansion as E;
-    let term = |a, b, w| E::difference(a, b).mul(&E::of(w));
-    term(x.x, p.x, n.x)
-        .add(&term(x.y, p.y, n.y))
-        .add(&term(x.z, p.z, n.z))
-        .add(&E::difference(span, d))
-        .sub(&E::of(slack))
-        .sign()
-        <= 0
-}
-
-fn spacing(x: Point3, n: Vec3, r: f64, zone: f64) -> f64 {
-    let noise = (EPS * r).min(zone * 1e-6);
-
-    // Translating a bar rounds the centre of each disk to world
-    // coordinates before the support comparison. Account for one
-    // representable step projected onto the normal, never a full
-    // zone. A large translation along the flat must not count.
-    let step = |t: f64| t.abs().next_up() - t.abs();
-    let spacing = step(x.x) * n.x.abs() + step(x.y) * n.y.abs() + step(x.z) * n.z.abs();
-    noise.max(spacing.min(zone * 1e-4))
-}
-
-/// A sphere has a single support value in the direction of the cut.
-/// On a frustum the support is affine in the axial station, so its
-/// two end disks suffice. Only handle a flat isolated from all other
-/// side cuts. The existing wall repair can then recover the stock.
+/// A flat on the outer wall of a ball or of a frustum between two square
+/// ends, clear of every other side cut. A ball has one reach in the
+/// direction of the cut. On a frustum it is affine along the axis, so its
+/// two end disks suffice. What the flat leaves is read as on a bar.
 fn outer_flat(
     b: &Brep,
     id: FaceId,
     wall: scx_brep::Face<'_>,
-    p: Point3,
-    n: Vec3,
+    [from, to]: [Side; 2],
     d: f64,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Event> {
@@ -80,9 +52,9 @@ fn outer_flat(
         return None;
     }
     let zone = b.resolution().zone().mm();
-    let (sense, axis) = match wall.surface() {
-        Surface::Sphere(s) => (s.sense().sign(), None),
-        Surface::Cone(c) => (c.sense().sign(), Some(c.frame().z().as_vec())),
+    let sense = match wall.surface() {
+        Surface::Sphere(s) => s.sense().sign(),
+        Surface::Cone(c) => c.sense().sign(),
         _ => return None,
     };
     let patch = |f: scx_brep::Face<'_>| {
@@ -90,79 +62,99 @@ fn outer_flat(
             && f.shell(FaceSide::Front).region().is_solid() != (sense > 0.)
             && f.shell(FaceSide::Back).region().is_solid() == (sense > 0.)
     };
-    let reach = |m: Vec3| axis.map_or_else(|| m.length(), |a| a.cross(m).length());
-    let mut caps = [None; 2];
-    if let Surface::Cone(c) = wall.surface() {
-        let a = axis?;
-        let o = c.frame().origin();
-        for f in b.faces() {
-            tick()?;
-            if f.id() == id || patch(f) {
-                continue;
-            }
-            let (q, m) = outward_plane(f)?;
-            if a.cross(m).length() > EPS {
-                continue;
-            }
-            let h = (q - o).dot(m) / a.dot(m);
-            let r = c.radius().mm() + c.slope() * h;
-            let end = caps.get_mut(usize::from(a.dot(m) > 0.))?;
-            if !r.is_finite() || r <= zone || end.replace((f.id(), o + a * h, r)).is_some() {
-                return None;
-            }
-        }
-        let [Some(lo), Some(hi)] = caps else {
-            return None;
-        };
-        if (hi.1 - lo.1).dot(a) <= zone {
-            return None;
-        }
+    if !patch(wall) {
+        return None;
     }
-    let clear = |x: Point3, r: f64, tick: &mut dyn FnMut() -> Option<()>| {
-        if (p - x).dot(n) <= zone {
-            return None;
-        }
-        for f in b.faces() {
-            tick()?;
-            if f.id() == id || patch(f) {
-                continue;
-            }
-            if f.loops().len() != 1 {
-                return None;
-            }
-            if caps.iter().flatten().any(|c| c.0 == f.id()) {
-                continue;
-            }
-            let (q, m) = outward_plane(f)?;
-            // A point in both removed caps would exceed the support
-            // in the sum direction. This gap is affine on the cone.
-            let gap = (p - x).dot(n) + (q - x).dot(m) - r * reach(n + m);
-            if !gap.is_finite() || gap <= zone {
-                return None;
-            }
-        }
-        Some(at_support(x, p, n, r * reach(n), d, spacing(x, n, r, zone)))
-    };
+    // Short of the centre, as any cut here is short of the axis.
+    let short = |[most, rim]: [Ivl; 2]| most.is_finite() && most.hi + zone < rim.lo;
     if let Surface::Sphere(s) = wall.surface() {
-        return clear(s.frame().origin(), s.radius().mm(), tick)?.then_some(Event::Gone(None));
+        let ball = Round::ball(s.frame(), s.radius().mm());
+        if !short(ball.height(from)) {
+            return None;
+        }
+        return ring::leave(b, id, wall, &ball, [from, to], patch, tick);
     }
-    let mut gone = true;
+    let Surface::Cone(c) = wall.surface() else {
+        return None;
+    };
+    let axis = c.frame().z().as_vec();
+    let mut caps = [None, None];
+    for f in b.faces() {
+        tick()?;
+        if f.id() == id || patch(f) {
+            continue;
+        }
+        let end = outward_plane(f)?;
+        if axis.cross(end.1).length() > EPS {
+            continue;
+        }
+        let disk = Wall::taper(c.frame(), [c.radius().mm(), c.slope()], end);
+        let slot = caps.get_mut(usize::from(axis.dot(end.1) > 0.))?;
+        if disk.radius().lo <= zone || slot.replace((f.id(), end, disk)).is_some() {
+            return None;
+        }
+    }
+    let [Some(lo), Some(hi)] = &caps else {
+        return None;
+    };
+    let ends = [lo, hi];
+    if (hi.1.0 - lo.1.0).dot(axis) <= zone {
+        return None;
+    }
+    let mut left = Ivl::from(f64::NEG_INFINITY);
     let mut change = false;
-    for (cap, x, r) in caps.into_iter().flatten() {
-        let reached = clear(x, r, tick)?;
-        gone &= reached;
-        if reached {
+    for (cap, end, disk) in ends {
+        let [h, _] = disk.height(*end, to);
+        if !h.is_finite() || !short(disk.height(*end, from)) {
+            return None;
+        }
+        left = Ivl::new(left.lo.max(h.lo), left.hi.max(h.hi));
+        // A chord stands until the plane touches the end's rim. Beside that
+        // point the cut runs on past the end by its height over the slope, far
+        // more than the resolution, so there is no half zone here as on a bar.
+        if h.lo <= 0. {
             for u in b.face(id)?.uses() {
                 tick()?;
-                change |= u.edge().fins().any(|fin| fin.face == cap);
+                change |= u.edge().fins().any(|fin| fin.face == *cap);
             }
         }
     }
-    if gone {
-        Some(Event::Gone(None))
-    } else {
-        change.then_some(Event::Shorten)
+    let gone = left.hi <= zone;
+    if !gone && !change {
+        return None;
     }
+    for f in b.faces() {
+        tick()?;
+        if f.id() == id || patch(f) {
+            continue;
+        }
+        if f.loops().len() != 1 {
+            return None;
+        }
+        if ends.iter().any(|e| e.0 == f.id()) {
+            continue;
+        }
+        let other = outward_plane(f)?;
+        // The two weights, as for a bar.
+        let across = [other.1, from.1].map(|w| axis.cross(w).length());
+        if ![[1., 1.], across].into_iter().any(|by| {
+            ends.iter()
+                .all(|(_, end, disk)| disk.apart(*end, from, other, by, zone))
+        }) {
+            return None;
+        }
+    }
+    Some(if gone {
+        // The wider end's disk holds the wall's section at every station.
+        let wide = if lo.2.radius().hi >= hi.2.radius().hi {
+            &lo.2
+        } else {
+            &hi.2
+        };
+        Event::Gone(ring::removed(left, wide.segment(left, to.1, [lo.1, hi.1])))
+    } else {
+        Event::Shorten
+    })
 }
 
 /// Read a single trimmed outer cylinder. Healing on an outward
@@ -196,7 +188,7 @@ pub(super) fn event(
         let g = b.face(edge.fins().find(|f| f.face != id)?.face)?;
         match g.surface() {
             Surface::Torus(_) if moving.is_none() => {
-                return ring::restore(b, id, g, p, n, d, tick).map(|r| Event::Ring(Box::new(r)));
+                return ring::restore(b, id, g, [from, to], d, tick);
             }
             Surface::Cylinder(c) => cylinder = Some(c),
             Surface::Cone(c)
@@ -205,7 +197,7 @@ pub(super) fn event(
                 return rim(b, id, g, p, n, d, tick);
             }
             Surface::Cone(_) | Surface::Sphere(_) if moving.is_none() => {
-                return outer_flat(b, id, g, p, n, d, tick);
+                return outer_flat(b, id, g, [from, to], d, tick);
             }
             Surface::Plane(_) if ends.len() < 3 => ends.push(g.id()),
             Surface::Plane(_) => {}
@@ -387,14 +379,7 @@ pub(super) fn event(
         // Silent only where the plane is known to touch the wall or miss
         // it. Anything else is material the result adds, or may add: its
         // record says so, from above.
-        Event::Gone((left.hi > 0.).then(|| {
-            let [area, bound] = wall.segment(left, to.1, [a.1, z.1]);
-            Removed {
-                how: Removal::Closed,
-                area,
-                bound,
-            }
-        }))
+        Event::Gone(ring::removed(left, wall.segment(left, to.1, [a.1, z.1])))
     } else {
         Event::Shorten
     })
