@@ -36,7 +36,7 @@ use scx_brep::{
     VertexId,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -81,8 +81,8 @@ struct Collapse {
 /// only once the lens above it is collapsed). The edge kept lies off the surface of the
 /// face it newly bounds by up to its certified gap there (and its new use's fitted
 /// pcurve's): where that passes its reach, its accuracy is raised to it (`Measured`), with
-/// a [`Raise`] and a [`WarningKind::AccuracyRaised`] warning; inside its reach, a record that
-/// states less than the gap states the gap instead (PF8506).
+/// a [`Raise`] and a [`WarningKind::AccuracyRaised`] warning; inside its reach, a record of
+/// the walls it had becomes one of those it has ([`farther`], PF8506).
 ///
 /// A strip that passes its spread test but whose `across` does not cover its footprint
 /// refuses the op, [`BooleanRefusal::ThinnerThanResolution`] naming the strip's and
@@ -939,8 +939,8 @@ fn collapse(
             })),
         );
     } else if let Some(r) = before.as_deref().and_then(|r| farther(r, c.far)) {
-        // Inside its reach, a record nearer than `far` is of the faces the edge had: a crossing
-        // of two walls proved to 2e-12 stands 5e-6 off a third (PF8506).
+        // Inside its reach too the record is of the walls the edge had: a crossing of two proved to
+        // 2e-12 stands 5e-6 off a third (PF8506).
         let slot = &mut m.draft.edge_mut(c.kept).ok_or_else(defect)?.accuracy;
         scx_brep::op::rewrite(slot, Some(Arc::new(r)));
     }
@@ -1057,34 +1057,61 @@ fn collapse(
     Ok(true)
 }
 
-/// What an edge recorded as `had` records once it also bounds a face it is proved to lie
-/// within `far` of: `far`, of its curve and its faces' surfaces, proved where `had` is. `None`
-/// where `had` states no length off its faces, or one at least `far`, which holds of that face too.
+/// What an edge recorded as `had` records once it bounds another wall in place of the lens, proved
+/// to lie within `far` of it: its curve and the surfaces it bounds now. `None` where the record says
+/// nothing of a distance from them (no length stated, or its ends' alone), or holds as it is.
+///
+/// A certificate of the crossing of the old walls, or of each of them, still bounds the wall kept.
+/// With `far` it bounds both walls by the larger, each on its own: where they cross is not known
+/// from it. The length stated is no less than before.
 fn farther(had: &Recorded, far: f64) -> Option<Recorded> {
-    let bound = Length::from_mm(far);
-    let ends = matches!(had.basis, Basis::Certified(c) | Basis::Unproven(c)
-        if matches!(c.claim, Claim::EndsAtVertex(_)));
-    if ends || had.stated()?.length() >= bound {
-        return None;
-    }
-    let of = |c: Cert| Cert {
+    let acc = had.stated()?.length();
+    let far = Length::from_mm(far);
+    let on_walls = |bound: Length, method: Method| Cert {
         claim: Claim::CurveOnSurfaces,
         bound,
-        method: Method::Interval,
-        reads: c.reads,
+        method,
+        reads: Reads::NONE,
+    };
+    let of = |c: Cert| {
+        if c.bound > far {
+            on_walls(c.bound, c.method)
+        } else {
+            on_walls(far, Method::Interval)
+        }
     };
     let basis = match had.basis {
-        Basis::Certified(c) => Basis::Certified(of(c)),
-        Basis::Unproven(c) => Basis::Unproven(of(c)),
+        Basis::Certified(c) | Basis::Unproven(c) if matches!(c.claim, Claim::EndsAtVertex(_)) => {
+            return None;
+        }
+        Basis::Certified(c)
+            if matches!(c.claim, Claim::CurveToIntersection | Claim::CurveOnSurfaces) =>
+        {
+            Basis::Certified(of(c))
+        }
+        // a certificate of anything else proves no distance from the wall kept
+        Basis::Certified(c) | Basis::Unproven(c) => Basis::Unproven(of(c)),
+        kept @ (Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => kept,
+    };
+    let least = match basis {
+        Basis::Certified(c) | Basis::Unproven(c) => c.bound,
         Basis::Measured
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
         | Basis::Decided { .. }
-        | Basis::Several(_) => Basis::Measured,
+        | Basis::Several(_) => far,
     };
-    let acc = Accuracy::new(bound)?;
-    Some(Recorded { acc, basis })
+    let now = Recorded {
+        acc: Accuracy::new(acc.max(least))?,
+        basis,
+    };
+    (now != *had).then_some(now)
 }
 
 /// Whether `c.across`, written again with `c.kept` in the place of the run (`written`, the
@@ -1839,6 +1866,68 @@ mod tests {
     use super::*;
 
     const R: f64 = 1.5;
+
+    /// Each kind of record an edge may have, carried to a wall proved within 5e-6: the certificate
+    /// covers both walls whatever the length beside it, and claims no crossing of them; a wider
+    /// length, an owed proof and a length not stated stay (PF8506).
+    #[test]
+    fn a_certificate_is_not_kept_for_another_wall() {
+        let mm = Length::from_mm;
+        let rec = |acc: f64, basis: Basis| Recorded {
+            acc: Accuracy::new(mm(acc)).unwrap(),
+            basis,
+        };
+        let cert = |claim: Claim, bound: f64, method: Method| Cert {
+            claim,
+            bound: mm(bound),
+            method,
+            reads: Reads::NONE,
+        };
+        let far = 5e-6;
+        let read = Reads::new(&[7]).unwrap();
+        let (cross, walls) = (Claim::CurveToIntersection, Claim::CurveOnSurfaces);
+        // the length, the certificate's bound and method: before, and on the two walls
+        for ((acc, bound), (acc_now, bound_now, method)) in [
+            ((2e-12, 2e-12), (far, far, Method::Interval)),
+            ((8e-6, 2e-12), (8e-6, far, Method::Interval)),
+            ((8e-6, 6e-6), (8e-6, 6e-6, Method::Krawczyk)),
+        ] {
+            for claim in [cross, walls] {
+                let had = Cert {
+                    reads: read,
+                    ..cert(claim, bound, Method::Krawczyk)
+                };
+                let want = cert(walls, bound_now, method);
+                assert_eq!(
+                    farther(&rec(acc, Basis::Certified(had)), far),
+                    Some(rec(acc_now, Basis::Certified(want))),
+                    "{acc:e} {bound:e} {claim:?}"
+                );
+                assert_eq!(
+                    farther(&rec(acc, Basis::Unproven(had)), far),
+                    Some(rec(acc_now, Basis::Unproven(want))),
+                    "{acc:e} {bound:e} {claim:?}, not proved"
+                );
+            }
+        }
+        // a certificate already of each wall, and wide enough, is the same one
+        let held = rec(8e-6, Basis::Certified(cert(walls, 6e-6, Method::Interval)));
+        assert_eq!(farther(&held, far), None);
+        // a proof of something else is none of the wall kept
+        let net = Basis::Certified(cert(Claim::NetToDefinition, 1e-9, Method::Interval));
+        let want = Basis::Unproven(cert(walls, far, Method::Interval));
+        assert_eq!(farther(&rec(1e-9, net), far), Some(rec(far, want)));
+        let owed = scx_num::cert::Owed::NurbsEdgeFoot;
+        for basis in [Basis::Measured, Basis::Stated, Basis::Sampled { owed }] {
+            assert_eq!(farther(&rec(1e-9, basis), far), Some(rec(far, basis)));
+            assert_eq!(farther(&rec(8e-6, basis), far), None);
+        }
+        // no length stated, and one of the edge's ends alone
+        assert_eq!(farther(&rec(0.0, Basis::Sampled { owed }), far), None);
+        let end = Claim::EndsAtVertex(scx_num::cert::EdgeEnd::End);
+        let ends = Basis::Certified(cert(end, 1e-9, Method::Interval));
+        assert_eq!(farther(&rec(1e-9, ends), far), None);
+    }
 
     /// A made cylinder's draft, its wall, and the wall's surface at radius `r`.
     fn moved(r: f64) -> (scx_brep::Draft, FaceId, Surface) {

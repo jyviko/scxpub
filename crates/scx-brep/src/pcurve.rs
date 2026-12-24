@@ -3324,8 +3324,8 @@ fn lift_gap((surface, pc, curve, over): Image<'_>, width: f64) -> Option<Length>
 }
 
 /// Whether the image stands within `covered` of the curve, to rounding, at nine places of the use.
-/// One past it proves that a record of `covered` is not of this face: an edge given another wall
-/// keeps the distance it had from its own (PF8506).
+/// One past it asks for the use's own gap to be searched: a record may be of walls its edge no
+/// longer bounds (PF8506). All nine within it prove nothing of a record that is not of this face.
 ///
 /// perf: nine points of the curve and the surface for each chart image of a recorded edge.
 fn seen_within((surface, pc, curve, over): Image<'_>, covered: f64) -> bool {
@@ -3339,8 +3339,9 @@ fn seen_within((surface, pc, curve, over): Image<'_>, covered: f64) -> bool {
 /// The record of an exact form's pcurve of an edge recorded as `edge`: the edge's accuracy
 /// through the chart, on the edge's basis ([`on_chart_of`]), where that covers the form's own gap
 /// from the curve. For the curve's image through the surface's chart ([`is_chart_image`]) it does by
-/// identity where the record is of this face, which a sample may refute ([`seen_within`]), and for a
-/// form exact by construction ([`exact_throughout`]) always: nothing is searched.
+/// identity where the record is of this face, which its writer answers for: it is searched where a
+/// sample stands past the record ([`seen_within`]). For a form exact by construction
+/// ([`exact_throughout`]) nothing is searched.
 /// Any other form's gap is searched ([`lift_gap`]): a wider one is recorded in its place,
 /// [`certified`], and one with no bound owes it ([`undecided`]).
 ///

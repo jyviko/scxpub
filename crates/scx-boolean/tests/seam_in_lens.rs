@@ -20,7 +20,7 @@ use scx_brep::{Brep, Document, Origin};
 use scx_check::{Contacts, Findings, Scope, Undecided, Why};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Claim, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -1657,14 +1657,21 @@ fn an_edge_given_another_wall_states_how_far_it_stands_off_it() {
     let doc = Document::default();
     let (mut bad, mut off) = (Vec::new(), 0);
     let mut judge = |what: String, d: f64, r: Option<&Recorded>| {
-        let Some(r) = r.filter(|r| matches!(r.basis, Basis::Certified(_))) else {
+        let Some((r, Basis::Certified(c))) = r.map(|r| (r, r.basis)) else {
             return;
         };
-        if d > r.acc.length().mm() + 1e-13 {
-            bad.push(format!(
-                "{what}: {d:e} off, stated {:e}",
-                r.acc.length().mm()
-            ));
+        // the length stated and the certificate's own bound
+        for (of, stated) in [("length", r.acc.length().mm()), ("proof", c.bound.mm())] {
+            if d > stated + 1e-13 {
+                bad.push(format!(
+                    "{what}: {d:e} off, {of} {stated:e} ({:?})",
+                    c.claim
+                ));
+            }
+        }
+        // two walls this far apart at the edge cross somewhere else
+        if d > 1e-6 && c.claim == Claim::CurveToIntersection {
+            bad.push(format!("{what}: {d:e} off a wall, claimed on the crossing"));
         }
     };
     for depth in [1e-5, 1.2e-5] {
