@@ -8054,3 +8054,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   "bad loop orientation" or a gap in uv, and the same with the turned ball as a net; at the third 380.06 for 904.78, whichever is a net. The other orders of the first two are right.
 - scx (PF7889, PF8328): right and Full clean at all of these, nets too, but the first turn with the turned ball's net first, which it refuses.
 - Evidence: crates/scx-boolean/tests/pole_nets.rs. Row: PF8328. Seen: pin c72e97cac7.
+
+### `steep-leaning-gap-union-status`
+
+**solidcore fails to unite some blocks a thin leaning gap apart where the wall leans far over, and one of them in one operand order only.**
+
+- Input: a block `x >= 3 z` and a block `x <= 3 z - d` over heights 0 to 3 (the walls 72 degrees from upright), the gap 0.9 of the resolution square to the walls. The right block is 5 deep. The left one is 3 deep and stands inside that depth; or 5 deep, shifted by 2; or 6 deep and 2 high, overlapping at a corner. The union.
+- Truth: the gap is under the resolution and closes: one solid, its volume the two blocks' and the gap's.
+- solidcore (d917cbe37f, every fix on, run): `Status(1001)` for the first in both orders and for the other two with the right block first. With the left block first those two are built, 12 faces, valid. At 0.99 of the resolution it builds all of them.
+- scx (PF8382): builds all of them in both orders, 12 faces, clean under the Full check.
+- Row: none (scx right). Evidence: a probe of both programs on the same numbers; the shapes at 45 and 11 degrees, which both build, are in crates/scx-boolean/tests/leaning_gap.rs.
