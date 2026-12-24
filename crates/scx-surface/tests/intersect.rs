@@ -1722,8 +1722,9 @@ fn a_largest_distance_proved_at_an_end_is_the_search_s() {
 /// Row PF7507: the rounds of two hole rims (radius 3, rounded by 2) end on circles of radius 5
 /// in the plate's top, and where the circles cross each touches the other's torus, exactly on
 /// the side of that round's tube range (a quarter turn, ending at the top). Both touches are
-/// found at every spacing: the last bit of the tube angle does not drop one. Where the
-/// range ends `1e-6` round the tube short of the circle there is none.
+/// found at every spacing, at the origin and a million millimetres off: the last bit of the tube
+/// angle does not drop one. Where the range ends `1e-6` round the tube short of the circle there
+/// is none.
 #[test]
 fn a_circle_touching_a_torus_on_its_tube_side_is_found() {
     let down = |x: f64, z: f64| {
@@ -1745,16 +1746,20 @@ fn a_circle_touching_a_torus_on_its_tube_side_is_found() {
         )
         .unwrap()
     };
-    for i in 801..1000 {
+    let far = f64::from(1 << 20);
+    for (i, off) in (801..1000).flat_map(|i| [(i, 0.0), (i, far)]) {
         let d = f64::from(i) / 100.0;
         let half = (25.0 - d * d / 4.0).sqrt();
-        let (a, b) = (15.0 - d / 2.0, 15.0 + d / 2.0);
+        let (a, b) = (off + 15.0 - d / 2.0, off + 15.0 + d / 2.0);
         for (circle, torus_at) in [(a, b), (b, a)] {
             let mut ys: Vec<f64> = touches(circle, torus_at, 0.75)
                 .iter()
                 .map(|h| match h {
                     CurveSurfaceHit::Point { point, uv, .. } => {
-                        assert!((point.x - 15.0).abs() < 1e-3 && uv.y <= 0.75, "{d}: {h:?}");
+                        assert!(
+                            (point.x - off - 15.0).abs() < 1e-3 && uv.y <= 0.75,
+                            "{d}: {h:?}"
+                        );
                         point.y - 10.0
                     }
                     CurveSurfaceHit::Overlap { .. } => panic!("{d}: {h:?}"),
@@ -1769,5 +1774,37 @@ fn a_circle_touching_a_torus_on_its_tube_side_is_found() {
             let short = 0.75 - 1e-6 / (TAU * 2.0);
             assert!(touches(circle, torus_at, short).is_empty(), "{d}");
         }
+    }
+}
+
+/// Review 1265B of row PF7507: the outer equator of a torus (radii 5 and 2) lies on it all round.
+/// Where the tube range starts at the equator the circle is on that side, and is an overlap;
+/// where it starts `1.8e-5` above, farther than the tolerance, the circle is clear of the
+/// patch. The same at the origin and `2^30` mm off, where the rounding of the place alone is
+/// more than the tolerance.
+#[test]
+fn a_circle_past_a_torus_s_tube_side_is_clear_of_it_wherever_it_stands() {
+    for off in [0.0, f64::from(1 << 30)] {
+        let at = Frame::new(Point3::new(off, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let c = Curve::from(Circle::new(at, len(7.0), Sense::Forward).unwrap());
+        let s = Surface::from(Torus::new(at, len(5.0), len(2.0), Sense::Forward).unwrap());
+        let hits = |from: f64| {
+            intersect_curve(
+                &c,
+                &Extent1d::new(0.0, TAU).unwrap(),
+                &s,
+                &Extent2d::from_bounds(0.0, from, 1.0, 0.125).unwrap(),
+                zone(1e-5),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        assert!(hits(1.6e-6).is_empty(), "{off}: {:?}", hits(1.6e-6));
+        let on = hits(0.0);
+        assert!(
+            matches!(on.as_slice(), [CurveSurfaceHit::Overlap { t }] if t.length() > TAU - 1e-9),
+            "{off}: {on:?}"
+        );
     }
 }

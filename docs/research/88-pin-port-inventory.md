@@ -161573,9 +161573,11 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   otherwise. The circle a round ends on touches the other round's torus where the two circles cross, exactly on the side of that
   torus's tube range. scx-surface `Target::uv_near` brings a point beside a side onto it, but not at a torus's tube side, so the last
   bit of the tube angle dropped the touch, no point was made there and the crease ended loose (`LooseSection`, given as `TooLarge`).
-- Fix (`Target::uv_near`): past a tube side a point is measured by its way round the tube to it; within the rounding of that way
-  (64 ulps of the sizes in it) it is on the side. Not within the tolerance: a cone's rim beside a flat comes by such a side 4e-7 to
-  5e-6 past it (`touching_flat`, radius 14), and points made there left an edge shorter than the resolution.
+- Fix (`Target::tube_side`, asked by `uv_near`): past a tube side a point is measured by the chord between the two directions round the
+  tube, in the torus's own axes; within the rounding of its place in the model (64 ulps of the sizes in it) it is on the side. Not
+  within the tolerance: a cone's rim beside a flat comes by such a side 4e-7 to 5e-6 past it (`touching_flat`, radius 14), and points
+  made there left an edge shorter than the resolution. Far off that rounding outgrows the tolerance, so a point farther past than the
+  zone is past all the same, and one the error leaves open is `Undecided` (a torus 2^30 mm off, a circle 1.81e-5 clear of the patch).
 - Now all 202 build, Prove and Sample alike, each its closed form within 1e-7, 10 faces (11 at 9.9999, not traced). Nearer the touch,
   where the bands overlap by less than 1e-3 and the crease is under 1e-7 deep, 9.9991 to 9.9993, 9.9998, 9.99998 and 9.99999 build and
   9.9994 to 9.9997 and 9.99991 to 9.99997 are refused (causes seen: the tori's section `Uncertified`, a face not classified); before the row all
@@ -161587,5 +161589,5 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Two crossed spindles leaning 1, joined with a copy turned 45 degrees (lab `crossed_tilt_1` and its twin), build with the first fix:
   631.521522698, the pin's volume, whose own body does not pass its check.
 - Tests: scx-make `axes_spindles` `spindles_join_with_a_seam_beside_a_crossing`; scx-surface
-  `a_circle_touching_a_torus_on_its_tube_side_is_found`; scx-blend
-  `rounds_of_two_hole_rims_cross_in_a_crease_and_chamfers_are_refused`. sampled: none. retries: none.
+  `a_circle_touching_a_torus_on_its_tube_side_is_found`, `a_circle_past_a_torus_s_tube_side_is_clear_of_it_wherever_it_stands`;
+  scx-blend `rounds_of_two_hole_rims_cross_in_a_crease_and_chamfers_are_refused`. sampled: none. retries: none.
