@@ -1273,9 +1273,11 @@ impl Work<'_> {
         gap: Length,
     ) -> Result<bool, Cut> {
         let tol = self.tol;
-        let holds = |at: Point2<Ivl>| {
-            on.clip_cost(at)
-                .is_some_and(|by| is_near((Ivl::from(gap.mm()) + Ivl::from(by)).hi, tol))
+        let holds = |at: Point2<Ivl>| match on.clip_cost(at) {
+            // Nothing is clipped, and no sum is rounded.
+            Some(0.0) => is_near(gap.mm(), tol),
+            Some(by) => is_near((Ivl::from(gap.mm()) + Ivl::from(by)).hi, tol),
+            None => false,
         };
         let mut left = vec![[over.min(), over.max()]];
         let mut read = 0;

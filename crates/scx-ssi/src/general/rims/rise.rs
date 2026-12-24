@@ -756,8 +756,9 @@ mod reach_tests {
         assert!(holds(2.05e-7, 0.0));
         assert!(holds(2.05e-7, 0.49 * TOL));
         assert!(!holds(2.05e-7, 0.51 * TOL));
-        // In the extent all along: the gap alone.
-        assert!(holds(1e-7, TOL));
+        // In the extent all along, but for the rounding of its box: the gap alone.
+        assert!(holds(0.9e-7, 0.999 * TOL));
+        assert!(!holds(0.9e-7, 1.001 * TOL));
     }
 
     /// The same two sides through the pcurve the walk makes: the chord is off the side, the one
