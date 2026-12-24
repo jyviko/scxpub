@@ -7384,3 +7384,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin c72e97cac7, all fixes on): a solid of 10 faces whose volume is off by 9.1e-5 and 7.3e-4, a tenth of what is missing. The same bodies scaled by 0.25, 4 or 16, and r 0.6, come out right.
 - scx (row PF7969): builds these and the quarter size, 9 faces, to the closed form. Scaled by 4 and more it refuses them, `MeetsOtherFaces`.
 - Evidence: scx-offset `tests/direct/apex.rs`. Seen: pin c72e97cac7.
+
+### `cone-a-hair-past-a-rims-touch-cuts-nothing`
+
+**A cone 1e-7 mm past touching a cylinder's rim cuts nothing off, and the whole cylinder comes back as a sound solid.**
+
+- Input: the cylinder of radius 10 and height 17 about z, its seam at x; the frustum about the line x = 0.7500001, from radius 27.25 at z = -1 to 8.25 at z = 18, turned one radian about z through the origin.
+- Truth: the common part is 5314.64521 and the rest 26.06230 (the integral over z of the two discs' common area).
+- solidcore: `Intersect` gives 5340.70751, the whole cylinder, 3 faces, 4 edges and 3 vertices, passing `check_solid`; `Subtract` is refused (`EmptyRefuted`). The same moved out to 630 000 mm. At
+  contact, 1e-7 short of it and 1e-6 past it both parts are right.
+- scx: refused by name (`imprint_trace`) or right, by placement; never the whole cylinder.
+- Row: PF8111. Seen: pin c72e97cac7.
