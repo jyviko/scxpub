@@ -157461,3 +157461,16 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The row's first claim, a wrong body from the carried-on blend (RD47), has no case in a sweep of 450 such ends.
 - sampled: none. retries: none. slow-downs: as PF6974's cost.
 - Test: scx-blend `side_edges.rs` `a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it`.
+
+## RD47's choice of part as built (12-24, on PF6974): the part carried on is behind the face beside the end that holds the other's side edge
+
+- The cut by both end faces refuses where faces stand between the two end faces, and past a second crease. The blend was then carried on past its ends (RD47), which moves the part
+  behind one of the edge's two faces past it, the first that is a plain prism: 0.10 mm^3 off with the wings one way round, right the other. Now
+  `carry_on::carried` names the part by one fact: it is behind the face beside the end face whose surface holds the other's side edge (planes too,
+  `free_cap::holding_ends`). Two end faces on one cylinder or plane, within
+  the tolerance over both faces and the whole prism the fill is cut from (`one_wall`), are one wall, and either part is taken. Where neither or both hold, or the edge's two ends name different faces, nothing is carried and the blend's own refusal stands. So a rail past two creases beside a flat wing is built,
+  with either wing order (main and solidcore: 0.06 to 0.11 mm^3 off in one).
+- sampled: none. retries: none new (`Owed::PinRetry`, RD47, is the pin's; its choice is narrower). slow-downs: one surface check per end of a carried concave edge.
+- Cost, instructions of the round alone, release, Sample (Prove), split wings, one level and one an arc to 2 and then a plane at -5 degrees: main 65M (62M) for a body 0.071 mm^3
+  too large, here 191M (206M), solidcore 1001M; swapped, main 176M (188M) and right, here 196M (210M), solidcore 381M and 0.071 too large.
+- Test: scx-blend `side_edges.rs` `the_carried_wing_is_the_one_that_holds_the_others_edge`.

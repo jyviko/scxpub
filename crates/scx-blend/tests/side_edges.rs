@@ -925,6 +925,133 @@ fn a_hair_past_the_arc_under_a_steeper_plane_is_built() {
     }
 }
 
+/// The arc ends 0.005 or 0.001 short of the rail beside a flat wing (row `PF6974`): the rail over
+/// the flat wing's long side edge ends on it, so only the arc's own rail runs on, onto the plane.
+/// Exactly there, however short that run is, whichever wing is which, and split through the vertex or
+/// not: split, the round was 0.105 mm^3 too large with the arc along `y`, ended level all over.
+#[test]
+fn a_tip_past_the_arc_beside_a_flat_wing_is_built() {
+    for at in [2.0, 2.995, 2.999] {
+        for d in [-30.0, -5.0, 7.0, 15.0] {
+            let under = Under::broken(at, d);
+            let fill = upright() - over_broken([(at, d), (10.0, d)]);
+            let end = under.height(R);
+            for (b, ends) in [
+                (
+                    wings(Under::Flat, under),
+                    [
+                        Point3::new(5.0 + R, 5.0, 0.0),
+                        Point3::new(5.0, 5.0 + R, end),
+                    ],
+                ),
+                (
+                    wings(under, Under::Flat),
+                    [
+                        Point3::new(5.0 + R, 5.0, end),
+                        Point3::new(5.0, 5.0 + R, 0.0),
+                    ],
+                ),
+            ] {
+                fills_near(&b, fill, ends, 1e-8);
+                fills_near(&split(&b), fill, ends, 1e-8);
+            }
+        }
+    }
+}
+
+/// Undersides split through the vertex, one level, one an arc and then a plane: the round is carried on
+/// past the edge's end, and the wing carried is the one whose underside holds the other's side
+/// edge, the arc's, whichever way round the two stand and on nets too. Where both undersides turn
+/// up neither holds the other's edge, nothing says which wing to carry, and the round is refused.
+#[test]
+fn the_carried_wing_is_the_one_that_holds_the_others_edge() {
+    for (at, d) in [(2.0, -5.0), (2.0, 15.0), (2.999, 15.0)] {
+        let under = Under::broken(at, d);
+        let fill = upright() - over_broken([(at, d), (10.0, d)]);
+        let end = under.height(R);
+        for (b, ends) in [
+            (
+                wings(Under::Flat, under),
+                [
+                    Point3::new(5.0 + R, 5.0, 0.0),
+                    Point3::new(5.0, 5.0 + R, end),
+                ],
+            ),
+            (
+                wings(under, Under::Flat),
+                [
+                    Point3::new(5.0 + R, 5.0, end),
+                    Point3::new(5.0, 5.0 + R, 0.0),
+                ],
+            ),
+        ] {
+            let b = split(&b);
+            fills_near(&b, fill, ends, 1e-8);
+            fills_near(&net(&b), fill, ends, 1e-7);
+        }
+    }
+    let (low, high) = (Under::Bent(-5.0), Under::Bent(15.0));
+    for b in [wings(low, high), wings(high, low)] {
+        let b = split(&b);
+        for b in [net(&b), b] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                assert!(rounded(&b, proofs).is_err(), "{proofs:?}");
+            }
+        }
+    }
+}
+
+/// Both undersides on one cylinder, the one along `y` an arc to 2 and then a plane, split through
+/// the vertex or not, the arc along `y` as built or written as a net. The cylinder goes on under
+/// the round past the plane's edge: the round ends on the higher of the two, on the cylinder where
+/// the plane falls below it and on the plane where it rises above.
+#[test]
+fn a_round_between_two_pieces_of_one_arc_ends_on_the_higher_underside() {
+    // a cylinder of the undersides' radius along `x`, touching the plane z = 0 over y = 5
+    let along = Frame::new(Point3::new(-20.0, 5.0, BIG), X, Y).unwrap();
+    let at = |a: f64| Point2::new(BIG * fmath::cos(a), BIG * fmath::sin(a));
+    let half = core::f64::consts::PI;
+    let ring = vec![
+        Segment::arc(Point2::new(0.0, 0.0), at(0.0), at(half), Sense::Forward),
+        Segment::arc(Point2::new(0.0, 0.0), at(half), at(0.0), Sense::Forward),
+    ];
+    let arc = extruded(ring, &along, 40.0);
+    for (d, falls) in [(-5.0, true), (15.0, false)] {
+        let under = Under::broken(2.0, d);
+        let level = joined(&wing_x(Under::Flat), &arc, BooleanOp::Intersect);
+        let core = block([-5.0, -5.0, 0.0], [5.0, 5.0, 10.0]);
+        let whole = joined(
+            &joined(&core, &level, BooleanOp::Union),
+            &wing_y(under),
+            BooleanOp::Union,
+        );
+        let higher = if falls { Under::Belly(0.0) } else { under };
+        let fill = if falls {
+            upright() - over_section(|t| higher.height(t))
+        } else {
+            upright() - over_broken([(2.0, d), (10.0, d)])
+        };
+        let ends = [
+            Point3::new(5.0 + R, 5.0, 0.0),
+            Point3::new(5.0, 5.0 + R, higher.height(R)),
+        ];
+        for b in [split(&whole), whole] {
+            let along_y: Vec<_> = b
+                .faces()
+                .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+                .filter(|f| f.uses().all(|u| u.start().point().x < 5.0 + 1e-6))
+                .map(scx_brep::Face::id)
+                .collect();
+            assert!(!along_y.is_empty());
+            let net = scx_bodyq::nurbs_twin_of(&b, &along_y).unwrap().body;
+            fills_near(&net, fill, ends, 1e-7);
+            if falls {
+                fills_near(&b, fill, ends, 1e-7);
+            }
+        }
+    }
+}
+
 /// Controls: the arc's surface ends the round only where it cuts the running wall's rail, and only
 /// where the other rail leaves onto the arc. No body here is built.
 #[test]

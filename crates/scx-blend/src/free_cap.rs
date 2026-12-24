@@ -2001,6 +2001,28 @@ fn holding_end_face(
     Ok(Some(if longer && second(budget)? { g } else { f }))
 }
 
+/// Whether each of the two end faces at an end, in the supports' order, holds the other's whole
+/// side edge on its surface continued ([`holds_side`]), planes too. `None` at an end on one face.
+///
+/// # Errors
+///
+/// [`PlanError::Exhausted`] and [`PlanError::Stopped`].
+pub(crate) fn holding_ends(
+    body: &Brep,
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[bool; 2]>, PlanError> {
+    let Some((_, [f, g])) = corner::end_faces(body, others, supports) else {
+        return Ok(None);
+    };
+    Ok(Some([
+        holds_side(body, others, supports, (f, g), budget, stop)?,
+        holds_side(body, others, supports, (g, f), budget, stop)?,
+    ]))
+}
+
 /// The side edge of the end face `g`: its edge at the vertex that is not between the two end faces.
 fn side_edge_of<'a>(
     body: &'a Brep,
