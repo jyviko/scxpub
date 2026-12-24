@@ -14509,6 +14509,11 @@ fn once(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
+    // the same beside a curved net, whose kept edge is not built: refused, not rolled past (row
+    // PF7881)
+    if let Some(refused) = crate::outline::curved_side(body, plan, asks, opts, budget, cx.stop)? {
+        return Err(refused);
+    }
     // a lone convex round on an open arc rolled past its face's far rim (row PF5931, the
     // closed rim's analytic roll continued until the arc's end face cuts it): built whole
     if let Some(made) = crate::outline::roll_past(body, plan, asks, opts, budget, cx)? {

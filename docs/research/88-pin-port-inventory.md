@@ -153799,3 +153799,19 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
 `a_strip_that_reaches_the_coincidence_at_an_angle_is_a_crossing`, `half_a_degree_tells_a_piece_from_a_crossing`,
 `sheets_that_pass_at_an_angle_in_a_small_window_are_no_coincident_piece`, `sheets_that_lie_together_in_a_small_window_are_coincident`,
 `a_loft_s_strips_beside_a_pleat_are_no_coincident_piece`.
+## PF7881 as built (2026-12-24): a round beside a curved net does not pass a far edge that is to be kept
+
+- What was wrong: a lone constant round on a straight edge, wider than a side face that is a curved net, rolled past the face's far edge
+  under `EdgeOverflow::KeepEdges`, the default, as under `RollPast`. A block 40 x 20 x 10 with its side bowed out by 0.05, round 12:
+  6747.180549 under both; the ball that touches the far edge leaves 6835.492745. Built since PF6003, which reads a net wall's bent section;
+  refused before it.
+- `outline::curved_side`, asked where `outline::keep` takes nothing: such a round, wider than a face up to a convex far edge parallel to
+  the round's, that face a net not proved a plane, is refused, `RollWhy::FarEdge` naming that edge, or `TooLarge` with the size
+  that fits where one is found. `RollPast` builds as before.
+- Truth, in `tests/curved_side_edge.rs`: a disc on the top pushed against the side's profile, no kernel code.
+- Not taken: a flat face passed beside a curved support still rolls past under both settings, as before PF6003 and as in the pin
+  (`a_round_on_a_traced_wall_takes_the_true_corner`, r 2: 118.379448). A net proved a plane still rolls past by default (row PF7157); a law, a chamfer and several edges do so on planes too.
+- Open, another fault (row PF7920): over a side creased outward by 22.6 degrees, rounds of 5.5 and 6 are built 45.15 and 91.75 mm3 too large under both
+  settings, before PF6003 too. The ball rolls on the half beside the edge and cuts into the other. The Full check names that crease on the block itself.
+- sampled: none. retries: none. slow-downs: one proof of a net as a plane on a lone round wider than that net. No pin function
+  was ported.
