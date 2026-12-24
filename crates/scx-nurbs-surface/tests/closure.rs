@@ -25,8 +25,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::closure::join_lines;
 use scx_nurbs_surface::closure::{
-    BASIS, End, JOIN_ANGLE_DEG, Join, Order, Tol, closes, closure, ends_within, join, knot_joins,
-    periodic, third_join,
+    BASIS, End, JOIN_ANGLE_DEG, Join, Order, Tol, closed_exactly, closed_exactly_axis, closes,
+    closure, ends_within, join, knot_joins, periodic, third_join,
 };
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
@@ -182,7 +182,8 @@ fn a_cylinders_seam_is_one_curve_exactly() {
     let s = cylinder(2.0);
     assert!(ends_within(&s, ParamAxis::U, 0.0));
     assert!(!ends_within(&s, ParamAxis::V, 0.5));
-    assert!(ends_within(&s, ParamAxis::V, 1.0));
+    // a unit apart exactly: the certificate is rounded outward
+    assert!(ends_within(&s, ParamAxis::V, 1.0 + 1e-12));
     assert!(closes(&s, ParamAxis::U, Tol::Scaled));
     assert!(!closes(&s, ParamAxis::V, Tol::Scaled));
 }
@@ -564,12 +565,14 @@ fn the_copies_of_a_periodic_net_are_the_surface_past_its_cut() {
 
 /// A net whose end rows are apart by what a stated period allows, its first span short: the
 /// copies past its cut are within the stated bounds of it, in the points, the first partials and
-/// the mixed one, with weights and without, and the bounds are of the size that is reached.
+/// the mixed one, with weights and without, and the bounds are of the size that is reached. The
+/// last case's ends share their points and not their weights, which move the net by themselves
+/// (row `PF7922`: they were taken to stay, and the bounds were all 0); its bounds hold for any
+/// net of that reach, and this one comes to less of them.
 #[test]
 fn the_copies_bounds_hold_where_the_ends_are_apart() {
     use scx_nurbs::Approach::Above;
     // Round and back, the last point a little off the first, in two directions.
-    let off = 5.0e-8;
     let ring = [
         [3.0, 0.0],
         [3.0, 0.02],
@@ -580,26 +583,38 @@ fn the_copies_bounds_hold_where_the_ends_are_apart() {
         [3.0, 0.0],
     ];
     let heights = [(1.0, 0.0), (1.5, 1.0), (1.2, 2.0), (0.8, 4.0)];
-    let pts: Vec<P> = ring
-        .iter()
-        .enumerate()
-        .flat_map(|(i, [x, y])| {
-            heights.iter().enumerate().map(move |(j, (w, z))| {
-                let d = if i == 6 { off } else { 0.0 };
-                // Opposite ways at neighbours: the most the partial across can move.
-                let d = if j % 2 == 0 { d } else { -d };
-                [w * x + d, w * y, *z]
+    let points = |off: f64| -> Vec<P> {
+        ring.iter()
+            .enumerate()
+            .flat_map(|(i, [x, y])| {
+                heights.iter().enumerate().map(move |(j, (w, z))| {
+                    let d = if i == 6 { off } else { 0.0 };
+                    // Opposite ways at neighbours: the most the partial across can move.
+                    let d = if j % 2 == 0 { d } else { -d };
+                    [w * x + d, w * y, *z]
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
     let weights: Vec<f64> = (0..28)
         .map(|k| [1.0, 1.6, 0.7, 1.2][k % 4] * [1.0, 0.8, 1.3][(k / 4) % 3])
         .collect();
-    for w in [None, Some(weights)] {
+    let moved: Vec<f64> = (weights.iter().enumerate())
+        .map(|(k, w)| match (k < 24, k % 2) {
+            (true, _) => *w,
+            (false, 0) => w * (1.0 + 1e-9),
+            (false, _) => w * (1.0 - 1e-9),
+        })
+        .collect();
+    for (off, w, loose) in [
+        (5.0e-8, None, 30.0),
+        (5.0e-8, Some(weights), 30.0),
+        (0.0, Some(moved), 1000.0),
+    ] {
         let s = NurbsSurface::new(
             kv(2, &[0.0, 0.0, 0.0, 0.01, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0]),
             kv(2, &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]),
-            Net::new(7, 4, pts.clone()).unwrap(),
+            Net::new(7, 4, points(off)).unwrap(),
             w.map(|w| Net::new(7, 4, w).unwrap()),
         )
         .unwrap();
@@ -633,7 +648,7 @@ fn the_copies_bounds_hold_where_the_ends_are_apart() {
             let bounds = [r.gap, r.slopes[0], r.slopes[1], r.twist];
             for (m, b) in most.iter().zip(bounds) {
                 assert!(
-                    *m <= b * (1.0 + 1e-3) && b <= 30.0 * m,
+                    *m <= b * (1.0 + 1e-3) && b <= loose * m,
                     "{most:?} {bounds:?}"
                 );
             }
@@ -919,15 +934,123 @@ fn the_gap_at_a_cut_reads_the_homogeneous_points_under_unequal_weights() {
     let s = loop_with_ends([[one; 2]; 2], [[1.5; 2], [below; 2]], 1.0);
     stored_as_one(&s);
     let gap = gap_both_ways(&s);
-    // each quotient is enclosed to a float either side
-    assert!((0.66 * STEP..6.0 * STEP).contains(&gap), "{gap}");
+    let apart = 2.0 / 3.0 * STEP;
+    assert!((gap - apart).abs() <= 1e-9 * apart, "{gap}");
 
     let two = 1.5 * FAR + 2.0 * STEP;
     let s = loop_with_ends([[one, 2.0 * two], [one, two]], [[1.5, 3.0], [1.5; 2]], 0.0);
     stored_as_one(&s);
     let gap = gap_both_ways(&s);
     // the bound: the last weight half its twin, so twice the row's length of `2 d / 3`
+    // (the quotients under weights 1.5 and 3 are enclosed to a few floats)
     assert!((4.0 / 3.0 * STEP..8.0 * STEP).contains(&gap), "{gap}");
+}
+
+/// Whether the ends of `s` are one curve to `tol`, the same along either axis.
+fn within_both_ways(s: &NurbsSurface<3>, tol: f64) -> bool {
+    let within = ends_within(s, ParamAxis::U, tol);
+    assert_eq!(ends_within(&s.swapped(), ParamAxis::V, tol), within);
+    within
+}
+
+/// Row `PF7922` (review 1241F): no closure is stated past what evaluation reads. The prism above,
+/// whichever end holds the larger numerator and on either side of the origin, stores one row of
+/// control points at both ends and is open by `d / 1.5`: it is not closed exactly nor within less,
+/// it takes its period as closed to rounding, and its copies state the gap and stay within it.
+/// The same numerators at both ends are closed exactly.
+#[test]
+fn a_closure_is_proved_on_the_homogeneous_points() {
+    let (one, two) = (1.5 * FAR + STEP, 1.5 * FAR + 2.0 * STEP);
+    let apart = STEP / 1.5;
+    for (a, b) in [(one, two), (two, one), (-one, -two), (-two, -one)] {
+        let s = loop_with_ends([[a; 2], [b; 2]], [[1.5; 2]; 2], 1.0);
+        assert_eq!(s.points().get(0, 0), s.points().get(4, 0));
+        for tol in [0.0, 2e-5, apart * (1.0 - 1e-12)] {
+            assert!(!within_both_ways(&s, tol), "{tol}");
+        }
+        assert!(within_both_ways(&s, apart * (1.0 + 1e-12)));
+        for (s, axis) in [(s.clone(), ParamAxis::U), (s.swapped(), ParamAxis::V)] {
+            assert_eq!(closed_exactly(&s, axis), None);
+            assert_eq!(closed_exactly_axis(&s), None);
+            let s = s.with_period(axis).unwrap();
+            let r = s.repeated(axis, 0..=1).unwrap();
+            assert!(apart <= r.gap && r.gap <= apart * (1.0 + 1e-12));
+            assert!(r.slopes.iter().all(|&m| m > 0.0));
+            // the copies hold the net's homogeneous points as they are
+            let x = r.surface.weighted_points().unwrap();
+            let far = match axis {
+                ParamAxis::U => x.get(4, 0),
+                ParamAxis::V => x.get(0, 4),
+            };
+            assert_eq!(far.unwrap()[0], b);
+        }
+        let s = loop_with_ends([[a; 2]; 2], [[1.5; 2]; 2], 1.0);
+        assert!(within_both_ways(&s, 0.0));
+        assert_eq!(closed_exactly_axis(&s), Some((ParamAxis::U, 1.0)));
+        assert_eq!(closed_exactly_axis(&s.swapped()), Some((ParamAxis::V, 1.0)));
+        let r = s.with_period(ParamAxis::U).unwrap();
+        assert_eq!(r.repeated(ParamAxis::U, 0..=1).unwrap().gap, 0.0);
+    }
+}
+
+/// Row `PF7922`: ends closed to rounding only, one numerator a float from its twin, take their
+/// period and are not closed exactly.
+#[test]
+fn ends_a_rounding_apart_take_the_period_and_are_not_closed_exactly() {
+    let one = 1.5 * FAR + STEP;
+    let s = loop_with_ends([[one; 2], [one, one.next_up()]], [[1.5; 2]; 2], 1.0);
+    assert_eq!(closed_exactly(&s, ParamAxis::U), None);
+    assert!(!within_both_ways(&s, 0.0));
+    assert!(s.with_period(ParamAxis::U).is_ok());
+}
+
+/// Row `PF7922` (review 1241F): the scale a period is proved to is not overclaimed at its edge.
+/// Ends at `-2^-90` and at the scale `s` are `s + 2^-90` apart, which rounds to `s`: no period, at
+/// the scale of [`NurbsSurface::with_period`] and of [`NurbsSurface::with_stated_period`], in either
+/// order, with weights of 1 and without. A little less than the scale takes it.
+#[test]
+fn ends_apart_by_a_hair_more_than_the_scale_take_no_period() {
+    let hair = -(2.0_f64.powi(-90));
+    let net = |x: [f64; 2], rational: bool| {
+        let row = |x: f64, y: f64| vec![[x, y, 0.0], [x, y, 1.0]];
+        let rows = vec![row(x[0], 0.0), row(1.0, 0.0), row(0.0, 1.0), row(x[1], 0.0)];
+        let ones = vec![vec![1.0; 2]; 4];
+        surface(
+            kv(1, &[0.0, 0.0, 0.25, 0.5, 1.0, 1.0]),
+            kv(1, &[0.0, 0.0, 1.0, 1.0]),
+            &rows,
+            rational.then_some(&ones[..]),
+        )
+    };
+    // the largest coordinate is 1
+    let own = 1000.0 * scx_num::math::EFF_ZERO * (1.0 + 1.0);
+    let stated = 1e-8 * (1.0 + 1.0);
+    let takes = |s: &NurbsSurface<3>, axis, at_own: bool| {
+        let s = s.clone();
+        if at_own {
+            s.with_period(axis)
+        } else {
+            s.with_stated_period(axis)
+        }
+        .is_ok()
+    };
+    for (scale, at_own) in [(own, true), (stated, false)] {
+        assert_eq!(scale - hair, scale);
+        for rational in [false, true] {
+            for (x, closed) in [
+                ([hair, scale], false),
+                ([scale, hair], false),
+                ([0.0, scale * (1.0 - 1e-12)], true),
+                ([scale * (1.0 - 1e-12), 0.0], true),
+                ([0.0, scale * (1.0 + 1e-12)], false),
+            ] {
+                let s = net(x, rational);
+                assert_eq!(takes(&s, ParamAxis::U, at_own), closed, "{x:?} {rational}");
+                let s = s.swapped();
+                assert_eq!(takes(&s, ParamAxis::V, at_own), closed, "{x:?} {rational}");
+            }
+        }
+    }
 }
 
 /// The cylinder with its u knots scaled to `[a, b]` (`a + t (b - a)` for the circle's `t`).

@@ -15,17 +15,23 @@
 
 mod common;
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use common::{Side, cylinder, frame, p, torus, v, world};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::fmath::{atan2, cos, hypot, sin};
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_ssi::general::{Branch, CurveBound, End, Ends, NodeKind, Traced};
+use scx_ssi::general::{
+    Branch, CurveBound, End, Ends, NodeKind, OnSurface, Traced, intersect_within_under,
+};
 use scx_ssi::{Answer, intersect};
+use scx_surface::Surface;
 
 const TOL: f64 = 1e-6;
 const BIG: f64 = 10.0;
@@ -33,6 +39,9 @@ const SMALL: f64 = 2.0;
 /// The resolution of the node case: at `1e-6` the node's place, `sqrt` of the rounding of
 /// the torus's equation, is past a quarter of the bar (80 BL15s as built, Open).
 const NODE_TOL: f64 = 1e-4;
+/// How far a curve may stand from either wall in the near-tangent pairs, half their resolution
+/// (row PF7795).
+const NEAR: f64 = 1e-5;
 
 fn root(p: &mut [usize], mut i: usize) -> usize {
     while p[i] != i {
@@ -524,4 +533,182 @@ fn a_post_past_the_equator_claims_no_curve_where_there_is_none() {
     }
     wrong.truncate(8);
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A round of 0.6 on an arc of 10 that ends `4e-8` off tangent of a cylinder of 42 (row PF7795,
+/// `scx-blend`'s `round_end_near_tangent`): the pair and its extents, moved by `off` in each
+/// parameter. The inner equator (radius 10) passes the cylinder by `miss`, over it (positive)
+/// or short of it.
+fn near(miss: f64, off: f64, turned: bool) -> [Side; 2] {
+    let d = 52.0 - miss;
+    let ring = torus(
+        world(),
+        10.6,
+        0.6,
+        Sense::Forward,
+        [PI - 0.4 + off, PI + 0.6 + off],
+        [PI - 0.4 + off, PI + 1.9 + off],
+    );
+    let f = if turned {
+        frame(p(-d, 0.0, 3.0), v(0.0, 0.0, -1.0), v(0.0, 1.0, 0.0))
+    } else {
+        frame(p(-d, 0.0, -3.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0))
+    };
+    let at = if turned { 0.5 * PI } else { 0.0 };
+    let wall = cylinder(f, 42.0, Sense::Forward, [at - 0.3, at + 0.3], [0.0, 6.0]);
+    [ring, wall]
+}
+
+fn traced([a, b]: [&Side; 2], proofs: Proofs) -> Traced {
+    let res = Resolution::new(Length::from_mm(2.0 * NEAR)).unwrap();
+    intersect_within_under(
+        &a.surface,
+        &a.extent,
+        &b.surface,
+        &b.extent,
+        [Accuracy::ZERO; 2],
+        res,
+        res.approx(),
+        proofs,
+        &mut Budget::new(20_000_000),
+        &Stop::new(),
+    )
+    .unwrap()
+    .settle_with(|_| ())
+}
+
+/// How far `q` stands from the surfaces of [`near`]: the torus, then the cylinder.
+fn off_both(miss: f64, q: Point3) -> [f64; 2] {
+    [
+        (hypot(hypot(q.x, q.y) - 10.6, q.z) - 0.6).abs(),
+        (hypot(q.x + 52.0 - miss, q.y) - 42.0).abs(),
+    ]
+}
+
+/// Row PF7795: where the circle of the cylinder comes within the resolution of the torus's inner
+/// equator the crossing turns in a knee, and which curves are given does not depend on the last
+/// digits of the extents, on the order of the two or on how the cylinder's frame stands. Every
+/// curve states its distance from both walls over its whole length, within the resolution, and
+/// holds it between its knots too. Both sides of tangency, both modes.
+#[test]
+fn a_near_tangent_pair_is_cut_alike_whatever_its_box_s_last_digits() {
+    for miss in [4e-8, -4e-8, 0.9 * NEAR, -0.9 * NEAR] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let mut first: Option<Vec<usize>> = None;
+            for off in [0.0, 4e-10, -4e-10] {
+                for turned in [false, true] {
+                    let [a, b] = near(miss, off, turned);
+                    for (k, pair) in [[&a, &b], [&b, &a]].into_iter().enumerate() {
+                        let what = format!("{miss:e} {proofs:?} {off:e} {turned} {k}");
+                        let t = traced(pair, proofs);
+                        let mut sizes: Vec<usize> = Vec::new();
+                        for br in &t.branches {
+                            sizes.push(br.curve.knots().len());
+                            let mut claim = [0.0; 2];
+                            for (c, s) in claim.iter_mut().zip(br.certificate.on_surface) {
+                                if let OnSurface::Within(w) = s {
+                                    *c = w.mm();
+                                }
+                                assert!(*c <= NEAR, "{what}: {c:e}");
+                            }
+                            if k == 1 {
+                                claim.swap(0, 1);
+                            }
+                            let curve = Curve::Nurbs(Arc::clone(&br.curve));
+                            for w in br.curve.knots().windows(2) {
+                                for i in 0..=8 {
+                                    let s = w[0] + (w[1] - w[0]) * f64::from(i) / 8.0;
+                                    let q = curve.point(s);
+                                    for (d, c) in off_both(miss, q).into_iter().zip(claim) {
+                                        assert!(d <= c + 1e-12, "{what} at {s}: {d:e} of {c:e}");
+                                    }
+                                }
+                            }
+                        }
+                        assert!(!sizes.is_empty(), "{what}");
+                        sizes.sort_unstable();
+                        println!("NEAR {what}: {sizes:?} nodes {}", t.nodes.len());
+                        let want = first.get_or_insert_with(|| sizes.clone());
+                        assert_eq!(*want, sizes, "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Just past the resolution of tangency, on each side, the pair is the general method's as
+/// before; just within it is the closed form's.
+#[test]
+fn a_pair_past_the_resolution_of_tangency_is_still_traced() {
+    for miss in [1.1 * NEAR, -1.1 * NEAR] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let [a, b] = near(miss, 0.0, false);
+            let t = traced([&a, &b], proofs);
+            println!("PAST {miss:e} {proofs:?}: {} branches", t.branches.len());
+            assert!(!t.branches.is_empty(), "{miss:e} {proofs:?}");
+            for br in &t.branches {
+                let curve = Curve::Nurbs(Arc::clone(&br.curve));
+                for i in 0..=200 {
+                    let ks = br.curve.knots();
+                    let (lo, hi) = (ks[0], ks[ks.len() - 1]);
+                    let q = curve.point(lo + (hi - lo) * f64::from(i) / 200.0);
+                    for d in off_both(miss, q) {
+                        assert!(d <= NEAR, "{miss:e} {proofs:?}: {d:e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same pairs with the cylinder a net, which has no closed form: the general method's, whose
+/// curves stand within the resolution of both walls, or refused; never a curve off a wall.
+#[test]
+fn a_near_tangent_net_twin_stands_on_both_walls() {
+    for miss in [
+        4e-8,
+        -4e-8,
+        0.9 * NEAR,
+        -0.9 * NEAR,
+        1.1 * NEAR,
+        -1.1 * NEAR,
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let [a, b] = near(miss, 0.0, false);
+            let net = Surface::Nurbs(Arc::new(b.surface.to_nurbs(&b.extent).unwrap()));
+            let res = Resolution::new(Length::from_mm(2.0 * NEAR)).unwrap();
+            let got = intersect_within_under(
+                &a.surface,
+                &a.extent,
+                &net,
+                &b.extent,
+                [Accuracy::ZERO; 2],
+                res,
+                res.approx(),
+                proofs,
+                &mut Budget::new(20_000_000),
+                &Stop::new(),
+            );
+            let t = match got {
+                Ok(t) => t.settle_with(|_| ()),
+                Err(e) => {
+                    println!("NET {miss:e} {proofs:?}: {:?}", e.error);
+                    continue;
+                }
+            };
+            println!("NET {miss:e} {proofs:?}: {} branches", t.branches.len());
+            for br in &t.branches {
+                let curve = Curve::Nurbs(Arc::clone(&br.curve));
+                for w in br.curve.knots().windows(2) {
+                    for i in 0..=8 {
+                        let q = curve.point(w[0] + (w[1] - w[0]) * f64::from(i) / 8.0);
+                        for d in off_both(miss, q) {
+                            assert!(d <= NEAR, "{miss:e} {proofs:?}: {d:e}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -1047,15 +1047,14 @@ fn slotted() -> scx_make::Made<scx_make::ExtrudeFaces> {
 
 #[test]
 fn a_slot_floor_moved_out_through_the_far_wall_is_refused_not_built_inside_out() {
-    // The floor moved 15 down lies at y = -5, past the plate's y = 0 side: each cap's one
-    // loop runs across that side twice, and the true body (the plate cut in two) is not a
-    // replacement's. It refuses by name.
+    // The floor moved 15 down lies at y = -5, past the plate's y = 0 side: the true body is
+    // the plate cut in two. It refuses by name, as SolidCraft does (#36456).
     let m = slotted();
     let floor = m.faces.walls[0][4];
     match mv(&m.body, &[floor], t(0.0, -15.0, 0.0)) {
-        Err(LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::LoopCrossesItself {
-            face,
-        }))) => assert!(face == m.faces.start || face == m.faces.end, "{face:?}"),
+        Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::Separates { faces }))) => {
+            assert_eq!(faces, [floor]);
+        }
         other => panic!("{:?}", other.map(|d| d.report.work)),
     }
     // Moved 6 down (the floor on y = 4) it is the deeper slot, and its caps are clear.
@@ -1097,20 +1096,18 @@ fn drum_two_pockets(top: f64) -> (Brep, FaceId) {
 }
 
 #[test]
-fn pockets_raised_until_they_overlap_on_a_curved_wall_are_refused() {
-    // Raising the first pocket's top from 58 to 64 runs it into the second pocket (62 to
-    // 70): the two rims cross on the drum's wall. Unchecked this built a solid whose pocket
-    // walls cross each other 2 deep (the check's `faces_cross`).
+fn pockets_raised_until_they_overlap_on_a_curved_wall_become_one() {
+    // Raising the first pocket's top from 58 to 64 runs it into the second pocket (62 to 70),
+    // which has the same section: the drum less the two run together (#36456). By the pocket's
+    // side alone the two rims crossed on the drum's wall, a refusal until PF7149.
     let (body, wall) = drum_two_pockets(58.0);
-    match mv(&body, &[wall], t(0.0, 0.0, 6.0)) {
-        Err(LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::LoopsCross { face }))) => {
-            assert!(
-                matches!(body.face(face).unwrap().surface(), Surface::Cylinder(_)),
-                "{face:?}"
-            );
-        }
-        other => panic!("{:?}", other.map(|d| d.report.work)),
-    }
+    // Raised by 3 it takes three slices of its section; to the second pocket's foot, four.
+    let slices = vol(&body) - vol(&drum_two_pockets(61.0).0);
+    let want = vol(&body) - slices * 4.0 / 3.0;
+    let made = mv(&body, &[wall], t(0.0, 0.0, 6.0)).unwrap().body;
+    assert!((vol(&made) - want).abs() < 1e-9 * want);
+    let report = with_cx(|cx| scx_check::check(&made, cx, scx_check::Scope::Full).unwrap());
+    assert!(report.is_clean(), "{report:?}");
     // Raised by 3 (to 61) the pockets stay apart: the body is the one cut that way.
     let (want, _) = drum_two_pockets(61.0);
     moved(&body, &[wall], t(0.0, 0.0, 3.0), vol(&want));

@@ -2118,6 +2118,105 @@ fn miss(s: &Surface, q: Point3) -> f64 {
     .abs()
 }
 
+/// PF7630: a mouth's lines on a narrow plane face leaning well off the axis. The face clips them
+/// by their feet, so they run on past the heights it spans; they still end within the zone of it.
+#[test]
+fn a_mouth_on_a_narrow_leaning_strip_stays_within_the_zone() {
+    let zone = 1e-5;
+    let acc = Accuracy::new(Length::from_mm(zone)).unwrap();
+    let res = Resolution::new(Length::from_mm(zone)).unwrap();
+    let pin = cylinder(world(), 2.0, Sense::Forward, [0.0, TAU], [-3.0, 3.0]);
+    for slope in [-0.6, 0.6] {
+        let strip = plane_side(
+            frame(p(2.0, 0.0, 0.0), v(0.8, 0.0, slope), v(0.0, 1.0, 0.0)),
+            [-2.5, 2.5],
+            [-0.5 * zone, 0.5 * zone],
+        );
+        for (a, b) in [(&pin, &strip), (&strip, &pin)] {
+            let ans = analytic::opened(
+                &a.surface,
+                &a.extent,
+                &b.surface,
+                &b.extent,
+                [acc, acc],
+                res,
+            )
+            .unwrap_or_else(|| panic!("{slope}: no mouth"));
+            let (curves, _) = pieces("strip", ans);
+            assert_eq!(curves.len(), 2, "{slope}: {curves:?}");
+            for c in &curves {
+                let far = [c.span.min(), c.span.max()]
+                    .map(|t| miss(&strip.surface, c.curve.point(t)))
+                    .into_iter()
+                    .fold(0.0, f64::max);
+                assert!(
+                    (far - zone).abs() <= 1e-9 * zone && c.near.mm() <= zone * (1.0 + 1e-9),
+                    "{slope}: {far} off, record {}",
+                    c.near.mm()
+                );
+            }
+        }
+    }
+}
+
+/// PF7630: the near end of a mouth's lines on a plane leaning 0.96 along the axis. The lines stand
+/// `0.52` zones off the plane at the shared heights' near end, so a plane face ending there ends
+/// them `0.96 * 0.52 / 0.28^2 = 6.37` zones short, past all of the `0.5` zones shared: no mouth.
+/// Where the cylinder ends them at both ends instead, over heights the tolerance tells from a
+/// point, they fill the heights and the mouth stands.
+#[test]
+fn a_mouth_whose_lines_a_steep_plane_face_ends_short_is_none() {
+    let zone = 1e-5;
+    let acc = Accuracy::new(Length::from_mm(zone)).unwrap();
+    let res = Resolution::new(Length::from_mm(zone)).unwrap();
+    // Heights of the case as given, mirrored with the plane where `z` is -1.
+    let heights = |z: f64, [a, b]: [f64; 2]| [(z * a).min(z * b), (z * a).max(z * b)];
+    for (x, z) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        let f = frame(p(2.0 * x, 0.0, 0.0), v(0.28 * x, 0.0, 0.96 * z), Vec3::Y);
+        for (wall, plane, lines) in [
+            ([-0.25 * zone, 3.0], [-3.0 * zone, 0.25 * zone], 0),
+            ([-0.51 * zone, 0.51 * zone], [-3.0 * zone, 3.0 * zone], 2),
+        ] {
+            let pin = cylinder(world(), 2.0, Sense::Forward, [0.0, TAU], heights(z, wall));
+            let rise = f.y().z;
+            let strip = plane_side(
+                f,
+                [-2.5, 2.5],
+                heights(rise.signum(), heights(z, plane).map(|h| h / rise.abs())),
+            );
+            for (a, b) in [(&pin, &strip), (&strip, &pin)] {
+                let ans = analytic::opened(
+                    &a.surface,
+                    &a.extent,
+                    &b.surface,
+                    &b.extent,
+                    [acc, acc],
+                    res,
+                );
+                if lines == 0 {
+                    assert!(ans.is_none(), "{x} {z}: {ans:?}");
+                    continue;
+                }
+                let ans = ans.unwrap_or_else(|| panic!("{x} {z}: no mouth"));
+                let (curves, _) = pieces("steep strip", ans);
+                assert_eq!(curves.len(), lines, "{x} {z}: {curves:?}");
+                for c in &curves {
+                    let ends = [c.span.min(), c.span.max()].map(|t| c.curve.point(t));
+                    let tall = (ends[1].z - ends[0].z).abs();
+                    let far = ends
+                        .map(|q| miss(&strip.surface, q))
+                        .into_iter()
+                        .fold(0.0, f64::max);
+                    assert!(
+                        (tall - 1.02 * zone).abs() <= 1e-9 * zone && far <= zone * (1.0 + 1e-9),
+                        "{x} {z}: {tall} tall, {far} off"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// PF2995: every curve of an opened mouth (two parallel cylinders touching, side by side or
 /// one inside the other, a plane along a cylinder, a plane on a sphere) records a bound on
 /// its distance from both surfaces that no point of it, evaluated in plain `f64`, passes

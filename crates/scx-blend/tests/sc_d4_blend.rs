@@ -1262,6 +1262,28 @@ fn a_slot_foot_and_the_upright_edge_at_its_floor_s_end_are_chamfered_together() 
         let both = made(&b, &[foot.clone(), upright(&b, -2.0)]);
         sound(&format!("both, C {c}"), &both);
         assert_eq!(both.faces().len(), faces, "C {c}: faces");
+        // asked flat (row PF7424), it is the same corner: the floor's end is an arc
+        let options = BlendOptions {
+            mixed_chamfers: scx_blend::MixedChamfers::Flat,
+            ..BlendOptions::default()
+        };
+        let asks = [foot.clone(), upright(&b, -2.0)];
+        let flat = with_cx(|cx| blend_with(&b, &asks, &options, cx))
+            .unwrap_or_else(|e| panic!("C {c}, flat asked: {e:?}"))
+            .done;
+        assert!(
+            (vol(&flat.body) - vol(&both)).abs() < 1e-9,
+            "C {c}, flat asked"
+        );
+        let named = flat.report.warnings.iter().any(|w| {
+            matches!(
+                w.kind,
+                scx_brep::op::WarningKind::PickNotHonoured {
+                    why: scx_brep::op::NotHonoured::FlatChamferCorner { .. }
+                }
+            )
+        });
+        assert!(named, "C {c}: {:?}", flat.report.warnings);
         // the foot's fill stands c up the wall at the upright edge's end
         let first = made(&b, &[foot]);
         let then = made(&first, &[upright(&first, 0.5 * (c - 4.0))]);

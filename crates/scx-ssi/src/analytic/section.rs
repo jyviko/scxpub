@@ -356,6 +356,30 @@ pub(super) fn cut_heights(face: [f64; 2], span: [f64; 2]) -> Option<[f64; 2]> {
     (v0 <= v1).then_some([v0, v1])
 }
 
+/// The ends of a line along a cylinder's wall as a plane face and the cylinder's own clip it
+/// (PF7630), heights from some middle; the first past the second where they leave nothing. `off`
+/// is the line's signed distance from the plane at that middle, `nz` and `s` the plane normal's
+/// parts along the axis and across it, `face` the cylinder face's heights and `span` the plane
+/// face's.
+///
+/// The plane face clips the line by the line's projection onto the plane, not by its height.
+/// `t` along the line it stands `off + nz t` from the plane, so its foot is at
+/// `t - nz (off + nz t) = s^2 t - nz off`. The line therefore does not end with the heights the
+/// two faces share, nor evenly about them: past each end the plane face sets it runs on, or
+/// stops short, by `nz / s^2` times its distance from the plane there. For a plane along the axis
+/// that is nothing; for a narrow face nearly square to it the line can lie wholly to one side of
+/// the heights it was read over.
+fn line_ends(off: f64, (nz, s): (f64, f64), face: [f64; 2], span: [f64; 2]) -> [f64; 2] {
+    let along = |h: f64| (h + nz * off) / (s * s);
+    [face[0].max(along(span[0])), face[1].min(along(span[1]))]
+}
+
+/// Whether a line clipped to `ends` ([`line_ends`]) ends more than `tol` past the heights
+/// `shared` by the two faces.
+fn runs_on(ends: [f64; 2], shared: [f64; 2], tol: f64) -> bool {
+    shared[0] - ends[0] > tol || ends[1] - shared[1] > tol
+}
+
 /// A cylinder: an ellipse, a circle, two lines or a tangent line; its face over `se` read
 /// only over the heights `span` (a plane face's, [`heights`]; unbounded for a whole plane).
 pub(super) fn cylinder(
@@ -404,9 +428,6 @@ pub(super) fn cylinder(
         let delta = |v: f64| (d - nz * v) / s;
         let half = |dl: f64| ((r - dl.abs()) * (r + dl.abs())).max(0.0).sqrt();
         let dm = delta(vm);
-        if dm.abs() - r > tol {
-            return Some(());
-        }
         // The plane within the tolerance of the generator at the deepest over the whole
         // height (row PF839): one tangent line, by the depth rule. The depth `s (r - |delta|)`
         // is linear in `v` while the plane stays on one side of the axis, so its two ends
@@ -416,23 +437,43 @@ pub(super) fn cylinder(
         // within 1e-9 of the generator.
         let ends = [delta(v0), delta(v1)];
         let one_side = ends[0].signum() == ends[1].signum();
-        let thin = one_side && ends.iter().all(|dl| (s * (r - dl.abs())).abs() <= tol);
-        let tangent = |found: &mut Found| {
-            let deepest = scale(e_r, dm.signum());
-            let dir =
-                touched_end([u0, u1], deepest, |c| s * (r * c - dm.abs()), tol).unwrap_or(deepest);
+        let near = |dl: f64| (s * (r - dl.abs())).abs() <= tol;
+        let touch = one_side && ends.iter().all(|&dl| near(dl));
+        let deepest = scale(e_r, dm.signum());
+        // The line proposed, its direction in the axes: the wall's deepest generator, or the
+        // face's own end, which stands elsewhere. That very line is held to the tolerance twice:
+        // over the shared heights it lies within `tol` of the plane, and as clipped it ends no
+        // more than `tol` past them ([`runs_on`]). The distance is linear along it, so the ends
+        // bound both, and nowhere is it `2 tol` off the plane. `None` where it fails: then the
+        // section itself is the answer, never a miss.
+        let line = || {
+            let end = touched_end([u0, u1], deepest, |c| s * (r * c - dm.abs()), tol);
+            let c = end.map_or(1.0, |e| e[0] * deepest[0] + e[1] * deepest[1]);
+            let off = |dl: f64| s * (r * c - dl * dm.signum());
+            let from = |[a, b]: [f64; 2]| [a - vm, b - vm];
+            let (face, span, shared) = (from(face), from(span), from([v0, v1]));
+            let held = ends.iter().all(|&dl| off(dl).abs() <= tol)
+                && !runs_on(
+                    line_ends(dm.signum() * off(dm), (nz, s), face, span),
+                    shared,
+                    tol,
+                );
+            held.then_some(end.unwrap_or(deepest))
+        };
+        let tangent = |dir: [f64; 3], found: &mut Found| {
             let at = add(scale(dir, r), scale(Z, vm));
             found.line(axes.point(at), axes.z, Tangent)
         };
-        if thin {
-            tangent(found)?;
+        if touch && let Some(dir) = line() {
+            tangent(dir, found)?;
             return Some(());
         }
-        if one_side && ends.iter().all(|&dl| half(dl) <= tol) {
+        // A touch no line stands for is not a miss: its section is read below.
+        if one_side && !touch && ends.iter().all(|&dl| half(dl) <= tol) {
             // Both ends on one side of the axis, each missing the cylinder or dipping into it
             // by a chord no wider than the tolerance (half-width `sqrt(2 r depth)` at most
             // `tol`: no mouth the resolution can tell from a touch), and one standing off it
-            // past the tolerance (else `thin`). The depth is linear in `v` there, so between
+            // past the tolerance (else `touch`). The depth is linear in `v` there, so between
             // the ends the plane dips no deeper than at them, and nowhere is it within the
             // tolerance of the generator from end to end. No section: the depth rule's tangent
             // line would stand past the tolerance at the far end (PF3259: a hole leaning 1e-6
@@ -447,22 +488,40 @@ pub(super) fn cylinder(
             return Some(());
         }
         let hm = half(dm);
-        if (half(delta(v0)) - hm)
-            .abs()
-            .max((half(delta(v1)) - hm).abs())
-            <= tol
+        // A line of the plane at `vm`, as the plane face clips it, reaches `hh / s^2` from there
+        // (the foot in [`line_ends`], `off` 0), where it stands `|nz| hh / s^2` off the plane:
+        // within the tolerance.
+        //
+        // The section at height `v` is `(delta(v), +-half(delta(v)))` across the axis, on the
+        // circle of radius `r`; the generator is its point at `vm`. Both coordinates count: a
+        // narrow overlap about the axis has equal half-chords at its ends while the section
+        // runs across the generator (PF7630). The ends bound the whole overlap: `delta` is
+        // linear in `v`, each side's point `r (cos a, +-sin a)` keeps to its half circle, `a`
+        // in `[0, pi]` monotone in `delta`, and the chord `2 r sin(|a - a_m| / 2)` grows with
+        // `|a - a_m|` up to `pi`. Past `|delta| = r` there is no section, and the end's
+        // `hypot` with a half-chord of 0 only grows from its value at `r`. A middle past `r` has
+        // `hm = 0`, and its squared distance from the section, `r^2 + dm^2 - 2 dm delta`, is
+        // linear in `delta`: largest at an end too.
+        if nz.abs() * hh <= tol * s * s
+            && ends
+                .iter()
+                .all(|&dl| fmath::hypot(dl - dm, half(dl) - hm) <= tol)
         {
-            if s * (r - dm.abs()) <= tol {
-                // The lines no deeper than the tolerance into the cylinder between them
-                // (or a miss within it): one tangent line at the deepest.
-                tangent(found)?;
-            } else {
+            // The lines no deeper than the tolerance into the cylinder between them (or a miss
+            // within it): one tangent line at the deepest, where it stands. Where it does not,
+            // the two lines do, which lie in the plane at `vm`, if they are two; else the ellipse.
+            let shallow = s * (r - dm.abs()) <= tol;
+            if shallow && let Some(dir) = line() {
+                tangent(dir, found)?;
+                return Some(());
+            }
+            if !shallow || hm > tol {
                 for side in [1.0, -1.0] {
                     let at = add(add(scale(e_r, dm), scale(e_t, side * hm)), scale(Z, vm));
                     found.line(axes.point(at), axes.z, Transversal)?;
                 }
+                return Some(());
             }
-            return Some(());
         }
     }
     if nz == 0.0 || s == 0.0 {

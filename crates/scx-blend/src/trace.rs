@@ -951,8 +951,11 @@ impl Run {
     }
 
     /// An upper bound on the distance from a stored rail's point to the exact foot, over
-    /// both rails' runs: certified by the spans, or a closed-form run's rounding-level bound
-    /// ([`Run::closed_form`]).
+    /// both rails' runs, certified by the spans. A closed-form run ([`Run::closed_form`]) has
+    /// its rounding-level figure instead, made of what its rails were read to miss: beside an
+    /// axis that may be the residuals to the support and to its normal alone, which give no
+    /// general distance to the exact foot there (`closed::off_contact`). A closing piece's
+    /// fitting gap is in it too ([`Run::closes`]).
     #[must_use]
     pub fn bound(&self) -> f64 {
         if let Some(c) = &self.closed {
@@ -969,6 +972,32 @@ impl Run {
             }
         }
         b
+    }
+
+    /// What `bound`, this run's over some part of it, adds to the reach within which two points
+    /// of its rails are one ([`crate::insert::vertex_reach`]). A closed-form run's adds no more
+    /// than [`closed::REACH_SHARE`] of the tolerance `tol`, however much rounding its bound
+    /// holds far from the origin (row PF7476); that much is still part of its bound.
+    ///
+    /// Why so little may do: two such runs' errors to one common point add, each (but for a
+    /// closing piece's fit) is held under one tolerance ([`crate::closed::most_bound`]), and the
+    /// reach is four without them. It is a rounding-level construction, not a proof: near an
+    /// axis the bound is made of residuals to the support and its normal, which are no distance
+    /// to the exact foot ([`Run::bound`]).
+    ///
+    /// A closing piece's fit ([`Closed::fit`]) is added whole beside that: it comes after
+    /// `most_bound` is asked and is geometry, not rounding.
+    pub(crate) fn reaching(&self, tol: f64, bound: f64) -> f64 {
+        match &self.closed {
+            Some(c) => ((bound - c.fit).min(closed::REACH_SHARE * tol) + c.fit).min(bound),
+            None => bound,
+        }
+    }
+
+    /// How near two points of this run's rails are one, at the tolerance `tol`
+    /// ([`Run::reaching`]).
+    pub(crate) fn one_point(&self, tol: f64) -> f64 {
+        crate::insert::vertex_reach(tol, self.reaching(tol, self.bound()))
     }
 
     /// [`Run::bound`] at spine parameter `t` alone: over the spans that hold `t`, both
@@ -1582,6 +1611,7 @@ fn ran_on_out(
             tv,
             on,
             |e| ask.rims.is_asked(e),
+            |v| ask.rims.meets(r.sole(), v),
             budget,
             ask.stop,
         )

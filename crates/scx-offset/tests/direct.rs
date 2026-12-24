@@ -18,7 +18,6 @@ use scx_offset::direct;
 use scx_surface::{Surface, blend::Section};
 
 mod bar;
-mod meet;
 mod mixed;
 mod post;
 mod stops;
@@ -2845,6 +2844,214 @@ fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
             old = by;
         }
         assert!((valid(&body, cx) - valid(&cut, cx)).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn separated_caps_keep_every_piece_when_a_recess_opens_on_a_wall() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let ball = scx_make::sphere(&frame(6., 5., 8.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let stock = |high: f64, low: f64, cx: &mut Cx<'_>| {
+        let block = scx_make::block(
+            &frame(-10.5, -11.875, low),
+            [mm(21.), mm(23.75), mm(high - low)],
+            cx,
+        )
+        .unwrap()
+        .body;
+        scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let b = stock(9.5, -9.5, cx);
+    let pick = |n| {
+        b.faces().find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n)>0.99999)).unwrap().id()
+    };
+    let (high, low) = (pick(Vec3::Z), pick(-Vec3::Z));
+    let expected = stock(9.1, -9.1, cx);
+    let volume = valid(&expected, cx);
+    let next = valid(&stock(9.1, -9., cx), cx);
+    for ids in [[high, low], [low, high]] {
+        let before = cx.scratch.charged();
+        let out = direct::move_faces(&b, &ids, Motion::Offset(mm(-0.4)), cx).unwrap();
+        assert_eq!(out.report.work, cx.scratch.charged() - before);
+        no_tool(&out.changes);
+        assert_eq!(out.changes.faces.kept(high).len(), 2);
+        let bottom = out.changes.faces.kept(low);
+        assert_eq!(bottom.len(), 1);
+        assert_eq!(out.body.faces().len(), expected.faces().len());
+        assert!((valid(&out.body, cx) - volume).abs() < 1e-6);
+        let again = direct::move_faces(&out.body, &bottom, Motion::Offset(mm(-0.1)), cx).unwrap();
+        assert!((valid(&again.body, cx) - next).abs() < 1e-6);
+
+        let targets = ids.map(|id| {
+            let dz = if id == high { -0.4 } else { 0.5 };
+            (
+                id,
+                b.face(id)
+                    .unwrap()
+                    .surface()
+                    .transformed(&Affine::translation(Vec3::Z * dz))
+                    .unwrap()
+                    .0,
+            )
+        });
+        let before = cx.scratch.charged();
+        let made = direct::replace_faces(&b, &targets, cx).unwrap();
+        let work = cx.scratch.charged() - before;
+        assert_eq!(made.report.work, work);
+        let mut short = PlainCx::with_budget(work - 1);
+        assert!(matches!(
+            direct::replace_faces(&b, &targets, &mut short.cx(&doc)),
+            Err(scx_offset::OffsetError::Exhausted)
+        ));
+        no_tool(&made.changes);
+        for (id, s) in targets {
+            let kept = made.changes.faces.kept(id);
+            assert_eq!(kept.len(), if id == high { 2 } else { 1 });
+            for f in kept {
+                assert_eq!(made.body.face(f).unwrap().surface(), &s);
+            }
+        }
+        assert!((valid(&made.body, cx) - next).abs() < 1e-6);
+    }
+}
+
+/// A block 21 by 23.75 by 19 about the origin, less a ball of 7 at (6, 5, 8) with its pole along
+/// `z` and its seam towards `x`: the ball reaches two walls, past the corner between them.
+fn split_stock(z: Vec3, x: Vec3, cx: &mut Cx<'_>) -> Brep {
+    let at = Frame::new(Point3::new(6., 5., 8.), z, x).unwrap();
+    let ball = scx_make::sphere(&at, mm(7.), cx).unwrap().body;
+    let size = [mm(21.), mm(23.75), mm(19.)];
+    let block = scx_make::block(&frame(-10.5, -11.875, -9.5), size, cx)
+        .unwrap()
+        .body;
+    scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body
+}
+/// Its volume between the heights `low` and `high`, whole and of the quarter past the ball's
+/// centre towards that corner. A slice is a rectangle less a disc, but for the segments past the walls.
+fn split_volumes(low: f64, high: f64) -> [f64; 2] {
+    let slice = |z: f64| {
+        let r2 = (49. - (z - 8.) * (z - 8.)).max(0.);
+        let past = |a: f64| {
+            let r = r2.sqrt();
+            if r <= a {
+                return 0.;
+            }
+            r2 * scx_num::fmath::acos(a / r) - a * (r2 - a * a).sqrt()
+        };
+        let (disc, cut) = (std::f64::consts::PI * r2, past(4.5) + past(6.875));
+        [
+            21. * 23.75 - (disc - cut),
+            4.5 * 6.875 - (disc / 4. - cut / 2.),
+        ]
+    };
+    // Simpson between the heights where a segment or the ball starts.
+    let mut at = vec![low, high];
+    for a in [0., 4.5, 6.875] {
+        let h = (49_f64 - a * a).sqrt();
+        at.extend([8. - h, 8. + h]);
+    }
+    at.retain(|z| (low..=high).contains(z));
+    at.sort_by(f64::total_cmp);
+    let mut sum = [0.; 2];
+    for (&from, &to) in at.iter().zip(at.iter().skip(1)) {
+        let step = (to - from) / 4000.;
+        for i in 0..=4000 {
+            let k = match i {
+                0 | 4000 => 1.,
+                i if i % 2 == 1 => 4.,
+                _ => 2.,
+            };
+            for (s, area) in sum.iter_mut().zip(slice(from + step * f64::from(i))) {
+                *s += k * step / 3. * area;
+            }
+        }
+    }
+    sum
+}
+
+#[test]
+fn a_cap_split_by_a_recess_and_the_far_end_moved_together_have_the_closed_volume() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let facing = |b: &Brep, n: Vec3| {
+        b.faces()
+            .find(|f| scx_bodyq::outward_plane(b, f.id()).is_ok_and(|v| v.outward.dot(n) > 0.99999))
+            .unwrap()
+            .id()
+    };
+    // The ball's seam and poles upright, lying across the walls, and slanted.
+    for (z, x) in [
+        (Vec3::Z, Vec3::Y),
+        (Vec3::Y, Vec3::Z),
+        (Vec3::new(0.2, 0.75, 0.45), Vec3::X),
+    ] {
+        let b = split_stock(z, x, cx);
+        assert!((valid(&b, cx) - split_volumes(-9.5, 9.5)[0]).abs() < 1e-5);
+        let (high, low) = (facing(&b, Vec3::Z), facing(&b, -Vec3::Z));
+        for ids in [[high, low], [low, high]] {
+            let out = direct::move_faces(&b, &ids, Motion::Offset(mm(-0.4)), cx).unwrap();
+            let whole = split_volumes(-9.1, 9.1)[0];
+            assert!((valid(&out.body, cx) - whole).abs() < 1e-5);
+            let caps = out.changes.faces.kept(high);
+            assert_eq!(caps.len(), 2);
+            // Either piece alone goes on by 0.07 and takes only what is under it.
+            let [all, corner] = split_volumes(9.03, 9.1);
+            let mut took = caps
+                .iter()
+                .map(|&f| {
+                    let by = Motion::Offset(mm(-0.07));
+                    let next = direct::move_faces(&out.body, &[f], by, cx).unwrap();
+                    whole - valid(&next.body, cx)
+                })
+                .collect::<Vec<_>>();
+            took.sort_by(f64::total_cmp);
+            assert!((took[0] - corner).abs() < 1e-5, "{took:?} {corner}");
+            assert!((took[1] - (all - corner)).abs() < 1e-5, "{took:?} {all}");
+        }
+    }
+}
+
+/// The far end is tilted and moved until its plane meets the split cap's inside the block. The two
+/// cuts are not apart there, and no order of them stands for the pair.
+#[test]
+fn two_cuts_that_meet_in_the_stock_are_not_taken_one_after_the_other() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = split_stock(Vec3::Z, Vec3::X, cx);
+    let end = |n: Vec3| {
+        b.faces()
+            .find(|f| scx_bodyq::outward_plane(&b, f.id()).is_ok_and(|v| v.outward.dot(n) > 0.9))
+            .unwrap()
+            .id()
+    };
+    let (high, low) = (end(Vec3::Z), end(-Vec3::Z));
+    let plane = |z: f64, n: Vec3| {
+        Surface::Plane(scx_surface::Plane::new(
+            Frame::new(Point3::new(0., 0., z), n, Vec3::Y).unwrap(),
+        ))
+    };
+    let tilt = Vec3::new(0.8, 0., -1.) * (1. / 1.64_f64.sqrt());
+    let b = direct::replace_faces(&b, &[(low, plane(-9.5, tilt))], cx).unwrap();
+    let low = b.changes.faces.kept(low)[0];
+    let high = b.changes.faces.kept(high)[0];
+    let with = [(high, plane(9.1, Vec3::Z)), (low, plane(2., tilt))];
+    for with in [with.clone(), [with[1].clone(), with[0].clone()]] {
+        let made = direct::replace_faces(&b.body, &with, cx);
+        assert!(
+            matches!(made, Err(scx_offset::OffsetError::Local(_))),
+            "{:?}",
+            made.map(|m| m.changes)
+        );
     }
 }
 
