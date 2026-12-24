@@ -2317,8 +2317,12 @@ impl Closure {
     ///
     /// A face can be a piece of one there, by a new id or by the old one. The whole is used up
     /// only when no piece of it is left, once, however many of `closed` its pieces are in: with
-    /// the last of them, which are one event where they closed within `tol`. Where a piece went
-    /// untold, or at no told distance, neither is the distance the whole closed at.
+    /// the last of them. Where a piece went untold, or at no told distance, neither is the
+    /// distance the whole closed at.
+    ///
+    /// Faces whose last pieces are in one of `closed` are one event, where each closed within
+    /// `tol` of the first of the event. The events are in the order they closed, those at no
+    /// told distance after the others.
     ///
     /// A face that met over it is named where it has one source, and left out where it has not.
     fn of_input(
@@ -2341,55 +2345,76 @@ impl Closure {
                 }
             }
         }
-        // The events, each with those of `closed` it is made of.
-        let mut events: Vec<(BTreeSet<usize>, Option<f64>, Vec<UsedUp>)> = Vec::new();
+        // Each whole face with its last piece, how far that was, and those of `closed` it went in.
+        let mut lost: Vec<(Option<f64>, UsedUp, BTreeSet<usize>)> = Vec::new();
         for (face, pieces) in wholes {
+            let at = |i: usize| after(i).unwrap_or(f64::INFINITY);
+            let Some((i, u)) = pieces
+                .iter()
+                .copied()
+                .reduce(|a, b| if at(b.0) > at(a.0) { b } else { a })
+            else {
+                continue;
+            };
             let told = |p: &FaceId| pieces.iter().any(|(_, u)| u.face == *p);
-            let times: Option<Vec<f64>> = pieces.iter().map(|&(i, _)| after(i)).collect();
-            let last = times
-                .filter(|_| before.kept(face).iter().all(told))
-                .and_then(|t| t.into_iter().reduce(f64::max));
-            let closes = |i: usize| match (last, after(i)) {
+            let last = after(i).filter(|_| before.kept(face).iter().all(told));
+            let closes = |i: &usize| match (last, after(*i)) {
                 (Some(last), Some(t)) => last - t <= tol,
                 (None, None) => true,
                 _ => false,
             };
-            let mut on: BTreeSet<usize> =
-                pieces.iter().map(|p| p.0).filter(|&i| closes(i)).collect();
-            let piece = pieces.iter().find(|p| on.contains(&p.0));
-            let Some(&(_, u)) = piece.or_else(|| pieces.first()) else {
-                continue;
-            };
+            let on = pieces.iter().map(|p| p.0).filter(closes).collect();
             let mut met: Vec<FaceId> = Vec::new();
             for f in u.met.iter().filter_map(|&f| source(f)) {
                 if !met.contains(&f) {
                     met.push(f);
                 }
             }
-            let mut faces = vec![UsedUp {
+            let whole = UsedUp {
                 face,
                 met,
                 ..u.clone()
-            }];
-            let mut first = on.iter().filter_map(|&i| after(i)).reduce(f64::min);
-            let (touch, rest): (Vec<_>, Vec<_>) =
-                events.into_iter().partition(|(s, ..)| !s.is_disjoint(&on));
-            events = rest;
-            for (s, t, f) in touch {
-                on.extend(s);
-                first = first.into_iter().chain(t).reduce(f64::min);
-                faces.extend(f);
-            }
-            faces.sort_by_key(|u| u.face);
-            events.push((on, first, faces));
+            };
+            lost.push((last, whole, on));
         }
+        // `None` stands last, as a distance beyond every other.
+        let order = |a: Option<f64>, b: Option<f64>| {
+            let far = |t: Option<f64>| t.unwrap_or(f64::INFINITY);
+            far(a).total_cmp(&far(b))
+        };
+        lost.sort_by(|a, b| order(a.0, b.0).then(a.1.face.cmp(&b.1.face)));
+        let mut events: Vec<(BTreeSet<usize>, Self)> = Vec::new();
+        for (last, whole, mut on) in lost {
+            let mut event = Self {
+                faces: vec![whole],
+                after: last.map(Mm::new),
+            };
+            // The faces come in the order they closed, so the first of an event bounds them all.
+            let near = |first: Option<Mm>| match (last, first) {
+                (Some(last), Some(first)) => last - first.mm() <= tol,
+                (None, None) => true,
+                _ => false,
+            };
+            let (touch, rest): (Vec<_>, Vec<_>) = events
+                .into_iter()
+                .partition(|(s, e)| near(e.after) && !s.is_disjoint(&on));
+            events = rest;
+            for (s, e) in touch {
+                on.extend(s);
+                if order(e.after.map(Mm::mm), event.after.map(Mm::mm)).is_lt() {
+                    event.after = e.after;
+                }
+                event.faces.extend(e.faces);
+            }
+            event.faces.sort_by_key(|u| u.face);
+            events.push((on, event));
+        }
+        let mut events: Vec<Self> = events.into_iter().map(|(_, e)| e).collect();
+        events.sort_by(|a, b| {
+            let face = |e: &Self| e.faces.first().map(|u| u.face);
+            order(a.after.map(Mm::mm), b.after.map(Mm::mm)).then(face(a).cmp(&face(b)))
+        });
         events
-            .into_iter()
-            .map(|(_, first, faces)| Self {
-                faces,
-                after: first.map(Mm::new),
-            })
-            .collect()
     }
 }
 
@@ -2944,6 +2969,10 @@ mod tests {
             let of = of.iter().map(|&o| Origin::Face(id(o))).collect();
             (id(f), crate::Origins::new(of))
         };
+        let cut = |f: u32, piece: u32| crate::Split {
+            from: id(f),
+            pieces: vec![id(f), id(piece)],
+        };
         let before = EntityChanges {
             created: vec![
                 made(10, &[2, 3]),
@@ -2952,12 +2981,13 @@ mod tests {
                 made(13, &[5]),
             ],
             removed: [2, 3, 4, 5].map(id).to_vec(),
-            split: vec![crate::Split {
-                from: id(1),
-                pieces: vec![id(1), id(11)],
-            }],
+            split: vec![cut(1, 11)],
             ..EntityChanges::default()
         };
+        // The same, with wall 7 cut too.
+        let mut seven_cut = before.clone();
+        seven_cut.created.push(made(17, &[7]));
+        seven_cut.split.push(cut(7, 17));
         // The whole history, with `left` of wall 1 there at the end.
         let both = |left: &[u32]| {
             let one = (!left.contains(&1)).then_some(1);
@@ -2973,24 +3003,24 @@ mod tests {
         };
         let tol = 1e-3;
         // Each event as its walls and its distance; a face stands at the place of its number.
-        let said = |closed: &[(&[u32], Option<f64>)], left: &[u32]| {
-            let closed: Vec<_> = closed
-                .iter()
-                .map(|&(faces, after)| Closure {
-                    faces: faces
-                        .iter()
-                        .map(|&f| UsedUp {
-                            face: id(f),
-                            at: [Mm::new(f64::from(f)); 3],
-                            met: [10, 13, 6].map(id).to_vec(),
-                            asked: None,
-                        })
-                        .collect(),
-                    after: after.map(Mm::new),
-                })
-                .collect();
-            let mut out: Vec<(Vec<_>, Option<f64>)> =
-                Closure::of_input(&closed, &before, &both(left), tol)
+        let of =
+            |before: &EntityChanges<FaceId>, closed: &[(&[u32], Option<f64>)], left: &[u32]| {
+                let closed: Vec<_> = closed
+                    .iter()
+                    .map(|&(faces, after)| Closure {
+                        faces: faces
+                            .iter()
+                            .map(|&f| UsedUp {
+                                face: id(f),
+                                at: [Mm::new(f64::from(f)); 3],
+                                met: [10, 13, 6].map(id).to_vec(),
+                                asked: None,
+                            })
+                            .collect(),
+                        after: after.map(Mm::new),
+                    })
+                    .collect();
+                Closure::of_input(&closed, before, &both(left), tol)
                     .into_iter()
                     .map(|c| {
                         let faces = c.faces.iter().map(|u| {
@@ -2999,10 +3029,9 @@ mod tests {
                         });
                         (faces.collect(), c.after.map(Mm::mm))
                     })
-                    .collect();
-            out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-            out
-        };
+                    .collect::<Vec<(Vec<_>, Option<f64>)>>()
+            };
+        let said = |closed: &[(&[u32], Option<f64>)], left: &[u32]| of(&before, closed, left);
         let (three, five) = (Some(3.), Some(5.));
         let (one, four, seven) = (id(1), id(4), id(7));
         assert_eq!(said(&[(&[1], three)], &[11]), []);
@@ -3023,20 +3052,35 @@ mod tests {
             let pair = [(&[1, 7][..], one_at), (&[11, 12][..], eleven_at)];
             for closed in [pair, [pair[1], pair[0]]] {
                 let got = said(&closed, &[]);
-                let mut want = if last > 1. {
-                    vec![
-                        (vec![(one, 11.), (four, 12.)], five),
+                let want = if last > 1. {
+                    [
                         (vec![(seven, 7.)], three),
+                        (vec![(one, 11.), (four, 12.)], five),
                     ]
                 } else {
-                    vec![
-                        (vec![(one, 1.), (seven, 7.)], five),
+                    [
                         (vec![(four, 12.)], three),
+                        (vec![(one, 1.), (seven, 7.)], five),
                     ]
                 };
-                want.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
                 assert_eq!(got, want);
             }
+        }
+        // A chain, each link within `tol` of the next and the ends not: wall 4 goes at 3, the
+        // last of wall 7 within `tol` of it, the last of wall 1 not, so that is an event of its
+        // own at its own distance.
+        let chain = [
+            (&[7, 12][..], three),
+            (&[11, 17][..], Some(3.00075)),
+            (&[1][..], Some(3.0015)),
+        ];
+        let [a, b, c] = chain;
+        for closed in [chain, [c, b, a]] {
+            let want = [
+                (vec![(four, 12.), (seven, 17.)], three),
+                (vec![(one, 1.)], Some(3.0015)),
+            ];
+            assert_eq!(of(&seven_cut, &closed, &[]), want);
         }
         // A piece at no told distance, or gone untold: nor is the wall's.
         for closed in [
@@ -3048,7 +3092,7 @@ mod tests {
         }
         assert_eq!(
             said(&[(&[1, 7], three)], &[]),
-            [(vec![(one, 1.)], None), (vec![(seven, 7.)], three)]
+            [(vec![(seven, 7.)], three), (vec![(one, 1.)], None)]
         );
     }
 

@@ -152593,7 +152593,8 @@ The rule of slice 2 for `scx_offset::direct`: `move_faces`, `replace_faces` and 
 - **An end's way** is read once, on the body the edit was given, against the whole history: every face with nothing left that lies within the way, after its height, the rounds at the foot too. The ends
   themselves are not told. `after` is `None` where a rim is neither straight nor level (a round at the foot), and where several ends come near a face and differ in how far they went to pass it.
 - **One face of the input is told once.** `Done::then` states what a step used up by the faces the first step was given (`Closure::of_input`): a face cut in two on the way is told when no piece is left,
-  whichever kept its id, with the last piece and at its distance. Pieces that go at one distance join their events; a piece that went untold or at no told distance leaves `after: None`.
+  whichever kept its id, with the last piece and at its distance. Faces whose last pieces went together are one event, each within the zone of the first; the events
+  stand in the order they closed. A piece that went untold or at no told distance leaves `after: None`, and those events stand last.
 - `slide.rs` stretches a region and closes nothing.
 - **A piece gone whole** (`PieceGone`, for all four entries: the two moves, the replacement, the face offset): the operand had several separate pieces, a face of one was picked, and no face
   of that piece is left. Said once, with the middle of the piece's box and the number of its faces, in place of any `FaceUsedUp` or `EndedShort` for them. A single piece pushed away
