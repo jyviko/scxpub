@@ -3851,7 +3851,7 @@ const fn rails_undecided(side: Side, e: EdgeId) -> BooleanError {
 /// - crossings share a contact only where every two of them are within the reach of either's rail;
 /// - each stretch only near a rail ([`Run::shared`]) is found on the face, all it may cover;
 /// - a contact is at a crossing, in an open place, on a run or a span, or at an end of the edge;
-/// - and a span is where the edge runs along a rail.
+/// - and a span is on a stretch of the edge that a rail runs along somewhere.
 ///
 /// Every reach is that of the edge and the one rail it is read for: none lends another its own. A
 /// rail that is not read excuses contacts and spans it may account for, no crossing of another.
@@ -3882,11 +3882,19 @@ fn agrees(
         .domain()
         .period()
         .map_or([0.0; 3], |turn| [-turn, 0.0, turn]);
+    // where the face holds the edge, spans that touch as one, so that where they are cut says nothing
     let on: Vec<[f64; 2]> = {
-        let mut on: Vec<_> = (spans.iter())
+        let mut cut: Vec<_> = (spans.iter())
             .flat_map(|s| turns.map(|by| [s.t.min() + by, s.t.max() + by]))
             .collect();
-        on.sort_by(|[p, _], [q, _]| p.total_cmp(q));
+        cut.sort_by(|[p, _], [q, _]| p.total_cmp(q));
+        let mut on: Vec<[f64; 2]> = Vec::with_capacity(cut.len());
+        for [a, b] in cut {
+            match on.last_mut() {
+                Some([_, end]) if a <= *end => *end = end.max(b),
+                _ => on.push([a, b]),
+            }
+        }
         on
     };
     // whether the edge from `t` to `u` is one place for `reach`
@@ -3920,9 +3928,7 @@ fn agrees(
             let most = reach.min(r.reach);
             r.t.contains_value(t, 0.0) || short(t, r.t.min(), most) || short(t, r.t.max(), most)
         };
-        on_span(from)
-            && on_span(to)
-            && covered(from, to, 0.0)
+        on.iter().any(|&[a, b]| a <= from && to <= b)
             && (rails.runs.iter()).any(|r| held(r, from) && held(r, to))
     };
     let ends = |p: Point3, reach: f64| {
@@ -3938,11 +3944,14 @@ fn agrees(
             || on_run(t)
             || on_span(t))
     };
-    // a span lies along a run
+    // a span lies on no stretch of the face's that a run is on
     let apart = |s: &Span| {
         !turns.iter().any(|by| {
-            let (a, b) = (s.t.min() + by, s.t.max() + by);
-            (rails.runs.iter()).any(|r| a <= r.over.max() && r.over.min() <= b)
+            on.iter().any(|&[a, b]| {
+                a <= s.t.min() + by
+                    && s.t.max() + by <= b
+                    && (rails.runs.iter()).any(|r| a <= r.over.max() && r.over.min() <= b)
+            })
         })
     };
     if !rails.unread && (found.iter().any(stray) || spans.iter().any(apart)) {
@@ -6581,12 +6590,13 @@ mod on_rails_tests {
             reach: 2e-5,
             ..place(false)
         };
-        for met in [[met[0], met[1], wide(2.0)], [wide(2.0), met[0], met[1]]] {
+        let [one, two] = met;
+        for met in [[one, two, wide(2.0)], [wide(2.0), one, two]] {
             assert!(!ok(&[hit(2.0), hit(7.0)], &met, &[far]), "a reach borrowed");
-            assert!(ok(&[hit(2.0), met[0], met[1]], &met, &[far]));
+            assert!(ok(&[hit(2.0), one, two], &met, &[far]));
         }
         // nor does a crossing of that rail beside one of this: both rails have to allow it
-        for met in [[wide(7.0 - 8e-6), met[1]], [met[1], wide(7.0 - 8e-6)]] {
+        for met in [[wide(7.0 - 8e-6), two], [two, wide(7.0 - 8e-6)]] {
             assert!(!ok(&[hit(7.0)], &met, &[]), "one rail's reach for both");
         }
         assert!(ok(&[hit(7.0)], &[wide(7.0 - 8e-6), wide(7.0 + 8e-6)], &[]));
