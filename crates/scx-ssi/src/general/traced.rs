@@ -46,7 +46,9 @@ pub struct Traced {
     /// plane test kept the rims' meetings as the pin's search finds them, unproved (`plane`);
     /// [`Owed::BandNode`] where a node square was read on a field made again about it that
     /// lies within its exact band, unless a proved crossing tangency covers it and no tangent
-    /// floor joins the answer (row PF2450).
+    /// floor joins the answer (row PF2450);
+    /// [`Owed::StartUnheld`] where a start the sides' search found within the tolerance is on none
+    /// of the branches and is not shown to be a meeting of the patches (row PF7637).
     /// A caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
     pub owed: Option<Owed>,
     /// The strips thinner than the resolution that a branch along a patch's side stands in

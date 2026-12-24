@@ -12,20 +12,23 @@
 //! it: a start where the two do not meet. At `c = 1e-4` the ends were taken for touches too,
 //! the crossing's angle under the pin's limit of tangent.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
 use super::super::loops::Side;
+use super::super::rim_curves::{Start, held, joined};
 use super::super::rims::{Rims, rims};
 use super::super::{Branch, SsiError, Traced, intersect_crossing_under};
 
@@ -293,5 +296,231 @@ fn a_range_the_crossing_runs_along_is_a_stretch() {
             }
         }
         assert!(whole, "{proofs:?}: {r:?}");
+    }
+}
+
+/// The unit square of [`crosses`] against the net `z = h + c x y^3 + 0.1 w(y)`, whose `w` is
+/// nought up to `y = 1/5`, then goes up and down through nought once: the slight crossing
+/// at `y < 0` and, far from it, a steep one across the whole square at `y > 1/5`.
+fn two_crossings(h: f64, c: f64) -> [(Surface, Extent2d); 2] {
+    let square = patch(
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        1,
+        vec![
+            [0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ],
+    );
+    let r = 1.5;
+    let k = [-r, -r, -r, -r, 0.2, 0.4, 0.6, 0.8, r, r, r, r];
+    let mut pts = Vec::new();
+    for x in [-1.0, 1.0] {
+        for (i, k) in k[1..11].windows(3).enumerate() {
+            let w = match i {
+                0..4 => 0.0,
+                4 => 0.1,
+                _ => -0.1,
+            };
+            let (at, cube) = ((k[0] + k[1] + k[2]) / 3.0, k[0] * k[1] * k[2]);
+            pts.push([x, at, h + c * x * cube + w]);
+        }
+    }
+    let net = NurbsSurface::new(
+        KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(3, k.to_vec()).unwrap(),
+        Net::new(2, 8, pts).unwrap(),
+        None,
+    )
+    .unwrap();
+    let e = Extent2d::from_bounds(-1.0, -r, 1.0, r).unwrap();
+    [square, (Surface::Nurbs(Arc::new(net)), e)]
+}
+
+/// The answer for `p` and `q`, or its refusal.
+fn meet(
+    p: &(Surface, Extent2d),
+    q: &(Surface, Extent2d),
+    proofs: Proofs,
+) -> Result<Traced, SsiError> {
+    let mm = Length::from_mm;
+    intersect_crossing_under(
+        &p.0,
+        &p.1,
+        &q.0,
+        &q.1,
+        [Accuracy::new(mm(1e-6)).unwrap(); 2],
+        [mm(0.0); 2],
+        &[],
+        Resolution::new(mm(1e-6)).unwrap(),
+        mm(1e-3),
+        true,
+        proofs,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map(|d| d.settle_with(|_| {}).0)
+    .map_err(|e| e.error)
+}
+
+fn res() -> Resolution {
+    Resolution::new(Length::from_mm(1e-6)).unwrap()
+}
+
+fn ends(b: &Branch) -> [Point3; 2] {
+    let (lo, hi) = b.curve.knot_vector().ends();
+    [lo, hi].map(|t| Point3::from_array(b.curve.point(t, Approach::Above).unwrap()))
+}
+
+/// Two crossings far apart are both answered or the pair is refused, in both modes and orders,
+/// the slight one within the resolution of a side or ten times it off.
+#[test]
+fn one_of_two_crossings_is_no_answer() {
+    for h in [0.25e-6, 0.75e-6, 1e-5] {
+        for c in [0.05, 1e-2, 1e-3, 1e-4] {
+            let [square, twist] = &two_crossings(h, c);
+            for [p, q] in [[square, twist], [twist, square]] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let t = match meet(p, q, proofs) {
+                        Ok(t) => t,
+                        Err(_) if h < 1e-6 => continue,
+                        Err(e) => panic!("h {h} c {c} {proofs:?}: {e:?}"),
+                    };
+                    let at: Vec<Point3> = t.branches.iter().flat_map(ends).collect();
+                    // Where each leaves: the slight one through `x = 1`.
+                    let exit = -fmath::cbrt(h / c);
+                    let slight = at.iter().any(|p| p.x > 0.5 && (p.y - exit).abs() < 1e-4);
+                    assert!(
+                        slight && at.iter().any(|p| p.y > 0.2),
+                        "h {h} c {c}: {at:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Of an answer's two curves, either one alone has lost the other's starts, in either order of
+/// the starts, and accounts for its own (row PF7637). Where the patches are not shown to meet at
+/// the other's start, the answer stands and says that it owes the proof.
+#[test]
+fn a_curve_does_not_answer_for_another_s_start() {
+    let [square, twist] = &two_crossings(1e-5, 1e-2);
+    let t = meet(square, twist, Proofs::Prove).unwrap();
+    let [one, two] = &t.branches[..] else {
+        panic!("{} curves", t.branches.len());
+    };
+    // What the answer owes, if it is taken.
+    let holds = |branches: &[&Branch], left: [Point3; 2], shown: bool| {
+        let t = Traced {
+            branches: branches.iter().map(|&b| b.clone()).collect(),
+            ..Traced::default()
+        };
+        let left = left.map(|point| Start {
+            point,
+            shown,
+            uv: [Point2::new(point.x, point.y); 2],
+        });
+        held(
+            t,
+            &left,
+            1e-6,
+            |s, b, budget| {
+                let (s2, e2) = ([&square.0, &twist.0], [&square.1, &twist.1]);
+                joined(s2, e2, (res(), 1e-6), s, b, budget, &Stop::new())
+            },
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .map(|t| t.owed)
+    };
+    let ([a, b], [c, d]) = (ends(one), ends(two));
+    for left in [[a, c], [c, a], [b, d], [d, b]] {
+        for alone in [one, two] {
+            assert_eq!(holds(&[alone], left, true), None, "{left:?}");
+            assert_eq!(holds(&[alone], left, false), Some(Some(Owed::StartUnheld)));
+        }
+        for shown in [true, false] {
+            assert_eq!(holds(&[one, two], left, shown), Some(None));
+            assert_eq!(holds(&[two, one], left, shown), Some(None));
+        }
+    }
+    for shown in [true, false] {
+        assert_eq!(holds(&[one], [a, b], shown), Some(None));
+        assert_eq!(holds(&[two], [c, d], shown), Some(None));
+    }
+}
+
+/// The square's plane over `y` in -1..1, and the net `z = a y (y - d) + b y` over it.
+fn parabola(a: f64, d: f64, b: f64) -> [(Surface, Extent2d); 2] {
+    let net = |z: [f64; 3]| {
+        let row = |x: f64| {
+            [-1.0, 0.0, 1.0]
+                .into_iter()
+                .zip(z)
+                .map(move |(y, z)| [x, y, z])
+        };
+        patch(
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            2,
+            row(0.0).chain(row(1.0)).collect(),
+        )
+    };
+    [
+        net([0.0; 3]),
+        net([a * (1.0 + d) - b, -a, a * (1.0 - d) + b]),
+    ]
+}
+
+/// A side that meets the plane at `y = 0`, where the answer's curve ends, and again a thousandth
+/// of a millimetre on, a quarter of the resolution off it between: one contact, and the answer
+/// stands and owes the proof. Forty times as deep, or forty times as far on, the side leaves the
+/// resolution on the way, and the second meeting is another curve's start, which the answer has
+/// lost (row PF7637; in the pin's tests a cusp swept onto a coaxial cylinder, and an insert's top
+/// tangent to a floor).
+#[test]
+fn a_start_in_one_contact_with_a_curve_s_end_is_not_lost() {
+    let [flat, slope] = &parabola(0.0, 0.0, 1.0);
+    let t = meet(flat, slope, Proofs::Prove).unwrap();
+    let [one] = &t.branches[..] else {
+        panic!("{} curves", t.branches.len());
+    };
+    assert!(
+        ends(one).iter().all(|p| p.y.abs() < 1e-9),
+        "{:?}",
+        ends(one)
+    );
+    let owes = Some(Some(Owed::StartUnheld));
+    for (a, d, wants) in [(1.0, 1e-3, owes), (40.0, 1e-3, None), (1.0, 0.04, None)] {
+        let [p, q] = &parabola(a, d, 0.0);
+        for [p, q] in [[p, q], [q, p]] {
+            for x in [0.0, 1.0] {
+                let start = Start {
+                    point: Point3::new(x, d, 0.0),
+                    shown: true,
+                    uv: [Point2::new(x, d); 2],
+                };
+                let got = held(
+                    Traced {
+                        branches: vec![one.clone()],
+                        ..Traced::default()
+                    },
+                    &[start],
+                    1e-6,
+                    |s, b, budget| {
+                        let (s2, e2) = ([&p.0, &q.0], [&p.1, &q.1]);
+                        joined(s2, e2, (res(), 1e-6), s, b, budget, &Stop::new())
+                    },
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                let got = got.unwrap().map(|t| t.owed);
+                assert_eq!(got, wants, "a {a} d {d} x {x}");
+            }
+        }
     }
 }
