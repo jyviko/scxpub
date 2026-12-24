@@ -59,7 +59,8 @@
 //! chamfer's rail stands up to its fit's accuracy off the wall, so there the two faces cross
 //! where their common edge weaves about it, in and out of a narrow strip, and the search met
 //! that crossing touching its own box and refused. Every point of such a strip is within the
-//! allowance of the edge, as above. Other pairs and sides cut every strip
+//! allowance of the edge, as above; a seam running into that side ("The exception" below)
+//! leaves it wide, less the narrow strip the seam may lie across of its end. Other pairs and sides cut every strip
 //! narrow, since a wider cut only moves the search's cell edges there. A side
 //! a collapsed edge's point or a seam comes within the wide strip of is cut **narrow**,
 //! [`RIM`]` allowed / 3`, and kept whole where one comes within that. The exception is a
@@ -3919,12 +3920,17 @@ fn inner(
     // Each side's wide width: `wide`, or the corner's along a curve edge ending at one of its
     // vertices, or one of its edges, whose pcurve lies wholly in that strip.
     let mut hw = hw.map(|w| [w; 2]);
+    // The sides cut wide along a shared edge.
+    let mut held = [[false; 2]; 2];
     let (corner_w, at_corners, along_edges) = corner;
     if !(at_corners.is_empty() && along_edges.is_empty()) {
         let hc = width(corner_w.max(wide).max(narrow));
+        // a seam that runs into such a side may lie the narrow strip across of its end there
+        let hl = width((corner_w - narrow).max(wide).max(narrow));
         for u in face.uses() {
             let e = u.edge();
-            if !along_edges.contains(&e.id()) && !e.ends().iter().any(|v| at_corners.contains(v)) {
+            let shared = along_edges.contains(&e.id());
+            if !shared && !e.ends().iter().any(|v| at_corners.contains(v)) {
                 continue;
             }
             let (EdgeShape::Curve { .. }, UseGeom::Pcurve { curve, interval }) =
@@ -3933,10 +3939,12 @@ fn inner(
                 continue;
             };
             let en = curve.enclose_over(interval.min(), interval.max());
-            for ((w, x), (along, c)) in hw
+            let hc = if shared { hl } else { hc };
+            for (((w, x), (along, c)), held) in hw
                 .iter_mut()
                 .zip(&spans)
                 .zip([(en.x, hc[0]), (en.y, hc[1])])
+                .zip(&mut held)
             {
                 if !along.is_finite() {
                     continue;
@@ -3944,9 +3952,11 @@ fn inner(
                 let [low, high] = w;
                 if along.hi <= x.min() + c {
                     *low = low.max(c);
+                    held[0] |= shared;
                 }
                 if along.lo >= x.max() - c {
                     *high = high.max(c);
+                    held[1] |= shared;
                 }
             }
         }
@@ -4007,17 +4017,19 @@ fn inner(
             {
                 let near = |h: f64| [along.lo <= x.min() + h, along.hi >= x.max() - h];
                 let wide_near = [along.lo <= x.min() + w[0], along.hi >= x.max() - w[1]];
-                for (cut, wide_near) in side.iter_mut().zip(wide_near) {
-                    if wide_near && *cut == Cut::Wide {
+                let at_low = |i: Ivl| i.hi <= x.min() + h;
+                let at_high = |i: Ivl| i.lo >= x.max() - h;
+                let through = across.hi - across.lo <= h_across
+                    && ends.and_then(|e| e.get(d).copied()).is_some_and(|(p, q)| {
+                        (at_low(p) && at_high(q)) || (at_low(q) && at_high(p))
+                    });
+                let held = held.get(d).copied().unwrap_or_default();
+                for ((cut, wide_near), held) in side.iter_mut().zip(wide_near).zip(held) {
+                    if wide_near && *cut == Cut::Wide && !(through && held) {
                         *cut = Cut::Narrow;
                     }
                 }
-                let at_low = |i: Ivl| i.hi <= x.min() + h;
-                let at_high = |i: Ivl| i.lo >= x.max() - h;
-                let through = ends
-                    .and_then(|e| e.get(d).copied())
-                    .is_some_and(|(p, q)| (at_low(p) && at_high(q)) || (at_low(q) && at_high(p)));
-                if through && across.hi - across.lo <= h_across {
+                if through {
                     continue;
                 }
                 for (cut, narrow_near) in side.iter_mut().zip(near(h)) {
