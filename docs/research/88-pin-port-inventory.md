@@ -157150,7 +157150,7 @@ refused and the test's own stage. Its description names the options that fail to
 - This is stricter than the rule before the PR in one case: a point exactly on the new net's end was heard.
 - Neither kind was met by an operation in the sweep: a drop's wall is refused before (`Seam`). The unit tests hold them.
 - Sweep: an egg, a D, a wave and PF4403's barrel, as made and on nets, nine places each, moved, shelled open and closed, Sample and Prove: 1,152 runs. The egg's 8 refusals build, at the
-  closed-form volume and clean; every other answer is main's. @SWEEP@
+  closed-form volume and clean; every other answer is main's.
 - Not covered: a vertex or edge recorded wider than the zone may stand farther than that to the side of its foot, and is still passed over.
 - sampled: none. retries: none. splits: none. slow-downs: where the new surface ends on a face's vertices, all the face's points are read and then one inside, not the first; not measured.
 - Tests: `replace::alike_tests` (eight), scx-offset `tests/net_cap_on_its_ends.rs`; `shell_barrel_open_rim` holds PF4403.
