@@ -24,7 +24,7 @@ use scx_curve::INNER_POLE_ZONE;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{
-    Chain, Claim, FEW_TRIES, Near, Open, Out, Placed, SsiError, Touch, along_convex, clear_by,
+    Chain, Claim, Near, Open, Out, Placed, SsiError, Touch, along_convex, clear_by,
     collapse_pole_spans, face_gap, face_hull, feet_on, floor_answered, left_by_valleys,
     nearest_cross, off_traced_poles, placed_skipping, runs, runs_from, standing, touches,
 };
@@ -1248,7 +1248,7 @@ fn a_touch_does_not_settle_a_stretch_left_open_beside_it() {
             (None, true),
         ] {
             let out = Out {
-                rule,
+                rule: tries.map_or(rule, |n| rule.cut_off_at(n)),
                 ..out(&ns, &whole, &fs, &whole)
             };
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -1259,10 +1259,8 @@ fn a_touch_does_not_settle_a_stretch_left_open_beside_it() {
                 Placed { inside: false, ..v }
             };
             let ends = [end(0.0), end(1.0)];
-            FEW_TRIES.set(tries);
             // The second partials of the wall along its row, bounded.
             let got = nearest_cross(&out, ends, 0.0, 8.0, &mut budget, &stop);
-            FEW_TRIES.set(None);
             let got = got.unwrap();
             assert_eq!(out.unsettled.get().is_none(), settled, "{tries:?}: {got:?}");
             if settled {

@@ -12,8 +12,8 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
-use super::super::field::FEW_TRIES;
-use super::super::{intersect, intersect_crossing_under};
+use super::super::march::Rule;
+use super::super::{crossing_by, intersect};
 
 fn net(k: [usize; 2], points: Vec<[f64; 3]>) -> Surface {
     let kv = |n: usize| KnotVector::new(n - 1, [vec![0.0; n], vec![1.0; n]].concat()).unwrap();
@@ -227,7 +227,10 @@ fn an_empty_answer_left_unsettled_at_a_corner_owes_its_proof() {
         [2, 2],
         vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)],
     );
-    for proofs in [Proofs::Prove, Proofs::Sample] {
+    for (proofs, rule) in [
+        (Proofs::Prove, Rule::CERTIFIED),
+        (Proofs::Sample, Rule::SAMPLED.under(Proofs::Sample)),
+    ] {
         for tries in [Some(0), None] {
             let mut empty = 0;
             for s in [2e-6, 5e-6, 9e-5, 1e-3, 1e-2] {
@@ -239,27 +242,23 @@ fn an_empty_answer_left_unsettled_at_a_corner_owes_its_proof() {
                         vec![[x, y, -1.0], [x, y, 1.0], [z, w, -1.0], [z, w, 1.0]],
                     );
                     for [f, g] in [[&p, &wall], [&wall, &p]] {
-                        FEW_TRIES.set(tries);
-                        let got = intersect_crossing_under(
-                            f,
-                            &whole,
-                            g,
-                            &whole,
+                        let (t, _) = crossing_by(
+                            [f, g],
+                            [&whole; 2],
                             [Accuracy::ZERO; 2],
                             [Length::from_mm(0.0); 2],
                             &[],
-                            Resolution::new(Length::from_mm(1e-5)).unwrap(),
-                            Length::from_mm(1e-6),
+                            (
+                                Resolution::new(Length::from_mm(1e-5)).unwrap(),
+                                Length::from_mm(1e-6),
+                            ),
                             true,
-                            proofs,
+                            None,
+                            tries.map_or(rule, |n| rule.cut_off_at(n)),
                             &mut Budget::new(400_000),
                             &Stop::new(),
-                        );
-                        FEW_TRIES.set(None);
-                        let t = got
-                            .unwrap_or_else(|e| panic!("{proofs:?} {s:e}: {:?}", e.error))
-                            .settle_with(|_| {})
-                            .0;
+                        )
+                        .unwrap_or_else(|e| panic!("{proofs:?} {s:e}: {e:?}"));
                         let none = t.branches.is_empty() && t.touches.is_empty();
                         let owes = t.owed == Some(Owed::CornerPass);
                         assert_eq!(owes, none, "{proofs:?} {tries:?} {s:e} {a}: {:?}", t.owed);

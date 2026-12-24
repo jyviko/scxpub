@@ -2758,25 +2758,6 @@ fn crossed(
     Ok(result)
 }
 
-/// How many points [`nearest_cross`] places at most. Each halving of the stretch nearest the face
-/// places one, and a stretch of 10 mm is down to rounding after some 45: enough to follow two.
-const NEAREST_TRIES: usize = 128;
-
-#[cfg(test)]
-thread_local! {
-    /// What a test sets [`NEAREST_TRIES`] to on its own thread: no input is known to use them up.
-    pub(super) static FEW_TRIES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
-/// [`NEAREST_TRIES`], or what a test sets for it.
-fn nearest_tries() -> usize {
-    #[cfg(test)]
-    if let Some(n) = FEW_TRIES.get() {
-        return n;
-    }
-    NEAREST_TRIES
-}
-
 /// How far the net side's point `p` may lie from the exact one at its parameters: a net's, the
 /// pin's `evaluation_rounding` ([`point_rounding`], as [`Out::apart_over`] takes it), any other
 /// kind's, a formula of fewer steps than `gamma(64)` counts.
@@ -2809,7 +2790,7 @@ fn point_slack(ns: &Surface, p: Point3) -> f64 {
 /// near the face it is a touch there, at its corner, and that end is the vertex (its run is one
 /// point). Stretches beside it are the same touch. Whatever else is left open leaves the span
 /// unsettled, with a touch found or without: a stretch not proved to miss after
-/// [`nearest_tries`] halvings, one whose parameters halve no further before it is that short,
+/// [`Rule::corner_tries`] halvings, one whose parameters halve no further before it is that short,
 /// one place not shown to be on the face, a second touch elsewhere. That part is taken to miss
 /// the face, as before, and the answer owes [`Owed::CornerPass`], under either rule.
 /// perf: a foot a halving, and two planes against the face's control points for a stretch that
@@ -2852,7 +2833,7 @@ fn nearest_cross(
     let mut unsettled = false;
     let mut open: Vec<(f64, [Placed; 2])> = Vec::new();
     open.extend(reach(&ends[0], &ends[1]).map(|r| (r, ends)));
-    let mut tries = nearest_tries();
+    let mut tries = out.rule.corner_tries();
     while let Some(k) = (0..open.len()).max_by(|&i, &j| {
         let at = |k: usize| open.get(k).map_or(f64::NEG_INFINITY, |s| s.0);
         at(i).total_cmp(&at(j))
@@ -2864,12 +2845,14 @@ fn nearest_cross(
             let v = if off(&y) < off(&x) { y } else { x };
             let same = touch.is_none_or(|t| (t.p - v.p).length() <= 16.0 * near);
             if off(&v) <= near && same {
-                touch.get_or_insert(Placed {
-                    inside: true,
-                    past: 0,
-                    err: up(err + near),
-                    ..v
-                });
+                if touch.is_none() {
+                    touch = Some(Placed {
+                        inside: true,
+                        past: 0,
+                        err: up(err + near),
+                        ..v
+                    });
+                }
             } else {
                 unsettled = true;
             }
