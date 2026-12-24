@@ -159997,3 +159997,20 @@ Two balls of radius 6 on one centre, poles in different places, each less a wedg
 - Pin: builds 28 of 30 asked; ball b with ball or net a at turns 0 and 1 is invalid there (bad loop orientation), right here.
 - sampled: none new. retries: none. slow-downs: one recognition a net beside a sphere, two a pair of nets one of which is drawn to a point, in the Full
   check; not measured. pin-shape: none.
+
+
+## PF8087 as built (2026-12-24)
+
+Under Prove a net may keep spans whose certificate stopped at the bisection floor. A rail that needs the net's bound owes `NetSpanFloor` for them. Where
+both rails have closed forms on their supports nothing was said.
+
+- **What is owed** (`insert/net_floor.rs`). One pass over the made faces before the insert's finish. A face whose kept part of the net holds a floor span
+  owes `NetSpanFloor` (134), or `FarNetSpan` far out, on its own uses of its two rails. No edge's record was false: what is not proved is the
+  face's inside against the ball, and a face has no record.
+- **Only the rails.** Ribs, cuts and end edges are measured against the net itself, and a cut's certificate is read later (`knee.rs`).
+  A debt is written only where a use has no record or owes already: no certificate or measured length is replaced. Where neither
+  rail is free, or there is none (a lens), one use with no record takes it, else the body's notes do.
+- **The basis alone.** No shape, accuracy or refusal changes. The debt goes with the face when it is deleted.
+- **Limit.** A cut that takes both rails and leaves a piece of the round leaves nothing said on it.
+- sampled: no new tag; `NetSpanFloor`, pending. retries: none. perf: one walk over each made net's spans.
+- Test: `elbow_halves` `a_net_left_at_the_floor_says_so_and_changes_no_later_answer`.
