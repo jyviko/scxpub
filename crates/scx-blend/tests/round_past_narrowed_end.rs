@@ -18,6 +18,7 @@ use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{asin, cos};
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_surface::blend::Section;
@@ -138,7 +139,7 @@ fn simpson(from: f64, to: f64, f: &dyn Fn(f64) -> f64) -> f64 {
 /// angle `a` from the bottom's contact, y = 11 - r + r sin a and the cut is r - r cos a high.
 fn taken(r: f64, w: f64) -> f64 {
     let top = ((w - HALF + r) / r).clamp(0.0, 1.0);
-    simpson(0.0, top.asin(), &|a| r * (1.0 - a.cos()) * r * a.cos())
+    simpson(0.0, asin(top), &|a| r * (1.0 - cos(a)) * r * cos(a))
 }
 
 /// What both rounds of radius `r` take, each ended by its slanted wall's plane: the whole
@@ -167,10 +168,7 @@ fn holds(r: f64) {
         .body;
     assert_eq!(class(&got), Class::Solid, "r {r}");
     let (took, want) = (bar_volume() - vol(&got), taken_to_the_slants(r));
-    assert!(
-        (took - want).abs() < 1e-6,
-        "r {r}: took {took}, not {want}"
-    );
+    assert!((took - want).abs() < 1e-6, "r {r}: took {took}, not {want}");
 }
 
 /// A rail that meets the slanted wall's plane on the bottom's end or past it, beyond the
