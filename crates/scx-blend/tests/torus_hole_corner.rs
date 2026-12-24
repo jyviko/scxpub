@@ -150,7 +150,9 @@ fn a_leaning_box_s_corners_are_rolled_in_either_form() {
 
 /// The holes on the analytic body against the same truths. The first pass's cut curve has a knot
 /// `3e-13` from the vertex the second pass's spine joins at: the net had a span that long, an
-/// inner pole of the disc's four faces beside the arc wall, and the quarter disc was refused.
+/// inner pole of the disc's four faces beside the arc wall, and the quarter disc was refused;
+/// under Prove it was still refused (a rail step not enclosed) until a link's spine dropped such
+/// a knot at its edge's end (row `PF7288`), and is now within 1e-9 of the truth.
 /// The one pass gave 9601.829151, 9601.964626 and 9811.692948, each with a clean check; the pin
 /// gives the quarter disc 9811.936454.
 #[test]
@@ -171,7 +173,13 @@ fn a_hole_whose_cut_curve_has_a_knot_at_the_corner_is_clean() {
             9_601.969_088_218,
             &[Sample, Prove],
         ),
-        ("quarter", quarter(), 1.0, 9_812.236_741_429, &[Sample]),
+        (
+            "quarter",
+            quarter(),
+            1.0,
+            9_812.236_741_429,
+            &[Sample, Prove],
+        ),
     ] {
         let b = holed(plan, 0.0);
         for &proofs in modes {
@@ -184,11 +192,11 @@ fn a_hole_whose_cut_curve_has_a_knot_at_the_corner_is_clean() {
     }
 }
 
-/// Under Prove the quarter disc is refused by name (a rail step not enclosed), never built off
-/// the ball's volume. When it builds, its volume is the truth above.
+/// Under Prove the quarter disc's NURBS twin is refused by name (a rail step not enclosed at a
+/// knot line), never built off the ball's volume. When it builds, its volume is the truth above.
 #[test]
-fn the_quarter_disc_s_hole_is_refused_by_name_proving() {
-    let e = rounded(&holed(quarter(), 0.0), false, Proofs::Prove, [0.5, 1.0]).unwrap_err();
+fn the_quarter_disc_s_twin_is_refused_by_name_proving() {
+    let e = rounded(&holed(quarter(), 0.0), true, Proofs::Prove, [0.5, 1.0]).unwrap_err();
     assert!(
         matches!(
             e,

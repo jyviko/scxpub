@@ -1717,3 +1717,47 @@ fn a_smooth_end_capped_across_a_nurbs_roof_matches_the_pin() {
         assert!((got - pin).abs() <= 1e-9 * pin, "{r}: {got} vs {pin}");
     }
 }
+
+/// Both rails of one end run past their side edges: a 2 x 2 end face between a step down and a
+/// step back, the edge over it rounded. At 1.5 both rails end on their edges; at 3 the round is
+/// refused, on planes and on nets, naming the size that fits.
+#[test]
+fn a_second_rail_past_its_side_edge_at_one_end_is_refused() {
+    let part = |x: f64, y: [f64; 2], z: [f64; 2]| {
+        let ring = [(0.0, y[0]), (x, y[0]), (x, y[1]), (0.0, y[1])];
+        extrude(poly(&ring), z[0], z[1])
+    };
+    let base = part(40.0, [0.0, 10.0], [0.0, 20.0]);
+    let bar = part(20.0, [10.0, 12.0], [0.0, 20.0]);
+    let back = part(40.0, [10.0, 12.0], [2.0, 20.0]);
+    let planes = unite(&unite(&base, &bar), &back);
+    let mut faces: Vec<_> = planes.faces().map(scx_brep::Face::id).collect();
+    faces.sort_unstable();
+    let nets = scx_bodyq::nurbs_twin_of(&planes, &faces).unwrap().body;
+    for (name, b) in [("planes", planes), ("nets", nets)] {
+        for r in [1.5, 3.0] {
+            let ask = BlendAsk {
+                edges: vec![edge_at(&b, p(10.0, 12.0, 0.0))],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            let got = run(&b, &[ask]);
+            if r < 2.0 {
+                let took = vol(&b) - vol(&got.unwrap().done.body);
+                let want = 20.0 * r * r * (1.0 - FRAC_PI_4);
+                assert!((took - want).abs() < 1e-8, "{name} {r}: {took} != {want}");
+                continue;
+            }
+            // each names a radius of 2, the side edges' length, or that less the fit margin
+            let Err(InsertError::Geom { cause, .. }) = got else {
+                panic!("{name} {r}: {:?}", got.map(|_| ()));
+            };
+            let (GeomError::PastSideEdge { fits, .. } | GeomError::PassesOverEndFace { fits, .. }) =
+                cause
+            else {
+                panic!("{name} {r}: {cause:?}");
+            };
+            assert!((1.98..=2.0).contains(&fits), "{name} {r}: {fits}");
+        }
+    }
+}

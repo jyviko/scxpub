@@ -13,7 +13,9 @@
 //! three-point arc from its last corner through `through` to its first, as SolidCraft's sketch
 //! closes lines with an arc) or `spline_polygon([[x, y], ...], [[x, y], ...])` (the polygon
 //! closed by the natural cubic spline from its last corner through the points to its first,
-//! SolidCraft's fit spline) and extrudes it with
+//! SolidCraft's fit spline) or `spline_sides(corners, [[[x, y], ...], ...])` (the polygon,
+//! counter-clockwise, with side `i` the natural cubic spline through its list of points, an empty
+//! list a straight side, PF7661) and extrudes it with
 //! `tapered(frame, profile, height, draft)`: `draft` degrees, positive narrowing the section
 //! upward (both kernels sign it so; SolidCraft's taper field writes the same narrowing as a
 //! negative angle). A disc's draft makes a frustum, a cone's wall about the frame's z axis
@@ -122,6 +124,15 @@ pub enum Profile {
         /// The points the closing spline passes through, one or more, between the last corner
         /// and the first.
         through: Vec<[f64; 2]>,
+    },
+    /// The polygon through `corners` in order (counter-clockwise), side `i` from `corners[i]` to
+    /// the next the natural cubic spline through `through[i]` (none: the straight side)
+    /// (PF7661).
+    SplineSides {
+        /// The corners, counter-clockwise.
+        corners: Vec<[f64; 2]>,
+        /// Each side's points to pass through, in the outline's order.
+        through: Vec<Vec<[f64; 2]>>,
     },
 }
 
@@ -393,6 +404,52 @@ impl Piece {
     }
 }
 
+/// The pieces of a [`Profile::SplineSides`]; `None` for fewer than three corners, a side without
+/// its list, a spline the fit refuses, or no area counter-clockwise (through every point).
+fn spline_sides(corners: &[[f64; 2]], through: &[Vec<[f64; 2]>]) -> Option<Vec<Piece>> {
+    let n = corners.len();
+    let &origin = corners.first()?;
+    if n < 3 || through.len() != n {
+        return None;
+    }
+    let mut pieces = Vec::new();
+    let mut outline = Vec::new();
+    for (i, (&start, inner)) in corners.iter().zip(through).enumerate() {
+        let &end = corners.get((i + 1) % n)?;
+        if start == end {
+            return None;
+        }
+        outline.push(start);
+        outline.extend(inner);
+        if inner.is_empty() {
+            pieces.push(Piece::Line { start, end });
+            continue;
+        }
+        let points: Vec<Point2> = core::iter::once(&start)
+            .chain(inner)
+            .chain(core::iter::once(&end))
+            .map(|q| Point2::new(q[0], q[1]))
+            .collect();
+        let fit =
+            scx_planar::spline::fit_beziers(&points, scx_planar::spline::Closure::Open).ok()?;
+        let xy = |q: Point2| [q.x, q.y];
+        pieces.extend(fit.iter().map(|&[a, c1, c2, b]| Piece::Cubic {
+            start: xy(a),
+            c1: xy(c1),
+            c2: xy(c2),
+            end: xy(b),
+        }));
+    }
+    let twice_area: f64 = outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .map(|(p, q)| {
+            (p[0] - origin[0]) * (q[1] - origin[1]) - (q[0] - origin[0]) * (p[1] - origin[1])
+        })
+        .sum();
+    (twice_area > 0.0).then_some(pieces)
+}
+
 /// The pieces of a [`Profile::SplinePolygon`], counter-clockwise; `None` for fewer than two
 /// corners or no point to pass through, two equal neighbours, a spline the fit refuses, or no
 /// area (the sense is the polygon's through the corners and the spline's points).
@@ -591,6 +648,7 @@ impl Profile {
             }
             Self::ArcPolygon { corners, through } => arc_polygon(corners, *through),
             Self::SplinePolygon { corners, through } => spline_polygon(corners, through),
+            Self::SplineSides { corners, through } => spline_sides(corners, through),
             &Self::Disc {
                 centre,
                 radius,
@@ -699,38 +757,33 @@ impl Profile {
 
     /// The scx segments of [`Profile::pieces`].
     pub(crate) fn segments(&self) -> Option<Vec<Segment>> {
-        let p = |q: [f64; 2]| Point2::new(q[0], q[1]);
-        let pieces = self.pieces()?;
-        Some(
-            pieces
-                .into_iter()
-                .map(|piece| match piece {
-                    Piece::Line { start, end } => Segment::line(p(start), p(end)),
-                    Piece::Arc {
-                        centre,
-                        start,
-                        end,
-                        clockwise,
-                        ..
-                    } => Segment::arc(
-                        p(centre),
-                        p(start),
-                        p(end),
-                        if clockwise {
-                            Sense::Reversed
-                        } else {
-                            Sense::Forward
-                        },
-                    ),
-                    Piece::Cubic { start, c1, c2, end } => {
-                        Segment::cubic(p(start), p(c1), p(c2), p(end))
-                    }
-                    Piece::Circle { centre, radius } => {
-                        Segment::circle(p(centre), radius, Sense::Forward)
-                    }
-                })
-                .collect(),
-        )
+        Some(self.pieces()?.into_iter().map(segment).collect())
+    }
+}
+
+/// `piece` as an scx segment.
+pub(crate) fn segment(piece: Piece) -> Segment {
+    let p = |q: [f64; 2]| Point2::new(q[0], q[1]);
+    match piece {
+        Piece::Line { start, end } => Segment::line(p(start), p(end)),
+        Piece::Arc {
+            centre,
+            start,
+            end,
+            clockwise,
+            ..
+        } => Segment::arc(
+            p(centre),
+            p(start),
+            p(end),
+            if clockwise {
+                Sense::Reversed
+            } else {
+                Sense::Forward
+            },
+        ),
+        Piece::Cubic { start, c1, c2, end } => Segment::cubic(p(start), p(c1), p(c2), p(end)),
+        Piece::Circle { centre, radius } => Segment::circle(p(centre), radius, Sense::Forward),
     }
 }
 
@@ -928,6 +981,34 @@ pub(crate) fn register(e: &mut Engine) {
                 Profile::SplinePolygon { corners, through },
                 "spline_polygon",
             )
+        },
+    );
+    e.register_fn(
+        "spline_sides",
+        |corners: Array, through: Array| -> Fallible<Profile> {
+            let list = |a: &Array| {
+                a.iter()
+                    .map(|c| {
+                        c.read_lock::<Array>()
+                            .ok_or_else(|| -> Box<EvalAltResult> {
+                                "spline_sides: not [x, y]".into()
+                            })
+                            .and_then(|q| point(&q, "spline_sides"))
+                    })
+                    .collect::<Fallible<Vec<_>>>()
+            };
+            let corners = list(&corners)?;
+            let through = through
+                .iter()
+                .map(|side| {
+                    side.read_lock::<Array>()
+                        .ok_or_else(|| -> Box<EvalAltResult> {
+                            "spline_sides: a side's points are not a list".into()
+                        })
+                        .and_then(|side| list(&side))
+                })
+                .collect::<Fallible<Vec<_>>>()?;
+            checked(Profile::SplineSides { corners, through }, "spline_sides")
         },
     );
     for name in ["stadium", "waist"] {

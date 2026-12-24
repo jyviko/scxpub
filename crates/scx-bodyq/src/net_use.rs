@@ -41,7 +41,6 @@
 //! ([`scx_nurbs::KnotVector::span`]).
 
 use scx_curve::Curve2;
-use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -98,7 +97,7 @@ pub(crate) struct NetUse<'a> {
     /// span a knot picks ([`KnotVector::span`](scx_nurbs::KnotVector::span)).
     side: [Approach; 2],
     /// The coordinate the pcurve holds exactly, if it holds one (an iso-line: a line along
-    /// an axis, or a NURBS curve whose control points share it: [`iso`]).
+    /// an axis, or a NURBS curve whose control points share it: [`Curve2::held`]).
     iso: [Option<f64>; 2],
 }
 
@@ -143,7 +142,7 @@ impl<'a> NetUse<'a> {
             pcurve,
             sign,
             side: [pick(-s * d.y), pick(s * d.x)],
-            iso: iso(pcurve),
+            iso: pcurve.held(),
         }
     }
 
@@ -660,36 +659,6 @@ impl<'a> NetUse<'a> {
             }
             Some(sum)
         })
-    }
-}
-
-/// The coordinates `pcurve` holds exactly, `[u, v]`. A rational curve is read from its stored
-/// homogeneous points `q` and weights `w`, so it holds `k` only where every `q` is `k w` as real
-/// numbers: a `q` rounded off that moves the curve off `k` between its control points, by an ulp
-/// of `k`, which is no small part of a net's span far from zero.
-fn iso(pcurve: &Curve2) -> [Option<f64>; 2] {
-    match pcurve {
-        Curve2::Line(l) => {
-            let (o, d) = (l.origin(), l.direction());
-            [(d.x == 0.0).then_some(o.x), (d.y == 0.0).then_some(o.y)]
-        }
-        Curve2::Nurbs(n) => {
-            let held = |k: usize| {
-                let first = n.points().first()?.get(k).copied()?;
-                let on = Expansion::of(first);
-                let all = match n.weighted_points().zip(n.weights()) {
-                    None => n.points().iter().all(|p| p.get(k) == Some(&first)),
-                    Some((q, w)) => q.iter().zip(w).all(|(q, w)| {
-                        q.get(k).is_some_and(|&q| {
-                            Expansion::of(q).sub(&on.mul(&Expansion::of(*w))).sign() == 0
-                        })
-                    }),
-                };
-                all.then_some(first)
-            };
-            [held(0), held(1)]
-        }
-        _ => [None, None],
     }
 }
 

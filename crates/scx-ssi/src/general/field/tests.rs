@@ -11,16 +11,19 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_surface::{Cylinder, Plane, Surface, Torus};
 
 use scx_curve::INNER_POLE_ZONE;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{
-    Chain, Open, Out, Placed, collapse_pole_spans, floor_answered, placed_skipping, runs, runs_from,
+    Chain, Claim, Near, Open, Out, Placed, SsiError, Touch, along_convex, collapse_pole_spans,
+    floor_answered, placed_skipping, runs, runs_from, touches,
 };
 
 /// A cylinder of radius 10 about z as a NURBS net, over most of a turn (`u` is its arc
@@ -676,7 +679,7 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
                     );
                 }
             }
-            Err(super::SsiError::Refuted { at, gap: g }) => {
+            Err(SsiError::Refuted { at, gap: g }) => {
                 assert!(past && claim(Length::ZERO) == cross(Length::ZERO), "{tag}");
                 assert!(
                     at == end && (g.mm() - gap).abs() < 1e-9,
@@ -766,5 +769,231 @@ fn a_run_with_poor_feet_is_not_left_out() {
         assert!(v.apart <= lift && v.apart >= lift - 1e-10, "{lift}: {v:?}");
         let near = Point3::new(0.5, 0.1, lift - 1.0);
         assert!(v.apart_at(near) <= (lift - 1.0).max(0.0), "{lift}");
+    }
+}
+
+/// Contacts on the rim of a net side, the plane `z = 0` tilted by `lean` along `x` as a net over
+/// `[0, 1]` squared, against the plane `z = 0` over `x` in `[from, 9]`: one square per `(x, y)`,
+/// 2e-6 wide from there, deepest first, each with a box of half-width `zeros` about its point where
+/// it has zeros.
+fn rim_touches(
+    lean: f64,
+    from: f64,
+    squares: &[([f64; 2], Option<f64>, Claim)],
+) -> Result<Vec<Touch>, SsiError> {
+    let flat = Surface::Plane(Plane::new(Frame::WORLD));
+    let fe = Extent2d::from_bounds(from, -9.0, 9.0, 9.0).unwrap();
+    rim_touches_on(lean, &flat, &fe, squares)
+}
+
+/// [`rim_touches`] against the face `fs` over `fe`.
+fn rim_touches_on(
+    lean: f64,
+    fs: &Surface,
+    fe: &Extent2d,
+    squares: &[([f64; 2], Option<f64>, Claim)],
+) -> Result<Vec<Touch>, SsiError> {
+    let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let across = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(-lean, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, lean),
+    )
+    .unwrap();
+    let tilted = Surface::Plane(Plane::new(across));
+    let ns = Surface::Nurbs(Arc::new(tilted.to_nurbs(&ne).unwrap()));
+    let ball = |p: Point3, r: f64| {
+        let d = Vec3::new(r, r, r);
+        Extent3d::from_corners(p - d, p + d).unwrap()
+    };
+    let mut depth = 0.0;
+    let near: Vec<Near> = squares
+        .iter()
+        .map(|&([x, y], zeros, claim)| {
+            let uv = Point2::new(x, y);
+            let p = ns.point(uv);
+            depth += 1e-9;
+            Near {
+                rect: Extent2d::from_bounds(x, y, x + 2e-6, y + 2e-6).unwrap(),
+                bbox: ball(p, 1e-6),
+                uv,
+                depth,
+                zeros: zeros.map(|r| ball(p, r)),
+                wide: false,
+                proved: true,
+                rim: true,
+                claim,
+            }
+        })
+        .collect();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    touches(&out(&ns, &ne, fs, fe), &near, &[], 5e-6, &mut budget, &stop)
+}
+
+/// A group of contacts on the net side's rim whose deepest point misses the face (row PF7317):
+/// dropped only where every square's zeros are past the face's side. Where a square's, a slope's
+/// too, may be on the face, the contact is answered if a square's point is within the tolerance
+/// (5e-6) of the face's edge, and refused farther off.
+#[test]
+fn a_rim_contact_is_dropped_only_where_all_its_zeros_miss_the_face() {
+    let c = Claim::Contact;
+    let one = |from: f64| rim_touches(0.0, from, &[([0.0, 0.5], Some(7e-7), c)]);
+    assert_eq!(one(1e-7).unwrap().len(), 1);
+    assert!(one(1e-6).unwrap().is_empty());
+    assert_eq!(one(0.0).unwrap().len(), 1);
+    // The second square's zeros reach the face, the first's do not.
+    for claim in [c, Claim::Slope] {
+        let pair = [
+            ([0.0, 0.5], Some(1e-8), c),
+            ([5e-7, 0.5], Some(6e-7), claim),
+        ];
+        assert_eq!(rim_touches(0.0, 1e-6, &pair).unwrap().len(), 1, "{claim:?}");
+        assert!(rim_touches(0.0, 2e-6, &pair).unwrap().is_empty());
+        let far = [
+            ([0.0, 0.5], Some(1e-8), c),
+            ([6.5e-6, 0.5], Some(1.9e-6), Claim::Slope),
+        ];
+        let got = rim_touches(0.0, 8e-6, &far);
+        assert!(matches!(got, Err(SsiError::Unresolved { .. })), "{got:?}");
+    }
+}
+
+/// A flat face that is one bilinear spline bent round a notch, `8e-6 + near` wide about `x = 0`: an arm
+/// at `x <= -8e-6` that ends at `y = 0.6`, the bottom at `y <= 0`, an arm at `x >= near`, and past
+/// the face (its extent the first three spans) a tail of 2e7 along the second arm.
+fn notched(near: f64) -> (Surface, Extent2d) {
+    let inner = [
+        [-8e-6, 0.6],
+        [-8e-6, 0.0],
+        [near, 0.0],
+        [near, 3.0],
+        [near, 2e7],
+    ];
+    let outer = [
+        [-1.0, 0.6],
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 3.0],
+        [1.0, 2e7],
+    ];
+    let points = inner
+        .iter()
+        .zip(&outer)
+        .flat_map(|(a, b)| [[a[0], a[1], 0.0], [b[0], b[1], 0.0]])
+        .collect();
+    let ku = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    let kv = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        ku,
+        kv,
+        scx_nurbs_surface::Net::new(5, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let fe = Extent2d::from_bounds(0.0, 0.0, 3.0, 1.0).unwrap();
+    (Surface::Nurbs(Arc::new(net)), fe)
+}
+
+/// The foot a NURBS search returns is the nearest only to a gap that grows with the whole net, its
+/// part past the face included: 2e-5 here, so it may answer the arm 8e-6 off though the other is
+/// 1e-6 off, inside the zeros' box. The distance to that foot proves nothing off the face: the
+/// contact is refused or answered. With the second arm clear of the box too, it is none.
+#[test]
+fn a_farther_foot_of_a_long_net_does_not_prove_the_zeros_off_the_face() {
+    let at = |near: f64| {
+        let (fs, fe) = notched(near);
+        let (flat, ne) = (
+            Surface::Plane(Plane::new(Frame::WORLD)),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+        );
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let foot = out(&flat, &ne, &fs, &fe)
+            .place(Point2::new(0.0, 0.5), 0.0, &mut budget, &stop)
+            .unwrap();
+        let square = ([0.0, 0.5], Some(1.4e-6), Claim::Contact);
+        (foot.residual, rim_touches_on(0.0, &fs, &fe, &[square]))
+    };
+    let (foot, got) = at(1e-6);
+    assert!(foot > 7.9e-6, "the search now finds the nearer arm: {foot}");
+    match got {
+        Err(SsiError::Unresolved { .. }) => {}
+        got => assert_eq!(got.unwrap().len(), 1),
+    }
+    let (_, clear) = at(3e-6);
+    assert!(clear.unwrap().is_empty());
+}
+
+/// The face search on a kind whose extent no foot parameter reads, a torus over less than a turn of
+/// its tube: a box a hair past the end of the tube's arc is clear of the face, one on it is not.
+#[test]
+fn a_box_past_the_end_of_a_tubes_arc_is_clear_of_the_face() {
+    let mm = Length::from_mm;
+    let t = Torus::new(Frame::WORLD, mm(10.0), mm(2.5), Sense::Forward).unwrap();
+    let s = Surface::Torus(t);
+    // A quarter turn each way: a torus's parameters run over `[0, 1]` for a turn.
+    let (lo, hi, mid) = (0.1, 0.35, 0.225);
+    let e = Extent2d::from_bounds(lo, lo, hi, hi).unwrap();
+    let clear = |q: Point2, r: f64| {
+        let (p, h) = (s.point(q), Vec3::new(r, r, r));
+        let b = Extent3d::from_corners(p - h, p + h).unwrap();
+        let (mut left, mut budget, stop) = (super::MISS_PARTS, Budget::unlimited(), Stop::new());
+        super::face_clear(&s, &e, &b, &mut left, &mut budget, &stop).unwrap()
+    };
+    for d in [1e-2, 1e-6, 1e-10] {
+        assert!(
+            clear(Point2::new(mid, hi + d), 1e-11),
+            "{d} past the tube's end"
+        );
+        assert!(
+            clear(Point2::new(hi + d, 0.17), 1e-11),
+            "{d} past the turn's end"
+        );
+    }
+    assert!(!clear(Point2::new(mid, hi - 1e-6), 1e-11));
+}
+
+/// A group with no exact zero, gaps within the coincidence alone: the deepest square's point misses
+/// the face and the next one's is on it, so the contact is answered there. With none on the face
+/// there is no contact.
+#[test]
+fn a_gap_on_the_rim_is_answered_at_the_square_on_the_face() {
+    let c = Claim::Contact;
+    let pair = [([0.0, 0.5], None, c), ([5e-7, 0.5], None, c)];
+    let on = rim_touches(0.0, 1e-7, &pair).unwrap();
+    assert!(
+        on.len() == 1 && (on[0].point.x - 5e-7).abs() <= 1e-12,
+        "{on:?}"
+    );
+    assert!(rim_touches(0.0, 1e-6, &pair).unwrap().is_empty());
+}
+
+/// A point whose foot is on the face but farther off than the tolerance is another fault than a
+/// miss: the form and the surfaces disagree there, and the group is refused.
+#[test]
+fn a_rim_contact_off_the_surface_over_the_face_is_refused() {
+    for zeros in [None, Some(1e-8)] {
+        let got = rim_touches(0.1, 0.0, &[([0.5, 0.5], zeros, Claim::Contact)]);
+        assert!(matches!(got, Err(SsiError::Unresolved { .. })), "{got:?}");
+    }
+}
+
+/// The strip of `h = 4e-6 + 0.01 d + d^2` along a side, from its end `x`, `d` inward: `h` grows over
+/// the whole side, so its least value is the end's and nothing is at or below 1e-9, though the
+/// parabola's own least value, past the end, is far below it. At a threshold above the end's value the
+/// strip is there, and holds the truth.
+#[test]
+fn a_side_rising_from_its_end_is_least_at_the_end() {
+    for x in [0.0, 1.0] {
+        let slope = if x > 0.5 { -0.01 } else { 0.01 };
+        let strip = |t: f64| along_convex(x, Ivl::from(4e-6), Ivl::from(slope), 2.0, Ivl::from(t));
+        let (rho, floor, empty) = strip(1e-9);
+        assert!(
+            empty && rho == 0.0 && (floor.lo - 4e-6).abs() <= 1e-18,
+            "{x}: {rho} {floor:?}"
+        );
+        let (rho, _, empty) = strip(1e-5);
+        // `0.01 d + d^2 = 6e-6`
+        let truth = (2.5e-5_f64 + 6e-6).sqrt() - 5e-3;
+        assert!(!empty && rho >= truth, "{x}: {rho}, not {truth}");
     }
 }
