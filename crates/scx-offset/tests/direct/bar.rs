@@ -625,3 +625,367 @@ fn a_grooved_bar_is_right_or_refused() {
         }
     });
 }
+
+#[test]
+fn a_flat_end_passes_the_junction_of_an_axial_cut_and_a_conical_rim() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let build = |height: f64, rim: bool, cx: &mut Cx<'_>| {
+        let bar = scx_make::cylinder(&frame(0., 0., 0.), mm(11.), mm(height), cx)
+            .unwrap()
+            .body;
+        let tool = scx_make::block(&frame(-12., -16., -1.), [mm(24.), mm(24.), mm(24.)], cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&bar, &tool, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let mut edges = Vec::new();
+        for e in b.edges() {
+            let x = e.start().point();
+            let y = e.end().point();
+            if (x.y - 8.).abs() > 1e-8 || (y.y - 8.).abs() > 1e-8 {
+                continue;
+            }
+            if rim
+                && (x.z - height).abs() < 1e-8
+                && matches!(
+                    e.shape(),
+                    scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Circle(_),
+                        ..
+                    }
+                )
+                || x.x > 0. && y.x > 0. && (x.z - y.z).abs() > 1.
+            {
+                edges.push(e.id());
+            }
+        }
+        assert_eq!(edges.len(), if rim { 2 } else { 1 });
+        scx_blend::blend(
+            &b,
+            &[BlendAsk {
+                edges,
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.2))),
+                section: Section::Chord,
+            }],
+            cx,
+        )
+        .unwrap()
+        .done
+        .body
+    };
+    let b = build(17., true, cx);
+    let id = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z > 0.99))
+        .unwrap()
+        .id();
+    let edit = direct::move_faces(&b, &[id], Motion::Offset(mm(-0.1)), cx).unwrap();
+    no_tool(&edit.changes);
+    let cap = edit.changes.faces.kept(id);
+    assert_eq!(cap.len(), 1);
+    let back = direct::move_faces(&edit.body, &cap, Motion::Offset(mm(0.1)), cx).unwrap();
+    no_tool(&back.changes);
+    assert!((valid(&b, cx) - valid(&back.body, cx)).abs() < 1e-6);
+    let rim = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cone(_)))
+        .unwrap()
+        .id();
+    // The complete chord at y = 8 disappears too. Its midpoint
+    // is closer to the taper axis than either tip.
+    let up = direct::move_faces(&b, &[id], Motion::Offset(mm(3.)), cx).unwrap();
+    no_tool(&up.changes);
+    assert_eq!(up.changes.faces.kept(rim).len(), 1);
+    let top = up.changes.faces.kept(id);
+    assert_eq!(top.len(), 1);
+    let flat = up.body.face(top[0]).unwrap();
+    assert!(flat.uses().all(|u| matches!(
+        u.edge().shape(),
+        scx_brep::EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(_),
+            ..
+        }
+    )));
+    // Build the extended bar with the axial chamfer alone.
+    // Intersect it with the fixed cone r(z) = 27.8 - z.
+    let tall = build(20., false, cx);
+    let cone = scx_make::cone(&frame(0., 0., -1.), [mm(28.8), mm(6.8)], mm(22.), cx)
+        .unwrap()
+        .body;
+    let expected = scx_boolean::boolean(&tall, &cone, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    assert!((valid(&up.body, cx) - valid(&expected, cx)).abs() < 1e-6);
+    let target = Surface::Plane(scx_surface::Plane::new(
+        Frame::new(Point3::new(1., 2., 20.), Vec3::Z, Vec3::Y).unwrap(),
+    ));
+    let explicit = direct::replace_faces(&b, &[(id, target.clone())], cx).unwrap();
+    let mapped = explicit.changes.faces.kept(id);
+    assert_eq!(mapped.len(), 1);
+    assert_eq!(explicit.body.face(mapped[0]).unwrap().surface(), &target);
+    assert!((valid(&explicit.body, cx) - valid(&expected, cx)).abs() < 1e-6);
+    let back = direct::move_faces(&up.body, &top, Motion::Offset(mm(-3.)), cx).unwrap();
+    no_tool(&back.changes);
+    assert!((valid(&b, cx) - valid(&back.body, cx)).abs() < 1e-6);
+    for d in [0.2, 0.6] {
+        let moved = direct::move_faces(&edit.body, &cap, Motion::Offset(mm(0.1 - d)), cx).unwrap();
+        no_tool(&moved.changes);
+        let expected = build(17. - d, false, cx);
+        assert!((valid(&moved.body, cx) - valid(&expected, cx)).abs() < 1e-6);
+        assert_eq!(moved.changes.faces.kept(cap[0]).len(), 1);
+        assert!(
+            !moved
+                .body
+                .faces()
+                .any(|f| matches!(f.surface(), Surface::Cone(_)))
+        );
+    }
+}
+
+#[test]
+fn the_side_flat_limits_the_last_point_of_an_oblique_end() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let post = scx_make::cylinder(&frame(0., 0., 0.), mm(1.), mm(10.), cx)
+        .unwrap()
+        .body;
+    let clip = |b: &Brep, point: Point3, normal: Vec3, cx: &mut Cx<'_>| {
+        let cut = Frame::new(point, normal, Vec3::Y).unwrap();
+        let at = Frame::new(
+            point - cut.z().as_vec() * 20. - cut.x().as_vec() * 20. - cut.y().as_vec() * 20.,
+            normal,
+            Vec3::Y,
+        )
+        .unwrap();
+        let tool = scx_make::block(&at, [mm(40.), mm(40.), mm(20.)], cx)
+            .unwrap()
+            .body;
+        scx_boolean::boolean(b, &tool, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body
+    };
+    let stock = clip(&post, Point3::new(0.6, 0., 0.), Vec3::new(1., 1., 0.), cx);
+    let b = clip(
+        &stock,
+        Point3::new(0., 0., 10.05),
+        Vec3::new(0.2, 0., 1.),
+        cx,
+    );
+    let dense = b.compact_preserving_ids().0;
+    for b in [&b, &dense] {
+        let id = b
+            .faces()
+            .find(|f| {
+                let Surface::Plane(plane) = f.surface() else {
+                    return false;
+                };
+                let n = plane.frame().z().as_vec();
+                n.x > 0.1 && n.z > 0.9
+            })
+            .unwrap()
+            .id();
+        // x + y = 0.6 meets the unit circle at the last point
+        // below z + 0.2 x = 10 + 0.2 tip.
+        let tip = (0.6 + (2.0 - 0.6_f64 * 0.6).sqrt()) / 2.;
+        let expected = valid(&stock, cx);
+        for x in [tip - 0.05, tip, 0.97] {
+            let distance = (0.2 * x - 0.05) / 1.04_f64.sqrt();
+            let out = direct::move_faces(b, &[id], Motion::Offset(mm(distance)), cx).unwrap();
+            no_tool(&out.changes);
+            assert_eq!(out.changes.faces.kept(id).is_empty(), x >= tip);
+            let volume = valid(&out.body, cx);
+            if x >= tip {
+                assert!((volume - expected).abs() < 1e-7);
+            } else {
+                let clipped = clip(
+                    &stock,
+                    Point3::new(0., 0., 10. + 0.2 * x),
+                    Vec3::new(0.2, 0., 1.),
+                    cx,
+                );
+                assert!((volume - valid(&clipped, cx)).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+/// A unit post from 0 to 10, its axis stored upward or downward, clipped at the side plane and
+/// by an oblique end that meets the axis at 10.05; the post without that end; and the end.
+fn oblique(down: bool, side: (Point3, Vec3), cx: &mut Cx<'_>) -> (Brep, Brep, FaceId) {
+    let at = if down {
+        Frame::new(Point3::new(0., 0., 10.), -Vec3::Z, Vec3::X).unwrap()
+    } else {
+        frame(0., 0., 0.)
+    };
+    let mut b = scx_make::cylinder(&at, mm(1.), mm(10.), cx).unwrap().body;
+    let mut stock = b.clone();
+    for (point, normal) in [side, (Point3::new(0., 0., 10.05), Vec3::new(0.2, 0., 1.))] {
+        stock = b;
+        let cut = Frame::new(point, normal, Vec3::Y).unwrap();
+        let [x, y, z] = [cut.x(), cut.y(), cut.z()].map(|a| a.as_vec() * 20.);
+        let at = Frame::new(point - x - y - z, normal, Vec3::Y).unwrap();
+        let tool = scx_make::block(&at, [mm(40.), mm(40.), mm(20.)], cx)
+            .unwrap()
+            .body;
+        b = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+    }
+    let id = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p) if {
+                let n = p.frame().z().as_vec();
+                n.x.abs() > 0.1 && n.z.abs() > 0.9
+            })
+        })
+        .unwrap()
+        .id();
+    (stock, b, id)
+}
+
+/// PF7683. A side flat at `x = 0.9`, turned by 4e-5, has one end of its chord 3.5e-5 further out
+/// than the other. An oblique end moved between the two has passed the nearer, and leaves a
+/// triangle 5e-6 high at the further: it is gone, and the record of what it leaves out covers
+/// the triangle, whichever way the wall's axis is stored.
+#[test]
+fn what_an_oblique_end_leaves_is_covered_whichever_way_the_axis_points() {
+    in_both(|cx| {
+        for down in [false, true] {
+            let turn = 4e-5;
+            let side = (Point3::new(0.9, 0., 0.), Vec3::new(1., turn, 0.));
+            let (stock, b, id) = oblique(down, side, cx);
+            let left = 5e-6;
+            // The further end of the chord, on the circle.
+            let square = 1. + turn * turn;
+            let y = (0.9 * turn - (square - 0.81_f64).sqrt()) / square;
+            let last = (0.2 * (0.9 - turn * y) - 0.05) / 1.04_f64.sqrt();
+            let out = direct::move_faces(&b, &[id], Motion::Offset(mm(last - left)), cx).unwrap();
+            no_tool(&out.changes);
+            assert!(out.changes.faces.kept(id).is_empty());
+            assert!((valid(&out.body, cx) - valid(&stock, cx)).abs() < 1e-7);
+            let [r] = out.body.removed() else {
+                panic!("{down}: {:?}", out.body.removed())
+            };
+            let long = left * 1.04_f64.sqrt() / 0.2;
+            let foot = long * long / turn / 2.;
+            let (area, volume) = (foot * 1.04_f64.sqrt(), foot * 0.2 * long / 3.);
+            assert!(r.area >= area * 0.999 && r.area < 1e-4, "{down}: {r:?}");
+            assert!(r.bound >= volume * 0.999 && r.bound < 1e-9, "{down}: {r:?}");
+        }
+    });
+}
+
+/// A bar of radius 11 and length 17 with a chamfer of 0.2 round its top, clipped at `x = 7` and
+/// `y = 8`.
+fn tapered(cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let bar = scx_make::cylinder(&frame(0., 0., 0.), mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let edges = bar
+        .edges()
+        .filter(|e| e.start().point().z > 16. && e.end().point().z > 16.)
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.2))),
+        section: Section::Chord,
+    };
+    let bar = scx_blend::blend(&bar, &[ask], cx).unwrap().done.body;
+    let tool = scx_make::block(&frame(-33., -32., -10.), [mm(40.); 3], cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&bar, &tool, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let id = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z > 0.99))
+        .unwrap()
+        .id();
+    (b, id)
+}
+
+/// The volume of [`tapered`] with its top at `17 + d`: each section is the disk less a segment
+/// for each clip, plus the corner both segments hold.
+fn tapered_volume(d: f64) -> f64 {
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let area = |r: f64| {
+        let turn = |x: f64| scx_num::fmath::asin((x / r).min(1.));
+        let half = |x: f64| (r * r - x * x).max(0.).sqrt();
+        let segment = |x: f64| r * r * (quarter - turn(x)) - x * half(x);
+        let corner = if r * r > 113. {
+            (r * r * (quarter - turn(7.) - turn(8.)) - 7. * half(7.) - 8. * half(8.)) / 2. + 56.
+        } else {
+            0.
+        };
+        2. * r * r * quarter - segment(7.) - segment(8.) + corner
+    };
+    // The taper has radius 11 at height 16.8 and loses as much as it climbs.
+    let (low, tip) = (16.8, 27.8);
+    let top = 17. + d;
+    let mut sum = area(11.) * top.min(low);
+    let mut from = low;
+    for to in [tip - 113_f64.sqrt(), tip - 8., tip - 7., top] {
+        let to = to.min(top);
+        if to <= from {
+            continue;
+        }
+        // The section changes by a root at each end of the stretch.
+        // Heights that ease in and out there leave it smooth.
+        let at = |t: f64| {
+            let z = from + (to - from) * t * t * (3. - 2. * t);
+            area(tip - z) * (to - from) * 6. * t * (1. - t)
+        };
+        let w = 1. / 400.;
+        for i in 0..400 {
+            let a = f64::from(i) * w;
+            sum += w / 6. * (at(a) + 4. * at(a + w / 2.) + at(a + w));
+        }
+        from = to;
+    }
+    sum
+}
+
+/// PF7683. The top of a bar with a tapering rim and two walls that share an edge passes the end
+/// of the taper, the walls' common edge and the last of either chord, and comes back, at each of
+/// them and within the resolution of it. No face but the taper is ever lost.
+#[test]
+fn a_cap_passes_every_event_of_a_tapering_rim() {
+    in_both(|cx| {
+        let (b, id) = tapered(cx);
+        let start = valid(&b, cx);
+        assert!((start - tapered_volume(0.)).abs() < 1e-8);
+        let near = [-1e-3, -2e-5, -5e-6, -1e-9, 0., 1e-9, 5e-6, 2e-5, 1e-3];
+        let mut moves = vec![-3., -0.1, 0.1, 1., 3., 5.];
+        for event in [-0.2, 10.8 - 113_f64.sqrt(), 2.8, 3.8] {
+            moves.extend(near.map(|x| event + x));
+        }
+        for d in moves {
+            let out = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx)
+                .unwrap_or_else(|e| panic!("{d}: {e:?}"));
+            no_tool(&out.changes);
+            let off = valid(&out.body, cx) - tapered_volume(d);
+            assert!(off.abs() < 1e-6, "{d}: {off:e}");
+            let tapers = d > -0.2 + 1e-5;
+            for f in b.faces() {
+                let kept = !out.changes.faces.kept(f.id()).is_empty();
+                let taper = matches!(f.surface(), Surface::Cone(_));
+                assert!(kept == (tapers || !taper), "{d}: {f:?}");
+            }
+            let cap = out.changes.faces.kept(id);
+            assert_eq!(cap.len(), 1, "{d}");
+            if tapers {
+                let back = direct::move_faces(&out.body, &[cap[0]], Motion::Offset(mm(-d)), cx)
+                    .unwrap_or_else(|e| panic!("{d} and back: {e:?}"));
+                let off = valid(&back.body, cx) - start;
+                assert!(off.abs() < 1e-6, "{d} and back: {off:e}");
+            }
+        }
+    });
+}
