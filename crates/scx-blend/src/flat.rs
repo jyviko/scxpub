@@ -43,7 +43,7 @@ use scx_brep::{
 use scx_curve::{Curve, CurveError, Line};
 use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Claim, Owed, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -919,16 +919,14 @@ impl Flats {
     }
 }
 
-/// Whether every edge of `f` records no accuracy but zero (which states what no record does,
-/// or that the edge is on its geometry: [`scx_num::cert::Recorded`]; a debt it carries stays
-/// on it) and is proved to stay within `tol` of `s`, a
-/// plane, cylinder or sphere: `f` can be put on `s` as it stands ([`put_on`]), no edge met
-/// again, whatever the faces across its edges are. A line or circle by [`stays_on`], a NURBS
-/// curve on a plane by [`hull_on`], a pole by its point.
+/// Whether every edge of `f` is proved to stay within `tol` of `s`, a plane, cylinder or
+/// sphere, and has a record that lets it ([`record_allows`]): `f` can be put on `s` as it stands
+/// ([`put_on`]), no edge met again, whatever the faces across its edges are. A line or circle
+/// by [`stays_on`], a NURBS curve on a plane by [`hull_on`], a pole by its point.
 fn edges_stay(f: Face<'_>, s: &Surface, tol: f64) -> bool {
     f.uses().all(|u| {
         let e = u.edge();
-        e.accuracy().is_none_or(|r| r.acc == Accuracy::ZERO)
+        e.accuracy().is_none_or(record_allows)
             && match (e.shape(), s) {
                 (
                     EdgeShape::Curve {
@@ -946,6 +944,32 @@ fn edges_stay(f: Face<'_>, s: &Surface, tol: f64) -> bool {
                 (EdgeShape::Collapsed, _) => false,
             }
     })
+}
+
+/// Whether an edge recorded as `r` may stay where a face of it is put on another surface within
+/// the tolerance: a mark alone, which states no accuracy and keeps its debt, or a zero
+/// [`put_on`] can retire ([`exact_on_its_faces`]). Any other record is of the surface it was
+/// taken on.
+fn record_allows(r: &Recorded) -> bool {
+    r.stated().is_none() || exact_on_its_faces(r)
+}
+
+/// Whether `r` states that its edge lies on its faces' surfaces exactly: a zero measured, given,
+/// or certified against them. Not an unproven one, whose missing proof would be lost with it, or
+/// a certificate of another claim.
+fn exact_on_its_faces(r: &Recorded) -> bool {
+    r.stated() == Some(Accuracy::ZERO)
+        && match r.basis {
+            Basis::Measured | Basis::Stated => true,
+            Basis::Certified(c) => {
+                matches!(c.claim, Claim::CurveToIntersection | Claim::CurveOnSurfaces)
+            }
+            Basis::Unproven(_)
+            | Basis::Sampled { .. }
+            | Basis::Deferred { .. }
+            | Basis::Decided { .. }
+            | Basis::Several(_) => false,
+        }
 }
 
 /// The cylinder or sphere `s`, the same points, its frame turned so its seam is the seam edge
@@ -1555,8 +1579,12 @@ pub(crate) fn flatten(
 
 /// `body` with each face of `walls` on the cylinder or sphere [`Flats::wall`] proved it, or the
 /// plane or cylinder [`ends_on_openings`] did, and the edit's changes. Every edge of such a face is proved to stay on it, so none is met again: the
-/// surface is changed and the face's pcurves are written again from its edges, which with every
-/// vertex stay as they are.
+/// surface is changed and the face's pcurves are written again from its edges, whose curves and
+/// vertices stay as they are.
+///
+/// An edge that stated it lay on its faces exactly ([`exact_on_its_faces`]) did so of the net:
+/// off the new surface by up to half the tolerance, it is left with no record, which says it is
+/// within the body's resolution. A mark alone stays, with its debt.
 ///
 /// # Errors
 ///
@@ -1574,6 +1602,14 @@ pub(crate) fn put_on(
         d.face_mut(*face)
             .ok_or(LocalRefusal::NoFace(*face))?
             .surface = s.clone();
+        for u in body.face(*face).into_iter().flat_map(Face::uses) {
+            let e = u.edge();
+            if e.accuracy().is_some_and(exact_on_its_faces)
+                && let Some(edge) = d.edge_mut(e.id())
+            {
+                edge.accuracy = None;
+            }
+        }
         d.write_pcurves_fitting(*face, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
             .map_err(|e| match e {
                 _ if cx.stop.is_set() => LocalError::Stopped,

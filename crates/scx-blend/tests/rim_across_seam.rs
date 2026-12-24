@@ -20,10 +20,10 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::{Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
@@ -573,6 +573,34 @@ fn mouth_of(body: &Brep) -> Vec<EdgeId> {
         .collect()
 }
 
+/// [`pocketed_twin`] with a rounded mouth, one edge of which, far from the rim, records `acc` mm
+/// on `basis`, and that edge.
+fn mouth_recorded(acc: f64, basis: Basis) -> (Brep, EdgeId) {
+    let b = pocketed_twin(true);
+    let e = *mouth_of(&b).first().unwrap();
+    let mut d = b.edit();
+    d.edge_mut(e).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+        acc: Accuracy::new(mm(acc)).unwrap(),
+        basis,
+    }));
+    let b = d
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    (b, e)
+}
+
+/// A certificate that an edge lies on the intersection of its faces' surfaces exactly.
+fn on_the_intersection() -> Cert {
+    Cert {
+        claim: Claim::CurveToIntersection,
+        bound: mm(0.0),
+        method: Method::Interval,
+        reads: Reads::NONE,
+    }
+}
+
 /// The bottom of `body`: the face with every pocket edge on it.
 fn bottom_is_a_net(body: &Brep) -> bool {
     let mouth = mouth_of(body);
@@ -634,22 +662,43 @@ fn a_procedural_round_across_the_bottom_does_not_stop_the_rim() {
 /// not need it, is made on the rest; one past the bite, which does, keeps its named refusal.
 #[test]
 fn a_bottom_not_proved_flat_to_its_edges_is_left_on_its_net() {
-    let b = pocketed_twin(true);
-    let mut d = b.edit();
-    d.edge_mut(*mouth_of(&b).first().unwrap()).unwrap().accuracy =
-        Some(std::sync::Arc::new(scx_num::cert::Recorded {
-            acc: scx_num::units::Accuracy::new(mm(1e-6)).unwrap(),
-            basis: scx_num::cert::Basis::Measured,
-        }));
-    let b = d
-        .finish(&Document::default())
-        .map_err(|u| u.cause)
-        .unwrap()
-        .0;
+    let (b, _) = mouth_recorded(1e-6, Basis::Measured);
     for ask in [Ask::Round(5.0, KEEP), Ask::Bevel(5.0)] {
         let out = blended_beside_the_pocket("recorded", &b, ask);
         assert!(bottom_is_a_net(&out), "{ask:?}");
     }
     let past = blended(&b, rim(&b), ROUND, Proofs::Sample).unwrap_err();
     assert!(past.contains("PassesOverEndFace"), "{past}");
+}
+
+/// t2 1253F: a zero beside a debt states no accuracy, so the bottom goes on its plane, and the
+/// edge keeps the mark: its debt is still owed.
+#[test]
+fn a_mark_alone_stays_on_an_edge_of_a_bottom_put_on_its_plane() {
+    let owed = Owed::PcurveEdgeGap;
+    let (b, e) = mouth_recorded(0.0, Basis::Deferred { owed });
+    let out = blended_beside_the_pocket("a mark", &b, Ask::Round(5.0, KEEP));
+    assert!(!bottom_is_a_net(&out));
+    let r = out.edge(e).unwrap().accuracy().unwrap();
+    assert_eq!((r.stated(), r.basis.owes()), (None, Some(owed)));
+}
+
+/// t2 1253F: a stated zero says the edge lies on the net exactly. The plane the net is proved to
+/// be may be off the edge within the tolerance, so the claim does not outlive the net. An
+/// unproven zero is no such statement, and its missing proof is not dropped: the bottom stays.
+#[test]
+fn a_stated_zero_is_retired_from_an_edge_of_a_bottom_put_on_its_plane() {
+    let ask = Ask::Round(5.0, KEEP);
+    for basis in [Basis::Certified(on_the_intersection()), Basis::Measured] {
+        let (b, e) = mouth_recorded(0.0, basis);
+        assert!(b.edge(e).unwrap().accuracy().unwrap().stated().is_some());
+        let out = blended_beside_the_pocket("a stated zero", &b, ask);
+        assert!(!bottom_is_a_net(&out), "{basis:?}");
+        assert_eq!(out.edge(e).unwrap().accuracy(), None, "{basis:?}");
+    }
+    let basis = Basis::Unproven(on_the_intersection());
+    let (b, e) = mouth_recorded(0.0, basis);
+    let out = blended_beside_the_pocket("an unproven zero", &b, ask);
+    assert!(bottom_is_a_net(&out));
+    assert_eq!(out.edge(e).unwrap().accuracy().unwrap().basis, basis);
 }
