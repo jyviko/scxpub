@@ -42472,10 +42472,10 @@ solidcore::blend::fillet_executive::session::with_open_chains_one_offset	solidco
 solidcore::blend::fillet_executive::session::with_open_chains_one_offset::<Restore as Drop>::drop	solidcore-blend	blend/fillet_executive/session.rs	151	4	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5758
 solidcore::blend::fillet_executive::session::open_chains_one_offset	solidcore-blend	blend/fillet_executive/session.rs	161	3	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5758
 solidcore::blend::fillet_executive::session::note_open_chain_stationwise	solidcore-blend	blend/fillet_executive/session.rs	166	3	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5758
-solidcore::blend::run_out::plan_past_swallowed_edges	solidcore-blend	blend/run_out.rs	577	112	blend	partial	scx_blend::flat_corner::each_alone		PI-ledger	PF7483: the runs of overlapped flats, each round alone (A cap B by the tie's carry, not by prisms); a short edge swallowed between two mitres is not read here
-solidcore::blend::run_out::swallows	solidcore-blend	blend/run_out.rs	843	26	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5757
-solidcore::blend::run_out::line_crossing	solidcore-blend	blend/run_out.rs	907	8	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5757
-solidcore::blend::run_out::chains	solidcore-blend	blend/run_out.rs	918	31	blend	unmapped			PI-ledger	new at pin a04dce878a (repin-c17); row PF5757
+solidcore::blend::run_out::plan_past_swallowed_edges	solidcore-blend	blend/run_out.rs	577	112	blend	ported	scx_blend::swallowed::plan		PI-ledger	PF7422: chains and strips cut together; a whole flat of four edges is flat_corner::find, several strips in a row flat_corner::each_alone (PF7483)
+solidcore::blend::run_out::swallows	solidcore-blend	blend/run_out.rs	843	26	blend	ported	scx_blend::swallowed::swallows		PI-ledger	PF7422
+solidcore::blend::run_out::line_crossing	solidcore-blend	blend/run_out.rs	907	8	blend	ported	scx_blend::swallowed::line_crossing		PI-ledger	PF7422
+solidcore::blend::run_out::chains	solidcore-blend	blend/run_out.rs	918	31	blend	ported	scx_blend::swallowed::chains		PI-ledger	PF7422
 solidcore::blend::run_out::ends_curved	solidcore-blend	blend/run_out.rs	2428	27	blend	ported	scx_blend::carry_on::curved_end	MEASURED	PI-ledger	PF4912 (12-22) | was: new at pin a04dce878a (repin-c17); row PF5757
 solidcore::blend::run_out::band_on_its_faces	solidcore-blend	blend/run_out.rs	2459	44	blend	ported	scx_blend::carry_on::band_fits	MEASURED	PI-ledger	PF4912 (12-22): the contact line exactly (band_inside) | was: new at pin a04dce878a (repin-c17); row PF5757
 solidcore::topology::brep::local_operation::offset_complete_cylinders	solidcore-offset	topology/brep/local_operation.rs	300	42	brep	unmapped			PI-ledger	new at pin a04dce878a (repin-c17)
@@ -43539,9 +43539,9 @@ solidcore::blend::pinched_wall::rail_reach	solidcore-blend	blend/pinched_wall.rs
 solidcore::blend::pinched_wall::exact_section	solidcore-blend	blend/pinched_wall.rs	461	26	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::blend::pinched_wall::run_on_at	solidcore-blend	blend/pinched_wall.rs	493	56	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::blend::pinched_wall::plan_with	solidcore-blend	blend/pinched_wall.rs	553	109	blend	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
-solidcore::blend::run_out::beyond_corner	solidcore-blend	blend/run_out.rs	712	39	blend	replaced	scx_blend::flat_corner::each_alone		PI-ledger	PF7483: the faces past a flat make a convex corner
-solidcore::blend::run_out::onto_faces_beyond	solidcore-blend	blend/run_out.rs	759	78	blend	replaced	scx_blend::flat_corner::flat_at		PI-ledger	PF3962: one round of the corner the faces past the flat make
-solidcore::blend::run_out::swallowed_strips	solidcore-blend	blend/run_out.rs	874	29	blend	replaced	scx_blend::flat_corner::Run		PI-ledger	PF7483: the flats in a row whose bands overlap
+solidcore::blend::run_out::beyond_corner	solidcore-blend	blend/run_out.rs	712	39	blend	ported	scx_blend::swallowed::Corner::of		PI-ledger	PF7422; for a whole flat scx_blend::flat_corner::flat_at
+solidcore::blend::run_out::onto_faces_beyond	solidcore-blend	blend/run_out.rs	759	78	blend	ported	scx_blend::swallowed::Corner::run_out		PI-ledger	PF7422: unlike radii at the larger and chamfers too (PF4027, PF4028); for a whole flat scx_blend::flat_corner::flat_at (PF3962)
+solidcore::blend::run_out::swallowed_strips	solidcore-blend	blend/run_out.rs	874	29	blend	ported	scx_blend::swallowed::strips		PI-ledger	PF7422: picks side by side only; for whole flats in a row scx_blend::flat_corner::Run (PF7483)
 solidcore::sweep::loft_rails::Rail::new	solidcore-sweep	sweep/loft_rails.rs	2141	3	make	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::sweep::screw::section_seam	solidcore-sweep	sweep/screw.rs	2017	160	make	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
 solidcore::sweep::stations::spline_derivatives	solidcore-sweep	sweep/stations.rs	1197	10	make	unmapped			PI-ledger	new at pin 54472e42f5 (repin-c25)
@@ -44468,17 +44468,17 @@ solidcore::blend::run_out::material	solidcore-blend	blend/run_out.rs	1882	14	ble
 solidcore::blend::run_out::RunEnds::keep	solidcore-blend	blend/run_out.rs	1906	20	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::blend::run_out::RunEnds::include	solidcore-blend	blend/run_out.rs	1928	13	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::blend::run_out::bound_run	solidcore-blend	blend/run_out.rs	1946	60	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::blend::run_out::RunOut::line_stops	solidcore-blend	blend/run_out.rs	2008	7	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::blend::run_out::RunOut::protected_lines	solidcore-blend	blend/run_out.rs	2016	5	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::blend::run_out::RunOut::limit_to_strip	solidcore-blend	blend/run_out.rs	2026	36	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::blend::run_out::RunOut::covers_picks	solidcore-blend	blend/run_out.rs	2067	4	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::blend::run_out::RunOut::has_stops	solidcore-blend	blend/run_out.rs	2074	3	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
+solidcore::blend::run_out::RunOut::line_stops	solidcore-blend	blend/run_out.rs	2008	7	blend	ported	scx_blend::carry_on::RunOut::line_stops		PI-ledger	PF7422
+solidcore::blend::run_out::RunOut::protected_lines	solidcore-blend	blend/run_out.rs	2016	5	blend	ported	scx_blend::carry_on::RunOut::lines		PI-ledger	PF7422
+solidcore::blend::run_out::RunOut::limit_to_strip	solidcore-blend	blend/run_out.rs	2026	36	blend	ported	scx_blend::carry_on::RunOut::limit_to_strip		PI-ledger	PF7422
+solidcore::blend::run_out::RunOut::covers_picks	solidcore-blend	blend/run_out.rs	2067	4	blend	ported	scx_blend::carry_on::RunOut::covers_pick		PI-ledger	PF7422
+solidcore::blend::run_out::RunOut::has_stops	solidcore-blend	blend/run_out.rs	2074	3	blend	ported	scx_blend::carry_on::RunOut::has_stops		PI-ledger	PF7422
 solidcore::blend::run_out::RunOut::short_of_loose	solidcore-blend	blend/run_out.rs	2084	8	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::blend::run_out::RunOut::end_point	solidcore-blend	blend/run_out.rs	2096	5	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::blend::run_out::RunOut::limits	solidcore-blend	blend/run_out.rs	2109	55	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::blend::run_out::RunLimits::extent_for	solidcore-blend	blend/run_out.rs	2172	22	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::blend::run_out::RunLimits::preserves_stops	solidcore-blend	blend/run_out.rs	2201	8	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore::blend::run_out::ProtectedLine::preserved	solidcore-blend	blend/run_out.rs	2212	64	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
+solidcore::blend::run_out::RunOut::limits	solidcore-blend	blend/run_out.rs	2109	55	blend	ported	scx_blend::carry_on::RunOut::protected		PI-ledger	PF7422
+solidcore::blend::run_out::RunLimits::extent_for	solidcore-blend	blend/run_out.rs	2172	22	blend	ported	scx_blend::carry_on::RunOut::extent		PI-ledger	PF7422
+solidcore::blend::run_out::RunLimits::preserves_stops	solidcore-blend	blend/run_out.rs	2201	8	blend	ported	scx_blend::carry_on::RunOut::preserves		PI-ledger	PF7422
+solidcore::blend::run_out::ProtectedLine::preserved	solidcore-blend	blend/run_out.rs	2212	64	blend	partial	scx_blend::carry_on::RunOut::preserves_on		PI-ledger	PF7422: straight edges only, by span; the pin also keeps a curve only sampled straight by its definition
 solidcore::blend::straight_wedge::straight_along	solidcore-blend	blend/straight_wedge.rs	28	12	blend	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::offset::construction::arrangement::arrangement_frame	solidcore-offset	offset/construction/arrangement.rs	756	16	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore::offset::construction::arrangement::translate_brep	solidcore-offset	offset/construction/arrangement.rs	777	13	offset	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)

@@ -509,6 +509,7 @@ mod strip_below_resolution;
 mod strip_beside_round;
 mod strip_step;
 mod sub_reach;
+mod swallowed;
 mod swallowed_shells;
 mod swept_rounded_block;
 mod swept_turn;
