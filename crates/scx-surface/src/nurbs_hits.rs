@@ -674,7 +674,7 @@ fn searched(
     // lying on the surface keeps its overlap answer from the search.
     let mid = ranged.map_or(MidFoot::Certified, |r| r.0);
     let line = is_line(c);
-    if !line && search.coincident(mid, budget)? {
+    if !line && search.coincident(mid, ranged.is_some(), budget)? {
         if ranged.is_none() {
             return Err(SurfaceError::Undecided { t: ce.mid() });
         }
@@ -3544,7 +3544,16 @@ impl<'a> Search<'a> {
     /// coincident when its hits span more than one parameter and are not only the range's
     /// ends. Asked once per call, before the search, as the pin asks it; the feet are charged
     /// to `budget`.
-    fn coincident(&self, mid_foot: MidFoot<'_, '_>, budget: &mut Budget) -> Result<bool, Halt> {
+    ///
+    /// `stops` is whether the caller takes the sampled stretches such a curve is answered by: only
+    /// then does a foot past a side stop on it. Any other call is left undecided by this check,
+    /// where the search may prove the answer.
+    fn coincident(
+        &self,
+        mid_foot: MidFoot<'_, '_>,
+        stops: bool,
+        budget: &mut Budget,
+    ) -> Result<bool, Halt> {
         let ce = self.ce;
         let degree = match self.c {
             Curve::Line(_) => 1,
@@ -3587,25 +3596,34 @@ impl<'a> Search<'a> {
         let Some((mid_uv, mid_d)) = first else {
             return Ok(false);
         };
+        // The pin's solve stays on the extent: a foot past a side stops on it and is found
+        // (`Surface::local_point_solve_1`, `snap_to_boundaries`), as the stretches' stations do
+        // ([`Self::station`]). One across a seam is the point on the clip's side of it (PF1280).
+        // No distance past the side picks the certified search instead (row PF8360): it runs out
+        // of pieces ([`ALONG_PIECES`]) by the curve's length and the patch's slope as well. A
+        // circle a five hundredth of `tol` past the side of a half ball is proved at radius 10
+        // and undecided at radius 100; at a rim of the first, from 0.9 of `tol`.
         let hit = |t: f64, uv: Point2, d: f64| -> bool {
-            // a foot found across a seam is the point on the clip's side of it (PF1280)
-            let (uv, d) = match self.across_seam(uv) {
-                Some(w) if !domain.contains_point(uv, 0.0) => {
-                    let q = self.n.point(w.to_array(), [Approach::Above; 2]);
-                    let p = self.c.point(t);
-                    match q {
-                        Ok(q) => (w, (p - Point3::from(q)).length()),
-                        Err(_) => (uv, d),
-                    }
-                }
-                _ => (uv, d),
+            let near = if domain.contains_point(uv, 0.0) {
+                uv
+            } else {
+                self.across_seam(uv).unwrap_or(uv)
             };
-            let inside = domain.contains_point(uv, 0.0);
-            let n = nurbs_normal(self.n, uv, [Approach::Above; 2]);
+            let at = Point2::new(near.x.clamp(cu.lo, cu.hi), near.y.clamp(cv.lo, cv.hi));
+            let d = if at == uv {
+                d
+            } else {
+                match self.n.point(at.to_array(), [Approach::Above; 2]) {
+                    Ok(q) => (self.c.point(t) - Point3::from(q)).length(),
+                    Err(_) => return false,
+                }
+            };
+            if at != near && !stops {
+                return false;
+            }
+            let n = nurbs_normal(self.n, at, [Approach::Above; 2]);
             let dir = self.c.tangent_dir(t, Approach::Above);
-            inside
-                && d <= self.tol
-                && matches!((n, dir), (Some(n), Some(dir)) if dir.dot(*n).abs() < 0.017)
+            d <= self.tol && matches!((n, dir), (Some(n), Some(dir)) if dir.dot(*n).abs() < 0.017)
         };
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         let mut hits = 0u32;
