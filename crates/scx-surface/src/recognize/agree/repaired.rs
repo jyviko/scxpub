@@ -35,23 +35,43 @@ use crate::surface::Surface;
 pub struct RepairedSide {
     /// Whether the repaired net's normals oppose the sphere's, over the whole extent.
     pub opposed: bool,
-    /// How far at most the repaired surface is from the stored one, anywhere.
+    /// How far at most the repaired surface is from the stored one, at any point of the extent.
     pub by: Length,
-    /// The points the extent's ends are drawn to, one for each such end.
-    pub poles: Vec<Point3>,
+    /// The extent's ends that are drawn to a point.
+    pub poles: Vec<RepairedPole>,
+}
+
+/// An end of an extent a net is drawn to a point at ([`RepairedSide::poles`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct RepairedPole {
+    /// The direction the end runs along.
+    pub along: ParamAxis,
+    /// The other parameter's value on it.
+    pub at: f64,
+    /// The point: the one whose rounded products the row stores where it was `made`, else the net's own.
+    pub point: Point3,
+    /// Whether the net was a point there by rounding alone, and was made this point.
+    pub made: bool,
 }
 
 /// The poles of a net over an extent, those by rounding alone made points.
 struct Made {
     poles: Poles,
+    ends: Vec<RepairedPole>,
     /// The errors taken off ([`scx_nurbs_surface::RowsRounding::net`]).
     errors: Surface,
     by: f64,
 }
 
 /// `None` where no end is a point by rounding alone, one of those is not one point's products
-/// rounded, or two ends of different directions are drawn to points.
+/// rounded, or two ends of different directions are drawn to points; and where `over` leaves the
+/// net's knots. The errors' bound is a mean of their quotients by positive weights, which holds
+/// between the knots alone: run on past them the basis is no longer positive.
 fn made(given: &Surface, n: &NurbsSurface<3>, over: &Extent2d) -> Option<Made> {
+    if n.domain().union(*over) != n.domain() {
+        return None;
+    }
     let mut poles = Poles::of(given, over);
     let along = poles.0.first()?.along;
     if poles.0.iter().any(|l| l.along != along) {
@@ -62,22 +82,38 @@ fn made(given: &Surface, n: &NurbsSurface<3>, over: &Extent2d) -> Option<Made> {
         return None;
     }
     let r = n.rows_rounding(along, &ats)?;
+    let mut points = r.points.iter();
+    let mid = over.mid();
+    let ends = poles
+        .0
+        .iter()
+        .map(|l| {
+            let point = if l.exact {
+                given.point(match along {
+                    ParamAxis::U => Point2::new(mid.x, l.at),
+                    ParamAxis::V => Point2::new(l.at, mid.y),
+                })
+            } else {
+                let &[x, y, z] = points.next()?;
+                Point3::new(x, y, z)
+            };
+            Some(RepairedPole {
+                along,
+                at: l.at,
+                point,
+                made: !l.exact,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
     for l in &mut poles.0 {
         l.exact = true;
     }
     Some(Made {
         poles,
+        ends,
         errors: Surface::from(r.net),
         by: r.by,
     })
-}
-
-/// [`crate::rounded_poles`].
-pub(in crate::recognize) fn rounded_poles(given: &Surface, over: &Extent2d) -> Option<Length> {
-    let Surface::Nurbs(n) = given else {
-        return None;
-    };
-    made(given, n, over).map(|m| Length::from_mm(m.by))
 }
 
 /// [`crate::repaired_side`], against `forward`, which the sphere's sense turns where `turned`.
@@ -113,17 +149,10 @@ pub(in crate::recognize) fn side(
             None => stack.extend(split(r, splits, len)),
         }
     }
-    let mid = over.mid();
-    let poles = m.poles.0.iter().map(|l| {
-        given.point(match l.along {
-            ParamAxis::U => Point2::new(mid.x, l.at),
-            ParamAxis::V => Point2::new(l.at, mid.y),
-        })
-    });
     Ok(side.map(|neg| RepairedSide {
         opposed: neg != turned,
         by: Length::from_mm(m.by),
-        poles: poles.collect(),
+        poles: m.ends,
     }))
 }
 
@@ -144,4 +173,51 @@ fn sign(given: &Surface, m: &Made, r: &Extent2d, forward: Forward) -> Option<boo
         Some([j.su - off.su, j.sv - off.sv, j.suv - off.suv])
     };
     normal_sign(jet, r, f, n, &m.poles)
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+
+    use super::*;
+
+    /// t2's control (1260X): the bound on what the repair moves holds between the knots alone. The
+    /// row `v = 0` is `(0.1, 0, 1)` at weights 2.5 and 1, its first product off by `e`. Run on to
+    /// `u = -0.5` the errors' net is `1.5 e / (1.5 * 2.5 - 0.5)` there, past `e / 2.5`: no repair is given.
+    #[test]
+    fn no_repair_is_given_past_the_nets_knots() {
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let rows = [
+            [[0.25, 0.0, 2.5, 2.5], [0.0, 2.5, 2.5, 2.5]],
+            [[0.1, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]],
+        ];
+        let at = rows.as_flattened().iter();
+        let n = NurbsSurface::from_homogeneous(
+            k(),
+            k(),
+            Net::new(2, 2, at.clone().map(|h| [h[0], h[1], h[2]]).collect()).unwrap(),
+            Net::new(2, 2, at.map(|h| h[3]).collect()).unwrap(),
+        )
+        .unwrap();
+        let s = Surface::from(n.clone());
+        let over = |u: f64, v: f64| Extent2d::from_bounds(u, 0.0, 1.0, v).unwrap();
+        let m = made(&s, &n, &over(0.0, 1.0)).unwrap();
+        let e = f64::EPSILON / 16.0;
+        assert!(
+            m.by >= e / 2.5 && m.by <= e / 2.5 * (1.0 + 1e-14),
+            "{}",
+            m.by
+        );
+        let [end] = m.ends.as_slice() else {
+            panic!("{:?}", m.ends)
+        };
+        assert!(end.made && end.at == 0.0);
+        assert_eq!(end.point, Point3::new(0.1, 0.0, 1.0));
+        let on = m.errors.point(Point2::new(-0.5, 0.0)).x.abs();
+        assert!(on > m.by, "{on} within {}", m.by);
+        for past in [over(-0.5, 1.0), over(-1e-12, 1.0), over(0.0, 1.5)] {
+            assert!(made(&s, &n, &past).is_none(), "{past:?}");
+        }
+    }
 }

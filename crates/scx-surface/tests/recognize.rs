@@ -2239,7 +2239,11 @@ fn a_ball_with_its_rounded_poles_made_points_takes_one_side() {
             let ball = Surface::Sphere(Sphere::new(f, mm(5.0), sense).unwrap());
             let (n, whole) = nurbs(ball.to_nurbs(&ext((0.0, 1.0), (0.0, 1.0))).unwrap());
             let (u, v) = (whole.x_interval(), whole.y_interval());
-            let upper = ext((u.min(), u.max()), (v.mid(), v.max()));
+            let upper = if n.point(Point2::new(u.mid(), v.max())).z > 0.0 {
+                ext((u.min(), u.max()), (v.mid(), v.max()))
+            } else {
+                ext((u.min(), u.max()), (v.min(), v.mid()))
+            };
             for (over, poles) in [(whole, 2), (upper, 1)] {
                 let case = format!("x {x0} {sense:?} {poles} poles");
                 let r = rec(&n, &over, 5e-6).unwrap();
@@ -2250,7 +2254,17 @@ fn a_ball_with_its_rounded_poles_made_points_takes_one_side() {
                     .unwrap()
                     .unwrap_or_else(|| panic!("{case}: not proved"));
                 assert!(!side.opposed, "{case}");
-                assert_eq!(side.poles.len(), poles, "{case}");
+                let mut z: Vec<f64> = side.poles.iter().map(|p| p.point.z).collect();
+                z.sort_by(f64::total_cmp);
+                let want: &[f64] = if poles == 2 { &[-5.0, 5.0] } else { &[5.0] };
+                assert_eq!(z, want, "{case}");
+                for p in &side.poles {
+                    // the row's own point, not the stored row divided back
+                    assert!(
+                        p.made && p.point.x == x0 && p.point.y == 0.0,
+                        "{case}: {p:?}"
+                    );
+                }
                 let most = f64::EPSILON * (x0 + 5.0);
                 assert!(
                     side.by.mm() > 0.0 && side.by.mm() <= most,
@@ -2311,4 +2325,32 @@ fn a_net_that_is_not_a_ball_but_for_rounding_is_not_repaired() {
     let plane = rec(&flat.0, &flat.1, 1e-6).unwrap();
     assert_eq!(plane.owed, [Owed::RoundedPole]);
     assert!(side(&plane.surface, flat).is_none());
+}
+
+/// Row `PF7505` (t2 1260X): a ball's net that repeats round its axis is read on its own copy: over a turn
+/// that runs across the cut the repair is the whole net's, both poles once. Past an end of the
+/// direction that does not repeat there is none.
+#[test]
+fn a_repair_is_read_across_a_periodic_cut() {
+    let f = frame([2000.0, 0.3, -1.7], [0.3, -0.4, 0.86], [1.0, 0.2, 0.0]);
+    let ball = Surface::Sphere(Sphere::new(f, mm(5.0), Sense::Forward).unwrap());
+    let net = ball.to_nurbs(&ext((0.0, 1.0), (0.0, 1.0))).unwrap();
+    let (s, d) = nurbs(net.with_stated_period(ParamAxis::U).unwrap());
+    let (u, v) = (d.x_interval(), d.y_interval());
+    let turn = u.length();
+    let side = |over: Extent2d| {
+        repaired_side(&ball, &s, &over, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    let whole = side(d).unwrap();
+    assert_eq!(whole.poles.len(), 2);
+    let across = |k: f64, l: f64| ext((u.min() + k * turn, u.min() + l * turn), (v.min(), v.max()));
+    for over in [across(0.4, 1.4), across(-0.3, 0.2), across(0.9, 1.1)] {
+        let r = side(over).unwrap_or_else(|| panic!("{over:?}"));
+        assert_eq!(
+            (&r.poles, r.opposed, r.by),
+            (&whole.poles, whole.opposed, whole.by)
+        );
+    }
+    let past = ext((u.min(), u.max()), (v.min(), v.max() + 0.1 * v.length()));
+    assert!(side(past).is_none());
 }

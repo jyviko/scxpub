@@ -158259,10 +158259,11 @@ analytic pocket does; before, it was refused `blend_unrolled`.
   taken outward. Nothing records how a net was made, and no format changes.
 - **The proof.** `scx_surface::repaired_side` signs one surface, the net less those errors, on every piece of
   the used box, both poles together. Its jets are enclosed as the stored net's less the errors', so `w Q` is never
-  rounded again. A piece not signed declines.
+  rounded again. A piece not signed declines, and so does a box past the net's knots, where the errors' bound does
+  not hold; across a periodic cut both parts are read. A pole made a point is the row's own `Q`.
 - **The use.** `Flats::wall` alone, for a sphere whose only debt is `RoundedPole`: the deviation and the repair
   together are within the accuracy, every pole is a collapsed edge of the face and on the sphere's axis, and the
-  edges stay as for any wall. The result carries the warning `PolesMadePoints` with both bounds.
+  edges stay as for any wall. The result carries the warning `PolesMadePoints` with both bounds, as the wall was taken.
 - **What stands.** The net's own side beside such a pole is not proved and stays owed. `recognize`, `sided`,
   planes, the Boolean, import and STEP are unchanged, and with promotion disabled the twin is refused as before.
 - **Limits.** A net split or refined along the pole's row loses the property and stays refused.

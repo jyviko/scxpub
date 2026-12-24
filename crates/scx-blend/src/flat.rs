@@ -559,11 +559,24 @@ fn named(
     }
 }
 
+/// A net taken for the sphere it is with its rounded poles made points ([`repaired`]), mm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Repair {
+    /// How far at most that moved the net.
+    pub by: f64,
+    /// How far at most the sphere is from the stored net, `by` included.
+    pub within: f64,
+}
+
+/// A cylinder or sphere a face is put on, and the repair of its net where it was taken for one.
+type Wall = (Surface, Option<Repair>);
+
 /// Whether the net of `f` may be put on the sphere `r` names though its side is owed beside a pole
 /// ([`Owed::RoundedPole`] alone, row `PF7505`): with its rounded poles made points it is proved to take the
 /// sphere's side over all of `over` ([`scx_surface::repaired_side`]), the sphere is within `acc` of the net and
 /// that repair together, and each pole is a collapsed edge of the face, the face having no other.
-/// The net's own debt stands; [`put_on`] says the net was repaired.
+/// The net's own debt stands; the edit that takes it says the net was repaired ([`Repair`]). `None` where
+/// any of it is not so.
 fn repaired(
     f: Face<'_>,
     r: &Recognized,
@@ -571,15 +584,15 @@ fn repaired(
     acc: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, Halt> {
+) -> Result<Option<Repair>, Halt> {
     if r.owed != [Owed::RoundedPole] || !matches!(r.surface, Surface::Sphere(_)) {
-        return Ok(false);
+        return Ok(None);
     }
     let side = match scx_surface::repaired_side(&r.surface, f.surface(), over, budget, stop) {
         Ok(Some(side)) => side,
         Err(SurfaceError::Exhausted(e)) => return Err(Halt::Exhausted(e)),
         Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
-        Ok(None) | Err(_) => return Ok(false),
+        Ok(None) | Err(_) => return Ok(None),
     };
     let tol = acc.length().mm();
     let ends: Vec<Point3> = f
@@ -588,12 +601,18 @@ fn repaired(
         .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
         .map(|e| e.start().point())
         .collect();
+    let poles: Vec<Point3> = side.poles.iter().map(|p| p.point).collect();
     let near = |a: &Point3, on: &[Point3]| on.iter().any(|b| (*a - *b).length() <= tol);
-    Ok(!side.opposed
-        && (r.deviation.mm() + side.by.mm()).next_up() <= tol
-        && ends.len() == side.poles.len()
-        && ends.iter().all(|p| near(p, &side.poles))
-        && side.poles.iter().all(|p| near(p, &ends)))
+    let within = (r.deviation.mm() + side.by.mm()).next_up();
+    let holds = !side.opposed
+        && within <= tol
+        && ends.len() == poles.len()
+        && ends.iter().all(|p| near(p, &poles))
+        && poles.iter().all(|p| near(p, &ends));
+    Ok(holds.then_some(Repair {
+        by: side.by.mm(),
+        within,
+    }))
 }
 
 /// Whether every pole of `f` (its collapsed edges) is within `tol` of a pole of the sphere `s`:
@@ -926,7 +945,7 @@ impl Flats {
     }
 
     /// The cylinder or sphere the NURBS face `face` is put on (row `PF7233`): proved within the
-    /// approximation tolerance of one over the face's uv box ([`scx_surface::recognize`]'s
+    /// approximation tolerance of one over the whole face ([`cover`]; [`scx_surface::recognize`]'s
     /// certificate, its side proved all over as [`sided`] asks, or a sphere's with the net's rounded
     /// poles made points: [`repaired`]), its frame turned to the face's own seam and pole
     /// ([`turned_to`]), every edge of the face a line or circle proved to stay on it
@@ -940,7 +959,7 @@ impl Flats {
         face: FaceId,
         budget: &mut Budget,
         cx: &Cx<'_>,
-    ) -> Result<Option<Surface>, InsertError> {
+    ) -> Result<Option<Wall>, InsertError> {
         let Some(f) = body
             .face(face)
             .filter(|f| cx.promotes() && matches!(f.surface(), Surface::Nurbs(_)))
@@ -950,27 +969,32 @@ impl Flats {
         budget.charge(1)?;
         let res = cx.doc.resolution().approx();
         let tol = res.mm();
-        let (Some(over), Some(acc)) = (patch(f), Accuracy::new(res)) else {
+        let (Some(over), Some(acc)) = (cover(f), Accuracy::new(res)) else {
             return Ok(None);
         };
         let kinds = RecognizeKinds::UpToCylinder;
         let Some(r) = named(f.surface(), &over, acc, kinds, budget, cx.stop)? else {
             return Ok(None);
         };
-        // a sphere whose only debt is a rounded pole is taken for the net repaired, never as proved
-        let strict = r.owed.is_empty() && r.side_reaches_ends();
-        if !matches!(r.surface, Surface::Cylinder(_) | Surface::Sphere(_))
-            || !(strict || repaired(f, &r, &over, acc, budget, cx.stop)?)
-        {
+        if !matches!(r.surface, Surface::Cylinder(_) | Surface::Sphere(_)) {
             return Ok(None);
         }
+        // a sphere whose only debt is a rounded pole is taken for the net repaired, never as proved
+        let repair = if r.owed.is_empty() && r.side_reaches_ends() {
+            None
+        } else {
+            match repaired(f, &r, &over, acc, budget, cx.stop)? {
+                Some(repair) => Some(repair),
+                None => return Ok(None),
+            }
+        };
         let Some(s) = turned_to(body, face, &r.surface) else {
             return Ok(None);
         };
-        if !strict && !poles_stay(f, &s, 0.5 * tol) {
+        if repair.is_some() && !poles_stay(f, &s, 0.5 * tol) {
             return Ok(None);
         }
-        Ok(edges_stay(f, &s, 0.5 * tol).then_some(s))
+        Ok(edges_stay(f, &s, 0.5 * tol).then_some((s, repair)))
     }
 
     /// Whether `face` has been read, as a NURBS face.
@@ -1190,7 +1214,7 @@ pub(crate) fn ends_on_openings(
         let (&[wall], 2) = (across.as_slice(), own.len()) else {
             continue;
         };
-        let Some(s) = Flats::wall(body, wall, budget, cx)? else {
+        let Some((s, None)) = Flats::wall(body, wall, budget, cx)? else {
             continue;
         };
         if !part_outside(body, wall, &s, v) {
@@ -1259,7 +1283,7 @@ impl OnOpening {
             return Ok(stays);
         }
         match Flats::wall(body, face, budget, cx)? {
-            Some(s @ Surface::Cylinder(_)) => {
+            Some((s @ Surface::Cylinder(_), None)) => {
                 self.0.insert(face, s);
                 Ok(true)
             }
@@ -1355,6 +1379,23 @@ pub(crate) struct CornerFlats {
     pub replaces: bool,
     /// Each face with its surface.
     pub with: OnPlanes,
+    /// The faces of `with` whose net was taken for its sphere repaired.
+    pub repairs: Vec<(FaceId, Repair)>,
+}
+
+impl CornerFlats {
+    /// Notes each repair the edit made ([`WarningKind::PolesMadePoints`]).
+    pub(crate) fn note_repairs(&self, cx: &mut Cx<'_>) {
+        for (face, r) in &self.repairs {
+            cx.scratch.note_warning(Warning {
+                entity: Entity::Face(*face),
+                kind: WarningKind::PolesMadePoints {
+                    by: Mm::new(r.by),
+                    within: Mm::new(r.within),
+                },
+            });
+        }
+    }
 }
 
 /// The NURBS faces, each with its plane, at the corners of `plan` that `routes` send to the
@@ -1395,7 +1436,7 @@ pub(crate) fn corner_flats<R>(
     let mut flats = Flats::default();
     let mut with: BTreeMap<FaceId, Plane> = BTreeMap::new();
     let mut edges = BTreeSet::new();
-    let mut walls: BTreeMap<FaceId, Surface> = BTreeMap::new();
+    let mut walls: BTreeMap<FaceId, Wall> = BTreeMap::new();
     for (corner, (_, route)) in plan.corners().iter().zip(routes) {
         // a corner with a route of its own on its nets, which the planes replace
         let replaces = convex_on_planes(body, plan, corner, route)
@@ -1462,7 +1503,7 @@ pub(crate) fn corner_flats<R>(
     // the sphere it is the analytic rim. Other walls keep the traced sheet (row PF6115)
     let rim = leaving_rim(body, plan);
     for face in faces_beside(body, &rim) {
-        if let Some(s @ Surface::Sphere(_)) = Flats::wall(body, face, budget, cx)? {
+        if let Some(s @ (Surface::Sphere(_), _)) = Flats::wall(body, face, budget, cx)? {
             walls.insert(face, s);
             edges.extend(rim.iter().copied());
             if let Some(e) = rim.first().and_then(|e| body.edge(*e)) {
@@ -1497,12 +1538,17 @@ pub(crate) fn corner_flats<R>(
         flats.planes_of(body, faces_beside(body, &edges), &mut with, budget, cx)?;
     }
     let mut on = surfaces(with);
-    on.extend(walls);
+    let mut repairs = Vec::new();
+    for (face, (s, repair)) in walls {
+        repairs.extend(repair.map(|r| (face, r)));
+        on.push((face, s));
+    }
     on.sort_by_key(|(f, _)| *f);
     Ok(from.first().map(|&(vertex, _)| CornerFlats {
         vertex,
         replaces: from.iter().any(|&(_, replaces)| replaces),
         with: on,
+        repairs,
     }))
 }
 
@@ -1551,6 +1597,7 @@ pub(crate) fn run_out_flats(
         vertex: end.id(),
         replaces: false,
         with: surfaces(with),
+        repairs: Vec::new(),
     }))
 }
 
@@ -1678,19 +1725,6 @@ pub(crate) fn put_on(
     let mut budget = cx.budget();
     let mut d = body.edit();
     for (face, s) in walls {
-        // a sphere for a net with a rounded pole was taken for the net repaired (`repaired`)
-        if matches!(s, Surface::Sphere(_))
-            && let Some(f) = body.face(*face)
-            && let Some(by) = patch(f).and_then(|o| scx_surface::rounded_poles(f.surface(), &o))
-        {
-            cx.scratch.note_warning(Warning {
-                entity: Entity::Face(*face),
-                kind: WarningKind::PolesMadePoints {
-                    by: Mm::new(by.mm()),
-                    within: Mm::new(cx.doc.resolution().approx().mm()),
-                },
-            });
-        }
         d.face_mut(*face)
             .ok_or(LocalRefusal::NoFace(*face))?
             .surface = s.clone();
