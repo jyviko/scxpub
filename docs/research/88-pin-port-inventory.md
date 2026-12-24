@@ -158729,6 +158729,10 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
   built at up to 1e-5 off the touch and refused from 1e-4.
   A touch the curves do not prove is now placed where the rail turns along the face across the edge (3e-10 off there). The nearest approach stands, as before, where the
   edge's faces touch along it, where the rail does not turn there, or where the gap at the turn is past the coincidence.
+  It stands too where the new place is not clear, by the reach, of the ends of the rail and of the edge (`clear_of_ends`). At a trimmed edge's end the foot is the end itself: the edge could
+  not be split and the split and its debt were lost, or a piece shorter than the reach was left (`a_touch_that_turns_at_the_rims_end_is_left_where_it_was_found`, the turn at the end
+  and 5e-6 either side, the rim both ways; each case fails without the test of the ends).
 - Not cured: the same pocket with its outline's arcs meeting at 0.01 and 3.15 radians. The code before refused the cut (`LoopSense`). It builds now because the new net's rail and rim are
   read as one line over a stretch, so no corner is made. With the net of before and the corner placed right to 1e-9 the cut still refused (`AfterFoot(Build)`); why is not found.
-- Refused before and after, by the chamfer's trace (`Rail`, `NoBox`): the same circle drawn as arcs meeting at 0.4 and 3.6 radians, or as three to five uneven arcs. solidcore not asked.
+- Refused before and after, by the chamfer's trace (`Rail`, `NoBox`): the same circle drawn as arcs meeting at 0.4 and 3.6 radians, or as three to five uneven arcs.
+- solidcore builds the outline from 0.01 and 3.15 and the one from 0.4 and 3.6, valid, each band 0.04457 (asked at d917cbe37f).
