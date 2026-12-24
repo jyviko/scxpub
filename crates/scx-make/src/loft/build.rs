@@ -353,8 +353,9 @@ impl crate::Record for LoftFaces {
 pub struct LoftCertificate {
     /// A certified bound (mm) of the distance from each wire (section or station) to the
     /// skin's row at its parameter, over every point of the wire (CN4's
-    /// [`Skinned::through`]), and for a loft through curves in space also of how far its
-    /// sections were moved from the curves drawn when they were brought to one knot vector.
+    /// [`Skinned::through`]), and for a loft through curves in space also of how far taking
+    /// knots out moved its sections from the curves drawn, when they were brought to one knot
+    /// vector.
     pub through: f64,
     /// The wires skinned: the sections and the stations added between them.
     pub wires: usize,

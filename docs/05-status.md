@@ -241,7 +241,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a proof that a flagged surface is degenerate or crosses itself, and that a passing one does not (an embedding certificate of the patch).
 - Pin method: `solidcore::surface::surface::assert_valid::Surface::assert_valid` (`solidcore-kernel/src/surface/surface/assert_valid.rs:343`)
-- Sites: 4: `scx-make/src/loft/build.rs (cuts)`, `scx-make/src/patch/iso.rs (finished)`, `scx-surface/src/health.rs (sampled)`, `scx-surface/src/health/procedural.rs (procedural_health)`
+- Sites: 4: `scx-make/src/loft/build.rs (creases)`, `scx-make/src/patch/iso.rs (finished)`, `scx-surface/src/health.rs (sampled)`, `scx-surface/src/health/procedural.rs (procedural_health)`
 - Cases: none
 
 ### `PaperGaps`

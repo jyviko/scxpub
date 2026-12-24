@@ -252,8 +252,9 @@ pub fn unify_columns(columns: &[Vec<NurbsCurve<3>>]) -> Result<Vec<Vec<NurbsCurv
 /// Curves on one knot vector, and how far that moved them.
 pub(super) struct Unified {
     pub curves: Vec<NurbsCurve<3>>,
-    /// A bound (mm) of how far any of them is from the curve it was given as, at the parameter
-    /// its breaks' move takes a point to: 0 for curves that came back as they were.
+    /// A bound (mm) of how far taking knots out moved any of them, at the parameter its breaks'
+    /// move takes a point to: 0 for curves that came back as they were. The few roundings of
+    /// raising a degree and putting knots in are not counted.
     pub moved: f64,
 }
 
