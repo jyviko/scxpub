@@ -1130,6 +1130,25 @@ fn wall_folds(line: &[[f64; 2]], gap: [f64; 2], scale: f64, at: f64) -> [bool; 2
     .map(|s| nurbs_health(&s).flaws.contains(&Flaw::Folds))
 }
 
+/// A closed line whose last step is some 2e-6 mm long, with a gap of 8e-7 at its seam, answers
+/// alike in both orders: that step is a step of the net, at 158 degrees to the first. With the
+/// line's last point taken as its first, one order read a turn of 180 degrees and the other none.
+#[test]
+fn a_short_last_step_beside_the_gap_keeps_its_direction() {
+    let line = [
+        [0.0, 0.0],
+        [2.0, 0.0],
+        [6.0, -2.0],
+        [8.0, 1.0],
+        [5.0, 3.0],
+        [2e-6, 0.0],
+        [0.0, 8e-7],
+    ];
+    let reversed: Vec<[f64; 2]> = line.iter().rev().copied().collect();
+    assert_eq!(wall_folds(&line, [0.0; 2], 1.0, 0.0), [false; 2]);
+    assert_eq!(wall_folds(&reversed, [0.0; 2], 1.0, 0.0), [false; 2]);
+}
+
 /// The gap between a closed net's end rows changes no answer, whichever way it points, along U
 /// or V, at three sizes and away from the origin: an oval is healthy, and a wall that doubles
 /// back on its seam, or one row after or before it, is flagged.

@@ -607,27 +607,17 @@ pub fn step_rounding(p: Point3, q: Point3) -> f64 {
     step_within_rounding(p, q)
 }
 
-/// Whether the polyline `line` turns back (`closed`: also across its closing step, from its
-/// last step to its first). A step within the rounding of its two points carries no
-/// direction and is passed over; the last step that had one is compared with the next.
+/// Whether the polyline `line` turns back (`closed`: also across its seam, from its last step to
+/// its first). A step within the rounding of its two points carries no direction and is passed
+/// over; the last step that had one is compared with the next.
 ///
-/// A closed line's last point, where it is within [`NET_TOL`] of its first, is that point: the
-/// tolerance the direction was found closed at. What parts the two is their rounding, no step.
-/// So the answer is the one the line gives with its two ends equal, whichever way they are off.
-/// The pin's `seam_turns_back` also wants a reversal read through the gap, so there a corner
-/// passes or not by the side its last point lies on (`sharp-seam-read-through-its-gap`).
+/// The step that closes a closed line, from its last point to its first, carries none either
+/// where it is within [`NET_TOL`], the tolerance the direction was found closed at: it is the gap
+/// the closure allows, whatever made it. Every step between two points of the line is kept as it
+/// is, so a line and its reverse answer alike. The pin's `seam_turns_back` also wants a reversal
+/// read through the gap, so there a corner passes or not by the side its last point lies on
+/// (`sharp-seam-read-through-its-gap`).
 fn line_folds(line: &[Point3], closed: bool) -> bool {
-    let line = match line {
-        [open @ .., last]
-            if closed
-                && open
-                    .first()
-                    .is_some_and(|&first| (*last - first).length() <= NET_TOL) =>
-        {
-            open
-        }
-        _ => line,
-    };
     let n = line.len();
     if n < 2 {
         return false;
@@ -635,7 +625,12 @@ fn line_folds(line: &[Point3], closed: bool) -> bool {
     let step = |(&p, &q): (&Point3, &Point3)| step_has_direction(p, q).then(|| q - p);
     let mut steps: Vec<Vec3> = Vec::with_capacity(n);
     if closed {
-        steps.extend(line.last().zip(line.first()).and_then(step));
+        let closing = line.last().zip(line.first());
+        steps.extend(
+            closing
+                .filter(|&(&p, &q)| (q - p).length() > NET_TOL)
+                .and_then(step),
+        );
     }
     steps.extend(line.iter().zip(line.iter().skip(1)).filter_map(step));
     if steps

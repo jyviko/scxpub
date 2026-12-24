@@ -8056,12 +8056,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF7889, PF8328): right and Full clean at all of these, nets too, but the first turn with the turned ball's net first, which it refuses.
 - Evidence: crates/scx-boolean/tests/pole_nets.rs. Row: PF8328. Seen: pin c72e97cac7.
 
-
 ### `sharp-seam-read-through-its-gap`
 
 **Whether the surface check calls a closed spline surface that doubles back at its seam folded depends on which way rounding moved its last row off its first.**
 - Input: a cubic wall 4 high over the closed section (0, 0), (2, 0), (6, -2), (8, 1), (5, 3), (2, 0), (0, 0), inner knots 0.25, 0.5, 0.75; its last row moved by 5e-12 in the section's plane.
 - Truth: the section leaves its seam along x and comes back to it along -x, a turn of 180 degrees, whatever the 5e-12 does.
 - solidcore (d917cbe37f, read; its rule was copied and run on nets of this kind, solidcore itself was not run): with the end rows equal, or the gap along the section, folded; with the gap across it, sound. Its `seam_turns_back` wants a reversal between the two steps beside the seam and one read through the gap as well, so that passing over the gap refuses nothing more than before.
-- scx (PF8404): folded each time, the answer of the same net with its end rows equal.
+- scx (PF8404): folded each time. The closing gap gives no direction, and the last and the first step beside it are compared as they are.
 - Row: none (scx right). Evidence: crates/scx-surface/src/health/tests.rs `a_closed_net_that_doubles_back_at_its_seam_is_flagged`.
