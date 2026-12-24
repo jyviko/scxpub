@@ -107,6 +107,7 @@ mod agree;
 mod shape;
 
 pub use agree::NormalSide;
+pub use agree::repaired::RepairedSide;
 
 pub use shape::{RevolvedShape, RuledShape, Rulings, SurfaceShape, surface_shape};
 
@@ -1642,6 +1643,39 @@ pub fn normals_oppose(
             short: side.short,
         }),
     )
+}
+
+/// The side `net` takes against the sphere `exact` once its ends over `over` that are points by rounding
+/// alone are made points ([`RepairedSide`], row `PF7505`): for a caller that replaces the net by the sphere and
+/// says it repaired it. It is no claim of `net` itself, whose [`Owed::RoundedPole`] stands. `None` where `exact`
+/// is no sphere, `net` no NURBS surface or has no such end, the stored numbers of one are not one
+/// point's products rounded, or the repaired surface is not proved to take one side over the whole of
+/// `over`. Leaf query: one unit of `budget` per piece, `stop` polled.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop`
+/// is set.
+pub fn repaired_side(
+    exact: &Surface,
+    net: &Surface,
+    over: &Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RepairedSide>, SurfaceError> {
+    match agree::Forward::natural(exact) {
+        Some(f) if matches!(exact, Surface::Sphere(_)) => {
+            agree::repaired::side(net, over, f, budget, stop)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// How far at most [`repaired_side`]'s repair moves a point of `net` over `over`; `None` where it has
+/// no end to make a point. The side is not asked.
+#[must_use]
+pub fn rounded_poles(net: &Surface, over: &Extent2d) -> Option<Length> {
+    agree::repaired::rounded_poles(net, over)
 }
 
 /// The boxes of `n`'s own copy that hold its points over `over`: along a periodic direction a box

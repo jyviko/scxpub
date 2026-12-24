@@ -1347,6 +1347,17 @@ pub enum WarningKind {
         /// The face that takes `kept` in the run's place.
         onto: FaceId,
     },
+    /// The face's NURBS surface was put on the sphere it is, its poles made points first (row
+    /// `PF7505`): the stored control points of each such end are one point's products with their
+    /// weights, rounded apart, and the stored surface's side beside them is not proved. What is proved
+    /// is the side of the surface with those roundings taken off, over the whole face. The sphere is
+    /// in the net's place in the result.
+    PolesMadePoints {
+        /// How far at most taking them off moves the net.
+        by: Mm,
+        /// How far at most the sphere is from the stored net over the face, `by` included.
+        within: Mm,
+    },
     /// The face was a side of a feature thinner than the resolution at every point, left out
     /// whole (12-10 sub-resolution ruling (a), (d)): a wall between two voids opened, or a
     /// gap between two solids closed ([`Removal`]); or a face holding a touch point where

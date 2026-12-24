@@ -15,7 +15,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend};
 use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_num::budget::Stop;
 use scx_num::fmath;
@@ -172,19 +172,19 @@ fn a_chamfer_of_a_ball_socket_open_at_a_plate_s_side_builds_between_sizes_that_d
 /// gives the same to 1e-12). SolidCraft's test holds 62.454944260573, the same integral with
 /// a straight 2 on the ball. The same at 0.8 of the size takes off 0.512 of it.
 ///
-/// The NURBS twin is put on its ball and takes off the same where the ball's pole is one point as
-/// numbers: at radius 4, about the origin and x 2048, whose products `w P` are exact. At radius 5
-/// they round apart, so the net's side is not proved beside the pole and the twin is refused by
-/// name (row `PF7505`); so is every twin with geometry promotion disabled.
+/// The NURBS twin is put on its ball and takes off the same. At radius 4, about the origin and x 2048,
+/// the products `w P` of the ball's pole are exact and the net's own side is proved. At radius 5 they
+/// round apart: the net is taken with its poles made points, which the result says
+/// (`PolesMadePoints`, row `PF7505`). With geometry promotion disabled every twin is refused.
 #[test]
 fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
     let formula = open_socket_chamfer(5.0, 6.0, 2.0);
     assert!((formula - 62.128_810_801_355).abs() < 1e-7, "{formula}");
-    for (x, r, builds) in [
-        (0.0, 5.0, false),
-        (2000.0, 5.0, false),
-        (0.0, 4.0, true),
-        (2048.0, 4.0, true),
+    for (x, r, rounded) in [
+        (0.0, 5.0, true),
+        (2000.0, 5.0, true),
+        (0.0, 4.0, false),
+        (2048.0, 4.0, false),
     ] {
         let k = r / 5.0;
         let want = 62.128_810_801_355 * k * k * k;
@@ -197,7 +197,7 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
         for (form, b, promoted, builds) in [
             ("analytic", &plain, true, true),
             ("analytic", &plain, false, true),
-            ("NURBS", &twin, true, builds),
+            ("NURBS", &twin, true, true),
             ("NURBS", &twin, false, false),
         ] {
             let case = format!("{form} of {r} at x {x}, promotion {promoted}");
@@ -226,13 +226,26 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
                 size: Size::Chamfer(Chamfer::Equal(mm(2.0 * k))),
                 section: Section::Chord,
             };
-            let done = blend(b, &[ask], cx).map(|b| b.done.body);
+            let done = blend(b, &[ask], cx).map(|b| b.done);
             if !builds {
-                let e = refused(done);
+                let e = refused(done.map(|d| d.body));
                 assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
                 continue;
             }
-            let after = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let done = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let made: Vec<f64> = (done.report.warnings.iter())
+                .filter_map(|w| match w.kind {
+                    WarningKind::PolesMadePoints { by, .. } => Some(by.mm()),
+                    _ => None,
+                })
+                .collect();
+            let said = usize::from(rounded && form == "NURBS");
+            assert_eq!(made.len(), said, "{case}: {made:?}");
+            assert!(
+                made.iter().all(|&by| by > 0.0 && by < 1e-12),
+                "{case}: {made:?}"
+            );
+            let after = done.body;
             sound(&case, &after);
             let taken = vol(b) - vol(&after);
             assert!((taken - want).abs() < 1e-6, "{case}: {taken}");

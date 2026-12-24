@@ -36,9 +36,9 @@
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Mm, Warning, WarningKind};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FitCause, PcurveWriteError, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, Face, FaceId, FitCause, PcurveWriteError, VertexId,
 };
 use scx_curve::{Curve, CurveError, Line};
 use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
@@ -536,16 +536,83 @@ fn sided(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Surface>, Halt> {
+    let r = named(s, over, acc, kinds, budget, stop)?;
+    Ok(r.filter(|r| r.owed.is_empty() && r.side_reaches_ends())
+        .map(|r| r.surface))
+}
+
+/// The surface of `kinds` the net `s` is proved within `acc` of over `over`, with what the proof of its
+/// side left owed.
+fn named(
+    s: &Surface,
+    over: &Extent2d,
+    acc: Accuracy,
+    kinds: RecognizeKinds,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Recognized>, Halt> {
     match recognize_kinds(s, over, acc, kinds, budget, stop) {
-        Ok(Some(r))
-            if r.deviation <= acc.length() && r.owed.is_empty() && r.side_reaches_ends() =>
-        {
-            Ok(Some(r.surface))
-        }
+        Ok(r) => Ok(r.filter(|r| r.deviation <= acc.length())),
         Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
         Err(SurfaceError::Stopped) => Err(Halt::Stopped),
-        Ok(_) | Err(_) => Ok(None),
+        Err(_) => Ok(None),
     }
+}
+
+/// Whether the net of `f` may be put on the sphere `r` names though its side is owed beside a pole
+/// ([`Owed::RoundedPole`] alone, row `PF7505`): with its rounded poles made points it is proved to take the
+/// sphere's side over all of `over` ([`scx_surface::repaired_side`]), the sphere is within `acc` of the net and
+/// that repair together, and each pole is a collapsed edge of the face, the face having no other.
+/// The net's own debt stands; [`put_on`] says the net was repaired.
+fn repaired(
+    f: Face<'_>,
+    r: &Recognized,
+    over: &Extent2d,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    if r.owed != [Owed::RoundedPole] || !matches!(r.surface, Surface::Sphere(_)) {
+        return Ok(false);
+    }
+    let side = match scx_surface::repaired_side(&r.surface, f.surface(), over, budget, stop) {
+        Ok(Some(side)) => side,
+        Err(SurfaceError::Exhausted(e)) => return Err(Halt::Exhausted(e)),
+        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
+        Ok(None) | Err(_) => return Ok(false),
+    };
+    let tol = acc.length().mm();
+    let ends: Vec<Point3> = f
+        .uses()
+        .map(|u| u.edge())
+        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+        .map(|e| e.start().point())
+        .collect();
+    let near = |a: &Point3, on: &[Point3]| on.iter().any(|b| (*a - *b).length() <= tol);
+    Ok(!side.opposed
+        && (r.deviation.mm() + side.by.mm()).next_up() <= tol
+        && ends.len() == side.poles.len()
+        && ends.iter().all(|p| near(p, &side.poles))
+        && side.poles.iter().all(|p| near(p, &ends)))
+}
+
+/// Whether every pole of `f` (its collapsed edges) is within `tol` of a pole of the sphere `s`:
+/// [`turned_to`] turns the axis through the first alone.
+fn poles_stay(f: Face<'_>, s: &Surface, tol: f64) -> bool {
+    let Surface::Sphere(b) = s else {
+        return true;
+    };
+    let (o, z) = (
+        b.frame().origin(),
+        Vec3::from(b.frame().z()) * b.radius().mm(),
+    );
+    f.uses()
+        .map(|u| u.edge())
+        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+        .all(|e| {
+            let d = e.start().point() - o;
+            (d - z).length().min((d + z).length()) <= tol
+        })
 }
 
 /// What a face's surface is proved to be over a region ([`flatness_reaching`]).
@@ -860,7 +927,8 @@ impl Flats {
 
     /// The cylinder or sphere the NURBS face `face` is put on (row `PF7233`): proved within the
     /// approximation tolerance of one over the face's uv box ([`scx_surface::recognize`]'s
-    /// certificate, its side proved all over: [`sided`]), its frame turned to the face's own seam and pole
+    /// certificate, its side proved all over as [`sided`] asks, or a sphere's with the net's rounded
+    /// poles made points: [`repaired`]), its frame turned to the face's own seam and pole
     /// ([`turned_to`]), every edge of the face a line or circle proved to stay on it
     /// ([`stays_on`]) and recording no accuracy, so the face is put there without tracing an
     /// edge again. `None` where any of it is not proved, and with promotion disabled.
@@ -886,14 +954,22 @@ impl Flats {
             return Ok(None);
         };
         let kinds = RecognizeKinds::UpToCylinder;
-        let Some(s @ (Surface::Cylinder(_) | Surface::Sphere(_))) =
-            sided(f.surface(), &over, acc, kinds, budget, cx.stop)?
-        else {
+        let Some(r) = named(f.surface(), &over, acc, kinds, budget, cx.stop)? else {
             return Ok(None);
         };
-        let Some(s) = turned_to(body, face, &s) else {
+        // a sphere whose only debt is a rounded pole is taken for the net repaired, never as proved
+        let strict = r.owed.is_empty() && r.side_reaches_ends();
+        if !matches!(r.surface, Surface::Cylinder(_) | Surface::Sphere(_))
+            || !(strict || repaired(f, &r, &over, acc, budget, cx.stop)?)
+        {
+            return Ok(None);
+        }
+        let Some(s) = turned_to(body, face, &r.surface) else {
             return Ok(None);
         };
+        if !strict && !poles_stay(f, &s, 0.5 * tol) {
+            return Ok(None);
+        }
         Ok(edges_stay(f, &s, 0.5 * tol).then_some(s))
     }
 
@@ -1602,6 +1678,19 @@ pub(crate) fn put_on(
     let mut budget = cx.budget();
     let mut d = body.edit();
     for (face, s) in walls {
+        // a sphere for a net with a rounded pole was taken for the net repaired (`repaired`)
+        if matches!(s, Surface::Sphere(_))
+            && let Some(f) = body.face(*face)
+            && let Some(by) = patch(f).and_then(|o| scx_surface::rounded_poles(f.surface(), &o))
+        {
+            cx.scratch.note_warning(Warning {
+                entity: Entity::Face(*face),
+                kind: WarningKind::PolesMadePoints {
+                    by: Mm::new(by.mm()),
+                    within: Mm::new(cx.doc.resolution().approx().mm()),
+                },
+            });
+        }
         d.face_mut(*face)
             .ok_or(LocalRefusal::NoFace(*face))?
             .surface = s.clone();
@@ -2086,8 +2175,8 @@ mod tests {
             ("plane", planar_strip(f64::EPSILON)),
             ("ball", ball_strip(8.0, 1e-17)),
             ("ball", ball_strip(8.0, 1e-15)),
-            // a ball itself, but its pole's products `w P` round apart: not told from the one
-            // above, so refused too (row PF7505)
+            // a ball itself, but its pole's products `w P` round apart: its own side is not proved
+            // there (a wall is put on the sphere for the net repaired, row PF7505)
             ("ball", ball_strip(10.0, 0.0)),
         ] {
             let (named, put) = read(&s);
