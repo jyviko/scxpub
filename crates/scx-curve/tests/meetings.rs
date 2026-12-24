@@ -317,7 +317,8 @@ fn circles_that_touch_meet_at_one_point() {
             let t = point(&got.meets[0]);
             // where the gap is within the reach
             close(t[0], 1.0, 2e-3);
-            assert!(!got.proved);
+            // the one circle's quadratic along the other has one lowest place, at nought
+            assert!(got.proved, "{got:?}");
         }
     }
 }
