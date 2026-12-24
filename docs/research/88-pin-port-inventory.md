@@ -156657,7 +156657,8 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   chain reads its pieces all at once, so it no longer matters where in it the recorded one lies.
 - **Pieces that all state nothing** still join into an edge that states nothing. Where the run-on leaves a rounding between them the edge
   states a figure, which now counts their distance too; before, it stated the rounding alone. It is a certificate only where a search
-  bounded the distance within the resolution. (The same case on two different curves is PF8014.)
+  bounded the distance within the resolution, and then of each face alone (`CurveOnSurfaces`): `4e-6` off two planes at right angles is
+  `5.7e-6` off the line they meet in. Before, it claimed to stand that near their intersection. (The same case on two different curves is PF8014.)
 - **A piece that states a figure is taken at its word**: a figure on each piece holds on the whole, so what its uses say is counted only
   where the join moves the curve (PF7072), as before.
 - **Which figures move.** Every join of the delete tests (186 tests, 1,092 joins) and the direct-edit tests (92 tests, 387 joins) was read
@@ -156666,7 +156667,7 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - **Open** (what is left of PF7577): the joined *use's* bound still takes the one bound there is where the other piece's use has none.
 - tests: `crates/scx-brep/tests/heal.rs`, `two_pieces_of_one_curve_join_with_what_the_unrecorded_one_stands_off` (line, arc and spline, either
   order, with and without a use bound of `4.1e-6`, one join, new pcurves, a chain) and
-  `unrecorded_pieces_of_one_curve_join_with_their_gap_and_their_distance`. sampled: none. retries: none. slow-downs: one or two gap searches
+  `unrecorded_pieces_of_one_curve_join_with_their_gap_and_their_distance`, `a_certificate_of_two_faces_one_by_one_does_not_speak_of_where_they_meet`. sampled: none. retries: none. slow-downs: one or two gap searches
   a face for each piece that states nothing, where another states less than the resolution or the run-on leaves a gap. The delete
   tests: 1.8 ms over 1,092 joins, 0.12 ms the longest. The progress corpora under Sample: 13 ms over the 118 joins whose pieces all state
   nothing.

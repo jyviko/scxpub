@@ -619,7 +619,8 @@ fn unproved(r: &Recorded) -> Recorded {
 /// The record of an edge the join of two moved by up to `by`, `kept` being the larger of theirs:
 /// the accuracy grown by it. A certificate proves nothing of a moved curve, so it goes, its
 /// bound written anew. A pair with no record takes a move that a method `certified` as its own
-/// (PF2139, PF7524); `None` where none did.
+/// (PF2139, PF7524), as proof of the claim given with it, which must hold of `off` as well;
+/// `None` where none did.
 ///
 /// `off` is how far their uses say the edges stand from their faces, and the basis of one that
 /// is not certified ([`Draft::stood_off`]): a blend's rail on its group's one form stands that
@@ -629,14 +630,14 @@ fn unproved(r: &Recorded) -> Recorded {
 fn moved(
     kept: Option<Arc<Recorded>>,
     by: f64,
-    certified: Option<Method>,
+    certified: Option<(Claim, Method)>,
     (off, owed): (f64, Option<Basis>),
 ) -> Option<Option<Arc<Recorded>>> {
     if by == 0.0 {
         return Some(kept);
     }
     let Some(k) = kept else {
-        let method = certified?;
+        let (claim, method) = certified?;
         // rounded up
         let sum = if off > 0.0 {
             (by + off) * (1.0 + f64::EPSILON)
@@ -646,7 +647,7 @@ fn moved(
         let acc = Accuracy::new(Length::from_mm(sum))?;
         let basis = owed.unwrap_or_else(|| {
             Basis::Certified(Cert {
-                claim: Claim::CurveToIntersection,
+                claim,
                 bound: acc.length(),
                 method,
                 reads: Reads::NONE,
@@ -1942,7 +1943,8 @@ impl Draft {
         if kept.is_none() && joined.grown > curve_join::JOINT * gap {
             return Err(Skip::Left(Why::Interval));
         }
-        let certified = (joined.grown == joined.removed).then_some(joined.method);
+        let certified =
+            (joined.grown == joined.removed).then_some((Claim::CurveToIntersection, joined.method));
         // a mark alone states no figure, and nothing here gives it one unless the join moves it
         let kept = match kept {
             Some(k) if joined.grown > 0.0 || k.stated().is_some() => {
@@ -2076,8 +2078,9 @@ impl Draft {
     /// that states none lies from `faces` ([`Draft::over_unstated`], row PF7873), and grown by
     /// `by` ([`moved`]). A record is of its own piece: at no gap at all it still says nothing of
     /// the next one. Pieces that all state none join into an edge that states none, unless `by`
-    /// gives it a figure: that one counts the distance too, and is no certificate where no search
-    /// bounds it within the resolution. [`Why::Interval`] for a distance that is no accuracy.
+    /// gives it a figure: that one counts the distance too. It is proved of each face alone
+    /// ([`Claim::CurveOnSurfaces`]): from where two faces meet at an angle the edge may stand
+    /// farther. It is no certificate where no search bounds the distance within the resolution. [`Why::Interval`] for a distance that is no accuracy.
     ///
     /// perf: PF7873: the gap searches of [`Draft::over_unstated`], each piece's once a join.
     fn run_on_record(
@@ -2106,7 +2109,9 @@ impl Draft {
             return moved(Some(k), by, None, (off, owed)).ok_or(Why::Interval);
         }
         let most = self.unstated_off(off, pieces, faces, zone);
-        let record = moved(None, by, Some(Method::Interval), (most, owed)).ok_or(Why::Interval)?;
+        // the distances are from the faces one by one, which says nothing of where two of them meet
+        let proved = (Claim::CurveOnSurfaces, Method::Interval);
+        let record = moved(None, by, Some(proved), (most, owed)).ok_or(Why::Interval)?;
         // the zone is an allowance, which no search proved
         Ok(record.map(|r| {
             if most >= zone {
