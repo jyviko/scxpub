@@ -153535,3 +153535,27 @@ chamfers at one level (both sets of placings) are right or wrong as on main.
 - sampled: none. retries: none. No pin function was ported.
 - **Cost**, a debug build, 12 operations deep past any lens (M instructions, before and after, on the branch's earlier base, without the 12-24 rule for the pieces of the rim): chamfered rods against longer plain ones 1,358.05 and
   1,358.13; two chamfered 680.85 and 680.94; plain rods 205.68 and 205.78 (+0.05%). The thin lenses themselves were not measured, nor the pin.
+## PF7383 landing 1 as built (12-23): no arc is asked of a crossing node where the way leaves the extent at once
+
+- Case: the case lab's `spindles` with `bodies` `axes` (from PR #315's report, written anew): three spindles 40 long and 10 across on x, y and z, their
+  seams turned by `seam_x`, `seam_y`, `seam_z`. Truth, an integral over directions: 3764.929775500 at every seam.
+- Two of the spindles touch at two points, where the curves the pair shares cross: crossing nodes. The third union's faces are trimmed through
+  such a node, and their extent ends at it only to the trim curve's fit: at v 0.5000000001 where the node is at 0.5.
+- Before: the node counted as a point inside the extent, all four ways from it were walked, and on the two that leave the extent at once the first
+  step was cut below the resolution and stalled: `ssi_pair`, rank 0. Which seams did it depended on where the trim curves ended.
+- Now (`March::leaves_at_once`): a way proved out of the extent within `NEAR`, four, coincidences of the node, and on past the edge by more than
+  that, is given no arc. The proof (`way_out`), the same in both modes:
+  - over the tangent plane at the node's stored point both surfaces are graphs, each about its own point there, that point enclosed and not taken as
+    evaluated (`chart`);
+  - the distance is in space: every point of either surface over a disc of the plane, its height included, is within the four coincidences, and the
+    exit is proved from that disc's rim on (`within`);
+  - from there on the branch is shut in a wedge about the way by the sign of the surfaces' height difference on the wedge's two sides and one sign
+    of its slope between, the gap, the slopes and the second derivatives each enclosed over the whole wedge (`one_branch`);
+  - the edge's parameter, its rate enclosed over the same box, is past the edge all along.
+- Where it does not close (a way along the edge or tangent to it, one that turns back) the way is walked, as before. Not proved here: a way that
+  comes back from farther out than the wedge crosses the edge at a rim seed, which is the survey's word, as before. An edge that is a seam is no
+  end and is not read.
+- Tests: scx-ssi `march::node_way_tests`, on planes and on curved pairs; scx-make `axes_spindles.rs`, both proof modes; the case's points
+  `axes_seams_at_crossings` and `axes_seams_30_60_90`.
+- Still open, landing 2: at some seams the sampled curve-surface search misses a crossing of a spindle's seam (`axes_seams_30_60_45`, Sample only).
+- sampled: none. retries: none. pin-shape: none, the pin has no such march. splits: none. solidcore bugs: none.
