@@ -638,7 +638,10 @@ published case. About 50 of them hold most of its cost and are marked `runs full
 `.points` file. A branch's or pull request's run skips those, except in a case whose `.rhai` or
 `.points` file it changed, which runs whole; main, the merge gates, a `*-full` request, a run by
 hand and any doubt build every point. `ci_lane.py` works it out (its `points=` line) and the `lab`
-job passes it on as `SCX_LAB_POINTS`. A skipped run says so in the test's output, with the number
+job passes it on as `SCX_LAB_POINTS`. The job is named `lab` where it builds every point and
+`lab (regular)` where it does not, so a run's record tells the two apart, and a pass of the second is
+none of the first. A `*-full` request always runs `lab`, whatever it changes; the suffix counts for a
+pushed request only, not in a pull request's branch name. A skipped run says so in the test's output, with the number
 of points and of twin gates not checked. No point is removed by a mark, every case keeps a NURBS
 point in the regular set (`every_case_keeps_a_nurbs_point_in_the_regular_set`), and a marked point
 that an unmarked twin is gated against still runs. `scx-lab points check` builds every point unless
@@ -664,6 +667,7 @@ In the full lane the same step decides the case lab's three jobs (`lab`, `lab-vi
 | the change touches what all three are built with: `.github/**` (the workflow, `ci_lane.py`, the pin's checkout), the root `.cargo/**`, `rust-toolchain.toml`, `clippy.toml` | all three |
 | the change touches `xtask/src/warm_target.rs`, which marks the build disks | `lab` and `lab-view` |
 | any doubt, as above, or a new `crates/scx-lab*` name | all three |
+| a request named `*-full`, whatever it changes | `lab`, with every test point; the other two by the rows above |
 | anything else | none |
 
 In the full lane a branch name that holds `lab`, in any case, asks for all three as well; no name

@@ -108,11 +108,16 @@ class Lanes(unittest.TestCase):
         self.assertEqual(self.lane([K], "refs/heads/ci/area-gate-1"), ("full", False, False, False))
         self.assertEqual(self.lane([V], ""), ("lab-view", False, True, False))
 
-    def test_a_full_request_keeps_the_path_rules(self):
+    def test_a_full_request_keeps_the_path_rules_and_always_runs_the_lab(self):
         ref = "refs/heads/ci/area-x-1-full"
-        self.assertEqual(self.lane([V], ref), ("full", False, True, False))
+        self.assertEqual(self.lane([V], ref), ("full", True, True, False))
         self.assertEqual(self.lane([LT], ref), ("full", True, False, False))
-        self.assertEqual(self.lane([K], ref), ("full", False, False, False))
+        # a kernel-only change under a name without `lab`: every point is promised, so its job runs
+        self.assertEqual(self.lane([K], ref), ("full", True, False, False))
+        self.assertEqual(ci_lane.points([K], ref), "all")
+        # the suffix is a push request's: a pull request's branch name does not ask for it
+        self.assertEqual(ci_lane.decide([K], "refs/pull/7/merge", "fix-full"), ("full", False, False, False))
+        self.assertEqual(ci_lane.points([K], "refs/pull/7/merge"), "regular")
 
     def test_a_name_only_adds_lab_jobs(self):
         every = ("full", True, True, True)
@@ -124,7 +129,7 @@ class Lanes(unittest.TestCase):
         self.assertEqual(self.lane([K], "refs/heads/ci/area-LAB-x-1"), every)
         self.assertEqual(ci_lane.decide([K], "refs/pull/7/merge", "Lab-fix"), every)
         self.assertEqual(self.lane([V], "refs/heads/ci/Gate-7"), every)
-        self.assertEqual(self.lane([V], "refs/heads/ci/area-x-1-FULL"), ("full", False, True, False))
+        self.assertEqual(self.lane([V], "refs/heads/ci/area-x-1-FULL"), ("full", True, True, False))
         self.assertEqual(self.lane([K], "refs/heads/Main"), ("full", False, False, False))
         # a light lane stays as its paths say
         self.assertEqual(self.lane([LT], "refs/heads/ci/area-lab-x-1"), ("lab", True, False, False))

@@ -376,7 +376,10 @@ jobs:
   # the kernel leaves it to the gate, unless its name holds `lab`. It runs beside the tests, off
   # their critical path. In the light lane `lab` it is the run, with `lint-static` and, when the
   # viewer may be touched, `lab-view`.
+  # Its name says which test points it builds: `lab` is every one, `lab (regular)` a branch's run
+  # without those marked `runs full` (ci_lane.py). The records of the runs keep the two apart.
   lab:
+    name: ${{ startsWith(needs.gate.outputs.points, 'regular') && 'lab (regular)' || 'lab' }}
     needs: [gate, lint]
     if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.lab != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}

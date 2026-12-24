@@ -20,6 +20,8 @@ The three case-lab jobs (`lab`, `lab-view`, `lab-pin`) are decided here for ever
   main          lab and lab-view (they write main's build disks); lab-pin ran on the gate.
   merge gates   all three, always.
   a light lane  as above, and never lab-pin: it links the pin, and the gate runs it.
+  a full request (a branch name ending in -full)  the rules below, and lab always: every test point.
+                The suffix counts for a push only: a pull request's branch name does not ask for it.
   full lane     the jobs whose crates the changed paths can reach: crates/scx-lab/ runs lab, and
                 also the viewer and the pin comparison, which compile its library and read its
                 cases, unless only its tests/ or baselines/ changed; crates/scx-lab-pin/ runs
@@ -40,6 +42,9 @@ scx_lab::points::Runs):
                   that is not one case's script or points file, published.txt among them).
   regular         a branch or pull request: every point but the marked ones.
   regular:A,B     the same, and every point of the cases A and B, whose .rhai or .points it changed.
+
+The job is named `lab` where it is given `all`, and `lab (regular)` where it is not: its name in the
+run's record says whether every point ran, and a pass of `lab (regular)` is none of `lab`.
 
 Usage: ci_lane.py [--ref REF] [--head NAME] [-z] < paths
 Reads the changed paths (one per line, or NUL-separated with -z; give a rename's old and new path
@@ -112,11 +117,13 @@ def decide(paths, ref="", head=""):
     paths = [p for p in paths if p != ""]
     if not paths:
         return ("full", *ALL)
-    jobs = lab_jobs(paths)
-    if not ref.endswith("-full") and all(plain(p) and p.startswith((LAB, VIEW)) for p in paths):
+    jobs, asked = lab_jobs(paths), ref.endswith("-full")
+    if not asked and all(plain(p) and p.startswith((LAB, VIEW)) for p in paths):
         return ("lab" if jobs[0] else "lab-view", jobs[0], jobs[1], False)
     if "lab" in ref or "lab" in head:
         jobs = ALL
+    if asked:  # it promises every test point, which only `lab` builds
+        jobs = (True, *jobs[1:])
     return ("full", *jobs)
 
 
