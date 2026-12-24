@@ -161400,3 +161400,25 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+
+## PF8463 as built (12-24): two equal spindles slid along their axis by a hair (slice 1)
+
+- Case: the arc through (0, -10), (3, 0), (0, 10) turned the whole way about z, 309.235462178, and a copy slid along z. Resolution 1e-5.
+- **Under the resolution.** The two were one surface, but the copy's seam stands beside the first's by the slide, and past 1e-6 it had no exact pcurve there; its fit ran into the pole (`no_exact_pcurve`).
+  `near_form` now gives such a seam the generator's own line at its angle, as it gives a ball's (PF2899), the angle read about the seam's own centre so that no point is farther off than the slide. The gap is certified as before.
+  One spindle less the other is nothing (PF3173): `film_bound` takes two revolutions of one generator, by `revolution_twin`'s interval bound.
+- **Past it.** Two parts of spindle tori on one axis meet in circles where their tubes' circles meet in the half-plane (`spindle::coaxial_parts`), as two tori do. The general method searched to its limit there. A pair meeting on the axis is
+  left to the routes that decide poles.
+- **Rounding.** `circles` takes `d - r1 + r2` from the left, which rounds at the radius: 1.07e-9 off the walls for radii of 18 standing 1.1e-5 apart, 3.9e-5 for radii of 5000, past the resolution. `coaxial_parts` computes the
+  crossing itself with the radii's difference first (`crossing`). `circles` keeps the pin's order: the other one moves the last digits of 47 coaxial pairs that give the pin's answers exactly (`t_ssi_coaxial`).
+- **What the tolerance pays for.** A circle is given only where its point is within it of both walls, all told: its distance from both tubes' circles, `b`'s move onto the axis, and how far each surface may stand from the torus it was read as
+  (`SpindleView::miss`: a plane passing the axis at `e` leans by `e / R`, so this may be many times `e`). Else the pair is left to the routes after it.
+  A NURBS arc adds how far it stands off its own circle (`arc_off`, the Bernstein coefficients of `|N|^2 - r^2 W^2`): the weight's error, held to the flat tolerance, is multiplied by the middle pole's reach. An arc of nearly half a turn,
+  R 3072, r 4096, its weight `2^-20` out by 4e-15, is 1.7e-5 off, and its pair is not answered here. Weights, poles or a radius outside `2^-200` to `2^200` prove nothing: products may underflow there. Measured on the walls a revolve makes of this row's
+  spindle, the whole miss is 1.5e-12 to 2.2e-12 within 40 mm of the origin and 6.7e-11 at 2300 mm from it.
+- **Answers.** 5e-6 and 9e-6: 309.235462178, and an empty Subtract. 1e-2, 3e-2 and 0.1: the closed forms, but for Subtract at 1e-2 with the copy the other way up (below).
+- **Open (PF8554).** From 1.1e-5 to 3e-3 all three are refused by name (`nurbs`: `pcurve_loop_winds`, `pcurve_pole_needs_edge`, `LooseSpan`), save that the copy the other way up joins and intersects at 1e-3 and 3e-3. A seam runs within the
+  resolution of the other wall for `R 1e-5 / d` either way of the crossing, and the net search gives that stretch, not the crossing. A ball's seam is read exactly there. The pin builds 1e-3. Subtract with the copy the other way up is
+  refused from 1e-3 to 1e-2 (`non_manifold`).
+- Tests: `parts_on_one_axis_meet_in_the_circles_their_tubes_cross_in`, `a_circle_is_given_only_where_both_walls_hold_it`, `a_spindle_view_says_how_far_the_revolution_may_stand_from_it`, `a_nurbs_arcs_own_distance_from_its_circle_is_in_the_miss`, `a_circle_is_not_given_for_an_arc_that_leaves_its_own`, `a_generator_slid_along_its_axis_takes_the_line_beside_it`, `a_spindle_slid_by_a_hair_along_its_axis_joins_itself`.
+- sampled: none new. retries: none. Work added: two generator readings and a meeting of two circles per pair of revolutions the earlier routes decline; not measured.

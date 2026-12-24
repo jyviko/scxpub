@@ -51,7 +51,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::general::SharedRegion;
-use scx_surface::Surface;
+use scx_surface::{Surface, revolution_twin, turning};
 
 use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
@@ -871,7 +871,7 @@ pub(crate) fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<
             return one_side(h.lo, h.hi, toward.map(|u| u.dot(n))) + 4.0 * h.rounding();
         }
         within(of)
-            .and_then(|x| film_bound(on.surface(), of.surface(), &x, toward))
+            .and_then(|x| film_bound(ops, on.surface(), of.surface(), &x, toward))
             .map_or(f64::INFINITY, |f| f.bound)
     };
     off(face_a, face_b, side).min(off(face_b, face_a, side.map(|u| -u)))
@@ -2656,7 +2656,7 @@ fn lost_sliver(
         // their pieces ([`crate::film`]); else they are in contact, read as `Within` below.
         let read = face_b
             .bounding_box()
-            .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x, None))
+            .and_then(|x| film_bound(ops, face_a.surface(), face_b.surface(), &x, None))
             .or_else(|| {
                 let off = film + feet_rounding([face_a, face_b], at);
                 let n = net.filter(|n| n.apart || s.abs() > off)?;
@@ -3264,7 +3264,8 @@ struct FilmBound {
 }
 
 /// The largest distance from any point of `b`'s surface inside `within` to `a`'s surface,
-/// with rounding, where the two are cylinders or cones, balls or planes; `None` for any other
+/// with rounding, where the two are cylinders or cones, balls, planes or procedural revolutions
+/// of one generator within the coincidence reach of `ops`; `None` for any other
 /// pair, whose film is not bounded here.
 ///
 /// Two cylinders or cones (PF3318; axes `LA`, `LB` along the directions `v` runs, radii
@@ -3283,6 +3284,7 @@ struct FilmBound {
 /// affine function's largest over the box; with `toward` (a direction off `a`'s plane), only
 /// the heights on that side. `toward` is read for two planes only.
 fn film_bound(
+    ops: Operands<'_>,
     a: &Surface,
     b: &Surface,
     within: &scx_num::extent3d::Extent3d,
@@ -3383,6 +3385,22 @@ fn film_bound(
             let far = one_side(lo, hi, toward.map(|u| u.dot(n)));
             Some(FilmBound {
                 bound: far + rounding,
+                rounding,
+            })
+        }
+        // Two revolutions of one generator (PF8463: a spindle less itself slid 5e-6 along its
+        // axis): every point of `b`'s has its pair on `a`'s within the twins' own bound, read in
+        // intervals, whatever part of them `within` holds. Asked within the coincidence reach: a
+        // generator is paired with the other either way along it, the first within the tolerance
+        // taken, and only the true pairing is within that.
+        // perf: two generators' control nets read once, per coincident pair of such walls
+        // whose film a lost solid asks for.
+        (Surface::Procedural(_), Surface::Procedural(_)) => {
+            let (ta, tb) = (turning(a)?, turning(b)?);
+            let twin =
+                revolution_twin(&ta.revolution, &tb.revolution, ops.coincidence(None, None))?;
+            Some(FilmBound {
+                bound: twin.gap + ta.gap + tb.gap + rounding,
                 rounding,
             })
         }

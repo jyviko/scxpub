@@ -27,6 +27,7 @@
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{Circle, Curve};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -231,6 +232,8 @@ pub struct SpindleView {
     /// `x` (for a conic generator its own angle; for a NURBS one, from its first point).
     ax: f64,
     bx: f64,
+    /// How far the revolution may stand from the torus ([`SpindleView::miss`]).
+    miss: f64,
     /// The part the whole generator lies on, `None` where it reaches across the axis.
     generator: Option<TorusPart>,
 }
@@ -243,6 +246,9 @@ struct GeneratorCircle {
     a: Vec3,
     b: Vec3,
     hull: Option<Vec<Point3>>,
+    /// The farthest the generator may stand from the circle but for the flat tolerance: nothing
+    /// for a conic, [`arc_off`] for a NURBS curve, infinite where that proves nothing.
+    off: f64,
 }
 
 impl Revolution {
@@ -275,6 +281,7 @@ impl Revolution {
                     a,
                     b,
                     hull: None,
+                    off: 0.0,
                 }
             }
             Generator::Nurbs(n) => nurbs_circle(&n)?,
@@ -300,12 +307,26 @@ impl Revolution {
         }
         let x = radial / major;
         let frame = Frame::from_axes(self.origin() + z * h, x, z).ok()?;
+        // The circle's plane turned about its centre into the plane of `x` and `z`, which holds
+        // the centre: by the angle whose sine is `n`'s part in that plane, moving no point of
+        // the circle by more than the chord, `2 r sin(angle / 2) <= sqrt 2 r sin(angle)`. The
+        // circle itself was read within the flat tolerance, its radius and plane, and its arcs
+        // stand off it by what their own weights and poles say (`g.off`).
+        let lean = fmath::hypot(n.dot(z), n.dot(x)) / n.length();
+        let size = reach + (c - Point3::ORIGIN).length();
+        let miss = core::f64::consts::SQRT_2 * minor * lean + 8.0 * FLAT * size + g.off;
+        let miss = if miss.is_finite() {
+            miss
+        } else {
+            f64::INFINITY
+        };
         let mut view = SpindleView {
             frame,
             major,
             minor,
             ax: a.dot(x),
             bx: b.dot(x),
+            miss,
             generator: None,
         };
         view.generator = match g.hull {
@@ -382,6 +403,7 @@ fn nurbs_circle(n: &scx_nurbs::NurbsCurve<3>) -> Option<GeneratorCircle> {
     let unit = normal.normalized()?;
     let size = r + (centre - Point3::ORIGIN).length();
     let tol = FLAT * size;
+    let mut off = 0.0_f64;
     for (k, piece) in pts.windows(3).enumerate().step_by(2) {
         let (q0, q1, q2) = (*piece.first()?, *piece.get(1)?, *piece.get(2)?);
         let (w0, w1, w2) = (*ws.get(k)?, *ws.get(k + 1)?, *ws.get(k + 2)?);
@@ -402,6 +424,12 @@ fn nurbs_circle(n: &scx_nurbs::NurbsCurve<3>) -> Option<GeneratorCircle> {
         {
             return None;
         }
+        let piece_off = arc_off([q0, q1, q2].map(|q| q - centre), [w0, w1, w2], r);
+        off = if piece_off.is_finite() {
+            off.max(piece_off)
+        } else {
+            f64::INFINITY
+        };
     }
     let b = unit.as_vec().cross(a);
     Some(GeneratorCircle {
@@ -409,7 +437,61 @@ fn nurbs_circle(n: &scx_nurbs::NurbsCurve<3>) -> Option<GeneratorCircle> {
         a,
         b,
         hull: Some(pts),
+        off,
     })
+}
+
+/// A bound on `| |C(t)| - r |` over the rational quadratic of the poles `q` (from the circle's
+/// centre) and the positive weights `w`, `0 <= t <= 1`. The weight at a pole is held to the
+/// circle's within the flat tolerance, but its error is multiplied by the pole's reach, which
+/// for nearly half a turn is as long as it likes (PF8463).
+///
+/// With `N = sum w_i B_i q_i` and `W = sum w_i B_i`, `|N|^2 - r^2 W^2` is a quartic, no larger
+/// than its largest Bernstein coefficient. `W` is at least the smallest weight, and at least half
+/// the smaller end's, as `B_0 + B_2 >= 1/2`. Then `| |C| - r | <= | |C|^2 - r^2 | / r`.
+///
+/// The roundings are counted relative to each term, which holds only where no product underflows:
+/// infinite unless the weights, the poles' distances and `r` are all within `2^-200` and `2^200`.
+/// There the least term, `(r w)^2`, is `2^-800` or more, whose allowance is far over any
+/// underflow in a component's product; an overflowing quotient is infinite, as it should be. Weights all scaled by `2^-536`,
+/// the same arc, once had residual and allowance both vanish.
+fn arc_off(q: [Vec3; 3], w: [f64; 3], r: f64) -> f64 {
+    // 2^-200 and 2^200
+    const LOW: f64 = f64::from_bits((1023 - 200) << 52);
+    const HIGH: f64 = f64::from_bits((1023 + 200) << 52);
+    let mut sizes = q.iter().map(|q| q.length()).chain(w).chain([r]);
+    if !sizes.all(|x| (LOW..=HIGH).contains(&x)) {
+        return f64::INFINITY;
+    }
+    let [a, b, c] = [q[0] * w[0], q[1] * w[1], q[2] * w[2]];
+    let rr = r * r;
+    // one product of the quartic, and its rounding: two subtractions, two scalings, a dot
+    // product, the square and the sums after it
+    let of = |x: Vec3, y: Vec3, ww: f64| {
+        (
+            x.dot(y) - rr * ww,
+            gamma(16) * (x.length() * y.length() + rr * ww),
+        )
+    };
+    let (ab, bb, ac) = (
+        of(a, b, w[0] * w[1]),
+        of(b, b, w[1] * w[1]),
+        of(a, c, w[0] * w[2]),
+    );
+    let middle = ((2.0 * bb.0 + ac.0) / 3.0, (2.0 * bb.1 + ac.1) / 3.0);
+    let top = [
+        of(a, a, w[0] * w[0]),
+        ab,
+        middle,
+        of(b, c, w[1] * w[2]),
+        of(c, c, w[2] * w[2]),
+    ]
+    .into_iter()
+    .map(|(v, round)| v.abs() + round)
+    .fold(0.0, f64::max);
+    let ends = w[0].min(w[2]);
+    let least = ends.min(w[1]).max(0.5 * ends);
+    top / (least * least * r) * (1.0 + gamma(16))
 }
 
 impl SpindleView {
@@ -430,6 +512,16 @@ impl SpindleView {
     #[must_use]
     pub const fn minor(&self) -> Length {
         Length::from_mm(self.minor)
+    }
+
+    /// How far a point of the revolution may stand from the torus, over the generator's whole
+    /// circle: the turn of its plane onto the axis ([`Revolution::spindle_within`]), how far a
+    /// NURBS generator's arcs stand off the circle, and the roundings it was read within;
+    /// infinite where no bound is proved. A plane that passes the axis at `e` leans by `e / R`, so
+    /// this may be many times the tolerance it was accepted at.
+    #[must_use]
+    pub const fn miss(&self) -> Length {
+        Length::from_mm(self.miss)
     }
 
     /// The torus's meridian circle at the turn `u` (in turns, `u = 0` on `x`): centred `R`

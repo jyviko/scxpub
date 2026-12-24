@@ -1393,7 +1393,8 @@ impl Draft {
                                 // surface's near circle (a sphere's meridian off it by more
                                 // than `NEAR` and less than the tolerance; PF2899: a ball's
                                 // seam on a ball 5.6e-6 beside it, whose fit runs into the
-                                // pole).
+                                // pole). So too a copy of a revolution's generator beside it
+                                // (PF8463: a spindle's seam on its twin slid 5e-6).
                                 // Any other curve has no form the exact writer did not
                                 // try. Either form is taken only on its certified gap.
                                 let exact = match cause {
@@ -1408,7 +1409,8 @@ impl Draft {
                                         flat_projection,
                                     ),
                                     PcurveError::NoClosedForm { .. }
-                                        if matches!(curve, Curve::Circle(_)) =>
+                                        if matches!(curve, Curve::Circle(_))
+                                            || matches!(surface, Surface::Procedural(_)) =>
                                     {
                                         let vertex = [view.start(), view.end()].map(|v| {
                                             v.map(|v| (v.point(), reach(v.accuracy(), zone)))
@@ -4908,7 +4910,7 @@ impl Fitter<'_> {
 
     /// `curve`'s pcurve on `surface` over `interval` as the surface's near circle
     /// (`scx_surface::near_form`: a parallel, a sphere's meridian or a torus's tube circle
-    /// within D10's sum of the circle), its gap certified within that sum as
+    /// within D10's sum of the circle, or a procedural revolution's generator turned), its gap certified within that sum as
     /// [`projected`](Self::projected)'s: for a circle the exact writer read within the
     /// tolerance at every sample but with no form on the surface, off its nearest exact
     /// form by more than `NEAR` (PF2899: a ball's seam on a ball 5.623e-6 beside it, the
