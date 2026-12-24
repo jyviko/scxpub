@@ -155531,9 +155531,10 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   zone and one unit either side, against closed frusta and ball segments rounded up. scx-local `sc_b36_through.rs`: the two that allowed a short record.
   Three helpers that asked for area times zone exactly now ask for at least that: `thin_at_the_zone.rs` (a pair is read at the zone and its rounding,
   1.4e-9 of it more; a capsule's balls lie in the film too, 7 times the rod's own), `line_join.rs` (areas compared between two orders, as the walls
-  beside a film go with the order), `removed_features.rs` (a film's own tilt).
+  beside a film go with the order; a touching pin shows a film 0.1 long the 0.56 it stands: 18.6 times the area's own), `removed_features.rs` (a film's own tilt).
 - sampled: none. retries: none. slow-downs: a box test and a closed form per wall beside a film left out, 256 boxes and normals for a wall that is a
-  net or a torus near it, and where a wall near it leans a box test per face of both operands (`// perf:`). Not measured.
+  net or a torus near it, and where a wall near it leans a box test per face of both operands (`// perf:`). A 60 x 50 x 20 plate cut half a zone short
+  of through: 3.91 -> 3.92 M instructions, leaning walls 3.98 -> 4.02; with 80 bores 30.87 -> 31.00 and 31.03 -> 31.31 (1 %). Without a film nothing changes.
 - Replaced (t2 1234X): a first rule widened the shared area by the walls' drift along its rim and charged each corner by a reach. It missed a rod that
   comes into the film over new lengths as the height changes, and a curved corner's path, longer than its box and in two branches. Both are tests in
   `footprint/tests.rs`, against counted volumes. The rod's whole Boolean leaves its film out as a lens, on another record, which holds the counted

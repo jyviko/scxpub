@@ -1681,7 +1681,7 @@ fn three_pins_in_a_row_united_first_then_their_block_close_both_crevices() {
 #[test]
 fn an_operand_taken_apart_carries_its_records_once() {
     let doc = Document::default();
-    let r = 0.07;
+    let (r, pi) = (0.07, core::f64::consts::PI);
     let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
     let s = slab([1.0, -0.5, -0.5], [1.0, 1.0, 0.1], doc);
     let x = in_turn(&[
@@ -1706,10 +1706,16 @@ fn an_operand_taken_apart_carries_its_records_once() {
             area(&body),
             area(&turn)
         );
-        for r in body.removed().iter().chain(turn.removed()) {
+        // A film between two touching pins has the other pin for a wall, read over all of the pins
+        // above the small block, z -0.4 to 0.16: on each side an arc within 8 zones of touching, the
+        // two no longer than `pi (8 zone r)^(1/2)`. Past that only the zones' share of the radius.
+        let beside = pi * (8.0 * zone * r).sqrt() * 0.56;
+        for gone in body.removed().iter().chain(turn.removed()) {
+            let least = gone.area * zone;
+            let most = (least + beside * zone) * (1.0 + 16.0 * zone / r);
             assert!(
-                r.bound >= r.area * zone && r.bound <= 20.0 * r.area * zone,
-                "{what}: {r:?}"
+                gone.bound >= least && gone.bound <= most,
+                "{what}: {gone:?}, at most {most}"
             );
         }
     }
