@@ -1780,15 +1780,16 @@ fn a_circle_touching_a_torus_on_its_tube_side_is_found() {
 /// Review 1265B of row PF7507: the outer equator of a torus (radii 5 and 2) lies on it all round.
 /// Where the tube range starts at the equator the circle is on that side, and is an overlap;
 /// where it starts `1.8e-5` above, farther than the tolerance, the circle is clear of the
-/// patch. The same at the origin and `2^30` mm off, where the rounding of the place alone is
-/// more than the tolerance.
+/// patch. So is a circle `8e-6` outside the torus where the range starts `7.9e-6` above (review
+/// 1266R): each is within the tolerance, the two together are not. The same at the origin and
+/// `2^30` mm off, where the rounding of the place alone is more than the tolerance.
 #[test]
 fn a_circle_past_a_torus_s_tube_side_is_clear_of_it_wherever_it_stands() {
     for off in [0.0, f64::from(1 << 30)] {
         let at = Frame::new(Point3::new(off, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
-        let c = Curve::from(Circle::new(at, len(7.0), Sense::Forward).unwrap());
         let s = Surface::from(Torus::new(at, len(5.0), len(2.0), Sense::Forward).unwrap());
-        let hits = |from: f64| {
+        let hits = |r: f64, from: f64| {
+            let c = Curve::from(Circle::new(at, len(r), Sense::Forward).unwrap());
             intersect_curve(
                 &c,
                 &Extent1d::new(0.0, TAU).unwrap(),
@@ -1800,11 +1801,16 @@ fn a_circle_past_a_torus_s_tube_side_is_clear_of_it_wherever_it_stands() {
             )
             .unwrap()
         };
-        assert!(hits(1.6e-6).is_empty(), "{off}: {:?}", hits(1.6e-6));
-        let on = hits(0.0);
-        assert!(
-            matches!(on.as_slice(), [CurveSurfaceHit::Overlap { t }] if t.length() > TAU - 1e-9),
-            "{off}: {on:?}"
-        );
+        for (r, from) in [(7.0, 1.6e-6), (7.000_008, 7e-7)] {
+            let clear = hits(r, from);
+            assert!(clear.is_empty(), "{off}, {r}: {clear:?}");
+        }
+        for r in [7.0, 7.000_008] {
+            let on = hits(r, 0.0);
+            assert!(
+                matches!(on.as_slice(), [CurveSurfaceHit::Overlap { t }] if t.length() > TAU - 1e-9),
+                "{off}, {r}: {on:?}"
+            );
+        }
     }
 }

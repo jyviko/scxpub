@@ -161576,8 +161576,10 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Fix (`Target::tube_side`, asked by `uv_near`): past a tube side a point is measured by the chord between the two directions round the
   tube, in the torus's own axes; within the rounding of its place in the model (64 ulps of the sizes in it) it is on the side. Not
   within the tolerance: a cone's rim beside a flat comes by such a side 4e-7 to 5e-6 past it (`touching_flat`, radius 14), and points
-  made there left an edge shorter than the resolution. Far off that rounding outgrows the tolerance, so a point farther past than the
-  zone is past all the same, and one the error leaves open is `Undecided` (a torus 2^30 mm off, a circle 1.81e-5 clear of the patch).
+  made there left an edge shorter than the resolution. Far off that rounding outgrows the tolerance, so the point must also be within
+  the zone of the patch's own point there, its distance from the full torus and past the sides taken together (`away`), and
+  one the error leaves open is `Undecided`: 2^30 mm off, a circle on the torus 1.81e-5 past the side, and one 8e-6 outside it and
+  7.9e-6 past, are both clear.
 - Now all 202 build, Prove and Sample alike, each its closed form within 1e-7, 10 faces (11 at 9.9999, not traced). Nearer the touch,
   where the bands overlap by less than 1e-3 and the crease is under 1e-7 deep, 9.9991 to 9.9993, 9.9998, 9.99998 and 9.99999 build and
   9.9994 to 9.9997 and 9.99991 to 9.99997 are refused (causes seen: the tori's section `Uncertified`, a face not classified); before the row all

@@ -1953,8 +1953,19 @@ enum Shape {
 }
 
 /// The surface's axes, equation and uv.
-/// A point's error does not tell whether it is past a side of the extent
-/// ([`Target::tube_side`]).
+/// Where a point lies round a torus's tube against an extent ([`Target::tube_side`]).
+#[derive(Clone, Copy, Debug)]
+enum Tube {
+    /// At this tube angle, inside.
+    Within(f64),
+    /// On the side at this tube angle, past it by the rounding alone.
+    Side(f64),
+    /// Outside.
+    Past,
+}
+
+/// A point's error does not tell whether it is within the tolerance of a side of the extent
+/// ([`Target::uv_near`]).
 #[derive(Clone, Copy, Debug)]
 struct Unresolved;
 
@@ -2446,9 +2457,10 @@ impl Target {
     /// crossing at a face's rim in a tilted frame read `1e-16` outside its uv box and was
     /// dropped). `None` when it is past a side by more than `tol`, or past a side with no one
     /// way in; a torus's tube-angle sides, circles no plane has one way in from, are asked of
-    /// [`Self::tube_side`] first, with the point as `placed` has it in the axes and the
-    /// geometric tolerance `zone` (`tol` may be a rounding slack), and once on one the other
-    /// sides decide.
+    /// [`Self::tube_side`] first, with the point as `placed` has it in the axes. A point on one
+    /// that the other sides keep is a hit where the patch's point there is within the geometric
+    /// tolerance `zone` of it (`tol` may be a rounding slack), and [`Unresolved`] where its
+    /// error does not tell.
     fn uv_near(
         &self,
         p: Point3,
@@ -2463,17 +2475,35 @@ impl Target {
         {
             let size = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
             let rounding = ROUNDING * (size(p) + size(self.axes.o) + big + small);
-            let Some(v) = self.tube_side(placed(), [big, small], se, rounding, zone)? else {
-                return Ok(None);
+            let (l, err) = placed();
+            let side = self.tube_side(l, [big, small], se, rounding);
+            let v = match side {
+                Tube::Within(_) if within.is_some() => return Ok(within),
+                Tube::Within(v) | Tube::Side(v) => v,
+                Tube::Past => return Ok(None),
             };
-            if within.is_some() {
-                return Ok(within);
-            }
+            let past = matches!(side, Tube::Side(_));
             let Some(round) = Extent2d::from_bounds(se.min().x, 0.0, se.max().x, 1.0) else {
                 return Ok(None);
             };
-            let uv = self.uv_near(p, placed, &round, tol, zone)?;
-            return Ok(uv.map(|uv| Point2::new(uv.x, v)));
+            let Some(uv) = self.uv_near(p, placed, &round, tol, zone)? else {
+                return Ok(None);
+            };
+            if !past {
+                return Ok(Some(Point2::new(uv.x, v)));
+            }
+            // Far off the rounding outgrows the zone: the point must lie within it of the patch's
+            // own point, its distance from the full torus and past either side together.
+            let (u, _) = self.uv_raw((l[0], l[1], l[2]));
+            let to = Point2::new(onto(u.x, Some(1.0), se.min().x, se.max().x), v);
+            let (away, error) = away((l, err), [big, small], to);
+            return if away + error <= zone {
+                Ok(Some(Point2::new(uv.x, v)))
+            } else if away - error > zone {
+                Ok(None)
+            } else {
+                Err(Unresolved)
+            };
         }
         if within.is_some() {
             return Ok(within);
@@ -2498,38 +2528,29 @@ impl Target {
         )))
     }
 
-    /// The tube angle in `se` of a point `l` in a torus's axes, each coordinate within `err`:
-    /// its own, or the side's for a point past it by no more than `rounding`, that of the
-    /// point's place in the model (row PF7507: the circle a rim's round ends on touches another
-    /// such round exactly on that side, and was dropped or kept by the last bit of its angle).
-    /// Not by the tolerance: a curve that comes by the side a few times `1e-7` past it does not
-    /// end on it. How far past is the chord between the two directions round the tube, so it is
-    /// the same wherever the torus stands; far off the rounding outgrows the tolerance, and a
-    /// point farther past than `zone` is past the side all the same. `None` past it,
-    /// [`Unresolved`] where the error does not tell.
+    /// Where a point `l` in a torus's axes lies round the tube against `se`: a point past a side
+    /// by no more than `rounding`, that of the point's place in the model, is on it (row PF7507:
+    /// the circle a rim's round ends on touches another such round exactly on that side, and was
+    /// dropped or kept by the last bit of its angle). Not by the tolerance: a curve that comes by
+    /// the side a few times `1e-7` past it does not end on it. How far past is the chord between
+    /// the two directions round the tube.
     fn tube_side(
         &self,
-        (l, err): ([f64; 3], [f64; 3]),
+        [x, y, z]: [f64; 3],
         [big, small]: [f64; 2],
         se: &Extent2d,
         rounding: f64,
-        zone: f64,
-    ) -> Result<Option<f64>, Unresolved> {
-        let [x, y, z] = l;
+    ) -> Tube {
         let (lo, hi) = (se.min().y, se.max().y);
         let (uv, (_, period)) = self.uv_raw((x, y, z));
         if let Some(v) = wrap(uv.y, period, lo, hi) {
-            return Ok(Some(v));
+            return Tube::Within(v);
         }
-        let rho = fmath::hypot(x, y);
-        let len = fmath::hypot(rho - big, z);
+        let out = fmath::hypot(x, y) - big;
+        let len = fmath::hypot(out, z);
         let past = |v: f64| {
             let phi = TURN.angle(v);
-            let (dx, dz) = (
-                (rho - big) / len - fmath::cos(phi),
-                z / len - fmath::sin(phi),
-            );
-            small * fmath::hypot(dx, dz)
+            small * fmath::hypot(out / len - fmath::cos(phi), z / len - fmath::sin(phi))
         };
         let (at_lo, at_hi) = (past(lo), past(hi));
         let (v, off) = if at_hi < at_lo {
@@ -2537,16 +2558,10 @@ impl Target {
         } else {
             (lo, at_lo)
         };
-        let [ex, ey, ez] = err;
-        // The point's error seen from the tube's middle, and a few roundings of the way there.
-        let moved = ex + ey + ez + ROUNDING * (rho + big + z.abs());
-        let error = small * (2.0 * moved / len + ROUNDING);
-        if off > rounding || off - error > zone {
-            Ok(None)
-        } else if off + error <= zone {
-            Ok(Some(v))
+        if off <= rounding {
+            Tube::Side(v)
         } else {
-            Err(Unresolved)
+            Tube::Past
         }
     }
 
@@ -2593,6 +2608,24 @@ impl Target {
             ),
         }
     }
+}
+
+/// The distance from a point `l` in a torus's axes, each coordinate within `err`, to the
+/// torus's point at `uv`, and a bound of its error: the same wherever the torus stands.
+fn away(
+    ([x, y, z], [ex, ey, ez]): ([f64; 3], [f64; 3]),
+    [big, small]: [f64; 2],
+    uv: Point2,
+) -> (f64, f64) {
+    let (theta, phi) = (TURN.angle(uv.x), TURN.angle(uv.y));
+    let rho = big + small * fmath::cos(phi);
+    let (dx, dy) = (x - rho * fmath::cos(theta), y - rho * fmath::sin(theta));
+    let dz = z - small * fmath::sin(phi);
+    let sizes = x.abs() + y.abs() + z.abs() + big + small;
+    (
+        fmath::hypot(fmath::hypot(dx, dy), dz),
+        ex + ey + ez + ROUNDING * sizes,
+    )
 }
 
 /// `x` moved by whole periods to its copy nearest `[lo, hi]`, then clamped into it.
