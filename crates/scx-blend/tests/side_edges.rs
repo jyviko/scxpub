@@ -1399,8 +1399,8 @@ fn a_steep_arc_beside_a_rising_plane_is_refused() {
 
 /// A slanted underside beside a stepped one (row `PF7331`): the slanted plane holds the step's level
 /// edge, which ends short of the rail. Where the step falls the round ends on the slanted plane,
-/// whichever wing is which. Where it rises, or where the undersides are split through the vertex,
-/// the round is refused by name, never built with an open or wrong end.
+/// whichever wing is which, and split through the vertex or not (row `PF7669`). Where it rises the
+/// round is refused by name, never built with an open or wrong end.
 #[test]
 fn a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it() {
     for d in [5.0, -5.0, 20.0, -20.0] {
@@ -1426,7 +1426,7 @@ fn a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it() {
                 ),
             ] {
                 fills(&b, fill, ends);
-                assert!(rounded(&split(&b), Proofs::Sample).is_err(), "{d} {s}");
+                fills(&split(&b), fill, ends);
             }
         }
         for s in [-5.0, -20.0] {
@@ -1437,6 +1437,119 @@ fn a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it() {
                         assert!(rounded(&b, proofs).is_err(), "{d} {s} {proofs:?}");
                     }
                 }
+            }
+        }
+    }
+}
+
+/// A level underside beside a stepped one (row `PF7669`): the level plane holds the step's level edge,
+/// and the round ends level all over, whichever wing is which, split through the vertex or not.
+#[test]
+fn a_round_past_a_short_level_edge_ends_on_the_level_plane_beside_it() {
+    let ends = [
+        Point3::new(5.0 + R, 5.0, 0.0),
+        Point3::new(5.0, 5.0 + R, 0.0),
+    ];
+    for s in [5.0, 20.0, 30.0] {
+        let step = Under::Step(s);
+        for b in [wings(Under::Flat, step), wings(step, Under::Flat)] {
+            fills(&b, upright(), ends);
+            fills(&split(&b), upright(), ends);
+        }
+    }
+}
+
+/// A corner between two walls whose undersides are one plane rising by 3 in 4 along the second wall,
+/// split through the vertex: the side edges reach `long[0]` along the first wall, level, and
+/// `long[1]` along the second, both measured square to the rounded edge, and past each the
+/// underside turns by `turn` per unit out, down where negative. `swapped` has the two walls change
+/// places.
+fn on_a_tilted_plane(long: [f64; 2], turn: [f64; 2], swapped: bool) -> Brep {
+    let [a, b] = long;
+    let low = |x: f64, y: f64| 0.75 * y + turn[0] * (x - a).max(0.0) + turn[1] * (y - b).max(0.0);
+    let at = |x: f64, y: f64, z: f64| {
+        let [x, y] = if swapped { [y, x] } else { [x, y] };
+        Point3::new(5.0 + x, 5.0 + y, z)
+    };
+    let outline = [
+        [-5.0, -5.0],
+        [a, -5.0],
+        [5.0, -5.0],
+        [5.0, 0.0],
+        [a, 0.0],
+        [0.0, 0.0],
+        [0.0, b],
+        [0.0, 5.0],
+        [-5.0, 5.0],
+        [-5.0, b],
+    ];
+    let mut pts: Vec<Point3> = outline.iter().map(|&[x, y]| at(x, y, low(x, y))).collect();
+    pts.extend([0, 2, 3, 5, 7, 8].map(|i: usize| at(outline[i][0], outline[i][1], 10.0)));
+    let mut rings: [Vec<usize>; 10] = [
+        vec![9, 6, 5, 4, 1, 0],
+        vec![4, 3, 2, 1],
+        vec![8, 7, 6, 9],
+        vec![10, 11, 12, 13, 14, 15],
+        vec![0, 1, 2, 11, 10],
+        vec![2, 3, 12, 11],
+        vec![3, 4, 5, 13, 12],
+        vec![5, 6, 7, 14, 13],
+        vec![7, 8, 15, 14],
+        vec![8, 9, 0, 10, 15],
+    ];
+    if swapped {
+        for r in &mut rings {
+            r.reverse();
+        }
+    }
+    let rings: Vec<&[usize]> = rings.iter().map(Vec::as_slice).collect();
+    split(&with_cx(|cx| {
+        scx_make::polyhedron(&pts, &rings, cx).unwrap().body
+    }))
+}
+
+/// t2's review 1257P (row `PF7669`): a common tilted plane split through the vertex, its side edges
+/// as long as each other (10/3; the review's corner by 4/3), but one of them 8/3 out from the rounded
+/// edge and so short of the rail, or the other shorter and still past it. What counts is the rail
+/// that runs past its edge, not the longer edge: the round ends on the plane where the underside past
+/// that edge falls, and is refused where it rises, whichever wall is which. With both edges short it
+/// ends there only where both fall.
+#[test]
+fn a_round_on_a_split_tilted_plane_goes_by_the_rail_that_leaves_its_side() {
+    const LONG: f64 = 10.0 / 3.0;
+    const SHORT: f64 = 8.0 / 3.0;
+    let fill = upright() - over_section(|t| 0.75 * t);
+    for swapped in [false, true] {
+        let ends = if swapped {
+            [Point3::new(8.0, 5.0, 0.75 * R), Point3::new(5.0, 8.0, 0.0)]
+        } else {
+            [Point3::new(8.0, 5.0, 0.0), Point3::new(5.0, 8.0, 0.75 * R)]
+        };
+        for (long, turn, built) in [
+            ([LONG, SHORT], [-0.3, -0.3], true),
+            ([3.2, SHORT], [-0.3, -0.3], true),
+            // the step no rail reaches is not asked
+            ([LONG, SHORT], [0.3, -0.3], true),
+            ([LONG, SHORT], [-0.3, 0.3], false),
+            ([3.2, SHORT], [-0.3, 0.3], false),
+            ([2.0, LONG], [-0.3, 0.3], true),
+            ([2.0, LONG], [0.3, -0.3], false),
+            ([2.0, SHORT], [-0.3, -0.3], true),
+            ([2.0, SHORT], [0.3, -0.3], false),
+            ([2.0, SHORT], [-0.3, 0.3], false),
+        ] {
+            let b = on_a_tilted_plane(long, turn, swapped);
+            if built {
+                fills(&b, fill, ends);
+                continue;
+            }
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let got = rounded(&b, proofs);
+                assert!(
+                    matches!(got, Err(InsertError::EndFaces { .. })),
+                    "{proofs:?} {long:?} {turn:?} {swapped}: {:?}",
+                    got.err()
+                );
             }
         }
     }

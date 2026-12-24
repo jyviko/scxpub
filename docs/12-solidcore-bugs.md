@@ -7867,5 +7867,5 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth (the slanted plane's height integrated over the round's section, outside either kernel): the round ends on the slanted plane and adds 19.4273975 at 5 degrees and 19.2009331 at -5, whichever wing is which.
 - solidcore (pin 0711cd35e3): right with the slanted wing along x; with it along y refused (`BlendFailed`, status 1001, Fillet Corner Error). The same with the undersides split through the vertex. At 20 and -20 degrees it builds both orders.
 - Not looked for: the cause.
-- scx: builds both orders with whole undersides, and refuses split ones.
-- Row: PF7331. Evidence: `crates/scx-blend/tests/side_edges.rs` `a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it`.
+- scx: builds both orders, undersides whole or split through the vertex.
+- Row: PF7331, PF7669. Evidence: `crates/scx-blend/tests/side_edges.rs` `a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it`.
