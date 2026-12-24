@@ -4,6 +4,8 @@
 //
 // The shape: a loft with straight rulings from a 40 by 40 square at z 0 to the same square turned
 // 45 degrees at z 100, corner to corner: four twisted walls.
+//   top, bot  the radius of a round on the loft's own edges at z 100 and at z 0, in that order,
+//           before the bore and the sphere; 0 for none (as in concave_square_loft; PF8142).
 //   bore    a cylinder r 18.47 along z, right through.
 //   sphere  the body cut to a sphere r 55 about (0, 0, 50), which takes the eight corners off.
 //   rounds  1 on every edge between the sphere and a wall (sixteen).
@@ -20,6 +22,11 @@
 //   loft + sphere + rounds        16281.168 +- 2     (refused: the rounds)
 //   loft + bore + sphere          20912.214 +- 0.1   (refused: the bore)
 //   all                           20897.399 +- 2     (the acid test's own stage 5)
+//
+// Truth of the loft's own rounds, no shell: 144379.028330 less 39.285987 for r 1 at either end
+// (154.850911 for r 2): the ball's path along each twisted wall, and the wall's section less the
+// round's integrated over the height. The two ends are one shape, seen from either side. scx
+// does not carry either round through the shell (PF7689).
 
 describe("acid_9_twisted_loft", "Acid test 9: a square lofted to a turned square, bored, cut to a sphere, the sphere's edges rounded, shelled from the top. Fails today: ball with rounds, ball with bore (PF7689); the same with nurbs on (PF7836)");
 
@@ -27,6 +34,8 @@ let bore   = choice("bore", "no", ["no", "yes"]);
 let ball   = choice("ball", "no", ["yes", "no"]);
 let rounds = choice("rounds", "no", ["yes", "no"]);     // on the sphere's edges, so with it only
 let wall   = param("wall", 1.0, #{ min: 0.0, max: 3.0, unit: "mm" });   // 0: no shell
+let top    = param("top", 0.0, #{ min: 0.0, max: 2.0, unit: "mm" });   // the loft's edges at z 100
+let bot    = param("bot", 0.0, #{ min: 0.0, max: 2.0, unit: "mm" });   // the loft's edges at z 0
 
 let up = [0.0, 0.0, 1.0];
 let x  = [1.0, 0.0, 0.0];
@@ -40,6 +49,14 @@ for k in 0..4 {
     upper.push([r * [0.0, -1.0, 0.0, 1.0][k], r * [1.0, 0.0, -1.0, 0.0][k]]);
 }
 let out = loft(frame([0.0, 0.0, 0.0], up, x), polygon(lower), frame([0.0, 0.0, 100.0], up, x), polygon(upper));
+if top > 0.0 {
+    out = round(out, in_plane(out, [0.0, 0.0, 100.0], up), top);
+    expect(out, #{ check: "clean" });
+}
+if bot > 0.0 {
+    out = round(out, in_plane(out, [0.0, 0.0, 0.0], up), bot);
+    expect(out, #{ check: "clean" });
+}
 if bore == "yes" {
     out = subtract(out, cylinder(frame([0.0, 0.0, -1.0], up, x), 18.47, 102.0));
 }
@@ -83,6 +100,7 @@ if wall > 0.0 {
 
 sweep("features", #{ bore: ["no", "yes"], ball: ["yes", "no"], rounds: ["yes", "no"] });
 sweep("wall", #{ ball: ["yes"], rounds: ["yes"], wall: [0.5, 0.9, 1.1, 2.0] });
+sweep("rims", #{ top: [0.0, 1.0, 2.0], bot: [0.0, 1.0, 2.0], wall: [0.0, 1.0] });
 
 gate(#{ });
 gate(#{ ball: "yes", rounds: "yes" });
@@ -90,3 +108,4 @@ gate(#{ bore: "yes", ball: "yes" });
 gate(#{ bore: "yes", ball: "yes", rounds: "yes" });
 gate(#{ ball: "yes" });
 gate(#{ bore: "yes", ball: "yes", rounds: "yes", wall: 0.0 });
+gate(#{ top: 1.0, bot: 1.0, wall: 0.0 });              // the loft's own rims (PF8142)
