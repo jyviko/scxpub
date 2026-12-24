@@ -14,15 +14,19 @@
 #![allow(missing_docs, clippy::unwrap_used, clippy::panic)]
 
 use scx_blend::{BlendAsk, Size, blend};
-use scx_brep::{Brep, EdgeId};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
 use scx_make::loft::{Loft, Section, loft};
+use scx_num::budget::Stop;
+use scx_num::cert::{Basis, Owed};
 use scx_num::fmath::{cos, sin};
 use scx_num::vector2d::Point2;
+use scx_offset::{Join, shell};
 use scx_planar::Segment;
 use scx_surface::Surface;
 use scx_surface::blend::Section as Round;
 
-use crate::sc_b11::{at, common, cut, cylinder, mm, shelled, sound, sphere, vol, with_cx};
+use crate::sc_b11::{at, common, cut, cylinder, face_at, mm, shelled, sound, sphere, vol, with_cx};
 
 /// The square of side 40 lofted over a height of 100 to itself turned by 45 degrees.
 fn tower() -> Brep {
@@ -144,4 +148,31 @@ fn a_bore_not_shown_clear_of_the_walls_is_refused_or_right() {
             sound(&format!("past by {past}"), &s);
         }
     }
+}
+
+/// The rounded tower blended and shelled under Sample: the rounds' nets are held at samples, not
+/// by bounds, and go by their definitions all the same, and the shell owes that. The
+/// volume was 1.2e-2 under the integral as built; 2e-2 is an allowance, as the others are.
+#[test]
+fn a_rounded_tower_is_shelled_under_sample() {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let b = common(&tower(), &ball());
+    let ask = BlendAsk {
+        edges: ball_edges(&b),
+        size: Size::Radius(mm(1.0)),
+        section: Round::Circle,
+    };
+    let b = blend(&b, &[ask], &mut cx).unwrap().done.body;
+    let top = face_at(&b, [0.0, 0.0, 100.0]);
+    let s = shell(&b, &[top], mm(-1.0), Join::Extend, &mut cx)
+        .unwrap()
+        .body;
+    let (v, want) = (vol(&s), vol(&b) - 127_875.511_45);
+    assert!((v - want).abs() <= 2e-2, "volume {v:.9}, want {want:.9}");
+    let owed: Vec<Owed> = s.noted().iter().filter_map(Basis::owes).collect();
+    assert!(owed.contains(&Owed::RoundSupports), "{owed:?}");
+    sound("under Sample", &s);
 }

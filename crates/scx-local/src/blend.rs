@@ -937,6 +937,11 @@ fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
     if !b.bound().is_finite() && b.base().sampled().is_none() {
         return Local::Not(NotAFillet::Unproven { bound: b.bound() });
     }
+    by_definition(body, f, b)
+}
+
+/// The round of [`stored`] whatever the bound of its net.
+fn by_definition(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
     let blend = b.base().blend();
     let placed: Vec<Option<Surface>> = blend
         .supports()
@@ -1037,6 +1042,27 @@ pub fn stored_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
         return None;
     };
     match stored(body, f, b) {
+        Local::Round(r) => Some(r.supports),
+        _ => None,
+    }
+}
+
+/// The supports of `f` as [`stored_supports`] gives them, for a round whose net is the pin's
+/// sampled fit, checked within `tol` at its samples in place of a bound ([`BlendNet::sampled`], as
+/// Sample stores it). Whatever is decided by them rests on that fit: for the sampled arm of a
+/// decision site only (`RoundSupports`, row `PF7689`).
+///
+/// [`BlendNet::sampled`]: scx_surface::blend::BlendNet::sampled
+#[must_use]
+pub fn sampled_supports(body: &Brep, f: FaceId, tol: f64) -> Option<BTreeSet<FaceId>> {
+    let Surface::Procedural(p) = body.face(f)?.surface() else {
+        return None;
+    };
+    let Definition::Blend(b) = p.definition() else {
+        return None;
+    };
+    b.base().sampled().filter(|most| *most <= tol)?;
+    match by_definition(body, f, b) {
         Local::Round(r) => Some(r.supports),
         _ => None,
     }

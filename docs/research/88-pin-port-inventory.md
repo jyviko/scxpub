@@ -161643,8 +161643,12 @@ A mirrored cone's face could not be moved at all: `replace::placed_within` read 
   error, some 1e-5, does not explain it.
 - Bores by their distance from the waists, no ball: 0.01 inside builds, 20919.191847 (by integral 20919.1944); 5e-7 inside, touching and
   0.001 across are refused (`TopologyChanges`, `NonManifold`, `ClosedTraced`).
-- **Not done.** The rounded tower builds under Prove only. Under Sample its rounds are not dropped and the shell is refused
-  (`Blend { why: Chain }`), so the lab's `ball_rounds` and `bore_ball_rounds`, recorded under Sample, stay known failures of PF7689.
-  `bore_ball` matches the pin. The lab's case left one short ball edge unrounded, parted from its neighbour by the ball's seam; it is
+- **Under Sample** a round's net is the pin's sampled fit, whose bound is infinite, so its rails were not known as its supports and the
+  shell was refused (`Blend { why: Chain }`). Where the caller takes sampled decisions, a net held to the tolerance at its samples goes by
+  its definition too (`sampled_supports`), and the shell owes `RoundSupports`, a new decision site. The rounded tower is then 1.2e-2 under the
+  integral. The lab's `ball_rounds`, `bot_shell` and `bore_ball` match the pin.
+- **Not done.** Bore, ball and rounds together (the lab's `bore_ball_rounds`) are refused under both modes: `MeetsOtherFaces` on the bore.
+  The bore is filled first, and its fill is shown clear of balls, cylinders, cones and nets, not of a blend face; that this is the only cause is
+  read from the code, not tried. The lab's case left one short ball edge unrounded, parted from its neighbour by the ball's seam; it is
   picked now.
-- Tests: `scx-offset/tests/acid_tower_shells.rs`. Sampled: none new. Retries: none.
+- Tests: `scx-offset/tests/acid_tower_shells.rs`, `scx-local/src/delete/tests.rs`. Sampled: `RoundSupports` (239), new. Retries: none.
