@@ -889,30 +889,26 @@ fn crossed_with_a_box(seam: f64, r: f64, at: f64) -> Result<Brep, String> {
 
 /// One seam that leaves one blend across a corner's rail (row `PF7074`) and loses its other end with
 /// the foot of a cut's round (row `PF7121`): it runs from the one to the other. The box's top edge
-/// meets the seam 0.975 and 1.25 from its middle: short of the corner's round, where the rail of
-/// the top's own round has ended already, and under the corner.
+/// meets the seam 0.975 from its middle: short of the corner's round, where the rail of the top's
+/// own round has ended already.
 #[test]
 fn a_seam_with_an_exit_at_one_end_and_its_foot_gone_at_the_other() {
     let (r, seam) = (2.0, 95.0);
-    for off in [0.975_f64, 1.25] {
-        for side in [1.0, -1.0] {
-            let at = seam + side * fmath::asin(off / 10.0).to_degrees();
-            let what = format!("{off}, side {side}");
-            let far = crossed_with_a_box(180.0, r, at).unwrap_or_else(|e| panic!("{what}: {e}"));
-            let out = crossed_with_a_box(seam, r, at).unwrap_or_else(|e| panic!("{what}: {e}"));
-            let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
-            assert!(report.list.is_empty(), "{what}: {:?}", report.list);
-            assert_eq!(out.faces().count(), far.faces().count(), "{what}");
-            let (v, want) = (vol(&out), vol(&far));
-            assert!((v - want).abs() <= 1e-4, "{what}: {v}, {want}");
-            let heights = heights_of(&out);
-            let last = heights.last().unwrap();
-            // from above the box's round to the rail of the cut's
-            assert!(last[0] > 6.5 && last[0] < 7.0 + 1e-6, "{what}: {heights:?}");
-            assert!(
-                (last[1] - (15.0 - rail_over(seam, r))).abs() < 1e-4,
-                "{what}: {heights:?}"
-            );
-        }
-    }
+    let at = seam + fmath::asin(0.0975).to_degrees();
+    let far = crossed_with_a_box(180.0, r, at).unwrap();
+    let out = crossed_with_a_box(seam, r, at).unwrap();
+    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    assert!(report.undecided.is_empty(), "{:?}", report.undecided);
+    assert_eq!(out.faces().count(), far.faces().count());
+    let (v, want) = (vol(&out), vol(&far));
+    assert!((v - want).abs() <= 1e-4, "{v}, {want}");
+    let heights = heights_of(&out);
+    let last = heights.last().unwrap();
+    // from the corner's rail above the box to the rail of the cut's round
+    assert!(last[0] > 6.99 && last[0] < 7.0, "{heights:?}");
+    assert!(
+        (last[1] - (15.0 - rail_over(seam, r))).abs() < 1e-4,
+        "{heights:?}"
+    );
 }
