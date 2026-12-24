@@ -42,6 +42,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -724,6 +725,12 @@ impl Sheet<'_> {
             return Ok(());
         };
         let zone = self.body.resolution().zone().mm();
+        let source = &self
+            .body
+            .face(made.face)
+            .ok_or_else(absent)?
+            .record()
+            .surface;
         let mut seen: BTreeMap<EdgeId, &EdgeUse> = BTreeMap::new();
         for u in loops.iter().flat_map(|l| &l.uses) {
             let Some(first) = seen.insert(u.edge, u) else {
@@ -738,7 +745,7 @@ impl Sheet<'_> {
             else {
                 continue;
             };
-            if !fitted_on(self.route, curve) {
+            if !fitted_on(self.route, source, curve, *interval, made.along.mm()) {
                 continue;
             }
             let fail = |r| OffsetSheetsError::Edge {
@@ -809,6 +816,12 @@ impl Sheet<'_> {
             made.offset.surface.point(at)
         };
         let corner = [(geom.ends[0], at[0]), (geom.ends[1], at[1])];
+        let source = &self
+            .body
+            .face(made.face)
+            .ok_or_else(absent)?
+            .record()
+            .surface;
         let new = match (&geom.shape, &u.geom) {
             (EdgeShape::Collapsed, use_geom) => {
                 let p = match use_geom {
@@ -830,7 +843,7 @@ impl Sheet<'_> {
             }
             (EdgeShape::Curve { curve, interval }, UseGeom::Pcurve { curve: pc, .. })
                 if let Some(aim) = self.rails
-                    && fitted_on(self.route, curve) =>
+                    && fitted_on(self.route, source, curve, *interval, made.along.mm()) =>
             {
                 let fit = match self.ready.remove(&u.edge) {
                     Some(fit) => fit,
@@ -875,15 +888,9 @@ impl Sheet<'_> {
                     let UseGeom::Pcurve { curve: pc, .. } = use_geom else {
                         return Err(fail(EdgeImage::NoPcurve));
                     };
-                    let surface = &self
-                        .body
-                        .face(made.face)
-                        .ok_or_else(absent)?
-                        .record()
-                        .surface;
                     let moved_start = image(interval.min(), pc);
                     let (c, iv) =
-                        certified_image(surface, curve, *interval, moved_start).map_err(fail)?;
+                        certified_image(source, curve, *interval, moved_start).map_err(fail)?;
                     let ends = [c.point(iv.min()), c.point(iv.max())];
                     (
                         EdgeShape::Curve {
@@ -959,16 +966,73 @@ impl Sheet<'_> {
     }
 }
 
-/// Whether an edge on `curve` takes the fitted image of its pcurve ([`rail::image`]) on an
-/// offset made by `route`: every curve on a procedural offset (`Defined`, `Identity`); on a
-/// fitted revolution (`Revolved`) every curve but a line or circle, whose image is in closed
-/// form or refused by name ([`certified_image`]). Decided by the curve's kind, before any fit.
-pub(crate) fn fitted_on(route: Route, curve: &Curve) -> bool {
+/// Whether an edge on `curve` over `interval` of the face on `surface` takes the fitted image
+/// of its pcurve ([`rail::image`]) on an offset by `d` mm made by `route`: every curve on a
+/// procedural offset (`Defined`, `Identity`); on a fitted revolution (`Revolved`) every curve
+/// but a circle and a line the offset is proved to translate ([`translated`]), whose images are
+/// in closed form or refused by name ([`certified_image`]). Any other line on a revolution (a
+/// ruling of a hyperboloid) has normals that turn along it, so its image is no line. Decided
+/// from the curve, the surface and the distance, before any fit.
+pub(crate) fn fitted_on(
+    route: Route,
+    surface: &Surface,
+    curve: &Curve,
+    interval: Extent1d,
+    d: f64,
+) -> bool {
     match route {
         Route::Defined | Route::Identity => true,
-        Route::Revolved => !matches!(curve, Curve::Line(_) | Curve::Circle(_)),
+        Route::Revolved => match curve {
+            Curve::Circle(_) => false,
+            Curve::Line(l) => !translated(surface, l, interval, d),
+            _ => true,
+        },
         _ => false,
     }
+}
+
+/// Whether the offset by `d` mm of a revolution ([`revolution_axis`]) is proved to move every
+/// point of its line `l` over `interval` by one vector, to [`IMAGE`] mm: a meridian of a cylinder
+/// or cone, or a line across a flat part.
+///
+/// At the line's point `p` the surface holds the line's direction `c` and the parallel's
+/// `z x (p - o)`, `z` the axis's direction and `o` a point of it, so its normal is along
+/// `N = c x (z x (p - o))`. `N` is linear along the line: its direction turns one way from one
+/// end's to the other's and never leaves the angle between them, so the two ends' unit normals
+/// apart by `t` bound the difference between any two moves by `|d| t`.
+///
+/// All of it is enclosed from the line and the axis as they are stored, so what an end's point
+/// loses where a far origin and a long way along the line cancel is counted. So is the rounding
+/// of the line's image as [`certified_image`] stores it: that of the point its move is read at,
+/// and of the moved origin. A line or an axis stored so far off that this is not proved is
+/// fitted. The axis is the one the surface is read by: a net's own distance from its revolution
+/// is not counted here.
+fn translated(surface: &Surface, l: &Line, interval: Extent1d, d: f64) -> bool {
+    let Some((o, z)) = revolution_axis(surface) else {
+        return false;
+    };
+    let lift = |v: Vec3| v.map(Ivl::from);
+    let (o, z, c) = (lift(o.to_vec()), lift(z), lift(l.direction()));
+    let start = l.point_over(Ivl::from(interval.min())).to_vec();
+    let end = l.point_over(Ivl::from(interval.max())).to_vec();
+    let [Some(n0), Some(n1)] = [start, end].map(|p| {
+        let n = c.cross(z.cross(p - o));
+        let length = (n.x.square() + n.y.square() + n.z.square()).sqrt();
+        length.is_positive().then(|| n / length)
+    }) else {
+        return false;
+    };
+    let turn = n0 - n1;
+    let apart = (turn.x.square() + turn.y.square() + turn.z.square()).sqrt();
+    let size = |v: Vec3| Ivl::from(v.x.abs()) + Ivl::from(v.y.abs()) + Ivl::from(v.z.abs());
+    let width = |x: Ivl| Ivl::from(x.hi) - Ivl::from(x.lo);
+    let d = Ivl::from(d.abs());
+    let stored = width(start.x)
+        + width(start.y)
+        + width(start.z)
+        + (size(l.origin().to_vec()) + d) * Ivl::from(f64::EPSILON);
+    // ends turned further than this may be opposite, with `N` through zero between them
+    apart.hi < 1.0 && (d * apart + stored).hi <= IMAGE
 }
 
 /// The fitted image ([`rail::image`]) of the edge whose use runs along `pcurve` over `over`,
@@ -1012,6 +1076,7 @@ fn point_image(made: &FaceOffset, uv: Point2) -> Point3 {
 /// | torus | meridian circle (the tube's) | scaled about its own centre |
 /// | revolution ([`revolution_axis`]) | circle about the axis | as on a cylinder |
 /// | revolution | circle in a plane through the axis (a meridian) | scaled about its own centre |
+/// | revolution | line whose normals are proved one vector ([`translated`]) | translated |
 /// | plane | any other curve | translated ([`similar_image`]) |
 /// | sphere | any other curve | scaled about the centre ([`similar_image`]) |
 /// | cylinder | any other curve | scaled square to the axis, about it ([`similar_image`]) |
@@ -1044,7 +1109,7 @@ pub(crate) fn certified_image(
                         + *k.frame().z() * (k.sense().sign() * -k.radius().mm() / k.slope());
                     through(l.origin(), l.direction(), apex)
                 }
-                _ => false,
+                _ => translated(surface, l, interval, delta.length()),
             };
             if !(ruling && delta.length().is_finite()) {
                 return Err(off(sname, "line"));
@@ -1350,6 +1415,89 @@ mod tests {
                 curve: "circle"
             }
         );
+    }
+
+    /// The revolution of the segment `a b` about the axis along z stored at the height `z`, and
+    /// the line of the segment.
+    fn turned(a: Point3, b: Point3, z: f64) -> (Surface, Curve) {
+        use scx_surface::{Procedural, Revolution};
+        let g = Curve::Line(Line::through(a, b).unwrap());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let r = Revolution::new(&g, over, Point3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, 1.0));
+        let s = Procedural::new(r.unwrap()).unwrap();
+        (Surface::Procedural(std::sync::Arc::new(s)), g)
+    }
+
+    /// Row PF7472: a line of a revolution with one normal along it (a cone's meridian, a line of
+    /// a flat part) is moved as it is, wherever on its axis the axis is stored.
+    #[test]
+    fn a_revolutions_straight_meridian_is_moved_as_it_is() {
+        for z in [0.0, 1000.0] {
+            let (a, b) = (Point3::new(3.0, 0.0, 0.0), Point3::new(4.0, 0.0, 2.0));
+            let (cone, meridian) = turned(a, b, z);
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            assert!(
+                !fitted_on(Route::Revolved, &cone, &meridian, over, 1.5),
+                "{z}"
+            );
+            // the cone's normal along that meridian, (2, 0, -1) / sqrt 5
+            let step = Vec3::new(2.0, 0.0, -1.0) * (1.5 / 5.0_f64.sqrt());
+            let start = meridian.point(0.0);
+            let (img, on) = certified_image(&cone, &meridian, over, start + step).unwrap();
+            assert_eq!(on, over);
+            for t in [0.0, 0.5, 1.0] {
+                assert!((img.point(t) - (meridian.point(t) + step)).length() < 1e-12);
+            }
+            let (disc, across) = turned(Point3::new(1.0, 0.5, 7.0), Point3::new(3.0, 1.0, 7.0), z);
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            assert!(
+                !fitted_on(Route::Revolved, &disc, &across, over, 1.5),
+                "{z}"
+            );
+        }
+    }
+
+    /// Row PF7472: a line skew to the axis has normals that turn along it, and takes the fitted
+    /// image. Which point of the axis is stored does not decide it: the segment from
+    /// `(0, 0.01, 0)` by `(0.01, 0, 0.01)` has the end normals `(0, 1, 0)` and
+    /// `(1, 1, -1) / sqrt 3`, and a plane test scaled by the distance to a stored point 1.7e7
+    /// away took it for a meridian. One a hair skew is fitted once the two moves differ.
+    #[test]
+    fn a_skew_ruling_is_fitted_wherever_the_axis_is_stored() {
+        use scx_surface::{Procedural, Revolution};
+        for z in [0.0, -1000.0, -16_777_216.0] {
+            let (a, b) = (Point3::new(0.0, 0.01, 0.0), Point3::new(0.01, 0.01, 0.01));
+            let (s, ruling) = turned(a, b, z);
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            for d in [0.001, -1.0] {
+                assert!(fitted_on(Route::Revolved, &s, &ruling, over, d), "{z} {d}");
+                let moved = a + Vec3::new(0.0, d, 0.0);
+                assert!(
+                    certified_image(&s, &ruling, over, moved).is_err(),
+                    "{z} {d}"
+                );
+            }
+        }
+        // Its origin is far off and its trim near the axis, `2^19` along it: a product's last
+        // place, `2^-34`, is lost where the two cancel. The ends' normals differ by 4e-9 along
+        // `(-1, 1, 0)`; from the rounded points they seem to by 3e-11.
+        let (far, e, r) = (524_288.0, 1.0 / 17_179_869_184.0, 1.0 / 256.0);
+        let a = far + 1.0;
+        let l = Line::new(
+            Point3::new(r - a - far * e, r - a, -a),
+            Vec3::new(1.0 + e, 1.0, 1.0),
+        );
+        let l = Curve::Line(l.unwrap());
+        let over = Extent1d::new(a, a + 1.0).unwrap();
+        let r = Revolution::new(&l, over, Point3::ORIGIN, Vec3::Z).unwrap();
+        let s = Surface::Procedural(std::sync::Arc::new(Procedural::new(r).unwrap()));
+        assert!(fitted_on(Route::Revolved, &s, &l, over, 1.0));
+        // 10 out and 10 long, leaning `e` sideways: the end normals `e / 10` radians apart
+        for (e, fit) in [(1e-6, true), (1e-10, false)] {
+            let (s, l) = turned(Point3::new(10.0, 0.0, 0.0), Point3::new(10.0, e, 10.0), 0.0);
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            assert_eq!(fitted_on(Route::Revolved, &s, &l, over, 1.0), fit, "{e}");
+        }
     }
 
     /// Row PF1466: a spline rim on a sphere goes to its scaling about the centre and on a
