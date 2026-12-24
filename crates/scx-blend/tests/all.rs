@@ -25,6 +25,7 @@ mod bend_ends;
 mod bevel_split_ends;
 mod blob_rim_knots;
 mod boss_chamfer_position;
+mod boss_drawn_longer;
 mod boss_foot_cut;
 mod boss_on_rail;
 mod boss_past_disc_rim;
