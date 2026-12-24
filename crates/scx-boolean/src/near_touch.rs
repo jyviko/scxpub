@@ -108,11 +108,11 @@ pub(crate) fn find(
                 continue;
             }
             let plane: Plane = match on.surface() {
-                Surface::Plane(p) => p.clone(),
+                Surface::Plane(p) => *p,
                 Surface::Nurbs(_) => {
                     let read = found.readings.of(ops, plane_side, on, budget, stop)?;
                     match read.map(crate::reading::Reading::surface) {
-                        Some(Surface::Plane(p)) => p.clone(),
+                        Some(Surface::Plane(p)) => *p,
                         _ => continue,
                     }
                 }
@@ -271,7 +271,7 @@ fn held(
             Side::A => ops.a,
             Side::B => ops.b,
         };
-        if let Some(EdgeShape::Curve { curve, .. }) = body.edge(l.edge).map(|e| e.shape())
+        if let Some(EdgeShape::Curve { curve, .. }) = body.edge(l.edge).map(scx_brep::Edge::shape)
             && passes_within(curve, l.t, p, reach, budget, stop)?
         {
             return Ok(true);
