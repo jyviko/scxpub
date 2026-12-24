@@ -158918,3 +158918,28 @@ A STEP solid whose spline top is split by an edge that needs its 5,000 control p
 - **Other edges.** Every fit was made both ways, with and without the joints: the 2,929 proved and 2,635 sampled fits of the difftest corpora are the same bit for bit, and of the STEP tests' 382 only five edges' fits differ, all long: 129 points for 126 on two (bounds 3.4e-6 to 2.2e-6 and 3.1e-6 to 1.7e-6), 763 for 1,535 on one (5.0e-6 to 5.2e-10), and the 5,000 and 20,000 point ones, refused before. No bound grew.
 - perf: the first 64 rounds of a fit that needs its joints.
 - sampled: none new. retries: none.
+
+
+
+
+
+
+## PF8075, PF8105 as built (12-24): a bevel moved sideways across its wall
+- Case: a round bar with a conical bevel at one end, the bevel (with or without its cap) moved sideways until the rim meets the wall,
+  crosses it, or leaves it again. PRs #381 and #384 by voki6; bounds, limits and tests are ours.
+- **How.** `direct/end/taper.rs`: the bevel is deleted, the cap put at its new place, the bar cut by the moved cone. `plan` decides up front, from the
+  input alone; a step that fails then ends the edit. `Rim::reach` encloses the rim's least and greatest distance from the wall's axis.
+- **Two patches.** On leaning stock the rim can cross the wall four times and leave two patches of one cone. Both are deleted, one after the other; the new
+  patches and arcs come from both old ones. `scx_local::delete` closes two rims that share one cone vertex, and only those.
+- **Contact** (upright stock). The ordinary move holds while the bevel's narrowest width, along its slope, is above one zone: at a slope `k` a gap
+  of `zone k / sqrt(1 + k^2)`. Measured without the change, it builds from between 2e-6 and 4e-6 mm at `k` 0.25 (2.4e-6), 7.0e-6 and 7.2e-6 at 1 (7.07e-6),
+  9.0e-6 and 9.9e-6 at 3 (9.5e-6). The contact begins there and ends where rounding no longer explains an overlap.
+- **Refused by name:** an overlap above rounding and up to one zone. The split of a solid merges the two crossings there (PF8129): a vertex
+  that is not manifold at 3e-8 to 3e-7 mm. The pin builds it with the seams off the contact and refuses 1e-9 to 3e-7 with a seam on it.
+- **Truths.** Volumes from integrals outside the kernel, over four slopes, leans of 0 to 40 degrees, seams on, beside and off the contact, both picks, there and back.
+  Two integrals written apart agree with each other and with the kernel to 1e-8 mm^3 where a first count was 1e-5 off.
+- **Not cured, the same without the change:** on leaning stock the ordinary move can open a steep bevel into a wrong solid that the Full check passes (seen at `k` 0.25,
+  half angle 14 degrees, where the stock leans by more: 7.1e-3 mm^3 too much at 15 degrees and 0.01 mm past contact, 0.32 at 40 degrees and 0.2 mm). A revolved bar is refused
+  (`ClosedTraced`) for every move off its seam's direction that stays short of the wall.
+- **Cost,** instructions: an ordinary move +0.02 to +0.09%. A new edit 11 to 26 G under Prove and 16 to 46 G under Sample, nine tenths of it the check of the finished body.
+- Tests: `scx-offset/tests/direct/taper.rs`. Sampled: none. Retries: none.
