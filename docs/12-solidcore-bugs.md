@@ -2318,6 +2318,19 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Evidence: the mesh oracle of `scx-testkit` (`mesh::violations`) on both meshes; research 88, "PF905 as built".
 - Seen: current pin.
 
+### `mesh-cavity-through-a-wall-taken-as-inside`
+
+**A mesh whose pocket passes out through a wall by up to a text file's rounding converts to a solid with a face outside it.**
+
+- Input: the cube 0..10 and an inward box 6..10.001 x 3..7 x 3..7, as triangles; and both moved by 10000 in x, the box to 10.001, 10.01 or 10.1. Tolerance 0.05.
+- Truth: the cube less the box is 936 mm3. The box's shell passes through the cube's, so the two shells bound no solid.
+- solidcore (c72e97cac7, the application's fixes on, run): "Faceted", 935.984 at the origin and 935.984, 935.84 and 934.4 at 10000, whichever shell comes first. It refuses 10.01 at the origin and 10.3 at 10000, "the two shells cross".
+- Why: `check_crossings` allows every mesh the rounding of a text file, 1.7e-3 mm and more with the size of the coordinate, wherever it came from.
+- What a user sees: a solid whose volume is a little small, and whose pocket sticks out of its wall.
+- scx (PF8001): refuses it, `ShellsCross`, at both places. A box ending at 10 exactly is a recess, 936.
+- Evidence: crates/scx-mesh/tests/faceted.rs `a_pocket_flush_with_a_face_is_open_and_one_past_it_crosses`.
+- Row: none (scx right).
+
 ### `mesh-fold-keeps-overlapping-faces`
 
 **A mesh folded back in one plane converts to a body with two faces lying on each other.**
