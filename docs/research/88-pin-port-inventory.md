@@ -160332,3 +160332,14 @@ Deleting one of two flats that cross on a ball (`scx-local`, `delete/ball_gap.rs
   `a_crossing_with_no_bound_proved_states_none_and_owes_it`; `scx-blend/tests/net_runoff.rs`
   `an_edge_between_two_nets_read_as_planes_states_its_distance_from_their_crossing` and
   `a_round_past_the_side_of_two_bowed_nets_overstates_no_edge`.
+## PF8454 as built (2026-12-24): a boundary that crosses a knot line keeps its samples
+
+The proved mesh under a smallest angle refused a variable round's face with "a triangle still misses its bound after the most rounds". The chord proof was not what failed: every triangle left failing folded over the surface, all on one or a few boundary samples.
+
+- Cause (scx-tess `grid.rs`, `Grid::constrain`). A proved grid keeps a net's C0 knot lines as constraints where it does not prove the surface smooth across them. The round's end on a plane crosses such a line at one or two degrees. Shaping cuts the end's samples closely there (down to 3e-5 mm apart), and a sample within the resolution of the line was moved onto it in `uv`, by up to 1e-5 mm. That rule (PF3190) is for an edge fitted along a knot line. Beside a crossing it bends the boundary by more than the edge bends between its samples, so the triangles there are the right way round in `uv` and folded in space, whatever points are added.
+- Cure. `Grid::crosses_beside`: a sample is not moved where the boundary, followed both ways from it until farther than the resolution from the line, leaves on opposite sides, never turns back, and has a sample on the line already (every crossing is sampled, `Grid::crease_params`). That sample may be off the line by the snap's rounding. An edge along a knot line leaves it on one side, or turns back across it, and is moved as before.
+- Why no bound is loosened. The rule decides only where a boundary sample lies in `uv`; it accepts no triangle. Each triangle is still held by `Grid::bound_in` over its own `uv` box, and a boundary corner's distance from the surface at its `uv` is still added to the bound shown. A sample left alone is at its edge's own `uv`, where that distance is 1e-12 mm and not up to 1e-5. No triangle spans the knot line: its stretches are still constraints, and the boundary meets it at the sample at the crossing.
+- Measured: three half rods of radius 10 (one arc, two arcs, a cylinder cut by a boolean), ten laws of three radii, fifteen chords from 0.001 to 0.05 mm, at 25 degrees: 24 of 450 meshes refused before, none after.
+- The body reported (a rod less a box, rounded 2-3-4, both under Sample) was refused at 0.001, 0.002, 0.0049 and 0.01 mm and meshes at each now; its meshes at 0.02 and 0.05 keep their triangle counts.
+- Tests: `scx-blend/tests/law_half_rod_mesh.rs`, three, each refused before.
+- sampled: none. retries: none. slow-downs: a walk along the boundary for each sample within the resolution of a knot line and not on it; no other face pays.
