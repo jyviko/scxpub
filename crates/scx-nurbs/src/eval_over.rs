@@ -21,7 +21,8 @@
 //!
 //! [`Ivl`]: scx_num::interval::Ivl
 
-use scx_num::interval::Ivl;
+use scx_num::eft::two_prod;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::trig::Ranged;
 
 use crate::basis::{FULL, SMALL};
@@ -509,6 +510,10 @@ impl<const D: usize> NurbsCurve<D> {
     /// control point even at a singleton parameter. This keeps the
     /// roundoff in a distance search local on a translated curve.
     /// At a knot only the piece selected by `side` contributes.
+    ///
+    /// A rational curve is read from its control points and weights, as its interval jet is.
+    /// The stored homogeneous points are rounded, so the stored curve may lie elsewhere, by at
+    /// most [`NurbsCurve::numerators_off`].
     #[must_use]
     pub fn point_enclosed_at(&self, u: f64, side: Approach) -> [Ivl; D] {
         if !u.is_finite() {
@@ -522,6 +527,109 @@ impl<const D: usize> NurbsCurve<D> {
             self.point_span::<Ivl, FULL>(t, span, true)
         };
         value.unwrap_or_else(|| [Ivl::undefined(); D])
+    }
+
+    /// The farthest, bounded above, the stored curve `sum N_i H_i / sum N_i w_i` lies over
+    /// `[lo, hi]` from the curve of its control points, `sum N_i w_i P_i / sum N_i w_i`: the
+    /// stored homogeneous points `H_i` are `w_i P_i` rounded (or `P_i` is `H_i / w_i` rounded,
+    /// [`NurbsCurve::from_homogeneous`]). [`NurbsCurve::point`] reads the first, an interval jet
+    /// and [`NurbsCurve::point_enclosed_at`] the second. Zero for a polynomial curve and
+    /// wherever every product is exact.
+    ///
+    /// The difference is `sum N_i (H_i - w_i P_i) / sum N_i w_i`. On a piece itself the basis is
+    /// not negative, so that is at most the largest `|H_i - w_i P_i| / w_i`, about a rounding of
+    /// the point. Past the domain's ends the basis takes both signs and can magnify it without
+    /// limit: there it is enclosed over the range. `INFINITY` where it cannot be bounded.
+    #[must_use]
+    pub fn numerators_off(&self, lo: f64, hi: f64) -> f64 {
+        let (Some(weighted), Some(weights)) = (self.weighted_points(), self.weights()) else {
+            return 0.0;
+        };
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+            return f64::INFINITY;
+        }
+        let (kv, p) = (self.knot_vector(), self.degree());
+        let first = kv.span_of(lo, Approach::Above);
+        let last = kv.span_of(hi, Approach::Below).max(first);
+        let mut worst = 0.0_f64;
+        for span in first..=last {
+            let (Some(&a), Some(&b)) = (kv.knots().get(span), kv.knots().get(span + 1)) else {
+                return f64::INFINITY;
+            };
+            if a >= b {
+                continue;
+            }
+            let local = span - p..=span;
+            let (Some(hs), Some(ws), Some(ps)) = (
+                weighted.get(local.clone()),
+                weights.get(local.clone()),
+                self.points().get(local),
+            ) else {
+                return f64::INFINITY;
+            };
+            let mut off = [[Ivl::new(0.0, 0.0); D]; FULL];
+            let mut inside = [0.0_f64; D];
+            for (row, ((h, &w), q)) in off.iter_mut().zip(hs.iter().zip(ws).zip(ps)) {
+                for (((x, most), &h), &q) in row.iter_mut().zip(&mut inside).zip(h).zip(q) {
+                    if let Some(d) = numerator_off(h, w, q) {
+                        *x = d;
+                        *most = most.max(round_up(d.mag() / w));
+                    }
+                }
+            }
+            if inside.iter().all(|&x| x == 0.0) {
+                continue;
+            }
+            worst = worst.max(length_above(inside.map(Ivl::from)));
+            let mut past =
+                |u| worst = worst.max(self.numerators_past(span, u, (&off, ws), HALVINGS));
+            if span == first && lo < a {
+                past((lo, hi.min(a)));
+            }
+            if span == last && hi > b {
+                past((lo.max(b), hi));
+            }
+        }
+        worst
+    }
+
+    /// [`NurbsCurve::numerators_off`] over `[lo, hi]` past the ends of the piece `span`, from its
+    /// points' differences and weights. The basis over a wide range may not show the weights'
+    /// sum to keep its sign: the range is then halved, `halvings` times at most.
+    fn numerators_past(
+        &self,
+        span: usize,
+        (lo, hi): (f64, f64),
+        (off, weights): (&[[Ivl; D]; FULL], &[f64]),
+        halvings: usize,
+    ) -> f64 {
+        let Some(basis) = self
+            .knot_vector()
+            .values_over::<Ivl, FULL>(span, Ivl::new(lo, hi))
+        else {
+            return f64::INFINITY;
+        };
+        let mut sum = [Ivl::new(0.0, 0.0); D];
+        let mut w = Ivl::new(0.0, 0.0);
+        for ((&n, row), &wi) in basis.iter().zip(off).zip(weights) {
+            for (x, &d) in sum.iter_mut().zip(row) {
+                *x = *x + n * d;
+            }
+            w = w + n * Ivl::from(wi);
+        }
+        let got = length_above(sum.map(|x| x / w));
+        let mid = f64::midpoint(lo, hi);
+        if got.is_finite() || halvings == 0 || !(lo < mid && mid < hi) {
+            return got;
+        }
+        let half = |u| self.numerators_past(span, u, (off, weights), halvings - 1);
+        let below = half((lo, mid));
+        // One half without a bound leaves none for the whole.
+        if below.is_finite() {
+            below.max(half((mid, hi)))
+        } else {
+            below
+        }
     }
 
     /// `C(u)` on the piece `span`, with scratch width `N > p`: [`NurbsCurve::point`]'s
@@ -655,6 +763,29 @@ impl<const D: usize> NurbsCurve<D> {
         }
         Some((moved(c0, o), c))
     }
+}
+
+/// The most times [`NurbsCurve::numerators_past`] halves a range past a curve's end.
+const HALVINGS: usize = 8;
+
+/// `h - w q` enclosed, or `None` where it is exactly zero.
+fn numerator_off(h: f64, w: f64, q: f64) -> Option<Ivl> {
+    if h == 0.0 && q == 0.0 {
+        return None;
+    }
+    let (p, e) = two_prod(w, q);
+    // [`two_prod`]'s error is exact only where it does not underflow.
+    if !(p.is_finite() && p.abs() > 1e-280) {
+        return Some(Ivl::from(h) - Ivl::from(w) * Ivl::from(q));
+    }
+    (h != p || e != 0.0).then(|| Ivl::from(h) - Ivl::from(p) - Ivl::from(e))
+}
+
+/// The length of a vector of intervals, bounded above: `INFINITY` where it has no bound.
+fn length_above<const D: usize>(v: [Ivl; D]) -> f64 {
+    let sum = v.iter().fold(Ivl::new(0.0, 0.0), |s, x| s + x.square());
+    let long = sum.sqrt().hi;
+    if long.is_nan() { f64::INFINITY } else { long }
 }
 
 /// `c + alpha q`, coordinate by coordinate ([`crate::point::Control::blend`]).
@@ -1297,6 +1428,81 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `sum N_i H_i / sum N_i w_i` of the stored homogeneous points, in rationals.
+    fn stored(c: &NurbsCurve<3>, u: f64, side: tk::Side) -> Option<[Rat; 3]> {
+        let sum = |points: Vec<[f64; 3]>| {
+            let data = CurveData {
+                degree: c.degree(),
+                knots: c.knots().to_vec(),
+                points,
+                weights: None,
+            };
+            data.exact().unwrap().derivs(u, side, 0).unwrap()[0]
+                .exact
+                .clone()
+        };
+        let over = sum(c.weights()?.iter().map(|&w| [w, 0.0, 0.0]).collect());
+        let hom = sum(c.weighted_points()?.to_vec());
+        (!over[0].is_zero()).then(|| [0, 1, 2].map(|k| hom[k].checked_div(&over[0]).unwrap()))
+    }
+
+    /// The stored curve, read from its rounded homogeneous points, is no farther from the curve
+    /// of the control points than [`NurbsCurve::numerators_off`] says, inside the domain and past
+    /// its ends, at a point and over a range; inside, that is a rounding or two of the point.
+    #[test]
+    fn the_stored_numerators_are_as_near_the_control_points_as_said() {
+        let mut rng = Rng::new(23);
+        let (mut apart, mut past) = (0, 0);
+        for near in curves(6).into_iter().filter(|d| d.degree < 9) {
+            let Some(weights) = near.weights.clone() else {
+                continue;
+            };
+            let mut data = near.clone();
+            for q in &mut data.points {
+                *q = [q[0] + 1e6, q[1] - 7e5, q[2] + 1e5];
+            }
+            let c = ours(&data);
+            let exact = data.exact().unwrap();
+            let (low, high) = c.knot_vector().ends();
+            for u in params(&mut rng, &data) {
+                let Some(have) = stored(&c, u, tk::Side::Above) else {
+                    continue;
+                };
+                let want = exact.derivs(u, tk::Side::Above, 0).unwrap();
+                let far2 = have
+                    .iter()
+                    .zip(&want[0].exact)
+                    .map(|(a, b)| a - b)
+                    .fold(Rat::zero(), |s, d| &s + &(&d * &d));
+                for (lo, hi) in [(u, u), (u - 1e-3, u + 2e-3)] {
+                    let said = c.numerators_off(lo, hi);
+                    if said.is_finite() {
+                        let said = Rat::from_f64(said).unwrap();
+                        assert!(far2 <= &said * &said, "{c} at {u} in [{lo}, {hi}]");
+                    }
+                }
+                if low <= u && u <= high {
+                    assert!(
+                        c.numerators_off(u, u) <= 1e6 * 4.0 * f64::EPSILON,
+                        "{c} at {u}"
+                    );
+                } else {
+                    past += 1;
+                }
+                apart += usize::from(!far2.is_zero());
+            }
+            // Weights of one power of two each: every product exact.
+            data.weights = Some(
+                weights
+                    .iter()
+                    .map(|w| scx_num::fmath::exp2(scx_num::fmath::log2(*w).round()))
+                    .collect(),
+            );
+            assert_eq!(ours(&data).numerators_off(low - 1.0, high + 1.0), 0.0);
+        }
+        assert!(apart > 50 && past > 10, "{apart} apart, {past} past an end");
     }
 
     // A constant coordinate is exactly the same at every parameter, even

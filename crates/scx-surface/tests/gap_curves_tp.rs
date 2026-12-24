@@ -511,3 +511,43 @@ fn a_far_closed_spline_is_measured_across_its_seam() {
         }
     }
 }
+
+/// A rational curve is its stored homogeneous points, which are rounded, and past its end the
+/// basis magnifies the rounding. A line at `x = b = 2^20 + 2^-32` with weights 11/8 and 1 stores
+/// its first numerator `3 2^-35` low, and at `t = 3.5`, where the basis is `(-5/2, 7/2)` and the
+/// weights sum to 1/16, it stands at `x = b + 15 2^-32`: 3.5e-9 off, and farther on. The distance
+/// holds that both for a point on the control points' line and for one on the stored curve. The
+/// basis magnifies every other rounding there too: a bracket closes to 2e-5, no nearer.
+#[test]
+fn a_far_rational_line_past_its_end_is_measured_as_it_is_stored() {
+    let d = 1.0 / 4_294_967_296.0;
+    let b = 1_048_576.0 + d;
+    let c = nurbs(
+        1,
+        &[0.0, 0.0, 1.0, 1.0],
+        &[(b, 0.0), (b, 1.0)],
+        Some(vec![1.375, 1.0]),
+    );
+    for (x, truth) in [(b, 15.0 * d), (b + 15.0 * d, 0.0)] {
+        for width in [1e-9, 1e-8, 1e-5, 1e-4] {
+            let got = point_curve_gap(
+                Point3::new(x, 56.0, 0.0),
+                &c,
+                &over(3.5, 3.51),
+                Aim::Width(width),
+                &mut Budget::new(2000),
+                &Stop::new(),
+            );
+            let gap = match got {
+                Ok(gap) => gap,
+                Err(GapError::Undecided { reached, .. }) if width < 1e-4 => reached,
+                Err(e) => panic!("{x} {width}: {e:?}"),
+            };
+            assert!(
+                gap.lower() <= truth && truth <= gap.upper(),
+                "{x} {width}: {gap:?}"
+            );
+            assert!(gap.upper().is_finite(), "{x} {width}: {gap:?}");
+        }
+    }
+}

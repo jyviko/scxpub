@@ -4362,12 +4362,23 @@ pub fn point_curve_gap(
         Aim::Decide { allowance, .. } => Some(allowance),
         Aim::Width(_) | Aim::Against(_) | Aim::Bound { .. } => None,
     };
+    // The search measures to the curve of the control points, as the piece bounds read it: the
+    // stored curve is at most `off` from that, so its distance is within `off` of the one found.
+    let off = match curve {
+        Curve::Nurbs(n) => n.numerators_off(r.0, r.1),
+        _ => 0.0,
+    };
+    let left = round_down(width - 2.0 * off);
+    let search = match aim {
+        Aim::Width(_) if off > 0.0 && left > 0.0 => left,
+        _ => width,
+    };
     // Only a direct width request can ask for more than the working
     // precision at this placement. Keep the same endpoint arithmetic
     // for decisions and curve pairs as for their piece bounds.
     let ask = Ask {
         fine_point: width < point_floor(scale),
-        width,
+        width: search,
         allowance,
         enough: None,
     };
@@ -4380,6 +4391,14 @@ pub fn point_curve_gap(
             why,
         )
     })?;
+    let b = if off > 0.0 {
+        Bracket {
+            lower: round_down(b.lower - off).max(0.0),
+            upper: round_up(b.upper + off),
+        }
+    } else {
+        b
+    };
     if aim.met(b) {
         Ok(b)
     } else {
