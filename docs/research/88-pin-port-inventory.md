@@ -153595,3 +153595,43 @@ shared side any more (no span lies in a strip), so none of the above applies. Un
 - The pin moves a round in place on every wall whose offset is no B-spline (`procedural_offset`, `replace_implicit_offsets`), so on
   a smooth spline wall too. There scx makes the round again on the offset walls, as before.
 - sampled: `Owed::MovedRound`, in both modes. retries: none.
+
+## PF6397 as built (2026-12-23): a slanted cap inside the lens its rod is left out over
+
+- Case: two rods of radius 5 sunk `d` under the resolution, one ending in a cap at `s` degrees between the other's ends. The
+  walls are one touch, but the cap meets the other wall up to `d / cos s` inside its own rim. From `d / cos s = 1e-5` that
+  section was kept, with ends nothing else met: `Defect(Trace)`. A square cap never showed it.
+- Boolean (`faceface::along_a_touch`): a kept piece runs along an edge of the cap where the edge ends at a tangent merged point
+  (or closes at it), the edge's other wall is within the pair's reach of the whole piece (a certified gap), and the closed form
+  reads the two walls as a touch and nothing else. The edge stands for it, as for any piece that lies along one.
+  The walls are asked over a box that holds the whole piece (`scx_surface::grown_to_hold`, new: `grown_by`, the whole of a sphere, or
+  none where a box cannot grow). Asked over the wall's own box, a face cut before in its own plane, or over a ball's pole, was taken
+  for a touch where the tool crosses it past that box: 23 tests of split faces and turned blends caught it.
+  The piece must also come back to the rim, each end a merged point on that edge or past it through the rim's own wall: a groove's round lying a hair off a wedge's face
+  touches it all along too, and the sliver beside it is real (`t_booleans`, the grooved target's wedges).
+- `leaves_over` counts an open end as past the wall only where the curve is proved on opposite sides of the wall there and at a place on
+  the piece: the merged point's foot where the piece holds it (in the piece's own turn), else the piece's end nearer it. Both open ends are
+  read against that one place, so each has its own crossing. The foot on the whole curve told a crossing off the piece (review 1239L). Each
+  place's height over the wall, enclosed from the wall's own origin (`guard::height_over_wall`: a plane, cylinder or ball, how far out of round its
+  stored axes leave it counted in), is past the wall's accuracy. An end whose height is not told is on neither side, and the piece is kept; so is one
+  at any other wall. A foot's rounding is not read: at a radius of 1e6 it gave a line that stays outside all along two sides (review 1235Q).
+- Check (`cross/necked.rs`): the two rods left whole overlap by `d`, and the cap's pair with the other wall was scored by its
+  distance from the rim in the cap's plane, so the union read `FacesCross`. A stretch is the walls' touch, not a crossing, only where
+  all of this holds: the cap is flat and its wall a plane, cylinder or ball; the stretch starts within `D` of a vertex the faces
+  share; it stays beside one connected run of rim edges leaving that vertex, short of the run's far end; it is proved within
+  the allowance of the rim's own wall; the two walls only touch. `D` is the allowance over the sine of the cap's angle to its wall,
+  less the wall's turn over the stretch: the lens's depth in the cap's plane. The module doc has the derivation. What is left is
+  scored as before; the same body at half the resolution is still found to cross.
+- The first form of that rule took a stretch by its far end's foot and the untrimmed wall alone: it forgave a rim that broke off and
+  came back, another rod at the wall's far side, and any shape of cap. Each is now a test of `cross::necked`.
+- The pin answers the same up to 45 degrees; past it its union fails (docs/12, `parallel-cylinders-zone-overlap-two-lumps`).
+- Sweep: slopes 0, 5, 17, 45, 73, 85, three headings, seams on and off the touch, seven overlaps 1e-6 to 1.1e-5, three operations,
+  both orders, 3,024 cases against the closed form and the Full check: 2,280 right before, 2,776 now. The other 248 are all at
+  1.0000001e-5: exact, with the check undecided at its allowance, as before and as for a square cap.
+- Open: with the plain rod's own seam on the line the rods touch along, a cap of 45 degrees or more still fails under the resolution in
+  some arrangements (one solid for two, `Defect(Build)`, `Unsupported(Nesting)`). A second sweep that put the seam there
+  found them, the same cases before and after the check's rule was narrowed. The pin's volume is right in 55 of those 74.
+- Tests: `scx-boolean/tests/slanted_cap_lens.rs` (3), `cross::necked` (4), `faceface::leaves_over_tests` (4). Sampled: none.
+  Retries: none.
+- Work added: per kept piece with a tangent merged point on an edge, one certified gap and one closed form; in the check, only for a
+  pair found to cross.
