@@ -239,29 +239,40 @@ fn creased_limits() -> [Vec3; 2] {
 /// through `poles` from the pole, its face on the left of it or not: over both [`ranges`], the
 /// curve run either way, however the net is stored. They are `want`, one for each range.
 fn reads(poles: &[[f64; 2]], on_left: bool, want: [Option<Vec3>; 2]) {
+    let p = poles.len() - 1;
+    for ([a, b], want) in ranges().into_iter().zip(want) {
+        let mut at = vec![a; p + 1];
+        at.resize(2 * p + 2, b);
+        reads_on(&knots(p, &at), poles, on_left, want);
+    }
+}
+
+/// [`reads`] for one pcurve on the knots `at`, over its whole domain; run the other way on them.
+fn reads_on(at: &KnotVector, poles: &[[f64; 2]], on_left: bool, want: Option<Vec3>) {
+    let (a, b) = (at.domain().min(), at.domain().max());
     for stored in Stored::all() {
         let net = Surface::Nurbs(Arc::new(stored.net(creased())));
+        let want = want.map(|n| if stored.turned() { -n } else { n });
         // what lies on the left stays there but where the parameters are turned over
         let left = if on_left == stored.turned() {
             -1.0
         } else {
             1.0
         };
-        for ([a, b], want) in ranges().into_iter().zip(want) {
-            let want = want.map(|n| if stored.turned() { -n } else { n });
-            let back: Vec<_> = poles.iter().rev().copied().collect();
-            for (poles, span) in [(poles, [a, b]), (&back, [b, a])] {
-                let curve = stored.pcurve(poles, [a, b]);
-                let leg = leg(&curve, span, left);
-                let got = normal(&net, &leg, (Point3::new(0.0, 0.0, 0.0), 5e-6, 5e-6), None);
-                let what = format!("{stored:?} {span:?} {poles:?}: {got:?}");
-                match (got, want) {
-                    (Some((n, error)), Some(want)) => {
-                        assert!((n - want).length() <= error + 1e-14, "{what}");
-                        assert!(error < 1e-12, "{what}");
-                    }
-                    (got, want) => assert_eq!(got.is_some(), want.is_some(), "{what}"),
+        let forth: Vec<_> = poles.iter().map(|&x| stored.point(x)).collect();
+        let back: Vec<_> = forth.iter().rev().copied().collect();
+        for (poles, span) in [(forth, [a, b]), (back, [b, a])] {
+            let curve = NurbsCurve::new(at.clone(), poles, None).unwrap();
+            let curve = Curve2::Nurbs(Arc::new(curve));
+            let leg = leg(&curve, span, left);
+            let got = normal(&net, &leg, (Point3::new(0.0, 0.0, 0.0), 5e-6, 5e-6), None);
+            let what = format!("{stored:?} {span:?} {curve:?}: {got:?}");
+            match (got, want) {
+                (Some((n, error)), Some(want)) => {
+                    assert!((n - want).length() <= error + 1e-14, "{what}");
+                    assert!(error < 1e-12, "{what}");
                 }
+                (got, want) => assert_eq!(got.is_some(), want.is_some(), "{what}"),
             }
         }
     }
@@ -297,7 +308,7 @@ fn a_pole_on_a_crease_has_the_normal_of_the_edges_own_side() {
 #[test]
 fn an_edge_back_on_the_crease_at_its_middle_has_its_own_side() {
     let [flat, steep] = creased_limits();
-    for less in [0.0, f64::powi(2.0, -20)] {
+    for less in [0.0, 1.0 / 1_048_576.0] {
         let u = [0.5, 0.375, 0.75 - less, 0.125];
         let poles = |u: [f64; 4]| [[u[0], 0.0], [u[1], 0.25], [u[2], 0.75], [u[3], 1.0]];
         for on_left in [true, false] {
@@ -319,6 +330,16 @@ fn an_edge_along_a_crease_has_the_normal_of_its_faces_side() {
         for off in [1e-7, -1e-7] {
             let wave = [[0.5, 0.0], [0.5 + off, 0.3], [0.5 - off, 0.6], [0.5, 1.0]];
             reads(&wave, on_left, [Some(want); 2]);
+        }
+        // along it for a piece of its own, then off to either side
+        for u in [0.25, 0.75] {
+            let at = knots(1, &[0.0, 0.0, 0.5, 1.0, 1.0]);
+            reads_on(
+                &at,
+                &[[0.5, 0.0], [0.5, 0.5], [u, 1.0]],
+                on_left,
+                Some(want),
+            );
         }
         let crosses = [[0.5, 0.0], [0.5 - 1e-7, 0.3], [0.5, 0.6], [0.75, 1.0]];
         reads(&crosses, on_left, [None; 2]);

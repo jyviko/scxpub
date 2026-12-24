@@ -155556,7 +155556,7 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   on the parameter its pcurve ends at (`end_read`; `NurbsSurface::pole_normal`, which now carries a bound on its error; a cone's apex and a turned face's end in closed form).
   A net creased along a knot has two limits at a pole on it, and the edge's is the one over the piece its pcurve is proved to come in from (`end_read::Leg::run`; reviews 1238S and 1242F): a stretch
   of the pcurve from the end, the whole or a half, a quarter and so on, lies on one side of the crease by its enclosure, and its far end stands off by more than the tolerance. Of an edge proved to run
-  along the crease (the whole within the tolerance by the enclosures of the pcurve and of the net's partial across, or a stretch longer than the tolerance on it to rounding) it is the
+  along the crease (the whole within the tolerance by the enclosures of the pcurve and of the net's partial across, or its piece at the end holding the crease's parameter, `Curve2::held_at`) it is the
   piece its face lies on. Where neither is proved both limits are read, and one that differs, or a limit of the second order or more that turns with the line in, leaves the normal unread. The pcurve's
   middle alone decides nothing: a cubic may be back on the crease there, and an interval one ulp long has its middle at an end. An edge's own direction at an end is taken from inside its interval, by the
   distances to its two ends.

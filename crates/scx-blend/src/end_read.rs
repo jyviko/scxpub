@@ -195,9 +195,8 @@ impl Leg<'_> {
     ///   The stretch is the whole edge, or a half of the last one tried: a pcurve may come back to the
     ///   line, or cross it, further on.
     /// - **Along**: the whole edge lies within `tol` of the line, by the enclosures of the pcurve and
-    ///   of the net's partial across the line; or a stretch from the end that is longer than `tol`
-    ///   is on the line to its parameter's rounding. The face is then to one side of the
-    ///   way the edge runs.
+    ///   of the net's partial across the line; or its piece at the end holds the line's parameter
+    ///   ([`Curve2::held_at`]). The face is then to one side of the way the edge runs.
     ///
     /// No single point decides it: a middle back on the line, or one that rounds to an end, is no evidence.
     /// perf: a stretch costs an enclosure and up to four points. The first decides an edge that
@@ -233,7 +232,6 @@ impl Leg<'_> {
                 c + Ivl::from(shift[1]),
             ]
         };
-        let end = point(on, on_across)?;
         let domain = net.knot_vector(axis).domain();
         let (lo, hi) = (domain.min(), domain.max());
         // the two ends of a closed net are one line: the copy of it the pcurve ends on
@@ -257,6 +255,19 @@ impl Leg<'_> {
         };
         let rounding = gamma(ops) * size;
         let near = (on - x).abs() + rounding;
+        // the left of an edge that runs up v along a line of u is its lower u, and of one that runs up u
+        // along a line of v its upper v
+        let left = if k == 0 { -self.left } else { self.left };
+        let inward = if self.to > self.from {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let [held_u, held_v] = self.curve.held_at(self.from, inward);
+        let held = if k == 0 { held_u } else { held_v };
+        if held.is_some_and(|h| (h + shift[0] - x).abs() <= rounding) {
+            return Some(Run::Along(left * of(self.into).1));
+        }
         let mut to = self.to;
         loop {
             let [off, across] = over(to);
@@ -266,14 +277,8 @@ impl Leg<'_> {
             let (a, c) = of(self.curve.point(to).to_array());
             let far = [a + shift[0], c + shift[1]];
             let (there, beside) = (point(far[0], far[1])?, point(x, far[1])?);
-            let along = || {
-                // the way the edge runs, the axis across this one: its left is this one's
-                // negative side for V, positive for U
-                let left = if k == 0 { -self.left } else { self.left };
-                Run::Along(left * (far[1] - on_across))
-            };
-            if off.mag() <= rounding {
-                return (gap(there, end) > tol).then(along);
+            if off.mag() <= near && to != self.to {
+                return None;
             }
             if gap(there, beside) > tol {
                 match (off.hi <= near, off.lo >= -near) {
@@ -282,7 +287,7 @@ impl Leg<'_> {
                     _ => {}
                 }
             } else if to == self.to && within(net, axis, x, [off, across], tol) {
-                return Some(along());
+                return Some(Run::Along(left * (far[1] - on_across)));
             }
             let half = self.from + 0.5 * (to - self.from);
             if half == self.from || half == to {
