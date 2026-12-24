@@ -126,6 +126,7 @@ use crate::replace::{
 use crate::turns::{from_on, holds_step, negligible, past, whole_turn};
 pub(crate) use held::Held;
 
+mod chord;
 pub(crate) mod extended;
 mod flat;
 mod frustum;
@@ -1646,6 +1647,13 @@ fn plan(
             if !meets.is_empty() {
                 return Err(DeleteUnsupported::MeetsOtherFaces { faces: meets }.into());
             }
+        }
+        // A straight round heals past its rails and outside its cylinder: a face on the other
+        // side of either is clear (a bend's inside round, its outside one deleted; PF7800).
+        if !faces.iter().any(|f| plan.opened.contains(f)) {
+            let clear = chord::clear_of_rounds(body, &near, &faces, held, zone, work.tol);
+            near.retain(|f| !clear.contains(f));
+            meets.retain(|f| !clear.contains(f));
         }
         // A face the gate names is certified apart from the heal, or it refuses.
         let mut clear = BTreeSet::new();

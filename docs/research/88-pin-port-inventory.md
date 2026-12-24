@@ -157476,3 +157476,46 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - sampled: none. retries: none. slow-downs: the crossings are searched twice, on the rings as given and as cut (`// perf:` at `network`). splits: none.
 - Tests: scx-surfacing `tests/sc_closed_rings.rs`; scx-make `tests/gordon.rs` `curves_given_out_of_order_are_the_square`, `crossings_in_no_one_order_are_refused`,
   `a_rings_bound_covers_the_ends_it_was_given`, `an_open_curve_is_no_ring`.
+## PF7800 slice 1 as built (12-24): a cut under a concave round's fill stays open
+
+- Case: solidcore #37081, a wall moved until its foot round rolls over a hole. A blind hole was refused, `SealedCut`; a hole through the body that leans or
+  tapers was refused, `Consumed`.
+- Rule, for every blend: a cut on a plane whose mouth lies in the band goes straight up from the mouth along the support's normal, blind or through, whatever
+  its walls do below. The set is PF2614's `R0 \ (C \ B)`; where the cut's walls leave the mouth's column, what its deletion filled is taken away as well.
+- Whether they leave it is read over the cut's whole depth, to the zone (`cut_inside`): an angle read over the mouth's size alone let a pocket 100 deep
+  under a mouth of 1, leaning by 5e-6, be filled by 0.025 mm3 at its foot. A cut not told to stay inside is taken away by itself, right for any.
+  A cone is told by its apex: on the side of the mouth the cut lies on, it only narrows. One that widens at all is taken away by itself: a closed exit may be
+  widest away from its one vertex. So is one beside other walls: the cut may be on its far side, and widen where it narrows.
+- The pin (c72e97cac7): Offset Face builds the blind and the leaning holes, to 2.4e-11; its fillet fills a blind hole and refuses the five leaning or tapered.
+- Kept as refusals: a cut on a curved support, or a mouth not made of segments (`SealedCut`).
+- A boss or a blind cut astride the round's contact line is kept as one inside the band.
+- Not carried: the names of the kept cut's own faces (`Origin::Free`, as for a through cut since PF2614).
+- Tests: `keep_features.rs` (four blind cuts, a leaning blind one, five leaning or tapered through, astride, a curved support refused);
+  `offset_over_features.rs`. Sampled: none. Retries: none. Slow-downs: two Booleans more for a cut that leaves its mouth's column (`// perf:`).
+
+
+## PF7800 slice 2 as built (12-24): a bent sheet's face moves in past its outside round
+
+- Case: solidcore #37215 and #37279. A bend has a round on each side. The top moved into the sheet takes the inside round off with it, and the sharp corner
+  left until that round is back may stand past the outside round, which stays: the move was refused though the finished sheet does not cross itself.
+- `blends/behind.rs` chooses it before the move, from the geometry: a round behind a carried one that its sharp corner passes, where it stands or where it
+  goes, comes off first and is put back last. The pin moves first and tries again with the rounds behind off where the loops cross; no retry here.
+- `delete/chord.rs`: a straight round between planes heals past its rails and outside its cylinder, so a face inside either is clear of the heal (a bend's
+  inside round, its outside one deleted).
+  Shown over the faces' extent, in intervals from the edges' evaluated points on, not at a surface's own origin: another cylinder by its axis at both ends of the stretch beside
+  the face plus its radius, a leaning support by its height over the round's axis there. What is not shown so is left to the other checks.
+- Scope: cylinder rounds between planes. A torus bend is as before. An inside round that would leave the outside one on the finished sheet is refused.
+- The pin (c72e97cac7) builds all 24 rows, and refuses the two forms with every face a net that were asked.
+- Tests: `offset_bent_sheet.rs`. Sampled: none. Retries: none. Slow-downs: a second delete and blend, only where the corner passes (`// perf:`).
+
+## PF7986 as built (12-24): a stepped hole through the body stays open under a concave round's fill
+
+- Case: a counterbored hole through the body in a concave round's band, its wall moved over it or its foot rounded. Refused, `GapDoesNotClose`: only the
+  cut's walls at its mouth were deleted, and the counterbore's floor was left over nothing.
+- Rule (`to_other_mouths`): a cut through the body is all its faces, from its mouth on the support to its other mouths, the holes it leaves in other faces,
+  curved ones too: a bore out through a window's ball ceiling ends there. A mouth that shares a face's outline is no such hole, and a loop
+  that neither closes in uv nor runs round a period, or that runs round a ball, does not tell: there its walls alone are deleted, as before. So they are
+  where any edge of the cut, a far mouth's too, is asked in the same step.
+- The pin (c72e97cac7): Offset Face builds the counterbore, 9194.4847487 (0.632G); its fillet refuses it (`trim_leaks`).
+- Tests: `keep_features.rs` (a counterbore, a hole wider at its foot, a countersink, a counterbore crossed by another hole, one ending in a tunnel); `offset_over_features.rs`.
+  Sampled: none. Retries: none. Slow-downs: two Booleans more, as for any cut with a face outside its mouth's walls.
