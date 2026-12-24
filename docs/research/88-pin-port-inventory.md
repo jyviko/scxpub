@@ -156703,8 +156703,35 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   3.9e-7 mm explains the difference. The volume's stated error is the integration's alone and does not hold it.
 - rp 10: slices alone give 1895.532276. They count the material past the ball's contact as removed, which is 6.6e-5 beside a tip on
   the axis (3e-7 a wall at rp 12); an integral over the cap by the ball's path gives it both ways.
-- Refused by name still: `hole_vertex` at rp 9, 10, 12, 30 (`blend_finish`, PF7310: at rp 10, 12 and 30 a use's end 6.5e-4 off its
-  vertex, at rp 9 a use outside its face's domain), `root_vertex` at rp 9 and `all` at rp 10 (setback, crowded), `all` at rp 9
+- The hole corners were refused here (`blend_finish`): "PF7310 as built" below. Refused by name still: `root_vertex` at rp 9 and `all` at rp 10 (setback, crowded), `all` at rp 9
   (offset collapses).
 - sampled: the bands' fits, as before. retries: none. slow-downs: one closed form more is asked of a support that is a
   revolution, only with promotion on (not timed).
+
+## PF7310 as built (2026-12-24): a round that runs past the end of an arc wall beside it
+
+- The star's hole corner swept round a bend, its three edges at the end cap rounded. The cap round runs past the ends of the walls
+  beside it. Such a wall is a revolution along a NURBS arc and is continued by the arc's end span, the same circle at another
+  parameter. The wall's own edge kept its image, an angle on quarter arcs, which takes up the next arc's formula past a break: its end stood 6.5e-4 off
+  its vertex (`blend_finish`).
+- PF7421 has the cure for a wall that is a net: the image fitted again on the grown wall, its bound recorded (`past_last_arc`). It now
+  takes a revolution or an extrusion along a net's curve too (`scx_surface::swept_along_net`), decided from the wall alone. A net wall
+  is asked as before, only at the ends the plan names.
+- At rp 9 the cap edge is a spline and the rib itself left the wall: `past_domain` continued a surface only where both its directions
+  are bounded, and round a turn neither end exists. A periodic direction is held to the rib's own run.
+- An exact image was built first, the angle line on the one arc it lies on (`on_one_arc`). It gave the star the same volumes, and could not state an edge longer than one
+  quarter span: the small body below at half angle 60 stayed refused. One method for all is the fit, so the exact one was taken out.
+- Volumes, Sample, against slices parallel to the cap (no kernel):
+
+  | rp | scx | derived | solidcore |
+  |---|---|---|---|
+  | 9 | 1706.469018 | 1706.469017 | 1706.045357 (the tip past the axis counted negative) |
+  | 10 | 1895.615728 | 1895.615725 | 1895.615724 |
+  | 12 | 2274.756339 | 2274.756336 | 2274.755892 |
+  | 30 | 5687.020024 | 5687.020021 | 5687.020020 |
+
+- The small body: a segment of a circle of 10 as a hole swept round an axis 2 from its centre, the chord's cap edge rounded, half angles 30, 44, 60, 75,
+  Sample and Prove: what the round takes off is the integral over the section within 1e-6.
+- Under Prove the star's hole corner builds at rp 9, 10 and 12 with one test of the Full check undecided, and is refused at rp 30 (`geom_pcurve`).
+- With `nurbs` on the corner is refused (`trace_undecided`).
+- sampled: none new. retries: none. slow-downs: one fit for each edge of a swept wall run on past its end (not timed).

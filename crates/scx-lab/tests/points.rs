@@ -690,13 +690,14 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
         // the pin's sweep counts the part past the bend's axis negative
         (
             "twisted_star_sweeps",
-            &["arc9_hole_vertex", "arc9_hole_vertex_nurbs"],
+            &["arc9_hole_vertex_nurbs"],
             Passing::Neither,
         ),
         // the same where scx's body is at the derived volume (PF7160)
         (
             "twisted_star_sweeps",
             &[
+                "arc9_hole_vertex",
                 "arc9_along_nurbs",
                 "arc9_tips_nurbs",
                 "arc9_roots_nurbs",

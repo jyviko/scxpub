@@ -8,7 +8,7 @@
 #![allow(clippy::disallowed_methods)] // the closed forms are the test's own reference
 
 use scx_lab::case::{Node, Value};
-use scx_lab::run::{Mode, ModeReport, blend_targets, run};
+use scx_lab::run::{Mode, ModeReport, blend_targets, run, run_mode_body};
 use scx_lab::{Point, load};
 use scx_num::vector3d::Point3;
 
@@ -908,6 +908,10 @@ fn cap_rounds_on_walls_past_the_bend_s_axis_are_the_derived_bodies() {
         ("root_vertex", 30.0, 5686.817946, true),
         ("all", 12.0, 2270.376137, false),
         ("all", 30.0, 5677.852553, false),
+        ("hole_vertex", 9.0, 1706.469017, false),
+        ("hole_vertex", 10.0, 1895.615725, false),
+        ("hole_vertex", 12.0, 2274.756336, false),
+        ("hole_vertex", 30.0, 5687.020021, true),
     ] {
         let (case, n) = blend_node(&at(&[
             ("edges", text(edges)),
@@ -954,6 +958,61 @@ fn cap_rounds_on_walls_past_the_bend_s_axis_are_the_derived_bodies() {
             for (a, b) in back.faces().zip(out.faces()) {
                 assert_eq!(a.surface(), b.surface(), "{at}: face {:?}", b.id());
             }
+        }
+    }
+}
+
+/// A hole that is a segment of a circle of radius 10, swept a quarter turn round an axis 2 from the circle's
+/// centre, and the edge its flat wall ends at on the end cap rounded (PF7310, the star's hole
+/// corner reduced). The round runs past the ends of the two walls beside it, and the walls go on by
+/// their own arc or line there. What it takes off is the section between cap, wall and ball,
+/// its width between those two walls carried on, integrated with no kernel.
+#[test]
+fn a_round_past_the_end_of_an_arc_wall_keeps_to_its_arc() {
+    const SEGMENT: &str = r#"
+describe("segment_hole", "a segment of a circle as a hole swept round an axis, its chord's cap edge rounded");
+let half = param("half", 30.0, #{ min: 10.0, max: 80.0, unit: "deg" });
+let r = param("r", 0.2, #{ min: 0.01, max: 2.0, unit: "mm" });
+let x = -10.0 * cos_deg(half);
+let y = 10.0 * sin_deg(half);
+let q = [10.0 * cos_deg(190.0 - half), -10.0 * sin_deg(190.0 - half)];
+let outer = arcs([[-12.0, -11.0], [1.0, -11.0], [1.0, 11.0], [-12.0, 11.0]], [0.0, 0.0, 0.0, 0.0]);
+let hole = arcs([[x, -y], [x, y], q], [0.0, -(10.0 - 10.0 * cos_deg(half - 5.0)), 0.0]);
+let body = swept(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), holed(outer, [hole]), arc_path(2.0, 90.0));
+let near = on_side(sweep_edges(body, "end"), [0.0, 0.0, 2.0 - x + 0.01], [0.0, 0.0, -1.0]);
+show(round(body, on_side(near, [0.0, 0.0, 2.0 - x - 0.01], [0.0, 0.0, 1.0]), r));
+"#;
+    let stop = scx_num::budget::Stop::new();
+    let accuracy = scx_mass::RelAccuracy::new(1e-12).unwrap_or_else(|_| unreachable!());
+    for (half, off) in [
+        (30.0, 0.089948522),
+        (44.0, 0.124332377),
+        (60.0, 0.156092262),
+        (75.0, 0.178110319),
+    ] {
+        let point: Point = [("half".to_string(), num(half))].into_iter().collect();
+        let case = load(SEGMENT, &point).unwrap_or_else(|e| panic!("{half}: {e:?}"));
+        let n = case.nodes.len() - 1;
+        for mode in Mode::BOTH {
+            let at = format!("half angle {half}, {}", mode.name());
+            let (body, picked) =
+                blend_targets(&case, n, mode).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            assert_eq!(picked.len(), 1, "{at}");
+            let (m, made) = run_mode_body(&case, mode);
+            let made = made.unwrap_or_else(|| panic!("{at}: {m:?}"));
+            assert!(m.findings.is_empty() && m.undecided == 0, "{at}: {m:?}");
+            let mut scratch = scx_brep::op::Scratch::new();
+            let [v0, v1] = [&body, &made].map(|b| {
+                let mut budget = scx_num::budget::Budget::unlimited();
+                scx_mass::volume(b, accuracy, &mut scratch, &mut budget, &stop)
+                    .unwrap_or_else(|e| panic!("{at}: {e:?}"))
+                    .value
+            });
+            assert!(
+                (v0 - v1 - off).abs() < 1e-6,
+                "{at}: {} against {off}",
+                v0 - v1
+            );
         }
     }
 }

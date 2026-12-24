@@ -25956,7 +25956,7 @@ impl Insert<'_> {
                 self.trims.extend(new.map(|n| (x, n)));
                 // should the edge stand after all, its uses there are asked again
                 for f in on {
-                    if self.plan.turned(v, f, x) && !self.refitted.contains(&(x, f)) {
+                    if self.asked_past_arc(v, f, x) && !self.refitted.contains(&(x, f)) {
                         self.refitted.push((x, f));
                     }
                 }
@@ -25968,7 +25968,7 @@ impl Insert<'_> {
         *g.ends.get_mut(k).ok_or_else(|| trim.clone())? = id;
         self.trimmed_to(x, new).ok_or(trim)?;
         for f in on {
-            if self.plan.turned(v, f, x) || self.refitted.contains(&(x, f)) {
+            if self.asked_past_arc(v, f, x) || self.refitted.contains(&(x, f)) {
                 self.past_last_arc(x, f, budget)?;
             }
         }
@@ -25997,7 +25997,17 @@ impl Insert<'_> {
         Some(())
     }
 
-    /// Edge `x`'s pcurve on end face `face`, a NURBS surface, where it is an angle on the surface's
+    /// Whether an end at `v` running edge `x` on asks its use on face `f` again
+    /// ([`Self::past_last_arc`]).
+    fn asked_past_arc(&self, v: VertexId, f: FaceId, x: EdgeId) -> bool {
+        self.plan.turned(v, f, x)
+            || self
+                .grown
+                .iter()
+                .any(|g| g.0 == f && scx_surface::swept_along_net(&g.1))
+    }
+
+    /// Edge `x`'s pcurve on end face `face`, a wall continued by its own end spans, where it is an angle on the surface's
     /// quarter arcs and `x` now runs past the surface's own last arc: the angle's map goes on to a
     /// further arc there, but the grown surface ([`Self::grow`]) is its last arc's own polynomial
     /// carried on, the same circle at another parameter (row PF7421: a cylinder of 225 degrees
@@ -26009,8 +26019,12 @@ impl Insert<'_> {
     /// The angle runs one way along the edge, so its two ends say whether it leaves the domain.
     /// A use fitted once is fitted again where the edge's other end moves, over the new interval.
     ///
-    /// Only for the side edge and the end face of an end the plan read on a cylinder whose arc
-    /// turned back ([`Plan::turned`]): which end the blend has is decided there, and never by
+    /// A wall that is a revolution or an extrusion along a net's curve is continued by that curve's
+    /// end spans too (row PF7310: the arc walls of the star swept round a bend, and an arc of 120
+    /// degrees, whose edge no one arc states).
+    ///
+    /// Where the wall is a net itself, only for the side edge and the end face of an end the plan
+    /// read on a cylinder whose arc turned back ([`Plan::turned`]): which end the blend has is decided there, and never by
     /// whether a fit is found here. Elsewhere the end itself may be another: the case lab's nose
     /// tilted by a draft ends on its tangent plane, not on its surface carried on (rows PF6136 and
     /// PF6137), so there the use is left as it is and the end stays refused.
@@ -26034,10 +26048,12 @@ impl Insert<'_> {
             .clone();
         // the surface as it was before it was grown
         let own = self.grown.iter().find(|g| g.0 == face).map(|g| &g.1);
-        let Surface::Nurbs(own) = own.unwrap_or(&rec.surface) else {
+        let own = own.unwrap_or(&rec.surface);
+        if !matches!(own, Surface::Nurbs(_)) && !scx_surface::swept_along_net(own) {
             return Ok(());
-        };
+        }
         let domain = own.domain();
+        let past = |d: ParamDomain, x: f64| matches!(d, ParamDomain::Bounded(b) if !b.contains_value(x, 0.0));
         let approx = self.res.approx().mm();
         let again = self.refitted.contains(&(x, face));
         for (i, l) in rec.loops.iter().enumerate() {
@@ -26052,12 +26068,12 @@ impl Insert<'_> {
                 let leaves = match on {
                     Curve2::AngleLine(a) => {
                         let (along, at): (_, fn(Point2) -> f64) = match a.axis() {
-                            AngleAxis::U => (domain.x_interval(), |p| p.x),
-                            AngleAxis::V => (domain.y_interval(), |p| p.y),
+                            AngleAxis::U => (domain.u, |p| p.x),
+                            AngleAxis::V => (domain.v, |p| p.y),
                         };
                         [interval.min(), interval.max()]
                             .iter()
-                            .any(|&t| !along.contains_value(at(a.point(t)), 0.0))
+                            .any(|&t| past(along, at(a.point(t))))
                     }
                     _ => again,
                 };
