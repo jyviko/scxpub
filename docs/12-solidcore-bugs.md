@@ -8129,3 +8129,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   To 2.3, where the foot's far wall is still short of the edge, it is right.
 - scx did the same until PF8548; now right at all of them.
 - Row: PF8548. Evidence: crates/scx-offset/tests/bevel_under_foot.rs. Seen: pin d917cbe37f.
+
+### `line-leaving-a-touch-lost`
+
+**Two walls touch along a side they share, and a second line of their meeting leaves the touch for a short stretch and comes back: solidcore answers the touch alone, or a second line that skips the stretch.**
+- Input: the net `x = s, y = 0.0656 s (s - g(z))`, z 0 to 20, against the plane sheet `y = 0`, both 10, 1 or 0.12 wide; `g` is a small distance but for a quartic rise to 0.05 or 0.11 and back over z 10.02 to 10.29. Traced to 1e-5.
+- Truth, from the formula: the walls meet along `s = 0` and along `s = g(z)`, and part by up to 4e-5 (rise 0.05) between the two.
+- solidcore (d917cbe37f), both orders: `g` 0, 5e-6 or 2e-5 beside the rise: the touch alone, every width. `g` 1e-3, rise 0.05: a second line that skips the rise (its farthest point 1e-3 out) on the sheets 10 and 1 wide, none on 0.12. With `g` 2e-5 and a rise of 1 it finds the line.
+- scx (PF8220, PF8424): both lines, following the rise, for `g` 0 and 5e-6, all three widths. A rise of 1 with `g` 0 is refused.
+- Row: none (scx right). Evidence: crates/scx-ssi/src/general/tests/rim_contact_start.rs `a_line_that_leaves_the_touch_and_comes_back_is_answered`, `a_sampled_line_beside_a_touch_follows_its_rise`.

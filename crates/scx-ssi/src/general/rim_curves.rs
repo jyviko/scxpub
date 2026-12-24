@@ -866,13 +866,157 @@ impl Pair<'_> {
             let least = if bend.lo > 0.0 { bend.lo } else { -bend.hi };
             Some(least > 0.0 && holds(&f, least))
         };
-        self.knots_along(s).windows(2).all(|w| {
-            let &[lo, hi] = w else { return false };
-            (0..=TOUCH_STEPS).all(|i| {
-                let t = lo + (hi - lo) * f64::from(i) / f64::from(TOUCH_STEPS);
-                at(t) == Some(true)
-            })
-        })
+        stations(&self.knots_along(s)).all(|t| at(t) == Some(true))
+    }
+
+    /// A point of every line of the walls' meeting that leaves the stretch `s` and comes back
+    /// to it (row PF8220): both its ends are within the coincidence of the touch, so no side
+    /// has a start of it, and the search passes over the pieces beside the touch once they are
+    /// flat, with the line on them. Read at [`Pair::touches_within`]'s stations: over a run of
+    /// them where the walls part by more than the coincidence before they meet again, beside
+    /// one where they do not, the line is looked for across the side at the station where they
+    /// part the most. With them, whether the side was read as one the walls touch along
+    /// somewhere: a line that leaves between two stations is not seen
+    /// ([`Owed::LineBesideTouch`]).
+    // perf: a curvature enclosure at each station of every stretch, line or not; and for each
+    // run some tens of feet on the other wall.
+    fn leaving(
+        &self,
+        s: &Stretch,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<Seed>, bool), Cut> {
+        if s.kind == Kind::Coincident {
+            return Ok((Vec::new(), false));
+        }
+        let (own, side) = s.on;
+        // Whether the run is beside a station of the touch, and its deepest foot.
+        let mut run: Option<(f64, SideFoot<'_>, f64)> = None;
+        let (mut touched, mut beside) = (false, false);
+        let mut along = s.kind == Kind::Tangent;
+        let mut out = Vec::new();
+        let mut close = |run: Option<(f64, SideFoot<'_>, f64)>, beside: bool| {
+            if let Some((_, f, off)) = run.filter(|_| beside)
+                && let Some(seed) = self.met_again(own, side, &f, off, budget, stop)?
+            {
+                out.push(seed);
+            }
+            Ok::<(), Cut>(())
+        };
+        for t in stations(&self.knots_along(s)) {
+            stop.check().map_err(|e| Cut::End(e.into()))?;
+            let read = side_foot(self.s, own, side, &s.pcurves, t)
+                .and_then(|f| f.dip(self.tol).map(|(d, off)| (d, f, off)));
+            match read {
+                Some((d, f, off)) if d > self.tol => {
+                    if run.is_none() {
+                        beside = touched;
+                    }
+                    if run.as_ref().is_none_or(|(most, ..)| d > *most) {
+                        run = Some((d, f, off));
+                    }
+                    touched = false;
+                }
+                read => {
+                    touched = read.is_some();
+                    along |= touched;
+                    close(run.take(), beside || touched)?;
+                }
+            }
+        }
+        close(run, beside)?;
+        Ok((out, along))
+    }
+
+    /// Where the walls meet again across `own`'s `side` from the foot `f`, `off` from which
+    /// they part the most: the side's wall is followed across from there, twice as far each
+    /// time, until it is through the other, and the point is found by halving; `None` where it
+    /// ends first, and where the point is on a side of either.
+    fn met_again(
+        &self,
+        own: usize,
+        side: Side,
+        f: &SideFoot<'_>,
+        off: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Seed>, Cut> {
+        let [e, far] = ordered(own, self.e);
+        let [foot, _] = f.at;
+        let (from, end) = match side {
+            Side::ULow => (foot.x, e.x_max()),
+            Side::UHigh => (foot.x, e.x_min()),
+            Side::VLow => (foot.y, e.y_max()),
+            Side::VHigh => (foot.y, e.y_min()),
+        };
+        let at = |c: f64| match side {
+            Side::ULow | Side::UHigh => Point2::new(c, foot.y),
+            Side::VLow | Side::VHigh => Point2::new(foot.x, c),
+        };
+        let [wall, other] = f.s;
+        // The wall's point there, its foot on the other and how far over it stands.
+        let mut over = |c: f64| -> Result<Option<(Point2, f64)>, Cut> {
+            let p = wall.point(at(c));
+            let there = other
+                .invert(p, None, Some(far), budget, stop)?
+                .into_foot()
+                .at;
+            Ok(normal(other, there).map(|n| (there, (p - other.point(there)).dot(n))))
+        };
+        let way = (end - from).signum();
+        let mut step = off / f.into.length();
+        let (mut near, mut past) = (from + way * step, None);
+        if !(step > 0.0 && (end - near) * way > 0.0) {
+            return Ok(None);
+        }
+        let Some((_, first)) = over(near)? else {
+            return Ok(None);
+        };
+        while past.is_none() && near != end {
+            step *= 2.0;
+            let next = from + way * step;
+            let next = if (end - next) * way > 0.0 { next } else { end };
+            match over(next)? {
+                None => return Ok(None),
+                Some((_, h)) if h * first <= 0.0 => past = Some(next),
+                Some(_) => near = next,
+            }
+        }
+        let Some(mut past) = past else {
+            return Ok(None);
+        };
+        loop {
+            let mid = 0.5 * (near + past);
+            if mid == near || mid == past {
+                break;
+            }
+            match over(mid)? {
+                None => return Ok(None),
+                Some((_, h)) if h * first <= 0.0 => past = mid,
+                Some(_) => near = mid,
+            }
+        }
+        let Some((there, _)) = over(past)? else {
+            return Ok(None);
+        };
+        let point = wall.point(at(past));
+        // Past the other's own end the foot is on its side, and the wall goes by beside it.
+        let meets = (point - other.point(there)).length() <= self.tol;
+        // On a side, as where the run ends at a corner of the patch: the line has its start
+        // there from the sides' own reading, and an interior one beside it is not marched.
+        let on_side = |s: &Surface, e: &Extent2d, uv: Point2| {
+            [
+                Point2::new(e.x_min(), uv.y),
+                Point2::new(e.x_max(), uv.y),
+                Point2::new(uv.x, e.y_min()),
+                Point2::new(uv.x, e.y_max()),
+            ]
+            .into_iter()
+            .any(|q| s.point(q).distance(s.point(uv)) <= self.tol)
+        };
+        let sides = on_side(wall, e, at(past)) || on_side(other, far, there);
+        Ok((meets && !sides)
+            .then(|| Seed::found(point, ordered(own, [at(past), there]), Site::Interior)))
     }
 
     /// The parameters of `s` at its ends and wherever it passes a knot line of either wall, in
@@ -1008,7 +1152,7 @@ impl Pair<'_> {
         let films = region.as_ref().map_or(&[][..], Region::films);
         let (mut touches, mut starts) = (Vec::new(), Vec::new());
         // Whether a start was left out for the fits' errors ([`Pair::is_of_the_fits`]).
-        let mut by_fits = false;
+        let (mut by_fits, mut beside_read) = (false, false);
         for p in &found.points {
             match classify(self.s, self.e, p, tol, budget, stop)? {
                 // A touch on a film is one place with it, on the film's own sheet.
@@ -1060,10 +1204,19 @@ impl Pair<'_> {
             return Err(Cut::Undecided);
         }
         let (mut out, mut searched) = (Traced::default(), false);
+        let mut seeds: Vec<Seed> = starts.iter().map(seed_of).collect();
+        // Beside a shared region nothing is marched, as below.
+        if region.is_none() {
+            for s in &found.stretches {
+                let (lines, along) = self.leaving(s, budget, stop)?;
+                seeds.extend(lines);
+                beside_read |= along;
+            }
+        }
         let ends_search = found.stretches.iter().any(|s| s.kind == Kind::Coincident);
-        if region.is_some() || !ends_search || !starts.is_empty() {
+        if region.is_some() || !ends_search || !seeds.is_empty() {
             let from = if region.is_none() {
-                starts.as_slice()
+                seeds.as_slice()
             } else {
                 &[]
             };
@@ -1077,6 +1230,9 @@ impl Pair<'_> {
             )?;
         }
         out.by_fits = by_fits;
+        if beside_read {
+            out.owe(Owed::LineBesideTouch);
+        }
         for b in &out.branches {
             let mid = b.curve_at_middle();
             if on_stretch(mid, &beside, tol, budget, stop)?
@@ -1085,7 +1241,7 @@ impl Pair<'_> {
                 return Err(Cut::Undecided);
             }
         }
-        for p in &starts {
+        for p in &seeds {
             if !on_branch(p.point, &out.branches, tol, budget, stop)? {
                 return Err(Cut::Undecided);
             }
@@ -1152,7 +1308,7 @@ impl Pair<'_> {
         &self,
         stretches: &[Stretch],
         touches: &[Touch],
-        starts: &[RimPoint],
+        starts: &[Seed],
         region: Option<&Region<'_>>,
         budget: &mut Budget,
         stop: &Stop,
@@ -1289,20 +1445,13 @@ impl Pair<'_> {
         &self,
         survey: &Survey<'_>,
         stretches: &[Stretch],
-        starts: &[RimPoint],
+        starts: &[Seed],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Traced, Cut> {
         if starts.is_empty() {
             return Ok(Traced::default());
         }
-        let seeds: Vec<Seed> = starts
-            .iter()
-            .map(|p| {
-                let (surface, side) = p.on;
-                Seed::found(p.point, p.uv, Site::Edge { surface, side })
-            })
-            .collect();
         let found = survey.candidates();
         let along: Vec<Along<'_>> = stretches
             .iter()
@@ -1320,7 +1469,7 @@ impl Pair<'_> {
         let m = march(
             self.s,
             self.e,
-            &seeds,
+            starts,
             &[],
             &along,
             &[],
@@ -1887,7 +2036,35 @@ struct SideFoot<'a> {
     rate: f64,
 }
 
+/// [`TOUCH_STEPS`] steps between every two of `marks`, and both ends of each.
+fn stations(marks: &[f64]) -> impl Iterator<Item = f64> {
+    marks
+        .iter()
+        .zip(marks.iter().skip(1))
+        .flat_map(|(&lo, &hi)| {
+            (0..=TOUCH_STEPS).map(move |i| lo + (hi - lo) * f64::from(i) / f64::from(TOUCH_STEPS))
+        })
+}
+
+/// A point where a side meets the other patch, as a march starts from it.
+fn seed_of(p: &RimPoint) -> Seed {
+    let (surface, side) = p.on;
+    Seed::found(p.point, p.uv, Site::Edge { surface, side })
+}
+
 impl SideFoot<'_> {
+    /// How far apart the walls stand at the most between the foot and where they meet again,
+    /// and how far across that is, closing at `rate` and bending apart by the least of
+    /// [`SideFoot::bend`] over `reach`; `None` where they may not bend apart.
+    fn dip(&self, reach: f64) -> Option<(f64, f64)> {
+        let bend = self.bend(reach)?;
+        let least = if bend.lo > 0.0 { bend.lo } else { -bend.hi };
+        (least > 0.0).then(|| {
+            let off = self.rate / least;
+            (self.gap + 0.5 * self.rate * off, off)
+        })
+    }
+
     /// How fast the walls' slopes part going across the side ([`relative_bend`]), enclosed over
     /// balls of `reach` about the feet; `None` where that is not finite.
     fn bend(&self, reach: f64) -> Option<Ivl> {

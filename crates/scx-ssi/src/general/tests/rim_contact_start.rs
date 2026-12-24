@@ -396,6 +396,55 @@ fn a_line_that_leaves_the_touch_over_a_short_span_is_seen() {
     }
 }
 
+/// A line that leaves the touch and comes back to it is in the answer beside the touch, though
+/// neither of its ends is on a side but at the touch (row PF8220): `g` is 0 but for the rise, so
+/// the walls touch along the whole of `s = 0`, and meet again along `s = g(z)` over the rise.
+#[test]
+fn a_line_that_leaves_the_touch_and_comes_back_is_answered() {
+    for wide in [10.0, 1.0, 0.12] {
+        let flat = |z: f64| [[0.0, 0.0, z], [0.5 * wide, 0.0, z], [wide, 0.0, z]];
+        let b = ruled(2, &flat(0.0), &flat(HIGH));
+        for high in [0.05, 0.11] {
+            let a = sheet_with_a_rise([0.0, high], wide);
+            let g = |z: f64| {
+                let u = ((z - 10.02) / 0.27).clamp(0.0, 1.0);
+                high * 16.0 * scx_num::fmath::powi(u * (1.0 - u), 2)
+            };
+            for [p, q] in [[&a, &b], [&b, &a]] {
+                for gaps in [[p.2, q.2], [Length::ZERO; 2]] {
+                    for proofs in MODES {
+                        let what = format!("{wide} wide, {high} high, {gaps:?}, {proofs:?}");
+                        let t =
+                            asked([p, q], gaps, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                        let (mut touch, mut line) = (0.0, 0);
+                        for b in &t.branches {
+                            let (lo, hi) = b.curve.knot_vector().ends();
+                            let c = Curve::Nurbs(Arc::clone(&b.curve));
+                            let at = |i: u32| c.point(lo + (hi - lo) * f64::from(i) / 1000.0);
+                            let most = (0..=1000).map(|i| at(i).x).fold(0.0, f64::max);
+                            if most < RES {
+                                touch += (at(1000).z - at(0).z).abs();
+                                continue;
+                            }
+                            line += 1;
+                            assert!((most - high).abs() < 1e-3 * high, "{what}: {most}");
+                            for i in 0..=1000 {
+                                let p = at(i);
+                                assert!((p.x - g(p.z)).abs() < RES, "{what}: {p:?}");
+                            }
+                        }
+                        assert_eq!(line, 1, "{what}: the line beside the touch");
+                        assert!(
+                            (touch - HIGH).abs() < RES,
+                            "{what}: the touch is {touch} long"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The second line of [`sheet_with_a_rise`], `5e-6` beside the touch but for its rise, is followed
 /// over the rise by a march that samples (row PF8424): its steps are longer than the rise, and the
 /// touch line runs under a step that passes it by, so each sample of that step is on both walls. A

@@ -223,4 +223,5 @@ owed_kinds! {
     PartEnd = 80, "part_end", "solidcore::blend::round_into_wall::encloses", decision;
     RimBetween = 35, "rim_between", "none", pending;
     EndBallGrown = 39, "end_ball_grown", "none", pending;
+    LineBesideTouch = 53, "line_beside_touch", "none", pending;
 }
