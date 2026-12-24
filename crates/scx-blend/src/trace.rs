@@ -2151,11 +2151,12 @@ fn trace_links(
                 Surface::Cylinder(c) => Some(c.radius()),
                 _ => None,
             });
-            Ok(
-                matches!(rounds, [Some(a), Some(b)] if (a - b).mm().abs() <= r.tolerance())
-                    && matches!(spine, Some(Curve::Ellipse(_) | Curve::Nurbs(_)))
-                    && spine != Some(curve_of(body, r.sole())?.0),
-            )
+            // a chamfer held from its edge has no ball: its spine may be the curve its faces meet
+            // in, which is not the edge's own (row PF5548)
+            Ok(!r.blend().held_along()
+                && matches!(rounds, [Some(a), Some(b)] if (a - b).mm().abs() <= r.tolerance())
+                && matches!(spine, Some(Curve::Ellipse(_) | Curve::Nurbs(_)))
+                && spine != Some(curve_of(body, r.sole())?.0))
         };
         let on_centre = [centred(a)?, centred(b)?];
         let turns = chain.turns_at(v);
