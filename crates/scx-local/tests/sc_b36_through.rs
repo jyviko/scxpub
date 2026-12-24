@@ -16,6 +16,7 @@ use crate::common;
 use core::f64::consts::PI;
 
 use common::{doc, mm, with_cx};
+use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, FaceId};
@@ -364,6 +365,41 @@ fn a_pockets_floor_moved_out_through_the_underside_leaves_a_through_hole() {
             Motion::Translate(Vec3::new(3.0, 0.0, by)),
         ] {
             holds(&mv(&b, FLOOR, by), want, faces);
+        }
+    }
+}
+
+/// SolidCraft's Transform Face of the floor, given 57130 before: the 0.5 of the pocket below the
+/// block was taken off its volume too. Short of the underside, onto it and past it, with every face
+/// a plane and with every face its exact NURBS image.
+#[test]
+fn a_floor_moved_past_the_underside_takes_nothing_off_below_it() {
+    let flat = pocketed();
+    let all: Vec<FaceId> = flat.faces().map(|f| f.id()).collect();
+    let net = nurbs_twin_of(&flat, &all).unwrap().body;
+    assert!(
+        net.faces()
+            .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    );
+    // The floor: the one face with all its corners at z 5.
+    let floor = |b: &Brep| {
+        let on =
+            |f: &scx_brep::Face<'_>| f.uses().all(|u| (u.start().point().z - 5.0).abs() < 1e-9);
+        let found: Vec<FaceId> = b.faces().filter(on).map(|f| f.id()).collect();
+        let [one] = found[..] else {
+            panic!("{found:?}")
+        };
+        one
+    };
+    for b in [&flat, &net] {
+        for by in [4.99, 5.0, 5.49, 5.5, 5.51] {
+            let made = with_cx(|cx| move_faces(b, &[floor(b)], down(-by), cx))
+                .unwrap_or_else(|e| panic!("{by}: {e:?}"));
+            assert!(made.report.warnings.is_empty(), "{by}: {:?}", made.report);
+            assert!(made.body.removed().is_empty(), "{by}");
+            let deep = f64::min(15.0 + by, 20.0);
+            let faces = if by < 5.0 { 11 } else { 10 };
+            holds(&made.body, 60_000.0 - 140.0 * deep, faces);
         }
     }
 }
