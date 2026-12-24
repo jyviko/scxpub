@@ -157676,3 +157676,24 @@ A spline face closed at two poles, cut by a rim, with its seam (pole to pole, ou
   (either parameter round, either bound marked, the seam on the first column or a quarter turn from it).
 
 sampled: none new (a pole that is itself read from samples owes `SplinePoleSampled` as before). retries: none.
+
+
+## PF8058 as built (12-24, PR #380 by @jyviko): the side of a replaced face that fills its net
+
+- Case: a flat egg of two cubics, 10 high, on NURBS faces, one flat face moved by 1 or -2.5. As made it built; turned, two of nine places refused it (`ReplaceUnsupported::Orientation`).
+  `faces_alike` passes over a point whose foot is on an end of either surface's domain and which stands off it sideways (PF4403), and any distance above zero stood off. A face that fills
+  its net has every vertex and edge middle there, a rounding off.
+- The PR: within the zone of its foot a point is on the surface, and its normal is read.
+- Ours: that holds of the old surface alone, which the face's points are on. With it for both, two kinds of point gave the wrong side where the old rule gave none or the right one. A net that
+  closes on itself at an angle (a drop's tip) has two normals there, and the nearest end of the old wall need not go with the nearest end of the new one: such a point is passed over (`creased`).
+  A new net whose folded margins (PF4403) end within the zone of the face's points reads against the face, and where both margins fold back every point agrees on it: a point `new` ends on has no
+  say. Where no other point decides, a point the face's own trim proves inside it is read (`Face::inner_point`); where there is none, or it has no foot along its normal, the replacement is refused.
+  A mean of the rim's places cannot stand for it: across a cylinder's seam it is on the back.
+- Not covered, as before the PR: a margin that folds back over the face by more than the zone has a foot square to the face's points there, and is read.
+- This is stricter than the rule before the PR in one case: a point exactly on the new net's end was heard.
+- Neither kind was met by an operation in the sweep: a drop's wall is refused before (`Seam`). The unit tests hold them.
+- Sweep: an egg, a D, a wave and PF4403's barrel, as made and on nets, nine places each, moved, shelled open and closed, Sample and Prove: 1,152 runs. The egg's 8 refusals build, at the
+  closed-form volume and clean; every other answer is main's.
+- Not covered: a vertex or edge recorded wider than the zone may stand farther than that to the side of its foot, and is still passed over.
+- sampled: none. retries: none. splits: none. slow-downs: where the new surface ends on a face's vertices, all the face's points are read and then one inside, not the first; not measured.
+- Tests: `replace::alike_tests` (eight), scx-offset `tests/net_cap_on_its_ends.rs`; `shell_barrel_open_rim` holds PF4403.
