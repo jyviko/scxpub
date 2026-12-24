@@ -938,7 +938,7 @@ fn a_hole_s_rim_on_a_kept_round_states_what_the_top_is_off_its_plane() {
                 let (p, q) = (c.point(over.min()), c.point(over.max()));
                 (p.x - q.x).hypot(p.y - q.y) > 1.0
             };
-            let mut least = f64::MAX;
+            let mut stated = Vec::new();
             for e in body.edges() {
                 let EdgeShape::Curve { curve, interval } = e.shape() else {
                     continue;
@@ -946,15 +946,21 @@ fn a_hole_s_rim_on_a_kept_round_states_what_the_top_is_off_its_plane() {
                 let ends = [interval.min(), interval.mid(), interval.max()];
                 if ends.iter().all(|&t| on_rim(curve.point(t))) && level(curve, interval) {
                     let s = e.accuracy().and_then(Recorded::stated);
-                    least = least.min(s.map_or(f64::INFINITY, |s| s.length().mm()));
+                    let s = s.unwrap_or_else(|| {
+                        panic!("bow {bow} {proofs:?}: {:?} states nothing", e.id())
+                    });
+                    stated.push(s.length().mm());
                 }
             }
-            least
+            // one edge to each side of the hole
+            assert_eq!(stated.len(), 4, "bow {bow} {proofs:?}: {stated:?}");
+            stated
         };
-        let (flat, bowed) = (states(0.0), states(3e-6));
-        println!("{proofs:?}: flat {flat}, bowed {bowed}, volume {truth}");
-        assert!(flat.is_finite() && bowed.is_finite(), "{flat} {bowed}");
-        assert!(bowed >= flat + 2.9e-6, "{flat} {bowed}");
+        let most = states(0.0).into_iter().reduce(f64::max).unwrap();
+        let least = states(3e-6).into_iter().reduce(f64::min).unwrap();
+        println!("{proofs:?}: flat {most}, bowed {least}, volume {truth}");
+        assert!(most < 1e-9, "{proofs:?}: {most}");
+        assert!(least >= most + 2.9e-6, "{proofs:?}: {most} {least}");
     }
 }
 
