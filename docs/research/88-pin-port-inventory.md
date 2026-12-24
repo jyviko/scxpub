@@ -152254,10 +152254,27 @@ back beside itself. The full check has refused that since PF6521 (`EdgesOverlap`
   by `x y / 60`, 10 from the origin, may be refused at the node where an edge lies 1.15 resolutions down the arm.
 - **An arm held past a point read within the windows, and that point not shown to be its own, is undecided**, also where it leaves soon
   after (`beside_edge`): it was dropped as an arm that had left.
-- Undecided is never "no crossing": the march is `Stalled` at the node, by name. Where a surface has no NURBS form to enclose, the
+- **A net only continuous at the node** (`certify::pieces_about`). A full circle's net has double knots at its quarters, where the
+  surface is smooth and the net's second partials are not enclosed as one. Each piece is read by itself, continued over the whole box
+  and to the node, and hulled. The gradients the pieces have at the critical point part by some `s`, which adds `x s` to `F`: rounding
+  where the surface is smooth; a real crease has no graph.
+- **How long a stretch may stand for the node** (`stands_for`): twice the resolution or the node's own error, or as far as the two
+  surfaces are proved within the coincidence of each other along the arm, within the windows. Rounding hides how two surfaces cross for
+  some 4e-7 to 1e-6 at a crossing of rods, whatever the resolution, and at a resolution of 1e-9 that is longer than twice it.
+- **An arm nothing is shown of is read** (`read_about`, `Owed::NodeArmRead` 38, pending). Where no graph is shown at any length, neither
+  within nor out, the arm's points on eight sections up to the resolution are solved, none past an edge by more than the
+  coincidence, and its pieces from there are taken by the pin's span test. Prove takes the reading too: it builds what main builds,
+  and the answer and the node (`Node::owed`, its place) owe the code. A way read past an edge is not an arm that has left: stalled. A
+  graph that is shown decides, within or out. Known to be read: a ball that touches a ring torus's inner equator and crosses it at
+  0.02 to 0.06 rad (`quadrics.rs`, `torus_circle_touch.rs`). The arms of the other tests that cross at a node, rods,
+  spindles and pipes' mitres, are shown.
+- **A piece beside a smooth edge** (`scx-boolean` `along_a_touch`, PF6397's rule). It lets an edge stand for a piece that lies within reach
+  of the wall past the edge. Past an edge the faces are proved tangent all along, smooth or folded to a knife edge (`tangent_along`), the face itself lies within reach of that wall
+  far from the edge: the sharp line of R 13.4 at 1.8 and 1.805 was taken for a round's edge. The rule is not asked there.
+- Else undecided is never "no crossing": the march is `Stalled` at the node, by name. Where a surface has no NURBS form to enclose, the
   sampled rule reads the step's uv cubics under the pin's span test (`Owed::MarchCert`, as the rest of that march) and Prove shows
   nothing. A node on a seam whose arm leaves across it is read from the seam's other side.
-- **Not shown.** The stretch by the node before the graph, at most twice the resolution or the node's own error, stands for the node.
+- **Not shown.** The stretch by the node before the graph stands for the node (how long it may be: `stands_for`, above).
   Past a seam the boxes read the end piece continued, which on a closed NURBS surface is not its other side.
   `past_coincidence` looks at the window within two coincidences in the chart, not at another sheet of the surface.
 - **Result** (volumes against quadrature apart from the kernel, full check clean, both modes unless said). Ring cuts: a ball of 14.2 at
@@ -152288,12 +152305,12 @@ back beside itself. The full check has refused that since PF6521 (`EdgesOverlap`
   jets of the tori over boxes; the march from the node does not show at 4%. Ordinary booleans were not compared with main.
 
 - Tests: `march.rs` `node_tests`, `held::tests`, `scx-ssi` `ring_corner` and the unit tests of `loops.rs`; `scx-blend` `ring_regions` and
-  `arcs_used_up`. On the first form of the code (af382052a1) the dip within a first step, the skew root, the corner and the failed
+  `arcs_used_up`; `scx-make` `rounds_cross_beside_edges` (a knife-edged cutter whose round crosses the hole's 5e-7 to 5e-5 under the top, volumes by quadrature). On the first form of the code (af382052a1) the dip within a first step, the skew root, the corner and the failed
   coordinate fail; the section crossed twice the same way was refused there too.
 
-sampled: none new. retries: none. slow-downs: at a node, two enclosures of second partials and one crossing proved an arm, again for each
+sampled: `Owed::NodeArmRead` at `March::read_about`, one arm (Prove's is pending). retries: none. slow-downs: at a node, two enclosures of second partials and one crossing proved an arm, again for each
 halving its direction does not already take past an edge; two more a doubling for an arm that heads out; past its first graph a crossing
-and two enclosures a piece, about two pieces a doubling.
+and two enclosures a piece, about two pieces a doubling. An arm that is read: a solve a section, after every length was tried.
 
 ## PF6772 as built (12-22): one lost start is not hidden by another curve
 
