@@ -11506,6 +11506,14 @@ fn a_rounded_cylinder_with_a_rim_vertex_0_9_mm_off_is_never_refused() {
     let exact =
         PI * (2500.0 * 60.0 + 1600.0 * 10.0 + 80.0 * 25.0 * PI + 100.0 * 10.0 - 1000.0 / 3.0);
     let text = include_str!("data/rounded-cylinder-0.69.0.step");
+    // The round's section as the exporter's spline, and as the circle it is, which runs on past
+    // the rim to a vertex off its end.
+    let spline = text.lines().find(|l| l.starts_with("#75=")).unwrap();
+    let circle = "#75=CIRCLE('',#901,10.0);\n\
+         #901=AXIS2_PLACEMENT_3D('',#902,#903,#20);\n\
+         #902=CARTESIAN_POINT('',(32.714727726319104,23.01622449040696,60.0));\n\
+         #903=DIRECTION('',(0.5754056122601738,-0.8178681931579773,0.0));";
+    let round_circle = text.replace(spline, circle);
     let (c, s) = (0.817_868_193_157_977_3, 0.575_405_612_260_173_8);
     let (along, round) = (0.824, (0.81_f64 - 0.824 * 0.824).sqrt());
     let mut failed = Vec::new();
@@ -11526,19 +11534,20 @@ fn a_rounded_cylinder_with_a_rim_vertex_0_9_mm_off_is_never_refused() {
                 "#{vertex}=VERTEX_POINT('',#900);\n#900=CARTESIAN_POINT('',({:?},{:?},{:?}));",
                 p[0], p[1], p[2]
             );
-            let ex = parse(&text.replace(&line, &moved)).unwrap().exchange;
-            let got = app_built(&ex);
-            println!("#{vertex} {by:?}: {}", told(&got));
-            let fine = match &got {
-                Ok(b) if b.kind == SolidOrSheet::Solid => {
-                    let within = if vertex == 25 { 0.1 } else { 36_500.0 };
-                    (vol(b) - exact).abs() < within
+            for (section, text) in [("spline", text), ("circle", &round_circle)] {
+                let ex = parse(&text.replace(&line, &moved)).unwrap().exchange;
+                let got = app_built(&ex);
+                let fine = match &got {
+                    Ok(b) if b.kind == SolidOrSheet::Solid => {
+                        let within = if vertex == 25 { 0.1 } else { 36_500.0 };
+                        (vol(b) - exact).abs() < within
+                    }
+                    Ok(b) => vertex != 25 && b.surfaces.is_some(),
+                    Err(_) => false,
+                };
+                if !fine {
+                    failed.push(format!("#{vertex} {section} {by:?}: {}", told(&got)));
                 }
-                Ok(b) => vertex != 25 && b.surfaces.is_some(),
-                Err(_) => false,
-            };
-            if !fine {
-                failed.push(format!("#{vertex} {by:?}: {}", told(&got)));
             }
         }
     }

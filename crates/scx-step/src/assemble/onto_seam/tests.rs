@@ -243,6 +243,29 @@ fn the_seam_edge_is_tilted_onto_a_whole_rim_a_hair_round_from_it() {
     assert_eq!(uses, written);
 }
 
+/// A rim vertex that stands off along the seam as well (SolidCraft's #36732): the seam edge runs
+/// on past the rim, to 0.8 where the rim is at 0.75. Its two uses meet the rim's ends at the
+/// rim's own height, a period apart there and at every height, so no row is covered twice.
+#[test]
+fn a_seam_edge_that_runs_past_its_rim_meets_it_at_the_rims_height() {
+    let (d, height) = (1e-3, 0.75);
+    let (mut uses, twin) = rod(vec![rim(height, Sense::Reversed, d, TAU + d)]);
+    assert_eq!(
+        flat(seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0)),
+        vec![1, 3]
+    );
+    let at = |(a, b): (Point2, Point2), v: f64| a.x + (b.x - a.x) * (v - a.y) / (b.y - a.y);
+    let (up, down, top) = (ends(&uses[1]), ends(&uses[3]), ends(&uses[2]));
+    assert!((at(up, height) - top.0.x).abs() < 1e-12);
+    assert!((at(down, height) - top.1.x).abs() < 1e-12);
+    for v in [0.2, 0.5, height, 0.8] {
+        assert!((at(up, v) - at(down, v) - TAU).abs() < 1e-12, "{v}");
+    }
+    // Their ends keep their heights, and the other vertex its place on the seam.
+    assert!((up.1.y - 0.8).abs() < 1e-12 && (down.0.y - 0.8).abs() < 1e-12);
+    assert!((up.0.x - HI).abs() < 1e-12 && down.1.x.abs() < 1e-12);
+}
+
 /// A top rim in two pieces (a split rim, as a cylinder cut by an inclined plane has): the piece
 /// beside the seam runs past it; the seam edge is tilted onto both pieces' far ends the same.
 #[test]
@@ -338,4 +361,37 @@ fn a_rim_written_a_turn_off_does_not_tilt_the_seam_a_turn() {
     let mut uses = written.clone();
     assert!(flat(seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0)).is_empty());
     assert_eq!(uses, written);
+}
+
+/// A seam edge that is a spline cannot be tilted: the whole rim is turned back onto it, its ends
+/// on the seam's, and the seam and the other rim stay. A rim at its place, or within the zone of
+/// it, is left as written.
+#[test]
+fn a_whole_rim_is_turned_onto_a_seam_edge_that_cannot_be_tilted() {
+    let splined = |d: f64| {
+        let (mut uses, twin) = rod(vec![rim(0.8, Sense::Reversed, d, TAU + d)]);
+        uses[1] = side([HI, 0.2], [HI, 0.8]);
+        uses[3] = side([0.0, 0.8], [0.0, 0.2]);
+        (uses, twin)
+    };
+    let d = 1e-3;
+    let (written, twin) = splined(d);
+    let mut uses = written.clone();
+    let seat = |uses: &mut [(Sense, UseGeom)], zone: f64| {
+        flat(seated(uses, &twin, &CLOSED, &cylinder_chord, zone))
+    };
+    assert_eq!(seat(&mut uses, 0.0), vec![2]);
+    let top = ends(&uses[2]);
+    assert!((top.0 - Point2::new(HI, 0.8)).length() < 1e-12, "{top:?}");
+    assert!((top.1 - Point2::new(0.0, 0.8)).length() < 1e-12, "{top:?}");
+    for i in [0, 1, 3] {
+        assert_eq!(uses[i], written[i]);
+    }
+    let mut near = written.clone();
+    assert!(seat(&mut near, 2.0 * d).is_empty());
+    assert_eq!(near, written);
+    let (on, _) = splined(0.0);
+    let mut uses = on.clone();
+    assert!(seat(&mut uses, 0.0).is_empty());
+    assert_eq!(uses, on);
 }
