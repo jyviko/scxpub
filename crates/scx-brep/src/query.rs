@@ -14,12 +14,13 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
-use scx_nurbs_surface::ParamAxis;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{Approach, ParamAxis};
 use scx_surface::Surface;
 
 use crate::boundary::{Boundary, Enclosed, UvSide};
 use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box, grown};
-use crate::id::ShellId;
+use crate::id::{FaceSide, ShellId};
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord, LoopRecord, UseGeom, VertexRecord};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished, Stage, Vertex};
@@ -232,6 +233,43 @@ fn extent_tol(loose: Extent2d) -> f64 {
         .iter()
         .fold(1.0_f64, |m, c| m.max(c.abs()));
     1e-12 * scale
+}
+
+impl Face<'_> {
+    /// The plane the face lies in, by a point of it and its unit normal out of the solid: its
+    /// own, or the one its net lies in. A net with no weight under zero lies in the hull of its
+    /// control points, and every one of them is read within a thousandth of the zone of the
+    /// plane; the normal is the net's own in the middle of the face. `None` for a face that is
+    /// not flat so, or has solid on both sides or on neither.
+    // perf: a net's control points, read once until one stands off.
+    #[must_use]
+    pub fn outward_flat(self) -> Option<(Point3, Vec3)> {
+        let solid = |side| self.shell(side).region().is_solid();
+        let sign = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+            (false, true) => 1.0,
+            (true, false) => -1.0,
+            _ => return None,
+        };
+        let (at, n) = match self.surface() {
+            Surface::Plane(p) => (p.frame().origin(), p.frame().z().as_vec()),
+            s @ Surface::Nurbs(net) => {
+                let (lo, hi) = self.uv_box().map(|b| (b.min(), b.max()))?;
+                let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+                let (at, n) = (s.point(mid), s.normal(mid, [Approach::Above; 2])?.as_vec());
+                let near = 1e-3 * self.at.body?.resolution.zone().mm();
+                let hull = net
+                    .weights()
+                    .is_none_or(|w| w.points().iter().all(|&x| x > 0.0));
+                let on = |&[x, y, z]: &[f64; 3]| (Point3::new(x, y, z) - at).dot(n).abs() <= near;
+                if !hull || !net.points().points().iter().all(on) {
+                    return None;
+                }
+                (at, n)
+            }
+            _ => return None,
+        };
+        Some((at, n * sign))
+    }
 }
 
 impl<S: Stage> Face<'_, S> {

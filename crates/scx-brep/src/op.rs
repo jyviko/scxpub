@@ -2464,18 +2464,8 @@ impl Closure {
 /// The plane of face `f` of `body`: a point of it, and its normal out of the material. `None`
 /// for a face that is no plane, or has no material on just one side.
 fn outward(body: &Brep, f: FaceId) -> Option<(Vec3, Vec3)> {
-    let face = body.face(f)?;
-    let scx_surface::Surface::Plane(p) = face.surface() else {
-        return None;
-    };
-    let solid = |side| face.shell(side).region().is_solid();
-    let z = p.frame().z().as_vec();
-    let n = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-        (false, true) => z,
-        (true, false) => -z,
-        _ => return None,
-    };
-    Some((p.frame().origin().to_vec(), n))
+    let (o, n) = body.face(f)?.outward_flat()?;
+    Some((o.to_vec(), n))
 }
 
 /// How far `at` stands over the plane through `o` square to `n`.

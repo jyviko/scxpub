@@ -150,6 +150,7 @@ use crate::consumed::extent;
 use crate::error::{OffsetError, OffsetUnsupported};
 use crate::join::Offset;
 use crate::thin::{net_hull, outward_plane};
+use crate::used_up::Tip;
 
 mod twin;
 
@@ -454,18 +455,18 @@ fn strip_of(face: Face<'_>) -> Option<[[FaceId; 2]; 2]> {
     Some([[n[0], n[2]], [n[1], n[3]]])
 }
 
-/// Whether every edge of `face` is convex along its whole length.
+/// Whether every edge of `face` is `way`, convex or concave, along its whole length.
 ///
 /// # Errors
 ///
 /// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] where the context's budget runs
 /// out or its stop is set (PF1489); any other refusal of an edge's read is an edge that is not
-/// shown convex.
-fn convex(body: &Brep, face: Face<'_>, cx: &Cx<'_>) -> Result<bool, OffsetError> {
+/// shown to be.
+fn bends(body: &Brep, face: Face<'_>, way: ConvexAlong, cx: &Cx<'_>) -> Result<bool, OffsetError> {
     let mut budget = cx.budget();
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
         match convex_along(body, u.edge().id(), EFF_ZERO_RAD, &mut budget, cx.stop) {
-            Ok(ConvexAlong::Convex) => {}
+            Ok(found) if found == way => {}
             Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
             Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
             _ => return Ok(false),
@@ -525,11 +526,14 @@ pub(crate) fn empty(
         let side = match (outward_plane(f), f.surface()) {
             (Some((o, n)), _) => plane_lens(body, f, asks, (o, n), tol).filter(|_| !closes()),
             (None, _) if closes() => continue,
-            (None, Surface::Nurbs(net)) => spline_lens(body, f, net, asks, tol, cx)?,
+            (None, Surface::Nurbs(net)) => match spline_lens(body, f, net, asks, tol, cx)? {
+                None => crate::used_up::shut_among_planes(body, f, asks, tol).map(Side::Tip),
+                found => found,
+            },
             (None, _) => round_lens(body, f, asks, tol, cx)?,
         };
         if let Some(side) = side
-            && convex(body, f, cx)?
+            && bends(body, f, side.bend(), cx)?
         {
             found = Some((f.id(), side));
             break;
@@ -645,8 +649,10 @@ fn plane_lens(
     } else {
         false
     };
-    let among = crate::used_up::shut_among_planes(body, f, asks, height, tol);
-    (empty || among).then_some(Side::Plane { n, height, among })
+    // Among planes the finished body is held to the tip they make, whichever test found it.
+    crate::used_up::shut_among_planes(body, f, asks, tol)
+        .map(Side::Tip)
+        .or_else(|| empty.then_some(Side::Plane { n, height }))
 }
 
 /// The bore of the lens `f` (point `o`, outward normal `n`), the ceiling of a bore that breaks
@@ -1879,8 +1885,9 @@ fn far(face: Face<'_>, about: About) -> Option<f64> {
     Some(most)
 }
 
-/// Whether taking the plane face `face` off `body` added the tip its neighbours, all planes,
-/// make over it and nothing else, the rest of the body keeping clear of that tip: `cut` is then
+/// Whether taking the flat face `face` off `body` added the tip its neighbours, all flat,
+/// make over it (`side` 1), or took it out of the solid under it (-1, every normal then read
+/// into the solid), and nothing else, the rest of the body keeping clear of that tip: `cut` is then
 /// the body and the tip, side by side along the face. It says nothing of the move: that the moved
 /// tip ends under the face's moved plane, and that nothing moved into it, is read on the finished
 /// body ([`Lens::tip_clear`]); [`crate::used_up::shut_among_planes`] only picked the route. `None`
@@ -1889,11 +1896,12 @@ fn far(face: Face<'_>, about: About) -> Option<f64> {
 /// The tip is the hull of the face's corners and of the corners `cut` has over it, each on
 /// neighbours alone. A face of the rest is clear of it where it lies under the face's plane, or
 /// outside a neighbour's, or where its own plane leaves the whole tip on one side.
-fn tip_alone(body: &Brep, cut: &Brep, face: FaceId) -> Option<bool> {
+fn tip_alone(body: &Brep, cut: &Brep, face: FaceId, side: f64) -> Option<bool> {
+    let flat = |f: Face<'_>| f.outward_flat().map(|(q, m)| (q, m * side));
     let zone = body.resolution().zone().mm();
     let tol = body.resolution().xsect().mm();
     let p = body.face(face)?;
-    let (o, n) = outward_plane(p)?;
+    let (o, n) = flat(p)?;
     let beside: BTreeSet<FaceId> = p
         .uses()
         .flat_map(|u| u.edge().fins())
@@ -1904,7 +1912,7 @@ fn tip_alone(body: &Brep, cut: &Brep, face: FaceId) -> Option<bool> {
     let mut planes = vec![];
     for &f in &beside {
         let f = body.face(f)?;
-        planes.push(outward_plane(f)?);
+        planes.push(flat(f)?);
         old.extend(f.uses().map(|u| u.start().point()));
     }
     let mut tip: Vec<Point3> = p.uses().map(|u| u.start().point()).collect();
@@ -1929,7 +1937,7 @@ fn tip_alone(body: &Brep, cut: &Brep, face: FaceId) -> Option<bool> {
             || planes
                 .iter()
                 .any(|(q, m)| extent(f, *m).is_some_and(|(lo, _)| lo > m.dot(q.to_vec()) + zone))
-            || outward_plane(f).is_some_and(|(q, m)| {
+            || flat(f).is_some_and(|(q, m)| {
                 tip.iter().all(|t| m.dot(*t - q) > zone)
                     || tip.iter().all(|t| m.dot(*t - q) < -zone)
             })
@@ -1952,9 +1960,11 @@ fn refused(lens: FaceId) -> OffsetError {
 /// Where an empty lens's moved surface bounds the offset.
 #[derive(Clone, Debug)]
 enum Side {
-    /// A plane: its outward normal `n` and its moved height along it; whether it is held to
-    /// be closed `among` planes ([`crate::used_up::shut_among_planes`]), whose tip is then checked.
-    Plane { n: Vec3, height: f64, among: bool },
+    /// A plane: its outward normal `n` and its moved height along it.
+    Plane { n: Vec3, height: f64 },
+    /// A flat face closed among flat ones ([`crate::used_up::shut_among_planes`]), whose tip, of
+    /// material or of air, is then checked.
+    Tip(Tip),
     /// A sphere, cylinder or cone with its material inside: within `radius` of `about` (for
     /// a cone, at a level at most `radius`).
     Round { about: About, radius: f64 },
@@ -1975,6 +1985,17 @@ enum Side {
     Ceiling,
 }
 
+impl Side {
+    /// How the face's edges bend: round a face that closes on an air tip the walls lean to each
+    /// other through the solid.
+    fn bend(&self) -> ConvexAlong {
+        match self {
+            Self::Tip(tip) if tip.side < 0.0 => ConvexAlong::Concave,
+            _ => ConvexAlong::Convex,
+        }
+    }
+}
+
 /// An empty lens deleted ([`empty`]).
 pub(crate) struct Lens {
     /// The body without it.
@@ -1985,9 +2006,10 @@ pub(crate) struct Lens {
 }
 
 impl Lens {
-    /// Whether `made`, the offset of the body without this lens, a plane face among planes that
-    /// close it, has the tip its neighbours make, under `level` along the face's normal `n`, and
-    /// nothing else of the body in it. The height is asked of the faces the neighbours became,
+    /// Whether `made`, the offset of the body without this lens, a flat face among flat ones that
+    /// close it, has the tip its neighbours make, within `tol` of ending under the face's moved
+    /// plane along `n`, and nothing else of the body in it. A tip of air is read as one of
+    /// material is, every normal turned round. The height is asked of the faces the neighbours became,
     /// and of them alone: another face under it can still cut the tip.
     ///
     /// The tip added is what those faces bound from their own corners down to where the face
@@ -1997,9 +2019,11 @@ impl Lens {
     /// [`tip_alone`] read before the move does not say this. `None` where it is not read; not
     /// clear where the neighbours have no corner of their own or something cuts them short of
     /// the foot.
-    fn tip_clear(&self, body: &Brep, made: &Done<Offset>, n: Vec3, level: f64) -> Option<bool> {
+    fn tip_clear(&self, body: &Brep, made: &Done<Offset>, tip: Tip, tol: f64) -> Option<bool> {
         let zone = body.resolution().zone().mm();
-        let tol = body.resolution().xsect().mm();
+        let Tip { n, height, side } = tip;
+        let level = height + tol;
+        let flat = |f: Face<'_>| f.outward_flat().map(|(q, m)| (q, m * side));
         let face = body.face(self.face)?;
         let near: BTreeSet<FaceId> = face
             .uses()
@@ -2013,10 +2037,7 @@ impl Lens {
             .iter()
             .map(|&f| made.body.face(f))
             .collect::<Option<_>>()?;
-        let planes: Vec<_> = walls
-            .iter()
-            .map(|&f| outward_plane(f))
-            .collect::<Option<_>>()?;
+        let planes: Vec<_> = walls.iter().map(|&f| flat(f)).collect::<Option<_>>()?;
         let stood = n.dot(face.uses().next()?.start().point().to_vec());
         let own = |v: scx_brep::Vertex<'_>| {
             v.edges()
@@ -2065,7 +2086,7 @@ impl Lens {
                 || planes.iter().any(|(q, m)| {
                     extent(f, *m).is_some_and(|(lo, _)| lo > m.dot(q.to_vec()) + zone)
                 })
-                || outward_plane(f).is_some_and(|(q, m)| {
+                || flat(f).is_some_and(|(q, m)| {
                     tip.iter().all(|t| m.dot(*t - q) > zone)
                         || tip.iter().all(|t| m.dot(*t - q) < -zone)
                 })
@@ -2090,14 +2111,12 @@ impl Lens {
         let tol = done.resolution().xsect().mm();
         let shown = match &self.side {
             Side::Ceiling => true,
-            &Side::Plane { n, height, among } => {
-                if among {
-                    tip_alone(body, &self.cut.body, self.face).unwrap_or(false)
-                        && self.tip_clear(body, made, n, height + tol).unwrap_or(false)
-                } else {
-                    done.faces()
-                        .all(|f| extent(f, n).is_some_and(|(_, hi)| hi <= height + tol))
-                }
+            &Side::Plane { n, height } => done
+                .faces()
+                .all(|f| extent(f, n).is_some_and(|(_, hi)| hi <= height + tol)),
+            Side::Tip(tip) => {
+                tip_alone(body, &self.cut.body, self.face, tip.side).unwrap_or(false)
+                    && self.tip_clear(body, made, *tip, tol).unwrap_or(false)
             }
             &Side::Round { about, radius } => done
                 .faces()
@@ -2578,9 +2597,14 @@ mod tests {
                     crate::join::offset_faces(&lens.cut.body, &rest, crate::Join::Extend, cx)
                         .unwrap();
                 let tol = b.resolution().xsect().mm();
+                let tip = Tip {
+                    n: Vec3::Z,
+                    height: 25.0,
+                    side: 1.0,
+                };
                 let got = [
-                    tip_alone(&b, &lens.cut.body, top),
-                    lens.tip_clear(&b, &made, Vec3::Z, 25.0 + tol),
+                    tip_alone(&b, &lens.cut.body, top, 1.0),
+                    lens.tip_clear(&b, &made, tip, tol),
                 ];
                 assert_eq!(got, want.map(Some), "{sides} {i}");
                 assert_eq!(lens.inside(&b, &made, cx).is_ok(), want == [true, true]);
@@ -2605,7 +2629,7 @@ mod tests {
                         });
                         assert!(whole, "{sides} {raised} {under}");
                         assert_eq!(
-                            lens.tip_clear(&b, &made, Vec3::Z, 25.0 + tol),
+                            lens.tip_clear(&b, &made, tip, tol),
                             Some(clear),
                             "{sides} {raised} {under}"
                         );
