@@ -266,7 +266,12 @@ mod tests {
         let corner = (body.vertices())
             .find(|v| (v.point().x - 0.3).abs() < 1e-9 && (v.point().y - 0.2).abs() < 1e-9)
             .unwrap();
-        let on = corner.edges().flat_map(|e| e.fins()).next().unwrap().face;
+        let on = corner
+            .edges()
+            .flat_map(scx_brep::Edge::fins)
+            .next()
+            .unwrap()
+            .face;
         let held = with_wire_at(&body, on, corner.id());
         let e = shelled(&held).unwrap_err();
         assert!(

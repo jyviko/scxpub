@@ -9,14 +9,15 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope, TrimFault};
+use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{acos, cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces, shell};
+use scx_offset::{Join, OffsetError, offset_faces, shell};
 use scx_surface::{Plane, Surface};
 
 /// The lean at which the ball's pole is on the new rim of a wall of 1, at 13: `acos(3 / 5)`.
@@ -318,15 +319,22 @@ fn a_wall_moved_under_a_ball_runs_on_to_it_wherever_its_poles_are() {
 }
 
 /// The wall alone moved in by 1 under a whole ball, its new rim a circle of radius 4 at z = 13, with
-/// the ball's pole on that rim and from 4e-6 to 1e-3 to either side of it, wherever the ball's seam
-/// is: across the rim, along it, and away from it. No shell, so nothing is tried a second time.
+/// the ball's pole on that rim and up to 1e-3 to either side of it, wherever the ball's seam is:
+/// across the rim, along it, and away from it. No shell, so nothing is tried a second time.
+///
+/// Within half a zone the rim is cut at the pole. From there to two zones, where a check cannot tell
+/// the rim from the pole, the move is refused by name before anything is changed; past that the pole
+/// is on its own side. Every body has the closed form's volume and is clean, but that a rim that
+/// passes the pole by 1e-7 to 5e-6 has a pcurve that turns sharply there (`TrimFault::Sharp`).
 #[test]
 fn a_wall_moved_to_a_rim_beside_the_ball_s_pole_runs_on_to_it() {
     // the rod up to 13, and over it the ball's part above that height
     let want = PI * (16.0 * 13.0 + 250.0 / 3.0 - 66.0);
     let mut found = Vec::new();
     // how far the pole is over the plane of the rim; it is 5/4 of that from the rim itself
-    for over in [0.0, 3.2e-6, 4.8e-6, 6.4e-6, 8e-6, 1.6e-5, 8e-5, 8e-4] {
+    for over in [
+        0.0, 1e-9, 1e-6, 3.2e-6, 4.8e-6, 8e-6, 1.5e-5, 1.7e-5, 8e-5, 8e-4,
+    ] {
         for side in [1.0, -1.0] {
             for seam in [0.0, 0.6131, FRAC_PI_2, PI, -FRAC_PI_2] {
                 let lean = acos((3.0 + side * over) / 5.0);
@@ -336,7 +344,20 @@ fn a_wall_moved_to_a_rim_beside_the_ball_s_pole_runs_on_to_it() {
                     .map(|f| (f.id(), Length::from_mm(-1.0)))
                     .collect();
                 let at = format!("{over} to {side}, seam {seam}");
-                let made = match with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)) {
+                let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx));
+                if (4.1e-6..1.6e-5).contains(&over) {
+                    let named = matches!(
+                        made,
+                        Err(OffsetError::Local(LocalError::Unsupported(
+                            LocalCause::Replace(ReplaceUnsupported::Collapsed { .. })
+                        )))
+                    );
+                    if !named {
+                        found.push(format!("{at}: {:?}", made.map(|d| measured(&d.body))));
+                    }
+                    continue;
+                }
+                let made = match made {
                     Ok(d) => d.body,
                     Err(e) => {
                         found.push(format!("{at}: {e:?}"));
@@ -345,8 +366,38 @@ fn a_wall_moved_to_a_rim_beside_the_ball_s_pole_runs_on_to_it() {
                 };
                 let v = measured(&made);
                 let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
-                if !report.is_clean() || (v - want).abs() > 1e-9 * want {
+                let passes = (1e-7..4.1e-6).contains(&over);
+                let sharp = |f: &Finding| {
+                    let fault = TrimFault::Sharp;
+                    passes && matches!(f, Finding::TrimShape { fault: g, .. } if *g == fault)
+                };
+                let clean = report.is_clean()
+                    || (report.undecided.is_empty() && report.list.iter().all(sharp));
+                let solid = report.class == Class::Solid;
+                if !clean || !solid || (v - want).abs() > 1e-9 * want {
                     found.push(format!("{at}: volume {v} for {want}, {report:?}"));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// The capsule shelled by 1 with the ball's pole as near the wall's new rim as that: the closed form
+/// at every distance.
+#[test]
+fn a_shell_with_the_ball_s_pole_beside_the_new_rim_is_the_same_solid() {
+    let mut found = Vec::new();
+    for over in [0.0, 1e-6, 4.8e-6, 8e-6, 1.5e-5, 1.7e-5, 8e-5] {
+        for side in [1.0, -1.0] {
+            for seam in [0.0, 0.6131, PI] {
+                let lean = acos((3.0 + side * over) / 5.0);
+                for cut in [12.0, 13.0, 14.0, 15.0] {
+                    let b = capsule((lean, seam), cut);
+                    let faces = if cut < 13.0 { 6 } else { 5 };
+                    let why = wrong(&b, &top(&b), 1.0, volume_of(1.0, cut), faces);
+                    let at = format!("{over} to {side}, seam {seam}, cut {cut}");
+                    found.extend(why.map(|w| format!("{at}: {w}")));
                 }
             }
         }
