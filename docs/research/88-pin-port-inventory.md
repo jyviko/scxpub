@@ -157482,11 +157482,15 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - Case: PF7331's wings, both undersides split through the vertex, so that faces stand between the two end faces; and a level wing beside one level
   for 2 and then falling by 5, 20 or 30 degrees. Main refuses the split ones (`Crowded`); solidcore builds them.
 - `free_cap::plane_over_side` now finds the holding plane however many faces lie between the two end faces: they are not beside the round. Two end faces in one
-  plane with faces between hold each other's side edges, and the one with the longer side edge is given. With one edge between, one plane stays with PF7332's end.
+  plane all over the reach of the end, with faces between, hold each other's side edges and either ends the round (`PlaneHold::Either`); two that part farther out
+  hold nothing. With one edge between, one plane stays with PF7332's end.
+- Which side edge is short is read from the rails, square to the rounded edge, not from the edges' lengths: past each side a rail leaves, one or both, the plane beyond
+  must fall, else the end is refused (`EndFaces`). So on a slanted wing whose own side edge is short too.
 - `corner::auto_route` takes such an end as built where that plane exists, and `crease::end_cut` ends the round on it (`held_plane_cap`) from four edges at the vertex on.
 - solidcore (whole and split, check clean): the slanted wing at 5 degrees 19.4273975, at 20 19.7852336, at -5 19.2009331, the level wing 19.3141653, each beside a step of 5, 20 and 30; it
   refuses one wing order at 5 and -5 (docs/12 `slanted-wing-end-refused-by-order`). Here all are built, both orders, both modes, within 2e-9 of the integral.
 - Refused still: a rising step, as in solidcore.
 - sampled: none. retries: none. slow-downs: at a vertex of four edges or more between plane end faces, two side edges read against two planes.
 - Tests: scx-blend `side_edges.rs` `a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it` (split bodies too),
-  `a_round_past_a_short_level_edge_ends_on_the_level_plane_beside_it`.
+  `a_round_past_a_short_level_edge_ends_on_the_level_plane_beside_it`,
+  `a_round_on_a_split_tilted_plane_goes_by_the_rail_that_leaves_its_side`.

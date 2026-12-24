@@ -901,10 +901,13 @@ pub(crate) fn past_short_side(body: &Brep, plan: &Plan) -> Option<ShortSide> {
                         let corner = plan.corner(v)?;
                         let supports = corner::split_faces(plan, r, end);
                         let (holds, flat) = match corner.hold() {
-                            Some(EndHold::Two(f)) => (f, false),
-                            Some(EndHold::Crowded(h)) if h.meets != h.on => (h.face, false),
+                            Some(EndHold::Two(f)) => (Some(f), false),
+                            Some(EndHold::Crowded(h)) if h.meets != h.on => (Some(h.face), false),
                             Some(EndHold::Crowded(_) | EndHold::Nothing) => return None,
-                            None => (plane_over_side(body, corner, supports)?, true),
+                            None => match plane_over_side(body, corner, supports)? {
+                                PlaneHold::One(f) => (Some(f), true),
+                                PlaneHold::Either => (None, true),
+                            },
                         };
                         let (_, ends) = corner::end_faces(body, corner.others(), supports)?;
                         if !flat && one_wall(body, ends, &reach_of(body)?) {
@@ -914,7 +917,7 @@ pub(crate) fn past_short_side(body: &Brep, plan: &Plan) -> Option<ShortSide> {
                             l.end() == end
                                 && ends
                                     .get(l.rail())
-                                    .is_some_and(|&f| f != l.onto() && f != holds)
+                                    .is_some_and(|&f| f != l.onto() && Some(f) != holds)
                         };
                         let leave = *leaves.iter().find(past)?;
                         Some(ShortSide {
@@ -929,14 +932,16 @@ pub(crate) fn past_short_side(body: &Brep, plan: &Plan) -> Option<ShortSide> {
 /// Of two plane end faces, the one whose plane holds the other's side edge, where the other's does
 /// not hold its own (row `PF7331`: a slanted wing beside a stepped one), however many faces the
 /// vertex has between the two (row `PF7669`: undersides split through it): they are not beside the
-/// round. With faces between, two in one plane hold each other's, and the one with the longer side
-/// edge is given; with one edge between, `None` there (row `PF7332` ends that round). `None` at any
-/// other end.
+/// round. With faces between, two in one plane all over the reach of the end ([`one_wall`]) hold each
+/// other's: [`PlaneHold::Either`]. Which of the side edges is too short is the rails' to say
+/// (`crease::held_plane_cap`), not the edges' lengths. With one edge between, `None` there (row
+/// `PF7332` ends that round). `None` at any other end, and where two planes hold each other's side
+/// edge within the tolerance and part farther out.
 pub(crate) fn plane_over_side(
     body: &Brep,
     corner: &Corner,
     supports: [FaceId; 2],
-) -> Option<FaceId> {
+) -> Option<PlaneHold> {
     if corner.kind() != CornerKind::End(EndKind::OnEndFace) {
         return None;
     }
@@ -963,15 +968,22 @@ pub(crate) fn plane_over_side(
         )
     };
     match (holds(ends[0], ends[1])?, holds(ends[1], ends[0])?) {
-        (true, false) => Some(ends[0]),
-        (false, true) => Some(ends[1]),
+        (true, false) => Some(PlaneHold::One(ends[0])),
+        (false, true) => Some(PlaneHold::One(ends[1])),
         (true, true) if middle.len() > 1 => {
-            let long = |f: FaceId| Some(side(f)?.start().point().distance(side(f)?.end().point()));
-            let first = long(ends[0])? >= long(ends[1])?;
-            Some(if first { ends[0] } else { ends[1] })
+            one_wall(body, ends, &reach_of(body)?).then_some(PlaneHold::Either)
         }
         _ => None,
     }
+}
+
+/// Which of two plane end faces holds the other's side edge ([`plane_over_side`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaneHold {
+    /// This one alone.
+    One(FaceId),
+    /// The two are one plane, and either ends the round.
+    Either,
 }
 
 /// The corners of a box that holds the end of any round on `body` between its rails: both end on

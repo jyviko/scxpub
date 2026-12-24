@@ -5441,13 +5441,14 @@ fn held_cut(
     Some(made().ok_or(refused))
 }
 
-/// The end of the concave straight round `r` at `v` on the plane of the end face `g` that holds
-/// the short side edge of the other plane end face `f` ([`crate::free_cap::plane_over_side`], row
-/// PF7331), where the rail over that edge runs on past its far end. The plane beyond falls away
-/// from the edge's line, so the rail ends on that line, inside its own face, and `g`'s plane ends
-/// the round over its whole width. Refused ([`RollWhy::Crowded`]) where the face beyond is no
-/// plane along straight edges, or rises: the round would end on the higher of three planes, which
-/// is not built (solidcore refuses it as too large). `None` at any other end.
+/// The end of the concave straight round `r` at `v` on the plane of an end face that holds the short
+/// side edge of the other plane end face ([`crate::free_cap::plane_over_side`], rows PF7331 and
+/// PF7669), where the rail over a held edge runs on past its far end, measured square to the round's
+/// edge. Past each side edge that a rail leaves, one or both, the plane beyond falls away from the
+/// edge's line, so the rail ends on that line, inside its own face, and the one plane ends the
+/// round over its whole width. Refused ([`RollWhy::Crowded`]) where a face beyond is no plane along
+/// straight edges, or rises: the round would end on the higher of three planes, which is not built
+/// (solidcore refuses it as too large). `None` at any other end.
 fn held_plane_cap(
     body: &Brep,
     plan: &Plan,
@@ -5455,33 +5456,50 @@ fn held_plane_cap(
     v: VertexId,
     tol: f64,
 ) -> Option<Check<Cut>> {
+    use crate::free_cap::PlaneHold;
     let concave = plan
         .chains()
         .get(r.chain)
         .is_some_and(|c| c.bend() == Bend::Concave);
     let c = plan.corner(v).filter(|_| concave)?;
-    let g = crate::free_cap::plane_over_side(body, c, r.faces)?;
+    let hold = crate::free_cap::plane_over_side(body, c, r.faces)?;
     let (_, ends) = crate::corner::end_faces(body, c.others(), r.faces)?;
-    let k = ends.iter().position(|&f| f != g)?;
-    let (f, support, foot) = (*ends.get(k)?, *r.faces.get(k)?, *r.feet.get(k)?);
-    let (at, w) = (body.vertex(v)?.point(), side_end(body, (f, support), v)?);
-    let along = body.vertex(w)?.point() - at;
+    let at = body.vertex(v)?.point();
     let d = unit(at_end(r, v).0)?;
-    let out = unit(along - d * along.dot(d))?;
-    if (foot - along).dot(out) <= tol {
-        return None;
+    // the side edges a rail runs past: the face, its support, the far end, the edge and its way out
+    let mut past = Vec::with_capacity(2);
+    for ((f, support), foot) in ends.into_iter().zip(r.faces).zip(r.feet) {
+        let w = side_end(body, (f, support), v)?;
+        let along = body.vertex(w)?.point() - at;
+        let out = unit(along - d * along.dot(d))?;
+        if (foot - along).dot(out) > tol {
+            past.push((f, support, w, along, out));
+        }
     }
-    let made = || {
+    let is_past = |f: FaceId| past.iter().any(|p| p.0 == f);
+    // the plane is the holding face's, whose rail over the held edge is the one past it; of two in
+    // one plane, a face whose own rail stays on its side edge
+    let g = match hold {
+        PlaneHold::One(g) if ends.iter().any(|&f| f != g && is_past(f)) => g,
+        PlaneHold::Either if !past.is_empty() => {
+            ends.into_iter().find(|&f| !is_past(f)).unwrap_or(ends[0])
+        }
+        PlaneHold::One(_) | PlaneHold::Either => return None,
+    };
+    let falls = |&(f, support, w, along, out): &(FaceId, FaceId, VertexId, Vec3, Vec3)| {
         let (_, p, _, on) = beyond_line(body, (f, support), w)?;
-        let n: Vec3 = match body.face(g)?.surface() {
-            Surface::Plane(g) => g.frame().z().into(),
-            _ => return None,
-        };
         // away from the edge's own line, not only from the level
         let line = unit(along)?;
         let falls = (on - line * (on.dot(out) / line.dot(out))).dot(d) <= 0.0;
-        let plane = matches!(body.face(p)?.surface(), Surface::Plane(_));
-        (plane && falls).then(|| plane_cap(r, v, at, g, n))?
+        Some(falls && matches!(body.face(p)?.surface(), Surface::Plane(_)))
+    };
+    let made = || {
+        let Surface::Plane(plane) = body.face(g)?.surface() else {
+            return None;
+        };
+        past.iter()
+            .all(|p| falls(p) == Some(true))
+            .then(|| plane_cap(r, v, at, g, plane.frame().z().into()))?
     };
     Some(made().ok_or(RollWhy::Crowded { vertex: v }))
 }
