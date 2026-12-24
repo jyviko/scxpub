@@ -160731,3 +160731,21 @@ another angle round the pole.
   does a chamfer (round 9 beside a narrow part 6 long takes 1086.700833 for 1077.909665), as before. Curved walls written as nets do stop at the foot.
 - sampled: none. retries: none. slow-downs: none measured; one normal and one edge tangent at an end whose far face is curved. splits: none added.
 - Tests: `scx-blend/tests/round_past_narrowed_end.rs`, the PR's bar, with its walls curved, and with its narrow edges chamfered or rounded; closed forms.
+### PF8506 as built (12-24)
+
+**A certificate carried onto a face it is not of.** Two rods of radius 5, one chamfered 4/1, lap by 1e-5 with their seams turned by 1e-3 and -5e-4. The intersection's chamfer lens is
+under the resolution and is taken out (`build/lens.rs` `collapse`), and the chamfer's crossing with the plain rod then bounds the chamfered rod's wall. It is up to 5.0e-6 off that wall.
+The edge kept its record of the crossing it was (2.3e-12, `CurveToIntersection`), and the use took its bound from there: `covering` in `scx-brep` `pcurve.rs` passes an edge's record through
+the face's chart where the pcurve is the curve's chart image, which is right only of the faces the record was made on. `collapse` corrected the record only past the resolution.
+
+- **At the writer:** `collapse` has the proved distance to the new wall. The record is now of the curve and the walls it has (`farther`): a certificate of the old crossing, or of the old walls, holds of
+  the wall kept, so the larger of its bound and the new distance is certified as `CurveOnSurfaces`, whatever wider length the record states beside it. That length is never narrowed, a debt or a mark stays,
+  and an edge that states no length still states none. No warning: nothing passed the resolution.
+- **For every other writer:** `covering` reads nine places of a chart image. One farther off than the record asks for a search of the use's own gap, and the search's upper end is what is certified. Nine
+  places within the record prove nothing: it is then taken as it is.
+- **Census** on the base, scx-boolean's lens, sliver, crevice, strip and seam tests, 33 places of each certified use: 9 uses were short, all written by `collapse`, all 5.0e-6 for about 2e-12.
+- perf: nine points of the curve and the surface for each chart image of a recorded edge, and one gap search where they refute the record; not measured.
+- sampled: no new debt. retries: none.
+- Tests: scx-boolean `an_edge_given_another_wall_states_how_far_it_stands_off_it` (both orders, two depths, two ends, read from the rod's axis and radius, the length and the certificate each) and
+  `a_certificate_is_not_kept_for_another_wall` (each kind of record); scx-brep
+  `a_record_of_another_wall_is_not_the_chart_images_gap`.
