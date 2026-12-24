@@ -206,6 +206,36 @@ fn the_first_face_is_the_first_of_pick_from_every_side() {
     assert!(met > 0 && missed > 0, "met {met}, missed {missed}");
 }
 
+/// A block at the origin and far out, met by rays in and beside the planes of its walls that lean
+/// off them by nothing, by a hair or by less than a coordinate can show, from past the top, from
+/// the top and from inside: where a box is entered is then a small difference over a small slope,
+/// and rounds most.
+#[test]
+fn a_ray_that_all_but_runs_along_a_wall_meets_the_first_of_pick() {
+    for far in [0.0, 1e6, 1e9] {
+        let frame = Frame::new(Point3::new(far, -far, far), Vec3::Z, Vec3::X).unwrap();
+        let made = block(&frame, [mm(4.0), mm(3.0), mm(2.5)], &Document::default()).unwrap();
+        let top = Entity::Face(made.faces.top);
+        for lean in [0.0, 5e-324, 1e-17, 1e-9, 1e-5] {
+            for lean in [lean, -lean] {
+                for x in [0.0, 1e-6, 2.0, 4.0] {
+                    for z in [0.5, 2.5, 3.5] {
+                        let o = [far + x, 0.7 - far, far + z];
+                        for aperture in [0.0, 0.1] {
+                            first(&made.body, o, [lean, 0.0, -1.0], aperture);
+                            first(&made.body, o, [1.0, lean, lean], aperture);
+                        }
+                    }
+                }
+                let down = [far + 2.0, 0.7 - far, far + 3.5];
+                let h = first(&made.body, down, [lean, 0.0, -1.0], 0.0).unwrap();
+                assert_eq!(h.entity, top);
+                assert!((h.depth - 1.0).abs() < 1e-6, "{h:?}");
+            }
+        }
+    }
+}
+
 /// A ball of radius 1.5 written as a NURBS face, grazed over its pole, is undecided. A cube stands
 /// before it from one side and past it from the other: `pick` refuses both rays, and `pick_first`
 /// only the one that comes to the ball first.
