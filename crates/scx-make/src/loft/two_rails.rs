@@ -52,6 +52,7 @@ use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use super::build::LoftCertificate;
 use super::error::{LoftError, LoftRefusal};
 use super::guide::{Guides, RailNode, Rounds, Start, Wire, WireAt, check_tolerance, rounds};
+use super::runs::{REMOVAL, spans_apart};
 use super::warp::{point_at, points_of, with_points};
 use crate::Made;
 use crate::error::MakeError;
@@ -299,11 +300,35 @@ impl Guides for Birail<'_> {
     }
 }
 
-/// `c` on `[0, 1]`: its knots mapped linearly, its points and weights kept.
+/// `c` on `[0, 1]`: its knots mapped linearly, its points and weights kept. The mapped knots
+/// round, which bends the curve where a span is only some roundings long: a curve with a span
+/// whose length changes by more than [`REMOVAL`] roundings of it, the share a removed knot may
+/// move a curve by, has its spans taken apart first ([`spans_apart`]), so that a knot that moves
+/// changes the parameter and not the shape.
+///
+/// # Errors
+///
+/// [`LoftRefusal::SpansTooShort`] where two knots come to one number.
+// perf: one pass over the knots' distinct values.
 pub(super) fn unit(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
     let d = c.domain();
     let (a, w) = (d.min(), d.max() - d.min());
-    let knots = c.knots().iter().map(|&k| (k - a) / w).collect();
+    let at = |k: f64| (k - a) / w;
+    let breaks: Vec<f64> = c.knot_vector().breakpoints().map(|(k, _)| k).collect();
+    let spans = || {
+        breaks
+            .windows(2)
+            .filter_map(|s| Some((*s.first()?, *s.last()?)))
+    };
+    if spans().any(|(lo, hi)| at(lo) >= at(hi)) {
+        return Err(LoftError::Refused(LoftRefusal::SpansTooShort));
+    }
+    let bent = spans().any(|(lo, hi)| {
+        ((at(hi) - at(lo)) * w - (hi - lo)).abs() > REMOVAL * f64::EPSILON * (hi - lo)
+    });
+    let apart = if bent { Some(spans_apart(c)?) } else { None };
+    let c = apart.as_ref().unwrap_or(c);
+    let knots = c.knots().iter().map(|&k| at(k)).collect();
     let kv = KnotVector::new(c.degree(), knots)?;
     Ok(NurbsCurve::new(
         kv,

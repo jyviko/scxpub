@@ -56,7 +56,7 @@ use super::two_rails::unit;
 /// How far, in roundings of the curve's own size, removing its joints' knots may move it, all of
 /// them together ([`allowance`]). The pin takes 128 by an estimate; here it is a proved bound,
 /// whose own count of its roundings reaches 30,000 for a rational curve of degree 6.
-const REMOVAL: f64 = 131_072.0;
+pub(super) const REMOVAL: f64 = 131_072.0;
 /// How far besides, in roundings of the curve's largest coordinate: far from the origin a point is
 /// only written to such a rounding, and a knot put in and taken out again leaves a few.
 const PLACE: f64 = 64.0;
@@ -613,7 +613,7 @@ fn allowance(c: &NurbsCurve<3>) -> f64 {
 
 /// `c`, clamped, with every inner knot of full multiplicity, and polynomial where its weights are
 /// all 1.
-fn spans_apart(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
+pub(super) fn spans_apart(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
     let mut c = c.clamped()?;
     if c.weights().is_some_and(|w| w.iter().all(|&w| w == 1.0)) {
         c = NurbsCurve::new(c.knot_vector().clone(), c.points().to_vec(), None)?;

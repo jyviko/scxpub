@@ -532,6 +532,9 @@ pub enum LoftRefusal {
     },
     /// A two-rail sweep's profile ends where it starts.
     ProfileClosed,
+    /// A curve's spans are so short beside its whole parameter range that two of its knots are
+    /// one number on `[0, 1]`, the range a loft's sections share.
+    SpansTooShort,
     /// A section of a loft through curves ends where it starts: it takes open curves.
     SectionClosed {
         /// Which section.
@@ -876,6 +879,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
             Self::Refused(LoftRefusal::SpiralFit { .. }) => "loft_spiral_fit",
             Self::Refused(LoftRefusal::ProfileClosed) => "birail_profile_closed",
+            Self::Refused(LoftRefusal::SpansTooShort) => "loft_spans_too_short",
             Self::Refused(LoftRefusal::SectionClosed { .. }) => "loft_section_closed",
             Self::Refused(LoftRefusal::SectionsTogether { .. }) => "loft_sections_together",
             Self::Refused(LoftRefusal::Degree { .. }) => "loft_sheet_degree",
@@ -1323,6 +1327,11 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::NoCap { section }) => write!(
                 f,
                 "section {section} cannot be capped: the sections are open, or it names no plane"
+            ),
+            Self::Refused(LoftRefusal::SpansTooShort) => write!(
+                f,
+                "a curve has spans too short beside its whole parameter range to be told apart \
+                 on [0, 1]"
             ),
             Self::Refused(LoftRefusal::ProfileClosed) => {
                 write!(
