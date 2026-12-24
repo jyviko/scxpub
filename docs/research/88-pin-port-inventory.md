@@ -153473,3 +153473,22 @@ chamfers at one level (both sets of placings) are right or wrong as on main.
 - sampled: none. retries: none. No pin function was ported.
 - **Cost**, a debug build, 12 operations deep past any lens (M instructions, before and after, on the branch's earlier base, without the 12-24 rule for the pieces of the rim): chamfered rods against longer plain ones 1,358.05 and
   1,358.13; two chamfered 680.85 and 680.94; plain rods 205.68 and 205.78 (+0.05%). The thin lenses themselves were not measured, nor the pin.
+
+## PF7730 as built (12-24): a drafted wall moved more than once has a record
+
+- **Fault.** A drafted wall's record is its definition and its whole placement; the reader fits the unplaced wall and maps that net once. Two ways a
+  wall in memory was not that: (a) a second move mapped a net already mapped; (b) a placed wall run on past its range was fitted where it lay (every generator
+  but a polynomial NURBS one, whose ruled net was already mapped). Where the last bits differed the body was refused (`NoRecord`, `draft_wall`). By (b) a body moved
+  only once was refused after a round that runs a wall on: a slab overhanging a leaning ellipse, the hollow edge between them filled.
+- **Fix** (scx-surface `procedural.rs`). A placed drafted wall holds its unplaced surface (`Rebuilt::Placed`, as a path sweep does); a move maps that net once by
+  the whole placement (`placed_wall`), `Procedural::new` of a placed wall fits it unplaced and maps it, and `reversed` reverses the held surface with the wall: a
+  reversed definition fitted afresh can differ from the net reversed. The record's code and format are unchanged. A wall moved once has the bits it had.
+- The bound grows by one map's norm, not one a move. Moves that come back to the identity give the wall as made.
+- **Memory**: one more surface a moved drafted wall, 544 bytes beside its net. A leaning ellipse's half: 406 points, about 11 KB; a spline piece's: 100 points,
+  about 3 KB. The net is shared with the body moved while that lives.
+- **Operations** whose results on a wall moved twice were refused and now read back: rounds along a rim and up a side, a drafted boss slid along a plate
+  (`direct::move_faces`), linear and circular patterns of a drafted tool. Outsets of the solid stored before too: their faces are nets.
+- **Not built, before or after**: a turn of drafted faces by `move_faces` (`Rotate`, `TurnThenShift`): scx-local refuses a procedural face, scx-offset gives no body.
+- Tests: scx-record `draft.rs` (twice, three times, saved between, reversed before or between, there and back, run on, an older file's bits); scx-rig
+  `moved_draft_walls.rs` (the operations, under Prove and Sample, volumes against closed forms where there is one).
+- sampled: none. retries: none. slow-downs: reversing a moved drafted wall reverses two nets, not one; not measured.
