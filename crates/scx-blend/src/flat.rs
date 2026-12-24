@@ -339,6 +339,45 @@ pub(crate) fn read_as(
     }
 }
 
+/// The plane or the sphere the NURBS surface of `face` is proved to be within `tol` over the
+/// face's uv box ([`scx_surface::recognize`]'s certificate). `None` where neither is proved, or
+/// for another surface.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+///
+/// perf: one recognition a call.
+pub(crate) fn proved_plane_or_ball(
+    body: &Brep,
+    face: FaceId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let s = f.surface();
+    if !matches!(s, Surface::Nurbs(_)) {
+        return Ok(None);
+    }
+    let (Some(over), Some(acc)) = (patch(f), Accuracy::new(Length::from_mm(tol))) else {
+        return Ok(None);
+    };
+    match recognize(s, &over, acc, budget, stop) {
+        Ok(Some(Recognized {
+            surface: r @ (Surface::Plane(_) | Surface::Sphere(_)),
+            deviation,
+            owed,
+            ..
+        })) if owed.is_empty() && deviation <= acc.length() => Ok(Some(r)),
+        Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
+        Err(SurfaceError::Stopped) => Err(Halt::Stopped),
+        Ok(_) | Err(_) => Ok(None),
+    }
+}
+
 /// The plane `face`'s whole surface is, past the face too: a plane as it is, or a NURBS
 /// surface proved within `tol` of one over its whole domain (the pin's `is_planar` on the
 /// surface). For a step that uses the surface past the face. `None` for any other surface, a

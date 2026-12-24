@@ -155382,3 +155382,48 @@ well, were still refused as a thin wall.
   `vivianis_solid_on_two_nets_is_right_or_refused_by_name` (scx-boolean, the nine);
   `a_pole_contact_taken_out_leaves_the_places_of_the_others` (scx-ssi, nine layouts);
   `pole_fans` (scx-boolean) and `pole_turns` (scx-brep), the two causes by themselves, and a whole loop on a ball that keeps the step when its turn is taken out. The cuts themselves are built only with `PF7503`'s node.
+## PF6508, PF6451 as built (2026-12-24, area-lab-ball-nets-4): the ring route on nets, where geometry is promoted
+
+- Case: the ball cut by a cube, its faces written as rational nets (`box_sphere_cap`). The arcs stay circles. scx refused the blends of the
+  ring route there below the touch, and at the touch built the rolling ball's body (7700.942481508 for round 1, 7719.685182923 for 0.25) in
+  place of the sharp line (decision D97). The pin refuses them on nets.
+- With promotion on (the default, `Settings::disable_geometry_promotion` off, row PF6194): `crease/nets.rs` reads each net beside a picked circle
+  once, up front, as the plane or the ball it is proved to be (`flat.rs` `proved_plane_or_ball`, the recognizer's certificate, nothing owed). The
+  route decides and measures from that. `touching_faces` reads the nets at the vertex the same way before it asks whether two rims touch, and an
+  arc the plan has no trace of takes its definition from the same readings (`blend_of`).
+- `scx-boolean` `Readings::one_ball`: two faces on one ball, one of them a net proved to be it, are one surface as `same_sphere` finds two
+  analytic ones: centres, radii and the nets' bounds together within the coincidence. The general intersector's lattice had no point in a round's
+  narrow ring (`ThinWall`, `Unresolved`). It reaches any Boolean: a net ball and an analytic ring of it from height 4.6 to 5.4 was refused.
+- `without_rewritten`: the Boolean writes every net of its result as the plane or ball it is, and the check of what a region reached took each
+  for a face the round had cut (`Blocked`). A net face only written so, its loops and edges' curves as they were, is left out.
+- With promotion off none of this is asked (112's table): a net is a net, the ring route does not take the plan, and main's answers stand, each
+  a refusal: `CornerSolve` past the edges' end, `Touching` or `FaceClosesToPoint` at the touch, `NotPlane` or `TooLarge` below it. The lab's
+  `*_nurbs` points of `box_sphere_cap` run so and stay known failures of their rows. Owed: the rounds built from the nets and the stored rims.
+- Left (PF7874): the touch's rounds build on the nets of a body made under Sample; on those of the body made under Prove they are refused.
+- pin-shape: none, the pin refuses. sampled: none new. retries: none. slow-downs: one certificate a net beside a picked circle and a pass over the
+  replaced faces' edges on each region's Boolean, with promotion on only.
+- Tests: scx-blend `arcs_used_up::blends_on_nets_meet_as_on_the_ball_they_are_where_promoted`, scx-boolean
+  `net_on_its_ball::a_net_is_its_ball_only_where_the_operation_promotes`, both with promotion on and off.
+
+## PF7547 as built (2026-12-24, area-lab-ball-nets-4): rounds that only just cross are refused by name
+
+- Case: the cube of half side 10 and the ball of radius 13.4 in common, the six circles rounded. The rounds meet at 1.791674. From 1.792 to 1.8
+  scx answered, under Sample, with a body that is not a manifold (`VertexNotManifold`, up to 1.7984 `EdgesWithinCoincidence` too) at the right
+  volume. The pin refuses 1.7925, 1.795 and 1.8 (`NoRoom`, docs/12 `pin-ball-rim-circles-blend-stops-where-they-cross`).
+- `rings.rs` `lens` gives the depth of the lens between two rounds in closed form from their circles, before anything is cut: 2.4e-6 at 1.795 and
+  9.97e-6 at 1.7984, the gaps the Full check had measured. No deeper than two zones (2e-5) it is refused, `RollWhy::LensUnresolved`, in both
+  modes, and on nets read as the ball.
+- Not refused: rounds that stop up to one zone short of each other, rims that just meet, and a lens thinner than the rounding of the ball's
+  points (16 eps R, 5e-14), which is the same. Main builds the first two at the ring's own volume, and some of the third (all it builds are
+  under 1.1e-14 deep, sizes to 1e-7 past meeting at R 12.6 to 14). These answer as on main.
+- The limit is measured, not proved. Under Sample, nine ball radii from 12 to 14.1 and 16 depths from 1e-6 to 5e-3: before the refusal R 12 was
+  refused at every depth; of the other 40 sizes under 2e-5, 22 were unsound, 18 refused and none sound; of the 88 at 2e-5 and deeper none was
+  unsound. It is a stop for the reported fault and promises nothing past it.
+- `insert.rs` `blend_turned` no longer reads the refusal as two bands between opposite walls, which called it `TooLarge` with no size.
+- Owed: the body itself (PF7980). Its sharp line is real, 0.4 mm long at 1.795.
+- Seen beside it, on main too and not changed: a strip of ball between one and two zones wide left between two rounds comes out as a body that is
+  not a manifold, in both modes (R 13.4 at 1.2e-5 and 2e-5 short of meeting, R 14 the same, R 12.6 at 1e-5 and 1.2e-5: strips 1.02e-5 to
+  1.91e-5; at 2.35e-5 and wider, and at 9.6e-6 and narrower, the bodies are sound).
+- pin-shape: none. sampled: none. retries: none. slow-downs: none.
+- Tests: scx-blend `arcs_used_up::rounds_that_only_just_cross_are_refused_by_name`, `rounds_that_just_meet_or_stand_a_hair_apart_are_built`,
+  `rounds_past_meeting_by_less_than_rounding_are_no_lens`.

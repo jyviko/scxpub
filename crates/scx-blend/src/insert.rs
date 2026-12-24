@@ -6286,9 +6286,18 @@ fn blend_turned(
         // not size, and the overflow goes on as before, as does one whose bands do not meet.
         // perf: the bands' search runs once on such a refusal, only where two asked edges
         // share a face and no vertex (measured in the PF4208 slice's 88 section)
-        // (a chamfer's foot judged for the wall's route, row PF6951, goes there as it is)
+        // (a chamfer's foot judged for the wall's route, row PF6951, goes there as it is; so
+        // does a lens between two rounds of one ball, row PF7547: how far they run together is
+        // measured there, and the bands' fit is of walls, not of the ball between two rims)
         Err(e @ InsertError::Unrolled { .. })
-            if wall_stopped(asks, &e, opts).is_none() && bands_share_a_face(body, asks) =>
+            if !matches!(
+                &e,
+                InsertError::Unrolled {
+                    why: RollWhy::LensUnresolved { .. },
+                    ..
+                }
+            ) && wall_stopped(asks, &e, opts).is_none()
+                && bands_share_a_face(body, asks) =>
         {
             match walls_meeting(body, asks, carry, cx)? {
                 Some(refused) => return Err(refused),
