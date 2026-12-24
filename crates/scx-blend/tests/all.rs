@@ -227,6 +227,7 @@ mod mixed_vertices;
 mod mixed_wrap;
 mod moved;
 mod moved_plate_round;
+mod narrow_wall_strip;
 mod near_straight;
 mod neck_under_round;
 mod neighbour;
