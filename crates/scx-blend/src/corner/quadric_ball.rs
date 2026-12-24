@@ -182,6 +182,26 @@ struct Free {
     at: Point3,
 }
 
+/// A free face's surface about a foot (row `PF8464`): a net read through every span a box meets, so
+/// a box over a knot line is not taken for one span's, and one over a crease is refused
+/// ([`Patch::jet_over_pieces`]); another kind by its formula at the foot.
+struct Pieces<'s> {
+    surface: &'s Surface,
+    at: Patch<'s>,
+}
+
+impl Pieces<'_> {
+    /// The jet over `u x v`; `None` where no one enclosure serves a root's proof there.
+    fn jet(&self, u: Ivl, v: Ivl) -> Option<Jet<Ivl>> {
+        match self.surface {
+            Surface::Nurbs(_) => {
+                Patch::jet_over_pieces(self.surface, u, v, &mut Budget::unlimited()).ok()?
+            }
+            _ => self.at.jet(u, v),
+        }
+    }
+}
+
 /// The most secant steps to the radius at which a law's ball is the corner's.
 const LAW_STEPS: usize = 40;
 
@@ -343,7 +363,7 @@ impl Free {
         let x = root?;
         let (_, columns) = foot_system(&self.jet_at(x)?, self.at, c);
         let inverse = columns.inverse_of_columns()?;
-        let patch = Patch::at(&self.surface, Point2::new(x[0], x[1]))?;
+        let patch = self.pieces([x[0], x[1]])?;
         let centre = Vec3::new(held[0], held[1], held[2]);
         let over = |[u, v]: [Ivl; 2]| Some(foot_system(&patch.jet(u, v)?, self.at, centre));
         let Ok(feet) = krawczyk_region(
@@ -364,6 +384,14 @@ impl Free {
         }
         let n = self.surface.normal(Point2::new(x[0], x[1]), ABOVE)?;
         Some(n.as_vec() * self.sign)
+    }
+
+    /// The surface about `x`, to be read over a Krawczyk test's boxes.
+    fn pieces(&self, [u, v]: [f64; 2]) -> Option<Pieces<'_>> {
+        Some(Pieces {
+            surface: &self.surface,
+            at: Patch::at(&self.surface, Point2::new(u, v))?,
+        })
     }
 
     /// The surface's jet at `x` in `f64`, `None` where a partial is missing.
@@ -820,7 +848,7 @@ impl Faces {
         let j = free.jet_at(x)?;
         let (_, columns, c) = beside(&j, sign, at, by, &a, &b);
         let inverse = columns.inverse_of_columns()?;
-        let patch = Patch::at(&free.surface, Point2::new(x[0], x[1]))?;
+        let patch = free.pieces([x[0], x[1]])?;
         let over = |y: [Ivl; 2]| {
             let [u, v] = y;
             patch.jet(u, v).map(|j| beside(&j, sign, at, by, &a, &b))
@@ -871,8 +899,8 @@ impl Faces {
         let (_, columns, c) = between((&ja, a.sign), (&jb, b.sign), at, by, &q);
         let inverse = columns.inverse_of_columns()?;
         let [u, v, s, t] = x;
-        let pa = Patch::at(&a.surface, Point2::new(u, v))?;
-        let pb = Patch::at(&b.surface, Point2::new(s, t))?;
+        let pa = a.pieces([u, v])?;
+        let pb = b.pieces([s, t])?;
         let over = |y: [Ivl; 4]| {
             let [u, v, s, t] = y;
             let (ja, jb) = (pa.jet(u, v)?, pb.jet(s, t)?);
@@ -934,9 +962,9 @@ impl Faces {
         let inverse = columns.inverse_of_columns()?;
         let [u0, v0, u1, v1, u2, v2] = x;
         let [a, b, cc] = free;
-        let pa = Patch::at(&a.surface, Point2::new(u0, v0))?;
-        let pb = Patch::at(&b.surface, Point2::new(u1, v1))?;
-        let pc = Patch::at(&cc.surface, Point2::new(u2, v2))?;
+        let pa = a.pieces([u0, v0])?;
+        let pb = b.pieces([u1, v1])?;
+        let pc = cc.pieces([u2, v2])?;
         let over = |y: [Ivl; 6]| {
             let [u0, v0, u1, v1, u2, v2] = y;
             let (ja, jb, jc) = (pa.jet(u0, v0)?, pb.jet(u1, v1)?, pc.jet(u2, v2)?);

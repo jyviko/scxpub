@@ -12,6 +12,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Plane, Sphere, Surface};
@@ -617,4 +618,45 @@ fn the_march_ends_at_a_proved_crossing_node_without_making_another() {
             }
         }
     }
+}
+
+/// Row `PF8464`: a net of period `3/8 + 2e` climbs 1 in `2^-30` up to its knot `1/4 + e`, whose line on turn -3
+/// is written `3e` below where it stands: the surface there is still on the climb, `3 / 2^24` under
+/// the top. A plane at that height meets it at the line; one `2^-20` under the top does not.
+#[test]
+fn a_point_on_a_line_that_rounds_meets_the_plane_through_it() {
+    let e = 0.25 * f64::EPSILON;
+    let (k, p) = (0.25 + e, 0.375 + 2.0 * e);
+    let u = vec![0.0, 0.0, k - fmath::powi(2.0, -30), k, 0.3125, p, p];
+    let z = [0.0, 0.0, 1.0, 1.0, 0.0];
+    let points = z.iter().flat_map(|&z| [[0.0, 0.0, z], [0.0, 1.0, z]]);
+    let n = scx_nurbs_surface::NurbsSurface::new(
+        scx_nurbs::KnotVector::new(1, u).unwrap(),
+        scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs_surface::Net::new(5, 2, points.collect()).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_period(scx_nurbs_surface::ParamAxis::U)
+    .unwrap();
+    let s = Surface::Nurbs(std::sync::Arc::new(n));
+    let line = k + -3.0 * p;
+    let at = s.point(Point2::new(line, 0.4));
+    assert!(
+        (1.0 - at.z - 3.0 * fmath::powi(2.0, -24)).abs() < 1e-12,
+        "{}",
+        at.z
+    );
+    let e = Extent2d::from_bounds(-2.0, 0.0, 2.0, 1.0).unwrap();
+    let meets = |z: f64| {
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let plane = Surface::Plane(Plane::new(f.unwrap()));
+        Tracer::new([&s, &plane], [e, e], TOL, 2.0).meets(&[line, 0.4, 0.0, 0.4])
+    };
+    assert_eq!(meets(at.z), Some(true));
+    assert_eq!(meets(1.0 - fmath::powi(2.0, -20)), Some(false));
 }

@@ -177,11 +177,76 @@ impl OnCopy {
 }
 
 impl OnCopy {
+    /// [`OnCopy::own`], an end written on the piece's own line taken out to the exact knot (row
+    /// `PF8464`). A copy's lines are rounded as written, so two boxes cut at one and moved home
+    /// left a sliver between the knot and the line that neither held in its own formula. Taken
+    /// out so, the boxes of a range cut at its lines hold the whole surface between them, each on
+    /// one smooth formula; a point whose parameter is within a line's rounding of it
+    /// ([`NurbsSurface::line_off`]) may be in the box beside its own.
+    fn cell(&self, n: &NurbsSurface<3>, uv: [Ivl; 2]) -> [Ivl; 2] {
+        let own = self.own(n, uv);
+        if self.turns == [0.0; 2] {
+            return own;
+        }
+        let ([u, v], [own_u, own_v]) = (uv, own);
+        let [su, sv] = self.spans;
+        let [tu, tv] = self.turns;
+        [
+            to_the_knots(
+                n,
+                ParamAxis::U,
+                CopySpan {
+                    span: su,
+                    turns: tu,
+                },
+                u,
+                own_u,
+            ),
+            to_the_knots(
+                n,
+                ParamAxis::V,
+                CopySpan {
+                    span: sv,
+                    turns: tv,
+                },
+                v,
+                own_v,
+            ),
+        ]
+    }
+
     /// The point `at` on the net's own copy, rounded: a point to expand the piece's formula about.
     pub(crate) fn home(&self, n: &NurbsSurface<3>, at: Point2) -> Point2 {
         let [u, v] = self.own(n, [Ivl::from(at.x), Ivl::from(at.y)]);
         Point2::new(u.mid(), v.mid())
     }
+}
+
+/// `own`, the box `x` along `axis` moved home from the piece `on`, taken out to the knots whose
+/// lines `x` ends on ([`OnCopy::cell`]).
+fn to_the_knots(n: &NurbsSurface<3>, axis: ParamAxis, on: CopySpan, x: Ivl, own: Ivl) -> Ivl {
+    let knots = n.formula().knot_vector(axis).knots();
+    let (Some(&a), Some(&b)) = (knots.get(on.span), knots.get(on.span + 1)) else {
+        return own;
+    };
+    // Short of the knot by no more than a line's rounding, and as written not on the piece from
+    // that side: the end is the line.
+    let short = |gap: f64, t: f64, k: f64, side: Approach| {
+        gap > 0.0
+            && gap <= 8.0 * f64::EPSILON * t.abs().max(k.abs())
+            && n.copy_span(axis, t, side).is_some_and(|s| s != on)
+    };
+    let lo = if short(own.lo - a, x.lo, a, Approach::Below) {
+        a
+    } else {
+        own.lo
+    };
+    let hi = if short(b - own.hi, x.hi, b, Approach::Above) {
+        b
+    } else {
+        own.hi
+    };
+    Ivl::new(lo, hi)
 }
 
 impl From<[CopySpan; 2]> for OnCopy {
@@ -289,11 +354,260 @@ pub struct Patch<'s> {
     home: Home,
 }
 
+/// Whether the first partials of `n` are continuous across every line of `axis` in `x`, by the
+/// knots' multiplicities: never told of a cut, nor where the spans cannot be told.
+fn joins_smoothly(n: &NurbsSurface<3>, axis: ParamAxis, x: Ivl) -> bool {
+    let Some(met) = spans_over(n, axis, x) else {
+        return false;
+    };
+    let kv = n.formula().knot_vector(axis);
+    met.iter().zip(met.iter().skip(1)).all(|(a, b)| {
+        a.turns == b.turns
+            && kv
+                .knots()
+                .get(b.span)
+                .is_some_and(|&k| kv.multiplicity(k) < kv.degree())
+    })
+}
+
+/// The pieces of a surface that hold points of one box ([`Met::of`]), themselves and not their
+/// number: a box may lie on one piece and its middle round onto the line it ends on, and
+/// [`Patch::at`] the middle is then the piece past it (row `PF8464`).
+#[derive(Clone, Debug)]
+pub(crate) struct Met<'s> {
+    pieces: Vec<Patch<'s>>,
+    /// The box asked for.
+    ends: [Ivl; 2],
+    /// The box the pieces are over: the one asked for, with what [`Met::as_read`] adds.
+    over: [Ivl; 2],
+    /// How far `over` runs past `ends` at most, along each direction.
+    past: [f64; 2],
+}
+
+/// How far at most the parameter `t` of `n` along `axis` is from the one its point is read at
+/// ([`NurbsSurface::home`]), whole periods apart: the rounding of the way home, nought where it
+/// has none.
+fn read_off(n: &NurbsSurface<3>, axis: ParamAxis, t: f64) -> f64 {
+    let Some(p) = n.period(axis) else {
+        return 0.0;
+    };
+    let (read, _) = n.home(axis, t, Approach::Above);
+    let own = n.turned_home(axis, ((t - read) / p).round(), Ivl::from(t));
+    if own.lo == read && own.hi == read {
+        return 0.0;
+    }
+    (own - Ivl::from(read)).mag()
+}
+
+impl<'s> Met<'s> {
+    /// The pieces of `surface` the box `u x v` meets, as [`Patch::jet1_over_pieces`] tells them
+    /// (another kind's one, [`Patch::at`]'s at the middle). Each past the first is charged to
+    /// `budget`. `None` where they cannot be told.
+    pub(crate) fn of(
+        surface: &'s Surface,
+        [u, v]: [Ivl; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<Self>, Exhausted> {
+        let Surface::Nurbs(n) = surface else {
+            let one = Patch::at(surface, Point2::new(u.mid(), v.mid()));
+            return Ok(one.map(|p| Self {
+                pieces: vec![p],
+                ends: [u, v],
+                over: [u, v],
+                past: [0.0; 2],
+            }));
+        };
+        let (Some(us), Some(vs)) = (
+            spans_over(n, ParamAxis::U, u),
+            spans_over(n, ParamAxis::V, v),
+        ) else {
+            return Ok(None);
+        };
+        let many = (us.len() as u64).saturating_mul(vs.len() as u64);
+        budget.charge(many.saturating_sub(1))?;
+        let pieces = us
+            .iter()
+            .flat_map(|&su| {
+                vs.iter().map(move |&sv| Patch {
+                    surface,
+                    home: Home::Span(OnCopy::from([su, sv])),
+                })
+            })
+            .collect();
+        Ok(Some(Self {
+            pieces,
+            ends: [u, v],
+            over: [u, v],
+            past: [0.0; 2],
+        }))
+    }
+
+    /// [`Met::of`] the box and every parameter a point of it is read at: a parameter on a copy is
+    /// taken home with a rounding ([`NurbsSurface::home`]), so a point next to a line, inner knot
+    /// or cut, may be read past it, on a span the box does not meet (t2 1273N). The reading only
+    /// ever runs on with the parameter, so what the two ends of a side are read at bounds the rest.
+    /// The box itself where nothing rounds.
+    pub(crate) fn as_read(
+        surface: &'s Surface,
+        ends: [Ivl; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<Self>, Exhausted> {
+        let Surface::Nurbs(n) = surface else {
+            return Self::of(surface, ends, budget);
+        };
+        let [(u, pu), (v, pv)] =
+            [(ParamAxis::U, ends[0]), (ParamAxis::V, ends[1])].map(|(axis, x)| {
+                let past = read_off(n, axis, x.lo).max(read_off(n, axis, x.hi));
+                if past == 0.0 {
+                    return (x, past);
+                }
+                let by = Ivl::from(past);
+                let (lo, hi) = (Ivl::from(x.lo) - by, Ivl::from(x.hi) + by);
+                (lo.hull(hi), past)
+            });
+        Ok(Self::of(surface, [u, v], budget)?.map(|met| Self {
+            ends,
+            past: [pu, pv],
+            ..met
+        }))
+    }
+
+    /// The part `u x v` of the box asked for, out to the box the pieces are over.
+    pub(crate) fn out(&self, [u, v]: [Ivl; 2]) -> [Ivl; 2] {
+        [u.hull(self.over[0]), v.hull(self.over[1])]
+    }
+
+    /// The most a point read past the box asked for is from the box, the pieces' first partials
+    /// there at most `su` and `sv` long; what it steps by at a cut is [`Met::step`]'s.
+    pub(crate) fn travel(&self, [su, sv]: [f64; 2]) -> f64 {
+        let [pu, pv] = self.past.map(Ivl::from);
+        if self.past == [0.0; 2] {
+            return 0.0;
+        }
+        (pu * Ivl::from(su) + pv * Ivl::from(sv)).hi
+    }
+
+    /// The one piece the whole box lies on; `None` where it meets more.
+    pub(crate) fn one(&self) -> Option<&Patch<'s>> {
+        match self.pieces.as_slice() {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+
+    /// The hull of the pieces' point and first partials over `u x v`, a part of the box.
+    pub(crate) fn jet1(&self, u: Ivl, v: Ivl) -> Option<Jet1> {
+        self.over(|p| p.jet1(u, v), |a, b| a.hull(&b))
+    }
+
+    /// `each` of the pieces, joined; `None` where one has none.
+    fn over<J>(
+        &self,
+        each: impl Fn(&Patch<'s>) -> Option<J>,
+        join: impl Fn(J, J) -> J,
+    ) -> Option<J> {
+        let mut out: Option<J> = None;
+        for p in &self.pieces {
+            let j = each(p)?;
+            out = Some(match out {
+                None => j,
+                Some(o) => join(o, j),
+            });
+        }
+        out
+    }
+
+    /// The most a point of the closed box is from the formulas its pieces are read by, by the steps
+    /// of the surface, which no partial counts: nothing across an inner knot, where the pieces
+    /// share a point, and at the cut of a net with a period the distance its proof left its two
+    /// ends apart ([`NurbsSurface::cut_gap`]).
+    ///
+    /// A box on one copy pays too where the point at an end of it is read on the copy beside
+    /// ([`NurbsSurface::home`]): at the cut itself, which is read from above, on the row the next
+    /// copy begins with, and next to it, where taking the parameter home rounds over the cut. The
+    /// reading only ever runs on with the parameter, so where neither end is read so, no point
+    /// between them is.
+    ///
+    /// `None` where that has no bound: none for the net, a box past the domain across the cut,
+    /// where the bound does not hold, or a period that is not the domain's length to the bit, so a
+    /// copy does not begin where the one below it ends.
+    pub(crate) fn step(&self) -> Option<f64> {
+        let Some(Surface::Nurbs(n)) = self.pieces.first().map(|p| p.surface) else {
+            return Some(0.0);
+        };
+        let of = n.formula();
+        let ([u, v], [over_u, over_v]) = (self.ends, self.over);
+        let mut sum = 0.0;
+        for (k, axis, x, across, y) in [
+            (0, ParamAxis::U, u, ParamAxis::V, over_v),
+            (1, ParamAxis::V, v, ParamAxis::U, over_u),
+        ] {
+            let turns = self.pieces.iter().filter_map(|p| match p.home {
+                Home::Span(on) => on.turns.get(k).copied(),
+                Home::Arc(_) => None,
+            });
+            let (lo, hi) = turns.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| {
+                (lo.min(t), hi.max(t))
+            });
+            let (a, b) = of.knot_vector(axis).ends();
+            // `t` of the copy `turns` is read at the other end of the net than it lies by
+            let beside = |t: f64, turns: f64| {
+                n.period(axis).is_some_and(|p| {
+                    let (read, _) = n.home(axis, t, Approach::Above);
+                    (Ivl::from(read) - n.turned_home(axis, turns, Ivl::from(t))).mag() > 0.5 * p
+                })
+            };
+            let ends = u8::from(beside(x.lo, lo)) + u8::from(beside(x.hi, hi));
+            let steps = hi - lo + f64::from(ends);
+            if steps == 0.0 {
+                continue;
+            }
+            // the net's own end is its knot; a copy's is a period from it
+            if (lo != 0.0 || hi != 0.0)
+                && of.param_domain(axis).turned_back(Ivl::from(b), 1.0) != Ivl::from(a)
+            {
+                return None;
+            }
+            // ends equal to the bit cost nothing, not the least outward rounding
+            let gap = of.cut_gap(axis)?;
+            if gap == 0.0 {
+                continue;
+            }
+            let (c, d) = of.knot_vector(across).ends();
+            if of.period(across).is_none() && !(c <= y.lo && y.hi <= d) {
+                return None;
+            }
+            sum = (Ivl::from(sum) + Ivl::from(steps) * Ivl::from(gap)).hi;
+        }
+        Some(sum)
+    }
+}
+
+/// The pieces of `s` that hold points of the box `u x v`, as many as [`Patch::jet1_over_pieces`]
+/// reads (1 for another kind); `None` where they cannot be told.
+pub fn pieces_met(s: &Surface, u: Ivl, v: Ivl) -> Option<usize> {
+    let Surface::Nurbs(n) = s else {
+        return Some(1);
+    };
+    let along = |axis, x| spans_over(n, axis, x).map(|met| met.len());
+    Some(along(ParamAxis::U, u)?.saturating_mul(along(ParamAxis::V, v)?))
+}
+
 impl<'s> Patch<'s> {
     /// The patch of `surface` over the piece `uv`; `None` when a NURBS span cannot be found
     /// (a parameter not finite).
     pub fn new(surface: &'s Surface, uv: &Extent2d) -> Option<Self> {
-        Self::at(surface, uv.mid())
+        // The middle of two neighbouring `f64` rounds onto one of them: where that is the upper
+        // end, and a line, the piece above it is not the box's (row `PF8464`).
+        let (m, lo, hi) = (uv.mid(), uv.min(), uv.max());
+        let side = |lo: f64, m: f64, hi: f64| {
+            if lo < m && m == hi {
+                Approach::Below
+            } else {
+                Approach::Above
+            }
+        };
+        Self::at_from(surface, m, [side(lo.x, m.x, hi.x), side(lo.y, m.y, hi.y)])
     }
 
     /// The patch of `surface` whose home holds the point `m` (the knot span above it, or the
@@ -318,6 +632,14 @@ impl<'s> Patch<'s> {
     pub(crate) fn own(&self, uv: [Ivl; 2]) -> [Ivl; 2] {
         match (self.surface, self.home) {
             (Surface::Nurbs(n), Home::Span(piece)) => piece.own(n, uv),
+            _ => uv,
+        }
+    }
+
+    /// The box `uv` as the jets read it ([`OnCopy::cell`]).
+    fn cell(&self, uv: [Ivl; 2]) -> [Ivl; 2] {
+        match (self.surface, self.home) {
+            (Surface::Nurbs(n), Home::Span(piece)) => piece.cell(n, uv),
             _ => uv,
         }
     }
@@ -380,32 +702,63 @@ impl<'s> Patch<'s> {
         v: Ivl,
         budget: &mut Budget,
     ) -> Result<Option<Jet1>, Exhausted> {
-        let Surface::Nurbs(n) = surface else {
-            let mid = Point2::new(u.mid(), v.mid());
-            return Ok(Patch::at(surface, mid).and_then(|p| p.jet1(u, v)));
-        };
-        let (Some(us), Some(vs)) = (
-            spans_over(n, ParamAxis::U, u),
-            spans_over(n, ParamAxis::V, v),
-        ) else {
+        Patch::over_met(surface, [u, v], budget, |p| p.jet1(u, v), |a, b| a.hull(&b))
+    }
+
+    /// [`Patch::jet1_over_pieces`], each piece's enclosure [`Patch::jet1_tight`]'s: the bits of the
+    /// one piece's where the box meets one (row `PF8464`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Patch::jet1_over_pieces`].
+    pub fn jet1_tight_over_pieces(
+        surface: &Surface,
+        u: Ivl,
+        v: Ivl,
+        budget: &mut Budget,
+    ) -> Result<Option<Jet1>, Exhausted> {
+        Patch::over_met(
+            surface,
+            [u, v],
+            budget,
+            |p| p.jet1_tight(u, v),
+            |a, b| a.hull(&b),
+        )
+    }
+
+    /// The jet over `u x v` through every piece the box meets, for a Krawczyk test of a system
+    /// that reads the first partials too, whose derivative reads the second (row `PF8464`): the
+    /// first partials have to be continuous over the box for the mean value theorem to hold.
+    /// `Ok(None)` where they may not be: a line in the box repeated as often as the degree or
+    /// more, or a cut of the surface, across which nothing records how it closes. A box inside
+    /// one span is [`Patch::jet`]'s, bit for bit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Patch::jet1_over_pieces`].
+    pub fn jet_over_pieces(
+        surface: &Surface,
+        u: Ivl,
+        v: Ivl,
+        budget: &mut Budget,
+    ) -> Result<Option<Jet>, Exhausted> {
+        if let Surface::Nurbs(n) = surface
+            && !(joins_smoothly(n, ParamAxis::U, u) && joins_smoothly(n, ParamAxis::V, v))
+        {
             return Ok(None);
-        };
-        let pieces = (us.len() as u64).saturating_mul(vs.len() as u64);
-        budget.charge(pieces.saturating_sub(1))?;
-        let mut hull: Option<Jet1> = None;
-        for &su in &us {
-            for &sv in &vs {
-                let patch = Patch {
-                    surface,
-                    home: Home::Span(OnCopy::from([su, sv])),
-                };
-                let Some(j) = patch.jet1(u, v) else {
-                    return Ok(None);
-                };
-                hull = Some(hull.map_or(j, |h| h.hull(&j)));
-            }
         }
-        Ok(hull)
+        Patch::over_met(surface, [u, v], budget, |p| p.jet(u, v), |a, b| a.hull(&b))
+    }
+
+    /// `each` of the pieces `uv` meets, joined ([`Patch::jet1_over_pieces`]).
+    fn over_met<J>(
+        surface: &'s Surface,
+        uv: [Ivl; 2],
+        budget: &mut Budget,
+        each: impl Fn(&Self) -> Option<J>,
+        join: impl Fn(J, J) -> J,
+    ) -> Result<Option<J>, Exhausted> {
+        Ok(Met::of(surface, uv, budget)?.and_then(|met| met.over(each, join)))
     }
 
     /// [`Patch::jet`], a NURBS piece's met with its Bernstein form
@@ -417,7 +770,7 @@ impl<'s> Patch<'s> {
         let j = match (self.surface, self.home) {
             (Surface::Nurbs(n), Home::Span(span)) => jet_of(
                 &n.formula()
-                    .partials_over_piece_tight::<2>(span.spans, span.own(n, [u, v]))
+                    .partials_over_piece_tight::<2>(span.spans, span.cell(n, [u, v]))
                     .ok()?,
             )?,
             _ => return self.jet(u, v),
@@ -430,10 +783,13 @@ impl<'s> Patch<'s> {
     /// only, `None` for any other kind or where the Bernstein form is not available.
     pub fn jet_mapped(&self, u: Ivl, v: Ivl, m: &[[f64; 3]; 3]) -> Option<Jet> {
         let j = match (self.surface, self.home) {
-            (Surface::Nurbs(n), Home::Span(span)) => jet_of(
-                &n.formula()
-                    .partials_over_piece_mapped::<2>(span.spans, span.own(n, [u, v]), m)?,
-            )?,
+            (Surface::Nurbs(n), Home::Span(span)) => {
+                jet_of(&n.formula().partials_over_piece_mapped::<2>(
+                    span.spans,
+                    span.cell(n, [u, v]),
+                    m,
+                )?)?
+            }
             _ => return None,
         };
         j.is_finite().then_some(j)
@@ -445,7 +801,7 @@ impl<'s> Patch<'s> {
         let j = match (self.surface, self.home) {
             (Surface::Nurbs(n), Home::Span(span)) => jet1_of(
                 &n.formula()
-                    .partials_over_piece_tight::<1>(span.spans, span.own(n, [u, v]))
+                    .partials_over_piece_tight::<1>(span.spans, span.cell(n, [u, v]))
                     .ok()?,
             )?,
             _ => return self.jet1(u, v),
@@ -462,7 +818,7 @@ impl<'s> Patch<'s> {
         let j = match (self.surface, self.home) {
             (Surface::Nurbs(n), Home::Span(span)) => n
                 .formula()
-                .partials_over_piece::<4>(span.spans, span.own(n, [u, v]), About::Middle)
+                .partials_over_piece::<4>(span.spans, span.cell(n, [u, v]), About::Middle)
                 .ok()?,
             (Surface::Nurbs(_), Home::Arc(_)) | (_, Home::Span(_)) => return None,
             (s, Home::Arc(near)) => analytic_jet4(s, u, v, near)?,
@@ -482,7 +838,7 @@ impl<'s> Patch<'s> {
         let expansion = match (self.surface, self.home) {
             (Surface::Nurbs(n), Home::Span(span)) => Some(
                 n.formula()
-                    .expansion::<N>(span.spans, span.own(n, [u, v]), About::Middle)
+                    .expansion::<N>(span.spans, span.cell(n, [u, v]), About::Middle)
                     .ok()?,
             ),
             _ => None,
@@ -518,7 +874,7 @@ impl Near<'_, 2> {
         let Some(e) = &self.expansion else {
             return self.patch.jet(u, v);
         };
-        let j = match e.partials_over(self.patch.own([u, v])) {
+        let j = match e.partials_over(self.patch.cell([u, v])) {
             Ok(j) => jet_of(&j)?,
             // Off a one-point direction of the expansion: the box's own enclosure.
             Err(NurbsSurfaceError::Enclosure(EnclosureCause::OffExpansion { .. })) => {
@@ -536,7 +892,7 @@ impl Near<'_, 1> {
         let Some(e) = &self.expansion else {
             return self.patch.jet1(u, v);
         };
-        let j = match e.partials_over(self.patch.own([u, v])) {
+        let j = match e.partials_over(self.patch.cell([u, v])) {
             Ok(j) => jet1_of(&j)?,
             // Off a one-point direction of the expansion: the box's own enclosure.
             Err(NurbsSurfaceError::Enclosure(EnclosureCause::OffExpansion { .. })) => {
@@ -551,7 +907,7 @@ impl Near<'_, 1> {
 fn nurbs_jet(n: &NurbsSurface<3>, piece: OnCopy, uv: [Ivl; 2]) -> Option<Jet> {
     jet_of(
         &n.formula()
-            .partials_over_piece::<2>(piece.spans, piece.own(n, uv), About::Middle)
+            .partials_over_piece::<2>(piece.spans, piece.cell(n, uv), About::Middle)
             .ok()?,
     )
 }
@@ -571,7 +927,7 @@ fn jet_of(j: &SurfaceJet<[Ivl; 3], 2>) -> Option<Jet> {
 fn nurbs_jet1(n: &NurbsSurface<3>, piece: OnCopy, uv: [Ivl; 2]) -> Option<Jet1> {
     jet1_of(
         &n.formula()
-            .partials_over_piece::<1>(piece.spans, piece.own(n, uv), About::Middle)
+            .partials_over_piece::<1>(piece.spans, piece.cell(n, uv), About::Middle)
             .ok()?,
     )
 }
@@ -1255,6 +1611,188 @@ mod tests {
         // on the net's own copy nothing is moved: the span the box lies in alone
         let got = slopes(&s, Ivl::new(0.05, 0.1));
         assert!(got.mag() < 1e-9, "{got:?}");
+    }
+
+    /// Row `PF8464`: the knot `1/4 + e` on turn -3 stands at `-0.875 - 5e` and is written at `-0.875 - 8e`,
+    /// and the span below it climbs 1 in `2^-30`. The two boxes cut at the line as written hold the
+    /// surface at every parameter of either between them, each on one span's formula: moved home
+    /// alone they stopped `3e` short of the knot, and the points between, 2^-24 under the top,
+    /// were in neither.
+    #[test]
+    fn the_two_boxes_cut_at_a_line_that_rounds_hold_the_surface_between_them() {
+        let e = 0.25 * f64::EPSILON;
+        let (k, p) = (0.25 + e, 0.375 + 2.0 * e);
+        let foot = k - scx_num::fmath::powi(2.0, -30);
+        let s = heights(&[0.0, foot, k, 0.3125, p], &[0.0, 0.0, 1.0, 1.0, 0.0]);
+        let line = k + -3.0 * p;
+        assert_eq!(line, -0.875 - 8.0 * e);
+        let v = Ivl::new(0.2, 0.6);
+        let read = |lo: f64, hi: f64| {
+            let uv = Extent2d::from_bounds(lo, v.lo, hi, v.hi).unwrap();
+            let patch = Patch::new(&s, &uv).unwrap();
+            let u = Ivl::new(lo, hi);
+            let near = patch.near::<1>(u, v).unwrap();
+            let by_all = [
+                patch.jet(u, v).unwrap().p,
+                patch.jet1(u, v).unwrap().p,
+                patch.jet_tight(u, v).unwrap().p,
+                patch.jet1_tight(u, v).unwrap().p,
+                near.jet1(u, v).unwrap().p,
+            ];
+            by_all.map(|p| p.z)
+        };
+        let (below, above) = (read(line - 1e-10, line), read(line, line + 0.01));
+        let t = line + 2.0 * e;
+        let z = s.point(Point2::new(t, 0.4)).z;
+        assert!(
+            (1.0 - z - scx_num::fmath::powi(2.0, -24)).abs() < 1e-12,
+            "{z}"
+        );
+        for (a, b) in below.iter().zip(&above) {
+            assert!(
+                a.lo <= z && z <= a.hi || b.lo <= z && z <= b.hi,
+                "{z} in neither {a:?} nor {b:?}"
+            );
+        }
+    }
+
+    /// Row `PF8464`: [`Surface::jet1_over_unless`] takes its box into the net's own copy, outward,
+    /// before it cuts it at the knots, which do not round there: a box that begins past the
+    /// line as written and before the knot holds the slopes of both spans.
+    #[test]
+    fn a_box_taken_home_before_it_is_cut_holds_both_slopes() {
+        let e = 0.25 * f64::EPSILON;
+        let (k, p) = (0.25 + e, 0.375 + 2.0 * e);
+        let foot = k - scx_num::fmath::powi(2.0, -30);
+        let s = heights(&[0.0, foot, k, 0.3125, p], &[0.0, 0.0, 1.0, 1.0, 0.0]);
+        let t = k + -3.0 * p + 2.0 * e;
+        let uv = Extent2d::from_bounds(t, 0.2, t + 0.01, 0.6).unwrap();
+        let steep = scx_num::fmath::powi(2.0, 30);
+        for j in [s.jet1_over_unless(uv, |_| false), s.jet1_over(uv)] {
+            let su = j.unwrap().su.z;
+            assert!(su.lo <= 0.0 && su.hi >= 0.999 * steep, "{su:?}");
+        }
+    }
+
+    /// Row `PF8464`: the middle of `[1/2 - 2^-54, 1/2]` rounds onto the knot 1/2; the piece of that box is
+    /// the climb below it all the same, and of the one from the knot on the fall above it.
+    #[test]
+    fn the_piece_of_a_box_whose_middle_rounds_onto_a_line_is_the_box_s() {
+        let s = heights(&[0.0, 0.5, 1.0], &[0.0, 1.0, 0.0]);
+        for at in [0.0, 1.0, -3.0] {
+            let k: f64 = at + 0.5;
+            // the neighbour whose middle with the knot is the knot
+            let slope = |lo: f64, hi: f64| {
+                let uv = Extent2d::from_bounds(lo, 0.2, hi, 0.6).unwrap();
+                let j = Patch::new(&s, &uv).unwrap();
+                j.jet1(Ivl::new(lo, hi), Ivl::new(0.2, 0.6)).unwrap().su.z
+            };
+            assert!(
+                (slope(k.next_down(), k) - Ivl::from(2.0)).mag() < 1e-9,
+                "{at}"
+            );
+            assert!(
+                (slope(k, k.next_up()) + Ivl::from(2.0)).mag() < 1e-9,
+                "{at}"
+            );
+        }
+    }
+
+    /// Row `PF8464`: a net of period 0.4 whose ends stand 1e-12 apart, as the proof of a period allows.
+    /// The cut on turn 2 is written past its place, so a box ending there is on both copies, and its
+    /// step is that distance; clear of the cut, and on both sides of an inner knot, there is none.
+    #[test]
+    fn a_way_over_a_cut_steps_by_what_its_ends_are_apart() {
+        let s = |end: f64| {
+            let knots = vec![0.0, 0.0, 0.1, 0.2, 0.4, 0.4];
+            let points = [0.0, 0.0, 1.0, end]
+                .iter()
+                .flat_map(|&z| [0.0, 1.0].map(|y| [0.0, y, z]))
+                .collect();
+            let n = NurbsSurface::new(
+                KnotVector::new(1, knots).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                scx_nurbs_surface::Net::new(4, 2, points).unwrap(),
+                None,
+            );
+            let n = n.unwrap().with_stated_period(ParamAxis::U).unwrap();
+            Surface::Nurbs(std::sync::Arc::new(n))
+        };
+        let step = |s: &Surface, u: Ivl| {
+            let met = Met::of(s, [u, Ivl::new(0.2, 0.6)], &mut Budget::unlimited());
+            let met = met.unwrap().unwrap();
+            (met.pieces.len(), met.step().unwrap())
+        };
+        let cut = 3.0 * 0.4;
+        let (apart, joined) = (s(1e-12), s(0.0));
+        let (n, by) = step(&apart, Ivl::new(cut - 1e-3, cut));
+        assert!(n == 2 && (1e-12..1.001e-12).contains(&by), "{n} {by}");
+        assert_eq!(step(&joined, Ivl::new(cut - 1e-3, cut)), (2, 0.0));
+        assert_eq!(step(&apart, Ivl::new(cut - 2e-3, cut - 1e-3)), (1, 0.0));
+        assert_eq!(step(&apart, Ivl::new(0.05, 0.15)), (2, 0.0));
+        // up to the net's own end, one piece and the point of the other row; from the start, none
+        let (n, by) = step(&apart, Ivl::new(0.3, 0.4));
+        assert!(n == 1 && (1e-12..1.001e-12).contains(&by), "{n} {by}");
+        assert_eq!(step(&joined, Ivl::new(0.3, 0.4)), (1, 0.0));
+        assert_eq!(step(&apart, Ivl::new(0.0, 0.05)), (1, 0.0));
+        // the ends' distance is bounded over the domain across only
+        let past = [Ivl::new(0.3, 0.4), Ivl::new(0.5, 1.5)];
+        let met = Met::of(&apart, past, &mut Budget::unlimited());
+        assert_eq!(met.unwrap().unwrap().step(), None);
+    }
+
+    /// t2 1272H: a point next to a cut may be read on the copy beside, by rounding, and the box it
+    /// ends is on one copy. Flat at 0 before the cut and at 1e-9 after it, so a box's own pieces
+    /// give one height to the bit: with the step they hold the point as it is read, at each `f64`
+    /// about each cut. Both ways of rounding over it occur, up on the first net, down on the second.
+    #[test]
+    fn a_box_holds_its_end_as_the_point_there_is_read() {
+        let gap = 1e-9;
+        let (mut up, mut down) = (0, 0);
+        for (a, b) in [(-4.0, 0.0), (1.1, 4.4)] {
+            let w = 0.25 * (b - a);
+            let points = [gap, gap, 1.0, 0.0, 0.0]
+                .iter()
+                .flat_map(|&z| [0.0, 1.0].map(|y| [0.0, y, z]))
+                .collect();
+            let n = NurbsSurface::new(
+                KnotVector::new(1, vec![a, a, a + w, a + 2.0 * w, b - w, b, b]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                scx_nurbs_surface::Net::new(5, 2, points).unwrap(),
+                None,
+            );
+            let n = n.unwrap().with_stated_period(ParamAxis::U).unwrap();
+            let s = Surface::Nurbs(std::sync::Arc::new(n));
+            for turn in -6..8 {
+                let mut t = a + f64::from(turn) * (b - a);
+                for _ in 0..4 {
+                    t = t.next_down();
+                }
+                for _ in 0..9 {
+                    let read = s.point(Point2::new(t, 0.5)).z;
+                    for (below, u) in [
+                        (true, Ivl::new(t - 0.5 * w, t)),
+                        (false, Ivl::new(t, t + 0.5 * w)),
+                    ] {
+                        let ends = [u, Ivl::new(0.2, 0.6)];
+                        let off = |met: &Met<'_>| {
+                            let [u, v] = met.over;
+                            (met.jet1(u, v).unwrap().p.z - Ivl::from(read)).mig()
+                        };
+                        let met = Met::as_read(&s, ends, &mut Budget::unlimited());
+                        let met = met.unwrap().unwrap();
+                        let (by, step) = (off(&met), met.step().unwrap());
+                        assert!(by <= step, "{a} {turn} {t:e} {below}: {by:e} {step:e}");
+                        let alone = Met::of(&s, ends, &mut Budget::unlimited());
+                        if off(&alone.unwrap().unwrap()) > 0.0 {
+                            *(if below { &mut up } else { &mut down }) += 1;
+                        }
+                    }
+                    t = t.next_up();
+                }
+            }
+        }
+        assert!(up > 0 && down > 0, "{up} {down}");
     }
 
     /// t2 1264B: so many periods out that a number of turns and the next are one `f64`, no copy's
