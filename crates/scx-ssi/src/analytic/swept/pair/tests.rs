@@ -463,20 +463,7 @@ fn a_touch_does_not_take_a_crossing_past_a_gap() {
         ];
         let wave = swept(2, &knots, &p, [0.0, 0.0, 8.0]);
         for (a, b) in [(&flat, &wave), (&wave, &flat)] {
-            let walls = |n: &NurbsSurface<3>| {
-                let e = scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0);
-                Wall::of(
-                    (Swept::along(n, ParamAxis::V, TOL).unwrap(), None),
-                    &over(n),
-                    e,
-                )
-            };
-            let (x, y) = (walls(a).unwrap(), walls(b).unwrap());
-            let view = View {
-                e: x.up,
-                w: 1e-11,
-                tol: TOL,
-            };
+            let (view, x, y) = seen(a, b);
             let mut met = view.meets(&x, &y).unwrap();
             met.reverse();
             let mut xs: Vec<f64> = view
@@ -493,6 +480,63 @@ fn a_touch_does_not_take_a_crossing_past_a_gap() {
                 assert!(got[0].abs() < 1e-5, "{start}: {got:?}");
                 assert!((got[1] - root).abs() < 1e-7, "{start}: {got:?} for {root}");
             }
+        }
+    }
+}
+
+/// The walls of the pair as [`pair`] reads them, swept along `z`.
+fn seen(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> (View, Wall, Wall) {
+    let e = scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0);
+    let wall = |n: &NurbsSurface<3>| {
+        let swept = Swept::along(n, ParamAxis::V, TOL).unwrap();
+        Wall::of((swept, None), &over(n), e).unwrap()
+    };
+    let view = View {
+        e,
+        w: 1e-11,
+        tol: TOL,
+    };
+    (view, wall(a), wall(b))
+}
+
+/// A profile that touches a flat at its start, goes off it and turns back, to cross it 1.8e-5
+/// from where it started: the two are near one another and the way between them is not near the
+/// flat. Both rulings or neither, never one.
+#[test]
+fn a_crossing_beside_a_touch_the_long_way_round_is_another() {
+    let flat = polyline(&[[-0.02, 0.0, 0.0], [0.02, 0.0, 0.0]], [0.0, 0.0, 8.0]);
+    // the last span: y = -0.004 u + 0.005 u^2 at x = u - 1.8e-5
+    let last = |u: f64, v: f64| {
+        let m = 0.5 * (u + v);
+        [m - 1.8e-5, 0.005 * u * v - 0.004 * m, 0.0]
+    };
+    let p = [
+        [0.0, 0.0, 0.0],
+        [0.005, 0.0, 0.0],
+        [0.01, 2e-5, 0.0],
+        [0.0, 0.01, 0.0],
+        last(-0.01, -0.01),
+        last(-0.01, 2e-6),
+        last(2e-6, 2e-6),
+    ];
+    let knots = [0.0, 0.0, 0.0, 0.01, 0.01, 0.02, 0.02, 0.03, 0.03, 0.03];
+    let back = swept(2, &knots, &p, [0.0, 0.0, 8.0]);
+    for (a, b) in [(&flat, &back), (&back, &flat)] {
+        let (view, x, y) = seen(a, b);
+        let met = view.meets(&x, &y).unwrap();
+        for at in [0.0, -1.8e-5] {
+            let there = |m: &super::Found| (m.points[0].x - at).abs() < 1e-7;
+            assert!(met.iter().any(there), "nothing met at {at}");
+        }
+        if let Some(kept) = view.once(&x, &y, met) {
+            assert_eq!(kept.len(), 2);
+        }
+        match pair(a, &over(a), b, &over(b), TOL, TOL) {
+            None => {}
+            Some(Intersection::Pieces { curves, points }) => {
+                assert_eq!((curves.len(), points.len()), (2, 0));
+            }
+            other => panic!("{other:?}"),
         }
     }
 }

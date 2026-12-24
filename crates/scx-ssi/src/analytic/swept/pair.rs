@@ -106,6 +106,17 @@ struct Piece {
     hull: Vec<Vec3>,
 }
 
+/// A stretch of a way between two meetings, proved a graph over a direction ([`View::runs`]).
+struct Run {
+    piece: Piece,
+    /// What it covers along the direction.
+    over: [f64; 2],
+    /// Whether it runs along it with the parameter.
+    rising: bool,
+    /// The second derivative of its height.
+    bend: Ivl,
+}
+
 impl Piece {
     /// The side to read `p` from, for the piece's own derivative.
     fn side(&self, p: f64) -> Approach {
@@ -532,11 +543,11 @@ impl View {
                 let beside = self
                     .beside(a, 0, &m, k, reach)
                     .zip(self.beside(b, 1, &m, k, reach));
-                // a touch's long reach holds along the one stretch that is within the tolerance
+                // A touch's long reach holds along the one stretch that is within the tolerance,
+                // and two ends near one another may be far apart along a profile.
                 let shallow = [m.meet.contact, k.meet.contact].contains(&Contact::Tangent);
                 if let Some(((_, x), (_, y))) = &beside
                     && shallow
-                    && (p - q).length() > 2.0 * self.tol
                     && !self.joined(a, b, k, [x.as_slice(), y.as_slice()])?
                 {
                     continue;
@@ -813,70 +824,103 @@ impl View {
     }
 
     /// Whether the profiles stay within the tolerance of one another all the way along `ways`,
-    /// from another meeting to `k`, their heights read over the direction of the first at `k`:
-    /// not where they part past it at a point between, and `None` where neither is proved. A
+    /// from another meeting to `k`: not where they part past it at a point between, and `None`
+    /// where neither is proved, as where a way turns back.
+    ///
+    /// Where both ways keep that near `k` itself there is no more to ask. Else each must be a
+    /// graph over one direction, that of the first at `k`, over which their heights are read. A
     /// height is no further from its chord than its greatest second derivative times an eighth
     /// of the chord's length squared.
     fn joined(&self, a: &Wall, b: &Wall, k: &Found, ways: [&[[f64; 2]]; 2]) -> Option<bool> {
+        let most = self.tol + self.w;
+        // whether the stretch `[lo, hi]` of `c`, in the hull of its points, keeps that near `x`
+        let keeps = |c: &Wall, [lo, hi]: [f64; 2], x: Vec3| -> Option<bool> {
+            if lo >= hi {
+                return Some(true);
+            }
+            let part = c.sw.profile.trimmed(Extent1d::new(lo, hi)?).ok()?;
+            let near = |&p: &[f64; 3]| self.flat(vc(p) - x).length() <= most;
+            Some(part.points().iter().all(near))
+        };
+        let ([way_a, way_b], [at_a, at_b]) = (ways, k.points);
+        let mut short = true;
+        for (c, way, x) in [(a, way_a, at_b), (b, way_b, at_a)] {
+            for &stretch in way {
+                short = short && keeps(c, stretch, x)?;
+            }
+        }
+        if short {
+            return Some(true);
+        }
         let [first, _] = k.slopes;
-        let (o, d) = (
-            self.flat(k.points[0]),
-            Vec3::from(self.flat(first).normalized()?),
-        );
-        let n = self.e.cross(d);
-        // each way's stretches within one span, and what they cover along `d`
-        let runs = |c: &Wall, way: &[[f64; 2]]| -> Option<Vec<(Piece, [f64; 2])>> {
-            let mut out: Vec<(Piece, [f64; 2])> = Vec::new();
-            let mut rising = None;
-            for &[lo, hi] in way {
-                let mut at = lo;
-                let knots = c.sw.profile.knots().iter().copied();
-                for p in knots.filter(|&p| p > lo && p < hi).chain([hi]) {
-                    if p <= at {
+        let d = Vec3::from(self.flat(first).normalized()?);
+        let axes = [d, self.e.cross(d)];
+        let o = self.flat(at_a);
+        let (xs, ys) = (self.runs(a, way_a, o, axes)?, self.runs(b, way_b, o, axes)?);
+        let covers = |runs: &[Run]| {
+            let ends = runs.iter().map(|r| r.over);
+            ends.reduce(|[s, t], [u, v]| [s.min(u), t.max(v)])
+        };
+        let ([s0, s1], [t0, t1]) = (covers(&xs)?, covers(&ys)?);
+        let both = [s0.max(t0), s1.min(t1)];
+        if both[1] < both[0] {
+            return None;
+        }
+        // what one covers past the other's end keeps near that end
+        for (c, runs, other, others) in [(a, &xs, b, &ys), (b, &ys, a, &xs)] {
+            for (end, below) in [(both[0], true), (both[1], false)] {
+                let holds = |r: &&Run| r.over[0] <= end && end <= r.over[1];
+                let there = others.iter().find(holds)?;
+                let x = other.at(&there.piece, self.foot(other, &there.piece, o, d, end)?)?[0];
+                for r in runs {
+                    let past = if below {
+                        r.over[0] < end
+                    } else {
+                        r.over[1] > end
+                    };
+                    if !past {
                         continue;
                     }
-                    let x = Piece {
-                        range: [at, p],
-                        ends: [false; 2],
-                        hull: Vec::new(),
+                    let [lo, hi] = r.piece.range;
+                    let stretch = if holds(&r) {
+                        let p = self.foot(c, &r.piece, o, d, end)?;
+                        if r.rising == below { [lo, p] } else { [p, hi] }
+                    } else {
+                        [lo, hi]
                     };
-                    let on = |p: f64| Some((self.flat(c.at(&x, p)?[0]) - o).dot(d));
-                    let (s, t) = (on(at)?, on(p)?);
-                    if *rising.get_or_insert(t > s) != (t > s) {
+                    if !keeps(c, stretch, x)? {
                         return None;
                     }
-                    out.push((x, [s.min(t), s.max(t)]));
-                    at = p;
                 }
             }
-            Some(out)
-        };
-        let [way_a, way_b] = ways;
-        let (xs, ys) = (runs(a, way_a)?, runs(b, way_b)?);
+        }
         let mut todo = Vec::new();
-        for (x, [s0, s1]) in &xs {
-            for (y, [t0, t1]) in &ys {
-                let (lo, hi) = (s0.max(*t0), s1.min(*t1));
-                if lo < hi {
+        for x in &xs {
+            for y in &ys {
+                let (lo, hi) = (x.over[0].max(y.over[0]), x.over[1].min(y.over[1]));
+                if lo <= hi {
                     todo.push((x, y, lo, hi));
                 }
             }
         }
-        let most = self.tol + self.w;
+        let [_, n] = axes;
         let mut halvings = 0;
         while let Some((x, y, lo, hi)) = todo.pop() {
             let read = |t: f64| -> Option<(f64, [f64; 2])> {
-                let (p, q) = (self.foot(a, x, o, d, t)?, self.foot(b, y, o, d, t)?);
-                Some(((a.at(x, p)?[0] - b.at(y, q)?[0]).dot(n).abs(), [p, q]))
+                let p = self.foot(a, &x.piece, o, d, t)?;
+                let q = self.foot(b, &y.piece, o, d, t)?;
+                let gap = a.at(&x.piece, p)?[0] - b.at(&y.piece, q)?[0];
+                Some((gap.dot(n).abs(), [p, q]))
             };
             let ((h0, [p0, q0]), (h1, [p1, q1])) = (read(lo)?, read(hi)?);
             if h0.max(h1) > most {
                 return Some(false);
             }
-            let part = |c: &Wall, p: f64, q: f64| c.bend([p.min(q), p.max(q)], [d, n]);
-            let bends = part(a, p0, p1).zip(part(b, q0, q1));
-            let bow = bends.map(|(x, y)| 0.125 * (x - y).mag() * (hi - lo) * (hi - lo));
-            if hi - lo <= self.w || bow.is_some_and(|bow| h0.max(h1) + bow <= most) {
+            let bend = |c: &Wall, r: &Run, p: f64, q: f64| {
+                c.bend([p.min(q), p.max(q)], axes).unwrap_or(r.bend)
+            };
+            let turns = (bend(a, x, p0, p1) - bend(b, y, q0, q1)).mag();
+            if h0.max(h1) + 0.125 * turns * (hi - lo) * (hi - lo) <= most {
                 continue;
             }
             halvings += 1;
@@ -887,6 +931,57 @@ impl View {
             todo.extend([(x, y, lo, mid), (x, y, mid, hi)]);
         }
         Some(true)
+    }
+
+    /// The stretches `way` of `c` cut at its knots and halved until each is proved a graph over
+    /// `d`, seen from `o`; `None` where one is not, where they do not all run one way, or where
+    /// one does not start where the last ended.
+    fn runs(&self, c: &Wall, way: &[[f64; 2]], o: Vec3, [d, n]: [Vec3; 2]) -> Option<Vec<Run>> {
+        let mut todo: Vec<[f64; 2]> = Vec::new();
+        for &[lo, hi] in way {
+            let knots = c.sw.profile.knots().iter().copied();
+            let mut at = lo;
+            for p in knots.filter(|&p| p > lo && p < hi).chain([hi]) {
+                if p > at {
+                    todo.push([at, p]);
+                    at = p;
+                }
+            }
+        }
+        let mut out: Vec<Run> = Vec::new();
+        let mut halvings = 0;
+        while let Some([lo, hi]) = todo.pop() {
+            let Some(bend) = c.bend([lo, hi], [d, n]) else {
+                halvings += 1;
+                let mid = 0.5 * (lo + hi);
+                if halvings > HALVINGS || mid <= lo || mid >= hi {
+                    return None;
+                }
+                todo.extend([[lo, mid], [mid, hi]]);
+                continue;
+            };
+            let piece = Piece {
+                range: [lo, hi],
+                ends: [false; 2],
+                hull: Vec::new(),
+            };
+            let on = |p: f64| Some((self.flat(c.at(&piece, p)?[0]) - o).dot(d));
+            let (s, t) = (on(lo)?, on(hi)?);
+            out.push(Run {
+                piece,
+                over: [s.min(t), s.max(t)],
+                rising: t > s,
+                bend,
+            });
+        }
+        let rising = out.first()?.rising;
+        if out.iter().any(|r| r.rising != rising) {
+            return None;
+        }
+        out.sort_by(|x, y| x.over[0].total_cmp(&y.over[0]));
+        let mut ends = out.iter().zip(out.iter().skip(1));
+        let whole = ends.all(|(x, y)| (y.over[0] - x.over[1]).abs() <= self.w);
+        whole.then_some(out)
     }
 
     /// The parameter in `r`, over which `c` is a graph over `d`, whose point stands at `t` along
