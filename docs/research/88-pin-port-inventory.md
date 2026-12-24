@@ -156758,3 +156758,20 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - The volume moves as much as before (1.37e-5 mm3 turned by 1) and is recorded. The pin's volume is off by the same, unsaid, and its own check says nothing.
 - Tests: `sphere-3e-6` and `sphere+3e-6` in the tests of `revolve_end_on_axis.rs`, at every end asked, revolved both ways and swept.
 - sampled: none. retries: none. splits: none. slow-downs: none.
+## PF7702, a shallow dip, as built (2026-12-24, area-lab-pair-dip-1): two crossings within the tangent angle are two
+
+- The case: a tube of radius 10 on a flat, both nets, 1.1e-5 deep. The walls cross twice, 0.0297 apart, at a sine of 0.00148. `swept::pair` gave one
+  crossing, so the cut left two pieces for three. Traced: both crossings were found, but only as the ends of halved pieces, and such an end
+  counted as the same meeting as any other within `4 sqrt(tol / least)`, 0.04 there. So it was for every dip above the tolerance and below twice it.
+- That length is the width of one touch, an extremum of `h` within the tolerance. It says nothing of an extremum past it. Now a piece over which `h`
+  runs one way and changes sign has its zero found, and a zero is another only within the tolerance. The long reach is kept for what lies beside an
+  extremum within the tolerance, which is still one touch, and for ends that are not zeros.
+- And only along one stretch: the profiles must be proved within the tolerance of one another all the way between (`joined`: the heights at the
+  ends of a stretch and an eighth of the greatest `h''` times its length squared, halved), each way proved a graph over one direction first. How
+  near the two meetings are does not matter: a profile may go off and come back. Where they part past it between, the two meetings are
+  two; undecided, the pair goes to the general method. `a_touch_does_not_take_a_crossing_past_a_gap` holds a touch and a crossing 0.026 apart,
+  `a_crossing_beside_a_touch_the_long_way_round_is_another` two that are 1.8e-5 apart and joined only by a way that turns back.
+- The contact of such a crossing is `Tangent`, as before, by the angle between the walls.
+- Truths: `a_shallow_dip_has_two_crossings` (`swept/pair/tests.rs`: dips 0 to 1e-3 of five rounds in three flats, both orders, against
+  `sqrt(2 r d - d^2)`) and `two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of` (scx-boolean).
+- retries: none. sampled: none. pin-shape: none.
