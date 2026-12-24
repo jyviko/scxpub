@@ -2453,11 +2453,14 @@ fn rests_on_rim(
     // The face beside `g` across `e`, and one of `v`'s in its plane.
     let beside = ed.fins().map(|fin| fin.face).find(|&x| x != g)?;
     let (o, n) = plane(other, beside)?;
+    // Both ends of the rim, so all of it: the height over a plane is affine along a line.
     let level = |x: FaceId| {
-        plane(own, x).is_some_and(|(_, m)| {
-            (p - o).dot(n).abs() <= reach && n.cross(m).length() * length <= reach
-        })
+        plane(own, x)
+            .is_some_and(|(q, m)| [lo, hi].iter().all(|&end| (end - q).dot(m).abs() <= reach))
     };
+    if (p - o).dot(n).abs() > reach {
+        return None;
+    }
     if !(vx.edges().flat_map(scx_brep::Edge::fins)).any(|fin| fin.face != f && level(fin.face)) {
         return None;
     }
@@ -2631,6 +2634,83 @@ mod corner_tests {
         };
         assert_eq!(joined(&recorded(false)), 0);
         assert_eq!(joined(&recorded(true)), 1);
+    }
+
+    /// PF8382 (review 1268M): a corner joins the other wall's rim only where the whole rim lies in
+    /// a face of the corner. A block beside `x = 0`, its rim at the foot of that wall 10 long, and
+    /// one 0.9 of the reach left of it whose foot starts 0.9 of the reach up and, `tilted`, climbs
+    /// as much again along the rim: its foot's plane is 1.8 of the reach off the rim's far end, no
+    /// one face beside both walls. Level, the corner is on the rim.
+    #[test]
+    fn a_corner_joins_a_rim_only_where_all_of_it_lies_in_a_face_of_the_corner() {
+        use super::rests_on_rim;
+        use crate::contact::{Member, On};
+        use crate::geom::Side;
+        use scx_num::vector2d::Point2;
+        use scx_surface::Surface;
+        use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
+
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let reach = doc.resolution().zone().mm();
+        let d = 0.9 * reach;
+        let rim = block(&Frame::WORLD, [mm(20.0), mm(10.0), mm(5.0)], &doc)
+            .unwrap()
+            .body;
+        for (tilted, joins) in [(false, true), (true, false)] {
+            // along x from -20 to -d, its outline in y and z
+            let far = if tilted { 2.0 * d } else { d };
+            let p =
+                [[0.0, d], [10.0, far], [10.0, 5.0], [0.0, 5.0]].map(|[y, z]| Point2::new(y, z));
+            let segs = (0..4)
+                .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+                .collect();
+            let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+            let on = Frame::new(Point3::new(-20.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+            let left = extrude(&region, &on, Span::new(mm(0.0), mm(20.0 - d)), &doc)
+                .unwrap()
+                .body;
+            let corner = (left.vertices())
+                .find(|v| v.point().distance(Point3::new(-d, 0.0, d)) < 1e-12)
+                .unwrap()
+                .id();
+            let foot = [Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 10.0, 0.0)];
+            let edge = (rim.edges())
+                .find(|e| {
+                    foot.iter().all(|&q| {
+                        [e.start(), e.end()]
+                            .iter()
+                            .any(|v| v.point().distance(q) < 1e-12)
+                    })
+                })
+                .unwrap()
+                .id();
+            let wall = |b: &Brep, x: f64| -> FaceId {
+                b.faces()
+                    .find(|f| match f.surface() {
+                        Surface::Plane(p) => {
+                            p.frame().z().x.abs() > 0.5 && (p.frame().origin().x - x).abs() < 1e-9
+                        }
+                        _ => false,
+                    })
+                    .unwrap()
+                    .id()
+            };
+            let at = ((corner, wall(&left, -d)), (edge, wall(&rim, 0.0)));
+            for (ops, side) in [
+                (Operands { a: &left, b: &rim }, Side::A),
+                (Operands { a: &rim, b: &left }, Side::B),
+            ] {
+                let got = rests_on_rim(ops, side, at.0, at.1, reach);
+                assert_eq!(got.is_some(), joins, "tilted {tilted} {side:?}: {got:?}");
+                let on_rim = got.is_none_or(|c| {
+                    c.members
+                        .iter()
+                        .any(|m: &Member| matches!(m.on, On::Edge { edge: e, .. } if e == edge))
+                });
+                assert!(on_rim);
+            }
+        }
     }
 }
 

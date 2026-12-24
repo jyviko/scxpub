@@ -816,3 +816,57 @@ fn a_contact_not_proved_one_point_is_refused_where_both_sides_are_kept() {
         assert!(touch(&[side]).is_ok(), "{side:?}");
     }
 }
+
+/// PF8382 (review 1268M): the gap recorded for a straight run along a plane bounds how far the
+/// stored line stands from the stored plane, however far along it its origin lies. Here the
+/// origin is 2^30 back and the slope 2^-27 past the plane's: both ends, as evaluated, round onto
+/// one height, 1e-5 off the plane, and the far one stands 4.7e-8 farther. The line's own run,
+/// written from its near end, is recorded within a rounding of its gap.
+#[test]
+fn a_runs_recorded_gap_bounds_the_stored_line_however_far_off_its_origin() {
+    use crate::contact::plane_run_gap;
+    use scx_curve::Line;
+    use scx_surface::{Plane, Surface};
+
+    let reach = 1e-5;
+    let across = Vec3::new(-1.0, 0.0, 1.0);
+    // the plane `z - x = -2^(1/2) reach`
+    let frame = Frame::new(
+        pt([0.0, 0.0, -reach * 2.0_f64.sqrt()]),
+        across,
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let plane = Surface::Plane(Plane::new(frame));
+    let gap = |from: [f64; 3], along: Vec3, t: [f64; 2], miss: f64| {
+        let line = Line::new(pt(from), along).unwrap();
+        plane_run_gap(
+            &line,
+            &Extent1d::new(t[0], t[1]).unwrap(),
+            &plane,
+            miss,
+            reach,
+        )
+    };
+    let far = f64::from(1_u32 << 30);
+    let lean = 1.0 / f64::from(1_u32 << 27);
+    let truth = reach + 9.0 * lean / 2.0_f64.sqrt();
+    let got = gap(
+        [-far, 0.0, -far - 8.0],
+        Vec3::new(1.0, 0.0, 1.0 + lean),
+        [far + 1.0, far + 9.0],
+        reach,
+    );
+    assert!(got.is_none_or(|g| g >= truth), "{got:?} under {truth:e}");
+    // a level run beside its own origin
+    let near = gap(
+        [1.0, 0.0, 1.0],
+        Vec3::new(1.0, 0.0, 1.0),
+        [0.0, 8.0],
+        0.9 * reach,
+    );
+    assert_eq!(near, None, "a miss read apart from the ends is no such run");
+    let near = gap([1.0, 0.0, 1.0], Vec3::new(1.0, 0.0, 1.0), [0.0, 8.0], reach).unwrap();
+    let rounding = scx_num::tol::rounding_of_copies(9.0).mm();
+    assert!((near - reach).abs() <= rounding, "{near:e}");
+}

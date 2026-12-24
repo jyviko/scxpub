@@ -9,6 +9,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cone, Cylinder, Sphere, Surface, Torus};
 
@@ -238,6 +239,49 @@ fn coaxial_cones_of_one_slope_past_the_radii_gap_are_apart_in_closed_form() {
                     "slope {k} gap {g}: {got:?}"
                 );
             }
+        }
+    }
+}
+
+/// PF8381 (review 1268M): two cones of one slope, 5, whose radii part by 2e-5, cross where the
+/// second is turned 6e-7 rad about their shared origin: its walls at height 0.05 stand 1.08e-5
+/// outside the first on one side and 5.08e-5 inside on the other. Snapped onto one axis the two
+/// are parallel and past the tolerance in radii; that says nothing of the pair, whichever is
+/// asked first. On one axis, or turned too little to reach each other, they are apart.
+#[test]
+fn steep_cones_that_cross_by_a_tilt_are_not_answered_as_apart() {
+    let t = Accuracy::new(mm(1e-9)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let e = ext([0.0, 1.0], [0.0, 0.1]);
+    let half = fmath::atan(5.0);
+    let at = |r: f64, tilt: f64| -> Surface {
+        let (s, c) = fmath::sin_cos(tilt);
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(s, 0.0, c),
+            Vec3::new(c, 0.0, -s),
+        )
+        .unwrap();
+        Cone::new(frame, mm(r), half, Sense::Forward)
+            .unwrap()
+            .into()
+    };
+    let outer = at(10.0, 0.0);
+    for (tilt, apart) in [(6e-7, false), (0.0, true), (1e-9, true)] {
+        let inner = at(10.0 - 2e-5, tilt);
+        let field = |x: f64, z: f64| x.abs() - 10.0 - 5.0 * z;
+        let ends = [0.0, 0.5].map(|u| {
+            let Surface::Cone(k) = &inner else {
+                panic!("a cone");
+            };
+            let p = k.point(Point2::new(u, 0.05));
+            field(p.x, p.z)
+        });
+        assert_eq!(ends[0] * ends[1] < 0.0, !apart, "{ends:?}");
+        for (a, b) in [(&outer, &inner), (&inner, &outer)] {
+            let got = intersect(a, &e, b, &e, [t, t], res);
+            let empty = matches!(got, Closed::Solved(Intersection::Empty));
+            assert_eq!(empty, apart, "tilt {tilt:e}: {got:?}");
         }
     }
 }

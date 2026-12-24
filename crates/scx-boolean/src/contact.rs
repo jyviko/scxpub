@@ -2525,9 +2525,11 @@ fn plane_run(ops: Operands<'_>, side: Side, e: EdgeId, f: FaceId) -> bool {
 /// `miss` (the same gap read once more, by the pcurve writer's sample) spread no wider than
 /// the rounding of copies, and the nearest is within `reach` by no more than that rounding,
 /// a tie the contact stage counted as touching ([`run_within`]). The gap is the farthest of
-/// the three reads and the rounding of reading it, so it bounds the true one (PF8382: a wall's
-/// rim read 2.4e-17 short was recorded nearer the other wall than it stands). `None` for
-/// another surface, or a line that is not such a run.
+/// the three. The ends' are read as bounds on where the stored line stands over the stored
+/// plane ([`off_plane`]), so the gap bounds the true one, however the line is parameterised
+/// (PF8382: a wall's rim read 2.4e-17 short was recorded nearer the other wall than it stands).
+/// `None` for another surface, or a line that is not such a run or whose bounds are too wide to
+/// tell.
 pub(crate) fn plane_run_gap(
     line: &Line,
     interval: &Extent1d,
@@ -2538,12 +2540,28 @@ pub(crate) fn plane_run_gap(
     let Surface::Plane(pl) = surface else {
         return None;
     };
-    let (p, q) = (line.point(interval.min()), line.point(interval.max()));
-    let (o, n) = (pl.frame().origin(), pl.frame().z());
-    let d = [(p - o).dot(*n).abs(), (q - o).dot(*n).abs(), miss];
-    let rounding = rounding_of_copies(size_of(&[p, q, o])).mm();
-    (run_within(&d, size_of(&[p, q, o]), reach + rounding) == Some(true))
-        .then(|| d.into_iter().fold(0.0, f64::max) + rounding)
+    let ends = [interval.min(), interval.max()];
+    let [p, q] = ends.map(|t| line.point(t));
+    let [h, k] = ends.map(|t| off_plane(line, t, pl));
+    let d = [h, k, miss];
+    if !d.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let size = size_of(&[p, q, pl.frame().origin()]);
+    (run_within(&d, size, reach + rounding_of_copies(size).mm()) == Some(true))
+        .then(|| d.into_iter().fold(0.0, f64::max))
+}
+
+/// A certified bound on how far the point of `line` at `t` stands from the plane through the
+/// origin of `plane` along its x and y axes, in outward-rounded intervals: not finite, or a NaN,
+/// where there is none.
+fn off_plane(line: &Line, t: f64, plane: &scx_surface::Plane) -> f64 {
+    let f = plane.frame();
+    let [x, z] = [f.x(), f.z()].map(|d| d.as_vec().map(Ivl::from));
+    // The y axis is not stored: it is `z` across `x`, and the two need not be square to a rounding.
+    let n = x.cross(z.cross(x));
+    let from = line.point_over(Ivl::from(t)) - f.origin().map(Ivl::from);
+    (from.dot(n) / n.dot(n).sqrt()).mag()
 }
 
 /// Whether an edge at the vertex `v` of `side` runs along `theirs` (a straight run, as

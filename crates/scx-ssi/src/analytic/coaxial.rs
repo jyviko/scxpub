@@ -16,7 +16,9 @@
 //! its extent by more than the tolerance: that move's bound `delta` (the axis's offset and
 //! tilt over the extent's reach) is the snap's slack. Projecting onto the meridian plane
 //! moves no two points apart, so meridians more than `tol + delta` apart are surfaces more
-//! than `tol` apart: that is the only `Empty` here, besides the extents' heights apart.
+//! than `tol` apart: that is the only `Empty` here, besides the extents' heights apart and two
+//! lines of one slope, which part by the radii gap that says whether they are one (`lines`):
+//! more than `tol` of it is no crossing, though the walls may stand within `tol` square to them.
 //! Between `tol` and `tol + delta` the answer is [`Closed::General`].
 //!
 //! A ball against a cylinder or a cone (a line and the ball's circle) is read as the pin
@@ -281,8 +283,12 @@ fn lines(
         // them, a pair past the tolerance in radii and within it square to the walls was
         // neither one nor apart, and the general intersector searched two cones that never
         // meet for their crossing (PF8381: minutes a union).
+        // `slack` past the tolerance is how far the snap onto one axis moved the second surface
+        // in space. Moved that far, a point's radius less the cone's at its height changes by
+        // up to that over the cosine of the half angle (`|u.y|`), so by so much the gap must
+        // clear the tolerance: a cone turned a hair crosses one its snapped copy stands off.
         let apart = gap(lo.min(hi)).min(gap(lo.max(hi)));
-        return (apart > slack).then(|| Meet::Points(Vec::new()));
+        return (apart > tol + (slack - tol) / u1.y.abs()).then(|| Meet::Points(Vec::new()));
     };
     if x.x >= -tol {
         return Some(Meet::Points(vec![(x, Transversal)]));
