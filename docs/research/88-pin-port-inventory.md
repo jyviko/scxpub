@@ -155055,7 +155055,7 @@ projection, `1 / s^2` the heights: the generators ran `3.3e-4` off the plane (a 
 - Tests: `tangent_along` `a_smooth_rounds_net_stands_clear_of_a_flat_face_on_its_rail`,
   `rows_in_the_plane_whose_stored_numerators_leave_it_prove_nothing`, `rational_rows_in_the_plane_near_the_origin_are_proved_clear`;
   `scx-blend` `plate_extended_up`; the case lab's `spline_plate` points `arch_curvature` and `s_curvature`, now a match with solidcore in volume
-  and area, 8 faces for its 9. The arch's NURBS twin builds with 11 faces (PF7546); the `s` plate's is still refused (PF7771).
+  and area, 8 faces for its 9. The arch's NURBS twin builds with 11 faces (PF7546); the `s` plate's was refused until PF7771.
 ## PF7595 as built (2026-12-24)
 
 PR #325 by voki6. `scx-offset` `direct/window.rs`: a planar side moved across an inward ball closes the ball's window and opens it again, and so does the ball moved or
@@ -157073,3 +157073,24 @@ off the origin; the search told a bracket out of reach only at 32 roundings, 1.6
   seven pieces in place: before PF6845 8.03, main 8.07, here 8.08, the pin 13.91; turned and moved: main 17.61, here 12.43, the pin
   refuses it (`closed-pipe-refused-once-moved`, docs/12).
 - sampled: none new. retries: none new; PF7859's stays.
+## PF7771 as built (2026-12-24)
+
+A face's uv box encloses its loops, so a face that ends at a joint of its surface's net has a box that passes the joint by a rounding (`-2e-300` for a joint at 0). The net
+of its NURBS twin, cut out over that box, kept a first span that long, and the join of the flat top on the `s` plate's twin was refused `nurbs` (edge on surface).
+
+- **Route.** The pin's `extract_patch` snaps a corner within `1e-8` of a knot, cuts, and maps the patch back to the rectangle asked for. Here
+  `Surface::to_nurbs_about(over, held, within)` (`to_nurbs::restrict_about`) does it only where the caller says that the box encloses a region that itself stops at or before
+  the joint (`held`, the face's `uv_extent`), for an end within 64 ulps of the parameter. Its one caller is `scx_bodyq::nurbs_twin`. `to_nurbs` and `restrict` cut where they are asked, as before.
+- **An end of the net's own domain stays**, however short its span.
+- **The move is bounded** (`to_nurbs::cost`), over the whole box, as what the snap adds to the ordinary restriction (whose own cut rounding is not in it), from the stored
+  numerators and weights, rounded up, over all changed ends together: each coordinate within 64 ulps of its own size, and as a length within the face's accuracy, or the body's
+  resolution where that is less or none is recorded. An end past either is cut where it is. `held` only picks the ends to try; it may fall short of the face, and the bound does not read it.
+- **The piece priced is the piece cut**: across a net's period the ordinary restriction averages the two end rows, and a second cut of the net itself would lose that. Only the
+  repeats of an end that is moved change; a piece with an unclamped end, in either direction, is the ordinary restriction.
+- **Periods.** The end edit is `NurbsSurface::with_ends`: a direction neither of whose ends moves keeps its knots and its period, and one that is moved has none. `spans_both`, the
+  first step of every restriction, left out the period of the uncut direction where it dropped a line, unlike `split` after it; it keeps it now.
+- **Result.** `spline_plate`'s twins `s_r2`, `s_r3`, `s_both`, `s_chord` (12, 12, 14, 12 faces) and `s_curvature` (11) build under Sample, no findings, each within 5e-4 of
+  the pin's volume from the plain faces; the faces over the plain body's stand under PF7546.
+- Tests: `to_nurbs::tests`; among them a net asked for whole, a strip 0.3 um high beside a coordinate of 2^36 and at the origin, an unclamped side, and a box across a seam.
+
+sampled: none. retries: none. slow-downs: a twin's net face reads its knots once more, and is cut a second time where an end is moved; not measured (test modes and runners only).
