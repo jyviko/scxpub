@@ -474,6 +474,12 @@
 //! and depth; else the pair is undecided. A finer ask that runs out of budget leaves the pair as
 //! any ask that does.
 //!
+//! **A crossing with no place** (row `PF7605`). A branch the surfaces cross along
+//! ([`Branch::contact`]) may claim its distance from both surfaces alone: where they are nearly
+//! tangent that does not say where they cross, which may be any way along either. It is no
+//! touch, and there is no curve to score, so the pair is unsettled as above: the other
+//! branches' proved crossings are found, and none leaves the pair undecided, never clean.
+//!
 //! Every ask that names no shared piece is asked once, as before the row: asked
 //! finely at once, the rounds of ordinary bodies cost ten to thirty times as much.
 //!
@@ -3204,6 +3210,9 @@ fn pair<'n, 'b: 'n>(
     };
     // A crossing branch's 3D curve, as the curve kind the scores read, with its distance from
     // the intersection. A contact's bound is of the surfaces alone, and cannot widen a score.
+    // Nor can a crossing's whose place is not claimed: it leaves the pair unsettled (module doc,
+    // "A crossing with no place").
+    unsettled |= traced.iter().flat_map(|t| &t.branches).any(unplaced);
     let fitted: Vec<(Curve, &Branch, Length)> = traced
         .iter()
         .flat_map(|t| &t.branches)
@@ -3233,7 +3242,9 @@ fn pair<'n, 'b: 'n>(
         }
         for tr in &traced {
             for br in &tr.branches {
-                if let CurveBound::ToSurfaces(d) = br.certificate.curve {
+                if let CurveBound::ToSurfaces(d) = br.certificate.curve
+                    && !unplaced(br)
+                {
                     t.curves
                         .push((Curve::Nurbs(br.curve.clone()), d, br.curve.domain()));
                 }
@@ -3586,6 +3597,12 @@ fn pair<'n, 'b: 'n>(
         }),
     }
     Ok(())
+}
+
+/// Whether the surfaces cross along `b` at a place it does not claim (module doc, "A crossing with
+/// no place").
+fn unplaced(b: &Branch) -> bool {
+    matches!(b.certificate.curve, CurveBound::ToSurfaces(_)) && b.contact() == Contact::Transversal
 }
 
 /// The answer an ask is read by once its finer one is in, and whether it leaves the place

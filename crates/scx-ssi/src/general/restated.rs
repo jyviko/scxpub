@@ -11,7 +11,8 @@
 //!   ([`CurveBound::ToSurfaces`], [`Certificate::walls`]) read the surface at one uv, so they
 //!   grow by `off` (the larger side's where the bound is of both);
 //! - what the caller's stated gaps prove ([`Certificate::definitions`]) has `off` in the gaps
-//!   it was proved with ([`super::moved`]), and is left alone here;
+//!   it was proved with ([`super::moved`]), and is left alone here, or dropped where a pcurve
+//!   leaves its net's domain;
 //! - a crossing's distance ([`CurveBound::ToIntersection`]) moves by the inverse of the pair's
 //!   Jacobian times both displacements: without limit as the surfaces turn tangent, where the
 //!   crossing may be gone. It is proved again ([`reached`]) or not claimed: a branch with a span
@@ -31,11 +32,22 @@
 //! residual plus `|J| e` of `C(t)`. That is a bound of its own: it is not the trace's `d` with a shift
 //! added, as `d` was proved on the plane of the trace's own span, which a halved span's or a
 //! compacted curve's is not. The larger of the two is stated.
+//!
+//! It holds given the residuals the certificate states of the pcurves ([`Certificate::on_surface`]):
+//! where the trace proved them it is a proof, and where the march's sampled arm read them
+//! ([`Certificate::read`]) it is as good as that reading, whose proof stays owed under the arm's
+//! own tag. Nothing here proves a residual again.
+//!
+//! # Past the domain
+//!
+//! `|d| <= off` holds inside the net's domain, where the basis is positive. A pcurve may be
+//! continued past it on the end piece, and there the bound is larger ([`Moved::over`]): what is
+//! added to a residual is the bound over the pcurve's own image, `off` itself where that lies in the domain.
 
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::{Ivl, round_up};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::ParamAxis;
@@ -76,20 +88,45 @@ pub(super) fn restated(
     if off == [0.0; 2] {
         return Ok(t);
     }
+    let [sa, sb] = s;
+    let [oa, ob] = off;
+    let moved = [Moved::of(sa, oa), Moved::of(sb, ob)];
     for b in &mut t.branches {
         let by = match b.certificate.curve {
-            CurveBound::ToIntersection(d) => reached(b, d.mm(), s, off, budget, stop)?,
+            CurveBound::ToIntersection(d) => reached(b, d.mm(), &moved, budget, stop)?,
             CurveBound::ToSurfaces(_) => None,
         };
-        b.certificate = carried(&b.certificate, off, by);
+        let dom = b.curve.domain();
+        let [pa, pb] = &b.pcurves;
+        let [ma, mb] = &moved;
+        let along = [(pa, ma), (pb, mb)].map(|(p, m)| m.along(p, [dom.min(), dom.max()]));
+        b.certificate = carried(&b.certificate, off, along, by);
     }
     Ok(t)
 }
 
-/// `c` with the displacements `off` in each bound, a crossing's distance at least `to`, or
-/// its claim withheld where there is none.
-fn carried(c: &Certificate, off: [f64; 2], to: Option<f64>) -> Certificate {
+/// The accuracies a pair is asked at where its surfaces stand `off` from their stored places:
+/// both displacements in each, as the coincidence is the larger accuracy and a pair of pieces is
+/// dropped as apart by more than it. The same bits where neither is moved; `None` where one
+/// is no accuracy.
+pub(super) fn accuracies(acc: [Accuracy; 2], off: [f64; 2]) -> Option<[Accuracy; 2]> {
+    if off == [0.0; 2] {
+        return Some(acc);
+    }
     let [oa, ob] = off;
+    let both = round_up(oa + ob);
+    let mut wide = acc;
+    for acc in &mut wide {
+        *acc = Accuracy::new(Length::from_mm(round_up(acc.length().mm() + both)))?;
+    }
+    Some(wide)
+}
+
+/// `c` with the displacements in each bound, `along` what they come to over the branch's own
+/// pcurves (`off` in the nets' domains), a crossing's distance at least `to`, or its claim
+/// withheld where there is none.
+fn carried(c: &Certificate, off: [f64; 2], along: [f64; 2], to: Option<f64>) -> Certificate {
+    let [oa, ob] = along;
     let either = oa.max(ob);
     let grow = |l: Length, by: f64| Length::from_mm(up(l.mm() + by));
     let least = |l: Length, to: f64| l.max(Length::from_mm(to));
@@ -116,7 +153,8 @@ fn carried(c: &Certificate, off: [f64; 2], to: Option<f64>) -> Certificate {
         curve,
         on_surface: [on(a, oa), on(b, ob)],
         away: c.away.and_then(|a| to.map(|to| a.map(|l| least(l, to)))),
-        definitions: c.definitions.clone(),
+        // Proved with `off` in the gaps, which is what a displacement comes to inside the domain.
+        definitions: (along == off).then(|| c.definitions.clone()).flatten(),
         // The surfaces cross along the branch though its distance from the crossing is not
         // claimed: no span is named.
         walls: walls.or_else(|| (crossing && to.is_none()).then(|| WallSpans::from(Vec::new()))),
@@ -130,13 +168,12 @@ fn carried(c: &Certificate, off: [f64; 2], to: Option<f64>) -> Certificate {
     }
 }
 
-/// How far at most a crossing of the surfaces `off` away from `s` lies from `b`'s curve (module
+/// How far at most a crossing of the surfaces as stored lies from `b`'s curve (module
 /// docs), `d` the branch's own bound; `None` where a span has no proof.
 fn reached(
     b: &Branch,
     d: f64,
-    s: [&Surface; 2],
-    off: [f64; 2],
+    moved: &[Moved<'_>; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, SsiError> {
@@ -167,7 +204,7 @@ fn reached(
     while let Some(([t0, t1], depth)) = spans.pop() {
         stop.check()?;
         budget.charge(1)?;
-        if let Some(by) = over([t0, t1], (&curve, &b.pcurves), s, on, off, budget)? {
+        if let Some(by) = over([t0, t1], (&curve, &b.pcurves), moved, on, budget)? {
             worst = worst.max(by);
             continue;
         }
@@ -184,9 +221,8 @@ fn reached(
 fn over(
     [t0, t1]: [f64; 2],
     (curve, [pa, pb]): (&Curve, &[Curve2; 2]),
-    s: [&Surface; 2],
+    [ma, mb]: &[Moved<'_>; 2],
     on: [f64; 2],
-    off: [f64; 2],
     budget: &mut Budget,
 ) -> Result<Option<f64>, SsiError> {
     // Across the chord; across the tangent where the chord is too short to have a direction.
@@ -204,7 +240,7 @@ fn over(
         let e = p.enclose_over(t0, t1);
         [e.x, e.y]
     });
-    let [sa, sb] = s;
+    let (sa, sb) = (ma.s, mb.s);
     let mut firsts = |s: &Surface, [u, v]: [Ivl; 2]| Patch::jet1_over_pieces(s, u, v, budget);
     let (Some(ja), Some(jb)) = (firsts(sa, xa)?, firsts(sb, xb)?) else {
         return Ok(None);
@@ -218,7 +254,7 @@ fn over(
     };
     // The box is not known before the displacement over it is: the displacement over the pcurves'
     // own, doubled, is held against the box's below.
-    let [oa, ob] = off.map(|o| 2.0 * o);
+    let [oa, ob] = [ma, mb].map(|m| 2.0 * m.off);
     let image = |f: f64| {
         y.map(|[r0, r1, r2, r3]| {
             let len = up(up(r0 * r0 + r1 * r1 + r2 * r2).sqrt());
@@ -237,7 +273,7 @@ fn over(
             ]
         };
         let (wa, wb) = (widen(xa, r0, r1), widen(xb, r2, r3));
-        let (Some(da), Some(db)) = (displaced(sa, wa, off[0]), displaced(sb, wb, off[1])) else {
+        let (Some(da), Some(db)) = (ma.over(wa), mb.over(wb)) else {
             return Ok(None);
         };
         if !(da.at <= oa && db.at <= ob) {
@@ -326,73 +362,210 @@ impl Displaced {
     }
 }
 
-/// The displacement of `s` over the box `uv`, each control point's at most `off`.
-///
-/// Of a net, on one piece in its Bézier form: `d = (sum w B e) / (sum w B)`, the weights between
-/// the net's least and most. Inside the piece `|d| <= off`. A box past the domain reads the end
-/// piece continued: `eps` of its width past it in one direction, the degree-`p` basis sums to at
-/// most `(1 + 2 eps)^p` in magnitude and to 1 in value, so a part `neg` of it is negative, the
-/// weight is at least `w_min - (w_max - w_min) neg`, and `|d| <= off (1 + 2 w_max neg / W)`. The
-/// derivative of the basis sums to at most `2 p / h` times that of the degree below, `h` the
-/// piece's width, so `|d_u| <= (2 p_u / h_u) w_max sum (off + |d|) / W`. An analytic kind's
-/// displacement is its frame origin's, the same everywhere.
-fn displaced(s: &Surface, uv: [Ivl; 2], off: f64) -> Option<Displaced> {
-    let Surface::Nurbs(n) = s else {
-        return Some(Displaced {
-            at: off,
-            rate: [0.0; 2],
-        });
-    };
-    if off == 0.0 {
-        return Some(Displaced {
-            at: 0.0,
-            rate: [0.0; 2],
-        });
-    }
-    let (least, most) = n.weights().map_or((1.0, 1.0), |w| {
-        w.points()
-            .iter()
-            .fold((f64::INFINITY, 0.0_f64), |(a, b), &w| (a.min(w), b.max(w)))
-    });
-    let [u, v] = uv;
-    let one = |axis: ParamAxis, t: Ivl| along(n.knot_vector(axis), t);
-    let ((sum_u, rate_u), (sum_v, rate_v)) = (one(ParamAxis::U, u)?, one(ParamAxis::V, v)?);
-    let sum = up(sum_u * sum_v);
-    let neg = up(0.5 * (sum - 1.0).max(0.0));
-    let weight = (least - up(up(most - least) * neg)) * (1.0 - 4.0 * f64::EPSILON);
-    if weight.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
-        return None;
-    }
-    let at = if neg == 0.0 {
-        off
-    } else {
-        up(off * up(1.0 + up(2.0 * most * neg / weight)))
-    };
-    let rate = [rate_u, rate_v].map(|r| up(up(r * up(most * sum) / weight) * up(off + at)));
-    Some(Displaced { at, rate })
+/// A surface traced and how far each of its control points, or its frame's origin, stands
+/// off the stored one's. What its bound reads of a net's whole tables is read once.
+#[derive(Clone, Copy, Debug)]
+struct Moved<'a> {
+    s: &'a Surface,
+    off: f64,
+    /// Of a moved net.
+    net: Option<Spread>,
 }
 
-/// Over `t`, on any piece of `kv` or its end pieces continued: the most the basis sums to in
-/// magnitude, and `2 p / h` for the narrowest piece.
-fn along(kv: &KnotVector, t: Ivl) -> Option<(f64, f64)> {
-    let d = kv.domain();
-    let narrowest = kv
-        .knots()
-        .windows(2)
-        .filter_map(|w| match w {
-            [a, b] if a < b && *a >= d.min() && *b <= d.max() => Some(b - a),
+/// What [`Moved::over`] reads of a net.
+#[derive(Clone, Copy, Debug)]
+struct Spread {
+    /// The least weight and the most.
+    weights: [f64; 2],
+    /// Along u, then v.
+    axes: [Axis; 2],
+}
+
+/// One direction of a net's basis.
+#[derive(Clone, Copy, Debug)]
+struct Axis {
+    domain: [f64; 2],
+    degree: usize,
+    /// The narrowest piece's width.
+    narrowest: f64,
+}
+
+impl<'a> Moved<'a> {
+    fn of(s: &'a Surface, off: f64) -> Self {
+        let net = match s {
+            Surface::Nurbs(n) if off != 0.0 => {
+                let weights = n.weights().map_or([1.0; 2], |w| {
+                    w.points()
+                        .iter()
+                        .fold([f64::INFINITY, 0.0], |[a, b], &w| [w.min(a), w.max(b)])
+                });
+                let axis = |a: ParamAxis| Axis::of(n.knot_vector(a));
+                Some(Spread {
+                    weights,
+                    axes: [axis(ParamAxis::U), axis(ParamAxis::V)],
+                })
+            }
             _ => None,
+        };
+        Self { s, off, net }
+    }
+
+    /// The most the displacement comes to along the pcurve `p` over `[t0, t1]`: `off` itself where
+    /// the net's domain holds each of its control points, and so its image (an enclosure of the
+    /// image rounds out past a side the pcurve ends on); infinite where nothing bounds it.
+    fn along(&self, p: &Curve2, [t0, t1]: [f64; 2]) -> f64 {
+        let Some(Spread { axes: [u, v], .. }) = self.net else {
+            return self.off;
+        };
+        if let Curve2::Nurbs(n) = p
+            && n.points().iter().all(|&[x, y]| u.holds(x) && v.holds(y))
+        {
+            return self.off;
+        }
+        let e = p.enclose_over(t0, t1);
+        self.over([e.x, e.y]).map_or(f64::INFINITY, |d| d.at)
+    }
+
+    /// The displacement over the box `uv`; `None` where the weight is not proved positive on it.
+    ///
+    /// Of a net, on one piece in its Bézier form: `d = (sum w B e) / (sum w B)`, the weights
+    /// between the net's least and most. Inside the piece `|d| <= off`. A box past the domain
+    /// reads the end piece continued: `eps` of its width past it in one direction, the
+    /// degree-`p` basis sums to at most `(1 + 2 eps)^p` in magnitude and to 1 in value, so a
+    /// part `neg` of it is negative, the weight is at least `w_min - (w_max - w_min) neg`, and
+    /// `|d| <= off (1 + 2 w_max neg / W)`. The derivative of the basis sums to at most `2 p / h`
+    /// times that of the degree below, `h` the piece's width, so
+    /// `|d_u| <= (2 p_u / h_u) w_max sum (off + |d|) / W`. An analytic kind's displacement is its
+    /// frame origin's, the same everywhere.
+    fn over(&self, [u, v]: [Ivl; 2]) -> Option<Displaced> {
+        let off = self.off;
+        let Some(Spread {
+            weights: [least, most],
+            axes: [au, av],
+        }) = self.net
+        else {
+            return Some(Displaced {
+                at: off,
+                rate: [0.0; 2],
+            });
+        };
+        let ((sum_u, rate_u), (sum_v, rate_v)) = (au.over(u)?, av.over(v)?);
+        let sum = up(sum_u * sum_v);
+        let neg = up(0.5 * (sum - 1.0).max(0.0));
+        // `up(0)` is past 0: a box in the domain has no negative part at all.
+        let neg = if sum_u == 1.0 && sum_v == 1.0 {
+            0.0
+        } else {
+            neg
+        };
+        let weight = (least - up(up(most - least) * neg)) * (1.0 - 4.0 * f64::EPSILON);
+        if weight.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            return None;
+        }
+        let at = if neg == 0.0 {
+            off
+        } else {
+            up(off * up(1.0 + up(2.0 * most * neg / weight)))
+        };
+        let rate = [rate_u, rate_v].map(|r| up(up(r * up(most * sum) / weight) * up(off + at)));
+        Some(Displaced { at, rate })
+    }
+}
+
+impl Axis {
+    fn of(kv: &KnotVector) -> Self {
+        let d = kv.domain();
+        let narrowest = kv
+            .knots()
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] if a < b && *a >= d.min() && *b <= d.max() => Some(b - a),
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min);
+        Self {
+            domain: [d.min(), d.max()],
+            degree: kv.degree(),
+            narrowest,
+        }
+    }
+
+    fn holds(&self, t: f64) -> bool {
+        let [lo, hi] = self.domain;
+        (lo..=hi).contains(&t)
+    }
+
+    /// Over `t`, on any piece or the end pieces continued: the most the basis sums to in
+    /// magnitude, and `2 p / h` for the narrowest piece.
+    fn over(&self, t: Ivl) -> Option<(f64, f64)> {
+        let [lo, hi] = self.domain;
+        let past = (lo - t.lo).max(t.hi - hi).max(0.0);
+        #[allow(clippy::cast_precision_loss)]
+        let p = self.degree as f64;
+        let sum = if past == 0.0 {
+            1.0
+        } else {
+            let one = up(1.0 + up(2.0 * round_up(past) / self.narrowest));
+            (0..self.degree).fold(1.0, |m, _| up(m * one))
+        };
+        let rate = up(2.0 * p / self.narrowest);
+        (self.narrowest.is_finite() && sum.is_finite() && rate.is_finite()).then_some((sum, rate))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_curve::Line2;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_nurbs::NurbsCurve;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::*;
+
+    /// A strip of degree 1 along u with weights `w` and 2 on its two sides, and the same strip
+    /// with its control points `off` away along z, the two ways that part them the most.
+    fn strips(w: f64, off: [f64; 2]) -> [Surface; 2] {
+        let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        [[0.0; 2], off].map(|[a, b]| {
+            let points = vec![[0.0, 0.0, a], [0.0, 1.0, a], [1.0, 0.0, b], [1.0, 1.0, b]];
+            let points = Net::new(2, 2, points).unwrap();
+            let weights = Net::new(2, 2, vec![w, w, 2.0, 2.0]).unwrap();
+            NurbsSurface::new(kv(), kv(), points, Some(weights))
+                .unwrap()
+                .into()
         })
-        .reduce(f64::min)?;
-    let past = (d.min() - t.lo).max(t.hi - d.max()).max(0.0);
-    #[allow(clippy::cast_precision_loss)]
-    let p = kv.degree() as f64;
-    let sum = if past == 0.0 {
-        1.0
-    } else {
-        let one = up(1.0 + up(2.0 * round_up(past) / narrowest));
-        (0..kv.degree()).fold(1.0, |m, _| up(m * one))
-    };
-    let rate = up(2.0 * p / narrowest);
-    (sum.is_finite() && rate.is_finite()).then_some((sum, rate))
+    }
+
+    /// A pcurve inside the net's domain, and one that ends on its side, take the displacement
+    /// itself. One continued past it takes more, and that holds what the surfaces stand apart
+    /// there, which the displacement alone does not.
+    #[test]
+    fn a_pcurve_past_the_domain_takes_the_displacement_of_its_own_image() {
+        let off = 1e-3;
+        let [s, stored] = strips(1.0, [off, -off]);
+        let m = Moved::of(&s, off);
+        let along = |u0: f64, u1: f64| {
+            let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = vec![[u0, 0.5], [u1, 0.5]];
+            let n = Curve2::Nurbs(std::sync::Arc::new(
+                NurbsCurve::new(kv, points, None).unwrap(),
+            ));
+            let l = Line2::new(Point2::new(u0, 0.5), Vec2::new(u1 - u0, 0.0)).unwrap();
+            [n, Curve2::Line(l)].map(|p| m.along(&p, [0.0, 1.0]))
+        };
+        assert_eq!(along(0.25, 0.75), [off; 2]);
+        assert_eq!(along(0.0, 1.0)[0], off);
+        for past in [1.01, 1.1, 1.25] {
+            let apart = {
+                let q = Point2::new(past, 0.5);
+                (s.point(q) - stored.point(q)).length()
+            };
+            assert!(apart > off, "{past}: {apart}");
+            for by in along(0.5, past) {
+                assert!(by >= apart && by < 4.0 * apart, "{past}: {by} {apart}");
+            }
+        }
+        // the weight runs out before u = 2
+        assert_eq!(along(0.5, -1.5)[0], f64::INFINITY);
+    }
 }

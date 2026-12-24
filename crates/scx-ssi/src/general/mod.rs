@@ -799,15 +799,7 @@ fn moved(
         } else {
             [0.0; 2]
         };
-        // Both in each: the coincidence is the larger accuracy, and a pair of pieces is dropped
-        // as apart by more than it.
-        let both = round_up(off[0] + off[1]);
-        let mut wide = acc;
-        if both > 0.0 {
-            for acc in &mut wide {
-                *acc = Accuracy::new(Length::from_mm(round_up(acc.length().mm() + both)))?;
-            }
-        }
+        let wide = restated::accuracies(acc, off)?;
         Some((l, [la.surface, lb.surface], off, wide))
     });
     let frame = local.as_ref().map_or([0; 3], |(l, ..)| l.bits());

@@ -211,3 +211,23 @@ fn an_ordinary_far_net_s_answer_is_not_restated() {
         [4_497_696_877_679_984_220, 4_442_356_099_619_830_256]
     );
 }
+
+/// What a pair is asked at: where neither side was moved off its place the caller's accuracies bit
+/// for bit, whatever they are, and where one was both displacements in each.
+#[test]
+fn only_a_displaced_pair_s_accuracies_are_widened() {
+    let acc = |x: f64| Accuracy::new(mm(x)).unwrap();
+    let bits = |a: [Accuracy; 2]| a.map(|a| a.length().mm().to_bits());
+    for given in [[0.0, 0.0], [1e-6, 0.0], [3.7e-6, 1.0 / 3.0 * 1e-5]] {
+        let given = given.map(acc);
+        assert_eq!(
+            bits(restated::accuracies(given, [0.0; 2]).unwrap()),
+            bits(given)
+        );
+        let [a, b] = restated::accuracies(given, [2e-6, 5e-6]).unwrap();
+        for (wide, given) in [a, b].into_iter().zip(given) {
+            let by = wide.length().mm() - given.length().mm();
+            assert!((by - 7e-6).abs() < 1e-18 && wide > given, "{by}");
+        }
+    }
+}
