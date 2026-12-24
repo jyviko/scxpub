@@ -728,6 +728,11 @@ impl Rules {
                 {
                     return true;
                 }
+                // Nor where the triangle faces away from the surface at an end of the side, its
+                // longest ([`side_faces_away`]).
+                if apart && side_faces_away(surface, c, i, j) {
+                    return true;
+                }
                 // Between the surface's own points, as the triangle's circle.
                 let r2 =
                     c.on.and_then(|on| Some((*on.get(j)? - *on.get(i)?).length_squared()))
@@ -798,6 +803,35 @@ pub(crate) fn side_folds(surface: &Surface, c: &Corners, i: usize, j: usize) -> 
     };
     let q = surface.point(toward);
     (b - a).cross(q - a).dot(ns.as_vec()) <= 0.0
+}
+
+/// Whether the triangle `c` faces away from `surface` at an end of its side `i`-`j`, where that
+/// is its longest: asked of a boundary side of a torus bounded apart, whose triangles must face
+/// it at every corner ([`faces_at_corners`]). A boundary side far round a narrow hole may hold
+/// the chord asked, but it crosses the hole, and the normals at its ends
+/// stand far apart. Every point put inside lies nearer the side's middle in `uv`, off the chord
+/// by the side's own bend: the triangle on the side only turns edge on to the surface, until a
+/// centroid repeats. Halved, the side's ends turn half as far. Only the longest side, as in
+/// [`side_folds`]: a triangle turned by a far corner takes a point first.
+fn side_faces_away(surface: &Surface, c: &Corners, i: usize, j: usize) -> bool {
+    let k = 3 - i - j;
+    let (Some(&a), Some(&b), Some(&far)) = (c.at.get(i), c.at.get(j), c.at.get(k)) else {
+        return false;
+    };
+    let side = (b - a).length_squared();
+    if side < (far - a).length_squared() || side < (far - b).length_squared() {
+        return false;
+    }
+    let [p, q, r] = c.at;
+    let n = (q - p).cross(r - p);
+    [i, j].into_iter().any(|e| {
+        let (Some(&uv), Some(false)) = (c.uv.get(e), c.pole.get(e)) else {
+            return false;
+        };
+        surface
+            .normal(uv, [Approach::Above; 2])
+            .is_some_and(|m| n.dot(m.as_vec()) <= 0.0)
+    })
 }
 
 /// The longest an edge's segment may be on a ring torus face for the spec's turning bound
