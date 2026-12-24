@@ -159096,3 +159096,19 @@ question whether the two pieces' blends close on the shared vertex or run on).
 - The walls of a capped loft whose nets turn back across the sections are refined as the plain loft's are (`refined_across`): a point far to the side swings the net at the heights, and the check read that as a fold.
 - The rig's comb to a circle (2570, PF2124, docs/12 `loft-comb-to-circle-crosses-itself`), built and failed by the check until now, is `WallsCross`.
 - The pin asks none of this of its skin primitive or its sheets (docs/12 `loft-walls-cross-between-sections`).
+
+## PF8278 as built (12-24)
+
+- A block's top and the ball of a recess in it, moved together so that the ball draws back from a side wall it had opened as a
+  round window, were refused `TopologyChanges` with cause `MayPass`. 79b904dd35 brought it in: in a sweep of 19,200 such moves its
+  parent builds 2,680 right, and it refuses 576 of them.
+- Cause: a picked ball had a known reach only where every face beside it was unpicked. The top beside it is picked, so any other
+  face counted as one the ball may pass whole.
+- Now a picked plane beside the ball leaves its reach known (`scx-offset/src/direct/window.rs`, `reach`): the plane changes the body
+  only between its own two places, read in its own turn. The choice is still made before the edit, from the input.
+- Faces moved together may take what none takes alone. A corner shows that a face is not taken whole only where it is clear of
+  all that every picked face passes, planes and balls alike (`passed_whole`). Without this a small void across the new lip, or one
+  that a top and a side wall take between them, was left in the air, with no error.
+- Tests: `a_top_and_its_recess_moved_off_a_wall_close_the_window_there`, `a_void_a_top_and_its_recess_take_between_them_is_refused`,
+  `a_void_a_top_and_a_wall_take_between_them_is_refused`.
+- Sampled: none. Retries: none. Slow-downs: where a window opens or closes, each corner read is also read against the other picks.
