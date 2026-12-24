@@ -159297,7 +159297,8 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
   record ask that instead: `flat::wall` and `kept_lines`, the tight box's edges, `motion::ends`, `direct::slide`, `rim::local`.
 - `Recorded::tells(zone)`: any record but a length inside the resolution left of a proof that no longer holds (`Unproven`). `Insert::owe_between` measures such an edge's uses, and the
   trace's `fit_open_end` starts at the edge's middle, both as for no record. Without the second, one chamfer built on a turned body today was refused.
-- What builds on a turned body: 39 lab bodies lose a proof in a turn under Prove. On 36 of them, and part of the other three, their edges rounded and chamfered, faces offset
+- What builds on a turned body: 39 bodies found to lose a proof in a turn under Prove, in about a third of the lab (the
+  search ran out of time, so there are more). On 34 of them, and part of the other five, their edges rounded and chamfered, faces offset
   and moved, and a cut, 801 operations, with the records kept and with them taken off as main leaves them. 26 differed before `fit_open_end` asked `tells`, all blends of an edge
   that kept its record. The 154 blends of such edges and cuts on 18 bodies, those 26 among them, are now the same in outcome, volume and findings.
 - Seen there and not changed, main has it too: a blend can build on a body as made and be refused once it is turned, or the other way round, for the trace starts elsewhere
