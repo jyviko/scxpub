@@ -18,7 +18,7 @@
 
 use core::f64::consts::PI;
 
-use scx_bodyq::twin::nurbs_twin;
+use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, Entity};
