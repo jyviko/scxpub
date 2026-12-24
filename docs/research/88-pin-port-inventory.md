@@ -153568,7 +153568,6 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   gives up at a piece that would become its edges (`Piece::collapses`). The other searches that halve so are as they were: PF7831.
 - sampled: none new. retries: none; the whole search where the proof fails. splits: none. No pin function was ported.
 
-
 ## PF7372 as built (12-23): a round whose contact line touches a hole's mouth
 - A cylinder r 20 x 60 with a blind hole r 0.5 drilled along y at height 58.5, the top rim rounded 2: the contact circle, at 58, touches the
   mouth. Main built it 0.0636 mm3 short with no error at most places of the drill's start vertex, and refused at the others. The same with a
@@ -155069,3 +155068,46 @@ A saved blend face is a plain net; scx's own blend evaluates as a net too, with 
   never read a gap through such a net; the Boolean tests do in 8 calls on one net (estimate 1.7e-13, proved 1.4e-10, 162 units).
 - slow-downs: one line across a sampled offset of a 15 x 15 sheet (net of 51 rows; instructions:u, release, one core, best of 3): main 0.17M
   an ask; here 79M at the first ask, which proves the pieces crossed, and 0.23M at each later one. `// perf:` at `pcurve_net_proof`.
+
+## PF7477 as built (2026-12-23, area-step-seamless-ball): a ball written without a seam is completed from its rims
+
+- A STEP file may write a ball with holes as one sphere face bounded by the holes' rims alone: no seam edge and no `VERTEX_LOOP` at a pole. Which side of a rim the face is, only the way the rim runs says. The seam pass
+  (`assemble/seam/outside.rs`) takes the face as the outside of its rims where another statement of the file proves it, as the pin does (#34324: `complete_sphere_outside`, `complete_revolved_outside`, `patch_beside`,
+  `runs_right`, `wall_areas`, `beyond`).
+- One rim is settled by a face beside it: one on the same sphere, or a plane, a cylinder or a cone whose own loops run the right way round and which runs the rim against the sphere's face. Before, only the same sphere or a plane
+  did. Two rims or more settle each other: each must have the next on its left.
+- The sphere is then turned about its centre to put its upper pole inside a rim, the first that leaves the seam a clear angle. Where none does (a C-shaped rim) the axis stays and the face gets a meridian clear of the rims.
+- A rim through the sphere's own pole is split there by the pole pass, as before; on the turned sphere it no longer passes a pole. The turned axis is the seat every such face gets, not a way round the pole.
+- A revolution closed at both poles (a squashed ball) cut flat beside its axis gets its seam on the first quarter line clear of the cuts. The half of the revolved conic such a face lies on is named first
+  (PF7600 and PF7601 below).
+- Where the face beside a lone rim is right itself and runs the rim the same way as the sphere's face, the rim is what is wrong: it is turned and noted (`Note::TurnedFace`), so a domed peg keeps its dome.
+- The poles of a hollow sphere are changed over (its polar axis is its frame's z turned by its sense), which the seating before this did not allow for. A spline patch whose normal points to the sphere's centre is read as such a
+  sphere. On one, a cap past half the sphere (a deep dimple, a dome of more than half a ball) was made the rest of the sphere, and a small patch was seated though its rim bounded it already, which gave it a seam it does not need.
+  The first was wrong by millimetres of volume or refused; the second only moved the volume's error (three NIST files). Now the seat turns the axis by the sense, and a rim that runs anticlockwise about the outward normal is left
+  as the face's own bound. Test: `a_cap_on_a_spline_sphere_is_the_cap_wherever_the_poles_are` (60 caps in closed form).
+- Decided on enclosures: turns and signed areas over the Bezier pieces of 16 parts of each edge, with the most each is off by (`about::sweep`). An answer inside that bound settles nothing and the face stays as read.
+- Two faces on one sphere look the same way where the surface's sense and the face's flag together say so; the pin compares the flags alone. One sphere: the centres' distance and the radii's difference within the allowance together
+  (`a_cap_beside_a_rim_settles_it_where_it_looks_the_same_way`).
+- Tests: `outside/tests.rs`, the pin's three assembler tests (`a_sphere_face_between_rims_alone_...`, `a_wall_the_right_way_round_...` with its 16 walls, `a_sphere_face_round_a_c_shaped_rim_...`); in `sc_b17_step.rs` the pin's
+  `a_ball_with_holes_written_without_a_seam_imports_whole`, `a_revolved_ellipse_cut_flat_...` and `a_domed_peg_...`, and beyond them a hole over the pole, a hole and a cut whose rims pass through it, a hole right through, half a
+  ball split through its poles and the ball of `126 pi`. All volumes and areas are closed forms.
+- sampled: none. retries: none.
+
+## PF7600, PF7601 as built (2026-12-23, area-step-seamless-ball): a squashed ball with a round hole in its side, or cut by a leaning plane
+
+- A whole ellipse turned about its own axis covers its ellipsoid twice, with opposite normals, so a face on it is on one half or the other. `Reading::ellipsoid_half` proves which, by either of two
+  statements. Two rims or more that go round no axis and run the same way round have the face outside them all, so they run clockwise about its normal. Or the shell's other faces are each on a plane, a cylinder or a cone (inside
+  the hull of their edges and tip) or on the same surface: where every edge is inside the ellipsoid, which is convex, so is the solid, and the face's outward normal is the ellipsoid's own.
+- The second asks no rim which way it runs, so it also covers the single flat cut beside the axis of PF7477, and a round hole down the axis.
+- Both take each edge to be on the faces it bounds, so that is proved first, to the allowance (`build/ellipsoid.rs`): along a Bezier piece a point's squared share of the surface's size is a ratio of two polynomials, between the least and
+  the greatest ratio of their Bernstein coefficients. Every step is an interval rounded outward, and what a line's or a conic's NURBS form may be off it by comes off the allowance
+  (a spline's Bezier points are enclosed from its own knots and points, never from the piece cut out of it: t2 1240C); so do the offset of the
+  conic's centre from the axis and its lean, which the rim's own gap shares it with. A cone's wall radius is proved positive before its square is used (past the tip the square is as good, t2 1236L); a piece
+  that reaches the tip is halved towards it, until what is left is within the allowance of the tip. A rim 1.2e-5 off the ellipsoid or off its cap at an allowance of 1e-5 is refused as before (PF5745's tests).
+- Two of PF5745's tests change an answer, each from a refusal to the closed form. `a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_from_either_arc`, the cap 5e-6 along the axis: each edge is within the allowance of both its faces, and
+  only a level circle that no edge is on reached 1.2e-5 from the cap. `a_cut_ellipsoid_is_decided_alike_however_far_along_its_axis_...`, a rim 1.0005e-5 outside along its radius: 7.2e-6 from the ellipsoid, which leans there.
+- Not the pin's rule: `revolution_of` takes the half the ellipse's parameter starts on, and reads these same solids as the piece cut away where the file starts the ellipse on the other side
+  (bug:step-squashed-ball-half-by-where-its-ellipse-starts).
+- Still refused (`EitherHalf`): one rim, in a shell that reaches past the ellipsoid (a dimple in a block, which the file does not tell from a knob) or has a face on another kind of surface (a rounded rim).
+- Tests, in `sc_b17_step.rs`: the hole (against its integral) and the cut at four angles (closed form), and a hole down the axis (closed form), with the ellipse started on either side; a bowl with a flat floor, in the four ways to write its start and sense.
+- sampled: none. retries: none.
