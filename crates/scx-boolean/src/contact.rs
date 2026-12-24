@@ -1816,7 +1816,9 @@ fn touches_on_lying(
 /// A span with an end near no boundary entity (PF2074 (2)) may run on past a crossing at a
 /// small angle, over the band where the two edges are within reach: its edge's crossings
 /// with each boundary edge `g` of the face that lies along the edge's faces are searched by
-/// [`band_crossings`].
+/// [`band_crossings`]. So are those with a seam of the face, which a span runs over without
+/// ending (PF8138: the seam a healed cone keeps leans across the rulings, and a cone of the
+/// other operand on it has a ruling for its own).
 fn unnamed_crossings(
     ops: Operands<'_>,
     touched: &Touched,
@@ -1948,12 +1950,28 @@ fn unnamed_crossings(
                 );
             }
         }
-        if loose {
-            let edges: &[EdgeId] = match touched.parts(fside, s.face) {
-                Some(parts) => &parts.edges,
-                None => &[],
-            };
-            for &g in edges.iter().filter(|&&g| all_lain(fside, g)) {
+        let edges: &[EdgeId] = match touched.parts(fside, s.face) {
+            Some(parts) => &parts.edges,
+            None => &[],
+        };
+        // A face's own seam (PF8138) does not end a span: an edge that runs over it goes on in
+        // the face, so no end of the span shows where the two cross. Only a seam that lies along
+        // every face of the edge can cross it unnamed.
+        // perf: one crossing search per span and seam where both lie on each other's faces and
+        // not both are lines
+        let seam = |g: EdgeId| {
+            ops.of(fside)
+                .edge(g)
+                .is_some_and(|gd| gd.fins().len() > 1 && gd.fins().all(|fin| fin.face == s.face))
+                && ed.fins().all(|fin| {
+                    found
+                        .spans
+                        .iter()
+                        .any(|x| x.side == fside && x.edge == g && x.face == fin.face)
+                })
+        };
+        for &g in edges {
+            if all_lain(fside, g) && (loose || seam(g)) {
                 let made = band_crossings(ops, found, &out, s, g, &along_all, budget, stop)?;
                 out.extend(made);
             }
@@ -1971,7 +1989,8 @@ fn unnamed_crossings(
 /// and no contact names the crossing).
 ///
 /// The view is the normal of a plane face of one edge that the other lies on by a span: the
-/// two edges meet where they meet seen along it (`PairEquations::Crossing`). The search runs
+/// two edges meet where they meet seen along it (`PairEquations::Crossing`). A seam `g` of a curved
+/// face is viewed along that face's normal ([`seam_view`]). The search runs
 /// first to the edges' coincidence `r`, which answers the band as a stretch:
 /// - a stretch or a point that is part of a touch at a vertex of either edge (the piece of one
 ///   edge from it to the vertex within reach of the other, [`crate::points::touch_of_vertex`])
@@ -2073,7 +2092,10 @@ fn band_crossings(
                 .then(|| *pl.frame().z())
         })
     };
-    let Some(n) = on_plane(side, ee, g).or_else(|| on_plane(fside, ge, e)) else {
+    let Some(n) = on_plane(side, ee, g)
+        .or_else(|| on_plane(fside, ge, e))
+        .or_else(|| seam_view(ops, s, (ec, gc), (ge, *gi)))
+    else {
         return Ok(Vec::new());
     };
     let r = ops.coincidence(recorded(ee.accuracy()), recorded(ge.accuracy()));
@@ -2183,6 +2205,37 @@ fn band_crossings(
         ));
     }
     Ok(made)
+}
+
+/// The view [`band_crossings`] looks along at a seam `g` of the curved face the span `s` lies
+/// on: the face's normal at the middle of the one of the two edges that is a line, a ruling,
+/// along which the normal does not turn, so it is the normal where they cross; at the seam's
+/// middle where neither is one. Two edges that cross are seen to cross from anywhere: the view
+/// decides only whether that can be proved, and what it shows beside is held to the edges'
+/// reach. `None` where `g` is no seam of the face, or the face is a net.
+fn seam_view(
+    ops: Operands<'_>,
+    s: &Span,
+    (ec, gc): (&Curve, &Curve),
+    (ge, gi): (Edge<'_>, Extent1d),
+) -> Option<Vec3> {
+    if ge.fins().len() < 2 || ge.fins().any(|fin| fin.face != s.face) {
+        return None;
+    }
+    let surface = ops.of(s.side.other()).face(s.face)?.surface();
+    let at = if matches!(ec, Curve::Line(_)) && !matches!(gc, Curve::Line(_)) {
+        ec.point(s.t.mid())
+    } else {
+        gc.point(gi.mid())
+    };
+    let uv = match surface {
+        Surface::Cylinder(c) => c.invert(at, None).foot().at,
+        Surface::Cone(c) => c.invert(at, None).foot().at,
+        Surface::Sphere(c) => c.invert(at, None).foot().at,
+        Surface::Torus(c) => c.invert(at, None).foot().at,
+        _ => return None,
+    };
+    surface.normal(uv, [Approach::Above; 2]).map(|n| *n)
 }
 
 /// The parameters where the wire edge `e` of `side`, which no face of its body uses, meets
