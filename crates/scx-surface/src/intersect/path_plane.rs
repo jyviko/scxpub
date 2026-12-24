@@ -395,6 +395,8 @@ struct Place {
     /// How the path goes through a joint or knot, where the laws beside it were asked, and whether
     /// it turns so slightly that noise may have made it.
     way: Option<(Through, bool)>,
+    /// What comparing the laws beside a joint or knot said.
+    one: leg::Compared,
     /// The rounding of its points.
     off: Off,
 }
@@ -408,6 +410,7 @@ impl Place {
             closing: false,
             knot: matches!(spot.kind, Kind::Probe),
             way: None,
+            one: leg::Compared::Unasked,
             off: spot.off,
         }
     }

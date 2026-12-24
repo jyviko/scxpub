@@ -229,6 +229,48 @@ fn the_toilet_rim_chamfer_is_8_from_the_rim() {
     );
 }
 
+/// Row `PF7288`: the same rim, each spline edge of it with a double knot `1.3e-8` inside both its
+/// ends (inserted, so no point of it moves), as a Boolean's section curve has beside a vertex. The
+/// chamfer is held from the rim's own points: the same volume, and no inner pole left in the body.
+#[test]
+fn the_toilet_rim_chamfer_is_the_same_with_knots_beside_its_edges_ends() {
+    let (b, rim) = toilet();
+    let mut draft = b.into_draft();
+    let mut knotted = 0;
+    for &e in &rim {
+        let geom = draft.edge_mut(e).unwrap();
+        let EdgeShape::Curve { curve, interval } = &mut geom.shape else {
+            continue;
+        };
+        if let scx_curve::Curve::Nurbs(n) = curve {
+            let mut with = n.as_ref().clone();
+            for t in [interval.min() + 1.3e-8, interval.max() - 1.3e-8] {
+                with = with.insert_knot(t, 2).unwrap();
+            }
+            *curve = scx_curve::Curve::Nurbs(std::sync::Arc::new(with));
+            knotted += 1;
+        }
+    }
+    assert!(knotted > 0);
+    let doc = Document::default();
+    let (b, _) = draft.finish(&doc).map_err(|u| u.cause).unwrap();
+    let (made, _) = blended(
+        &b,
+        &[BlendAsk {
+            edges: rim,
+            size: Size::Chamfer(Chamfer::Equal(mm(8.0))),
+            section: Section::Chord,
+        }],
+    );
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    let v = vol(&made);
+    assert!((v - 21_698.958).abs() < 1e-3, "{v}");
+}
+
 /// `body` moved by each of `by` in turn.
 fn moved(body: &Brep, by: &[Affine]) -> Brep {
     let doc = Document::default();
