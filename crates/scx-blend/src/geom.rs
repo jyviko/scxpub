@@ -698,8 +698,8 @@ pub struct Rib {
     /// gap of the curve's distance from the surface ([`scx_brep::chart_gap`]), as a
     /// Boolean's section records them (`QK3c`). Both of the rib's uses record it (01 §2.1:
     /// a form not exact on its surface carries a bound, even inside the resolution, so the
-    /// volume closes the gap between the two faces). `None` for a closed-form or marched
-    /// rib.
+    /// volume closes the gap between the two faces). A closed form that states its distance from the
+    /// surfaces records that. `None` for an exact or marched rib.
     pub(crate) stands: Option<Length>,
     /// A tangent end's rib solved at the end surface's standoff `lambda0` from that end
     /// (`rib_march::Standoff`, the pin's `TangentEndRib::standoff`): its pcurve on the end
@@ -5995,14 +5995,15 @@ struct CutPiece {
     /// A traced piece's certificate (its curve's bound from both surfaces, which the rib's
     /// edge records, [`Rib::sampled`]; row PF1568) and, where the tracing took a retry
     /// (PF1216: [`Owed::ScxRetry`], the branch written by the dense cubic after the march's
-    /// proof of it refused, [`scx_ssi::general::Traced::owed`]), what the rib owes. `None`
-    /// for a closed form's piece, which is exact.
+    /// proof of it refused, [`scx_ssi::general::Traced::owed`]), what the rib owes. A closed
+    /// form's piece has the distance it states from the surfaces
+    /// ([`scx_ssi::analytic::IntersectionCurve::on_surfaces`]), `None` where it is exact.
     traced_bound: Option<(CurveBound, Option<Owed>)>,
     /// Where the tracing's sampled arm ran (the decision site `MarchCert`, row PF3784, under
     /// [`Proofs::Sample`]): the basis its mark records, `Basis::Decided` owing
     /// [`Owed::MarchCert`], which the rib's edge records ([`Rib::sampled`]).
     decided: Option<Basis>,
-    /// A traced piece's pcurves' certified distance from its curve ([`Rib::stands`]).
+    /// The pcurves' certified distance from the curve ([`Rib::stands`]), `None` for an exact piece.
     stands: Option<Length>,
 }
 
@@ -10283,20 +10284,32 @@ impl Ctx<'_> {
         // resolution is always one, so `self.res` is never taken
         let fine = Resolution::new(self.res.approx()).unwrap_or(self.res);
         match analytic::intersect(surface, re, fs, fe, [Accuracy::ZERO; 2], fine) {
-            // A near pair's curve ([`IntersectionCurve::near`]) is the general one's to cut: a
-            // rib records no distance from the section.
+            // A near pair's curve ([`IntersectionCurve::near`]) is the general one's to cut, but
+            // where the closed form proves how far it stands from the two surfaces: that is what
+            // a rib records, as a traced one's (two rounds of one radius, their axes a rounding
+            // apart, meet in ellipses on both to that rounding; a trace stands further off).
             Closed::Solved(Intersection::Pieces { curves, .. })
-                if curves.iter().all(|c| c.near == Length::ZERO) =>
+                if curves
+                    .iter()
+                    .all(|c| c.near == Length::ZERO || c.on_surfaces.is_some()) =>
             {
                 Ok(curves
                     .into_iter()
-                    .map(|p| CutPiece {
-                        curve: p.curve,
-                        traced: None,
-                        loose: false,
-                        traced_bound: None,
-                        decided: None,
-                        stands: None,
+                    .map(|p| {
+                        let chart = |off: Length| {
+                            [surface, fs]
+                                .into_iter()
+                                .filter_map(|s| scx_brep::chart_gap(s, off))
+                                .fold(off, Length::max)
+                        };
+                        CutPiece {
+                            curve: p.curve,
+                            traced: None,
+                            loose: false,
+                            traced_bound: p.on_surfaces.map(|d| (CurveBound::ToSurfaces(d), None)),
+                            decided: None,
+                            stands: p.on_surfaces.map(chart),
+                        }
                     })
                     .collect())
             }

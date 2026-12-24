@@ -778,6 +778,7 @@ fn cylinders(
     {
         for k in curves {
             k.near = Length::from_mm(near);
+            k.on_surfaces = Some(Length::from_mm(pair.off_walls()));
         }
     }
     answer

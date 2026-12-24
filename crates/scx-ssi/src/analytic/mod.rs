@@ -230,6 +230,10 @@ pub struct IntersectionCurve {
     /// pair with the exact one's curve and proves it: a plane nearly touching a ring torus's
     /// inner equator. Zero everywhere else. An edge made of the curve records it.
     pub near: Length,
+    /// How far the curve may stand from either surface over its whole length, where the closed form
+    /// proves that apart from [`near`](Self::near): surfaces at a small angle meet far from a
+    /// curve that is on both to a rounding. `None` where it does not: `near` bounds this too.
+    pub on_surfaces: Option<Length>,
     /// The curve's pcurves where the closed form knows them, in the first and the second
     /// surface's uv (the order the pair was asked in): a plane against a screw-swept line
     /// wall gives both (PF1577). `None` where the closed form gives none: the caller fits one.
@@ -257,6 +261,7 @@ impl IntersectionCurve {
             span,
             contact,
             near: Length::ZERO,
+            on_surfaces: None,
             pcurves: [None, None],
         }
     }

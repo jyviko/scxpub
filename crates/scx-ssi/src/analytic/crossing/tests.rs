@@ -496,6 +496,7 @@ fn a_nodes_curves_are_the_sections_own_ellipses() {
                     let pieces = if long { 6 } else { 4 };
                     assert_eq!((curves.len(), points.len()), (pieces, 2), "{tag}");
                     assert_eq!(curves.iter().all(|c| c.near > Length::ZERO), b.r > a.r);
+                    assert_eq!(curves.iter().all(|c| c.on_surfaces.is_some()), b.r > a.r);
                     for c in curves {
                         let (t0, t1) = (c.span.min(), c.span.max());
                         for i in 0..=400 {
@@ -508,6 +509,12 @@ fn a_nodes_curves_are_the_sections_own_ellipses() {
                                 wall <= c.near.mm() + rounding,
                                 "{tag} at {t}: {wall:e} off a wall, past {:?}",
                                 c.near
+                            );
+                            let on = c.on_surfaces.unwrap_or(Length::ZERO);
+                            assert!(on <= c.near, "{tag}: {on:?} past {:?}", c.near);
+                            assert!(
+                                wall <= on.mm() + rounding,
+                                "{tag} at {t}: {wall:e} off a wall, past {on:?}"
                             );
                             // By the node the walls are all but tangent and the steps to the
                             // section are not to be read.
@@ -523,6 +530,40 @@ fn a_nodes_curves_are_the_sections_own_ellipses() {
                         }
                         assert!(matches!(c.curve, Curve::Ellipse(_)), "{tag}: {:?}", c.curve);
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Two rounds of 15 on axes that a rounding parts: the branches pass 4.6e-6 apart (9e-6 at `3e-13`), so
+/// the ellipses state 2.3e-6 of the section, and are on both walls to a rounding all the same, which
+/// they state too.
+#[test]
+fn a_nodes_curves_say_how_far_they_stand_off_the_walls() {
+    for (d, most) in [(8e-14, 1e-11), (3e-13, 1e-11)] {
+        let a = Rod::new(Point3::ORIGIN, 0.0, 0.0, 15.0, 20.0);
+        let b = Rod::new(Point3::new(0.0, d, 0.0), 0.463_647_609, 0.0, 15.0, 20.0);
+        for (p, q) in [(a, b), (b, a)] {
+            let answer = solve(&p, &q);
+            let Some(Intersection::Pieces { curves, .. }) = answer.as_solved() else {
+                panic!("{d:e}: {answer:?}")
+            };
+            assert!(!curves.is_empty());
+            for c in curves {
+                assert!(matches!(c.curve, Curve::Ellipse(_)), "{d:e}: {:?}", c.curve);
+                assert!(
+                    c.near.mm() >= (30.0 * d / 0.447_3).sqrt(),
+                    "{d:e}: {:?}",
+                    c.near
+                );
+                let on = c.on_surfaces.unwrap().mm();
+                assert!(on >= d && on <= most, "{d:e}: {on:e}");
+                let (t0, t1) = (c.span.min(), c.span.max());
+                for i in 0..=400 {
+                    let x = c.curve.point(t0 + (t1 - t0) * f64::from(i) / 400.0);
+                    let off = p.off(x).0.abs().max(q.off(x).0.abs());
+                    assert!(off <= on, "{d:e}: {off:e} off a wall, past {on:e}");
                 }
             }
         }
