@@ -29,32 +29,39 @@
 //! - Where the curve `d` is smooth, `|x - d|` has no greatest value at such an `o` if
 //!   `|d''| r / cos(T / 2) < |d'|^2`. That is proved of every piece.
 //! - At a corner `o`, `x - o` is not ahead along the tangent into `o` and not behind along the
-//!   one out of it. Every stretch of the first curve, those at its ends and between two others too, is proved to have no such `x`
-//!   ([`Pair::clear`]).
+//!   one out of it. Every stretch of the first curve, those at its ends and between two others
+//!   too, is proved to have no such `x` ([`Pair::clear`]).
 //!
 //! A second curve of which that is not proved (an edge out along a line and back beside it, or
 //! one with a sharp corner beside the stretch) is read from the other curve instead, and where
 //! neither is proved there is no answer.
 //!
 //! What is left of the first curve is searched, and a proved search gives one meeting for each
-//! place. The place may hold a second contact, joined to the first by nothing within the
-//! distance. It does not where neither curve bends within a radius `R` of `1000 r`
-//! ([`bends_little`]), no corner is by the meeting, and no end of one curve is near the other on
-//! either side of a corner ([`alone`]); a list with a meeting for which that is not proved is no
-//! answer. Two ways a place is proved to hold one meeting:
+//! place. A place may hold a second contact, joined to the first by nothing within the
+//! distance: a parabola 0.999 `r` under a line at its lowest, and 0.1 `r` beside it, has one on
+//! either side of there. So a list with a meeting is an answer only where every place is one
+//! whose tangents part ([`Curve::proved_places`]: `a = 0.05` rad), holds a meeting listed, has
+//! no corner by it nor an end of one curve near the other on either side of a corner
+//! ([`alone`]), and neither curve bends within a radius `R` of `1000 r` ([`bends_little`]). A
+//! place told only by how one curve runs by the other ([`Curve::one_run`]) is no answer.
+//! The first search's own list is held to the same; one that fails is taken no further than its
+//! runs, and the steps above are gone through.
 //!
-//! - The tangents of the two are proved `a = 0.05` rad apart, either way round
-//!   ([`Curve::proved_places`]). Then a plane has those of one curve on one side of it, by
-//!   `sin a` at least, and those of the other on the other side. Two contacts differ by at most
-//!   `2 r` across it, so the stretch `M` between them is at most `2 r / sin a`, 40.02 `r`, along
-//!   either curve, and a corner in it is that near the meeting. Paired evenly along the two
-//!   stretches, the gap at the part `s` is within `y M^2 / R`, `y = s (1 - s)`, of the straight
-//!   mean of the gaps at the ends, which is at most `sqrt(r^2 - y D^2) <= r - y D^2 / 2 r`, `D`
-//!   the difference of the two chords, at least `M sin a` but for the bend's `1e-4` of it. So it
-//!   is at most `r` all along where `R >= 2 r / sin^2 a`, 801 `r`: the two are one contact.
-//! - One is a conic or a line, and the other is within the distance of the whole of it in one run
-//!   ([`Curve::one_run`]). That run is broken only past an end of the first, by the other curve
-//!   leaving that end and coming back to it: at a corner, or in a bend tighter than `R`.
+//! Let the tangents of the two part either way round, and take two contacts of the place. The
+//! directions of one curve lie in a cone, and there is a plane that has the other's cone on its
+//! far side and is `a` or more from every direction of the first: over the stretch `M` of the
+//! first between the contacts it goes at least `M sin a` up from the plane, the other not at
+//! all. The two contacts' gaps differ by at most `2 r`, so `M <= 2 r / sin a`, 40.02 `r`. The
+//! same with the two exchanged, so a corner in either stretch is that near the meeting. Paired
+//! evenly along the two stretches, the gap at the part `s` is within `y M^2 / R`, `y = s (1 -
+//! s)`, `M` the longer, of the straight mean of the two contacts' gaps, which is at most
+//! `sqrt(r^2 - y D^2) <= r - y D^2 / 2 r`, `D >= M sin a` the difference of the two stretches'
+//! chords. So it is at most `r` all along where `R >= 2 r / sin^2 a`, 801 `r`: they are one
+//! contact.
+//!
+//! Where an end of both is in the place its tangents need part only one way round, both taken
+//! away from that end. There is such a plane then too where both cones are narrower than `pi /
+//! 2 - a` ([`WIDEST`]), and each contact is joined to that end's.
 //!
 //! Decided in that order for every pair; the second search is of other ranges than the first.
 
@@ -94,12 +101,16 @@ const PIECES: usize = 64;
 const CORNER_HALVINGS: u32 = 48;
 
 /// How many distances from a corner a meeting has to be for its place to be one contact: more
-/// than the 40.02 two contacts of one place can be apart along a curve (module docs).
+/// than the 40.02 either curve can be long between two contacts of one place (module docs).
 const BY_CORNER: f64 = 50.0;
 
 /// The least radius, in distances, either curve may bend within for a proved meeting to be one
 /// contact (module docs: 801 is enough).
 const LEAST_BEND: f64 = 1000.0;
+
+/// The widest half angle of the tangents of either curve in a place that holds an end of both,
+/// below `pi / 2 - 0.05` (module docs).
+const WIDEST: f64 = 1.5;
 
 /// The Newton steps to where a stretch passes a corner. They only place the range that is
 /// bounded after.
@@ -175,18 +186,13 @@ pub(crate) fn together(
     };
     if met.proved || one {
         let points = points(&met);
-        // perf: a bound of each curve's second derivative, and `alone`'s, only for two curves
-        // that meet
-        let whole = one
-            || points.is_empty()
-            || (alone([(c, over), (d, d_over)], &points, r)
-                && bends_little(c, over, LEAST_BEND * r)
-                && bends_little(d, d_over, LEAST_BEND * r));
-        return Ok(whole.then_some(Together {
-            points,
-            runs,
-            from_ends: Vec::new(),
-        }));
+        if one || pair.one_contact_each(over, &points)? {
+            return Ok(Some(Together {
+                points,
+                runs,
+                from_ends: Vec::new(),
+            }));
+        }
     }
     if met.owed.is_some() {
         return Ok(None);
@@ -602,7 +608,7 @@ impl Pair<'_> {
     /// searched by itself. `None` where one is not proved, or may hold a contact that is
     /// neither a meeting found nor a stretch's ([`alone`]).
     fn with_rest(&mut self, mut out: Together) -> Result<Option<Together>, BooleanError> {
-        let (c, over) = self.c;
+        let over = self.c.1;
         let mut held: Vec<Extent1d> = out.stretches().map(|x| x.over[0]).collect();
         held.sort_by(|x, y| x.min().total_cmp(&y.min()));
         // each meeting of a search, a stretch's own end among them
@@ -611,23 +617,82 @@ impl Pair<'_> {
         let last = [over.max(), over.max()];
         for [to, next] in held.iter().map(|t| [t.min(), t.max()]).chain([last]) {
             if let Some(rest) = Extent1d::new(from, to).filter(|x| x.min() < x.max()) {
-                if !bends_little(c, rest, LEAST_BEND * self.r) {
-                    return Ok(None);
-                }
                 let Some(met) = self.search(rest)?.filter(|x| x.proved) else {
                     return Ok(None);
                 };
-                by.extend(points(&met));
+                let met = points(&met);
+                if !self.one_contact_each(rest, &met)? {
+                    return Ok(None);
+                }
+                by.extend(met);
             }
             from = from.max(next);
-        }
-        if !by.is_empty() && !alone([self.c, self.d], &by, self.r) {
-            return Ok(None);
         }
         // a meeting where a stretch ends is that stretch's
         by.retain(|&[t, _]| !held.iter().any(|x| x.contains_value(t, 0.0)));
         out.points.extend(by);
         Ok(Some(out))
+    }
+
+    /// Whether each contact of the first curve over `over` with the second is proved to be one
+    /// with a meeting of `met`, which a proved search of that range gave (module docs).
+    // perf: the search for places a second time, a bound of each curve's second derivative and
+    // `alone`'s, only for two curves that meet
+    fn one_contact_each(&mut self, over: Extent1d, met: &[[f64; 2]]) -> Result<bool, BooleanError> {
+        if met.is_empty() {
+            // no place at all: the two are proved apart
+            return Ok(true);
+        }
+        let ((c, _), (d, d_over), r) = (self.c, self.d, self.r);
+        let places = c
+            .proved_places(over, d, d_over, r, self.stop)
+            .map_err(|_| BooleanError::Cancelled)?;
+        let Some(places) = places else {
+            return Ok(false);
+        };
+        let ends = |x: Extent1d| [x.min(), x.max()];
+        let [c_shut, d_shut] = [(c, over), (d, d_over)].map(|(k, x)| joint(k, x) != Joint::Open);
+        // whether `x` holds the point at `t`, which has two names at a closed curve's joint
+        let holds = |x: Extent1d, whole: Extent1d, shut: bool, t: f64| {
+            x.contains_value(t, 0.0)
+                || (shut
+                    && ends(whole).contains(&t)
+                    && ends(whole).into_iter().any(|t| x.contains_value(t, 0.0)))
+        };
+        let mut by = met.to_vec();
+        for place in places {
+            self.budget.charge(1)?;
+            let [x, y] = place.at;
+            let listed = met
+                .iter()
+                .any(|&[t, u]| holds(x, over, c_shut, t) && holds(y, d_over, d_shut, u));
+            if !listed {
+                return Ok(false);
+            }
+            if place.ends {
+                let narrow = |k: &Curve, t: Extent1d| {
+                    k.tangent_cone(t.min(), t.max())
+                        .is_some_and(|k| k.half_angle < WIDEST)
+                };
+                if !(narrow(c, x) && narrow(d, y)) {
+                    return Ok(false);
+                }
+                // its contacts are told from that end, so no corner may be by the end either
+                for t in ends(over) {
+                    for u in ends(d_over) {
+                        if x.contains_value(t, 0.0)
+                            && y.contains_value(u, 0.0)
+                            && c.point(t).distance(d.point(u)) <= r
+                        {
+                            by.push([t, u]);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(alone([self.c, self.d], &by, r)
+            && bends_little(c, over, LEAST_BEND * r)
+            && bends_little(d, d_over, LEAST_BEND * r))
     }
 
     /// Whether no point of the first curve over `held` has a place within the distance on
@@ -888,28 +953,36 @@ mod tests {
         together([c, d], R, &mut Budget::unlimited(), &Stop::new()).unwrap()
     }
 
-    /// An arc that starts on a line it is tangent to is within the distance `r` of it as far as
-    /// `sqrt(2 * 10 r)`: one contact, the end's, and nothing past it. Raised past the distance
-    /// it has none, proved.
+    /// An arc that starts on a line it is tangent to leaves it at no angle, so that its contact
+    /// is one at the distance itself is not proved: no answer, and never a contact past
+    /// `sqrt(2 * 10 r)`, where the distance ends. One that starts across the line has that
+    /// contact alone. Raised past the distance it has none, proved.
     #[test]
-    fn an_arc_leaving_a_line_it_touches_at_its_end_has_that_contact_alone() {
+    fn an_arc_leaving_a_line_from_its_end_has_that_contact_alone_where_it_is_told() {
         let (line, along) = (floor(), over(-5.0, 5.0));
-        let (arc, turn) = (wheel(0.0), over(0.0, 1.0));
-        for swapped in [false, true] {
-            let got = if swapped {
-                read((&line, along), (&arc, turn)).unwrap().turned()
-            } else {
-                read((&arc, turn), (&line, along)).unwrap()
-            };
-            assert!(got.runs.is_empty(), "{got:?}");
-            let far = (20.0 * R).sqrt();
-            for Run { over: [t, _], .. } in got.stretches() {
-                assert!(t.min() == 0.0 && 10.0 * t.max() <= far, "{got:?}");
+        let turn = over(0.0, 1.0);
+        let far = (20.0 * R).sqrt();
+        // the arc from where it touches the line, and from where it crosses it
+        for (down, turn, told) in [
+            (0.0, turn, false),
+            (-1.0, over(0.451_026_811_796_262, 1.0), true),
+        ] {
+            let arc = wheel(down);
+            for swapped in [false, true] {
+                let got = if swapped {
+                    read((&line, along), (&arc, turn)).map(|x| x.turned())
+                } else {
+                    read((&arc, turn), (&line, along))
+                };
+                assert!(got.is_some() || !told, "{down} {swapped}");
+                let Some(got) = got else { continue };
+                assert!(got.runs.is_empty(), "{got:?}");
+                let on = got.stretches().map(|x| x.over[0].max());
+                for t in on.chain(got.points.iter().map(|x| x[0])) {
+                    assert!(10.0 * (t - turn.min()) <= far, "{got:?}");
+                }
+                assert!(got.stretches().count() + got.points.len() == 1, "{got:?}");
             }
-            for [t, _] in &got.points {
-                assert!(10.0 * t <= far, "{got:?}");
-            }
-            assert!(got.stretches().count() + got.points.len() == 1, "{got:?}");
         }
         let clear = read((&wheel(1e-4), turn), (&line, along)).unwrap();
         assert!(
@@ -1243,6 +1316,82 @@ mod tests {
             let (up, on) = (ray([0.0; 2], [0.0, 1.0]), over(0.0, 2e3 * R));
             assert_eq!(read((&c, turn), (&up, on)).is_some(), little, "{radius}");
             assert_eq!(read((&up, on), (&c, turn)).is_some(), little, "{radius}");
+        }
+    }
+
+    /// A line and a parabola whose lowest place is 0.999 of the distance under it and 0.1 beside
+    /// it, so just out of reach there and within it on either side, 48 distances off. It is
+    /// smooth and bends within no radius below 1100: two contacts a search may take for one.
+    /// Neither reading answers with one alone.
+    #[test]
+    fn a_curve_just_out_of_reach_between_two_contacts_is_not_read_as_one() {
+        let half = 96.0;
+        let deep = half * half / 2200.0;
+        let at = |x: f64, y: f64| [x * R, (y - 0.999) * R, 0.1 * R];
+        let points = vec![at(-half, deep), at(0.0, -deep), at(half, deep)];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let low = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        assert!(low.point(0.5).to_vec().length() > R);
+        for t in [0.25, 0.75] {
+            let p = low.point(t);
+            assert!(Vec3::new(0.0, p.y, p.z).length() < 0.12 * R, "{p:?}");
+        }
+        let (line, along, whole) = (floor(), over(-half * R, half * R), over(0.0, 1.0));
+        for got in [
+            read((&low, whole), (&line, along)),
+            read((&line, along), (&low, whole)).map(|x| x.turned()),
+        ] {
+            let Some(got) = got else { continue };
+            let mids = got.stretches().map(|x| x.over[0].mid());
+            let all: Vec<f64> = mids.chain(got.points.iter().map(|x| x[0])).collect();
+            assert!(
+                all.iter().any(|t| *t < 0.5) && all.iter().any(|t| *t > 0.5),
+                "{got:?}"
+            );
+        }
+    }
+
+    /// Three pairs that meet by both ends of the first curve and are apart between, though one
+    /// quantity of the first along the second rises or bends one way all along: a chord across
+    /// the gap of a circle's arc, a curve out past the end of a line and back, and one that
+    /// passes a line below and beside it at once. Neither reading answers with one end alone.
+    #[test]
+    fn a_curve_near_another_by_both_its_ends_alone_is_not_read_as_one_contact() {
+        let bent = |poles: [[f64; 3]; 3]| {
+            let points = poles.map(|p| p.map(|x| x * R)).to_vec();
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+        };
+        let gap = 0.002;
+        let (sin, cos) = sin_cos(gap);
+        let chord = Line::new(Point3::new(cos, 0.0, 0.0), Vec3::Y).unwrap();
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let round = Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let whole = over(0.0, 1.0);
+        // (5 - 4.8 s^2, 0.2 s^2 + 0.05 s, 0) and (20 s, 0.9 (s^2 - 1), 0.8 + 0.05 s), s in -1..1
+        let past = bent([[0.2, 0.15, 0.0], [9.8, -0.2, 0.0], [0.2, 0.25, 0.0]]);
+        let beside = bent([[-20.0, 0.0, 0.75], [0.0, -1.8, 0.8], [20.0, 0.0, 0.85]]);
+        for (c, c_over, d, d_over) in [
+            (
+                Curve::Line(chord),
+                over(-sin, sin),
+                Curve::Circle(round),
+                over(gap, std::f64::consts::TAU - gap),
+            ),
+            (past, whole, floor(), over(-1.0, 0.0)),
+            (beside, whole, floor(), over(-1.0, 1.0)),
+        ] {
+            let (c, d) = ((&c, c_over), (&d, d_over));
+            for got in [read(c, d), read(d, c).map(|x| x.turned())] {
+                let Some(got) = got else { continue };
+                let mids = got.stretches().map(|x| x.over[0].mid());
+                let all: Vec<f64> = mids.chain(got.points.iter().map(|x| x[0])).collect();
+                let mid = c_over.mid();
+                assert!(
+                    all.iter().any(|t| *t < mid) && all.iter().any(|t| *t > mid),
+                    "{got:?}"
+                );
+            }
         }
     }
 

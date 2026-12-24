@@ -160895,9 +160895,9 @@ it is and the net is not read as a sphere.
   it is off a corner, farther than the distance, with the curve near on either side. The bounds are at the distance itself; no angle is
   chosen. A closed curve's joint is a corner; its ends have to be the same control point. Where that fails the first curve is read
   against instead, and where both fail there is no answer. A leftover shorter than the distance beside a stretch is proved to run on
-  with it, or searched like any other. A proved search gives one meeting a place, which is one contact at the distance `r` only where no
-  corner is within `50 r / cos(T / 2)` of it and neither curve bends within `1000 r` (40.02 and 801 are derived in the module docs); else no
-  answer. Rests on `Curve::one_run` seeing a corner knot (row PF8438). A cut's two copies of one traced curve were read as several runs 1e-5 to 1e-4 apart.
+  with it, or searched like any other. A proved search gives one meeting a place, which is one contact at the distance `r` only where the
+  place is one of `Curve::proved_places` (tangents 0.05 rad apart), no corner is within `50 r / cos(T / 2)` of it and neither curve bends
+  within `1000 r` (40.02 and 801 are derived in the module docs); else no answer. A place told by `Curve::one_run` is none. A cut's two copies of one traced curve were read as several runs 1e-5 to 1e-4 apart.
 - sampled: `Owed::SphereEdgeMeetings` (46), pending: `band_crossings` where that search is not proved whole. It makes no contact there, builds, and
   the result owes the proof. Reached by `edge_contact::a_round_past_a_rib_cut_to_a_ball_ends_on_the_sphere` and
   `repin_shells::a_split_sphere_notched_across_its_seam_shells_closed` (a contact at an end the second search does not prove alone).
