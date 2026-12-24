@@ -394,7 +394,7 @@ fn with_cap(
     };
     let mut budget = cx.budget();
     let event = scan(cx, &mut budget, |tick| {
-        flat::event(b, id, (p, n), to, (d, false), moving, tick)
+        flat::event(b, id, (p, n), to, d, moving, tick)
     })?;
     if cap.is_some()
         && !matches!(
@@ -404,25 +404,32 @@ fn with_cap(
     {
         return Ok(None);
     }
-    // Extending the trimmed net first can leave an extra spline span
-    // on each side. Carry the proved circular supports through the
-    // entire outward stroke, including a stop just before contact.
-    let (event, recovered) = if matches!(event, Some(flat::Event::Net)) {
-        let mut found = (None, None);
-        if let Some((stock, changes)) = flat::net::stock(b, id, cx, &mut budget)? {
-            let contact = scan(cx, &mut budget, |tick| {
-                flat::event(&stock, id, (p, n), to, (d, true), None, tick)
+    // A flat that goes out across the wall runs its flanks on past their
+    // trims, where a net has nothing to give. Where both are proved to be the
+    // one cylinder of their rim, the edit is that cylinder's for the whole
+    // stroke. An end runs along the rulings, which a net holds exactly, so it
+    // keeps its nets unless a chord goes.
+    let event = if matches!(event, Some(flat::Event::Net)) {
+        if let Some((stock, changes, c)) = flat::net::stock(b, id, cx, &mut budget)?
+            && (flat::along(n, c.frame().z().as_vec())
+                || scan(cx, &mut budget, |tick| {
+                    flat::event(&stock, id, (p, n), to, d, None, tick)
+                })?
+                .is_some())
+        {
+            let made = cx.metered(&mut budget, |cx| {
+                super::construct(&stock, &[id], request, false, cx)
             })?;
-            if matches!(contact, Some(flat::Event::Gone(_) | flat::Event::Shorten)) {
-                found = (
-                    contact,
-                    Some(Done::<Moved>::new(stock, changes, Report::empty(0))),
-                );
-            }
+            let mut made = Done::<Moved>::new(stock, changes, Report::empty(0)).then(made);
+            made.report = Report {
+                work: budget.used(),
+                ..made.report
+            };
+            return Ok(Some(made));
         }
-        found
+        None
     } else {
-        (event, None)
+        event
     };
     if let Some(flat::Event::Rejoined(draft, left)) = event {
         let (body, changes) = draft.finish(cx.doc).map_err(|_| super::topology(&[id]))?;
@@ -541,22 +548,15 @@ fn with_cap(
                 cx,
                 &mut budget,
                 |cx| {
-                    scx_local::delete_faces(
-                        recovered.as_ref().map_or(b, |done| &done.body),
-                        &[remove],
-                        cx,
-                    )
-                    .map(Done::kind)
-                    .map_err(|e| match e {
-                        scx_local::LocalError::Stopped => OffsetError::Stopped,
-                        other => OffsetError::Local(other),
-                    })
+                    scx_local::delete_faces(b, &[remove], cx)
+                        .map(Done::kind)
+                        .map_err(|e| match e {
+                            scx_local::LocalError::Stopped => OffsetError::Stopped,
+                            other => OffsetError::Local(other),
+                        })
                 },
                 |v| Some(&v.report),
             )?;
-            if let Some(before) = recovered {
-                healed = before.then(healed);
-            }
             if let Some((end, target)) = cap {
                 let kept = healed.changes.faces.kept(*end);
                 let [e] = kept.as_slice() else {

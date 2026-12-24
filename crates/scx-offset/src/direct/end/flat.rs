@@ -40,6 +40,11 @@ pub(super) enum Event {
 
 const EPS: f64 = 64. * f64::EPSILON;
 
+/// Whether a plane of normal `n` runs along `axis`.
+pub(super) fn along(n: Vec3, axis: Vec3) -> bool {
+    n.dot(axis).abs() <= EPS
+}
+
 // A plane's chart origin can lie far along it. Carry the differences
 // and products together until the one rounding.
 fn projection(x: Point3, p: Point3, n: Vec3) -> Expansion {
@@ -188,7 +193,7 @@ pub(super) fn event(
     id: FaceId,
     from: Side,
     to: Side,
-    (d, recovered): (f64, bool),
+    d: f64,
     moving: Option<(FaceId, Side)>,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Event> {
@@ -301,7 +306,7 @@ pub(super) fn event(
     // Both chord tests use the *final* axial interval. The old
     // end also participates in the clearance test below.
     if let Some((end, _)) = moving {
-        let station = |(q, m): Side| (q - c.frame().origin()).dot(m) / axis.dot(m);
+        let station = |(q, m): Side| travel(q, c.frame().origin(), m) / axis.dot(m);
         if !ends.contains(&end)
             || original.is_none()
             || station(z.1) - station(a.1) <= zone
@@ -365,7 +370,7 @@ pub(super) fn event(
     if !change && !gone && moving.is_some() {
         return None;
     }
-    if !change && !gone && !recovered && !shared_tip(b, id, tick)? {
+    if !change && !gone && !shared_tip(b, id, tick)? {
         return lift(b, id, up, d, (&wall, to), round, tick);
     }
     // Other flats must miss the entire swept segment. A point cut
@@ -422,7 +427,7 @@ fn slide(b: &Brep, id: FaceId, n: Vec3, cap: Side, target: Side) -> Option<f64> 
         }
     }
     let (q, m) = cap;
-    let out = (target.0 - q).dot(m);
+    let out = travel(target.0, q, m);
     (out > 0.).then(|| (out * m.dot(n)).min(0.))
 }
 
@@ -881,6 +886,25 @@ mod tests {
                 panic!()
             };
             assert!(reach((clear.frame().origin(), Vec3::Z)).hi < -zone);
+        }
+    }
+
+    #[test]
+    fn an_end_s_place_holds_wherever_its_chart_starts_along_it() {
+        let u = core::f64::consts::FRAC_1_SQRT_2;
+        let axis = Vec3::new(u, 0., u);
+        let at = Frame::new(Point3::new(-1., 0., 0.), axis, Vec3::Y).unwrap();
+        let wall = Wall::new(&at, 11.);
+        // The end through (-0.5, 0, 0.5), read against a plane along the bar, 11 off its axis.
+        let side = Vec3::new(-u, 0., u);
+        let tangent = Point3::new(-0.5, 0., 0.5) + side * 11.;
+        for d in [0., 1e9, -1e9] {
+            for n in [axis, -axis] {
+                let [past, _] = wall.height((Point3::new(d, 0., -d), n), (tangent, side));
+                // Enclosed, and by no more than the rounding of a start that far away.
+                assert!(past.lo <= 1e-14 && past.hi >= -1e-14, "{past:?}");
+                assert!(past.hi - past.lo <= 1e-6, "{past:?}");
+            }
         }
     }
 }

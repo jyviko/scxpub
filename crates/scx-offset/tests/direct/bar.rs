@@ -1643,13 +1643,18 @@ fn a_distant_plane_origin_does_not_erase_the_last_chord() {
                 cx,
             )
         };
-        // The stored coordinates put the plane about 7.8e-11 short of
-        // support. A refusal is safe here, losing the flat is not.
-        if let Ok(out) = replace(11. * u, cx) {
-            assert_eq!(out.changes.faces.kept(id).len(), 1);
-            assert_eq!(out.body.faces().len(), b.faces().len());
-            valid(&out.body, cx);
-        }
+        // The stored coordinates put the plane about 7.8e-11 short of support, well within
+        // the resolution: the flat is gone, and the result says what it left out.
+        let out = replace(11. * u, cx).unwrap();
+        assert!(out.changes.faces.kept(id).is_empty());
+        assert!(
+            out.report
+                .warnings
+                .iter()
+                .any(|w| matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. }))
+        );
+        assert_eq!(out.body.faces().len(), bar.faces().len());
+        valid(&out.body, cx);
         let before = replace(10.9999 * u, cx).unwrap();
         assert_eq!(before.changes.faces.kept(id).len(), 1);
         valid(&before.body, cx);
@@ -1658,4 +1663,229 @@ fn a_distant_plane_origin_does_not_erase_the_last_chord() {
         assert_eq!(beyond.body.faces().len(), bar.faces().len());
         valid(&beyond.body, cx);
     }
+}
+
+/// A ball cut by a plane across its seam, made four times as large: the scale leaves a record on
+/// each piece of the seam.
+fn enlarged_ball(cx: &mut Cx<'_>, doc: Document) -> (Brep, FaceId) {
+    let ball = scx_make::sphere(&frame(0., 0., 0.), mm(11.), cx)
+        .unwrap()
+        .body;
+    let block = scx_make::block(&frame(-15., -15., -15.), [mm(24.5), mm(30.), mm(30.)], cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&ball, &block, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let mut draft = b.edit();
+    draft
+        .transform(&Affine::uniform_scaling(Point3::ORIGIN, 4.).unwrap(), &doc)
+        .unwrap();
+    let big = draft.finish(&doc).unwrap().0;
+    let cut = big
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    (big, cut)
+}
+
+/// The pieces of the ball's seam: the edges no plane face uses.
+fn seam_pieces(b: &Brep, cut: Option<FaceId>) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| {
+            matches!(e.shape(), scx_brep::EdgeShape::Curve { .. })
+                && e.fins().all(|f| Some(f.face) != cut)
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+#[test]
+fn an_enlarged_ball_joins_its_seam_over_the_whole_of_it() {
+    in_both(|cx| {
+        let doc = *cx.doc;
+        let (big, cut) = enlarged_ball(cx, doc);
+        let pieces = seam_pieces(&big, Some(cut));
+        assert_eq!(pieces.len(), 2);
+        let full = 4. / 3. * core::f64::consts::PI * 44. * 44. * 44.;
+        // As the scale left it, then with the two pieces known to different distances: the
+        // joined seam says the larger of them, whichever piece is the one that stays.
+        for stated in [None, Some([2e-6, 5e-6]), Some([5e-6, 2e-6])] {
+            let mut b = big.clone();
+            if let Some(stated) = stated {
+                let mut draft = b.edit();
+                for (&e, by) in pieces.iter().zip(stated) {
+                    draft.edge_mut(e).unwrap().accuracy =
+                        Some(std::sync::Arc::new(scx_num::cert::Recorded {
+                            acc: scx_num::units::Accuracy::new(mm(by)).unwrap(),
+                            basis: scx_num::cert::Basis::Stated,
+                        }));
+                }
+                let wall = big.faces().find(|f| f.id() != cut).unwrap().id();
+                draft.write_pcurves(wall, &doc).unwrap();
+                b = draft.finish(&doc).unwrap().0;
+            }
+            let least = pieces
+                .iter()
+                .filter_map(|&e| b.edge(e).unwrap().accuracy())
+                .map(|r| r.acc.length().mm())
+                .fold(0., f64::max);
+            assert!(least > 0.);
+            let whole = direct::move_faces(&b, &[cut], Motion::Offset(mm(6.)), cx).unwrap();
+            no_tool(&whole.changes);
+            assert!(whole.changes.faces.kept(cut).is_empty());
+            assert!((valid(&whole.body, cx) - full).abs() < 1e-6 * full);
+            let seam = seam_pieces(&whole.body, None);
+            let [seam] = seam.as_slice() else {
+                panic!("one seam, not {}", seam.len());
+            };
+            let edge = whole.body.edge(*seam).unwrap();
+            let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+                panic!("a seam has a curve");
+            };
+            assert!((interval.length() - core::f64::consts::PI).abs() < 1e-9);
+            let says = edge.accuracy().unwrap().acc.length().mm();
+            assert!(says >= least, "{says} is less than {least}");
+            // Its distance from the ball, read here, over the piece put back too.
+            for k in 0..=64 {
+                let t = interval.min() + interval.length() * f64::from(k) / 64.;
+                let off = ((curve.point(t) - Point3::ORIGIN).length() - 44.).abs();
+                assert!(off <= says + 1e-13, "{off} past {says}");
+            }
+            let uses: Vec<_> = whole
+                .body
+                .faces()
+                .flat_map(|f| f.uses().collect::<Vec<_>>())
+                .filter(|u| u.edge().id() == *seam)
+                .collect();
+            assert_eq!(uses.len(), 2);
+            for u in uses {
+                assert!(u.record().bound.as_ref().unwrap().acc.length().mm() >= least);
+                assert!(matches!(
+                    &u.record().geom,
+                    scx_brep::UseGeom::Pcurve { interval: on, .. } if on == interval
+                ));
+            }
+        }
+    });
+}
+
+/// The two-flat bar with its wall written as two nets, their points and weights kept to
+/// `digits` significant digits as a file might.
+fn net_bar(digits: Option<usize>, cx: &mut Cx<'_>, doc: Document) -> Option<(Brep, FaceId)> {
+    let bar = scx_make::cylinder(&frame(0., 0., -8.5), mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let tool = scx_make::block(&frame(-9.5, -15., -15.), [mm(24.5), mm(24.5), mm(30.)], cx)
+        .unwrap()
+        .body;
+    let stock = scx_boolean::boolean(&bar, &tool, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let round = |x: f64| match digits {
+        Some(d) => format!("{x:.*e}", d - 1).parse().unwrap(),
+        None => x,
+    };
+    let mut draft = stock.edit();
+    for f in stock
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+    {
+        let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+        let net = scx_nurbs_surface::NurbsSurface::<3>::new(
+            net.knot_vector(scx_nurbs_surface::ParamAxis::U).clone(),
+            net.knot_vector(scx_nurbs_surface::ParamAxis::V).clone(),
+            net.points().map(|p| p.map(round)),
+            net.weights().map(|w| w.map(|w| round(*w))),
+        )
+        .unwrap();
+        draft.face_mut(f.id()).unwrap().surface =
+            Surface::Nurbs(std::sync::Arc::new(net).with_smooth_periods());
+        draft
+            .write_pcurves_fitting(
+                f.id(),
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .ok()?;
+    }
+    let cut = stock
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().x.abs() > 0.99))
+        .unwrap()
+        .id();
+    Some((draft.finish(&doc).ok()?.0, cut))
+}
+
+/// The volume of the bar of [`net_bar`] with its flats `x` and 9.5 from the axis.
+fn net_bar_volume(x: f64) -> f64 {
+    let r = 11_f64;
+    let segment = |h: f64| {
+        if h < r {
+            r * r * scx_num::fmath::acos(h / r) - h * (r * r - h * h).sqrt()
+        } else {
+            0.
+        }
+    };
+    17. * (core::f64::consts::PI * r * r - segment(x) - segment(9.5))
+}
+
+#[test]
+fn a_bar_of_nets_from_a_file_is_right_or_refused() {
+    in_both(|cx| {
+        let doc = *cx.doc;
+        for digits in [
+            None,
+            Some(16),
+            Some(15),
+            Some(14),
+            Some(13),
+            Some(12),
+            Some(10),
+            Some(8),
+        ] {
+            let Some((b, cut)) = net_bar(digits, cx, doc) else {
+                assert!(digits.is_some_and(|n| n < 12), "{digits:?}");
+                continue;
+            };
+            let nets = |b: &Brep| {
+                b.faces()
+                    .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                    .count()
+            };
+            for d in [0.5, 1.49, 1.5, 1.51] {
+                let made = direct::move_faces(&b, &[cut], Motion::Offset(mm(d)), cx);
+                let Ok(made) = made else {
+                    // Within a ten-thousandth of the resolution they always go.
+                    assert!(digits.is_some_and(|n| n < 12), "{digits:?} {d}");
+                    continue;
+                };
+                // Read as the one cylinder, or left as they are.
+                let left = nets(&made.body);
+                assert!(left == 0 || (left == 2 && digits.is_some_and(|n| n < 12)));
+                // The wall is about 1200 mm^2, its coordinates under 100.
+                let rounded = digits.map_or(0., |n| {
+                    format!("1e{}", 2 - n.cast_signed()).parse::<f64>().unwrap()
+                });
+                let full = net_bar_volume(9.5 + d);
+                let error = (valid(&made.body, cx) - full).abs();
+                assert!(error < 1e-6 + 1200. * rounded, "{digits:?} {d}: {error}");
+                if d == 1.49 {
+                    let kept = made.changes.faces.kept(cut);
+                    let next = direct::move_faces(&made.body, &kept, Motion::Offset(mm(0.02)), cx);
+                    if let Ok(next) = next {
+                        assert!(
+                            (valid(&next.body, cx) - net_bar_volume(11.)).abs()
+                                < 1e-5 + 1200. * rounded
+                        );
+                    } else {
+                        assert!(digits.is_some_and(|n| n < 12), "{digits:?} again");
+                    }
+                }
+            }
+        }
+    });
 }

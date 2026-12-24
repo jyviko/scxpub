@@ -35,8 +35,6 @@ fn flanks(
                 if sides.len() < 2
                     && net.degree(ParamAxis::U) == 2
                     && net.degree(ParamAxis::V) == 1
-                    && net.points().nrows() <= 9
-                    && net.points().ncols() == 2
                     && net.is_rational()
                     && f.loops().len() == 1
                     && f.uses().take(5).count() == 4 =>
@@ -72,9 +70,14 @@ fn flanks(
     None
 }
 
+/// How far a flank may stand from the cylinder it is read as, as a share of
+/// the resolution: what a file that keeps twelve digits leaves, and far under
+/// anything the model tells apart. Every point of the wall moves by less.
+const CLOSE: f64 = 1e-4;
+
 /// Prove distance and normal side over the full net in the rim's
-/// local frame. Allow only representation noise, never a model zone.
-/// A scale changes the 3D controls without changing the UV domain.
+/// local frame. A scale changes the 3D controls without changing the UV
+/// domain.
 fn agrees(
     s: &Surface,
     c: Cylinder,
@@ -86,9 +89,18 @@ fn agrees(
         return Ok(false);
     };
     let o = c.frame().origin();
-    let at = o.x.abs().max(o.y.abs()).max(o.z.abs());
-    let noise = (2048. * f64::EPSILON * c.radius().mm()).max(4. * (at.next_up() - at));
-    let Some(accuracy) = Accuracy::new(Length::from_mm(noise.min(zone * 1e-4))) else {
+    // One rounding of a stored coordinate as large as `x`.
+    let step = |x: f64| x.abs().next_up() - x.abs();
+    let far = |p: &[f64; 3]| p.iter().fold(0., |m: f64, x| m.max(x.abs()));
+    // The net is proved where it stands beside the origin. Reading its points and moving them
+    // rounds each coordinate by less than one step, which is not the net's to spend.
+    let reach = net
+        .points()
+        .points()
+        .iter()
+        .map(far)
+        .fold(far(&[o.x, o.y, o.z]), f64::max);
+    let Some(accuracy) = Accuracy::new(Length::from_mm(zone * CLOSE - 2. * step(reach))) else {
         return Ok(false);
     };
     let local = Affine::translation(Point3::ORIGIN - o);
@@ -122,8 +134,8 @@ pub(in super::super) fn stock(
     id: FaceId,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<Option<(Brep, Changes)>, OffsetError> {
-    if cx.settings.disable_geometry_promotion {
+) -> Result<Option<(Brep, Changes, Cylinder)>, OffsetError> {
+    if !cx.promotes() {
         return Ok(None);
     }
     let Some((sides, c)) = scan(cx, budget, |tick| flanks(b, id, tick))? else {
@@ -145,7 +157,10 @@ pub(in super::super) fn stock(
             return Ok(None);
         }
     }
-    Ok(draft.finish(cx.doc).ok())
+    Ok(draft
+        .finish(cx.doc)
+        .ok()
+        .map(|(body, changes)| (body, changes, c)))
 }
 
 #[test]

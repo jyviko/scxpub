@@ -3,12 +3,20 @@
 //! crossed. The seam is joined again where it stands.
 use super::support::{Round, Side};
 use super::{Brep, EPS, Event, FaceId, FaceSide, outward_plane};
-use scx_brep::op::{Removal, Removed};
+use scx_brep::op::{Removal, Removed, owing, spanning};
 use scx_brep::{Draft, EdgeId, EdgeShape, UseGeom, VertexId};
 use scx_curve::{AngleLine2, Curve, Curve2};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
-use scx_surface::Surface;
+use scx_num::units::Length;
+use scx_surface::{Aim, Surface, curve_surface_gap};
+
+/// What reading the joined arc of a seam against its own wall may cost: an arc that lies on
+/// the wall to rounding takes a few points.
+const SEAM_WORK: u64 = 4096;
 
 /// The flat gone from the wall of `round`, which its cut meets in one disk.
 /// None unless nothing higher than the resolution is left past the plane
@@ -164,6 +172,32 @@ fn rejoin(
     {
         return None;
     }
+    // Each piece's record speaks of that piece alone. Read the whole of the
+    // joined arc against the wall, the part put back over the disk too.
+    let (l, r) = (&left.geometry().accuracy, &right.geometry().accuracy);
+    let accuracy = if l.is_some() || r.is_some() {
+        let zone = b.resolution().zone().mm();
+        let mut spent = Budget::new(SEAM_WORK);
+        let off = curve_surface_gap(
+            &Curve::Circle(c),
+            &span,
+            wall.surface(),
+            Aim::Width(zone / 64.),
+            &mut spent,
+            &Stop::new(),
+        )
+        .ok()?;
+        for _ in 0..spent.used() {
+            tick()?;
+        }
+        Some(spanning(
+            l.as_ref(),
+            r.as_ref(),
+            Length::from_mm(off.upper()),
+        )?)
+    } else {
+        None
+    };
     // An earlier edit writes each piece's map from its own end, so the two may
     // start a stored coordinate's roundoff apart.
     let r = c.radius().mm();
@@ -175,11 +209,12 @@ fn rejoin(
     draft.remove_face(id)?;
     let g = draft.edge_mut(left.id())?;
     g.ends[1] = right.end().id();
+    g.accuracy = accuracy;
     let EdgeShape::Curve { interval, .. } = &mut g.shape else {
         return None;
     };
     *interval = span;
-    draft.edit_face(wall.id(), |rec| {
+    let owed = draft.edit_face(wall.id(), |rec| {
         extend(rec, &rim, [left.id(), right.id()], [i, j], slack, tick)
     })??;
     for &e in &rim {
@@ -189,10 +224,22 @@ fn rejoin(
     for v in tips {
         draft.remove_vertex(v)?;
     }
-    // Scaling may record an explicit bound on each half and a
-    // subsequent edit may certify them independently. Neither bound
-    // covers the full turn. Resolve both uses on the joined interval.
+    // Its two uses are resolved again on the joined interval. Every other
+    // use of the wall keeps what it has, and a debt of either piece goes on
+    // with the joined one.
     draft.write_pcurves_kept(wall.id(), &doc, &mut kept).ok()?;
+    if !owed.is_empty() {
+        draft.edit_face(wall.id(), |rec| {
+            for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                for (_, basis) in owed
+                    .iter()
+                    .filter(|o| (left.id(), o.0) == (u.edge, u.sense))
+                {
+                    u.bound = Some(owing(*basis, u.bound.as_deref()));
+                }
+            }
+        })?;
+    }
     Some(draft)
 }
 
@@ -212,9 +259,11 @@ fn extend(
     [i, j]: [Extent1d; 2],
     slack: f64,
     tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<()> {
+) -> Option<Vec<(Sense, Basis)>> {
     // Each side of the seam stands at a constant of the other parameter.
-    // Require matching angle maps before asking the writer to join them.
+    // Require matching angle maps before asking the writer to join them, and
+    // return what their records owe.
+    let mut owed = Vec::new();
     for l in &mut rec.loops {
         let uses = &mut l.uses;
         for u in uses.iter() {
@@ -242,10 +291,15 @@ fn extend(
             if !same_map(a, b, slack) || a.rate() != 0. || *s != i || *t != j {
                 return None;
             }
+            for r in [&u.bound, &other.bound].into_iter().flatten() {
+                if r.basis.owes().is_some() {
+                    owed.push((u.sense, r.basis));
+                }
+            }
         }
         uses.retain(|u| u.edge != right && !rim.contains(&u.edge));
     }
     // A rim that only touches the seam can bound the wall by itself.
     rec.loops.retain(|l| !l.uses.is_empty());
-    Some(())
+    Some(owed)
 }
