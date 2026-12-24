@@ -18,6 +18,18 @@
 //! before its corners and the trace, whose rails of no length would fail first (scx refused
 //! these as [`InsertError::CornerSolve`], naming no size).
 //!
+//! **At the limit** (row `PF7618`, pin #34897, #34947). Where every face taken is taken within the
+//! edge's accuracy of its bound, and none past it, the face is a point or a segment: blends of
+//! one size that meet only at mitres ([`mitred`]) then build the face's limiting shape (a roof's
+//! ridge, a pyramid's apex) at the bound itself, each blend alone and the bodies intersected
+//! ([`Taken::AtLimit`], the pin's `taken_whole::at_limit_apart`). A convex blend removes only
+//! material beside its own edge, and two that meet where the third edge stays sharp and convex
+//! meet where their surfaces cross, which is what the intersection keeps. The pin builds this
+//! after its session refuses; here the face's geometry decides it first. A strip of the face
+//! as wide as twice the accuracy is no wider than the section tolerance, so the size is the
+//! bound's there and not the asked one (row `PF7857`: the strip was built with its ends one
+//! vertex, a body that failed its check).
+//!
 //! An edge whose corners take its whole length is refused the same way ([`corners_take`]:
 //! the fork's `sm_CornerTakesPerRadius`, the pin's `corner_takes_per_radius`).
 //!
@@ -41,15 +53,18 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::fmath;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 use crate::fit::{Ball, ball_through};
 use crate::flat::line_of;
 use crate::insert::edge_ball;
-use crate::plan::FIT_MARGIN;
-use crate::{BlendAsk, Chamfer, InsertError, Size};
+use crate::plan::{Character, FIT_MARGIN, character};
+use crate::{Bend, BlendAsk, Chamfer, InsertError, PlanError, Size};
 
 /// The pin's inward step from an edge's middle at which its ball is read, as a share of the
 /// edge's length (`polygon_fit`: `d_in = 1e-3 length`).
@@ -145,9 +160,21 @@ fn ball_flat_taken(
     }))
 }
 
-/// The refusal of `asks` on `body` where they take a convex polygon face whole (module
-/// docs): [`InsertError::TooLarge`] on the face's first asked edge, naming the least bound
-/// over the faces sized, less the fit margin. `None` where no face is taken whole.
+/// What the asks do to the polygon faces whose every edge they blend ([`taken_whole`]).
+pub(crate) enum Taken {
+    /// No face is taken whole, or what is taken builds as any other blend (a full round).
+    No,
+    /// A face is taken whole: the refusal, naming the size that leaves some of it.
+    Refused(InsertError),
+    /// Every face taken is taken at its limit by mitred blends (module docs): built each alone
+    /// and intersected, at this size, the ask's own.
+    AtLimit(Length),
+}
+
+/// Whether `asks` take a convex polygon face whole (module docs). Refused:
+/// [`InsertError::TooLarge`] on the face's first asked edge, naming the least bound over the
+/// faces sized, less the fit margin. `mitres`: the caller's options leave two blends that meet
+/// at a vertex their mitre; without it nothing is built at the limit.
 ///
 /// # Errors
 ///
@@ -155,17 +182,18 @@ fn ball_flat_taken(
 pub(crate) fn taken_whole(
     body: &Brep,
     asks: &[BlendAsk],
+    mitres: bool,
     cx: &mut Cx<'_>,
-) -> Result<Option<InsertError>, InsertError> {
+) -> Result<Taken, InsertError> {
     let mut budget = cx.budget();
     let near = cx.doc.resolution();
     let near = (near.zone().mm(), near.approx().mm());
     if let Some(refused) = ball_flat_taken(body, asks, near, &mut budget)? {
-        return Ok(Some(refused));
+        return Ok(Taken::Refused(refused));
     }
     let sized = sized_edges(asks);
     if sized.len() < 3 {
-        return Ok(None);
+        return Ok(Taken::No);
     }
     let of = |e: EdgeId| sized.get(&e).copied();
     let mut faces: BTreeSet<FaceId> = BTreeSet::new();
@@ -175,6 +203,8 @@ pub(crate) fn taken_whole(
         }
     }
     let mut taken = false;
+    // the least bound met within the accuracy, in the ask's own size, and whether one is passed
+    let (mut limit, mut past): (Option<f64>, bool) = (None, false);
     let mut least: Option<(f64, EdgeId)> = None;
     for f in faces {
         budget.charge(1)?;
@@ -283,21 +313,101 @@ pub(crate) fn taken_whole(
         // at the bound itself, a face whose deepest points run along a segment closes to a
         // line where its opposite balls meet: a full round, which builds (the pin's #25477);
         // one deepest point is taken there (the pin's #2401 square top)
+        // the bound is a programme's vertex, some hundreds of roundings of its size off: that
+        // much more is still the accuracy (the pin's `gamma(1024)`, #34947)
+        let within = accuracy + gamma(1024) * best;
+        let left = best - smallest;
         taken |= if spread > accuracy {
-            best - smallest < -accuracy
+            left < -within
         } else {
-            best - smallest <= accuracy
+            left <= within
         };
+        if left < -within {
+            past = true;
+        } else if left <= within {
+            let at = best * roll.per_radius;
+            limit = Some(limit.map_or(at, |l| l.min(at)));
+        }
         // open: less the pin's fit margin, in the ask's own size
         let named = (best * roll.per_radius - FIT_MARGIN * accuracy).max(0.0);
         if least.is_none_or(|(l, _)| named < l) {
             least = Some((named, first));
         }
     }
+    if let Some(at) = limit.filter(|_| mitres && !past)
+        && let Some(own) = mitred(body, asks, &mut budget, cx.stop)?
+    {
+        // the asked size where only roundings part it from the bound
+        let same = (own.mm() - at).abs() <= gamma(1024) * at;
+        return Ok(Taken::AtLimit(if same { own } else { Length::from_mm(at) }));
+    }
     Ok(taken
         .then_some(least)
         .flatten()
-        .map(|(fits, edge)| InsertError::too_large(edge, fits)))
+        .map_or(Taken::No, |(fits, edge)| {
+            Taken::Refused(InsertError::too_large(edge, fits))
+        }))
+}
+
+/// The one size of `asks` where their blends meet only at mitres (the pin's `at_limit_apart`):
+/// all circular rounds of one radius or all equal chamfers of one setback, every asked edge
+/// straight and convex, and each of its ends a vertex of three edges, two of them asked, the
+/// third convex too. At an inside corner of the face (a plus's) a blend alone ends at the
+/// corner, where the blends together go on to meet: the intersection would keep the wedge
+/// between.
+fn mitred(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Length>, InsertError> {
+    let Some(first) = asks.first() else {
+        return Ok(None);
+    };
+    let own = first.size.scale();
+    let one = asks.iter().all(|a| {
+        let alike = match (&first.size, &a.size) {
+            (Size::Radius(_), Size::Radius(_)) => a.section == Section::Circle,
+            (Size::Chamfer(Chamfer::Equal(_)), Size::Chamfer(Chamfer::Equal(_))) => {
+                a.section == Section::Chord
+            }
+            _ => false,
+        };
+        alike && (a.size.scale().mm() - own.mm()).abs() <= SLACK * (1.0 + own.mm())
+    });
+    if !one {
+        return Ok(None);
+    }
+    let asked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let mut beside: BTreeSet<EdgeId> = BTreeSet::new();
+    for &e in &asked {
+        budget.charge(1)?;
+        let Some(edge) = body.edge(e) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        if line_of(curve, *interval, crate::chain::accuracy(body, edge)).is_none() {
+            return Ok(None);
+        }
+        for v in [edge.start(), edge.end()] {
+            let at: BTreeSet<EdgeId> = v.edges().map(scx_brep::Edge::id).collect();
+            if at.len() != 3 || at.intersection(&asked).count() != 2 {
+                return Ok(None);
+            }
+            beside.extend(at);
+        }
+    }
+    for e in beside {
+        match character(body, e, own.mm(), budget, stop) {
+            Ok(Character::Sharp(Bend::Convex)) => {}
+            Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+            Ok(_) | Err(_) => return Ok(None),
+        }
+    }
+    Ok(Some(own))
 }
 
 /// The ball asked edge `e` rolls under `ask` (the pin's `rolls_a_ball`): a round's, or a
