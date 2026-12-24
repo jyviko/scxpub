@@ -141,6 +141,14 @@ pub struct Spine {
 /// 1e-8 mm, in which the rounding of coordinates of 100 mm turns a difference by 1e-6 rad.
 const LEAST_UNIT: f64 = 0.01;
 
+/// The lengths of the legs of `n`'s control polygon.
+fn legs(n: &scx_nurbs::NurbsCurve<3>) -> impl Iterator<Item = f64> + '_ {
+    n.points().windows(2).map(|leg| match *leg {
+        [a, b] => Point3::from_array(a).distance(Point3::from_array(b)),
+        _ => 0.0,
+    })
+}
+
 impl From<Curve> for Spine {
     fn from(own: Curve) -> Self {
         Self {
@@ -180,8 +188,14 @@ impl Spine {
     }
 
     /// The unit of the spine's parameter (row `PF7499`), what a step along it is a share of: 1,
-    /// but on a NURBS curve, whose knots may be of any length for the same curve, no more than its
-    /// whole knot length and no less than the parameter that runs [`LEAST_UNIT`] mm of it.
+    /// but on a NURBS curve, whose knots may be of any length for the same curve, no less than the
+    /// parameter that runs [`LEAST_UNIT`] mm of it and, before that, no more than its whole knot
+    /// length.
+    ///
+    /// An average over the whole curve, by the length of its control polygon: it bounds nothing
+    /// about the travel near one parameter. On uneven knots a small share of it can run most of
+    /// the curve, so it says how far to step for a difference, never that two parameters are
+    /// near each other on the curve.
     #[must_use]
     pub fn unit(&self) -> f64 {
         let Curve::Nurbs(n) = &self.own else {
@@ -192,18 +206,27 @@ impl Spine {
         // perf: a polygon this long is above the floor, so an ordinary curve stops at its first leg
         let enough = LEAST_UNIT * whole / unit;
         let mut length = 0.0;
-        for leg in n.points().windows(2) {
-            if let [a, b] = *leg {
-                length += Point3::from_array(a).distance(Point3::from_array(b));
-            }
+        for leg in legs(n) {
+            length += leg;
             if length >= enough {
                 return unit;
             }
         }
         if length > 0.0 {
-            LEAST_UNIT * whole / length
+            (LEAST_UNIT * whole / length).min(whole)
         } else {
             unit
+        }
+    }
+
+    /// How far a NURBS spine would run over its whole knot length at the speed of its ends, were
+    /// its knots and the legs of its control polygon even: `p` times the polygon's length at
+    /// degree `p`, less for few spans. `None` for a curve whose parameter is not on knots.
+    pub(super) fn even_end_run(&self) -> Option<f64> {
+        match &self.own {
+            #[allow(clippy::cast_precision_loss)]
+            Curve::Nurbs(n) => Some(n.knot_vector().degree() as f64 * legs(n).sum::<f64>()),
+            _ => None,
         }
     }
 
@@ -1717,6 +1740,13 @@ mod tests {
             let n = scx_nurbs::NurbsCurve::new(knots, ends, None).unwrap();
             let got = Spine::from(Curve::Nurbs(Arc::new(n))).unit();
             assert!((got - unit).abs() <= 1e-12 * unit, "{to:e}: {got}");
+        }
+        // a line shorter than the least length: its whole knots, never more
+        for to in [1e-3, 1.0, 100.0] {
+            let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, to, to]).unwrap();
+            let ends = vec![[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]];
+            let n = scx_nurbs::NurbsCurve::new(knots, ends, None).unwrap();
+            assert_eq!(Spine::from(Curve::Nurbs(Arc::new(n))).unit(), to);
         }
         let line = Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap();
         assert_eq!(Spine::from(Curve::Line(line)).unit(), 1.0);

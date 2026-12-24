@@ -3100,6 +3100,41 @@ fn a_station_beside_a_cut_is_that_cut() {
     assert_eq!(kept(&[1.2, 1.9]), cuts);
 }
 
+/// Row `PF7499`: a station millimetres from every cut is its own, however near them its parameter
+/// stands: in a first span `2e-6` of the knots long that runs 10 of the spine's 20 mm, and on
+/// knots a thousandth long far from zero. One near a cut on the spine as well is still that cut.
+#[test]
+fn a_station_apart_on_the_spine_is_not_a_cut_near_in_parameter() {
+    let spine = |k: [f64; 3]| {
+        let knots = KnotVector::new(1, vec![k[0], k[0], k[1], k[2], k[2]]).unwrap();
+        let points = vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]];
+        let n = NurbsCurve::new(knots, points, None).unwrap();
+        Spine::from(Curve::Nurbs(Arc::new(n)))
+    };
+    let fast = [0.0, 2e-6, 1.0];
+    let far = [1_000.0, 1_000.000_5, 1_000.001];
+    for (k, t) in [(fast, 1e-6), (far, 1_000.000_25)] {
+        let s = spine(k);
+        let (cuts, held) = super::stationed(&s, k.to_vec(), &[t], 1e-6);
+        assert_eq!(cuts, vec![k[0], t, k[1], k[2]]);
+        assert_eq!(held, vec![t]);
+    }
+    // 5e-6 mm into the fast span, 1e-6 mm past it
+    for (t, cut) in [(1e-12, 0.0), (2e-6 + 1e-7, 2e-6)] {
+        let (cuts, held) = super::stationed(&spine(fast), fast.to_vec(), &[t], 1e-9);
+        assert_eq!((cuts, held), (fast.to_vec(), vec![cut]));
+    }
+    // the end of a clamped cubic runs faster than its average: `8.9e-6` short of it is that end,
+    // though 1.6e-3 mm off
+    let ends = [0.0, 1.0].map(|k| [k; 4]);
+    let knots = [&ends[0][..], &[1.0 / 3.0, 2.0 / 3.0], &ends[1]].concat();
+    let points = [0.0, 20.0, 40.0, 60.0, 80.0, 100.0].map(|x| [x, 0.0, 0.0]);
+    let n = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points.to_vec(), None).unwrap();
+    let s = Spine::from(Curve::Nurbs(Arc::new(n)));
+    let (cuts, held) = super::stationed(&s, vec![0.0, 1.0], &[1.0 - 8.9e-6], 5e-6);
+    assert_eq!((cuts, held), (vec![0.0, 1.0], vec![1.0]));
+}
+
 /// Row PF2482 (research 99 §9.1a option (b), §9.2): under `Proofs::Defer` a net is the pin's
 /// sampled fit, as [`Blend::to_nurbs_sampled`] builds it, but every span says it is
 /// [`Undecided::Deferred`], not parity debt: [`BlendNet::sampled`] gives nothing and

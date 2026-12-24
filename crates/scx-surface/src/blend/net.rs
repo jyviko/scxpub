@@ -4224,10 +4224,20 @@ fn cuts(spine: &Spine, along: Extent1d) -> Vec<f64> {
 const SHORT_SPAN: f64 = 6.055_454_452_393_343e-6;
 
 /// Whether a net's rows at the spine parameters `a` and `b` are one row (see [`stationed`]).
+///
+/// The parameters alone do not say so on a NURBS spine (row `PF7499`): its unit is an average
+/// and `|t|` moves with the knots' origin, so on uneven or shifted knots a share of them may
+/// run millimetres. There the points must be near too: within what the parameter test takes on
+/// even knots over `[0, 1]`, a unit and a `|t|` of one each ([`Spine::even_end_run`]).
 fn one_station(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
+    let apart = || (spine.point(a) - spine.point(b)).length();
+    let short = (b - a).abs() <= SHORT_SPAN * (spine.unit() + b.abs().max(a.abs()));
     a == b
-        || (b - a).abs() <= SHORT_SPAN * (spine.unit() + b.abs().max(a.abs()))
-        || (spine.point(a) - spine.point(b)).length() <= tolerance
+        || short
+            && spine
+                .even_end_run()
+                .is_none_or(|l| apart() <= 2.0 * SHORT_SPAN * l)
+        || apart() <= tolerance
 }
 
 /// The first span ends `cuts` (in order, the run's ends first and last) with each of
@@ -4244,7 +4254,8 @@ fn one_station(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
 /// would be a sliver span no control point could shape (row PF2811: a crossing solved to
 /// 4.699912998905144 beside the trace's own end knot at 4.699912998905141 left a span of
 /// 3e-15 whose normal stood 0.05 off the support's, and the mitre's march declined). So is
-/// one within [`SHORT_SPAN`] of a cut in the spine parameter: on a span that short, the
+/// one within [`SHORT_SPAN`] of a cut in the spine parameter, and near it on the spine
+/// ([`one_station`]): on a span that short, the
 /// rounding of its rows' coordinates fills the rail's second derivative, which the turn's
 /// section mitre solves on (row PF2811: near-tangent joins put the crossing `8.9e-8` and
 /// `5.8e-7` past the edge's end, `4e-5` and `9.3e-5` along the spine, and the section's

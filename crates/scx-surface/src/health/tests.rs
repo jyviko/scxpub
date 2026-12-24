@@ -370,6 +370,94 @@ fn a_curve_is_told_by_its_width_whatever_the_knots() {
     }
 }
 
+/// Row `PF7499`: how wide a surface is counts every span, not only those the 13 points of the
+/// curve test fall in. Across the short span from an eighth to a quarter of `u`, between them, a
+/// flat strip runs 20 mm, evenly or as a smoothstep, or goes round a triangle back to where it
+/// began; everywhere else it creeps `5e-7` in all. No curve; and a curve where it runs `2e-7`
+/// there, or `4e-7` over a span so short, at the middle point, that its speed there across the
+/// whole of `u` would make `2e-3`.
+#[test]
+fn a_fast_span_between_the_points_read_counts() {
+    // x and z at each knot of `s`, over u in [0, 1/8], y from 0 to 1
+    let strip = |at: &[(f64, [f64; 2])]| {
+        let knots = at.iter().map(|&(s, _)| s / 8.0);
+        let ends = [at[0].0 / 8.0, at[at.len() - 1].0 / 8.0];
+        let k = std::iter::once(ends[0]).chain(knots).chain([ends[1]]);
+        let u = KnotVector::new(1, k.collect()).unwrap();
+        surface(u, clamped(1, &[]), |i, j| {
+            let (s, [x, z]) = at[i];
+            #[allow(clippy::cast_precision_loss)]
+            let y = j as f64;
+            [x + 5e-7 * s, y, z]
+        })
+    };
+    let ramp = |high: f64, a: f64, b: f64| {
+        strip(&[
+            (0.0, [0.0, 0.0]),
+            (a, [0.0, 0.0]),
+            (b, [high, 0.0]),
+            (1.0, [high, 0.0]),
+        ])
+    };
+    let even = nurbs_health(&ramp(20.0, 0.125, 0.25));
+    assert!(even.is_healthy(), "{even:?}");
+
+    // the same, each piece a cubic, the middle one `20 (3 q^2 - 2 q^3)`
+    let breaks = [0.0, 0.125, 0.25, 1.0];
+    let mut knots = vec![0.0];
+    for b in breaks {
+        knots.extend([b / 8.0; 3]);
+    }
+    knots.push(0.125);
+    let smooth = surface(
+        KnotVector::new(3, knots).unwrap(),
+        clamped(1, &[]),
+        |i, j| {
+            let (piece, k) = ((i / 3).min(2), i - 3 * (i / 3).min(2));
+            #[allow(clippy::cast_precision_loss)]
+            let (q, y) = (k as f64 / 3.0, j as f64);
+            let s = breaks[piece] + q * (breaks[piece + 1] - breaks[piece]);
+            let high = if i > 4 { 20.0 } else { 0.0 };
+            [high + 5e-7 * s, y, 0.0]
+        },
+    );
+    let smooth = nurbs_health(&smooth);
+    assert!(smooth.is_healthy(), "{smooth:?}");
+
+    let round = nurbs_health(&strip(&[
+        (0.0, [0.0, 0.0]),
+        (0.125, [0.0, 0.0]),
+        (0.16, [10.0, 0.0]),
+        (0.21, [5.0, 8.0]),
+        (0.25, [0.0, 0.0]),
+        (1.0, [0.0, 0.0]),
+    ]));
+    assert!(!round.flaws.contains(&Flaw::Curve), "{round:?}");
+
+    for thin in [ramp(2e-7, 0.125, 0.25), ramp(4e-7, 0.4999, 0.5001)] {
+        assert_eq!(nurbs_health(&thin).flaws, vec![Flaw::Curve]);
+    }
+}
+
+/// Control points alike along `u` make a curve only where the weights keep their ratios: a middle
+/// weight that grows from 1 to 5 sweeps the parabola's inside, one scaled with its row does not.
+#[test]
+fn a_net_thin_but_for_its_weights_is_no_curve() {
+    let flaws = |far: [f64; 3]| {
+        let row = [[0.0, 0.0, 0.0], [1.0, 2.0, 0.0], [2.0, 0.0, 0.0]];
+        let weights = [[1.0, 1.0, 1.0], far].concat();
+        let s = NurbsSurface::new(
+            clamped(1, &[]),
+            clamped(2, &[]),
+            Net::new(2, 3, [row, row].concat()).unwrap(),
+            Some(Net::new(2, 3, weights).unwrap()),
+        );
+        nurbs_health(&s.unwrap()).flaws
+    };
+    assert!(!flaws([1.0, 5.0, 1.0]).contains(&Flaw::Curve));
+    assert_eq!(flaws([3.0, 3.0, 3.0]), vec![Flaw::Curve]);
+}
+
 /// The unit normal of `s` at `uv` from the side `side`.
 fn normal(s: &NurbsSurface<3>, uv: [f64; 2], side: Approach) -> [f64; 3] {
     let j = s.jet::<1>(uv, [side; 2]).unwrap();

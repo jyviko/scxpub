@@ -8,7 +8,7 @@
 //! | flaw | test | when run |
 //! |---|---|---|
 //! | [`Flaw::Point`] | the net's box is point sized (base test 2) | always |
-//! | [`Flaw::Curve`] | `Su` and `Sv` parallel, or one of them zero, at 13 points (base test 3) | not a point |
+//! | [`Flaw::Curve`] | `Su` and `Sv` parallel at 13 points, or the net no wider than the tolerance along `u` or `v` (base test 3) | not a point |
 //! | [`Flaw::FlatCorner`] | at a corner both partials are longer than the section tolerance and parallel within half a degree (base test 1) | neither of the above |
 //! | [`Flaw::Crease`] | across an interior knot of full multiplicity the one-sided tangents turn by more than half a degree and the normals by more than one (base test 4) | neither of the above |
 //! | [`Flaw::NearlySingular`] | a side is point sized within half the zone but not to rounding (base test 5) | neither of the above |
@@ -276,11 +276,12 @@ fn partials(s: &NurbsSurface<3>, uv: [f64; 2]) -> Option<[Vec3; 2]> {
 
 /// `SmSurface::IsDegenerateCurve` (the base body, which the B-spline surface keeps): at the
 /// corners, four interior points, four diagonal points and the centre of the domain, in
-/// that order, the partials are all parallel within `EFF_ZERO_DEG`, or the lengths all `Su` (or
-/// all `Sv`) span across the domain are zero within `tol`, or within the scaled zero of the
-/// corners. A length, not the partial itself (row `PF7499`): the pin holds the partial to `tol`,
-/// and calls a 20 mm round a curve where its edge runs `2e-7` mm to a unit of parameter. A
-/// surface that cannot be evaluated is not shown a curve.
+/// that order, the partials are all parallel within `EFF_ZERO_DEG`; or the surface is no wider
+/// than `tol`, or the scaled zero of the corners, along `u` or along `v` ([`is_thin`]). The
+/// width is read off the net, not off the partials at those points (row `PF7499`): the pin
+/// holds the partials to `tol`, and calls a 20 mm round a curve where its edge runs `2e-7` mm
+/// to a unit of parameter; and what they span across the domain misses a short span that
+/// runs fast between the points. A surface that cannot be evaluated is not shown a curve.
 fn is_curve(s: &NurbsSurface<3>, tol: f64) -> bool {
     let (u0, u1) = s.knot_vector(ParamAxis::U).ends();
     let (v0, v1) = s.knot_vector(ParamAxis::V).ends();
@@ -322,10 +323,62 @@ fn is_curve(s: &NurbsSurface<3>, tol: f64) -> bool {
     };
     let scaled_zero = EFF_ZERO * (1.0 + size(at(0.0, 0.0)).max(size(at(0.0, 1.0))));
     let zero = tol.max(scaled_zero);
-    [(0, u1 - u0), (1, v1 - v0)].into_iter().any(|(k, side)| {
-        d.iter()
-            .all(|pair| pair.get(k).map_or(0.0, |v| v.length()) * side <= zero)
-    })
+    [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .any(|axis| is_thin(s, axis, zero))
+}
+
+/// Whether the net shows that `s` stays within `zero` of one curve, the one its first control
+/// line across `axis` makes: a bound over every span, on any knots. Where it is not shown the
+/// surface may still be that thin, by the factor its net stands wider than itself.
+///
+/// With `P_ij = P_0j + e_ij` and `w_ij = c_i d_j (1 + r_ij)`, `i` along `axis`, a point of `s`
+/// is a mean of the `P_ij` whose weights stand within `(1 + r) / (1 - r)` of those of a point
+/// of the curve of the `P_0j` and `d_j`, so within `e + 2 r reach / (1 - r)` of it.
+fn is_thin(s: &NurbsSurface<3>, axis: ParamAxis, zero: f64) -> bool {
+    fn get<P: Copy>(net: &Net<P>, axis: ParamAxis, i: usize, j: usize) -> Option<P> {
+        match axis {
+            ParamAxis::U => net.get(i, j).copied(),
+            ParamAxis::V => net.get(j, i).copied(),
+        }
+    }
+    let net = s.points();
+    let (along, across) = match axis {
+        ParamAxis::U => (net.nrows(), net.ncols()),
+        ParamAxis::V => (net.ncols(), net.nrows()),
+    };
+    let point = |i, j| get(net, axis, i, j).map(Point3::from_array);
+    let Some(origin) = point(0, 0) else {
+        return false;
+    };
+    let (mut e, mut reach) = (0.0_f64, 0.0_f64);
+    for j in 0..across {
+        let Some(first) = point(0, j) else {
+            return false;
+        };
+        reach = reach.max(first.distance(origin));
+        for i in 1..along {
+            e = e.max(point(i, j).map_or(f64::INFINITY, |p| p.distance(first)));
+            // perf: a surface of any width stops at its first control points
+            if e > zero {
+                return false;
+            }
+        }
+    }
+    let Some(weights) = s.weights() else {
+        return true;
+    };
+    let weight = |i, j| get(weights, axis, i, j).unwrap_or(f64::NAN);
+    let mut r = 0.0_f64;
+    for (i, j) in (1..along).flat_map(|i| (1..across).map(move |j| (i, j))) {
+        let ratio = (weight(i, j) / weight(i, 0)) / (weight(0, j) / weight(0, 0));
+        let off = (ratio - 1.0).abs();
+        if off.is_nan() || off >= 0.5 {
+            return false;
+        }
+        r = r.max(off);
+    }
+    e + 2.0 * r * reach / (1.0 - r) <= zero
 }
 
 /// The internal pole of `s` as [`nurbs_health`] finds it (its test 2, `HasInternalPole`, at
