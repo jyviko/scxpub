@@ -76,7 +76,7 @@ pt-0be696273f84bb1e#0 built - pin=built -
 pt-0c23a0cede180273#0 built - pin=built -
 pt-0c4c8254a4d8528e#0 built - pin=built -
 pt-0c62ea46a49233b5#0 built - pin=built -
-pt-0c7bbf68a370706b#0 unsupported - pin=built geom_run_out
+pt-0c7bbf68a370706b#0 built sampled pin=built owed=ChamferAlong differs=1e-4
 pt-0c825c6207254804#0 built - pin=built -
 pt-0cb4ac5ef41555eb#0 built - pin=built -
 pt-0d6e9b2e426d55bf#0 built - pin=built -
@@ -1399,7 +1399,7 @@ pt-cf22f1d1e0285d7d#0 built - pin=built -
 pt-cf2e34037f42d8b6#0 built - pin=built -
 pt-cf40112f4980d717#0 built sampled pin=built owed=PinRetry
 pt-cf4c586a424c6c69#0 built sampled pin=built owed=ChamferAlong differs=1e-5
-pt-cf738cf7be887bc0#0 unsupported - pin=built geom_run_out
+pt-cf738cf7be887bc0#0 built sampled pin=built owed=ChamferAlong differs=1e-4
 pt-cf8687df426c9289#0 built - pin=built -
 pt-cfb64d5c84409ec7#0 refused - pin=refused trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-cfb80c78465a0405#0 refused - pin=refused size_not_positive

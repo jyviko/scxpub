@@ -4,6 +4,7 @@ pt-062092aada2c187e#0 built sampled pin=built owed=ScxRetry differs=1e-3
 pt-070317a705827738#0 built sampled pin=built owed=TraceMargin
 pt-0b3b457907d52464#0 built sampled pin=built owed=PinRetry
 pt-0b73782872dee89d#0 built sampled pin=built owed=PinRetry
+pt-0c7bbf68a370706b#0 built sampled pin=built owed=BandCutSections differs=1e-4
 pt-13a20d764d5c5b14#0 refused - pin=refused blend_too_large
 pt-1b90013fb93cfe0b#0 built sampled pin=built owed=TraceMargin
 pt-1fa0060b70188b90#0 refused - pin=refused blend_into_material
@@ -63,6 +64,7 @@ pt-bf1ccae7f3105dc5#0 built - pin=built -
 pt-c5fc4cca13ea5f84#0 built - pin=built -
 pt-c7b91a37dba51b1f#0 built - pin=built -
 pt-ceca70cc14310bd5#0 built - pin=built -
+pt-cf738cf7be887bc0#0 built sampled pin=built owed=PinRetry differs=1e-4
 pt-d1e303158a2be415#0 built sampled pin=built owed=BandCutSections
 pt-d2c8784184fdaed1#0 built - pin=built -
 pt-d9128fea1f75aa7b#0 built sampled pin=built owed=BandCutSections

@@ -578,7 +578,8 @@ const DIFFERS: [(&str, &str); 58] = [
 ///
 /// The rows of the pin tests' chamfers (`pt-*`), `13682`, `14073#6`, `3779` and `4332` are the same
 /// law's by the same integrals, each figure's bound 5e-5 or better (the lofts') and mostly 1e-8 of
-/// it: crossing cylinders, hole mouths, the open sloped boss (the half picked), a corner onto a
+/// it: a chain up to a cusp of two rounds (both hands, 0.714460 off the block's 7632.672167),
+/// crossing cylinders, hole mouths, the open sloped boss (the half picked), a corner onto a
 /// rim's round (closed form), crossing pipes, the square-to-circle loft's rims, spline rims. scx is
 /// 4.2e-4 under `4332`'s, half a millionth of a mm over its band.
 ///
@@ -586,7 +587,9 @@ const DIFFERS: [(&str, &str); 58] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 129] = [
+const TRUTHS: [(&str, usize, f64, f64); 131] = [
+    ("pt-0c7bbf68a370706b", 0, 7_631.957_707, ACCURACY),
+    ("pt-cf738cf7be887bc0", 0, 7_631.957_707, ACCURACY),
     (
         "2893-chamfer-two-distances-elliptical-rim",
         3,

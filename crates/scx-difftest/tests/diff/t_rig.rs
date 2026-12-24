@@ -2138,8 +2138,13 @@ fn each_result_truth_is_its_case_s_one_final_result() {
             "{}",
             t.case
         );
+        // a number, or the interval of a case that states one
+        let volume = &case["expected"]["volume_mm3"];
+        let ends = volume
+            .as_array()
+            .map_or(core::slice::from_ref(volume), Vec::as_slice);
         assert!(
-            case["expected"]["volume_mm3"].as_f64().is_some(),
+            [1, 2].contains(&ends.len()) && ends.iter().all(|v| v.as_f64().is_some()),
             "{}",
             t.case
         );
