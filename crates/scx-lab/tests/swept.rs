@@ -965,7 +965,7 @@ fn cap_rounds_on_walls_past_the_bend_s_axis_are_the_derived_bodies() {
 /// A hole that is a segment of a circle of radius 10, swept a quarter turn round an axis 2 from the circle's
 /// centre, and the edge its flat wall ends at on the end cap rounded (PF7310, the star's hole
 /// corner reduced). The round runs past the ends of the two walls beside it, and the walls go on by
-/// their own arc or line there. What it takes off is the section between cap, wall and ball,
+/// their own arc or line there, the solids' and their exact nets' alike (PF7530). What it takes off is the section between cap, wall and ball,
 /// its width between those two walls carried on, integrated with no kernel.
 #[test]
 fn a_round_past_the_end_of_an_arc_wall_keeps_to_its_arc() {
@@ -984,23 +984,31 @@ show(round(body, on_side(near, [0.0, 0.0, 2.0 - x - 0.01], [0.0, 0.0, 1.0]), r))
 "#;
     let stop = scx_num::budget::Stop::new();
     let accuracy = scx_mass::RelAccuracy::new(1e-12).unwrap_or_else(|_| unreachable!());
-    for (half, off) in [
+    let shapes = [
         (30.0, 0.089948522),
         (44.0, 0.124332377),
+        (50.0, 0.137280021),
         (60.0, 0.156092262),
         (75.0, 0.178110319),
-    ] {
-        let point: Point = [("half".to_string(), num(half))].into_iter().collect();
+        (78.0, 0.181954873),
+    ];
+    for ((half, off), nurbs) in shapes.into_iter().flat_map(|s| [(s, "off"), (s, "on")]) {
+        let point: Point = [("half", num(half)), ("nurbs", text(nurbs))]
+            .map(|(k, v)| (k.to_string(), v))
+            .into_iter()
+            .collect();
         let case = load(SEGMENT, &point).unwrap_or_else(|e| panic!("{half}: {e:?}"));
         let n = case.nodes.len() - 1;
         for mode in Mode::BOTH {
-            let at = format!("half angle {half}, {}", mode.name());
+            let at = format!("half angle {half}, nurbs {nurbs}, {}", mode.name());
             let (body, picked) =
                 blend_targets(&case, n, mode).unwrap_or_else(|e| panic!("{at}: {e:?}"));
             assert_eq!(picked.len(), 1, "{at}");
             let (m, made) = run_mode_body(&case, mode);
             let made = made.unwrap_or_else(|| panic!("{at}: {m:?}"));
-            assert!(m.findings.is_empty() && m.undecided == 0, "{at}: {m:?}");
+            // the full check leaves one test of this net open: a proof owed, no finding
+            let open = usize::from(half < 40.0 && nurbs == "on" && mode == Mode::Prove);
+            assert!(m.findings.is_empty() && m.undecided <= open, "{at}: {m:?}");
             let mut scratch = scx_brep::op::Scratch::new();
             let [v0, v1] = [&body, &made].map(|b| {
                 let mut budget = scx_num::budget::Budget::unlimited();

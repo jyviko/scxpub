@@ -159441,3 +159441,29 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
 - slow-downs: moves whose loops need few pieces cost up to 0.7% more (1e-5 +: 39.87 M to 40.13 M), for the trees.
 - retries: none. sampled: none new.
 - Tests (`loops::tests`): `a_stretch_is_one_way_by_the_tree_where_it_is_piece_by_piece` and `the_boxes_that_meet_are_the_same_by_the_tree` hold the trees to the walk and to every pair; `a_set_stop_ends_the_reading_of_a_loop`.
+## PF7530, PF8237 as built (12-24): a round that ends on a net wall carried on past its end
+
+- A block with a circle segment's hole swept round an axis 2 from the circle's centre, the hole's flat wall rounded where it meets the end cap. The
+  solids are cured by PF7310; their NURBS twin, and the twins of the star's hole corners, stopped at `blend_finish`: a net wall's edge was
+  asked again past the wall's end only at the ends PF7421 names (`Plan::turned`).
+- A net wall is asked now where each of its other edges at the vertex is proved to leave the wall's tangent plane there
+  (`Insert::asked_past_arc`, `free_cap::leaves_plane`). Read by the ledge's own enclosure (`stays_on`): the edge's height over that plane,
+  from pieces proved within the distance the blend's ends stand from the vertex, more than half the resolution (5e-6, the ledge's own bound) somewhere. Straight is the
+  case of height 0. An edge that stays in the plane, or is not decided, leaves the use as it is and the end refused: the wall has one tangent
+  plane along it, and the end belongs on that (PF6136, the tilted nose; decision D120), not on the wall carried on.
+- A condition on creases ("no smooth seam at the vertex") was tried first and taken out: it let the tilted nose's twins at 3 and 9 build
+  the body with the nose carried on, 0.074 and 6.16 short.
+- PF8237: a rail's crossing of a smooth seam of a net wall. An angle line at one height is read as the iso line it is, a net ruled past its
+  end holds the face's own parameters, and a seam's fence on a curved support is passed over in the pass that does not read seams, as an iso
+  line is (`leave.rs`, `leave/iso.rs`).
+- Truth: integrals with no kernel. Tests: scx-lab `swept::a_round_past_the_end_of_an_arc_wall_keeps_to_its_arc` (half angles 30 to 78,
+  solids and nets, both modes); scx-blend `free_cap::tests::a_side_edge_leaves_its_faces_plane_by_more_than_the_ledge_allows`, either side of the bound;
+  `cylinder_out_of_nowhere::the_tilted_nose_as_a_net_does_not_end_on_the_nose_carried_on`; case `twisted_star_sweeps`, section=segment.
+- Under Prove the hole corner's twins stay refused: `blend_rib` at rp 30, `trace_rail` at 9, 10 and 12, and `blend_rib` for every edge at 30. The segment's twin at half angle 30
+  builds at its volume with one test of the full check open.
+- `arc30_all_nurbs` builds the solid's body with 8 patches more, about 0.28 mm, where the cap rounds meet the star's roots (106 faces for 98; area and
+  volume agree to 3e-6). Cause not traced: row PF8418.
+- `arc9_all_nurbs` (the tip past the bend's axis) is refused as `blend_too_large`, not undecided, and that is so: the end cap's plane holds the
+  axis and the start cap stands a quarter turn round it, so a ball of radius r that touches the end cap inside the body has its centre at least
+  `r sqrt(2)` from the axis, and no round reaches the cap edge's end on the axis, at any r. The refusal is on that edge and names no size.
+- sampled: none new. retries: none. splits: none new.
