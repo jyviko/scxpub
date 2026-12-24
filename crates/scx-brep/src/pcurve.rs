@@ -53,7 +53,7 @@ use core::fmt;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_curve::{AngleAxis, AngleLine2, AngleWave2, BoostLine2, Curve, Curve2, Line2};
+use scx_curve::{AngleAxis, AngleLine2, AngleWave2, BoostLine2, Circle, Curve, Curve2, Line2};
 use scx_num::budget::Exhausted;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
@@ -61,7 +61,8 @@ use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Sense;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -1316,7 +1317,12 @@ impl Draft {
                                     PcurveError::NoClosedForm { .. }
                                         if matches!(curve, Curve::Circle(_)) =>
                                     {
-                                        fitter.near(edge, curve, surface, interval, target)
+                                        fitter.near(edge, curve, surface, interval, target).or_else(
+                                            || {
+                                                let c = (curve, surface, interval);
+                                                fitter.to_pole(edge, c, res, target)
+                                            },
+                                        )
                                     }
                                     _ => None,
                                 };
@@ -3338,6 +3344,10 @@ pub struct Projected {
     pub gap: Bracket,
 }
 
+/// The share of the zone within which two distances of a circle from a pole are one: above the
+/// rounding of a place at a part's size.
+const POLE_ROUNDING: f64 = 1e-5;
+
 /// Whether an end of `curve` over `interval` lies within `reach` of a pole of `surface`
 /// ([`poles`]).
 fn ends_at_pole(surface: &Surface, curve: &Curve, interval: Extent1d, reach: f64) -> bool {
@@ -3346,6 +3356,40 @@ fn ends_at_pole(surface: &Surface, curve: &Curve, interval: Extent1d, reach: f64
         .into_iter()
         .flatten()
         .any(|p| ends.iter().any(|e| e.distance(p.point) <= reach))
+}
+
+/// The circle on the ball `surface` in a plane as that of its circle `curve`, moved so that it is
+/// at a pole where an end of `curve` over `interval` is within `zone` of it; `None` where no end
+/// is, or one is there already, or `curve` or `surface` is of another kind.
+fn circle_to_pole(
+    curve: &Curve,
+    surface: &Surface,
+    interval: Extent1d,
+    zone: f64,
+) -> Option<Circle> {
+    let (Curve::Circle(c), Surface::Sphere(ball)) = (curve, surface) else {
+        return None;
+    };
+    let ends = [interval.min(), interval.max()].map(|t| c.point(t));
+    let near = |p: Point3| {
+        let off = ends.iter().map(move |&e| (e.distance(p), e, p));
+        off.min_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let (off, end, pole) = (ball.poles().into_iter())
+        .filter_map(|p| near(p.point))
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    // through the pole to rounding the circle's own fit ends there; one zone off it to rounding, the
+    // check takes the circle through it
+    if off <= zone * POLE_ROUNDING || off > zone * (1.0 + POLE_ROUNDING) {
+        return None;
+    }
+    let (z, centre) = (c.frame().z().as_vec(), ball.frame().origin());
+    let o = centre + z * (pole - centre).dot(z);
+    let (from, to) = (end - c.frame().origin(), pole - o);
+    let turn = fmath::atan2(from.cross(to).dot(z), from.dot(to));
+    let (x, y) = (c.frame().x().as_vec(), c.frame().y().as_vec());
+    let frame = Frame::new(o, z, x * fmath::cos(turn) + y * fmath::sin(turn))?;
+    Circle::new(frame, Length::from_mm(to.length()), c.sense()).ok()
 }
 
 /// The surface's poles: a sphere's two, a cone's apex, a horn torus's touch on its axis.
@@ -4594,6 +4638,30 @@ impl Fitter<'_> {
         }
         let pc = scx_surface::near_form(curve, surface, interval, Length::from_mm(t.re + t.zone))?;
         self.certified(edge, curve, surface, interval, pc, t)
+    }
+
+    /// The pcurve of a ball's circle that ends beside a pole, up to a zone off it: the fit of the
+    /// ball's circle beside it, in a plane as its own, that ends at the pole itself, its gap
+    /// certified within D10's sum. The circle followed to the letter goes round the pole there in
+    /// no length at all, and a pcurve so fitted turns sharply next to its end (the check's
+    /// `TrimShape` `Sharp`, row PF7666). `None` for any other curve, and where the gap is not so
+    /// certified; the caller fits the curve.
+    // perf: a circle on a ball that ends within a zone of a pole: one gap search past the fit's.
+    fn to_pole(
+        &mut self,
+        edge: EdgeId,
+        (curve, surface, interval): (&Curve, &Surface, Extent1d),
+        res: Resolution,
+        t: Target,
+    ) -> Option<Fit> {
+        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+            return Some(done.clone());
+        }
+        let beside = Curve::Circle(circle_to_pole(curve, surface, interval, t.zone)?);
+        let aim = PcurveAim::within(t.zone / 4.0).with_proofs(self.proofs);
+        let fit =
+            spline_pcurve(&beside, surface, interval, aim, res, self.budget, self.stop).ok()?;
+        self.certified(edge, curve, surface, interval, fit.curve(), t)
     }
 
     /// `pc` as `curve`'s pcurve on `surface` where its certified gap is within D10's sum
