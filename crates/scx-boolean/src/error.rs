@@ -446,6 +446,14 @@ pub enum BooleanUnsupported {
         /// The faces.
         faces: [FaceId; 2],
     },
+    /// A crossing of two faces of solids that neither can be split along (PF8419): on each it has
+    /// an end no other crossing or edge reaches. It goes on past that end, so a piece or a join of
+    /// it was missed. Never dropped, which would leave both faces whole and read each as wholly in
+    /// or out of the other solid. `a`'s face, then `b`'s.
+    OpenSection {
+        /// The faces.
+        faces: [FaceId; 2],
+    },
     /// An edge from a pole vertex that lies within coincidence of the other operand's face
     /// (a merged point at the pole) and meets that face again beyond the pole zone, lying
     /// within coincidence of it between the two (BO32d): the edge runs along the face from
@@ -748,7 +756,8 @@ impl BooleanError {
                 BooleanUnsupported::TouchSpread { faces }
                 | BooleanUnsupported::TouchDepth { faces, .. }
                 | BooleanUnsupported::SectionBesidePole { faces }
-                | BooleanUnsupported::LoopNotClosed { faces } => pair(*faces),
+                | BooleanUnsupported::LoopNotClosed { faces }
+                | BooleanUnsupported::OpenSection { faces } => pair(*faces),
                 BooleanUnsupported::NonManifold { .. }
                 | BooleanUnsupported::PlanarUndecided
                 | BooleanUnsupported::Unbounded
@@ -854,6 +863,7 @@ impl BooleanError {
                 "section_beside_pole"
             }
             Self::Unsupported(BooleanUnsupported::LoopNotClosed { .. }) => "loop_not_closed",
+            Self::Unsupported(BooleanUnsupported::OpenSection { .. }) => "open_section",
             Self::Unsupported(BooleanUnsupported::Mass(_)) => "mass_unsupported",
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
@@ -1266,6 +1276,10 @@ impl fmt::Display for BooleanError {
                 f,
                 "operand 0 {a} and operand 1 {b}: a section whose ends meet could not be closed as a loop"
             ),
+            Self::Unsupported(BooleanUnsupported::OpenSection { faces: [a, b] }) => write!(
+                f,
+                "operand 0 {a} and operand 1 {b}: a section between them ends where nothing goes on from it"
+            ),
             Self::Unsupported(BooleanUnsupported::Mass(cause)) => write!(
                 f,
                 "the result's mass query is not answered yet: {}",
@@ -1436,7 +1450,8 @@ impl scx_brep::Located for BooleanUnsupported {
             Self::TouchSpread { faces }
             | Self::TouchDepth { faces, .. }
             | Self::SectionBesidePole { faces }
-            | Self::LoopNotClosed { faces } => faces.loci(),
+            | Self::LoopNotClosed { faces }
+            | Self::OpenSection { faces } => faces.loci(),
             Self::Mass(c0) => c0.loci(),
             Self::Dropped(c0) => c0.loci(),
             Self::PlanarUndecided | Self::Unbounded | Self::Section(..) | Self::Nesting => {

@@ -67,6 +67,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
+use scx_ssi::analytic::Contact;
 use scx_ssi::general::CurveBound;
 use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_surface_gap_then};
 
@@ -445,6 +446,15 @@ pub(crate) enum Dangling {
     /// so a sheet that ends inside an extension is seen where it meets it
     /// (`stop::faces_met_first`).
     Slits,
+    /// Dropped as [`Self::Dropped`] is, but where neither operand has a free edge, a crossing of
+    /// two faces dropped from both refuses the operation ([`BooleanUnsupported::OpenSection`],
+    /// PF8419). Such a crossing ends inside a face only where the other body goes on from one face
+    /// to the next, and is met along that one too: an end nothing reaches is a join this crate
+    /// missed, and with the crossing on neither face both are read as wholly in or out. A sheet's
+    /// own end (its free edge) leaves a true one open. One dropped from a single face still bounds
+    /// a piece of the other, which the result's shells must close on: its rest may lie along a
+    /// face within the resolution of the one it left (a tip thinner than that, PF7049).
+    Refused,
 }
 
 /// Stage 5 over `ops`, from stages 1 to 4; the dangling cuts of `a`'s faces as `dangling`
@@ -487,6 +497,7 @@ pub(crate) fn imprint(
             b.face(side, face.id(), &shells, budget, stop)?;
         }
     }
+    b.none_lost()?;
     let own_contacts = own_contacts(ops, &b.edges);
     let mut pairs: Vec<(Owed, Vec<EdgeId>)> = ff
         .sampled
@@ -802,6 +813,11 @@ struct Build<'a> {
     proofs: Proofs,
     /// What [`Build::trace`] does with a cut of `a`'s face that dangles ([`Dangling`]).
     dangling: Dangling,
+    /// The two faces of each section that crosses them ([`Contact::Transversal`]), `a`'s first,
+    /// kept under [`Dangling::Refused`] alone.
+    crossings: BTreeMap<EdgeId, [FaceId; 2]>,
+    /// The cuts [`Build::trace`] dropped as dangling, by the operand whose face it was.
+    dropped: BTreeSet<(EdgeId, scx_brep::Operand)>,
     /// The face pairs stage 4 answered by their opened mouth ([`FaceFace::opened`]), `a`'s
     /// face first: [`Build::crevice_walls`] reads them.
     opened: BTreeSet<[FaceId; 2]>,
@@ -836,6 +852,8 @@ impl<'a> Build<'a> {
             given: BTreeMap::new(),
             proofs,
             dangling: Dangling::Dropped,
+            crossings: BTreeMap::new(),
+            dropped: BTreeSet::new(),
             opened: BTreeSet::new(),
             crossed: BTreeSet::new(),
             decided: Vec::new(),
@@ -1502,7 +1520,7 @@ impl Build<'_> {
                     let touch = Basis::Sampled {
                         owed: Owed::TangentContact,
                     };
-                    let contact = s.contact != scx_ssi::analytic::Contact::Transversal
+                    let contact = s.contact != Contact::Transversal
                         || s.sampled.as_deref().is_some_and(|r| r.basis == touch);
                     let shift = if contact {
                         e
@@ -1549,6 +1567,9 @@ impl Build<'_> {
             self.made.push(e);
             self.cuts.push(e);
             self.sections.push(e);
+            if self.dangling == Dangling::Refused && s.contact == Contact::Transversal {
+                self.crossings.insert(e, s.faces);
+            }
             self.cut.entry((Side::A, fa)).or_default().push(e);
             self.cut.entry((Side::B, fb)).or_default().push(e);
             // Each traced pcurve's bound: its certified residual, or for the chart's inverse
@@ -2836,6 +2857,30 @@ impl Build<'_> {
         Ok(())
     }
 
+    /// Refuses a crossing of two faces that both were traced without ([`Dangling::Refused`]). The
+    /// operands' edges are read only where one was.
+    fn none_lost(&self) -> Result<(), BooleanError> {
+        let gone = |e: &EdgeId| {
+            Side::BOTH
+                .iter()
+                .all(|s| self.dropped.contains(&(*e, s.operand())))
+        };
+        let mut lost = self.dropped.iter().map(|(e, _)| e).filter(|e| gone(e));
+        let Some(&faces) = lost.find_map(|e| self.crossings.get(e)) else {
+            return Ok(());
+        };
+        let free = |b: &scx_brep::Brep| {
+            b.edges()
+                .any(|e| e.fins().len() == 1 && matches!(e.shape(), EdgeShape::Curve { .. }))
+        };
+        if free(self.ops.a) || free(self.ops.b) {
+            return Ok(());
+        }
+        Err(BooleanError::Unsupported(BooleanUnsupported::OpenSection {
+            faces,
+        }))
+    }
+
     /// The pieces of a face on `surface` whose boundary runs through `boundary`'s uses
     /// (the first the face's first) and whose cuts are `cuts`, each with whether it holds
     /// the first boundary use.
@@ -2877,17 +2922,19 @@ impl Build<'_> {
                     *degree.entry(g.ends[0]).or_default() += 1;
                     *degree.entry(g.ends[1]).or_default() += 1;
                 }
-                let before = live.len();
-                live.retain(|&c| {
-                    self.geometry(c).is_some_and(|g| {
+                let held = |c: &EdgeId| {
+                    self.geometry(*c).is_some_and(|g| {
                         g.ends
                             .iter()
                             .all(|v| degree.get(v).copied().unwrap_or(0) > 1)
                     })
-                });
-                if live.len() == before {
+                };
+                let (kept, open): (Vec<EdgeId>, Vec<EdgeId>) = live.iter().partition(|&c| held(c));
+                if open.is_empty() {
                     break;
                 }
+                self.dropped.extend(open.into_iter().map(|e| (e, operand)));
+                live = kept;
             }
         }
         let mut halves = Vec::with_capacity(boundary.len() + 2 * live.len());
