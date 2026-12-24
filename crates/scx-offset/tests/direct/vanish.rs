@@ -188,6 +188,67 @@ fn the_end_of_a_triangular_frustum_can_reach_its_apex() {
     }
 }
 
+/// The same frustum upside down as a pocket in a block, its walls meeting 10 deep: the floor, 6
+/// deep, pushed 5 deeper ends 1 short, and what ends is the opening (row PF7500).
+#[test]
+fn a_pocket_floor_pushed_past_its_point_ends_the_opening() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let p = Point3::new;
+    let tool = scx_make::polyhedron(
+        &[
+            p(0., 0., 0.),
+            p(10., 0., 0.),
+            p(0., 10., 0.),
+            p(0., 0., -6.),
+            p(4., 0., -6.),
+            p(0., 4., -6.),
+        ],
+        &[
+            vec![0, 1, 2],
+            vec![3, 5, 4],
+            vec![0, 3, 4, 1],
+            vec![1, 4, 5, 2],
+            vec![2, 5, 3, 0],
+        ],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let block = scx_make::block(&frame(-5., -5., -20.), [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&block, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let floor = b
+        .faces()
+        .find(|f| f.uses().all(|u| (u.start().point().z + 6.).abs() < 1e-8))
+        .unwrap()
+        .id();
+    let out = direct::move_faces(&b, &[floor], Motion::Offset(mm(-5.)), cx).unwrap();
+    assert!((valid(&out.body, cx) - (8000. - 500. / 3.)).abs() < 1e-7);
+    let [w] = &out.report.warnings[..] else {
+        panic!("{:?}", out.report.warnings)
+    };
+    let WarningKind::EndedShort {
+        at,
+        reached: Some(reached),
+        asked,
+        lost,
+        what: Ended::Opening,
+    } = w.kind
+    else {
+        panic!("{w:?}")
+    };
+    assert_eq!(lost, Some(floor));
+    assert!((reached.mm() - 4.).abs() < 1e-8 && (asked.mm() - 5.).abs() < 1e-12);
+    for (got, want) in at.iter().zip([0., 0., -10.]) {
+        assert!((got.mm() - want).abs() < 1e-7, "{at:?}");
+    }
+}
+
 /// A slab with a post in its side, before and after a chamfer that ends on the post.
 fn beside_a_post(cx: &mut Cx<'_>) -> (Brep, Brep, FaceId) {
     let slab = scx_make::block(&frame(-10., -11., -9.), [mm(20.), mm(22.), mm(18.)], cx)
