@@ -153333,10 +153333,16 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   `join` proves, so the pin's route is not ported: there is no Sample arm.
 - `scx_bodyq::form::Form` is what a use is read on: a net, or a drafted wall. The wall is `S(u, v) = G(u) + v (k + t n(u))`, `n` the direction of
   `k x G'`, so its partials over a box come from `G`'s own jet over the piece of the generator the box lies in
-  (`DraftWall::partials_over_piece`, order 8), and past the first order in `v` they are 0. The use's cells are cut at the generator's breaks
-  (`DraftWall::breaks`: a net's knots; an ellipse arc has none), so a corner drawn at a break is read from each side and never as smooth.
+  (`DraftWall::partials_over_piece`, order 8), and past the first order in `v` they are 0. The use's cells are cut where the
+  wall's formula changes (`DraftWall::pieces`: a net's inner knots, a conic's every quarter turn, past the wall's range too), so a corner drawn
+  at a break is read from each side and never as smooth.
+- Which piece (area-lab-drafted-ovals-2): a conic wall that ends at a quarter turn is the next quarter's formula past it, whose angle's second rate
+  has the other sign, so a use that runs past reads that one, and a box across the line both. A pcurve that only ends at the line is told from
+  one that passes it by bounds proved on the pcurve (`net_use::reach`: a line's exact ends, a NURBS curve's control points), with which every box
+  is met. The piece of a range with room in it is found from the range's lower end, exactly: the middle of a piece one unit in the last place wide
+  rounds onto its upper knot and named the next piece. The use's side picks only for a single coordinate.
 - Taken by everything that reads a use: `continuity`, `join`, `tangent_along`'s proof (sampled before, beside a drafted wall), `convex_along`.
 - Truths (`scx-taper/tests/seams.rs`): the four seams of a drafted ellipse and of a closed C2 spline G2, both leans, two frames, their rims creases
   at `90 -+ lean`; a line into an ellipse arc G1, its jump of curvature `cos(lean) / (a^2 / b - z t)` to 1e-9. `form_tests`: a generator turning by
   1 and by 0.01 degrees refuted at `cos = (cos k + t^2) / (1 + t^2)`; a rim across a generator's double knot proved to the curvature.
-- sampled: none. retries: none. forgone: none. Not reached: the other surfaces held by a definition alone (`Unsupported` as before).
+- sampled: none in the proof itself; `hidden_join` still checks the curvature at stations and owes `TangentSampled` for it. retries: none. forgone: none. Not reached: the other surfaces held by a definition alone (`Unsupported` as before).
