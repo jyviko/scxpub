@@ -2071,8 +2071,8 @@ mod tests {
     }
 
     /// A line at `2^-23` to the plane is `2^-37` off it at its knot and crosses `2^-14` before, over
-    /// six zones (t2 1251P): that is within the rounding of its place along the plane, at 16384, and it
-    /// is not read at the knot for it. The same with that place taken off, and turned out of the
+    /// six zones (t2 1251P): that is within the rounding of its place along the plane, at 16384, and
+    /// it is not read at the knot for it. The same with that place taken off, and turned out of the
     /// axes by the triangle of 3, 4 and 5 (five times the size, every point exact), where the
     /// rounding of the one coordinate is the distance's too; drawn either way.
     #[test]
@@ -2081,8 +2081,9 @@ mod tests {
         let (up, rise) = (scale_by_pow2(1.0, -37), scale_by_pow2(1.0, -16));
         let before = scale_by_pow2(1.0, -14);
         let slanted = Vec3::new(-0.6, 0.8, 0.0).normalized().unwrap();
-        for far in [0.0, 16384.0] {
-            for turned in [false, true] {
+        // turned at 12288: under 2^16, where every point is still a double
+        for (turned, fars) in [(false, [0.0, 16384.0]), (true, [0.0, 12288.0])] {
+            for far in fars {
                 let place = |x: f64, y: f64| {
                     if turned {
                         [4.0 * x - 3.0 * y, 3.0 * x + 4.0 * y, 0.0]
