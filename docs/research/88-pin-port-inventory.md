@@ -143780,6 +143780,55 @@ Retries: none.
   alone, `C_w` the blend's equal chamfer of `T_w`'s whole rim loop (held at every station, PF6269) and `K_w`
   wall `w`'s side of the walls' bisector, `F = P \ ((T_a \ C_a) ∩ K_a) \ ((T_b \ C_b) ∩ K_b)`. Mirror geometry
   only (the tilted torus stays on the blend: row PF1992, truth 69058.922889 at s 0.3 by `chamfer_wrap/exposed.py`).
+- PF7095: a slit turned off the torus's mirror plane is `F = C_a ∪ C_b`, each wall's part cut by a slab over its
+  own whole rim, five Booleans. A slit whose bisector mirrors the torus keeps the bisector's trim, eight Booleans:
+  the same body, chosen by the slit's shape before anything is cut (`groove_tip::host::mirrors`).
+
+  Why both (measured before the trim was split, the union for every slit, on main 2942fa090e): 432 slits a mode
+  (half 5 and 10; zA 6.15, 7, 8; twelve tilts from -15 to 20; s at 0.2, 0.6, 0.95, 0.9999, 1.00005 and 1.0615 of
+  `s*`). The union refused six untilted slits that main builds right under Sample, the torus against a bevel ("no closed
+  form yet"), so a mirrored slit keeps the bisector. These are not the figures of the code as it stands.
+
+  As built (on main 1044a3ad73), the same slits against `union_truth.py` (right: within 2e-3; clean: the full check):
+
+  | Mode, slits | Main: right and clean | right, undecided | wrong | refused | Now: right and clean | right, undecided | wrong | refused |
+  |---|---|---|---|---|---|---|---|---|
+  | Sample, 36 not turned | 35 | 0 | 0 | 1 | 35 | 0 | 0 | 1 |
+  | Sample, 396 turned | 0 | 0 | 128 | 268 | 138 | 106 | 0 | 152 |
+  | Prove, 36 not turned | 29 | 1 | 0 | 6 | 29 | 1 | 0 | 6 |
+  | Prove, 396 turned | 0 | 0 | 128 | 268 | 229 | 35 | 0 | 132 |
+
+  No slit that main has right is lost in either mode, and the six are right. No body has a finding, and none has an edge
+  that ends past the zone from a vertex that does not say so. At a turn of 0.001 degrees the truth is that slit's own (200
+  1000; it is within 1e-6 of the untilted one's). At 100 500 the truth is good to about 1.5e-3.
+
+  A corner's record: an edge of the union can end past the zone from its corner (1.6e-5 at a turn of 0.001, `0.9999 s*`, Prove).
+  The first grid had 15 such bodies with nothing on the corner to say so (`LooseEdge`); since PF7510 the Boolean gives the
+  corner the measured distance, and the edge's own record is not widened. Test `a_corner_a_bevel_ends_off_says_how_far`.
+
+  The torus's seams (`groove_tip::host_seam`): each wall's cut goes right through the tube, so in its part the circle at the
+  back of the ring cuts nothing open and goes. The union closed the ring again with a piece of a rail (tilt 15, s 0.3) or
+  a loop beside the slit (s 1.2) as the torus's cut instead. The missing stretches of the torus's own seams are now imprinted
+  on the united body and what stood in for them is taken out; one that does not come out is refused (`Seam`). Where the bevels
+  close the ring's way themselves, their rails are the torus's edges and that circle may go. Test
+  `a_turned_slit_leaves_the_toruss_own_seams`. A wall's chamfer may turn the torus's frame about the ring's axis to keep its seam
+  off the band; the united faces are first written on the part's own frame again (`seated`). In the grid every edge with
+  the torus on both sides lies on one of its own two circles.
+
+  One pair of offsets round a rim (`setback_error`): held where both feet are within half a zone of `s` from the rim, along the
+  wall and along the torus. The bound is on the feet themselves: rim, path and feet are set beside circles, so it holds up to where
+  the rim or the path reaches the tube's turn-over, and gives nothing there. It replaces a bound on how the wedge
+  and the bend vary, which said nothing about the setback near tangency.
+
+  Build wall s of the whole case (`scx-lab-pin --timing`, release, best of 3 on a shared host, one host), turned 20,
+  s 1.5, zA 7.2, half 32.5: Sample 0.12 -> 1.52, Prove 0.17 -> 2.19 (main's body was 11.68 off; the pin refuses).
+  Untilted slits cost what they did. The union would build them faster (s 1.2: 1.49 -> 0.81), once it builds all.
+
+  Open: turned slits whose bevels run round (PF7435: tilt 15 and 20 build at the truth, owing the torus against each
+  bevel; tilt 5, s 1.5 is refused in the union), Prove on turned slits of half 5 and 10 (PF7436: refused in one
+  wall's own chamfer at tilt 2, 10, 15 and 20 from s 0.3 to 1.5; tilt 5, s 1.2 builds). Main's Prove built four
+  of these, none right: tilt 15, s 0.3 was 0.148 short of the truth 69073.317533, tilt 10, s 1 2.09
+  short, tilt 2, s 0.6 and tilt 15, s 0.9 invalid.
 - Pin route: none to port. The pin's chamfer never wraps and removes 20 to 40 less than F from s 1.2 (docs/12
   `pin-groove-rim-chamfer-short-of-option-f`, re-checked at pin 784a872481: rod s 1.2 25102.076770, torus
   69056.385691). The arm is the one law (option F) built from the blend's own whole-rim chamfers.

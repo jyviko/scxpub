@@ -659,9 +659,7 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
         (
             "groove_tip_in_sphere",
             &[
-                "torus_tilt_wrap",
                 "torus_tilt_wrap_nurbs",
-                "torus_tilt_between",
                 "torus_tilt_between_nurbs",
                 "cyl_tilt_chamfer_nurbs",
                 "narrow_chamfer_nurbs",
@@ -707,6 +705,12 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
                 "arc9_holes_nurbs",
             ],
             Passing::Scx,
+        ),
+        // at the volume, the check leaves the torus against each bevel undecided (PF7435)
+        (
+            "groove_tip_in_sphere",
+            &["torus_tilt_wrap", "torus_tilt_between"],
+            Passing::Undecided,
         ),
         // no truth is known
         (
