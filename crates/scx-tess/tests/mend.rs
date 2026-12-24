@@ -1021,24 +1021,17 @@ fn check_chords(b: &Brep, chords: &[f64]) {
         }
         // Check the cached triangles themselves. Face coverage alone
         // would miss a crack along a shared chord.
-        let shown = Mesh {
-            positions: display.positions().to_vec(),
-            triangles: display.triangles().to_vec(),
-            normals: display.normals().to_vec(),
-            face_of: display.face_of().to_vec(),
-            ..Mesh::default()
-        };
-        sound(&shown, chord, area, volume);
+        sound(&shown_mesh(&display), chord, area, volume);
         sound(&mesh(b, &spec).unwrap(), chord, area, volume);
     }
 }
 
-/// `b` with its spheres as their exact NURBS form in the same `uv`.
-fn spheres_as_nurbs(b: &Brep) -> Brep {
+/// `b` with its one curved face as its exact NURBS form in the same `uv`.
+fn curved_as_nurbs(b: &Brep) -> Brep {
     let mut d = b.edit();
     let mut swapped = 0;
     for f in b.faces() {
-        if let Surface::Sphere(_) = f.surface() {
+        if !matches!(f.surface(), Surface::Plane(_)) {
             let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
             d.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(net));
             swapped += 1;
@@ -1053,15 +1046,55 @@ fn spheres_as_nurbs(b: &Brep) -> Brep {
 /// leniently, and each mesh is closed, unfolded and holds the body's area and volume.
 #[test]
 fn the_bridge_between_round_openings_meshes_in_every_mode_and_as_nurbs() {
-    use scx_num::cert::Proofs;
     let own = read(include_str!("data/neighbouring_round_openings.txt"));
     let (area, volume) = measure(&own);
-    let twin = spheres_as_nurbs(&own);
-    for (form, b) in [("own", &own), ("twin", &twin)] {
-        for chord in [0.05, 0.02] {
+    meshes_in_every_mode(&own, &[0.05, 0.02], area, volume);
+}
+
+/// The shallow band the same way, its area and volume in closed form: the slanted cut's shadow
+/// along the axis is an ellipse of area `s`, the solid is the cone over the cut from the apex
+/// 10 below the rim less the cone over the rim, and the wall's area is its shadow's by the
+/// slope.
+#[test]
+fn a_shallow_conical_band_meshes_in_every_mode_and_as_nurbs() {
+    let own = read(include_str!("data/shallow_conical_band.txt"));
+    let e = fmath::tan(0.05);
+    let p = 10.0 + 0.003 + 10.0 * e;
+    let pi = core::f64::consts::PI;
+    let q = 1.0 - e * e;
+    let s = pi * p * p / (q * q.sqrt());
+    let base = pi * 100.0;
+    let volume = (s * p - base * 10.0) / 3.0;
+    let area = base + s * (1.0 + e * e).sqrt() + (s - base) * 2.0_f64.sqrt();
+    let (a, v) = measure(&own);
+    close_to(a, area, 1e-6);
+    close_to(v, volume, 1e-6);
+    meshes_in_every_mode(&own, &[0.05, 0.025, 0.01], area, volume);
+}
+
+fn shown_mesh(d: &scx_tess::DisplayMesh) -> Mesh {
+    Mesh {
+        positions: d.positions().to_vec(),
+        triangles: d.triangles().to_vec(),
+        normals: d.normals().to_vec(),
+        face_of: d.face_of().to_vec(),
+        ..Mesh::default()
+    }
+}
+
+fn meshes_in_every_mode(own: &Brep, chords: &[f64], area: f64, volume: f64) {
+    use scx_num::cert::Proofs;
+    let twin = curved_as_nurbs(own);
+    for (form, b) in [("own", own), ("twin", &twin)] {
+        for &chord in chords {
             let flat = TessSpec::new(mm(chord), b.resolution()).unwrap();
             for s in [flat.clone(), flat.with_min_angle(0.2).unwrap()] {
                 let mut unlimited = Budget::unlimited();
+                let (shown, stats) =
+                    scx_tess::display_mesh(b, &s, &mut unlimited, &Stop::new()).unwrap();
+                assert!(stats.unmeshed.is_empty(), "{form} {chord}: {stats:?}");
+                assert!(stats.lenient.is_empty(), "{form} {chord}: {stats:?}");
+                sound(&shown_mesh(&shown), chord, area, volume);
                 for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
                     let (p, stats) =
                         scx_tess::display_plan(b, &s, proofs, &mut unlimited, &Stop::new())
