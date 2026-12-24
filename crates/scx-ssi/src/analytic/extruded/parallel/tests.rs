@@ -1925,7 +1925,7 @@ fn a_wall_a_little_off_an_extrusion_loses_no_crossing_beside_its_contact() {
 #[test]
 fn a_tangent_curve_answers_for_its_own_length_alone() {
     let knots = |d: usize, k: Vec<f64>| KnotVector::new(d, k).unwrap();
-    let heights = [0.0, 0.0, 0.0625, 0.0, -(0.5_f64.powi(40))];
+    let heights = [0.0, 0.0, 0.0625, 0.0, -1.0 / (1_u64 << 40) as f64];
     let points: Vec<[f64; 3]> = [(-1.0, 1.0), (0.0, -1.0), (1.0, 1.0)]
         .iter()
         .flat_map(|&(x, y)| {
