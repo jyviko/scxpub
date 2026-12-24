@@ -456,7 +456,6 @@ fn a_neck_out_of_proportion_says_how_far_it_moved_the_section() {
         }
         assert_eq!(walls, 4);
         let bound = m.faces.certificate.through;
-        println!("{b} far {far:e} bound {bound:e}");
         assert!(far <= bound + 1e-14, "{far} {bound}");
         (far, bound, owes_its_neck(&m.body))
     };
