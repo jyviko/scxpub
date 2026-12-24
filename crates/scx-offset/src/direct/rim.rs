@@ -2,7 +2,7 @@
 //! A cap can travel off the narrow end of a conical land and onto
 //! the cylinder behind it. At the shared parallel the cone has no
 //! area left. Remove it before asking for a topology-preserving move.
-use super::{Brep, Cx, Done, FaceId, Moved, OffsetError, Request, Surface};
+use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use scx_brep::{EdgeId, EdgeShape, Face};
 use scx_curve::Circle;
 use scx_num::interval::{Ivl, norm3_upper};
@@ -16,7 +16,17 @@ const EPS: f64 = 64. * f64::EPSILON;
 struct Target {
     at: Point3,
     out: Vec3,
-    by: f64,
+    by: Ivl,
+}
+
+/// `a . b`, rounded outward.
+fn dot(a: [Ivl; 3], b: Vec3) -> Ivl {
+    let [x, y, z] = a;
+    x * Ivl::from(b.x) + y * Ivl::from(b.y) + z * Ivl::from(b.z)
+}
+
+fn exact(v: Vec3) -> [Ivl; 3] {
+    [v.x, v.y, v.z].map(Ivl::from)
 }
 
 impl Target {
@@ -29,16 +39,13 @@ impl Target {
         let from = frame.origin();
         let out = self.out;
         let gap = |a: f64, b: f64| Ivl::from(a) - Ivl::from(b);
-        let centre = gap(self.at.x, from.x) * Ivl::from(out.x)
-            + gap(self.at.y, from.y) * Ivl::from(out.y)
-            + gap(self.at.z, from.z) * Ivl::from(out.z)
-            + Ivl::from(self.by);
-        let lean = |v: Vec3| {
-            let along = Ivl::from(v.x) * Ivl::from(out.x)
-                + Ivl::from(v.y) * Ivl::from(out.y)
-                + Ivl::from(v.z) * Ivl::from(out.z);
-            along.mag()
-        };
+        let apart = [
+            gap(self.at.x, from.x),
+            gap(self.at.y, from.y),
+            gap(self.at.z, from.z),
+        ];
+        let centre = dot(apart, out) + self.by;
+        let lean = |v: Vec3| dot(exact(v), out).mag();
         let lean = norm3_upper([lean(frame.x().as_vec()), lean(frame.y().as_vec()), 0.]);
         let swing = (Ivl::from(ring.radius().mm()) * Ivl::from(lean)).hi;
         centre + Ivl::new(-swing, swing)
@@ -53,6 +60,12 @@ fn target(request: Request<'_>, index: usize, id: FaceId, p: Point3, n: Vec3) ->
     // a new plane only the test that it is parallel.
     let by = super::vanish::distance(request, index, p, n)?;
     let Request::Supports(with) = request else {
+        // A translation need not run along the normal: where its components cancel, what is
+        // left of them can be less than the rounding of their products.
+        let by = match request {
+            Request::Motion(Motion::Translate(v)) => dot(exact(v), n),
+            _ => Ivl::from(by),
+        };
         return Some(Target { at: p, out: n, by });
     };
     let (key, Surface::Plane(asked)) = with.get(index)? else {
@@ -62,7 +75,7 @@ fn target(request: Request<'_>, index: usize, id: FaceId, p: Point3, n: Vec3) ->
     (*key == id).then(|| Target {
         at: asked.frame().origin(),
         out: if z.dot(n) < 0. { -z } else { z },
-        by: 0.,
+        by: Ivl::from(0.),
     })
 }
 
@@ -119,7 +132,7 @@ fn passed(
         let cap = body.face(id)?;
         let (p, n) = crate::thin::outward_plane(cap)?;
         let target = target(request, i, id, p, n)?;
-        if target.by > 0. {
+        if target.by.lo > 0. {
             continue;
         }
         for u in cap.uses() {

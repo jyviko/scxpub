@@ -218,6 +218,12 @@ fn countersinks_on_one_lid_end_at_their_own_parallels() {
 
 /// The profile `(radius, height)` turned about the z axis.
 fn turned(profile: &[[f64; 2]], cx: &mut Cx<'_>) -> Brep {
+    let f = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    turned_in(&f, profile, cx)
+}
+
+/// The profile turned about the y axis of `f`, its radii along x.
+fn turned_in(f: &Frame, profile: &[[f64; 2]], cx: &mut Cx<'_>) -> Brep {
     use scx_num::vector2d::Point2;
     let points = profile.iter().map(|&[r, z]| Point2::new(r, z));
     let sides = points
@@ -226,8 +232,7 @@ fn turned(profile: &[[f64; 2]], cx: &mut Cx<'_>) -> Brep {
         .map(|(p, q)| scx_planar::Segment::line(p, q))
         .collect();
     let region = scx_planar::Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
-    let f = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
-    scx_make::revolve(&region, &f, scx_make::Turn::Full, cx)
+    scx_make::revolve(&region, f, scx_make::Turn::Full, cx)
         .unwrap()
         .body
 }
@@ -374,6 +379,71 @@ fn a_replacement_plane_is_the_same_through_any_of_its_points() {
                 "{at:e} from {x}"
             );
             assert_eq!(made.body.face(cap).unwrap().surface(), &asked);
+            no_tool(&made.changes);
+        }
+    }
+}
+
+/// A shaft along `(2, 1, 2) / 3` with a land of slope 32768 up to a cap at the origin, moved by
+/// a long oblique translation whose products along the axis cancel. In the first the sum comes
+/// out past the land's far circle by `2^-31`, though the cap stops short of it by `3 x 2^-31`,
+/// which is 4.6e-5 of radius. The second goes a quarter further. The same plane given as a
+/// replacement is answered alike.
+#[test]
+fn an_oblique_translation_passes_only_what_it_surely_passes() {
+    let two = |n: i32| scx_num::fmath::powi(2., n);
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let h = two(-12) - two(-31);
+    let axis = Vec3::new(2., 1., 2.) / 3.;
+    let side = Vec3::new(1., 0., -1.);
+    let f = Frame::new(Point3::ORIGIN, side.cross(axis), side).unwrap();
+    let b = turned_in(
+        &f,
+        &[
+            [0., -h - 10.],
+            [10., -h - 10.],
+            [10., -h],
+            [10. - 32768. * h, 0.],
+            [0., 0.],
+        ],
+        cx,
+    );
+    let cap = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin() == Point3::ORIGIN))
+        .unwrap();
+    let short = Vec3::new(-two(26), 3. * two(-29), two(26) - 3. * two(-13));
+    let Surface::Plane(plane) = cap.surface() else {
+        unreachable!()
+    };
+    let n = plane.frame().z().as_vec();
+    let n = if n.dot(axis) < 0. { -n } else { n };
+    assert_eq!(n.x.to_bits(), n.z.to_bits());
+    // The rounded sum is past the circle, the sum itself is not.
+    let travel = n.x * (short.x + short.z) + n.y * short.y;
+    assert!(short.dot(n) < -h && travel > -h);
+    for (extra, gone) in [(0., false), (0.375, true)] {
+        let v = short - Vec3::Z * extra;
+        let to = cap
+            .surface()
+            .transformed(&Affine::translation(v))
+            .unwrap()
+            .0;
+        for made in [
+            direct::move_faces(&b, &[cap.id()], Motion::Translate(v), cx),
+            direct::replace_faces(&b, &[(cap.id(), to)], cx),
+        ] {
+            if !gone {
+                // As without the rule: what is left of the land is under the resolution.
+                assert!(made.is_err(), "{extra}");
+                continue;
+            }
+            let made = made.unwrap();
+            assert_eq!(made.body.faces().len(), 3);
+            let want = 100. * core::f64::consts::PI * (travel - 0.25 + h + 10.);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-5);
             no_tool(&made.changes);
         }
     }
