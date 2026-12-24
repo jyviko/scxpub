@@ -3123,6 +3123,18 @@ impl EdgeGap<'_> {
     }
 }
 
+/// A round left unproved: each span keeps the distance it is known to reach.
+fn unproved(seen: Vec<f64>) -> Vec<Certified> {
+    seen.into_iter()
+        .map(|lower| Certified {
+            bound: f64::INFINITY,
+            lower,
+            method: Method::Interval,
+            floor: false,
+        })
+        .collect()
+}
+
 impl SpanCertificate<2> for EdgeGap<'_> {
     type Error = PcurveFitError;
 
@@ -3163,15 +3175,7 @@ impl SpanCertificate<2> for EdgeGap<'_> {
         let swings = ranks.iter().any(|&r| r > within);
         self.priorities = swings.then_some(ranks);
         if worst.0 > within || swings {
-            return Ok(seen
-                .into_iter()
-                .map(|lower| Certified {
-                    bound: f64::INFINITY,
-                    lower,
-                    method: Method::Interval,
-                    floor: false,
-                })
-                .collect());
+            return Ok(unproved(seen));
         }
         // Seen within the aim, but bending where the curve does not: not the last either. The
         // widest of the bent spans and their neighbours is halved: a fit's ripple comes from a
@@ -3195,21 +3199,21 @@ impl SpanCertificate<2> for EdgeGap<'_> {
                     bent.get(near).is_some_and(|b| b.contains(&true))
                 };
                 let whole = self.over.max() - self.over.min();
-                return Ok(spans
-                    .iter()
-                    .zip(seen)
-                    .enumerate()
-                    .map(|(k, (span, d))| Certified {
-                        bound: f64::INFINITY,
-                        lower: if beside(k) {
-                            within * (1.0 + (span.max() - span.min()) / whole)
-                        } else {
-                            d
-                        },
-                        method: Method::Interval,
-                        floor: false,
-                    })
-                    .collect());
+                self.priorities = Some(
+                    spans
+                        .iter()
+                        .zip(&seen)
+                        .enumerate()
+                        .map(|(k, (span, &d))| {
+                            if beside(k) {
+                                within * (1.0 + (span.max() - span.min()) / whole)
+                            } else {
+                                d
+                            }
+                        })
+                        .collect(),
+                );
+                return Ok(unproved(seen));
             }
         }
         // Within the aim, or past it, or straddling it in a bracket an eighth of it wide (or
@@ -3226,15 +3230,7 @@ impl SpanCertificate<2> for EdgeGap<'_> {
         // known to reach furthest (BO24b; the trait allows it).
         let mut order: Vec<(usize, f64)> = seen.iter().copied().enumerate().collect();
         order.sort_by(|&(i, a), &(j, b)| b.total_cmp(&a).then(i.cmp(&j)));
-        let mut out: Vec<Certified> = seen
-            .iter()
-            .map(|&lower| Certified {
-                bound: f64::INFINITY,
-                lower,
-                method: Method::Interval,
-                floor: false,
-            })
-            .collect();
+        let mut out = unproved(seen);
         // perf: neighbouring spans often lie on the same knot cell.
         // Build its Bernstein net once for the whole round.
         let mut gap = span_gaps(self.surface, &pcurve, self.curve, aim);
