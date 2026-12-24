@@ -4773,6 +4773,21 @@ fn rounds_that_vanish_at_a_touch_hold_their_volumes_on_the_nurbs_twin() {
 /// calls (`blend_setback_open`, a sheet) are left out.
 #[test]
 fn form_twin_fillets() {
+    let cs = crate::form_twin::in_shard(twin_calls());
+    let rows = twin_rows(&cs.items);
+    let report = crate::form_twin::gate("fillets", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
+    eprintln!("{report}");
+}
+
+/// The blend twins `form_twin_kept.txt` lists, in every run (row PF8248).
+#[test]
+fn kept_form_twins_of_fillets() {
+    let cs = crate::form_twin::kept_share("fillets", twin_calls());
+    crate::form_twin::kept("fillets", &twin_rows(&cs.items));
+}
+
+/// Every call of the form-twin pass, by key.
+fn twin_calls() -> Vec<(String, Call)> {
     let mut cs: Vec<(String, Call)> = Vec::new();
     for (tag, set) in [("", calls()), ("pt/", pt_calls()), ("bt/", bt_calls())] {
         cs.extend(
@@ -4780,8 +4795,12 @@ fn form_twin_fillets() {
                 .map(|c| (format!("{tag}{}#{}", c.case, c.index), c)),
         );
     }
-    let cs = crate::form_twin::in_shard(cs);
-    let rows = crate::form_twin::pass(&cs.items, |key, c, watch| {
+    cs
+}
+
+/// The twin run of each of `calls`.
+fn twin_rows(calls: &[(String, Call)]) -> crate::form_twin::Rows {
+    crate::form_twin::pass(calls, |key, c, watch| {
         let plain = format!("{}#{}", c.case, c.index);
         if HANGS.iter().any(|(k, _)| *k == plain) || c.op == "blend_setback_open" {
             return Err("left out of the pass".to_owned());
@@ -4789,9 +4808,7 @@ fn form_twin_fillets() {
         let o = open(&c.record)?;
         let run = |b: &[Brep], stop: &Stop| blend_on(c, &b[0], &o.index, stop);
         crate::form_twin::judge(key, std::slice::from_ref(&o.body), run, watch)
-    });
-    let report = crate::form_twin::gate("fillets", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
-    eprintln!("{report}");
+    })
 }
 
 /// Row PF5616: #33671's case 25836 under Sample. The round of edge 22 ends at a tangent end
