@@ -209,8 +209,9 @@ pub(super) fn restore<K>(b: &Brep, c: &Carried, out: &mut Done<K>) -> Result<(),
 /// The blends taken off first and put back last, and those they stand on.
 type Layers<'a> = (Cow<'a, [Carried]>, Cow<'a, [Carried]>);
 
-/// The torus that stands on an end of the round `round`: a second round there, and no rim's.
-fn second_on(body: &Brep, round: FaceId) -> Option<FaceId> {
+/// A torus that stands on an end of the round `round`, a second round there and no rim's, and is
+/// not itself in `carried`. The round can have one at each of its ends: every one is asked.
+fn unread_second(body: &Brep, round: FaceId, carried: &[Carried]) -> Option<FaceId> {
     let wall = body.face(round)?;
     if !matches!(wall.surface(), Surface::Cylinder(_)) {
         return None;
@@ -222,6 +223,9 @@ fn second_on(body: &Brep, round: FaceId) -> Option<FaceId> {
             .filter(move |&f| f != id)
     };
     peers(round).find(|&g| {
+        if carried.iter().any(|c| c.face == g) {
+            return false;
+        }
         let round_walls: Vec<_> = peers(g)
             .filter(|&f| {
                 matches!(
@@ -234,29 +238,65 @@ fn second_on(body: &Brep, round: FaceId) -> Option<FaceId> {
     })
 }
 
+/// The cylindrical rounds of `carried` that the named chamfer `c` ends on, at a triangular stop
+/// or at an arc.
+fn end_rounds<'a>(body: &Brep, c: &Carried, carried: &'a [Carried]) -> Vec<&'a Carried> {
+    let mut walls: Vec<_> = ends(body, c.face, c.supports)
+        .iter()
+        .map(|end| end.wall)
+        .collect();
+    for u in body.face(c.face).into_iter().flat_map(scx_brep::Face::uses) {
+        let edge = u.edge();
+        if let EdgeShape::Curve {
+            curve: Curve::Circle(_) | Curve::Ellipse(_),
+            ..
+        } = edge.shape()
+        {
+            walls.extend(edge.fins().map(|n| n.face));
+        }
+    }
+    carried
+        .iter()
+        .filter(|r| r.face != c.face && walls.contains(&r.face))
+        .filter(|r| {
+            matches!(
+                body.face(r.face).map(scx_brep::Face::surface),
+                Some(Surface::Cylinder(_))
+            )
+        })
+        .collect()
+}
+
+/// The corners of `face` where two edges run off it, neither along it. Where a chamfer's rail
+/// meets its round's rail (setback and radius equal on a square section) is one. A face with
+/// four sides can be taken off alone with one such corner, not with two
+/// ([`scx_local::delete_faces`]): a chamfer between two such rounds comes off with them.
+fn kept_corners(body: &Brep, face: FaceId) -> usize {
+    let mut corners = std::collections::BTreeSet::new();
+    for u in body.face(face).into_iter().flat_map(scx_brep::Face::uses) {
+        let e = u.edge();
+        for v in [e.start(), e.end()] {
+            let off = v
+                .edges()
+                .filter(|e| !e.fins().any(|n| n.face == face))
+                .count();
+            if off == 2 {
+                corners.insert(v.id());
+            }
+        }
+    }
+    corners.len()
+}
+
 // When the adjacent round must follow too, its rail defines the
 // stopping vertex. Restore that round before laying out the bevel.
 pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'a>, OffsetError> {
     // A second round that is not carried here was not read as one, since a
     // third blend took its place on a wall. Its round can't come off alone.
     for round in carried {
-        if let Some(second) = second_on(body, round.face)
-            && !carried.iter().any(|c| c.face == second)
-        {
+        if let Some(second) = unread_second(body, round.face, carried) {
             return Err(unsupported(second, BlendWhy::Chain));
         }
-    }
-    if let [round, bevel] = carried
-        && matches!(round.size, AskSize::Radius(_))
-        && matches!(bevel.size, AskSize::Chamfer(_))
-        && ends(body, bevel.face, bevel.supports)
-            .iter()
-            .any(|end| end.wall == round.face)
-    {
-        return Ok((
-            Cow::Borrowed(core::slice::from_ref(bevel)),
-            Cow::Borrowed(core::slice::from_ref(round)),
-        ));
     }
     // A stored blend can sit on a round that follows the same edit. Taking
     // both off in one pass loses the edge between the round and the other
@@ -274,48 +314,35 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
         })
     {
         let ids: std::collections::BTreeSet<_> = carried.iter().map(|c| c.face).collect();
-        let round = |id: FaceId| {
-            ids.contains(&id)
-                && matches!(
-                    body.face(id).map(scx_brep::Face::surface),
-                    Some(Surface::Cylinder(_))
-                )
+        let supported = |c: &Carried, on: &std::collections::BTreeSet<FaceId>| {
+            c.supports.iter().any(|&f| f != c.face && on.contains(&f))
         };
-        let depends = |c: &Carried| {
-            if c.supports.iter().any(|&f| f != c.face && ids.contains(&f)) {
+        // Whether `c` stands on a face of `on`: on a support, or, as a named chamfer, on a
+        // carried round it ends on. A chamfer that comes off only with its rounds
+        // ([`kept_corners`]) is of their layer: it stands on what they stand on.
+        let depends = |c: &Carried, on: &std::collections::BTreeSet<FaceId>| {
+            if supported(c, on) {
                 return true;
             }
             if !matches!(c.size, AskSize::Chamfer(_)) {
                 return false;
             }
-            ends(body, c.face, c.supports)
-                .iter()
-                .any(|end| round(end.wall))
-                || body.face(c.face).is_some_and(|face| {
-                    face.uses().any(|u| {
-                        let edge = u.edge();
-                        matches!(
-                            edge.shape(),
-                            EdgeShape::Curve {
-                                curve: Curve::Circle(_) | Curve::Ellipse(_),
-                                ..
-                            }
-                        ) && edge.fins().any(|fin| round(fin.face))
-                    })
-                })
+            let rounds = end_rounds(body, c, carried);
+            if kept_corners(body, c.face) > 1 {
+                rounds.iter().any(|r| supported(r, on))
+            } else {
+                rounds.iter().any(|r| on.contains(&r.face))
+            }
         };
         let top: std::collections::BTreeSet<_> = carried
             .iter()
-            .filter(|c| depends(c))
+            .filter(|c| depends(c, &ids))
             .map(|c| c.face)
             .collect();
         // Only two layers. A blend that stands on a dependent one (a third
-        // level, or a cycle) loses that support whichever pass takes it
+        // level, or a cycle), by a support or by an end, loses it whichever pass takes it
         // off, so it can never be put back: it is named here.
-        if let Some(c) = carried
-            .iter()
-            .find(|c| c.supports.iter().any(|&f| f != c.face && top.contains(&f)))
-        {
+        if let Some(c) = carried.iter().find(|c| depends(c, &top)) {
             return Err(unsupported(c.face, BlendWhy::Chain));
         }
         if !top.is_empty() {

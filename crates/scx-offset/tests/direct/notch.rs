@@ -5,7 +5,7 @@ use super::bar::in_both;
 use super::*;
 use scx_blend::Chamfer;
 use scx_boolean::{BooleanOp, boolean};
-use scx_offset::{OffsetError, OffsetUnsupported};
+use scx_offset::{BlendWhy, OffsetError, OffsetUnsupported};
 
 /// A corner along Z at the origin less a unit round about (-1, -1): the round opens to a cone
 /// of 45 degrees over the last `d` below `top`, as wide there as `1 + d`.
@@ -203,6 +203,177 @@ fn a_third_blend_on_the_second_is_refused_by_name() {
                 "{:?}",
                 made.map(|m| valid(&m.body, cx))
             );
+        }
+    });
+}
+
+/// A step whose round has a second round at each of its square ends, one of them with a third
+/// blend on it. That one can't be read, whichever end it is and whichever the round lists first.
+#[test]
+fn a_third_blend_is_seen_at_either_end_of_a_round() {
+    in_both(|cx| {
+        let cube = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
+            .unwrap()
+            .body;
+        let tool = scx_make::block(&frame(-5., 8., 8.), [mm(35.); 3], cx)
+            .unwrap()
+            .body;
+        let stock = boolean(&cube, &tool, BooleanOp::Subtract, cx).unwrap().body;
+        let ids = [
+            plane(&stock, Vec3::Z, Point3::new(1., 9., 8.)),
+            plane(&stock, Vec3::Y, Point3::new(1., 8., 9.)),
+            plane(&stock, Vec3::X, Point3::new(0., 1., 1.)),
+            plane(&stock, Vec3::X, Point3::new(20., 1., 1.)),
+        ];
+        let first = (Size::Radius(mm(1.)), Section::Circle);
+        let edge = shared(&stock, ids[0], ids[1]);
+        let (b, round, ids) = put(&stock, edge, first, ids, cx);
+        let second = || (Size::Radius(mm(0.4)), Section::Circle);
+        let edge = shared(&b, round, ids[2]);
+        let (b, near, [round, floor, wall, _, cap]) = put(
+            &b,
+            edge,
+            second(),
+            [round, ids[0], ids[1], ids[2], ids[3]],
+            cx,
+        );
+        let edge = shared(&b, round, cap);
+        let (b, far, [near, round, floor, wall]) =
+            put(&b, edge, second(), [near, round, floor, wall], cx);
+        // With both ends readable the floor moves.
+        let before = valid(&b, cx);
+        let made = direct::move_faces(&b, &[floor], Motion::Offset(mm(0.1)), cx).unwrap();
+        assert!((valid(&made.body, cx) - before - 24.).abs() < 1e-6);
+        let third = || (Size::Chamfer(Chamfer::Equal(mm(0.05))), Section::Chord);
+        let mut unread_first = Vec::new();
+        for spoiled in [near, far] {
+            let edge = shared(&b, spoiled, wall);
+            let (b, _, [unread, other, round, floor, wall]) = put(
+                &b,
+                edge,
+                third(),
+                [
+                    spoiled,
+                    if spoiled == near { far } else { near },
+                    round,
+                    floor,
+                    wall,
+                ],
+                cx,
+            );
+            valid(&b, cx);
+            let at = |id| {
+                let mut uses = b.face(round).unwrap().uses();
+                uses.position(|u| u.edge().fins().any(|n| n.face == id))
+                    .unwrap()
+            };
+            unread_first.push(at(unread) < at(other));
+            for pick in [floor, wall] {
+                let made = direct::move_faces(&b, &[pick], Motion::Offset(mm(0.1)), cx);
+                assert!(
+                    matches!(
+                        made,
+                        Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                            face,
+                            why: BlendWhy::Chain,
+                        })) if face == unread
+                    ),
+                    "{:?}",
+                    made.map(|m| valid(&m.body, cx))
+                );
+            }
+        }
+        assert_ne!(unread_first[0], unread_first[1]);
+    });
+}
+
+/// A named chamfer on a top edge, a round between it and the next wall, and a named chamfer on
+/// that wall's top edge, which stops on the round. With both walls moved the round stands on
+/// the first chamfer, and the last chamfer on the round, by its end alone: three layers.
+#[test]
+fn a_named_chamfer_at_the_end_of_a_second_layer_is_a_third() {
+    in_both(|cx| {
+        let cube = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
+            .unwrap()
+            .body;
+        let ids = [
+            plane(&cube, Vec3::X, Point3::ORIGIN),
+            plane(&cube, Vec3::Y, Point3::ORIGIN),
+            plane(&cube, Vec3::Z, Point3::new(0., 0., 20.)),
+        ];
+        let bevel = |d| (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+        let (b, front, [x, y, top]) = put(&cube, shared(&cube, ids[0], ids[2]), bevel(4.), ids, cx);
+        let round = (Size::Radius(mm(1.)), Section::Circle);
+        let edge = shared(&b, y, front);
+        let (b, _, ids) = put(&b, edge, round, [x, y, top, front], cx);
+        let edge = shared(&b, ids[1], ids[2]);
+        let (b, last, [x, y, _, front]) = put(&b, edge, bevel(0.5), ids, cx);
+        valid(&b, cx);
+        for named in [[front, last], [last, front]] {
+            let made = direct::prepare_with_chamfers(&b, &[x, y], &named, cx)
+                .and_then(|p| p.apply(Motion::Translate(Vec3::new(-0.1, -0.1, 0.)), cx));
+            assert!(
+                matches!(
+                    made,
+                    Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                        face,
+                        why: BlendWhy::Chain,
+                    })) if face == last
+                ),
+                "{:?}",
+                made.map(|m| valid(&m.body, cx))
+            );
+        }
+    });
+}
+
+/// A named chamfer between two rounds of its own size. At each end its rail meets the round's,
+/// and it can't be taken off without them. The wall under it has the section 20 x 20 less two
+/// corners of 4: 384 for each unit it moves.
+#[test]
+fn a_chamfer_between_two_rounds_of_its_size_follows_the_wall() {
+    in_both(|cx| {
+        let upside = Frame::new(Point3::new(0., 0., 0.), -Vec3::Z, Vec3::Y).unwrap();
+        for at in [Frame::WORLD, upside] {
+            let block = scx_make::block(&at, [mm(20.); 3], cx).unwrap().body;
+            let (x, y, z) = (at.x().as_vec(), at.y().as_vec(), at.z().as_vec());
+            let ids = [
+                plane(&block, x, Point3::ORIGIN),
+                plane(&block, x, Point3::ORIGIN + x * 20.),
+                plane(&block, z, Point3::ORIGIN + z * 20.),
+                plane(&block, y, Point3::ORIGIN),
+            ];
+            let bevel = |d| (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+            let round = || (Size::Radius(mm(1.)), Section::Circle);
+            let edge = shared(&block, ids[0], ids[2]);
+            let (b, near, ids) = put(&block, edge, bevel(4.), ids, cx);
+            let edge = shared(&b, near, ids[3]);
+            let (b, _, ids) = put(&b, edge, round(), ids, cx);
+            let edge = shared(&b, ids[1], ids[2]);
+            let (b, far, ids) = put(&b, edge, bevel(4.), ids, cx);
+            let edge = shared(&b, far, ids[3]);
+            let (b, _, ids) = put(&b, edge, round(), ids, cx);
+            let edge = shared(&b, ids[3], ids[2]);
+            let (b, last, [.., wall]) = put(&b, edge, bevel(1.), ids, cx);
+            let before = valid(&b, cx);
+            for d in [-0.1, 0.45] {
+                let go = |b: &Brep, wall, named, d: f64, cx: &mut Cx<'_>| {
+                    let plan = direct::prepare_with_chamfers(b, &[wall], &[named], cx).unwrap();
+                    plan.apply(Motion::Translate(y * d), cx).unwrap()
+                };
+                let made = go(&b, wall, last, d, cx);
+                no_tool(&made.changes);
+                assert!((valid(&made.body, cx) - before + 384. * d).abs() < 1e-6);
+                assert_eq!(made.body.faces().len(), b.faces().len());
+                assert_eq!(made.body.edges().len(), b.edges().len());
+                let [wall, last] = [wall, last].map(|f| {
+                    let now = made.changes.faces.kept(f);
+                    assert_eq!(now.len(), 1);
+                    now[0]
+                });
+                let back = go(&made.body, wall, last, -d, cx);
+                assert!((valid(&back.body, cx) - before).abs() < 1e-6);
+            }
         }
     });
 }
