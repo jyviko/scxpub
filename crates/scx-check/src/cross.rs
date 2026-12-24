@@ -2478,7 +2478,7 @@ fn pair<'n, 'b: 'n>(
     // and no curve known (module doc, "Narrow asks across a crossing").
     let mut unsettled = false;
     let (traced, runs, trims): (Vec<Traced>, Vec<f64>, band::Trims) = if closed.is_some() {
-        (Vec::new(), Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), band::Trims::of(body, &shared))
     } else {
         let within = Length::from_mm(allowed * WITHIN);
         // The rim strips (module doc): two units, one a face.
@@ -2693,7 +2693,10 @@ fn pair<'n, 'b: 'n>(
             trims: banded_trims,
             short,
         } = if general::in_closed_form(a.surface(), b.surface(), res, within) {
-            band::Banded::default()
+            band::Banded {
+                trims: band::Trims::of(body, &shared),
+                ..Default::default()
+            }
         } else {
             // Each face as its bands read it (`by_definition` above): its definition, no
             // pad, or its net.
@@ -8591,7 +8594,7 @@ mod tests {
                 kept: Vec::new(),
                 corners: Vec::new(),
                 runs: Vec::new(),
-                trims: Vec::new(),
+                trims: band::Trims::default(),
                 claim: 0.0,
                 locals: OnceCell::new(),
                 flat: [None, None],
@@ -8743,7 +8746,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -8989,7 +8992,7 @@ mod tests {
                 kept: Vec::new(),
                 corners,
                 runs: Vec::new(),
-                trims: Vec::new(),
+                trims: band::Trims::default(),
                 claim: item.claim,
                 locals: OnceCell::new(),
                 flat: [None, None],
@@ -9070,7 +9073,7 @@ mod tests {
             kept: Vec::new(),
             corners,
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: item.claim,
             locals: OnceCell::from(Vec::new()),
             flat: [None, None],
@@ -9153,7 +9156,7 @@ mod tests {
                 kept: Vec::new(),
                 corners: vec![Corner { recorded, ..corner }],
                 runs: Vec::new(),
-                trims: Vec::new(),
+                trims: band::Trims::default(),
                 claim: item.claim,
                 // no local ball: the seam vertex is a ring's, which proves its own ball (PF2850);
                 // this reads what the record alone holds
@@ -9680,7 +9683,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -9764,7 +9767,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -9912,7 +9915,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.01,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10006,7 +10009,7 @@ mod tests {
             kept: vec![(v, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10094,7 +10097,7 @@ mod tests {
             kept: vec![(v, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10204,7 +10207,7 @@ mod tests {
             kept: vec![(q, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10479,7 +10482,7 @@ mod tests {
             kept: vec![(q, 3.0 * allowed)],
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10614,7 +10617,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10714,7 +10717,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10791,7 +10794,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10914,7 +10917,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10997,7 +11000,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -11089,7 +11092,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -11431,7 +11434,7 @@ mod tests {
             kept: Vec::new(),
             corners: corners(&body, fa, fb),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat,
@@ -11565,7 +11568,7 @@ mod tests {
             kept: vec![(v, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
