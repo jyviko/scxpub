@@ -5008,15 +5008,7 @@ fn curved_in_plane(
     m: Vec3,
     tol: f64,
 ) -> Option<bool> {
-    let (mut budget, stop) = (Budget::new(IN_PLANE_WORK), Stop::new());
-    let i = nc.invert_within(foot, Some(&ni), &mut budget, &stop).ok()?;
-    // the foot on the edge itself: one past its end (or a turn round) is the nearer end's
-    // (row `PF1492`), so an edge that stops short of the foot misses it
-    let f = nc.foot_within(&ni, foot, i);
-    if f.distance > tol {
-        return None;
-    }
-    let tf = f.at;
+    let tf = foot_on_next(nc, ni, foot, tol)?;
     let over = Extent1d::new(nt.min(tf), nt.max(tf))?;
     if !proved_in_plane(nc, over, point, m, tol) {
         return None;
@@ -5028,6 +5020,17 @@ fn curved_in_plane(
     };
     let room = (nc.point(far) - foot).length();
     Some(room > tol)
+}
+
+/// The parameter of the point `foot` on the curved next edge `nc` (over `ni`); `None` where the
+/// edge misses it by more than `tol`.
+pub(crate) fn foot_on_next(nc: &Curve, ni: Extent1d, foot: Point3, tol: f64) -> Option<f64> {
+    let (mut budget, stop) = (Budget::new(IN_PLANE_WORK), Stop::new());
+    let i = nc.invert_within(foot, Some(&ni), &mut budget, &stop).ok()?;
+    // the foot on the edge itself: one past its end (or a turn round) is the nearer end's
+    // (row `PF1492`), so an edge that stops short of the foot misses it
+    let f = nc.foot_within(&ni, foot, i);
+    (f.distance <= tol).then_some(f.at)
 }
 
 /// Whether every point of `curve` over `over` is proved within `tol` of the plane through
@@ -11271,7 +11274,7 @@ mod creased {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod missed_side_halts {
+pub(crate) mod missed_side_halts {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
@@ -11285,8 +11288,8 @@ mod missed_side_halts {
     use crate::{BlendAsk, Size};
 
     /// A plate under `z = 0` whose side is an arc of radius 25, its top edge rounded by 2, with
-    /// a plate 10 high standing on the flat that is left, every face a net.
-    fn stood_on_a_round(doc: Document) -> Brep {
+    /// a plate 10 high standing on the flat that is left; `nets`, every face a net.
+    pub(crate) fn stood_on_a_round(doc: Document, nets: bool) -> Brep {
         let p = Point2::new;
         let plate = |r: f64, z0: f64, z1: f64| {
             let k = p(38.0, (r * r - 225.0).sqrt());
@@ -11320,11 +11323,15 @@ mod missed_side_halts {
         let whole = boolean(&lower, &plate(23.0, 0.0, 10.0), BooleanOp::Union, cx)
             .unwrap()
             .body;
-        scx_bodyq::nurbs_twin(&whole, &[]).unwrap().body
+        if nets {
+            scx_bodyq::nurbs_twin(&whole, &[]).unwrap().body
+        } else {
+            whole
+        }
     }
 
     /// The edge whose middle is nearest `q`.
-    fn nearest(b: &Brep, q: Point3) -> EdgeId {
+    pub(crate) fn nearest(b: &Brep, q: Point3) -> EdgeId {
         let off = |g: &scx_brep::Edge<'_>| match g.shape() {
             EdgeShape::Curve { curve, interval } => (curve.point(interval.mid()) - q).length(),
             EdgeShape::Collapsed => f64::INFINITY,
@@ -11341,7 +11348,7 @@ mod missed_side_halts {
     #[test]
     fn the_search_beside_a_missed_side_edge_ends_with_the_budget_and_the_stop() {
         let doc = Document::default();
-        let b = stood_on_a_round(doc);
+        let b = stood_on_a_round(doc, true);
         let e = nearest(&b, Point3::new(38.0, 304.0_f64.sqrt(), 5.0));
         let ask = BlendAsk {
             edges: vec![e],

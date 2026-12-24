@@ -279,6 +279,7 @@ mod utah_teapot;
 mod vase_flat_faces;
 mod vertex_on_spline_rim;
 mod wall_of_revolved_cones;
+mod walls_on_one_sweep;
 mod wedge;
 mod weld_cap_round;
 mod weld_round_corner;

@@ -2146,7 +2146,9 @@ fn sampled_knot(
     how: How,
 ) -> Result<Knot, NetError> {
     let q = section_controls(blend, layout, s, memo)?;
-    let step = 1.0e-5 * t.abs().max(1.0);
+    // a share of the spine's unit (row PF7499): 1e-5 of the parameter itself was 23 mm of an edge
+    // read at 2e6 mm to a unit, and the net's knot at its end stood 0.18 rad off
+    let step = 1.0e-5 * t.abs().max(blend.spine().unit());
     let mut side = |dt: f64| -> Option<Vec<Hom<f64>>> {
         let s = station_from_as(blend, t + dt, x, how).ok()?;
         section_controls(blend, layout, &s, memo).ok()
@@ -4215,17 +4217,30 @@ fn cuts(spine: &Spine, along: Extent1d) -> Vec<f64> {
     out
 }
 
-/// The shortest span, per unit of `1 + |t|` of the spine parameter, a station may leave
+/// The shortest span, per unit of the spine parameter ([`Spine::unit`]) and `|t|`, a station may leave
 /// beside a cut ([`stationed`]): the cube root of the unit roundoff, where the rounding of a
 /// span's coordinates, carried into its second derivative over the span's width squared,
 /// balances the truncation of the station's own solve (as a central difference's step).
 const SHORT_SPAN: f64 = 6.055_454_452_393_343e-6;
 
 /// Whether a net's rows at the spine parameters `a` and `b` are one row (see [`stationed`]).
+///
+/// The parameters alone do not say so on a NURBS spine (row `PF7499`): its unit is an average
+/// and `|t|` moves with the knots' origin, so on uneven or shifted knots a share of them may
+/// run millimetres. There the points must be near too: within what the parameter test takes on
+/// even knots over `[0, 1]`, a unit and a `|t|` of one each ([`Spine::even_end_run`]). That is a
+/// share of the whole control polygon, so on a long spine a station farther from a cut than
+/// `tolerance` can still be taken for it; and the first test is still the parameters', so on
+/// uneven or shifted knots which stations reach the second differs from curve to curve.
 fn one_station(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
+    let apart = || (spine.point(a) - spine.point(b)).length();
+    let short = (b - a).abs() <= SHORT_SPAN * (spine.unit() + b.abs().max(a.abs()));
     a == b
-        || (b - a).abs() <= SHORT_SPAN * (1.0 + b.abs().max(a.abs()))
-        || (spine.point(a) - spine.point(b)).length() <= tolerance
+        || short
+            && spine
+                .even_end_run()
+                .is_none_or(|l| apart() <= 2.0 * SHORT_SPAN * l)
+        || apart() <= tolerance
 }
 
 /// The first span ends `cuts` (in order, the run's ends first and last) with each of
@@ -4242,7 +4257,8 @@ fn one_station(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
 /// would be a sliver span no control point could shape (row PF2811: a crossing solved to
 /// 4.699912998905144 beside the trace's own end knot at 4.699912998905141 left a span of
 /// 3e-15 whose normal stood 0.05 off the support's, and the mitre's march declined). So is
-/// one within [`SHORT_SPAN`] of a cut in the spine parameter: on a span that short, the
+/// one within [`SHORT_SPAN`] of a cut in the spine parameter, and near it on the spine
+/// ([`one_station`]): on a span that short, the
 /// rounding of its rows' coordinates fills the rail's second derivative, which the turn's
 /// section mitre solves on (row PF2811: near-tangent joins put the crossing `8.9e-8` and
 /// `5.8e-7` past the edge's end, `4e-5` and `9.3e-5` along the spine, and the section's

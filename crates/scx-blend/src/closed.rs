@@ -2048,6 +2048,31 @@ pub(crate) fn rigid(spine: &Curve, foot: Point3, t0: f64) -> Option<Curve> {
     })
 }
 
+/// The circle about the axis `(o, z)` through `foot` at `t0`, its parameter the angle, run the
+/// way `ahead` points at `foot`. `None` for a foot on the axis or no way ahead.
+pub(crate) fn arc_about(
+    (o, z): (Point3, Vec3),
+    foot: Point3,
+    t0: f64,
+    ahead: Vec3,
+) -> Option<Curve> {
+    let h = (foot - o).dot(z);
+    let w = foot - o - z * h;
+    let along = z.cross(w).dot(ahead);
+    if along == 0.0 || !along.is_finite() {
+        return None;
+    }
+    let sense = if along > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let frame = Frame::new(o + z * h, z, w)?;
+    let about = Circle::new(frame, Length::from_mm(w.length()), sense).ok()?;
+    // turned so that `foot` is at `t0`
+    rigid(&Curve::Circle(about), foot, t0)
+}
+
 /// The mirror image of a circle spine in the plane that takes its point at `t0` to `foot`,
 /// point for point by the spine's own parameter: a still ball's lune's second rail
 /// ([`still::lune`], pin #26424). A reflection turns the frame's handedness, so the image's

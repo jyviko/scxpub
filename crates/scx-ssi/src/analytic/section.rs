@@ -527,13 +527,56 @@ pub(super) fn cylinder(
     if nz == 0.0 || s == 0.0 {
         return None;
     }
+    ellipse(&axes, r, n, p0, tol, found)
+}
+
+/// The ellipse a cylinder of radius `r` about `axes` has with the plane through `p0` of unit
+/// normal `n`, neither square to the axis nor along it; `None` where it is too long for its
+/// precision.
+fn ellipse(axes: &Axes, r: f64, n: Vec3, p0: Point3, tol: f64, found: &mut Found) -> Option<()> {
+    let (nl, _, _, e_t) = lean(axes, n);
+    let nz = nl[2];
     let semi = r / nz.abs();
     if semi * PRECISION > tol {
         return None;
     }
     let w = axes.vec(e_t);
     let a = n.cross(w) * semi;
-    found.conic(axes.point([0.0, 0.0, d / nz]), a, w * r, false, Transversal);
+    let c = axes.point([0.0, 0.0, n.dot(p0 - axes.o) / nz]);
+    found.conic(c, a, w * r, false, Transversal);
+    Some(())
+}
+
+/// [`cylinder`] over the whole plane, a crossing given as the section's own ellipse: not the circle
+/// or the two lines that stand up to the tolerance from it, for a caller that states how far its
+/// curves stand (PF7179). Where the section is the circle to a double, or the plane holds the axis's
+/// direction, those are the section; a touch and a miss are read as there.
+pub(super) fn cylinder_exact(
+    k: &Cylinder,
+    se: &Extent2d,
+    n: Vec3,
+    p0: Point3,
+    tol: f64,
+    found: &mut Found,
+) -> Option<()> {
+    let mut read = Found::default();
+    cylinder(
+        k,
+        se,
+        n,
+        p0,
+        [f64::NEG_INFINITY, f64::INFINITY],
+        tol,
+        &mut read,
+    )?;
+    let axes = Axes::new(k.frame(), k.sense());
+    let r = k.radius().mm();
+    let nz = axes.local_vec(n)[2];
+    let crosses = read.raws.iter().any(|raw| raw.contact == Transversal);
+    if crosses && nz != 0.0 && r / nz.abs() > r {
+        return ellipse(&axes, r, n, p0, tol, found);
+    }
+    found.raws.append(&mut read.raws);
     Some(())
 }
 

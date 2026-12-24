@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point loft_unsplit
   note The unsplit loft (4 walls): both kernels 5278.116014, 6 faces 12 edges. The split loft is another solid (PF6127).
@@ -584,7 +584,7 @@ point seams_base_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1632.5283603046148,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5159.908940397211}
+  pin {"area":1632.5283603046148,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5159.90894039721}
   pin_wrong round-fit-inside-rolling-ball truth 5159.910203
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}

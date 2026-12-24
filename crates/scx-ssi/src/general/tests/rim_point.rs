@@ -39,6 +39,7 @@ fn class(make: impl Fn(&Frame) -> Patch, at: [f64; 2]) -> Class {
                 point: f.origin(),
                 uv,
                 gap: mm(0.0),
+                meets: true,
                 on_both: false,
                 contact: Contact::Tangent,
             };
@@ -155,6 +156,7 @@ fn a_corner_alone_is_a_touch() {
                     point: f.origin(),
                     uv: [Point2::new(0.0, 0.0); 2],
                     gap: mm(0.0),
+                    meets: true,
                     on_both: true,
                     contact: Contact::Tangent,
                 };

@@ -11478,7 +11478,8 @@ fn room_left(
     let room = corner::saddle::ROOM * body.resolution().approx().mm();
     let read = |c: &&corner::saddle::SaddleCorner| saddle.rolled || c.nets;
     for c in saddle.corners.iter().filter(read) {
-        for run in &c.runs {
+        // a crease's corner has one run (row PF7351)
+        for run in c.runs.iter().filter(|r| !r.is_empty()) {
             let left: f64 = run.iter().flat_map(|&e| left_of(done, e)).map(least).sum();
             if left <= room {
                 return Err(InsertError::RollRefused {
@@ -11765,11 +11766,8 @@ fn saddle_ahead(
     );
     let found = match plan {
         // a corner the passes refuse beside nets does not go ahead (row PF7566)
-        Ok(plan) => {
-            corner::saddle::saddle(body, &plan, asks, opts, &mut budget, cx.stop).map(|s| {
-                s.is_some_and(|s| corner::saddle::refused_beside_nets(&plan, asks, &s).is_none())
-            })
-        }
+        Ok(plan) => corner::saddle::saddle(body, &plan, asks, opts, &mut budget, cx.stop)
+            .map(|s| s.is_some_and(|s| corner::saddle::larger_first(body, &plan, asks, s).is_ok())),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
         Err(_) => Ok(false),
@@ -11954,7 +11952,7 @@ fn disputed_refusal(
 /// the corner's own proofs rule out (scx's defect, not a refusal of the input);
 /// [`InsertError::RollRefused`] where a rolled corner's is, or that of a corner beside nets;
 /// [`InsertError::ViaSetback`] at a corner refused beside a net
-/// ([`corner::saddle::refused_beside_nets`]).
+/// ([`corner::saddle::larger_first`]).
 fn saddle_first(
     body: &Brep,
     plan: &Plan,
@@ -11983,15 +11981,15 @@ fn saddle_first(
     let Some(saddle) = rolled.or(saddle) else {
         return Ok(None);
     };
-    // the tight corner is not built beside a net yet (rows PF7351, PF7558), and the setback fill
-    // in its place is another solid than the one asked
-    if let Some(vertex) = corner::saddle::refused_beside_nets(plan, asks, &saddle) {
-        return Err(InsertError::ViaSetback {
+    // beside nets a smaller odd round goes second, along the crease of the larger two (row
+    // PF7351); where the corners' orders do not agree the fill in its place is another solid
+    let saddle = corner::saddle::larger_first(body, plan, asks, saddle).map_err(|vertex| {
+        InsertError::ViaSetback {
             vertex,
             event: CornerEvent::Ball,
             why: SetbackWhy::UnequalSizes,
-        });
-    }
+        }
+    })?;
     let done = saddle_passes(body, plan, asks, opts, &saddle, cx, budget)?;
     // what the choice of the passes rests on, on the body: each pass traced its rounds again
     let mark = cx.scratch.owed_mark();
@@ -12135,6 +12133,8 @@ fn saddle_passes(
                         });
                     match mitre {
                         Some(mitre) => vec![mitre],
+                        // beside nets the one pass is another solid (row PF7351)
+                        None if c.nets => Vec::new(),
                         None => return Ok(None),
                     }
                 }
@@ -12502,6 +12502,10 @@ fn arc_runs_on(at: &Brep, arcs: &[EdgeId], pieces: &[Vec<EdgeId>; 2], radius: f6
     };
     let from = |run: &[EdgeId], arc: EdgeId| run.iter().any(|&e| joined(e, arc));
     let [pa, pb] = pieces;
+    // a crease runs on from its one edge and closes at its other end (row PF7351)
+    if pb.is_empty() {
+        return from(pa, head);
+    }
     let ends = (from(pa, head) && from(pb, tail)) || (from(pb, head) && from(pa, tail));
     ends && arcs
         .windows(2)
@@ -15787,23 +15791,31 @@ fn creased(
             })
         };
         // the round's faces, each once: a face has a record for every edge it is over. One that
-        // another run's edge is over too is no strip of this run
-        let mut pieces: Vec<(FaceId, &Blend)> = Vec::new();
+        // another run's edge is over too is joined with that run's round, and its ball is its own
+        // net's: this run's covers only a part of it (row `PF7073`). It is read, never cut
+        let mut pieces: Vec<(FaceId, Blend)> = Vec::new();
+        let mut joined: Vec<FaceId> = Vec::new();
         for m in made.iter().filter(|m| run.covers(m.edge)) {
             if pieces.iter().any(|p| p.0 == m.face) {
                 continue;
             }
             let own = made.iter().all(|x| x.face != m.face || run.covers(x.edge));
-            let Some(blend) = m.blend.rolled().filter(|_| own) else {
-                return Err(refused());
+            let blend = if own {
+                m.blend.rolled().cloned()
+            } else {
+                joined.push(m.face);
+                crate::ball_crease::rolled_by(&draft, m.face)
             };
-            pieces.push((m.face, blend));
+            pieces.push((m.face, blend.ok_or_else(refused)?));
         }
         if pieces.is_empty() {
             return Err(refused());
         }
         let cut = crate::ball_crease::folding(&draft, &pieces, budget, cx.stop).and_then(
             |(face, rest)| {
+                if joined.contains(&face) {
+                    return Err(crate::ball_crease::NoCrease::Face);
+                }
                 let of = (face, rest.as_slice());
                 let half =
                     crate::ball_crease::cut(&mut draft, of, run, &runs, tol, budget, cx.stop)?;
@@ -30666,7 +30678,7 @@ pub(crate) fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
         basis: Basis::Certified(Cert {
             claim: Claim::PcurveOnSurface,
             bound: length,
-            method: Method::Krawczyk,
+            method: Method::Interval,
             reads: Reads::NONE,
         }),
     }))

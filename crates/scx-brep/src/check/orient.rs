@@ -541,7 +541,7 @@ fn face_range(rec: &FaceRecord, n: Vec3) -> Option<(f64, f64)> {
 
 /// [`face_range`] without the cached box: a net's by its control points (the surface lies
 /// in their hull while the weights are positive, and the whole net bounds every trim of
-/// it), a procedural surface's widened by its bound, a plane's affine range over the
+/// it), a procedural surface's widened by its bound where that is one, a plane's affine range over the
 /// region's uv box, any other kind's by interval arithmetic over that box.
 fn face_bound(rec: &FaceRecord, n: Vec3) -> Option<(f64, f64)> {
     let hull = |net: &scx_nurbs_surface::NurbsSurface<3>, slack: f64| {
@@ -562,7 +562,8 @@ fn face_bound(rec: &FaceRecord, n: Vec3) -> Option<(f64, f64)> {
     };
     match &rec.surface {
         Surface::Nurbs(net) => hull(net, 0.0),
-        Surface::Procedural(p) => hull(p.net(), p.bound()),
+        // a net that states an estimate holds nothing between its samples (row PF7877)
+        Surface::Procedural(p) if !p.pad_is_estimate() => hull(p.net(), p.bound()),
         // A plane is affine in uv: its range over a box is at the box's corners.
         Surface::Plane(plane) => {
             let e = enclosing(rec)?;
@@ -1191,5 +1192,83 @@ mod tests {
             error: 0.5,
         };
         assert_eq!(cause.name(), "orientation_undecided");
+    }
+
+    /// Row PF7877: a sheet 100 square with a bump 1 high that the samples of its offset's fit
+    /// missed, moved 1 up. Its net is flat at 1 and states a rounding, and the face reaches 1.37:
+    /// its range along `z` holds that by the face's own box and, asked without one, by the
+    /// fallback, which was the net's hull and the estimate.
+    #[test]
+    fn a_sampled_offsets_range_holds_what_its_samples_missed() {
+        use crate::id::EdgeId;
+        use crate::record::{EdgeUse, LoopRecord};
+        use scx_curve::Line2;
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::cert::Proofs;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::extent2d::Extent2d;
+        use scx_num::units::Length;
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::{Offset, Procedural, WholeBox};
+        // one span but for six knots about 0.275, between the fit's samples: control point 5
+        // acts there alone
+        let mut knots = vec![0.0; 5];
+        knots.extend([0.23, 0.25, 0.265, 0.285, 0.30, 0.32]);
+        knots.extend([1.0; 5]);
+        let k = || KnotVector::new(4, knots.clone()).unwrap();
+        let n = k().point_count();
+        let at = |i: usize| 25.0 * knots[i + 1..i + 5].iter().sum::<f64>();
+        let points = (0..n)
+            .flat_map(|i| (0..n).map(move |j| (i, j)))
+            .map(|(i, j)| [at(i), at(j), if (i, j) == (5, 5) { 1.0 } else { 0.0 }])
+            .collect();
+        let base = NurbsSurface::new(k(), k(), Net::new(n, n, points).unwrap(), None).unwrap();
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let moved = Offset::regular_on(
+            Surface::Nurbs(std::sync::Arc::new(base)),
+            Length::from_mm(1.0),
+            whole,
+            (whole, &WholeBox),
+            (1e-5, Proofs::Sample),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let p = Procedural::new(moved).unwrap();
+        assert!(p.pad_is_estimate() && p.bound() < 1e-5, "{}", p.bound());
+        let surface = Surface::Procedural(std::sync::Arc::new(p));
+        let high = surface.point(Point2::new(0.275, 0.275)).z;
+        assert!(high > 1.3, "{high}");
+        // the face over the middle 0.8 of the sheet each way
+        let (a, b) = (0.1, 0.9);
+        let uses = [
+            ((a, a), (1.0, 0.0)),
+            ((b, a), (0.0, 1.0)),
+            ((b, b), (-1.0, 0.0)),
+            ((a, b), (0.0, -1.0)),
+        ]
+        .into_iter()
+        .zip(0..)
+        .map(|(((u, v), (du, dv)), i)| {
+            let line = Line2::new(Point2::new(u, v), Vec2::new(du, dv)).unwrap();
+            let geom = UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                interval: Extent1d::new(0.0, b - a).unwrap(),
+            };
+            EdgeUse::new(EdgeId::from_raw(i), Sense::Forward, geom)
+        })
+        .collect();
+        let shell = ShellId::from_raw(0);
+        let rec = FaceRecord::new(surface, [shell, shell], vec![LoopRecord::new(uses)]);
+        for (what, range) in [
+            ("alone", face_bound(&rec, Vec3::Z)),
+            ("by the box", face_range(&rec, Vec3::Z)),
+        ] {
+            let (lo, hi) = range.unwrap();
+            assert!(lo <= 1.0 && high <= hi, "{what}: {lo} {hi}");
+            assert!(lo > -2.0 && hi < 4.0, "{what}: {lo} {hi}");
+        }
     }
 }

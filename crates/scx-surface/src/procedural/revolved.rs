@@ -1727,6 +1727,9 @@ fn arc_centre(p0: Point3, p1: Point3, p2: Point3) -> Option<(Point3, Vec3)> {
 }
 
 mod normals;
+mod turning;
+
+pub use turning::{Turning, turning};
 
 #[cfg(test)]
 mod tests;
