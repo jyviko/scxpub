@@ -8,7 +8,7 @@ use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::super::{Contact, Intersection};
 use super::pair;
@@ -230,6 +230,237 @@ fn what_does_not_cross() {
     assert!(met(&line, &vee).is_none());
 }
 
+/// The profile of degree `d` over `knots` through or by `p`, swept by `by`.
+fn swept(d: usize, knots: &[f64], p: &[[f64; 3]], by: [f64; 3]) -> NurbsSurface<3> {
+    let up = |q: &[f64; 3]| [q[0] + by[0], q[1] + by[1], q[2] + by[2]];
+    let net: Vec<[f64; 3]> = p.iter().flat_map(|q| [*q, up(q)]).collect();
+    NurbsSurface::new(
+        KnotVector::new(d, knots.to_vec()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(p.len(), 2, net).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// The polyline through `p`, a unit of the parameter a side.
+fn polyline(p: &[[f64; 3]], by: [f64; 3]) -> NurbsSurface<3> {
+    let last = (p.len() - 1) as f64;
+    let mut knots = vec![0.0];
+    knots.extend((0..p.len()).map(|i| i as f64));
+    knots.push(last);
+    swept(1, &knots, p, by)
+}
+
+fn over(n: &NurbsSurface<3>) -> Extent2d {
+    let (lo, hi) = n.knot_vector(ParamAxis::U).ends();
+    Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap()
+}
+
+/// The rulings of the pair in both orders, each end low first, sorted.
+fn both_ways(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> [Option<Vec<[[f64; 3]; 2]>>; 2] {
+    [(a, b), (b, a)].map(|(a, b)| {
+        let got = pair(a, &over(a), b, &over(b), TOL, TOL)?;
+        let curves = match got {
+            Intersection::Empty => Vec::new(),
+            Intersection::Pieces { curves, points } if points.is_empty() => curves,
+            other => panic!("{other:?}"),
+        };
+        let mut out: Vec<[[f64; 3]; 2]> = curves
+            .iter()
+            .map(|c| [c.span.min(), c.span.max()].map(|t| c.curve.point(t).to_array()))
+            .collect();
+        for l in &mut out {
+            l.sort_by(|p, q| p[2].total_cmp(&q[2]).then(p[0].total_cmp(&q[0])));
+        }
+        out.sort_by(|p, q| p[0][2].total_cmp(&q[0][2]));
+        Some(out)
+    })
+}
+
+/// Two flat walls square to one another, swept far along `(1, 1, 0)`: they cross along `(t, t, 0)`
+/// for `8192 <= t <= 16384`. Seen along the sweep their middles are one point, and what the
+/// rounding leaves between them runs along the sweep, where the profiles stand 11585 apart.
+#[test]
+fn a_direction_along_the_sweep_parts_nothing() {
+    let by = [16384.0, 16384.0, 0.0];
+    let a = polyline(&[[-1.0, 1.0, 0.0], [1.0, -1.0, 0.0]], by);
+    let b = polyline(&[[8192.0, 8192.0, -1.0], [8192.0, 8192.0, 1.0]], by);
+    for got in both_ways(&a, &b) {
+        let got = got.unwrap();
+        let [line] = got.as_slice() else {
+            panic!("{got:?}");
+        };
+        for (p, t) in line.iter().zip([8192.0, 16384.0]) {
+            let off = [p[0] - t, p[1] - t, p[2]];
+            assert!(off.iter().all(|d| d.abs() < 1e-7), "{p:?} for {t}");
+        }
+    }
+}
+
+/// A profile that does not lie square to the sweep passes the axis twice, at the heights 0 and
+/// 2, and stays embedded: swept by 1 its wall has the heights `[0, 1]` and `[2, 3]` there. A flat
+/// wall through the axis meets the one, the other or both, whichever it reaches; swept by 2.5
+/// the profile's wall meets itself there, which falls through.
+#[test]
+fn two_rulings_over_one_point_are_two_meetings() {
+    let bow = [
+        [-1.0, -1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, -1.0, 2.0],
+        [-1.0, 1.0, 2.0],
+    ];
+    let b = polyline(&bow, [0.0, 0.0, 1.0]);
+    let flat = |z: [f64; 2]| {
+        let p = [[0.0, -0.5, z[0]], [0.0, 0.5, z[0]]];
+        polyline(&p, [0.0, 0.0, z[1] - z[0]])
+    };
+    for (z, want) in [
+        ([0.0, 4.0], vec![[0.0, 1.0], [2.0, 3.0]]),
+        ([0.0, 1.5], vec![[0.0, 1.0]]),
+        ([1.5, 4.0], vec![[2.0, 3.0]]),
+        ([1.25, 1.75], vec![]),
+    ] {
+        for got in both_ways(&flat(z), &b) {
+            let got = got.unwrap();
+            assert_eq!(got.len(), want.len(), "{z:?}: {got:?}");
+            for (line, w) in got.iter().zip(&want) {
+                for (p, z) in line.iter().zip(w) {
+                    let off = [p[0], p[1], p[2] - z];
+                    assert!(off.iter().all(|d| d.abs() < 1e-12), "{p:?} for {z}");
+                }
+            }
+        }
+    }
+    let b = polyline(&bow, [0.0, 0.0, 2.5]);
+    assert_eq!(both_ways(&flat([0.0, 4.0]), &b), [None, None]);
+}
+
+/// The second of two branches over one point turns back at a corner on the flat wall, which it
+/// touches and does not cross: the first branch's crossing there does not answer for it.
+#[test]
+fn a_corner_over_a_crossing_is_not_that_crossing() {
+    let b = [
+        [-1.0, -1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, -1.0, 2.0],
+        [0.0, 0.0, 2.0],
+        [1.0, 1.0, 2.0],
+    ];
+    let b = polyline(&b, [0.0, 0.0, 1.0]);
+    let flat = |h: f64| polyline(&[[0.0, -0.5, 0.0], [0.0, 0.5, 0.0]], [0.0, 0.0, h]);
+    assert_eq!(both_ways(&flat(4.0), &b), [None, None]);
+    // below the corner there is the crossing alone
+    for got in both_ways(&flat(1.5), &b) {
+        assert_eq!(got.unwrap().len(), 1);
+    }
+}
+
+/// A square closed over a corner, its seam there: a flat wall that touches the corner from
+/// outside meets each side of the seam at its end, which together are no crossing; one through
+/// the corner crosses there once.
+#[test]
+fn a_corner_on_the_seam() {
+    let square = |closed: bool| {
+        let p = [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ];
+        let s = polyline(&p, [0.0, 0.0, 1.0]);
+        if closed {
+            s.with_period(ParamAxis::U).unwrap()
+        } else {
+            s
+        }
+    };
+    for closed in [true, false] {
+        let s = square(closed);
+        let beside = polyline(&[[1.0, -0.5, 0.0], [1.0, 0.5, 0.0]], [0.0, 0.0, 1.0]);
+        assert_eq!(both_ways(&beside, &s), [None, None], "{closed}");
+        let through = polyline(&[[0.5, 0.0, 0.0], [2.0, 0.0, 0.0]], [0.0, 0.0, 1.0]);
+        for got in both_ways(&through, &s) {
+            let got = got.unwrap();
+            assert_eq!(got.len(), 1, "{closed}: {got:?}");
+            assert!((got[0][0][0] - 1.0).abs() < 1e-12, "{got:?}");
+        }
+    }
+}
+
+/// A span between two neighbouring parameters, whose middle rounds onto the next span: the cubic
+/// `y = x^2 (1/2 - x)` on it touches `y = 0` at 0 and crosses it at 1/2, and `y = -1/2 - (x - 1)^2`
+/// after it bends one way alone. What that one does proves nothing of the first.
+#[test]
+fn a_span_is_not_read_from_its_neighbour() {
+    let a = f64::from_bits(1.0_f64.to_bits() + 1);
+    let b = f64::from_bits(1.0_f64.to_bits() + 2);
+    assert_eq!(0.5 * (a + b), b);
+    let third = 1.0 / 3.0;
+    let y = [
+        -1.0,
+        -third,
+        0.0,
+        0.0,
+        0.0,
+        0.5 * third,
+        -0.5,
+        -0.5,
+        -0.5 - third,
+        -1.5,
+    ];
+    let p: Vec<[f64; 3]> = (0..10)
+        .map(|i| [f64::from(i) * third - 1.0, y[i as usize], 0.0])
+        .collect();
+    let knots = [0.0, 0.0, 0.0, 0.0, a, a, a, b, b, b, 2.0, 2.0, 2.0, 2.0];
+    let wave = swept(3, &knots, &p, [0.0, 0.0, 1.0]);
+    let line = polyline(&[[-2.0, 0.0, 0.0], [3.0, 0.0, 0.0]], [0.0, 0.0, 1.0]);
+    assert_eq!(both_ways(&wave, &line), [None, None]);
+}
+
+/// Windows whose periods or spans are too many to look at, or too far out for their parameters
+/// to tell one from the next, fall through at once.
+#[test]
+fn the_work_is_bounded_before_it_starts() {
+    let p = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+    ];
+    let ring = polyline(&p, [0.0, 0.0, 1.0])
+        .with_period(ParamAxis::U)
+        .unwrap();
+    let flat = polyline(&[[0.1, 0.0, 0.0], [2.0, 0.0, 0.0]], [0.0, 0.0, 1.0]);
+    let far = (1_u64 << 56) as f64;
+    for (lo, hi) in [(far, far + 16.0), (0.0, 1e12), (-1e300, 1e300)] {
+        let window = Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+        assert!(pair(&ring, &window, &flat, &over(&flat), TOL, TOL).is_none());
+        assert!(pair(&flat, &over(&flat), &ring, &window, TOL, TOL).is_none());
+    }
+    // a few turns are looked at, and the ruling met in each is one
+    let window = Extent2d::from_bounds(-3.0, 0.0, 9.0, 1.0).unwrap();
+    for got in [
+        pair(&ring, &window, &flat, &over(&flat), TOL, TOL),
+        pair(&flat, &over(&flat), &ring, &window, TOL, TOL),
+    ] {
+        let Some(Intersection::Pieces { curves, points }) = got else {
+            panic!("{got:?}");
+        };
+        assert!(curves.len() == 1 && points.is_empty());
+    }
+    let zigzag = |x: f64| {
+        let p: Vec<[f64; 3]> = (0..2001)
+            .map(|i| [f64::from(i) + x, f64::from(i % 2), 0.0])
+            .collect();
+        polyline(&p, [0.0, 0.0, 1.0])
+    };
+    let (a, b) = (zigzag(0.0), zigzag(0.5));
+    assert_eq!(both_ways(&a, &b), [None, None]);
+}
+
 /// The two whole ellipses, each one wall closed over its seam, with the seams on the right-hand
 /// crossing, on the touch or elsewhere, and their windows starting at the seam or running over
 /// it: the two crossings and the touch, each once.
@@ -257,7 +488,7 @@ fn closed_walls_meet_over_their_seams() {
             Some(Net::new(9, 2, ws).unwrap()),
         )
         .unwrap()
-        .with_period(scx_nurbs_surface::ParamAxis::U)
+        .with_period(ParamAxis::U)
         .unwrap()
     };
     let [ta, tb] = angles();

@@ -153981,6 +153981,14 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
   (total positivity of the basis); one touch where the enclosed `h''` has one sign. Within `HALVINGS` or `None`, to the general method as before:
   profiles that run together, that cross within the tangent angle, or that touch at a corner.
 - A closed wall's net is periodic: its window may run over the seam, and a crossing found from both ends is one.
+- Seen along the sweep, but not taken to lie square to it (area-lab-pair-walls-1): two pieces are apart along a direction only where their hulls
+  over the walls' whole heights are, in outward rounding. Two walls square to one another and swept 16384 along `(1, 1, 0)` have their middles at
+  one point; the direction between them was the rounding's, along the sweep, and the crossing was lost.
+- Two meetings are one where both profiles run from the one to the other beside it, after the cut to the heights both walls have. Two branches of
+  a profile over one point are two rulings where their heights are apart, and else the pair is left to the general method. Every meeting left is
+  held to its contact, one counted in another together with it: a corner on a closed wall's seam is judged from both its sides.
+- Bounded before the first halving: `MAX_PIECES` spans a wall, `MAX_PAIRS` pairs, and no window too short beside its parameters to be halved.
+  A piece's second derivative is read on its own span only, found from both its ends.
 - The check asks the same (`analytic::one_sweep`): where two such walls touch, its trace of what the strips leave was undecided.
 - Truths: `swept/pair/tests.rs` (the ellipses' crossing at `y = 1` and touch at `y = 15` in closed form, seams on it and 1e-9 to 0.3 off it,
   both orders, whole closed walls); `scx-make/tests/walls_on_one_sweep.rs` (the union's volume by the ellipses' segments).
