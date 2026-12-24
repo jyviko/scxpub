@@ -157133,3 +157133,19 @@ refused and the test's own stage. Its description names the options that fail to
   some of the twins run for many minutes. Those recorded show their row: PF7833 (`acid_1_half_torus`), PF7834 (`acid_7_holed_cone`), PF7836 (`acid_2_spline_tray`,
   `acid_9_twisted_loft`, the drum's five rings), PF7739 and PF7742 (the drum). PF7835 has the time: the half torus with notch and rounds
   gives no answer in 15 minutes and is named at the failing step in its case; the drum's ring takes over a minute to be refused.
+
+## PF7645 as built (2026-12-24, area-lab-radial-order-2): two faces tangent along a ruling and bending to one side
+
+- **Before:** a rod inside a cone, tangent along a ruling, taken off it (or the cone off the rod) leaves an edge of four fins on the ruling, the two walls leaving it in pairs of one direction. `radial::sides` (PF3355) ordered such
+  a pair only where the walls lie on different sides of their shared tangent plane; both on one side was undecided, `RadialOrder` with `Why::Tangent`, under Prove and Sample. 91 bodies of the cone-and-rod grid ended so, volumes right.
+- **Now** (`scx-check` `radial/sides.rs`, one reading for both): in the plane square to the ruling a cylinder's or a cone's section is exactly a conic, `c0 + 2 cy y + 2 cz z + yy y^2 + 2 yz y z + zz z^2 = 0`, `y` along the leaving
+  direction and `z` along the normal. Two sections part by `N y^2 / (2 cz_a cz_b)`, `N = yy_b cz_a - yy_a cz_b`, and terms bounded by `c + b y + r y^2`. `N` is linear along the ruling, so its two ends bound it. The pair is ordered where
+  the leading term is proved to win from some `y*` on, and nowhere before it do the walls stand the other way round by more than the contact tolerance (at most `c + b^2 / 4 q`). Outward interval arithmetic, no sampling, no tolerance of its own.
+- **Not ordered:** curvatures that cannot be told apart, or a band past the contact tolerance: `Why::Tangent`, as before.
+- **Wrong orders:** where `N` changes sign along the ruling the walls pass through each other; the edge is read at places inside it, and one that shows the wrong order is the finding, there. An order is a fault only where both faces are there to
+  show it: at some place on the ruling, past the edge's own trims and within the ball that no other boundary of the edge's faces enters (each boundary taken less what its use's own bound lets the trim lie off, for the older reader too), the two sections' own roots are proved past the contact tolerance apart in that order. Otherwise (a face trimmed to a thin strip beside the
+  ruling) the fault stays undecided. The bends alone order the pairs; that is a convention for a tie, not a proof of a fault.
+- **The older reader** (`radial/sections.rs`): its touch reading (the pin's, #24264) orders faces that never part past the contact tolerance inside their trims by their curvatures. That is the same convention: a ring out of order by such a pair alone is undecided, not a fault.
+- **Also read now:** a plane tangent to a cone along a ruling. The wall of a frustum slid across its axis (`scx-make` `sweep_selected`) had four such edges undecided and has none.
+- **Pin:** solidcore reads the order of such an edge by sampled directions 20 edge tolerances into the faces (WR-540). Not ported: this is a proof, the same in both modes.
+- sampled: none. retries: none. splits: none.

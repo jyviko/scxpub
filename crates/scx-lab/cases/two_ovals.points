@@ -31,7 +31,7 @@ point tapered_nurbs
   pin {"area":3192.238442508976,"edges":35,"faces":15,"outcome":"valid","rank":4,"vertices":22,"volume":10224.064742615976}
   expect match
   twin scx PF4787 faces:15/16 right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; the raw face counts differ, 15 and 16, and where the split lies has not been localized
 
 point tapered_a
   note The tall oval alone, tapered.
@@ -123,7 +123,7 @@ point tapered_two_nurbs
   pin {"area":3192.238439195509,"edges":27,"faces":11,"outcome":"valid","rank":4,"vertices":18,"volume":10224.064742434703}
   expect match
   twin scx PF4787 patches right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; the merged patch counts differ, and where the split lies has not been localized
 
 point leaned_out
   note Leaning out 5 degrees.
@@ -155,7 +155,7 @@ point leaned_out_nurbs
   pin {"area":3763.8535490026816,"edges":33,"faces":13,"outcome":"valid","rank":4,"vertices":22,"volume":13594.531728850363}
   expect match
   twin scx PF4787 patches right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; the merged patch counts differ, and where the split lies has not been localized
 
 point leaned_out_level
   note Leaning out 5 degrees, level tops: the join of the two tapered walls is refused.
