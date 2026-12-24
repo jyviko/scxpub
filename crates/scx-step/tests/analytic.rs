@@ -780,8 +780,8 @@ fn a_vertex_off_its_edges_is_raised_to_its_gap() {
 }
 
 /// PF8526: an uncertainty in a unit of its own whose size cannot be read allows no gap. The cube
-/// with a corner 1e-3 mm off its lines states 0.001 in a unit of its own: in metres that is
-/// 1 mm and the gap is within it; in a unit of no stated size it is nothing, so the gap is held to
+/// has a corner 1e-3 mm off its lines. Stating 0.001 in metres, 1 mm, the file allows the gap and
+/// nothing is raised. Stating 1 in a unit of no stated size it allows nothing, so the gap is held to
 /// the document's zone and raised, and the import says which uncertainty it left out.
 #[test]
 fn an_uncertainty_in_a_unit_of_no_stated_size_allows_no_gap() {
