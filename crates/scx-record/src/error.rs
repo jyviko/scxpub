@@ -92,8 +92,8 @@ pub enum ReadCause {
     /// the bytes are not this record.
     BadMagic,
     /// The format version is not one this reader knows. A version newer than
-    /// [`FORMAT_VERSION`](crate::FORMAT_VERSION) is [`ErrorKind::Unsupported`] (valid data
-    /// from a newer writer); version 0, which no writer writes, is [`ErrorKind::Refused`].
+    /// [`FORMAT_VERSION`](crate::FORMAT_VERSION), or one reserved below it, is
+    /// [`ErrorKind::Unsupported`] (valid data from another writer); version 0, which no writer writes, is [`ErrorKind::Refused`].
     BadVersion {
         /// The version found.
         found: u16,
@@ -192,7 +192,7 @@ pub enum ReadCause {
     /// Where the caller states the writer ([`WrittenBy`](crate::WrittenBy)), only a lead past
     /// the spine's start is. Refused, so a cache replays the operation. [`ErrorKind::Refused`].
     FirstLeadOnly,
-    /// A support's leads (`Support::leads`) spelled as format versions 21 to 28 wrote them, with
+    /// A support's leads (`Support::leads`) spelled as format versions 21 to 31 wrote them, with
     /// no side of the seam each face lies on (`RolledOff::fin`, row `PF5695`), read alone, with
     /// no blend whose spine tells it (`Blend::with_lead_sides`): the length along a led section
     /// is signed by that side. No body or blend is refused so. [`ErrorKind::Refused`].
@@ -266,10 +266,11 @@ impl ReadCause {
             Self::Section(e) => e.kind(),
             Self::Law(e) => e.kind(),
             Self::BadVersion { found } => {
-                if *found > crate::FORMAT_VERSION {
-                    ErrorKind::Unsupported
-                } else {
+                // no writer writes 0; any other is a version this reader does not know
+                if *found == 0 {
                     ErrorKind::Refused
+                } else {
+                    ErrorKind::Unsupported
                 }
             }
             Self::TooMany { .. } => ErrorKind::Exhausted,
@@ -321,7 +322,7 @@ impl fmt::Display for ReadCause {
             Self::BadMagic => f.write_str("the input is not this record (wrong magic)"),
             Self::BadVersion { found } => write!(
                 f,
-                "format version {found} is not one this reader knows (1 to {})",
+                "format version {found} is not one this reader knows (its newest is {})",
                 crate::FORMAT_VERSION
             ),
             Self::BadTag { record, found } => write!(f, "tag {found} is no {record}"),

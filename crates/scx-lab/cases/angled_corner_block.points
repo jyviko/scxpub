@@ -1,5 +1,5 @@
 points 1
-pin 0711cd35e3
+pin bce254529d
 
 point design
   note The SolidCraft design (the defaults). Integrated from the design's own numbers, apart from either kernel: 71393.3.
@@ -308,7 +308,7 @@ point side_round
   expect match
 
 point side_round_nurbs
-  note NURBS twin of side_round: The two vertical edges where the hole breaks out through the corner's round, rounded 2.
+  note NURBS twin of side_round: The two vertical edges where the hole breaks out through the corner's round, rounded 2. The pin builds the analytic form and refuses this one since bce254529d.
   mode sample
   param corner round
   param corner_size 15.0
@@ -322,8 +322,10 @@ point side_round_nurbs
   param nurbs on
   param side round
   param side_size 2.0
-  pin {"area":10401.679597482926,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":71388.23302522692}
-  expect match
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":7,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+  twin pin breakout-round-on-nurbs-faces-refused verdict right=analytic
+  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input: the pin builds it from the analytic faces and scx from both, so a refusal of the images is no answer
 
 point rim_chamfer_0_25
   note The bore's rim chamfered 0.25. NOT a passing answer: scx removes 1.436135 where the truth is 0.371003 (the pin 0.371528); it only matches within the points' allowance of 7 mm3. Truth by two integrals without a kernel (docs/12 chamfer-open-chain-one-offset, tests/angled_corner_block.rs).

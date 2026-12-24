@@ -178,7 +178,8 @@ use scx_surface::Surface;
 
 use super::loops::{Critical, Seed, Side as RimSide};
 use super::net::up;
-use super::rim_curves::{stands_for, strip_foot};
+use super::rim_curves::{on_branch, stands_for, strip_foot};
+use super::rims;
 use super::sampled;
 use super::touch_end::{self, Arm, Clear, Corner, Hairpin, TouchEnd};
 use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
@@ -205,6 +206,8 @@ pub(crate) struct Rule {
     sampled: bool,
     /// Whether the answer is only read, never written into a body ([`Rule::queried`]).
     queried: bool,
+    /// Whether the rim seeds are the pin's start points ([`Rule::at_starts`]).
+    starts: bool,
     /// The mode the pair is asked under ([`Rule::under`]), for the sites the march's caller
     /// asks on the way (the sides' meetings, `rims`, row PF4388).
     proofs: Proofs,
@@ -216,6 +219,7 @@ impl Rule {
     pub(crate) const SAMPLED: Self = Self {
         sampled: true,
         queried: false,
+        starts: false,
         proofs: Proofs::Prove,
     };
 
@@ -223,6 +227,7 @@ impl Rule {
     pub(crate) const CERTIFIED: Self = Self {
         sampled: false,
         queried: false,
+        starts: false,
         proofs: Proofs::Prove,
     };
 
@@ -231,6 +236,7 @@ impl Rule {
         Self {
             sampled: true,
             queried: false,
+            starts: false,
             proofs: Proofs::Prove,
         }
     }
@@ -250,6 +256,18 @@ impl Rule {
     /// Whether spans are taken by the pin's samples.
     pub(crate) const fn samples(self) -> bool {
         self.sampled
+    }
+
+    /// This sampled rule for a march whose rim seeds are the pin's start points, one a local
+    /// solve lands on (`Survey::rim_starts`): a crossing of a rim may have none, so an arc that
+    /// leaves there ends there (row PF6719). Every other march, the sampled ones among them, is
+    /// seeded at every crossing of a rim, proved, and an arc that leaves at none has lost its
+    /// curve (row PF6772).
+    pub(crate) const fn at_starts(self) -> Self {
+        Self {
+            starts: self.sampled,
+            ..self
+        }
     }
 
     /// This rule, the pair asked under `proofs` (the mode of the fork that made it): what the
@@ -356,9 +374,51 @@ pub(crate) struct Marched {
     /// [`Owed::FoundCurveEnd`] where a leftover seed was taken as a point of a crossing
     /// node's branches ([`reaches_found_end`], row PF3905). The lower code where both.
     pub owed: Option<Owed>,
+    /// The starts that gave the answer nothing: of an arc dropped whole at its first step, whose
+    /// next point lies on a curve already found (`Owed::TraceOnFoundCurve`), and of one no longer
+    /// than the resolution.
+    pub fruitless: Vec<Point3>,
 }
 
 impl Marched {
+    /// Holds the answer to its starts (row PF6772): every [`Self::fruitless`] one is shown to lie
+    /// on a branch, node or grazed corner of it or on one of `touches`. One that is not, or whose
+    /// distances decide nothing, is a meeting of the surfaces the answer may have lost.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Unresolved`] at the first such start; the budget's and the stop's, from the
+    /// distances to the branches.
+    pub(crate) fn accounted(
+        &self,
+        touches: &[Touch],
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), SsiError> {
+        let points = self
+            .nodes
+            .iter()
+            .map(|n| n.point)
+            .chain(self.grazed.iter().chain(touches).map(|t| t.point));
+        for &p in &self.fruitless {
+            if points.clone().any(|q| (q - p).length() <= NEAR * tol) {
+                continue;
+            }
+            match on_branch(p, &self.branches, tol, budget, stop) {
+                Ok(true) => {}
+                Ok(false) | Err(rims::Cut::Undecided) => {
+                    return Err(SsiError::Unresolved {
+                        at: p,
+                        size: Length::from_mm(tol),
+                    });
+                }
+                Err(rims::Cut::End(e)) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the march reached touch end `t`: a node of its branches lies within the
     /// end's reach, as an arc arriving there makes one ([`March::touch_vert`]).
     pub(crate) fn reaches(&self, t: &TouchEnd) -> bool {
@@ -1391,6 +1451,7 @@ pub(crate) fn march(
     // an arc started from it would end there, short of the edge: it is left to the walks that
     // pass it, or to the last loop, which walks it both ways to the edges (row PF6573).
     let mut grazed = Vec::new();
+    let mut fruitless = Vec::new();
     let (ends, inside): (Vec<usize>, Vec<usize>) =
         (0..m.seeds.len()).partition(|&i| m.seeds.get(i).is_some_and(|s| s.end));
     for i in ends.into_iter().chain(inside) {
@@ -1412,6 +1473,9 @@ pub(crate) fn march(
             Way::In(sign) => {
                 m.use_seed(i);
                 let arcs = m.walk(st, sign, Cut::Rim(rim), Some(i), None, &runs)?;
+                if arcs.is_empty() {
+                    fruitless.push(point);
+                }
                 runs.extend(arcs);
             }
             Way::Corner => {
@@ -1459,6 +1523,7 @@ pub(crate) fn march(
         if fwd.is_empty() {
             // Dropped at its first step, on a curve already found
             // (`Owed::TraceOnFoundCurve`): the pin's trace from that start point is empty.
+            fruitless.push(point);
             continue;
         }
         if fwd.last().is_some_and(|r| r.end == Cut::Start) {
@@ -1484,8 +1549,11 @@ pub(crate) fn march(
     out_nodes.extend(m.made.iter().copied());
     let mut branches = Vec::with_capacity(runs.len());
     for r in runs {
-        if let Some(b) = m.branch(r, crossing, swap)? {
-            branches.push(b);
+        let first = r.verts.first().map(|v| v.p);
+        match m.branch(r, crossing, swap)? {
+            Some(b) => branches.push(b),
+            // No longer than the resolution: every point of it stands for its start.
+            None => fruitless.extend(first),
         }
     }
     if swap {
@@ -1505,6 +1573,7 @@ pub(crate) fn march(
         .flatten()
         .chain(m.sampled_owed.iter().copied())
         .min(),
+        fruitless,
     })
 }
 
@@ -3659,13 +3728,11 @@ impl March<'_, '_> {
                         // A shallow exit short of a corner (the pin's
                         // `short_of_shallow_crossing`): the arc ends at the corner seed.
                         let Some(i) = self.shallow_seed(&next, nfr.t, k, axis, h) else {
-                            // The Sample arm's rim seeds are the pin's start points, one a
-                            // local solve lands on: a crossing none landed on has none (row
-                            // PF6719, a curve that leaves at the corner of both windows). The
-                            // pin's trace ends where it leaves the domain, and so does this
-                            // arc. Prove's survey has a seed at every crossing of a rim, so
-                            // there a walk that leaves at none has lost its curve.
-                            if self.rule.samples() {
+                            // Seeded at the pin's start points, a crossing none landed on has
+                            // none (row PF6719, a curve that leaves at the corner of both
+                            // windows). The pin's trace ends where it leaves the domain, and so
+                            // does this arc.
+                            if self.rule.starts {
                                 let rim = self.rim_of(&next).unwrap_or(if k == 0 {
                                     Rim::A
                                 } else {
@@ -4867,7 +4934,8 @@ mod rim_end_tests {
             for (near, rule) in [
                 (vec![at(2.0 * TOL), at(1e-9)], Rule::CERTIFIED),
                 (vec![at(2.0 * TOL), at(1e-9)], Rule::SAMPLED),
-                (vec![at(2.0 * TOL)], Rule::SAMPLED),
+                // No seed at the edge: a march from the pin's start points alone ends there.
+                (vec![at(2.0 * TOL)], Rule::SAMPLED.at_starts()),
             ] {
                 let seeds: Vec<_> = near.into_iter().chain([far]).collect();
                 let x = ends(0.0, line, &seeds, rule);
@@ -5182,5 +5250,218 @@ mod node_tests {
         assert!(branches(&State::new(AT, &jets)).is_some());
         gives(&bowl, &near, 40.0, 0.0, None);
         gives(&bowl, &by(1e-6), 40.0, 0.0, Some(45.0));
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+    use super::*;
+    use crate::general::loops::Site;
+    use crate::general::traced::CurveBound;
+    use scx_num::units::Resolution;
+    use scx_nurbs_surface::Net;
+
+    const TOL: f64 = 1e-5;
+
+    /// The floor `z = 0` over `[0, 1] x [-1, 1]`, its `uv` its `x` and `y`, and the wall
+    /// `y = c(x)` over `z` in `[-1, 1]`, `c` the parabola of Bernstein coefficients `c`.
+    fn floor_and_wall(c: [f64; 3]) -> [Surface; 2] {
+        let kv = |p: usize, a: f64| {
+            let ends = [a, 1.0].map(|t| vec![t; p + 1]).concat();
+            KnotVector::new(p, ends).unwrap()
+        };
+        let floor = [[0.0, -1.0], [0.0, 1.0], [1.0, -1.0], [1.0, 1.0]];
+        let floor = floor.map(|[x, y]| [x, y, 0.0]).to_vec();
+        let wall = [0.0, 0.5, 1.0]
+            .into_iter()
+            .zip(c)
+            .flat_map(|(x, y)| [[x, y, -1.0], [x, y, 1.0]])
+            .collect();
+        [
+            NurbsSurface::new(
+                kv(1, 0.0),
+                kv(1, -1.0),
+                Net::new(2, 2, floor).unwrap(),
+                None,
+            ),
+            NurbsSurface::new(kv(2, 0.0), kv(1, -1.0), Net::new(3, 2, wall).unwrap(), None),
+        ]
+        .map(|s| Surface::Nurbs(Arc::new(s.unwrap())))
+    }
+
+    /// The floor and wall marched from starts at the places `at` on the floor, inside its window
+    /// `x` by `y`.
+    fn marched(
+        s: &[Surface; 2],
+        [x, y]: [[f64; 2]; 2],
+        at: &[[f64; 2]],
+        rule: Rule,
+    ) -> Result<Marched, SsiError> {
+        let window =
+            |[x0, x1]: [f64; 2], [y0, y1]: [f64; 2]| Extent2d::from_bounds(x0, y0, x1, y1).unwrap();
+        let seeds: Vec<Seed> = at
+            .iter()
+            .map(|&[x, y]| {
+                let uv = [Point2::new(x, y), Point2::new(x, 0.0)];
+                Seed::found(Point3::new(x, y, 0.0), uv, Site::Interior)
+            })
+            .collect();
+        let extents = [window(x, y), window([0.0, 1.0], [-1.0, 1.0])];
+        marched_from(s, &extents, &seeds, rule)
+    }
+
+    /// `s` over `extents` marched from `seeds`.
+    fn marched_from(
+        [a, b]: &[Surface; 2],
+        [ae, be]: &[Extent2d; 2],
+        seeds: &[Seed],
+        rule: Rule,
+    ) -> Result<Marched, SsiError> {
+        let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+        march(
+            [a, b],
+            [ae, be],
+            seeds,
+            &[],
+            &[],
+            &[],
+            TOL,
+            res.approx().mm(),
+            None,
+            None,
+            false,
+            rule,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    }
+
+    /// The line `y = 0` from one start in its middle: it leaves the floor at both ends where no
+    /// seed is. Only a march from the pin's start points ends there, on the rim; one seeded at
+    /// every crossing, sampled or only read, has lost its curve and refuses (row PF6772).
+    #[test]
+    fn an_arc_ends_at_a_rim_without_a_seed_only_from_start_points() {
+        let s = floor_and_wall([0.0; 3]);
+        let window = [[0.25, 0.75], [-1.0, 1.0]];
+        let read = Rule {
+            queried: true,
+            ..Rule::SAMPLED
+        };
+        for rule in [Rule::CERTIFIED, Rule::SAMPLED, read] {
+            match marched(&s, window, &[[0.5, 0.0]], rule) {
+                Err(SsiError::Stalled { at, .. }) => {
+                    assert!(((at.x - 0.5).abs() - 0.25).abs() < 1e-9, "{rule:?}: {at:?}");
+                }
+                Err(e) => panic!("{rule:?}: {e:?}"),
+                Ok(_) => panic!("{rule:?} ends an arc where no seed is"),
+            }
+        }
+        for rule in [Rule::SAMPLED.at_starts(), read.at_starts()] {
+            let got = marched(&s, window, &[[0.5, 0.0]], rule).unwrap();
+            let [b] = got.branches.as_slice() else {
+                panic!("{rule:?}: {} branches", got.branches.len());
+            };
+            let (start, end) = (End::Rim(Rim::A), End::Rim(Rim::A));
+            assert_eq!(b.ends, Ends::Open { start, end }, "{rule:?}");
+            let (lo, hi) = b.curve.knot_vector().ends();
+            let mut x = [lo, hi].map(|t| b.curve.point(t, Approach::Above).unwrap()[0]);
+            x.sort_by(f64::total_cmp);
+            assert!(
+                (x[0] - 0.25).abs() < 1e-9 && (x[1] - 0.75).abs() < 1e-9,
+                "{x:?}"
+            );
+        }
+        assert_eq!(Rule::CERTIFIED.at_starts(), Rule::CERTIFIED);
+    }
+
+    /// The parabola `y = (x - 1/2)^2` over the window `y >= 0.09`: an arc for `x` in
+    /// `[0.8, 1]`, and one for `x` from the window's side, a tenth of the coincidence short of
+    /// 0.2. Beside the arc found, the start on the short one is answered as the point where the
+    /// curve grazes the corner. A place that gave no branch is lost where nothing of the answer
+    /// is, whatever else was found; on the arc, or at the point grazed or a touch, it is not (row
+    /// PF6772).
+    #[test]
+    fn a_place_that_gave_no_branch_is_lost_beside_a_curve_that_is_found() {
+        let s = floor_and_wall([0.25, -0.25, 0.25]);
+        let window = [[0.2 - 0.1 * TOL, 1.0], [0.09, 1.0]];
+        let on = |x: f64| [x, (x - 0.5) * (x - 0.5)];
+        let at = |[x, y]: [f64; 2]| Point3::new(x, y, 0.0);
+        let (long, short) = (on(0.9), on(0.2 - 0.05 * TOL));
+        let mut got = marched(&s, window, &[long, short], Rule::SAMPLED.at_starts()).unwrap();
+        assert_eq!((got.branches.len(), got.grazed.len()), (1, 1));
+        assert!((got.grazed[0].point - at(short)).length() < TOL);
+        assert!(got.fruitless.is_empty(), "{:?}", got.fruitless);
+        got.fruitless = vec![at(on(0.95)), at(short)];
+        assert_eq!(refused_at(&got, &[]), None);
+        let off = Point3::new(0.5, 0.5, 0.0);
+        got.fruitless.push(off);
+        assert_eq!(refused_at(&got, &[]), Some(off));
+        let touch = Touch {
+            point: off,
+            uv: [Point2::new(0.5, 0.5), Point2::new(0.5, 0.0)],
+        };
+        assert_eq!(refused_at(&got, &[touch]), None);
+        // A branch the distance to which decides nothing holds no place, and hides none that
+        // another branch holds.
+        got.fruitless = vec![at(on(0.95))];
+        let mut unknown = got.branches[0].clone();
+        unknown.certificate.curve = CurveBound::ToIntersection(Length::from_mm(f64::INFINITY));
+        got.branches.insert(0, unknown);
+        assert_eq!(refused_at(&got, &[]), None);
+        got.branches.truncate(1);
+        assert_eq!(refused_at(&got, &[]), Some(at(on(0.95))));
+    }
+
+    /// Where the answer is refused for a start it does not account for.
+    fn refused_at(got: &Marched, touches: &[Touch]) -> Option<Point3> {
+        match got.accounted(touches, TOL, &mut Budget::unlimited(), &Stop::new()) {
+            Ok(()) => None,
+            Err(SsiError::Unresolved { at, .. }) => Some(at),
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    /// The wall runs out along `y = 0`, turns past the floor's window and comes back beside
+    /// itself: two lines in the window, `2 TOL` apart at `x = 1` and within `TOL` of each other
+    /// where the first step, a tenth of the window's length, lands. The walk from the second one's
+    /// start is dropped at that step, on the first line: the start is kept, and the answer refused
+    /// there (row PF6772). A second start on the line found is a point of it.
+    #[test]
+    fn a_walk_dropped_beside_a_curve_that_is_found_is_refused_at_its_start() {
+        let back = |x: f64| TOL * (2.0 - 6.0 * (1.0 - x));
+        let turn = [
+            [-0.5, 0.0],
+            [2.0, 0.0],
+            [2.0, back(2.0)],
+            [-0.5, back(-0.5)],
+        ];
+        let net = turn.iter().flat_map(|&[x, y]| [[x, y, -1.0], [x, y, 1.0]]);
+        let wall = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap(),
+            KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
+            Net::new(4, 2, net.collect()).unwrap(),
+            None,
+        );
+        let [floor, _] = floor_and_wall([0.0; 3]);
+        let s = [floor, Surface::Nurbs(Arc::new(wall.unwrap()))];
+        let out = |x: f64| ([x, 0.0], (x + 0.5) / 2.5);
+        let home = |x: f64| ([x, back(x)], 2.0 + (2.0 - x) / 2.5);
+        let run = |starts: [([f64; 2], f64); 2]| {
+            let seeds = starts.map(|([x, y], u)| {
+                let uv = [Point2::new(x, y), Point2::new(u, 0.0)];
+                Seed::found(Point3::new(x, y, 0.0), uv, Site::Interior)
+            });
+            let extents = [[0.0, -1.0, 1.0, 1.0], [0.0, -1.0, 3.0, 1.0]]
+                .map(|[a, b, c, d]| Extent2d::from_bounds(a, b, c, d).unwrap());
+            marched_from(&s, &extents, &seeds, Rule::SAMPLED.at_starts()).unwrap()
+        };
+        let got = run([out(1.0), home(1.0)]);
+        let lost = Point3::new(1.0, back(1.0), 0.0);
+        assert_eq!((got.branches.len(), &*got.fruitless), (1, &[lost][..]));
+        assert_eq!(refused_at(&got, &[]), Some(lost));
+        let got = run([out(1.0), out(0.4)]);
+        assert_eq!((got.branches.len(), got.fruitless.len()), (1, 0));
+        assert_eq!(refused_at(&got, &[]), None);
     }
 }

@@ -64,10 +64,11 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
 use core::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use scx_curve::Curve;
 use scx_curve::arcs::{ArcTrig, Arcs};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::eft::two_prod;
@@ -1759,6 +1760,30 @@ impl Sweep {
         Some((sweep, *m.place()))
     }
 
+    /// A path sweep over a range of `u` that covers `u`: its path run on past its ends by its
+    /// own definition, as [`extend`](crate::extend) carries a wall on (row PF7718). The same
+    /// sweep where its range covers `u` already, and for a screw sweep, whose range is its
+    /// stations'.
+    ///
+    /// # Errors
+    ///
+    /// `Refused`: [`ProceduralError::NotFinite`] for an end of `u` not finite;
+    /// [`ProceduralError::EndScale`] where the scale does not stay positive so far on;
+    /// [`ProceduralError::Law`] for an upright carry run on along a helix.
+    pub fn run_on(self, u: Extent1d) -> Result<Self, ProceduralError> {
+        let on = match self.path() {
+            Some(m) => m.spanned_to(u)?,
+            None => None,
+        };
+        Ok(match on {
+            Some(m) => Self {
+                motion: Motion::Path(m),
+                ..self
+            },
+            None => self,
+        })
+    }
+
     const fn screw(&self) -> Option<&Screw> {
         match &self.motion {
             Motion::Screw(s) => Some(s),
@@ -2096,6 +2121,17 @@ pub struct Procedural {
     ended: Ended,
     /// What building the definition again is known to give ([`Procedural::rebuilds_exactly`]).
     rebuilt: Rebuilt,
+    /// The proved gap of a net whose bound is an estimate, once asked for
+    /// ([`Procedural::proved_gap`]): knowledge about the value, no part of it.
+    proved: OnceLock<ProvedGap>,
+}
+
+/// [`Procedural::proved_gap`]'s answer, kept with the work it took: a later ask is charged the
+/// same, so nothing depends on whether an earlier one ran.
+#[derive(Debug, Clone, Copy)]
+struct ProvedGap {
+    gap: f64,
+    work: u64,
 }
 
 /// The surface's value: its definition, net, bound and how its fit ended. What is known
@@ -2228,6 +2264,7 @@ impl Procedural {
                 bound,
                 ended,
                 rebuilt: Rebuilt::Fitted,
+                proved: OnceLock::new(),
             }
             .with_net_periods());
         }
@@ -2239,6 +2276,7 @@ impl Procedural {
                 bound,
                 ended,
                 rebuilt: Rebuilt::Fitted,
+                proved: OnceLock::new(),
             }
             .with_net_periods());
         }
@@ -2261,6 +2299,7 @@ impl Procedural {
             bound,
             ended,
             rebuilt: Rebuilt::Fitted,
+            proved: OnceLock::new(),
         }
         .with_net_periods())
     }
@@ -2392,6 +2431,7 @@ impl Procedural {
             } else {
                 Rebuilt::Unknown
             },
+            proved: OnceLock::new(),
         })
     }
 
@@ -2442,6 +2482,7 @@ impl Procedural {
             bound,
             ended,
             rebuilt: Rebuilt::Unknown,
+            proved: OnceLock::new(),
         }
         .with_net_periods())
     }
@@ -2657,9 +2698,65 @@ impl Procedural {
     /// seen at samples ([`NetProof::Deferred`]) and holds nothing between them (row PF7055). A
     /// blend's placed net is the surface itself, whatever its fit to the rolling ball owes.
     pub(crate) fn proved_net_over(&self, uv: &Extent2d) -> Option<(&Arc<NurbsSurface<3>>, f64)> {
-        let estimate =
-            self.exact_net().is_none() && matches!(self.proof(), NetProof::Deferred { .. });
-        if estimate { None } else { self.net_over(uv) }
+        if self.pad_is_estimate() {
+            None
+        } else {
+            self.net_over(uv)
+        }
+    }
+
+    /// Whether [`Procedural::net_pad`] is an estimate and no bound: the net of an offset fitted
+    /// under [`scx_num::Proofs::Defer`] or `Sample` ([`NetProof::Deferred`]). Never for a blend,
+    /// which is its placed net.
+    #[must_use]
+    pub fn pad_is_estimate(&self) -> bool {
+        self.exact_net().is_none() && matches!(self.proof(), NetProof::Deferred { .. })
+    }
+
+    /// The basis of [`Procedural::net_pad`] where it is an estimate `proofs` takes as stated: an
+    /// acceptance point of [`BoundSite::OffsetFit`](scx_num::cert::BoundSite::OffsetFit) (row
+    /// PF7071). What is read of the net then owes that basis. `None` for a net whose pad is a
+    /// bound, and where the estimate is to be proved first ([`Procedural::proved_gap`]).
+    #[must_use]
+    pub fn stated_estimate(&self, proofs: scx_num::Proofs) -> Option<Basis> {
+        let NetProof::Deferred { basis, .. } = self.proof() else {
+            return None;
+        };
+        let taken = proofs.accepts(scx_num::cert::BoundSite::OffsetFit, &basis);
+        (taken && self.pad_is_estimate()).then_some(basis)
+    }
+
+    /// How far this surface's points lie from its net's at the same parameters, proved over the
+    /// net's box: [`Procedural::net_pad`] where that is a bound, else the certificate of the net
+    /// against its definition (row PF7071), infinite where there is none. Proved at the first
+    /// ask and kept with the surface; a later ask charges `budget` the same work.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::Exhausted`] and [`SurfaceError::Stopped`]; nothing is kept then.
+    pub fn proved_gap(&self, budget: &mut Budget, stop: &Stop) -> Result<f64, SurfaceError> {
+        let Definition::Offset(o) = &self.def else {
+            return Ok(self.net_pad());
+        };
+        if !self.pad_is_estimate() {
+            return Ok(self.net_pad());
+        }
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        if let Some(p) = self.proved.get() {
+            budget.charge(p.work).map_err(SurfaceError::Exhausted)?;
+            return Ok(p.gap);
+        }
+        let before = budget.used();
+        let gap = match o.net_gap(budget, stop) {
+            Ok(gap) => gap,
+            Err(ApproximateError::Exhausted(e)) => return Err(SurfaceError::Exhausted(e)),
+            Err(ApproximateError::Stopped(_)) => return Err(SurfaceError::Stopped),
+            // the net or its definition has no enclosure somewhere: no bound is proved
+            Err(_) => f64::INFINITY,
+        };
+        let work = budget.used().saturating_sub(before);
+        // two threads that prove it at once find the same
+        Ok(self.proved.get_or_init(|| ProvedGap { gap, work }).gap)
     }
 
     /// How far this surface's points lie from its net's at the same parameters, over the
@@ -3461,6 +3558,17 @@ impl Procedural {
         Ok((net, bound))
     }
 
+    /// Whether [`Self::invert`]'s foot is the net's, not polished on the definition after.
+    pub(crate) const fn foot_is_nets(&self) -> bool {
+        !matches!(
+            self.def,
+            Definition::Sweep(_)
+                | Definition::InVolume(_)
+                | Definition::Offset(_)
+                | Definition::DraftWall(_)
+        )
+    }
+
     /// The nearest point of the surface to `p`, placed against `domain` (`None`: the net's
     /// box): the net's foot, and for a sweep (whose net is not exact) that foot polished on
     /// the definition by Newton steps within the net's box, each kept only where it comes
@@ -3470,17 +3578,11 @@ impl Procedural {
         p: Point3,
         near: Option<Point2>,
         domain: Option<&Extent2d>,
-        budget: &mut scx_num::budget::Budget,
-        stop: &scx_num::budget::Stop,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Inversion<Point2>, SurfaceError> {
         let inv = crate::nurbs_invert::invert(&self.net, p, near, domain, budget, stop)?;
-        if !matches!(
-            self.def,
-            Definition::Sweep(_)
-                | Definition::InVolume(_)
-                | Definition::Offset(_)
-                | Definition::DraftWall(_)
-        ) {
+        if self.foot_is_nets() {
             return Ok(inv);
         }
         let start = inv.foot().at;
@@ -3506,8 +3608,8 @@ impl Procedural {
         &self,
         p: Point3,
         start: Point2,
-        budget: &mut scx_num::budget::Budget,
-        stop: &scx_num::budget::Stop,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Option<Point2>, SurfaceError> {
         let Some((uv, _)) = crate::nurbs_invert::local_foot(&self.net, p, start, budget, stop)?
         else {
@@ -3607,6 +3709,7 @@ impl Procedural {
             bound: self.bound,
             ended: self.ended,
             rebuilt: Rebuilt::Unknown,
+            proved: OnceLock::new(),
         };
         (s, UvMap::negating(axis))
     }
@@ -3677,6 +3780,7 @@ impl Procedural {
                     bound,
                     ended: self.ended,
                     rebuilt,
+                    proved: OnceLock::new(),
                 };
                 return Ok((s, UvMap::IDENTITY));
             }
@@ -3709,6 +3813,7 @@ impl Procedural {
                     bound,
                     ended: self.ended,
                     rebuilt: Rebuilt::Unknown,
+                    proved: OnceLock::new(),
                 };
                 return Ok((s, UvMap::IDENTITY));
             }
@@ -4009,7 +4114,6 @@ mod tests {
     use super::*;
     use crate::{Surface, Torus};
     use scx_curve::{Circle, Ellipse, Line};
-    use scx_num::budget::{Budget, Stop};
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::hash::Rng;

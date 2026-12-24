@@ -338,6 +338,7 @@ pub(super) fn on_neighbour(
             planned: None,
             far_edge: [None; 2],
             free_end: false,
+            creased: tracer.creased,
         };
         let reading = Reading {
             faces,

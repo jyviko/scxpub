@@ -85,7 +85,7 @@ pub(crate) fn cut(
     }
     let (body, changes) = draft
         .finish(cx.doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+        .map_err(crate::pole_fault::unfinished(cx.doc.resolution()))?;
     Ok(Some(Cut {
         body,
         changes,

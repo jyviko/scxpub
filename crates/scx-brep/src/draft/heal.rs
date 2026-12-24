@@ -51,24 +51,29 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_surface::Surface;
+use scx_surface::{Aim, Bracket, GapError, Surface, curve_surface_gap, pcurve_edge_gap};
 
 use super::Draft;
 use super::curve_join;
 use crate::document::Document;
 use crate::error::Absent;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
-use crate::pcurve::{ExactLoop, KeptUses, PcurveWriteError, placed, pole_segment, use_ends};
-use crate::record::{EdgeGeom, EdgeShape, EdgeUse, Fin, LoopRecord, UseGeom};
+use crate::pcurve::{
+    ExactLoop, KeptUses, PcurveWriteError, gap_work, placed, pole_segment, use_ends,
+};
+use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, Fin, LoopRecord, UseGeom};
+use crate::slit::{places, under_half_a_wrap};
 use crate::tables::Tables;
 
-/// Two uses of one edge whose middles are this close in uv lie in one window of the
-/// surface; further apart (a whole period) they meet across its seam.
+/// Two uses of one edge whose middles are this close in uv, and under half a wrap apart, lie in
+/// one window of the surface ([`close`]); others only where a short way on it joins them
+/// ([`step_between`]). It is a length of the parameters, so it is not independent of their scale:
+/// a net that winds more than once in a domain of a few 1e-7 is not told from one that does not.
 const SAME_UV: f64 = 1e-7;
 
 /// How far the end of one edge's interval may be from the start of the next's, relative,
 /// and still run on: a few units in the last place of the parameter.
-const RUN_ON: f64 = 1e-12;
+pub(super) const RUN_ON: f64 = 1e-12;
 
 /// The most a join of two edges on one curve may move them where the caller names no gap: a
 /// joint's share ([`curve_join::JOINT`]) of the default zone. A
@@ -355,6 +360,40 @@ fn use_mid(g: &UseGeom) -> Point2 {
     }
 }
 
+/// Whether a step `d` between two uses' places on `surface` is none: within [`SAME_UV`], and
+/// under half a wrap, which a seam's never is however narrow the surface's domain.
+fn close(surface: &Surface, d: Vec2) -> bool {
+    d.length() <= SAME_UV && under_half_a_wrap(surface, d)
+}
+
+/// The step in uv from the use `y` of an edge to the use `x`, by two faces on `face`'s surface:
+/// `None` where they lie in one window of its parameters. Each traces the edge to within its
+/// own bound (or `zone`), so two fits of one image can stand farther apart than [`SAME_UV`]
+/// (row `PF7262`). They are in one window where, at one parameter of the edge, they are under
+/// half the surface's wrap apart (across a seam they are a whole one, however small the
+/// surface is there), and
+/// - within [`SAME_UV`], or
+/// - joined by a way on the surface proved no longer than the two bounds
+///   ([`Surface::within_reach`]). A net that winds more than one turn has a wrap wider than a
+///   turn, and its turns may lie on each other in space; the way between them is the turn.
+///
+/// Uses not proved to be in one window are a step apart.
+fn step_between(face: &FaceRecord, x: &EdgeUse, y: &EdgeUse, zone: f64) -> Option<Vec2> {
+    let bound = |u: &EdgeUse| {
+        u.bound
+            .as_ref()
+            .map_or(zone, |r| r.acc.length().mm().max(zone))
+    };
+    let shared = places(x, y);
+    let [p, q] = shared.unwrap_or_else(|| [use_mid(&x.geom), use_mid(&y.geom)]);
+    let d = p - q;
+    let one = close(&face.surface, d)
+        || (shared.is_some()
+            && under_half_a_wrap(&face.surface, d)
+            && face.surface.within_reach(p, q, bound(x) + bound(y)));
+    (!one).then_some(d)
+}
+
 /// `uses` with a pole that two merged faces each passed passed once: where the edge between
 /// them ended at the pole, their two uses of its collapsed edge follow each other, and one use
 /// runs over both. `None` where two such uses do not run on in uv, or where the loop comes
@@ -506,6 +545,55 @@ pub(crate) fn larger(
     }
 }
 
+/// How far the curve of edge `id`, which bounds the face of `rec`, may lie from its surface: the
+/// upper end of its distance from the surface, or from a use's image where that is less (a
+/// surface's nearest point is found from a net only slowly, so the image is read first). `zone`
+/// where neither search bounds it closer: an edge that states no accuracy is within it. Where
+/// the distance is proved to be more than `zone`, its own upper end. A figure at or under
+/// `floor` is not made finer.
+fn off_face(
+    rec: &FaceRecord,
+    id: EdgeId,
+    curve: &Curve,
+    interval: &Extent1d,
+    floor: f64,
+    zone: f64,
+) -> f64 {
+    let aim = Aim::Width(zone / 1024.0);
+    let mut least = zone;
+    for u in rec.loops.iter().flat_map(|l| &l.uses) {
+        if u.edge != id || least <= floor {
+            continue;
+        }
+        if let UseGeom::Pcurve { curve: pc, .. } = &u.geom {
+            let surface = &rec.surface;
+            let mut budget = Budget::new(gap_work(pc, curve));
+            let image =
+                pcurve_edge_gap(surface, pc, curve, interval, aim, &mut budget, &Stop::new());
+            least = reached(image).map_or(least, |g| least.min(g.upper()));
+            if least > floor {
+                let mut budget = Budget::new(gap_work(pc, curve));
+                let whole =
+                    curve_surface_gap(curve, interval, surface, aim, &mut budget, &Stop::new());
+                match reached(whole) {
+                    Some(g) if g.exceeds(zone) == Some(true) => return g.upper(),
+                    Some(g) => least = least.min(g.upper()),
+                    None => {}
+                }
+            }
+        }
+    }
+    least
+}
+
+/// The bracket a gap search gives, met or not: each end is proved either way.
+fn reached(gap: Result<Bracket, GapError>) -> Option<Bracket> {
+    match gap {
+        Ok(g) | Err(GapError::Undecided { reached: g, .. }) => Some(g),
+        Err(_) => None,
+    }
+}
+
 fn unproved(r: &Recorded) -> Recorded {
     let basis = match r.basis {
         Basis::Certified(c) => Basis::Unproven(c),
@@ -523,29 +611,49 @@ fn unproved(r: &Recorded) -> Recorded {
 /// the accuracy grown by it. A certificate proves nothing of a moved curve, so it goes, its
 /// bound written anew. A pair with no record takes a move that a method `certified` as its own
 /// (PF2139, PF7524); `None` where none did.
+///
+/// `off` is how far their uses say the edges stand from their faces, and the basis of one that
+/// is not certified ([`Draft::stood_off`]): a blend's rail on its group's one form stands that
+/// far from the intersection before it moves (PF7072). The record counts it, and is no
+/// certificate where it is none.
 #[allow(clippy::option_option)] // no answer, and an edge with no record
 fn moved(
     kept: Option<Arc<Recorded>>,
     by: f64,
     certified: Option<Method>,
+    (off, owed): (f64, Option<Basis>),
 ) -> Option<Option<Arc<Recorded>>> {
     if by == 0.0 {
         return Some(kept);
     }
     let Some(k) = kept else {
-        let acc = Accuracy::new(Length::from_mm(by))?;
-        let basis = Basis::Certified(Cert {
-            claim: Claim::CurveToIntersection,
-            bound: acc.length(),
-            method: certified?,
-            reads: Reads::NONE,
+        let method = certified?;
+        // rounded up
+        let sum = if off > 0.0 {
+            (by + off) * (1.0 + f64::EPSILON)
+        } else {
+            by
+        };
+        let acc = Accuracy::new(Length::from_mm(sum))?;
+        let basis = owed.unwrap_or_else(|| {
+            Basis::Certified(Cert {
+                claim: Claim::CurveToIntersection,
+                bound: acc.length(),
+                method,
+                reads: Reads::NONE,
+            })
         });
         return Some(Some(Arc::new(Recorded { acc, basis })));
     };
     // rounded up
-    let sum = (k.acc.length().mm() + by) * (1.0 + f64::EPSILON);
+    let sum = (k.acc.length().mm().max(off) + by) * (1.0 + f64::EPSILON);
     let acc = Accuracy::new(Length::from_mm(sum))?;
-    let basis = match unproved(&k).basis {
+    Some(Some(Arc::new(restated(&k, acc))))
+}
+
+/// `r` stating `acc` in place of its own accuracy: no longer proved, its bound written anew.
+fn restated(r: &Recorded, acc: Accuracy) -> Recorded {
+    let basis = match unproved(r).basis {
         Basis::Unproven(c) => Basis::Unproven(Cert {
             bound: acc.length(),
             ..c
@@ -557,21 +665,24 @@ fn moved(
         | Basis::Deferred { .. }
         | Basis::Decided { .. }) => other,
     };
-    Some(Some(Arc::new(Recorded { acc, basis })))
+    Recorded { acc, basis }
 }
 
 /// [`run_on`] for a join whose caller names no gap: the interval, and the record of the edge
-/// grown from `kept` by what the two leave between them. `None` past [`LINK`] too.
+/// grown from `kept` by what the two leave between them, their uses standing `off` their faces
+/// ([`moved`]). `None` past [`LINK`] too.
 #[allow(clippy::type_complexity)]
 fn link(
     curve: &Curve,
     i0: Extent1d,
     i1: Extent1d,
     kept: Option<Arc<Recorded>>,
+    off: impl FnOnce() -> (f64, Option<Basis>),
 ) -> Option<(Extent1d, Option<Arc<Recorded>>)> {
     let interval = run_on(curve, i0, i1)?;
     let by = curve_join::run_on_gap(curve, i0, i1);
-    let record = moved(kept, by, Some(Method::Interval)).filter(|_| by <= LINK)?;
+    let off = if by > 0.0 { off() } else { (0.0, None) };
+    let record = moved(kept, by, Some(Method::Interval), off).filter(|_| by <= LINK)?;
     Some((interval, record))
 }
 
@@ -804,7 +915,8 @@ impl Draft {
             let (Some(ux), Some(uy)) = (use_at(x), use_at(y)) else {
                 return Err(Skip::Silent);
             };
-            if (use_mid(&ux.geom) - use_mid(&uy.geom)).length() > SAME_UV {
+            let rec = recs.get(&x.0).ok_or(Skip::Silent)?;
+            if !close(&rec.surface, use_mid(&ux.geom) - use_mid(&uy.geom)) {
                 return Err(Skip::Silent);
             }
             twin.insert(x, y);
@@ -1063,7 +1175,8 @@ impl Draft {
     /// [`Draft::join_edges_at`] does. The lower id keeps the joined curve, and the faces of
     /// the two edges get their exact pcurves anew ([`Draft::write_pcurves`]), as
     /// [`Draft::join_edges_at_anew`] writes them. The joined edge's accuracy is the larger
-    /// of the two, a bound no longer proved, grown by how far the kept curve may lie from
+    /// of the two (one that states none counts its measured distance from its faces, row
+    /// PF7512), a bound no longer proved, grown by how far the kept curve may lie from
     /// the curves it replaces; Sampled where either is. The two edges must meet at a vertex
     /// nothing else ends at, bound by the same faces the same way. Where both run into the
     /// vertex or both out of it, the higher id is first turned to run the other way
@@ -1453,32 +1566,38 @@ impl Draft {
         // one window is in step; one a period apart meets across a seam. The twins in step
         // with the first one that is in one window (else with the lowest) go; the others
         // stay as seams.
-        let offset = |tw: EdgeId| -> Option<Vec2> {
+        let zone = doc.resolution().zone().mm();
+        // perf: a twin whose uses are farther apart than SAME_UV and under half a wrap has the
+        // way between them enclosed, up to the piece where it is over the two bounds.
+        let step = |tw: EdgeId| -> Option<Option<Vec2>> {
             let Some([Some(x), Some(y)]) = at.get(&tw) else {
                 return None;
             };
-            let (ux, uy) = (use_at(*x)?, use_at(*y)?);
-            Some(use_mid(&ux.geom) - use_mid(&uy.geom))
+            Some(step_between(fa, use_at(*x)?, use_at(*y)?, zone))
         };
-        let offsets: Vec<(EdgeId, Vec2)> = twins
+        let steps: Vec<(EdgeId, Option<Vec2>)> = twins
             .iter()
-            .filter_map(|&tw| Some((tw, offset(tw)?)))
+            .filter_map(|&tw| Some((tw, step(tw)?)))
             .collect();
         // An asked edge goes itself, and the twins in step with it; the pin takes the one edge
         // out and keeps the other as the seam.
-        let reference = offsets
+        let reference = steps
             .iter()
             .find(|(tw, _)| asked && *tw == e)
-            .or_else(|| offsets.iter().find(|(_, o)| o.length() <= SAME_UV))
-            .or_else(|| offsets.first())
-            .map(|&(_, o)| o);
+            .or_else(|| steps.iter().find(|(_, d)| d.is_none()))
+            .or_else(|| steps.first())
+            .map(|&(_, d)| d);
         let Some(reference) = reference else {
             return Err(Skip::Silent);
         };
-        let exact = reference.length() > SAME_UV;
-        let removed: Vec<EdgeId> = offsets
+        let exact = reference.is_some();
+        let removed: Vec<EdgeId> = steps
             .iter()
-            .filter(|(_, o)| (*o - reference).length() <= SAME_UV)
+            .filter(|(_, d)| match (*d, reference) {
+                (None, None) => true,
+                (Some(d), Some(r)) => close(&fa.surface, d - r),
+                _ => false,
+            })
             .map(|&(tw, _)| tw)
             .collect();
         let mut twin: BTreeMap<At, At> = BTreeMap::new();
@@ -1712,7 +1831,10 @@ impl Draft {
             return Err(Skip::Left(Why::Fins));
         }
         let kept = larger(g_first.accuracy.as_ref(), g_second.accuracy.as_ref());
-        let (interval, accuracy) = link(c0, *i0, *i1, kept).ok_or(Skip::Left(Why::Interval))?;
+        let (interval, accuracy) = link(c0, *i0, *i1, kept, || {
+            self.stood_off([first, second], &faces)
+        })
+        .ok_or(Skip::Left(Why::Interval))?;
         Ok(Link {
             first,
             second,
@@ -1794,6 +1916,7 @@ impl Draft {
                 },
                 gap,
                 kept.is_some(),
+                g_first.ends[0] == g_second.ends[1],
             )
             .map_err(Skip::Left)?,
         };
@@ -1802,7 +1925,24 @@ impl Draft {
             return Err(Skip::Left(Why::Interval));
         }
         let certified = (joined.grown == joined.removed).then_some(joined.method);
-        let accuracy = moved(kept, joined.grown, certified).ok_or(Skip::Left(Why::Interval))?;
+        // a mark alone states no figure, and nothing here gives it one unless the join moves it
+        let kept = match kept {
+            Some(k) if joined.grown > 0.0 || k.stated().is_some() => {
+                let zone = doc.resolution().zone().mm();
+                let pair = [(first, g_first), (second, g_second)];
+                let k = self.over_unstated(k, pair, &faces, zone);
+                Some(k.ok_or(Skip::Left(Why::Interval))?)
+            }
+            k => k,
+        };
+        // an exact spline pair's knot removal is its own (PF2139)
+        let off = if joined.method == Method::Interval && joined.grown > 0.0 {
+            self.stood_off([first, second], &faces)
+        } else {
+            (0.0, None)
+        };
+        let accuracy =
+            moved(kept, joined.grown, certified, off).ok_or(Skip::Left(Why::Interval))?;
         let interval = joined.interval;
         let keep = first.min(second);
         let gone = first.max(second);
@@ -1835,6 +1975,67 @@ impl Draft {
             accuracy,
             faces: planned,
         })
+    }
+
+    /// How far the edges `a` and `b` may stand from `faces` by their uses' records: the largest
+    /// bound, and the basis of one that is not certified, if any.
+    fn stood_off(&self, [a, b]: [EdgeId; 2], faces: &[FaceId]) -> (f64, Option<Basis>) {
+        let records = faces
+            .iter()
+            .filter_map(|&f| self.t.faces.get(f))
+            .flat_map(|r| &r.loops)
+            .flat_map(|l| &l.uses)
+            .filter(|u| u.edge == a || u.edge == b)
+            .filter_map(|u| u.bound.as_ref());
+        records.fold((0.0, None), |(off, unproved), r| {
+            let own = (!matches!(r.basis, Basis::Certified(_))).then_some(r.basis);
+            (r.acc.length().mm().max(off), unproved.or(own))
+        })
+    }
+
+    /// `kept`, the record of an edge joined from `pair`, raised to how far each of them that
+    /// states no accuracy ([`Recorded::stated`]: no record, or a mark alone) lies from `faces`'
+    /// surfaces (row PF7512): stating none says within the resolution, not exact, so the other's
+    /// figure does not hold on its piece. A boolean's traced joint `2.3e-6` off its cylinder,
+    /// joined to a marched continuation read to `6.4e-9`, recorded the `6.4e-9` over the whole
+    /// edge. Each figure is [`off_face`]'s: the zone where no search bounds the piece closer (an
+    /// allowance the edge had before the join), more only where more is proved. The basis is
+    /// kept. `None` for a distance that is no accuracy.
+    ///
+    /// perf: PF7512: one or two gap searches a face of each such edge, only where the record
+    /// kept states less than the zone. Each search has a budget of its own ([`gap_work`]), not the
+    /// operation's, so many joins in one operation are bounded one by one, not together.
+    fn over_unstated(
+        &self,
+        kept: Arc<Recorded>,
+        pair: [(EdgeId, &EdgeGeom); 2],
+        faces: &[FaceId],
+        zone: f64,
+    ) -> Option<Arc<Recorded>> {
+        let had = kept.acc.length().mm();
+        if had >= zone {
+            return Some(kept);
+        }
+        let mut most = had;
+        for (id, g) in pair {
+            let EdgeShape::Curve { curve, interval } = &g.shape else {
+                continue;
+            };
+            if g.accuracy.as_deref().and_then(Recorded::stated).is_some() {
+                continue;
+            }
+            for f in faces {
+                let Some(rec) = self.t.faces.get(*f) else {
+                    continue;
+                };
+                most = most.max(off_face(rec, id, curve, interval, most, zone));
+            }
+        }
+        if most <= had {
+            return Some(kept);
+        }
+        let acc = Accuracy::new(Length::from_mm(most))?;
+        Some(Arc::new(restated(&kept, acc)))
     }
 
     fn plan_join(
@@ -1935,13 +2136,19 @@ impl Draft {
         let mut prefix: Vec<Extent1d> = vec![*first_interval];
         let mut accuracy = first_g.accuracy.clone();
         let mut end = first_g.ends[1];
+        let mut before = *chain.edges.first()?;
+        let a = t.adjacency.get(before)?;
+        let on: Vec<FaceId> = a.fins.iter().map(|f| f.face).collect();
         for &e in chain.edges.iter().skip(1) {
             let g = t.edges.get(e)?;
             let EdgeShape::Curve { interval, .. } = &g.shape else {
                 return None;
             };
             let kept = larger(accuracy.as_ref(), g.accuracy.as_ref());
-            let (run, record) = link(curve, *prefix.last()?, *interval, kept)?;
+            let (run, record) = link(curve, *prefix.last()?, *interval, kept, || {
+                self.stood_off([before, e], &on)
+            })?;
+            before = e;
             prefix.push(run);
             accuracy = record;
             end = g.ends[1];
@@ -1954,10 +2161,9 @@ impl Draft {
             .enumerate()
             .map(|(i, &e)| (e, i))
             .collect();
-        let a = t.adjacency.get(*chain.edges.first()?)?;
         let mut faces: Vec<(FaceId, Vec<LoopRecord>)> = Vec::new();
         let mut done: BTreeSet<FaceId> = BTreeSet::new();
-        for f in a.fins.iter().map(|f| f.face) {
+        for f in on {
             if !done.insert(f) {
                 continue;
             }
@@ -2301,15 +2507,20 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use std::sync::Arc;
 
-    use scx_curve::Curve;
+    use scx_curve::{Circle, Curve, Curve2, Line2};
+    use scx_num::cert::{Basis, Recorded};
     use scx_num::extent1d::Extent1d;
-    use scx_nurbs::{KnotVector, NurbsCurve};
-
-    use scx_curve::Circle;
     use scx_num::frame::{Frame, Sense};
-    use scx_num::units::Length;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_surface::{Cylinder, Surface};
 
-    use super::{link, run_on};
+    use super::{link, run_on, step_between};
+    use crate::id::{EdgeId, ShellId};
+    use crate::record::{EdgeUse, FaceRecord, UseGeom};
 
     /// Two pieces of one spline whose joint is stored one rounding apart, the second ending at
     /// the spline's last knot (a rail along a line and an arc, row `PF6656`): the joined
@@ -2350,12 +2561,213 @@ mod tests {
         };
         let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
         let (small, large) = (circle(100.0), circle(1e6));
-        let whole = link(&large, over(0.0, 1.0), over(1.0, 2.0), None).unwrap();
+        let none = || (0.0, None);
+        let whole = link(&large, over(0.0, 1.0), over(1.0, 2.0), None, none).unwrap();
         assert!(whole.1.is_none());
-        let (run, record) = link(&small, over(0.0, 1.0), over(1.0 + step, 2.0), None).unwrap();
+        let (run, record) =
+            link(&small, over(0.0, 1.0), over(1.0 + step, 2.0), None, none).unwrap();
         assert_eq!(run, over(0.0, 2.0));
         let acc = record.unwrap().acc.length().mm();
         assert!(acc >= 100.0 * step && acc < 101.0 * step, "{acc}");
-        assert!(link(&large, over(0.0, 1.0), over(1.0 + step, 2.0), None).is_none());
+        assert!(link(&large, over(0.0, 1.0), over(1.0 + step, 2.0), None, none).is_none());
+    }
+
+    /// Whether `surface`'s lines `v` at `u` and `u + apart`, two uses of one edge each traced
+    /// to within `bound`, are read as in one window.
+    fn in_one_window(surface: &Surface, u: f64, apart: f64, bound: f64) -> bool {
+        let face = FaceRecord::new(surface.clone(), [ShellId::from_raw(0); 2], Vec::new());
+        let at = |u: f64, sense| {
+            let line = Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0)).unwrap();
+            EdgeUse {
+                bound: Some(Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(bound)).unwrap(),
+                    basis: Basis::Stated,
+                })),
+                ..EdgeUse::new(
+                    EdgeId::from_raw(0),
+                    sense,
+                    UseGeom::Pcurve {
+                        curve: Curve2::Line(line),
+                        interval: Extent1d::new(0.0, 1.0).unwrap(),
+                    },
+                )
+            }
+        };
+        let (x, y) = (at(u, Sense::Forward), at(u + apart, Sense::Reversed));
+        let one = step_between(&face, &x, &y, 1e-8).is_none();
+        assert_eq!(one, step_between(&face, &y, &x, 1e-8).is_none());
+        one
+    }
+
+    /// The prism over the open path `path`, a knot at each corner: `u` along it, `v` up.
+    fn prism(path: &[[f64; 2]]) -> Surface {
+        prism_by(path, 1.0)
+    }
+
+    /// [`prism`] with its knots `step` apart.
+    fn prism_by(path: &[[f64; 2]], step: f64) -> Surface {
+        let n = path.len();
+        let mut u: Vec<f64> = (0..n).map(|i| i as f64 * step).collect();
+        u.insert(0, 0.0);
+        u.push((n - 1) as f64 * step);
+        let points = path
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(
+                KnotVector::new(1, u).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(n, 2, points).unwrap(),
+                None,
+            )
+            .unwrap(),
+        ))
+    }
+
+    /// Two fits of one edge's image, 8.6e-7 apart in the parameters (row `PF7262`), are in one
+    /// window where their bounds allow it, by the surface's speed there, and not where they
+    /// do not.
+    #[test]
+    fn two_fits_of_one_image_are_in_one_window() {
+        for size in [1.0, 40.0] {
+            let net = prism(&[[0.0, 0.0], [size, 0.0], [size, size]]);
+            let far = 8.6e-7 * size;
+            assert!(in_one_window(&net, 0.4, 8.6e-7, 0.51 * far), "{size}");
+            assert!(!in_one_window(&net, 0.4, 8.6e-7, 0.49 * far), "{size}");
+        }
+    }
+
+    /// A seam crossing stays one however near the whole turn comes to the two bounds: a
+    /// cylinder, and a net that closes, whose turn is a hair over the bounds and a hair
+    /// under them; and a net that winds two and a half turns, a turn of which is under half
+    /// its domain.
+    #[test]
+    fn a_seam_crossing_is_not_one_window() {
+        let turn = 1e-5;
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let radius = Length::from_mm(turn / core::f64::consts::TAU);
+        let pipe = Surface::Cylinder(Cylinder::new(frame, radius, Sense::Forward).unwrap());
+        let s = turn / 4.0;
+        let ring = [[0.0, 0.0], [s, 0.0], [s, s], [0.0, s], [0.0, 0.0]];
+        for share in [0.49, 0.51] {
+            let bound = share * turn;
+            assert!(!in_one_window(&pipe, 0.0, core::f64::consts::TAU, bound));
+            assert!(!in_one_window(&prism(&ring), 0.0, 4.0, bound));
+        }
+        let coil: Vec<[f64; 2]> = ring.iter().take(4).copied().cycle().take(11).collect();
+        assert!(!in_one_window(&prism(&coil), 0.5, 4.0, 0.49 * turn));
+    }
+
+    /// A net that winds round a unit square with a side of 1e-6 in it, read in that side on
+    /// two laps (review 1235A): the two lines are one in space, slow in the parameters, and
+    /// under half the domain apart, and a whole square lies between them.
+    #[test]
+    fn a_turn_between_two_slow_places_is_seen() {
+        let lap = [[0.0, 0.0], [1e-6, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let coil: Vec<[f64; 2]> = lap.iter().copied().cycle().take(13).collect();
+        assert!(!in_one_window(&prism(&coil), 0.5, 5.0, 1e-5));
+        // The side halved: another speed, the same square.
+        let halved = [
+            [0.0, 0.0],
+            [5e-7, 0.0],
+            [1e-6, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ];
+        let coil: Vec<[f64; 2]> = halved.iter().copied().cycle().take(15).collect();
+        assert!(!in_one_window(&prism(&coil), 0.5, 6.0, 1e-5));
+        // The short side on the first lap only: slow at one use, not at the other.
+        let plain = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let coil: Vec<[f64; 2]> = lap
+            .iter()
+            .chain(plain.iter().cycle().take(8))
+            .copied()
+            .collect();
+        assert!(!in_one_window(&prism(&coil), 0.5, 4.5 + 5e-7, 1e-5));
+    }
+
+    /// The way between two uses is counted on each piece it passes, not at one end's speed: a
+    /// side 1e-6 long in a whole knot, then an ordinary one, by bounds either side of the way.
+    #[test]
+    fn the_way_between_two_uses_is_counted_piece_by_piece() {
+        let net = prism(&[[0.0, 0.0], [1e-6, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]]);
+        // Half the short side and 2e-6 of the next.
+        let way = 0.5e-6 + 2e-6 * (1.0 - 1e-6);
+        assert!(in_one_window(&net, 0.5, 0.5 + 2e-6, 0.501 * way));
+        assert!(!in_one_window(&net, 0.5, 0.5 + 2e-6, 0.499 * way));
+    }
+
+    /// The prism round a square of side 1 far out, its last corner `gap` short of its first: the
+    /// domain is `0..5`, so a net that repeats steps by the gap where its copies meet.
+    fn gapped(gap: f64) -> NurbsSurface<3> {
+        let y = 1e4;
+        let path = [
+            [0.0, y],
+            [1.0, y],
+            [1.0, y + 1.0],
+            [-1.0, y + 1.0],
+            [-1.0, y],
+            [-gap, y],
+        ];
+        match prism(&path) {
+            Surface::Nurbs(n) => NurbsSurface::clone(&n),
+            _ => unreachable!(),
+        }
+    }
+
+    /// The gap a period's proof allows where the copies of a net meet is part of the way across
+    /// it (review 1237W), whichever way the uses are given: 8e-6 of the parameter on each side
+    /// and the gap between, by bounds either side of their sum. The partials alone come to
+    /// 1.6e-5. A net closed to the bit has no gap to count, and one whose period is only stated
+    /// has the larger one its record allows.
+    #[test]
+    fn the_gap_where_a_nets_copies_meet_is_part_of_the_way() {
+        let own = |n: NurbsSurface<3>| n.with_period(ParamAxis::U).unwrap();
+        let stated = |n: NurbsSurface<3>| {
+            assert!(n.clone().with_period(ParamAxis::U).is_err());
+            n.with_stated_period(ParamAxis::U).unwrap()
+        };
+        let nets = [
+            (0.0, own(gapped(0.0))),
+            (5e-6, own(gapped(5e-6))),
+            (5e-5, stated(gapped(5e-5))),
+        ];
+        let half = 8e-6;
+        for (gap, net) in nets {
+            let net = Surface::Nurbs(Arc::new(net));
+            // Across the cut, at each of its copies; then to it from below and from above.
+            for (u, apart) in [
+                (5.0 - half, 2.0 * half),
+                (-half, 2.0 * half),
+                (10.0 - half, 2.0 * half),
+                (5.0 - half, half),
+                (5.0, half),
+                (0.0, half),
+            ] {
+                let way = apart + gap;
+                assert!(in_one_window(&net, u, apart, 0.505 * way), "{gap} {u}");
+                assert!(!in_one_window(&net, u, apart, 0.495 * way), "{gap} {u}");
+            }
+            // Clear of the cut the gap is not on the way.
+            assert!(in_one_window(&net, 5.0 - 3.0 * half, half, 0.505 * half));
+        }
+    }
+
+    /// A closed net over a domain narrower than the parameters' own tolerance: its two ends are
+    /// a turn apart all the same.
+    #[test]
+    fn a_seam_of_a_narrow_domain_is_not_one_window() {
+        let ring = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+        for step in [1e-8, 1.0] {
+            let net = prism_by(&ring, step);
+            assert!(!in_one_window(&net, 0.0, 4.0 * step, 1e-5), "{step}");
+        }
     }
 }

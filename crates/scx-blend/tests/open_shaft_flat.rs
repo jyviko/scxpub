@@ -24,11 +24,11 @@
 //! part by 8 degrees, so its chamfer is the seam-free one: the fit is the round's times tan 4
 //! degrees, 0.27764, wherever the seam was made.
 //! scx builds them with 5 faces, 9 edges and 6 vertices (row `PF2703`, beyond the pin, docs/12
-//! `seam-split-blend-face`): one blend face. Larger sizes are refused by both. The pin names
-//! its fit (`TooLarge`) there; scx names the End's fit for the round of 5.05 (rows `PF1682`,
-//! `PF1691`) and refuses the round of 4 by another name (coord test-gaps line). Its chamfers,
-//! held from the edge (Brett's D70), are refused past the flat's least radius of curvature,
-//! where the flat's rail folds (t2 1221zzOP, below).
+//! `seam-split-blend-face`): one blend face. The pin refuses larger sizes, naming its fit
+//! (`TooLarge`). scx builds them up to a ball of the shaft's radius (row `PF7432`, docs/12
+//! `shaft-flat-round-refused-past-its-end-s-fit`).
+//! A chamfer held from the edge (Brett's D70) is refused past the flat's least radius of
+//! curvature, where the flat's rail folds (t2 1221zzOP, below).
 
 #![allow(
     clippy::unwrap_used,
@@ -283,53 +283,56 @@ fn the_fits_build_wherever_the_seam_was_made() {
     }
 }
 
-/// Rounds of 4 and 5.05 and chamfers of 1 and 2 are refused, as the pin refuses them (the
-/// chamfers as their rail's fold, [`a_chamfer_past_the_flat_s_least_radius_of_curvature_folds`]).
+/// Past the round of 3.9704 the band's foot on the shaft lies above the bottom cap all the way
+/// round: the cap's own rim is gone, and the band of the whole ellipse, cut by the cap's plane,
+/// is one ring (row `PF7432`; the pin refuses these sizes). Volumes by an integral over the
+/// ball's centre ellipse, no kernel: it gives the pin's own 2281.19932 and 2248.51892 at the
+/// rounds of 3 and 3.9704. The round of 4 goes on from the one of 3.9704, 3.2 mm3 less. At 4.5 the
+/// ball in the ellipse's low end clears the cap's plane, so the cap is gone too. A chamfer held from
+/// the edge (row `PF1992`) rolls no ball: its foot on the shaft stays its distance from the edge, and
+/// it folds on the flat first
+/// ([`a_chamfer_past_the_flat_s_least_radius_of_curvature_folds`]).
 #[test]
-fn sizes_past_the_interior_peak_are_refused() {
+fn sizes_past_the_end_face_s_rim_are_one_ring() {
+    for seam in [0.0, 40.0, 90.0, 180.0] {
+        let body = shaft_seam(seam);
+        let e = side_edge(&body);
+        for (size, truth, faces) in [
+            (Size::Radius(mm(4.0)), 2_245.356_02, 5),
+            (Size::Radius(mm(4.5)), 1_944.385_4, 4),
+        ] {
+            let out = with_cx(|cx| blend(&body, &[ask(e, size.clone())], cx))
+                .unwrap_or_else(|err| panic!("{size:?} seam {seam}: {err:?}"))
+                .done
+                .body;
+            sound(&out);
+            let v = vol(&out);
+            assert!(
+                (v - truth).abs() <= 2e-4,
+                "{size:?} seam {seam}: {v} (integral {truth})"
+            );
+            assert_eq!(counts(&out)[0], faces, "{size:?} seam {seam}");
+        }
+    }
+}
+
+/// The round of 5.05 is wider than the shaft (row `PF1682`; the chamfer of 2 rolled such a ball
+/// too, its offsets at the wedge, until a chamfer was held from the edge: its rail's fold refuses it
+/// now, [`a_chamfer_past_the_flat_s_least_radius_of_curvature_folds`]). The balls' centres run
+/// about the axis at 5 less the radius, so every ball under 5 has a body (row `PF7432`), and the
+/// size named is the largest near it that builds: a ball of over 4.9. The pin names 3.9704, the
+/// largest that ends on the bottom cap's own rim (its `max_ball_over_side_edge`).
+#[test]
+fn balls_wider_than_the_shaft_name_a_size_near_its_radius() {
     let body = shaft();
     let e = side_edge(&body);
-    for size in [
-        Size::Radius(mm(4.0)),
-        Size::Radius(mm(5.05)),
-        Size::Chamfer(Chamfer::Equal(mm(1.0))),
-        Size::Chamfer(Chamfer::Equal(mm(2.0))),
-    ] {
-        let got = with_cx(|cx| blend(&body, &[ask(e, size.clone())], cx));
-        assert!(got.is_err(), "{size:?} built");
-    }
-}
-
-/// The round of 5.05 rolls a ball wider than the shaft (row `PF1682`; the chamfer of 2 rolled
-/// one too, its offsets at the wedge, until a chamfer was held from the edge: its rail's fold
-/// refuses it now, [`a_chamfer_past_the_flat_s_least_radius_of_curvature_folds`]). The pin
-/// judges each ball not enclosed by the cylinder
-/// (`refuse_irregular_balls`), then names its second cause where smaller: the End at the
-/// bottom cap, whose rail runs past the flat's bottom edge, both of whose ends lie back on the
-/// cylinder (`max_ball_over_side_edge`, row `PF1691`). So does scx: the pin's round fit, the
-/// radius `8 cos 8 / (1 + cos 8)` less the fit margin. The same wherever the shaft's seam was
-/// made: the search past the side edge reads the bottom rim whole across the seam's vertex (row
-/// `PF5460`).
-#[test]
-fn balls_wider_than_the_shaft_name_the_end_s_fit_past_its_side_edge() {
-    for seam in [0.0, 90.0, 180.0] {
-        named_past_side_edge(seam);
-    }
-}
-
-fn named_past_side_edge(seam: f64) {
-    let body = shaft_seam(seam);
-    let e = side_edge(&body);
-    let (size, pin) = (Size::Radius(mm(5.05)), 3.970_440_963_886_279_7);
+    let size = Size::Radius(mm(5.05));
     match with_cx(|cx| blend(&body, &[ask(e, size.clone())], cx)) {
         Err(InsertError::TooLarge { fits, .. }) => {
-            assert!(
-                (fits - pin).abs() <= 1e-9,
-                "{size:?} seam {seam}: {fits} (pin {pin})"
-            );
+            assert!(fits > 4.9 && fits < 5.0, "{size:?}: {fits}");
         }
-        Err(e) => panic!("{size:?} seam {seam}: {e:?}"),
-        Ok(_) => panic!("{size:?} seam {seam}: built"),
+        Err(e) => panic!("{size:?}: {e:?}"),
+        Ok(_) => panic!("{size:?}: built"),
     }
 }
 
@@ -374,6 +377,95 @@ fn a_chamfer_past_the_flat_s_least_radius_of_curvature_folds() {
                     "{d} seam {seam} {proofs:?}: {err:?}"
                 );
             }
+        }
+    }
+}
+
+/// The shaft of [`shaft_seam`] from z = -80 to 30, cut by the same plane all the way across: its
+/// slanted end is bounded by one whole ellipse, whose one vertex is the seam's.
+fn long_shaft_seam(deg: f64) -> Brep {
+    let doc = Document::default();
+    let region = Region::new(
+        vec![Segment::circle(q(0.0, 0.0), 5.0, Sense::Forward)],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let t = deg.to_radians();
+    let seam = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(fmath::cos(t), fmath::sin(t), 0.0),
+    )
+    .unwrap();
+    let c = made::extrude(&region, &seam, Span::new(mm(-80.0), mm(110.0)), &doc)
+        .unwrap()
+        .body;
+    let a = 8_f64.to_radians();
+    let (s, k) = (fmath::sin(a), fmath::cos(a));
+    let at = |rx: f64, rz: f64| q(3.0 + rx * k + rz * s, -rx * s + rz * k);
+    let c4 = [
+        at(0.0, -120.0),
+        at(40.0, -120.0),
+        at(40.0, 80.0),
+        at(0.0, 80.0),
+    ];
+    let cut = (0..4)
+        .map(|i| Segment::line(c4[i], c4[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(cut, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::new(0.0, 40.0, 0.0),
+        -Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cutter = made::extrude(&region, &frame, Span::new(mm(0.0), mm(80.0)), &doc)
+        .unwrap()
+        .body;
+    with_cx(|cx| boolean(&c, &cutter, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// A round of the whole slanted rim is one ring of one volume wherever the shaft's seam stands (row
+/// `PF7615`: refused with the seam's vertex off the ellipse's long axis).
+///
+/// Volumes with no kernel. The rounded end is every ball that fits in the shaft under the plane, so
+/// the shaft drawn in by `r`, grown again by a ball: Steiner's `V + S r + M r^2 + 4/3 pi r^3` of the
+/// drawn in shaft (radius `5 - r`, cut `r` under the plane), `M` its mean curvature's integral, `pi`
+/// times its length and half the turn of the normals along each rim. The one part with no closed form,
+/// the turn along the ellipse, `acos(cos 8 cos u)`, is summed at 20000 points.
+#[test]
+fn a_whole_slanted_rim_is_one_ring_at_every_seam() {
+    for seam in [0.0, 1.0, 40.0, 90.0, 180.0, 270.0] {
+        let body = long_shaft_seam(seam);
+        let rim: Vec<EdgeId> = body
+            .edges()
+            .filter(|e| {
+                matches!(e.shape(), EdgeShape::Curve { curve, .. }
+                    if !matches!(curve, Curve::Line(_) | Curve::Circle(_)))
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(rim.len(), 1, "seam {seam}");
+        for (r, truth) in [(2.0, 9_888.731_215_785), (4.0, 8_654.134_939_873)] {
+            let asked = BlendAsk {
+                edges: rim.clone(),
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            let out = with_cx(|cx| blend(&body, &[asked], cx))
+                .unwrap_or_else(|e| panic!("seam {seam} round {r}: {e:?}"))
+                .done
+                .body;
+            sound(&out);
+            assert_eq!(counts(&out)[0], 4, "seam {seam} round {r}");
+            let v = vol(&out);
+            assert!(
+                (v - truth).abs() <= 1e-6,
+                "seam {seam} round {r}: {v}, not {truth}"
+            );
         }
     }
 }

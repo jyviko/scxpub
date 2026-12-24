@@ -46,6 +46,7 @@ pub(crate) mod algebra;
 pub(crate) mod concave_nxn;
 pub(crate) mod convex_nxn;
 mod flat_gap;
+pub(crate) mod rib_normal;
 pub(crate) mod round;
 pub(crate) mod tangent_sides;
 pub(crate) mod three_two;
@@ -69,6 +70,7 @@ use scx_surface::{PcurveAim, PcurveFit, PcurveFitError, Surface, fit_pcurve, pcu
 
 use crate::corner::{Contact, CornerError, CornerFace, Seam, SidesFrom, ends_at, face_at};
 use crate::plan::Bend;
+use crate::pole_fault::over_pole;
 use crate::retried::Retried;
 use crate::{BlendAsk, BlendFace, CornerKind, FaceEnd, FaceRail, Plan, PlanError, Rib};
 
@@ -830,8 +832,8 @@ fn finish(
     let [f1, f2] = m.walls;
     let mut contact = |side: &PatchSide, face: FaceId, s: &Surface| {
         let support = body.face(face).ok_or(CornerError::Faces)?.surface();
-        let on_face =
-            pcurve_of(&side.curve, support, side.interval, res).map_err(CornerError::Pcurve)?;
+        let on_face = pcurve_of(&side.curve, support, side.interval, res)
+            .map_err(|e| over_pole(support, &side.curve, res, e))?;
         Ok::<_, CornerError>(Contact {
             on_face_stands: None,
             face,

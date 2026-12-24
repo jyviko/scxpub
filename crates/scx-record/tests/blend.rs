@@ -799,7 +799,7 @@ fn a_support_that_recorded_its_first_lead_alone_is_refused() {
 
 /// Row `PF5695`: a lead keeps the side of its seam its face lies on ([`RolledOff::fin`]: the
 /// length along a led section is signed by it) through a record, in both encodings, either
-/// sense (format version 29, side tags 10 and 11).
+/// sense (format version 32, side tags 10 and 11).
 #[test]
 fn a_lead_keeps_its_side_of_the_seam() {
     for fin in [Sense::Forward, Sense::Reversed] {
@@ -897,7 +897,7 @@ fn an_earlier_versions_body_with_a_lead_reads() {
 /// Row `PF5629`: a lead whose seam ends at a vertex a station passes through
 /// ([`SeamVertex`]: the roll-on piece's End plane at an open end on the seam's vertex, where the
 /// section has nothing on the face rolled off) keeps that vertex through a record (format
-/// version 29), in both encodings: dropped, the station there would read
+/// version 32), in both encodings: dropped, the station there would read
 /// the seam again and refuse, another definition. Either end of the span, either side.
 #[test]
 fn a_lead_ending_at_a_seam_vertex_round_trips() {
@@ -931,7 +931,7 @@ fn a_lead_ending_at_a_seam_vertex_round_trips() {
 
 /// Row `PF1992`: a lead rolled off a face that was itself rolled off another
 /// ([`RolledOff::before`]: a roll-on piece that rolls on again) keeps its whole chain through
-/// a record (format version 29), in both encodings, each lead's vertex
+/// a record (format version 32), in both encodings, each lead's vertex
 /// with it: dropped, the station would measure from the face rolled off alone, another
 /// definition.
 #[test]
@@ -2584,7 +2584,8 @@ fn the_writer_decides_nothing_of_a_record_written_now() {
             }
         }
     }
-    for v in 24..=now {
+    // 29 and 30 are reserved, and refused before any support is read (tests/corrupt.rs)
+    for v in (24..=now).filter(|v| !(29..=30).contains(v)) {
         for e in from_main(&old_blend(&held(Some(true)), v)) {
             let e = e.unwrap_err();
             assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{v} {e:?}");

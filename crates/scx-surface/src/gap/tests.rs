@@ -4436,10 +4436,11 @@ fn a_pieces_bound_from_its_points_marks_is_its_bound_from_fresh_values() {
     for c in &curves {
         for s in &surfaces {
             let (kind, axes) = kind_of(s).unwrap();
+            let about = About::new(kind, &axes);
             // With and without the curve's jet as a second source.
-            for alt in [None, Some(Source::Jet { curve: c, axes })] {
+            for alt in [None, Some(Source::Jet { curve: c, about })] {
                 let field = ToSurface {
-                    src: Source::new(c, axes),
+                    src: Source::new(c, kind, about),
                     alt,
                     kind,
                 };

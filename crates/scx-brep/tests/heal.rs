@@ -18,16 +18,19 @@ use std::f64::consts::TAU;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use scx_brep::op::owing;
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceRecord, LoopRecord, Refusal,
     RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord, Why,
 };
-use scx_curve::{Circle, Curve, Ellipse, Line};
-use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
+use scx_curve::{Circle, Curve, Curve2, Ellipse, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Plane, Surface, pcurve_of};
 use scx_testkit::bodies::check::{Tolerance, violations};
 use scx_testkit::bodies::{Kind, generate};
@@ -1364,7 +1367,7 @@ fn an_exact_pair_whose_joint_knot_moves_a_hair_records_the_move() {
     let mut points = own.points().to_vec();
     let mid = points.len() / 2;
     points[mid][0] += 1e-13;
-    let nudged = scx_nurbs::NurbsCurve::new(
+    let nudged = NurbsCurve::new(
         own.knot_vector().clone(),
         points,
         own.weights().map(<[f64]>::to_vec),
@@ -1664,4 +1667,430 @@ fn exact_arcs_a_hair_apart_join_with_the_gap_as_their_record() {
     let (mut d, v, _, _) = disc_of_two_arcs(3e-6, None);
     let left = Err(Refusal::Left(Why::Interval));
     assert_eq!(d.join_curves_at(v, &doc()), left);
+}
+
+/// A disc of radius 50 whose rim is exact arcs of one circle, each on a record of its own: each
+/// arc's angles about the centre, end to end, and its frame's turn. Its vertices, the first arc's
+/// start first, and its edges.
+fn rim_of_arcs(arcs: &[(f64, f64, f64)]) -> (Draft, Vec<VertexId>, Vec<EdgeId>) {
+    rim_at(Point3::new(0.0, 0.0, 0.0), 50.0, arcs, None)
+}
+
+/// [`rim_of_arcs`] about `centre` at radius `r`, each arc's use on the disc with the record `bound`.
+fn rim_at(
+    centre: Point3,
+    r: f64,
+    arcs: &[(f64, f64, f64)],
+    bound: Option<&Arc<Recorded>>,
+) -> (Draft, Vec<VertexId>, Vec<EdgeId>) {
+    let mut d = Draft::new();
+    let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let plate = Surface::Plane(Plane::new(Frame::WORLD));
+    let vs: Vec<VertexId> = arcs
+        .iter()
+        .map(|&(a, _, _)| {
+            let (s, c) = scx_num::fmath::sin_cos(a);
+            d.add_vertex(VertexRecord::new(centre + Vec3::new(r * c, r * s, 0.0)))
+                .unwrap()
+        })
+        .collect();
+    let mut es = Vec::new();
+    let mut uses = Vec::new();
+    for (i, &(a, b, turn)) in arcs.iter().enumerate() {
+        let (s, c) = scx_num::fmath::sin_cos(turn);
+        let frame = Frame::new(centre, Vec3::new(0.0, 0.0, 1.0), Vec3::new(c, s, 0.0)).unwrap();
+        let curve = Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap());
+        let interval = Extent1d::new(a - turn, b - turn).unwrap();
+        let g = EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: curve.clone(),
+                interval,
+            },
+            [vs[i], vs[(i + 1) % vs.len()]],
+        );
+        let e = d.add_edge(g).unwrap();
+        es.push(e);
+        let mut u = EdgeUse::new(e, Sense::Forward, pcurve(&curve, interval, &plate));
+        u.bound = bound.cloned();
+        uses.push(u);
+    }
+    d.add_face(FaceRecord::new(
+        plate,
+        [outer, outer],
+        vec![LoopRecord::new(uses)],
+    ))
+    .unwrap();
+    (d, vs, es)
+}
+
+/// The one edge of `d` after its join: its curve's run, its certified record's bound (0 where
+/// it has none), and its face's use of it, which runs over the edge's own interval and lifts
+/// onto the edge.
+fn joined_rim(d: &Draft, e: EdgeId) -> (Extent1d, f64) {
+    let edge = d.edge(e).unwrap();
+    let EdgeShape::Curve { curve, interval } = edge.shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    let bound = edge.accuracy().map_or(0.0, |r| {
+        let Basis::Certified(c) = r.basis else {
+            panic!("{r:?}")
+        };
+        assert_eq!(c.claim, Claim::CurveToIntersection);
+        assert_eq!(c.bound, r.acc.length());
+        c.bound.mm()
+    });
+    let mut uses = 0;
+    for f in d.faces() {
+        for u in f.record().loops.iter().flat_map(|l| &l.uses) {
+            if u.edge != e {
+                continue;
+            }
+            uses += 1;
+            let UseGeom::Pcurve {
+                curve: pc,
+                interval: over,
+            } = &u.geom
+            else {
+                panic!("a pcurve")
+            };
+            assert_eq!(*over, interval);
+            // two points read from one circle, to the coordinates' rounding
+            let read = 4.0 * f64::EPSILON * (curve.point(0.0).to_vec().length() + 100.0);
+            let allowed = read + u.bound.as_ref().map_or(0.0, |r| r.acc.length().mm());
+            for i in 0..=64 {
+                let t = interval.min() + interval.length() * f64::from(i) / 64.0;
+                let p = pc.point(t);
+                let off = curve.point(t).distance(Point3::new(p.x, p.y, 0.0));
+                assert!(off <= allowed, "{off} past {allowed}");
+            }
+        }
+    }
+    assert_eq!(uses, 1);
+    (interval, bound)
+}
+
+#[test]
+fn two_exact_arcs_on_two_records_join_with_the_whole_move_recorded() {
+    // Row PF7072 (review 1222xO): the ring's two arcs stop 4e-12 of a turn short of each other
+    // at their one vertex. The joined edge closes there, and its certified record is no less
+    // than the 2e-10 that takes; the kept arc first and the kept arc second.
+    let short = 4e-12;
+    let joints = [
+        [(0.0, 4.0, 0.0), (4.0, TAU - short, 0.5)],
+        [(short, 2.0, 0.5), (2.0, TAU, 0.0)],
+    ];
+    for arcs in joints {
+        let (mut d, vs, es) = rim_of_arcs(&arcs);
+        checked(&d);
+        let j = d.join_curves_at(vs[1], &doc()).unwrap();
+        assert_eq!((j.survivor, j.absorbed), (es[0], es[1]));
+        assert_eq!(counts(&d), (1, 1, 1));
+        assert_eq!(d.edge(es[0]).unwrap().ends(), [vs[0], vs[0]]);
+        let (interval, bound) = joined_rim(&d, es[0]);
+        assert!((interval.length() - TAU).abs() <= 1e-15);
+        let gap = 50.0 * short;
+        assert!((0.99 * gap..=1.02 * gap).contains(&bound), "{bound}");
+        checked(&d);
+    }
+}
+
+#[test]
+fn an_exact_arc_pair_moved_past_the_joints_share_keeps_its_vertex() {
+    // The ends at the vertex 5e-6 apart, within the resolution, on an arc of three so that no
+    // ring closes: the bridge is past a thousandth of the gap, so the split stays as it is.
+    let gap = 1e-7;
+    for (at, arcs) in [
+        (1, [(0.0, 4.0, 0.0), (4.0 + gap, 5.0, 0.5), (5.0, TAU, 0.0)]),
+        (2, [(5.0, TAU, 0.0), (0.0, 1.0, 0.5), (1.0 + gap, 5.0, 0.0)]),
+    ] {
+        let (mut d, vs, _) = rim_of_arcs(&arcs);
+        let before = dump(&d);
+        assert_eq!(
+            d.join_curves_at(vs[at], &doc()),
+            Err(Refusal::Left(Why::Interval))
+        );
+        assert_eq!(dump(&d), before);
+    }
+    // the same arcs met to rounding join, with a record of rounding alone
+    let (mut d, vs, es) = rim_of_arcs(&[(0.0, 4.0, 0.0), (4.0, 5.0, 0.5), (5.0, TAU, 0.0)]);
+    d.join_curves_at(vs[1], &doc()).unwrap();
+    let (interval, bound) = joined_rim(&d, es[0]);
+    assert!((interval.length() - 5.0).abs() <= 1e-14);
+    assert!(bound < 2e-12, "{bound}");
+    checked(&d);
+}
+
+/// A certified record of a use standing `mm` off its face.
+fn stands_off(mm: f64) -> Arc<Recorded> {
+    let acc = Accuracy::new(Length::from_mm(mm)).unwrap();
+    Arc::new(Recorded {
+        acc,
+        basis: Basis::Certified(Cert {
+            claim: Claim::PcurveOnSurface,
+            bound: acc.length(),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    })
+}
+
+#[test]
+fn a_gap_two_equal_far_points_hide_is_in_the_joined_edges_record() {
+    // Review 1227G: one circle about (2^31, 2^31, 0), its second arc 1e-10 rad past the first's
+    // end. The two ends there round to one point; the arc run over the gap is 5e-9 long.
+    let far = 2_147_483_648.0;
+    let centre = Point3::new(far, far, 0.0);
+    let arcs = [(0.0, 4.0, 0.0), (4.0 + 1e-10, TAU, 0.0)];
+    let gap = 50.0 * 1e-10;
+    for off in [0.0, 1e-9] {
+        let bound = (off > 0.0).then(|| stands_off(off));
+        let (mut d, vs, es) = rim_at(centre, 50.0, &arcs, bound.as_ref());
+        let shapes: Vec<_> = es
+            .iter()
+            .map(|&e| d.edge(e).unwrap().shape().unwrap().clone())
+            .collect();
+        let [
+            EdgeShape::Curve {
+                curve: c0,
+                interval: i0,
+            },
+            EdgeShape::Curve {
+                curve: c1,
+                interval: i1,
+            },
+        ] = &shapes[..]
+        else {
+            panic!("two curves")
+        };
+        assert_eq!(c0.point(i0.max()), c1.point(i1.min()));
+        d.join_curves_at(vs[1], &doc()).unwrap();
+        assert_eq!(counts(&d), (1, 1, 1));
+        let (interval, bound) = joined_rim(&d, es[0]);
+        assert!((interval.length() - TAU).abs() <= 1e-15);
+        assert!(
+            (0.999 * gap + off..=1.01 * gap + off).contains(&bound),
+            "{off}: {bound}"
+        );
+    }
+}
+
+#[test]
+fn a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in() {
+    // Review 1227G: arcs of one circle 4e-12 rad apart, inside the parameter's slack: 4e-9 mm at
+    // a radius of 1000, which the joined edge records, and 4e-6 at a million, which it may not
+    // move by. The second arc on the first's own turn, or the one before.
+    let origin = Point3::new(0.0, 0.0, 0.0);
+    let apart = 4e-12;
+    let arcs = |turn: f64, apart: f64| {
+        [
+            (0.0, 4.0, 0.0),
+            (4.0 + apart - turn, 5.0 - turn, 0.0),
+            (5.0 - turn, TAU - turn, 0.0),
+        ]
+    };
+    for turn in [0.0, TAU] {
+        for whole in [false, true] {
+            let join = |d: &mut Draft, v: VertexId| {
+                if whole {
+                    d.join_curves_at(v, &doc())
+                } else {
+                    d.join_edges_at(v, &none())
+                }
+            };
+            let (mut d, vs, es) = rim_at(origin, 1e3, &arcs(turn, apart), None);
+            join(&mut d, vs[1]).unwrap();
+            let (interval, bound) = joined_rim(&d, es[0]);
+            assert!((interval.length() - 5.0).abs() < 1e-11);
+            let gap = 1e3 * apart;
+            assert!(
+                (0.999 * gap..1.01 * gap).contains(&bound),
+                "{turn}: {bound}"
+            );
+
+            let off = stands_off(1e-9);
+            let (mut d, vs, es) = rim_at(origin, 1e3, &arcs(turn, apart), Some(&off));
+            join(&mut d, vs[1]).unwrap();
+            let (_, bound) = joined_rim(&d, es[0]);
+            assert!(bound >= 0.999 * gap + 1e-9, "{turn}: {bound}");
+
+            let (mut d, vs, _) = rim_at(origin, 1e6, &arcs(turn, apart), None);
+            let before = dump(&d);
+            assert_eq!(join(&mut d, vs[1]), Err(Refusal::Left(Why::Interval)));
+            assert_eq!(dump(&d), before);
+
+            // one parameter leaves nothing between them and the edge stays exact; a turn on, the
+            // turn's own rounding is recorded
+            let (mut d, vs, es) = rim_at(origin, 50.0, &arcs(turn, 0.0), None);
+            join(&mut d, vs[1]).unwrap();
+            let (_, bound) = joined_rim(&d, es[0]);
+            assert!(
+                bound < 1e-12 && (bound == 0.0) == (turn == 0.0),
+                "{turn}: {bound}"
+            );
+        }
+        // the whole chain at once
+        let (mut d, vs, es) = rim_at(origin, 1e3, &arcs(turn, apart), None);
+        let healed = d.join_edges(&BTreeSet::new()).unwrap();
+        assert_eq!(healed.edges.len(), 2, "{turn}");
+        let e = d.edges().next().unwrap();
+        assert!(es.contains(&e.id()) && vs.len() == 3);
+        let bound = e.accuracy().unwrap().acc.length().mm();
+        assert!(bound >= 0.999e3 * apart && bound < 1e-8, "{turn}: {bound}");
+        // a chain whose last arc alone stands off its face, by more than the first two's record
+        let off = stands_off(1e-6);
+        let four = [
+            (0.0, 3.5, 0.0),
+            (3.5 + apart, 4.0, 0.0),
+            (4.0 + apart - turn, 5.0 - turn, 0.0),
+            (5.0 - turn, TAU - turn, 0.0),
+        ];
+        let (mut d, _, es) = rim_at(origin, 1e3, &four, None);
+        let f = d.faces().next().unwrap().id();
+        d.edit_face(f, |r| {
+            for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                if u.edge == es[2] {
+                    u.bound = Some(off.clone());
+                }
+            }
+        })
+        .unwrap();
+        let healed = d.join_edges(&BTreeSet::from([es[3]])).unwrap();
+        assert_eq!(healed.edges.len(), 2, "{turn}");
+        let bound = d.edge(es[0]).unwrap().accuracy().unwrap().acc.length().mm();
+        assert!(bound >= 1e-6 + 0.999e3 * apart, "{turn}: {bound}");
+    }
+}
+
+/// Row PF7512: a plate's rim of a line, on the record `line`, and a longer cubic, on the
+/// record `cubic`, whose middle stands `off` from the plate's plane (its two inner poles
+/// `off / 0.75` up: `3 s (1 - s)` of that, a quarter less halfway), joined into one edge. Its
+/// record, and the face's use's bound; or why the joint is left.
+/// `fitting` lets the face's writer fit an image where it has no exact one.
+fn rim_joined(
+    off: f64,
+    line: Option<Arc<Recorded>>,
+    cubic: Option<Arc<Recorded>>,
+    fitting: bool,
+) -> Result<(Option<Recorded>, Option<Recorded>), Refusal> {
+    let mut d = Draft::new();
+    let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let plate = Surface::Plane(Plane::new(Frame::WORLD));
+    let (a, b) = (Point3::new(0.0, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0));
+    let straight = Curve::Line(Line::through(a, b).unwrap());
+    let up = off / 0.75;
+    let poles = [[3.0, 0.0, 0.0], [4.0, 5.0, up], [-1.0, 5.0, up], [0.0; 3]];
+    let knots = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let bent = NurbsCurve::new(knots(), poles.to_vec(), None).unwrap();
+    let flat = NurbsCurve::new(knots(), poles.map(|[x, y, _]| [x, y]).to_vec(), None).unwrap();
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    let va = d.add_vertex(VertexRecord::new(a)).unwrap();
+    let vb = d.add_vertex(VertexRecord::new(b)).unwrap();
+    let edge = |curve: Curve, ends, accuracy| {
+        let interval = whole;
+        let mut g = EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends);
+        g.accuracy = accuracy;
+        g
+    };
+    let e0 = d.add_edge(edge(straight.clone(), [va, vb], line)).unwrap();
+    let e1 = d
+        .add_edge(edge(Curve::Nurbs(Arc::new(bent)), [vb, va], cubic))
+        .unwrap();
+    let flat = UseGeom::Pcurve {
+        curve: Curve2::Nurbs(Arc::new(flat)),
+        interval: whole,
+    };
+    let uses = vec![
+        EdgeUse::new(e0, Sense::Forward, pcurve(&straight, whole, &plate)),
+        EdgeUse::new(e1, Sense::Forward, flat),
+    ];
+    let loops = vec![LoopRecord::new(uses)];
+    let f = d
+        .add_face(FaceRecord::new(plate, [outer, outer], loops))
+        .unwrap();
+    if fitting {
+        let mut budget = Budget::unlimited();
+        d.join_curves_at_fitting(vb, &doc(), Proofs::Prove, &mut budget, &Stop::new())?;
+    } else {
+        d.join_curves_at(vb, &doc())?;
+    }
+    assert_eq!(counts(&d), (1, 1, 1));
+    let bound = d.face(f).unwrap().record().loops[0].uses[0].bound.clone();
+    let edge = d.edge(e0).unwrap().accuracy().copied();
+    Ok((edge, bound.as_deref().copied()))
+}
+
+fn stated(r: Option<&Recorded>) -> Option<f64> {
+    r.and_then(Recorded::stated).map(|a| a.length().mm())
+}
+
+const TRACED: Basis = Basis::Sampled {
+    owed: Owed::RibTrace,
+};
+
+/// Row PF7512: the line recorded within `1e-9`, the cubic stating no accuracy: with no record,
+/// or with a mark alone ([`owing`]). Stating none says within the resolution, not exact, so the
+/// edge they join into records the cubic's distance from the plane, and its use too; not the
+/// line's `1e-9`. A cubic in the plane leaves the line's figure as it is. The mark stays. A
+/// cubic farther from the plane than the resolution has no exact image there, so the joint is left;
+/// with a fitted one it joins, and the edge records the whole distance, not the resolution.
+#[test]
+fn a_join_with_an_unrecorded_edge_records_how_far_that_one_stands_off_its_face() {
+    let line = Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(1e-9)).unwrap(),
+        basis: Basis::Measured,
+    });
+    for off in [2e-6, 0.0] {
+        for cubic in [None, Some(owing(TRACED, None))] {
+            let mark = cubic.as_ref().and_then(|r| r.basis.owed());
+            let (edge, used) = rim_joined(off, Some(line.clone()), cubic, false)
+                .unwrap_or_else(|e| panic!("{off} off, {mark:?}: {e:?}"));
+            let says = stated(edge.as_ref()).unwrap();
+            assert!(
+                (off.max(1e-9)..=off + 1e-7).contains(&says),
+                "{off} off, {mark:?}: {says} recorded"
+            );
+            let used = stated(used.as_ref()).unwrap_or(1e-5);
+            assert!(used >= off, "{off} off, {mark:?}: the use records {used}");
+            assert_eq!(edge.unwrap().basis.owed(), mark, "{off} off");
+        }
+    }
+    for cubic in [None, Some(owing(TRACED, None))] {
+        let left = rim_joined(3e-5, Some(line.clone()), cubic.clone(), false);
+        assert!(
+            matches!(left, Err(Refusal::Left(Why::Uses))),
+            "3e-5 off: {left:?}"
+        );
+        let mark = cubic.as_ref().and_then(|r| r.basis.owed());
+        let (edge, used) = rim_joined(3e-5, Some(line.clone()), cubic, true).unwrap();
+        for says in [stated(edge.as_ref()), stated(used.as_ref())] {
+            assert!(says.is_some_and(|a| a >= 3e-5), "{mark:?}: {says:?}");
+        }
+        assert!(stated(edge.as_ref()).is_some_and(|a| a <= 3.01e-5));
+        assert_eq!(edge.unwrap().basis.owed(), mark);
+    }
+}
+
+/// Row PF7512: a mark alone on the one edge and nothing on the other: the joined edge keeps the
+/// mark, and still states no accuracy (within the resolution) or one the cubic is within.
+#[test]
+fn a_join_of_a_marked_edge_and_an_unrecorded_one_states_no_less_than_either_stands_off() {
+    let mark = || Some(owing(TRACED, None));
+    for (line, cubic) in [(mark(), None), (None, mark()), (mark(), mark())] {
+        let (edge, _) = rim_joined(2e-6, line, cubic, false).unwrap();
+        assert_eq!(edge.unwrap().basis, TRACED);
+        let says = stated(edge.as_ref());
+        assert!(says.is_none_or(|a| a >= 2e-6), "{says:?}");
+    }
+    // Two arcs 3e-6 apart at their vertex, both 5e-6 off the disc's plane: the join moves one,
+    // so it states a figure, which is the move and the distance both had before it.
+    let (mut d, v, [_, e1], _) = disc_of_two_arcs(3e-6, None);
+    let f = d.faces().next().unwrap().id();
+    let low = Frame::new(Point3::new(0.0, 0.0, -5e-6), Vec3::Z, Vec3::X).unwrap();
+    d.face_mut(f).unwrap().surface = Surface::Plane(Plane::new(low));
+    d.edge_mut(e1).unwrap().accuracy = mark();
+    let kept = d.join_curves_at(v, &doc()).unwrap().survivor;
+    let rec = *d.edge(kept).unwrap().accuracy().unwrap();
+    assert_eq!(rec.basis, TRACED);
+    let says = rec.acc.length().mm();
+    assert!((8e-6..8.1e-6).contains(&says), "{says}");
 }

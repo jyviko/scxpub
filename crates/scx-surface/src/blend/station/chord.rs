@@ -758,7 +758,7 @@ mod tests {
             span: [-5.0, 5.0],
             seed,
             on: [None; 2],
-            fin: scx_num::frame::Sense::Reversed,
+            fin: Sense::Reversed,
             vertex: None,
             before: None,
         };

@@ -260,8 +260,9 @@ fn components(
 /// hit is placed only to within the stretch along which the two edges are within coincidence
 /// of each other (a double root), so where that stretch reaches the vertex, the hit is the
 /// touch the vertex already makes; two points there would cut a sliver no body holds. Two
-/// edges crossing at the vertex are not one touch even where the piece stays in reach: there
-/// `c` is a tangency of its own along the piece (PF983's 4.003 ledge round, whose arc runs
+/// edges crossing at the vertex are one touch only where they are proved to part from it all
+/// the way past the hit ([`parting_from_the_corner`]), and not else, even where the piece
+/// stays in reach: there `c` is a tangency of its own along the piece (PF983's 4.003 ledge round, whose arc runs
 /// parallel to the wall round's arc 1.5e-6 off at the hit, 1e-3 from the corner where the two
 /// are 7.5e-4 radians apart). The tangent form of the pin's one proto vertex per crossing
 /// (`is_same_edge_face_crossing`, #17595), which proves a piece in the band the same way.
@@ -338,7 +339,9 @@ fn one_touch(
             .foot()
             .at;
         let at_end = tangent_at_end(ec, ei, (foot, te), gc, (tv, tg), tv == gi.max(), c.reach);
-        if at_end == AtEnd::Apart {
+        if at_end == AtEnd::Apart
+            && !parting_from_the_corner((ec, ei), (foot, te), (gc, gi), (tv, tg), d.reach)
+        {
             continue;
         }
         // the distance to the edge, not to its curve run on: a foot outside the edge's
@@ -1043,6 +1046,94 @@ fn tangent_at_end(
     } else {
         AtEnd::Apart
     }
+}
+
+/// Whether the edges `e` and `g` are proved to part from a vertex they cross at all the way to a
+/// hit and as far again past it, `(ev, eh)` and `(tv, tg)` the two places' parameters on each and
+/// `reach` the coincidence the vertex was found in: `g`'s distance to `e` grows along the whole
+/// stretch but for a start no longer than `reach`, so the edges come together at the vertex and
+/// the hit is no tangency of theirs. It is the touch of one of them with a face the other bounds,
+/// placed at the least distance of a stretch within reach of that face, and stands on the other
+/// edge only because the two have not parted far yet (PF7439: a pipe's end circle and the seam of
+/// the pipe going on, 0.38 radians apart at the side point of their mitre, the circle's touch of
+/// the bend 2.6e-5 along it). A tangency of the two placed a little off lies inside the stretch
+/// asked (PF983's arcs, 7.5e-4 radians apart at the corner and parallel at the hit). Not proved
+/// is `false`.
+///
+/// **The proof**, both edges run from the vertex towards the hit. The vertex's foot on `e` is off
+/// it by the gap `B` its coincidence allows. A point of `g` a step `s` along stands
+/// `D = B + s G1 - w E1` from the point of `e` a step `w` along, `G1` and `E1` in the boxes `G`
+/// and `E` of every direction over the stretches (mean values). Where that is its foot,
+/// `e' . D = 0` gives `w`, and the distance grows where `g' . D > 0`:
+///
+/// `(e' . E1) (g' . B) - (g' . E1) (e' . B) + s ((g' . G1) (e' . E1) - (g' . E1) (e' . G1)) > 0`,
+///
+/// asked of every choice from the boxes. The first two terms may be below zero however small
+/// the gap: two lines a gap apart at the vertex may meet at the hit, and the factor of `s` is the
+/// same for them as for two that meet at the vertex. They give the step from which the distance
+/// grows, and it must lie within `reach` of the vertex. (Never parallel alone would not do
+/// either: two skew edges can near each other again.)
+///
+/// The nearest place of `e` is looked for over a stretch about the vertex that must hold
+/// the hit's. At each end of it either `e` is proved to near `g` going in, for every `s`, so the
+/// nearest place is not that end, or the distance to that end (`e` may stop there) is held to
+/// grow as well. So the least distance grows whichever place has it.
+/// perf: two enclosures and four points, only where the angle is not proved smaller at the vertex.
+fn parting_from_the_corner(
+    (ec, ei): (&Curve, &Extent1d),
+    (ev, eh): (f64, f64),
+    (gc, gi): (&Curve, &Extent1d),
+    (tv, tg): (f64, f64),
+    reach: f64,
+) -> bool {
+    use scx_nurbs::Approach::{Above, Below};
+    let at = |c: &Curve, t: f64, side| c.jet_over::<Ivl, 1>(Ivl::from(t), side);
+    let toward = |v: f64, h: f64| if h < v { -1.0 } else { 1.0 };
+    let (on_e, on_g) = (toward(ev, eh), toward(tv, tg));
+    // `g` from the vertex as far again past the hit, or to its end
+    let past = (2.0 * tg - tv).clamp(gi.min(), gi.max());
+    let far = (Ivl::from(past) - Ivl::from(tv)).mag();
+    let (vertex, foot) = (
+        at(gc, tv, if on_g > 0.0 { Above } else { Below }),
+        at(ec, ev, if on_e > 0.0 { Above } else { Below }),
+    );
+    let [gap_e, dir_g] = [vertex.point - foot.point, vertex.d[0]];
+    let size = |v: Vec3<Ivl>| v.dot(v).hi.sqrt();
+    // half as far again on `e` as its speed at the vertex takes the whole of `g`'s stretch: a
+    // choice, which the ends' tests below hold to
+    let wide = 1.5 * (far * size(dir_g) + size(gap_e)) / size(foot.d[0]);
+    let (lo, hi) = ((ev - wide).max(ei.min()), (ev + wide).min(ei.max()));
+    if !(far > 0.0 && lo < hi && lo <= eh && eh <= hi) {
+        return false;
+    }
+    let de = ec.enclose_jet_over(lo, hi).d[0] * Ivl::from(on_e);
+    let dg = gc.enclose_jet_over(tv.min(past), tv.max(past)).d[0] * Ivl::from(on_g);
+    let (ee, gg, across) = (de.dot(de), dg.dot(dg), dg.dot(de));
+    let rate = gg * ee - across * across;
+    if !(ee.lo > 0.0 && gg.lo > 0.0 && rate.lo > 0.0) {
+        return false;
+    }
+    // the step past which `start + s rate` is above zero
+    let grows = |start: Ivl, rate: Ivl| {
+        if start.lo >= 0.0 {
+            0.0
+        } else {
+            (Ivl::from(-start.lo) / Ivl::from(rate.lo)).hi
+        }
+    };
+    let mut from = grows(ee * dg.dot(gap_e) - across * de.dot(gap_e), rate);
+    for (end, side, inward) in [(lo, Above, 1.0), (hi, Below, -1.0)] {
+        let here = at(ec, end, side);
+        let gap = vertex.point - here.point;
+        let step_in = here.d[0] * Ivl::from(inward);
+        let nears = step_in.dot(gap) + Ivl::new(0.0, far) * step_in.dot(dg);
+        if nears.lo > 0.0 {
+            continue;
+        }
+        from = from.max(grows(dg.dot(gap), gg));
+    }
+    // a NaN fails both
+    from < (tg - tv).abs() && (Ivl::from(from) * gg.sqrt()).hi <= reach
 }
 
 /// Most doublings of the step [`parts_past`] takes along an edge: from the hit's distance to

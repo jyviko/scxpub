@@ -59,6 +59,7 @@ use scx_surface::Surface;
 
 use crate::insert::{InsertError, MadeFace};
 use crate::own_splits::{BUDGET, one_point_set, put, round_off, side_alike};
+use crate::pole_fault::unfinished;
 
 /// `out` (the pass's result from `input`, with `changes`) with its blend faces on one surface
 /// merged across the edges between them (module docs), the changes carried on and `made`
@@ -202,7 +203,7 @@ pub(crate) fn merged(
     }
     let (body, next) = draft
         .finish(cx.doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+        .map_err(unfinished(cx.doc.resolution()))?;
     let changes = changes.then(next, &body, |o| o);
     Ok((body, changes))
 }
@@ -269,7 +270,8 @@ fn net_cover(
 /// Row `PF2489`: each plain Join's rib (an edge of `joined`) between two faces on one shared
 /// net (geom's group, [`crate::geom`]: the same surface by construction, the one `Arc`, never
 /// a comparison of records), or between two faces of one planar group on its one plane (row
-/// `PF2540`: both faces name the group, `planar`), removed, the two faces merged across it
+/// `PF2540`: both faces name the group, `planar`) or of one round group on its one closed form
+/// (row `PF7072`, named there too), removed, the two faces merged across it
 /// ([`scx_brep::Draft::merge_faces_across`]) and each end of the rib left between two edges
 /// joined, as [`merged`] does after its merges: on the curve the two share with the faces'
 /// pcurves running on ([`scx_brep::Draft::join_edges_at`]) where they do, else with the
@@ -303,8 +305,8 @@ pub(crate) fn across_shared_nets(
         }) else {
             continue;
         };
-        // a planar group's two faces (row PF2540): both ended on this rib, as members of
-        // one group, each on the group's one plane
+        // a planar or round group's two faces (rows PF2540, PF7072): both ended on this rib,
+        // as members of one group, each on the group's one surface
         let one_group = || {
             let mut of = planar.iter().filter(|(r, _)| *r == e).map(|(_, g)| *g);
             matches!((of.next(), of.next(), of.next()), (Some(x), Some(y), None) if x == y)
@@ -316,7 +318,7 @@ pub(crate) fn across_shared_nets(
             (Some(Surface::Procedural(p)), Some(Surface::Procedural(q))) => {
                 std::sync::Arc::ptr_eq(&p, &q)
             }
-            (Some(Surface::Plane(p)), Some(Surface::Plane(q))) => p == q && one_group(),
+            (Some(p), Some(q)) => p == q && one_group(),
             _ => false,
         };
         if !one_net {

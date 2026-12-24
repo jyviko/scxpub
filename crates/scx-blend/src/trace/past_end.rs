@@ -152,6 +152,7 @@ fn march_past(
         planned: planned.filter(|_| held),
         far_edge: [None; 2],
         free_end: false,
+        creased: None,
     };
     // each rail's control at the span's end the march leaves from
     let seeds = from
@@ -220,6 +221,16 @@ fn march_past(
     )
     .map_err(|cause| TraceError::Blend { cause })?
     .narrowing_as(&run.blend);
+    // past the copies its support is unrolled into the leg is off the face (row PF7289)
+    let reached = if end == 0 {
+        spans.first().map(|s| s.t()[0])
+    } else {
+        spans.last().map(|s| s.t()[1])
+    };
+    if !super::joined_run::on_copies(body, &blend, run, (end, reached.unwrap_or(t0)), tol, budget)?
+    {
+        return Ok(None);
+    }
     let wedge_unkept = run.wedge_unkept || tracer.sides.unkept(&spans);
     Ok(Some(Run {
         blend,

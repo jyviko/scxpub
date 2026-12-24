@@ -140,6 +140,7 @@ mod nurbs_invert;
 mod nurbs_ray;
 mod offset;
 mod one_plane;
+pub mod one_to_one;
 pub mod patch;
 mod pcurve;
 mod pieces;
@@ -211,11 +212,12 @@ pub use fit_pcurve::{
 };
 pub use gap::{
     Aim, Bracket, CellPlace, CurveGapSamples, EDGE_FACE_SAMPLES, GapError, GapRoute, GapThen, NEAR,
-    Region, SheetGap, Short, TOL_GAP_GAIN, WholeCell, curve_curve_gap, curve_surface_gap,
-    curve_surface_gap_then, edge_face_sample_params, knot_span_sample_params, pcurve_edge_gap,
-    pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under, pcurve_seen_gap,
-    pcurve_trim_seen_gap, point_curve_gap, point_patch_reach, sampled_curve_curve_gap,
-    sampled_curve_surface_gap, seam_angle, sheet_surface_gap, vertex_curve_gap,
+    Region, SheetGap, Short, TOL_GAP_GAIN, WholeCell, curve_curve_gap, curve_point_past,
+    curve_surface_end_gaps, curve_surface_gap, curve_surface_gap_then, edge_face_sample_params,
+    knot_span_sample_params, pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route,
+    pcurve_gap_under, pcurve_seen_gap, pcurve_trim_seen_gap, point_curve_gap, point_patch_reach,
+    sampled_curve_curve_gap, sampled_curve_surface_gap, seam_angle, sheet_surface_gap,
+    vertex_curve_gap,
 };
 pub use geodesic_offset::{
     EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side,
@@ -229,11 +231,12 @@ pub use health::{
 };
 pub use hull::{BezierPatch, Hull, Hulls};
 pub use intersect::{
-    ClosedCrossing, Contact, CurveSurfaceHit, OnSurface, closed_crossing, curve_on_surface,
-    curve_within_nurbs, intersect_curve, intersect_curve_apart, intersect_curve_ranged,
-    intersect_curve_ranged_sampled, intersect_curve_ranged_seeded,
-    intersect_curve_ranged_seeded_under, intersect_curve_ranged_under, intersect_curve_seeded,
-    intersect_line_sampled, reads_exactly, reads_exactly_along, screw_outruns_lean,
+    ClosedCrossing, Contact, CurveSurfaceHit, MeetBy, OnSurface, PathPlaneError, PathPlaneMeet,
+    PathPoint, closed_crossing, curve_on_surface, curve_within_nurbs, intersect_curve,
+    intersect_curve_apart, intersect_curve_ranged, intersect_curve_ranged_sampled,
+    intersect_curve_ranged_seeded, intersect_curve_ranged_seeded_under,
+    intersect_curve_ranged_under, intersect_curve_seeded, intersect_line_sampled, path_plane_meets,
+    reads_exactly, reads_exactly_along, screw_outruns_lean,
 };
 pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;
@@ -267,7 +270,7 @@ pub use procedural::{
     revolution_axis, revolution_twin, same_revolution, screw_line,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
-pub use read::{one_period, read_as};
+pub use read::{one_period, read_as, read_stated};
 pub use recognize::{
     Candidate, NormalSide, RecognizeKinds, Recognized, RevolvedShape, RuledShape, Rulings,
     SurfaceShape, Written, candidates, normals_oppose, recognize, recognize_kinds,

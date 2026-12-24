@@ -527,6 +527,31 @@ impl Draft {
         .ok_or_else(absent)
     }
 
+    /// Puts `surface`, within `by` (mm) of `face`'s own at every parameter of the face, in its
+    /// place: a net written again on other knots, or carried on past its ends. The loops and
+    /// their pcurves stay, and each use's bound grows by `by`, so what is built on the face
+    /// carries the distance (row `PF7262`). `None`, with nothing changed, where the draft holds
+    /// no such face or `by` is no bound.
+    #[must_use]
+    pub fn restate_surface(&mut self, face: FaceId, surface: Surface, by: f64) -> Option<()> {
+        if !(by >= 0.0 && by.is_finite()) {
+            return None;
+        }
+        let mut bounds = Vec::new();
+        if by > 0.0 {
+            for u in self.face(face)?.record().loops.iter().flat_map(|l| &l.uses) {
+                bounds.push(Some(widened(u.bound.as_deref(), by)?));
+            }
+        }
+        self.edit_face(face, |rec| {
+            rec.surface = surface;
+            let uses = rec.loops.iter_mut().flat_map(|l| &mut l.uses);
+            for (u, b) in uses.zip(bounds) {
+                u.bound = b;
+            }
+        })
+    }
+
     /// [`Draft::exact_loops`], resolving only the uses `kept` does not hold already and
     /// keeping those it resolves: the same records. A caller rewriting one face after each
     /// change to a few of its edges calls [`KeptUses::take`] on each edge it changed (its
@@ -825,52 +850,6 @@ impl Draft {
     ) -> Result<(), PcurveWriteError> {
         let (surface, loops) = self.face_uses(face)?;
         let written = self.exact_loops_kept(&surface, &loops, doc, kept)?;
-        self.set_uses(face, written)
-    }
-
-    /// The pcurves `face`'s uses hold, each kept but for whole periods: every loop is placed
-    /// again so that each use starts where the one before ends, as [`Draft::write_pcurves`]
-    /// places the ones it writes. For a face whose loops were joined or cut with their pcurves'
-    /// restrictions in hand (a seam cut across a hole, [`crate::seam::cut_across_holes`]), where
-    /// a rail's pcurve is a fit with no exact form to write again. All or nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`PcurveWriteError::Absent`] for a face or an edge the draft does not hold,
-    /// [`PcurveWriteError::NeedsFit`] for a use at a point, which has no pcurve to keep, and those
-    /// of the placing.
-    pub(crate) fn place_pcurves(
-        &mut self,
-        face: FaceId,
-        doc: &Document,
-    ) -> Result<(), PcurveWriteError> {
-        let res = doc.resolution();
-        let view = self.face(face).ok_or_else(|| Absent {
-            entity: face.into(),
-        })?;
-        let rec = view.record();
-        let mut out = Vec::with_capacity(rec.loops.len());
-        for (lp, l) in rec.loops.iter().enumerate() {
-            let mut items = Vec::with_capacity(l.uses.len());
-            for u in &l.uses {
-                let edge = self.edge(u.edge).ok_or_else(|| Absent {
-                    entity: u.edge.into(),
-                })?;
-                let UseGeom::Pcurve { curve, interval } = &u.geom else {
-                    return Err(PcurveWriteError::NeedsFit { edge: u.edge });
-                };
-                let kind = Kind::Curve {
-                    pc: curve.clone(),
-                    interval: *interval,
-                    projected: false,
-                    bound: u.bound.clone(),
-                    proof: None,
-                };
-                items.push(Item::new(&edge, u.sense, kind, res.zone().mm()));
-            }
-            out.push(place_items(self, &rec.surface, lp, &items, res)?);
-        }
-        let written = placed(&rec.surface, out)?;
         self.set_uses(face, written)
     }
 
@@ -1206,11 +1185,14 @@ impl Draft {
                                 Standing::Near if bound.is_none() => match (proof, held) {
                                     (Some(gap), _) => certified(gap),
                                     (None, Some(r)) => Some(r),
-                                    (None, None) => standing_off_under(
-                                        proofs,
-                                        (edge, surface, &pc, curve, interval),
-                                        zone,
-                                        re,
+                                    (None, None) => within_given(
+                                        standing_off_under(
+                                            proofs,
+                                            (edge, surface, &pc, curve, interval),
+                                            zone,
+                                            re,
+                                        ),
+                                        given.as_ref(),
                                     )?,
                                 },
                                 // On it at the samples: a spline may leave it between them,
@@ -1220,11 +1202,14 @@ impl Draft {
                                 Standing::Exact if bound.is_none() && proof.is_none() => match held
                                 {
                                     Some(r) => Some(r),
-                                    None => between_bound_under(
-                                        proofs,
-                                        (edge, surface, &pc, curve, interval),
-                                        zone,
-                                        re,
+                                    None => within_given(
+                                        between_bound_under(
+                                            proofs,
+                                            (edge, surface, &pc, curve, interval),
+                                            zone,
+                                            re,
+                                        ),
+                                        given.as_ref(),
                                     )?,
                                 },
                                 // On it at the samples, but proved only within that gap: it
@@ -1600,6 +1585,8 @@ fn place_items(
             }
         }
     }
+    // An end past such a seam by no more than its own budget is put on the seam ([`Seams::meet`]).
+    seams.meet(surface, items, &mut placed);
     // A loop placed across a seam with no period stands on the domain, or it is left to the fit.
     if let Some(item) = seams.off(&placed).and_then(|k| items.get(k)) {
         return Err(PcurveWriteError::NeedsFit { edge: item.edge });
@@ -1753,6 +1740,46 @@ impl Seams {
             }
         }
         m
+    }
+
+    /// Each end of a use that stands past the domain across a seam put on the seam, where that is
+    /// within the end's own budget as a joint is ([`joint`]): a marched edge ends near the seam
+    /// to its accuracy, not on it, so on the seam's other side it hangs over by the same hair
+    /// (row `PF7262`). Its pcurve's end moves there ([`end_moved`]); the caller proves every
+    /// moved use against its edge over its whole interval ([`seam_moved_bound`]), and an end
+    /// left off is refused ([`Seams::off`]).
+    fn meet(
+        &self,
+        surface: &Surface,
+        items: &[Item],
+        placed: &mut [Option<(UseGeom, [Point2; 2])>],
+    ) {
+        if !self.any() {
+            return;
+        }
+        let onto = |x: f64, s: Option<(f64, f64)>| match s {
+            Some((a, b)) if x < a - seam_slack(a, b) => a,
+            Some((a, b)) if b + seam_slack(a, b) < x => b,
+            _ => x,
+        };
+        for (item, slot) in items.iter().zip(placed.iter_mut()) {
+            let Some((UseGeom::Pcurve { curve, interval }, ends)) = slot else {
+                continue;
+            };
+            for (last, (end, budget)) in ends
+                .iter_mut()
+                .zip([item.start_budget, item.end_budget])
+                .enumerate()
+            {
+                let to = Point2::new(onto(end.x, self.ends[0]), onto(end.y, self.ends[1]));
+                if to == *end || joint(surface, to, *end, budget, 0, 0).is_err() {
+                    continue;
+                }
+                if let Some(on) = end_moved(curve, *interval, item.sense, last == 1, to) {
+                    (*curve, *end) = (on, to);
+                }
+            }
+        }
     }
 
     /// The first placed use with an end off the domain across a seam, past the roundings of the
@@ -2959,6 +2986,26 @@ fn certified(gap: Length) -> Option<Arc<Recorded>> {
             basis: Basis::Certified(cert),
         })
     })
+}
+
+/// The record `found` for an exact form's use, or, where its gap is not proved within the
+/// edge's reach, the record its caller gave the use, where that covers the proved upper end of
+/// the gap (whatever its basis: the search is what holds it). A caller that raised a use to the
+/// gap a [`PcurveWriteError::PastReach`] named gives it back so, and the use is written with the
+/// wider bound it states (PF7470: a saved trim along a side of an offset face, whose gap is
+/// read through the offset's net, at best twice the net's bound wide).
+fn within_given(
+    found: Result<Option<Arc<Recorded>>, PcurveWriteError>,
+    given: Option<&Given>,
+) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
+    match found {
+        Err(PcurveWriteError::PastReach { edge, gap }) => given
+            .and_then(|g| g.bound.as_ref())
+            .filter(|r| r.acc.length().mm() >= gap.upper())
+            .map(|r| Some(Arc::clone(r)))
+            .ok_or(PcurveWriteError::PastReach { edge, gap }),
+        found => found,
+    }
 }
 
 /// The record of a given pcurve of a curve edge: its own, or where it has none and the curve

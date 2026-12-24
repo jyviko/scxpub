@@ -19,6 +19,7 @@ use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent1d::Extent1d;
 use scx_surface::Surface;
 use scx_surface::blend::{Blend, RailSpan, RolledOff, Spine, Support, rail_curve_closed};
 
@@ -266,6 +267,7 @@ fn march_joined(
         planned: None,
         far_edge: [None; 2],
         free_end: false,
+        creased: None,
     };
     // each rail's control at the span's end the march leaves from
     let seeds = span
@@ -322,6 +324,11 @@ fn march_joined(
     )
     .map_err(|cause| TraceError::Blend { cause })?
     .narrowing_as(&tracer.blend);
+    // a leg that winds past the copies its support is unrolled into is off the face there
+    // (row PF7289): the group is kept apart
+    if !on_copies(body, &blend, run, (end, limit), tol, budget)? {
+        return Ok(None);
+    }
     let mut lims = run.lims;
     if let Some(l) = lims.get_mut(end) {
         *l = if (past - limit) * dir > 0.0 {
@@ -429,6 +436,33 @@ fn led_along(own: &[RolledOff], later: &[Later<'_>], up: bool) -> Vec<RolledOff>
     }
     cut(own.to_vec(), None);
     out
+}
+
+/// Whether both rails of `blend`, `run`'s run on past its end `end` to `limit`, are proved to stay
+/// within `tol` of the copies their supports are unrolled into ([`unroll::past_copies`], row
+/// `PF7289`), each from where `run` has it end at its other end.
+pub(super) fn on_copies(
+    body: &Brep,
+    blend: &Blend,
+    run: &Run,
+    (end, limit): (usize, f64),
+    tol: f64,
+    budget: &mut Budget,
+) -> Result<bool, TraceError> {
+    for ((s, face), [lo, hi]) in blend.supports().iter().zip(run.faces).zip(run.rails) {
+        let far = if end == 0 { hi } else { lo };
+        let (Some(face), Some(over)) = (
+            body.face(face),
+            Extent1d::new(far.min(limit), far.max(limit)),
+        ) else {
+            return Ok(false);
+        };
+        let past = unroll::past_copies(face.surface(), s.surface(), s.rail(), over, budget)?;
+        if past.is_none_or(|by| by > tol) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether an edge with `face` on both sides (its seam) ends at `v`.

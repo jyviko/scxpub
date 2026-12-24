@@ -67,7 +67,7 @@ tags! {
         FrontLed = 2, "front_led";
         /// [`SideTag::FrontLed`] on the back.
         BackLed = 3, "back_led";
-        /// Format versions 24 to 28: a list of every face rolled off, with no side of its seam
+        /// Format versions 24 to 31: a list of every face rolled off, with no side of its seam
         /// ([`RolledOff::fin`], row `PF5695`): read from the blend ([`sided`]).
         FrontLeads = 4, "front_leads";
         /// [`SideTag::FrontLeads`] on the back.
@@ -82,13 +82,13 @@ tags! {
         FrontLeadsStanding = 8, "front_leads_standing";
         /// [`SideTag::FrontLeadsStanding`] on the back.
         BackLeadsStanding = 9, "back_leads_standing";
-        /// Since format version 29: a list of the faces rolled off, at least one, in the
+        /// Since format version 32: a list of the faces rolled off, at least one, in the
         /// order [`Support::led_by`] added them (row `PF6336`), each with the leads it was
         /// itself rolled off after ([`put_chain`], row `PF1992`).
         FrontLeadsSided = 10, "front_leads_sided";
         /// [`SideTag::FrontLeadsSided`] on the back.
         BackLeadsSided = 11, "back_leads_sided";
-        /// Since format version 29: [`SideTag::FrontLeadsSided`] on a support standing for an
+        /// Since format version 32: [`SideTag::FrontLeadsSided`] on a support standing for an
         /// analytic surface, which follows the rail, before the list (rows `PF6347`, `PF1992`).
         FrontLeadsSidedStanding = 12, "front_leads_sided_standing";
         /// [`SideTag::FrontLeadsSidedStanding`] on the back.
@@ -111,7 +111,7 @@ tags! {
         /// [`Size::Chords`] since format version 21, its supports' leads recorded.
         /// Of a link its faces turn tangent at no end of.
         Chords = 7, "chords_led";
-        /// Since format version 29: [`Size::Chords`] of a link whose faces turn tangent at an
+        /// Since format version 32: [`Size::Chords`] of a link whose faces turn tangent at an
         /// end, which it narrows to: after its distances which ends ([`EndsTag`], row
         /// `PF5703`).
         ChordsNarrowing = 8, "chords_narrowing";
@@ -414,7 +414,7 @@ fn stood(blend: &Blend, range: Option<Extent1d>, at: usize) -> Result<(), ReadEr
 
 /// A support's face rolled off ([`RolledOff`], row `PF5145`): its surface, the seam's curve,
 /// the seam's parameter interval, the side of the seam the face lies on ([`RolledOff::fin`],
-/// a sense, row `PF5695`, format version 29), the seed's `uv`, then the stretch of the spine
+/// a sense, row `PF5695`, format version 32), the seed's `uv`, then the stretch of the spine
 /// it is rolled off on ([`RolledOff::on`], format version 29): whether it has a lower bound
 /// and, if so, the bound, then the same for the upper.
 fn put_lead<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
