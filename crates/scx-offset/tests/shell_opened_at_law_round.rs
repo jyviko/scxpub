@@ -119,7 +119,7 @@ impl Prism {
         let open: Vec<FaceId> = b
             .faces()
             .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
-            .map(|f| f.id())
+            .map(scx_brep::Face::id)
             .collect();
         assert_eq!(open.len(), 1);
         let doc = scx_brep::Document::default();
