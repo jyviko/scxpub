@@ -156694,3 +156694,17 @@ Tests: scx-local `tests/sc_b36_through.rs` `a_gap_a_rounding_over_the_zone_*`: a
 is 3.66e-12 wide), one face moved and both, against closed volumes, Full clean.
 Sampled: none. Retries: none. Slow-down: a move that leaves a gap from the zone to twice that rounding over it now pays the space and a Boolean;
 each parallel face that may be met has its rim's records read. Not measured.
+
+## PF7541 follow-up and PF7598, first part, as built (2026-12-24)
+
+- The rounds that find a tilted film's thickness (`footprint::grown`) were said to end because the walls are finitely many. They need not: the box
+  the film can reach is grown by four times its thickness on each side, so with the same walls in it a thicker film is still read wider. The sum of
+  what follows is `1 / (1 - 8 3^(1/2) tilt)` of a round's step. Each round now takes that sum, so another is needed only where a face more comes in.
+- From a tilt of `1 / (16 3^(1/2))`, two degrees, and never past it at less, the thickness is what the planes part over the box round both bodies: the
+  film lies over faces of theirs. True, and very loose there. The tilt is now the tangent; it was the sine, less than what the planes part.
+- PF7598, first part: parted copies, a strip's lumps and a lost or pinched wall are bounded by `footprint::lump_volume`, the film's bound over the whole
+  first face, in place of area times thickness. Never less than that was.
+- Open: a wafer's record, a mouth's, a traced strip's and a widened vertex's (PF7598). Films whose first face is a cone, a torus or a net, and an
+  infinite bound, which `scx-record` refuses to read back (PF7597).
+- Tests: `footprint/tests.rs` `a_film_that_tilts_*`, `a_lump_beside_a_flaring_wall_*`.
+- sampled: none. retries: none. splits: none. slow-down: one film bound per such record; not measured.
