@@ -158694,3 +158694,23 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
   the two boxes 9915.150242 to 9915.260847 (8 of the 10 corners change, the 2 square ones do not).
 - Pin: no counterpart; it refuses such corners (CornerUnsupported).
 - sampled: none. retries: none. slow-downs: none expected, not measured. pin-shape: none.
+
+### PF8374 as built (12-24, from outside PR #406): a polyhedron's face lies on the plane its corners are held to
+
+`polyhedron_edged` held a ring's corners to the plane through the ring's centre and wrote the parallel plane through its first corner, so a corner could stand twice as far off the
+written plane as was tested. A loft wall 0.25 to 1 of the resolution off flat was refused (no exact pcurve past half of it), and a closer one built with its plane moved: a square of side 18
+lofted 14 to itself turned by a hair, 0.2 off, gave 4535.998 for 4536.
+
+- **The plane.** The written plane is the tested one, its origin the first corner's foot on it. Where a face's corners stand at one height along the normal it is main's bit for bit.
+- **The gap.** The faces go through `Draft::fitted_loops`: an edge with an exact pcurve is written as before, one more than half the resolution off takes its projection, with the
+  certified gap recorded. The kernel's own forms, no spline fit: both curve and surface are analytic.
+- **Ours on top.** The writing's work is noted when it ends in an error too.
+- **The threshold.** At more than the resolution off flat a loft keeps the skin's bilinear walls (6 faces, 2 of them planes), as before; `polyhedron` itself refuses (`NotPlanar`). Both
+  sides of it have the closed form's volume, to 1e-12.
+- **Swept**, main against this, Prove and Sample alike: 60 frustums of 3 to 8 sides, pushed about at random, at 12 offsets from 0 to 1.05 of the resolution, at the origin, 1e3 and 1e5 off;
+  and 20 lofts at the same offsets, at the origin and 1e4 off, alone, cut in half and joined with a slab. Main's volumes are out by up to 1.4e-6 (relative) at 0.24 off, and past 0.25
+  it begins to refuse. Here all build up to the resolution, Full clean, the volumes within 6.4e-12 (relative); no corner is farther off its face's plane than the resolution and no
+  stated gap is smaller than the true one. Nothing main builds is lost.
+- **Pin** (d917cbe37f, every fix on): builds the table, right volumes, valid; it takes a wall as a plane only to 1e-9 of its size, so from 0.2 of the resolution its walls are splines.
+- Tests: `loft_flat.rs` (the author's), `polyhedron_off_flat.rs`.
+- sampled: none. retries: none. pin-shape: none.
