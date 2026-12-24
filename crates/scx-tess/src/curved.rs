@@ -603,7 +603,16 @@ impl Rules {
                 {
                     return None;
                 }
-                let r2 = enclosing_squared(sides, n.length_squared());
+                // The bounds below are of the triangle through the surface's own points. The
+                // mesh's differ at an edge by its gap ([`Corners::gap`]), added once by the
+                // reader: its circle can be the smaller one.
+                let r2 = match t.on {
+                    None => enclosing_squared(sides, n.length_squared()),
+                    Some([a, b, c]) => {
+                        let sides = [b - a, c - b, a - c].map(Vec3::length_squared);
+                        enclosing_squared(sides, (b - a).cross(c - a).length_squared())
+                    }
+                };
                 if apart {
                     // A hole far under the chord lets a triangle reach far round it: one that
                     // faces the surface at its middle may face away from it at a corner.
@@ -719,7 +728,11 @@ impl Rules {
                 {
                     return true;
                 }
-                let r2 = long / 4.0;
+                // Between the surface's own points, as the triangle's circle.
+                let r2 =
+                    c.on.and_then(|on| Some((*on.get(j)? - *on.get(i)?).length_squared()))
+                        .unwrap_or(long)
+                        / 4.0;
                 if r2.is_nan() {
                     return false;
                 }
@@ -949,25 +962,28 @@ impl Reader<'_> {
         boundary: &mut Option<Vec<[u32; 2]>>,
     ) -> Option<Read> {
         let [t0, t1, t2] = t;
-        let (c, edge) = self.corners_of(s, t, boundary)?;
+        let (c, gap) = self.corners_of(s, t, boundary)?;
         // A triangle whose sides are all within the resolution is a point to the body: it
-        // lies within its longest side of its corners, which are on the surface, and its normal
-        // says nothing (slivers where edges meet closer than the zone).
+        // lies within its longest side of its corners, which are within their gap of the
+        // surface, and its normal says nothing (slivers where edges meet closer than the zone).
         let [a, b, cc] = c.at;
         let longest = (b - a)
             .length()
             .max((cc - b).length())
             .max((a - cc).length());
-        if longest <= self.zone {
+        if longest <= self.zone
+            && let Some(gap) = gap
+        {
             return Some(Read::Holds(Held {
-                sag: longest,
+                sag: longest + gap,
                 leans: false,
             }));
         }
-        match (self.bound)(&c) {
-            Some(h) if !along_ruling(&c, longest, self.size, self.surface) => {
+        // With no point of the surface at a corner nothing bounds the triangle's distance.
+        match gap.and_then(|gap| Some(((self.bound)(&c)?, gap))) {
+            Some((h, gap)) if !along_ruling(&c, longest, self.size, self.surface) => {
                 Some(Read::Holds(Held {
-                    sag: h.sag + edge,
+                    sag: h.sag + gap,
                     ..h
                 }))
             }
@@ -995,14 +1011,15 @@ impl Reader<'_> {
 
     /// Triangle `t`'s corners as its bound reads them (their boundary sides marked, the
     /// surface's points at the boundary corners), and the farthest a boundary corner's edge
-    /// point lies off the surface where the bound does not read it itself. `None` for an index
-    /// out of range.
+    /// point lies off the surface where the bound does not read it itself, `None` where a
+    /// proved bound has no finite point of the surface at a corner. `None` for an index out of
+    /// range.
     fn corners_of(
         &self,
         s: &Points,
         t: [u32; 3],
         boundary: &mut Option<Vec<[u32; 2]>>,
-    ) -> Option<(Corners, f64)> {
+    ) -> Option<(Corners, Option<f64>)> {
         let [t0, t1, t2] = t;
         let mut c = corners(s, t)?;
         if self.rims {
@@ -1021,32 +1038,30 @@ impl Reader<'_> {
         // A boundary point has its mesh index from the start; an inner one is the surface's
         // point at its `uv` ([`Points::mesh`]).
         let held = t.map(|k| s.mesh.get(k as usize).copied().flatten().is_some());
-        let mut on = None;
+        let mut known = true;
         if held.iter().any(|&h| h) {
             let mut at = c.at;
             for ((p, k), h) in at.iter_mut().zip(t).zip(held) {
                 if h {
-                    *p = s.surface_point(k as usize, self.surface).unwrap_or(*p);
+                    match s.surface_point(k as usize, self.surface) {
+                        Some(q) => *p = q,
+                        None => known = false,
+                    }
                 }
             }
-            on = Some(at);
+            c.on = Some(at);
         }
         // A sampled bound reads the bend from the surface's points and shows the edge points'
         // gaps itself ([`crate::sampled::sag`]); a proved one bounds the surface's distance
         // from the triangle through the surface's points, so the mesh, whose boundary corners
         // are the edge points, lies within that bound plus the farthest corner's gap (PF4016):
         // the most the shown mesh is off the surface, as under the sampled bound.
-        let edge = if self.rims {
-            c.on = on;
-            0.0
+        let gap = if self.rims {
+            Some(0.0)
         } else {
-            on.map_or(0.0, |on| {
-                c.at.iter()
-                    .zip(on)
-                    .fold(0.0, |m: f64, (a, o)| m.max(a.distance(o)))
-            })
+            known.then(|| c.gap())
         };
-        Some((c, edge))
+        Some((c, gap))
     }
 }
 
@@ -1418,9 +1433,20 @@ pub(crate) struct Corners {
     pub(crate) rim: [bool; 3],
     /// The surface's own points at the corners' `uv` where some corner is a boundary point,
     /// which sits where its edge puts it (`at`), within the edge's gap of the surface, not on
-    /// it ([`Points::surface_point`]); the other corners' `at`. Read as [`Corners::rim`] is;
-    /// `None` where every corner is its `at`.
+    /// it ([`Points::surface_point`]); the other corners' `at`. `None` where every corner is its
+    /// `at`.
     pub(crate) on: Option<[Point3; 3]>,
+}
+
+impl Corners {
+    /// The farthest a corner lies from the surface's point there: by it at most the triangle's
+    /// points move off those, at the same weights, of the triangle through the surface's.
+    fn gap(&self) -> f64 {
+        self.on.map_or(0.0, |on| {
+            let apart = self.at.iter().zip(on).map(|(a, o)| a.distance(o));
+            apart.fold(0.0, f64::max)
+        })
+    }
 }
 
 /// Whether every side of `c` inside the face (not on its boundary, [`Corners::rim`]) is no
@@ -2679,6 +2705,12 @@ pub(crate) fn curved_face(
         let proved = rules.bound_at(surface, c, &holds);
         if sampled && proved.is_none() {
             sampled_bound(rules, surface, c, &sides, &folded, &holds)
+        } else if sampled {
+            // The reader adds no gap to a sampled bound, which shows it itself.
+            proved.map(|h| Held {
+                sag: h.sag + c.gap(),
+                ..h
+            })
         } else {
             proved
         }
@@ -4059,7 +4091,7 @@ pub(crate) fn refine(
             for t in &failing {
                 match reader
                     .corners_of(s, *t, &mut boundary)
-                    .and_then(|(k, edge)| Some((c.measure)(&k)? + edge))
+                    .and_then(|(k, gap)| Some((c.measure)(&k)? + gap?))
                 {
                     Some(sag) => worst = worst.max(sag),
                     None => unmeasured += 1,
@@ -8198,5 +8230,72 @@ mod tests {
             }
             assert!(held > 3000, "{hole}: {held}");
         }
+    }
+
+    /// A triangle whose corners are edge points off the surface is bounded through the
+    /// surface's points there: the mesh's lie closer together here, and the third within the
+    /// circle on the long side, so their circle and the gap state less than the side's own
+    /// middle is off.
+    #[test]
+    fn corners_off_the_surface_are_bounded_through_its_points() {
+        const OFF: f64 = 8e-6;
+        let mm = Length::from_mm;
+        let ring = scx_surface::Torus::new(Frame::WORLD, mm(1.2), mm(1.0), Sense::Forward);
+        let surface: Surface = ring.unwrap().into();
+        let zone = scx_num::units::Resolution::DEFAULT;
+        let rules = Rules::of(&surface, &TessSpec::new(mm(0.2), zone).unwrap()).unwrap();
+        let Kind::Round { v, .. } = rules.kind else {
+            panic!("a torus is round");
+        };
+        let mut s = Points::default();
+        for (k, (phi, psi, off)) in [
+            (0.0, -PI / 6.0, OFF),
+            (4e-4, 0.0, 0.0),
+            (0.0, PI / 6.0, OFF),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let uv = Point2::new(rules.u.parameter(phi), v.parameter(psi));
+            let ring = 1.2 + (1.0 - off) * cos(psi);
+            let at = Point3::new(ring * cos(phi), ring * sin(phi), (1.0 - off) * sin(psi));
+            assert!((at.distance(surface.point(uv)) - off).abs() < 1e-14);
+            s.push(uv, at, Some(k as u32), false);
+        }
+        let reader = Reader {
+            bound: &|c| rules.bound(&surface, c),
+            side: &|_, _, _| false,
+            rims: false,
+            zone: rules.zone,
+            size: 0.0,
+            surface: &surface,
+        };
+        let Some(Read::Holds(held)) = reader.read(&s, [0, 1, 2], &mut None) else {
+            panic!("not held");
+        };
+        // The long side's middle: `(1 - OFF) cos(pi / 6)` from the tube's centre.
+        let middle = s.at[0].midpoint(s.at[2]);
+        let off = 1.0 - (middle.x - 1.2);
+        assert!((off - (1.0 - (1.0 - OFF) * cos(PI / 6.0))).abs() < 1e-14);
+        assert!(held.sag >= off, "{} stated, {off} off", held.sag);
+        // No looser than its parts: the surface's circle, the turn round the axis, the gap.
+        let turn = 4.4 * sin(1e-4) * sin(1e-4);
+        assert!(held.sag <= 1.0 - cos(PI / 6.0) + turn + OFF + 1e-12);
+
+        // Where the surface has no point at a corner nothing is stated, a triangle within the
+        // resolution's zone included.
+        let reader = Reader {
+            zone: 10.0,
+            ..reader
+        };
+        assert!(matches!(
+            reader.read(&s, [0, 1, 2], &mut None),
+            Some(Read::Holds(_))
+        ));
+        s.uv[0].x = f64::NAN;
+        assert!(matches!(
+            reader.read(&s, [0, 1, 2], &mut None),
+            Some(Read::Fails)
+        ));
     }
 }

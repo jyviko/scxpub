@@ -4,7 +4,9 @@
 //! is split until none is shared: splitting one may lay the face on another.
 //!
 //! **Truth.** The mesh is closed, each side between two triangles, and every triangle of the
-//! torus and of the rod lies within the chord of its surface in closed form.
+//! torus and of the rod lies within the chord of its surface in closed form. No two triangles
+//! turn back over each other but where the solid's own edge is as sharp: two faces' triangles,
+//! each facing with its surface's closed-form normals.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -40,9 +42,10 @@ fn wrong(hole: f64, [x, z]: [f64; 2], rod: f64, op: BooleanOp, chord: f64) -> Op
         vertices: m.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
         triangles: m.triangles.clone(),
     };
-    // Across the cut the solid's own edge may be as sharp as a fold.
-    let mut bad = oracle::violations(&closed, oracle::Limits::default());
-    bad.retain(|v| !matches!(v, oracle::Violation::Fold { .. }));
+    let mut own = oracle::Surfaces {
+        face: Vec::new(),
+        normals: Vec::new(),
+    };
     let mut far = 0.0_f64;
     for (t, &f) in m.triangles.iter().zip(&m.face_of) {
         let on_ring = match body.face(scx_tess::face_id(f)).unwrap().surface() {
@@ -50,7 +53,21 @@ fn wrong(hole: f64, [x, z]: [f64; 2], rod: f64, op: BooleanOp, chord: f64) -> Op
             Surface::Cylinder(_) => false,
             other => panic!("{other:?}"),
         };
-        let [a, b, c] = t.map(|i| m.positions[i as usize]);
+        let at = t.map(|i| m.positions[i as usize]);
+        let [a, b, c] = at;
+        own.face.push(f.index());
+        own.normals.push(at.map(|q| {
+            let n = if on_ring {
+                let out = Vec3::new(q.x, q.y, 0.0);
+                q - (Point3::ORIGIN + out * ((1.0 + hole) / out.length()))
+            } else {
+                // The rod's wall faces the axis where the rod is taken away.
+                let out = Vec3::new(q.x - x, 0.0, q.z - z);
+                if op == BooleanOp::Subtract { -out } else { out }
+            };
+            let n = n / n.length();
+            [n.x, n.y, n.z]
+        }));
         for i in 0..=8 {
             for j in 0..=(8 - i) {
                 let q = a + (b - a) * (f64::from(i) / 8.0) + (c - a) * (f64::from(j) / 8.0);
@@ -64,6 +81,7 @@ fn wrong(hole: f64, [x, z]: [f64; 2], rod: f64, op: BooleanOp, chord: f64) -> Op
             }
         }
     }
+    let bad = oracle::body_violations(&closed, &own, oracle::Limits::default());
     (!bad.is_empty() || far > chord * (1.0 + 1e-9))
         .then(|| format!("{:?}, {far} off", &bad[..bad.len().min(4)]))
 }
@@ -75,6 +93,9 @@ fn a_ring_and_a_rod_across_it_are_meshed_coarsely() {
         (0.5, [0.5, 0.6], 1.2, BooleanOp::Intersect, 0.2),
         (0.5, [0.5, 0.6], 1.2, BooleanOp::Intersect, 0.4),
         (0.2, [0.5, 0.3], 0.8, BooleanOp::Intersect, 0.15),
+        // The rod taken away leaves a thin lip.
+        (0.2, [0.5, 0.6], 0.8, BooleanOp::Subtract, 0.25),
+        (0.2, [0.5, 0.6], 0.8, BooleanOp::Subtract, 0.4),
         // Holes wider than the tube, whose meshes the narrow holes' rules leave alone.
         (1.5, [0.5, 0.6], 1.2, BooleanOp::Intersect, 0.25),
         (1.5, [0.5, 0.6], 1.2, BooleanOp::Intersect, 0.4),

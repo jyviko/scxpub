@@ -1683,8 +1683,10 @@ fn meet<T>(
             asks.push(Again::split(a.face, a.side));
         }
         for &side in &met.doubled {
-            // The first curved one.
-            if let Some(face) = faces_on(&run.mesh, side).find(curved) {
+            // The first curved one held to its edges: a face filled leniently may have the side
+            // too, and splitting it there would leave the two that share it.
+            let held = |f: &FaceId| ids.binary_search(f).is_ok() && curved(f);
+            if let Some(face) = faces_on(&run.mesh, side).find(held) {
                 asks.push(Again::split(face, side));
             }
         }
