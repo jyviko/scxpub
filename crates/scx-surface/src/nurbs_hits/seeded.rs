@@ -13,7 +13,8 @@
 //!   each piece of `t` [`Search::job_ranges`] gives its patch (a NURBS curve's Bézier pieces
 //!   whose boxes meet the patch's, a conic's whole range), halved while it turns more than
 //!   [`LEAF_TURN_DEG`] or is more than twice the leaf's size, a half whose box misses the
-//!   leaf's dropped: the pin's leaf pairs of its curve and surface trees whose boxes meet.
+//!   leaf's dropped, and a pair whose boxes along their own shapes miss: the pin's leaf pairs of
+//!   its curve and surface trees whose boxes meet.
 //! - **Guesses** (`LocalSolve`): the leaf's middle and the piece's middle; where the piece's
 //!   box is more than twice the leaf's (`bigger`) the curve's foot of the leaf's middle point
 //!   first. The surface's point is then dropped to the curve's point by one tangent-plane step
@@ -55,6 +56,7 @@ use std::sync::Arc;
 
 use scx_algo::error::{EvalError, SolveError};
 use scx_algo::local_solve_nd::{BoundaryHandler, LocalSolveNd};
+use scx_algo::pseudo_box::{BoxBasis, PseudoBox};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::Budget;
 use scx_num::cert::{Licence, Proofs};
@@ -534,6 +536,12 @@ impl Search<'_> {
                         );
                         continue;
                     }
+                    // The pin's second test of a pair, its boxes each along its own shape: along
+                    // the axes the boxes of a leaf and of a curve that passes it aslant meet far
+                    // from any crossing.
+                    if leaf.turned.is_some_and(|b| self.passes(t, &b)) {
+                        continue;
+                    }
                     let [pu, pv] = job.clip;
                     let room = Cell {
                         u: pu,
@@ -752,6 +760,20 @@ impl Search<'_> {
     fn span_box(&self, t: Ivl) -> Option<Extent3d> {
         let p = self.c.point_over(t);
         Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
+    }
+
+    /// Whether the curve over `t` stays farther than the tolerance from the leaf in the box
+    /// `leaf`, told by a face plane of that box or of the piece's own, along its chord
+    /// (`pseudo_box.are_disjoint` in `SmCSIGlobalSolver::LocalSolve`). `false` where not told.
+    fn passes(&self, t: Ivl, leaf: &PseudoBox) -> bool {
+        let own = || {
+            let (points, rounding) = self.c.hull_points(t.lo, t.hi)?;
+            let (first, last) = (*points.first()?, *points.last()?);
+            let bow = *points.get(points.len() / 2)? - first;
+            let [x, y, z] = (last - first).make_unit_ortho_vectors(Some(bow)).ok()?;
+            PseudoBox::bounding(BoxBasis::new(*x, *y, *z)?, points)?.expanded(self.tol + rounding)
+        };
+        own().is_some_and(|b| b.are_disjoint(leaf))
     }
 
     /// `SmCSIGlobalSolver::LocalSolve` on one patch and one piece of the curve: the pin's

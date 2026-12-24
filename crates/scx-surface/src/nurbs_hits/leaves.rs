@@ -33,11 +33,13 @@ const OTHER_SIDE: f64 = 0.01;
 /// The key the leaves are kept under ([`Hulls::index`]): no search's, whose words are finite.
 const KEY: [u64; 5] = [u64::MAX; 5];
 
-/// A leaf: its uv box and the box of its control points.
+/// A leaf: its uv box, the box of its control points along the axes, and the one along its own
+/// plane (`BezierPatch::pseudo_box`), `None` where they have none.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Leaf {
     pub(super) uv: Extent2d,
     pub(super) bbox: Extent3d,
+    pub(super) turned: Option<PseudoBox>,
 }
 
 /// The leaves of each patch of a surface, made on the first ask for the patch.
@@ -106,6 +108,7 @@ impl Leaves {
                         out.push(Leaf {
                             uv: s.domain(),
                             bbox,
+                            turned: turned(&s),
                         });
                     }
                 }
@@ -120,7 +123,9 @@ impl Leaves {
         let (cu, cv) = (read.u_chord_height?, read.v_chord_height?);
         let (au, av) = (read.u_angle_deg?, read.v_angle_deg?);
         let d = s.domain();
-        let v = if self.height * self.height >= EFF_ZERO && across(s)? > self.height {
+        let v = if self.height * self.height >= EFF_ZERO
+            && turned(s)?.intervals()[2].length() > self.height
+        {
             if cu <= self.height && cv <= self.height && read.uv_chord_height? > self.height {
                 let m = s.jet::<1>(d.mid().to_array(), [Approach::Below; 2]).ok()?;
                 let size = |i, k| {
@@ -152,9 +157,9 @@ fn net_points(s: &NurbsSurface<3>) -> impl Iterator<Item = Point3> {
     s.points().points().iter().map(|&p| Point3::from(p))
 }
 
-/// How far the control points of `s` reach across its plane: the plane of the sums of its
-/// net's opposite sides (the pin's pseudo box, its third axis).
-fn across(s: &NurbsSurface<3>) -> Option<f64> {
+/// The box of the control points of `s` along its plane, that of the sums of its net's opposite
+/// sides, and across it, its third axis (the pin's pseudo box).
+fn turned(s: &NurbsSurface<3>) -> Option<PseudoBox> {
     let points: Vec<Point3> = net_points(s).collect();
     let (rows, cols) = (s.points().nrows(), s.points().ncols());
     let corner = |i: usize, j: usize| points.get(i * cols + j).copied();
@@ -167,8 +172,7 @@ fn across(s: &NurbsSurface<3>) -> Option<f64> {
     } else {
         BoxBasis::AXES
     };
-    let [_, _, z] = PseudoBox::bounding(basis, points)?.intervals().to_owned();
-    Some(z.length())
+    PseudoBox::bounding(basis, points)
 }
 
 #[cfg(test)]
