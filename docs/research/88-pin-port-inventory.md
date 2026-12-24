@@ -155524,10 +155524,13 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   largest size a refusal names; the rail stalls there and the net never turns back). The cone of a cell's normals took their directions by `Vec3::normalized`, which has none for a vector under
   1e-12. A cell's normal is as long as the cell is wide times how long it is, so every cell under about 1e-12 mm^2 had no cone at any halving, though its normals were known to
   2 parts in 10,000. The direction is now the vector over its length, its error counted as before.
+- No cone is given where a coefficient's squared length is 0, subnormal or not finite: a length read from it, and each cosine, may be of another direction
+  (`(a, a/2, 0)` and `(a, -a/2, 0)` at a = 2^-537 both read as X, 26.6 degrees off; review 1247I).
 - That face: undecided at its limit of 770,320 units before (and after 3,604,261 with none), no fold found at 514,991 now. 411,000 of those are eight slabs
   about the stall, four places each asked from both sides. The ten folds and nine sound sheets of PF7027's family read as they did.
 - Tests: `a_ball_rolled_round_a_bend_tighter_than_itself_folds` (r 1 round an ellipse whose least radius is 1/2; r 0.4 is clear),
-  `the_cone_of_short_normals_is_that_of_long_ones`; `a_round_at_a_pin_on_a_slope_folds_past_two` holds the sound round `Full` clean.
+  `the_cone_of_short_normals_is_that_of_long_ones`; `a_cone_of_normals_whose_squares_are_lost_is_none_or_holds_them`,
+  `a_round_s_face_that_folds_is_found_by_the_full_check` (scx-local: a blend's face on a net that folds, and one that does not); `a_round_at_a_pin_on_a_slope_folds_past_two` holds the sound round `Full` clean.
 - Every stored body with this search, 12-24: 7,456 bodies, 23 blend faces, 7,838 curved and 527 planar NURBS faces, none a fold, none undecided.
 - Cost: the replayed SolidCraft calls, instructions, release: main 3d3daf602f 1,804,193 M, this search 1,806,933 M (+0.15%), the same outcomes. The second was built on
   the older main abc695dc05, so the difference holds what main changed between the two. Before the cone was mended, blends asked or not came to the same within 0.02%. A round beside a stall is dear: the
