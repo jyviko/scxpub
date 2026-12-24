@@ -85,7 +85,7 @@ use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{creased_at, net_turns_back};
 
 use super::connect::SectionPoint;
-use super::crossing::{Necks, centred, crossing, named, turned_round};
+use super::crossing::{Necks, Walls, crossing_alone, named};
 use super::draft::DraftEnd;
 use super::error::{Crossed, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
@@ -519,16 +519,9 @@ fn uncapped_within(
     }
     let zone = cx.doc.resolution().zone().mm();
     let us = plan.cuts(&plan.plain.surface).us;
-    let found = Necks::of(centred(&plan, &us, zone)?, false);
+    let found = crossing_alone(&plan.asked(&us), true, zone)?;
     plan.neck(found, cx);
     let skin = &plan.plain.surface;
-    if let Some(at) = turned_round(skin, &us, zone) {
-        return Err(LoftError::Refused(LoftRefusal::WallsCross {
-            at,
-            how: Crossed::Walls,
-        })
-        .into());
-    }
     made(&plan, cx).map_err(|e| named(e, skin, &us, zone))
 }
 
@@ -570,7 +563,7 @@ fn loft_within(
         if marked {
             Ok(Necks::default())
         } else {
-            crossing(plan, zone, stop)
+            plan.crossing(zone, stop)
         }
     };
     let mut first = crossed(&plan);
@@ -665,13 +658,32 @@ fn loft_to_point_within(
     // PF1047).
     let mut plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
     plan.owe(cx);
-    let found = crossing(&plan, cx.doc.resolution().zone().mm(), cx.stop)?;
+    let found = plan.crossing(cx.doc.resolution().zone().mm(), cx.stop)?;
     plan.neck(found, cx);
     made(&plan, cx)
 }
 
 impl Plan {
-    /// Takes what [`crossing`] read of the necks: the places to end a lobe at, and
+    /// Its walls, cut at the rails `us`.
+    fn asked<'a>(&'a self, us: &'a [f64]) -> Walls<'a> {
+        Walls {
+            skin: &self.plain.surface,
+            us,
+            stations: &self.v,
+            points: [false, self.apex.is_some()],
+        }
+    }
+
+    /// [`crossing`](super::crossing::crossing) of its skin.
+    fn crossing(&self, zone: f64, stop: &Stop) -> Result<Necks, LoftError> {
+        let us = self.cuts(&self.plain.surface).us;
+        let level = self.placed.first().map(|on| on.n);
+        let last = self.placed.last().filter(|_| self.apex.is_none());
+        let caps = [level, last.map(|on| on.n)];
+        super::crossing::crossing(&self.asked(&us), &self.curves, caps, level, zone, stop)
+    }
+
+    /// Takes what [`crossing`](Self::crossing) read of the necks: the places to end a lobe at, and
     /// [`Owed::LoftNeck`] where it left one open.
     fn neck(&mut self, found: Necks, cx: &mut Cx<'_>) {
         self.necks = found.at;
@@ -720,15 +732,20 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
                 .warnings
                 .iter()
                 .copied()
-                .chain(faces.necks.iter().map(|&(v, at)| Warning {
-                    entity: Entity::Vertex(v),
-                    kind: WarningKind::Pinched {
-                        at: at.to_array().map(Mm::new),
-                    },
-                }))
+                .chain(faces.necks.iter().map(pinched))
                 .collect(),
         },
     })
+}
+
+/// The warning of a vertex two lobes of a loft share alone, and where it is.
+pub(super) fn pinched(&(v, at): &(VertexId, Point3)) -> Warning {
+    Warning {
+        entity: Entity::Vertex(v),
+        kind: WarningKind::Pinched {
+            at: at.to_array().map(Mm::new),
+        },
+    }
 }
 
 /// `sources` with each face's entry repeated for each of its `bands` (one face per band of a
@@ -1307,13 +1324,13 @@ impl Plan {
 }
 
 /// A loft's skin from one end or neck to the next.
-struct Lobe<'a> {
-    skin: Cow<'a, NurbsSurface<3>>,
+pub(super) struct Lobe<'a> {
+    pub(super) skin: Cow<'a, NurbsSurface<3>>,
     /// The point its last row is, where it ends in a neck.
-    tip: Option<Point3>,
+    pub(super) tip: Option<Point3>,
     /// How far (mm) a point of it is from the point of the whole skin at the same parameters, at
     /// most.
-    moved: f64,
+    pub(super) moved: f64,
 }
 
 /// `skin` cut at each of `necks`, its rows there drawn together to the point they are but for what
@@ -1322,7 +1339,10 @@ struct Lobe<'a> {
 /// A row drawn together moves the skin all along the lobe, not in the row alone: at the sections
 /// inside the lobe too. A point of the lobe is a mean of its control points by weights that are not
 /// changed, so it moves no farther than the control point that moves most ([`Lobe::moved`]).
-fn lobes<'a>(skin: &'a NurbsSurface<3>, necks: &[f64]) -> Result<Vec<Lobe<'a>>, MakeError> {
+pub(super) fn lobes<'a>(
+    skin: &'a NurbsSurface<3>,
+    necks: &[f64],
+) -> Result<Vec<Lobe<'a>>, MakeError> {
     if necks.is_empty() {
         return Ok(vec![Lobe {
             skin: Cow::Borrowed(skin),

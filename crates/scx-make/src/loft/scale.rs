@@ -21,13 +21,13 @@
 //!   sign at all: the wall runs through its centre, and comes back through it, which no section
 //!   asks for.
 //! - **One point.** The sign changes once between two sections turned half round to each other, or
-//!   between the last section and the point the loft ends in, which asks for neither sign. Two
+//!   between a section and the point the loft ends in next to it, which asks for neither sign. Two
 //!   solids share a point there, and each is a loft of its own that ends in it. Opposite signs on
 //!   either side of a stretch that has none prove an odd number of zeros in it, not one: it is one
 //!   where the numerator is proved to rise, or to fall, all along the stretch, and with it every
 //!   numerator whose coefficients are within the margin of its own. So is the zero at the point a
-//!   loft ends in the only one near it where the numerator runs down to it all along the last
-//!   stretch.
+//!   loft ends in the only one near it where the numerator runs to it all along the stretch
+//!   beside it.
 //! - **Unsure.** The sign is the same on both sides of a place where none is proved, or it changes
 //!   there and is not proved to change once. The slice is within the margin of a point there, or
 //!   the halving did not tell. Two solids that touch, a neck too narrow to tell and a crossing as
@@ -73,13 +73,14 @@ pub(super) enum Scale {
 /// What the scale of the slices of `skin` does between its sections at `stations`, in order;
 /// `None` where its slices are not proved copies of one shape to an eighth of `zone`.
 ///
-/// `point`: the last station is the point the loft ends in, where the scale is 0.
+/// `points`: whether the first station and the last are points the loft ends in, where the scale
+/// is 0.
 // perf: every control point read twice in interval arithmetic; the halving only where the rows'
 // own scales come near 0 (PF7644).
 pub(super) fn scale(
     skin: &NurbsSurface<3>,
     stations: &[f64],
-    point: bool,
+    points: [bool; 2],
     zone: f64,
 ) -> Option<Scale> {
     let copies = Copies::of(skin)?;
@@ -88,10 +89,17 @@ pub(super) fn scale(
     }
     let mut cells = copies.signs()?;
     let mut unsure = None;
-    if point && cells.last()?.sign.is_none() {
+    if points[1] && cells.last()?.sign.is_none() {
         // Down to the point it ends in, or through 0 before it as well.
         let end = cells.pop()?;
         if end.rises.is_none() || end.rises == cells.last()?.sign {
+            unsure = Some(f64::midpoint(end.from, end.to));
+        }
+    }
+    if points[0] && cells.first()?.sign.is_none() {
+        // Up from it, the same.
+        let end = cells.remove(0);
+        if end.rises.is_none() || end.rises != cells.first()?.sign {
             unsure = Some(f64::midpoint(end.from, end.to));
         }
     }
@@ -469,8 +477,9 @@ mod tests {
     fn a_touch_is_neither_a_neck_nor_a_crossing() {
         for angle in [0.0, 0.3] {
             for knots in [&[][..], &[0.5], &[A], &[A, A], &[0.2, A, 0.7]] {
-                let of =
-                    |e: f64| scale(&skin(e, angle, knots, 0.0), &[0.0, 1.0], false, ZONE).unwrap();
+                let of = |e: f64| {
+                    scale(&skin(e, angle, knots, 0.0), &[0.0, 1.0], [false; 2], ZONE).unwrap()
+                };
                 for e in [0.0, TINY, -TINY] {
                     let Scale::Unsure(at) = of(e) else {
                         panic!("{angle} {knots:?} {e} {:?}", of(e));
@@ -517,7 +526,7 @@ mod tests {
         let across = [0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0];
         let of = |s: f64| {
             let rows = [(1.0, 1.0), (s, small), (s, small), (1.0, 1.0)];
-            scale(&squares(&rows, &across, 1), &[0.0, 1.0], false, ZONE)
+            scale(&squares(&rows, &across, 1), &[0.0, 1.0], [false; 2], ZONE)
         };
         assert_eq!(of(1.0), Some(Scale::Open));
         assert_eq!(of(0.1), Some(Scale::Open));
@@ -536,7 +545,7 @@ mod tests {
         for e in [0.0, TINY, -TINY] {
             let rows = [(0.25 + e, 1.0), (-0.25 + e, 1.0), (0.25 + e, 1.0)];
             let skin = squares(&rows, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 2);
-            let got = scale(&skin, &[0.0, 1.0], false, ZONE);
+            let got = scale(&skin, &[0.0, 1.0], [false; 2], ZONE);
             assert!(
                 matches!(got, Some(Scale::Unsure(at)) if (at - 0.5).abs() < 1.0e-5),
                 "{e} {got:?}"
@@ -553,7 +562,7 @@ mod tests {
         let across = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
         let of = |rows: [f64; 4]| {
             let rows = rows.map(|s| (s, 1.0));
-            scale(&squares(&rows, &across, 3), &[0.0, 1.0], false, ZONE)
+            scale(&squares(&rows, &across, 3), &[0.0, 1.0], [false; 2], ZONE)
         };
         let got = of([1.0 - 3.0 * h, -1.0 - h, 1.0 + h, -1.0 + 3.0 * h]);
         assert!(
@@ -576,7 +585,7 @@ mod tests {
             let c = 1.0 / other;
             let rows = [(1.0, 1.0), (0.5 - 0.5 * c, 1.0), (0.0, 1.0)];
             let skin = squares(&rows, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 2);
-            scale(&skin, &[0.0, 1.0], true, ZONE).unwrap()
+            scale(&skin, &[0.0, 1.0], [false, true], ZONE).unwrap()
         };
         let Scale::Points { at, exact: true } = of(0.8) else {
             panic!("{:?}", of(0.8))
@@ -585,6 +594,20 @@ mod tests {
         assert_eq!(of(1.5), Scale::Open);
         let near = of(1.0 - 1.0 / f64::from(1_u32 << 30));
         assert!(matches!(near, Scale::Unsure(at) if at > 0.999), "{near:?}");
+        // From the point on, the same.
+        let from = |other: f64| {
+            let c = 1.0 / other;
+            let rows = [(0.0, 1.0), (0.5 - 0.5 * c, 1.0), (1.0, 1.0)];
+            let skin = squares(&rows, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 2);
+            scale(&skin, &[0.0, 1.0], [true, false], ZONE).unwrap()
+        };
+        let Scale::Points { at, exact: true } = from(0.8) else {
+            panic!("{:?}", from(0.8))
+        };
+        assert!(at.len() == 1 && (at[0] - 0.2).abs() < 1.0e-12, "{at:?}");
+        assert_eq!(from(1.5), Scale::Open);
+        let near = from(1.0 - 1.0 / f64::from(1_u32 << 30));
+        assert!(matches!(near, Scale::Unsure(at) if at < 0.001), "{near:?}");
     }
 
     /// The Bernstein coefficients hold the spline they are taken from, at every place.
@@ -615,12 +638,12 @@ mod tests {
     /// of a narrower one nothing is said.
     #[test]
     fn a_neck_within_what_the_slices_differ_by_is_undecided() {
-        let of = |e: f64| scale(&skin(e, 0.3, &[0.5], 1.0e-7), &[0.0, 1.0], false, ZONE);
+        let of = |e: f64| scale(&skin(e, 0.3, &[0.5], 1.0e-7), &[0.0, 1.0], [false; 2], ZONE);
         assert!(matches!(of(0.0), Some(Scale::Unsure(_))), "{:?}", of(0.0));
         assert_eq!(of(1.0e-6), Some(Scale::Open));
         assert!(matches!(of(-1.0e-6), Some(Scale::Crosses(_))));
         let rough = skin(-1.0e-2, 0.0, &[], 1.0e-4);
-        assert_eq!(scale(&rough, &[0.0, 1.0], false, ZONE), None);
+        assert_eq!(scale(&rough, &[0.0, 1.0], [false; 2], ZONE), None);
     }
 
     /// The same skin read with a section between the two zeros: that section is turned half round
@@ -628,13 +651,14 @@ mod tests {
     #[test]
     fn sections_turned_half_round_change_its_sign_once() {
         let s = skin(-0.04, 0.0, &[], 0.0);
-        let Some(Scale::Points { at, exact: true }) = scale(&s, &[0.0, A, 1.0], false, ZONE) else {
+        let Some(Scale::Points { at, exact: true }) = scale(&s, &[0.0, A, 1.0], [false; 2], ZONE)
+        else {
             panic!("no points")
         };
         assert_eq!(at.len(), 2);
         assert!((at[0] - (A - 0.2)).abs() < 1.0e-12, "{at:?}");
         assert!((at[1] - (A + 0.2)).abs() < 1.0e-12, "{at:?}");
-        let crossed = scale(&s, &[0.0, 1.0], false, ZONE);
+        let crossed = scale(&s, &[0.0, 1.0], [false; 2], ZONE);
         assert!(matches!(crossed, Some(Scale::Crosses(_))), "{crossed:?}");
     }
 }

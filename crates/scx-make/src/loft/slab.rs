@@ -160,7 +160,8 @@ pub(super) fn skinned(
     if to_point && sinks(&chords.surface, (slab.origin, slab.n), zone) {
         let owed = if apart(&level.surface, slab.n) {
             None
-        } else if let Some(Scale::Points { .. }) = scale(&level.surface, &slab.heights, true, zone)
+        } else if let Some(Scale::Points { .. }) =
+            scale(&level.surface, &slab.heights, [false, true], zone)
         {
             // Copies of one section, each at a height of its own, and one or more of them a point:
             // the lobes between are embedded, and `super::crossing` puts a vertex there (PF7206).

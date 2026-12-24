@@ -451,7 +451,7 @@ fn chain_sheet(
             end: Vec::new(),
             walls: vec![vec![walls]],
             corners: Vec::new(),
-            warnings: Vec::new(),
+            warnings: sheet.faces.warnings,
             basis: Some(Basis::Sampled {
                 owed: Owed::PathSkin,
             }),

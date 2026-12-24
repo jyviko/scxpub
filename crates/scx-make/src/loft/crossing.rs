@@ -41,10 +41,9 @@ use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::build::Plan;
 use super::error::{Crossed, LoftDefect, LoftError, LoftRefusal};
 use super::grid::mean;
 use super::lies_back::{CapPlane, height};
@@ -67,40 +66,52 @@ const HALVED: u32 = 4;
 /// near its own section a wall is looked at that runs along the end face.
 const NEARER: usize = 12;
 
-/// Refuses the solid loft `plan` whose skin is proved to cross an end face
+/// A loft's walls, as they are asked whether they cross.
+pub(super) struct Walls<'a> {
+    pub(super) skin: &'a NurbsSurface<3>,
+    /// The rails, the ends of the skin among them; the first and the last are one where the
+    /// sections are closed.
+    pub(super) us: &'a [f64],
+    /// The sections' parameters across the skin.
+    pub(super) stations: &'a [f64],
+    /// Whether the first section and the last are points.
+    pub(super) points: [bool; 2],
+}
+
+/// Refuses a solid loft of closed sections `curves` whose skin is proved to cross an end face
 /// ([`LoftRefusal::BackThroughEnd`]), to shrink to a segment between them ([`LoftRefusal::Pinched`]),
 /// to turn inside out between level sections ([`LoftRefusal::TurnsOver`]),
 /// or to have neighbouring walls that cross at the rail they share, or a wall that runs through its
 /// own centre ([`LoftRefusal::WallsCross`]); the [module](self) has the rules. Gives the
 /// loft's necks: where it is to be two solids that share a point, and what it owes.
+///
+/// `caps` are the unit normals of the end faces the walls may not come through, and `level` that of
+/// the first section; a skin whose rows are not level in it is not read for turning over.
 // perf: the heights of the skin's inner control points over each end plane, and three curves
 // read at `RAIL_PARTS` places a span for each rail; more only for a skin that reaches an end
 // plane between the sections (PF6872), and there only its spans near the end face (PF7656).
-pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<Necks, LoftError> {
-    let skin = &plan.plain.surface;
+pub(super) fn crossing(
+    walls: &Walls<'_>,
+    curves: &CompatibleCurves<3>,
+    caps: [Option<Vec3>; 2],
+    level: Option<Vec3>,
+    zone: f64,
+    stop: &Stop,
+) -> Result<Necks, LoftError> {
+    let &Walls { skin, us, .. } = walls;
     let lost = || LoftError::Defect(LoftDefect::Matching);
-    let ends = [
-        (0, plan.placed.first()),
-        (
-            plan.placed.len().saturating_sub(1),
-            plan.placed.last().filter(|_| plan.apex.is_none()),
-        ),
-    ];
-    for (k, on) in ends {
-        let Some(on) = on else { continue };
+    for (k, n) in [0, curves.count().saturating_sub(1)].into_iter().zip(caps) {
+        let Some(n) = n else { continue };
         stop.check().map_err(LoftError::Stopped)?;
-        let section = plan.curves.curve(k).ok_or_else(lost)?;
-        if let Some(cap) = CapPlane::new(&section, on.n)
+        let section = curves.curve(k).ok_or_else(lost)?;
+        if let Some(cap) = CapPlane::new(&section, n)
             && through(skin, &section, &cap, k == 0, zone)
         {
             return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
         }
     }
     stop.check().map_err(LoftError::Stopped)?;
-    // The first section's level; a skin whose rows are not level in it is not read for turning over.
-    let level = plan.placed.first().map(|on| on.n);
-    let us = plan.cuts(skin).us;
-    let copies = centred(plan, &us, zone)?;
+    let copies = centred(walls, zone)?;
     let neck = match faulty(skin, level, zone) {
         Some(Fault::Pinched(pinch)) if pinch.along => {
             return Err(LoftError::Refused(LoftRefusal::Pinched { at: pinch.at }));
@@ -110,8 +121,8 @@ pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<Necks, Lof
         }
         neck => neck.is_some(),
     };
-    let on = rails(skin, &us);
-    let crossed = swapped(skin, &us, &on, zone).or_else(|| reversed(skin, &us, &on, zone));
+    let on = rails(skin, us);
+    let crossed = swapped(skin, us, &on, zone).or_else(|| reversed(skin, us, &on, zone));
     if let Some(at) = crossed {
         return Err(LoftError::Refused(LoftRefusal::WallsCross {
             at,
@@ -148,13 +159,41 @@ impl Necks {
     }
 }
 
-/// What the scale of the slices of `skin` does between the sections of `plan`, where they are
-/// copies of one shape; refused where the wall is proved to run through its centre and back.
-pub(super) fn centred(plan: &Plan, us: &[f64], zone: f64) -> Result<Option<Scale>, LoftError> {
-    let found = scale(&plan.plain.surface, &plan.v, plan.apex.is_some(), zone);
+/// [`crossing`] for walls with no end faces, `round` where the sections are closed: refused where
+/// they run through their centre, or those beside a straight one that turns round cross
+/// ([`LoftRefusal::WallsCross`]).
+///
+/// An open sheet that is flat is not asked: where its sides cross it is refused by its width
+/// ([`named`]).
+pub(super) fn crossing_alone(
+    walls: &Walls<'_>,
+    round: bool,
+    zone: f64,
+) -> Result<Necks, LoftError> {
+    let &Walls { skin, us, .. } = walls;
+    if !round && flat(skin, 0, skin.points().nrows().saturating_sub(1), zone) {
+        return Ok(Necks::default());
+    }
+    let found = Necks::of(centred(walls, zone)?, false);
+    let turned = round
+        .then(|| reversed(skin, us, &rails(skin, us), zone))
+        .flatten();
+    match turned {
+        Some(at) => Err(LoftError::Refused(LoftRefusal::WallsCross {
+            at,
+            how: Crossed::Walls,
+        })),
+        None => Ok(found),
+    }
+}
+
+/// What the scale of the slices of `walls` does between the sections, where they are copies of one
+/// shape; refused where the wall is proved to run through its centre and back.
+fn centred(walls: &Walls<'_>, zone: f64) -> Result<Option<Scale>, LoftError> {
+    let found = scale(walls.skin, walls.stations, walls.points, zone);
     match found {
         Some(Scale::Crosses(v)) => Err(LoftError::Refused(LoftRefusal::WallsCross {
-            at: [us.first().copied().unwrap_or(0.0), v],
+            at: [walls.us.first().copied().unwrap_or(0.0), v],
             how: Crossed::Centre,
         })),
         _ => Ok(found),
@@ -351,12 +390,6 @@ pub(super) fn parts(w: &[f64], count: u32) -> impl Iterator<Item = f64> + use<> 
         w.last().copied().unwrap_or(0.0),
     );
     (0..count).map(move |i| a + (b - a) * f64::from(i) / f64::from(count))
-}
-
-/// The place on `skin`, of the rails `us`, at which the walls beside a straight one that turns round
-/// are proved to cross ([`super::reverse`]).
-pub(super) fn turned_round(skin: &NurbsSurface<3>, us: &[f64], zone: f64) -> Option<[f64; 2]> {
-    reversed(skin, us, &rails(skin, us), zone)
 }
 
 /// The refusal `e` of walls alone, a flat one whose two rails cross by the one name it has in a
