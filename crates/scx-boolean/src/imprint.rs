@@ -772,10 +772,15 @@ fn stated_record(cert: Cert) -> Result<Arc<Recorded>, BooleanError> {
 }
 
 /// What a closed form proves of a curve the section stands within `near` of
-/// ([`scx_ssi::analytic::IntersectionCurve::near`]), by interval arithmetic.
-const fn near_cert(near: Length) -> Cert {
+/// ([`scx_ssi::analytic::IntersectionCurve::near`]), by interval arithmetic: with `faces`, only
+/// that the curve is so near each of them.
+const fn near_cert(near: Length, faces: bool) -> Cert {
     Cert {
-        claim: Claim::CurveToIntersection,
+        claim: if faces {
+            Claim::CurveOnSurfaces
+        } else {
+            Claim::CurveToIntersection
+        },
         bound: near,
         method: Method::Interval,
         reads: Reads::NONE,
@@ -1025,6 +1030,22 @@ fn planes_shift([m, n]: [Vec3; 2], [a, b]: [f64; 2]) -> Option<f64> {
         .div_ulp(across.enclosure().sqrt_ulp())
         .hi;
     far.is_finite().then_some(far)
+}
+
+/// How far the ellipse a plane cuts from a cylinder moves, at most, where the plane moves by up to
+/// `flat` and the wall by up to `wall` (row PF8537): `(flat + wall) / |n . a|`, `n` the plane's unit
+/// normal and `a` the axis. A point of the moved crossing goes back to the cylinder along its radius
+/// (up to `wall`, which leaves the plane by `|sin|` of that, `cos = n . a`) and then to the plane
+/// along the axis: `sqrt(wall^2 + ((flat + wall |sin|) / |cos|)^2)`, no more than the figure. `None`
+/// where the plane is along the axis to rounding.
+fn slant_shift(n: Vec3, a: Vec3, [flat, wall]: [f64; 2]) -> Option<f64> {
+    // The dot product's rounding, and the unit vectors'.
+    let least = n.dot(a).abs() - 1e-15;
+    let far = Ivl::from(flat)
+        .add_ulp(Ivl::from(wall))
+        .div_ulp(Ivl::from(least))
+        .hi;
+    (least > 0.0 && far.is_finite()).then_some(far)
 }
 
 /// The record of a crossing whose curve `r` states within its bound of each face
@@ -1504,7 +1525,7 @@ impl Build<'_> {
                 None => s
                     .stated
                     .map(|st| st.curve.cert(Reads::NONE))
-                    .or_else(|| (s.near > Length::ZERO).then(|| near_cert(s.near)))
+                    .or_else(|| (s.near > Length::ZERO).then(|| near_cert(s.near, s.near_faces)))
                     .map(stated_record)
                     .transpose()?,
             };
@@ -1686,17 +1707,31 @@ impl Build<'_> {
     /// the planes' line. The bounds are over the whole faces, so the figure may be larger than the
     /// distance along this section.
     ///
-    /// The debt where no finite bound is proved, and `None` for any other section. One of a cylinder
-    /// or a torus read keeps its distance from each face: two equal tubes that cross touch where
-    /// their two sections meet, and beside a touch the faces' own crossing may lie any way off.
+    /// A closed section of a plane and a cylinder read is moved by [`slant_shift`] (row PF8537): the
+    /// wall `3e-6` off its cylinder, cut 75 degrees off square, crosses `1.2e-5` from the ellipse.
+    ///
+    /// The debt where no finite bound is proved of two planes, and `None` for any other section. Any
+    /// other of a cylinder or a torus read keeps its distance from each face, which is all its
+    /// record claims: two equal tubes that cross touch where their two sections meet, and beside a
+    /// touch the faces' own crossing may lie any way off; so it may beside the line where a plane
+    /// along the axis nearly touches the wall.
     fn read_shift(ff: &FaceFace, s: &crate::faceface::Section) -> Option<Result<Accuracy, Owed>> {
         if s.contact != Contact::Transversal || s.sampled.is_some() {
             return None;
         }
-        let ([Surface::Plane(a), Surface::Plane(b)], g) = ff.readings.get(&s.faces)? else {
-            return None;
+        let shift = match ff.readings.get(&s.faces)? {
+            ([Surface::Plane(a), Surface::Plane(b)], g) => {
+                planes_shift([a, b].map(|p| p.frame().z().into()), *g)
+            }
+            ([Surface::Plane(p), Surface::Cylinder(c)], [flat, wall])
+            | ([Surface::Cylinder(c), Surface::Plane(p)], [wall, flat])
+                if matches!(s.curve, Curve::Circle(_) | Curve::Ellipse(_)) =>
+            {
+                let [n, a] = [p.frame(), c.frame()].map(|f| f.z().into());
+                Some(slant_shift(n, a, [*flat, *wall])?)
+            }
+            _ => return None,
         };
-        let shift = planes_shift([a, b].map(|p| p.frame().z().into()), *g);
         let acc = shift.and_then(|d| {
             let d = scx_num::interval::round_up(d + s.near.mm());
             Accuracy::new(Length::from_mm(d))
@@ -4921,6 +4956,54 @@ mod next_foot_tests {
         }
         assert!(normals[0].dot(normals[1]) < -0.999, "{normals:?}");
         assert!(normals[0].dot(normals[2]) > 0.999, "{normals:?}");
+    }
+}
+
+#[cfg(test)]
+mod slant_shift_tests {
+    use super::*;
+
+    /// The figure holds of points taken on a moved plane and a moved wall, and is reached where the
+    /// plane is square to the axis or leans (row PF8537).
+    #[test]
+    fn a_leaning_plane_moves_its_ellipse_by_no_more() {
+        let (axis, r) = (Vec3::new(0.0, 0.0, 1.0), 1.0_f64);
+        for lean in [0.0_f64, 0.5, 1.0, 1.4] {
+            let (sin, cos) = scx_num::fmath::sin_cos(lean);
+            let n = Vec3::new(sin, 0.0, cos);
+            for [flat, wall] in [[0.0, 1e-3], [1e-3, 0.0], [2e-4, 1e-3]] {
+                let far = slant_shift(n, axis, [flat, wall]).unwrap();
+                let mut most = 0.0_f64;
+                for (e, d) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                    for k in 0..64 {
+                        let u = f64::from(k) * TAU / 64.0;
+                        let at = |r: f64, h: f64, u: f64| {
+                            let (su, cu) = scx_num::fmath::sin_cos(u);
+                            let x = r * cu;
+                            Vec3::new(x, r * su, (h - x * sin) / cos)
+                        };
+                        let q = at(r + e * wall, d * flat, u);
+                        let near = (-400..=400)
+                            .map(|j| (q - at(r, 0.0, u + f64::from(j) * 5e-5)).length())
+                            .fold(f64::INFINITY, f64::min);
+                        // The samples' own rounding.
+                        assert!(
+                            near <= far + 1e-14,
+                            "{lean} {flat} {wall}: {near:e} > {far:e}"
+                        );
+                        most = most.max(near);
+                    }
+                }
+                assert!(
+                    most >= 0.7 * far,
+                    "{lean} {flat} {wall}: {most:e} of {far:e}"
+                );
+            }
+        }
+        assert_eq!(
+            slant_shift(axis, Vec3::new(1.0, 0.0, 0.0), [0.0, 1e-6]),
+            None
+        );
     }
 }
 

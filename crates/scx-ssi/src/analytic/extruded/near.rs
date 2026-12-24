@@ -65,6 +65,8 @@ pub(in crate::analytic) fn near_rulings(
                     v: [se.min().y, se.max().y],
                     v_at: 0.0,
                     off: 0.0,
+                    held: 0.0,
+                    read: 0.0,
                     swapped: false,
                     net: None,
                 };
@@ -153,11 +155,11 @@ fn on_sweep(sweep: &Sweep<'_>, (n, p0): (Vec3, Point3), tol: f64) -> Option<Vec<
     let dom = c.domain();
     let k = n.dot(sweep.along);
     let climb = v0.abs().max(v1.abs()) * k.abs();
-    // The wall stands up to `off` from the sweep read: a net that is none (a cone's) is not asked.
-    let tol = tol - sweep.off;
+    // The wall stands up to `held` from the sweep read: a net that is none (a cone's) is not asked.
+    let tol = tol - sweep.held;
     let asked =
         tol > 0.0 && dom.min() <= u0 && u1 <= dom.max() && u0 < u1 && v0 < v1 && climb.is_finite();
-    if !asked || parallel::apart(sweep, n, p0, tol + climb + 2.0 * sweep.off) {
+    if !asked || parallel::apart(sweep, n, p0, tol + climb + 2.0 * sweep.held) {
         return None;
     }
     let normal = n.normalized()?;

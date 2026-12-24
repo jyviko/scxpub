@@ -147,6 +147,8 @@ pub(crate) struct Cut {
     pub(crate) stated: Option<Stated>,
     pub(crate) sampled: Option<Arc<Recorded>>,
     near: Length,
+    /// [`Section::near_faces`].
+    near_faces: bool,
     /// The tool's own open boundary edge lying in the face (a wall standing on a floor,
     /// PF5167): it has no other side, so it is a cut wherever it is ([`crate::grazing`]).
     pub(crate) open: bool,
@@ -532,6 +534,7 @@ pub(crate) fn cuts_of<'a>(
                 stated: s.stated,
                 sampled: s.sampled,
                 near: s.near,
+                near_faces: s.near_faces,
                 open: false,
             });
         }
@@ -590,6 +593,7 @@ pub(crate) fn cuts_of<'a>(
                 stated: None,
                 sampled: None,
                 near: Length::ZERO,
+                near_faces: false,
                 open,
             });
         }
@@ -677,6 +681,7 @@ fn own_joins(
                 stated: None,
                 sampled: None,
                 near: Length::ZERO,
+                near_faces: false,
                 open,
             },
         });
@@ -746,6 +751,7 @@ pub(crate) fn imprinted(
                 stated: c.stated,
                 gaps: [c.gap, None],
                 near: c.near,
+                near_faces: c.near_faces,
             })
             .collect(),
         ..FaceFace::default()

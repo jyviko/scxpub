@@ -161572,3 +161572,38 @@ finished body no longer said it.
   of faces, its join of two edges, and a net read as an analytic face (`analytics.rs`).
 - **Kept already** (read): `transform`, `reverse`, `restate_surface`, the joins of edges and uses (`larger`, `joined_bound`, `kept_run_on`, `spanning`), `split_edge`, `merge_edge`.
 - **Not reached.** Callers outside `scx-brep` that take loops from `exact_loops` or `fitted_loops` and set them on a face themselves still decide alone what is kept.
+
+## PF8537 as built (2026-12-24)
+
+A net a little off the cylinder or the extrusion it is read as crosses a leaning plane farther from
+the ideal section than it stands from that surface: over the cosine of the lean. A rod of radius 1
+written as a net and dented by `3e-6` was cut by a plane `60` degrees off square, and the edge was
+certified within `3.0e-6` of the crossing (`Claim::CurveToIntersection`) while it lay `6.0e-6` from
+it; at `75` degrees `1.16e-5`. The bodies were right, each curve within its bound of both faces.
+Three writers:
+
+| writer | was | is |
+|---|---|---|
+| `scx_ssi::analytic::extruded` `carried` (a plane across the sweep) | the net's offset from the sweep | the curve as written, below |
+| `extruded::parallel` (a plane along the sweep) | the heights over the plane, claimed of the crossing | the same figure, claimed of each surface only (`IntersectionCurve::on_surfaces`, `Section::near_faces`) |
+| `Build::read_shift` (a net read as a cylinder, a plane; a closed section) | the larger gap | `slant_shift`: the two gaps' sum over `|n . a|` |
+
+`carried` pays for the curve it writes: the net's offset, each point's rounding off its ruling, and
+the move of a closed curve's last point and weight onto its first, against the wall; the final
+points' own distance from the plane, against the plane. The larger is claimed of the two surfaces,
+and the sum times `|E| / |n . E|` (`crossing_shift`, an oblique projection's norm) of their
+crossing. A square closed over a gap of `2.6e-12` with an offset of `5.7e-14` was off its last wall
+by more than ten times the offset. Both are read of the points the curve is evaluated from, its stored
+numerators over its weights: a weight near the least double loses what the point holds. Past the
+net's knots the end piece runs on and is no convex combination of its columns, so the net's offset
+is taken `1 + 2 r` times, `r` the overrun in that piece's lengths, with the weights' share grown
+alike (`ruled_by`). What is grown is an outward bound of the net as stored, its numerators divided in intervals: weights of 3 at
+`y = 65536` hid `4.9e-12` in that division, `2.0e-5` four million lengths up. A sweep it takes past
+the tolerance goes to the general method. Every decision reads that bound: a section is told
+`Empty` only past the tolerance, the bound and the heights' own rounding together, and a plane along a sweep the
+bound does not hold for leaves the whole wall open. An exact extrusion with nothing closed states nothing, as every
+closed form.
+
+Open: any other section of a net read as a cylinder or a torus (a plane along the axis, two
+cylinders, a torus) states its distance from each face, as its claim says. Beside a touch no finite
+figure is known: two equal tubes that cross touch where their two ellipses meet.

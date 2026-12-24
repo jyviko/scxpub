@@ -140,6 +140,9 @@ pub(crate) struct Section {
     /// answer to a near one ([`IntersectionCurve::near`]): the edge's recorded accuracy. Zero
     /// for every other curve.
     pub(crate) near: Length,
+    /// Whether `near` is proved only of the curve's distance from each face, not from their
+    /// crossing ([`IntersectionCurve::on_surfaces`], PF8537).
+    pub(crate) near_faces: bool,
     /// The record of a curve taken by the pin's sampled span test (BO40): its sampled
     /// deviation, [`Basis::Sampled`] owing what the test names (`Owed::TracedSpan`, or
     /// `Owed::TangentContact` where the surfaces touch on it, `PT13f`); `None` for a certified or
@@ -3925,6 +3928,7 @@ fn loop_of(c: &IntersectionCurve, reach: f64) -> Loop {
             Loop::Closed(Box::new(IntersectionCurve {
                 curve: Curve::Nurbs(Arc::new(n)),
                 near: c.near + Length::from_mm(moved),
+                on_surfaces: c.on_surfaces.map(|d| d + Length::from_mm(moved)),
                 pcurves: [None, None],
                 ..c.clone()
             }))
@@ -11062,6 +11066,7 @@ fn sections(
                     stated,
                     gaps: c.pcurves.each_ref().map(|p| p.as_ref().map(|p| p.gap)),
                     near: c.near,
+                    near_faces: c.on_surfaces.is_some_and(|d| d >= c.near),
                 });
             }
         }
