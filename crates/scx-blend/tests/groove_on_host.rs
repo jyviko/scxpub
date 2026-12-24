@@ -616,6 +616,18 @@ fn a_turned_slits_rail_that_leaves_the_toruss_window_is_united() {
     }
 }
 
+/// Row `PF8437`: a slit turned by 0.001 degrees, whose two parts' rails cross at the groove's root
+/// at 0.24 radians and `3e-6` apart. Each of the four faces beside them finds that one crossing at
+/// a place of its own, `2.1e-5` apart in all, and the union was refused as a chain spread past twice
+/// the reach. Volume by the ray integral of the two chamfered parts' union, outside the kernel, at
+/// 200 rays by 1000; the tilt's sign only mirrors the slit.
+#[test]
+fn a_barely_turned_slits_rails_cross_once_at_the_root() {
+    for tilt in [0.001, -0.001] {
+        turned_at_union(tilt, (7.0, 10.0), 0.599_512, Proofs::Sample, 69_068.073_453);
+    }
+}
+
 /// [`a_turned_slits_bevels_trim_each_other_where_they_meet`]'s slit at 15 degrees, past the wrap,
 /// cut and chamfered under Prove.
 #[test]
