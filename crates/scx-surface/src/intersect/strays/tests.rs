@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! A curve that leaves the tolerance between two places it is near the surface.
 
-use core::f64::consts::{FRAC_PI_4, PI, SQRT_2, TAU};
+use core::f64::consts::{FRAC_PI_3, FRAC_PI_4, PI, SQRT_2, TAU};
 
 use super::super::{
     Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Path, Shape, Target, curve_on_surface,
@@ -1234,27 +1234,171 @@ fn a_circle_over_the_axis_meets_a_wall_where_its_places_are_near() {
     assert!(over > 100 && met > 300, "{over} {met}");
 }
 
-/// The contacts of a circle with the torus of tube 0.01 about z, `big` from it, from `lo` over `long`.
-fn on_thin(big: f64, circle: &Curve, [lo, long]: [f64; 2], back: Sense) -> Vec<(f64, Contact)> {
-    let mm = Length::from_mm;
-    let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
-    let torus = Torus::new(Frame::WORLD, mm(big), mm(0.01), back).unwrap();
-    let hits = intersect_curve(
+/// The contacts of a circle with the torus of radii `big` and `small` about z, over `over`, an end where
+/// `apart` known to be apart from it; each in the extent asked and within the tolerance of the wall, by
+/// the hit's own parameter.
+fn on_torus(
+    [big, small]: [f64; 2],
+    circle: &Curve,
+    over: [f64; 2],
+    apart: [bool; 2],
+    back: Sense,
+) -> Result<Vec<(f64, Contact)>, SurfaceError> {
+    let (mm, q) = (Length::from_mm, 1e-5);
+    let of = |[a, b]: [f64; 2]| Extent1d::new(a, b).unwrap();
+    let torus = Torus::new(Frame::WORLD, mm(big), mm(small), back).unwrap();
+    let hits = super::super::intersect_curve_apart(
         circle,
-        &of(lo, lo + long),
+        &of(over),
         &Surface::Torus(torus),
-        &Extent2d::from_intervals(of(0.0, 1.0), of(0.0, 1.0)),
-        Resolution::new(mm(1e-5)).unwrap(),
+        &Extent2d::from_intervals(of([0.0, 1.0]), of([0.0, 1.0])),
+        Resolution::new(mm(q)).unwrap(),
+        apart,
         &mut Budget::unlimited(),
         &Stop::new(),
-    );
-    let hits = hits.unwrap_or_else(|e| panic!("{big} {circle:?}: {e:?}"));
-    hits.iter()
-        .map(|h| match h {
-            CurveSurfaceHit::Point { t, contact, .. } => (*t, *contact),
-            CurveSurfaceHit::Overlap { .. } => panic!("{big} {circle:?}: {h:?}"),
-        })
-        .collect()
+    )
+    .inspect_err(|e| {
+        let SurfaceError::Undecided { t } = e else {
+            panic!("{big} {circle:?} {over:?}: {e:?}")
+        };
+        assert!(over[0] <= *t && *t <= over[1], "{over:?}: {t}");
+    })?;
+    let told = hits.iter().map(|h| {
+        let CurveSurfaceHit::Point { t, contact, .. } = h else {
+            panic!("{big} {circle:?}: {h:?}")
+        };
+        let p = circle.point(*t);
+        let d = fmath::hypot(fmath::hypot(p.x, p.y) - big, p.z) - small;
+        assert!(
+            over[0] <= *t && *t <= over[1],
+            "{big} {circle:?} {over:?}: {t}"
+        );
+        assert!(d.abs() <= q, "{big} {circle:?} {over:?}: {t} at {d}");
+        (*t, *contact)
+    });
+    Ok(told.collect())
+}
+
+/// The contacts of a circle with the torus of tube 0.01 about z, `big` from it, from `lo` over `long`.
+fn on_thin(big: f64, circle: &Curve, [lo, long]: [f64; 2], back: Sense) -> Vec<(f64, Contact)> {
+    on_torus([big, 0.01], circle, [lo, lo + long], [false; 2], back)
+        .unwrap_or_else(|e| panic!("{big} {circle:?}: {e:?}"))
+}
+
+/// A circle that passes a torus's wall once in an arc whose parameters stand far from nothing, where two
+/// neighbouring ones are up to a thousandth of a turn apart: the parameter given is in the arc and its place
+/// within the tolerance, or the place is undecided (t2, 1241Q: at `2^42` the nearest stands 4e-4 off). Either
+/// way round, before nothing and after it; the crossing by the arc's start, its middle and its end; and
+/// no answer of none.
+#[test]
+fn a_crossing_is_given_only_where_a_parameter_of_the_arc_reaches_it() {
+    let mm = Length::from_mm;
+    let mut told = [0; 2];
+    for k in 0..=44 {
+        for (sign, sense) in [
+            (1.0, Sense::Forward),
+            (1.0, Sense::Reversed),
+            (-1.0, Sense::Forward),
+            (-1.0, Sense::Reversed),
+        ] {
+            let t0 = sign * f64::from(k).exp2();
+            for before in [0.0, 1.0 / 32.0, 1.0 / 16.0 - 1.0 / 1024.0] {
+                // The place's angle about the circle's centre from X towards Z is `lean +- t`, and the wall is
+                // at 120 degrees: half a step past a parameter of the arc, at `2^42`.
+                let way = sense.sign();
+                let from = 2.0 * FRAC_PI_3 - way * (before + 1.0 / 2048.0);
+                let lean = from - way * fmath::atan2(fmath::sin(t0), fmath::cos(t0));
+                let first = Vec3::new(fmath::cos(lean), 0.0, fmath::sin(lean));
+                let normal = Vec3::new(0.0, -1.0, 0.0);
+                let frame = Frame::new(Point3::new(11.0, 0.0, 0.0), normal, first).unwrap();
+                let circle = Curve::Circle(Circle::new(frame, mm(1.0), sense).unwrap());
+                let over = [t0, t0 + 1.0 / 16.0];
+                let at = format!("2^{k} {sign} {sense:?} {before}");
+                match on_torus([10.0, 1.0], &circle, over, [false; 2], Sense::Forward) {
+                    Ok(hits) => {
+                        assert_eq!(hits.len(), 1, "{at}: {hits:?}");
+                        assert_eq!(hits[0].1, Contact::Crossing, "{at}");
+                        told[0] += 1;
+                    }
+                    Err(e) => {
+                        assert!(k > 30, "{at}: {e:?}");
+                        told[1] += 1;
+                    }
+                }
+                if (k, sign, sense, before) == (42, 1.0, Sense::Forward, 0.0) {
+                    let read = on_torus([10.0, 1.0], &circle, over, [false; 2], Sense::Forward);
+                    assert!(
+                        matches!(read, Err(SurfaceError::Undecided { .. })),
+                        "{at}: {read:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(told[0] >= 31 * 12 && told[1] > 0, "{told:?}");
+}
+
+/// The circles of [`a_circle_across_a_large_thin_torus_crosses_its_wall`] on tori so large that the rounding of a
+/// place's distance may reach the tolerance, and the equation has no root in the tube: each contact is found
+/// or a place is undecided, never none where one is due. Whole, and in short arcs with an end near the wall that
+/// the caller knows to be apart from it.
+#[test]
+fn a_circle_across_a_torus_past_the_rounding_is_met_or_undecided() {
+    let mm = Length::from_mm;
+    let r = 0.01;
+    let mut met = 0;
+    for big in [1.0, 1e3, 1e6, 1e8, 1e9, 1e10] {
+        for d in [0.01, 0.008, 0.014, -0.008] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                for normal in [Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)] {
+                    let centre = Point3::new(big + d, 0.0, 0.0);
+                    let frame = Frame::new(centre, normal, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+                    let circle = Curve::Circle(Circle::new(frame, mm(r), sense).unwrap());
+                    let d = centre.x - big;
+                    let level = normal.z != 0.0;
+                    // Level, on a torus this large; at 1 the bend of the tube's middle moves it by 1e-2.
+                    let want = if level {
+                        fmath::acos((r.copysign(d) - d) / r)
+                    } else {
+                        fmath::acos(-d / (2.0 * r))
+                    };
+                    let bend = if level { r / big } else { 0.0 };
+                    let near = 1e-9 + 2.0 * bend + 256.0 * f64::EPSILON * big / r;
+                    let at = format!("{big} {d} {sense:?} level {level}");
+                    let mut see = |over: [f64; 2], apart: [bool; 2], due: &[f64]| {
+                        let hits = match on_torus([big, r], &circle, over, apart, Sense::Forward) {
+                            Ok(hits) => hits,
+                            Err(e) => {
+                                assert!(big > 1e6, "{at} {over:?} {apart:?}: {e:?}");
+                                return;
+                            }
+                        };
+                        assert_eq!(hits.len(), due.len(), "{at} {over:?} {apart:?}: {hits:?}");
+                        for want in due {
+                            let found = hits.iter().any(|h| (h.0 - want).abs() < near);
+                            assert!(found, "{at} {over:?} {apart:?}: {want} {hits:?}");
+                        }
+                        met += 1;
+                    };
+                    see([0.0, TAU], [false; 2], &[want, TAU - want]);
+                    see([0.3, 0.3 + TAU], [false; 2], &[want, TAU - want]);
+                    see([0.1, PI], [false; 2], &[want]);
+                    see([want + 0.1, TAU - want - 0.1], [false; 2], &[]);
+                    if big == 1.0 && level {
+                        continue;
+                    }
+                    // `5e-4` of a turn is half the tolerance and less, off the wall.
+                    let by = 5e-4;
+                    see([want - by, want + 0.2], [true, false], &[want]);
+                    see([want - 0.2, want + by], [false, true], &[want]);
+                    see([want + by, want + 0.2], [true, false], &[]);
+                    see([want - 0.2, want - by], [false, true], &[]);
+                    see([want - 0.2, want + 0.2], [true, true], &[want]);
+                }
+            }
+        }
+    }
+    assert!(met > 400, "{met}");
 }
 
 /// A circle as large as the tube, across it: in a plane through the axis it passes the wall at the two
