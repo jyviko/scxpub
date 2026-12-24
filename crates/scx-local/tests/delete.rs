@@ -2074,3 +2074,152 @@ fn a_turned_boss_deleted_over_a_cavity_refuses_it_by_name() {
         );
     }
 }
+
+/// The top and bottom arcs must run through the former chord ends.
+/// Reprojecting only the extension can round its axial coordinate
+/// differently from the retained use when the bar is far from zero.
+#[test]
+fn a_deleted_flat_leaves_no_extra_vertex_on_the_turned_bars_rim() {
+    use scx_num::math::Affine;
+    let mut pc = PlainCx::new();
+    let doc = doc();
+    let cx = &mut pc.cx(&doc);
+    let z = Affine::rotation(Point3::ORIGIN, Vec3::Y, 0.04)
+        .unwrap()
+        .apply_vec(Vec3::Z);
+    let frame = Frame::new(Point3::new(-1., 1., 0.) - z * 8.5, z, Vec3::X).unwrap();
+    let bar = scx_make::cylinder(&frame, mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let stock = block_at([-11.5, -11.5, -11.], [23., 23., 22.]);
+    let b = combine(&stock, &bar, BooleanOp::Intersect);
+    let cut = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().x.abs() > 0.99))
+        .unwrap()
+        .id();
+    let mut history = None;
+    let mut volumes = Vec::new();
+    for (scale, angle, d) in [
+        (1., 0., 0.),
+        (1., 0., 630_000.),
+        (1., 0., 1_000_000.),
+        (0.25, 0.23, 630_000.),
+        (0.25, -0.47, 1_000_000.),
+    ] {
+        let mut draft = b.edit();
+        draft
+            .transform(
+                &Affine::rotation(Point3::ORIGIN, Vec3::Y, -0.184).unwrap(),
+                &doc,
+            )
+            .unwrap();
+        draft
+            .transform(
+                &Affine::uniform_scaling(Point3::ORIGIN, scale).unwrap(),
+                &doc,
+            )
+            .unwrap();
+        draft
+            .transform(
+                &Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), angle).unwrap(),
+                &doc,
+            )
+            .unwrap();
+        draft
+            .transform(&Affine::translation(Vec3::new(d, -0.35 * d, 1.1 * d)), &doc)
+            .unwrap();
+        let source = draft.finish(&doc).unwrap().0;
+        assert_eq!(counts(&source), [6, 12, 8]);
+        let result = delete(&source, &[cut]).unwrap();
+        assert_eq!(counts(&result.body), [4, 6, 4], "shift {d}");
+        assert!(result.changes.faces.kept(cut).is_empty());
+        assert_eq!(class(&result.body), Class::Solid);
+        let map = (
+            source
+                .faces()
+                .map(|f| result.changes.faces.kept(f.id()))
+                .collect::<Vec<_>>(),
+            source
+                .edges()
+                .map(|e| result.changes.edges.kept(e.id()))
+                .collect::<Vec<_>>(),
+            source
+                .vertices()
+                .map(|v| result.changes.vertices.kept(v.id()))
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(&map, history.get_or_insert_with(|| map.clone()));
+        volumes.push(vol(&result.body) / (scale * scale * scale));
+    }
+    for v in volumes.iter().skip(1) {
+        close(*v, volumes[0]);
+    }
+}
+
+/// Only the lower end is cut. The surviving junction of the two
+/// spokes is not a seam and must disappear with the last chord.
+#[test]
+fn a_one_chord_flat_releases_both_arcs_of_the_same_rim() {
+    let mut pc = PlainCx::new();
+    let doc = doc();
+    let cx = &mut pc.cx(&doc);
+    let axis = Vec3::new(0.04, 0., (1. - 0.04_f64 * 0.04).sqrt());
+    let frame = Frame::new(Point3::new(-1., 1., 0.) - axis * 8.5, axis, Vec3::X).unwrap();
+    let post = scx_make::cylinder(&frame, mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let clip = |x| {
+        let stock = block_at([x, -11.5, -11.], [26., 23., 22.]);
+        combine(&stock, &post, BooleanOp::Intersect)
+    };
+    let base = clip(-14.);
+    let blank = clip(-12.);
+    assert_eq!(counts(&blank), [5, 9, 6]);
+    let cut = blank
+        .faces()
+        .find(|g| matches!(g.surface(), Surface::Plane(t) if t.frame().z().as_vec().x.abs()>0.99))
+        .unwrap()
+        .id();
+    let done = delete(&blank, &[cut]).unwrap();
+    assert_eq!(counts(&done.body), counts(&base));
+    assert_eq!(counts(&base), [4, 6, 4]);
+    assert!(done.changes.faces.kept(cut).is_empty());
+    assert_eq!(done.changes.edges.merged.len(), 1);
+    assert_eq!(class(&done.body), Class::Solid);
+    close(vol(&done.body), vol(&base));
+}
+
+/// A cut tangent at the top rim leaves an actual junction, not a seam.
+/// Removing the other flat should restore the full rim up to the point
+/// of tangency, with no extra vertex at the end of the deleted chord.
+#[test]
+fn closing_a_rim_at_a_tangent_cut_does_not_keep_the_old_chord_end() {
+    let mut pc = PlainCx::new();
+    let doc = doc();
+    let cx = &mut pc.cx(&doc);
+    let axis = Vec3::new(0.04, 0., (1. - 0.04_f64 * 0.04).sqrt());
+    let frame = Frame::new(Point3::new(-1., 1., 0.) - axis * 8.5, axis, Vec3::X).unwrap();
+    let post = scx_make::cylinder(&frame, mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let x = -1. + 8.5 * axis.x - 11. * axis.z;
+    let clip = |y| {
+        let stock = block_at([x, -11.5, -11.], [26., 11.5 + y, 22.]);
+        combine(&stock, &post, BooleanOp::Intersect)
+    };
+    let reference = clip(13.);
+    assert_eq!(counts(&reference), [4, 5, 3]);
+    for y in [11.5, 11.625] {
+        let b = clip(y);
+        assert_eq!(counts(&b), [6, 11, 7]);
+        let cut = b.faces().find(|f| {
+            matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().y.abs() > 0.99)
+        }).unwrap().id();
+        let done = delete(&b, &[cut]).unwrap();
+        assert!(done.changes.faces.kept(cut).is_empty());
+        assert_eq!(counts(&done.body), counts(&reference));
+        assert_eq!(class(&done.body), Class::Solid);
+        close(vol(&done.body), vol(&reference));
+    }
+}
