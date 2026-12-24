@@ -24,6 +24,8 @@ pub(super) enum Event {
     /// As `Lift`, and nothing of the picked end is left, as in `Gone`.
     /// The travel that takes it just clear of the other end.
     Clear(FaceId, f64, Option<Removed>),
+    /// The picked cap passes the chord this flat has on it.
+    PastFlat(FaceId),
 }
 
 const EPS: f64 = 64. * f64::EPSILON;
@@ -40,6 +42,7 @@ pub(super) fn event(
     from: Side,
     to: Side,
     d: f64,
+    moving: Option<(FaceId, Side)>,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Event> {
     let (p, n) = from;
@@ -58,7 +61,7 @@ pub(super) fn event(
         let g = b.face(edge.fins().find(|f| f.face != id)?.face)?;
         match g.surface() {
             Surface::Cylinder(c) => cylinder = Some(c),
-            Surface::Cone(_) => return rim(b, id, g, p, n, d, tick),
+            Surface::Cone(_) if moving.is_none() => return rim(b, id, g, p, n, d, tick),
             Surface::Plane(_) if ends.len() < 3 => ends.push(g.id()),
             Surface::Plane(_) => {}
             _ => return None,
@@ -79,7 +82,22 @@ pub(super) fn event(
         let far = xs.iter().map(|x| x.to_vec().length());
         EPS * (r + far.fold(0., f64::max))
     };
+    // The same contact can occur in a later edit of the cap alone.
+    // If its disk loses an oblique flat's chord, evaluate the flat
+    // against the moved disk with its own support held still.
+    if moving.is_none() && d > zone && axis.cross(n).length() <= EPS {
+        for &side in &ends {
+            let (q, m) = outward_plane(b.face(side)?)?;
+            if m.dot(n) < -EPS
+                && m.cross(n).length() > EPS
+                && wall.height(from, (q, m))[0].mid() + d * m.dot(n) <= 0.5 * zone
+            {
+                return Some(Event::PastFlat(side));
+            }
+        }
+    }
     let mut caps = [None; 2];
+    let mut original = None;
     for g in b.faces() {
         tick()?;
         match g.surface() {
@@ -92,7 +110,14 @@ pub(super) fn event(
                 let (q, m) = outward_plane(g)?;
                 if m.cross(axis).length() <= EPS {
                     let end = caps.get_mut(usize::from(m.dot(axis) > 0.))?;
-                    if end.replace((g.id(), (q, m))).is_some() {
+                    let now = match moving {
+                        Some((id, target)) if g.id() == id => {
+                            original = Some((q, m));
+                            target
+                        }
+                        _ => (q, m),
+                    };
+                    if end.replace((g.id(), now)).is_some() {
                         return None;
                     }
                 }
@@ -106,6 +131,18 @@ pub(super) fn event(
     let [Some(a), Some(z)] = caps else {
         return None;
     };
+    // Both chord tests use the *final* axial interval. The old
+    // end also participates in the clearance test below.
+    if let Some((end, _)) = moving {
+        let station = |(q, m): Side| (q - c.frame().origin()).dot(m) / axis.dot(m);
+        if !ends.contains(&end)
+            || original.is_none()
+            || station(z.1) - station(a.1) <= zone
+            || ends.iter().any(|&e| e != a.0 && e != z.0)
+        {
+            return None;
+        }
+    }
     let up = if n.dot(axis) > 0. { z.0 } else { a.0 };
     let round = round(&[p, a.1.0, z.1.0]);
     if ends.len() > 2 || ends.iter().any(|&e| e != a.0 && e != z.0) {
@@ -133,7 +170,8 @@ pub(super) fn event(
         // reads the plane asked for there, so the choice moves no geometry.
         // Half the resolution: a whole one off the rim the local edit holds,
         // and an edge the section joins would lie at the full allowance.
-        change |= if d > 0. {
+        // A flat held still, d = 0, can only lose a chord to the moved cap.
+        change |= if d >= 0. {
             ends.contains(&cap) && h.mid() <= 0.5 * zone
         } else {
             !ends.contains(&cap) && h.mid() >= -0.5 * zone
@@ -142,7 +180,10 @@ pub(super) fn event(
     // Gone at both ends within the resolution is an event wherever the
     // chord that goes last still stands. All of the enclosure is within
     // it: where the rounding reaches past, the flat stays.
-    let gone = d > 0. && left.hi <= zone;
+    let gone = d >= 0. && left.hi <= zone;
+    if !change && !gone && moving.is_some() {
+        return None;
+    }
     if !change && !gone && !shared_tip(b, id, tick)? {
         return lift(b, id, up, d, (&wall, to), round, tick);
     }
@@ -161,6 +202,7 @@ pub(super) fn event(
             let separate = |u: f64, v: f64| {
                 [a.1, z.1]
                     .into_iter()
+                    .chain(original)
                     .all(|end| wall.apart(end, deep, other, [u, v], zone))
             };
             let m = other.1;

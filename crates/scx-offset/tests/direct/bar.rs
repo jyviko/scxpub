@@ -35,6 +35,10 @@ fn bar_at(s: f64, up: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
 // half chord are read from 11 - t: from t / 11 and 121 - t t they
 // lose 1e-7 of the volume where a chord is about to close.
 fn volume(s: f64, d: f64) -> f64 {
+    volume_between(s, d, -8.5, 8.5)
+}
+
+fn volume_between(s: f64, d: f64, lo: f64, hi: f64) -> f64 {
     let segment = |x: f64| {
         let t = x.min(11.);
         let h = ((11. - t) * (11. + t)).sqrt();
@@ -48,11 +52,11 @@ fn volume(s: f64, d: f64) -> f64 {
     let c = (1. - s * s).sqrt();
     let x = 10.5 + d;
     let cut = if s == 0. {
-        17. * segment(x)
+        (hi - lo) * segment(x)
     } else {
-        (primitive((x + 8.5 * s) / c) - primitive((x - 8.5 * s) / c)) * c / s
+        (primitive((x - lo * s) / c) - primitive((x - hi * s) / c)) * c / s
     };
-    17. * (121. * std::f64::consts::PI - segment(10.5)) - cut
+    (hi - lo) * (121. * std::f64::consts::PI - segment(10.5)) - cut
 }
 
 #[test]
@@ -1046,4 +1050,85 @@ fn a_flat_anchored_far_along_itself_stays_until_tangency() {
             assert!((valid(&made.body, cx) - volume(0., 0.5 - left)).abs() < 1e-6);
         }
     });
+}
+
+#[test]
+fn a_moving_cap_and_flat_lose_the_chord_at_their_final_station() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for s in [-0.04_f64, 0.04] {
+        let (b, flat) = bar(s, cx);
+        let c = (1. - s * s).sqrt();
+        let axis = Vec3::new(-s, 0., c);
+        let centre = Point3::new(-1., 1., 0.);
+        let cap = b
+            .faces()
+            .find(|f| {
+                matches!(f.surface(),Surface::Plane(p)
+            if (p.frame().origin() - centre).dot(axis) * s.signum() < -8.4
+                && p.frame().z().as_vec().cross(axis).length()<1e-12)
+            })
+            .unwrap()
+            .id();
+        let h = 0.2;
+        let by = -axis * (h * s.signum());
+        let shift = |id, v| {
+            (
+                id,
+                b.face(id)
+                    .unwrap()
+                    .surface()
+                    .transformed(&Affine::translation(v))
+                    .unwrap()
+                    .0,
+            )
+        };
+        let end = shift(cap, by);
+        let limit = 11. * c - 10.5;
+        let first = limit - (8.5 + h) * s.abs();
+        let last = limit + 8.5 * s.abs();
+        for d in [
+            first - 0.01,
+            first,
+            first + 0.01,
+            last - 0.00001,
+            last,
+            last + 0.01,
+        ] {
+            let side = shift(flat, -Vec3::X * d);
+            let want = volume_between(s.abs(), d, -8.5 - h, 8.5);
+            let mut pair = [side.clone(), end.clone()];
+            for _ in 0..2 {
+                let made = direct::replace_faces(&b, &pair, cx).unwrap();
+                assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{s} {d}");
+                no_tool(&made.changes);
+                for (id, target) in &pair {
+                    let kept = made.changes.faces.kept(*id);
+                    assert_eq!(kept.len(), usize::from(*id == cap || d < last));
+                    for id in kept {
+                        assert_eq!(made.body.face(id).unwrap().surface(), target);
+                    }
+                }
+                pair.reverse();
+            }
+        }
+        // First stop just short of contact, then move only the end.
+        let d = first + 0.5 * h * s.abs();
+        let before = direct::move_faces(&b, &[flat], Motion::Offset(mm(d)), cx).unwrap();
+        let next = before.changes.faces.kept(cap);
+        let done = direct::move_faces(&before.body, &next, Motion::Translate(by), cx).unwrap();
+        no_tool(&done.changes);
+        assert!((valid(&done.body, cx) - volume_between(s.abs(), d, -8.5 - h, 8.5)).abs() < 1e-6);
+
+        let drag = direct::prepare(&b, &[flat, cap], cx).unwrap();
+        let amount = Motion::Offset(mm(h));
+        assert!(
+            drag.apply(amount, &mut PlainCx::with_budget(1).cx(&doc))
+                .is_err()
+        );
+        let done = drag.apply(amount, cx).unwrap();
+        no_tool(&done.changes);
+        assert!((valid(&done.body, cx) - volume_between(s.abs(), h, -8.5 - h, 8.5)).abs() < 1e-6);
+    }
 }
