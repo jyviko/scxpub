@@ -998,7 +998,7 @@ point cyl_wrap_za6
   pin {"area":5716.346313604819,"edges":29,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":25092.31066018612}
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25053.63473
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
 point cyl_wrap_za6_nurbs
   note NURBS twin of cyl_wrap_za6: PF6375 as the lab built it (tilt did not reach the rod): rod, chamfer 1.5 past s* = 16 tan 5 = 1.399820. Option F (zzME, tests/data/chamfer_wrap) removes 66.340817: 25053.634730. The pin builds 25092.310660, short of F (docs/12 pin-groove-rim-chamfer-short-of-option-f).
@@ -1033,7 +1033,7 @@ point cyl_tilt_chamfer
   param zA 6.0
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":5,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":5,"outcome":"blend_mitre","rank":0,"volume":null}
 
 point cyl_tilt_chamfer_nurbs
   note NURBS twin of cyl_tilt_chamfer: both rims chamfered 1.5. Truth 25053.643489, the union of the two parts each wall alone cuts (docs/12 pin-groove-rim-chamfer-short-of-option-f). scx refuses it (blend_corner_solve). The pin, which refuses the analytic faces, builds a valid body here, 25092.370720: 38.73 too little removed. Waits on PF1992 as the untilted rod does.
