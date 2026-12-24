@@ -160,7 +160,10 @@ pub(super) fn end_tangent(c: &NurbsCurve<3>, end: bool) -> Option<[f64; 3]> {
 
 /// The pieces joined into one curve, in order. Each keeps its own parameter range, and the
 /// ranges must abut: piece `i` ends where piece `i + 1` begins. Degrees are raised to the
-/// largest. The joints are knots of multiplicity `degree`, so the curve is C0 there.
+/// largest. The joints are knots of multiplicity `degree`, so the curve is C0 there. Two pieces
+/// share the point at their joint, so each later piece's weighted points are scaled to give it the
+/// weight the piece before ends with (the pin's `join_pieces`, #35646): the same piece, point for
+/// point.
 pub(super) fn join(pieces: &[NurbsCurve<3>]) -> Result<NurbsCurve<3>, NurbsError> {
     let degree = pieces.iter().map(NurbsCurve::degree).max().unwrap_or(1);
     let mut raised = Vec::with_capacity(pieces.len());
@@ -183,8 +186,75 @@ pub(super) fn join(pieces: &[NurbsCurve<3>]) -> Result<NurbsCurve<3>, NurbsError
             full.len().saturating_sub(1)
         };
         knots.extend_from_slice(full.get(first..end).unwrap_or(&[]));
+        let own = homogeneous(piece);
+        let scale = match (points.last(), own.first()) {
+            (Some(end), Some(start)) => end.1 / start.1,
+            _ => 1.0,
+        };
         let skip = usize::from(i != 0);
-        points.extend(homogeneous(piece).into_iter().skip(skip));
+        points.extend(
+            own.into_iter()
+                .skip(skip)
+                .map(|(p, w)| (p.map(|x| x * scale), w * scale)),
+        );
     }
     from_homogeneous(degree, knots, &points)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A piece of weighted points over `[from, from + 1]`.
+    fn piece(points: &[([f64; 3], f64)], from: f64) -> NurbsCurve<3> {
+        let degree = points.len() - 1;
+        let mut knots = vec![from; degree + 1];
+        knots.extend(vec![from + 1.0; degree + 1]);
+        let homogeneous: Vec<Hom> = points.iter().map(|&(p, w)| (weigh(p, w), w)).collect();
+        from_homogeneous(degree, knots, &homogeneous).unwrap()
+    }
+
+    /// The pin's `join_pieces_preserves_geometry_when_adjacent_endpoint_weights_differ` (#35633,
+    /// #35646): an eighth of a circle out of a quarter's net, whose end weight is
+    /// `(1 + cos 45°) / 2`, then a line of weights 1, then a conic from weight 2.5 to 0.75. The
+    /// joined curve is each piece over its own range.
+    #[test]
+    fn pieces_of_unequal_end_weights_join_as_they_are() {
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let end = 0.5 + 0.5 * half;
+        // The quarter's net cut at its middle (de Casteljau).
+        let arc = [
+            ([1.0, 0.0, 0.0], 1.0),
+            ([1.0, half / (1.0 + half), 0.0], end),
+            ([half, half, 0.0], end),
+        ];
+        let line = [
+            ([half, half, 0.0], 1.0),
+            ([half - 1.0, half + 1.0, 0.0], 1.0),
+        ];
+        let conic = [
+            ([half - 1.0, half + 1.0, 0.0], 2.5),
+            ([half - 2.0, half + 1.5, 0.0], 1.25),
+            ([half - 3.0, half + 1.2, 0.0], 0.75),
+        ];
+        let pieces = [piece(&arc, 0.0), piece(&line, 1.0), piece(&conic, 2.0)];
+        let joined = join(&pieces).unwrap();
+        for (i, p) in (0_u32..).zip(&pieces) {
+            for s in 0..=20 {
+                let t = f64::from(i) + f64::from(s) / 20.0;
+                let side = if s == 20 {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                };
+                let ([a], [b]) = (
+                    joined.derivs::<1>(t, side).unwrap(),
+                    p.derivs::<1>(t, side).unwrap(),
+                );
+                let off = (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max);
+                assert!(off < 1e-12, "piece {i} at {t}: {a:?} against {b:?}");
+            }
+        }
+    }
 }
