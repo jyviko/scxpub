@@ -4619,16 +4619,16 @@ fn form_twin_fillets() {
         );
     }
     let cs = crate::form_twin::in_shard(cs);
-    let rows = crate::form_twin::pass(&cs, |key, c, watch| {
+    let rows = crate::form_twin::pass(&cs.items, |key, c, watch| {
         let plain = format!("{}#{}", c.case, c.index);
         if HANGS.iter().any(|(k, _)| *k == plain) || c.op == "blend_setback_open" {
-            return None;
+            return Err("left out of the pass".to_owned());
         }
-        let o = open(&c.record).ok()?;
+        let o = open(&c.record)?;
         let run = |b: &[Brep], stop: &Stop| blend_on(c, &b[0], &o.index, stop);
         crate::form_twin::judge(key, std::slice::from_ref(&o.body), run, watch)
     });
-    let report = crate::form_twin::gate("fillets", &rows, TWIN_COUNT, TWIN_COUNT_FILE);
+    let report = crate::form_twin::gate("fillets", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
     eprintln!("{report}");
 }
 
