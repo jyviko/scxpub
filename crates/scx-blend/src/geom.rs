@@ -5563,6 +5563,10 @@ fn kept_to(room: Option<f64>, planned: Option<f64>, end: usize) -> Option<f64> {
 /// A net built once over a run's span, with what its faces read off it ([`Ctx::shared_net`]).
 struct SharedNet {
     surface: Surface,
+    /// The spine parameters it runs over.
+    wide: Extent1d,
+    /// Whether its run-on lost its walls and was cut short ([`BlendNet::clear_about`]).
+    lost: bool,
     grid: scx_nurbs_surface::NurbsSurface<3>,
     leader: Leader,
     proof: NetProof,
@@ -11274,7 +11278,7 @@ impl Ctx<'_> {
     ) -> Result<BlendFace, GeomError> {
         let [o0, _] = overs;
         let n = self.shared_net(wide, along, o0.mid(), budget, stop)?;
-        self.on_shared(&n, wide, along, overs, (ends, caps), None, budget)
+        self.on_shared(&n, along, overs, (ends, caps), None, budget)
     }
 
     /// The net over `wide` that faces keep over `along` (the run's span, or the hull of a
@@ -11290,6 +11294,18 @@ impl Ctx<'_> {
         stop: &Stop,
     ) -> Result<SharedNet, GeomError> {
         let (net, owed) = self.closing_net(wide, budget, stop)?;
+        // a held chamfer's net run on past its faces may lose its walls there (row PF1992): it ends
+        // before its first span over the tolerance beyond them, which no face may state for its own.
+        // A cut that needs the net there finds none and is refused
+        let clear = net.clear_about(along).filter(|_| self.blend.held_along());
+        let (net, wide) = match clear {
+            Some(part) => {
+                let edge = self.lead();
+                let net = net.edited(part, budget, stop);
+                (net.map_err(|cause| GeomError::Net { edge, cause })?, part)
+            }
+            None => (net, wide),
+        };
         // where the march read the rails' exits by samples (the decision site ExitSamples,
         // row PF4301), the faces built from the run are Decided as its mark records
         let owed = match self.run.exits().and_then(Owed::site).map(Site::basis) {
@@ -11354,6 +11370,8 @@ impl Ctx<'_> {
         let surface = Surface::Procedural(Arc::new(p));
         Ok(SharedNet {
             surface,
+            wide,
+            lost: clear.is_some(),
             grid,
             leader,
             proof,
@@ -11497,7 +11515,7 @@ impl Ctx<'_> {
         })
     }
 
-    /// A face on the shared net `n` (built over `wide`), its rails over `overs` and its ends
+    /// A face on the shared net `n` (built over its `wide`), its rails over `overs` and its ends
     /// at `along`'s: [`Ctx::on_net`]'s face, on a net another face may hold too (row
     /// `PF2489`). `group`, the span of the group's members' own parts where the face is one of
     /// a group's faces, the net over the group (`wide`, which runs on past the group's own ends
@@ -11506,7 +11524,6 @@ impl Ctx<'_> {
     fn on_shared(
         &self,
         n: &SharedNet,
-        wide: Extent1d,
         along: Extent1d,
         overs: [Extent1d; 2],
         (ends, caps): ([EndAt; 2], [Option<CrestAt>; 2]),
@@ -11515,7 +11532,7 @@ impl Ctx<'_> {
     ) -> Result<BlendFace, GeomError> {
         let e = self.sole();
         let orient = GeomError::Orient { edge: e };
-        let (leader, proof) = (n.leader, n.proof);
+        let (leader, proof, wide) = (n.leader, n.proof, n.wide);
         let surface = n.surface.clone();
         let grid = &n.grid;
         let d = grid.domain();
@@ -11745,6 +11762,25 @@ impl Ctx<'_> {
             });
         }
         let ends: [FaceEnd; 2] = out.try_into().map_err(|_| orient)?;
+        // nearing the stretch where the run-on lost its walls the net may turn back on itself, so
+        // the face's own surface goes no farther than its cuts reach (row PF1992). A group's faces
+        // share one net, which stays whole
+        let surface = if n.lost && group.is_none() && leader == Leader::Spine {
+            let reach = kept(wide, along, Some(cut_span(&ends, wide, self.tol, leader)));
+            let base = match &surface {
+                Surface::Procedural(p) => match p.definition() {
+                    Definition::Blend(b) => Some(b.base()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match base.zip(reach).and_then(|(net, r)| net.spans_about(r)) {
+                Some(part) => self.piece_over(&surface, part, budget)?,
+                None => surface,
+            }
+        } else {
+            surface
+        };
         // row PF6113 (ruling D59): a held chamfer's section at each spine joint the face runs
         // on past, strictly inside its span (a joint at an end is that end's section already)
         let mut joints = Vec::new();
@@ -12114,14 +12150,36 @@ impl Ctx<'_> {
                 return Err(refused(NetError::Refused));
             };
             let along = Extent1d::new(lo, hi).ok_or(GeomError::Empty { edge: e })?;
-            let net = base.edited(along, budget, self.stop).map_err(refused)?;
-            let placed = BlendSurface::placed(net, b.place(), b.flip())
-                .map_err(|_| GeomError::Orient { edge: e })?;
-            let piece = Procedural::new(Definition::Blend(placed))
-                .map_err(|cause| GeomError::Surface { edge: e, cause })?;
-            out.push(Surface::Procedural(Arc::new(piece)));
+            out.push(self.piece_over(surface, along, budget)?);
         }
         Ok(out)
+    }
+
+    /// The net `surface` over `along` alone ([`BlendNet::edited`]), placed and flipped as it is.
+    /// Refused ([`GeomError::Net`]) where it is no net led by its spine.
+    fn piece_over(
+        &self,
+        surface: &Surface,
+        along: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<Surface, GeomError> {
+        let e = self.sole();
+        let refused = |cause| GeomError::Net { edge: e, cause };
+        let Surface::Procedural(p) = surface else {
+            return Err(refused(NetError::Refused));
+        };
+        let Definition::Blend(b) = p.definition() else {
+            return Err(refused(NetError::Refused));
+        };
+        if b.base().leader() != Leader::Spine || b.across().is_some() {
+            return Err(refused(NetError::Refused));
+        }
+        let net = (b.base().edited(along, budget, self.stop)).map_err(refused)?;
+        let placed = BlendSurface::placed(net, b.place(), b.flip())
+            .map_err(|_| GeomError::Orient { edge: e })?;
+        let piece = Procedural::new(Definition::Blend(placed))
+            .map_err(|cause| GeomError::Surface { edge: e, cause })?;
+        Ok(Surface::Procedural(Arc::new(piece)))
     }
 }
 

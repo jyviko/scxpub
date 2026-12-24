@@ -6417,15 +6417,44 @@ impl BlendNet {
     /// as `Owed::NetOverTolerance`.
     #[must_use]
     pub fn is_over_tolerance(&self) -> bool {
-        self.how.samples()
-            && self.spans.iter().any(|s| match s.proof {
-                SpanProof::Unproven { sampled, .. } => {
-                    let (a, b) = (s.along.min(), s.along.max());
-                    let allow = self.fit.allowance(self.tolerance, self.along, a, b);
-                    !(sampled <= allow)
-                }
-                SpanProof::Certified { .. } | SpanProof::Closing { .. } => false,
-            })
+        self.how.samples() && self.spans.iter().any(|s| self.is_over(s))
+    }
+
+    /// Whether the span `s` is kept over its allowance.
+    fn is_over(&self, s: &SpanBound) -> bool {
+        match s.proof {
+            SpanProof::Unproven { sampled, .. } => {
+                let (a, b) = (s.along.min(), s.along.max());
+                let allow = self.fit.allowance(self.tolerance, self.along, a, b);
+                !(sampled <= allow)
+            }
+            SpanProof::Certified { .. } | SpanProof::Closing { .. } => false,
+        }
+    }
+
+    /// The part of the net's run about `along` that ends short of every span kept over its allowance
+    /// ([`Self::is_over_tolerance`]) wholly outside `along`: what is left of a net run on past a
+    /// face's ends where it lost its walls there. `None` where there is no such span.
+    #[must_use]
+    pub fn clear_about(&self, along: Extent1d) -> Option<Extent1d> {
+        let (mut lo, mut hi) = (self.along.min(), self.along.max());
+        for s in self.spans.iter().filter(|s| self.is_over(s)) {
+            if s.along.max() <= along.min() {
+                lo = lo.max(s.along.max());
+            } else if s.along.min() >= along.max() {
+                hi = hi.min(s.along.min());
+            }
+        }
+        let cut = self.how.samples() && (lo > self.along.min() || hi < self.along.max());
+        cut.then(|| Extent1d::new(lo, hi)).flatten()
+    }
+
+    /// The run of the net's spans that meet `over`: `over` grown to their ends.
+    #[must_use]
+    pub fn spans_about(&self, over: Extent1d) -> Option<Extent1d> {
+        (self.spans.iter().map(|s| s.along))
+            .filter(|s| s.min() < over.max() && s.max() > over.min())
+            .reduce(Extent1d::union)
     }
 
     /// How far an over-tolerance net ([`Self::is_over_tolerance`]) stands from the blend, the

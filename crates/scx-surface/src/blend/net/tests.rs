@@ -4576,4 +4576,13 @@ fn a_net_over_a_jump_stops_halving_and_states_its_gap() {
     // The foot jumps by R 0.08, so no net is nearer than half of that there. One cut at the jump is
     // the whole of it off, on the side it does not run on from.
     assert!(worst < 0.6 * R * 0.08, "{worst}");
+    // A face short of the jump keeps the net's run up to it, one across it the whole (row PF1992).
+    let jump = n.spans().iter().find(|s| n.is_over(s)).unwrap().along();
+    let part = n.clear_about(run(0.2, 0.3)).unwrap();
+    assert_eq!((part.min(), part.max()), (0.2, jump.min()));
+    assert_eq!(n.clear_about(run(0.2, 0.83)), None);
+    let cut = n
+        .edited(part, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    assert!(!cut.is_over_tolerance() && cut.sampled().unwrap() <= 1e-6);
 }

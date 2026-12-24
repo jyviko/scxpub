@@ -1290,8 +1290,7 @@ fn group(
             fills,
             ..on
         };
-        let mut face =
-            mine.on_shared(&net, wide, along, overs, (ends, caps), Some(group), budget)?;
+        let mut face = mine.on_shared(&net, along, overs, (ends, caps), Some(group), budget)?;
         face.edges = it.run.pieces().clone();
         face.turned = turned;
         face.against = swapped;
