@@ -432,6 +432,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`offset-refused-where-a-recess-splits-the-face`](#offset-refused-where-a-recess-splits-the-face): a face moved in until a round recess cuts it in two is refused.
 
 - [`rods-on-nearly-one-axis-refused`](#rods-on-nearly-one-axis-refused): two rods crossing on axes under 1e-4 rad apart are refused, or fail solidcore's own check.
+- [`rings-with-tight-corners-refused`](#rings-with-tight-corners-refused): a tube between two rounded rectangles is refused once their corners are tight.
 
 ## Wrong solids
 
@@ -7627,3 +7628,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin bce254529d, every fix on): refuses, `OffsetRefused { face: 0, why: LoopGapUncertified }`. At a wall of 1, where the ceiling stays, it builds 821.253713, the truth. It builds the same notch in a half torus at every wall tried.
 - scx: builds 1414.530113, 7 faces, Full clean, and 821.253713 at 1.
 - Evidence: `a_notch_in_a_ball_loses_its_ceiling_too` in crates/scx-offset/tests/acid_shells.rs. Row: none (scx right). Seen: pin bce254529d.
+
+### `rings-with-tight-corners-refused`
+
+**A tube between two rounded rectangles is refused once their corners are tight.**
+
+- Input: the outlines 30 x 20 with corners of radius 3 at z = 0 and 20, and a line across halfway along each long side; or corners of 0.5 and no lines.
+- Truth: the prism's wall, 20 (100 - 8 r + 2 pi r).
+- solidcore (pin c72e97cac7, all fixes on, run): refused, `NotFitted`, its best fit 1.91e-4 and 2.07e-4 off a ring against the 1e-4 it asks. Corners of 5 build.
+- scx (row PF7807): builds each from the outlines' own arcs and lines, to the closed form, Full clean.
+- Row: none (scx right). Evidence: crates/scx-surfacing/tests/sc_closed_rings.rs `rounded_rectangles_are_their_prisms_wall`.

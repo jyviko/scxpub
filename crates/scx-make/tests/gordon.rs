@@ -312,11 +312,29 @@ fn curves_running_together_are_refused() {
     assert_eq!(refusal(&us, &vs), PatchRefusal::Touching { u: 0, v: 1 });
 }
 
+/// Curves given out of their order across the others are put in it (PF7807, the pin's `build`):
+/// the square again, each curve within the zone of it.
 #[test]
-fn crossings_out_of_order_are_refused() {
-    let (us, mut vs) = square(3);
+fn curves_given_out_of_order_are_the_square() {
+    let (mut us, mut vs) = square(4);
+    us.swap(2, 3);
     vs.swap(1, 2);
-    assert_eq!(refusal(&us, &vs), PatchRefusal::Order(0));
+    let (s, f) = made(&us, &vs);
+    assert_eq!((f.us.len(), f.vs.len()), (4, 4));
+    all_within(&f);
+    for (u, v) in grid() {
+        assert!(at(&s, u, v).distance(p(u, v, 0.0)) <= 1e-12);
+    }
+}
+
+/// Curves no order fits are refused: the inner v-curves `x = 0.3 + 0.4 y` and `x = 0.4` cross at
+/// `y = 0.25`, so the u-curve at 0 meets them one way round and the one at 1/2 the other.
+#[test]
+fn crossings_in_no_one_order_are_refused() {
+    let (us, mut vs) = square(3);
+    vs[1] = line(p(0.3, 0.0, 0.0), p(0.7, 1.0, 0.0));
+    vs.insert(2, line(p(0.4, 0.0, 0.0), p(0.4, 1.0, 0.0)));
+    assert_eq!(refusal(&us, &vs), PatchRefusal::Order(1));
 }
 
 /// Curves that run on past the outer curves of the other family are cut at their outer

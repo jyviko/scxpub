@@ -156672,3 +156672,22 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - sampled: none. retries: none. splits: none. slow-downs: the shells are found once more for each mesh, a sort of the sides and one pass over the triangles, and the pairs of
   triangles whose boxes meet per cavity; `speaker` and `Shells::lies` cost the shell's points times the other's triangles where no point is clear, or where a crossing is shallow. Not measured on this tip.
 - Tests: scx-mesh `tests/faceted.rs` (`a_cavity_*`, `a_pocket_*`), `nesting::tests`, `joined::tests`.
+
+## PF7807 as built (12-24): closed curves in a boundary surface are rings round a tube (pin #35147)
+
+- `boundary_surface` refused a closed curve (`PatchRefusal::Closed`). Closed curves in one direction, alone or with curves across, given either way round, now build one face closed
+  round them: a seam edge along the first curve across as given, and a rim at each end, or a point.
+- `patch::gordon::rings::seamed` puts the rings and the curves across in order, once, before anything is built; cuts each ring at its seam (the first curve across, or the point nearest
+  the seam before it); and turns it to run as the one before. `tube` builds the network, its operator round the rings the periodic cubic, its first and last columns one curve.
+- Pairing: points at one share of the rings' lengths are joined, as in the pin. Rings that do so on their own parameters within the zone keep their exact forms; the others are refitted
+  through a table of their lengths. The table only chooses pairs. Every ring and curve across is proved on the finished surface, so a pairing no refit follows is refused,
+  `PastTolerance` with the bound reached; an uneven one gives a surface that still holds every curve.
+- Rings cut alike share their knots: those within the zone along the ring are moved to one value in the working form, and the bound is taken against the ring as given. A seam within
+  the zone of a joint is that joint.
+- Open networks too: curves given out of their order across the others are put in it (the pin's `build`); before, `PatchRefusal::Order`. Curves that no one order fits still are refused so.
+- Refused by name: closed curves both ways, a closed curve beside an open one, G1 or G2 on a ring or on a curve across a tube.
+- Not needed: the pin's `curve_closed_face_gap_bound`. `scx_surface::curve_surface_gap` bounds a ring from a tube within twice the zone wherever the ring starts (tested).
+- Instructions of the call, release, pin c72e97cac7 against scx, scx's with its face: two circles and four lines 64.4M, 39.2M; two circles 8.8M, 6.1M; three half circles out of order
+  47.9M, 7.4M; corners of 5 with two lines 103.9M, 34.7M. The pin refuses corners of 3 with lines and of 0.5 (docs/12 `rings-with-tight-corners-refused`).
+- sampled: none. retries: none. slow-downs: the crossings are searched twice, on the rings as given and as cut (`// perf:` at `network`). splits: none.
+- Tests: scx-surfacing `tests/sc_closed_rings.rs`; scx-make `tests/gordon.rs` `curves_given_out_of_order_are_the_square`, `crossings_in_no_one_order_are_refused`.
