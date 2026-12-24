@@ -571,10 +571,12 @@ impl Curve2 {
     }
 
     /// The coordinates this curve holds exactly on the one polynomial piece `t` lies in, on
-    /// `side` of a knot: [`Curve2::held`] of that piece's own control points. A piece holds a
-    /// coordinate exactly where all of them share it, so `None` says the piece moves off every
-    /// line of the coordinate, but for single parameters: a curve can come up to a line on one
-    /// piece and run along it on the next.
+    /// `side` of a knot: [`Curve2::held`] of that piece's own control points, so a curve can
+    /// come up to a line on one piece and run along it on the next.
+    ///
+    /// `None` says only that no double is proved to be held: the piece moves in the coordinate,
+    /// or it holds a number that is not a double (every `q` 1 and every `w` 3 is a third
+    /// throughout), or `t` lies in no span of the curve's knots.
     #[must_use]
     pub fn held_at(&self, t: f64, side: Approach) -> [Option<f64>; 2] {
         match self {

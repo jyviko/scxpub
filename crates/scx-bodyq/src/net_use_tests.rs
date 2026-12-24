@@ -315,6 +315,54 @@ fn a_run_rounded_off_a_crease_reads_both_sides() {
     }
 }
 
+/// The side of an exact run is read from that run alone: a rounded piece beside it, a unit or a
+/// few off the line, meets it at their joint and may go the other way along the line. The
+/// rounded piece itself is read on both sides.
+#[test]
+fn a_rounded_piece_beside_a_run_does_not_say_its_side() {
+    let s = creased();
+    let both = |r: Option<Ivl>| r.is_none_or(|r| holds(r, RISEN) && holds(r, 0.0));
+    let up = 1.0_f64.next_up();
+    let down = 1.0_f64.next_down();
+    for (sense, x) in [(Sense::Forward, RISEN), (Sense::Reversed, 0.0)] {
+        for off in [up, down, up.next_up()] {
+            // the run goes down the line to 1 on `lo..lo + 1`, the rounded pieces up it
+            for (points, lo) in [
+                (vec![[off, 0.0], [1.0, 2.0], [1.0, 1.0]], 1.0),
+                (vec![[1.0, 1.5], [1.0, 1.0], [off, 2.0]], 0.0),
+                (vec![[off, 0.0], [1.0, 1.5], [1.0, 1.0], [off, 2.0]], 1.0),
+            ] {
+                let end = f64::from(u32::try_from(points.len() - 1).unwrap());
+                let p = bent(points, None);
+                let using = use_of(&s, &p, ext(0.0, end), sense);
+                let (a, m, b) = (lo + 0.25, lo + 0.5, lo + 0.75);
+                for r in [normal_x_at(&using, m), normal_x_over(&using, a, b)] {
+                    let r = r.unwrap();
+                    assert!(
+                        holds(r, x) && r.hi - r.lo < 1e-9,
+                        "{r:?} for {x}, off {off}"
+                    );
+                }
+                for k in 0..=2 {
+                    let at = f64::from(k);
+                    if at == lo || at >= end {
+                        continue;
+                    }
+                    let read = normal_x_at(&using, at + 0.5);
+                    assert!(both(read), "{read:?} at {}, off {off}", at + 0.5);
+                    let read = normal_x_over(&using, at + 0.25, at + 0.75);
+                    assert!(both(read), "{read:?} over the piece from {at}, off {off}");
+                }
+            }
+        }
+        // a run whose own ends do not say which way it goes: a rounded piece does not say it
+        let p = bent(vec![[up, 0.0], [1.0, 1.0], [1.0, 2.0], [1.0, 1.0]], None);
+        let using = use_of(&s, &p, ext(0.0, 3.0), sense);
+        assert!(using.read_at(1.5).is_none());
+        assert!(using.read_over(1.25, 1.75, Ask::Normal).is_none());
+    }
+}
+
 /// A box across a line of one coordinate, on a pcurve that runs along a line of the other,
 /// is read on the pieces on the face's side of the second line alone.
 #[test]

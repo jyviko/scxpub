@@ -128,8 +128,8 @@ struct Stretch {
     iso: [Option<f64>; 2],
     /// Bounds on its coordinates ([`reach`]).
     reach: [Ivl; 2],
-    /// Per coordinate it runs along ([`Stretch::along`]), the side of it the face lies on;
-    /// `None` where that is not proved.
+    /// Per coordinate it holds exactly, the side of it the face lies on; `None` where that is
+    /// not proved, and for a rounded run ([`Stretch::along`]), which is read on both.
     side: [Option<Approach>; 2],
 }
 
@@ -851,9 +851,11 @@ impl<'a> NetUse<'a> {
 }
 
 /// The polynomial pieces of `pcurve` over `interval`, the face on the left of its direction
-/// times `s` in uv. The side of a coordinate a piece runs along is read from the way the other
-/// one goes over the whole run, every piece in a row along the one line: an edge does not turn
-/// back on itself, so its two ends say it wherever they are proved apart.
+/// times `s` in uv. The side of a coordinate a piece holds exactly is read from the way the other
+/// one goes over the whole run, every piece in a row that holds the same number: an edge does not
+/// turn back on itself, so its two ends say it wherever they are proved apart. A rounded piece
+/// beside the run is no part of it, however few units off the line it lies: it may come up to the
+/// line against the way the run goes along it. It has no side itself, and is read on both.
 fn stretches(pcurve: &Curve2, interval: Extent1d, s: f64) -> Vec<Stretch> {
     let mut cuts = vec![interval.min()];
     if let Curve2::Nurbs(n) = pcurve {
@@ -881,17 +883,12 @@ fn stretches(pcurve: &Curve2, interval: Extent1d, s: f64) -> Vec<Stretch> {
     };
     // the left normal of (s du, s dv) is (-s dv, s du)
     for (k, other, turn) in [(0, 1, -s), (1, 0, s)] {
-        let one_line = |a: &Stretch, b: &Stretch| {
-            let near = |r: Option<&Ivl>, q: Option<&Ivl>| {
-                r.zip(q).is_some_and(|(r, q)| r.lo <= q.hi && q.lo <= r.hi)
-            };
-            a.along(k) == b.along(k) && (!a.along(k) || near(a.reach.get(k), b.reach.get(k)))
-        };
-        for run in out.chunk_by_mut(one_line) {
+        // `None` on both sides is a row of pieces that hold no coordinate: no run
+        for run in out.chunk_by_mut(|a, b| a.iso.get(k) == b.iso.get(k)) {
             let (Some(first), Some(last)) = (run.first(), run.last()) else {
                 continue;
             };
-            if !first.along(k) {
+            if first.iso.get(k).is_none_or(Option::is_none) {
                 continue;
             }
             let from = point(first.lo, Approach::Above).get(other).copied();

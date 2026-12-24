@@ -153582,7 +153582,8 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   (`Curve2::held_at`), and the face's side is then read from the way the other coordinate goes over the whole run, proved from its two ends, else
   the use says nothing there. Any other piece meets the line at single parameters and is read on the side it lies on, within its own control
   points' bounds. A piece whose control points keep within four units in the last place of one coordinate is a run that was rounded: its box is
-  widened over both sides, so no claim rests on the side the rounding picked. Before, a piece that came up to a crease outside the edge gave
+  widened over both sides, so no claim rests on the side the rounding picked. The run whose two ends say the way is every piece in a row that
+  holds the same number exactly (area-lab-drafted-ovals-4): a rounded piece beside it meets it at their joint only and may go the other way. Before, a piece that came up to a crease outside the edge gave
   the piece along the crease the wrong side's normal.
 - Taken by everything that reads a use: `continuity`, `join`, `tangent_along`'s proof (sampled before, beside a drafted wall), `convex_along`.
 - Truths (`scx-taper/tests/seams.rs`): the four seams of a drafted ellipse and of a closed C2 spline G2, both leans, two frames, their rims creases
