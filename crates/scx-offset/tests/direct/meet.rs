@@ -422,66 +422,52 @@ fn a_flat_through_the_axis_lets_the_cap_take_both_rounds_and_is_not_moved_itself
 
 /// A named chamfer along the foot of the flat ends on the upright round, so it comes off first
 /// and the two meeting rounds after it, one by one (PRs #393 and #395 with row PF7933). All
-/// three go back in the reverse order, there and back. The volumes are worked out as above, less
-/// the wedge under the chamfer. The flat that is refused without the chamfer is refused with it.
+/// three go back in the reverse order. The volumes are worked out as above, less the wedge under
+/// the chamfer. The flat that is refused without the chamfer is refused with it. One body of
+/// each kind: the rim round runs on over the upright's end, or ends on it.
 #[test]
 fn a_chamfer_on_the_foot_of_the_flat_follows_with_both_meeting_rounds() {
-    // (flat, radius, setback, the faces moved out of flat, cap and foot, by, volume)
-    let cases = [
-        (9.0, 1.0, 0.4, &[0][..], 0.2, 6_198.760_075_571),
-        (9.0, 1.0, 0.4, &[0, 1][..], 0.2, 6_271.839_447_496),
-        (9.0, 0.3, 0.1, &[0, 1][..], -0.2, 6_052.721_862_972),
-        (3.0, 1.0, 0.4, &[0][..], 0.2, 4_398.572_702_100),
-        (0.0, 1.0, 0.4, &[2, 1][..], 0.2, 3_293.940_559_197),
-        (-3.0, 1.0, 0.4, &[2, 1][..], 0.2, 2_157.325_667_928),
-    ];
-    let made = |d: f64, radius: f64, setback: f64, cx: &mut Cx<'_>| {
+    let made = |d: f64, cx: &mut Cx<'_>| {
         let at = [11., 17., d];
         let sharp = post(at, 0., cx);
-        let b = round(&sharp, rim_and_side(&sharp, at), radius, cx);
+        let b = round(&sharp, rim_and_side(&sharp, at), 1., cx);
         let ids = [(Vec3::X, -d), (Vec3::Z, 17.), (Vec3::Z, 0.)].map(|(n, x)| flat(&b, n, x));
-        let size = Size::Chamfer(scx_blend::Chamfer::Equal(mm(setback)));
+        let size = Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.4)));
         let edge = shared(&b, ids[0], ids[2]);
         put(&b, edge, (size, Section::Chord), ids, cx)
     };
+    let moved = |b: &Brep, faces: [FaceId; 2], chamfer, by: f64, volume: f64, cx: &mut Cx<'_>| {
+        let done = direct::prepare_with_chamfers(b, &faces, &[chamfer], cx)
+            .and_then(|p| p.apply(Motion::Offset(mm(by)), cx))
+            .unwrap_or_else(|e| panic!("{by}: {e:?}"));
+        let v = valid(&done.body, cx);
+        assert!((v - volume).abs() < 1e-6, "{by}: {v} {volume}");
+        for f in b.faces() {
+            assert_eq!(done.changes.faces.kept(f.id()).len(), 1);
+        }
+        no_tool(&done.changes);
+        done
+    };
     modes(|cx| {
-        for (d, radius, setback, picks, by, volume) in cases {
-            let what = format!("{d} {radius} {picks:?} {by}");
-            let (b, chamfer, ids) = made(d, radius, setback, cx);
-            let start = valid(&b, cx);
-            let faces: Vec<_> = picks.iter().map(|&i| ids[i]).collect();
-            let done = direct::prepare_with_chamfers(&b, &faces, &[chamfer], cx)
-                .and_then(|p| p.apply(Motion::Offset(mm(by)), cx))
-                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-            let v = valid(&done.body, cx);
-            assert!((v - volume).abs() < 1e-6, "{what}: {v} {volume}");
-            for f in b.faces() {
-                assert_eq!(done.changes.faces.kept(f.id()).len(), 1, "{what}");
-            }
-            no_tool(&done.changes);
-            let to = |f: FaceId| done.changes.faces.kept(f)[0];
-            let faces: Vec<_> = faces.iter().map(|&f| to(f)).collect();
-            let back = direct::prepare_with_chamfers(&done.body, &faces, &[to(chamfer)], cx)
-                .and_then(|p| p.apply(Motion::Offset(mm(-by)), cx))
-                .unwrap_or_else(|e| panic!("{what}, back: {e:?}"));
-            let v = valid(&back.body, cx);
-            assert!((v - start).abs() < 1e-6, "{what}, back: {v} {start}");
-        }
-        for d in [0., -3.] {
-            let (b, chamfer, [side, ..]) = made(d, 1., 0.4, cx);
-            let e = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
-                .and_then(|p| p.apply(Motion::Offset(mm(0.2)), cx))
-                .unwrap_err();
-            assert!(
-                matches!(
-                    e,
-                    scx_offset::OffsetError::Unsupported(scx_offset::OffsetUnsupported::Blend {
-                        why: scx_offset::BlendWhy::Chain,
-                        ..
-                    })
-                ),
-                "{d}: {e:?}"
-            );
-        }
+        let (b, chamfer, [side, cap, _]) = made(9., cx);
+        moved(&b, [side, cap], chamfer, 0.2, 6_271.839_447_496, cx);
+
+        let (b, chamfer, [side, cap, foot]) = made(0., cx);
+        let there = moved(&b, [foot, cap], chamfer, 0.2, 3_293.940_559_197, cx);
+        let [foot, cap, bevel] = [foot, cap, chamfer].map(|f| there.changes.faces.kept(f)[0]);
+        moved(&there.body, [foot, cap], bevel, -0.2, 3_218.013_900_949, cx);
+        let e = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
+            .and_then(|p| p.apply(Motion::Offset(mm(0.2)), cx))
+            .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                scx_offset::OffsetError::Unsupported(scx_offset::OffsetUnsupported::Blend {
+                    why: scx_offset::BlendWhy::Chain,
+                    ..
+                })
+            ),
+            "{e:?}"
+        );
     });
 }

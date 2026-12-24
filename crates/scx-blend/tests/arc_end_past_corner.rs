@@ -12,7 +12,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
+use std::sync::Arc;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -48,10 +50,55 @@ fn volume(b: &Brep, cx: &mut Cx<'_>) -> f64 {
     .value
 }
 
-/// A block with a corner cut out, the bottom edge of the cut's wall rounded at 1 and the arc
-/// where the round ends chamfered by `d`. The chamfer adds a quarter turn of the ring between
-/// the radii 1 and 1 + t, t growing from 0 to d: pi/4 (d^2 + d^3/3), whatever was done to the
-/// wall's far edge. Past d = sqrt 2 - 1 the ring passes the corner of the wall and the bottom.
+/// A block with a corner cut out, the wall's far edge chamfered by `far`, and the bottom edge of
+/// the wall rounded at 1.
+fn rounded(far: f64, cx: &mut Cx<'_>) -> Brep {
+    let block = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let at = Frame::new(Point3::new(12., 12., -2.), Vec3::Z, Vec3::X).unwrap();
+    let tool = scx_make::block(&at, [mm(25.); 3], cx).unwrap().body;
+    let mut b = boolean(&block, &tool, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let point = Point3::new;
+    if far > 0. {
+        let ends = [point(20., 12., 0.), point(20., 12., 20.)];
+        b = put(&b, ends, chamfer(far), Section::Chord, cx).unwrap();
+    }
+    let ends = [point(12., 12., 0.), point(20. - far, 12., 0.)];
+    put(&b, ends, Size::Radius(mm(1.)), Section::Circle, cx).unwrap()
+}
+
+fn chamfer(d: f64) -> Size {
+    Size::Chamfer(Chamfer::Equal(mm(d)))
+}
+
+fn put(
+    b: &Brep,
+    ends: [Point3; 2],
+    size: Size,
+    section: Section,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, scx_blend::InsertError> {
+    let ask = BlendAsk {
+        edges: vec![edge(b, ends)],
+        size,
+        section,
+    };
+    Ok(blend(b, &[ask], cx)?.done.body)
+}
+
+/// The arc where the round ends.
+const ARC: [Point3; 2] = [Point3::new(12., 11., 0.), Point3::new(12., 12., 1.)];
+
+/// What a chamfer of the arc by `d` adds: a quarter turn of the ring between the radii 1 and
+/// 1 + t, t growing from 0 to d, whatever was done to the wall's far edge. Past d = sqrt 2 - 1
+/// the ring passes the corner of the wall and the bottom.
+fn ring(d: f64) -> f64 {
+    0.25 * PI * (d * d + d * d * d / 3.)
+}
+
 #[test]
 fn a_wide_chamfer_on_the_end_of_a_round_ends_on_the_edges() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -61,35 +108,10 @@ fn a_wide_chamfer_on_the_end_of_a_round_ends_on_the_edges() {
                 let settings = Settings::new().with_proofs(proofs);
                 let (stop, mut scratch) = (Stop::new(), Scratch::new());
                 let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                let block = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
-                    .unwrap()
-                    .body;
-                let at = Frame::new(Point3::new(12., 12., -2.), Vec3::Z, Vec3::X).unwrap();
-                let tool = scx_make::block(&at, [mm(25.); 3], cx).unwrap().body;
-                let mut b = boolean(&block, &tool, BooleanOp::Subtract, cx)
-                    .unwrap()
-                    .body;
-                let put = |b: &Brep, ends, size, section, cx: &mut Cx<'_>| {
-                    let ask = BlendAsk {
-                        edges: vec![edge(b, ends)],
-                        size,
-                        section,
-                    };
-                    blend(b, &[ask], cx).unwrap().done.body
-                };
-                let point = Point3::new;
-                let chamfer = |d| Size::Chamfer(Chamfer::Equal(mm(d)));
-                if far > 0. {
-                    let ends = [point(20., 12., 0.), point(20., 12., 20.)];
-                    b = put(&b, ends, chamfer(far), Section::Chord, cx);
-                }
-                let ends = [point(12., 12., 0.), point(20. - far, 12., 0.)];
-                let b = put(&b, ends, Size::Radius(mm(1.)), Section::Circle, cx);
+                let b = rounded(far, cx);
                 let before = volume(&b, cx);
-                let ends = [point(12., 11., 0.), point(12., 12., 1.)];
-                let out = put(&b, ends, chamfer(d), Section::Chord, cx);
-                let added = volume(&out, cx) - before;
-                let truth = 0.25 * PI * (d * d + d * d * d / 3.);
+                let out = put(&b, ARC, chamfer(d), Section::Chord, cx).unwrap();
+                let (added, truth) = (volume(&out, cx) - before, ring(d));
                 assert!(
                     (added - truth).abs() < 1e-6,
                     "{proofs:?} far {far} d {d}: {added} for {truth}"
@@ -98,4 +120,59 @@ fn a_wide_chamfer_on_the_end_of_a_round_ends_on_the_edges() {
             }
         }
     }
+}
+
+/// The same where the round's own two faces, on whose edges the rail ends, are nets that stop at
+/// the face or run on past it, promotion off. A rail whose trace stops on such an edge ends at the
+/// crossing just before (PF6877); these run on past it, and PF8269's rule finds the end.
+#[test]
+fn a_wide_chamfer_on_the_end_of_a_round_ends_on_the_edges_of_nets() {
+    let walls = [(Vec3::Y, 12.), (Vec3::Z, 0.)];
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (far, d) in [(0., 0.42), (0.4, 0.42), (0.4, 0.66)] {
+            for (nets, past) in [(&walls[..1], 0.), (&walls[1..], 0.3), (&walls[..], 0.3)] {
+                let doc = Document::default();
+                let settings = Settings::new()
+                    .with_proofs(proofs)
+                    .with_geometry_promotion_disabled(true);
+                let (stop, mut scratch) = (Stop::new(), Scratch::new());
+                let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let b = on_nets(&rounded(far, cx), nets, past);
+                let before = volume(&b, cx);
+                let out = put(&b, ARC, chamfer(d), Section::Chord, cx).unwrap();
+                let (added, truth) = (volume(&out, cx) - before, ring(d));
+                assert!(
+                    (added - truth).abs() < 1e-6,
+                    "{proofs:?} far {far} d {d} {nets:?} past {past}: {added} for {truth}"
+                );
+                assert_eq!(out.faces().len(), b.faces().len() + 1);
+            }
+        }
+    }
+}
+
+/// The body with its flat faces of each normal and height as nets that run `past` their faces.
+fn on_nets(b: &Brep, flats: &[(Vec3, f64)], past: f64) -> Brep {
+    let doc = Document::default();
+    let mut draft = b.clone().into_draft();
+    for &(n, at) in flats {
+        let f = b
+            .faces()
+            .find(|f| {
+                let Surface::Plane(p) = f.surface() else {
+                    return false;
+                };
+                let (z, o) = (p.frame().z().as_vec(), p.frame().origin());
+                z.dot(n).abs() > 0.999 && ((o - Point3::ORIGIN).dot(n) - at).abs() < 1e-7
+            })
+            .unwrap();
+        let on = f.uv_box().unwrap().expanded(past).unwrap();
+        let net = Surface::Nurbs(Arc::new(f.surface().to_nurbs(&on).unwrap()));
+        draft.face_mut(f.id()).unwrap().surface = net;
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        draft
+            .write_pcurves_fitting(f.id(), &doc, Proofs::Prove, budget, &stop)
+            .unwrap();
+    }
+    draft.finish(&doc).unwrap().0
 }
