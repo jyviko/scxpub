@@ -1162,8 +1162,9 @@ enum Verdict {
     /// A section's piece `line_on_line` holds on this straight edge of a face of this side at
     /// both ends, inside the other faces, that leaves the edge's line from the end held on it
     /// ([`turns_off`], PF4202); the bool is whether the end off the line is the piece's
-    /// larger. The section decides it ([`settle_turns`]): kept where the section carries on
-    /// past that end into a kept piece that leaves the edge's zone, else read along the edge.
+    /// larger. The section decides it ([`settle_turns`]): where it carries on past that end
+    /// into a kept piece that leaves the edge's zone, kept on the face's side of the edge and
+    /// dropped off it; else read along the edge.
     Turns(Side, EdgeId, bool),
 }
 
@@ -1848,15 +1849,34 @@ fn edge_line(ops: Operands<'_>, side: Side, e: EdgeId) -> Option<impl Fn(Point3)
 /// other operand, or where the section turns away, bounds a strip thinner than the
 /// resolution, and the edge is the section there (a wedge whose top runs into a box's side
 /// at a slope under the zone over its length; a cylinder's ruling crossing a rim).
-// perf: one point and one offset per piece judged `Turns`, none else.
-fn settle_turns(ops: Operands<'_>, curve: &Curve, judged: &mut [(Extent1d, Verdict)]) {
+///
+/// A section that goes on past `e` is a cut of `e`'s face only where the face lies on the
+/// piece's side of `e` ([`turned_inside`], PF7494): both ends of the piece are held on `e`, so
+/// its samples were never placed against that face. Off that side the piece is outside the
+/// face, and dropped (a plane over the floor of a notch 0.009 deep, the notch's far corner
+/// recorded to 0.0097: the plane meets the floor's line at one end and the corner's vertex at
+/// the other, and runs in the notch between them). Where the side is not proved the piece is
+/// kept, as every such piece was before PF7494, and the edge owes the proof
+/// ([`Index::owe_run`]).
+// perf: one point and one offset per piece judged `Turns`, and for one the section goes on
+// past, one normal of `e`'s face (on a net, its control points' heights and one sign of its
+// normals too); none else.
+fn settle_turns(
+    ops: Operands<'_>,
+    ix: &Index,
+    of: &[Of<'_>],
+    curve: &Curve,
+    judged: &mut [(Extent1d, Verdict)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
     let zone = ops.a.resolution().zone().mm();
-    let settled: Vec<Option<Verdict>> = judged
+    let settled = judged
         .iter()
         .enumerate()
         .map(|(k, &(t, v))| {
             let Verdict::Turns(side, e, far) = v else {
-                return None;
+                return Ok(None);
             };
             let next = if far {
                 judged
@@ -1874,18 +1894,123 @@ fn settle_turns(ops: Operands<'_>, curve: &Curve, judged: &mut [(Extent1d, Verdi
                     && edge_line(ops, side, e)
                         .is_some_and(|off| off(curve.point(end)).length() > zone)
             });
-            Some(if leaves {
-                Verdict::Keep
+            if !leaves {
+                return Ok(Some(Verdict::Along(side, e)));
+            }
+            let inside = turned_inside(ops, of, (side, e), curve, t, far, budget, stop)?;
+            if inside.is_none() {
+                ix.owe_run(side, e);
+            }
+            Ok(Some(if inside == Some(false) {
+                Verdict::Drop
             } else {
-                Verdict::Along(side, e)
-            })
+                Verdict::Keep
+            }))
         })
-        .collect();
+        .collect::<Result<Vec<Option<Verdict>>, BooleanError>>()?;
     for ((_, v), s) in judged.iter_mut().zip(settled) {
         if let Some(s) = s {
             *v = s;
         }
     }
+    Ok(())
+}
+
+/// Whether the straight piece of `curve` over `t`, judged [`Verdict::Turns`] off `side`'s
+/// straight edge `e` with its end off the line the larger where `far`, lies on the side of `e`
+/// its face lies on (PF7494). No edge of the face crosses the piece between its ends (a
+/// crossing is a cut), so where it starts beside `e` is where all of it lies.
+///
+/// The side is read at the end off the line, the piece's farthest from `e`: its offset from
+/// the line against the direction into the face, the surface's normal crossed with the edge as
+/// the face's loop runs along it (the loops run about the natural normal). The offset must pass
+/// what the operands cannot tell apart ([`crate::points::own_accuracies`]). That sign is the
+/// side on a plane, on a cylinder and a cone (`e` is a ruling, and the offset's part along the
+/// tangent there is `r sin(turn)`, of the turn's own sign), and on a net flat within the same
+/// accuracy whose normals are proved to one side. `None` for any other face, or an offset
+/// within the accuracy. A seam has its face on both sides.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn turned_inside(
+    ops: Operands<'_>,
+    of: &[Of<'_>],
+    (side, e): (Side, EdgeId),
+    curve: &Curve,
+    t: Extent1d,
+    far: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, BooleanError> {
+    let own_face = |s: Side| of.iter().find(|o| o.side == s).map(|o| o.face);
+    let (Some(face), Some(x), Some(ed)) =
+        (own_face(side), own_face(side.other()), ops.of(side).edge(e))
+    else {
+        return Ok(None);
+    };
+    let mut uses = face
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .filter(|u| u.edge().id() == e);
+    let Some(first) = uses.next() else {
+        return Ok(None);
+    };
+    if uses.next().is_some() {
+        return Ok(Some(true));
+    }
+    let EdgeShape::Curve { curve: line, .. } = ed.shape() else {
+        return Ok(None);
+    };
+    let (Some(line), Some(off)) = (line.as_line(), edge_line(ops, side, e)) else {
+        return Ok(None);
+    };
+    let Some(d) = line.direction().normalized() else {
+        return Ok(None);
+    };
+    let run = d.as_vec() * first.sense().sign();
+    let p = curve.point(if far { t.max() } else { t.min() });
+    let w = off(p);
+    let length = curve.point(t.min()).distance(curve.point(t.max()));
+    let own = crate::points::own_accuracies(ops, side, ed, None, x, p, length);
+    let s = face.surface();
+    let normal = match s {
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => {
+            let (uv, ..) = surface_foot(face, side, p - w, budget, stop)?;
+            s.normal(uv, [Approach::Above; 2]).map(|n| n.as_vec())
+        }
+        Surface::Nurbs(n) => match (scx_surface::net_normal(n), face.uv_box()) {
+            (Some(m), Some(uv)) if flat_within(n, m, own) => s
+                .normal_side_over(uv, m, budget, stop)
+                .map_err(|err| {
+                    BooleanError::of_surface(
+                        err,
+                        side.operand(),
+                        face.id(),
+                        crate::error::NurbsSite::SurfaceFoot,
+                    )
+                })?
+                .map(|along| if along { m } else { -m }),
+            _ => None,
+        },
+        _ => None,
+    };
+    Ok(normal.and_then(|n| {
+        let in_face = w.dot(n.cross(run));
+        (in_face.abs() > own).then_some(in_face > 0.0)
+    }))
+}
+
+/// Whether the net `n` lies within `within` of the plane through its first control point
+/// square to the unit `m`: every control point does and no weight is negative or zero, so the
+/// surface, in their hull, does.
+fn flat_within(n: &scx_nurbs_surface::NurbsSurface<3>, m: Vec3, within: f64) -> bool {
+    let net = n.points().points();
+    let Some(&o) = net.first() else {
+        return false;
+    };
+    let o = Point3::from(o);
+    net.iter()
+        .all(|&p| (Point3::from(p) - o).dot(m).abs() <= within)
+        && n.weights()
+            .is_none_or(|w| w.points().iter().all(|&w| w > 0.0))
 }
 
 /// What a piece judged along an edge is a stretch of, where it is a row of a screw wall
@@ -9517,7 +9642,7 @@ fn sections(
         ));
         held.push(ends);
     }
-    settle_turns(ops, &curve, &mut judged);
+    settle_turns(ops, ix, of, &curve, &mut judged, budget, stop)?;
     // PF6281: a piece read along a seam stage 2 decided is on neither of the two walls it
     // stands between ([`crate::contact::Apart`]) does not run along it: the seam goes with
     // the gap, and the piece is the pair's own section, inside the seam's face, which goes on

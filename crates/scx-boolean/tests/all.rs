@@ -72,6 +72,7 @@ mod lens_widths;
 mod like_features;
 mod line_join;
 mod loop_join_slit;
+mod loose_corner_side;
 mod lumps;
 mod march_cert;
 mod mass_memo;
