@@ -21,7 +21,6 @@ use scx_brep::seam::{
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Sense;
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -282,24 +281,6 @@ impl Insert<'_> {
         }
     }
 
-    /// Whether the loop of `face` runs along the rail of `f` against its parameter.
-    fn runs_back(&self, f: &BlendFace, face: FaceId) -> Option<bool> {
-        let (old, against) = self.rolls.replaced(face, f.sole(), &self.cleared);
-        let against = against != f.against;
-        let mut uses = self
-            .draft
-            .face(face)?
-            .record()
-            .loops
-            .iter()
-            .flat_map(|l| &l.uses)
-            .filter(|u| u.edge == old);
-        let (one, None) = (uses.next()?, uses.next()) else {
-            return None;
-        };
-        Some((one.sense == Sense::Reversed) != against)
-    }
-
     /// The one exit of the seam `run` of `face` from the `strip` of its chains. `None`
     /// where no rail crosses it: the rails' common end by the foot is then its new end, or its
     /// re-end refuses. With it, what the readings owe where not all are proved.
@@ -530,7 +511,7 @@ impl Insert<'_> {
             return Ok(None);
         }
         let mut owed = owed;
-        let Some(back) = self.runs_back(f, r.face()) else {
+        let Some(back) = self.loop_runs_back(f, r.face()) else {
             return Ok(None);
         };
         let ends = [over.min(), over.max()].map(|t| r.curve().point(t));

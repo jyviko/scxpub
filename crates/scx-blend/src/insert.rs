@@ -6846,9 +6846,8 @@ pub(crate) fn ends_past_side_before_trace(
 
 mod rim;
 mod ring;
-mod run_on_image;
-mod seam_foot;
 mod seam_exit;
+mod seam_foot;
 
 /// The box proved to hold each of `traces` between its two parameters
 /// ([`scx_curve::Curve2::enclose_over`]) on a surface of `domain`, on the turn of `to`; `None` where
@@ -20070,14 +20069,20 @@ impl Insert<'_> {
                         .unproved_at(*v)
                         .or_else(|| found.unproved.then_some(Owed::RailEnd));
                 }
-                cuts.extend(feet.iter().filter(|c| c.rail == [chain, i, j] && self.exits.of(c.seam, c.foot).is_none()).map(|c| {
-                    let cut = Cut {
-                        t: c.t,
-                        gap: 0.0,
-                        proved: c.owed.is_none(),
-                    };
-                    (cut, c.foot, Some(c.seam), c.owed)
-                }));
+                cuts.extend(
+                    feet.iter()
+                        .filter(|c| {
+                            c.rail == [chain, i, j] && self.exits.of(c.seam, c.foot).is_none()
+                        })
+                        .map(|c| {
+                            let cut = Cut {
+                                t: c.t,
+                                gap: 0.0,
+                                proved: c.owed.is_none(),
+                            };
+                            (cut, c.foot, Some(c.seam), c.owed)
+                        }),
+                );
                 // row PF7074: a seam that leaves the strip across this rail, whichever join
                 // of the chain it ends at
                 for e in self.exits.across([chain, i, j]) {
